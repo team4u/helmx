@@ -21,7 +21,8 @@ import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigService, CredentialService } from '../src/services/index.js';
+import { ConfigService } from '../src/services/index.js'
+import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js';
 import { HelmxError, type PluginDefinition } from '@helmx/protocol';
 import {

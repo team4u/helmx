@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { isForcedKillExit } from '@helmx/test-kit/node'
 import type { RunDetail, RunHeader } from '../../src/workflow/runs/index.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
@@ -46,6 +47,9 @@ const CLI_USE_DIST = SEEDER_USE_DIST && existsSync(CLI_DIST_ENTRY)
 export const KERNEL_URL = SEEDER_USE_DIST
   ? pathToFileURL(join(REPO_ROOT, 'packages/kernel/dist/index.js')).href
   : import.meta.resolve('@helmx/kernel')
+export const PLATFORM_URL = SEEDER_USE_DIST
+  ? pathToFileURL(join(REPO_ROOT, 'packages/platform/dist/index.js')).href
+  : import.meta.resolve('@helmx/platform')
 export const WORKFLOW_URL = pathToFileURL(
   SEEDER_USE_DIST
     ? join(REPO_ROOT, 'packages/plugins/dist/workflow.js')
@@ -168,6 +172,7 @@ export async function openWorkflowHubRuntime(dataDir: string, faux: ReturnType<t
   close(): Promise<void>
 }> {
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd: dataDir,

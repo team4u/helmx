@@ -21,6 +21,7 @@ import type { ConversationInput, TurnOutcome } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { handleApi } from '../src/http/routes.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
@@ -38,6 +39,7 @@ async function openRuntime(dir: string): Promise<{
 }> {
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

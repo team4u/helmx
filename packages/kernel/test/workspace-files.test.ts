@@ -10,6 +10,7 @@
  *   & offline node (409 node_offline).
  */
 import assert from 'node:assert/strict'
+import { createPlatform } from '@helmx/platform'
 import http from 'node:http'
 import { after, before, describe, it } from 'node:test'
 import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
@@ -151,6 +152,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
 
     const { models } = makeFauxModels()
     kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir,
       cwd: workspaceDir,
       model: 'faux/faux-1',

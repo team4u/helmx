@@ -4,7 +4,8 @@
  * Responsibilities:
  * - Resolve and ensure the data directory (`dataDir`);
  * - Open the SQLite database (`HelmxDatabase`) and load global metadata (`HelmxStore`);
- * - Instantiate `ProviderService` and `CredentialService`, warming the API key cache;
+ * - Invoke the injected platform factory (profiles / templates / model gateways / credentials)
+ *   and warm the API key cache from the platform credential store;
  * - Construct the dynamic model catalog (`Models`) and cache store (`ModelsStore`);
  * - Open the underlying durable execution `Harness` and wire dynamic `models`/`redact` slots.
  */
@@ -13,8 +14,15 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Models, ModelsStore, Provider } from '@earendil-works/pi-ai'
 import { Harness, createRegistry, type EnvTarget as HarnessEnvTarget, type Registry, type SessionEnd } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { HelmxError, type PluginBuildProvider, type PluginPackageManagerProvider } from '@helmx/protocol'
-import { CredentialService, DEFAULT_PROFILE_ID, ProviderService, ensureDataDir, resolveDataDir } from '../services/index.js'
+import {
+  DEFAULT_PROFILE_ID,
+  HelmxError,
+  type PlatformFactory,
+  type PlatformPorts,
+  type PluginBuildProvider,
+  type PluginPackageManagerProvider,
+} from '@helmx/protocol'
+import { ensureDataDir, resolveDataDir } from '../services/index.js'
 import {
   createDiagnosticEmitter,
   type KernelDiagnosticEmitter,
@@ -31,6 +39,12 @@ import { HelmxStore } from './store.js'
 import type { ConversationTracker } from './conversations.js'
 
 export interface KernelBootOptions {
+  /**
+   * Platform service factory (profiles, templates, model gateways, credentials). The kernel never
+   * constructs platform services itself: the composition root injects the default implementation
+   * (`@helmx/platform` `createPlatform`) and tests inject the same real implementation. Required.
+   */
+  platform: PlatformFactory
   /** Injected Hub platform fact (for tests; defaults to `process.platform`). */
   hubPlatform?: () => string | undefined
   dataDir?: string
@@ -73,6 +87,9 @@ export interface KernelBootOptions {
   onDiagnostic?: KernelDiagnosticSink
 }
 
+/** Platform change-event publish bound to the kernel EventHub once runtime assembly creates it. */
+export type PlatformPublish = (type: 'profile.changed' | 'templates.changed', payload: unknown) => unknown
+
 export interface BootstrappedKernelContext {
   dataDir: string
   publicUrl?: string
@@ -80,8 +97,8 @@ export interface BootstrappedKernelContext {
   store: HelmxStore
   harness: Harness
   registry: Registry
-  providersSvc: ProviderService
-  credentials: CredentialService
+  /** Platform services assembled by the injected factory; consumed by the runtime through ports only. */
+  platform: PlatformPorts
   modelsInstance: Models
   modelsStore: ModelsStore
   apiKeyCache: Record<string, string>
@@ -94,6 +111,8 @@ export interface BootstrappedKernelContext {
     fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>,
   ): void
   redactReport(fn: (text: string) => string): void
+  /** Bind the platform factory's event publish and writability guard to the assembled kernel core. */
+  bindPlatformHost(publish: PlatformPublish, assertWritable: () => void): void
   setFatalStorageHandler(
     fn: (source: 'harness' | 'store', error: unknown) => void,
     isClosing: () => boolean,
@@ -103,9 +122,16 @@ export interface BootstrappedKernelContext {
 /**
  * Bootstrap durable kernel storage and the `Harness` execution engine.
  */
-export async function bootstrapKernelRuntime(
-  options: KernelBootOptions = {},
-): Promise<BootstrappedKernelContext> {
+export async function bootstrapKernelRuntime(options: KernelBootOptions): Promise<BootstrappedKernelContext> {
+  // Explicit failure for callers without compile-time checking: the kernel never fabricates platform
+  // services itself, so a missing factory is a composition error, not something to default away.
+  if (typeof options.platform !== 'function') {
+    throw new HelmxError(
+      'platform_unavailable',
+      'KernelRuntime requires a platform factory (KernelRuntimeOptions.platform); inject the default implementation from @helmx/platform (createPlatform)',
+      501,
+    )
+  }
   if (options.models !== undefined && options.providers !== undefined) {
     throw new HelmxError(
       'validation_error',
@@ -155,11 +181,29 @@ export async function bootstrapKernelRuntime(
     })
     await store.load()
 
-    const providersSvc = new ProviderService(dataDir)
-    const credentials = new CredentialService(dataDir)
+    // Platform services are assembled after the data directory exists and before the model catalog:
+    // the catalog is built from the gateway manifest and the credential store. Change events published by
+    // platform services are forwarded to the kernel EventHub, which is created later during runtime
+    // assembly; a publish before that binding is an ordering bug and fails loudly instead of being dropped.
+    const publishSlot: { current: PlatformPublish | undefined } = { current: undefined }
+    const assertWritableSlot: { current: () => void } = { current: () => {} }
+    const platform = options.platform({
+      dataDir,
+      publish: (type, payload) => {
+        if (publishSlot.current === undefined) {
+          throw new HelmxError(
+            'internal_error',
+            `platform event '${type}' published before the kernel event bus was bound`,
+            500,
+          )
+        }
+        return publishSlot.current(type, payload)
+      },
+      assertWritable: () => assertWritableSlot.current(),
+    })
 
-    const providerConfigs = await providersSvc.list()
-    const apiKeyCache: Record<string, string> = await credentials.listAll()
+    const providerConfigs = await platform.providers.list()
+    const apiKeyCache: Record<string, string> = await platform.credentials.listAll()
 
     const modelsExternal = options.models
     const modelsStore = createFileModelsStore(dataDir)
@@ -252,8 +296,7 @@ export async function bootstrapKernelRuntime(
       store,
       harness,
       registry,
-      providersSvc,
-      credentials,
+      platform,
       modelsInstance,
       modelsStore,
       apiKeyCache,
@@ -273,6 +316,10 @@ export async function bootstrapKernelRuntime(
       },
       redactReport: (fn: (text: string) => string) => {
         redactSlot.current = fn
+      },
+      bindPlatformHost: (publish: PlatformPublish, assertWritable: () => void) => {
+        publishSlot.current = publish
+        assertWritableSlot.current = assertWritable
       },
       setFatalStorageHandler: (fn, isClosing) => {
         fatalHandlerSlot.current = fn

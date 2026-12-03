@@ -20,7 +20,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
-import { PluginHost, ProfileService, SkillService, type PluginHostBackend } from '@helmx/kernel'
+import { PluginHost, SkillService, type PluginHostBackend } from '@helmx/kernel'
+import { ProfileService } from '@helmx/platform'
 import {
   PRE_HOOK_PROFILE_SECTION_IDS,
   ScopedSkillService,

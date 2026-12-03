@@ -1,5 +1,7 @@
 import { hubVersion, KernelRuntime, loadExternalPlugins } from '@helmx/kernel';
 import { createPluginBuildProvider, createPluginPackageManager } from '@helmx/plugin-build';
+import { createPlatform } from '@helmx/platform';
+import type { PlatformFactory } from '@helmx/protocol';
 import { createMentionsPlugin } from '@helmx/plugins/mentions';
 import { createWorkflowPlugin } from '@helmx/plugins/workflow';
 import { createWorktreePlugin } from '@helmx/plugins/worktree';
@@ -24,7 +26,11 @@ import {
   type NodeAutoUpgradeRetryPolicy,
 } from './node-auto-upgrade.js';
 
-export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume'> & {
+// `platform` is required on the kernel (it never fabricates platform services), but the composition root
+// supplies the product default (`createPlatform`), so callers of `createHelmx` only see an optional override.
+export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform'> & {
+  /** Platform service factory override (profiles / templates / model gateways / credentials); defaults to `createPlatform`. */
+  platform?: PlatformFactory;
   /**
    * Two-phase boot switch (default `true` = createHelmx runs `kernel.start()` itself, unchanged for
    * all existing callers). When `false`, the returned kernel is assembled and recovered but NOT
@@ -43,8 +49,9 @@ export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open
 /** Composition root selects plugins, default enabled states, and Hub-level product policies (like automatic node version-follow). */
 export async function createHelmx(options: HelmxOptions = {}) {
   // Default product composition injects the plugin build provider (`client.tsx` compilation + external TS transpilation)
-  // and the plugin package manager (`npm`/`git`/local install, update, remove); callers may override via
-  // `options.buildProvider` / `options.packageManagerProvider`. The kernel itself does not bundle esbuild or a package
+  // and the plugin package manager (`npm`/`git`/local install, update, remove), plus the platform service
+  // factory; callers may override via `options.buildProvider` / `options.packageManagerProvider` /
+  // `options.platform`. The kernel itself does not bundle esbuild or a package
   // installer (separating mechanism from tooling) and explicitly rejects unwired capabilities (`unsupported_client_build`,
   // `unsupported_package_manager`, etc.).
   const {
@@ -53,8 +60,12 @@ export async function createHelmx(options: HelmxOptions = {}) {
     nodeAutoUpgradePolicy,
     ...kernelOptions
   } = options;
+  // Platform services (profiles, prompt templates, model gateways, credentials) default to the product's
+  // real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
+  // explicitly refuses to boot without a factory (`platform_unavailable`).
   const kernel = await KernelRuntime.open({
     ...kernelOptions,
+    platform: options.platform ?? createPlatform,
     buildProvider: options.buildProvider ?? createPluginBuildProvider(),
     packageManagerProvider: options.packageManagerProvider ?? createPluginPackageManager,
     autoResume: false,

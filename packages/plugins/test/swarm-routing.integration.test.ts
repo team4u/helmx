@@ -21,6 +21,7 @@ import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { actionToolResult } from '@helmx/kernel/testing'
+import { createPlatform } from '@helmx/platform'
 import {
   PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   type PlanningOrchestrationToolsCapability,
@@ -1950,6 +1951,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
       ],
     })
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd: repoDir,

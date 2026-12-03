@@ -28,6 +28,8 @@ import {
   ValidationError,
 } from '../src/http/validate.js'
 import type { CoreRoutesTarget } from '../src/http/routes.js'
+import { ProfileService } from '@helmx/platform'
+import { cleanupDir, makeTempDir } from './helpers.js'
 
 type CallLog = Record<string, unknown[]>
 
@@ -66,6 +68,15 @@ function makeKernel(calls: CallLog = newCallLog()): CoreRoutesTarget {
       save: async (p: unknown) => p,
       delete: async () => {},
       getSystem: async () => '',
+      // Guarded catalog operations (`ProfileCatalogPort`): HTTP routes and `core:profiles.*` share them.
+      getEnriched: async (id: string) => ({ id }),
+      createProfile: async (p: unknown) => p,
+      replaceProfile: async (id: string, p: unknown) => ({ ...(p as object), id }),
+      patchProfile: async (id: string, _raw: unknown, p: unknown) => ({ ...(p as object), id }),
+      deleteProfile: async () => {},
+      ensureDefault: async () => ({ id: 'assistant' }),
+      mutationEpoch: 0,
+      invalidateCache: () => {},
     },
     skills: {
       list: async () => [],
@@ -1156,16 +1167,15 @@ test('conversations/asks router parity: strict ?wait=1, bodySchema separation, n
   assert.equal(promote501.code, 'not_implemented')
 })
 
-test('profiles PUT validates matching/optional body.id while rejecting mismatched body.id or unknown profileId', { timeout: 60_000 }, async () => {
+test('profiles PUT validates matching/optional body.id while rejecting mismatched body.id or unknown profileId', { timeout: 60_000 }, async (t) => {
   const kernel = makeKernel()
-  const savedProfiles = new Map<string, Record<string, unknown>>([
-    ['worker', { id: 'worker', name: 'Initial' }],
-  ])
-  ;(kernel.profiles as unknown as Record<string, unknown>).get = async (id: string) => savedProfiles.get(id)
-  ;(kernel.profiles as unknown as Record<string, unknown>).save = async (p: Record<string, unknown>) => {
-    savedProfiles.set(p.id as string, p)
-    return p
-  }
+  // The guarded PUT semantics (body.id must match the path, existence required) live in the platform
+  // `ProfileCatalogPort` implementation, so route the fake target at the real store.
+  const dir = await makeTempDir('helmx-profile-put-')
+  t.after(() => cleanupDir(dir), { timeout: 60_000 })
+  const store = new ProfileService(dir)
+  await store.save({ id: 'worker', name: 'Initial' })
+  ;(kernel as { profiles: unknown }).profiles = store
 
   const withMatchingId = await call(kernel, 'PUT', '/api/profiles/worker', { id: 'worker', name: 'Renamed' })
   assert.equal(withMatchingId.status, 200)

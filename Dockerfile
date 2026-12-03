@@ -23,6 +23,7 @@ COPY packages/hub/package.json packages/hub/
 COPY packages/hub-http/package.json packages/hub-http/
 COPY packages/kernel/package.json packages/kernel/
 COPY packages/node/package.json packages/node/
+COPY packages/platform/package.json packages/platform/
 COPY packages/payload/package.json packages/payload/
 COPY packages/plugin-build/package.json packages/plugin-build/
 COPY packages/plugin-client/package.json packages/plugin-client/

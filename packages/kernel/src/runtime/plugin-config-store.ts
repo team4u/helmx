@@ -1,10 +1,10 @@
 /**
  * `HelmxPluginConfigStore`: persistent configuration bridge for `PluginHost` (dedicated runtime helper).
  *
- * - Non-secret fields -> `config.json` `plugins.<pluginId>` (`ConfigService` atomic write,
+ * - Non-secret fields -> `config.json` `plugins.<pluginId>` (`ConfigStorePort` atomic write,
  *   updating only this plugin's key while preserving other plugins and top-level keys);
  * - Secret fields (schema `secret: true`) -> `credentials.json` `pluginSecrets`
- *   (`CredentialService`, always `0600`, never written to `config.json`);
+ *   (`CredentialStorePort`, always `0600`, never written to `config.json`);
  * - Plugin enable/disable state -> `config.json` `pluginEnabled` map (kept separate from `plugins` config
  *   and credentials; missing means never persisted, so `PluginHost` falls back to manifest declaration);
  * - `get` synchronously returns merged effective config (in-memory mirror warmed on `load()`, kept in sync on writes);
@@ -20,9 +20,8 @@ import {
   validatePluginConfigFieldValue,
   type PluginConfigFieldSchema,
 } from '@helmx/protocol'
+import type { ConfigStorePort, CredentialStorePort } from '@helmx/protocol'
 import type { PluginConfigStore } from '../plugins/plugin-host.js'
-import type { ConfigService } from '../services/config.js'
-import type { CredentialService } from '../services/credentials.js'
 
 function clonePlainBucket(bucket: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -53,13 +52,13 @@ interface Mirror {
 }
 
 export class HelmxPluginConfigStore implements PluginConfigStore {
-  private readonly configService: ConfigService
-  private readonly credentialService: CredentialService
+  private readonly configService: ConfigStorePort
+  private readonly credentialService: CredentialStorePort
   private readonly mirror: Mirror = { plain: new Map(), secrets: new Map(), enabled: new Map() }
-  /** In-process write serialization; file-level locking is also enforced individually by ConfigService/CredentialService. */
+  /** In-process write serialization; file-level locking is also enforced individually by the config/credential stores. */
   private writeChain: Promise<unknown> = Promise.resolve()
 
-  constructor(options: { config: ConfigService; credentials: CredentialService }) {
+  constructor(options: { config: ConfigStorePort; credentials: CredentialStorePort }) {
     this.configService = options.config
     this.credentialService = options.credentials
   }
@@ -99,8 +98,8 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
         this.mirror.enabled.set(id, value)
       }
     }
-    const store = await this.credentialService.readStore()
-    for (const [id, secrets] of Object.entries(store.pluginSecrets)) {
+    const pluginSecrets = await this.credentialService.listPluginSecrets()
+    for (const [id, secrets] of Object.entries(pluginSecrets)) {
       this.mirror.secrets.set(id, { ...secrets })
     }
   }
@@ -133,7 +132,7 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
     /** Final post-write state (required-field check evaluates merged final state). */
     const nextPlain: Record<string, unknown> = clonePlainBucket(existingPlain)
     const nextSecrets: Record<string, string> = { ...existingSecrets }
-    /** Incremental plain-field mutations applied inside ConfigService's file lock. */
+    /** Incremental plain-field mutations applied inside the config store's file lock. */
     const writePlain: Record<string, unknown> = {}
     /** Keys to delete from disk (`null` resets), bucketed by secret flag. */
     const removePlain: string[] = []
@@ -180,7 +179,7 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
     }
 
     // Persist first, then update mirror (failures propagate cleanly without polluting the in-memory view).
-    // Read-modify-write executes inside ConfigService's file lock callback applying only this patch's keys
+    // Read-modify-write executes inside the config store's file lock callback applying only this patch's keys
     // so concurrent disk edits to other fields or plugins are preserved cleanly.
     const plainTouched = Object.keys(writePlain).length > 0 || removePlain.length > 0
     let committedPlain: Record<string, unknown> | undefined

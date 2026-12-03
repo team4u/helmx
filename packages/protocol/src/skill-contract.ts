@@ -20,6 +20,20 @@ export type LeadingSkillInvocationParseResult =
   | { readonly kind: 'invalid'; readonly rawToken: string; readonly reason: string }
   | { readonly kind: 'match'; readonly skillId: string; readonly remainder: string }
 
+/** Managed skill bundle asset (SKILL.md + reference files) bootstrapped by the kernel (`core:*`) or a plugin. */
+export interface SkillBundleAsset {
+  id: string
+  skillMd: string
+  /** Reference relative path -> content. */
+  references: Record<string, string>
+}
+
+/** Input payload for creating or updating a user-authored custom skill bundle in `<dataDir>/skills/<id>/`. */
+export interface CustomSkillSaveInput {
+  skillMd: string
+  references?: Readonly<Record<string, string>>
+}
+
 /** Validate a skill id; throws on anything else (illegal ids never enter a catalog). */
 export function assertSkillId(id: string): void {
   if (!SKILL_ID_PATTERN.test(id)) {

@@ -25,7 +25,7 @@ import {
   formatSkillFilesIndex,
   parseLeadingSkillInvocation,
 } from '@helmx/protocol'
-import { FileNotFoundError } from '../../services/index.js'
+import { FileNotFoundError } from '@helmx/env-io'
 import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
 import type { ConversationAttachments } from '../conversation-attachments.js'
 import type { ConversationInputPipeline } from '../conversation-input.js'

@@ -3,6 +3,7 @@
  * and kernel `ModelRegistry` `'helmx.model-tiers'` capability consumption tests.
  */
 import assert from 'node:assert/strict'
+import { createPlatform } from '@helmx/platform'
 import { test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ModelTiersCapability, type ModelTierSpec } from '@helmx/protocol'
@@ -228,6 +229,7 @@ test('KernelRuntime ModelRegistry consumes helmx.model-tiers via capability regi
     ],
   })
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux-cap/fast',

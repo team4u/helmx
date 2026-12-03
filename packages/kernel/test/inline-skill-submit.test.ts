@@ -10,6 +10,7 @@ import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createFauxCore, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, deriveConversationTitle } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
 
 let savedModel: string | undefined
@@ -91,6 +92,7 @@ async function openFixture(t: TestContext) {
   const dataDir = await makeTempDir('helmx-inline-skill-')
   const { models, core } = buildFauxCatalog()
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/base',

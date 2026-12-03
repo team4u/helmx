@@ -12,9 +12,8 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { AgentChange, Harness } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel, Models } from '@earendil-works/pi-ai'
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSummary, Profile, ProfileStorePort } from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX, assertProfileId, parseModelTierRef } from '@helmx/protocol'
-import { type Profile, type ProfileService } from '../services/index.js'
 import {
   clampThinkingLevelForModel,
   resolveClampedThinkingLevel,
@@ -30,7 +29,8 @@ interface ConversationProfileHost {
   readonly harness: Harness
   readonly store: HelmxStore
   readonly events: EventHub
-  readonly profilesSvc: ProfileService
+  /** Platform Profile read port (inheritance chain reads Profile files live on each lookup). */
+  readonly profiles: ProfileStorePort
   /** Current Models collection (for capability clamping; reads latest collection after hot reload). */
   readonly models: () => Models
   readonly defaultModel: () => string | undefined
@@ -83,7 +83,7 @@ export class ConversationProfileService {
       throw new HelmxError('validation_error', error instanceof Error ? error.message : String(error), 400)
     }
     try {
-      return await this.host.profilesSvc.get(profileId)
+      return await this.host.profiles.get(profileId)
     } catch (error) {
       throw new HelmxError(
         'profile_read_failed',

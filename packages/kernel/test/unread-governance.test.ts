@@ -19,13 +19,14 @@ import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
-  const runtime = await KernelRuntime.open({ dataDir: dir, cwd: dir, model: 'faux/faux-1', models })
+  const runtime = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/faux-1', models })
   return Object.assign(runtime, { __faux: faux })
 }
 

@@ -11,7 +11,8 @@
  */
 import type { ArtifactMetadata, ConversationAttachmentRef } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { FileNotFoundError, type ArtifactService } from '../services/index.js'
+import { FileNotFoundError } from '@helmx/env-io'
+import type { ArtifactService } from '../services/index.js'
 import type { HelmxStore } from './store.js'
 
 /** Image MIME types: predicate set for assembling multimodal ImageContent blocks from attachments. */

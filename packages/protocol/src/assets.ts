@@ -48,6 +48,9 @@ export interface PromptTemplate {
 }
 
 export const GLOBAL_TEMPLATES_MAX_ITEMS = 50
+
+/** Concrete `'provider/modelId'` reference (both segments non-empty, no whitespace; model ids may contain `/`). */
+export const MODEL_REF_PATTERN = /^[^/\s]+\/[^\s]+$/
 export const TEMPLATE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
 /** Whether `id` is a valid global prompt template identifier. */

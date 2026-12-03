@@ -15,7 +15,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
-import { PluginHost, ProfileService, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel'
+import { PluginHost, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel'
+import { ProfileService } from '@helmx/platform'
 import {
   MAX_MEMORY_CHARS,
   MAX_TOPIC_CHARS,

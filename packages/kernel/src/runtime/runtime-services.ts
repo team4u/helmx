@@ -20,10 +20,15 @@ import type { Provider } from '@earendil-works/pi-ai'
 import type {
   ConversationInput,
   ConversationSummary,
+  CredentialStorePort,
   ForkCwdResolverCapability,
   ModelsChangedEvent,
+  PlatformPorts,
   PluginBuildProvider,
   PluginPackageManagerProvider,
+  ProfileCatalogPort,
+  ProviderCatalogPort,
+  TemplateStorePort,
   TurnSettledPayload,
 } from '@helmx/protocol'
 import {
@@ -36,14 +41,10 @@ import {
   ArtifactService as SvcArtifactService,
   AuthService as SvcAuthService,
   ConfigService,
-  CredentialService,
   defaultExternalSkillRoots,
   KitSyncService,
-  ProfileService,
-  ProviderService,
   SecretStash,
   SkillService,
-  TemplateService,
 } from '../services/index.js'
 import { findSourceDirByPluginId } from '../plugins/index.js'
 import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '@helmx/envfabric'
@@ -97,14 +98,16 @@ export interface RuntimeServicesInit extends BootstrappedKernelContext {
 }
 
 export interface AssembledRuntimeServices {
-  profilesSvc: ProfileService
-  templatesSvc: TemplateService
+  /** Platform catalog ports (assembled by the injected factory; never constructed here). */
+  readonly platform: PlatformPorts
+  profilesSvc: ProfileCatalogPort
+  templatesSvc: TemplateStorePort
   skillsSvc: SkillService
   scopedSkillsSvc: ScopedSkillService
   kitSyncSvc: KitSyncService
   configSvc: ConfigService
-  credentialsSvc: CredentialService
-  providersSvc: ProviderService
+  credentialsSvc: CredentialStorePort
+  providersSvc: ProviderCatalogPort
   pluginConfig: HelmxPluginConfigStore
   artifactsSvc: SvcArtifactService
   authSvc: SvcAuthService
@@ -146,8 +149,13 @@ export function assembleRuntimeServices(
     assertWritable: options.assertWritable,
   })
   const configSvc = new ConfigService(init.dataDir)
-  const credentialsSvc = init.credentials
-  const providersSvc = init.providersSvc
+  // Platform catalogs (profiles / templates / model gateways / credentials) come exclusively from the
+  // injected factory; the kernel consumes them through ports and never instantiates a platform service.
+  const platform = init.platform
+  const profilesSvc = platform.profiles
+  const templatesSvc = platform.templates
+  const credentialsSvc = platform.credentials
+  const providersSvc = platform.providers
   const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, credentials: credentialsSvc })
 
   const artifactRepo = {
@@ -204,19 +212,10 @@ export function assembleRuntimeServices(
     emitDiagnostic: init.emitDiagnostic,
   })
   events.redactFn = (t) => options.stashService.redact(t)
-
-  // ProfileService publishes `profile.changed` through the global EventHub after successful save/delete
-  // (HTTP/CLI writes and plugin bootstraps), so connected Web clients refresh the profile catalog.
-  const profilesSvc = new ProfileService(
-    init.dataDir,
-    { publish: (type, payload) => events.publish(type, payload) },
-    { assertWritable: options.assertWritable },
-  )
-  const templatesSvc = new TemplateService(
-    init.dataDir,
-    { publish: (type, payload) => events.publish(type, payload) },
-    { assertWritable: options.assertWritable },
-  )
+  // Platform services publish `profile.changed` / `templates.changed` through the global EventHub after
+  // successful save/delete (HTTP/CLI writes and plugin bootstraps) so connected Web clients refresh catalogs,
+  // and reject writes through the kernel's writability guard (fatal storage fault / closing).
+  init.bindPlatformHost((type, payload) => events.publish(type, payload), options.assertWritable)
 
   const sessionDocLifecycleRelease = events.subscribe((frame) => {
     const event = frame.event
@@ -493,7 +492,7 @@ export function assembleRuntimeServices(
       store: options.store,
       tracker,
       events,
-      profilesSvc,
+      profiles: profilesSvc,
       artifactsSvc,
       stash: options.stashService,
       toolDeps: {
@@ -658,6 +657,7 @@ export function assembleRuntimeServices(
   })
 
   return {
+    platform,
     profilesSvc,
     templatesSvc,
     skillsSvc,

@@ -17,6 +17,7 @@
  *   effort also re-resolve through the per-model default chain.
  */
 import assert from 'node:assert/strict'
+import { createPlatform } from '@helmx/platform'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -116,7 +117,7 @@ async function open(dir: string): Promise<Fixture> {
   models.setProvider(capA.provider)
   models.setProvider(capB.provider)
   models.setProvider(legacyFaux.provider)
-  const kernel = await KernelRuntime.open({ dataDir: dir, cwd: dir, models: models as never })
+  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, models: models as never })
   return { kernel, models, capA, capB, legacyFaux, dir }
 }
 

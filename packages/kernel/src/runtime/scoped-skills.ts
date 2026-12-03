@@ -21,10 +21,12 @@ import {
   type HostSkillReadOptions,
   type PluginSummary,
   type Profile,
+  type ProfileStorePort,
   type ScopedSkillCatalog,
+  type SkillStorePort,
   type SkillSummary,
 } from '@helmx/protocol'
-import { FileNotFoundError, type ProfileService, type SkillService } from '../services/index.js'
+import { FileNotFoundError } from '@helmx/env-io'
 import { isSafeRelativePath } from '../http/validate.js'
 import {
   formatExpandedSkillDirectory,
@@ -74,8 +76,8 @@ export async function listScopedSkills(
 }
 
 export interface ScopedSkillServiceDeps {
-  readonly skills: Pick<SkillService, 'list' | 'readFile'> & Partial<Pick<SkillService, 'get'>>
-  readonly profiles: Pick<ProfileService, 'get'>
+  readonly skills: Pick<SkillStorePort, 'list' | 'readFile'> & Partial<Pick<SkillStorePort, 'get'>>
+  readonly profiles: Pick<ProfileStorePort, 'get'>
   readonly getConversation: (conversationId: number) => ConversationSummary
   readonly executionEnv: (nodeId: string, cwd: string) => ExecutionEnv
   readonly redact: (text: string) => string
@@ -497,7 +499,7 @@ export { nodeSkillsUnavailableSection }
  * to `scopedSkills` when `nodeId` is specified or Hub `skills.readFile` otherwise.
  */
 export async function readSkillForOperation(
-  skills: Pick<SkillService, 'readFile'>,
+  skills: Pick<SkillStorePort, 'readFile'>,
   scopedSkills: Pick<ScopedSkillService, 'readScoped'> | undefined,
   input: { id: string; path?: string; nodeId?: string; cwd?: string },
 ): Promise<{ text: string }> {

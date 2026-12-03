@@ -1,5 +1,5 @@
-/** `core:templates`: Global reusable prompt template CRUD backed by `TemplateService`. */
-import { TEMPLATE_CORE_OPERATIONS } from '@helmx/protocol'
+/** `core:templates`: Global reusable prompt template CRUD over the platform `TemplateStorePort`. */
+import { TEMPLATE_CORE_OPERATIONS, type TemplateSaveHooks } from '@helmx/protocol'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'
@@ -8,7 +8,7 @@ export function registerTemplateCoreActions(
   runtime: CoreActionsRuntimeHost,
   pluginHost: CoreActionRegistrar,
 ): void {
-  const templateHooks = {
+  const templateHooks: TemplateSaveHooks = {
     assertModelEnabled: (providerId: string, modelId: string) =>
       runtime.models.assertModelEnabled(providerId, modelId),
   }

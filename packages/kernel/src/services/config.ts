@@ -6,11 +6,7 @@
  */
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import {
-  atomicWriteJson,
-  readJsonFileOptional,
-} from './atomic-file.js'
-import { withFileLock } from './file-lock.js'
+import { atomicWriteJson, readJsonFileOptional, withFileLock } from '@helmx/env-io'
 
 type Json = Record<string, unknown>
 type InvalidationListener = (canonicalPath: string) => void

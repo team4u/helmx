@@ -58,6 +58,7 @@ import {
   renderSkillTemplate,
 } from '../src/runtime/core-skills/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { scanPluginTsxUiHygiene } from '../src/plugins/plugin-ui-hygiene.js'
 import { MANAGED_EXEC_ENV_VARS } from '@helmx/envfabric'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
@@ -65,26 +66,26 @@ import { createProfileFileHost } from './helpers/profile-file-host.js'
 import { assert } from './helpers.js'
 import { waitFor } from './helpers.js'
 import {
+  atomicWriteFile,
+  atomicWriteJson,
+  isPrivateMode,
+  readJsonFile,
+  readTextFile,
+  withFileLock,
+  withProcessFileLock,
+} from '@helmx/env-io'
+import { CredentialService, ProfileService, ProviderService, type ProviderConfig } from '@helmx/platform'
+import {
   ArtifactService,
   AssetWatcher,
   AuthService,
   ConfigService,
-  CredentialService,
   InMemoryArtifactRepository,
-  ProfileService,
-  ProviderService,
-  type ProviderConfig,
   SecretStash,
   SkillService,
   MAX_SKILL_FILE_BYTES,
-  atomicWriteFile,
-  atomicWriteJson,
   ensureDataDir,
-  isPrivateMode,
-  readJsonFile,
-  readTextFile,
   resolveDataDir,
-  withProcessFileLock,
 } from '../src/services/index.js'
 
 const testDir = dirname(fileURLToPath(import.meta.url))
@@ -1342,6 +1343,7 @@ test('runtime: startup bootstraps core:* skills, retires active zero-skill built
   await seedSkill(dataDir, 'user-custom')
 
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     autoResume: false,

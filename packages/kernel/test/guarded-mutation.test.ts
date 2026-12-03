@@ -32,12 +32,14 @@ import { HelmxError } from '@helmx/protocol'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 
 type RuntimeWithFaux = KernelRuntime & { __faux: ReturnType<typeof makeFauxModels>['faux'] }
 
 async function openRuntime(dir: string): Promise<RuntimeWithFaux> {
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

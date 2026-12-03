@@ -69,6 +69,7 @@ flowchart LR
   CLI["@helmx/cli (命令行工具)"]
   NodePkg["@helmx/node (远端节点守护进程)"]
   PluginBuild["@helmx/plugin-build (插件构建器)"]
+  Platform["@helmx/platform (平台服务默认实现)"]
 
   Protocol --> EnvIO
   Protocol --> EnvFabric
@@ -76,6 +77,8 @@ flowchart LR
   EnvFabric --> Kernel
   Protocol --> Kernel
   EnvIO --> Kernel
+  Protocol --> Platform
+  EnvIO --> Platform
   Protocol --> Plugins
   Protocol --> UI
   Protocol --> PluginClient
@@ -88,6 +91,7 @@ flowchart LR
   EnvFabric --> HubHTTP
   Protocol --> HubHTTP
   Kernel --> Hub
+  Platform --> Hub
   Plugins --> Hub
   HubHTTP --> Hub
   Protocol --> Hub
@@ -103,16 +107,30 @@ flowchart LR
 | Workspace 包 | 职责与核心约束 |
 | :--- | :--- |
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
-| `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取、路径安全校验、命令执行与流压缩原语。 |
+| `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取（原子写、`FileNotFoundError`/`FileParseError` 安全读、路径键文件锁）、路径安全校验、命令执行与流压缩原语。 |
 | `@helmx/envfabric` | EnvFabric 纯机制：节点连接注册表（`/ws/node` WS+birpc 网关）、本地/远端 `ExecutionEnv`、作用域环境变量组装、TCP 透传隧道、文件修改串行队列与升级等待器；仅依赖 `@helmx/protocol` 与 `@helmx/env-io`，不含 NodeManager/HTTP 路由等策略。 |
-| `@helmx/kernel` | 微内核引擎与 Web 标准 HTTP 处理器 `createHubHandler`（鉴权、CORS、核心与插件路由、JSON gzip）；**绝不**导入 `@helmx/plugins`、`@helmx/hub`、`@helmx/hub-http` 或 `@helmx/web`。 |
+| `@helmx/kernel` | 微内核引擎与 Web 标准 HTTP 处理器 `createHubHandler`（鉴权、CORS、核心与插件路由、JSON gzip）；**绝不**导入 `@helmx/plugins`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经 `@helmx/protocol` 端口接入，缺失注入即 `platform_unavailable`）。 |
 | `@helmx/hub-http` | node:http 监听与 Web Request/Response 适配（`startHub`，默认 3202）、生产静态托管（`createStaticServe`，`webDistDir` 显式校验失败即 `web_dist_invalid`），并在内核暴露 EnvFabric 时挂载 `/ws/node` 与隧道网关（来自 `@helmx/envfabric`）；零业务逻辑，依赖 `@helmx/kernel` 与 `@helmx/envfabric`。 |
+| `@helmx/platform` | `~/.helmx` 平台目录服务的默认实现（`profiles/`、`templates.json`、`providers.json`、`credentials.json`）；仅依赖 `@helmx/protocol` + `@helmx/env-io`，以 `createPlatform(host)` 工厂交给组合根注入 `KernelRuntimeOptions.platform`。 |
 | `@helmx/plugins` | 18 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
 | `@helmx/hub` | 唯一组合根；装配内核实例、挂载默认内置插件列表，经 `@helmx/hub-http` 的 `startHub` 监听端口，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
 | `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
 | `@helmx/web` / `@helmx/cli` | 分别承接前端工作台渲染与终端命令交互；其中 `@helmx/web` 通过 `window.__HELMX_SHARED__` 向异步加载的插件包暴露共享模块。 |
 | `@helmx/node` / `@helmx/plugin-build` / `@helmx/test-kit` | 分别为远端执行节点代理、`client.tsx` 外部打包器与仅用于测试的 `@helmx/test-kit` 基座。 |
+
+### 3.1 平台服务端口（Platform Ports）
+
+内核运行时会话/turn/spawn/skills 只依赖 [`@helmx/protocol`](../../packages/protocol/src/platform-ports.ts) 中的结构化端口，绝不实例化平台服务类：
+
+| 端口 | 消费方（内核） | 当前默认实现 |
+| :--- | :--- | :--- |
+| `ProfileStorePort` / `ProfileCatalogPort` | `ConversationProfileService` 继承链、`TurnContextAssembler`、`ScopedSkillService`、`toolDeps.restrictToCwdOf`、启动对齐 `mutationEpoch`、`core:profiles.*` 与 `/api/profiles*` | `@helmx/platform` `ProfileService` |
+| `TemplateStorePort` | `core:templates.*`、`/api/templates*`、Skill Kit 导入 | `@helmx/platform` `TemplateService` |
+| `ProviderCatalogPort` / `CredentialStorePort` | `ModelRegistry` 目录重建、运行时 Provider 冲突检查、启动 API Key 预热、插件配置/密钥存储、`/api/providers*` 与 `/api/credentials*` | `@helmx/platform` `ProviderService` / `CredentialService` |
+| `SkillStorePort` / `ConfigStorePort` | 受管技能同步、作用域技能读取、模型默认值与插件配置读写 | 暂留内核（`SkillService` / `ConfigService`），随下一阶段迁移到 `@helmx/platform` |
+
+组合根通过 `KernelRuntime.open({ platform: createPlatform })` 注入工厂；内核在启动期以自身的 `dataDir`、事件总线 `publish` 与可写性守卫调用一次工厂，平台服务发布的 `profile.changed` / `templates.changed` 经内核 `EventHub` 单点投递。未注入工厂时启动显式失败（`501 platform_unavailable`），不存在内核自建的回退实现。
 
 ---
 

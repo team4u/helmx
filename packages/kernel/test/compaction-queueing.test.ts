@@ -22,6 +22,7 @@ import { CompactionTask, defineExtension, hook } from '@earendil-works/pi-durabl
 import type { ConversationLive, HelmxEventFrame } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
@@ -97,6 +98,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
     const dir = join(root, name)
     const { models, faux } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -553,6 +555,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
       ],
     })
     let kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -593,6 +596,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', { time
         ],
       })
       kernel = await KernelRuntime.open({
+        platform: createPlatform,
         dataDir: dir,
         cwd: dir,
         model: 'faux/faux-1',

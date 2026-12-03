@@ -1,7 +1,7 @@
 /**
  * In-process file serialization keyed by canonical real path.
- * Why not per-instance queues: AuthService, runtime, and plugins each instantiate separate
- * ConfigService / CredentialService objects, and per-instance queues wouldn't stop concurrent
+ * Why not per-instance queues: AuthService, the runtime, and plugins each instantiate separate
+ * `ConfigService` / `CredentialService` objects, and per-instance queues wouldn't stop concurrent
  * reads of stale files across instances from overwriting each other. Keying a process-wide lock
  * by canonical real path ensures all instances for the same `dataDir` serialize reads/writes.
  * See `withFileLock` for in-process mutex; see `withProcessFileLock` for cross-process mutex.
@@ -9,7 +9,7 @@
  */
 import { realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
-import { withCrossProcessFileLock } from '@helmx/env-io'
+import { withCrossProcessFileLock } from './process-utils.js'
 
 const locks = new Map<string, Promise<unknown>>()
 
@@ -39,7 +39,7 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>): Promi
 // ---------------------------------------------------------------------------
 // Cross-process file lock: the same file may be read-modify-written by multiple Hub/CLI processes,
 // so in-process serialization alone won't prevent cross-process stale-read overwrites.
-// Delegates to `@helmx/env-io`'s `withCrossProcessFileLock` so Hub and CLI share one lock protocol
+// Delegates to `withCrossProcessFileLock` so Hub and CLI share one lock protocol
 // (`<target>.lock`, dead-PID stale recovery, settle grace window, and CAS owner-checked release).
 // Non-reentrant: same process enters `withFileLock` first before acquiring this lock.
 // ---------------------------------------------------------------------------

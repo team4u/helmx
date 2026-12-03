@@ -22,6 +22,7 @@
  *    `NodeManager`/`KernelRuntime` lifecycle ports.
  */
 import { test } from 'node:test'
+import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp as mkdtempAsync } from 'node:fs/promises'
@@ -711,6 +712,7 @@ async function openHubApp(
   const faux = options.faux ?? fauxProvider()
   models.setProvider(faux.provider)
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

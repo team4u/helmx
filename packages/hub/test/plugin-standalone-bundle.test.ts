@@ -17,6 +17,7 @@ import { test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { KernelRuntime, doctorPluginDir } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import {
   buildPluginStandaloneBundle,
   createPluginBuildProvider,
@@ -204,6 +205,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.ins
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: hubDataDir,
     cwd: hubDataDir,
     model: 'faux/faux-1',

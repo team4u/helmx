@@ -19,12 +19,8 @@ import { errorResponse, type JsonRedactor } from './http-utils.js'
 import { assertProcessAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import type { RouteContext } from './route-context.js'
-import {
-  AuthAlreadyConfiguredError,
-  InvalidCredentialsError,
-  WeakPasswordError,
-  FileNotFoundError,
-} from '../services/index.js'
+import { FileNotFoundError } from '@helmx/env-io'
+import { AuthAlreadyConfiguredError, InvalidCredentialsError, WeakPasswordError } from '../services/index.js'
 
 import { handleAuthDomain, type AuthRoutesTarget } from './auth-routes.js'
 import {

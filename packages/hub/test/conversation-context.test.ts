@@ -18,7 +18,7 @@ import { createBirpc } from 'birpc'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import WebSocket from 'ws'
-import { FileNotFoundError } from '@helmx/kernel'
+import { FileNotFoundError } from '@helmx/env-io'
 import type { HubConnectionLocal, NodeConnection } from '@helmx/envfabric'
 import {
   messageTextsOf,

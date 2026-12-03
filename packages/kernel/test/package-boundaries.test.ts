@@ -108,10 +108,11 @@ function imports(file: string, needTypeOnly = false): Array<{ specifier: string;
 }
 
 const forbidden: Record<string, readonly string[]> = {
-  '@helmx/protocol': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric'],
-  '@helmx/env-io': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/envfabric'],
-  '@helmx/envfabric': ['@helmx/kernel', '@helmx/hub', '@helmx/hub-http', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/cli', '@helmx/payload'],
-  '@helmx/kernel': ['@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
+  '@helmx/protocol': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric', '@helmx/platform'],
+  '@helmx/env-io': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/envfabric', '@helmx/platform'],
+  '@helmx/envfabric': ['@helmx/kernel', '@helmx/hub', '@helmx/hub-http', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/cli', '@helmx/payload', '@helmx/platform'],
+  '@helmx/platform': ['@helmx/kernel', '@helmx/hub', '@helmx/hub-http', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/envfabric'],
+  '@helmx/kernel': ['@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/platform'],
   '@helmx/hub-http': ['@helmx/plugins', '@helmx/hub', '@helmx/web', '@helmx/ui', '@helmx/plugin-client'],
   '@helmx/plugins': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/envfabric'],
   '@helmx/plugin-build': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/ui', '@helmx/plugin-client', '@helmx/node', '@helmx/envfabric'],
@@ -144,7 +145,7 @@ function hasPublicExport(manifest: PackageManifest, specifier: string): boolean 
 test('production packages maintain one-way dependencies and cross boundaries only via declared public exports', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const names = new Set(packages.map(({ manifest }) => manifest.name))
-  for (const name of ['@helmx/kernel', '@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric']) {
+  for (const name of ['@helmx/kernel', '@helmx/platform', '@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric']) {
     assert.ok(names.has(name), `missing standalone package ${name}`)
   }
   const violations: string[] = []

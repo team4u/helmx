@@ -35,6 +35,7 @@ import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import type { HelmxEventFrame } from '@helmx/protocol'
 import { isForcedKillExit, sanitizedHostEnv, registerClosableTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 
 const require = createRequire(import.meta.url)
@@ -49,6 +50,9 @@ const SEEDER_USE_DIST =
 const PI_AI_DIR = join(KERNEL_DIR, 'node_modules/@earendil-works/pi-ai')
 const KERNEL_RUNTIME_SRC = pathToFileURL(
   join(KERNEL_DIR, SEEDER_USE_DIST ? 'dist/index.js' : 'src/runtime/index.ts'),
+).href
+const PLATFORM_SRC = pathToFileURL(
+  join(KERNEL_DIR, '..', 'platform', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts'),
 ).href
 const PI_AI_MODELS_URL = pathToFileURL(join(PI_AI_DIR, 'dist/models.js')).href
 const PI_AI_FAUX_URL = pathToFileURL(join(PI_AI_DIR, 'dist/providers/faux.js')).href
@@ -216,6 +220,7 @@ test('runtime.close() during streaming preserves continuity: GenerationTask retu
 
   const { models: models1, faux: faux1 } = createFaux({ tokensPerSecond: 20, tokenSize: { min: 1, max: 1 } })
   const runtime1 = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',
@@ -293,6 +298,7 @@ test('runtime.close() during streaming preserves continuity: GenerationTask retu
   const { models: models2, faux: faux2 } = createFaux()
   faux2.setResponses([fauxAssistantMessage('graceful restart continuation complete')])
   const runtime2 = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',
@@ -320,6 +326,7 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
   // ---- 1) read hits runtime.close() during phase: 'execute' ----
   const { models: m1, faux: f1 } = createFaux()
   const r1 = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',
@@ -377,6 +384,7 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
     },
   ])
   const r2 = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',
@@ -426,6 +434,7 @@ test('replay: safe read-only tools read and read_artifact automatically replay t
     },
   ])
   const r3 = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir,
     cwd: dataDir,
     model: 'faux/faux-1',
@@ -458,6 +467,7 @@ test('real SIGKILL crash: read replays automatically and succeeds; bash never re
     readDir,
     `
 import { KernelRuntime } from ${JSON.stringify(KERNEL_RUNTIME_SRC)}
+import { createPlatform } from ${JSON.stringify(PLATFORM_SRC)}
 import { createModels } from ${JSON.stringify(PI_AI_MODELS_URL)}
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${JSON.stringify(PI_AI_FAUX_URL)}
 const dataDir = process.env.HELMX_DATA_DIR
@@ -465,7 +475,7 @@ const faux = fauxProvider()
 const models = createModels()
 models.setProvider(faux.provider)
 faux.setResponses([fauxAssistantMessage([fauxToolCall('read', { path: 'note.txt' }, { id: 'read-sigkill-1' })], { stopReason: 'toolUse' })])
-const runtime = await KernelRuntime.open({ dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
+const runtime = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
 const origEnvForTarget = runtime.envFabric.envForTarget.bind(runtime.envFabric)
 runtime.envFabric.envForTarget = (target) => {
   const baseEnv = origEnvForTarget(target)
@@ -494,6 +504,7 @@ await new Promise(() => {})
     },
   ])
   const readRecover = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: readDir,
     cwd: readDir,
     model: 'faux/faux-1',
@@ -525,6 +536,7 @@ await new Promise(() => {})
     bashDir,
     `
 import { KernelRuntime } from ${JSON.stringify(KERNEL_RUNTIME_SRC)}
+import { createPlatform } from ${JSON.stringify(PLATFORM_SRC)}
 import { createModels } from ${JSON.stringify(PI_AI_MODELS_URL)}
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${JSON.stringify(PI_AI_FAUX_URL)}
 const dataDir = process.env.HELMX_DATA_DIR
@@ -532,7 +544,7 @@ const faux = fauxProvider()
 const models = createModels()
 models.setProvider(faux.provider)
 faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'printf x >> run_count.txt; echo BASH_RUNNING; sleep 10' })], { stopReason: 'toolUse' })])
-const runtime = await KernelRuntime.open({ dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
+const runtime = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
 void runtime.conversations.submitInput(1, 'execute external command').catch(() => {})
 const deadline = Date.now() + 15000
 const { existsSync } = await import('node:fs')
@@ -557,6 +569,7 @@ await new Promise(() => {})
     },
   ])
   const bashRecover = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: bashDir,
     cwd: bashDir,
     model: 'faux/faux-1',

@@ -16,7 +16,7 @@ export const TEST_SUFFIXES = Object.freeze(['.test.ts', '.test.tsx']);
 
 /** @type {Readonly<{ unit: readonly string[], integration: readonly string[] }>} */
 export const SUITES = Object.freeze({
-  unit: Object.freeze(['protocol', 'env-io', 'test-kit', 'cli', 'web', 'ui', 'plugin-client']),
+  unit: Object.freeze(['protocol', 'env-io', 'platform', 'test-kit', 'cli', 'web', 'ui', 'plugin-client']),
   integration: Object.freeze([
     'plugin-build',
     'envfabric',

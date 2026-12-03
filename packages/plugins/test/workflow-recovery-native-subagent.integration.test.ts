@@ -16,11 +16,13 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import type { HelmxEventFrame } from '@helmx/protocol'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import {
   KERNEL_URL,
+  PLATFORM_URL,
   PI_AI_FAUX_URL,
   PLUGIN_BUILD_URL,
   WORKFLOW_URL,
@@ -53,6 +55,7 @@ test('T1-A: 原生后台单子代理（isolation:worktree + schema + gate）经 
   let k2: KernelRuntime | undefined
   try {
     k1 = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd: repoDir,
@@ -137,6 +140,7 @@ test('T1-A: 原生后台单子代理（isolation:worktree + schema + gate）经 
     ])
 
     k2 = await KernelRuntime.open({
+      platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd: repoDir,
@@ -228,6 +232,7 @@ test('T1-B: 原生后台单子代理经真实子进程 SIGKILL 强杀后重启�
     `import { setTimeout as delay } from 'node:timers/promises'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
+import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
 import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
 import { createWorkflowPlugin } from ${JSON.stringify(WORKFLOW_URL)}
 import { createWorktreePlugin } from ${JSON.stringify(WORKTREE_URL)}
@@ -236,7 +241,7 @@ const dataDir = process.env.HELMX_DATA_DIR
 const repoDir = process.env.HELMX_REPO_DIR
 const faux = fauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
 faux.setResponses([fauxAssistantMessage('这是一段极慢速流式回复用于在流式中途触发真实SIGKILL强杀现场验证后台子代理原位重挂恢复')])
-const kernel = await KernelRuntime.open({ buildProvider: createPluginBuildProvider(), dataDir, cwd: repoDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: repoDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
 await kernel.plugins.register(createWorkflowPlugin())
 await kernel.plugins.register(createWorktreePlugin())
 await kernel.start()
@@ -267,6 +272,7 @@ process.kill(process.pid, 'SIGKILL')
     fauxAssistantMessage('主会话收到汇报'),
   ])
   const k2 = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd: repoDir,

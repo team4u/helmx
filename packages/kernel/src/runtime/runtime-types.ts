@@ -3,18 +3,22 @@
  * `core-actions`). Extracting these interfaces into a leaf module eliminates type-only cycles against
  * `runtime.ts` without changing runtime behavior.
  */
-import type { MaybePromise, PluginSkillAsset, PluginSummary, ProcessTokenScope } from '@helmx/protocol'
-import type { EnvFabric } from '@helmx/envfabric'
-import type { NodeForwardService } from '@helmx/envfabric'
+import type {
+  CredentialStorePort,
+  MaybePromise,
+  PluginSkillAsset,
+  PluginSummary,
+  ProcessTokenScope,
+  ProfileCatalogPort,
+  SkillStorePort,
+  TemplateStorePort,
+} from '@helmx/protocol'
+import type { EnvFabric, NodeForwardService } from '@helmx/envfabric'
 import type { PluginHost } from '../plugins/index.js'
 import type {
   ArtifactService as SvcArtifactService,
-  CredentialService,
   KitSyncService,
-  ProfileService,
   SecretStash,
-  SkillService,
-  TemplateService,
 } from '../services/index.js'
 import type { AskService } from './asks.js'
 import type { ConversationService } from './conversation-service.js'
@@ -38,7 +42,8 @@ export interface RuntimeServicesHost {
   listPluginsSnapshot(): ReadonlyArray<PluginSummary>
 }
 
-/** Structural runtime surface required by `registerCoreActions` (`core-actions.ts`). */
+/** Structural runtime surface required by `registerCoreActions` (`core-actions.ts`): platform catalogs are
+ * reached through their ports only (never a concrete platform service class). */
 export interface CoreActionsRuntimeHost {
   readonly artifacts: Pick<SvcArtifactService, 'list'>
   readonly asks: AskService
@@ -47,11 +52,11 @@ export interface CoreActionsRuntimeHost {
   readonly nodeForward: NodeForwardService
   readonly nodes: NodeManager
   readonly ownership: RuntimeOwnershipManager
-  readonly profiles: ProfileService
-  readonly skills: SkillService
+  readonly profiles: ProfileCatalogPort
+  readonly skills: SkillStorePort
   readonly scopedSkills: ScopedSkillService
   readonly kitSync: KitSyncService
-  readonly templates: TemplateService
+  readonly templates: TemplateStorePort
   readonly stash: SecretStash
 }
 
@@ -59,10 +64,10 @@ export interface CoreActionsRuntimeHost {
 export interface RuntimeHostBackendSource {
   readonly isClosing: boolean
   readonly dataDir: string
-  readonly profiles: ProfileService
-  readonly skills: SkillService
+  readonly profiles: ProfileCatalogPort
+  readonly skills: SkillStorePort
   readonly scopedSkills: ScopedSkillService
-  readonly credentials: CredentialService
+  readonly credentials: CredentialStorePort
   readonly stash: SecretStash
   readonly envFabric: EnvFabric
   readonly nodes: NodeManager

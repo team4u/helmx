@@ -7,11 +7,14 @@
  *
  * `@helmx/protocol` keeps only serializable RPC shapes (`NodePathUsage`, etc.); actual filesystem
  * and procfs access, case-aware environment variable primitives, host shell probing, atomic
- * file writes, and the tolerant directory scanner (entries whose metadata cannot be read are
- * skipped) live here so the Hub host, the remote node daemon, and the plugin compiler share a
- * single implementation.
+ * file writes with contextual safe reads (`FileNotFoundError` / `FileParseError`) and path-keyed
+ * in-process / cross-process file locks, and the tolerant directory scanner (entries whose
+ * metadata cannot be read are skipped) live here so the Hub host, the remote node daemon, and
+ * the plugin compiler share a single implementation.
  */
 export * from './atomic-write.js'
+export * from './file-io.js'
+export * from './file-lock.js'
 export * from './path-usage.js'
 export * from './node-path-usage-io.js'
 export * from './process-env.js'

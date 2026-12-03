@@ -1,50 +1,20 @@
 /**
- * @helmx/kernel service layer unified exports: file assets, authentication, secrets, credentials, and artifacts.
- * Consumers (PluginHost / HTTP / CLI) must import from here instead of deep submodule paths.
+ * @helmx/kernel service layer unified exports: durable storage helpers, config, secrets, skills,
+ * skill kits, and conversation artifacts. Platform-owned catalogs (profiles, templates, model
+ * gateways, credentials) live in `@helmx/platform` and reach the kernel through
+ * `@helmx/protocol` platform ports.
  */
 export {
   resolveDataDir,
   ensureDataDir,
 } from './paths.js'
 
-export {
-  FileNotFoundError,
-  FileParseError,
-  atomicWriteFile,
-  atomicWriteFileSync,
-  atomicWriteJson,
-  type AtomicWriteOptions,
-  readTextFile,
-  readJsonFile,
-  readJsonFileOptional,
-  copyFilePrivate,
-  isPrivateMode,
-} from './atomic-file.js'
-
 export { ConfigService } from './config.js'
-
-export { withFileLock, withProcessFileLock } from './file-lock.js'
 
 export {
   SecretStash,
   REDACTED_MARKER,
 } from './secret-stash.js'
-
-export {
-  ProfileService,
-  DEFAULT_PROFILE_ID,
-  SYSTEM_DEFAULT,
-  validateProfileInput,
-  type Profile,
-} from './profile-service.js'
-
-export {
-  TemplateService,
-  validatePromptTemplate,
-  type PromptTemplate,
-  type TemplateSaveHooks,
-  type TemplateServiceEvents,
-} from './template-service.js'
 
 export {
   SkillService,
@@ -81,16 +51,6 @@ export {
   type ProcessTokenHandle,
   type VerifiedTokenAuth,
 } from './auth.js'
-
-export {
-  CredentialService,
-  credentialsPath,
-} from './credentials.js'
-
-export {
-  ProviderService,
-  type ProviderConfig,
-} from './providers.js'
 
 export {
   BINARY_MIME,

@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 
 test('concurrent native-spawn structured output subagents isolate validation and result slots per conversation', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'helmx-structured-concurrent-'))
@@ -26,7 +27,7 @@ test('concurrent native-spawn structured output subagents isolate validation and
     return fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { tag } })], { stopReason: 'toolUse' })
   }
   faux.setResponses(Array.from({ length: 8 }, () => response))
-  const kernel = await KernelRuntime.open({ dataDir: dir, cwd: dir, models, model: 'faux/faux-1' })
+  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, models, model: 'faux/faux-1' })
   try {
     const schema = (tag: string) => ({ type: 'object', properties: { tag: { const: tag } }, required: ['tag'], additionalProperties: false })
     const results = await Promise.all([

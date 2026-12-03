@@ -33,7 +33,7 @@ import {
   SecretStash,
   ensureDataDir,
 } from '../src/services/index.js'
-import { withProcessFileLock } from '../src/services/file-lock.js'
+import { withProcessFileLock } from '@helmx/env-io'
 import { createWriteTool, createEditTool } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { createEnvFabric, envWithFileMutationQueue, localWithFileMutationQueue, type EnvFabric } from '@helmx/envfabric'

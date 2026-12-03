@@ -17,6 +17,7 @@ import {
 import type { PluginDefinition, PluginKvHandle, PluginKvListOptions, PluginKvListResult } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime, type KernelRuntimeOptions, type PluginConfigStore, type PluginDocStore, type PluginKvRawEntry, type PluginKvStore } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   AGENT_BINDINGS_KV_NAMESPACE,
@@ -376,6 +377,7 @@ export async function openMinimalRuntime(
   const dataDir = options.dataDir ?? await makeTempDir(options.prefix ?? 'helmx-min-rt-')
   const faux = fauxProvider(options.fauxOptions)
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd: options.cwd ?? dataDir,

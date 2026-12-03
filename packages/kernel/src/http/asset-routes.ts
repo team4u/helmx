@@ -12,12 +12,8 @@ import {
   type SkillKitExportInput,
   type SkillKitRecordInput,
 } from '@helmx/protocol'
-import {
-  MAX_ARTIFACT_BYTES,
-  type ArtifactService,
-  type KitSyncService,
-  type SkillService,
-} from '../services/index.js'
+import { MAX_ARTIFACT_BYTES, type ArtifactService, type KitSyncService } from '../services/index.js'
+import type { SkillStorePort } from '@helmx/protocol'
 import type { ConversationService } from '../runtime/conversation-service.js'
 import { readSkillForOperation, type ScopedSkillService } from '../runtime/scoped-skills.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
@@ -29,8 +25,8 @@ import type { RouteContext } from './route-context.js'
 
 export interface AssetRoutesTarget {
   readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata' | 'writeUploaded'>
-  readonly skills: Pick<SkillService, 'list' | 'readFile'> &
-    Partial<Pick<SkillService, 'saveCustomSkill' | 'deleteCustomSkill'>>
+  readonly skills: Pick<SkillStorePort, 'list' | 'readFile'> &
+    Partial<Pick<SkillStorePort, 'saveCustomSkill' | 'deleteCustomSkill'>>
   readonly scopedSkills?: Pick<ScopedSkillService, 'listCatalog' | 'readScoped'>
   readonly kitSync?: Pick<KitSyncService, 'listStatus' | 'recordKit' | 'exportKit'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>

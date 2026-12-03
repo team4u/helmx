@@ -24,6 +24,7 @@
     "@helmx/env-io": "workspace:*",
     "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
+    "@helmx/platform": "workspace:*",
     "@helmx/plugin-build": "workspace:*",
     "@helmx/plugins": "workspace:*",
     "@helmx/protocol": "workspace:*"

@@ -21,7 +21,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
-import { withFileLock } from '@helmx/kernel'
+import { withFileLock } from '@helmx/env-io'
 import type { HelmxError } from '@helmx/protocol'
 import {
   DELETE_ASSET_INPUT_SCHEMA,

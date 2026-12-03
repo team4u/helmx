@@ -21,6 +21,7 @@ import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entri
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore, type ConvMeta } from '../src/runtime/store.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
 /** Returns the live state view for the target conversation from snapshot (`queuedInputs` truth source). */
@@ -318,6 +319,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     const held = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => { answer = resolve })
     faux.setResponses([async () => { entered(); return held }])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -375,6 +377,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     const held = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => { answer = resolve })
     faux.setResponses([async () => { entered(); return held }])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -438,6 +441,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     const { models, faux } = makeFauxModels()
     faux.setResponses([fauxAssistantMessage('single turn')])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -490,6 +494,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       },
     ])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -655,6 +660,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       },
     ])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -716,6 +722,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       },
     ])
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -769,6 +776,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     const step1Gate = new Promise<void>((resolve) => { releaseStep1 = resolve })
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -872,6 +880,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     })
 
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',

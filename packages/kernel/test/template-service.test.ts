@@ -1,6 +1,7 @@
 /**
- * Global prompt templates (`TemplateService`, `/api/templates*`, `core:templates.*`)
- * and extended `ProfileStarterPrompt` (`pinToEmpty`, `model`, `thinkingLevel`, 20-item cap) tests.
+ * Global prompt templates (`@helmx/platform` `TemplateService` behind `TemplateStorePort`, `/api/templates*`,
+ * `core:templates.*`) and extended `ProfileStarterPrompt` (`pinToEmpty`, `model`, `thinkingLevel`, 20-item cap)
+ * tests. HTTP routes and `core:*` actions both delegate to the platform `ProfileCatalogPort` / `TemplateStorePort`.
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -14,11 +15,8 @@ import {
 import { handleApi } from '../src/http/routes.js'
 import { assembleHelmxEvent } from '../src/runtime/event-validation.js'
 import { KernelRuntime } from '../src/runtime/index.js'
-import { ProfileService, TemplateService } from '../src/services/index.js'
-import {
-  createManagedGuardedProfile,
-  replaceManagedGuardedProfile,
-} from '../src/services/profile-service.js'
+import { createPlatform } from '@helmx/platform'
+import { ProfileService, TemplateService } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 async function apiCall(
@@ -192,11 +190,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
       ...(i === 0 ? { pinToEmpty: false, model: 'faux/faux-1', thinkingLevel: 'high', modelScope: 'session' as const } : {}),
     }))
 
-    const created = await createManagedGuardedProfile(
-      profiles,
-      { id: 'coder', name: 'Coder', starters: starters20 },
-      hooks,
-    )
+    const created = await profiles.createProfile({ id: 'coder', name: 'Coder', starters: starters20 }, hooks)
     assert.equal(created.starters?.length, PROFILE_STARTERS_MAX_ITEMS)
     assert.deepEqual(created.starters?.[0], {
       label: '模板 1',
@@ -213,59 +207,35 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     // 21 items rejected
     await assert.rejects(
       () =>
-        createManagedGuardedProfile(
-          profiles,
-          {
+        profiles.createProfile({
             id: 'too-many',
             starters: Array.from({ length: PROFILE_STARTERS_MAX_ITEMS + 1 }, (_, i) => ({
               label: `s${i}`,
               prompt: 'p',
             })),
-          },
-          hooks,
-        ),
+          }, hooks),
       new RegExp(`at most ${PROFILE_STARTERS_MAX_ITEMS}`),
     )
 
     // Invalid field types and disabled starter model rejected
     await assert.rejects(
       () =>
-        replaceManagedGuardedProfile(
-          profiles,
-          'coder',
-          { id: 'coder', starters: [{ label: 'x', prompt: 'y', pinToEmpty: 'no' as never }] },
-          hooks,
-        ),
+        profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', pinToEmpty: 'no' as never }] }, hooks),
       /pinToEmpty/,
     )
     await assert.rejects(
       () =>
-        replaceManagedGuardedProfile(
-          profiles,
-          'coder',
-          { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/disabled' }] },
-          hooks,
-        ),
+        profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/disabled' }] }, hooks),
       (err: unknown) => err instanceof HelmxError && err.code === 'model_disabled',
     )
     await assert.rejects(
       () =>
-        replaceManagedGuardedProfile(
-          profiles,
-          'coder',
-          { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/faux-1', modelScope: 'invalid' as never }] },
-          hooks,
-        ),
+        profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', model: 'faux/faux-1', modelScope: 'invalid' as never }] }, hooks),
       /modelScope is invalid/,
     )
     await assert.rejects(
       () =>
-        replaceManagedGuardedProfile(
-          profiles,
-          'coder',
-          { id: 'coder', starters: [{ label: 'x', prompt: 'y', modelScope: 'session' }] },
-          hooks,
-        ),
+        profiles.replaceProfile('coder', { id: 'coder', starters: [{ label: 'x', prompt: 'y', modelScope: 'session' }] }, hooks),
       /modelScope requires model or thinkingLevel/,
     )
   })
@@ -274,6 +244,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     const dir = await makeTempDir('helmx-templates-runtime-')
     const { models } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: join(dir, 'data'),
       cwd: dir,
       model: 'faux/faux-1',

@@ -12,8 +12,8 @@ import type {
   ConversationSummary,
   GuardedMutationExpectation,
 } from '@helmx/protocol'
-import { HelmxError, MODEL_TIER_PREFIX, isValidNodeId, NODE_ID_PATTERN } from '@helmx/protocol'
-import type { ArtifactService as SvcArtifactService, Profile } from '../services/index.js'
+import { HelmxError, MODEL_TIER_PREFIX, isValidNodeId, NODE_ID_PATTERN, type Profile } from '@helmx/protocol'
+import type { ArtifactService as SvcArtifactService } from '../services/index.js'
 import type { ConversationTracker } from './conversations.js'
 import type { EventHub } from './events.js'
 import type { ConversationOwnership } from './runtime-ownership.js'

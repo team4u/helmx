@@ -5,6 +5,7 @@
     { "path": "./packages/env-io" },
     { "path": "./packages/envfabric" },
     { "path": "./packages/node" },
+    { "path": "./packages/platform" },
     { "path": "./packages/plugin-build" },
     { "path": "./packages/kernel" },
     { "path": "./packages/hub-http" },

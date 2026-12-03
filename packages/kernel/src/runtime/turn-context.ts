@@ -12,8 +12,8 @@
  *      stripped turns leave zero phantom skill instructions).
  */
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { HelmxError, escapeXml, type ConversationSummary, type SkillSummary } from '@helmx/protocol'
-import { FileNotFoundError, type ProfileService } from '../services/index.js'
+import { HelmxError, escapeXml, type ConversationSummary, type ProfileStorePort, type SkillSummary } from '@helmx/protocol'
+import { FileNotFoundError } from '@helmx/env-io'
 import { computeAgentsMdSection } from './agents-md.js'
 import { nodeSkillsUnavailableSection } from './node-skills.js'
 import type { ScopedSkillService } from './scoped-skills.js'
@@ -72,7 +72,7 @@ export function projectManagedSections(
 }
 
 export interface TurnContextAssemblerDeps {
-  readonly profiles: Pick<ProfileService, 'get' | 'getSystem'>
+  readonly profiles: Pick<ProfileStorePort, 'get' | 'getSystem'>
   readonly scopedSkills: Pick<ScopedSkillService, 'listAvailableForConversation'>
   readonly executionEnv: (nodeId: string, cwd: string) => ExecutionEnv
   readonly isNodeOnline: (nodeId: string) => boolean

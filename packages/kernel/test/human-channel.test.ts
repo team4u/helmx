@@ -23,6 +23,7 @@ import { createHubHandler } from '../src/http/hub.js'
 import { doctorPluginDir } from '../src/plugins/plugin-doctor.js'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import {
   MemoryDocStore,
@@ -41,6 +42,7 @@ function isHelmxErr(code: string, status?: number) {
 async function openRuntime(dir: string) {
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

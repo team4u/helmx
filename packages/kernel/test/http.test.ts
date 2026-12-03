@@ -21,14 +21,10 @@ import { writeFile, mkdir, symlink, chmod, readFile, rm } from 'node:fs/promises
 import { gunzipSync } from 'node:zlib'
 import {
   AuthService,
-  CredentialService,
-  ProfileService,
-  ProviderService,
   SkillService,
   ArtifactService,
   InMemoryArtifactRepository,
   SecretStash,
-  FileNotFoundError,
 } from '../src/services/index.js'
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
@@ -37,6 +33,8 @@ import { startHub } from '@helmx/hub-http'
 import { createHubHandler } from '../src/http/index.js'
 import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { FileNotFoundError } from '@helmx/env-io'
+import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
 import { MemoryDocStore, cleanupDir, makeConversationSummary, makeTempDir } from './helpers.js'
 
 /** Initial conversation ID (SDK anchors #1 as default entry; normal conversation semantics, no special privileges). */

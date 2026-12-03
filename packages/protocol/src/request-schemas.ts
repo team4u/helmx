@@ -8,7 +8,7 @@
 import { Type, type Static } from 'typebox'
 import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
 import type { ProfileStarterPrompt, PromptTemplate, ProviderConfig } from './assets.js'
-import { PROMPT_MODEL_SCOPES, TEMPLATE_ID_PATTERN } from './assets.js'
+import { MODEL_REF_PATTERN, PROMPT_MODEL_SCOPES, TEMPLATE_ID_PATTERN } from './assets.js'
 import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
 import type {
@@ -40,7 +40,7 @@ export const REQUEST_SCHEMA_PATTERNS = Object.freeze({
   templateId: TEMPLATE_ID_PATTERN,
   nodeId: NODE_ID_REGEX,
   skillId: SKILL_ID_PATTERN,
-  modelRef: /^[^/\s]+\/[^\s]+$/,
+  modelRef: MODEL_REF_PATTERN,
   httpUrlPrefix: /^https?:\/\//,
   nonWhitespace: /\S/,
   host: /^[^\s\x00-\x1f\x7f]+$/,

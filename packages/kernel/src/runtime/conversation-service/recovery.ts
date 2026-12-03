@@ -9,8 +9,7 @@
 
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Storage } from '@earendil-works/pi-durable'
-import type { Profile } from '../../services/index.js'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type Profile } from '@helmx/protocol'
 import type { ConversationTracker } from '../conversations.js'
 import type { HelmxStore } from '../store.js'
 import { scanSdkConversations } from '../sdk-ids.js'

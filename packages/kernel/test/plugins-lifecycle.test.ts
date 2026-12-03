@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { SecretStash, AuthService } from '../src/services/index.js'
 import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
 import { KernelRuntime, createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, type PluginConfigStore, type PluginHostBackend } from '../src/plugins/index.js'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
@@ -814,6 +815,7 @@ test('rollbackIsolatedPlugin reports isolated enable + teardown failure via reda
   const runtimeDir = join(dataDir, 'rt-rollback-diag');
   const runtimeDiagnostics: KernelDiagnosticEvent[] = [];
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: runtimeDir,
     cwd: runtimeDir,
     model: 'faux/faux-1',

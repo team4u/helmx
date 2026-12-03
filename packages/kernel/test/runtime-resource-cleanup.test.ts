@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -36,6 +37,7 @@ after(async () => {
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',
@@ -308,6 +310,7 @@ describe('KernelRuntime bootstrap & open failure cleanup (B4)', { timeout: 60_00
 
       await assert.rejects(() =>
         KernelRuntime.open({
+          platform: createPlatform,
           dataDir: dir,
           cwd: dir,
           autoResume: false,
@@ -333,6 +336,7 @@ describe('KernelRuntime bootstrap & open failure cleanup (B4)', { timeout: 60_00
       await assert.rejects(
         () =>
           KernelRuntime.open({
+            platform: createPlatform,
             dataDir: dir,
             cwd: dir,
             model: 'faux/faux-1',

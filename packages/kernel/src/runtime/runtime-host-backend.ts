@@ -10,7 +10,7 @@
  */
 
 import { HelmxError, isValidProfileId, type MaybePromise } from '@helmx/protocol'
-import { FileNotFoundError, atomicWriteFile, withFileLock } from '../services/index.js'
+import { FileNotFoundError, atomicWriteFile, withFileLock } from '@helmx/env-io'
 import type { PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
 import type {
   PluginHostAgentBackend,

@@ -27,7 +27,8 @@ import {
   type PluginUiContribution,
   type Profile,
 } from '@helmx/protocol'
-import { PluginHost, ProfileService, type PluginHostBackend } from '@helmx/kernel'
+import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
+import { ProfileService } from '@helmx/platform'
 import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
 import {

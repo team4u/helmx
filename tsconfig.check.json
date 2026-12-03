@@ -44,6 +44,9 @@
       "@helmx/hub-http": [
         "packages/hub-http/src/index.ts"
       ],
+      "@helmx/platform": [
+        "packages/platform/src/index.ts"
+      ],
       "@helmx/plugins": [
         "packages/plugins/src/index.ts"
       ],
@@ -66,6 +69,8 @@
     "packages/test-kit/test/**/*.ts",
     "packages/plugin-build/src/**/*.ts",
     "packages/plugin-build/test/**/*.ts",
+    "packages/platform/src/**/*.ts",
+    "packages/platform/test/**/*.ts",
     "packages/kernel/src/**/*.ts",
     "packages/kernel/test/**/*.ts",
     "packages/hub-http/src/**/*.ts",

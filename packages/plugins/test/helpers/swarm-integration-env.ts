@@ -18,6 +18,7 @@ import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
 import { isForcedKillExit } from '@helmx/test-kit/node'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../../hub/src/app.js'
@@ -72,6 +73,7 @@ function resolveSeederModuleUrl(relDist: string, relSrc: string): string {
 
 export const PI_AI_FAUX_URL = import.meta.resolve('@earendil-works/pi-ai/providers/faux')
 export const KERNEL_URL = resolveSeederModuleUrl('packages/kernel/dist/index.js', 'packages/kernel/src/index.ts')
+export const PLATFORM_URL = resolveSeederModuleUrl('packages/platform/dist/index.js', 'packages/platform/src/index.ts')
 export const PLUGIN_BUILD_URL = SEEDER_USE_DIST
   ? pathToFileURL(join(REPO_ROOT, 'packages/plugin-build/dist/index.js')).href
   : import.meta.resolve('@helmx/plugin-build')
@@ -99,6 +101,7 @@ function tsxDirectArgs(): readonly string[] {
 export function buildSwarmSeederOpenSnippet(): string {
   return `
 import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
+import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
 import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
 import { createMentionsPlugin } from ${JSON.stringify(MENTIONS_PLUGIN_URL)}
 import { createWorkflowPlugin } from ${JSON.stringify(WORKFLOW_PLUGIN_URL)}
@@ -107,6 +110,7 @@ import { createSwarmPlugin } from ${JSON.stringify(SWARM_PLUGIN_URL)}
 
 async function openSwarmApp({ dataDir, cwd, model, providers }) {
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd,
@@ -246,6 +250,7 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
     return app
   }
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd,

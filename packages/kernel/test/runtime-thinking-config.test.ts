@@ -1,5 +1,6 @@
 /** Real SQLite + pi-durable + faux: mirror, inheritance/overrides, and SDK config must remain consistent. */
 import assert from 'node:assert/strict'
+import { createPlatform } from '@helmx/platform'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, it, type TestContext } from 'node:test'
@@ -25,6 +26,7 @@ after(() => {
 async function open(dir: string): Promise<Runtime> {
   const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
   return Object.assign(await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir, cwd: dir, models,
   }), { faux })
 }
@@ -418,7 +420,8 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   const { HelmxError } = await import('@helmx/protocol')
   const { ModelRegistry } = await import('../src/runtime/model-registry.js')
   const { createFileModelsStore } = await import('../src/runtime/models-store.js')
-  const { ConfigService, CredentialService, ProviderService, SecretStash } = await import('../src/services/index.js')
+  const { ConfigService, SecretStash } = await import('../src/services/index.js')
+  const { CredentialService, ProviderService } = await import('@helmx/platform')
 
   const dir = await makeTempDir('helmx-model-reg-fixes-')
   t.after(async () => { await cleanupDir(dir) }, { timeout: 60_000 })

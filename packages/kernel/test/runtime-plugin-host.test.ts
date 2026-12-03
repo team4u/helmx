@@ -9,6 +9,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
 
@@ -286,6 +287,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
       ],
     })
     const kernel = await KernelRuntime.open({
+      platform: createPlatform,
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',

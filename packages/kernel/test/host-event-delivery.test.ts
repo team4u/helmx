@@ -26,6 +26,7 @@ import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationEntry, HelmxEventFrame, MaybePromise } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { EventHub } from '../src/runtime/events.js'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
@@ -44,6 +45,7 @@ after(async () => {
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

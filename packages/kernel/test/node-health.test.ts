@@ -20,6 +20,7 @@ import { createBirpc } from 'birpc'
 import { HelmxError, type NodeHealthSnapshot, type NodeHeartbeatInput, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
 import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, type HubConnectionLocal } from '@helmx/envfabric'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import { ConfigService, SecretStash } from '../src/services/index.js'
 import { startHub } from '@helmx/hub-http'
@@ -196,6 +197,7 @@ async function openHubApp(dir: string): Promise<{
 }> {
   const { models } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

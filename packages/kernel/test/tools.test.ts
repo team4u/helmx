@@ -27,6 +27,7 @@ import {
 } from '@helmx/protocol'
 import { createLocalExecutionEnv } from '@helmx/envfabric'
 import { KernelRuntime } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import {
   ArtifactService,
   AuthService,
@@ -54,6 +55,7 @@ type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 async function openRuntime(dir: string) {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',

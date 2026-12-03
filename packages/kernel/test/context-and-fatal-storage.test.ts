@@ -24,6 +24,7 @@ import {
   createDiagnosticEmitter,
   type KernelDiagnosticEvent,
 } from '../src/runtime/index.js'
+import { createPlatform } from '@helmx/platform'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
@@ -58,6 +59,7 @@ async function openTestRuntime(
 ) {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    platform: createPlatform,
     dataDir: dir,
     cwd: dir,
     model: 'faux/faux-1',
@@ -323,7 +325,6 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     await assert.rejects(() => kernel.models.reloadModels(), isClosedErr)
     await assert.rejects(() => kernel.profiles.save({ id: 'closed-role', name: 'closed' }), isClosedErr)
     await assert.rejects(() => kernel.profiles.delete('closed-role'), isClosedErr)
-    await assert.rejects(() => kernel.profiles.updateSystem('assistant', 'sys'), isClosedErr)
     await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isClosedErr)
     await assert.rejects(() => kernel.artifacts.deleteConversation(1), isClosedErr)
   })
