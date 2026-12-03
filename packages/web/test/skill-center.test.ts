@@ -1509,7 +1509,7 @@ interface ScopeFetchStub {
   restore: () => void
 }
 
-/** 桩化全局 fetch：仅响应内核 /api/skills/scoped/catalog 与 /api/skills/:id 端点，其余 404（测试不应触达）。 */
+/** 桩化全局 fetch：仅响应内核 /api/skills/scoped/catalog、/api/skills/:id 与 builtin:skill-kits.status 动作端点，其余 404（测试不应触达）。 */
 function stubSkillActions(overrides: Partial<Pick<ScopeFetchStub, 'catalogResponse' | 'readResponse'>> = {}): ScopeFetchStub {
   const originalFetch = globalThis.fetch
   const calls: CapturedActionCall[] = []
@@ -1544,7 +1544,7 @@ function stubSkillActions(overrides: Partial<Pick<ScopeFetchStub, 'catalogRespon
         headers: { 'Content-Type': 'application/json' },
       })
     }
-    if (parsed.pathname === '/api/skills/kits') {
+    if (String(init?.method ?? 'GET') === 'POST' && parsed.pathname === '/api/actions/builtin%3Askill-kits/status') {
       return new Response(JSON.stringify({ kits: [] }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -1588,6 +1588,18 @@ const scopedHubSkill: SkillSummary = {
 function makeScopedStore(nodeId?: string): HelmxExternalStore {
   return makeTestStore({
     skills: [mockSkills[0]!],
+    plugins: [
+      {
+        id: 'builtin:skill-kits',
+        name: 'Skill Kits',
+        version: '0.1.0',
+        enabled: true,
+        status: 'active',
+        hooks: [],
+        actions: [],
+        tools: [],
+      },
+    ],
     primaryTarget: {
       kind: 'skills',
       ...(nodeId !== undefined ? { nodeId } : {}),

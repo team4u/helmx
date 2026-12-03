@@ -394,7 +394,83 @@ test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local fi
   assert.equal(hub.hits.length, hitsBeforeBad)
 })
 
-test('skills kits / kits-record / export-kit CLI: queries kits, records baselines, writes exported UTF-8 files atomically, and enforces client-side guards', { timeout: 60_000 }, async (t) => {
+/** Action manifests mirroring the real `builtin:skill-kits` actions (parity with the plugin is locked in hub tests). */
+function skillKitsManifests() {
+  return [
+    {
+      pluginId: 'builtin:skill-kits',
+      id: 'status',
+      description: 'Scan visible skills for helmx/kit.json companion kits',
+      visibility: 'public',
+      exposeToPrompt: false,
+      idempotent: true,
+      inputSchema: {
+        type: 'object',
+        properties: { nodeId: { type: 'string' }, cwd: { type: 'string' } },
+        additionalProperties: false,
+      },
+      outputSchema: { type: 'object', properties: { kits: { type: 'array' } }, required: ['kits'] },
+      cli: { command: ['skill-kits', 'status'], resultExtract: { path: ['kits'] } },
+    },
+    {
+      pluginId: 'builtin:skill-kits',
+      id: 'record',
+      description: 'Record synchronized companion kit baselines',
+      visibility: 'public',
+      exposeToPrompt: false,
+      idempotent: false,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          nodeId: { type: 'string' },
+          cwd: { type: 'string' },
+          remove: { type: 'boolean' },
+          profiles: { type: 'array', items: { type: 'string' } },
+          templates: { type: 'array', items: { type: 'string' } },
+          plugins: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+      cli: { command: ['skill-kits', 'record'], positional: [{ field: 'id', required: true }] },
+    },
+    {
+      pluginId: 'builtin:skill-kits',
+      id: 'export',
+      description: 'Sanitize local profiles, templates, and plugins into UTF-8 skill kit files',
+      visibility: 'public',
+      exposeToPrompt: false,
+      idempotent: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skillId: { type: 'string' },
+          profiles: { type: 'array', items: { type: 'string' } },
+          templates: { type: 'array', items: { type: 'string' } },
+          plugins: { type: 'array', items: { type: 'object' } },
+          includeReferencedSkills: { type: 'boolean' },
+          allowSuspectedSecrets: { type: 'boolean' },
+        },
+        required: ['skillId'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          files: { type: 'object', additionalProperties: { type: 'string' } },
+          totalBytes: { type: 'integer' },
+          warnings: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['files', 'totalBytes', 'warnings'],
+      },
+      cli: { command: ['skill-kits', 'export'], resultFiles: { field: 'files', outDirPositional: 'outDir', warningsField: 'warnings' } },
+    },
+  ]
+}
+
+test('skill-kits status / record / export dynamic commands (builtin:skill-kits): post to /api/actions, materialize export files locally, and guard boundaries', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-kits-')
   const workDir = useTempDir(t, 'helmx-cli-kits-out-')
   const exportedFiles: Record<string, string> = {
@@ -425,73 +501,75 @@ test('skills kits / kits-record / export-kit CLI: queries kits, records baseline
       },
     ],
   }
-
+  let unsafeExport = false
   const hub = await startMockHub(
     {
-      'GET /api/skills/kits': () => ({ body: kitsResponse }),
-      'GET /api/skills/kits?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: kitsResponse }),
-      'POST /api/skills/kits/team-kit/record': (body) => ({
-        body: { ok: true, skillId: 'team-kit', ...(body as Record<string, unknown>) },
+      'POST /api/actions/builtin%3Askill-kits/status': () => ({ body: kitsResponse }),
+      'POST /api/actions/builtin%3Askill-kits/record': (body) => ({
+        body: { ok: true, ...((body as { input: Record<string, unknown> }).input) },
       }),
-      'POST /api/skills/kits/export': () => ({
-        body: {
-          files: exportedFiles,
-          totalBytes: Object.values(exportedFiles).reduce((acc, v) => acc + Buffer.byteLength(v, 'utf8'), 0),
-          warnings: ['profile reviewer downgraded concrete model to modelHint'],
-        },
+      'POST /api/actions/builtin%3Askill-kits/export': () => ({
+        body: unsafeExport
+          ? { files: { '../escape.md': 'x' }, totalBytes: 1, warnings: [] }
+          : {
+              files: exportedFiles,
+              totalBytes: Object.values(exportedFiles).reduce((acc, v) => acc + Buffer.byteLength(v, 'utf8'), 0),
+              warnings: ['profile reviewer downgraded concrete model to modelHint'],
+            },
       }),
     },
-    { autoRegisterCleanup: t },
+    { defaultActions: skillKitsManifests(), autoRegisterCleanup: t },
   )
   const env = makeCliEnv(hub.url, dir)
 
-  // 1. skills kits (JSON & human & scoped)
-  const kitsJson = await runCliCaptured(['skills', 'kits', '--json'], env)
+  // 1. skill-kits status (JSON, node scope, --result-only table)
+  const kitsJson = await runCliCaptured(['skill-kits', 'status', '--json'], env)
   assert.equal(kitsJson.code, 0, kitsJson.err)
   assert.deepEqual(JSON.parse(kitsJson.out), kitsResponse)
+  assert.deepEqual(hub.hits.at(-1)?.body, { input: {} })
 
-  const kitsHuman = await runCliCaptured(['skills', 'kits', '--node', 'node-a', '--cwd', '/srv/work'], env)
-  assert.equal(kitsHuman.code, 0, kitsHuman.err)
-  assert.ok(kitsHuman.out.includes('team-kit v1.0.0 [agents]: outdated'), kitsHuman.out)
-  assert.ok(kitsHuman.out.includes('broken-kit [agents]: invalid_manifest (bad kit.json)'), kitsHuman.out)
+  const kitsScoped = await runCliCaptured(['skill-kits', 'status', '--node-id', 'node-a', '--cwd', '/srv/work', '--json'], env)
+  assert.equal(kitsScoped.code, 0, kitsScoped.err)
+  assert.deepEqual(hub.hits.at(-1)?.body, { input: { nodeId: 'node-a', cwd: '/srv/work' } })
 
-  // 2. skills kits-record (filters + --remove)
+  const kitsTable = await runCliCaptured(['skill-kits', 'status', '--result-only'], env)
+  assert.equal(kitsTable.code, 0, kitsTable.err)
+  assert.ok(kitsTable.out.includes('skillId'), kitsTable.out)
+  assert.ok(kitsTable.out.includes('team-kit'), kitsTable.out)
+  assert.ok(kitsTable.out.includes('broken-kit'), kitsTable.out)
+
+  // 2. skill-kits record (positional <id> + JSON array filters + --remove)
   const recRes = await runCliCaptured(
-    ['skills', 'kits-record', 'team-kit', '--profile', 'reviewer', '--template', 'triage', '--plugin', 'review-panel', '--json'],
+    ['skill-kits', 'record', 'team-kit', '--profiles', '["reviewer"]', '--templates', '["triage"]', '--plugins', '["review-panel"]', '--json'],
     env,
   )
   assert.equal(recRes.code, 0, recRes.err)
-  const recHit = hub.hits.find((h) => h.path === '/api/skills/kits/team-kit/record')!
-  assert.deepEqual(recHit.body, {
-    profiles: ['reviewer'],
-    templates: ['triage'],
-    plugins: ['review-panel'],
+  assert.deepEqual(hub.hits.at(-1)?.body, {
+    input: { id: 'team-kit', profiles: ['reviewer'], templates: ['triage'], plugins: ['review-panel'] },
   })
 
-  const removeRes = await runCliCaptured(['skills', 'kits-record', 'team-kit', '--remove', '--json'], env)
+  const removeRes = await runCliCaptured(['skill-kits', 'record', 'team-kit', '--remove', '--json'], env)
   assert.equal(removeRes.code, 0, removeRes.err)
-  assert.deepEqual(hub.hits.at(-1)?.body, { remove: true })
+  assert.deepEqual(hub.hits.at(-1)?.body, { input: { id: 'team-kit', remove: true } })
 
-  // 3. skills export-kit writes all UTF-8 files locally into <outDir>
+  const missingId = await runCliCaptured(['skill-kits', 'record', '--remove', '--json'], env)
+  assert.equal(missingId.code, 1)
+  assert.equal(parseCliError(missingId).code, 'missing_positional')
+
+  // 3. skill-kits export: <outDir> positional + JSON input flags; files are written atomically on the caller's machine
   const outDir = path.join(workDir, 'team-kit')
   const exportRes = await runCliCaptured(
     [
-      'skills',
-      'export-kit',
+      'skill-kits',
+      'export',
       'team-kit',
-      '--profile',
-      'reviewer',
-      '--template',
-      'triage',
-      '--plugin',
-      'panel-a:bundle',
-      '--plugin',
-      'panel-b:source',
-      '--plugin',
-      'panel-c:reference=npm:panel-c@^1.0.0',
-      '--plugin',
-      'panel-d',
-      '--with-skills',
+      '--skill-id',
+      'team-kit',
+      '--profiles',
+      '["reviewer"]',
+      '--plugins',
+      '[{"id":"panel-a","mode":"bundle"},{"id":"panel-c","mode":"reference","source":"npm:panel-c@^1.0.0"}]',
+      '--include-referenced-skills',
       '--allow-suspected-secrets',
       '--json',
     ],
@@ -499,49 +577,97 @@ test('skills kits / kits-record / export-kit CLI: queries kits, records baseline
     { cwd: workDir },
   )
   assert.equal(exportRes.code, 0, exportRes.err)
-  const exportHit = hub.hits.find((h) => h.path === '/api/skills/kits/export')!
-  assert.deepEqual(exportHit.body, {
-    skillId: 'team-kit',
-    profiles: ['reviewer'],
-    templates: ['triage'],
-    plugins: [
-      { id: 'panel-a', mode: 'bundle' },
-      { id: 'panel-b', mode: 'source' },
-      { id: 'panel-c', mode: 'reference', source: 'npm:panel-c@^1.0.0' },
-      { id: 'panel-d', mode: 'bundle' },
-    ],
-    includeReferencedSkills: true,
-    allowSuspectedSecrets: true,
+  assert.deepEqual(hub.hits.at(-1)?.body, {
+    input: {
+      skillId: 'team-kit',
+      profiles: ['reviewer'],
+      plugins: [
+        { id: 'panel-a', mode: 'bundle' },
+        { id: 'panel-c', mode: 'reference', source: 'npm:panel-c@^1.0.0' },
+      ],
+      includeReferencedSkills: true,
+      allowSuspectedSecrets: true,
+    },
   })
-  const exportOut = JSON.parse(exportRes.out) as { outDir: string; fileCount: number; warnings: string[] }
+  const exportOut = JSON.parse(exportRes.out) as { outDir: string; fileCount: number; files: string[]; warnings: string[] }
   assert.equal(exportOut.outDir, outDir)
   assert.equal(exportOut.fileCount, 4)
-  assert.equal(exportOut.warnings.length, 1)
+  assert.deepEqual(exportOut.warnings, ['profile reviewer downgraded concrete model to modelHint'])
   assert.equal(await fsp.readFile(path.join(outDir, 'helmx/profiles/reviewer/SYSTEM.md'), 'utf8'), '# Reviewer\n')
   assert.equal(await fsp.readFile(path.join(outDir, 'SKILL.md'), 'utf8'), exportedFiles['SKILL.md'])
 
-  // 4. Client-side validation rejects invalid --plugin modes & symlinked outDir before hitting Hub
-  const hitsBeforeBad = hub.hits.length
-  const badPlugin = await runCliCaptured(
-    ['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:zip', '--json'],
-    env,
-    { cwd: workDir },
-  )
-  assert.equal(badPlugin.code, 1)
-  assert.equal(parseCliError(badPlugin).code, 'invalid_flag_value')
+  const exportHuman = await runCliCaptured(['skill-kits', 'export', 'team-kit-2', '--skill-id', 'team-kit'], env, { cwd: workDir })
+  assert.equal(exportHuman.code, 0, exportHuman.err)
+  assert.ok(exportHuman.out.includes(`wrote 4 files to ${path.join(workDir, 'team-kit-2')}`), exportHuman.out)
+  assert.ok(exportHuman.out.includes('warning: profile reviewer downgraded concrete model to modelHint'), exportHuman.out)
 
-  const badSourceMode = await runCliCaptured(
-    ['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:source=npm:foo', '--json'],
-    env,
-    { cwd: workDir },
-  )
-  assert.equal(badSourceMode.code, 1)
-  assert.equal(parseCliError(badSourceMode).code, 'invalid_flag_value')
+  // 4. Client-side guards: missing --skill-id, missing <outDir>, symlinked <outDir>, filesystem root -> no Hub call
+  const actionPostCount = () => hub.hits.filter((h) => h.method === 'POST' && h.path.startsWith('/api/actions/')).length
+  const hitsBeforeActionPosts = actionPostCount()
+  const missingSkillId = await runCliCaptured(['skill-kits', 'export', 'bad-kit', '--json'], env, { cwd: workDir })
+  assert.equal(missingSkillId.code, 1)
+  assert.equal(parseCliError(missingSkillId).code, 'missing_required_flag')
+
+  const missingOutDir = await runCliCaptured(['skill-kits', 'export', '--skill-id', 'x', '--json'], env, { cwd: workDir })
+  assert.equal(missingOutDir.code, 1)
+  assert.equal(parseCliError(missingOutDir).code, 'missing_positional')
 
   const symlinkOut = path.join(workDir, 'sym-out')
   await fsp.symlink(outDir, symlinkOut)
-  const symRes = await runCliCaptured(['skills', 'export-kit', 'sym-out', '--json'], env, { cwd: workDir })
+  const symRes = await runCliCaptured(['skill-kits', 'export', 'sym-out', '--skill-id', 'x', '--json'], env, { cwd: workDir })
   assert.equal(symRes.code, 1)
   assert.equal(parseCliError(symRes).code, 'invalid_target_dir')
-  assert.equal(hub.hits.length, hitsBeforeBad)
+
+  const rootRes = await runCliCaptured(['skill-kits', 'export', '/', '--skill-id', 'x', '--json'], env, { cwd: workDir })
+  assert.equal(rootRes.code, 1)
+  assert.equal(parseCliError(rootRes).code, 'invalid_target_dir')
+  // Every dynamic invocation first fetches GET /api/actions; only action POSTs count as "contacted the Hub".
+  assert.equal(actionPostCount(), hitsBeforeActionPosts)
+
+  // 5. Unsafe Hub response (path traversal inside the file map) is rejected before anything is written
+  unsafeExport = true
+  const unsafeDir = path.join(workDir, 'unsafe-out')
+  const unsafeRes = await runCliCaptured(['skill-kits', 'export', 'unsafe-out', '--skill-id', 'x', '--json'], env, { cwd: workDir })
+  assert.equal(unsafeRes.code, 1)
+  assert.equal(parseCliError(unsafeRes).code, 'invalid_response')
+  await assert.rejects(() => fsp.access(path.join(unsafeDir, 'escape.md')))
+})
+
+test('skill-kits commands vanish with builtin:skill-kits: a Hub without the plugin exposes no such dynamic command', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-kits-off-')
+  const hub = await startMockHub({}, { autoRegisterCleanup: t })
+  const env = makeCliEnv(hub.url, dir)
+  for (const argv of [
+    ['skill-kits', 'status'],
+    ['skill-kits', 'record', 'team-kit'],
+    ['skill-kits', 'export', 'out', '--skill-id', 'x'],
+  ]) {
+    const res = await runCliCaptured([...argv, '--json'], env, { cwd: dir })
+    assert.equal(res.code, 1, `${argv.join(' ')} must not resolve without the plugin`)
+    assert.equal(hub.hits.some((h) => h.path.startsWith('/api/actions/')), false, 'no action request may be sent')
+  }
+})
+
+test('cli.resultFiles manifest boundary: rejects malformed / colliding specs and combination with resultExtract', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-kits-boundary-')
+  const base = skillKitsManifests()[2]!
+  const cases: Array<{ cli: Record<string, unknown>; match: RegExp }> = [
+    { cli: { ...base.cli, resultFiles: { field: 'files' } }, match: /must declare field and outDirPositional/ },
+    { cli: { ...base.cli, resultFiles: { field: 'files', outDirPositional: 'skillId' } }, match: /must not name an inputSchema property/ },
+    { cli: { ...base.cli, resultFiles: { field: 'files', outDirPositional: 'outDir', extra: 1 } }, match: /contains unknown key/ },
+    {
+      cli: { ...base.cli, resultExtract: { path: ['files'] } },
+      match: /cannot be combined with cli.resultExtract/,
+    },
+    { cli: { ...base.cli, resultFiles: { field: 'files', outDirPositional: '__proto__' } }, match: /safe non-empty string/ },
+  ]
+  for (const [index, tc] of cases.entries()) {
+    const hub = await startMockHub(
+      {},
+      { defaultActions: [{ ...base, id: `export${index}`, cli: tc.cli }], autoRegisterCleanup: t },
+    )
+    const res = await runCliCaptured(['skill-kits', 'export', 'out', '--skill-id', 'x', '--json'], makeCliEnv(hub.url, dir), { cwd: dir })
+    assert.equal(res.code, 1, `case ${index} must be rejected`)
+    assert.match(res.err, tc.match)
+  }
 })

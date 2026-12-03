@@ -13,7 +13,7 @@ export interface SkillCardProps {
   skill: SkillSummary
   selected?: boolean
   onSelect: () => void
-  /** Optional companion kit sync summary resolved from GET /api/skills/kits. */
+  /** Optional companion kit sync summary resolved from the builtin:skill-kits.status plugin action. */
   kitStatus?: SkillKitStatusSummary
 }
 

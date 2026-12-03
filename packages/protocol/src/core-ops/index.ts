@@ -29,6 +29,12 @@ export type {
   ProcessTokenScope,
 } from './types.js'
 export {
+  CORE_NODE_ID_SCHEMA,
+  CORE_SKILL_ID_SCHEMA,
+  cloneProtocolJsonSchema,
+  extendCoreObjectSchema,
+} from './types.js'
+export {
   NODE_CORE_OPERATIONS,
   type NodeCoreOperation,
   type NodeCoreOperationKey,

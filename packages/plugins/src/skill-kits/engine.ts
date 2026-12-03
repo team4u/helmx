@@ -1,11 +1,16 @@
 /**
- * KitSyncService: companion Skill Kit (`helmx/kit.json`) manifest parsing, baseline ledger
- * reconciliation (`<dataDir>/kits-state.json`), and sanitized three-mode export (`bundle` / `source` / `reference`)
- * with two-tier secret scanning (`SecretStash` hard block + heuristic suspected-secret gate).
+ * Companion Skill Kit engine (`builtin:skill-kits`): `helmx/kit.json` manifest parsing, baseline ledger
+ * reconciliation (`<dataDir>/kits-state.json`), and sanitized three-mode export (`bundle` / `source` /
+ * `reference`) with the two-tier secret gate (`SecretStash.containsSecret` hard block + heuristic suspected gate).
+ *
+ * Policy lives here; every kernel-owned fact (paths, skill directories, catalogs, plugin records, build /
+ * doctor ports, tiers, SecretStash probe, writability guard) arrives through `KitSyncEngineDeps`, which the
+ * plugin wires from `ctx.host`. File reads inside skill directories keep their own containment guards
+ * (symlink refusal, realpath containment, per-file size cap) because kit bundles are read from disk directly.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from 'node:fs'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import {
   GLOBAL_TEMPLATES_MAX_ITEMS,
@@ -25,10 +30,10 @@ import {
   isValidModelTierId,
   isValidProfileId,
   parseModelTierRef,
+  type HelmxHostKitSyncApi,
   type KitsStateFile,
+  type KitSyncScope,
   type ModelTierSpec,
-  type PluginBuildProvider,
-  type PluginDoctorReport,
   type PluginPackageRecord,
   type PluginSummary,
   type PortableProfileModelPreset,
@@ -38,7 +43,6 @@ import {
   type Profile,
   type ProfileStarterPrompt,
   type PromptTemplate,
-  type ScopedSkillCatalog,
   type SkillKitAssetStatus,
   type SkillKitExportInput,
   type SkillKitExportPluginInput,
@@ -61,57 +65,26 @@ import {
   type SyncedKitState,
   type SyncedKitTemplateRecord,
 } from '@helmx/protocol'
-import { FileNotFoundError, FileParseError, atomicWriteJson, readJsonFileOptional, withFileLock } from '@helmx/env-io'
 import { DEFAULT_PROFILE_ID, validateProfileInput, validatePromptTemplate } from '@helmx/protocol'
-import type { ProfileCatalogPort, TemplateStorePort } from '../platform-ports.js'
-import type { SecretStash } from './secret-stash.js'
-import { MAX_SKILL_FILE_BYTES, type SkillService } from './skill-service.js'
+import type { HelmxHostProfilesPort, HelmxHostSkillsPort } from '@helmx/protocol'
 
-/** Structural options for `PluginBuildProvider.buildPluginStandaloneBundle` (wired by `@helmx/plugin-build`). */
-export interface StandalonePluginBundleOptions {
-  readonly pluginDir: string
-  readonly outDir: string
-  readonly pluginId?: string
-  readonly emitGzip?: boolean
-}
+/** Upper bound for any single companion kit file read from a skill directory (mirrors the Hub SkillService per-file limit). */
+export const KIT_FILE_MAX_BYTES = 256 * 1024
 
-/** Structural result for `PluginBuildProvider.buildPluginStandaloneBundle`. */
-export interface StandalonePluginBundleResult {
-  readonly pluginId: string
-  readonly outDir: string
-  readonly files: readonly string[]
-  readonly totalBytes: number
-  readonly hasClient: boolean
-  readonly sizeWarning?: string
-}
-
-type StandaloneBundleCapableBuildProvider = PluginBuildProvider & {
-  readonly buildPluginStandaloneBundle?: (
-    options: StandalonePluginBundleOptions,
-  ) => Promise<StandalonePluginBundleResult>
-}
-
-export interface KitScopedSkillsPort {
-  listCatalog(input: { nodeId?: string; cwd?: string }): Promise<ScopedSkillCatalog>
-  readScoped(input: { skillId: string; path?: string; nodeId?: string; cwd?: string }): Promise<{ text: string }>
-}
-
-export interface KitSyncServiceDeps {
-  readonly dataDir: string
-  readonly externalSkillRoots?: readonly string[]
-  readonly skills: Pick<SkillService, 'list' | 'readFile'> & Partial<Pick<SkillService, 'get'>>
-  readonly scopedSkills?: KitScopedSkillsPort
-  readonly profiles: Pick<ProfileCatalogPort, 'list' | 'get' | 'getSystem'>
-  readonly templates: Pick<TemplateStorePort, 'list'>
-  readonly stash: Pick<SecretStash, 'containsSecret' | 'redact'>
+/**
+ * Kernel-owned facts and mechanisms the companion kit engine consumes (all reached through `ctx.host`).
+ * `kitSync` is the kernel's narrow coordinate port; the remaining members are existing host ports so the
+ * engine stays testable with plain stubs and never touches kernel internals.
+ */
+export interface KitSyncEngineDeps {
+  readonly kitSync: HelmxHostKitSyncApi
+  readonly profiles: Pick<HelmxHostProfilesPort, 'list' | 'get' | 'getSystem'>
+  /** Hub skill catalog used to bundle referenced custom skills on export. */
+  readonly skills: Pick<HelmxHostSkillsPort, 'list' | 'readFile'>
   readonly listPlugins: () => ReadonlyArray<PluginSummary>
-  readonly getManagedPluginRecord?: (pluginId: string) => PluginPackageRecord | undefined
-  readonly resolvePluginSourceDir?: (pluginId: string) => Promise<string | undefined>
-  readonly getRegisteredTiers?: () => Record<string, ModelTierSpec>
-  readonly isModelDisabled?: (providerId: string, modelId: string) => boolean
-  readonly getBuildProvider?: () => PluginBuildProvider | undefined
-  readonly doctorPluginDir?: (dir: string) => Promise<PluginDoctorReport>
-  readonly assertWritable?: () => void
+  readonly redact: (text: string) => string
+  readonly withFileLock: <T>(path: string, fn: () => Promise<T>) => Promise<T>
+  readonly atomicWriteFile: (path: string, content: string) => Promise<void>
   readonly now?: () => number
 }
 
@@ -276,7 +249,7 @@ function assertLocalDirInsideSkill(skillDir: string, relDir: string, skillId: st
     rootStat = lstatSync(skillDir)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new FileNotFoundError(skillDir)
+      throw new KitFileNotFoundError(skillDir)
     }
     throw err
   }
@@ -345,7 +318,7 @@ function readLocalFileInsideSkill(skillDir: string, relPath: string, skillId: st
     rootStat = lstatSync(skillDir)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new FileNotFoundError(join(skillDir, safeRel))
+      throw new KitFileNotFoundError(join(skillDir, safeRel))
     }
     throw err
   }
@@ -366,7 +339,7 @@ function readLocalFileInsideSkill(skillDir: string, relPath: string, skillId: st
       lastStat = lstatSync(current)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new FileNotFoundError(current)
+        throw new KitFileNotFoundError(current)
       }
       throw err
     }
@@ -396,21 +369,21 @@ function readLocalFileInsideSkill(skillDir: string, relPath: string, skillId: st
       { skillId, path: safeRel },
     )
   }
-  if (lastStat.size > MAX_SKILL_FILE_BYTES) {
+  if (lastStat.size > KIT_FILE_MAX_BYTES) {
     throw new HelmxError(
       'skill_file_too_large',
-      `companion kit file '${skillId}/${safeRel}' exceeds ${MAX_SKILL_FILE_BYTES} bytes`,
+      `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`,
       413,
-      { skillId, path: safeRel, size: lastStat.size, maxBytes: MAX_SKILL_FILE_BYTES },
+      { skillId, path: safeRel, size: lastStat.size, maxBytes: KIT_FILE_MAX_BYTES },
     )
   }
   const buf = readFileSync(current)
-  if (buf.byteLength > MAX_SKILL_FILE_BYTES) {
+  if (buf.byteLength > KIT_FILE_MAX_BYTES) {
     throw new HelmxError(
       'skill_file_too_large',
-      `companion kit file '${skillId}/${safeRel}' exceeds ${MAX_SKILL_FILE_BYTES} bytes`,
+      `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`,
       413,
-      { skillId, path: safeRel, size: buf.byteLength, maxBytes: MAX_SKILL_FILE_BYTES },
+      { skillId, path: safeRel, size: buf.byteLength, maxBytes: KIT_FILE_MAX_BYTES },
     )
   }
   return buf.toString('utf8')
@@ -565,6 +538,21 @@ function collectExportablePluginFiles(
 
 function corruptState(detail: string): never {
   throw new HelmxError('config_corrupt', `kits-state.json is corrupt: ${detail}`, 500)
+}
+
+/** Missing local kit file (ENOENT); readers translate it into `kit_manifest_invalid` like the HTTP layer maps it to 404. */
+class KitFileNotFoundError extends Error {
+  constructor(path: string) {
+    super(`file not found: ${path}`)
+    this.name = 'FileNotFoundError'
+  }
+}
+
+function isNotFound(err: unknown): boolean {
+  return (
+    err instanceof KitFileNotFoundError ||
+    (err instanceof HelmxError && err.code === 'not_found')
+  )
 }
 
 function parseKitsStateFile(raw: unknown): KitsStateFile {
@@ -1199,60 +1187,54 @@ function buildStarterSkillMd(
 }
 
 // ---------------------------------------------------------------------------
-// KitSyncService
+// KitSyncEngine
 // ---------------------------------------------------------------------------
 
-export class KitSyncService {
-  private readonly statePath: string
+/**
+ * Companion Skill Kit policy: manifest parsing, `<dataDir>/kits-state.json` baseline ledger (file lock +
+ * atomic JSON write through the host), five-state reconciliation, and sanitized three-mode export with the
+ * two-tier secret gate. Every kernel-owned fact comes in through `KitSyncEngineDeps`; no fallback.
+ */
+export class KitSyncEngine {
+  constructor(private readonly deps: KitSyncEngineDeps) {}
 
-  constructor(private readonly deps: KitSyncServiceDeps) {
-    this.statePath = join(deps.dataDir, 'kits-state.json')
+  /** Ledger path resolved per call so lifecycle guards and late host wiring stay effective. */
+  private get statePath(): string {
+    return this.deps.kitSync.getKitsStatePath()
+  }
+
+  /** Read the raw ledger JSON; a missing file yields the empty ledger, any other failure is explicit. */
+  private async readStateJson(path: string): Promise<unknown> {
+    let text: string
+    try {
+      text = await readFile(path, 'utf8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw err
+    }
+    try {
+      return JSON.parse(text)
+    } catch (err) {
+      corruptState(`failed to parse JSON in ${path}: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   private async readStateUnlocked(): Promise<KitsStateFile> {
-    let raw: unknown
-    try {
-      raw = await readJsonFileOptional(this.statePath)
-    } catch (err) {
-      if (err instanceof FileParseError) {
-        corruptState(err.message)
-      }
-      throw err
-    }
-    return parseKitsStateFile(raw)
+    return parseKitsStateFile(await this.readStateJson(this.statePath))
   }
 
+  /** Current baseline ledger under the ledger file lock (callers must not hold the same lock). */
   async readState(): Promise<KitsStateFile> {
-    return withFileLock(this.statePath, () => this.readStateUnlocked())
+    return this.deps.withFileLock(this.statePath, () => this.readStateUnlocked())
   }
 
-  private resolveLocalSkillDir(
-    skill: SkillSummary,
-    scope: { nodeId?: string; cwd?: string },
-  ): string | undefined {
-    if (skill.source === undefined || skill.source === 'data') {
-      return join(this.deps.dataDir, 'skills', skill.id)
-    }
-    if (skill.source === 'agents') {
-      for (const root of this.deps.externalSkillRoots ?? []) {
-        const candidate = join(root, skill.id)
-        try {
-          lstatSync(candidate)
-          return candidate
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
-          throw err
-        }
-      }
-      return undefined
-    }
-    if (skill.source === 'node') {
-      if ((scope.nodeId ?? 'local') === 'local' && scope.cwd !== undefined && scope.cwd !== '') {
-        return join(scope.cwd, '.helmx', 'skills', skill.id)
-      }
-      return undefined
-    }
-    return undefined
+  /** Atomic ledger write with the exact `kits-state.json` byte format (2-space JSON + trailing newline, 0600). */
+  private async writeState(stateFile: KitsStateFile): Promise<void> {
+    await this.deps.atomicWriteFile(this.statePath, `${JSON.stringify(stateFile, null, 2)}\n`)
+  }
+
+  private resolveLocalSkillDir(skill: SkillSummary, scope: KitSyncScope): string | undefined {
+    return this.deps.kitSync.resolveLocalSkillDir(skill, scope)
   }
 
   /** Detect whether a discovered skill contains `helmx/kit.json` (or a symlink attempting to spoof `helmx` / `helmx/kit.json`). */
@@ -1271,34 +1253,22 @@ export class KitSyncService {
     }
   }
 
-  private async discoverSkills(scope: { nodeId?: string; cwd?: string }): Promise<SkillSummary[]> {
+  /** Visible skills for the scope (Hub catalog, or the merged node / workspace catalog; the port reports 501 when unwired). */
+  private async discoverSkills(scope: KitSyncScope): Promise<SkillSummary[]> {
     if (scope.cwd !== undefined && scope.nodeId === undefined) {
       throw new HelmxError('validation_error', 'cwd requires an explicit nodeId', 400, { cwd: scope.cwd })
     }
-    if (scope.nodeId !== undefined) {
-      if (this.deps.scopedSkills === undefined) {
-        throw new HelmxError('unsupported', 'scoped skill catalog service is not available', 501)
-      }
-      const catalog = await this.deps.scopedSkills.listCatalog({
-        nodeId: scope.nodeId,
-        ...(scope.cwd !== undefined ? { cwd: scope.cwd } : {}),
-      })
-      return catalog.skills
-    }
-    return this.deps.skills.list()
+    return this.deps.kitSync.listSkills(scope)
   }
 
-  private async loadKitBundle(
-    skill: SkillSummary,
-    scope: { nodeId?: string; cwd?: string },
-  ): Promise<LoadedKitBundle> {
+  private async loadKitBundle(skill: SkillSummary, scope: KitSyncScope): Promise<LoadedKitBundle> {
     const localSkillDir = this.resolveLocalSkillDir(skill, scope)
     const readFile = async (relPath: string): Promise<string> => {
       if (localSkillDir !== undefined) {
         try {
           return readLocalFileInsideSkill(localSkillDir, relPath, skill.id)
         } catch (err) {
-          if (err instanceof FileNotFoundError) {
+          if (isNotFound(err)) {
             throw new HelmxError(
               'kit_manifest_invalid',
               `companion kit file '${relPath}' not found in skill '${skill.id}'`,
@@ -1309,27 +1279,13 @@ export class KitSyncService {
           throw err
         }
       }
-      if (this.deps.scopedSkills === undefined || scope.nodeId === undefined) {
+      if (scope.nodeId === undefined) {
         throw new HelmxError('unsupported', 'scoped skill reader is not available for remote kit', 501)
       }
       try {
-        const res = await this.deps.scopedSkills.readScoped({
-          skillId: skill.id,
-          path: relPath,
-          nodeId: scope.nodeId,
-          ...(scope.cwd !== undefined ? { cwd: scope.cwd } : {}),
-        })
-        return res.text
+        return await this.deps.kitSync.readRemoteSkillFile(skill.id, relPath, scope)
       } catch (err) {
-        if (err instanceof HelmxError && err.code === 'not_found') {
-          throw new HelmxError(
-            'kit_manifest_invalid',
-            `companion kit file '${relPath}' not found in skill '${skill.id}'`,
-            400,
-            { skillId: skill.id, path: relPath },
-          )
-        }
-        if (err instanceof FileNotFoundError) {
+        if (isNotFound(err)) {
           throw new HelmxError(
             'kit_manifest_invalid',
             `companion kit file '${relPath}' not found in skill '${skill.id}'`,
@@ -1407,19 +1363,17 @@ export class KitSyncService {
     if (tierId === undefined) return undefined
     const spec = tiers[tierId]
     if (spec === undefined) return tierId
-    if (this.deps.isModelDisabled !== undefined) {
-      const slash = spec.model.indexOf('/')
-      if (slash > 0 && slash < spec.model.length - 1) {
-        if (this.deps.isModelDisabled(spec.model.slice(0, slash), spec.model.slice(slash + 1))) {
-          return tierId
-        }
+    const slash = spec.model.indexOf('/')
+    if (slash > 0 && slash < spec.model.length - 1) {
+      if (this.deps.kitSync.isModelDisabled(spec.model.slice(0, slash), spec.model.slice(slash + 1))) {
+        return tierId
       }
     }
     return undefined
   }
 
   /** Scan visible skills containing `helmx/kit.json` and return deterministic reconciliation diffs. */
-  async listStatus(scope: { nodeId?: string; cwd?: string } = {}): Promise<SkillKitsStatusResponse> {
+  async listStatus(scope: KitSyncScope = {}): Promise<SkillKitsStatusResponse> {
     const visibleSkills = await this.discoverSkills(scope)
     const stateFile = await this.readState()
 
@@ -1436,10 +1390,10 @@ export class KitSyncService {
 
     const localProfiles = await this.deps.profiles.list()
     const localProfileById = new Map(localProfiles.map((p) => [p.id, p]))
-    const localTemplates = await this.deps.templates.list()
+    const localTemplates = await this.deps.kitSync.listTemplates()
     const localTemplateById = new Map(localTemplates.map((t) => [t.id, t]))
     const installedPluginsById = new Map(this.deps.listPlugins().map((p) => [p.id, p]))
-    const registeredTiers = this.deps.getRegisteredTiers?.() ?? {}
+    const registeredTiers = this.deps.kitSync.getRegisteredTiers()
 
     const kits: SkillKitStatusSummary[] = []
 
@@ -1451,7 +1405,7 @@ export class KitSyncService {
       try {
         bundle = await this.loadKitBundle(skill, scope)
       } catch (err) {
-        const message = this.deps.stash.redact(err instanceof Error ? err.message : String(err))
+        const message = this.deps.redact(err instanceof Error ? err.message : String(err))
         kits.push({
           skillId: skill.id,
           ...(skill.source !== undefined ? { source: skill.source } : {}),
@@ -1496,7 +1450,7 @@ export class KitSyncService {
           try {
             localSystem = await this.deps.profiles.getSystem(localProfile.id)
           } catch (err) {
-            if (!(err instanceof FileNotFoundError)) throw err
+            if (!isNotFound(err)) throw err
           }
           localSnapshot = toPortableProfileSnapshot(localProfile, localSystem)
           localDigest = computeKitDigest(localSnapshot)
@@ -1649,7 +1603,7 @@ export class KitSyncService {
         }
 
         const installed = installedPluginsById.get(upstream.id)
-        const managedRecord = this.deps.getManagedPluginRecord?.(upstream.id)
+        const managedRecord = this.deps.kitSync.getManagedPluginRecord(upstream.id)
         const prevPlugin = prevKitState?.plugins[upstream.id]
 
         let status: SkillKitPluginStatus
@@ -1728,7 +1682,7 @@ export class KitSyncService {
 
   /** Verify disk state and advance (or remove) baseline records for a companion kit in `kits-state.json`. */
   async recordKit(input: SkillKitRecordInput): Promise<SkillKitRecordResult> {
-    this.deps.assertWritable?.()
+    this.deps.kitSync.assertWritable()
     try {
       assertSkillId(input.id)
     } catch (err) {
@@ -1741,11 +1695,11 @@ export class KitSyncService {
     }
 
     if (input.remove === true) {
-      await withFileLock(this.statePath, async () => {
+      await this.deps.withFileLock(this.statePath, async () => {
         const stateFile = await this.readStateUnlocked()
         if (Object.hasOwn(stateFile.kits, input.id)) {
           delete stateFile.kits[input.id]
-          await atomicWriteJson(this.statePath, stateFile)
+          await this.writeState(stateFile)
         }
       })
       return { ok: true, skillId: input.id, removed: true }
@@ -1809,7 +1763,7 @@ export class KitSyncService {
 
     const localProfiles = await this.deps.profiles.list()
     const localProfileById = new Map(localProfiles.map((p) => [p.id, p]))
-    const localTemplates = await this.deps.templates.list()
+    const localTemplates = await this.deps.kitSync.listTemplates()
     const localTemplateById = new Map(localTemplates.map((t) => [t.id, t]))
     const installedPluginsById = new Map(this.deps.listPlugins().map((p) => [p.id, p]))
 
@@ -1817,7 +1771,7 @@ export class KitSyncService {
     const explicitTemplates = input.templates !== undefined ? new Set(input.templates) : undefined
     const explicitPlugins = input.plugins !== undefined ? new Set(input.plugins) : undefined
 
-    const nextState = await withFileLock(this.statePath, async () => {
+    const nextState = await this.deps.withFileLock(this.statePath, async () => {
       const stateFile = await this.readStateUnlocked()
       const prevKit = stateFile.kits[input.id]
 
@@ -1975,7 +1929,7 @@ export class KitSyncService {
         plugins: nextPlugins,
       }
       stateFile.kits[input.id] = updated
-      await atomicWriteJson(this.statePath, stateFile)
+      await this.writeState(stateFile)
       return updated
     })
 
@@ -2032,7 +1986,7 @@ export class KitSyncService {
       try {
         system = await this.deps.profiles.getSystem(profileId)
       } catch (err) {
-        if (!(err instanceof FileNotFoundError)) throw err
+        if (!isNotFound(err)) throw err
       }
 
       const exportedProfile: Record<string, unknown> = { id: profile.id }
@@ -2099,7 +2053,7 @@ export class KitSyncService {
     // ---- Export Global Prompt Templates (L1 + L1.5 sanitized) ----
     let manifestTemplatesPath: string | undefined
     if (templateIds.length > 0) {
-      const allTemplates = await this.deps.templates.list()
+      const allTemplates = await this.deps.kitSync.listTemplates()
       const templateById = new Map(allTemplates.map((t) => [t.id, t]))
       const exportedTemplates: Array<Record<string, unknown>> = []
       for (const templateId of templateIds) {
@@ -2165,7 +2119,7 @@ export class KitSyncService {
     try {
       for (const pluginInput of pluginInputs) {
         const pluginId = pluginInput.id
-        const managedRecord = this.deps.getManagedPluginRecord?.(pluginId)
+        const managedRecord = this.deps.kitSync.getManagedPluginRecord(pluginId)
         const installedSummary = installedPluginsById.get(pluginId)
 
         if (pluginInput.mode === 'reference') {
@@ -2211,39 +2165,37 @@ export class KitSyncService {
         }
 
         // mode === 'bundle'
-        const buildProvider = this.deps.getBuildProvider?.() as StandaloneBundleCapableBuildProvider | undefined
-        if (typeof buildProvider?.buildPluginStandaloneBundle !== 'function') {
-          throw new HelmxError(
-            'unsupported_plugin_bundle',
-            `Current kernel buildProvider does not implement buildPluginStandaloneBundle (cannot export plugin '${pluginId}' in bundle mode)`,
-            501,
-            { pluginId },
-          )
-        }
-
-        const stagingRoot = join(this.deps.dataDir, '.staging', `kit-export-${randomUUID()}`)
+        const stagingRoot = join(this.deps.kitSync.getStagingRoot(), `kit-export-${randomUUID()}`)
         stagingRootsToClean.push(stagingRoot)
         const stagingPluginDir = join(stagingRoot, pluginId)
         await mkdir(stagingRoot, { recursive: true })
 
-        const bundleResult = await buildProvider.buildPluginStandaloneBundle({
+        const bundleResult = await this.deps.kitSync.buildPluginStandaloneBundle({
           pluginDir: sourceDir,
           outDir: stagingPluginDir,
           pluginId,
           emitGzip: false,
         })
+        if (bundleResult === undefined) {
+          throw new HelmxError(
+            'unsupported_plugin_bundle',
+            `Current host build provider does not implement buildPluginStandaloneBundle (cannot export plugin '${pluginId}' in bundle mode)`,
+            501,
+            { pluginId },
+          )
+        }
 
-        if (this.deps.doctorPluginDir !== undefined) {
-          const report = await this.deps.doctorPluginDir(stagingPluginDir)
-          if (!report.ok) {
-            const first = report.checks.find((c) => c.error !== undefined)
-            throw new HelmxError(
-              'plugin_bundle_doctor_failed',
-              `Standalone bundle 4-stage doctor failed for plugin '${pluginId}' (${first ? `${first.label}: ${first.error!.message}` : 'check failed'})`,
-              422,
-              { pluginId, report },
-            )
-          }
+        // Doctor verification runs only when the host wired a plugin management port (absent -> skipped, as before).
+        const doctorReport = await this.deps.kitSync.doctorPluginDir(stagingPluginDir)
+        if (doctorReport !== undefined && !doctorReport.ok) {
+          const first = doctorReport.checks.find((c) => c.error !== undefined)
+          const reason = first?.error === undefined ? 'check failed' : `${first.label}: ${first.error.message}`
+          throw new HelmxError(
+            'plugin_bundle_doctor_failed',
+            `Standalone bundle 4-stage doctor failed for plugin '${pluginId}' (${reason})`,
+            422,
+            { pluginId, report: doctorReport },
+          )
         }
 
         if (bundleResult.sizeWarning !== undefined && bundleResult.sizeWarning.trim() !== '') {
@@ -2302,8 +2254,8 @@ export class KitSyncService {
     // ---- Tier 1 Secret Gate: registered SecretStash secrets (non-bypassable hard red line) ----
     const secretHitPaths: string[] = []
     for (const key of sortedKeys) {
-      if (this.deps.stash.containsSecret(key) || this.deps.stash.containsSecret(sortedFiles[key]!)) {
-        secretHitPaths.push(this.deps.stash.redact(key))
+      if (this.deps.kitSync.containsSecret(key) || this.deps.kitSync.containsSecret(sortedFiles[key]!)) {
+        secretHitPaths.push(this.deps.redact(key))
       }
     }
     if (secretHitPaths.length > 0) {
@@ -2318,7 +2270,7 @@ export class KitSyncService {
     // ---- Tier 2 Secret Gate: heuristic high-risk patterns (bypassable only with allowSuspectedSecrets: true) ----
     const suspected = scanSuspectedSecrets(sortedFiles).map((finding) => ({
       ...finding,
-      path: this.deps.stash.redact(finding.path),
+      path: this.deps.redact(finding.path),
     }))
     if (suspected.length > 0) {
       if (input.allowSuspectedSecrets !== true) {
@@ -2353,10 +2305,9 @@ export class KitSyncService {
         // Fall through to resolver lookup.
       }
     }
-    if (this.deps.resolvePluginSourceDir !== undefined) {
-      return this.deps.resolvePluginSourceDir(pluginId)
-    }
-    const fallback = join(this.deps.dataDir, 'installed-plugins', pluginId)
+    const resolved = await this.deps.kitSync.resolvePluginSourceDir(pluginId)
+    if (resolved !== undefined) return resolved
+    const fallback = join(this.deps.kitSync.getInstalledPluginsDir(), pluginId)
     try {
       if (lstatSync(fallback).isDirectory()) return fallback
     } catch {

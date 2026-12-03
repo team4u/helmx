@@ -702,13 +702,6 @@ export const assetsApi = {
   },
 
   listSkills: (opts?: { signal?: AbortSignal }) => apiRequest<SkillSummary[]>('GET', '/api/skills', undefined, opts?.signal),
-  listSkillKits: (scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }) => {
-    const params = new URLSearchParams()
-    if (scope?.nodeId !== undefined && scope.nodeId !== '') params.set('nodeId', scope.nodeId)
-    if (scope?.cwd !== undefined && scope.cwd !== '') params.set('cwd', scope.cwd)
-    const qs = params.toString()
-    return apiRequest<unknown>('GET', `/api/skills/kits${qs ? `?${qs}` : ''}`, undefined, opts?.signal)
-  },
   getScopedSkillCatalog: (scope: { nodeId: string; cwd?: string }, opts?: { signal?: AbortSignal }) => {
     const params = new URLSearchParams({ nodeId: scope.nodeId })
     if (scope.cwd !== undefined && scope.cwd !== '') params.set('cwd', scope.cwd)
@@ -795,6 +788,7 @@ export const pluginsApi = {
     actionId: string,
     input: unknown,
     conversationId?: number,
+    opts?: { signal?: AbortSignal },
   ) =>
     apiRequest<T>(
       'POST',
@@ -803,6 +797,7 @@ export const pluginsApi = {
         input: input ?? {},
         ...(conversationId !== undefined ? { conversationId } : {}),
       },
+      opts?.signal,
     ),
 }
 

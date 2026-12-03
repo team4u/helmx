@@ -141,6 +141,12 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'assertSafeKitRelativePath',
     'assertRemotePluginSource',
     'isValidRemotePluginSource',
+    'SKILL_KITS_PLUGIN_ID',
+    'SKILL_KITS_SKILL_ID',
+    'SKILL_KITS_ACTION_STATUS',
+    'SKILL_KITS_ACTION_RECORD',
+    'SKILL_KITS_ACTION_EXPORT',
+    'SKILL_KITS_CLI_COMMANDS',
   ] as const
 
   /** Server-only contract validators and TypeBox UI/request schemas that must NOT bloat `@helmx/protocol/browser`. */
@@ -148,6 +154,10 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'UI_SPEC_PATTERNS',
     'UI_SPEC_SCHEMAS',
     'REQUEST_SCHEMA_PATTERNS',
+    'CORE_NODE_ID_SCHEMA',
+    'CORE_SKILL_ID_SCHEMA',
+    'cloneProtocolJsonSchema',
+    'extendCoreObjectSchema',
     'REQUEST_SCHEMAS',
     'CONVERSATION_DTO_SCHEMAS',
     'assertBoundedPresentationMeta',
@@ -448,7 +458,8 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
   } = rootExports
 
   assert.equal(PLUGIN_CORE_OPERATIONS.length, 14)
-  assert.equal(SKILL_CORE_OPERATIONS.length, 8)
+  // Companion kit sync / export is `builtin:skill-kits` plugin policy, never a core operation.
+  assert.equal(SKILL_CORE_OPERATIONS.length, 5)
   assert.ok(CORE_OPERATIONS.length >= PLUGIN_CORE_OPERATIONS.length + SKILL_CORE_OPERATIONS.length)
 
   const seenKeys = new Set<string>()
@@ -493,11 +504,18 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
     assert.equal(op.action.scope, undefined)
     assert.equal(op.http.processAuth, undefined)
   }
-  for (const key of ['skills.save', 'skills.delete', 'skills.kits_status', 'skills.kits_record', 'skills.kits_export'] as const) {
+  for (const key of ['skills.save', 'skills.delete'] as const) {
     const op = skillOps.find((item) => item.key === key)
     assert.ok(op && op.action !== false, `missing skill operation: ${key}`)
     assert.equal(op.action.scope, undefined)
     assert.equal(op.http.processAuth, undefined)
+  }
+  for (const retired of ['skills.kits_status', 'skills.kits_record', 'skills.kits_export', 'skills kits', 'skills kits-record', 'skills export-kit'] as const) {
+    assert.equal(
+      [...skillOps.map((item) => item.key), ...CORE_CLI_COMMAND_PATHS].includes(retired),
+      false,
+      `${retired} must stay out of core operations / static CLI paths (owned by builtin:skill-kits)`,
+    )
   }
 })
 

@@ -167,9 +167,8 @@
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
 | `helmx skills save <id>` | `--skill-md <text>` / `--skill-md-file <path>`（二选一）、`--references <json>`、`--reference-file <rel=localPath>`（可重复）、`--input <json>`。原子写入 Hub 自定义技能 `<dataDir>/skills/<id>`（禁止伪造或覆盖 `managedByPlugin` 托管技能） |
 | `helmx skills delete <id>` | 删除 Hub 自定义技能 `<dataDir>/skills/<id>`（拒绝托管技能且绝不触碰只读 `~/.agents/skills` 或远端节点工作区技能） |
-| `helmx skills kits` | `--current`、`--node <nodeId>`、`--cwd <dir>`。扫描含 `helmx/kit.json` 的伴生技能套件，对比 `<dataDir>/kits-state.json` 基线输出五态差异、插件状态与三方文本 |
-| `helmx skills kits-record <id>` | `--remove`（清除该套件基线记录）、`--profile <id>` / `--template <id>` / `--plugin <id>`（均可重复，仅记录指定资产）、`--input <json>`、`--current` / `--node` / `--cwd`。校验当前磁盘状态并将已同步上游快照写入 `kits-state.json` |
-| `helmx skills export-kit <outDir>` | `--skill-id <id>`（默认取 `<outDir>` 目录名）、`--name <n>`、`--description <d>`、`--version <v>`、`--profile <id>`（可重复）、`--template <id>`（可重复）、`--plugin <id[:bundle\|source\|reference][=remoteSource]>`（默认 `bundle`，可重复）、`--with-skills`（包含导出角色引用的非托管自定义技能）、`--allow-suspected-secrets`（人工核实后放行启发式疑似凭据；**绝不绕过 `SecretStash` 已登记凭据红线**）、`--input <json>`。执行资产净身与两级密钥门禁后原子写入本地目录 |
+
+> 伴生技能套件（`helmx/kit.json`）的同步 / 导出命令 `helmx skill-kits status | record | export` 属于 `builtin:skill-kits` 插件的动态命令（见第八节），随插件启停出现或消失，不再是静态核心命令。
 
 ---
 
@@ -244,6 +243,7 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 | `builtin:magpie` | `magpie status` · `magpie refresh [--only-if-changed]` · `magpie quota [--model <m>]` |
 | `builtin:notes` | `notes index` · `notes read <path>` · `notes save <path> --content <md> [--expected-sha256 <sha>]` · `notes delete <path>` · `notes assets` · `notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]` · `notes delete-asset <path>` |
 | `builtin:context-receipt` | `context-receipt get [--conversation-id <n> \| --current]` · `context-receipt history [--conversation-id <n> \| --current] [--limit <1-10>]` |
+| `builtin:skill-kits` | `skill-kits status [--node-id <id> --cwd <dir>] [--result-only]`（扫描含 `helmx/kit.json` 的伴生技能套件，对比 `<dataDir>/kits-state.json` 基线输出五态差异、插件状态与三方文本） · `skill-kits record <id> [--remove] [--profiles/--templates/--plugins '<jsonArray>']`（校验当前磁盘状态并将已同步上游快照写入 `kits-state.json`，或清除跟踪） · `skill-kits export <outDir> --skill-id <id> [--name <n>] [--description <d>] [--version <v>] [--profiles/--templates '<jsonArray>'] [--plugins '<jsonArray>'] [--include-referenced-skills] [--allow-suspected-secrets]`（资产净身与两级密钥门禁后返回 UTF-8 文件映射，由 CLI 在 `<outDir>` 原子落盘；`--allow-suspected-secrets` 仅放行启发式疑似凭据，**绝不绕过 `SecretStash` 已登记凭据红线**） |
 
 > 提示：任意动态命令的完整选项列表与必填校验可通过 `helmx <组> <子命令> --help`（需 Hub 在线）实时查看。
 

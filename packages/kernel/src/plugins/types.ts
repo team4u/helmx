@@ -18,6 +18,7 @@ import type {
   HelmxHostConversationApi,
   HelmxHostCoreApi,
   HelmxHostEnvApi,
+  HelmxHostKitSyncApi,
   HelmxHostNodeIpcPort,
   HelmxHostOpenTunnelPort,
   HelmxHostTriggerApi,
@@ -127,7 +128,10 @@ export type PluginHostAgentBackend = HelmxHostAgentApi
 
 /** Asset domain: profile/artifact ports from the public slice; skills and secrets are scoped by `pluginId`. */
 export interface PluginHostAssetBackend
-  extends Omit<HelmxHostAssetApi, 'skills' | 'secrets' | 'createArtifact' | 'readArtifact'>,
+  extends Omit<
+      HelmxHostAssetApi,
+      'skills' | 'secrets' | 'createArtifact' | 'readArtifact' | 'kitSync'
+    >,
     Partial<Pick<HelmxHostAssetApi, 'createArtifact' | 'readArtifact'>> {
   /** Skill catalog port; `ensureSkill` tags the owning `pluginId`. */
   skills: Pick<HelmxHostAssetApi['skills'], 'list' | 'readFile'> & {
@@ -140,6 +144,12 @@ export interface PluginHostAssetBackend
     delete(pluginId: string, key: string): Promise<void>
     addRedaction(value: string): () => void
   }
+  /**
+   * Companion skill kit coordinates / service facts for `builtin:skill-kits` (wired by `KernelRuntime`).
+   * Optional: a host that leaves it unwired exposes a rejecting `ctx.host.kitSync` whose every member fails
+   * with 501 `not_supported` (never a silent fallback), mirroring the other optional object ports.
+   */
+  kitSync?: HelmxHostKitSyncApi
 }
 
 /**

@@ -36,7 +36,7 @@ export interface SkillDetailDrawerProps {
   isSplit?: boolean
   /** Optional pane-aware owner navigation callback (defaults to store openTarget honoring `isSplit`). */
   onOpenOwner?: (target: Extract<ResolvedTarget, { kind: 'plugins' }>) => void
-  /** Optional companion kit status resolved from GET /api/skills/kits. */
+  /** Optional companion kit status resolved from the builtin:skill-kits.status plugin action. */
   kitStatus?: SkillKitStatusSummary
   /** Optional override for the assistant kit-sync handoff button. */
   onSyncKit?: (skill: SkillSummary) => void

@@ -628,11 +628,11 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
     t.after(() => env.close(), { timeout: 60_000 })
     return env.host.listActions().filter((m) => m.pluginId === 'core:skills')
   })())
-  assert.equal(manifests.length, 8)
+  assert.equal(manifests.length, 5)
   for (const manifest of manifests) {
     assert.equal(manifest.exposeToPrompt, false)
     assert.equal(manifest.scope, undefined)
-    if (manifest.id === 'save' || manifest.id === 'delete' || manifest.id === 'kits_record') {
+    if (manifest.id === 'save' || manifest.id === 'delete') {
       assert.notEqual(manifest.idempotent, true)
     } else {
       assert.equal(manifest.idempotent, true)

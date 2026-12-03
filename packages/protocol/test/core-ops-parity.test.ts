@@ -313,9 +313,6 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     'skills.read',
     'skills.save',
     'skills.delete',
-    'skills.kits_status',
-    'skills.kits_record',
-    'skills.kits_export',
     'templates.save',
     'templates.delete',
   ]) {
@@ -323,6 +320,11 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     assert.ok(op && op.action !== false, `missing actionable parity operation ${key}`)
     assert.equal(op.action.scope, undefined, `${key} must not enforce retired conversation scope restrictions`)
     assert.equal(op.http.processAuth, undefined, `${key} must default processAuth to 'allow'`)
+  }
+
+  // Companion kit sync / export moved to the `builtin:skill-kits` plugin: no core operation may shadow it.
+  for (const retired of ['skills.kits_status', 'skills.kits_record', 'skills.kits_export']) {
+    assert.equal(byKey.has(retired), false, `${retired} must not be registered as a core operation (plugin policy)`)
   }
 
   for (const key of ['credentials.set', 'credentials.delete']) {

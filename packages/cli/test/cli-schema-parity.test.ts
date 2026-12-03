@@ -244,19 +244,6 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   skillSave: {
     command: ['skills', 'save'],
   },
-  skillKitRecord: {
-    command: ['skills', 'kits-record'],
-    aliases: { nodeId: 'node', profiles: 'profile', templates: 'template', plugins: 'plugin' },
-  },
-  skillKitExport: {
-    command: ['skills', 'export-kit'],
-    aliases: {
-      profiles: 'profile',
-      includeReferencedSkills: 'with-skills',
-      templates: 'template',
-      plugins: 'plugin',
-    },
-  },
   templateSave: {
     command: ['templates', 'save'],
     aliases: { thinkingLevel: 'thinking' },
@@ -340,6 +327,8 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
 const NON_CORE_CLI_SCHEMAS: Readonly<Record<string, string>> = {
   profileStarter: 'Nested item sub-schema inside profileCreate/profileUpdate.starters (not a standalone HTTP body).',
   actionInvoke: 'Dispatched via dynamic plugin action CLI commands (POST /api/actions/:pluginId/:actionId), not static coreCommands().',
+  skillKitRecord: 'Input of the builtin:skill-kits.record plugin action (dynamic `helmx skill-kits record` command; vanishes with the plugin).',
+  skillKitExport: 'Input of the builtin:skill-kits.export plugin action (dynamic `helmx skill-kits export` command with cli.resultFiles local materialization).',
 }
 
 test('REQUEST_SCHEMAS <-> coreCommands() parity guard: bidirectional coverage with zero stale mappings or exemptions', { timeout: 60_000 }, () => {

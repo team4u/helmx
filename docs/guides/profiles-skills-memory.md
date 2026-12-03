@@ -104,14 +104,13 @@ Helmx 会按会话所在的节点和工作区，自动合并多处来源的技�
 
 ### 3. 内核与插件自带的受管技能
 
-- **6 个内核受管技能**（随系统启动自动更新维护）：
+- **5 个内核受管技能**（随系统启动自动更新维护）：
   - `helmx-cli`：Helmx CLI 速查手册；
   - `plugin-dev`：插件与全栈微应用开发自包含手册（包含后端 API、前端 SDK 与 UI 规范）；
   - `conversations`：会话检索、条目回溯与精简读取；
   - `profiles`：角色配置与护栏管理；
-  - `nodes`：计算节点排查、升级与跨节点命令执行；
-  - `skill-kits`：伴生技能套件（`helmx/kit.json`）同步更新与脱敏导出规程。
-- **插件受管技能**：由内置插件按自身启停动态维护（如 `memory`、`triggers`、`port-forward`、`generative-ui`、`model-tiers`、`swarm` 等）；插件一旦停用，其受管技能立即从目录中移除，不留失效说明。
+  - `nodes`：计算节点排查、升级与跨节点命令执行。
+- **插件受管技能**：由内置插件按自身启停动态维护（如 `memory`、`triggers`、`port-forward`、`generative-ui`、`model-tiers`、`swarm`、`skill-kits` 等）；插件一旦停用，其受管技能立即不可加载，不留失效说明。其中 `skill-kits`（`builtin:skill-kits`）是伴生技能套件（`helmx/kit.json`）同步更新与脱敏导出规程。
 
 ### 4. 在「技能中心」跨节点浏览与在对话中调用
 
@@ -167,35 +166,33 @@ helmx skills read deploy-check --node gpu-worker-1 --cwd /workspace/train-repo -
 
 #### 一键脱敏导出（三种插件模式 + 两级密钥门禁）
 
-在本地终端使用 `helmx skills export-kit <outDir>`（或对话中让助手调用 `core:skills.kits_export`）打包导出标准 Skill 目录：
+在本地终端使用 `helmx skill-kits export <outDir> --skill-id <id>`（`builtin:skill-kits` 插件的动态命令；或对话中让助手调用 `builtin:skill-kits.export`）打包导出标准 Skill 目录：
 
 ```bash
 # 将角色、模板与插件按各自模式打包到 ./my-review-kit/
-helmx skills export-kit ./my-review-kit \
+helmx skill-kits export ./my-review-kit \
   --skill-id review-kit \
   --name "Review Kit" \
   --description "代码审查伴生套件" \
-  --profile code-reviewer \
-  --template diff-checklist \
-  --plugin review-panel:bundle \
-  --plugin helper-plugin:source \
-  --plugin remote-tool:reference=npm:remote-tool@1.0.0 \
-  --with-skills
+  --profiles '["code-reviewer"]' \
+  --templates '["diff-checklist"]' \
+  --plugins '[{"id":"review-panel","mode":"bundle"},{"id":"helper-plugin","mode":"source"},{"id":"remote-tool","mode":"reference","source":"npm:remote-tool@1.0.0"}]' \
+  --include-referenced-skills
 ```
 
-- **三种插件导出模式**（省略 `:mode` 时默认 `bundle`）：
+- **三种插件导出模式**（`mode` 省略时按 `bundle` 校验，建议显式声明）：
   - `bundle`：把插件后端及纯 JS 第三方依赖打包成免 `npm install` 的单文件 `index.mjs` + 无 `.gz` 纯文本 `dist-client/`，并在临时目录完成 4 阶段 `doctor` 自检；适合含第三方依赖的本机自研插件（`.node` 原生模块或私有 `@helmx/*` 依赖会显式拒绝）。
   - `source`：拷贝干净源码树（自动排除 `node_modules`、`.git`、`.helmx`、`dist`、`dist-client`），适合零依赖且方便接收方直接阅读/修改的轻量插件。
-  - `reference`：仅在 `helmx/kit.json` 记录远端 `npm:` / `git:` 地址（支持 `=remoteSource` 显式覆写），适合已发布或体积较大的插件。
+  - `reference`：仅在 `helmx/kit.json` 记录远端 `npm:` / `git:` 地址（可在条目上显式传 `source` 覆写），适合已发布或体积较大的插件。
 - **自动净身与两级密钥门禁**：
   - 自动剥离本机 `nodeId`、`cwd`、`MEMORY.md`，并将具体 `provider/model` 转为只读提示字段 `modelHint`（`tier/*` 语义档位原样保留）。
   - 第一级硬红线：命中 `SecretStash` 已登记真实凭据时强制拒绝（`422 kit_export_secret_detected`，**不可绕过**）；第二级启发式扫描：命中 PEM 私钥头或疑似 Token 前缀时默认拒绝（`422 kit_export_secret_suspected`），人工核实确为无害示例后可传 `--allow-suspected-secrets` 放行。
 
 #### 跟随 `npx skills` 增量同步与三方合并
 
-接收方通过 `npx skills add/update` 拉取或更新技能到 `~/.agents/skills/<id>/` 后，可在顶层人类会话通过 `/skill:<id>` 或「技能中心 -> 交由助手同步」触发协同更新（也可在终端用 `helmx skills kits` / `helmx skills kits-record <id>` 查看或记录基线）：
+接收方通过 `npx skills add/update` 拉取或更新技能到 `~/.agents/skills/<id>/` 后，可在顶层人类会话通过 `/skill:<id>` 或「技能中心 -> 交由助手同步」触发协同更新（也可在终端用 `helmx skill-kits status` / `helmx skill-kits record <id>` 查看或记录基线；这些动态命令随 `builtin:skill-kits` 插件启停出现或消失）：
 
-- **基线对账（`<dataDir>/kits-state.json`）**：`KitSyncService` 记录上次同步快照并计算五态差异：
+- **基线对账（`<dataDir>/kits-state.json`）**：`builtin:skill-kits` 插件记录上次同步快照并计算五态差异：
   - `clean_update`：本地未改动且上游有更新时静默快进 L1 便携字段（`model`/`thinkingLevel` 仅在本地未覆写且对应 `tier/*` 可用时同步），**本机 `cwd`、`nodeId`、本地覆写模型与 `MEMORY.md` 零损保留**；
   - `conflict`：本地与上游同时修改时返回 `(base, local, upstream)` 三方原文，由助手拟定合并稿并经 `ask_user` 确认后再写入；
   - `deleted_locally`：默认跳过，尊重本地删除意图；

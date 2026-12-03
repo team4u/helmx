@@ -155,7 +155,7 @@ function assertSafeCliFieldRef(
   field: unknown,
   label: string,
   properties: Record<string, unknown>,
-  expectedType?: 'string' | 'boolean',
+  expectedType?: 'string' | 'boolean' | 'object' | 'array',
 ): string {
   if (typeof field !== 'string' || field.length === 0) {
     throw new HelmxError('invalid_action_spec', `Plugin ${pluginId} action ${actionId} ${label} must be a non-empty string`, 400);
@@ -238,6 +238,77 @@ export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: Plugi
   if (spec.cli?.resultExtract !== undefined) {
     const properties = requireCliProperties(pluginId, spec, 'cli.resultExtract');
     validateCliResultExtract(pluginId, spec.id, spec.cli.resultExtract, properties);
+  }
+  if (spec.cli?.resultFiles !== undefined) {
+    const properties = requireCliProperties(pluginId, spec, 'cli.resultFiles');
+    validateCliResultFiles(pluginId, spec, properties);
+  }
+}
+
+/**
+ * `cli.resultFiles` declares that the CLI materializes a response file map into a local directory:
+ * `field` / `warningsField` must exist on the output schema (object / string array) while `outDirPositional`
+ * names a CLI-only positional that must never collide with an input property or another positional.
+ */
+function validateCliResultFiles(
+  pluginId: string,
+  spec: PluginActionSpec<unknown, unknown>,
+  inputProperties: Record<string, unknown>,
+): void {
+  const actionId = spec.id;
+  const raw: unknown = spec.cli?.resultFiles;
+  if (!isPlainObject(raw) || Object.keys(raw).some((k) => k !== 'field' && k !== 'outDirPositional' && k !== 'warningsField')) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.resultFiles may only contain { field, outDirPositional, warningsField? }`,
+      400,
+    );
+  }
+  if (spec.cli?.resultExtract !== undefined) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.resultFiles cannot be combined with cli.resultExtract`,
+      400,
+    );
+  }
+  const schema = spec.outputSchema;
+  const outputProperties =
+    schema !== null && typeof schema === 'object' && !Array.isArray(schema) && schema.type === 'object' &&
+    isPlainObject(schema.properties)
+      ? (schema.properties as Record<string, unknown>)
+      : undefined;
+  if (outputProperties === undefined) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} declared cli.resultFiles, but outputSchema is not an object with properties`,
+      400,
+    );
+  }
+  assertSafeCliFieldRef(pluginId, actionId, raw['field'], 'cli.resultFiles.field', outputProperties, 'object');
+  if (raw['warningsField'] !== undefined) {
+    assertSafeCliFieldRef(pluginId, actionId, raw['warningsField'], 'cli.resultFiles.warningsField', outputProperties, 'array');
+  }
+  const outDirPositional = raw['outDirPositional'];
+  if (typeof outDirPositional !== 'string' || outDirPositional.length === 0 || FORBIDDEN_CLI_FIELD_KEYS.has(outDirPositional)) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.resultFiles.outDirPositional must be a safe non-empty string`,
+      400,
+    );
+  }
+  if (Object.hasOwn(inputProperties, outDirPositional)) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.resultFiles.outDirPositional "${outDirPositional}" must not name an inputSchema property (the local directory never reaches the Hub)`,
+      400,
+    );
+  }
+  if ((spec.cli?.positional ?? []).some((positional) => positional.field === outDirPositional)) {
+    throw new HelmxError(
+      'invalid_action_spec',
+      `Plugin ${pluginId} action ${actionId} cli.resultFiles.outDirPositional "${outDirPositional}" duplicates a cli.positional field`,
+      400,
+    );
   }
 }
 

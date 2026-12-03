@@ -16,6 +16,7 @@ import type {
   HelmxHostConversationApi,
   HelmxHostCoreApi,
   HelmxHostEnvApi,
+  HelmxHostKitSyncApi,
   HelmxHostOpenTunnelPort,
   HelmxHostProfilesPort,
   HelmxHostTriggerApi,
@@ -84,7 +85,10 @@ type SliceOwnership = [
     'spawnAgent' | 'runGate' | 'execEnv' | 'resolveSpawnTarget' | 'listActiveSpawnExecutions'
   >,
   Equal<keyof HelmxHostActionApi, 'prepareAction' | 'invokeAction' | 'listActions' | 'listPlugins' | 'listUi'>,
-  Equal<keyof HelmxHostAssetApi, 'profiles' | 'skills' | 'secrets' | 'listArtifacts' | 'createArtifact' | 'readArtifact'>,
+  Equal<
+    keyof HelmxHostAssetApi,
+    'profiles' | 'skills' | 'secrets' | 'listArtifacts' | 'createArtifact' | 'readArtifact' | 'kitSync'
+  >,
   Equal<
     keyof HelmxHostEnvApi,
     'nodeIpc' | 'openTunnel' | 'executionEnv' | 'withFileLock' | 'atomicWriteFile' | 'inspectNodePathUsage'
@@ -98,6 +102,7 @@ type SignatureParity = [
   Equal<HelmxHostApi['withFileLock'], HelmxHostEnvApi['withFileLock']>,
   Equal<HelmxHostApi['profiles'], HelmxHostProfilesPort>,
   Equal<HelmxHostApi['openTunnel'], HelmxHostOpenTunnelPort>,
+  Equal<HelmxHostApi['kitSync'], HelmxHostKitSyncApi>,
   Equal<Parameters<HelmxHostConversationApi['resetConversationGuarded']>, Parameters<HelmxHostApi['resetConversationGuarded']>>,
 ]
 
@@ -106,6 +111,6 @@ test('ctx.host capability slices partition HelmxHostApi exactly, own their membe
   assert.deepEqual(partition, [true, true], 'slice key union must equal keyof HelmxHostApi with zero overlap')
   const ownership: SliceOwnership = [true, true, true, true, true, true, true, true]
   assert.deepEqual(ownership, [true, true, true, true, true, true, true, true], 'each slice must own its documented members')
-  const parity: SignatureParity = [true, true, true, true, true, true]
-  assert.deepEqual(parity, [true, true, true, true, true, true], 'slice members must keep the facade signatures')
+  const parity: SignatureParity = [true, true, true, true, true, true, true]
+  assert.deepEqual(parity, [true, true, true, true, true, true, true], 'slice members must keep the facade signatures')
 })

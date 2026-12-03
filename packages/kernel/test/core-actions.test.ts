@@ -227,11 +227,10 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.ok(listedIds.has('core:skills.read'), 'core:skills.read should be discoverable in session')
       assert.ok(listedIds.has('core:skills.save'), 'session should see core:skills.save')
       assert.ok(listedIds.has('core:skills.delete'), 'session should see core:skills.delete')
-      assert.ok(listedIds.has('core:skills.kits_status'), 'session should see core:skills.kits_status')
-      assert.ok(listedIds.has('core:skills.kits_record'), 'session should see core:skills.kits_record')
-      assert.ok(listedIds.has('core:skills.kits_export'), 'session should see core:skills.kits_export')
-      assert.equal(items.find((i) => i.actionId === 'core:skills.kits_status')?.idempotent, true)
-      assert.equal(items.find((i) => i.actionId === 'core:skills.kits_export')?.idempotent, true)
+      // Companion kit sync / export is `builtin:skill-kits` plugin policy, never a core:* action.
+      assert.equal(listedIds.has('core:skills.kits_status'), false)
+      assert.equal(listedIds.has('core:skills.kits_record'), false)
+      assert.equal(listedIds.has('core:skills.kits_export'), false)
       assert.ok(listedIds.has('core:conversations.runtime_model'), 'core:conversations.runtime_model should be discoverable')
       assert.ok(listedIds.has('core:conversations.bulk_delete'), 'core:conversations.bulk_delete should be discoverable')
 
@@ -283,9 +282,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.ok(childIds.has('core:skills.read'))
       assert.ok(childIds.has('core:skills.save'))
       assert.ok(childIds.has('core:skills.delete'))
-      assert.ok(childIds.has('core:skills.kits_status'))
-      assert.ok(childIds.has('core:skills.kits_record'))
-      assert.ok(childIds.has('core:skills.kits_export'))
+      assert.equal(childIds.has('core:skills.kits_status'), false)
+      assert.equal(childIds.has('core:skills.kits_record'), false)
+      assert.equal(childIds.has('core:skills.kits_export'), false)
 
       // Zero prompt bloat: outgoing LLM <available_actions> section includes exposeToPrompt:true plugin actions
       // while completely excluding every core:* action (exposeToPrompt: false).
@@ -2120,9 +2119,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         'read',
         'save',
         'delete',
-        'kits_status',
-        'kits_record',
-        'kits_export',
       ])
       for (const action of skillActions) {
         assert.equal(action.scope, undefined)

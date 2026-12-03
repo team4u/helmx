@@ -280,6 +280,75 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     await host.dispose()
   })
 
+  await t.test('ctx.host.kitSync: unwired object port rejects every member with 501 not_supported; a port installed after registration resolves at call time', { timeout: 60_000 }, async () => {
+    const backend: PluginHostBackend = { ...makeBackend({}), kitSync: undefined }
+    const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs: new MemoryDocStore() })
+    let api: HelmxHostApi | undefined
+    await host.register({
+      id: 'p:kitsync-port',
+      definePlugin(ctx) {
+        api = ctx.host
+      },
+    }, { enabled: true })
+    assert.ok(api)
+    const kit = api.kitSync
+    const members: Array<{ name: string; call: () => unknown }> = [
+      { name: 'getKitsStatePath', call: () => kit.getKitsStatePath() },
+      { name: 'getStagingRoot', call: () => kit.getStagingRoot() },
+      { name: 'getInstalledPluginsDir', call: () => kit.getInstalledPluginsDir() },
+      { name: 'resolveLocalSkillDir', call: () => kit.resolveLocalSkillDir({ id: 's', name: 's', references: [] }, {}) },
+      { name: 'listSkills', call: () => kit.listSkills({}) },
+      { name: 'readRemoteSkillFile', call: () => kit.readRemoteSkillFile('s', 'helmx/kit.json', { nodeId: 'local' }) },
+      { name: 'listTemplates', call: () => kit.listTemplates() },
+      { name: 'containsSecret', call: () => kit.containsSecret('x') },
+      { name: 'assertWritable', call: () => kit.assertWritable() },
+      { name: 'getRegisteredTiers', call: () => kit.getRegisteredTiers() },
+      { name: 'isModelDisabled', call: () => kit.isModelDisabled('faux', 'faux-1') },
+      { name: 'getManagedPluginRecord', call: () => kit.getManagedPluginRecord('ext') },
+      { name: 'resolvePluginSourceDir', call: () => kit.resolvePluginSourceDir('ext') },
+      { name: 'doctorPluginDir', call: () => kit.doctorPluginDir('/tmp/x') },
+      { name: 'buildPluginStandaloneBundle', call: () => kit.buildPluginStandaloneBundle({ pluginDir: '/tmp/x', outDir: '/tmp/y' }) },
+    ]
+    for (const { name, call } of members) {
+      await assert.rejects(async () => call(), (err: unknown) => {
+        assert.ok(err instanceof HelmxError, `${name}: expected HelmxError, got ${String(err)}`)
+        assert.equal(err.code, 'not_supported', name)
+        assert.equal(err.status, 501, name)
+        assert.ok(err.message.includes(`(host.kitSync.${name})`), `${name}: message must name the unwired member: ${err.message}`)
+        return true
+      })
+    }
+    assert.equal(host.activeTaskCount('p:kitsync-port'), 0, 'rejected members must not leave tracker entries')
+
+    // Installed after registration: the same ctx.host handle resolves the port at call time (no recapture needed).
+    const seen: string[] = []
+    backend.kitSync = {
+      getKitsStatePath: () => '/data/kits-state.json',
+      getStagingRoot: () => '/data/.staging',
+      getInstalledPluginsDir: () => '/data/installed-plugins',
+      resolveLocalSkillDir: () => '/data/skills/s',
+      listSkills: async () => {
+        seen.push('listSkills')
+        return [{ id: 's', name: 's', references: [] }]
+      },
+      readRemoteSkillFile: async () => '',
+      listTemplates: async () => [],
+      containsSecret: () => false,
+      assertWritable: () => {},
+      getRegisteredTiers: () => ({}),
+      isModelDisabled: () => false,
+      getManagedPluginRecord: () => undefined,
+      resolvePluginSourceDir: async () => undefined,
+      doctorPluginDir: async () => undefined,
+      buildPluginStandaloneBundle: async () => undefined,
+    }
+    assert.equal(kit.getKitsStatePath(), '/data/kits-state.json')
+    assert.equal(kit.resolveLocalSkillDir({ id: 's', name: 's', references: [] }, {}), '/data/skills/s')
+    assert.equal((await kit.listSkills({})).length, 1)
+    assert.deepEqual(seen, ['listSkills'])
+    await host.dispose()
+  })
+
   await t.test('optional backend ports resolve late-bound at call time and are invoked bound to the backend, with task tracking', { timeout: 60_000 }, async () => {
     let releaseReset!: () => void
     const resetGate = new Promise<void>((resolve) => { releaseReset = resolve })

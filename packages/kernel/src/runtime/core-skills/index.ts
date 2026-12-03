@@ -8,6 +8,8 @@
  * - `profiles` -> `core:profiles`
  * - `nodes` -> `core:nodes`
  *
+ * The companion kit SOP (`skill-kits`) is a `builtin:skill-kits` plugin managed skill, not a core skill.
+ *
  * Bootstrapped during `KernelRuntime.initialize()` before plugin activation so kernel-owned skill
  * directories already carry `core:*` ownership on disk before active plugin owner reconciliation runs.
  */
@@ -49,12 +51,6 @@ import {
   PROFILES_SKILL_OWNER,
 } from './profiles.js'
 import {
-  SKILL_KITS_SKILL_ASSET,
-  SKILL_KITS_SKILL_ID,
-  SKILL_KITS_SKILL_MD,
-  SKILL_KITS_SKILL_OWNER,
-} from './skill-kits.js'
-import {
   HELMX_UI_HIG_BODY_MD,
   HELMX_UI_HIG_PATTERNS_MD,
 } from './ui-hig.js'
@@ -87,10 +83,6 @@ export {
   PROFILES_SKILL_OWNER,
   PROFILES_SKILL_ASSET,
   PROFILES_SKILL_MD,
-  SKILL_KITS_SKILL_ID,
-  SKILL_KITS_SKILL_OWNER,
-  SKILL_KITS_SKILL_ASSET,
-  SKILL_KITS_SKILL_MD,
 }
 
 export interface CoreManagedSkillEntry {
@@ -104,7 +96,6 @@ export const CORE_MANAGED_SKILLS: readonly CoreManagedSkillEntry[] = [
   { owner: CONVERSATIONS_SKILL_OWNER, asset: CONVERSATIONS_SKILL_ASSET },
   { owner: PROFILES_SKILL_OWNER, asset: PROFILES_SKILL_ASSET },
   { owner: NODES_SKILL_OWNER, asset: NODES_SKILL_ASSET },
-  { owner: SKILL_KITS_SKILL_OWNER, asset: SKILL_KITS_SKILL_ASSET },
 ]
 
 /**

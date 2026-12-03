@@ -11,6 +11,8 @@
  *   (fields must exist in inputSchema.properties, readFileInto targets must be string,
  *   required positionals must be contiguous, field/target names must not duplicate); invalid entries fail
  *   explicitly without relying on server-side fallbacks.
+ * - cli.resultFiles: the first positional names a local directory; the response file map (`field`) is
+ *   written there atomically (path / symlink guards, never sent to the Hub) and `warningsField` is echoed.
  * - Properties colliding with reserved names or duplicate kebab-case flags skip dedicated flags (still
  *   passable via whole --input) without disabling the action.
  * - Command path conflicts and core command shadowing fail explicitly — never silently dropped.
@@ -28,9 +30,16 @@ import {
   type PluginActionCliDefaultCwdSpec,
   type PluginActionCliPositionalSpec,
   type PluginActionCliResultExtractSpec,
+  type PluginActionCliResultFilesSpec,
 } from '@helmx/protocol'
 import path from 'node:path'
 import { booleanPositionalHint, type FlagSpec } from './args.js'
+import {
+  assertSafeLocalOutDir,
+  parseResultFileMap,
+  parseResultWarnings,
+  writeResultFilesAtomically,
+} from './commands/result-files.js'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
@@ -321,6 +330,77 @@ function validateResultExtract(manifest: ActionManifest): PluginActionCliResultE
   return {
     path: [...spec.path],
     ...(requiresFlag !== undefined ? { requiresFlag } : {}),
+  }
+}
+
+/**
+ * Validate `cli.resultFiles` at the CLI boundary: `{ field, outDirPositional, warningsField? }` only, exclusive
+ * with `resultExtract`, and the local-directory positional must never name an input property or another
+ * positional (it is consumed before `cli.positional` and never sent to the Hub).
+ */
+function validateResultFiles(manifest: ActionManifest): PluginActionCliResultFilesSpec | undefined {
+  const raw = manifest.cli?.resultFiles
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CliError(`action ${manifestLabel(manifest)} cli.resultFiles must be an object`, 'invalid_action_manifest')
+  }
+  const allowed = new Set(['field', 'outDirPositional', 'warningsField'])
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.resultFiles contains unknown key "${key}"`,
+        'invalid_action_manifest',
+      )
+    }
+  }
+  if (manifest.cli?.resultExtract !== undefined) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} cli.resultFiles cannot be combined with cli.resultExtract`,
+      'invalid_action_manifest',
+    )
+  }
+  const spec = raw as Partial<PluginActionCliResultFilesSpec>
+  for (const [label, value] of [
+    ['cli.resultFiles.field', spec.field],
+    ['cli.resultFiles.outDirPositional', spec.outDirPositional],
+    ['cli.resultFiles.warningsField', spec.warningsField],
+  ] as const) {
+    if (value === undefined) continue
+    if (typeof value !== 'string' || value.length === 0 || FORBIDDEN_FIELD_KEYS.has(value)) {
+      throw new CliError(`action ${manifestLabel(manifest)} ${label} must be a safe non-empty string`, 'invalid_action_manifest')
+    }
+  }
+  if (spec.field === undefined || spec.outDirPositional === undefined) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} cli.resultFiles must declare field and outDirPositional`,
+      'invalid_action_manifest',
+    )
+  }
+  const inputProperties = schemaPropertiesOf(manifest.inputSchema) ?? {}
+  if (Object.hasOwn(inputProperties, spec.outDirPositional)) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} cli.resultFiles.outDirPositional "${spec.outDirPositional}" must not name an inputSchema property (the local directory never reaches the Hub)`,
+      'invalid_action_manifest',
+    )
+  }
+  if ((manifest.cli?.positional ?? []).some((positional) => positional?.field === spec.outDirPositional)) {
+    throw new CliError(
+      `action ${manifestLabel(manifest)} cli.resultFiles.outDirPositional "${spec.outDirPositional}" duplicates a cli.positional field`,
+      'invalid_action_manifest',
+    )
+  }
+  for (const propName of Object.keys(inputProperties)) {
+    if (kebabCase(propName) === spec.outDirPositional) {
+      throw new CliError(
+        `action ${manifestLabel(manifest)} cli.resultFiles positional <${spec.outDirPositional}> collides with property "${propName}"`,
+        'invalid_action_manifest',
+      )
+    }
+  }
+  return {
+    field: spec.field,
+    outDirPositional: spec.outDirPositional,
+    ...(spec.warningsField !== undefined ? { warningsField: spec.warningsField } : {}),
   }
 }
 
@@ -619,6 +699,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
   const timeoutMs = validateTimeoutMs(manifest)
   const defaultCwd = validateDefaultCwd(manifest)
   const resultExtract = validateResultExtract(manifest)
+  const resultFiles = validateResultFiles(manifest)
   const jsonFileFields = validateJsonFileFields(manifest, resultExtract !== undefined)
   const { flags, skipped } = flagsFromSchema(manifest.inputSchema)
   const propertyNames = schemaPropertyNames(manifest.inputSchema)
@@ -645,6 +726,9 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
   const description = manifest.cli?.description ?? manifest.description
   const pluginId = manifest.pluginId
   const actionId = manifest.id
+  const declaredPositionals = positionals.length > 0
+    ? positionals.map((p) => (p.required === true ? `<${p.field}>` : `[${p.field}]`)).join(' ')
+    : undefined
   const spec: CommandSpec = {
     path: segments,
     description: `${description} (plugin action ${pluginId}.${actionId})`,
@@ -655,9 +739,10 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
       { name: 'input', type: 'json', help: inputHelp },
       { name: 'current', type: 'boolean', help: 'attach conversation context from HELMX_CONVERSATION_ID' },
     ],
-    positional: positionals.length > 0
-      ? positionals.map((p) => (p.required === true ? `<${p.field}>` : `[${p.field}]`)).join(' ')
-      : undefined,
+    positional: [
+      ...(resultFiles !== undefined ? [`<${resultFiles.outDirPositional}>`] : []),
+      ...(declaredPositionals !== undefined ? [declaredPositionals] : []),
+    ].join(' ') || undefined,
     async run(ctx) {
       const { parseFlags } = await import('./args.js')
       // Enforce required checks below rather than in parseFlags (since whole --input satisfies required fields)
@@ -669,11 +754,28 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         { name: 'current', type: 'boolean' as const },
       ]
       const parsed = parseFlags(parseSpecs, ctx.args)
+      // The local result directory (`cli.resultFiles`) is the first positional; it is validated here and
+      // stripped before `cli.positional` mapping (it is a CLI-only argument and never reaches the Hub).
+      let outDir: string | undefined
+      let inputPositionals: readonly string[] = parsed.positionals
+      if (resultFiles !== undefined) {
+        const rawOutDir = parsed.positionals[0]
+        if (rawOutDir === undefined) {
+          throw new CliError(
+            `missing positional argument <${resultFiles.outDirPositional}> (local directory receiving the response files)`,
+            'missing_positional',
+          )
+        }
+        outDir = path.resolve(ctx.cwd, rawOutDir)
+        // Refuse filesystem root / symlinked / non-directory targets before contacting the Hub.
+        assertSafeLocalOutDir(outDir)
+        inputPositionals = parsed.positionals.slice(1)
+      }
       if (parsed.flags.has('input')) {
         // When using --input, reject any extra positionals (including tokens after `--`) instead of silently dropping them
-        if (parsed.positionals.length > 0) {
+        if (inputPositionals.length > 0) {
           throw new CliError(
-            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this command takes no positionals when using --input)${booleanPositionalHint(parsed.positionals)}`,
+            `unexpected positional argument(s): ${inputPositionals.join(' ')} (this command takes no positionals when using --input)${booleanPositionalHint(inputPositionals)}`,
             'unexpected_positional',
           )
         }
@@ -684,9 +786,9 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         }
       } else {
         // When no positionals are declared, reject any positional arguments instead of silently dropping them
-        if (positionals.length === 0 && parsed.positionals.length > 0) {
+        if (positionals.length === 0 && inputPositionals.length > 0) {
           throw new CliError(
-            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this action accepts no positionals; use --flag or --input)${booleanPositionalHint(parsed.positionals)}`,
+            `unexpected positional argument(s): ${inputPositionals.join(' ')} (this action accepts no positionals; use --flag or --input)${booleanPositionalHint(inputPositionals)}`,
             'unexpected_positional',
           )
         }
@@ -717,7 +819,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         // Apply positionals last: conflicts with same-named property flags fail explicitly (never silently overwritten)
         await applyPositionals({
           manifest,
-          positionals: parsed.positionals,
+          positionals: inputPositionals,
           input: obj,
           hasWholeInput: false,
           properties: schemaPropertiesOf(manifest.inputSchema) ?? {},
@@ -780,6 +882,37 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
           if (ctx.json) ctx.io.out('null\n')
         } else {
           printValue(ctx.io, extracted, ctx.json)
+        }
+        return
+      }
+      if (resultFiles !== undefined && outDir !== undefined) {
+        const record =
+          result !== null && typeof result === 'object' && !Array.isArray(result)
+            ? (result as Record<string, unknown>)
+            : undefined
+        if (record === undefined || !Object.hasOwn(record, resultFiles.field)) {
+          throw new CliError(
+            `Hub response is missing the "${resultFiles.field}" file map expected by cli.resultFiles`,
+            'invalid_response',
+          )
+        }
+        const files = parseResultFileMap(record[resultFiles.field], `"${resultFiles.field}" file map`)
+        const warnings =
+          resultFiles.warningsField !== undefined && Object.hasOwn(record, resultFiles.warningsField)
+            ? parseResultWarnings(record[resultFiles.warningsField], `"${resultFiles.warningsField}" warnings`)
+            : []
+        const written = await writeResultFilesAtomically(outDir, files)
+        if (ctx.json) {
+          printValue(ctx.io, { outDir, fileCount: written.length, files: written, warnings }, true)
+          return
+        }
+        printValue(
+          ctx.io,
+          `wrote ${written.length} file${written.length === 1 ? '' : 's'} to ${outDir}`,
+          false,
+        )
+        for (const warning of warnings) {
+          printValue(ctx.io, `warning: ${warning}`, false)
         }
         return
       }

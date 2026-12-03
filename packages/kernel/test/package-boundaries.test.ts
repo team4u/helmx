@@ -211,6 +211,36 @@ test('kernel contains no builtin-plugin sources and no plugin-only dependencies'
   }
 })
 
+test('companion skill kit policy lives only in @helmx/plugins (builtin:skill-kits); the kernel exposes just the ctx.host.kitSync port', { timeout: 60_000 }, () => {
+  const packages = workspacePackages()
+  const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
+  const plugins = packages.find(({ manifest }) => manifest.name === '@helmx/plugins')!
+  const stripComments = (text: string): string =>
+    text
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:])\/\/.*$/gm, '$1')
+  // The engine (manifest rules, reconciliation, kits-state.json format, export sanitization) and the SOP skill
+  // left the kernel: only the narrow `ctx.host.kitSync` coordinate port remains in the host backend adapter.
+  assert.ok(!existsSync(join(kernel.root, 'src/services/kit-sync-service.ts')), 'KitSyncService must not live in the kernel')
+  assert.ok(!existsSync(join(kernel.root, 'src/runtime/core-skills/skill-kits.ts')), 'the skill-kits SOP is a plugin managed skill, not a core skill')
+  for (const file of sourceFiles(join(kernel.root, 'src'))) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    for (const token of ['KitSyncService', 'KitSyncEngine', 'kit_manifest_invalid', 'kit_export_secret', 'SKILL_KITS_SKILL_MD']) {
+      assert.ok(!code.includes(token), `${relative(packagesDir, file)} must not carry companion kit policy (${token})`)
+    }
+    if (!file.endsWith('runtime-host-backend.ts')) {
+      assert.ok(!code.includes('kits-state.json'), `${relative(packagesDir, file)} must not touch the kits-state.json ledger`)
+    }
+  }
+  // The plugin owns the policy and bootstraps its SOP skill; it must not import kernel internals.
+  assert.ok(existsSync(join(plugins.root, 'src/skill-kits.ts')), 'builtin:skill-kits plugin definition must exist in @helmx/plugins')
+  assert.ok(existsSync(join(plugins.root, 'src/skill-kits/engine.ts')), 'companion kit engine must live in @helmx/plugins')
+  const skillMd = readFileSync(join(plugins.root, 'src/skill-kits/skill/SKILL.md'), 'utf8')
+  assert.ok(skillMd.includes('managedByPlugin: builtin:skill-kits'), 'skill-kits SOP must be managed by builtin:skill-kits')
+  assert.ok(skillMd.includes('builtin:skill-kits.status') && skillMd.includes('builtin:skill-kits.record') && skillMd.includes('builtin:skill-kits.export'))
+  assert.equal(skillMd.includes('core:skills.kits_'), false, 'SOP must not reference retired core:skills.kits_* actions')
+})
+
 test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!

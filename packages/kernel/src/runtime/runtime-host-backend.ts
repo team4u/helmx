@@ -9,8 +9,17 @@
  * - Normalize boundary errors consistently (e.g., `normalizeProfileBoundaryError`, `FileNotFoundError -> 404 not_found`).
  */
 
-import { HelmxError, isValidProfileId, type MaybePromise } from '@helmx/protocol'
+import {
+  HelmxError,
+  isValidProfileId,
+  type HelmxHostKitSyncApi,
+  type KitSyncScope,
+  type MaybePromise,
+  type SkillSummary,
+} from '@helmx/protocol'
 import { FileNotFoundError, atomicWriteFile, withFileLock } from '@helmx/env-io'
+import { lstatSync } from 'node:fs'
+import { join } from 'node:path'
 import type { PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
 import type {
   PluginHostAgentBackend,
@@ -124,7 +133,94 @@ function agentBackend(runtime: RuntimeHostBackendSource): PluginHostAgentBackend
 }
 
 /**
- * Asset domain: Profile / skill / secret ports and conversation artifacts.
+ * On-host directory of a skill summary for companion kit readers: Hub (`<dataDir>/skills/<id>`), the first
+ * machine shared root holding `<root>/<id>`, or a local-node workspace (`<cwd>/.helmx/skills/<id>`);
+ * `undefined` when the skill is only reachable remotely (node / remote workspace).
+ */
+function resolveLocalSkillDirOf(
+  runtime: RuntimeHostBackendSource,
+  skill: SkillSummary,
+  scope: KitSyncScope,
+): string | undefined {
+  if (skill.source === undefined || skill.source === 'data') {
+    return join(runtime.dataDir, 'skills', skill.id)
+  }
+  if (skill.source === 'agents') {
+    for (const root of runtime.externalSkillRoots) {
+      const candidate = join(root, skill.id)
+      try {
+        lstatSync(candidate)
+        return candidate
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw err
+      }
+    }
+    return undefined
+  }
+  if (skill.source === 'node') {
+    if ((scope.nodeId ?? 'local') === 'local' && scope.cwd !== undefined && scope.cwd !== '') {
+      return join(scope.cwd, '.helmx', 'skills', skill.id)
+    }
+    return undefined
+  }
+  return undefined
+}
+
+/**
+ * Companion skill kit port (`ctx.host.kitSync`): kernel-owned coordinates plus narrow proxies to existing
+ * kernel services. No kit policy lives here — manifest rules, reconciliation, the `kits-state.json` format
+ * and export sanitization belong to `builtin:skill-kits`. Management / build members resolve lazily so the
+ * port reflects the management provider attached during `initialize()` and report absence explicitly.
+ */
+function kitSyncPort(runtime: RuntimeHostBackendSource): HelmxHostKitSyncApi {
+  return {
+    getKitsStatePath: () => join(runtime.dataDir, 'kits-state.json'),
+    getStagingRoot: () => join(runtime.dataDir, '.staging'),
+    getInstalledPluginsDir: () => join(runtime.dataDir, 'installed-plugins'),
+    resolveLocalSkillDir: (skill, scope) => resolveLocalSkillDirOf(runtime, skill, scope),
+    listSkills: async (scope) => {
+      if (scope.nodeId === undefined) return runtime.skills.list()
+      const catalog = await runtime.scopedSkills.listCatalog({
+        nodeId: scope.nodeId,
+        ...(scope.cwd !== undefined ? { cwd: scope.cwd } : {}),
+      })
+      return catalog.skills
+    },
+    readRemoteSkillFile: async (skillId, relPath, scope) => {
+      if (scope.nodeId === undefined) {
+        throw new HelmxError(
+          'validation_error',
+          `remote skill file reads require an explicit nodeId (skill '${skillId}')`,
+          400,
+          { skillId },
+        )
+      }
+      const res = await runtime.scopedSkills.readScoped({
+        skillId,
+        path: relPath,
+        nodeId: scope.nodeId,
+        ...(scope.cwd !== undefined ? { cwd: scope.cwd } : {}),
+      })
+      return res.text
+    },
+    listTemplates: () => runtime.templates.list(),
+    containsSecret: (text) => runtime.stash.containsSecret(text),
+    assertWritable: () => runtime.assertStorageWritable(),
+    getRegisteredTiers: () => runtime.models.getRegisteredTiers(),
+    isModelDisabled: (providerId, modelId) => runtime.models.isModelDisabled(providerId, modelId),
+    // Management / build members resolve their port on every call (the management provider attaches during
+    // `initialize()`); an unwired port yields `undefined`, which the plugin surfaces as an explicit failure.
+    getManagedPluginRecord: (pluginId) => runtime.pluginManagement?.getRecord(pluginId),
+    resolvePluginSourceDir: async (pluginId) => runtime.pluginManagement?.findSourceDir(pluginId),
+    doctorPluginDir: async (dir) => runtime.pluginManagement?.doctor({ dir }),
+    buildPluginStandaloneBundle: async (options) =>
+      runtime.plugins.getBuildProvider()?.buildPluginStandaloneBundle?.(options),
+  }
+}
+
+/**
+ * Asset domain: Profile / skill / secret ports, conversation artifacts, and the companion skill kit port.
  */
 function assetBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSecretStore): PluginHostAssetBackend {
   return {
@@ -161,6 +257,7 @@ function assetBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSe
     listArtifacts: (conversationId) => Promise.resolve(runtime.artifacts.list(conversationId)),
     createArtifact: (conversationId, input) => runtime.conversations.createArtifact(conversationId, input),
     readArtifact: (conversationId, artifactId) => runtime.conversations.readAuthorizedArtifact(conversationId, artifactId),
+    kitSync: kitSyncPort(runtime),
   }
 }
 

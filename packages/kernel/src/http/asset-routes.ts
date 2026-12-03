@@ -5,14 +5,11 @@
  *
  * Artifact content reads delegate to `ArtifactService.readBufferForMetadata` (metadata shape gate +
  * three-layer realpath symlink-escape guard + truthful 404 on ENOENT + isolated Uint8Array copy).
+ * Companion Skill Kit routes (`/api/skills/kits*`) are served by the `builtin:skill-kits` plugin actions
+ * (`POST /api/actions/builtin:skill-kits/{status|record|export}`), never by kernel core routes.
  */
-import {
-  HelmxError,
-  SKILL_CORE_OPERATIONS,
-  type SkillKitExportInput,
-  type SkillKitRecordInput,
-} from '@helmx/protocol'
-import { MAX_ARTIFACT_BYTES, type ArtifactService, type KitSyncService } from '../services/index.js'
+import { HelmxError, SKILL_CORE_OPERATIONS } from '@helmx/protocol'
+import { MAX_ARTIFACT_BYTES, type ArtifactService } from '../services/index.js'
 import type { SkillStorePort } from '../platform-ports.js'
 import type { ConversationService } from '../runtime/conversation-service.js'
 import { readSkillForOperation, type ScopedSkillService } from '../runtime/scoped-skills.js'
@@ -28,7 +25,6 @@ export interface AssetRoutesTarget {
   readonly skills: Pick<SkillStorePort, 'list' | 'readFile'> &
     Partial<Pick<SkillStorePort, 'saveCustomSkill' | 'deleteCustomSkill'>>
   readonly scopedSkills?: Pick<ScopedSkillService, 'listCatalog' | 'readScoped'>
-  readonly kitSync?: Pick<KitSyncService, 'listStatus' | 'recordKit' | 'exportKit'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
 }
 
@@ -189,7 +185,7 @@ export async function postConversationArtifact(
 // ---------------------------------------------------------------------------
 
 function dispatchSkillJsonRoutes(
-  kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'kitSync'>,
+  kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills'>,
 ): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
   return createCoreOperationRouter(SKILL_CORE_OPERATIONS, {
     'skills.list': () => kernel.skills.list(),
@@ -227,36 +223,12 @@ function dispatchSkillJsonRoutes(
       await kernel.skills.deleteCustomSkill(input.id as string)
       return { ok: true }
     },
-
-    'skills.kits_status': (input) => {
-      if (kernel.kitSync === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support companion skill kit sync', 501)
-      }
-      return kernel.kitSync.listStatus({
-        ...(input.nodeId !== undefined ? { nodeId: input.nodeId as string } : {}),
-        ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
-      })
-    },
-
-    'skills.kits_record': (input) => {
-      if (kernel.kitSync === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support companion skill kit sync', 501)
-      }
-      return kernel.kitSync.recordKit(input as unknown as SkillKitRecordInput)
-    },
-
-    'skills.kits_export': (input) => {
-      if (kernel.kitSync === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support companion skill kit export', 501)
-      }
-      return kernel.kitSync.exportKit(input as unknown as SkillKitExportInput)
-    },
   })
 }
 
 export async function handleSkillsDomain(
   ctx: RouteContext,
-  kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'kitSync'>,
+  kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills'>,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   // Preserve 400 validation_error on non-GET /api/skills (requireIdParam('') contract).

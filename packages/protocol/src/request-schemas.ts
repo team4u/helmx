@@ -134,6 +134,7 @@ const SkillSaveSchema = Type.Object(
   { additionalProperties: false },
 )
 
+/** Body of `builtin:skill-kits.record` without the path/positional `id` (the plugin extends it with `id`). */
 const SkillKitRecordSchema = Type.Object(
   {
     nodeId: Type.Optional(NodeIdString),
@@ -155,6 +156,7 @@ const SkillKitExportPluginSchema = Type.Object(
   { additionalProperties: false },
 )
 
+/** Input of `builtin:skill-kits.export` (used verbatim as the action input schema). */
 const SkillKitExportSchema = Type.Object(
   {
     skillId: Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.skillId.source }),

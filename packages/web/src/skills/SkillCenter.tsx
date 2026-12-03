@@ -48,7 +48,7 @@ export interface SkillCenterProps {
   onCloseSplit?: () => void
   /** Render the detail drawer inline explicitly (for tests and unified SSR assertions). */
   inlineDrawer?: boolean
-  /** Injectable kits transport (defaults to GET /api/skills/kits; mainly for tests). */
+  /** Injectable kits transport (defaults to the builtin:skill-kits.status plugin action; mainly for tests). */
   kitsTransport?: SkillKitsTransport
 }
 

@@ -1,17 +1,20 @@
 /**
- * Web adapter for companion skill kit status (`GET /api/skills/kits`).
+ * Web adapter for companion skill kit status (`builtin:skill-kits.status` plugin action).
  *
  * Contract:
- * - `GET /api/skills/kits[?nodeId=...&cwd=...]` -> `{ kits: SkillKitStatusSummary[] }`
+ * - `POST /api/actions/builtin:skill-kits/status` with `{ input: { nodeId?, cwd? } }` -> `{ kits: SkillKitStatusSummary[] }`
  * - Each item carries `{ skillId, source?, version?, status, error?, profiles, templates, plugins }`.
  *
+ * Kit policy belongs to the `builtin:skill-kits` plugin: the capability exists only while that plugin is
+ * enabled (no kernel core route), so consumers gate on `isSkillKitsPluginActive` and never call a fallback.
  * Validates required fields strictly at the boundary (preserving unknown extra
  * backend properties such as three-way diff snapshots); malformed responses
  * throw explicitly so callers can degrade non-blockingly with a restrained
  * diagnostic instead of silently swallowing corruption.
  */
+import { isPluginSummaryActive, SKILL_KITS_ACTION_STATUS, SKILL_KITS_PLUGIN_ID, type PluginSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { assetsApi } from '../lib/api.js'
+import { pluginsApi } from '../lib/api.js'
 import type { SkillScope } from './skill-scope-model.js'
 
 export type SkillKitStatus = 'uninstalled' | 'outdated' | 'up_to_date' | 'invalid_manifest'
@@ -37,13 +40,19 @@ export interface SkillKitsResponse {
   kits: SkillKitStatusSummary[]
 }
 
-/** Injectable skill-kits transport (defaults to `assetsApi`; tests may inject a stub). */
+/** Injectable skill-kits transport (defaults to the `builtin:skill-kits.status` action; tests may inject a stub). */
 export interface SkillKitsTransport {
   listKits(scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }): Promise<unknown>
 }
 
 const DEFAULT_SKILL_KITS_TRANSPORT: SkillKitsTransport = {
-  listKits: (scope, opts) => assetsApi.listSkillKits(scope, opts),
+  listKits: (scope, opts) =>
+    pluginsApi.invokeAction(SKILL_KITS_PLUGIN_ID, SKILL_KITS_ACTION_STATUS, scope ?? {}, undefined, opts),
+}
+
+/** Whether the `builtin:skill-kits` plugin is currently active (kit badges / sync affordances exist only then). */
+export function isSkillKitsPluginActive(plugins: readonly PluginSummary[]): boolean {
+  return plugins.some((plugin) => plugin.id === SKILL_KITS_PLUGIN_ID && isPluginSummaryActive(plugin))
 }
 
 const SKILL_KIT_STATUS_VALUES = new Set<SkillKitStatus>([
