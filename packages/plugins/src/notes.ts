@@ -34,7 +34,6 @@ import {
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
-  NOTES_RECENT_LIMIT,
   NOTES_SCREEN_ID,
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
@@ -59,26 +58,83 @@ import {
   DEFAULT_NOTES_SYSTEM_MD,
 } from './notes/defaults.js'
 import {
+  NOTES_EDITOR_NPM_SPECIFIERS,
+  resolveNotesEditorNpmDependencies,
+} from './notes/editor-npm-deps.js'
+import {
   deleteVaultNote,
+  normalizeNoteRelPath,
   readVaultNote,
   saveVaultNote,
   scanVaultNotes,
   type ScannedNoteRecord,
 } from './notes/vault.js'
+import {
+  DELETE_ASSET_INPUT_SCHEMA,
+  DELETE_ASSET_OUTPUT_SCHEMA,
+  IMPORT_ASSET_INPUT_SCHEMA,
+  IMPORT_ASSET_OUTPUT_SCHEMA,
+  LIST_ASSETS_INPUT_SCHEMA,
+  LIST_ASSETS_OUTPUT_SCHEMA,
+  NOTES_ASSET_DIR,
+  NOTES_MAX_ASSET_BYTES,
+  NOTES_MAX_SCAN_ASSETS,
+  buildAssetContentDisposition,
+  buildAssetDownloadResponse,
+  buildRelativeAssetMarkdownLink,
+  computeRelativeAssetPath,
+  deleteVaultAsset,
+  importVaultAsset,
+  isInlineSafeMime,
+  listVaultAssets,
+  normalizeAssetRelPath,
+  readAssetUploadStreamWithLimit,
+  readVaultAsset,
+  sanitizeAssetFilename,
+  sniffAssetMime,
+  writeVaultAsset,
+  type DeleteVaultAssetResult,
+  type ImportVaultAssetInput,
+  type NoteAssetSummary,
+  type ReadVaultAssetResult,
+  type SniffedAssetMime,
+  type WriteVaultAssetInput,
+  type WriteVaultAssetResult,
+} from './notes/assets.js'
+
+export interface NotesListAssetsResult {
+  vaultDir: string
+  assets: NoteAssetSummary[]
+}
 
 export {
   DEFAULT_NOTES_PROFILE_NAME,
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_ASSET_DIR,
+  NOTES_EDITOR_NPM_SPECIFIERS,
+  NOTES_MAX_ASSET_BYTES,
   NOTES_MAX_FILE_BYTES,
+  NOTES_MAX_SCAN_ASSETS,
   NOTES_MAX_SCAN_FILES,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
-  NOTES_RECENT_LIMIT,
   NOTES_SCREEN_ID,
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
+  buildAssetContentDisposition,
+  buildAssetDownloadResponse,
+  buildRelativeAssetMarkdownLink,
+  computeRelativeAssetPath,
+  isInlineSafeMime,
+  normalizeAssetRelPath,
+  resolveNotesEditorNpmDependencies,
+  sanitizeAssetFilename,
+  sniffAssetMime,
+  type DeleteVaultAssetResult,
+  type ImportVaultAssetInput,
+  type NoteAssetSummary,
   type NoteDeleteResult,
   type NoteMetadataField,
   type NoteReadResult,
@@ -89,9 +145,13 @@ export {
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
+  type ReadVaultAssetResult,
+  type SniffedAssetMime,
+  type WriteVaultAssetInput,
+  type WriteVaultAssetResult,
 }
 export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/frontmatter.js'
-export { normalizeNoteRelPath } from './notes/vault.js'
+export { normalizeNoteRelPath }
 
 const execFileAsync = promisify(execFile)
 
@@ -175,15 +235,12 @@ function buildSearchSubtitle(
   return compactOneLine(redact(parts.join(' · ')), 160)
 }
 
-function buildNoteDeepLinkTarget(note: Pick<NoteSummary, 'path' | 'isCapture'>): string {
-  const encodedPath = encodeURIComponent(note.path)
-  if (note.isCapture) {
-    return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?tab=captures&path=${encodedPath}`
-  }
-  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodedPath}`
+function buildNoteDeepLinkTarget(note: Pick<NoteSummary, 'path'>): string {
+  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(note.path)}`
 }
 
 export function createNotesPlugin(): PluginDefinition {
+  const assets = resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing')
   return {
     id: NOTES_PLUGIN_ID,
     name: { en: 'Notes', 'zh-CN': '笔记与速记' },
@@ -193,7 +250,9 @@ export function createNotesPlugin(): PluginDefinition {
     },
     icon: 'notebook-pen',
     version: '0.1.0',
-    ...resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing'),
+    ...assets,
+    // Prebuilt dist-client bundles Milkdown into static async chunks; runtime npmDependencies is only needed in source-compile mode.
+    ...resolveNotesEditorNpmDependencies(assets.prebuiltClientDir),
     definePlugin(ctx) {
       ctx.configSchema({
         vaultDir: {
@@ -329,7 +388,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<Record<string, never>, NotesIndexResult>({
         id: 'index',
-        description: 'Scan the local Notes Vault and return captures, document tree, recent notes, and tag counts',
+        description: 'Scan the local Notes Vault and return all visible notes, directory tree, and tag counts',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -337,16 +396,15 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: INDEX_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'index'],
-          description: 'Scan the local Notes Vault (captures, document tree, recent notes, and tag counts)',
+          description: 'Scan the local Notes Vault (all visible notes, directory tree, and tag counts)',
         },
         async handler(_input, context) {
           const vaultDir = await resolveEffectiveVaultDir()
           const scanned = await scanVaultNotes(vaultDir, { signal: context.signal })
           return {
             vaultDir: scanned.vaultDir,
-            captures: scanned.captures,
+            notes: scanned.notes,
             tree: scanned.tree,
-            recent: scanned.recent,
             tags: scanned.tags,
           }
         },
@@ -419,6 +477,167 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
+      ctx.action<Record<string, never>, NotesListAssetsResult>({
+        id: 'list_assets',
+        description: 'List visible binary assets stored under assets/ in the local Notes Vault',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: LIST_ASSETS_INPUT_SCHEMA,
+        outputSchema: LIST_ASSETS_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'assets'],
+          description: 'List binary assets stored under assets/ in the local Notes Vault',
+        },
+        async handler(_input, context) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const assets = await listVaultAssets(vaultDir, { signal: context.signal })
+          return { vaultDir, assets }
+        },
+      })
+
+      ctx.action<ImportVaultAssetInput, WriteVaultAssetResult>({
+        id: 'import_asset',
+        description: 'Import a local file into assets/ inside the local Notes Vault',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: IMPORT_ASSET_INPUT_SCHEMA,
+        outputSchema: IMPORT_ASSET_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'import-asset'],
+          description: 'Import a local file into assets/ inside the local Notes Vault',
+          positional: [{ field: 'sourcePath', required: true }],
+        },
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const result = await importVaultAsset(vaultDir, input, {
+            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+          })
+          bumpMetaRev()
+          return result
+        },
+      })
+
+      ctx.action<{ path: string }, DeleteVaultAssetResult>({
+        id: 'delete_asset',
+        description: 'Delete a single binary asset stored under assets/ in the local Notes Vault',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: DELETE_ASSET_INPUT_SCHEMA,
+        outputSchema: DELETE_ASSET_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'delete-asset'],
+          description: 'Delete a single binary asset stored under assets/ in the local Notes Vault',
+          positional: [{ field: 'path', required: true }],
+        },
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const result = await deleteVaultAsset(vaultDir, input.path, {
+            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+          })
+          bumpMetaRev()
+          return result
+        },
+      })
+
+      ctx.route({
+        method: 'POST',
+        path: '/assets',
+        async handler(req) {
+          const url = new URL(req.url, 'http://localhost')
+          const rawName = url.searchParams.get('name')
+          if (rawName === null || rawName.trim() === '') {
+            throw new HelmxError(
+              'validation_error',
+              'Query parameter "name" is required for asset upload',
+              400,
+            )
+          }
+          const rawNotePath = url.searchParams.get('notePath')
+          const notePath =
+            rawNotePath !== null && rawNotePath.trim() !== '' ? rawNotePath.trim() : undefined
+
+          // Fail fast on remote-node profiles or invalid parameters before reading the stream.
+          const vaultDir = await resolveEffectiveVaultDir()
+          sanitizeAssetFilename(rawName)
+          if (notePath !== undefined) {
+            normalizeNoteRelPath(notePath)
+          }
+
+          const bytes = await readAssetUploadStreamWithLimit(req, NOTES_MAX_ASSET_BYTES)
+          const result = await writeVaultAsset(
+            vaultDir,
+            {
+              filename: rawName,
+              bytes,
+              ...(notePath !== undefined ? { notePath } : {}),
+            },
+            {
+              withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+            },
+          )
+          bumpMetaRev()
+          return new Response(JSON.stringify(result), {
+            status: 201,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+            },
+          })
+        },
+      })
+
+      ctx.route({
+        method: 'GET',
+        path: '/assets',
+        async handler(req) {
+          const url = new URL(req.url, 'http://localhost')
+          const rawPath = url.searchParams.get('path')
+          if (rawPath === null || rawPath.trim() === '') {
+            throw new HelmxError(
+              'validation_error',
+              'Query parameter "path" is required to read an asset',
+              400,
+            )
+          }
+          const downloadParam = url.searchParams.get('download')
+          const download = downloadParam === '1' || downloadParam === 'true'
+          const vaultDir = await resolveEffectiveVaultDir()
+          const asset = await readVaultAsset(vaultDir, rawPath)
+          return buildAssetDownloadResponse(asset, {
+            download,
+            ifNoneMatch: req.headers.get('if-none-match'),
+          })
+        },
+      })
+
+      const normalizeFolderScope = (raw: string | undefined): string => {
+        if (typeof raw !== 'string') return ''
+        return raw.trim().replace(/^\/+|\/+$/g, '')
+      }
+
+      const matchesSurfaceScope = (
+        note: ScannedNoteRecord,
+        params: Record<string, string> | undefined,
+      ): boolean => {
+        const activeFolder = normalizeFolderScope(params?.folder)
+        const activeTag = params?.tag?.trim() ?? ''
+        if (activeFolder === '' && activeTag === '') return false
+        if (
+          activeFolder !== '' &&
+          note.folder !== activeFolder &&
+          !note.folder.startsWith(`${activeFolder}/`)
+        ) {
+          return false
+        }
+        if (activeTag !== '' && !note.tags.includes(activeTag)) {
+          return false
+        }
+        return true
+      }
+
       const toNoteSearchItem = (note: ScannedNoteRecord, score: number): PluginSearchItem => {
         const title = compactOneLine(ctx.host.redact(note.title)) ?? ctx.host.redact(note.path)
         const subtitle = buildSearchSubtitle(note, (t) => ctx.host.redact(t))
@@ -428,10 +647,8 @@ export function createNotesPlugin(): PluginDefinition {
           title,
           ...(subtitle !== undefined ? { subtitle } : {}),
           breadcrumb: [{ en: 'Notes Library', 'zh-CN': '笔记库' }],
-          icon: note.isCapture ? 'notebook-pen' : 'file-text',
-          badge: note.isCapture
-            ? { en: 'Capture', 'zh-CN': '速记' }
-            : { en: 'Doc', 'zh-CN': '文档' },
+          icon: 'file-text',
+          badge: { en: 'Note', 'zh-CN': '笔记' },
           target: buildNoteDeepLinkTarget(note),
           score,
         }
@@ -449,7 +666,6 @@ export function createNotesPlugin(): PluginDefinition {
           const scanned = await scanVaultNotes(vaultDir, { signal, includeBody: true })
           if (signal.aborted) return []
 
-          const activeTab = input.surface?.params?.tab
           return rankSearchCandidates<ScannedNoteRecord, PluginSearchItem>({
             query: input.query,
             limit: input.limit,
@@ -467,17 +683,15 @@ export function createNotesPlugin(): PluginDefinition {
                 'notes',
                 'vault',
                 'markdown',
+                'capture',
+                'inbox',
                 '笔记',
+                '速记',
                 '笔记库',
-                ...(note.isCapture ? ['capture', 'inbox', '速记'] : ['doc', 'document', '文档']),
               ],
             }),
             tieBreaker: (note) => `${String(Number.MAX_SAFE_INTEGER - note.modifiedAt).padStart(16, '0')}:${note.path}`,
-            scoreBoost: (note) => {
-              if (activeTab === 'captures' && note.isCapture) return 6
-              if (activeTab === 'docs' && !note.isCapture) return 6
-              return 0
-            },
+            scoreBoost: (note) => (matchesSurfaceScope(note, input.surface?.params) ? 6 : 0),
             toResult: toNoteSearchItem,
           })
         },
@@ -490,15 +704,11 @@ export function createNotesPlugin(): PluginDefinition {
           const scanned = await scanVaultNotes(vaultDir, { signal, includeBody: false })
           if (signal.aborted) return []
 
-          const activeTab = input.surface.params?.tab
-          const tabPriority = (note: ScannedNoteRecord): number => {
-            if (activeTab === 'captures') return note.isCapture ? 0 : 1
-            if (activeTab === 'docs') return note.isCapture ? 1 : 0
-            return 0
-          }
+          const scopePriority = (note: ScannedNoteRecord): number =>
+            matchesSurfaceScope(note, input.surface.params) ? 0 : 1
           const ordered = [...scanned.allNotes].sort(
             (a, b) =>
-              tabPriority(a) - tabPriority(b) ||
+              scopePriority(a) - scopePriority(b) ||
               b.modifiedAt - a.modifiedAt ||
               a.path.localeCompare(b.path),
           )
@@ -531,8 +741,8 @@ export function createNotesPlugin(): PluginDefinition {
         label: { en: 'Notes Library', 'zh-CN': '笔记库' },
         icon: 'book-open',
         description: {
-          en: 'Browse chronological quick captures, filter by tags, and read or edit Markdown notes in your Vault.',
-          'zh-CN': '浏览时间线速记流、按标签筛选，并阅读或轻量编辑个人笔记库中的 Markdown 文档。',
+          en: 'Browse all Vault notes in a unified directory tree and recent card stream, filter by folder or tags, and read or edit Markdown notes.',
+          'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录或标签筛选，并阅读或编辑 Markdown 文档。',
         },
         keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '速记', '知识库'],
         client: { module: 'screen.tsx', export: 'NotesLibraryScreen' },
@@ -541,35 +751,35 @@ export function createNotesPlugin(): PluginDefinition {
         id: 'open-library',
         title: { en: 'Open Notes Library', 'zh-CN': '打开笔记库' },
         description: {
-          en: 'Open the personal Notes Library view to browse captures and documents.',
-          'zh-CN': '打开个人笔记库视图，浏览速记流与结构化文档。',
+          en: 'Open the personal Notes Library view to browse and edit Vault notes.',
+          'zh-CN': '打开个人笔记库视图，浏览与编辑 Vault 中的笔记。',
         },
         icon: 'book-open',
         target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,
         keywords: ['notes', 'vault', '笔记', '速记'],
       })
       ctx.ui.command({
-        id: 'view-captures',
-        title: { en: 'Switch to Quick Captures', 'zh-CN': '切换到速记流' },
+        id: 'view-all-notes',
+        title: { en: 'View All Notes', 'zh-CN': '查看全部笔记' },
         description: {
-          en: 'Switch the Notes Library view to the chronological quick captures stream.',
-          'zh-CN': '将笔记库视图切换到时间线速记流。',
+          en: 'Reset folder and tag filters to view the full recent notes stream.',
+          'zh-CN': '重置目录与标签筛选，查看全部最近笔记流。',
         },
-        icon: 'notebook-pen',
-        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?tab=captures`,
-        keywords: ['notes', 'captures', 'inbox', 'quick', '笔记', '速记', '速记流'],
+        icon: 'book-open',
+        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,
+        keywords: ['notes', 'all', 'recent', 'stream', 'vault', '笔记', '全部', '最近'],
         screenIds: [NOTES_SCREEN_ID],
       })
       ctx.ui.command({
-        id: 'view-docs',
-        title: { en: 'Switch to Documents View', 'zh-CN': '切换到文档目录' },
+        id: 'view-inbox',
+        title: { en: 'Filter Inbox Folder', 'zh-CN': '筛选收件箱目录' },
         description: {
-          en: 'Switch the Notes Library view to the folder-tree documents browser.',
-          'zh-CN': '将笔记库视图切换到按目录组织的文档视图。',
+          en: 'Filter the Notes Library view to quick captures inside the inbox folder.',
+          'zh-CN': '将笔记库筛选到 inbox 收件箱目录。',
         },
-        icon: 'file-text',
-        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?tab=docs`,
-        keywords: ['notes', 'docs', 'documents', 'tree', 'vault', '笔记', '文档', '目录'],
+        icon: 'notebook-pen',
+        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?folder=inbox`,
+        keywords: ['notes', 'captures', 'inbox', 'quick', '笔记', '速记', '收件箱'],
         screenIds: [NOTES_SCREEN_ID],
       })
       ctx.ui.command({

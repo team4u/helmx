@@ -148,6 +148,13 @@
     "@helmx/plugin-client": "workspace:*",
     "@helmx/test-kit": "workspace:*",
     "@helmx/ui": "workspace:*",
+    "@milkdown/core": "^7.23.1",
+    "@milkdown/plugin-history": "^7.23.1",
+    "@milkdown/plugin-listener": "^7.23.1",
+    "@milkdown/preset-commonmark": "^7.23.1",
+    "@milkdown/preset-gfm": "^7.23.1",
+    "@milkdown/prose": "^7.23.1",
+    "@milkdown/utils": "^7.23.1",
     "@types/react": "^19.0.0",
     "lucide-react": "^1.66.0",
     "mermaid": "^12.2.0"

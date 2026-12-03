@@ -6,7 +6,17 @@
  * - Context Sidebar：顶栏仅保留后台通知开关、全局命令面板与侧栏收起/关闭按钮（不设顶栏会话总览按钮）；
  *   对话空间主体承载活跃+近期工作集及底部「查看全部 / 已归档会话 / 搜索查看匹配」总览按需下钻入口。
  */
-import { useCallback, useMemo, useRef, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   Badge,
   Dialog,
@@ -58,14 +68,66 @@ import { SIDEBAR_NAV_GROUP_ROVING_SELECTOR, handleSidebarNavKeys } from './sideb
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
 import { useGlobalAttention } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
+import { useScreenSidebarSlot } from './screen-sidebar-slot-context.js'
 import {
   HoverIconButton,
   SidebarPaneTag,
   StatusDot,
 } from './SidebarPrimitives.js'
 
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+/**
+ * Persistent DOM portal target for `<Screen sidebar={...}>` inside `.sidebar-scroll`.
+ * Keeps the slot attached across desktop/mobile drawer swaps and closes the mobile
+ * drawer only when an element carrying `[data-sidebar-nav-close="true"]` is clicked
+ * (tree expand/collapse chevrons stay open).
+ */
+function SidebarPluginSlotMount({
+  hidden,
+  onNavigateClose,
+}: {
+  hidden: boolean
+  onNavigateClose?: () => void
+}): ReactNode {
+  const ctx = useScreenSidebarSlot()
+  const localRef = useRef<HTMLDivElement | null>(null)
+  const attach = ctx?.attachSlotElement
+  const detach = ctx?.detachSlotElement
+  const fallbackClose = ctx?.closeMobileSidebar
+  const effectiveClose = onNavigateClose ?? fallbackClose
+
+  useIsomorphicLayoutEffect(() => {
+    const el = localRef.current
+    if (el === null || attach === undefined || detach === undefined) return
+    attach(el)
+    return () => {
+      detach(el)
+    }
+  }, [attach, detach])
+
+  useEffect(() => {
+    const el = localRef.current
+    if (el === null || effectiveClose === undefined) return
+    const handleClick = (event: MouseEvent): void => {
+      const target = event.target instanceof Element ? event.target : null
+      if (target === null) return
+      const marker = target.closest('[data-sidebar-nav-close]')
+      if (marker !== null && el.contains(marker) && marker.getAttribute('data-sidebar-nav-close') === 'true') {
+        effectiveClose()
+      }
+    }
+    el.addEventListener('click', handleClick)
+    return () => {
+      el.removeEventListener('click', handleClick)
+    }
+  }, [effectiveClose])
+
+  return <div ref={localRef} className="sidebar-plugin-slot" hidden={hidden} />
+}
+
 /** 独立「视图」分组：screen: 导航项 + 无导航 target 的自定义客户端侧栏组件。 */
-function ViewNavGroup({ store }: { store: SidebarStoreView }) {
+function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSelectView?: () => void }) {
   const { locale, t } = useWebLocale()
   // Roving Tab stop + ArrowUp / ArrowDown across view rows; ArrowRight reaches the split toggle.
   const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
@@ -105,6 +167,7 @@ function ViewNavGroup({ store }: { store: SidebarStoreView }) {
             className={`nav-item${presenceNavClassSuffix(presence)}`}
             onClick={(e) => {
               if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
+              onSelectView?.()
               store.openTarget(view.target)
             }}
           >
@@ -113,7 +176,10 @@ function ViewNavGroup({ store }: { store: SidebarStoreView }) {
               className="nav-item-main nav-open"
               title={viewLabel}
               aria-label={viewLabel}
-              onClick={() => store.openTarget(view.target)}
+              onClick={() => {
+                onSelectView?.()
+                store.openTarget(view.target)
+              }}
               aria-current={presence.active ? 'page' : undefined}
             >
               <HelmxIcon name={view.icon} size={14} />
@@ -225,6 +291,7 @@ function ActivityRail({
   quickEntries,
   store,
   onNavigate,
+  onQuickEntrySelect,
 }: {
   sseConnected: boolean
   theme: 'dark' | 'light'
@@ -238,6 +305,7 @@ function ActivityRail({
   quickEntries: SidebarViewItem[]
   store: SidebarStoreView
   onNavigate?: () => void
+  onQuickEntrySelect?: () => void
 }) {
   const { t } = useWebLocale()
   const quickEntryBadges = useSidebarBadges(quickEntries)
@@ -320,6 +388,7 @@ function ActivityRail({
                   aria-label={entryLabel}
                   aria-current={presence.active ? 'page' : undefined}
                   onClick={() => {
+                    onQuickEntrySelect?.()
                     store.openTarget(entry.target)
                     onNavigate?.()
                   }}
@@ -487,6 +556,22 @@ export function Sidebar({
 
   const space = spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
+  const sidebarSlotCtx = useScreenSidebarSlot()
+  const sidebarClaim = sidebarSlotCtx?.claim ?? null
+  const [showViewsCatalog, setShowViewsCatalog] = useState(false)
+
+  // Auto-reset escape-hatch catalog whenever primaryTarget changes or plugin releases its claim.
+  useEffect(() => {
+    setShowViewsCatalog(false)
+  }, [primaryTarget])
+
+  useEffect(() => {
+    if (sidebarClaim === null) {
+      setShowViewsCatalog(false)
+    }
+  }, [sidebarClaim])
+
+  const pluginSidebarActive = space === 'views' && sidebarClaim !== null && !showViewsCatalog
 
   const railQuickEntries = useMemo(
     () =>
@@ -528,6 +613,18 @@ export function Sidebar({
     [sidebarRef],
   )
   const handleNavigate = onNavigateClose ?? onClose
+  const registerClose = sidebarSlotCtx?.registerCloseMobileSidebar
+  useEffect(() => {
+    if (registerClose === undefined || handleNavigate === undefined) return
+    registerClose(handleNavigate)
+    return () => {
+      registerClose(null)
+    }
+  }, [registerClose, handleNavigate])
+  const allViewsLabel = t('shell.sidebar.allViews')
+  const headerTitleText = pluginSidebarActive
+    ? (sidebarClaim.title ?? spaceHeaderLabel)
+    : spaceHeaderLabel
   const isModalDrawerOpen = drawerMode && drawerOpen
 
   const sidebarContent = (
@@ -542,20 +639,38 @@ export function Sidebar({
         attentionIndicator={attentionIndicator}
         space={space}
         onOpenSpace={(nextSpace) => {
+          if (nextSpace === 'views' && space === 'views' && sidebarClaim !== null) {
+            setShowViewsCatalog((prev) => !prev)
+            return
+          }
           openSpace(nextSpace)
         }}
         quickEntries={railQuickEntries}
         store={sidebarStore}
         onNavigate={handleNavigate}
+        onQuickEntrySelect={() => setShowViewsCatalog(false)}
       />
       <div className="sidebar-context">
         <div className="sidebar-header">
           <div className="sidebar-context-title">
-            <HelmxIcon
-              name={space === 'conversations' ? 'message-square' : space === 'views' ? 'layout-grid' : 'settings'}
-              size={14}
-            />
-            <span>{spaceHeaderLabel}</span>
+            {pluginSidebarActive ? (
+              <Tooltip content={allViewsLabel} side="bottom">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  className="sidebar-back-to-views-btn"
+                  icon="arrow-left"
+                  aria-label={allViewsLabel}
+                  onClick={() => setShowViewsCatalog(true)}
+                />
+              </Tooltip>
+            ) : (
+              <HelmxIcon
+                name={space === 'conversations' ? 'message-square' : space === 'views' ? 'layout-grid' : 'settings'}
+                size={14}
+              />
+            )}
+            <span>{headerTitleText}</span>
           </div>
           <div className="sidebar-header-actions">
             <Tooltip content={quietNotifyTooltip} side="bottom">
@@ -611,10 +726,19 @@ export function Sidebar({
               onNavigate={handleNavigate}
             />
           ) : space === 'views' ? (
-            <ViewNavGroup store={sidebarStore} />
+            pluginSidebarActive ? null : (
+              <ViewNavGroup
+                store={sidebarStore}
+                onSelectView={() => setShowViewsCatalog(false)}
+              />
+            )
           ) : (
             <SettingsNavGroup store={sidebarStore} onNavigate={handleNavigate} />
           )}
+          <SidebarPluginSlotMount
+            hidden={!pluginSidebarActive}
+            onNavigateClose={handleNavigate}
+          />
         </div>
       </div>
     </>

@@ -18,7 +18,7 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -28,9 +28,11 @@ import {
   type HelmxError,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
+import { createHubHandler } from '@helmx/kernel'
 import {
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_MAX_ASSET_BYTES,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
@@ -39,11 +41,14 @@ import {
   createNotesPlugin,
   normalizeNoteRelPath,
   parseNoteMarkdown,
+  type DeleteVaultAssetResult,
   type NoteDeleteResult,
   type NoteReadResult,
   type NoteSaveResult,
   type NotesIndexResult,
+  type NotesListAssetsResult,
   type NotesMetaDoc,
+  type WriteVaultAssetResult,
 } from '../src/notes.js'
 import {
   assertRejectsCode,
@@ -217,7 +222,7 @@ test('bootstrap & lifecycle: isolates default Vault in dataDir, registers manage
       assert.equal(parseSkillFrontmatter(skillMd).managedByPlugin, NOTES_PLUGIN_ID)
       assert.ok(skillMd.includes('### 原始记录'))
       assert.ok(skillMd.includes('register_artifact'))
-      for (const actionId of ['index', 'read', 'save', 'delete']) {
+      for (const actionId of ['index', 'read', 'save', 'delete', 'list_assets', 'import_asset', 'delete_asset']) {
         assert.ok(skillMd.includes(`builtin:notes.${actionId}`), `notes SKILL.md must document builtin:notes.${actionId}`)
       }
 
@@ -315,33 +320,47 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     const secretValue = 'sk-notes-super-secret-token-987654'
     rt.kernel.stash.addRedaction(secretValue)
 
-    // Write visible captures, docs, hidden files, and an escaping symlink
+    // Write visible notes across inbox/ & topics/, a non-md asset, hidden files, and an escaping symlink
     await mkdir(path.join(vaultDir, 'inbox', '2026-04'), { recursive: true })
     await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+    await mkdir(path.join(vaultDir, 'assets'), { recursive: true })
     await mkdir(path.join(vaultDir, '.obsidian'), { recursive: true })
+    await writeFile(path.join(vaultDir, 'assets', 'diagram.png'), 'not-markdown', 'utf-8')
     await writeFile(path.join(vaultDir, '.obsidian', 'secret.md'), '# Hidden\n', 'utf-8')
     await writeFile(path.join(outsideDir, 'outside.md'), '# Outside Secret\n', 'utf-8')
     await symlink(path.join(outsideDir, 'outside.md'), path.join(vaultDir, 'topics', 'escape.md'))
 
+    const olderPath = path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md')
+    const newerPath = path.join(vaultDir, 'inbox', '2026-04', '20260412-1100-newer.md')
+    const designPath = path.join(vaultDir, 'topics', 'design.md')
+
     await writeFile(
-      path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md'),
+      olderPath,
       '---\ntitle: "旧速记"\ntags: ["想法"]\ncaptured_at: "2026-04-10T09:00:00Z"\n---\n\n早期灵感。\n',
       'utf-8',
     )
     await writeFile(
-      path.join(vaultDir, 'inbox', '2026-04', '20260412-1100-newer.md'),
+      newerPath,
       '---\ntitle: "新速记: 重要"\ntags: ["想法", "产品"]\ncaptured_at: "2026-04-12T11:00:00Z"\n---\n\n核心想法。\n\n---\n\n### 原始记录\n\n口述原始记录。\n',
       'utf-8',
     )
     await writeFile(
-      path.join(vaultDir, 'topics', 'design.md'),
-      '---\ntitle: "设计原则"\ntags: ["产品"]\n---\n\n# 设计原则\n\n保持极简。\n',
+      designPath,
+      '---\ntitle: "设计原则"\ntags: ["产品", "架构"]\n---\n\n# 设计原则\n\n保持极简。\n',
       'utf-8',
     )
+    const tiedMtime = new Date('2026-04-12T10:00:00Z')
+    const newestMtime = new Date('2026-04-12T12:00:00Z')
+    await utimes(olderPath, tiedMtime, tiedMtime)
+    await utimes(newerPath, tiedMtime, tiedMtime)
+    await utimes(designPath, newestMtime, newestMtime)
 
-    // All 4 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
+    // All 7 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
-    assert.deepEqual(manifests.map((m) => m.id).sort(), ['delete', 'index', 'read', 'save'])
+    assert.deepEqual(
+      manifests.map((m) => m.id).sort(),
+      ['delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
+    )
     assert.equal(rt.kernel.plugins.getManifest(NOTES_PLUGIN_ID).tools.length, 0)
     const byId = new Map(manifests.map((m) => [m.id, m] as const))
     for (const [id, expected] of [
@@ -349,6 +368,15 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       ['read', { idempotent: true, command: ['notes', 'read'], positional: [{ field: 'path', required: true }] }],
       ['save', { idempotent: false, command: ['notes', 'save'], positional: [{ field: 'path', required: true }] }],
       ['delete', { idempotent: false, command: ['notes', 'delete'], positional: [{ field: 'path', required: true }] }],
+      ['list_assets', { idempotent: true, command: ['notes', 'assets'], positional: undefined }],
+      [
+        'import_asset',
+        { idempotent: false, command: ['notes', 'import-asset'], positional: [{ field: 'sourcePath', required: true }] },
+      ],
+      [
+        'delete_asset',
+        { idempotent: false, command: ['notes', 'delete-asset'], positional: [{ field: 'path', required: true }] },
+      ],
     ] as const) {
       const m = byId.get(id)!
       assert.equal(m.visibility, 'public', `builtin:notes.${id} must be public`)
@@ -367,27 +395,58 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       { surface: 'run_action' },
     )) as NotesIndexResult
     assert.ok(sameRealPath(viaRunAction.vaultDir, vaultDir))
-    assert.equal(viaRunAction.captures.length, 2)
+    assert.equal(viaRunAction.notes.length, 3)
 
-    // 1) index: newest capture first, hidden & escaping symlinks excluded, tree excludes inbox/
+    // 1) index: unified notes sorted by modifiedAt desc (tie-breaker: path asc),
+    //    tree includes inbox/ alongside topics/ while omitting empty projects/ and non-md assets/,
+    //    hidden files & escaping symlinks excluded
     const idx = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
     assert.ok(sameRealPath(idx.vaultDir, vaultDir))
+    assert.deepEqual(Object.keys(idx).sort(), ['notes', 'tags', 'tree', 'vaultDir'])
     assert.deepEqual(
-      idx.captures.map((c) => c.path),
-      ['inbox/2026-04/20260412-1100-newer.md', 'inbox/2026-04/20260410-0900-older.md'],
+      idx.notes.map((n) => n.path),
+      [
+        'topics/design.md',
+        'inbox/2026-04/20260410-0900-older.md',
+        'inbox/2026-04/20260412-1100-newer.md',
+      ],
     )
+    assert.deepEqual(
+      idx.notes.map((n) => n.folder),
+      ['topics', 'inbox/2026-04', 'inbox/2026-04'],
+    )
+    for (const note of idx.notes) {
+      const expectedKeys =
+        note.capturedAt !== undefined
+          ? ['capturedAt', 'excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title']
+          : ['excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title']
+      assert.deepEqual(Object.keys(note).sort(), expectedKeys)
+    }
     assert.equal(
-      idx.recent.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')),
+      idx.notes.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')),
       false,
       'index must never expose hidden files or symlinks escaping Vault',
     )
-    assert.equal(idx.tree.length, 1)
-    assert.equal(idx.tree[0]!.name, 'topics')
+    assert.deepEqual(
+      idx.tree.map((node) => ({ name: node.name, path: node.path, count: node.count })),
+      [
+        { name: 'inbox', path: 'inbox', count: 2 },
+        { name: 'topics', path: 'topics', count: 1 },
+      ],
+    )
     assert.equal(idx.tree[0]!.children?.length, 1)
-    assert.equal(idx.tree[0]!.children?.[0]?.path, 'topics/design.md')
+    assert.equal(idx.tree[0]!.children?.[0]?.path, 'inbox/2026-04')
+    assert.equal(idx.tree[0]!.children?.[0]?.count, 2)
+    assert.deepEqual(
+      idx.tree[0]!.children?.[0]?.children?.map((c) => c.path),
+      ['inbox/2026-04/20260410-0900-older.md', 'inbox/2026-04/20260412-1100-newer.md'],
+    )
+    assert.equal(idx.tree[1]!.children?.length, 1)
+    assert.equal(idx.tree[1]!.children?.[0]?.path, 'topics/design.md')
     assert.deepEqual(idx.tags, [
       { tag: '产品', count: 2 },
       { tag: '想法', count: 2 },
+      { tag: '架构', count: 1 },
     ])
 
     // 2) read: parses body, rawRecord, tags, sha256; rejects traversal, hidden & escaping symlink
@@ -476,7 +535,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     await rt.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { vaultDir: configVaultDir })
     const cfgIndex = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {})) as NotesIndexResult
     assert.ok(sameRealPath(cfgIndex.vaultDir, configVaultDir))
-    assert.ok(cfgIndex.recent.some((n) => n.path === 'topics/cfg.md'))
+    assert.ok(cfgIndex.notes.some((n) => n.path === 'topics/cfg.md'))
 
     // 6) Remote node honesty: profile bound to non-local node MUST fail explicitly (never silently read local)
     const profile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!
@@ -577,5 +636,231 @@ test('onTurnSettled & two-phase disable guard: bumps meta.rev only for notes tur
     )
   } finally {
     await rt.close()
+  }
+})
+
+const PNG_1X1_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+])
+
+test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads with ETag/304 & XSS-safe headers, guards 20 MiB cap & remote-node 501, and supports list/import/delete', TIMEOUT, async () => {
+  const outsideDir = await makeTempDir('helmx-notes-asset-import-')
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-assets-http-' })
+  try {
+    const readRev = (): number =>
+      (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc | undefined)?.rev ?? 0
+
+    // Verify routes are registered as non-public (Bearer-protected)
+    const notesRoutes = rt.kernel.plugins.listRoutes().filter((r) => r.pluginId === NOTES_PLUGIN_ID)
+    const postRoute = notesRoutes.find((r) => r.method === 'POST' && r.path.endsWith('/assets'))
+    const getRoute = notesRoutes.find((r) => r.method === 'GET' && r.path.endsWith('/assets'))
+    assert.ok(postRoute !== undefined, 'POST /assets route must be registered')
+    assert.ok(getRoute !== undefined, 'GET /assets route must be registered')
+    assert.notEqual(postRoute.public, true, 'POST /assets must NOT be public')
+    assert.notEqual(getRoute.public, true, 'GET /assets must NOT be public')
+
+    const validToken = 'test-notes-bearer-token'
+    const hubHandler = createHubHandler({
+      auth: {
+        verifyToken: async (token: string) => token === validToken,
+        status: async () => ({ configured: true }),
+        setup: async () => {
+          throw new Error('unused')
+        },
+        login: async () => {
+          throw new Error('unused')
+        },
+      },
+      plugins: rt.kernel.plugins,
+      stash: rt.kernel.stash,
+    } as unknown as Parameters<typeof createHubHandler>[0])
+
+    const routeBase = `http://localhost/api/plugins/${encodeURIComponent(NOTES_PLUGIN_ID)}/routes/assets`
+    const authHeaders = { authorization: `Bearer ${validToken}` }
+
+    // 1) Unauthenticated requests are rejected with 401
+    const unauthPost = await hubHandler(
+      new Request(`${routeBase}?name=diagram.png`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: PNG_1X1_BYTES,
+      }),
+    )
+    assert.equal(unauthPost.status, 401)
+    const unauthGet = await hubHandler(new Request(`${routeBase}?path=assets/2026-12/x.png`))
+    assert.equal(unauthGet.status, 401)
+
+    // 2) Authenticated POST /assets uploads PNG, computes relative Markdown link, and bumps meta.rev
+    const rev0 = readRev()
+    const uploadRes = await hubHandler(
+      new Request(
+        `${routeBase}?name=${encodeURIComponent('架构图 (1).png')}&notePath=${encodeURIComponent('inbox/2026-12/note.md')}`,
+        {
+          method: 'POST',
+          headers: { ...authHeaders, 'content-type': 'application/octet-stream' },
+          body: PNG_1X1_BYTES,
+        },
+      ),
+    )
+    assert.equal(uploadRes.status, 201)
+    const uploaded = (await uploadRes.json()) as WriteVaultAssetResult
+    assert.match(uploaded.path, /^assets\/\d{4}-\d{2}\/\d{8}-\d{6}-.+\.png$/)
+    assert.equal(uploaded.mime, 'image/png')
+    assert.equal(uploaded.inlineSafe, true)
+    assert.equal(uploaded.size, PNG_1X1_BYTES.byteLength)
+    assert.ok(uploaded.relativePath?.startsWith('../../assets/'))
+    assert.ok(uploaded.markdownLink?.startsWith('!['))
+    assert.equal(readRev(), rev0 + 1)
+
+    // 3) GET /assets serves inline image with ETag + nosniff, honors If-None-Match -> 304, and download=1 forces attachment
+    const getInline = await hubHandler(
+      new Request(`${routeBase}?path=${encodeURIComponent(uploaded.path)}`, { headers: authHeaders }),
+    )
+    assert.equal(getInline.status, 200)
+    assert.equal(getInline.headers.get('content-type'), 'image/png')
+    assert.equal(getInline.headers.get('x-content-type-options'), 'nosniff')
+    assert.match(getInline.headers.get('content-disposition') ?? '', /^inline;/)
+    const etag = getInline.headers.get('etag')
+    assert.ok(etag !== null && etag.includes(uploaded.sha256))
+    const downloadedBytes = new Uint8Array(await getInline.arrayBuffer())
+    assert.deepEqual(downloadedBytes, PNG_1X1_BYTES)
+
+    const get304 = await hubHandler(
+      new Request(`${routeBase}?path=${encodeURIComponent(uploaded.path)}`, {
+        headers: { ...authHeaders, 'if-none-match': etag },
+      }),
+    )
+    assert.equal(get304.status, 304)
+
+    const getForcedDownload = await hubHandler(
+      new Request(`${routeBase}?path=${encodeURIComponent(uploaded.path)}&download=1`, { headers: authHeaders }),
+    )
+    assert.equal(getForcedDownload.status, 200)
+    assert.equal(getForcedDownload.headers.get('content-type'), 'application/octet-stream')
+    assert.match(getForcedDownload.headers.get('content-disposition') ?? '', /^attachment;/)
+
+    // 4) Active markup (SVG) is sniffed inlineSafe: false and forced to application/octet-stream + attachment
+    const svgUpload = await hubHandler(
+      new Request(`${routeBase}?name=icon.svg&notePath=topics/spec.md`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'image/svg+xml' },
+        body: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+      }),
+    )
+    assert.equal(svgUpload.status, 201)
+    const svgMeta = (await svgUpload.json()) as WriteVaultAssetResult
+    assert.equal(svgMeta.inlineSafe, false)
+    assert.equal(svgMeta.markdownLink?.startsWith('!['), false, 'non-inline-safe SVG must use file link, not image embed')
+    const svgGet = await hubHandler(
+      new Request(`${routeBase}?path=${encodeURIComponent(svgMeta.path)}`, { headers: authHeaders }),
+    )
+    assert.equal(svgGet.status, 200)
+    assert.equal(svgGet.headers.get('content-type'), 'application/octet-stream')
+    assert.match(svgGet.headers.get('content-disposition') ?? '', /^attachment;/)
+
+    // 5) Missing query params & non-assets/ paths return 400; oversized upload returns 413 notes_asset_too_large
+    const missingNameRes = await hubHandler(
+      new Request(routeBase, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/octet-stream' },
+        body: PNG_1X1_BYTES,
+      }),
+    )
+    assert.equal(missingNameRes.status, 400)
+
+    const nonAssetsGet = await hubHandler(
+      new Request(`${routeBase}?path=${encodeURIComponent('topics/spec.md')}`, { headers: authHeaders }),
+    )
+    assert.equal(nonAssetsGet.status, 400)
+
+    const oversizedRes = await hubHandler(
+      new Request(`${routeBase}?name=huge.bin`, {
+        method: 'POST',
+        headers: {
+          ...authHeaders,
+          'content-type': 'application/octet-stream',
+          'content-length': String(NOTES_MAX_ASSET_BYTES + 1),
+        },
+        body: new Uint8Array([1, 2, 3]),
+      }),
+    )
+    assert.equal(oversizedRes.status, 413)
+    const oversizedErr = (await oversizedRes.json()) as { error?: { code?: string } }
+    assert.equal(oversizedErr.error?.code, 'notes_asset_too_large')
+
+    // 6) Public actions: list_assets, import_asset, delete_asset
+    const importSource = path.join(outsideDir, 'diagram-copy.png')
+    await writeFile(importSource, PNG_1X1_BYTES)
+    const revBeforeImport = readRev()
+    const imported = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'import_asset', {
+      sourcePath: importSource,
+      filename: 'imported.png',
+      notePath: 'topics/spec.md',
+    })) as WriteVaultAssetResult
+    assert.match(imported.path, /^assets\/\d{4}-\d{2}\/.+-imported\.png$/)
+    assert.equal(imported.mime, 'image/png')
+    assert.ok(imported.markdownLink?.startsWith('!['))
+    assert.equal(readRev(), revBeforeImport + 1)
+
+    const listed = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'list_assets', {})) as NotesListAssetsResult
+    assert.ok(listed.vaultDir.length > 0)
+    assert.ok(listed.assets.some((a) => a.path === uploaded.path))
+    assert.ok(listed.assets.some((a) => a.path === imported.path))
+
+    const revBeforeDeleteAsset = readRev()
+    const deletedAsset = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete_asset', {
+      path: imported.path,
+    })) as DeleteVaultAssetResult
+    assert.deepEqual(deletedAsset, { path: imported.path, deleted: true })
+    assert.equal(readRev(), revBeforeDeleteAsset + 1)
+    const listedAfterDelete = (await rt.kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'list_assets',
+      {},
+    )) as NotesListAssetsResult
+    assert.equal(listedAfterDelete.assets.some((a) => a.path === imported.path), false)
+
+    // 7) Remote node honesty on HTTP routes and asset actions (501 notes_remote_node_unsupported)
+    const profile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!
+    await rt.kernel.profiles.save({ ...profile, nodeId: 'remote-gpu-2', cwd: '/srv/remote-notes' })
+
+    const remotePost = await hubHandler(
+      new Request(`${routeBase}?name=a.png`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/octet-stream' },
+        body: PNG_1X1_BYTES,
+      }),
+    )
+    assert.equal(remotePost.status, 501)
+    assert.equal(((await remotePost.json()) as { error?: { code?: string } }).error?.code, 'notes_remote_node_unsupported')
+
+    const remoteGet = await hubHandler(
+      new Request(`${routeBase}?path=${encodeURIComponent(uploaded.path)}`, { headers: authHeaders }),
+    )
+    assert.equal(remoteGet.status, 501)
+    assert.equal(((await remoteGet.json()) as { error?: { code?: string } }).error?.code, 'notes_remote_node_unsupported')
+
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'list_assets', {}),
+      'notes_remote_node_unsupported',
+      501,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'import_asset', { sourcePath: importSource }),
+      'notes_remote_node_unsupported',
+      501,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete_asset', { path: uploaded.path }),
+      'notes_remote_node_unsupported',
+      501,
+    )
+  } finally {
+    await rt.close()
+    await cleanupDir(outsideDir)
   }
 })

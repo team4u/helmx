@@ -6,6 +6,8 @@
 import { useContext, useSyncExternalStore } from 'react'
 import { fileURLToPath } from 'node:url'
 import * as HelmxPluginClient from '@helmx/plugin-client'
+import { resolveNotesEditorNpmDependencies } from '@helmx/plugins/notes'
+import { clientNpmRootsOf } from '@helmx/protocol'
 import type { ConversationSummary, HostModelsSlice, HostNodesSlice } from '@helmx/protocol/browser'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './plugin-namespace.js'
 
@@ -122,5 +124,15 @@ export async function importBuiltinClientModule(
 ): Promise<Record<string, unknown>> {
   const root = CLIENT_ROOTS[pluginId]
   if (root === undefined) throw new Error(`未知内置插件 clientRoot：${pluginId}`)
-  return importCompiledPluginClient(pluginId, root, moduleRef)
+  const npmRoots =
+    pluginId === 'builtin:notes'
+      ? clientNpmRootsOf(resolveNotesEditorNpmDependencies(undefined).npmDependencies)
+      : undefined
+  return importCompiledPluginClient(
+    pluginId,
+    root,
+    moduleRef,
+    undefined,
+    npmRoots !== undefined && npmRoots.length > 0 ? { npmRoots } : undefined,
+  )
 }

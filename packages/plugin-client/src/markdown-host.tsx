@@ -27,6 +27,7 @@ export function MarkdownView(props: MarkdownViewProps): ReactNode {
       workspaceBaseDir={props.workspaceBaseDir}
       className={props.className}
       onLinkClick={props.onLinkClick}
+      resolveImage={props.resolveImage}
     />
   )
 }

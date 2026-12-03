@@ -8,12 +8,15 @@ managedByPlugin: builtin:notes
 
 Inside a `notes` profile conversation (cwd bound to the Vault), manage Markdown files directly with standard file tools (`glob`, `grep`, `read`, `write`, `edit`). From any session, workflow, or terminal CLI (including conversations bound to other workspaces), you can also access the local Notes Vault via structured `builtin:notes.*` actions (`run_action`) or `helmx notes *`:
 
-- `builtin:notes.index` (`helmx notes index`): scan the local Vault and return `vaultDir`, `captures`, `tree`, `recent`, and `tags` (`idempotent: true`).
+- `builtin:notes.index` (`helmx notes index`): scan the local Vault and return `vaultDir`, `notes` (all visible Markdown notes ordered by `modifiedAt` descending), `tree` (full directory tree including `inbox/`, `topics/`, and `projects/`), and `tags` (`idempotent: true`).
 - `builtin:notes.read` (`helmx notes read <path>`): read and parse a single Vault-relative `.md` note including `title`, `body`, `rawRecord`, `tags`, and `sha256` (`idempotent: true`).
 - `builtin:notes.save` (`helmx notes save <path> --content <md> [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction.
 - `builtin:notes.delete` (`helmx notes delete <path>`): safely delete a single `.md` note inside the Vault.
+- `builtin:notes.list_assets` (`helmx notes assets`): list visible non-Markdown binary attachments stored strictly under `assets/` (`idempotent: true`).
+- `builtin:notes.import_asset` (`helmx notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]`): import a local regular file (`<= 20 MiB`, non-`.md`) into `assets/YYYY-MM/` and optionally return a relative `markdownLink` for `notePath`.
+- `builtin:notes.delete_asset` (`helmx notes delete-asset <path>`): safely delete a single binary attachment under `assets/`.
 
-All actions enforce strict Vault-relative POSIX `.md` path validation, symlink escape blocking, and explicit `501 notes_remote_node_unsupported` if the `notes` profile is bound to a non-local node.
+All actions enforce strict Vault-relative POSIX path validation (`.md` notes for note actions; `assets/`-only non-`.md` files for asset actions), symlink escape blocking, and explicit `501 notes_remote_node_unsupported` if the `notes` profile is bound to a non-local node.
 
 ## Vault Layout
 

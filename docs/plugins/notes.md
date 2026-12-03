@@ -5,8 +5,9 @@
 ## 为什么好用 / 适用场景
 
 - **随手速记不扩写、长碎念保留原话**：内置防 AI 味速记规范——40 字以内的短句、灵感或纯代码片段原样轻润色落盘，绝不硬扩写成冗长模板；大段口语碎念提炼重组后，自动在文末保留纯 Markdown `### 原始记录` 区块，前端支持按需折叠展开。
-- **左看笔记库、右开助手分屏协同**：在「笔记库」页面按时间线浏览「速记流」（支持按标签筛选与右侧 `DetailDrawer` 阅览）或切换「文档库」（`<MasterDetail>` 目录树 + 相对 `.md` 链接页内跳转 + 轻量纠错编辑），点击顶栏「唤出笔记助手」一键在分屏侧边呼出助手，助手回合结束后页面自动静默刷新，不冲掉编辑中的草稿。
-- **零模型工具税与三端平权可达**：`index` / `read` / `save` / `delete` 四个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes <index|read|save|delete>` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
+- **左看统一笔记库、多标签页无缝切换、右开助手分屏协同**：在「笔记库」主视图中，左侧目录树与库内筛选框直接通过 `<Screen sidebar>` 托管至宿主侧栏，彻底消除双侧栏挤压；主舞台顶部以 `36px` `<TabStrip variant="panel">` 管理固定列表页与多篇动态笔记标签（单击预览、双击/编辑固定、`<Activity>` 有界保活草稿与 Milkdown Undo/Redo 历史），配合 Hairline 纸感排版与相对 `.md` 链接跳转；在分屏模式下自动退避为轻量化目录浮层，不抢占主屏侧栏；助手回合结束后静默刷新列表与干净标签页，绝不覆盖编辑中的草稿。
+- **附件闭环与 `assets/` 边界**：支持阅读态相对图片认证预览 + Lightbox、非 `.md` 附件拦截下载与文末附件条，以及编辑态工具栏选择 / 剪贴板粘贴 / 拖拽上传（自动落盘至 `assets/YYYY-MM/` 并插入相对 Markdown 链接）；底层强制魔数嗅探 MIME 与 `assets/` 沙箱 containment，SVG/HTML 等非安全类型强制 `application/octet-stream` + `attachment` 下载。
+- **零模型工具税与三端平权可达**：`index` / `read` / `save` / `delete` / `list_assets` / `import_asset` / `delete_asset` 七个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
 
 ## 快速上手
 
@@ -22,7 +23,7 @@
 ### 2. 浏览笔记库与 `Mod+K` 秒搜
 
 - 点击左侧栏或快捷入口的「**笔记库**」（`#/views/builtin:notes/library`），或按 `Mod+K` 执行「**打开笔记库**」。
-- 在 `Mod+K` 输入笔记标题、标签、路径或正文关键词，直接命中 Vault 内可见 `.md` 文件并深链直达对应速记抽屉或文档阅读区。
+- 在 `Mod+K` 输入笔记标题、标签、路径或正文关键词，直接命中 Vault 内可见 `.md` 文件并统一深链直达笔记阅读视图（`?path=<encoded>`）。
 
 ## 核心能力与工作机制
 
@@ -55,23 +56,31 @@
 
 ## 动作与界面扩展点速查
 
-### 公开动作与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
+### 公开动作、认证附件路由与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露直投模型工具，以下 4 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
+本插件不暴露直投模型工具，以下 7 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `index` | `helmx notes index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, captures, tree, recent, tags }`（`captures` 仅收 `inbox/` 下 `.md` 并按时间倒序，`tree` 覆盖其余可见目录） |
+| `index` | `helmx notes index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, notes, tree, tags }`（`notes` 收录全部可见 `.md` 并按 `modifiedAt` 倒序，`tree` 覆盖包含 `inbox/` 在内的全部非空可见目录，`tags` 按出现次数倒序汇总） |
 | `read` | `helmx notes read <path>` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, modifiedAt, size, sha256 }` |
 | `save` | `helmx notes save <path> --content <md> [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘并递增 `meta.rev` |
 | `delete` | `helmx notes delete <path>` | 否 | 安全删除单篇 `.md` 文件并递增 `meta.rev` |
+| `list_assets` | `helmx notes assets` | 是 | 列出 `assets/` 下全部可见非 `.md` 附件摘要，返回 `{ vaultDir, assets }` |
+| `import_asset` | `helmx notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]` | 否 | 导入本地常规文件（`<= 20 MiB`，禁 `.md`）到 `assets/YYYY-MM/`，可选返回相对 `notePath` 的 `relativePath` 与 `markdownLink`，并递增 `meta.rev` |
+| `delete_asset` | `helmx notes delete-asset <path>` | 否 | 安全删除 `assets/` 下单个附件（拒绝符号链接叶节点）并递增 `meta.rev` |
+
+此外插件挂载两条默认 Bearer 认证保护（`public: false`）的二进制附件路由（`/api/plugins/builtin%3Anotes/routes/assets`）：
+
+- `POST /assets?name=<filename>[&notePath=<relMdPath>]`：接收原始 `application/octet-stream` 流（20 MiB 硬上限，超限立即返回 `413 notes_asset_too_large`），写入 `assets/YYYY-MM/` 并返回 `201` JSON 元数据（含 `relativePath` / `markdownLink`）；远端节点角色报 `501 notes_remote_node_unsupported`。
+- `GET /assets?path=<assets/...>[&download=1]`：按字节魔数嗅探 MIME，支持强 `ETag` / `304 Not Modified`、`X-Content-Type-Options: nosniff` 与 RFC 5987 `Content-Disposition`；指定 `download=1` 或非 `inlineSafe` 类型（如 SVG/HTML/XML/文本）一律强制 `application/octet-stream` + `attachment`。
 
 ### 前端扩展点与全局搜索
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
-- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，支持 `tab`、`tag`、`path` URL Hash 双向同步与分屏）。
-- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-captures`（切换到速记流 `?tab=captures`）、`view-docs`（切换到文档目录 `?tab=docs`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
-- **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——在「笔记库」界面自动获得 `primary` 亲和度，搜索按标题、标签、路径与正文匹配 Vault 笔记并对当前 `surface.params.tab`（`captures` / `docs`）加权，空态 `suggest` 按当前标签优先返回最近更新的笔记条目（不读全文提速）；命中直达 `screen:builtin:notes/library?path=<encoded>`（`inbox/` 速记附带 `tab=captures`），停用即时释放。
+- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，主屏通过 `<Screen sidebar>` 托管目录树与筛选框，顶部 `36px` `<TabStrip variant="panel">` 支撑多笔记标签页与 `<Activity>` 有界保活，支持 `folder`、`tag`、`path` URL Hash 双向同步、分屏目录浮层与完整 `assets/` 附件预览/上传/下载）。
+- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
+- **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——在「笔记库」界面自动获得 `primary` 亲和度，搜索按标题、标签、路径与正文匹配 Vault 笔记并对当前 `surface.params.{folder,tag}` 筛选范围加权，空态 `suggest` 按当前目录/标签优先返回最近更新的笔记条目（不读全文提速）；命中统一深链直达 `screen:builtin:notes/library?path=<encoded>`，停用即时释放。
 
 ## 配置、数据边界与停用语义
 
@@ -93,9 +102,10 @@
 | 默认 `SYSTEM.md` 与 4 条引导词 | [`packages/plugins/src/notes/defaults.ts`](../../packages/plugins/src/notes/defaults.ts) |
 | 零依赖 Frontmatter 与原始记录解析器 | [`packages/plugins/src/notes/frontmatter.ts`](../../packages/plugins/src/notes/frontmatter.ts) |
 | 安全 Vault 扫描、读写、CAS 保存与删除 | [`packages/plugins/src/notes/vault.ts`](../../packages/plugins/src/notes/vault.ts) |
+| 安全附件存储、魔数 MIME 嗅探与流式上传下载 | [`packages/plugins/src/notes/assets.ts`](../../packages/plugins/src/notes/assets.ts) |
 | 受管技能资产 | [`packages/plugins/src/notes/skill/SKILL.md`](../../packages/plugins/src/notes/skill/SKILL.md) |
-| 前端「笔记库」全屏视图 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`CapturesView.tsx`、`DocsView.tsx`、`NoteBodySurface.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
-| 后端、Omnibox 与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx) |
+| 前端「笔记库」全屏视图与双模式编辑器 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`、`markdown-wysiwyg-runtime.ts`、`asset-cache.ts`、`note-segments.ts`、`editor-loader.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`） |
+| 后端、附件、Omnibox、无损往返与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/notes-assets.test.ts`](../../packages/plugins/test/notes-assets.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/plugins/test/notes-wysiwyg-roundtrip.test.ts`](../../packages/plugins/test/notes-wysiwyg-roundtrip.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx) |
 
 ## 相关文档
 

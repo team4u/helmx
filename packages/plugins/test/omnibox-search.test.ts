@@ -456,21 +456,21 @@ test('enriched UI specs: screens, settingsPanels, and navigation commands pass P
     assert.equal(notesCmd['screenIds'], undefined, 'open-library stays globally discoverable')
     assertNoEmoji('notes command.keywords', notesCmd['keywords'])
 
-    const notesCapturesCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'view-captures')
-    assert.ok(notesCapturesCmd, 'builtin:notes view-captures command should register')
-    assertBilingualMetadata('notes view-captures.title', notesCapturesCmd['title'])
-    assertBilingualMetadata('notes view-captures.description', notesCapturesCmd['description'])
-    assert.equal(notesCapturesCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?tab=captures`)
-    assert.deepEqual(notesCapturesCmd['screenIds'], [NOTES_SCREEN_ID])
-    assertNoEmoji('notes view-captures.keywords', notesCapturesCmd['keywords'])
+    const notesAllCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'view-all-notes')
+    assert.ok(notesAllCmd, 'builtin:notes view-all-notes command should register')
+    assertBilingualMetadata('notes view-all-notes.title', notesAllCmd['title'])
+    assertBilingualMetadata('notes view-all-notes.description', notesAllCmd['description'])
+    assert.equal(notesAllCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assert.deepEqual(notesAllCmd['screenIds'], [NOTES_SCREEN_ID])
+    assertNoEmoji('notes view-all-notes.keywords', notesAllCmd['keywords'])
 
-    const notesDocsCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'view-docs')
-    assert.ok(notesDocsCmd, 'builtin:notes view-docs command should register')
-    assertBilingualMetadata('notes view-docs.title', notesDocsCmd['title'])
-    assertBilingualMetadata('notes view-docs.description', notesDocsCmd['description'])
-    assert.equal(notesDocsCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?tab=docs`)
-    assert.deepEqual(notesDocsCmd['screenIds'], [NOTES_SCREEN_ID])
-    assertNoEmoji('notes view-docs.keywords', notesDocsCmd['keywords'])
+    const notesInboxCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'view-inbox')
+    assert.ok(notesInboxCmd, 'builtin:notes view-inbox command should register')
+    assertBilingualMetadata('notes view-inbox.title', notesInboxCmd['title'])
+    assertBilingualMetadata('notes view-inbox.description', notesInboxCmd['description'])
+    assert.equal(notesInboxCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?folder=inbox`)
+    assert.deepEqual(notesInboxCmd['screenIds'], [NOTES_SCREEN_ID])
+    assertNoEmoji('notes view-inbox.keywords', notesInboxCmd['keywords'])
 
     const notesAssistantCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'open-assistant')
     assert.ok(notesAssistantCmd, 'builtin:notes open-assistant command should register')
@@ -1206,66 +1206,84 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.ok(provider, 'builtin:notes should provide helmx.search')
     assert.ok(typeof provider.suggest === 'function')
 
-    // Search capture by body keyword -> deep link includes tab=captures & path
+    // Search inbox note by body keyword -> unified deep link (?path=), icon, and badge
     const captureHits = await provider.search({ query: 'CrashLoopBackOff', limit: 8 }, new AbortController().signal)
     assert.equal(captureHits.length, 1)
     const captureHit = captureHits[0]!
     assert.equal(captureHit.kind, 'resource')
     assert.equal(captureHit.title, 'Kubernetes 排障速记')
-    assert.equal(captureHit.icon, 'notebook-pen')
+    assert.equal(captureHit.icon, 'file-text')
+    assert.deepEqual(captureHit.badge, { en: 'Note', 'zh-CN': '笔记' })
+    assert.ok(typeof captureHit.subtitle === 'string' && captureHit.subtitle.includes('inbox/2026-04/20260412-0930-k8s-tip.md'))
+    assert.ok(captureHit.subtitle.includes('#运维'))
+    assert.equal(
+      captureHit.target,
+      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent('inbox/2026-04/20260412-0930-k8s-tip.md')}`,
+    )
     const capParams = parseTargetQuery(captureHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
-    assert.equal(capParams.get('tab'), 'captures')
+    assert.deepEqual([...capParams.keys()], ['path'])
     assert.equal(capParams.get('path'), 'inbox/2026-04/20260412-0930-k8s-tip.md')
 
-    // Search doc by tag -> deep link points to path without forcing captures tab
+    // Search topics note by tag -> unified deep link (?path=), icon, and badge
     const docHits = await provider.search({ query: 'sqlite', limit: 8 }, new AbortController().signal)
     assert.equal(docHits.length, 1)
     const docHit = docHits[0]!
     assert.equal(docHit.title, 'SQLite WAL 性能调优')
     assert.equal(docHit.icon, 'file-text')
+    assert.deepEqual(docHit.badge, { en: 'Note', 'zh-CN': '笔记' })
+    assert.ok(typeof docHit.subtitle === 'string' && docHit.subtitle.includes('topics/sqlite-wal.md'))
+    assert.ok(docHit.subtitle.includes('#sqlite'))
+    assert.equal(
+      docHit.target,
+      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent('topics/sqlite-wal.md')}`,
+    )
     const docParams = parseTargetQuery(docHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assert.deepEqual([...docParams.keys()], ['path'])
     assert.equal(docParams.get('path'), 'topics/sqlite-wal.md')
-    assert.equal(docParams.get('tab'), null)
+
+    // Unified search keywords match across all Vault folders (all 4 notes carry keyword '速记')
+    const captureKeywordHits = await provider.search({ query: '速记', limit: 10 }, new AbortController().signal)
+    assert.equal(captureKeywordHits.length, 4)
 
     // Secret redaction: searching secret yields 0 hits and hits never contain secret
     assert.deepEqual(await provider.search({ query: noteSecret, limit: 8 }, new AbortController().signal), [])
 
-    // Surface tab-aware boost in search(): boosts active tab without hiding the other tab
-    const searchOnCaptures = await provider.search(
+    // Surface folder-aware boost in search(): boosts active folder subtree without hiding other folders
+    const searchOnInbox = await provider.search(
       {
         query: 'blueprint',
         limit: 8,
-        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { tab: 'captures' } },
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'inbox' } },
       },
       new AbortController().signal,
     )
     assert.deepEqual(
-      searchOnCaptures.map((h) => h.id),
+      searchOnInbox.map((h) => h.id),
       ['note:inbox/2026-04/20260413-1100-blueprint-cap.md', 'note:topics/blueprint-doc.md'],
     )
-    assert.ok(searchOnCaptures[0]!.score! > searchOnCaptures[1]!.score!)
-    assert.equal(JSON.stringify(searchOnCaptures).includes(noteSecret), false)
+    assert.ok(searchOnInbox[0]!.score! > searchOnInbox[1]!.score!)
+    assert.equal(JSON.stringify(searchOnInbox).includes(noteSecret), false)
 
-    const searchOnDocs = await provider.search(
+    const searchOnTopics = await provider.search(
       {
         query: 'blueprint',
         limit: 8,
-        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { tab: 'docs' } },
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'topics' } },
       },
       new AbortController().signal,
     )
     assert.deepEqual(
-      searchOnDocs.map((h) => h.id),
+      searchOnTopics.map((h) => h.id),
       ['note:topics/blueprint-doc.md', 'note:inbox/2026-04/20260413-1100-blueprint-cap.md'],
     )
-    assert.ok(searchOnDocs[0]!.score! > searchOnDocs[1]!.score!)
+    assert.ok(searchOnTopics[0]!.score! > searchOnTopics[1]!.score!)
 
     // Score boost clamps cleanly at 100 on exact title matches
     const exactBoosted = await provider.search(
       {
         query: 'Architecture Document',
         limit: 8,
-        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { tab: 'docs' } },
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'topics' } },
       },
       new AbortController().signal,
     )
@@ -1281,16 +1299,16 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.equal(limited.length, 1)
     assert.deepEqual(await provider.search({ query: 'notes', limit: 8 }, AbortSignal.abort()), [])
 
-    // suggest() with tab=captures: newest captures first, then docs if space remains
-    const suggestCaptures = await provider.suggest(
+    // suggest() with folder=inbox: newest inbox notes first, then rest of Vault if space remains
+    const suggestInbox = await provider.suggest(
       {
         limit: 4,
-        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { tab: 'captures' } },
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'inbox' } },
       },
       new AbortController().signal,
     )
     assert.deepEqual(
-      suggestCaptures.map((item) => item.id),
+      suggestInbox.map((item) => item.id),
       [
         'note:inbox/2026-04/20260413-1100-blueprint-cap.md',
         'note:inbox/2026-04/20260412-0930-k8s-tip.md',
@@ -1298,19 +1316,19 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
         'note:topics/sqlite-wal.md',
       ],
     )
-    assertStrictlyDescendingScores('notes.suggest.captures', suggestCaptures)
-    assert.equal(JSON.stringify(suggestCaptures).includes(noteSecret), false)
+    assertStrictlyDescendingScores('notes.suggest.inbox', suggestInbox)
+    assert.equal(JSON.stringify(suggestInbox).includes(noteSecret), false)
 
-    // suggest() with tab=docs: newest docs first, then captures if space remains
-    const suggestDocs = await provider.suggest(
+    // suggest() with folder=topics: newest topics notes first, then rest of Vault if space remains
+    const suggestTopics = await provider.suggest(
       {
         limit: 4,
-        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { tab: 'docs' } },
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'topics' } },
       },
       new AbortController().signal,
     )
     assert.deepEqual(
-      suggestDocs.map((item) => item.id),
+      suggestTopics.map((item) => item.id),
       [
         'note:topics/blueprint-doc.md',
         'note:topics/sqlite-wal.md',
@@ -1318,9 +1336,9 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
         'note:inbox/2026-04/20260412-0930-k8s-tip.md',
       ],
     )
-    assertStrictlyDescendingScores('notes.suggest.docs', suggestDocs)
+    assertStrictlyDescendingScores('notes.suggest.topics', suggestTopics)
 
-    // suggest() without tab param: recently modified notes across docs & captures
+    // suggest() without folder/tag param: recently modified notes across entire Vault
     const suggestDefault = await provider.suggest(
       {
         limit: 4,
@@ -1342,7 +1360,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     const suggestLimited = await provider.suggest(
       {
         limit: 2,
-        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { tab: 'captures' } },
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'inbox' } },
       },
       new AbortController().signal,
     )
@@ -1363,7 +1381,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
       surface: 'screen',
       pluginId: NOTES_PLUGIN_ID,
       screenId: NOTES_SCREEN_ID,
-      surfaceParams: JSON.stringify({ tab: 'captures' }),
+      surfaceParams: JSON.stringify({ folder: 'inbox' }),
     })
     assert.deepEqual(
       httpSuggest.items.map((item) => `${item.itemId}:${item.contextMatch}`),

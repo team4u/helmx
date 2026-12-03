@@ -1,10 +1,10 @@
 /**
- * Shared reading & lightweight editing surface for a single Vault Markdown note
- * (`NoteBodySurface`), reused by both the Captures `DetailDrawer` and the Docs
- * `MasterDetail` right pane.
+ * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`),
+ * mounted inside `NoteReaderPane` with dual-mode Headless Milkdown WYSIWYG + Source editing.
+ * Preserves native text double-click selection in reading mode (zero double-click-to-edit).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -12,14 +12,15 @@ import {
   Card,
   EmptyState,
   HelmxIcon,
-  Kbd,
   KvGrid,
   LoadingState,
   Stack,
-  Textarea,
 } from '@helmx/ui'
-import { MarkdownView, usePluginTranslator } from '@helmx/plugin-client'
+import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import type { NoteWysiwygLoader } from './editor-loader.ts'
 import type { NoteReadResult } from './models.ts'
+import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
+import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY } from './copy.ts'
 
 export interface NoteBodySurfaceProps {
@@ -37,6 +38,11 @@ export interface NoteBodySurfaceProps {
   onRetryRead: () => void
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  resolveImage?: MarkdownViewProps['resolveImage']
+  onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
+  onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
+  registerEditorCleanup?: (cleanup: (() => void) | null) => void
+  editorLoader?: NoteWysiwygLoader
 }
 
 export function NoteBodySurface({
@@ -54,13 +60,34 @@ export function NoteBodySurface({
   onRetryRead,
   onReloadFromDisk,
   onLinkClick,
+  resolveImage,
+  onDownloadAsset,
+  onUploadAsset,
+  registerEditorCleanup,
+  editorLoader,
 }: NoteBodySurfaceProps): ReactNode {
   const t = usePluginTranslator()
   const [rawOpen, setRawOpen] = useState(false)
+  const [downloadingAssetPath, setDownloadingAssetPath] = useState<string | null>(null)
 
   useEffect(() => {
     setRawOpen(false)
   }, [note?.path])
+
+  const attachmentLinks = useMemo(
+    () => (note !== undefined ? extractNoteAssetLinks(note.path, note.body) : []),
+    [note],
+  )
+
+  const handleDownloadClick = async (assetPath: string, filename: string): Promise<void> => {
+    if (onDownloadAsset === undefined) return
+    setDownloadingAssetPath(assetPath)
+    try {
+      await onDownloadAsset(assetPath, filename)
+    } finally {
+      setDownloadingAssetPath((prev) => (prev === assetPath ? null : prev))
+    }
+  }
 
   if (loading && note === undefined) {
     return (
@@ -90,15 +117,6 @@ export function NoteBodySurface({
   }
 
   if (editing) {
-    const handleEditorKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault()
-        if (isDirty && !saving) {
-          onSave()
-        }
-      }
-    }
-
     return (
       <div className="notes-editor-wrap">
         {saveConflict ? (
@@ -116,20 +134,20 @@ export function NoteBodySurface({
             <span className="break-word">{saveError}</span>
           </Callout>
         ) : null}
-        <Textarea
-          mono
-          className="notes-editor-textarea"
-          aria-label={t(NOTES_COPY.editorLabel)}
-          value={draftContent}
-          disabled={saving}
-          onChange={(e) => onDraftChange(e.target.value)}
-          onKeyDown={handleEditorKeyDown}
+        <NoteWysiwygEditor
+          key={note.path}
+          originalContent={note.content}
+          draftContent={draftContent}
+          saving={saving}
+          isDirty={isDirty}
+          onDraftChange={onDraftChange}
+          onSave={onSave}
+          onLinkClick={onLinkClick}
+          resolveImageSrc={resolveImage}
+          onUploadAsset={onUploadAsset}
+          registerEditorCleanup={registerEditorCleanup}
+          loader={editorLoader}
         />
-        <div className="notes-editor-hint">
-          <Kbd size="sm">Cmd/Ctrl+S</Kbd>
-          <span>{t(NOTES_COPY.shortcutSaveHint)}</span>
-          {isDirty ? <span className="notes-dirty-indicator">{t(NOTES_COPY.unsavedChanges)}</span> : null}
-        </div>
       </div>
     )
   }
@@ -172,6 +190,7 @@ export function NoteBodySurface({
           text={note.body}
           className="notes-markdown-body"
           onLinkClick={onLinkClick}
+          resolveImage={resolveImage}
         />
       ) : (
         <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
@@ -194,10 +213,43 @@ export function NoteBodySurface({
                 text={note.rawRecord}
                 className="notes-markdown-body"
                 onLinkClick={onLinkClick}
+                resolveImage={resolveImage}
               />
             </div>
           ) : null}
         </div>
+      ) : null}
+
+      {attachmentLinks.length > 0 && onDownloadAsset !== undefined ? (
+        <section
+          className="notes-attachments-strip"
+          aria-label={t(NOTES_COPY.attachmentsHeading)}
+        >
+          <div className="notes-attachments-head">
+            <HelmxIcon name="paperclip" size={12} />
+            <span>{t(NOTES_COPY.attachmentsHeading)}</span>
+            <span className="notes-attachments-count tabular-nums">{attachmentLinks.length}</span>
+          </div>
+          <div className="notes-attachments-list" role="list">
+            {attachmentLinks.map((item) => (
+              <div key={item.assetPath} className="notes-attachment-item" role="listitem">
+                <span className="notes-attachment-name mono" title={item.assetPath}>
+                  {item.name}
+                </span>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  icon="download"
+                  pending={downloadingAssetPath === item.assetPath}
+                  disabled={downloadingAssetPath === item.assetPath}
+                  onClick={() => void handleDownloadClick(item.assetPath, item.name)}
+                >
+                  {t(NOTES_COPY.downloadAttachment)}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
       ) : null}
     </div>
   )

@@ -50,6 +50,7 @@ import {
 import { RIGHT_STAGE_INLINE_MIN_WIDTH, type ResolvedTarget } from './lib/types.js'
 import { ScreenHost } from './screens/ScreenHost.js'
 import { AuthGate } from './shell/AuthGate.js'
+import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
 import { Sidebar } from './shell/Sidebar.js'
 import { ToastOverlay } from './shell/ToastOverlay.js'
 import { useQuietNotifier } from './shell/use-quiet-notifier.js'
@@ -70,6 +71,7 @@ import {
 } from './shell/split-ratio-model.js'
 import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
+import { WorkspaceTabBar } from './shell/WorkspaceTabBar.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
 
 /** SSE 断线横幅展示防抖：短于 1500ms 的瞬断或页面初始握手不闪现重连提示。 */
@@ -688,8 +690,14 @@ function HelmxShellInner({
         ref={assignShellRef}
         className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${mobileQuickEntryVisible ? ' mq-quick-on' : ''}${hasDockedModal ? ' has-modal-dock' : ''}`}
         onClick={(event) => {
-          const target = event.target as HTMLElement
-          if (target.closest('.nav-item')) {
+          const target = event.target instanceof Element ? event.target : null
+          if (target === null) return
+          // Clicks inside a portalled plugin sidebar are gated by `[data-sidebar-nav-close="true"]`
+          // in Sidebar.tsx so tree chevrons and regular controls keep the mobile drawer open.
+          if (target.closest('.sidebar-plugin-slot') !== null) {
+            return
+          }
+          if (target.closest('.nav-item') !== null) {
             closeMobileSidebarFromNavigation()
           }
         }}
@@ -742,6 +750,7 @@ function HelmxShellInner({
           <VersionBannerSlot />
           <HubUpgradedNotice />
           <HubUpdateCard />
+          <WorkspaceTabBar />
           <div
             ref={panesRef}
             className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
@@ -867,9 +876,11 @@ export function App({ connectionBannerDelayMs, escAbortWindowMs }: AppProps) {
       <TooltipProvider delayDuration={300}>
         <VersionBannerContext.Provider value={versionBus}>
           <LazyRetryContext.Provider value={clearPreloadError}>
-            <QuietNotifierMount />
-            <VersionWatcherMount bus={versionBus} />
-            <HelmxShellInner {...(connectionBannerDelayMs !== undefined ? { connectionBannerDelayMs } : {})} />
+            <ScreenSidebarSlotProvider>
+              <QuietNotifierMount />
+              <VersionWatcherMount bus={versionBus} />
+              <HelmxShellInner {...(connectionBannerDelayMs !== undefined ? { connectionBannerDelayMs } : {})} />
+            </ScreenSidebarSlotProvider>
           </LazyRetryContext.Provider>
         </VersionBannerContext.Provider>
       </TooltipProvider>

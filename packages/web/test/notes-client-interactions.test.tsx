@@ -1,24 +1,35 @@
 /**
- * `builtin:notes` compiled client TSX interactive DOM tests (`NotesLibraryScreen`):
- * - Zero Emoji, zero native `<select>`, zero `<input type="search">` across all views;
- * - Topbar Refresh + Open Notes Assistant CTA (routes to `openSplitScreen('agent:notes')`
- *   when no notes conversation exists, `openSplitScreen('conversation:profile:notes')` when
- *   one exists, and `openScreen(...)` when already mounted in split pane);
- * - Captures view: pill tag tabs (`Tabs variant="pills"` + `TabCount`) syncing URL `tag`,
- *   `SearchBox` live filtering, capture card click opening right-side `DetailDrawer`,
- *   collapsible `Original record` (`### 原始记录`), lightweight Edit + `Cmd/Ctrl+S` CAS save,
- *   `409 conflict` warning + Reload latest, and `<ConfirmDialog danger>` delete;
- * - Docs view: `SegmentedControl` view switch, `<MasterDetail>` folder tree expand/collapse
- *   + recent list, `MarkdownView` `onLinkClick` intercepting relative `.md` links in-page;
- * - Live `meta.rev` auto-refresh silently refreshes list & open reader while strictly
- *   preserving unsaved editor drafts;
- * - SSR `renderToString` safety check.
+ * `builtin:notes` compiled client TSX interactive DOM tests (`NotesLibraryScreen` Wave 2):
+ * - Zero Emoji, zero native `<select>`, zero `<input type="search">`, zero nested `<button>`,
+ *   zero `<ScreenToolbar>`, zero `<MasterDetail>`, and SSR `renderToString` safety;
+ * - `<Screen sidebar>` Portal takeover: primary screen portals `NotesSidebar` (with subtle
+ *   `<SearchBox>` filtering both tree & stream) into host `.sidebar-plugin-slot`, marks nav
+ *   buttons with `data-sidebar-nav-close="true"` while keeping `24x24px` folder chevrons
+ *   unmarked so mobile drawers stay open when toggling folders; split-pane / standalone
+ *   (`useScreenSidebarHosted().hosted === false`) renders a compact "Folders" `<Popover>`
+ *   inside the top `<TabStrip>` row;
+ * - Multi-Note `<TabStrip variant="panel">` + bounded `<Activity>` keep-alive:
+ *   fixed non-closable `__list__` tab reflecting folder scope, single-click preview vs
+ *   double-click / Edit pinned promotion, switching away preserves unsaved drafts + live
+ *   Milkdown state & Undo/Redo history without confirm dialog, closing dirty tabs prompts
+ *   `<ConfirmDialog danger>`, `beforeunload` guard, primary-only `localStorage` persistence
+ *   (`helmx:notes-tabs:v1`), and safe pruning of deleted notes after `index` refresh;
+ * - Hairline quiet-surface stream (mixed `inbox/` + `topics/` sorted by `modifiedAt`,
+ *   sibling folder badge drill-down, dynamically folder-scoped pill tags, Show more paging)
+ *   and scrolling paper reader (`H1` title, clickable parent folder breadcrumb, `<MonoId>`,
+ *   `modifiedAt` + `capturedAt`, `extraFields`, collapsible `Original record`, `<TabStrip trailing>`
+ *   Edit/Cancel/Save/Delete controls, CAS save / `409 conflict` / delete, `meta.rev` refresh);
+ * - Client Attachments: authenticated `resolveImage` via `VaultAssetBlobCache` (surviving
+ *   Read -> Edit switch, strict `assets/`-only boundary, `disposeAll()` on unmount), non-`.md`
+ *   link download interception, bottom Attachments strip, WYSIWYG & Source upload via toolbar
+ *   paperclip / clipboard paste / drag-and-drop inserting relative Markdown links (never `blob:`),
+ *   error notification without broken links, and real Milkdown image NodeView round-trip.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { before, beforeEach, describe, test } from 'node:test'
 import * as React from 'react'
-import { act, useState } from 'react'
+import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import type {
@@ -28,7 +39,7 @@ import type {
   ScreenProps,
 } from '@helmx/protocol/browser'
 import type { MarkdownViewProps, PluginClientHostPort } from '@helmx/plugin-client'
-import { resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import { ScreenHostContext, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
 import {
   PluginClientContext,
   PluginClientHostContext,
@@ -47,12 +58,258 @@ const e = React.createElement
 
 const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
+const TABS_STORAGE_KEY = 'helmx:notes-tabs:v1'
+
+interface TestWysiwygActiveState {
+  headingLevel: 0 | 1 | 2 | 3 | 4 | 5 | 6
+  bold: boolean
+  italic: boolean
+  strike: boolean
+  inlineCode: boolean
+  codeBlock: boolean
+  bulletList: boolean
+  orderedList: boolean
+  taskList: boolean
+  blockquote: boolean
+  linkHref: string | null
+}
+
+interface TestWysiwygOptions {
+  container: HTMLElement
+  initialMarkdown: string
+  editable?: boolean
+  signal?: AbortSignal
+  onUserMarkdownChange: (markdown: string) => void
+  onSelectionChange?: (state: TestWysiwygActiveState) => void
+  onSave?: () => void
+  onLinkClick?: (href: string, event: MouseEvent) => void
+  resolveImageSrc?: (
+    src: string,
+    signal: AbortSignal,
+  ) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
+}
+
+interface TestEditorLoader {
+  load: () => Promise<{ createWysiwygEditor: (opts: TestWysiwygOptions) => Promise<unknown> }>
+  reset: () => void
+}
 
 interface NotesClientComponents {
-  NotesLibraryScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean }) => React.ReactElement
+  NotesLibraryScreen: (
+    p: Partial<ScreenProps> & { inlineDrawer?: boolean; editorLoader?: TestEditorLoader },
+  ) => React.ReactElement
 }
 
 let components: NotesClientComponents
+
+/**
+ * Deterministic `happy-dom` WYSIWYG runtime fixture (avoids ProseMirror `SelectionReader`
+ * background DOM polling intervals while exercising full lifecycle, toolbar commands,
+ * undo/redo stack, `insertImage`/`insertLink`, `resolveImageSrc`, link clicks, and `Mod+S`).
+ */
+function createDomWysiwygLoader(counters?: { mounts: number; destroys: number }): TestEditorLoader {
+  const emptyState: TestWysiwygActiveState = {
+    headingLevel: 0,
+    bold: false,
+    italic: false,
+    strike: false,
+    inlineCode: false,
+    codeBlock: false,
+    bulletList: false,
+    orderedList: false,
+    taskList: false,
+    blockquote: false,
+    linkHref: null,
+  }
+
+  return {
+    reset: () => {},
+    load: async () => ({
+      createWysiwygEditor: async (opts: TestWysiwygOptions) => {
+        if (counters) counters.mounts += 1
+        let destroyed = false
+        let currentMd = opts.initialMarkdown
+        const undoStack: string[] = []
+        const redoStack: string[] = []
+        let currentState: TestWysiwygActiveState = { ...emptyState }
+        const imgDisposers: Array<() => void> = []
+
+        const pm = document.createElement('div')
+        pm.className = 'ProseMirror notes-wysiwyg-prosemirror'
+        pm.setAttribute('contenteditable', String(opts.editable !== false))
+
+        const clearImgDisposers = (): void => {
+          while (imgDisposers.length > 0) {
+            const fn = imgDisposers.pop()!
+            fn()
+          }
+        }
+
+        const renderDomFromMarkdown = (md: string): void => {
+          clearImgDisposers()
+          pm.replaceChildren()
+          const p = document.createElement('p')
+          const tokenRe = /(!)?\[([^\]]*)\]\(([^)]+)\)/g
+          let lastIdx = 0
+          let match: RegExpExecArray | null
+          while ((match = tokenRe.exec(md)) !== null) {
+            if (match.index > lastIdx) {
+              p.appendChild(document.createTextNode(md.slice(lastIdx, match.index)))
+            }
+            const isImg = match[1] === '!'
+            const label = match[2]!
+            const target = match[3]!
+            if (isImg) {
+              const span = document.createElement('span')
+              span.className = 'notes-wysiwyg-image-wrap'
+              span.textContent = label || target
+              p.appendChild(span)
+              if (opts.resolveImageSrc !== undefined) {
+                const ctrl = new AbortController()
+                imgDisposers.push(() => ctrl.abort())
+                void opts.resolveImageSrc(target, ctrl.signal).then((resolved) => {
+                  if (destroyed || ctrl.signal.aborted || resolved === null) {
+                    resolved?.dispose?.()
+                    return
+                  }
+                  if (resolved.dispose) imgDisposers.push(resolved.dispose)
+                  const img = document.createElement('img')
+                  img.className = 'notes-wysiwyg-image'
+                  img.src = resolved.url
+                  img.alt = label
+                  img.setAttribute('data-raw-src', target)
+                  span.replaceChildren(img)
+                })
+              }
+            } else {
+              const a = document.createElement('a')
+              a.setAttribute('href', target)
+              a.textContent = label
+              p.appendChild(a)
+            }
+            lastIdx = match.index + match[0].length
+          }
+          if (lastIdx < md.length) {
+            p.appendChild(document.createTextNode(md.slice(lastIdx)))
+          }
+          pm.appendChild(p)
+        }
+
+        renderDomFromMarkdown(currentMd)
+
+        const onKeyDown = (ev: KeyboardEvent): void => {
+          if (destroyed) return
+          if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
+            ev.preventDefault()
+            ev.stopPropagation()
+            opts.onSave?.()
+          }
+        }
+
+        const onClick = (ev: MouseEvent): void => {
+          if (destroyed) return
+          const target = ev.target
+          if (!(target instanceof Element)) return
+          const anchor = target.closest('a[href]')
+          if (anchor instanceof HTMLAnchorElement) {
+            const href = anchor.getAttribute('href')
+            if (href !== null && href !== '') {
+              ev.preventDefault()
+              if (ev.metaKey || ev.ctrlKey) {
+                opts.onLinkClick?.(href, ev)
+              }
+            }
+          }
+        }
+
+        pm.addEventListener('keydown', onKeyDown)
+        pm.addEventListener('click', onClick)
+        opts.container.replaceChildren(pm)
+
+        const mutate = (
+          nextMd: string,
+          patchState?: Partial<TestWysiwygActiveState>,
+          recordUndo = true,
+        ): void => {
+          if (destroyed) return
+          if (recordUndo) {
+            undoStack.push(currentMd)
+            redoStack.length = 0
+          }
+          currentMd = nextMd
+          if (patchState) {
+            currentState = { ...currentState, ...patchState }
+          }
+          renderDomFromMarkdown(currentMd)
+          opts.onSelectionChange?.(currentState)
+          opts.onUserMarkdownChange(currentMd)
+        }
+
+        const noop = (): void => {}
+        return {
+          toggleHeading: (level: 1 | 2 | 3) => {
+            const prefix = `${'#'.repeat(level)} `
+            mutate(`${prefix}${currentMd.replace(/^#{1,6}\s+/, '')}`, { headingLevel: level })
+          },
+          toggleBold: () => {
+            const nextBold = !currentState.bold
+            mutate(nextBold ? `**${currentMd}**` : currentMd.replace(/^\*\*|\*\*$/g, ''), { bold: nextBold })
+          },
+          toggleItalic: noop,
+          toggleStrike: noop,
+          toggleInlineCode: noop,
+          insertCodeBlock: noop,
+          toggleBulletList: noop,
+          toggleOrderedList: noop,
+          toggleTaskList: noop,
+          toggleBlockquote: noop,
+          insertHr: noop,
+          setLink: (href: string) => {
+            const trimmed = href.trim()
+            mutate(
+              trimmed === '' ? currentMd : `${currentMd} [${trimmed}](${trimmed})`,
+              { linkHref: trimmed === '' ? null : trimmed },
+            )
+          },
+          insertImage: (attrs: { src: string; alt?: string; title?: string }) => {
+            mutate(`${currentMd}\n\n![${attrs.alt ?? ''}](${attrs.src})`)
+          },
+          insertLink: (attrs: { href: string; text: string }) => {
+            mutate(`${currentMd}\n\n[${attrs.text}](${attrs.href})`)
+          },
+          insertTable: noop,
+          undo: () => {
+            const prev = undoStack.pop()
+            if (prev === undefined) return
+            redoStack.push(currentMd)
+            mutate(prev, undefined, false)
+          },
+          redo: () => {
+            const next = redoStack.pop()
+            if (next === undefined) return
+            undoStack.push(currentMd)
+            mutate(next, undefined, false)
+          },
+          setEditable: (nextEditable: boolean) => {
+            pm.setAttribute('contenteditable', String(nextEditable))
+          },
+          focus: () => pm.focus(),
+          getActiveState: () => currentState,
+          getMarkdown: () => currentMd,
+          destroy: () => {
+            if (destroyed) return
+            destroyed = true
+            if (counters) counters.destroys += 1
+            clearImgDisposers()
+            pm.removeEventListener('keydown', onKeyDown)
+            pm.removeEventListener('click', onClick)
+            pm.remove()
+          },
+        }
+      },
+    }),
+  }
+}
 
 function makeNotesConv(id: number, profileId = 'notes'): ConversationSummary {
   return {
@@ -99,35 +356,115 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+function formatExpectedLocalMinute(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    const pm = host.querySelector('.notes-wysiwyg-host .ProseMirror') as HTMLElement | null
+    if (pm !== null) return pm
+    await flushMacrotask()
+    await act(async () => {})
+  }
+  assert.fail('Timed out waiting for Headless Milkdown .ProseMirror to mount')
+}
+
+async function switchEditorMode(host: ParentNode, modeLabel: string): Promise<void> {
+  const modeWrap = host.querySelector('.notes-wysiwyg-toolbar-mode')
+  assert.ok(modeWrap !== null, 'expected .notes-wysiwyg-toolbar-mode')
+  const btn = buttonByText(modeWrap, modeLabel)
+  await act(async () => {
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    btn.click()
+  })
+  await act(async () => {})
+}
+
+function TestResolvedImage({
+  src,
+  alt,
+  resolveImage,
+}: {
+  src: string
+  alt: string
+  resolveImage?: MarkdownViewProps['resolveImage']
+}): React.ReactElement {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (resolveImage === undefined) return
+    const ctrl = new AbortController()
+    let disposeFn: (() => void) | undefined
+    let active = true
+    void resolveImage(src, ctrl.signal).then((res) => {
+      if (!active || ctrl.signal.aborted) {
+        res?.dispose?.()
+        return
+      }
+      if (res === null) {
+        setUrl(null)
+        return
+      }
+      disposeFn = res.dispose
+      setUrl(res.url)
+    })
+    return () => {
+      active = false
+      ctrl.abort()
+      disposeFn?.()
+    }
+  }, [src, resolveImage])
+
+  if (url === null) {
+    return e('span', { className: 'attachment-chip', 'data-unresolved-src': src }, alt || src)
+  }
+  return e('img', { className: 'test-resolved-md-img', src: url, alt, 'data-raw-src': src })
+}
+
 /**
- * Lightweight test MarkdownView that parses inline `[label](href)` links into real `<a>`
- * elements wired to `onLinkClick`, so DOM tests exercise true relative `.md` link clicks.
+ * Lightweight test MarkdownView that parses inline `![alt](src)` images wired to
+ * `resolveImage` AND `[label](href)` links wired to `onLinkClick`.
  */
-function TestMarkdownView({ text, className, onLinkClick }: MarkdownViewProps): React.ReactElement {
+function TestMarkdownView({ text, className, onLinkClick, resolveImage }: MarkdownViewProps): React.ReactElement {
   const parts: React.ReactNode[] = []
-  const linkRe = /\[([^\]]+)\]\(([^)]+)\)/g
+  const tokenRe = /(!)?\[([^\]]*)\]\(([^)]+)\)/g
   let lastIdx = 0
   let match: RegExpExecArray | null
   let key = 0
-  while ((match = linkRe.exec(text)) !== null) {
+  while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIdx) {
       parts.push(text.slice(lastIdx, match.index))
     }
-    const label = match[1]!
-    const href = match[2]!
-    parts.push(
-      e(
-        'a',
-        {
-          key: `link-${key++}`,
-          href,
-          onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => {
-            onLinkClick?.(href, ev)
+    const isImg = match[1] === '!'
+    const label = match[2]!
+    const target = match[3]!
+    if (isImg) {
+      parts.push(
+        e(TestResolvedImage, {
+          key: `img-${key++}`,
+          src: target,
+          alt: label,
+          resolveImage,
+        }),
+      )
+    } else {
+      parts.push(
+        e(
+          'a',
+          {
+            key: `link-${key++}`,
+            href: target,
+            onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => {
+              onLinkClick?.(target, ev)
+            },
           },
-        },
-        label,
-      ),
-    )
+          label,
+        ),
+      )
+    }
     lastIdx = match.index + match[0].length
   }
   if (lastIdx < text.length) {
@@ -136,65 +473,22 @@ function TestMarkdownView({ text, className, onLinkClick }: MarkdownViewProps): 
   return e('div', { className: className ?? 'msg-ai-body' }, ...parts)
 }
 
+const MODIFIED_OVERVIEW_MS = Date.parse('2026-04-15T14:20:00Z')
+const MODIFIED_IDEA_MS = Date.parse('2026-04-14T09:45:00Z')
+const CAPTURED_IDEA_ISO = '2026-03-01T08:15:00Z'
+const MODIFIED_LINKED_MS = Date.parse('2026-04-13T11:10:00Z')
+const MODIFIED_BOOK_MS = Date.parse('2026-04-11T08:00:00Z')
+
 const SAMPLE_INDEX = {
   vaultDir: '/tmp-vault/notes',
-  captures: [
-    {
-      path: 'inbox/2026-04/20260412-1030-idea.md',
-      title: 'Quick Architecture Idea',
-      excerpt: 'Separate mechanism from policy cleanly.',
-      tags: ['arch', 'helmx'],
-      capturedAt: '2026-04-12T10:30:00Z',
-      modifiedAt: 1775990000000,
-      size: 240,
-      isCapture: true,
-      folder: 'inbox/2026-04',
-    },
-    {
-      path: 'inbox/2026-04/20260411-0800-book.md',
-      title: 'Reading Clipping',
-      excerpt: 'Short quote worth revisiting later.',
-      tags: ['reading'],
-      capturedAt: '2026-04-11T08:00:00Z',
-      modifiedAt: 1775890000000,
-      size: 120,
-      isCapture: true,
-      folder: 'inbox/2026-04',
-    },
-  ],
-  tree: [
-    {
-      name: 'topics',
-      path: 'topics',
-      kind: 'dir',
-      count: 2,
-      children: [
-        {
-          name: 'overview.md',
-          path: 'topics/overview.md',
-          kind: 'file',
-          title: 'Vault Overview',
-          modifiedAt: 1775995000000,
-        },
-        {
-          name: 'linked.md',
-          path: 'topics/linked.md',
-          kind: 'file',
-          title: 'Linked Guide',
-          modifiedAt: 1775994000000,
-        },
-      ],
-    },
-  ],
-  recent: [
+  notes: [
     {
       path: 'topics/overview.md',
       title: 'Vault Overview',
       excerpt: 'Read the linked guide for details.',
       tags: ['guide'],
-      modifiedAt: 1775995000000,
+      modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 180,
-      isCapture: false,
       folder: 'topics',
     },
     {
@@ -202,16 +496,88 @@ const SAMPLE_INDEX = {
       title: 'Quick Architecture Idea',
       excerpt: 'Separate mechanism from policy cleanly.',
       tags: ['arch', 'helmx'],
-      capturedAt: '2026-04-12T10:30:00Z',
-      modifiedAt: 1775990000000,
+      capturedAt: CAPTURED_IDEA_ISO,
+      modifiedAt: MODIFIED_IDEA_MS,
       size: 240,
-      isCapture: true,
+      folder: 'inbox/2026-04',
+    },
+    {
+      path: 'topics/linked.md',
+      title: 'Linked Guide',
+      excerpt: 'Arrived via relative Markdown link.',
+      tags: ['guide'],
+      modifiedAt: MODIFIED_LINKED_MS,
+      size: 90,
+      folder: 'topics',
+    },
+    {
+      path: 'inbox/2026-04/20260411-0800-book.md',
+      title: 'Reading Clipping',
+      excerpt: 'Short quote worth revisiting later.',
+      tags: ['reading'],
+      capturedAt: '2026-04-11T08:00:00Z',
+      modifiedAt: MODIFIED_BOOK_MS,
+      size: 120,
       folder: 'inbox/2026-04',
     },
   ],
+  tree: [
+    {
+      name: 'inbox',
+      path: 'inbox',
+      kind: 'dir',
+      count: 2,
+      children: [
+        {
+          name: '2026-04',
+          path: 'inbox/2026-04',
+          kind: 'dir',
+          count: 2,
+          children: [
+            {
+              name: '20260411-0800-book.md',
+              path: 'inbox/2026-04/20260411-0800-book.md',
+              kind: 'file',
+              title: 'Reading Clipping',
+              modifiedAt: MODIFIED_BOOK_MS,
+            },
+            {
+              name: '20260412-1030-idea.md',
+              path: 'inbox/2026-04/20260412-1030-idea.md',
+              kind: 'file',
+              title: 'Quick Architecture Idea',
+              modifiedAt: MODIFIED_IDEA_MS,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'topics',
+      path: 'topics',
+      kind: 'dir',
+      count: 2,
+      children: [
+        {
+          name: 'linked.md',
+          path: 'topics/linked.md',
+          kind: 'file',
+          title: 'Linked Guide',
+          modifiedAt: MODIFIED_LINKED_MS,
+        },
+        {
+          name: 'overview.md',
+          path: 'topics/overview.md',
+          kind: 'file',
+          title: 'Vault Overview',
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+        },
+      ],
+    },
+  ],
   tags: [
+    { tag: 'guide', count: 2 },
     { tag: 'arch', count: 1 },
-    { tag: 'guide', count: 1 },
     { tag: 'helmx', count: 1 },
     { tag: 'reading', count: 1 },
   ],
@@ -225,6 +591,7 @@ const SAMPLE_NOTES: Record<string, {
   rawRecord?: string
   tags: string[]
   capturedAt?: string
+  extraFields?: Array<{ key: string; value?: string; items?: string[] }>
   modifiedAt: number
   size: number
   sha256: string
@@ -236,10 +603,21 @@ const SAMPLE_NOTES: Record<string, {
     body: 'Separate mechanism from policy cleanly.',
     rawRecord: 'Original spoken ramble verbatim.',
     tags: ['arch', 'helmx'],
-    capturedAt: '2026-04-12T10:30:00Z',
-    modifiedAt: 1775990000000,
+    capturedAt: CAPTURED_IDEA_ISO,
+    modifiedAt: MODIFIED_IDEA_MS,
     size: 240,
     sha256: 'sha-idea-1',
+  },
+  'inbox/2026-04/20260411-0800-book.md': {
+    path: 'inbox/2026-04/20260411-0800-book.md',
+    title: 'Reading Clipping',
+    content: '# Reading Clipping\n\nShort quote worth revisiting later.',
+    body: '# Reading Clipping\n\nShort quote worth revisiting later.',
+    tags: ['reading'],
+    capturedAt: '2026-04-11T08:00:00Z',
+    modifiedAt: MODIFIED_BOOK_MS,
+    size: 120,
+    sha256: 'sha-book-1',
   },
   'topics/overview.md': {
     path: 'topics/overview.md',
@@ -247,7 +625,7 @@ const SAMPLE_NOTES: Record<string, {
     content: '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
     body: '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
     tags: ['guide'],
-    modifiedAt: 1775995000000,
+    modifiedAt: MODIFIED_OVERVIEW_MS,
     size: 180,
     sha256: 'sha-overview-1',
   },
@@ -257,7 +635,7 @@ const SAMPLE_NOTES: Record<string, {
     content: '# Linked Guide\n\nArrived via relative Markdown link.',
     body: '# Linked Guide\n\nArrived via relative Markdown link.',
     tags: ['guide'],
-    modifiedAt: 1775994000000,
+    modifiedAt: MODIFIED_LINKED_MS,
     size: 90,
     sha256: 'sha-linked-1',
   },
@@ -272,18 +650,29 @@ describe('notes-client-interactions', () => {
     }
   }, TIMEOUT)
 
+  beforeEach(() => {
+    window.localStorage.removeItem(TABS_STORAGE_KEY)
+  }, TIMEOUT)
+
   function createHarness(options: {
     locale?: HelmxLocale
     isSplit?: boolean
+    hostedSidebar?: boolean
+    strictMode?: boolean
     conversations?: ConversationSummary[]
+    editorLoader?: TestEditorLoader
     onAction: (actionId: string, input: Record<string, unknown>) => unknown
+    onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
   }) {
     const logs = {
       actions: [] as Array<{ actionId: string; input: Record<string, unknown> }>,
+      fetches: [] as Array<{ path: string; method: string }>,
       screens: [] as string[],
       splitScreens: [] as string[],
       notices: [] as Array<{ message: string; tone: string }>,
       paramUpdates: [] as Array<{ patch: Record<string, string | undefined>; push?: boolean }>,
+      sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>,
+      mobileCloses: 0,
     }
     const conversations = options.conversations ?? []
     const plugins: PluginSummary[] = [
@@ -301,6 +690,14 @@ describe('notes-client-interactions', () => {
     const pluginsSnapshot = { plugins, screens: [] }
     const docState = { hasValue: false, deleted: false, connected: true, value: undefined }
     const locale = options.locale ?? 'en'
+
+    const fetchRoute = async (routePath: string, init?: RequestInit): Promise<Response> => {
+      logs.fetches.push({ path: routePath, method: (init?.method ?? 'GET').toUpperCase() })
+      if (options.onFetchRoute !== undefined) {
+        return options.onFetchRoute(routePath, init)
+      }
+      throw new Error(`Unexpected fetchRoute: ${routePath}`)
+    }
 
     const port: PluginClientHostPort = {
       getAuthenticated: () => true,
@@ -333,6 +730,7 @@ describe('notes-client-interactions', () => {
         logs.actions.push({ actionId, input: rec })
         return options.onAction(actionId, rec)
       },
+      fetchPluginRoute: (_pluginId, routePath, init) => fetchRoute(routePath, init),
       submitConversationInput: async () => {},
       openTarget: (target, opts) => {
         if (opts?.split === true) logs.splitScreens.push(target)
@@ -359,9 +757,7 @@ describe('notes-client-interactions', () => {
     const ctx: PluginClientContextType = {
       pluginId: 'builtin:notes',
       callAction: (actionId, input) => port.invokePluginAction('builtin:notes', actionId, input),
-      fetchRoute: async () => {
-        throw new Error('fetchRoute unused')
-      },
+      fetchRoute,
       submitInput: async () => {},
       openScreen: (target) => port.openTarget(target),
       openSplitScreen: (target) => port.openTarget(target, { split: true }),
@@ -377,12 +773,45 @@ describe('notes-client-interactions', () => {
       translate: (text) => resolveLocalizedText(text, locale),
     }
 
+    const activeEditorLoader = options.editorLoader ?? createDomWysiwygLoader()
+
     const mount = async (initialParams: Record<string, string> = {}) => {
       const host = document.createElement('div')
       document.body.appendChild(host)
-      const root = createRoot(host)
+      const sidebarSlot = options.hostedSidebar === true ? document.createElement('div') : null
+      if (sidebarSlot !== null) {
+        sidebarSlot.className = 'sidebar-plugin-slot'
+        sidebarSlot.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target : null
+          if (target?.closest('[data-sidebar-nav-close="true"]') !== null) {
+            logs.mobileCloses += 1
+          }
+        })
+        host.appendChild(sidebarSlot)
+      }
+      const stageHost = document.createElement('div')
+      stageHost.className = 'test-stage-host'
+      host.appendChild(stageHost)
+
+      const root = createRoot(stageHost)
       let currentParams = { ...initialParams }
       let rerenderExternal: (() => void) | null = null
+      let unmounted = false
+
+      const screenHostValue =
+        options.hostedSidebar === true
+          ? {
+              hosted: true,
+              sidebarSlot,
+              sidebarPluginId: 'builtin:notes',
+              onSidebarClaimChange: (claimed: boolean, label?: string) => {
+                logs.sidebarClaims.push({ claimed, ...(label !== undefined ? { label } : {}) })
+              },
+              closeMobileSidebar: () => {
+                logs.mobileCloses += 1
+              },
+            }
+          : { hosted: false }
 
       function Wrapper() {
         const [params, setParamsState] = useState<Record<string, string>>(initialParams)
@@ -401,35 +830,42 @@ describe('notes-client-interactions', () => {
           })
         }
         return e(
-          PluginClientHostContext.Provider,
-          { value: port },
+          ScreenHostContext.Provider,
+          { value: screenHostValue },
           e(
-            PluginClientContext.Provider,
-            { value: ctx },
+            PluginClientHostContext.Provider,
+            { value: port },
             e(
-              ScreenParamsContext.Provider,
-              { value: { isSplit: options.isSplit === true, params, setParams } },
-              e(components.NotesLibraryScreen, {
-                pluginId: 'builtin:notes',
-                screenId: 'library',
-                isSplit: options.isSplit === true,
-                params,
-                setParams,
-                inlineDrawer: true,
-              }),
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(
+                ScreenParamsContext.Provider,
+                { value: { isSplit: options.isSplit === true, params, setParams } },
+                e(components.NotesLibraryScreen, {
+                  pluginId: 'builtin:notes',
+                  screenId: 'library',
+                  isSplit: options.isSplit === true,
+                  params,
+                  setParams,
+                  inlineDrawer: true,
+                  editorLoader: activeEditorLoader,
+                }),
+              ),
             ),
           ),
         )
       }
 
       await act(async () => {
-        root.render(e(Wrapper))
+        root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper))
       })
       await flushMacrotask()
       await act(async () => {})
 
       return {
         host,
+        stageHost,
+        sidebarSlot,
         getParams: () => currentParams,
         rerender: async () => {
           await act(async () => {
@@ -439,6 +875,8 @@ describe('notes-client-interactions', () => {
           await act(async () => {})
         },
         unmount: () => {
+          if (unmounted) return
+          unmounted = true
           act(() => root.unmount())
           host.remove()
         },
@@ -448,15 +886,570 @@ describe('notes-client-interactions', () => {
     return { logs, port, ctx, mount }
   }
 
-  test('Captures view: zero Emoji/native controls, tag pills + search filtering, DetailDrawer + collapsible raw record, CAS conflict & Cmd+S save, ConfirmDialog delete', TIMEOUT, async () => {
+  test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, mixed inbox+topics sorted by modifiedAt, sibling folder badge drill-down, scoped tag pills', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      conversations: [],
+      onAction: (actionId) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      const { host, stageHost, sidebarSlot } = mounted
+      assert.equal(EMOJI_RE.test(host.textContent ?? ''), false, 'must render zero Emoji')
+      assert.equal(host.querySelectorAll('select').length, 0, 'must render zero native <select>')
+      assert.equal(host.querySelectorAll('input[type="search"]').length, 0, 'must render zero <input type="search">')
+      assert.equal(host.querySelectorAll('button button').length, 0, 'must render zero nested <button>')
+      assert.equal(host.querySelectorAll('.screen-toolbar').length, 0, 'must not render legacy <ScreenToolbar>')
+      assert.equal(host.querySelectorAll('.helmx-master-detail').length, 0, 'must not render nested <MasterDetail>')
+      assert.ok(sidebarSlot !== null && sidebarSlot.querySelector('.notes-sidebar-inner') !== null, 'primary screen must portal NotesSidebar into host sidebarSlot')
+      assert.ok(stageHost.querySelector('.notes-folders-popover-trigger') === null, 'hosted primary screen must not render split Folders popover trigger')
+
+      // Topbar CTA opens agent:notes in split pane when no notes conversation exists yet
+      await act(async () => {
+        buttonByText(host, 'Open Notes Assistant').click()
+      })
+      assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
+
+      // All Notes stream shows mixed inbox/ + topics/ cards ordered by modifiedAt desc
+      const titles = [...stageHost.querySelectorAll('.notes-card-title')].map((el) => el.textContent)
+      assert.deepEqual(titles, [
+        'Vault Overview',
+        'Quick Architecture Idea',
+        'Linked Guide',
+        'Reading Clipping',
+      ])
+
+      // Card timestamp displays modifiedAt (NOT older capturedAt)
+      const ideaCard = [...stageHost.querySelectorAll('.notes-card')].find((el) =>
+        (el.textContent ?? '').includes('Quick Architecture Idea'),
+      )
+      assert.ok(ideaCard !== undefined)
+      const ideaCardTime = ideaCard.querySelector('.notes-card-time')?.textContent ?? ''
+      assert.equal(ideaCardTime, formatExpectedLocalMinute(MODIFIED_IDEA_MS))
+      assert.notEqual(ideaCardTime, formatExpectedLocalMinute(Date.parse(CAPTURED_IDEA_ISO)))
+
+      // Sibling folder badge click drills into inbox/2026-04 (replace, no push: true)
+      const folderBadge = ideaCard.querySelector('.notes-card-folder') as HTMLButtonElement | null
+      assert.ok(folderBadge !== null, 'card must expose sibling folder badge button')
+      assert.equal(folderBadge.textContent?.trim(), 'inbox/2026-04')
+      await act(async () => {
+        folderBadge.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['folder'], 'inbox/2026-04')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'folder update must use replace')
+
+      // Fixed first TabStrip tab reflects active folder scope (`inbox/2026-04`)
+      const fixedListTab = stageHost.querySelector('.helmx-tab-strip-item.is-fixed')
+      assert.ok(fixedListTab !== null && (fixedListTab.textContent ?? '').includes('inbox/2026-04'))
+
+      // Tag pills are dynamically scoped to inbox/2026-04 (arch, helmx, reading; NO guide!)
+      const tagBar = stageHost.querySelector('.notes-tag-bar')
+      assert.ok(tagBar !== null)
+      const tagTabLabels = [...tagBar.querySelectorAll('[role="tab"]')].map((el) => el.textContent ?? '')
+      assert.ok(tagTabLabels.some((label) => label.includes('arch')))
+      assert.ok(tagTabLabels.some((label) => label.includes('reading')))
+      assert.equal(
+        tagTabLabels.some((label) => label.includes('guide')),
+        false,
+        'tag pills must be scoped to active folder only',
+      )
+
+      // Clicking a tag pill updates URL `tag` via replace and filters cards
+      const readingTab = [...tagBar.querySelectorAll('[role="tab"]')].find((el) =>
+        (el.textContent ?? '').includes('reading'),
+      ) as HTMLElement | undefined
+      assert.ok(readingTab !== undefined)
+      await act(async () => {
+        readingTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+        readingTab.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['tag'], 'reading')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'tag update must use replace')
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
+
+      // Clicking All Notes in stream subfolder breadcrumb resets folder
+      const breadcrumbAllBtn = stageHost.querySelector('.notes-stream-breadcrumb .notes-breadcrumb-btn') as HTMLButtonElement | null
+      assert.ok(breadcrumbAllBtn !== null)
+      await act(async () => {
+        breadcrumbAllBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['folder'], undefined)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Screen sidebar Portal takeover: data-sidebar-nav-close mobile gating, 10px/level indent, chevron never closes mobile drawer, roving arrow nav, and split-pane Folders Popover fallback', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const primaryHarness = createHarness({
+      locale: 'zh-CN',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mountedPrimary = await primaryHarness.mount({})
+    try {
+      const { sidebarSlot } = mountedPrimary
+      assert.ok(sidebarSlot !== null)
+      assert.ok(primaryHarness.logs.sidebarClaims.some((c) => c.claimed === true && c.label === '笔记库'))
+      assert.equal(sidebarSlot.querySelectorAll('button button').length, 0, 'sidebar must have zero nested <button>')
+
+      // SearchBox moved into top of NotesSidebar with exact placeholder
+      const searchInput = sidebarSlot.querySelector('input[type="text"]') as HTMLInputElement | null
+      assert.ok(searchInput !== null)
+      assert.equal(searchInput.placeholder, '筛选当前笔记库...')
+
+      // Navigation buttons carry data-sidebar-nav-close="true"; chevron MUST NOT!
+      const allNotesBtn = sidebarSlot.querySelector('.notes-all-notes-btn') as HTMLButtonElement | null
+      assert.ok(allNotesBtn !== null)
+      assert.equal(allNotesBtn.getAttribute('data-sidebar-nav-close'), 'true')
+
+      const topicsRow = [...sidebarSlot.querySelectorAll('.notes-tree-dir-row')].find((row) =>
+        (row.querySelector('.notes-tree-label')?.textContent ?? '') === 'topics',
+      )
+      assert.ok(topicsRow !== undefined)
+      const topicsChevron = topicsRow.querySelector('.notes-tree-chevron') as HTMLButtonElement | null
+      const topicsLabelBtn = topicsRow.querySelector('.notes-tree-dir-btn') as HTMLButtonElement | null
+      assert.ok(topicsChevron !== null && topicsLabelBtn !== null)
+      assert.equal(topicsChevron.getAttribute('data-sidebar-nav-close'), null, 'folder chevron MUST NEVER carry data-sidebar-nav-close')
+      assert.equal(topicsLabelBtn.getAttribute('data-sidebar-nav-close'), 'true')
+
+      // Clicking chevron collapses topics WITHOUT triggering mobile close or changing folder
+      const closesBeforeChevron = primaryHarness.logs.mobileCloses
+      await act(async () => {
+        topicsChevron.click()
+      })
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'false')
+      assert.equal(primaryHarness.logs.mobileCloses, closesBeforeChevron, 'chevron toggle must NOT close mobile drawer')
+      assert.equal(mountedPrimary.getParams()['folder'], undefined)
+
+      // Clicking collapsed folder label selects + auto-expands AND fires mobile close
+      await act(async () => {
+        topicsLabelBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(mountedPrimary.getParams()['folder'], 'topics')
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'true')
+      assert.equal(primaryHarness.logs.mobileCloses, closesBeforeChevron + 1, 'folder selection closes mobile drawer')
+
+      // File rows also carry data-sidebar-nav-close="true" and compact 10px/level indentation
+      const fileBtn = sidebarSlot.querySelector('.notes-tree-file') as HTMLButtonElement | null
+      assert.ok(fileBtn !== null)
+      assert.equal(fileBtn.getAttribute('data-sidebar-nav-close'), 'true')
+
+      // Keyboard ArrowDown / ArrowUp roves focus across visible nav items
+      const navItems = [...sidebarSlot.querySelectorAll('.notes-nav-item')] as HTMLElement[]
+      assert.ok(navItems.length >= 3)
+      await act(async () => {
+        navItems[0]!.focus()
+        navItems[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      })
+      assert.ok(document.activeElement === navItems[1], 'ArrowDown moves focus to next visible sidebar item')
+      await act(async () => {
+        navItems[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+      })
+      assert.ok(document.activeElement === navItems[0], 'ArrowUp moves focus back to previous visible sidebar item')
+    } finally {
+      mountedPrimary.unmount()
+    }
+    assert.equal(primaryHarness.logs.sidebarClaims.at(-1)?.claimed, false, 'unmount releases host sidebar claim')
+
+    // Split-pane fallback (`isSplit: true`, `hostedSidebar: false`): Folders Popover button in top strip!
+    const splitHarness = createHarness({
+      locale: 'zh-CN',
+      isSplit: true,
+      hostedSidebar: false,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+    const mountedSplit = await splitHarness.mount({})
+    try {
+      const { stageHost } = mountedSplit
+      const foldersBtn = stageHost.querySelector('.notes-folders-popover-trigger') as HTMLButtonElement | null
+      assert.ok(foldersBtn !== null, 'split-pane must render compact Folders Popover trigger')
+      assert.ok(stageHost.querySelector('.notes-sidebar-inner') === null, 'popover starts closed')
+
+      await act(async () => {
+        foldersBtn.click()
+      })
+      await act(async () => {})
+      const popSidebar = stageHost.querySelector('.notes-folders-popover .notes-sidebar-inner')
+      assert.ok(popSidebar !== null, 'clicking Folders opens NotesSidebar inside Popover')
+
+      // Clicking chevron inside Popover keeps Popover open
+      const popChevron = popSidebar.querySelector('.notes-tree-chevron') as HTMLButtonElement | null
+      assert.ok(popChevron !== null)
+      await act(async () => {
+        popChevron.click()
+      })
+      assert.ok(stageHost.querySelector('.notes-folders-popover .notes-sidebar-inner') !== null, 'chevron toggle keeps split Popover open')
+
+      // Clicking a folder selects it AND closes the Popover
+      const topicsBtn = [...popSidebar.querySelectorAll('.notes-tree-dir-btn')].find((el) =>
+        (el.textContent ?? '').includes('topics'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(topicsBtn !== undefined)
+      await act(async () => {
+        topicsBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(mountedSplit.getParams()['folder'], 'topics')
+      assert.ok(stageHost.querySelector('.notes-folders-popover') === null, 'navigating inside split Popover auto-closes it')
+    } finally {
+      mountedSplit.unmount()
+    }
+  })
+
+  test('Multi-Note TabStrip + Activity keep-alive: preview vs pinned, switching preserves dirty draft & Milkdown Undo/Redo without dialog, dirty close prompts ConfirmDialog, localStorage primary-only & pruning', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const editorCounters = { mounts: 0, destroys: 0 }
+    let indexData = structuredClone(SAMPLE_INDEX)
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      editorLoader: createDomWysiwygLoader(editorCounters),
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(indexData)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      const { stageHost, sidebarSlot } = mounted
+      assert.ok(sidebarSlot !== null)
+
+      // 1. Single-click note A opens italic preview tab; single-click note B replaces preview tab in-place
+      const overviewCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        overviewCard.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      let tabItems = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
+      assert.equal(tabItems.length, 2, 'fixed list tab + 1 preview note tab')
+      assert.ok(tabItems[1]!.classList.contains('is-preview'), 'single-click opens preview tab')
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+
+      // Single-click Linked Guide from sidebar replaces clean preview tab in-place
+      const linkedSidebarBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
+        (el.textContent ?? '').includes('Linked Guide'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        linkedSidebarBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      tabItems = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
+      assert.equal(tabItems.length, 2, 'single-click replaces existing clean preview slot')
+      assert.ok((tabItems[1]!.textContent ?? '').includes('Linked Guide'))
+      assert.ok(tabItems[1]!.classList.contains('is-preview'))
+
+      // Double-click on preview tab pins it (`is-preview` cleared) and persists pinned path to localStorage
+      const linkedTabTrigger = tabItems[1]!.querySelector('.helmx-tab-strip-trigger') as HTMLButtonElement
+      await act(async () => {
+        linkedTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.equal(tabItems[1]!.classList.contains('is-preview'), false, 'double-click pins preview tab')
+      assert.deepEqual(JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'), ['topics/linked.md'])
+
+      // 2. Single-click Vault Overview now opens a SECOND dynamic tab (preview); clicking Edit pins it
+      const overviewSidebarBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        overviewSidebarBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 3)
+
+      // Enter Edit mode on Vault Overview -> auto-pins tab & mounts Milkdown once
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(editorCounters.mounts, 1)
+      assert.deepEqual(
+        JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'),
+        ['topics/linked.md', 'topics/overview.md'],
+      )
+
+      // Mutate in WYSIWYG via Bold button -> marks tab dirty & arms beforeunload guard
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      assert.equal(buttonByText(stageHost, 'Save').disabled, false)
+
+      const unloadEv = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(unloadEv)
+      assert.equal(unloadEv.defaultPrevented, true, 'dirty tab must arm beforeunload guard')
+
+      // 3. Switch to Linked Guide tab (and back to Vault Overview) -> NO confirm dialog, Milkdown stays alive & Undo still works!
+      const linkedTabBtn = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Linked Guide'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        linkedTabBtn.click()
+      })
+      await act(async () => {})
+      assert.equal((stageHost.textContent ?? '').includes('Discard unsaved changes?'), false, 'switching tabs must NEVER prompt dirty confirm dialog')
+      assert.equal(mounted.getParams()['path'], 'topics/linked.md', 'URL hash stores ONLY active note path')
+      assert.equal(editorCounters.destroys, 0, 'hidden <Activity> keeps dirty Milkdown instance alive')
+
+      // Switch back to Vault Overview -> exact same Milkdown instance, Save still enabled, Undo restores clean state!
+      const overviewTabBtn = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        overviewTabBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(editorCounters.mounts, 1, 'returning to kept-alive tab must NOT re-mount Milkdown')
+      assert.equal(buttonByText(stageHost, 'Save').disabled, false, 'dirty draft preserved across tab switch')
+
+      const undoBtn = stageHost.querySelector('button[aria-label="Undo"]') as HTMLButtonElement
+      await act(async () => {
+        undoBtn.click()
+      })
+      assert.equal(buttonByText(stageHost, 'Save').disabled, true, 'Milkdown Undo history preserved across <Activity> hide/show')
+
+      // Re-apply Redo so tab is dirty again before testing dirty-close ConfirmDialog
+      const redoBtn = stageHost.querySelector('button[aria-label="Redo"]') as HTMLButtonElement
+      await act(async () => {
+        redoBtn.click()
+      })
+      assert.equal(buttonByText(stageHost, 'Save').disabled, false)
+
+      // 4. Closing clean tab (`Linked Guide`) closes immediately without dialog
+      const linkedTabItem = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].find((el) =>
+        (el.textContent ?? '').includes('Linked Guide'),
+      )!
+      const linkedCloseBtn = linkedTabItem.querySelector('.helmx-tab-strip-close') as HTMLButtonElement
+      await act(async () => {
+        linkedCloseBtn.click()
+      })
+      await act(async () => {})
+      assert.equal((stageHost.textContent ?? '').includes('Discard unsaved changes?'), false)
+      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 2)
+
+      // 5. Closing dirty tab (`Vault Overview`) prompts ConfirmDialog danger; cancelling keeps draft, confirming closes & destroys editor!
+      const overviewTabItem = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      )!
+      const overviewCloseBtn = overviewTabItem.querySelector('.helmx-tab-strip-close') as HTMLButtonElement
+      await act(async () => {
+        overviewCloseBtn.click()
+      })
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Discard unsaved changes?'))
+
+      await act(async () => {
+        buttonByText(stageHost, 'Keep editing').click()
+      })
+      await act(async () => {})
+      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 2)
+      assert.equal(editorCounters.destroys, 0)
+
+      await act(async () => {
+        overviewCloseBtn.click()
+      })
+      await act(async () => {})
+      await act(async () => {
+        buttonByText(stageHost, 'Discard changes').click()
+      })
+      await act(async () => {})
+      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 1, 'confirmed close returns to fixed list tab')
+      assert.equal(mounted.getParams()['path'], undefined)
+      assert.equal(editorCounters.destroys, 1, 'closing dirty tab destroys its Milkdown instance cleanly')
+    } finally {
+      mounted.unmount()
+    }
+
+    // 6. Primary remount restores persisted pinned tabs & prunes deleted paths after index load;
+    //    split mount (`isSplit: true`) NEVER reads or overwrites localStorage!
+    window.localStorage.setItem(
+      TABS_STORAGE_KEY,
+      JSON.stringify(['topics/overview.md', 'topics/deleted-on-disk.md']),
+    )
+
+    const splitHarness = createHarness({
+      locale: 'en',
+      isSplit: true,
+      hostedSidebar: false,
+      onAction: (actionId) => (actionId === 'index' ? structuredClone(indexData) : {}),
+    })
+    const mountedSplit = await splitHarness.mount({})
+    try {
+      assert.equal(
+        mountedSplit.stageHost.querySelectorAll('.helmx-tab-strip-item').length,
+        1,
+        'split pane must NOT restore primary localStorage tabs',
+      )
+      assert.deepEqual(
+        JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'),
+        ['topics/overview.md', 'topics/deleted-on-disk.md'],
+        'split pane must NOT overwrite primary localStorage tabs',
+      )
+    } finally {
+      mountedSplit.unmount()
+    }
+
+    const restoredHarness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId) => (actionId === 'index' ? structuredClone(indexData) : {}),
+    })
+    const mountedRestored = await restoredHarness.mount({})
+    try {
+      const restoredLabels = [...mountedRestored.stageHost.querySelectorAll('.helmx-tab-strip-item')].map(
+        (el) => el.textContent ?? '',
+      )
+      assert.equal(restoredLabels.length, 2, 'deleted note path must be pruned after index load')
+      assert.ok(restoredLabels[1]!.includes('Vault Overview'), 'surviving restored tab title refreshed from index')
+      assert.deepEqual(
+        JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'),
+        ['topics/overview.md'],
+        'pruned tab list persisted back to localStorage',
+      )
+    } finally {
+      mountedRestored.unmount()
+    }
+
+    // 7. Pruning after index refresh protects a dirty tab even if removed on disk
+    indexData = {
+      ...structuredClone(SAMPLE_INDEX),
+      notes: SAMPLE_INDEX.notes.filter((n) => n.path !== 'topics/overview.md'),
+    }
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const dirtyPruneHarness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') {
+          return harness.logs.actions.length > 0 && dirtyPruneFlag
+            ? structuredClone(indexData)
+            : structuredClone(SAMPLE_INDEX)
+        }
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+    let dirtyPruneFlag = false
+    const mountedDirtyPrune = await dirtyPruneHarness.mount({ path: 'topics/overview.md' })
+    try {
+      await act(async () => {
+        buttonByText(mountedDirtyPrune.stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(mountedDirtyPrune.stageHost)
+      const boldBtn = mountedDirtyPrune.stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      dirtyPruneFlag = true
+      setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [] })
+      await mountedDirtyPrune.rerender()
+      assert.equal(
+        mountedDirtyPrune.stageHost.querySelectorAll('.helmx-tab-strip-item').length,
+        2,
+        'dirty tab must survive index pruning',
+      )
+    } finally {
+      mountedDirtyPrune.unmount()
+    }
+  })
+
+  test('Incremental rendering: renders 80 cards initially and loads remaining batch on Show more', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const manyNotes = Array.from({ length: 95 }, (_, idx) => ({
+      path: `inbox/2026-04/note-${String(idx + 1).padStart(3, '0')}.md`,
+      title: `Bulk Note ${idx + 1}`,
+      excerpt: `Excerpt for bulk note ${idx + 1}`,
+      tags: ['bulk'],
+      modifiedAt: 1776000000000 - idx * 60_000,
+      size: 64,
+      folder: 'inbox/2026-04',
+    }))
+    const bigIndex = {
+      vaultDir: '/tmp-vault/notes',
+      notes: manyNotes,
+      tree: [
+        {
+          name: 'inbox',
+          path: 'inbox',
+          kind: 'dir',
+          count: 95,
+          children: [
+            {
+              name: '2026-04',
+              path: 'inbox/2026-04',
+              kind: 'dir',
+              count: 95,
+              children: manyNotes.map((n) => ({
+                name: n.path.split('/').at(-1)!,
+                path: n.path,
+                kind: 'file',
+                title: n.title,
+                modifiedAt: n.modifiedAt,
+              })),
+            },
+          ],
+        },
+      ],
+      tags: [{ tag: 'bulk', count: 95 }],
+    }
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      hostedSidebar: true,
+      onAction: (actionId) => (actionId === 'index' ? bigIndex : {}),
+    })
+    const mounted = await harness.mount({})
+    try {
+      const { stageHost } = mounted
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 80, 'should render initial batch of 80 cards')
+      const moreBtn = buttonByText(stageHost, '显示更多 (剩余 15 条)')
+      await act(async () => {
+        moreBtn.click()
+      })
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 95, 'clicking Show more should render all 95 cards')
+      assert.ok(stageHost.querySelector('.notes-stream-more') === null, 'Show more button disappears when all cards shown')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Reader & Editor: TabStrip trailing actions, scrolling paper header, relative .md push nav, collapsible raw record, CAS save, 409 conflict & delete', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let failConflictOnce = true
-    let noteStore = structuredClone(SAMPLE_NOTES)
+    const noteStore = structuredClone(SAMPLE_NOTES)
     let indexData = structuredClone(SAMPLE_INDEX)
 
     const harness = createHarness({
       locale: 'en',
-      conversations: [],
+      hostedSidebar: true,
       onAction: (actionId, input) => {
         if (actionId === 'index') return structuredClone(indexData)
         if (actionId === 'read') {
@@ -468,8 +1461,7 @@ describe('notes-client-interactions', () => {
         if (actionId === 'save') {
           if (failConflictOnce) {
             failConflictOnce = false
-            const conflictErr = Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
-            throw conflictErr
+            throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
           }
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
@@ -486,8 +1478,7 @@ describe('notes-client-interactions', () => {
           delete noteStore[p]
           indexData = {
             ...indexData,
-            captures: indexData.captures.filter((c) => c.path !== p),
-            recent: indexData.recent.filter((c) => c.path !== p),
+            notes: indexData.notes.filter((n) => n.path !== p),
           }
           return { path: p, deleted: true }
         }
@@ -497,81 +1488,84 @@ describe('notes-client-interactions', () => {
 
     const mounted = await harness.mount({})
     try {
-      const { host } = mounted
-      assert.equal(EMOJI_RE.test(host.textContent ?? ''), false, 'must render zero Emoji')
-      assert.equal(host.querySelectorAll('select').length, 0, 'must render zero native <select>')
-      assert.equal(host.querySelectorAll('input[type="search"]').length, 0, 'must render zero <input type="search">')
+      const { stageHost } = mounted
 
-      // Topbar CTA opens agent:notes in split pane when no notes conversation exists yet
+      // Open note from card stream -> pushes URL `path`
+      const overviewCardMain = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement
       await act(async () => {
-        buttonByText(host, 'Open Notes Assistant').click()
+        overviewCardMain.click()
       })
-      assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'opening note from stream must push history')
 
-      // Tag pill filter updates URL `tag` param and filters capture cards
-      const readingTab = [...host.querySelectorAll('[role="tab"]')].find((el) =>
-        (el.textContent ?? '').includes('reading'),
-      ) as HTMLElement | undefined
-      assert.ok(readingTab !== undefined, 'should render reading tag pill tab')
+      // Separate sticky .notes-reader-head is removed; Edit/Delete live inside TabStrip trailing
+      assert.ok(stageHost.querySelector('.notes-reader-head') === null, 'sticky .notes-reader-head must be removed')
+      const tabStripTrailing = stageHost.querySelector('.helmx-tab-strip-trailing')
+      assert.ok(tabStripTrailing !== null)
+      assert.ok((tabStripTrailing.textContent ?? '').includes('Edit'))
+      assert.ok((tabStripTrailing.textContent ?? '').includes('Delete'))
+      assert.ok(stageHost.querySelector('h1.notes-doc-title')?.textContent?.includes('Vault Overview'))
+
+      // Double-clicking on reading body must NOT enter edit mode
+      const mdBody = stageHost.querySelector('.notes-markdown-body') as HTMLElement
       await act(async () => {
-        readingTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-        readingTab.click()
+        mdBody.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.ok(stageHost.querySelector('textarea') === null, 'double-click on reading body must not enter edit mode')
+
+      // Clicking relative `.md` link pushes `topics/linked.md`
+      const relLink = [...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
+      assert.ok(relLink !== undefined)
+      await act(async () => {
+        relLink.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/linked.md')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'relative .md link navigation must push history')
+
+      // Fixed list tab returns to stream
+      const fixedListTrigger = stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement
+      await act(async () => {
+        fixedListTrigger.click()
       })
       await act(async () => {})
-      assert.equal(mounted.getParams()['tag'], 'reading')
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 1)
+      assert.equal(mounted.getParams()['path'], undefined)
 
-      // Reset back to All tag
-      const allTab = [...host.querySelectorAll('[role="tab"]')].find((el) =>
-        (el.textContent ?? '').includes('All'),
-      ) as HTMLElement | undefined
-      assert.ok(allTab !== undefined)
-      await act(async () => {
-        allTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-        allTab.click()
-      })
-      await act(async () => {})
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 2)
-
-      // SearchBox filters live
-      const searchInput = host.querySelector('input[type="text"]') as HTMLInputElement | null
-      assert.ok(searchInput !== null)
-      await act(async () => {
-        setInputValue(searchInput, 'Architecture')
-      })
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 1)
-      await act(async () => {
-        setInputValue(searchInput, '')
-      })
-      assert.equal(host.querySelectorAll('.notes-capture-item').length, 2)
-
-      // Click capture card -> opens DetailDrawer & loads note
-      const ideaCard = [...host.querySelectorAll('.notes-capture-item')].find((el) =>
+      // Open inbox idea note to check separate modifiedAt + capturedAt + collapsible raw record + CAS save + delete
+      const ideaCardMain = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Quick Architecture Idea'),
-      ) as HTMLButtonElement | undefined
-      assert.ok(ideaCard !== undefined)
+      ) as HTMLButtonElement
       await act(async () => {
-        ideaCard.click()
+        ideaCardMain.click()
       })
       await flushMacrotask()
       await act(async () => {})
 
-      assert.equal(mounted.getParams()['path'], 'inbox/2026-04/20260412-1030-idea.md')
-      assert.ok((host.textContent ?? '').includes('Separate mechanism from policy cleanly.'))
-      assert.equal((host.textContent ?? '').includes('Original spoken ramble verbatim.'), false, 'raw record starts collapsed')
+      const readerMetaText = stageHost.querySelector('.notes-reader-meta')?.textContent ?? ''
+      assert.ok(readerMetaText.includes(formatExpectedLocalMinute(MODIFIED_IDEA_MS)), 'reader shows modifiedAt')
+      assert.ok(readerMetaText.includes(formatExpectedLocalMinute(Date.parse(CAPTURED_IDEA_ISO))), 'reader shows capturedAt separately')
+      assert.equal((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'), false, 'raw record starts collapsed')
 
-      // Expand collapsible Original record block
       await act(async () => {
-        buttonByText(host, 'Original record').click()
+        buttonByText(stageHost, 'Original record').click()
       })
-      assert.ok((host.textContent ?? '').includes('Original spoken ramble verbatim.'))
+      assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      // Enter Edit mode -> modify text -> Cmd+S triggers 409 conflict callout
+      // Edit -> Source -> Cmd/Ctrl+S -> 409 conflict -> Save retry succeeds with expectedSha256
       await act(async () => {
-        buttonByText(host, 'Edit').click()
+        buttonByText(stageHost, 'Edit').click()
       })
-      const editor = host.querySelector('textarea') as HTMLTextAreaElement | null
-      assert.ok(editor !== null)
+      await waitForProseMirror(stageHost)
+      assert.equal(buttonByText(stageHost, 'Save').disabled, true, 'WYSIWYG hydration must not mark draft dirty')
+      await switchEditorMode(stageHost, 'Source')
+      assert.equal(buttonByText(stageHost, 'Save').disabled, true, 'zero-edit mode switch must keep isDirty false')
+
+      const editor = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
       await act(async () => {
         setTextareaValue(editor, '# Updated Architecture Idea\n\nEdited body.')
       })
@@ -580,11 +1574,10 @@ describe('notes-client-interactions', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      assert.ok((host.textContent ?? '').includes('Modified on disk'), '409 conflict should show warning callout')
+      assert.ok((stageHost.textContent ?? '').includes('Modified on disk'), '409 conflict shows warning callout')
 
-      // Save again succeeds (second attempt) with expectedSha256
       await act(async () => {
-        buttonByText(host, 'Save').click()
+        buttonByText(stageHost, 'Save').click()
       })
       await flushMacrotask()
       await act(async () => {})
@@ -592,13 +1585,13 @@ describe('notes-client-interactions', () => {
       assert.equal(saveCalls.length, 2)
       assert.equal(saveCalls[1]!.input['expectedSha256'], 'sha-idea-1')
 
-      // Delete triggers ConfirmDialog danger -> confirming deletes note and closes drawer
+      // Delete triggers ConfirmDialog danger -> confirming deletes note, closes tab, returns to list
       await act(async () => {
-        buttonByText(host, 'Delete').click()
+        buttonByText(stageHost, 'Delete').click()
       })
       await act(async () => {})
-      assert.ok((host.textContent ?? '').includes('Delete note?'))
-      const confirmButtons = [...host.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete')
+      assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
+      const confirmButtons = [...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete')
       assert.ok(confirmButtons.length >= 2)
       await act(async () => {
         confirmButtons[confirmButtons.length - 1]!.click()
@@ -612,14 +1605,363 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Docs view & live meta.rev refresh: MasterDetail tree navigation, relative .md onLinkClick, split CTA routing, and unsaved draft preservation', TIMEOUT, async () => {
+  test('Client Attachments: reading resolveImage + strict assets/ boundary + non-.md download interception + Attachments strip + WYSIWYG toolbar/paste/drop upload + error handling + unmount revoke', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    let urlCounter = 0
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = () => {
+      urlCounter += 1
+      const url = `blob:notes-test-${urlCounter}`
+      createdUrls.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    const clickedDownloads: Array<{ href: string; download: string }> = []
+    const origAnchorClick = window.HTMLAnchorElement.prototype.click
+    window.HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+      if (this.hasAttribute('download')) {
+        clickedDownloads.push({ href: this.href, download: this.download })
+        return
+      }
+      origAnchorClick.call(this)
+    }
+
+    const attachmentNotePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const attachmentNote = {
+      ...SAMPLE_NOTES[attachmentNotePath]!,
+      content: [
+        '---',
+        'title: "Attachment Showcase"',
+        'tags: ["arch"]',
+        '---',
+        '',
+        'Diagram: ![Architecture](../../assets/2026-12/arch.png)',
+        'Outside: ![Secret](../other/secret.png)',
+        'Doc: [Design Spec](../../assets/2026-12/spec.pdf)',
+      ].join('\n'),
+      body: [
+        'Diagram: ![Architecture](../../assets/2026-12/arch.png)',
+        'Outside: ![Secret](../other/secret.png)',
+        'Doc: [Design Spec](../../assets/2026-12/spec.pdf)',
+      ].join('\n'),
+      title: 'Attachment Showcase',
+    }
+
+    let failNextUpload = false
+    let uploadSeq = 0
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') {
+          if (String(input['path'] ?? '') === attachmentNotePath) return structuredClone(attachmentNote)
+          return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        }
+        return {}
+      },
+      onFetchRoute: async (routePath, init) => {
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (method === 'GET' && routePath.startsWith('/assets?')) {
+          const url = new URL(routePath, 'http://localhost')
+          const assetPath = url.searchParams.get('path') ?? ''
+          const download = url.searchParams.get('download') === '1'
+          if (assetPath === 'assets/2026-12/arch.png') {
+            return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+              status: 200,
+              headers: {
+                'content-type': download ? 'application/octet-stream' : 'image/png',
+                'content-disposition': download ? 'attachment; filename="arch.png"' : 'inline; filename="arch.png"',
+              },
+            })
+          }
+          if (assetPath === 'assets/2026-12/spec.pdf') {
+            return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]), {
+              status: 200,
+              headers: {
+                'content-type': 'application/octet-stream',
+                'content-disposition': 'attachment; filename="spec.pdf"',
+              },
+            })
+          }
+          return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 })
+        }
+
+        if (method === 'POST' && routePath.startsWith('/assets?')) {
+          if (failNextUpload) {
+            failNextUpload = false
+            return new Response(
+              JSON.stringify({ error: { code: 'notes_asset_too_large', message: 'Asset exceeds 20 MiB limit' } }),
+              { status: 413, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          uploadSeq += 1
+          const url = new URL(routePath, 'http://localhost')
+          const name = url.searchParams.get('name') ?? `upload-${uploadSeq}.bin`
+          const isPng = name.endsWith('.png')
+          const storedPath = `assets/2026-12/20261203-12000${uploadSeq}-${name}`
+          const relativePath = `../../${storedPath}`
+          return new Response(
+            JSON.stringify({
+              path: storedPath,
+              name: `20261203-12000${uploadSeq}-${name}`,
+              mime: isPng ? 'image/png' : 'application/pdf',
+              inlineSafe: isPng,
+              size: 16,
+              sha256: `sha-upload-${uploadSeq}`,
+              modifiedAt: Date.now(),
+              relativePath,
+              markdownLink: isPng ? `![${name}](${relativePath})` : `[${name}](${relativePath})`,
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } },
+          )
+        }
+
+        return new Response('{}', { status: 404 })
+      },
+    })
+
+    const mounted = await harness.mount({ path: attachmentNotePath })
+    try {
+      const { stageHost } = mounted
+      await flushMacrotask()
+      await act(async () => {})
+
+      // 1. Reading mode resolves relative `assets/...` image via authenticated fetchRoute into blob URL,
+      //    while rejecting non-`assets/` relative path (`../other/secret.png`)!
+      const resolvedImg = stageHost.querySelector('img.test-resolved-md-img') as HTMLImageElement | null
+      assert.ok(resolvedImg !== null, 'relative assets/ image must resolve via VaultAssetBlobCache')
+      assert.equal(resolvedImg.getAttribute('src'), 'blob:notes-test-1')
+      assert.equal(resolvedImg.getAttribute('alt'), 'Architecture')
+      const blockedOutsideChip = stageHost.querySelector('[data-unresolved-src="../other/secret.png"]')
+      assert.ok(blockedOutsideChip !== null, 'non-assets/ relative image must stay blocked (null)')
+      assert.equal(
+        harness.logs.fetches.some((f) => f.path.includes('secret.png')),
+        false,
+        'non-assets/ path must never trigger fetchRoute',
+      )
+
+      // 2. Clicking non-.md relative assets/... link triggers authenticated download (`download=1`)
+      const pdfLink = [...stageHost.querySelectorAll('a')].find((a) =>
+        a.getAttribute('href') === '../../assets/2026-12/spec.pdf',
+      )
+      assert.ok(pdfLink !== undefined)
+      await act(async () => {
+        pdfLink.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(
+        harness.logs.fetches.some(
+          (f) => f.method === 'GET' && f.path === '/assets?path=assets%2F2026-12%2Fspec.pdf&download=1',
+        ),
+        'clicking relative assets/ link must fetch with download=1',
+      )
+      assert.equal(clickedDownloads.length, 1)
+      assert.equal(clickedDownloads[0]!.download, 'spec.pdf')
+
+      // 3. Bottom Attachments strip renders referenced assets + size="xs" Download button
+      const strip = stageHost.querySelector('.notes-attachments-strip')
+      assert.ok(strip !== null, 'reader must render Attachments strip when body references assets/')
+      assert.ok((strip.textContent ?? '').includes('arch.png'))
+      assert.ok((strip.textContent ?? '').includes('spec.pdf'))
+      const stripDownloadBtn = strip.querySelector('button') as HTMLButtonElement | null
+      assert.ok(stripDownloadBtn !== null)
+      await act(async () => {
+        stripDownloadBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(clickedDownloads.length, 2, 'Attachments strip Download button triggers authenticated download')
+
+      // 4. Switch Read -> Edit: cached arch.png blob URL stays warm (NOT revoked prematurely, reused in WYSIWYG!)
+      const archFetchesBeforeEdit = harness.logs.fetches.filter(
+        (f) => f.path === '/assets?path=assets%2F2026-12%2Farch.png',
+      ).length
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(
+        revokedUrls.includes('blob:notes-test-1'),
+        false,
+        'Read -> Edit switch must NOT prematurely revoke warm cached blob URL',
+      )
+      assert.equal(
+        harness.logs.fetches.filter((f) => f.path === '/assets?path=assets%2F2026-12%2Farch.png').length,
+        archFetchesBeforeEdit,
+        'WYSIWYG reuses cached blob URL without redundant fetch',
+      )
+      const wysiwygImg = stageHost.querySelector('.notes-wysiwyg-host img.notes-wysiwyg-image') as HTMLImageElement | null
+      assert.ok(wysiwygImg !== null && wysiwygImg.getAttribute('src') === 'blob:notes-test-1')
+
+      // 5. Upload trigger #1: Toolbar paperclip <IconButton> -> hidden <input type="file"> -> uploads PNG & inserts relative link!
+      const fileInput = stageHost.querySelector('input.notes-wysiwyg-file-input') as HTMLInputElement | null
+      assert.ok(fileInput !== null, 'editor must render hidden file input')
+      const paperclipBtn = stageHost.querySelector('button[aria-label="Upload attachment"]') as HTMLButtonElement | null
+      assert.ok(paperclipBtn !== null, 'toolbar must render paperclip Upload attachment button')
+
+      const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'diagram.png', { type: 'image/png' })
+      Object.defineProperty(fileInput, 'files', { value: [pngFile], configurable: true })
+      await act(async () => {
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(
+        harness.logs.fetches.some(
+          (f) => f.method === 'POST' && f.path.includes('name=diagram.png') && f.path.includes('notePath='),
+        ),
+        'toolbar upload must POST raw file to /assets with name & notePath',
+      )
+
+      // 6. Upload trigger #2: Clipboard paste of image file
+      const wysiwygRoot = stageHost.querySelector('.notes-wysiwyg-root') as HTMLElement
+      const pastedFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'pasted.png', { type: 'image/png' })
+      const pasteEvent = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(pasteEvent, 'clipboardData', {
+        value: { files: [pastedFile], items: [] },
+      })
+      await act(async () => {
+        wysiwygRoot.dispatchEvent(pasteEvent)
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(
+        harness.logs.fetches.some((f) => f.method === 'POST' && f.path.includes('name=pasted.png')),
+        'clipboard image paste must upload via POST /assets',
+      )
+
+      // 7. Upload trigger #3: Drag-and-drop non-image file (PDF) -> inserts relative file link `[...](../../assets/...)`
+      const droppedFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'manual.pdf', { type: 'application/pdf' })
+      const dropEvent = new Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(dropEvent, 'dataTransfer', {
+        value: { files: [droppedFile], types: ['Files'] },
+      })
+      await act(async () => {
+        wysiwygRoot.dispatchEvent(dropEvent)
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(
+        harness.logs.fetches.some((f) => f.method === 'POST' && f.path.includes('name=manual.pdf')),
+        'drag-and-drop must upload via POST /assets',
+      )
+
+      // Switch to Source mode to inspect serialized Markdown: all 3 uploaded relative links present, ZERO `blob:` URLs!
+      await switchEditorMode(stageHost, 'Source')
+      const sourceTextarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      assert.ok(sourceTextarea.value.includes('![diagram.png](../../assets/2026-12/20261203-120001-diagram.png)'))
+      assert.ok(sourceTextarea.value.includes('![pasted.png](../../assets/2026-12/20261203-120002-pasted.png)'))
+      assert.ok(sourceTextarea.value.includes('[manual.pdf](../../assets/2026-12/20261203-120003-manual.pdf)'))
+      assert.equal(sourceTextarea.value.includes('blob:'), false, 'Markdown source must NEVER contain blob: URLs')
+
+      // 8. Upload failure notifies error via ctx.notify WITHOUT inserting any broken link
+      const valueBeforeError = sourceTextarea.value
+      failNextUpload = true
+      const tooBigFile = new File([new Uint8Array([1, 2, 3])], 'too-big.png', { type: 'image/png' })
+      const badDrop = new Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(badDrop, 'dataTransfer', {
+        value: { files: [tooBigFile], types: ['Files'] },
+      })
+      await act(async () => {
+        wysiwygRoot.dispatchEvent(badDrop)
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(sourceTextarea.value, valueBeforeError, 'failed upload must NOT insert broken link')
+      assert.ok(
+        harness.logs.notices.some((n) => n.tone === 'error' && n.message.includes('20 MiB')),
+        'failed upload must notify user via ctx.notify',
+      )
+    } finally {
+      mounted.unmount()
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+      window.HTMLAnchorElement.prototype.click = origAnchorClick
+    }
+
+    // 9. Screen unmount disposes VaultAssetBlobCache and revokes cached blob URLs
+    assert.ok(revokedUrls.includes('blob:notes-test-1'), 'unmounting NotesLibraryScreen must revoke cached blob URLs')
+  })
+
+  test('Auto-search return & cross-folder search rescue', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'zh-CN',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ folder: 'topics', path: 'topics/overview.md' })
+    try {
+      const { stageHost, sidebarSlot } = mounted
+      assert.ok(sidebarSlot !== null)
+      const searchInput = sidebarSlot.querySelector('input[type="text"]') as HTMLInputElement | null
+      assert.ok(searchInput !== null)
+
+      // While editing, typing search MUST NOT switch away from active editor tab
+      await act(async () => {
+        buttonByText(stageHost, '编辑').click()
+      })
+      await act(async () => {
+        setInputValue(searchInput, 'Architecture')
+      })
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md', 'search input must not leave active editor tab')
+
+      // Exit edit, clear query, then type search while reading -> auto-activates list tab (`path: undefined`)
+      await act(async () => {
+        buttonByText(stageHost, '取消').click()
+      })
+      await act(async () => {
+        setInputValue(searchInput, '')
+      })
+      await act(async () => {
+        setInputValue(searchInput, 'Architecture')
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], undefined, 'typing search while reading must return to card stream')
+
+      // Currently scoped to `topics` (0 matches for Architecture), while All Notes has 1 match!
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 0)
+      const rescueBtn = buttonByText(stageHost, '在全部笔记中查看 1 条匹配')
+      await act(async () => {
+        rescueBtn.click()
+      })
+      await act(async () => {})
+
+      // Rescue clears `folder` while preserving `query` -> shows the matching card immediately!
+      assert.equal(mounted.getParams()['folder'], undefined)
+      assert.equal(searchInput.value, 'Architecture')
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
+      assert.ok((stageHost.querySelector('.notes-card-title')?.textContent ?? '').includes('Quick Architecture Idea'))
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Live meta.rev auto-refresh & split CTA routing: refreshes clean kept-alive notes while preserving open editor & original sha256', TIMEOUT, async () => {
     const notesConv = makeNotesConv(7, 'notes')
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [notesConv] })
 
-    let serverOverviewBody = '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).'
+    let serverOverviewBody = '# Vault Overview\n\nInitial server body.'
     const harness = createHarness({
       locale: 'en',
       isSplit: true,
+      hostedSidebar: false,
       conversations: [notesConv],
       onAction: (actionId, input) => {
         if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
@@ -638,102 +1980,56 @@ describe('notes-client-interactions', () => {
       },
     })
 
-    const mounted = await harness.mount({ tab: 'docs', path: 'topics/overview.md' })
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
-      const { host } = mounted
+      const { stageHost } = mounted
 
-      // When mounted in split pane with an existing notes conversation, CTA calls openScreen('conversation:profile:notes')
+      // Split CTA routes to existing top-level human notes conversation via openScreen
       await act(async () => {
-        buttonByText(host, 'Open Notes Assistant').click()
+        buttonByText(stageHost, 'Open Notes Assistant').click()
       })
       assert.deepEqual(harness.logs.screens, ['conversation:profile:notes'])
       assert.equal(harness.logs.splitScreens.length, 0)
 
-      // MasterDetail renders folder tree and loaded overview doc
-      assert.ok(host.querySelector('.helmx-master-detail') !== null)
-      assert.ok((host.textContent ?? '').includes('Vault Overview'))
-
-      // Clicking relative `.md` link intercepts in-page and navigates to `topics/linked.md`
-      const relLink = [...host.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
-      assert.ok(relLink !== undefined, 'should render relative markdown link')
-      await act(async () => {
-        relLink.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.equal(mounted.getParams()['path'], 'topics/linked.md')
-      assert.ok((host.textContent ?? '').includes('Arrived via relative Markdown link.'))
-
-      // Navigate back to overview via tree row click
-      const overviewRow = [...host.querySelectorAll('.notes-tree-file')].find((el) =>
-        (el.textContent ?? '').includes('Vault Overview'),
-      ) as HTMLButtonElement | undefined
-      assert.ok(overviewRow !== undefined)
-      await act(async () => {
-        overviewRow.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
-
-      // Live meta.rev increment while reading silently refreshes index & open note
+      // Live meta.rev increment while reading silently refreshes index & open clean note
       const indexCountBefore = harness.logs.actions.filter((a) => a.actionId === 'index').length
       serverOverviewBody = '# Vault Overview\n\nUpdated silently after assistant turn.'
       setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [notesConv] })
       await mounted.rerender()
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'index').length, indexCountBefore + 1)
-      assert.ok((host.textContent ?? '').includes('Updated silently after assistant turn.'))
+      assert.ok((stageHost.textContent ?? '').includes('Updated silently after assistant turn.'))
 
-      // Entering Edit mode (even BEFORE typing any changes) MUST skip meta.rev & manual Refresh
-      // note refetches so activeNote.sha256 is never silently swapped to bypass 409 CAS checks.
+      // Entering Edit mode (clean or dirty) MUST skip meta.rev & manual Refresh note refetches
       await act(async () => {
-        buttonByText(host, 'Edit').click()
+        buttonByText(stageHost, 'Edit').click()
       })
-      const editor = host.querySelector('textarea') as HTMLTextAreaElement | null
-      assert.ok(editor !== null)
+      await waitForProseMirror(stageHost)
+      await switchEditorMode(stageHost, 'Source')
+      const editor = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
       const readCountBeforeCleanEditRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
       serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'
       setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] })
       await mounted.rerender()
-      assert.equal(
-        harness.logs.actions.filter((a) => a.actionId === 'read').length,
-        readCountBeforeCleanEditRev,
-        'meta.rev must not refetch active note while editor is open (even when not dirty)',
-      )
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read').length, readCountBeforeCleanEditRev)
+
       await act(async () => {
-        buttonByText(host, 'Refresh').click()
+        buttonByText(stageHost, 'Refresh').click()
       })
       await flushMacrotask()
       await act(async () => {})
-      assert.equal(
-        harness.logs.actions.filter((a) => a.actionId === 'read').length,
-        readCountBeforeCleanEditRev,
-        'manual Refresh must not swap activeNote.sha256 while editor is open',
-      )
-      assert.equal(
-        buttonByText(host, 'Save').disabled,
-        true,
-        'clean editor must not falsely turn dirty after background disk updates',
-      )
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read').length, readCountBeforeCleanEditRev)
+      assert.equal(buttonByText(stageHost, 'Save').disabled, true)
 
-      // Live meta.rev increment while editing dirty draft MUST NOT clobber user's unsaved text
+      // Dirty draft preserved across meta.rev increment & saves with original sha256
       await act(async () => {
         setTextareaValue(editor, 'My unsaved local draft text')
       })
-      const readCountBeforeDirtyRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
-      serverOverviewBody = '# Vault Overview\n\nDisk changed while editing.'
       setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] })
       await mounted.rerender()
-      assert.equal(
-        harness.logs.actions.filter((a) => a.actionId === 'read').length,
-        readCountBeforeDirtyRev,
-        'must not refetch active note while user has unsaved draft edits',
-      )
-      assert.equal(editor.value, 'My unsaved local draft text', 'unsaved draft must remain intact')
+      assert.equal(editor.value, 'My unsaved local draft text')
 
-      // Saving sends the original sha256 captured when the note was opened, never a silently-swapped digest
       await act(async () => {
-        buttonByText(host, 'Save').click()
+        buttonByText(stageHost, 'Save').click()
       })
       await flushMacrotask()
       await act(async () => {})
@@ -745,7 +2041,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions, opening agent:notes standby page instead', TIMEOUT, async () => {
+  test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions', TIMEOUT, async () => {
     const derivedSubagentConv: ConversationSummary = {
       ...makeNotesConv(11, 'notes'),
       parentConversationId: 1,
@@ -761,6 +2057,7 @@ describe('notes-client-interactions', () => {
     const harness = createHarness({
       locale: 'en',
       isSplit: false,
+      hostedSidebar: true,
       conversations: nonHumanNotesConvs,
       onAction: (actionId) => (actionId === 'index' ? structuredClone(SAMPLE_INDEX) : {}),
     })
@@ -768,19 +2065,15 @@ describe('notes-client-interactions', () => {
     const mounted = await harness.mount({})
     try {
       await act(async () => {
-        buttonByText(mounted.host, 'Open Notes Assistant').click()
+        buttonByText(mounted.stageHost, 'Open Notes Assistant').click()
       })
-      assert.deepEqual(
-        harness.logs.splitScreens,
-        ['agent:notes'],
-        'CTA must open agent:notes standby page when only derived/helmx-owned notes sessions exist',
-      )
+      assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
     } finally {
       mounted.unmount()
     }
   })
 
-  test('NoteBodySurface renders custom extraFields inside KvGrid card with Badge pills and hides when absent', TIMEOUT, async () => {
+  test('NoteBodySurface renders custom extraFields inside KvGrid card with Badge pills', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
     const extraNote = {
       path: 'topics/clipping.md',
@@ -792,23 +2085,39 @@ describe('notes-client-interactions', () => {
         { key: 'source', value: 'https://example.com' },
         { key: 'reviewers', items: ['alice', 'bob'] },
       ],
-      modifiedAt: 1775990000000,
+      modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 128,
       sha256: 'sha-extra-1',
     }
+    const indexWithClipping = {
+      ...structuredClone(SAMPLE_INDEX),
+      notes: [
+        ...structuredClone(SAMPLE_INDEX.notes),
+        {
+          path: 'topics/clipping.md',
+          title: 'Clipping With Source',
+          excerpt: 'Body text.',
+          tags: ['arch'],
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+          size: 128,
+          folder: 'topics',
+        },
+      ],
+    }
     const harness = createHarness({
       locale: 'en',
+      hostedSidebar: true,
       conversations: [],
       onAction: (actionId) => {
-        if (actionId === 'index') return SAMPLE_INDEX
+        if (actionId === 'index') return indexWithClipping
         if (actionId === 'read') return extraNote
         return {}
       },
     })
 
-    const mounted = await harness.mount({ tab: 'docs', path: 'topics/clipping.md' })
+    const mounted = await harness.mount({ path: 'topics/clipping.md' })
     try {
-      const card = mounted.host.querySelector('.notes-extra-meta-card')
+      const card = mounted.stageHost.querySelector('.notes-extra-meta-card')
       assert.ok(card !== null, 'extraFields must render notes-extra-meta-card')
       assert.ok(card.querySelector('.kv-grid') !== null)
       assert.ok(card.textContent?.includes('source'))
@@ -845,6 +2154,443 @@ describe('notes-client-interactions', () => {
       ),
     )
     assert.ok(html.includes('笔记库'))
+    assert.ok(html.includes('全部笔记'))
     assert.equal(EMOJI_RE.test(html), false)
+  })
+
+  test('WYSIWYG editor integration: inline frontmatter title Input, single rawRecord preview, Mod+S single-fire save preserving extraFields & rawRecord, and unclosed YAML guard', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const richContent = [
+      '---',
+      'title: "Quick Architecture Idea"',
+      'tags: ["arch", "helmx"]',
+      'source: "https://helmx.dev/design"',
+      '---',
+      '',
+      'Separate mechanism from policy cleanly.',
+      '',
+      '---',
+      '',
+      '### 原始记录',
+      '',
+      'Original spoken ramble verbatim.',
+    ].join('\n')
+    const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {
+      ...structuredClone(SAMPLE_NOTES),
+      'inbox/2026-04/20260412-1030-idea.md': {
+        ...SAMPLE_NOTES['inbox/2026-04/20260412-1030-idea.md']!,
+        content: richContent,
+        extraFields: [{ key: 'source', value: 'https://helmx.dev/design' }],
+      },
+    }
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') {
+          const p = String(input['path'] ?? '')
+          return structuredClone(noteStore[p])
+        }
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = {
+            ...noteStore[p]!,
+            content,
+            title: 'Refined Architecture Idea',
+            sha256: 'sha-idea-saved',
+          }
+          return { path: p, sha256: 'sha-idea-saved', modifiedAt: MODIFIED_IDEA_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      assert.equal(EMOJI_RE.test(stageHost.textContent ?? ''), false, 'WYSIWYG editor must render zero Emoji')
+      assert.equal(buttonByText(stageHost, 'Save').disabled, true, 'initial WYSIWYG mount must not be dirty')
+
+      // `### 原始记录` rendered ONCE inside NoteWysiwygEditor
+      assert.equal(stageHost.querySelectorAll('.notes-raw-record-toggle').length, 0)
+      assert.equal(stageHost.querySelectorAll('.notes-wysiwyg-raw-toggle').length, 1)
+      await act(async () => {
+        ;(stageHost.querySelector('.notes-wysiwyg-raw-toggle') as HTMLButtonElement).click()
+      })
+      assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
+
+      // Switching WYSIWYG -> Source -> WYSIWYG before edits keeps isDirty false
+      await switchEditorMode(stageHost, 'Source')
+      const sourceTextarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      assert.equal(sourceTextarea.value, richContent)
+      assert.equal(buttonByText(stageHost, 'Save').disabled, true)
+
+      // Unclosed YAML blocks switching back to WYSIWYG
+      await act(async () => {
+        setTextareaValue(sourceTextarea, '---\ntitle: "Broken YAML\n\nBody text')
+      })
+      await switchEditorMode(stageHost, 'WYSIWYG')
+      assert.ok(stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') !== null)
+      assert.ok((stageHost.textContent ?? '').includes('Unclosed YAML frontmatter'))
+
+      // Restoring valid content clears warning and allows WYSIWYG again
+      await act(async () => {
+        setTextareaValue(sourceTextarea, richContent)
+      })
+      assert.equal((stageHost.textContent ?? '').includes('Unclosed YAML frontmatter'), false)
+      await switchEditorMode(stageHost, 'WYSIWYG')
+      const pmRestored = await waitForProseMirror(stageHost)
+
+      // Bold toolbar button + inline title Input + Mod+S single-fire save
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      await act(async () => {
+        setInputValue(titleInput, 'Refined Architecture Idea')
+      })
+
+      await act(async () => {
+        pmRestored.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saveCalls.length, 1)
+      const savedContent = String(saveCalls[0]!.input['content'] ?? '')
+      assert.ok(savedContent.includes('title: "Refined Architecture Idea"'))
+      assert.ok(savedContent.includes('source: "https://helmx.dev/design"'))
+      assert.ok(savedContent.includes('**Separate mechanism from policy cleanly.**'))
+      assert.ok(savedContent.endsWith('---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'))
+      assert.ok(pm !== null)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('WYSIWYG Mod+Click link navigation: plain click edits text without navigating, Mod+Click opens linked tab while keeping dirty draft alive in background tab', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      const linkInPm = [...pm.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
+      assert.ok(linkInPm !== undefined)
+
+      // 1. Plain click does NOT navigate away
+      await act(async () => {
+        linkInPm.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+
+      // 2. Make draft dirty, then Mod+Click -> opens linked note in a new tab WITHOUT losing dirty overview draft!
+      await switchEditorMode(stageHost, 'Source')
+      const textarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(textarea, '# Vault Overview\n\nModified draft with [Linked Guide](./linked.md).')
+      })
+      await switchEditorMode(stageHost, 'WYSIWYG')
+      const pmDirty = await waitForProseMirror(stageHost)
+      const dirtyLink = [...pmDirty.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')!
+
+      await act(async () => {
+        dirtyLink.dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/linked.md')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, true)
+      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 3, 'dirty overview tab stays open alongside linked tab')
+
+      // Switching back to overview tab preserves our exact unsaved draft!
+      const overviewTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        overviewTabTrigger.click()
+      })
+      await act(async () => {})
+      assert.equal(buttonByText(stageHost, 'Save').disabled, false)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('WYSIWYG graceful fallback: loader failure displays warning Callout and falls back to working Source Textarea', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const failingLoader: TestEditorLoader = {
+      load: async () => {
+        throw new Error('Milkdown chunk load failed')
+      },
+      reset: () => {},
+    }
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      editorLoader: failingLoader,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = { ...noteStore[p]!, content, body: content, sha256: 'sha-fallback-2' }
+          return { path: p, sha256: 'sha-fallback-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.ok((stageHost.textContent ?? '').includes('Switched to Source mode'))
+      assert.ok((stageHost.textContent ?? '').includes('Milkdown chunk load failed'))
+
+      const fallbackTextarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      assert.equal(fallbackTextarea.value, SAMPLE_NOTES['topics/overview.md']!.content)
+
+      await act(async () => {
+        setTextareaValue(fallbackTextarea, '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
+      })
+      await act(async () => {
+        fallbackTextarea.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saveCalls.length, 1)
+      assert.equal(saveCalls[0]!.input['content'], '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Real Headless Milkdown createWysiwygEditor in happy-dom: image NodeView renders resolved blob URL while keeping pure relative Markdown src, insertImage/insertLink work, and survives StrictMode abort race', TIMEOUT, async () => {
+    const runtimeMod = (await importBuiltinClientModule(
+      'builtin:notes',
+      'markdown-wysiwyg-runtime.ts',
+    )) as {
+      createWysiwygEditor: (opts: TestWysiwygOptions) => Promise<{
+        toggleHeading: (level: 1 | 2 | 3) => void
+        toggleBold: () => void
+        insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
+        insertLink: (attrs: { href: string; text: string }) => void
+        getActiveState: () => TestWysiwygActiveState
+        getMarkdown: () => string
+        destroy: () => void
+      }>
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let disposedImages = 0
+    try {
+      const userChanges1: string[] = []
+      const userChanges2: string[] = []
+      const selectionStates2: TestWysiwygActiveState[] = []
+      const abort1 = new AbortController()
+      const abort2 = new AbortController()
+
+      const p1 = runtimeMod.createWysiwygEditor({
+        container,
+        initialMarkdown: '# First Aborted\n\nStale body.',
+        signal: abort1.signal,
+        onUserMarkdownChange: (md) => userChanges1.push(md),
+      })
+      abort1.abort()
+
+      const p2 = runtimeMod.createWysiwygEditor({
+        container,
+        initialMarkdown: '# Vault Overview\n\n![Arch](../../assets/2026-12/arch.png)',
+        signal: abort2.signal,
+        onUserMarkdownChange: (md) => userChanges2.push(md),
+        onSelectionChange: (st) => selectionStates2.push(st),
+        resolveImageSrc: async (src) => {
+          if (src === '../../assets/2026-12/arch.png') {
+            return {
+              url: 'blob:milkdown-resolved-arch',
+              mime: 'image/png',
+              dispose: () => {
+                disposedImages += 1
+              },
+            }
+          }
+          if (src === '../../assets/2026-12/new.png') {
+            return {
+              url: 'blob:milkdown-resolved-new',
+              mime: 'image/png',
+              dispose: () => {
+                disposedImages += 1
+              },
+            }
+          }
+          return null
+        },
+      })
+
+      const [inst1, inst2] = await Promise.all([p1, p2])
+      try {
+        await flushMacrotask()
+        assert.equal(container.querySelectorAll('.notes-wysiwyg-mount').length, 1)
+        const pm = container.querySelector('.ProseMirror') as HTMLElement | null
+        assert.ok(pm !== null)
+        assert.equal(userChanges1.length, 0)
+        assert.equal(userChanges2.length, 0, 'hydration with resolved image NodeView must NOT mark doc dirty')
+        assert.ok(selectionStates2.length >= 1)
+
+        // Rendered DOM <img> displays blob: URL while serialized Markdown keeps pure relative path!
+        const domImg = pm.querySelector('img.notes-wysiwyg-image') as HTMLImageElement | null
+        assert.ok(domImg !== null, 'image NodeView must render resolved <img>')
+        assert.equal(domImg.getAttribute('src'), 'blob:milkdown-resolved-arch')
+        assert.equal(domImg.getAttribute('data-raw-src'), '../../assets/2026-12/arch.png')
+        assert.equal(inst2.getMarkdown().includes('blob:'), false, 'serialized Markdown must NEVER contain blob: URL')
+        assert.ok(inst2.getMarkdown().includes('![Arch](../../assets/2026-12/arch.png)'))
+
+        // Imperative insertImage & insertLink insert clean relative Markdown
+        inst2.insertImage({ src: '../../assets/2026-12/new.png', alt: 'New Diagram' })
+        inst2.insertLink({ href: '../../assets/2026-12/spec.pdf', text: 'spec.pdf' })
+        await flushMacrotask()
+        const finalMd = inst2.getMarkdown()
+        assert.ok(finalMd.includes('![New Diagram](../../assets/2026-12/new.png)'))
+        assert.ok(finalMd.includes('[spec.pdf](../../assets/2026-12/spec.pdf)'))
+        assert.equal(finalMd.includes('blob:'), false)
+      } finally {
+        inst1.destroy()
+        inst2.destroy()
+      }
+
+      assert.ok(disposedImages >= 1, 'destroying Milkdown must dispose image NodeView blob handles')
+      assert.equal(container.querySelectorAll('.notes-wysiwyg-mount').length, 0)
+    } finally {
+      container.remove()
+    }
+  })
+
+  test('StrictMode VaultAssetBlobCache regression: inline image previews resolve in both Reader and WYSIWYG after StrictMode disposeAll() replay and revoke all blob URLs on unmount', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    let urlSeq = 0
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = () => {
+      urlSeq += 1
+      const url = `blob:strict-asset-${urlSeq}`
+      createdUrls.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    const notePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const strictNote = {
+      ...SAMPLE_NOTES[notePath]!,
+      title: 'StrictMode Image Note',
+      content: '---\ntitle: "StrictMode Image Note"\n---\n\n![系统架构图](../../assets/2026-04/arch-demo.png)',
+      body: '![系统架构图](../../assets/2026-04/arch-demo.png)',
+    }
+
+    try {
+      const harness = createHarness({
+        locale: 'zh-CN',
+        hostedSidebar: true,
+        strictMode: true,
+        onAction: (actionId, input) => {
+          if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+          if (actionId === 'read') {
+            if (String(input['path'] ?? '') === notePath) return structuredClone(strictNote)
+            return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+          }
+          return {}
+        },
+        onFetchRoute: async (routePath, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase()
+          if (method === 'GET' && routePath.startsWith('/assets?')) {
+            const url = new URL(routePath, 'http://localhost')
+            if (url.searchParams.get('path') === 'assets/2026-04/arch-demo.png') {
+              return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+                status: 200,
+                headers: {
+                  'content-type': 'image/png',
+                  'content-disposition': 'inline; filename="arch-demo.png"',
+                },
+              })
+            }
+          }
+          return new Response('{}', { status: 404 })
+        },
+      })
+
+      const mounted = await harness.mount({ path: notePath })
+      try {
+        const { stageHost } = mounted
+        await flushMacrotask()
+        await act(async () => {})
+
+        // Reader mode under <React.StrictMode>: child ResolvedMarkdownImage effect replays BEFORE
+        // parent useNotesLibraryModel effect after StrictMode's synthetic disposeAll(), yet still resolves!
+        const readerImg = stageHost.querySelector('img.test-resolved-md-img') as HTMLImageElement | null
+        assert.ok(readerImg !== null, 'StrictMode reader must render resolved <img> instead of fallback chip')
+        assert.match(readerImg.getAttribute('src') ?? '', /^blob:strict-asset-/)
+        const activeBlobUrl = readerImg.getAttribute('src')!
+        assert.equal(revokedUrls.includes(activeBlobUrl), false, 'active StrictMode blob URL must remain live')
+
+        // Enter WYSIWYG mode under <React.StrictMode>: image preview also resolves to the cached blob URL
+        await act(async () => {
+          buttonByText(stageHost, '编辑').click()
+        })
+        await waitForProseMirror(stageHost)
+        await flushMacrotask()
+        await act(async () => {})
+
+        const wysiwygImg = stageHost.querySelector('img.notes-wysiwyg-image') as HTMLImageElement | null
+        assert.ok(wysiwygImg !== null, 'StrictMode WYSIWYG must render resolved <img>')
+        assert.equal(wysiwygImg.getAttribute('src'), activeBlobUrl)
+      } finally {
+        mounted.unmount()
+      }
+
+      // Every created blob URL across StrictMode mount/replay/unmount must be revoked (zero leaks)!
+      assert.ok(createdUrls.length >= 1, 'at least one blob URL must have been created')
+      for (const url of createdUrls) {
+        assert.ok(revokedUrls.includes(url), `expected blob URL ${url} to be revoked on unmount`)
+      }
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
   })
 })

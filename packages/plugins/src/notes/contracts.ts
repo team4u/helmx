@@ -14,7 +14,6 @@ export const NOTES_META_DOC = 'meta' as const
 export const NOTES_VAULT_SUBDIRS = ['inbox', 'topics', 'projects', 'assets'] as const
 export const NOTES_MAX_FILE_BYTES = 1 * 1024 * 1024
 export const NOTES_MAX_SCAN_FILES = 2000
-export const NOTES_RECENT_LIMIT = 100
 
 export interface NotesPluginConfig {
   vaultDir?: string
@@ -32,7 +31,6 @@ export interface NoteSummary {
   capturedAt?: string
   modifiedAt: number
   size: number
-  isCapture: boolean
   folder: string
 }
 
@@ -53,9 +51,8 @@ export interface NoteTagCount {
 
 export interface NotesIndexResult {
   vaultDir: string
-  captures: NoteSummary[]
+  notes: NoteSummary[]
   tree: NoteTreeNode[]
-  recent: NoteSummary[]
   tags: NoteTagCount[]
 }
 
@@ -93,7 +90,7 @@ export interface NoteDeleteResult {
 
 export const NOTE_SUMMARY_SCHEMA = {
   type: 'object',
-  required: ['path', 'title', 'excerpt', 'tags', 'modifiedAt', 'size', 'isCapture', 'folder'],
+  required: ['path', 'title', 'excerpt', 'tags', 'modifiedAt', 'size', 'folder'],
   additionalProperties: false,
   properties: {
     path: { type: 'string', description: 'POSIX relative path inside the Vault' },
@@ -103,7 +100,6 @@ export const NOTE_SUMMARY_SCHEMA = {
     capturedAt: { type: 'string', description: 'Optional ISO capture timestamp from frontmatter' },
     modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
     size: { type: 'integer', description: 'File size in UTF-8 bytes' },
-    isCapture: { type: 'boolean', description: 'Whether the note resides under inbox/' },
     folder: { type: 'string', description: 'Parent relative directory path inside the Vault' },
   },
 } as const
@@ -145,24 +141,19 @@ export const INDEX_INPUT_SCHEMA = {
 
 export const INDEX_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['vaultDir', 'captures', 'tree', 'recent', 'tags'],
+  required: ['vaultDir', 'notes', 'tree', 'tags'],
   additionalProperties: false,
   properties: {
     vaultDir: { type: 'string', description: 'Effective local Vault root directory path' },
-    captures: {
+    notes: {
       type: 'array',
       items: NOTE_SUMMARY_SCHEMA,
-      description: 'Quick capture notes under inbox/ ordered newest first',
+      description: 'All visible Markdown notes in the Vault ordered by modifiedAt descending',
     },
     tree: {
       type: 'array',
       items: NOTE_TREE_NODE_SCHEMA,
-      description: 'Directory tree of visible Markdown documents outside inbox/',
-    },
-    recent: {
-      type: 'array',
-      items: NOTE_SUMMARY_SCHEMA,
-      description: 'Recently modified notes across all visible Vault folders',
+      description: 'Directory tree of all visible Vault folders containing Markdown notes',
     },
     tags: {
       type: 'array',
