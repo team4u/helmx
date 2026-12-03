@@ -1,5 +1,5 @@
 /**
- * helmx CLI shim wrapper tests (ensureCliBinDir + cli-shim pure helpers):
+ * helmx CLI shim wrapper tests (Hub `installCliBinDir` + cli-shim pure helpers):
  * 1. POSIX host (platform injected, so the contract holds on Windows runners too): generates native exec shim
  *    (byte-identical to historical format) + 0o755 (mode bits are POSIX-only; NTFS has no exec bit);
  * 2. Simulated win32 host (injected platform/execPath): `helmx` is a runtime-resolving shim
@@ -9,7 +9,12 @@
  * 3. Stale scripts (including old buggy Windows direct-exec script) are unconditionally overwritten; idempotent;
  * 4. shQuote round-trips verbatim through the host POSIX sh (spaces / single quotes / double quotes / backslashes / `$` etc.);
  * 5. Generated win32 `helmx` shim executes live through the host POSIX sh (fake wslpath/cygpath/node without external tools):
- *    wslpath succeeds, cygpath fallback works, missing tools / empty stdout / non-executable target exit 127 cleanly.
+ *    wslpath succeeds, cygpath fallback works, missing tools / empty stdout / non-executable target exit 127 cleanly;
+ * 6. Kernel port contract: `installCliBinDir` satisfies `CliBinDirectoryPort` (kernel-provided `dataDir` + `onWarning`
+ *    only), and a write failure is reported exactly once and resolves `undefined` (never throws, never a fake dir).
+ *
+ * Ownership: the `<dataDir>/bin` layout, entrypoint resolution and shim dialects are Hub product policy; the kernel
+ * only calls the installer through `CliBinDirectoryPort` and consumes the returned directory (`PATH` prepend).
  *
  * Platform policy (product design): Windows has no `/bin/sh`, no shebang dispatch (spawning a `#!/bin/sh` file is
  * ENOENT) and no POSIX mode bits, and the product offers no Windows emulation of them. Live execution therefore
@@ -25,8 +30,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { CliBinDirectoryPort } from '@helmx/kernel'
 import { resolveHostShellConfig } from '@helmx/env-io'
-import { NodeManager, buildPosixHostShim, buildWindowsCmdWrapper, buildWindowsPosixShim, shQuote, type CliShimPlan } from '../src/runtime/index.js'
+import { installCliBinDir } from '../src/cli-bin-installer.js'
+import { buildPosixHostShim, buildWindowsCmdWrapper, buildWindowsPosixShim, shQuote, type CliShimPlan } from '../src/cli-shim.js'
 
 const run = promisify(execFile)
 const isWindows = process.platform === 'win32'
@@ -102,35 +109,36 @@ async function assertExecutable(path: string): Promise<void> {
 // Test fixtures
 // ---------------------------------------------------------------------------
 
-/** NodeManager fixture for tests (ensureCliBinDir only touches dataDir/events; other deps stubbed). */
-function makeManager(dataDir: string): NodeManager {
-  return new NodeManager({
+/** Kernel-provided host facts for one installer call, recording every warning the installer reports. */
+async function install(
+  dataDir: string,
+  override: { platform?: NodeJS.Platform; execPath?: string } = {},
+): Promise<{ dir: string | undefined; warnings: Array<{ title: string; body: string }> }> {
+  const warnings: Array<{ title: string; body: string }> = []
+  const dir = await installCliBinDir({
     dataDir,
-    envFabric: {} as never,
-    nodeControl: {} as never,
-    configSvc: {} as never,
-    stash: {} as never,
-    toolDeps: {} as never,
-    events: { publish: () => undefined } as never,
-    nodeUpgradeTimeoutMs: 1_000,
-    convOf: () => ({ cwd: dataDir }),
+    onWarning: (title, body) => {
+      warnings.push({ title, body })
+    },
+    ...override,
   })
+  return { dir, warnings }
 }
 
 /**
- * In-repo shim plan matching ensureCliBinDir's resolution: kernel tests run via tsx from src,
- * so useCompiled is always false -> tsx entrypoint (node-manager swaps to compiled entry in dist at runtime;
- * this test locks the src layout).
+ * In-repo shim plan matching installCliBinDir's resolution: hub tests run via tsx from src,
+ * so useCompiled is always false -> tsx entrypoint (the installer swaps to the compiled entry when the Hub
+ * itself runs from dist; this test locks the src layout). The repository root is derived from this test file's
+ * own location (not the installer's anchor); the POSIX test also checks both entry paths really exist so a
+ * drifted layout inference fails loudly instead of writing a shim to a non-existent entry.
  */
 function currentRepoPlan(override: Partial<CliShimPlan> = {}): CliShimPlan {
-  const kernelDir = resolve(dirname(fileURLToPath(import.meta.url)), '../src/runtime')
-  const repoRoot = dirname(dirname(dirname(dirname(kernelDir))))
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+  const tsxCli = join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs')
+  const sourceCli = join(repoRoot, 'packages', 'cli', 'src', 'index.ts')
   return {
     execPath: override.execPath ?? process.execPath,
-    entryArgs: override.entryArgs ?? [
-      join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
-      join(repoRoot, 'packages', 'cli', 'src', 'index.ts'),
-    ],
+    entryArgs: override.entryArgs ?? [tsxCli, sourceCli],
   }
 }
 
@@ -159,8 +167,8 @@ const FAKE_NODE_BODY = [
 /** Generates shims for a simulated win32 host and returns relevant paths. */
 async function prepareWin32Shim(execPath: string): Promise<{ dir: string; helmx: string; plan: CliShimPlan }> {
   const dir = await mkdtemp(join(rootDir, 'shim-'))
-  const manager = makeManager(dir)
-  await manager.ensureCliBinDir({ platform: 'win32', execPath })
+  const installed = await install(dir, { platform: 'win32', execPath })
+  assert.equal(installed.dir, join(dir, 'bin'))
   return { dir, helmx: join(dir, 'bin', 'helmx'), plan: currentRepoPlan({ execPath }) }
 }
 
@@ -175,17 +183,19 @@ async function readLines(path: string): Promise<string[]> {
 test('POSIX host: helmx is a direct exec shim (byte-identical to legacy, 0o755) with no helmx.cmd', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'posix-'))
   try {
-    const manager = makeManager(dir)
     // Host platform is injected: on Windows runners the real host would (correctly) emit the Windows shim instead.
-    await manager.ensureCliBinDir({ platform: 'linux' })
+    const installed = await install(dir, { platform: 'linux' })
     const plan = currentRepoPlan()
+    // The expected plan points at real files: the generated shim must exec an entry that actually exists.
+    for (const entry of plan.entryArgs) await access(entry)
     const content = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
     // Byte-for-byte lock: matches legacy format (exec + single-quoted paths + "$@" passthrough).
     const expected = `#!/bin/sh\nexec ${[plan.execPath, ...plan.entryArgs].map(shQuote).join(' ')} "$@"\n`
     assert.equal(content, expected)
     assert.equal(content, buildPosixHostShim(plan))
     await assertExecutable(join(dir, 'bin', 'helmx'))
-    assert.equal(manager.cliBinDir, join(dir, 'bin'))
+    assert.equal(installed.dir, join(dir, 'bin'))
+    assert.deepEqual(installed.warnings, [], 'a successful install reports no warning')
     // No helmx.cmd emitted on POSIX hosts.
     await assert.rejects(readFile(join(dir, 'bin', 'helmx.cmd')))
   } finally {
@@ -201,8 +211,7 @@ test('simulated win32 host: helmx resolves runtime node.exe (keeps host paths fo
   const execPath = 'C:\\Program Files\\helmx space\\node.exe'
   const dir = await mkdtemp(join(rootDir, 'win32-'))
   try {
-    const manager = makeManager(dir)
-    await manager.ensureCliBinDir({ platform: 'win32', execPath })
+    await install(dir, { platform: 'win32', execPath })
     const plan = currentRepoPlan({ execPath })
     const helmx = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
     assert.equal(helmx, buildWindowsPosixShim(plan))
@@ -239,8 +248,7 @@ test('simulated win32 host: % doubling escape in helmx.cmd never regresses', { t
   const execPath = 'C:\\tools 100%\\node.exe'
   const dir = await mkdtemp(join(rootDir, 'cmd-escape-'))
   try {
-    const manager = makeManager(dir)
-    await manager.ensureCliBinDir({ platform: 'win32', execPath })
+    await install(dir, { platform: 'win32', execPath })
     const cmd = await readFile(join(dir, 'bin', 'helmx.cmd'), 'utf8')
     assert.ok(cmd.includes('"C:\\tools 100%%\\node.exe"'), '% must be doubled as %%')
     assert.equal(cmd, buildWindowsCmdWrapper(currentRepoPlan({ execPath })))
@@ -266,8 +274,7 @@ test('stale script overwrite: unconditionally replaces stale helmx (including le
     )
     await writeFile(join(dir, 'bin', 'helmx.cmd'), '@echo off\r\nstale\r\n', 'utf8')
 
-    const manager = makeManager(dir)
-    await manager.ensureCliBinDir({ platform: 'win32', execPath })
+    await install(dir, { platform: 'win32', execPath })
     const plan = currentRepoPlan({ execPath })
     const helmx = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
     assert.equal(helmx, buildWindowsPosixShim(plan), 'stale buggy script must be completely replaced by new shim')
@@ -276,7 +283,7 @@ test('stale script overwrite: unconditionally replaces stale helmx (including le
     await assertExecutable(join(dir, 'bin', 'helmx'))
 
     // Idempotent: re-generating leaves file identical.
-    await manager.ensureCliBinDir({ platform: 'win32', execPath })
+    await install(dir, { platform: 'win32', execPath })
     assert.equal(await readFile(join(dir, 'bin', 'helmx'), 'utf8'), buildWindowsPosixShim(plan))
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -288,8 +295,7 @@ test('stale script overwrite: unconditionally replaces stale helmx (including le
     await mkdir(join(posixDir, 'bin'), { recursive: true })
     await writeFile(join(posixDir, 'bin', 'helmx'), '#!/bin/sh\nexec /stale/helmx "$@"\n', 'utf8')
     await chmod(join(posixDir, 'bin', 'helmx'), 0o644)
-    const manager = makeManager(posixDir)
-    await manager.ensureCliBinDir({ platform: 'linux' })
+    await install(posixDir, { platform: 'linux' })
     assert.equal(await readFile(join(posixDir, 'bin', 'helmx'), 'utf8'), buildPosixHostShim(currentRepoPlan()))
     await assertExecutable(join(posixDir, 'bin', 'helmx'))
   } finally {
@@ -502,9 +508,8 @@ test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without 
   const prev = process.env.HELMX_CLI_ENTRY
   try {
     process.env.HELMX_CLI_ENTRY = entry
-    const manager = makeManager(dir)
     // Host platform injected so the entry-resolution contract (not the host's shim dialect) is what gets locked.
-    await manager.ensureCliBinDir({ platform: 'linux' })
+    await install(dir, { platform: 'linux' })
     const content = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
     // entryArgs contains the explicit path alone, free of repo tsx/source probes.
     assert.ok(content.includes(shQuote(entry)), 'shim must point to HELMX_CLI_ENTRY')
@@ -514,6 +519,31 @@ test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without 
   } finally {
     if (prev === undefined) delete process.env.HELMX_CLI_ENTRY
     else process.env.HELMX_CLI_ENTRY = prev
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 7. Kernel port contract: CliBinDirectoryPort shape and explicit failure state
+// ---------------------------------------------------------------------------
+
+// Compile-time lock: the Hub installer must satisfy the kernel's narrow port with nothing beyond the
+// kernel-provided host facts (`dataDir` + `onWarning`); the platform / execPath seams stay optional.
+const cliBinPort: CliBinDirectoryPort = installCliBinDir
+assert.equal(typeof cliBinPort, 'function')
+
+test('write failure: reports exactly one warning with the OS diagnosis and resolves undefined (no throw, no fabricated dir)', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(join(rootDir, 'write-fail-'))
+  try {
+    // A regular file at the bin path makes mkdir fail (EEXIST); nothing below it can be written.
+    await writeFile(join(dir, 'bin'), 'not a directory', 'utf8')
+    const installed = await install(dir, { platform: 'linux' })
+    assert.equal(installed.dir, undefined, 'a failed install must not return a directory')
+    assert.equal(installed.warnings.length, 1, 'the failure is reported exactly once')
+    assert.equal(installed.warnings[0]?.title, 'Failed to generate helmx CLI wrapper script')
+    assert.ok(installed.warnings[0]?.body.includes(join(dir, 'bin')), `warning body carries the OS diagnosis (offending path); got: ${installed.warnings[0]?.body}`)
+    assert.equal(await readFile(join(dir, 'bin'), 'utf8'), 'not a directory', 'the blocking file is left untouched')
+  } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })

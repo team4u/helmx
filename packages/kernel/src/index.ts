@@ -1,6 +1,8 @@
 export {
   KernelRuntime,
   hubVersion,
+  type CliBinDirectoryHost,
+  type CliBinDirectoryPort,
   type EnvFabricFactory,
   type EnvFabricFactoryPorts,
   type ExecutionTargetPort,

@@ -7,6 +7,9 @@ export { KernelRuntime, type KernelRuntimeOptions } from './runtime.js'
 // fabric through the required `KernelRuntimeOptions.execution` factory (Hub injects `@helmx/envfabric` `createEnvFabric`).
 export type { ExecutionTargetPort } from './execution-ports.js'
 export type { EnvFabricFactory, EnvFabricFactoryPorts } from './runtime-bootstrap.js'
+// `helmx` CLI wrapper directory: the kernel carries no installer (layout / entrypoint / shim formats are Hub
+// product policy) and only takes the narrow `CliBinDirectoryPort` through `KernelRuntimeOptions.cliBin`.
+export type { CliBinDirectoryPort, CliBinDirectoryHost } from './runtime-bootstrap.js'
 // Hub listen endpoint discovery: the transport layer reports the real socket binding back through `HubListenInfo`
 // (`KernelRuntime.setHubListenInfo`) and formats listener URLs with the same host rule as `buildHubAccessInfo`.
 export { formatUrlHost, type HubListenInfo } from './hub-access.js'
@@ -43,13 +46,6 @@ export { buildModels, parseModelRef, requireModelRef, listModelCatalog, listMode
 export { createFileModelsStore } from './models-store.js'
 export type { HelmxToolDeps } from './tool-deps.js'
 export { NodeManager } from './node-manager.js'
-export {
-  shQuote,
-  buildPosixHostShim,
-  buildWindowsPosixShim,
-  buildWindowsCmdWrapper,
-  type CliShimPlan,
-} from './cli-shim.js'
 export { ModelRegistry } from './model-registry.js'
 export { HookBridge, prepareToolResultWith } from './hook-bridge.js'
 export { ConversationService, type SubmitInputOptions } from './conversation-service.js'
