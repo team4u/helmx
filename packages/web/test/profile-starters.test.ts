@@ -102,7 +102,7 @@ test('ProfileDetailDrawer: the starters editor renders compact collapsible entri
   assert.match(html, /Add starter/)
   assert.doesNotMatch(html, EMOJI_REGEX)
 
-  // Invalid starter auto-expands in SSR showing prompt textarea + Pin to empty page + Model preset
+  // Invalid starter auto-expands in SSR showing MarkdownEditor field + variable inserter + Pin to empty page + Model preset
   const invalidProfile: Profile = {
     ...profileWithStarters,
     starters: [{ label: '', prompt: '请生成今日工作日报' }],
@@ -120,7 +120,9 @@ test('ProfileDetailDrawer: the starters editor renders compact collapsible entri
       }),
     ),
   )
-  assert.match(expandedHtml, /请生成今日工作日报/)
+  assert.match(expandedHtml, /profile-starter-prompt/)
+  assert.match(expandedHtml, /helmx-md-root--field/)
+  assert.match(expandedHtml, /Insert variable/)
   assert.match(expandedHtml, /Pin to empty page/)
   assert.match(expandedHtml, /Model preset/)
   assert.doesNotMatch(expandedHtml, EMOJI_REGEX)

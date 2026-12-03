@@ -216,8 +216,8 @@ export const profilesMessages = {
     'zh-CN': '展开或折叠引导词「{label}」',
   },
   'profiles.drawer.starters.syntaxHint': {
-    en: 'Interactive slots: {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional · {{name@directory|file|model|node|profile}} typed picker (standalone line becomes multiline). Empty pages show the first 6 pinned items; + and / menus show all.',
-    'zh-CN': '支持交互填空变量：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选 · {{名称@directory|file|model|node|profile}} 语义控件（独占一行自动多行输入）。空白页仅展示前 6 条置顶项，+ 与 / 菜单展示全部。',
+    en: 'Interactive slots (type {{ or click Insert variable): {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional · {{name@directory|file|model|node|profile}} typed picker (standalone line becomes multiline). Empty pages show the first 6 pinned items; + and / menus show all.',
+    'zh-CN': '支持交互填空变量（输入 {{ 或点击「插入变量」快速插入）：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选 · {{名称@directory|file|model|node|profile}} 语义控件（独占一行自动多行输入）。空白页仅展示前 6 条置顶项，+ 与 / 菜单展示全部。',
   },
 
   // Global prompt templates tab & drawer copy.
@@ -267,8 +267,8 @@ export const profilesMessages = {
     'zh-CN': '输入模板正文（支持 {{变量}} 及 {{变量@directory|file|model|node|profile}}）',
   },
   'profiles.templates.drawer.syntaxHint': {
-    en: 'Slots: {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional · {{name@directory|file|model|node|profile}} typed picker (standalone line becomes multiline).',
-    'zh-CN': '支持变量填空：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选 · {{名称@directory|file|model|node|profile}} 语义控件（独占一行自动多行输入）。',
+    en: 'Slots (type {{ or click Insert variable): {{name}} required · {{name=default}} default · {{name:a|b}} select · {{name?}} optional · {{name@directory|file|model|node|profile}} typed picker (standalone line becomes multiline).',
+    'zh-CN': '支持变量填空（输入 {{ 或点击「插入变量」快速插入）：{{名称}} 必填 · {{名称=默认}} 默认值 · {{名称:选项A|选项B}} 单选 · {{名称?}} 可选 · {{名称@directory|file|model|node|profile}} 语义控件（独占一行自动多行输入）。',
   },
   'profiles.templates.drawer.error.idRequired': { en: 'Enter a template ID', 'zh-CN': '请输入模板 ID' },
   'profiles.templates.drawer.error.idInvalid': {

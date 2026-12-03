@@ -1,15 +1,16 @@
 import React from 'react'
-import { Card, Field, Textarea } from '@helmx/ui'
+import { Card, Field, MarkdownEditor } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 
 export interface ProfileSystemPromptCardProps {
   system: string
   /** 用户编辑即标记 systemEdited（保存时才随 PUT 提交 SYSTEM.md）。 */
   onSystemChange: (text: string) => void
+  disabled?: boolean
 }
 
-/** 系统提示词分节：字符 / 行数统计与等宽编辑器。 */
-export function ProfileSystemPromptCard({ system, onSystemChange }: ProfileSystemPromptCardProps): React.JSX.Element {
+/** 系统提示词分节：字符 / 行数统计与 Markdown 编辑器。 */
+export function ProfileSystemPromptCard({ system, onSystemChange, disabled }: ProfileSystemPromptCardProps): React.JSX.Element {
   const { t } = useWebLocale()
   return (
     <Card
@@ -27,13 +28,16 @@ export function ProfileSystemPromptCard({ system, onSystemChange }: ProfileSyste
       }
     >
       <Field htmlFor="profile-form-system" hint={t('profiles.drawer.system.hint')}>
-        <Textarea
-          mono
-          className="profile-editor-textarea"
-          rows={10}
+        <MarkdownEditor
+          variant="field"
+          promptSafe
+          minRows={10}
+          maxHeight={600}
+          className="profile-system-editor"
           placeholder={t('profiles.drawer.system.placeholder')}
           value={system}
-          onChange={(e) => onSystemChange(e.target.value)}
+          disabled={disabled}
+          onChange={onSystemChange}
           aria-label={t('profiles.drawer.system.aria')}
         />
       </Field>

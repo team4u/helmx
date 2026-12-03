@@ -169,6 +169,7 @@ export function ProfileDetailDrawer({
 
       <ProfileSystemPromptCard
         system={form.system}
+        disabled={isSaving || isDeleting}
         onSystemChange={(text) => setForm((prev) => ({ ...prev, system: text, systemEdited: true }))}
       />
 
