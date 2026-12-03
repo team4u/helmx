@@ -10,26 +10,34 @@
  * - Every write entry (custom save/delete, managed bootstrap, owner reconcile) passes the host writability guard at
  *   entry, re-checks it after its await (file lock) and commits through one `WriteGuard.runSync()` block of
  *   synchronous `fs` primitives: the live check and every final mutation (atomic temp+fsync+rename, prune, removal)
- *   share one JS turn with no `await` in between, so a closing or fatal host never lands bytes on disk and a
- *   multi-file bundle is never left half-written;
+ *   share one JS turn with no `await` in between, so a closing or fatal host never lands bytes on disk;
+ * - A custom skill save is all-or-nothing for readers: a SKILL.md-only update is one atomic file replacement, and a
+ *   bundle with references is built completely in a hidden staging copy before a directory-rename swap publishes
+ *   it (failed staging changes nothing; a failed swap restores the previous bundle), so the visible bundle is always
+ *   either the previous or the complete new one;
  * - Path and byte validation (id, in-bundle path, frontmatter, per-file byte budget, every directory segment
  *   between the skills root and each target being a real directory) completes before the commit block; the atomic
  *   primitives would otherwise follow an intermediate symlinked directory, so the verified chain and the write
  *   must stay in the same synchronous turn;
+ * - Existence probes go through `lstatOrNull` / `realpathOrNull`: only ENOENT means "missing"; every other I/O
+ *   error (EACCES, EIO, ELOOP, ...) propagates, so a protection check never degrades into "nothing there".
  * - Skill id / in-bundle path / frontmatter validity rules and the size limits are the cross-package contract
  *   in `@helmx/protocol` skill-contract.ts (single source of truth, shared with the kernel's node skills and
  *   `@helmx/plugins`).
  */
-import {
+import fs, {
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
+  readlinkSync,
   rmdirSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   type Stats,
 } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import {
@@ -54,6 +62,45 @@ export type { CustomSkillSaveInput, EnsureSkillOptions, SkillBundleAsset, SkillS
 function isWithin(child: string, parent: string): boolean {
   if (child === parent) return true
   return child.startsWith(parent + sep)
+}
+
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/**
+ * Existence probes shared by every path check: only ENOENT means "missing" (undefined). Any other I/O error
+ * (EACCES, EIO, ELOOP, ...) propagates, so a protection or ownership check never degrades into "nothing there".
+ * Both go through the `node:fs` default export so the fail-closed behaviour is failure-injectable in tests.
+ */
+function lstatOrNull(path: string): Stats | undefined {
+  try {
+    return fs.lstatSync(path)
+  } catch (err) {
+    if (isErrno(err, 'ENOENT')) return undefined
+    throw err
+  }
+}
+
+function realpathOrNull(path: string): string | undefined {
+  try {
+    return fs.realpathSync(path)
+  } catch (err) {
+    if (isErrno(err, 'ENOENT')) return undefined
+    throw err
+  }
+}
+
+/** Return the realpath of `dir`, creating it when missing (ENOENT only; a dangling symlink fails honestly on mkdir). */
+function ensureRealDir(dir: string): string {
+  const real = realpathOrNull(dir)
+  if (real !== undefined) return real
+  mkdirSync(dir, { recursive: true })
+  return fs.realpathSync(dir)
+}
+
+function isErrno(err: unknown, code: string): boolean {
+  return (err as { code?: unknown } | undefined)?.code === code
 }
 
 interface CachedDirStamp {
@@ -189,7 +236,7 @@ export class SkillService {
     }
     if (dataEntries.length > 0) {
       // readdir succeeded so the root exists; normalize via realpath (for macOS /var symlink prefixes) before containment checks.
-      const dataRootReal = realpathSync(dataRoot)
+      const dataRootReal = fs.realpathSync(dataRoot)
       for (const entry of dataEntries) {
         try {
           assertSkillId(entry)
@@ -210,7 +257,7 @@ export class SkillService {
         throw err
       }
       if (extEntries.length === 0) continue
-      const extRootReal = realpathSync(extRoot)
+      const extRootReal = fs.realpathSync(extRoot)
       for (const entry of extEntries) {
         if (byId.has(entry)) continue // dataDir (or earlier external root) entry takes precedence
         try {
@@ -235,25 +282,14 @@ export class SkillService {
     } catch {
       return undefined
     }
-    const dataRoot = join(this.dataDir, 'skills')
-    let dataRootReal: string | undefined
-    try {
-      dataRootReal = realpathSync(dataRoot)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-    }
+    const dataRootReal = realpathOrNull(join(this.dataDir, 'skills'))
     if (dataRootReal !== undefined) {
       const summary = this.summarizeInRoot(dataRootReal, skillId)
       if (summary !== undefined) return summary
     }
     for (const extRoot of this.externalRoots) {
-      let extRootReal: string | undefined
-      try {
-        extRootReal = realpathSync(extRoot)
-      } catch (err) {
-        if ((err as { code?: string }).code === 'ENOENT') continue
-        throw err
-      }
+      const extRootReal = realpathOrNull(extRoot)
+      if (extRootReal === undefined) continue
       try {
         const summary = this.summarizeInRoot(extRootReal, skillId, 'agents')
         if (summary !== undefined) return summary
@@ -288,18 +324,13 @@ export class SkillService {
   private readFileInRoot(skillsRoot: string, skillId: string, rel: string): string | undefined {
     const root = join(skillsRoot, skillId)
     // Reject if the skill directory itself is a symlink (even if its target resolves inside skillsRoot).
-    let rootStat: Stats | undefined
-    try {
-      rootStat = lstatSync(root)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-    }
+    const rootStat = lstatOrNull(root)
     if (rootStat === undefined) return undefined
     if (rootStat.isSymbolicLink()) {
       throw new Error(`skill directory is a symlink; refusing to read: ${skillId}`)
     }
     // Two-layer realpath containment check: skillDir realpath must stay within skillsRoot (prevents intermediate symlink escapes).
-    const rootReal = realpathSync(root)
+    const rootReal = fs.realpathSync(root)
     if (!isWithin(rootReal, skillsRoot)) {
       throw new Error(`skill directory out of bounds (symlink points outside skills root): ${skillId}`)
     }
@@ -309,14 +340,9 @@ export class SkillService {
     let finalStat: Stats | undefined
     for (const seg of rel.split('/')) {
       current = join(current, seg)
-      try {
-        finalStat = lstatSync(current)
-      } catch (err) {
-        if ((err as { code?: string }).code === 'ENOENT') {
-          throw new FileNotFoundError(target)
-        }
-        throw err
-      }
+      const segmentStat = lstatOrNull(current)
+      if (segmentStat === undefined) throw new FileNotFoundError(target)
+      finalStat = segmentStat
       if (finalStat.isSymbolicLink()) {
         throw new Error(`refusing to read symlink (out-of-bounds protection): ${rel}`)
       }
@@ -325,7 +351,7 @@ export class SkillService {
       throw new Error(`not a regular file: ${rel}`)
     }
     // Final target realpath must remain inside skillDir (protects against TOCTOU directory-to-symlink swaps mid-read).
-    const targetReal = realpathSync(target)
+    const targetReal = fs.realpathSync(target)
     if (!isWithin(targetReal, rootReal)) {
       throw new Error(`target escapes skill directory (realpath outside skillDir): ${rel}`)
     }
@@ -352,12 +378,8 @@ export class SkillService {
   private resolveReadableRoots(): string[] {
     const roots: string[] = []
     for (const raw of [join(this.dataDir, 'skills'), ...this.externalRoots]) {
-      try {
-        roots.push(realpathSync(raw))
-      } catch (err) {
-        if ((err as { code?: string }).code === 'ENOENT') continue
-        throw err
-      }
+      const real = realpathOrNull(raw)
+      if (real !== undefined) roots.push(real)
     }
     return roots
   }
@@ -369,10 +391,10 @@ export class SkillService {
    * - Rejects overwriting any managed skill (both in-memory active `managedSkillIds` and
    *   disabled plugins' on-disk `managedByPlugin` directories) with `403 managed_skill_readonly`;
    * - Enforces lstat/realpath symlink escape protection on every directory and target file;
-   * - Commits `SKILL.md` and declared reference files atomically under a per-skill lock as one guarded
-   *   synchronous transaction (no `await` between the live guard check and the last rename/unlink); when
-   *   `references` is omitted, existing reference files are preserved; when provided (including `{}`),
-   *   undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
+   * - Publishes the new bundle all-or-nothing under a per-skill lock as one guarded synchronous commit (no `await`
+   *   between the live guard check and the last rename/unlink): readers see either the previous or the complete new
+   *   bundle, never a half-updated mix. When `references` is omitted, existing reference files are preserved; when
+   *   provided (including `{}`), undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
    */
   async saveCustomSkill(skillId: string, input: CustomSkillSaveInput): Promise<SkillSummary> {
     this.guard.check()
@@ -486,26 +508,24 @@ export class SkillService {
         }
       }
 
-      // One guarded transaction of synchronous primitives: directory creation, every atomic write (temp + fsync +
-      // rename) and the prune share this JS turn with the live check, so a host that closes or turns fatal after
-      // the check can no longer interleave — no file of the bundle lands after the close, and a closed host
-      // before the check lands none (an existing bundle stays byte-identical).
+      // One guarded synchronous commit, all-or-nothing for readers: a SKILL.md-only update of an existing bundle is
+      // a single atomic file replacement; otherwise (new skill, or references declared) the complete new bundle is
+      // built in a hidden staging copy and published by a directory-rename swap. Staging, swap and the live guard
+      // check share this JS turn, so a host that closes or turns fatal after the check can no longer interleave —
+      // a closed host before the check changes nothing, and a failure inside the block leaves the previous bundle.
       this.guard.runSync(() => {
-        mkdirSync(dir, { recursive: true })
-        if (validatedRefs !== undefined) {
-          for (const { rel } of validatedRefs) {
-            mkdirSync(dirname(join(dir, rel)), { recursive: true })
-          }
+        if (validatedRefs === undefined && lstatOrNull(dir) !== undefined) {
+          atomicWriteFileSync(join(dir, 'SKILL.md'), skillMd)
+        } else {
+          commitCustomSkillBundle(rootReal, dir, skillId, skillMd, validatedRefs ?? [])
         }
-
-        atomicWriteFileSync(join(dir, 'SKILL.md'), skillMd)
-        if (validatedRefs !== undefined) {
-          for (const { rel, content } of validatedRefs) {
-            atomicWriteFileSync(join(dir, rel), content)
-          }
-          pruneUndeclaredCustomSkillFiles(dir, new Set(validatedRefs.map((entry) => entry.rel)))
+        // Hidden copies an earlier crash left beside the bundle never accumulate; a failed sweep is reported after
+        // the commit, never swallowed.
+        try {
+          sweepCustomSkillResidue(rootReal, skillId)
+        } catch (cleanupError) {
+          throw customSkillCleanupError(undefined, [`removing hidden copies of '${skillId}' failed: ${describeError(cleanupError)}`])
         }
-
         this.summaryCache.delete(dir)
       })
 
@@ -535,13 +555,7 @@ export class SkillService {
     assertValidSkillIdOrThrow(skillId)
     this.assertSkillMutable(skillId)
 
-    const skillsRoot = join(this.dataDir, 'skills')
-    let rootReal: string | undefined
-    try {
-      rootReal = realpathSync(skillsRoot)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-    }
+    const rootReal = realpathOrNull(join(this.dataDir, 'skills'))
 
     if (rootReal === undefined) {
       if (this.existsInExternalRoots(skillId)) {
@@ -555,12 +569,7 @@ export class SkillService {
       // Lock-turn checkpoint: a host that turned closed/fatal while waiting for the lock removes nothing.
       this.guard.check()
       this.assertSkillMutable(skillId)
-      let st: Stats | undefined
-      try {
-        st = lstatSync(dir)
-      } catch (err) {
-        if ((err as { code?: string }).code !== 'ENOENT') throw err
-      }
+      const st = lstatOrNull(dir)
       if (st === undefined) {
         if (this.existsInExternalRoots(skillId)) {
           throw externalSkillReadonly(skillId)
@@ -583,7 +592,7 @@ export class SkillService {
           { skillId },
         )
       }
-      const dirReal = realpathSync(dir)
+      const dirReal = fs.realpathSync(dir)
       if (!isWithin(dirReal, rootReal!)) {
         throw new HelmxError(
           'skill_path_escape',
@@ -592,9 +601,10 @@ export class SkillService {
           { skillId },
         )
       }
-      // Final removal through the guard after the lstat/realpath checks.
+      // Final removal through the guard after the lstat/realpath checks; hidden commit copies of the same id go too.
       this.guard.runSync(() => {
         rmSync(dir, { recursive: true, force: true })
+        sweepCustomSkillResidue(rootReal!, skillId)
         this.summaryCache.delete(dir)
       })
     })
@@ -645,14 +655,7 @@ export class SkillService {
       const skillsRoot = join(this.dataDir, 'skills')
       // Create skills root if missing (initial bootstrap); if it is a dangling symlink, realpath throws ENOENT
       // and mkdir fails with EEXIST, which propagates honestly without silently bypassing.
-      let rootReal: string
-      try {
-        rootReal = realpathSync(skillsRoot)
-      } catch (err) {
-        if ((err as { code?: string }).code !== 'ENOENT') throw err
-        mkdirSync(skillsRoot, { recursive: true })
-        rootReal = realpathSync(skillsRoot)
-      }
+      const rootReal = ensureRealDir(skillsRoot)
       const dir = join(rootReal, asset.id)
       // Verify before mkdir that skills/<id>, references, and nested subdirectories contain no symlinks (prevents
       // writing outside skills root; the atomic primitive would follow an intermediate symlinked directory). The
@@ -704,13 +707,7 @@ export class SkillService {
     }
     if (owners.size === 0) return
     this.guard.runSync(() => {
-      const skillsRoot = join(this.dataDir, 'skills')
-      let rootReal: string | undefined
-      try {
-        rootReal = realpathSync(skillsRoot)
-      } catch (err) {
-        if ((err as { code?: string }).code !== 'ENOENT') throw err
-      }
+      const rootReal = realpathOrNull(join(this.dataDir, 'skills'))
       if (rootReal === undefined) return
       removeRetiredManagedSkillDirsForOwners(rootReal, owners, this.managedIdsByOwner, (removedDir) => {
         this.summaryCache.delete(removedDir)
@@ -741,49 +738,36 @@ export class SkillService {
     }
   }
 
-  /** Inspect `<dataDir>/skills/<id>/SKILL.md` with lstat-only safety to detect persisted `managedByPlugin` ownership. */
+  /** Inspect `<dataDir>/skills/<id>/SKILL.md` with lstat-only safety to detect persisted `managedByPlugin` ownership.
+   * Only a genuinely absent path (ENOENT), a symlink/non-regular entry or unparseable frontmatter yields "no
+   * owner"; any other I/O error propagates so the read-only protection never degrades into a permitted write. */
   private readDataDirManagedOwner(skillId: string): string | undefined {
-    const skillsRoot = join(this.dataDir, 'skills')
-    let rootReal: string
+    const rootReal = realpathOrNull(join(this.dataDir, 'skills'))
+    if (rootReal === undefined) return undefined
+    const dirStat = lstatOrNull(join(rootReal, skillId))
+    if (dirStat === undefined || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined
+    const skillMdPath = join(rootReal, skillId, 'SKILL.md')
+    const mdStat = lstatOrNull(skillMdPath)
+    if (mdStat === undefined || mdStat.isSymbolicLink() || !mdStat.isFile()) return undefined
+    let text: string
     try {
-      rootReal = realpathSync(skillsRoot)
-    } catch {
-      return undefined
+      text = fs.readFileSync(skillMdPath, 'utf8')
+    } catch (err) {
+      if (isErrno(err, 'ENOENT')) return undefined
+      throw err
     }
-    const dir = join(rootReal, skillId)
-    let dirStat: Stats
     try {
-      dirStat = lstatSync(dir)
-    } catch {
-      return undefined
-    }
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined
-    const skillMdPath = join(dir, 'SKILL.md')
-    let mdStat: Stats
-    try {
-      mdStat = lstatSync(skillMdPath)
-    } catch {
-      return undefined
-    }
-    if (mdStat.isSymbolicLink() || !mdStat.isFile()) return undefined
-    try {
-      const text = readFileSync(skillMdPath, 'utf8')
       return parseSkillFrontmatter(text).managedByPlugin
     } catch {
-      return undefined
+      return undefined // unparseable frontmatter attributes the skill to no owner
     }
   }
 
   /** Check whether `skillId` exists in any read-only external shared skill root (`~/.agents/skills`). */
   private existsInExternalRoots(skillId: string): boolean {
     for (const extRoot of this.externalRoots) {
-      let extRootReal: string
-      try {
-        extRootReal = realpathSync(extRoot)
-      } catch (err) {
-        if ((err as { code?: string }).code === 'ENOENT') continue
-        throw err
-      }
+      const extRootReal = realpathOrNull(extRoot)
+      if (extRootReal === undefined) continue
       try {
         const summary = this.summarizeInRoot(extRootReal, skillId, 'agents')
         if (summary !== undefined) return true
@@ -797,14 +781,7 @@ export class SkillService {
 
   /** Ensure `<dataDir>/skills` exists and return its realpath. */
   private ensureSkillsRootReal(): string {
-    const skillsRoot = join(this.dataDir, 'skills')
-    try {
-      return realpathSync(skillsRoot)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-      mkdirSync(skillsRoot, { recursive: true })
-      return realpathSync(skillsRoot)
-    }
+    return ensureRealDir(join(this.dataDir, 'skills'))
   }
 
   private isSummaryCacheValid(dir: string, cached: CachedSkillSummary): boolean {
@@ -1011,12 +988,7 @@ function assertRealDirsAsHelmxError(ancestor: string, dir: string, skillId: stri
 
 /** Verify an existing target path is a regular non-symlink file (or absent) before atomic write. */
 function assertTargetWritableRegularFileOrMissing(targetPath: string, skillId: string, rel: string): void {
-  let existing: Stats | undefined
-  try {
-    existing = lstatSync(targetPath)
-  } catch (err) {
-    if ((err as { code?: string }).code !== 'ENOENT') throw err
-  }
+  const existing = lstatOrNull(targetPath)
   if (existing === undefined) return
   if (existing.isSymbolicLink()) {
     throw new HelmxError(
@@ -1037,8 +1009,9 @@ function assertTargetWritableRegularFileOrMissing(targetPath: string, skillId: s
 }
 
 /**
- * Prune non-`SKILL.md` files under a custom skill's verified directory that are absent from `declared`.
- * Dirents carry lstat semantics (symlinks are unlinked without following); empty subdirectories are removed bottom-up.
+ * Prune non-`SKILL.md` files under a custom skill's (staged) directory that are absent from `declared`.
+ * Dirents carry lstat semantics; non-directory entries (regular files and symlinks alike) are unlinked by name,
+ * never followed (`unlinkPrunedEntry`); empty subdirectories are removed bottom-up.
  */
 function pruneUndeclaredCustomSkillFiles(skillDir: string, declared: ReadonlySet<string>): void {
   const walk = (current: string, prefix: string): void => {
@@ -1065,12 +1038,187 @@ function pruneUndeclaredCustomSkillFiles(skillDir: string, declared: ReadonlySet
         }
         continue
       }
-      if (!declared.has(rel)) {
-        rmSync(target, { force: true })
-      }
+      if (!declared.has(rel)) unlinkPrunedEntry(target)
     }
   }
   walk(skillDir, '')
+}
+
+/** Remove one pruned non-directory entry by its own name (lstat semantics): regular files and symlinks alike —
+ * `rmSync` would follow a link to a directory (EISDIR) or silently keep a dangling one. ENOENT means a concurrent
+ * removal already pruned it; every other error propagates. */
+function unlinkPrunedEntry(target: string): void {
+  try {
+    unlinkSync(target)
+  } catch (err) {
+    if (!isErrno(err, 'ENOENT')) throw err
+  }
+}
+
+/** Staging (hidden) and previous (hidden) copies of one custom skill bundle commit, both beside the live bundle. */
+interface StagedCustomSkillBundle {
+  readonly staging: string
+  readonly previous: string
+}
+
+/**
+ * Publish a complete new custom skill bundle all-or-nothing: readers see either the previous bundle or the new
+ * one, never a half-updated mix. Runs inside the caller's guarded synchronous turn.
+ *
+ * 1. Staging (hidden, nothing visible changes): the current bundle is cloned verbatim (or an empty directory is
+ *    created for a new skill) and the declared files are written and pruned inside the copy. Any failure here
+ *    removes the copy and rethrows.
+ * 2. Swap (visible): for a new skill one rename publishes the complete bundle. Otherwise the live bundle is renamed
+ *    aside and the copy is renamed into place; if that second rename fails the previous bundle is renamed back. A
+ *    rollback that itself fails keeps both copies for recovery and reports every path. From then on the new bundle
+ *    is complete and visible; removing the previous copy is cleanup whose failure is reported, never swallowed.
+ *
+ * Every `fs` call here goes through the `node:fs` default export so each step stays failure-injectable in tests.
+ * A process kill between the two renames leaves the live bundle missing with the previous copy beside it; the
+ * caller sweeps that residue (`sweepCustomSkillResidue`) after every commit of the same id, under the same lock.
+ */
+function commitCustomSkillBundle(
+  rootReal: string,
+  dir: string,
+  skillId: string,
+  skillMd: string,
+  references: ReadonlyArray<{ rel: string; content: string }>,
+): void {
+  const staged = stageCustomSkillBundle(rootReal, dir, skillId, skillMd, references)
+  swapStagedCustomSkillBundle(dir, staged)
+}
+
+function stageCustomSkillBundle(
+  rootReal: string,
+  dir: string,
+  skillId: string,
+  skillMd: string,
+  references: ReadonlyArray<{ rel: string; content: string }>,
+): StagedCustomSkillBundle {
+  const token = randomUUID()
+  const staging = join(rootReal, `.${skillId}.${token}.staging`)
+  const previous = join(rootReal, `.${skillId}.${token}.previous`)
+  try {
+    const live = lstatOrNull(dir)
+    if (live === undefined) fs.mkdirSync(staging)
+    else cloneSkillTree(dir, staging, live)
+    atomicWriteFileSync(join(staging, 'SKILL.md'), skillMd)
+    for (const { rel, content } of references) {
+      mkdirSync(dirname(join(staging, rel)), { recursive: true })
+      atomicWriteFileSync(join(staging, rel), content)
+    }
+    pruneUndeclaredCustomSkillFiles(staging, new Set(references.map((entry) => entry.rel)))
+    return { staging, previous }
+  } catch (err) {
+    throw discardHiddenCopy(staging, err)
+  }
+}
+
+function swapStagedCustomSkillBundle(dir: string, staged: StagedCustomSkillBundle): void {
+  const { staging, previous } = staged
+  if (lstatOrNull(dir) === undefined) {
+    // New skill: a single rename makes the complete bundle visible.
+    try {
+      fs.renameSync(staging, dir)
+    } catch (err) {
+      throw discardHiddenCopy(staging, err)
+    }
+    return
+  }
+  try {
+    fs.renameSync(dir, previous)
+  } catch (err) {
+    throw discardHiddenCopy(staging, err)
+  }
+  try {
+    fs.renameSync(staging, dir)
+  } catch (swapError) {
+    try {
+      fs.renameSync(previous, dir)
+    } catch (rollbackError) {
+      // The live bundle is missing: keep both copies for recovery and report every path; nothing is removed here.
+      throw new HelmxError(
+        'skill_save_rollback_failed',
+        `custom skill bundle swap failed (${describeError(swapError)}) and restoring the previous bundle failed ` +
+          `(${describeError(rollbackError)}): '${dir}' is missing; the previous bundle is kept in '${previous}' and the new one in '${staging}'`,
+        500,
+        {
+          cause: describeError(swapError),
+          rollbackError: describeError(rollbackError),
+          previous,
+          staging,
+        },
+      )
+    }
+    throw discardHiddenCopy(staging, swapError)
+  }
+  // The new bundle is complete and visible from here on; the replaced one is hidden residue until removed.
+  try {
+    fs.rmSync(previous, { recursive: true, force: true })
+  } catch (cleanupError) {
+    throw customSkillCleanupError(undefined, [`removing the replaced bundle '${previous}' failed: ${describeError(cleanupError)}`])
+  }
+}
+
+/** Clone a skill bundle verbatim for staging: directories and regular files keep their modes, symlinks are copied
+ * as links and never followed (an in-bundle link cannot pull outside content into the copy); any other file type is
+ * refused explicitly instead of guessed at. */
+function cloneSkillTree(src: string, dst: string, st: Stats): void {
+  if (st.isSymbolicLink()) {
+    symlinkSync(readlinkSync(src), dst)
+    return
+  }
+  if (st.isFile()) {
+    fs.copyFileSync(src, dst)
+    return
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`unsupported file type in skill bundle; refusing to copy: ${src}`)
+  }
+  fs.mkdirSync(dst)
+  for (const entry of readdirSync(src)) cloneSkillTree(join(src, entry), join(dst, entry), lstatSync(join(src, entry)))
+  fs.chmodSync(dst, st.mode & 0o7777)
+}
+
+/** Remove the hidden `.<id>.<uuid>.staging` / `.<id>.<uuid>.previous` copies a crashed commit left behind. They never
+ * enter the catalog (invalid skill ids) but would otherwise accumulate; called after each commit of the same id,
+ * under the same per-skill lock. */
+function sweepCustomSkillResidue(rootReal: string, skillId: string): void {
+  const prefix = `.${skillId}.`
+  for (const entry of readdirSync(rootReal)) {
+    if (!entry.startsWith(prefix)) continue
+    if (!entry.endsWith('.staging') && !entry.endsWith('.previous')) continue
+    const path = join(rootReal, entry)
+    const st = lstatOrNull(path)
+    if (st === undefined) continue
+    // `rmSync(force)` silently keeps a dangling link and follows a link to a directory; a link is unlinked by name.
+    if (st.isSymbolicLink()) unlinkSync(path)
+    else fs.rmSync(path, { recursive: true, force: true })
+  }
+}
+
+/** Remove a hidden copy after a failed commit; a failed removal is reported together with the primary error. */
+function discardHiddenCopy(path: string, primary: unknown): unknown {
+  try {
+    fs.rmSync(path, { recursive: true, force: true })
+  } catch (cleanupError) {
+    return customSkillCleanupError(primary, [`removing the hidden copy '${path}' failed: ${describeError(cleanupError)}`])
+  }
+  return primary
+}
+
+/** 500 for a custom skill commit whose hidden copies could not be removed: reported on its own after a successful
+ * commit, or together with the primary failure — never a silent leftover. */
+function customSkillCleanupError(primary: unknown, cleanupFailures: readonly string[]): HelmxError {
+  const cause = primary === undefined ? undefined : describeError(primary)
+  return new HelmxError(
+    'skill_save_cleanup_failed',
+    cause === undefined
+      ? `custom skill bundle committed but cleanup failed: ${cleanupFailures.join('; ')}`
+      : `custom skill bundle save failed (${cause}) and cleanup also failed: ${cleanupFailures.join('; ')}`,
+    500,
+    { ...(cause === undefined ? {} : { cause }), cleanupFailures: [...cleanupFailures] },
+  )
 }
 
 /**
@@ -1083,12 +1231,7 @@ function assertRealDirs(ancestor: string, dir: string): void {
   for (const seg of relative(ancestor, dir).split(sep)) {
     if (seg === '') continue
     current = join(current, seg)
-    let st: Stats | undefined
-    try {
-      st = lstatSync(current)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-    }
+    const st = lstatOrNull(current)
     if (st === undefined) return
     if (st.isSymbolicLink()) {
       throw new Error(`refusing to write through symlink directory: ${current}`)
@@ -1103,12 +1246,7 @@ function assertRealDirs(ancestor: string, dir: string): void {
  * are rejected). Skips writing when contents match the declaration (avoids atomic rename jitter in AssetWatcher),
  * otherwise atomically overwrites with the source version; rethrows any other IO errors. */
 function writeManagedFile(path: string, content: string): void {
-  let existing: Stats | undefined
-  try {
-    existing = lstatSync(path)
-  } catch (err) {
-    if ((err as { code?: string }).code !== 'ENOENT') throw err
-  }
+  const existing = lstatOrNull(path)
   if (existing === undefined) {
     atomicWriteFileSync(path, content)
     return
@@ -1128,9 +1266,10 @@ function writeManagedFile(path: string, content: string): void {
 
 /** Prune reference files under a managed skill's (already symlink-verified) references tree that the asset no longer
  * declares: retired references would otherwise linger forever and keep serving stale content through load_skill.
- * Dirents carry lstat semantics, so symlinks (file or directory) are unlinked directly and never followed; nested
- * directories left empty are pruned bottom-up, while the references root itself is kept (ensureSkill owns its
- * creation). Deletion stays inside the verified tree by construction (readdir names cannot be absolute or `..`). */
+ * Dirents carry lstat semantics, so non-directory entries (files and symlinks alike) are unlinked by name and never
+ * followed (`unlinkPrunedEntry`); nested directories left empty are pruned bottom-up, while the references root
+ * itself is kept (ensureSkill owns its creation). Deletion stays inside the verified tree by construction (readdir
+ * names cannot be absolute or `..`). */
 function pruneUndeclaredReferenceFiles(referencesDir: string, declared: ReadonlySet<string>): void {
   const walk = (current: string, prefix: string): void => {
     let entries
@@ -1153,7 +1292,7 @@ function pruneUndeclaredReferenceFiles(referencesDir: string, declared: Readonly
         }
         continue
       }
-      if (!declared.has(rel)) rmSync(target, { force: true })
+      if (!declared.has(rel)) unlinkPrunedEntry(target)
     }
   }
   // Paths are skill-dir-relative ('references/<name>'), matching the asset's declared reference keys.
@@ -1184,12 +1323,7 @@ function removeRetiredManagedSkillDirsForOwners(
     // Dirent.isDirectory() is lstat-based: symlinked dirs (and files) fall through here and are never touched.
     if (!entry.isDirectory()) continue
     const skillMdPath = join(skillsRoot, entry.name, 'SKILL.md')
-    let skillMdStat: Stats | undefined
-    try {
-      skillMdStat = lstatSync(skillMdPath)
-    } catch (err) {
-      if ((err as { code?: string }).code !== 'ENOENT') throw err
-    }
+    const skillMdStat = lstatOrNull(skillMdPath)
     // Refuse to follow symlinked SKILL.md files during retirement scanning.
     if (skillMdStat === undefined || !skillMdStat.isFile()) continue
     let skillMd: string | undefined

@@ -4,15 +4,15 @@
  * authoring — real filesystem semantics on isolated temp dirs.
  */
 import assert from 'node:assert/strict'
-import { after, test } from 'node:test'
+import { after, test, type TestContext } from 'node:test'
 import fs, { existsSync } from 'node:fs'
 import fsp from 'node:fs/promises'
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { HelmxError, MAX_SKILL_FILE_BYTES } from '@helmx/protocol'
 import { readTextFile } from '@helmx/env-io'
-import { cleanupDir } from '@helmx/test-kit/node'
+import { cleanupDir, snapshotFiles } from '@helmx/test-kit/node'
 import { SkillService } from '../src/index.js'
 
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-platform-skills-'))
@@ -573,6 +573,16 @@ test('skills: saveCustomSkill refuses to write through a symlinked references di
   assert.equal(await readFile(join(dataDir, 'skills', 'demo', 'SKILL.md'), 'utf8'), before)
   assert.deepEqual(await readdir(join(dataDir, 'skills', 'demo')), ['SKILL.md', 'references'], 'no temp file or partial bundle is left behind')
 
+  // A symlink outside the declared paths never leaks its target into the published bundle: the staging clone copies
+  // links as links (never follows them) and the prune unlinks the undeclared link itself.
+  await rm(join(dataDir, 'skills', 'demo', 'references'), { recursive: true })
+  await symlink(outsideRefs, join(dataDir, 'skills', 'demo', 'references'))
+  const saved = await skills.saveCustomSkill('demo', { skillMd: escapedMd, references: { 'workflows/run.js': '// run\n' } })
+  assert.deepEqual(saved.references, ['workflows/run.js'])
+  assert.deepEqual(await readdir(join(dataDir, 'skills', 'demo')), ['SKILL.md', 'workflows'])
+  assert.deepEqual(await readdir(outsideRefs), [], 'the symlink target must not be copied into the bundle')
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
+
   // Managed bootstrap applies the same per-segment check before its synchronous commit.
   const outsideManaged = await freshDataDir()
   await mkdir(join(dataDir, 'skills', 'managed-demo'), { recursive: true })
@@ -661,4 +671,251 @@ test('skills: saveCustomSkill commits the whole bundle in one synchronous turn �
     stubSync.mock.restore()
     stubAsync.mock.restore()
   }
+})
+
+/** Deterministic failure injection into the skill store's synchronous `node:fs` default-export calls (its commit
+ * primitives and existence probes all go through that export): calls whose paths satisfy `match` fail with `code`,
+ * every other call passes through. Returns the mock plus the number of injected failures. */
+function failFsCalls(
+  t: TestContext,
+  name: 'renameSync' | 'rmSync' | 'lstatSync',
+  match: (src: string, dest?: string) => boolean,
+  code = 'EIO',
+): { injected: () => number; restore: () => void } {
+  const real = (fs[name] as (...args: unknown[]) => unknown).bind(fs)
+  let failures = 0
+  const mock = t.mock.method(fs, name, ((...args: unknown[]) => {
+    if (match(String(args[0]), args[1] === undefined ? undefined : String(args[1]))) {
+      failures += 1
+      throw Object.assign(new Error(`${code}: injected ${name} failure`), { code })
+    }
+    return real(...args)
+  }) as never)
+  return { injected: () => failures, restore: () => mock.mock.restore() }
+}
+
+const isErrno = (code: string) => (err: unknown) => (err as { code?: unknown }).code === code
+/** Capture a rejection as a value (for assertions that need `await` themselves); a landing write fails the test. */
+async function rejection(run: () => Promise<unknown>): Promise<unknown> {
+  return run().then(
+    () => new Error('write landed unexpectedly'),
+    (error: unknown) => error,
+  )
+}
+const isHelmx = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
+const RESIDUE_RE = /^\.demo\.[0-9a-f-]+\.(?:staging|previous)$/
+
+/** Seed a custom bundle with content every save must preserve verbatim: a hidden entry and a build directory. */
+async function seedPreservedContent(dataDir: string): Promise<void> {
+  const dir = join(dataDir, 'skills', 'demo')
+  await mkdir(join(dir, '.git'), { recursive: true })
+  await writeFile(join(dir, '.git', 'config'), 'hidden\n')
+  await mkdir(join(dir, 'node_modules', 'dep'), { recursive: true })
+  await writeFile(join(dir, 'node_modules', 'dep', 'index.js'), '// build\n')
+}
+
+test('skills: saveCustomSkill with references is all-or-nothing — a failed staging write leaves the previous bundle byte-identical and no residue', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  await seedPreservedContent(dataDir)
+  const before = await snapshotFiles(dataDir)
+  // The second declared reference fails to commit inside the hidden staging copy (SKILL.md and the first one landed there).
+  const failing = failFsCalls(t, 'renameSync', (_src, dest) => /[\\/]\.demo\.[0-9a-f-]+\.staging[\\/]references[\\/]b\.md$/.test(dest ?? ''))
+
+  await assert.rejects(
+    () =>
+      skills.saveCustomSkill('demo', {
+        skillMd: '---\nname: demo v2\ndescription: must not land\n---\nv2\n',
+        references: { 'references/a.md': '# a\n', 'references/b.md': '# b\n' },
+      }),
+    isErrno('EIO'),
+  )
+  assert.equal(failing.injected(), 1)
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'the previous bundle must stay byte-identical (no new SKILL.md, no partial reference)')
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the staging copy is removed')
+  assert.equal(await skills.readFile('demo'), await readFile(join(dataDir, 'skills', 'demo', 'SKILL.md'), 'utf8'))
+})
+
+test('skills: saveCustomSkill — a failed swap restores the previous bundle and leaves no residue', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  await seedPreservedContent(dataDir)
+  const before = await snapshotFiles(dataDir)
+  const dir = join(dataDir, 'skills', 'demo')
+  // The live bundle moved aside, but publishing the staged copy fails; the previous bundle must be renamed back.
+  const failing = failFsCalls(t, 'renameSync', (src, dest) => /[\\/]\.demo\.[0-9a-f-]+\.staging$/.test(src) && dest === dir)
+
+  await assert.rejects(
+    () => skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v2\n---\nv2\n', references: { 'references/a.md': '# a\n' } }),
+    isErrno('EIO'),
+  )
+  assert.equal(failing.injected(), 1)
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'the restored previous bundle is byte-identical')
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'neither the staging nor the previous copy remains')
+  failing.restore()
+
+  // Moving the live bundle aside fails: nothing was renamed, the staged copy is discarded.
+  const aside = failFsCalls(t, 'renameSync', (src, dest) => src === dir && /[\\/]\.demo\.[0-9a-f-]+\.previous$/.test(dest ?? ''))
+  assert.ok(isErrno('EIO')(await rejection(() => skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v2\n---\nv2\n', references: {} }))))
+  assert.equal(aside.injected(), 1)
+  assert.deepEqual(await snapshotFiles(dataDir), before)
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the staged copy is discarded when the live bundle cannot move aside')
+  aside.restore()
+
+  // Publishing a brand-new skill fails: no empty directory is left behind.
+  const fresh = join(dataDir, 'skills', 'fresh')
+  const publish = failFsCalls(t, 'renameSync', (src, dest) => /[\\/]\.fresh\.[0-9a-f-]+\.staging$/.test(src) && dest === fresh)
+  assert.ok(isErrno('EIO')(await rejection(() => skills.saveCustomSkill('fresh', { skillMd: '---\nname: fresh\n---\nfresh\n' }))))
+  assert.equal(publish.injected(), 1)
+  assert.equal(existsSync(fresh), false)
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
+})
+
+test('skills: saveCustomSkill — when even the rollback fails, both copies are kept and every path is reported; the next save sweeps the residue', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  const dir = join(dataDir, 'skills', 'demo')
+  const oldMd = await readFile(join(dir, 'SKILL.md'), 'utf8')
+  // Publishing the staged copy and renaming the previous bundle back both fail.
+  const failing = failFsCalls(t, 'renameSync', (_src, dest) => dest === dir)
+
+  const err = await rejection(() =>
+    skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v2\n---\nv2\n', references: { 'references/a.md': '# a\n' } }),
+  )
+  assert.ok(err instanceof HelmxError && err.code === 'skill_save_rollback_failed' && err.status === 500, String(err))
+  const details = err.details as { previous: string; staging: string; rollbackError: string }
+  assert.match(err.message, /restoring the previous bundle failed/)
+  assert.match(details.rollbackError, /EIO: injected renameSync failure/)
+  assert.equal(existsSync(details.previous), true, 'the previous bundle is kept for recovery')
+  assert.equal(await readFile(join(details.previous, 'SKILL.md'), 'utf8'), oldMd)
+  assert.equal(existsSync(details.staging), true, 'the new bundle is kept for recovery')
+  assert.equal(await readFile(join(details.staging, 'SKILL.md'), 'utf8'), '---\nname: demo v2\n---\nv2\n')
+  assert.equal(failing.injected(), 2)
+  assert.equal(existsSync(dir), false, 'the live bundle is missing, exactly as reported')
+  assert.deepEqual((await readdir(join(dataDir, 'skills'))).map((entry) => RESIDUE_RE.test(entry)), [true, true])
+
+  failing.restore()
+  const saved = await skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v3\n---\nv3\n', references: { 'references/a.md': '# a\n' } })
+  assert.deepEqual(saved.references, ['references/a.md'])
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the next save under the same lock sweeps the crash residue')
+})
+
+test('skills: saveCustomSkill — a failed cleanup after the swap is reported, the complete new bundle is visible, and the residue is swept later', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  const dir = join(dataDir, 'skills', 'demo')
+  const failing = failFsCalls(t, 'rmSync', (src) => /[\\/]\.demo\.[0-9a-f-]+\.previous$/.test(src), 'EACCES')
+
+  const err = await rejection(() =>
+    skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v2\n---\nv2\n', references: { 'references/a.md': '# a\n' } }),
+  )
+  assert.ok(err instanceof HelmxError && err.code === 'skill_save_cleanup_failed' && err.status === 500, String(err))
+  assert.match(err.message, /committed but cleanup failed: removing the replaced bundle '.*\.previous' failed: EACCES/)
+  assert.equal(failing.injected(), 1)
+  assert.equal(await readFile(join(dir, 'SKILL.md'), 'utf8'), '---\nname: demo v2\n---\nv2\n', 'the new bundle is complete and visible')
+  assert.equal(await skills.readFile('demo', 'references/a.md'), '# a\n')
+  assert.ok(!existsSync(join(dir, 'references', 'keep.md')), 'the replaced references were pruned')
+  assert.deepEqual((await readdir(join(dataDir, 'skills'))).map((entry) => RESIDUE_RE.test(entry)), [true, false], 'the replaced bundle stays as hidden residue (dot-prefixed names sort first)')
+
+  failing.restore()
+  await skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v3\n---\nv3\n' })
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the next save sweeps the leftover copy')
+})
+
+test('skills: saveCustomSkill publishes the complete bundle verbatim — hidden/build entries and modes preserved, undeclared files pruned, no residue; a SKILL.md-only update keeps the directory in place', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await seedSkill(dataDir, 'demo', ['references/old.md'])
+  await seedPreservedContent(dataDir)
+  const dir = join(dataDir, 'skills', 'demo')
+  if (process.platform !== 'win32') {
+    await chmod(dir, 0o700)
+    await chmod(join(dir, '.git', 'config'), 0o640)
+  }
+  const inodeBefore = (await lstat(dir)).ino
+
+  // SKILL.md-only update: one atomic file replacement, the directory (and everything else) stays in place.
+  const mdOnly = await skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v2\ndescription: md only\n---\nv2\n' })
+  assert.equal((await lstat(dir)).ino, inodeBefore, 'a SKILL.md-only update must not swap the directory')
+  assert.deepEqual(mdOnly.references, ['references/old.md'])
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
+
+  // Bundle update: the complete new bundle replaces the old one in one visible step.
+  const saved = await skills.saveCustomSkill('demo', {
+    skillMd: '---\nname: demo v3\ndescription: bundle\n---\nv3\n',
+    references: { 'references/new.md': '# new\n' },
+  })
+  assert.deepEqual(saved.references, ['references/new.md'])
+  assert.equal(await skills.readFile('demo'), '---\nname: demo v3\ndescription: bundle\n---\nv3\n')
+  assert.equal(await skills.readFile('demo', 'references/new.md'), '# new\n')
+  assert.ok(!existsSync(join(dir, 'references', 'old.md')), 'undeclared reference files are pruned')
+  assert.equal(await readFile(join(dir, '.git', 'config'), 'utf8'), 'hidden\n', 'hidden entries are preserved')
+  assert.equal(await readFile(join(dir, 'node_modules', 'dep', 'index.js'), 'utf8'), '// build\n', 'build directories are preserved')
+  if (process.platform !== 'win32') {
+    assert.equal((await lstat(dir)).mode & 0o777, 0o700, 'the bundle directory keeps its mode')
+    assert.equal((await lstat(join(dir, '.git', 'config'))).mode & 0o777, 0o640, 'preserved files keep their modes')
+    assert.equal((await lstat(join(dir, 'references', 'new.md'))).mode & 0o777, 0o600, 'new files are written with the atomic 0600 default')
+  }
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'no staging or previous copy remains')
+
+  // A brand-new skill with references is published by a single rename.
+  await skills.saveCustomSkill('fresh', { skillMd: '---\nname: fresh\n---\nfresh\n', references: { 'references/a.md': '# a\n' } })
+  assert.equal(await skills.readFile('fresh', 'references/a.md'), '# a\n')
+  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo', 'fresh'])
+})
+
+test('skills: existence probes treat only ENOENT as missing — an EACCES on a protection or read probe rejects explicitly instead of permitting or skipping', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  const before = await snapshotFiles(dataDir)
+  const failing = failFsCalls(t, 'lstatSync', (src) => src === join(dataDir, 'skills', 'demo', 'SKILL.md'), 'EACCES')
+
+  // The managed-owner probe inside the write entries must fail closed: the write is rejected, never permitted.
+  await assert.rejects(() => skills.saveCustomSkill('demo', { skillMd: '---\nname: x\n---\nx\n' }), isErrno('EACCES'))
+  await assert.rejects(() => skills.deleteCustomSkill('demo'), isErrno('EACCES'))
+  // Read probes surface the error as well: no 404, no silent skip to another root.
+  await assert.rejects(() => skills.readFile('demo'), isErrno('EACCES'))
+  await assert.rejects(() => skills.get('demo'), isErrno('EACCES'))
+  assert.ok(failing.injected() >= 4)
+  assert.deepEqual(await snapshotFiles(dataDir), before)
+})
+
+test('skills: prune unlinks undeclared symlinks by name — a dangling link and a link to a directory are removed, never followed (custom save and managed bootstrap)', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  const outside = await freshDataDir()
+  await mkdir(join(outside, 'sub'), { recursive: true })
+  await writeFile(join(outside, 'sub', 'o.md'), 'outside\n')
+
+  // Custom bundle: the undeclared links sit beside the declared reference; `rmSync` would throw EISDIR on the
+  // directory link and silently keep the dangling one.
+  await seedSkill(dataDir, 'demo', ['references/keep.md'])
+  await symlink(join(scratchRoot, 'does-not-exist'), join(dataDir, 'skills', 'demo', 'references', 'dangling'))
+  await symlink(outside, join(dataDir, 'skills', 'demo', 'references', 'dirlink'))
+  const saved = await skills.saveCustomSkill('demo', {
+    skillMd: '---\nname: demo\ndescription: pruned\n---\nbody\n',
+    references: { 'references/keep.md': '# keep\n' },
+  })
+  assert.deepEqual(saved.references, ['references/keep.md'])
+  assert.deepEqual(await readdir(join(dataDir, 'skills', 'demo', 'references')), ['keep.md'])
+  assert.deepEqual(await readdir(outside), ['sub'], 'the directory link target is untouched')
+
+  // Managed bundle: the same prune semantics apply to retired references.
+  const asset = {
+    id: 'managed-prune',
+    skillMd: '---\nname: managed-prune\ndescription: managed\n---\nbody\n',
+    references: { 'guide.md': '# guide\n' },
+  }
+  await skills.ensureSkill(asset)
+  const refsDir = join(dataDir, 'skills', 'managed-prune', 'references')
+  await symlink(join(scratchRoot, 'does-not-exist-either'), join(refsDir, 'dangling'))
+  await symlink(outside, join(refsDir, 'dirlink'))
+  await skills.ensureSkill(asset)
+  assert.deepEqual(await readdir(refsDir), ['guide.md'])
+  assert.deepEqual(await readdir(outside), ['sub'])
 })
