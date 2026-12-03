@@ -147,7 +147,7 @@
 | `helmx plugins doctor [<id>\|<dir>]` | `--id <id>`、`--path <dir>`（互斥）。对外部插件源码执行静态 dry-run 加载、注册与前端编译体检 |
 | `helmx plugins init [name]` | **本地离线命令**：生成外部插件脚手架（默认目录 `<dataDir>/installed-plugins`）。参数：`--name <name>`、`--dir <parentDir>`、`--template <minimal\|full\|app>`（默认 `full`；`app` 含独立 `Screen` 与侧边栏入口）、`--force` |
 | `helmx plugins types [dir]` | **本地离线命令**：传 `--dir <dir>` 或位置参数 `[dir]`，写入/刷新 `.helmx/types/` 下的 SDK 类型声明（`@helmx/protocol` / `browser` / `@helmx/ui` / `@helmx/plugin-client`）而不改写用户现有 `tsconfig.json` |
-| `helmx plugins build [dir]` | **本地离线命令**：将插件前端源码预编译至静态 `dist-client/`。支持 `--dir <dir>`、`--out <outDir>`、`--module <relPath>`（可重复） |
+| `helmx plugins build [dir]` | **本地离线命令**：默认将插件前端源码预编译至静态 `dist-client/`（支持 `--dir <dir>`、`--out <outDir>`、`--module <relPath>` 可重复）；传 `--bundle <outDir>`（与 `--out`、`--module` 互斥）时打包免依赖独立单产物（`plugin.json` + 单文件 `index.mjs` + 无 `.gz` 纯文本 `dist-client/`）并强制通过 4 阶段 `doctor` 校验 |
 | `helmx plugins install <source>` | `--enable`。由 Hub 服务端解析 `npm:` / `git:` / HTTPS Git URL / 本地路径并安装注册外部插件（默认禁用） |
 | `helmx plugins update [<id>\|--all]` | `--all`（顺序更新全部托管外部插件）、`--source <source>`（仅限单个插件切换安装源，保留插件数据） |
 | `helmx plugins remove <id>` | `--yes`。彻底卸载外部插件并删除 Hub 安装目录（非 TTY 环境必须传 `--yes` 或 `--json`） |
@@ -166,6 +166,9 @@
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
 | `helmx skills save <id>` | `--skill-md <text>` / `--skill-md-file <path>`（二选一）、`--references <json>`、`--reference-file <rel=localPath>`（可重复）、`--input <json>`。原子写入 Hub 自定义技能 `<dataDir>/skills/<id>`（禁止伪造或覆盖 `managedByPlugin` 托管技能） |
 | `helmx skills delete <id>` | 删除 Hub 自定义技能 `<dataDir>/skills/<id>`（拒绝托管技能且绝不触碰只读 `~/.agents/skills` 或远端节点工作区技能） |
+| `helmx skills kits` | `--current`、`--node <nodeId>`、`--cwd <dir>`。扫描含 `helmx/kit.json` 的伴生技能套件，对比 `<dataDir>/kits-state.json` 基线输出五态差异、插件状态与三方文本 |
+| `helmx skills kits-record <id>` | `--remove`（清除该套件基线记录）、`--profile <id>` / `--template <id>` / `--plugin <id>`（均可重复，仅记录指定资产）、`--input <json>`、`--current` / `--node` / `--cwd`。校验当前磁盘状态并将已同步上游快照写入 `kits-state.json` |
+| `helmx skills export-kit <outDir>` | `--skill-id <id>`（默认取 `<outDir>` 目录名）、`--name <n>`、`--description <d>`、`--version <v>`、`--profile <id>`（可重复）、`--template <id>`（可重复）、`--plugin <id[:bundle\|source\|reference][=remoteSource]>`（默认 `bundle`，可重复）、`--with-skills`（包含导出角色引用的非托管自定义技能）、`--allow-suspected-secrets`（人工核实后放行启发式疑似凭据；**绝不绕过 `SecretStash` 已登记凭据红线**）、`--input <json>`。执行资产净身与两级密钥门禁后原子写入本地目录 |
 
 ---
 

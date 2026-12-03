@@ -5,7 +5,7 @@
 import type { Context } from '@earendil-works/chord/context'
 import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
 import { obj, opt, str } from '@earendil-works/pi-schema'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, formatSkillFilesIndex } from '@helmx/protocol'
 import { MAX_SKILL_FILE_BYTES } from '../../services/index.js'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 
@@ -13,7 +13,13 @@ export const LOAD_SKILL_TOOL_NAME = 'load_skill' as const
 
 const loadSkillParameters = obj({
   skillId: str({ minLength: 1, description: 'Skill ID to read' }),
-  path: opt(str({ minLength: 1, description: 'Optional relative path inside the skill directory (e.g. references/guide.md)' })),
+  path: opt(
+    str({
+      minLength: 1,
+      description:
+        'Optional relative file or subdirectory path inside the skill directory (e.g. references/guide.md to read a file, or helmx/plugins/my-plugin to list files in a collapsed directory)',
+    }),
+  ),
 })
 
 /** Construct the foundational `load_skill` kernel tool. */
@@ -23,7 +29,7 @@ export function createLoadSkillTool(
   return defineTool({
     name: LOAD_SKILL_TOOL_NAME,
     description:
-      "Read a skill's SKILL.md (returns available reference paths) or a specific reference file via path.",
+      "Read a skill's SKILL.md (returns available file index), read a specific relative file, or pass a relative subdirectory path to expand a collapsed directory's file list.",
     parameters: loadSkillParameters,
     outputLimits: {
       maxBytes: MAX_SKILL_FILE_BYTES + 16 * 1024,
@@ -48,7 +54,7 @@ export function createLoadSkillTool(
           result.references !== undefined &&
           result.references.length > 0
         const outputText = includeSkillFiles
-          ? `${result.text}\n\n<skill_files>\n${result.references!.join('\n')}\n</skill_files>`
+          ? `${result.text}\n\n<skill_files>\n${formatSkillFilesIndex(result.references!)}\n</skill_files>`
           : result.text
         return {
           output: [{ type: 'text', text: deps.redact(outputText) }],

@@ -351,3 +351,50 @@ test('buildPluginClientBundleDir: allows nested outDir inside clientRoot while r
   assert.equal(readFileSync(sourceFile, 'utf8'), 'export const KeepMe = () => "intact"\n')
   assert.equal(readFileSync(cardFile, 'utf8'), 'export const Card = () => "card"\n')
 })
+
+test('buildPluginClientBundleDir: emitGzip=false writes plaintext .mjs/.js and manifest.json without .gz siblings', { timeout: 60_000 }, async () => {
+  const clientRoot = join(workDir, 'plain-client')
+  const outDir = join(workDir, 'plain-dist')
+  mkdirSync(clientRoot, { recursive: true })
+  writeFileSync(join(clientRoot, 'lazy.ts'), 'export const lazyVal = "plaintext-chunk"\n')
+  writeFileSync(join(clientRoot, 'styles.css'), '.plain-card { color: green }\n')
+  writeFileSync(
+    join(clientRoot, 'index.tsx'),
+    [
+      "import './styles.css'",
+      'export const loadLazy = async () => (await import("./lazy.ts")).lazyVal',
+      'export function PlainPanel() { return "plain" }',
+    ].join('\n'),
+  )
+
+  // First build with default (emitGzip: true) to verify .gz siblings exist by default
+  const withGzip = await buildPluginClientBundleDir({
+    pluginId: 'test:plain-client',
+    clientRoot,
+    outDir,
+  })
+  const withGzipFiles = readdirSync(outDir).sort()
+  assert.ok(withGzipFiles.some((f) => f.endsWith('.gz')), 'default build must emit .gz siblings')
+
+  // Rebuild into the same outDir with emitGzip: false — must atomically swap and leave zero .gz files
+  const withoutGzip = await buildPluginClientBundleDir({
+    pluginId: 'test:plain-client',
+    clientRoot,
+    outDir,
+    emitGzip: false,
+  })
+  const plainFiles = readdirSync(outDir).sort()
+  assert.equal(plainFiles.some((f) => f.endsWith('.gz')), false, `expected no .gz files, got: ${plainFiles.join(', ')}`)
+  assert.ok(plainFiles.includes(PREBUILT_CLIENT_MANIFEST_FILE))
+  const entry = withoutGzip.manifest.modules['index.tsx']!
+  assert.ok(plainFiles.includes(entry.entryFile))
+  assert.ok(Array.isArray(entry.chunks) && entry.chunks.length > 0)
+  for (const chunkName of entry.chunks!) {
+    const chunkRel = prebuiltChunkFileName(entry.entryFile, chunkName)
+    assert.ok(plainFiles.includes(chunkRel))
+    assert.equal(existsSync(join(outDir, `${chunkRel}.gz`)), false)
+  }
+  assert.ok(withoutGzip.totalBytes < withGzip.totalBytes, 'plaintext build totalBytes should be smaller than gzipped build')
+  const actualBytes = plainFiles.reduce((sum, f) => sum + statSync(join(outDir, f)).size, 0)
+  assert.equal(withoutGzip.totalBytes, actualBytes)
+})

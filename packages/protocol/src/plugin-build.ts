@@ -74,6 +74,10 @@ export interface PluginBuildProvider {
   compileClientModule(request: PluginClientCompileRequest): Promise<PluginClientBundle>;
   /** Synchronously transpile backend TS source text into ESM (jsx: automatic, target: node24; semantics match esbuild transformSync). */
   transformBackendTs(transform: PluginBackendTsTransform): string;
+  /** Optional standalone single-artifact bundler (backend ESM `index.mjs` + optional plaintext `dist-client/` + slim `plugin.json`). */
+  readonly buildPluginStandaloneBundle?: (
+    options: BuildPluginStandaloneBundleOptions,
+  ) => Promise<BuildPluginStandaloneBundleResult>;
 }
 
 /** Allowed character set for ClientComponentRef.module (relative path segments: alphanumeric . _ -; empty segments, ., and .. forbidden). */
@@ -170,6 +174,8 @@ export interface BuildPluginClientBundleDirOptions {
   modules?: ReadonlyArray<string>;
   /** Controlled npm dependency resolution roots (defaults to `[]`). */
   npmRoots?: ReadonlyArray<PluginClientNpmRoot>;
+  /** When `false`, writes only plaintext `.mjs`/`.js` and `manifest.json` without binary `.gz` siblings (defaults to `true`). */
+  readonly emitGzip?: boolean;
 }
 
 /** Output summary returned by `buildPluginClientBundleDir`. */
@@ -179,8 +185,33 @@ export interface BuildPluginClientBundleDirResult {
   outDir: string;
   manifestPath: string;
   manifest: PrebuiltClientManifest;
-  /** Total byte size across all emitted artifact files (`manifest.json`, `.mjs`, `.js`, and `.gz`). */
+  /** Total byte size across all emitted artifact files (`manifest.json`, `.mjs`, `.js`, and optional `.gz`). */
   totalBytes: number;
+}
+
+/** Options accepted by `@helmx/plugin-build`'s `buildPluginStandaloneBundle`. */
+export interface BuildPluginStandaloneBundleOptions {
+  readonly pluginDir: string;
+  readonly outDir: string;
+  readonly pluginId?: string;
+  /** Defaults to `false`: standalone bundles omit binary `.gz` siblings to remain 100% pure UTF-8 text. */
+  readonly emitGzip?: boolean;
+  /**
+   * Optional post-staging verification callback (e.g. 4-stage `doctorPluginDir` injected by
+   * kernel/hub/CLI). Runs against the staging directory before atomic swap into `outDir`;
+   * any rejection aborts the build with `422 plugin_bundle_doctor_failed` and leaves `outDir` untouched.
+   */
+  readonly verifyDir?: (stagedDir: string) => Promise<void>;
+}
+
+/** Output summary returned by `buildPluginStandaloneBundle`. */
+export interface BuildPluginStandaloneBundleResult {
+  readonly pluginId: string;
+  readonly outDir: string;
+  readonly files: readonly string[];
+  readonly totalBytes: number;
+  readonly hasClient: boolean;
+  readonly sizeWarning?: string;
 }
 
 /** Validates an async/shared chunk filename requested or declared by a plugin client module. */

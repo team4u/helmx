@@ -393,3 +393,155 @@ test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local fi
   }
   assert.equal(hub.hits.length, hitsBeforeBad)
 })
+
+test('skills kits / kits-record / export-kit CLI: queries kits, records baselines, writes exported UTF-8 files atomically, and enforces client-side guards', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-kits-')
+  const workDir = useTempDir(t, 'helmx-cli-kits-out-')
+  const exportedFiles: Record<string, string> = {
+    'SKILL.md': '---\nname: "team-kit"\ndescription: "exported"\n---\n# Team Kit\n',
+    'helmx/kit.json': JSON.stringify({ schemaVersion: 1, profiles: [{ id: 'reviewer', path: 'helmx/profiles/reviewer' }] }, null, 2) + '\n',
+    'helmx/profiles/reviewer/profile.json': JSON.stringify({ id: 'reviewer', name: 'Reviewer' }, null, 2) + '\n',
+    'helmx/profiles/reviewer/SYSTEM.md': '# Reviewer\n',
+  }
+  const kitsResponse = {
+    kits: [
+      {
+        skillId: 'team-kit',
+        source: 'agents',
+        version: '1.0.0',
+        status: 'outdated',
+        profiles: [{ id: 'reviewer', status: 'clean_update' }],
+        templates: [{ id: 'triage', status: 'uninstalled' }],
+        plugins: [{ id: 'review-panel', status: 'missing', sourceKey: 'path:helmx/plugins/review-panel' }],
+      },
+      {
+        skillId: 'broken-kit',
+        source: 'agents',
+        status: 'invalid_manifest',
+        error: 'bad kit.json',
+        profiles: [],
+        templates: [],
+        plugins: [],
+      },
+    ],
+  }
+
+  const hub = await startMockHub(
+    {
+      'GET /api/skills/kits': () => ({ body: kitsResponse }),
+      'GET /api/skills/kits?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: kitsResponse }),
+      'POST /api/skills/kits/team-kit/record': (body) => ({
+        body: { ok: true, skillId: 'team-kit', ...(body as Record<string, unknown>) },
+      }),
+      'POST /api/skills/kits/export': () => ({
+        body: {
+          files: exportedFiles,
+          totalBytes: Object.values(exportedFiles).reduce((acc, v) => acc + Buffer.byteLength(v, 'utf8'), 0),
+          warnings: ['profile reviewer downgraded concrete model to modelHint'],
+        },
+      }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+
+  // 1. skills kits (JSON & human & scoped)
+  const kitsJson = await runCliCaptured(['skills', 'kits', '--json'], env)
+  assert.equal(kitsJson.code, 0, kitsJson.err)
+  assert.deepEqual(JSON.parse(kitsJson.out), kitsResponse)
+
+  const kitsHuman = await runCliCaptured(['skills', 'kits', '--node', 'node-a', '--cwd', '/srv/work'], env)
+  assert.equal(kitsHuman.code, 0, kitsHuman.err)
+  assert.ok(kitsHuman.out.includes('team-kit v1.0.0 [agents]: outdated'), kitsHuman.out)
+  assert.ok(kitsHuman.out.includes('broken-kit [agents]: invalid_manifest (bad kit.json)'), kitsHuman.out)
+
+  // 2. skills kits-record (filters + --remove)
+  const recRes = await runCliCaptured(
+    ['skills', 'kits-record', 'team-kit', '--profile', 'reviewer', '--template', 'triage', '--plugin', 'review-panel', '--json'],
+    env,
+  )
+  assert.equal(recRes.code, 0, recRes.err)
+  const recHit = hub.hits.find((h) => h.path === '/api/skills/kits/team-kit/record')!
+  assert.deepEqual(recHit.body, {
+    profiles: ['reviewer'],
+    templates: ['triage'],
+    plugins: ['review-panel'],
+  })
+
+  const removeRes = await runCliCaptured(['skills', 'kits-record', 'team-kit', '--remove', '--json'], env)
+  assert.equal(removeRes.code, 0, removeRes.err)
+  assert.deepEqual(hub.hits.at(-1)?.body, { remove: true })
+
+  // 3. skills export-kit writes all UTF-8 files locally into <outDir>
+  const outDir = path.join(workDir, 'team-kit')
+  const exportRes = await runCliCaptured(
+    [
+      'skills',
+      'export-kit',
+      'team-kit',
+      '--profile',
+      'reviewer',
+      '--template',
+      'triage',
+      '--plugin',
+      'panel-a:bundle',
+      '--plugin',
+      'panel-b:source',
+      '--plugin',
+      'panel-c:reference=npm:panel-c@^1.0.0',
+      '--plugin',
+      'panel-d',
+      '--with-skills',
+      '--allow-suspected-secrets',
+      '--json',
+    ],
+    env,
+    { cwd: workDir },
+  )
+  assert.equal(exportRes.code, 0, exportRes.err)
+  const exportHit = hub.hits.find((h) => h.path === '/api/skills/kits/export')!
+  assert.deepEqual(exportHit.body, {
+    skillId: 'team-kit',
+    profiles: ['reviewer'],
+    templates: ['triage'],
+    plugins: [
+      { id: 'panel-a', mode: 'bundle' },
+      { id: 'panel-b', mode: 'source' },
+      { id: 'panel-c', mode: 'reference', source: 'npm:panel-c@^1.0.0' },
+      { id: 'panel-d', mode: 'bundle' },
+    ],
+    includeReferencedSkills: true,
+    allowSuspectedSecrets: true,
+  })
+  const exportOut = JSON.parse(exportRes.out) as { outDir: string; fileCount: number; warnings: string[] }
+  assert.equal(exportOut.outDir, outDir)
+  assert.equal(exportOut.fileCount, 4)
+  assert.equal(exportOut.warnings.length, 1)
+  assert.equal(await fsp.readFile(path.join(outDir, 'helmx/profiles/reviewer/SYSTEM.md'), 'utf8'), '# Reviewer\n')
+  assert.equal(await fsp.readFile(path.join(outDir, 'SKILL.md'), 'utf8'), exportedFiles['SKILL.md'])
+
+  // 4. Client-side validation rejects invalid --plugin modes & symlinked outDir before hitting Hub
+  const hitsBeforeBad = hub.hits.length
+  const badPlugin = await runCliCaptured(
+    ['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:zip', '--json'],
+    env,
+    { cwd: workDir },
+  )
+  assert.equal(badPlugin.code, 1)
+  assert.equal(parseCliError(badPlugin).code, 'invalid_flag_value')
+
+  const badSourceMode = await runCliCaptured(
+    ['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:source=npm:foo', '--json'],
+    env,
+    { cwd: workDir },
+  )
+  assert.equal(badSourceMode.code, 1)
+  assert.equal(parseCliError(badSourceMode).code, 'invalid_flag_value')
+
+  const symlinkOut = path.join(workDir, 'sym-out')
+  await fsp.symlink(outDir, symlinkOut)
+  const symRes = await runCliCaptured(['skills', 'export-kit', 'sym-out', '--json'], env, { cwd: workDir })
+  assert.equal(symRes.code, 1)
+  assert.equal(parseCliError(symRes).code, 'invalid_target_dir')
+  assert.equal(hub.hits.length, hitsBeforeBad)
+})

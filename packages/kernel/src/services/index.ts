@@ -59,6 +59,17 @@ export {
 } from './skill-service.js'
 
 export {
+  KitSyncService,
+  canonicalKitJson,
+  computeKitDigest,
+  normalizeKitText,
+  type KitScopedSkillsPort,
+  type KitSyncServiceDeps,
+  type StandalonePluginBundleOptions,
+  type StandalonePluginBundleResult,
+} from './kit-sync-service.js'
+
+export {
   AssetWatcher,
 } from './watcher.js'
 

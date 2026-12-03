@@ -634,20 +634,27 @@ helmx plugins doctor ~/code/my-plugin --json
 
 若外部插件自行封装了窄宿主端口接口，可在源码中加入编译期断言 `type _Check = keyof LocalHostPort extends keyof HelmxHostApi ? true : never`，配合 `helmx plugins types` 刷新即可在上线前暴露宿主签名变化。
 
-### 4. 预编译前端产物：`helmx plugins build`
+### 4. 预编译前端产物与独立单产物打包：`helmx plugins build`
 
-目标环境不希望在运行期执行 esbuild 编译或安装前端依赖时，可使用本地离线命令提前构建静态 `dist-client/`：
+目标环境不希望在运行期执行 esbuild 编译或安装依赖时，可使用本地离线命令预编译前端，或直接打成前后端一体化的零依赖独立产物：
 
 ```bash
+# 1) 默认模式：仅预编译前端至 <pluginDir>/dist-client/（含 .mjs/.js 与 .gz 压缩副本）
 helmx plugins build ~/code/my-plugin
 helmx plugins build ~/code/my-plugin --out ./dist-client --module index.tsx
+
+# 2) 独立单产物模式：输出免 npm install 的纯 UTF-8 文本插件目录（含 4 阶段 doctor 自检）
+helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
 ```
 
-构建产物包含 `manifest.json`、带内容哈希的入口 `.mjs` + `.mjs.gz` 及分割异步 chunk（`.js` + `.js.gz`）。核心安全防护机制（`packages/cli/src/commands/plugins-build.ts`、`packages/plugin-build/src/prebuilt-client.ts`）：
-
-- **嵌套 `clientRoot` 安全校验**：允许输出目录严格嵌套在 `clientRoot` 内部（例如 `clientRoot: "."` 搭配默认的 `dist-client/`，构建器自动跳过输出目录不把它当作源码入口）；同时严格拒绝与 `pluginDir` 或 `clientRoot` 相等或包住它们的输出路径、符号链接输出目录及文件系统根目录，避免清空源码或 `plugin.json`。
-- **非产物目录保护（Non-artifact Guard）**：当目标输出目录已存在且非空时，原子替换前会校验目录内每一项都是合法预编译产物文件（`manifest.json` 或匹配哈希规则的 `.mjs(.gz)` / `.chunk.*.js(.gz)`）。一旦发现任意子目录或非产物文件，构建立即中止并报错（`invalid_plugin_definition`），绝不误删用户资产。
-- **生产加载不静默回退**：Hub 检测到 `clientDist` 或 `dist-client/` 后直接按预编译模式校验与服务；若预编译产物损坏或过期会显式拒绝，不会静默退回 `clientRoot` 编译。因此修改前端源码后请及时重新运行 `helmx plugins build`。
+- **默认前端预编译模式**：产物包含 `manifest.json`、带内容哈希的入口 `.mjs` + `.mjs.gz` 及分割异步 chunk（`.js` + `.js.gz`）。
+  - **嵌套 `clientRoot` 安全校验**：允许输出目录严格嵌套在 `clientRoot` 内部（例如 `clientRoot: "."` 搭配默认的 `dist-client/`，构建器自动跳过输出目录不把它当作源码入口）；同时严格拒绝与 `pluginDir` 或 `clientRoot` 相等或包住它们的输出路径、符号链接输出目录及文件系统根目录，避免清空源码或 `plugin.json`。
+  - **非产物目录保护（Non-artifact Guard）**：当目标输出目录已存在且非空时，原子替换前会校验目录内每一项都是合法预编译产物文件（`manifest.json` 或匹配哈希规则的 `.mjs(.gz)` / `.chunk.*.js(.gz)`）。一旦发现任意子目录或非产物文件，构建立即中止并报错（`invalid_plugin_definition`），绝不误删用户资产。
+  - **生产加载不静默回退**：Hub 检测到 `clientDist` 或 `dist-client/` 后直接按预编译模式校验与服务；若预编译产物损坏或过期会显式拒绝，不会静默退回 `clientRoot` 编译。因此修改前端源码后请及时重新运行 `helmx plugins build`。
+- **独立单产物模式（`--bundle <outDir>`，与 `--out` / `--module` 互斥）**：
+  - 将插件后端入口及纯 JS 第三方 ESM/CJS 依赖内联打包为单文件 `index.mjs`（仅保留 `node:*`、Node 内置模块及宿主共享契约 `@helmx/protocol` 为外部依赖），前端编译为无 `.gz` 二进制副产物、体积更小的纯文本 `dist-client/`，并生成精简 `plugin.json`（自动剥离 `clientRoot`、`npmDependencies`、`package.json` 与 `node_modules`），接收方执行 `helmx plugins install <outDir>` 时零 `npm` 子进程瞬时完成安装。
+  - 若后端依赖包含 `.node` 原生二进制模块、动态 native 加载器或私有 `@helmx/*` 内部包，构建立即显式拒绝（`422 plugin_bundle_unsupported`）。
+  - 产物在临时 staging 目录生成后强制执行完整 4 阶段 `doctor` 自检；任一阶段失败报 `422 plugin_bundle_doctor_failed` 并保持原 `<outDir>` 不动。若目标目录已存在非独立产物文件则拒绝覆盖；单插件总产物超过 512 KiB 时会附带体积提示。
 
 ## 常见故障排查速查
 

@@ -104,20 +104,22 @@ Helmx 会按会话所在的节点和工作区，自动合并多处来源的技�
 
 ### 3. 内核与插件自带的受管技能
 
-- **5 个内核受管技能**（随系统启动自动更新维护）：
+- **6 个内核受管技能**（随系统启动自动更新维护）：
   - `helmx-cli`：Helmx CLI 速查手册；
   - `plugin-dev`：插件与全栈微应用开发自包含手册（包含后端 API、前端 SDK 与 UI 规范）；
   - `conversations`：会话检索、条目回溯与精简读取；
   - `profiles`：角色配置与护栏管理；
-  - `nodes`：计算节点排查、升级与跨节点命令执行。
+  - `nodes`：计算节点排查、升级与跨节点命令执行；
+  - `skill-kits`：伴生技能套件（`helmx/kit.json`）同步更新与脱敏导出规程。
 - **插件受管技能**：由内置插件按自身启停动态维护（如 `memory`、`triggers`、`port-forward`、`generative-ui`、`model-tiers`、`swarm` 等）；插件一旦停用，其受管技能立即从目录中移除，不留失效说明。
 
 ### 4. 在「技能中心」跨节点浏览与在对话中调用
 
 - 打开左侧边栏**「设置 -> 技能」**：
   - 顶部**「技能节点」**下拉框默认显示 `Hub（全局）`，你可以直接切换成任意在线的远端节点，查看该节点上的机器级技能；如果某个节点技能与 Hub 同名而被覆盖，页面顶部会明确提示受覆盖的技能 ID。
-  - 按分类标签（`全部` / `内核` / `内置` / `插件` / `共享` / `节点` / `工作区`）或关键字筛选；点开任意卡片可以在右侧抽屉用**「富文本 / 源码」**模式阅读 `SKILL.md` 及下拉切换 `references/` 下的参考文档。
-- **对话中使用技能**：输入 `/skill:<技能ID>`（可在后面直接空格接上任务描述），或点技能卡片上的复制命令按钮粘贴到输入框。
+  - 按分类标签（`全部` / `内核` / `内置` / `插件` / `共享` / `节点` / `工作区`）或关键字筛选；点开任意卡片可以在右侧抽屉用**「富文本 / 源码」**模式阅读 `SKILL.md` 及通过顶栏文件选择器切换参考文档（文件较多或跨多子目录时自动升级为按目录分组的搜索浮层，快速定位 `references/`、`workflows/`、`helmx/profiles/` 与 `helmx/plugins/` 文件）。
+  - 含 `helmx/kit.json` 伴生套件的技能卡片会显示**「套件」**或**「套件 · 待同步」**徽标；在抽屉头部点击**「交由助手同步」**会跳转至默认本地助手待命页并预填同步指令草稿（供你确认后再发送，不会自动静默执行）。
+- **对话中使用技能**：输入 `/skill:<技能ID>`（可在后面直接空格接上任务描述），或点技能卡片上的复制命令按钮粘贴到输入框。对于含大量源码或伴生插件目录的技能，`<skill_files>` 会自动把密集子目录折叠为单行计数摘要，模型需要时可通过 `load_skill({ skillId, path })` 按子目录路径展开列表或读取文件。
 
 ### 5. 编写你自己的技能 & CLI 查看
 
@@ -147,6 +149,59 @@ helmx skills list --node gpu-worker-1 --cwd /workspace/train-repo
 # 读取某项技能的正文或参考文件
 helmx skills read deploy-check --node gpu-worker-1 --cwd /workspace/train-repo --path references/checklist.md
 ```
+
+### 6. 伴生套件分享与同步更新（`helmx/kit.json` + `npx skills`）
+
+当你需要把一套调优成熟的角色、全局提示模板与外部插件随 Skill 一起分享给他人（并通过 `npx skills` 持续分发更新）时，可在技能目录下放置伴生套件清单 `helmx/kit.json`：
+
+```text
+<skill-root>/
+├── SKILL.md
+├── workflows/                      # 可选：伴生工作流脚本（免安装直接运行）
+└── helmx/
+    ├── kit.json                    # 伴生套件清单（schemaVersion: 1）
+    ├── profiles/<profileId>/       # 便携 profile.json + SYSTEM.md（无 nodeId/cwd/MEMORY.md）
+    ├── templates/templates.json    # { "templates": [...] }
+    └── plugins/<pluginId>/         # 可选：bundle 单产物或 source 源码目录
+```
+
+#### 一键脱敏导出（三种插件模式 + 两级密钥门禁）
+
+在本地终端使用 `helmx skills export-kit <outDir>`（或对话中让助手调用 `core:skills.kits_export`）打包导出标准 Skill 目录：
+
+```bash
+# 将角色、模板与插件按各自模式打包到 ./my-review-kit/
+helmx skills export-kit ./my-review-kit \
+  --skill-id review-kit \
+  --name "Review Kit" \
+  --description "代码审查伴生套件" \
+  --profile code-reviewer \
+  --template diff-checklist \
+  --plugin review-panel:bundle \
+  --plugin helper-plugin:source \
+  --plugin remote-tool:reference=npm:remote-tool@1.0.0 \
+  --with-skills
+```
+
+- **三种插件导出模式**（省略 `:mode` 时默认 `bundle`）：
+  - `bundle`：把插件后端及纯 JS 第三方依赖打包成免 `npm install` 的单文件 `index.mjs` + 无 `.gz` 纯文本 `dist-client/`，并在临时目录完成 4 阶段 `doctor` 自检；适合含第三方依赖的本机自研插件（`.node` 原生模块或私有 `@helmx/*` 依赖会显式拒绝）。
+  - `source`：拷贝干净源码树（自动排除 `node_modules`、`.git`、`.helmx`、`dist`、`dist-client`），适合零依赖且方便接收方直接阅读/修改的轻量插件。
+  - `reference`：仅在 `helmx/kit.json` 记录远端 `npm:` / `git:` 地址（支持 `=remoteSource` 显式覆写），适合已发布或体积较大的插件。
+- **自动净身与两级密钥门禁**：
+  - 自动剥离本机 `nodeId`、`cwd`、`MEMORY.md`，并将具体 `provider/model` 转为只读提示字段 `modelHint`（`tier/*` 语义档位原样保留）。
+  - 第一级硬红线：命中 `SecretStash` 已登记真实凭据时强制拒绝（`422 kit_export_secret_detected`，**不可绕过**）；第二级启发式扫描：命中 PEM 私钥头或疑似 Token 前缀时默认拒绝（`422 kit_export_secret_suspected`），人工核实确为无害示例后可传 `--allow-suspected-secrets` 放行。
+
+#### 跟随 `npx skills` 增量同步与三方合并
+
+接收方通过 `npx skills add/update` 拉取或更新技能到 `~/.agents/skills/<id>/` 后，可在顶层人类会话通过 `/skill:<id>` 或「技能中心 -> 交由助手同步」触发协同更新（也可在终端用 `helmx skills kits` / `helmx skills kits-record <id>` 查看或记录基线）：
+
+- **基线对账（`<dataDir>/kits-state.json`）**：`KitSyncService` 记录上次同步快照并计算五态差异：
+  - `clean_update`：本地未改动且上游有更新时静默快进 L1 便携字段（`model`/`thinkingLevel` 仅在本地未覆写且对应 `tier/*` 可用时同步），**本机 `cwd`、`nodeId`、本地覆写模型与 `MEMORY.md` 零损保留**；
+  - `conflict`：本地与上游同时修改时返回 `(base, local, upstream)` 三方原文，由助手拟定合并稿并经 `ask_user` 确认后再写入；
+  - `deleted_locally`：默认跳过，尊重本地删除意图；
+  - `owned_by_other_kit`：同一资产已被其他套件认领时硬阻断互踩；
+  - **插件显式审批红线**：遇到 `missing`（未安装）或 `source_changed`（换源/路径变化）插件时，必须先经 `ask_user` 提示「Hub 进程内无沙箱可执行代码」并获人工确认，再执行 `helmx plugins install <sourceOrResolvedPath> --enable` 或 `helmx plugins update <id> --source <sourceOrResolvedPath>`；已安装同源插件仅需 `helmx plugins update <id>`。
+- **远端节点边界**：若伴生技能仅位于远端计算节点工作区且清单声明了内嵌相对路径 `path` 插件，系统会诚实标记 `remote_plugin_path_unsupported`（需在 Hub 主机同步该技能或改用远端 `npm:`/`git:` 引用）。
 
 ---
 

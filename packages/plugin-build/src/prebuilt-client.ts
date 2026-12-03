@@ -36,11 +36,11 @@ import {
 const gzipAsync = promisify(gzip);
 const ASYNC_GZIP_THRESHOLD_BYTES = 32 * 1024;
 
-async function compressAsset(bytes: Buffer): Promise<Uint8Array> {
+export async function compressAsset(bytes: Buffer): Promise<Uint8Array> {
   return bytes.byteLength >= ASYNC_GZIP_THRESHOLD_BYTES ? await gzipAsync(bytes) : gzipSync(bytes);
 }
 
-async function writeBundleFile(filePath: string, content: string | Uint8Array): Promise<void> {
+export async function writeBundleFile(filePath: string, content: string | Uint8Array): Promise<void> {
   await fsp.writeFile(filePath, content, { mode: 0o644 });
   if (process.platform !== 'win32') {
     await fsp.chmod(filePath, 0o644);
@@ -48,11 +48,21 @@ async function writeBundleFile(filePath: string, content: string | Uint8Array): 
 }
 
 /**
- * Writes `fileName` together with its `.gz` sibling into `dir` and returns the total bytes written.
- * Pre-compressed `gzipped` bytes are reused when the compiler already produced them.
+ * Writes `fileName` (and optionally its `.gz` sibling when `emitGzip` is true) into `dir`
+ * and returns the total bytes written. Pre-compressed `gzipped` bytes are reused when available.
  */
-async function writeCodeWithGzip(dir: string, fileName: string, code: string, gzipped?: Uint8Array): Promise<number> {
+async function writeCodeArtifact(
+  dir: string,
+  fileName: string,
+  code: string,
+  emitGzip: boolean,
+  gzipped?: Uint8Array,
+): Promise<number> {
   const codeBytes = Buffer.from(code, 'utf8');
+  if (!emitGzip) {
+    await writeBundleFile(join(dir, fileName), code);
+    return codeBytes.byteLength;
+  }
   const gz = gzipped ?? (await compressAsset(codeBytes));
   await Promise.all([
     writeBundleFile(join(dir, fileName), code),
@@ -69,7 +79,7 @@ const CLIENT_ENTRY_PATTERN = /\.(ts|tsx)$/;
 const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/i;
 
 /** Scans `clientRoot` recursively for non-declaration `.ts`/`.tsx` entry modules (POSIX relative paths). */
-function discoverClientModules(clientRootReal: string, skipDirReal?: string): string[] {
+export function discoverClientModules(clientRootReal: string, skipDirReal?: string): string[] {
   const skipCmp = skipDirReal !== undefined ? normalizeContainmentPath(skipDirReal) : undefined;
   const found: string[] = [];
   const visit = (dir: string, relPrefix: string): void => {
@@ -157,10 +167,12 @@ interface PrebuiltBuildContext {
   npmRoots: ReadonlyArray<PluginClientNpmRoot>;
   /** Sibling staging directory receiving all artifacts before they are swapped into `outDir`. */
   stagingOut: string;
+  /** Whether to emit binary `.gz` siblings alongside plaintext `.mjs`/`.js` files. */
+  emitGzip: boolean;
 }
 
 /**
- * Compiles one entry module into the staging directory (entry `.mjs` + `.gz`, split chunks `.js` + `.gz`)
+ * Compiles one entry module into the staging directory (entry `.mjs` + optional `.gz`, split chunks `.js` + optional `.gz`)
  * and returns its manifest entry together with the bytes written.
  */
 async function compileAndWriteModule(
@@ -180,14 +192,14 @@ async function compileAndWriteModule(
 
   const contentHash = built.list.contentHash;
   const entryFile = `${safeFileName(entry.moduleRef)}.${contentHash}.mjs`;
-  let bytes = await writeCodeWithGzip(ctx.stagingOut, entryFile, built.mainJs);
+  let bytes = await writeCodeArtifact(ctx.stagingOut, entryFile, built.mainJs, ctx.emitGzip);
 
   const chunkNames = Object.keys(built.chunks).sort();
   const chunkBytes = await Promise.all(
     chunkNames.map((chunkName) => {
       const chunk = built.chunks[chunkName]!;
       const chunkFile = prebuiltChunkFileName(entryFile, chunkName, ctx.pluginId);
-      return writeCodeWithGzip(ctx.stagingOut, chunkFile, chunk.code, chunk.gzipped);
+      return writeCodeArtifact(ctx.stagingOut, chunkFile, chunk.code, ctx.emitGzip, chunk.gzipped);
     }),
   );
   bytes += chunkBytes.reduce((sum, written) => sum + written, 0);
@@ -224,7 +236,7 @@ async function restorePreviousBundle(pluginId: string, swapErr: unknown, backupO
  * Atomically replaces `resolvedOut` with `stagingOut`: the previous bundle is first moved aside to
  * `<stagingOut>.prev` and restored when the swap fails midway, so `outDir` never ends up missing.
  */
-async function swapStagingIntoPlace(pluginId: string, stagingOut: string, resolvedOut: string): Promise<void> {
+export async function swapStagingIntoPlace(pluginId: string, stagingOut: string, resolvedOut: string): Promise<void> {
   let backupOut: string | undefined;
   try {
     if (existsSync(resolvedOut)) {
@@ -244,9 +256,9 @@ async function swapStagingIntoPlace(pluginId: string, stagingOut: string, resolv
   }
 }
 
-const nativeRealpathSync = realpathSync.native ?? realpathSync;
+export const nativeRealpathSync = realpathSync.native ?? realpathSync;
 
-function normalizeContainmentPath(targetPath: string): string {
+export function normalizeContainmentPath(targetPath: string): string {
   return process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
 }
 
@@ -255,7 +267,7 @@ function normalizeContainmentPath(targetPath: string): string {
  * existing directory ancestor, takes its canonical realpath, and appends the missing trailing
  * segments. Rejects dangling symlinks, symlink loops, non-directory components, and filesystem roots.
  */
-function resolveOutDirReal(pluginId: string, outDir: string): string {
+export function resolveOutDirReal(pluginId: string, outDir: string): string {
   if (typeof outDir !== 'string' || outDir.trim().length === 0) {
     throw new HelmxError('invalid_plugin_definition', `plugin ${pluginId} outDir must be a non-empty path`, 400, {
       pluginId,
@@ -359,7 +371,7 @@ function resolveOutDirReal(pluginId: string, outDir: string): string {
 const PREBUILT_ARTIFACT_FILE_PATTERN =
   /^[A-Za-z0-9._-]+-[0-9a-f]{6}\.[0-9a-f]{16,64}(?:\.mjs(?:\.gz)?|\.chunk\.[A-Za-z0-9._-]+\.js(?:\.gz)?)$/i;
 
-function isPrebuiltArtifactFileName(name: string): boolean {
+export function isPrebuiltArtifactFileName(name: string): boolean {
   return name === PREBUILT_CLIENT_MANIFEST_FILE || PREBUILT_ARTIFACT_FILE_PATTERN.test(name);
 }
 
@@ -412,12 +424,12 @@ function assertOutDirSafeToReplace(pluginId: string, outDir: string, outReal: st
 
 /**
  * Compiles one or more client entry modules under `clientRoot` into a standalone prebuilt directory
- * containing `manifest.json`, entry `.mjs` + `.gz`, and all split chunks `.js` + `.gz`.
+ * containing `manifest.json`, entry `.mjs` (with optional `.gz`), and all split chunks `.js` (with optional `.gz`).
  */
 export async function buildPluginClientBundleDir(
   options: BuildPluginClientBundleDirOptions,
 ): Promise<BuildPluginClientBundleDirResult> {
-  const { pluginId, clientRoot, outDir, npmRoots = [] } = options;
+  const { pluginId, clientRoot, outDir, npmRoots = [], emitGzip = true } = options;
   if (typeof pluginId !== 'string' || pluginId.length === 0) {
     throw new HelmxError('invalid_plugin_definition', 'buildPluginClientBundleDir requires a non-empty pluginId', 400);
   }
@@ -437,7 +449,7 @@ export async function buildPluginClientBundleDir(
   const resolvedOut = resolve(outDir);
   // Sibling staging directory (unique per process) keeps partial builds invisible until the atomic swap.
   const stagingOut = join(dirname(resolvedOut), `.${basename(resolvedOut)}.staging-${process.pid}-${randomUUID().slice(0, 8)}`);
-  const buildContext: PrebuiltBuildContext = { pluginId, rootReal, npmRoots, stagingOut };
+  const buildContext: PrebuiltBuildContext = { pluginId, rootReal, npmRoots, stagingOut, emitGzip };
 
   try {
     const manifestModules: Record<string, PrebuiltClientModuleEntry> = {};

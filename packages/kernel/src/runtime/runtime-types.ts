@@ -10,6 +10,7 @@ import type { PluginHost } from '../plugins/index.js'
 import type {
   ArtifactService as SvcArtifactService,
   CredentialService,
+  KitSyncService,
   ProfileService,
   SecretStash,
   SkillService,
@@ -49,6 +50,7 @@ export interface CoreActionsRuntimeHost {
   readonly profiles: ProfileService
   readonly skills: SkillService
   readonly scopedSkills: ScopedSkillService
+  readonly kitSync: KitSyncService
   readonly templates: TemplateService
   readonly stash: SecretStash
 }

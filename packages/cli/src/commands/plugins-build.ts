@@ -1,13 +1,19 @@
 /**
- * Local plugin client compiler command (`helmx plugins build`):
- * precompiles plugin client modules into static `dist-client/` artifacts without contacting Hub.
+ * Local plugin builder command (`helmx plugins build`):
+ * - default mode: precompiles plugin client modules into static `dist-client/` artifacts without contacting Hub;
+ * - `--bundle <outDir>` mode: builds a zero-dependency standalone plugin artifact (`plugin.json` + `index.mjs` +
+ *   optional plaintext `dist-client/`) and runs full 4-stage `doctorPluginDir` verification before swapping into place.
  */
 import {
   HelmxError,
   PREBUILT_CLIENT_DIR_NAME,
   type BuildPluginClientBundleDirOptions,
   type BuildPluginClientBundleDirResult,
+  type BuildPluginStandaloneBundleOptions,
+  type BuildPluginStandaloneBundleResult,
+  type PluginBuildProvider,
   type PluginClientNpmRoot,
+  type PluginDoctorReport,
 } from '@helmx/protocol'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -261,33 +267,58 @@ async function assertBuildOutDirSafe(
   }
 }
 
-async function loadPluginBuildCompiler(
+interface PluginBuildModuleExports {
+  buildPluginClientBundleDir?: (
+    options: BuildPluginClientBundleDirOptions,
+  ) => Promise<BuildPluginClientBundleDirResult>
+  buildPluginStandaloneBundle?: (
+    options: BuildPluginStandaloneBundleOptions,
+  ) => Promise<BuildPluginStandaloneBundleResult>
+  createPluginBuildProvider?: () => PluginBuildProvider
+}
+
+interface KernelDoctorModuleExports {
+  doctorPluginDir?: (
+    dir: string,
+    options?: { buildProvider?: PluginBuildProvider },
+  ) => Promise<PluginDoctorReport>
+}
+
+async function importRuntimePackage<T>(
   env: NodeJS.ProcessEnv,
-): Promise<(options: BuildPluginClientBundleDirOptions) => Promise<BuildPluginClientBundleDirResult>> {
-  // Dynamically load the workspace/runtime build package without creating a static @helmx/cli -> @helmx/plugin-build dependency edge.
-  const pluginBuildPkg = ['@helmx', 'plugin-build'].join('/')
-  let buildMod: {
-    buildPluginClientBundleDir?: (
-      options: BuildPluginClientBundleDirOptions,
-    ) => Promise<BuildPluginClientBundleDirResult>
-  }
+  pkgName: string,
+  capabilityLabel: string,
+): Promise<T> {
+  // Dynamically load runtime workspace/payload packages without creating static @helmx/cli dependency edges.
   try {
     let entry: string
     try {
-      entry = import.meta.resolve(pluginBuildPkg)
+      entry = import.meta.resolve(pkgName)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ERR_MODULE_NOT_FOUND') throw error
       const { readCurrentEntry, resolveInstallRoot } = await import('../launcher/index.js')
       const current = await readCurrentEntry(resolveInstallRoot(env))
-      entry = pathToFileURL(createRequire(current.entryPath).resolve(pluginBuildPkg)).href
+      entry = pathToFileURL(createRequire(current.entryPath).resolve(pkgName)).href
     }
-    buildMod = (await import(entry)) as typeof buildMod
+    return (await import(entry)) as T
   } catch (err) {
     throw new CliError(
-      `plugin client compiler unavailable (${pluginBuildPkg} failed to load: ${err instanceof Error ? err.message : String(err)})`,
+      `${capabilityLabel} unavailable (${pkgName} failed to load: ${err instanceof Error ? err.message : String(err)})`,
       'plugin_build_unavailable',
     )
   }
+}
+
+async function loadPluginBuildModule(env: NodeJS.ProcessEnv): Promise<PluginBuildModuleExports> {
+  const pluginBuildPkg = ['@helmx', 'plugin-build'].join('/')
+  return importRuntimePackage<PluginBuildModuleExports>(env, pluginBuildPkg, 'plugin compiler')
+}
+
+async function loadPluginBuildCompiler(
+  env: NodeJS.ProcessEnv,
+): Promise<(options: BuildPluginClientBundleDirOptions) => Promise<BuildPluginClientBundleDirResult>> {
+  const pluginBuildPkg = ['@helmx', 'plugin-build'].join('/')
+  const buildMod = await loadPluginBuildModule(env)
   if (typeof buildMod.buildPluginClientBundleDir !== 'function') {
     throw new CliError(
       `plugin client compiler unavailable (${pluginBuildPkg} does not export buildPluginClientBundleDir)`,
@@ -297,7 +328,112 @@ async function loadPluginBuildCompiler(
   return buildMod.buildPluginClientBundleDir
 }
 
+async function loadStandaloneBundleToolchain(env: NodeJS.ProcessEnv): Promise<{
+  buildPluginStandaloneBundle: (
+    options: BuildPluginStandaloneBundleOptions,
+  ) => Promise<BuildPluginStandaloneBundleResult>
+  createPluginBuildProvider: () => PluginBuildProvider
+  doctorPluginDir: (
+    dir: string,
+    options?: { buildProvider?: PluginBuildProvider },
+  ) => Promise<PluginDoctorReport>
+}> {
+  const pluginBuildPkg = ['@helmx', 'plugin-build'].join('/')
+  const kernelPkg = ['@helmx', 'kernel'].join('/')
+  const [buildMod, kernelMod] = await Promise.all([
+    loadPluginBuildModule(env),
+    importRuntimePackage<KernelDoctorModuleExports>(env, kernelPkg, 'plugin doctor verifier'),
+  ])
+  if (
+    typeof buildMod.buildPluginStandaloneBundle !== 'function' ||
+    typeof buildMod.createPluginBuildProvider !== 'function'
+  ) {
+    throw new CliError(
+      `standalone plugin bundler unavailable (${pluginBuildPkg} does not export buildPluginStandaloneBundle/createPluginBuildProvider)`,
+      'plugin_build_unavailable',
+    )
+  }
+  if (typeof kernelMod.doctorPluginDir !== 'function') {
+    throw new CliError(
+      `plugin doctor verifier unavailable (${kernelPkg} does not export doctorPluginDir)`,
+      'plugin_build_unavailable',
+    )
+  }
+  return {
+    buildPluginStandaloneBundle: buildMod.buildPluginStandaloneBundle,
+    createPluginBuildProvider: buildMod.createPluginBuildProvider,
+    doctorPluginDir: kernelMod.doctorPluginDir,
+  }
+}
+
+async function runPluginsBuildStandalone(
+  ctx: CommandContext,
+  pluginDir: string,
+  bundleFlag: string,
+): Promise<void> {
+  const outDir = path.resolve(ctx.cwd, bundleFlag)
+  const { buildPluginStandaloneBundle, createPluginBuildProvider, doctorPluginDir } =
+    await loadStandaloneBundleToolchain(ctx.env)
+  const buildProvider = createPluginBuildProvider()
+
+  let result: BuildPluginStandaloneBundleResult
+  try {
+    result = await buildPluginStandaloneBundle({
+      pluginDir,
+      outDir,
+      verifyDir: async (stagedDir) => {
+        const report = await doctorPluginDir(stagedDir, { buildProvider })
+        if (!report.ok) {
+          const failedChecks = report.checks.filter((c) => c.error !== undefined)
+          const detail = failedChecks
+            .map((c) => `${c.id} (${c.label}): ${c.error!.code}: ${c.error!.message}`)
+            .join('; ')
+          throw new HelmxError(
+            'plugin_bundle_doctor_failed',
+            `Standalone plugin bundle failed 4-stage doctor verification (${detail || 'unknown check failed'})`,
+            422,
+            { pluginId: report.pluginId, dir: stagedDir, report },
+          )
+        }
+      },
+    })
+  } catch (err) {
+    if (err instanceof HelmxError) {
+      throw new CliError(err.message, err.code, 1, err.details)
+    }
+    throw err
+  }
+
+  if (ctx.json) {
+    printResult(ctx, result)
+    return
+  }
+  ctx.io.out(
+    `Bundled standalone plugin ${result.pluginId} -> ${result.outDir} (${result.files.length} file(s), ${(result.totalBytes / 1024).toFixed(1)} KiB${result.hasClient ? ', with plaintext dist-client' : ', backend only'}; 4-stage doctor passed)\n`,
+  )
+  for (const file of result.files) {
+    ctx.io.out(`  - ${file}\n`)
+  }
+  if (result.sizeWarning !== undefined) {
+    ctx.io.err(`Warning: ${result.sizeWarning}\n`)
+  }
+}
+
 async function runPluginsBuild(ctx: CommandContext): Promise<void> {
+  const hasBundleFlag = ctx.flags.has('bundle')
+  const hasOutFlag = ctx.flags.has('out')
+  if (hasBundleFlag && hasOutFlag) {
+    throw new CliError('--bundle and --out are mutually exclusive', 'conflicting_flags')
+  }
+  const explicitModules = repeatedValues(ctx.flags, 'module')
+  if (hasBundleFlag && explicitModules.length > 0) {
+    throw new CliError('--bundle and --module are mutually exclusive', 'conflicting_flags')
+  }
+  const bundleFlagRaw = ctx.flags.get('bundle')
+  if (hasBundleFlag && (typeof bundleFlagRaw !== 'string' || bundleFlagRaw.trim().length === 0)) {
+    throw new CliError('--bundle requires a non-empty output directory path', 'invalid_flag_value')
+  }
+
   const pluginDir = resolveDirArgument(ctx)
 
   let dirStat
@@ -312,6 +448,12 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
   if (!dirStat.isDirectory()) {
     throw new CliError(`plugin target is not a directory: ${pluginDir}`, 'client_root_invalid')
   }
+
+  if (hasBundleFlag) {
+    await runPluginsBuildStandalone(ctx, pluginDir, bundleFlagRaw as string)
+    return
+  }
+
   const dirReal = await fsp.realpath(pluginDir)
 
   const pluginJson = await readOptionalManifestObject(path.join(pluginDir, 'plugin.json'), 'plugin.json')
@@ -395,7 +537,6 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
   }
   const npmRoots: PluginClientNpmRoot[] =
     specSet.size > 0 ? [{ specifiers: [...specSet], packageRoot: pluginDir }] : []
-  const explicitModules = repeatedValues(ctx.flags, 'module')
   const buildPluginClientBundleDir = await loadPluginBuildCompiler(ctx.env)
 
   let result: BuildPluginClientBundleDirResult
@@ -432,15 +573,20 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
 export const pluginsBuildCommand: CommandSpec = {
   path: ['plugins', 'build'],
   description:
-    'Local build: precompile a plugin directory client modules into static dist-client/ artifacts without contacting Hub',
+    'Local build: precompile plugin client modules into dist-client/, or pass --bundle <outDir> to build and doctor-verify a standalone zero-dependency plugin artifact',
   flags: [
     { name: 'dir', type: 'string', help: 'plugin directory path (defaults to current working directory)' },
-    { name: 'out', type: 'string', help: 'output prebuilt directory (defaults to manifest clientDist or <dir>/dist-client)' },
+    { name: 'out', type: 'string', help: 'output prebuilt client directory (defaults to manifest clientDist or <dir>/dist-client; mutually exclusive with --bundle)' },
+    {
+      name: 'bundle',
+      type: 'string',
+      help: 'output directory for a standalone zero-dependency plugin bundle (index.mjs + plugin.json + plaintext dist-client/, verified by 4-stage doctor; mutually exclusive with --out and --module)',
+    },
     {
       name: 'module',
       type: 'string',
       repeated: true,
-      help: 'explicit relative .ts/.tsx entry module(s) inside clientRoot (repeatable; auto-scans clientRoot when omitted)',
+      help: 'explicit relative .ts/.tsx entry module(s) inside clientRoot (repeatable; auto-scans clientRoot when omitted; mutually exclusive with --bundle)',
     },
   ],
   positional: '[dir]',

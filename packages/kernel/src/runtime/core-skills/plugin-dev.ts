@@ -126,15 +126,18 @@ The frontend has two modes:
 | :--- | :--- | :--- |
 | Runtime compilation | \`clientRoot\` source, compiled by the Hub's injected esbuild provider and cached by the host | Normal local development; edit source, run \`doctor\`, then \`reload\` the registered plugin as needed |
 | Prebuilt client | Static \`dist-client/\` bundle with manifest and hashed modules, produced by \`helmx plugins build\` | Prepare a deployable frontend when the target host should not need runtime esbuild or frontend npm dependency installation |
+| Standalone bundle | Dependency-free UTF-8 artifact (\`plugin.json\` + single-file \`index.mjs\` + optional plaintext \`dist-client/\` without \`.gz\`), produced by \`helmx plugins build <dir> --bundle <outDir>\` | Package a local plugin (with pure-JS npm deps) for zero-\`npm\` \`helmx plugins install\` or companion Skill Kit sharing |
 
-Build and verify a prebuilt frontend locally:
+Build and verify a prebuilt frontend or standalone bundle locally:
 
 \`\`\`bash
 helmx plugins doctor /absolute/path/to/my-plugin
 helmx plugins build /absolute/path/to/my-plugin
+helmx plugins build /absolute/path/to/my-plugin --bundle /absolute/path/to/my-plugin-bundle
 \`\`\`
 
 - By default, \`build\` writes \`<plugin dir>/dist-client/\`; \`--out <dir>\` selects another output location, which must be declared with \`clientDist\` in \`plugin.json\` or \`package.json.helmx\` if not the conventional \`dist-client/\` directory.
+- \`--bundle <outDir>\` (mutually exclusive with \`--out\` and \`--module\`) bundles the backend entry and pure-JS ESM/CJS dependencies into \`index.mjs\`, compiles frontend modules as plaintext \`dist-client/\` without \`.gz\`, strips \`package.json\`/\`node_modules\`, and runs full 4-stage \`doctor\` in a staging directory before swapping into place (rejects native \`.node\` addons or private \`@helmx/*\` imports with \`422 plugin_bundle_unsupported\`, and refuses to overwrite non-bundle files in \`<outDir>\`).
 - The Hub uses a valid conventional or declared prebuilt bundle instead of runtime compilation, and does not silently fall back to \`clientRoot\` when that prebuilt bundle is invalid or stale.
 - \`build\` is local and does not contact or update the Hub. \`doctor\` validates source and runs real client compilation; it does not verify that a separate prebuilt directory is up to date. Keep \`clientRoot\` as source of truth and rebuild after editing frontend files.
 

@@ -18,7 +18,13 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
 import { InboxDoc, LiveDoc, type EntryId, type Harness } from '@earendil-works/pi-durable'
 import type { ConversationInput, ConversationSummary, GuardedMutationExpectation, PromptModelScope } from '@helmx/protocol'
-import { HelmxError, MODEL_TIER_PREFIX, PROMPT_MODEL_SCOPES, parseLeadingSkillInvocation } from '@helmx/protocol'
+import {
+  HelmxError,
+  MODEL_TIER_PREFIX,
+  PROMPT_MODEL_SCOPES,
+  formatSkillFilesIndex,
+  parseLeadingSkillInvocation,
+} from '@helmx/protocol'
 import { FileNotFoundError } from '../../services/index.js'
 import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
 import type { ConversationAttachments } from '../conversation-attachments.js'
@@ -314,7 +320,7 @@ export class ConversationSubmit {
         opts?.assertBeforeCommit?.()
         const filesSection =
           result.references !== undefined && result.references.length > 0
-            ? `\n\n<skill_files>\n${result.references.map((r) => host.redact(r)).join('\n')}\n</skill_files>`
+            ? `\n\n<skill_files>\n${host.redact(formatSkillFilesIndex(result.references))}\n</skill_files>`
             : ''
         const skillBlock = `<skill id="${skillInvoke.skillId}">\n${host.redact(result.text)}${filesSection}\n</skill>`
         modelPromptText =

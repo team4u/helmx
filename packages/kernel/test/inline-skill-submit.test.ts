@@ -272,4 +272,58 @@ describe('server-side /skill:<id> inline expansion in submitInput', { timeout: 6
     assert.equal(observedModels[2], 'faux/alt')
     assert.ok(observedPrompts[2]!.includes('<skill id="my-skill">'))
   })
+
+  it('folds helmx/plugins/<id>/ in turn-1 /skill:<id> inline <skill_files> while keeping references and workflows visible and skipping *.gz', { timeout: 60_000 }, async (t) => {
+    const { kernel, core, dataDir } = await openFixture(t)
+    const pluginRefs: Record<string, string> = {
+      'references/guide.md': '# Guide\n',
+      'workflows/audit.js': 'return "ok"\n',
+      'helmx/kit.json': '{"schemaVersion":1}\n',
+      'helmx/profiles/reviewer/profile.json': '{"name":"Reviewer"}\n',
+      'helmx/profiles/reviewer/SYSTEM.md': '# Reviewer\n',
+      'helmx/plugins/app/plugin.json': '{"id":"app"}\n',
+      'helmx/plugins/app/index.mjs': 'export default {}\n',
+      'helmx/plugins/app/src/helper.ts': 'export const h = 1\n',
+      'helmx/plugins/app/src/View.tsx': 'export const View = () => null\n',
+      'helmx/plugins/app/dist-client/manifest.json': '{}\n',
+      'helmx/plugins/app/dist-client/client.mjs': 'export {}\n',
+      'helmx/plugins/app/dist-client/client.mjs.gz': 'gzip-binary',
+    }
+    for (let i = 1; i <= 19; i += 1) {
+      pluginRefs[`helmx/plugins/app/dist-client/chunk-${String(i).padStart(2, '0')}.mjs`] = `export const c${i} = ${i}\n`
+    }
+    writeSkill(
+      dataDir,
+      'kit-app',
+      '---\nname: Kit App\ndescription: Skill with companion plugin\n---\n\n# Kit App\n',
+      pluginRefs,
+    )
+
+    const observedPrompts: string[] = []
+    core.setResponses([
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('kit synced')
+      },
+    ])
+
+    const conv = await kernel.conversations.createConversation({})
+    await kernel.conversations.submitInput(conv.id, '/skill:kit-app inspect plugin')
+    await kernel.conversations.waitForIdle(conv.id)
+
+    assert.equal(observedPrompts.length, 1)
+    const prompt = observedPrompts[0]!
+    assert.ok(prompt.includes('<skill_files>\n'))
+    assert.ok(prompt.includes('references/guide.md'))
+    assert.ok(prompt.includes('workflows/audit.js'))
+    assert.ok(prompt.includes('helmx/kit.json'))
+    assert.ok(prompt.includes('helmx/profiles/reviewer/SYSTEM.md'))
+    assert.ok(
+      prompt.includes(
+        'helmx/plugins/app/ (25 files: index.mjs, plugin.json, dist-client/... — pass path to load_skill to list)',
+      ),
+    )
+    assert.equal(prompt.includes('chunk-01.mjs'), false, 'folded plugin files must not be flat-expanded in turn 1')
+    assert.equal(prompt.includes('client.mjs.gz'), false, '*.gz files must never enter skill_files')
+  })
 })

@@ -306,6 +306,9 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     'plugins.rescan',
     'skills.save',
     'skills.delete',
+    'skills.kits_status',
+    'skills.kits_record',
+    'skills.kits_export',
     'templates.save',
     'templates.delete',
   ]) {

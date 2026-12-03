@@ -1,13 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { SkillSummary } from '@helmx/protocol/browser'
-import { Badge, Button, copyToClipboard, SelectCard, type BadgeTone } from '@helmx/ui'
+import { Badge, Button, copyToClipboard, SelectCard, Stack, type BadgeTone } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { getSkillSourceBadge } from './skill-center-model.js'
+import {
+  getSkillKitBadge,
+  getSkillSourceBadge,
+  summarizeSkillReferences,
+  type SkillKitStatusSummary,
+} from './skill-center-model.js'
 
 export interface SkillCardProps {
   skill: SkillSummary
   selected?: boolean
   onSelect: () => void
+  /** Optional companion kit sync summary resolved from GET /api/skills/kits. */
+  kitStatus?: SkillKitStatusSummary
 }
 
 /**
@@ -15,19 +22,23 @@ export interface SkillCardProps {
  * - built on SelectCard (<article> + <button aria-pressed> + sibling footer);
  * - header shows the name, effective source badge (built-in / shared /
  *   workspace / plugin) and the monospace ID;
- * - middle shows the description;
+ * - middle shows the description and optional semantic badges (companion kit
+ *   sync state & workflow script count);
  * - footer shows the one-click-copy `/skill:<id>` command button and the
- *   reference file count badge (omitted when 0);
+ *   reference document count badge (omitted when 0);
  * - follows the zero-emoji rule and Fast Refresh conventions strictly.
  */
 export function SkillCard({
   skill,
   selected = false,
   onSelect,
+  kitStatus,
 }: SkillCardProps): React.JSX.Element {
   const { t } = useWebLocale()
   const sourceBadge = getSkillSourceBadge(skill, t)
-  const refCount = skill.references?.length ?? 0
+  const refSummary = summarizeSkillReferences(skill.references)
+  const kitBadge = getSkillKitBadge(refSummary.hasKit, kitStatus, t)
+  const hasSemanticMeta = kitBadge !== null || refSummary.workflowCount > 0
   const description = skill.description || t('skills.card.noDescription')
   const slashCommand = `/skill:${skill.id}`
   const [copied, setCopied] = useState(false)
@@ -94,18 +105,47 @@ export function SkillCard({
           >
             {copied ? t('skills.card.copied') : slashCommand}
           </Button>
-          {refCount > 0 && (
+          {refSummary.referenceCount > 0 && (
             <Badge
               tone="neutral"
               icon="file-text"
               className="tabular-nums"
-              title={t('skills.card.referenceFiles', { count: refCount })}
+              title={t('skills.card.referenceFiles', { count: refSummary.referenceCount })}
             >
-              <span aria-label={t('skills.card.referenceFiles', { count: refCount })}>{refCount}</span>
+              <span aria-label={t('skills.card.referenceFiles', { count: refSummary.referenceCount })}>
+                {refSummary.referenceCount}
+              </span>
             </Badge>
           )}
         </>
       }
-    />
+    >
+      {hasSemanticMeta ? (
+        <Stack direction="horizontal" gap="xs" align="center" wrap className="skill-card-meta">
+          {kitBadge !== null && (
+            <Badge
+              tone={kitBadge.tone}
+              icon={kitBadge.icon}
+              title={kitBadge.title}
+              data-kit-status={kitStatus?.status ?? 'manifest'}
+            >
+              {kitBadge.label}
+            </Badge>
+          )}
+          {refSummary.workflowCount > 0 && (
+            <Badge
+              tone="neutral"
+              icon="workflow"
+              className="tabular-nums"
+              title={t('skills.card.workflowFiles', { count: refSummary.workflowCount })}
+            >
+              <span aria-label={t('skills.card.workflowFiles', { count: refSummary.workflowCount })}>
+                {t('skills.card.workflowBadge', { count: refSummary.workflowCount })}
+              </span>
+            </Badge>
+          )}
+        </Stack>
+      ) : null}
+    </SelectCard>
   )
 }

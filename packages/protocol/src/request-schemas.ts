@@ -20,6 +20,11 @@ import { HELMX_LOCALES } from './locale.js'
 import type { PluginConfigFieldValue } from './plugin-dto.js'
 import type { OmniboxSearchQuery } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
+import {
+  SKILL_KIT_PLUGIN_MODES,
+  type SkillKitExportInput,
+  type SkillKitRecordInput,
+} from './skill-kits.js'
 import { ENV_NAME_REGEX } from './utils.js'
 
 /** Maximum safe JS integer (`Number.MAX_SAFE_INTEGER`) shared with kernel boundary checks. */
@@ -120,6 +125,42 @@ const SkillSaveSchema = Type.Object(
         },
       ),
     ),
+  },
+  { additionalProperties: false },
+)
+
+const SkillKitRecordSchema = Type.Object(
+  {
+    nodeId: Type.Optional(NodeIdString),
+    cwd: Type.Optional(NonEmptyString),
+    remove: Type.Optional(Type.Boolean()),
+    profiles: Type.Optional(Type.Array(IdString)),
+    templates: Type.Optional(Type.Array(Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.templateId.source }))),
+    plugins: Type.Optional(Type.Array(NonEmptyString)),
+  },
+  { additionalProperties: false },
+)
+
+const SkillKitExportPluginSchema = Type.Object(
+  {
+    id: NonEmptyString,
+    mode: Type.Enum(SKILL_KIT_PLUGIN_MODES),
+    source: Type.Optional(NonWhitespaceString),
+  },
+  { additionalProperties: false },
+)
+
+const SkillKitExportSchema = Type.Object(
+  {
+    skillId: Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.skillId.source }),
+    name: Type.Optional(NonWhitespaceString),
+    description: Type.Optional(NonWhitespaceString),
+    version: Type.Optional(NonWhitespaceString),
+    profiles: Type.Optional(Type.Array(IdString)),
+    includeReferencedSkills: Type.Optional(Type.Boolean()),
+    templates: Type.Optional(Type.Array(Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.templateId.source }))),
+    plugins: Type.Optional(Type.Array(SkillKitExportPluginSchema)),
+    allowSuspectedSecrets: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 )
@@ -491,6 +532,8 @@ export const REQUEST_SCHEMAS = Object.freeze({
   profileCreate: ProfileCreateSchema,
   profileUpdate: ProfileUpdateSchema,
   skillSave: SkillSaveSchema,
+  skillKitRecord: SkillKitRecordSchema,
+  skillKitExport: SkillKitExportSchema,
   providersPut: ProvidersPutSchema,
   credentialPut: CredentialPutSchema,
   actionInvoke: ActionInvokeSchema,
@@ -539,8 +582,10 @@ const _requestSchemaParityLocks: [
   AssertExact<Static<typeof ConversationRuntimeModelSchema>, ConversationRuntimeModelRequest>,
   AssertExact<Static<typeof SkillSaveSchema>['skillMd'], SkillSaveRequest['skillMd']>,
   AssertExact<keyof Static<typeof SkillSaveSchema>, keyof SkillSaveRequest>,
+  AssertExact<Static<typeof SkillKitRecordSchema>, Omit<SkillKitRecordInput, 'id'>>,
+  AssertExact<Static<typeof SkillKitExportSchema>, SkillKitExportInput>,
 ] = [
   true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-  true, true, true, true,
+  true, true, true, true, true, true,
 ]
 void _requestSchemaParityLocks
