@@ -6,7 +6,6 @@ export {
 } from './runtime/index.js';
 export {
   createHubHandler,
-  startHub,
   errorResponse,
   jsonOk,
   makeJsonRedactor,
@@ -14,11 +13,11 @@ export {
   type HttpEventHub,
   type JsonRedactor,
   type KernelHttpTarget,
-  type StartHubOptions,
-  type HubHandle,
   type ProductRouteContext,
   type ProductRouteHandler,
+  type StaticServePort,
 } from './http/index.js';
+export { formatUrlHost, type HubListenInfo } from './runtime/index.js';
 export {
   createEnvFabric,
   createScopedExecutionEnv,

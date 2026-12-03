@@ -22,10 +22,10 @@ import {
   ConfigService,
   createHubHandler,
   sha256hex,
-  startHub,
   type PluginConfigStore,
   type PluginDocStore,
 } from '@helmx/kernel'
+import { startHub } from '@helmx/hub-http'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
 
 export {

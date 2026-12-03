@@ -225,6 +225,9 @@ importers:
       '@helmx/env-io':
         specifier: workspace:*
         version: link:../env-io
+      '@helmx/hub-http':
+        specifier: workspace:*
+        version: link:../hub-http
       '@helmx/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -263,6 +266,15 @@ importers:
         specifier: ^8.18.0
         version: 8.22.1
 
+  packages/hub-http:
+    dependencies:
+      '@helmx/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@helmx/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/kernel:
     dependencies:
       '@earendil-works/chord':
@@ -296,6 +308,9 @@ importers:
         specifier: ^8.18.0
         version: 8.22.1
     devDependencies:
+      '@helmx/hub-http':
+        specifier: workspace:*
+        version: link:../hub-http
       '@helmx/node':
         specifier: workspace:*
         version: link:../node
@@ -355,6 +370,9 @@ importers:
       '@helmx/hub':
         specifier: workspace:*
         version: link:../hub
+      '@helmx/hub-http':
+        specifier: workspace:*
+        version: link:../hub-http
       '@helmx/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -459,6 +477,9 @@ importers:
       '@happy-dom/global-registrator':
         specifier: ^21.0.4
         version: 21.0.4
+      '@helmx/hub-http':
+        specifier: workspace:*
+        version: link:../hub-http
       '@helmx/kernel':
         specifier: workspace:*
         version: link:../kernel

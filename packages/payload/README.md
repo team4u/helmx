@@ -4,7 +4,7 @@ Hub npm payload 组装器：把 Hub 组合根、kernel、官方插件、共享�
 
 ## 职责
 
-- `build.mjs` 组装 `dist/` 发布包：以 hub/kernel/plugins/plugin-build/env-io/protocol/cli 的构建产物为输入，外部依赖取仓库已安装 pnpm 精确版本锁定，六个 `@helmx` 运行时包（hub/kernel/plugins/plugin-build/env-io/protocol）**只以 npm 归档形式随包**（`file:./<pkg>.tgz`，各携自身 `dist/` 与 `package.json`；解包 staging 目录仅是打包输入，归档产出后即删）；CLI bundle 与 `web/dist` 直接位于 payload 根；
+- `build.mjs` 组装 `dist/` 发布包：以 hub/hub-http/kernel/plugins/plugin-build/env-io/protocol/cli 的构建产物为输入，外部依赖取仓库已安装 pnpm 精确版本锁定，七个 `@helmx` 运行时包（hub/hub-http/kernel/plugins/plugin-build/env-io/protocol）**只以 npm 归档形式随包**（`file:./<pkg>.tgz`，各携自身 `dist/` 与 `package.json`；解包 staging 目录仅是打包输入，归档产出后即删）；CLI bundle 与 `web/dist` 直接位于 payload 根；
 - 产出 `start.mjs`（零依赖启动入口）与 `manifest.json`（`formatVersion=1` / `name` / `version` / `builtAt` / `nodeEngines` / `entries` / `entryChecksums`）：六个运行时包条目指向消费侧 npm install 后的 `node_modules/@helmx/<pkg>/...` 布局，校验和**钉归档内打包字节**（npm 按 `file:` tarball 逐字节物化，装后 `checkLayout` 即证明安装树与发行字节一致）；`*Archive` 条目对归档字节本身做 sha256（装配稳定的运输完整性，与安装状态无关）；
 - 自动扫描依赖闭包 peer 冲突生成 npm `overrides`（`.npmrc` 无法随 tarball 分发）；
 - 归档内的 hub `package.json` **不携带 bin**（payload 内 hub 是经 `start.mjs` 启动的 `file:` 依赖，`start.mjs` 拥有环境契约；安装出的 bin 链接只会落向已废弃的旧布局）：payload 的唯一进程入口是 `start.mjs`；
@@ -31,7 +31,7 @@ dist/
                       # LICENSE + THIRD_PARTY_NOTICES.md），不含任何解包组件目录
   manifest.json       # 契约（entries 相对 payload 根、POSIX 分隔；entryChecksums 为 sha256）
   start.mjs           # 零依赖启动入口（check | start）
-  hub.tgz kernel.tgz plugins.tgz plugin-build.tgz env-io.tgz protocol.tgz
+  hub.tgz hub-http.tgz kernel.tgz plugins.tgz plugin-build.tgz env-io.tgz protocol.tgz
                       # 六个 @helmx 运行时包的 npm 归档（各携 package.json 与 dist/；
                       # 内置插件运行时资产打在 plugins.tgz 内；解包 staging 目录是临时打包
                       # 输入，归档产出后即删，payload 根不携带解包副本）

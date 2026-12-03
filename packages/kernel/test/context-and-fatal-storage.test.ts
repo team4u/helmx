@@ -18,7 +18,7 @@ import { writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import {
   KernelRuntime,
   createDiagnosticEmitter,

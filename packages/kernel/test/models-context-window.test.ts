@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import type { Model, Provider } from '@earendil-works/pi-ai'
 import type { ConversationSummary } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import { makeFauxModels, useTempDir, waitFor } from './helpers.js'
 
 /** Matches HelmxModelSourceMeta / PiMagpieModel: unknown-window marker passes through via model objects. */

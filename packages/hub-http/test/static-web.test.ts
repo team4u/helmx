@@ -1,10 +1,13 @@
 /**
- * Dedicated tests for helmx-hub production static hosting (packages/web/dist).
+ * Dedicated tests for helmx-hub production static hosting (packages/web/dist): `createStaticServe`
+ * (`@helmx/hub-http`) injected into the kernel `createHubHandler` as its `StaticServePort`, plus the
+ * `startHub({ webDistDir })` production listener wiring.
  *
  * Covers: path / and index.html, hashed /assets/* files (Content-Type and immutable cache),
  * SPA client-side routing fallback (extensionless paths return index.html), 404 for missing
  * files with extensions, '..' traversal blocking and symlink escape rejection, body stripping
- * for HEAD inside Response layer (preserving content-length), disabling via webDistDir: false,
+ * for HEAD inside Response layer (preserving content-length), pure API mode when no port is injected,
+ * explicit directory validation (missing / not a directory -> `web_dist_invalid`, never silently disabled),
  * real IO faults (EACCES/ELOOP) never disguised as 404, JSON 404 preserved for unknown /api/* routes,
  * and startHub(port: 0) production integration (explicit dir / disabled / missing dir startup error).
  *
@@ -17,10 +20,8 @@ import { gunzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createHubHandler, startHub, type HubHandlerOptions } from '../src/http/index.js'
-import { createHubHandler as createHandlerLegacy } from '../src/http/index.js'
-import type { HttpEventHub, KernelHttpTarget } from '../src/http/index.js'
-import { AuthService } from '../src/services/index.js'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget, AuthService } from '@helmx/kernel'
+import { createStaticServe, startHub } from '../src/index.js'
 import { HelmxError } from '@helmx/protocol'
 
 // ---------------------------------------------------------------------------
@@ -125,7 +126,7 @@ before(async () => {
   await writeFile(join(webDist, 'assets', 'style-D4e5F6.css'), 'body{margin:0}')
   await writeFile(join(webDist, 'favicon.ico'), Buffer.from([0, 0, 1, 0]))
   await writeFile(join(webDist, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
-  handler = createHubHandler({ kernel: makeKernel(dataDir), webDistDir: webDist })
+  handler = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(webDist) })
   // Complete setup once (AuthService state is persisted in dataDir; repeating setup returns 409)
   token = (await new AuthService(dataDir).setup('static-test-password')).token
 }, { timeout: 60_000 })
@@ -230,14 +231,14 @@ test('extensionless out-of-bounds symlink cannot fake SPA success: still 404, no
   }
 })
 
-test('root path is a file (not directory): explicitly specifying webDistDir reports web_dist_invalid', { timeout: 60_000 }, async () => {
+test('root path is a file (not directory): createStaticServe rejects and startHub({ webDistDir }) fails explicitly with web_dist_invalid', { timeout: 60_000 }, async () => {
   const filePath = join(dataDir, 'not-a-dir')
   await writeFile(filePath, 'x')
-  const handler2 = createHubHandler({ kernel: makeKernel(dataDir), webDistDir: filePath })
-  const res = await call(handler2, 'GET', '/')
-  assert.equal(res.status, 500)
-  const body = JSON.parse(res.text) as { error: { code: string } }
-  assert.equal(body.error.code, 'web_dist_invalid')
+  await assert.rejects(createStaticServe(filePath), /not a directory/)
+  await assert.rejects(
+    startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: filePath }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'web_dist_invalid' && err.status === 500,
+  )
 })
 
 test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (applies even as root)', { timeout: 60_000 }, async () => {
@@ -245,7 +246,7 @@ test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (appl
   try {
     await mkdir(join(root, 'assets'), { recursive: true })
     await writeFile(join(root, 'index.html'), 'x')
-    const handler2 = createHubHandler({ kernel: makeKernel(dataDir), webDistDir: root })
+    const handler2 = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(root) })
     // Self-referential symlink loop: realpath throws ELOOP (real IO fault, not missing), reproducible even as root/win
     await symlink(join(root, 'assets', 'loop.js'), join(root, 'assets', 'loop.js'))
     const res = await call(handler2, 'GET', '/assets/loop.js')
@@ -283,8 +284,8 @@ test('exact /api path (no trailing segment) also routes through API router', { t
 // Toggles and compatibility
 // ---------------------------------------------------------------------------
 
-test('webDistDir: false disables static hosting (non-/api returns JSON 404)', { timeout: 60_000 }, async () => {
-  const disabled = createHubHandler({ kernel: makeKernel(dataDir), webDistDir: false })
+test('no staticServe port injected (pure API mode): non-/api returns JSON 404', { timeout: 60_000 }, async () => {
+  const disabled = createHubHandler({ kernel: makeKernel(dataDir) })
   const res = await call(disabled, 'GET', '/')
   assert.equal(res.status, 404)
   assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
@@ -292,21 +293,15 @@ test('webDistDir: false disables static hosting (non-/api returns JSON 404)', { 
   assert.equal(asset.status, 404)
 })
 
-test('webDistDir pointing to missing directory: explicit diagnostic web_dist_invalid (never silently disabled)', { timeout: 60_000 }, async () => {
-  const handler2 = createHubHandler({
-    kernel: makeKernel(dataDir),
-    webDistDir: join(dataDir, 'no-such-dist'),
-  })
-  const res = await call(handler2, 'GET', '/')
-  assert.equal(res.status, 500)
-  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-  const body = JSON.parse(res.text) as { error: { code: string; message: string } }
-  assert.equal(body.error.code, 'web_dist_invalid')
-  assert.ok(body.error.message.includes('no-such-dist'), 'diagnostic should contain concrete directory path')
+test('missing directory is an explicit ENOENT from createStaticServe (missing stays distinguishable from unreadable)', { timeout: 60_000 }, async () => {
+  await assert.rejects(
+    createStaticServe(join(dataDir, 'no-such-dist')),
+    (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT',
+  )
 })
 
 test('single-arg invocation (kernel): disables static hosting by default (pure API, no default directory probing)', { timeout: 60_000 }, async () => {
-  const legacy = createHandlerLegacy(makeKernel(dataDir))
+  const legacy = createHubHandler(makeKernel(dataDir))
   // Kernel performs no default directory probing (web dir is a hub product policy): regardless of any sibling web dist,
   // non-/api always returns JSON 404; embedded Kernel HTTP defaults never vary by environment.
   const res = await call(legacy, 'GET', '/not-a-real-dist-check')
@@ -359,10 +354,15 @@ test('startHub(port:0) with webDistDir: false: static hosting disabled, non-/api
   }
 })
 
-test('startHub(port:0) with explicit nonexistent directory: startup fails explicitly (never silently disabled)', { timeout: 60_000 }, async () => {
+test('startHub(port:0) with explicit nonexistent directory: startup fails explicitly with a diagnostic naming the directory (never silently disabled)', { timeout: 60_000 }, async () => {
   await assert.rejects(
     startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: join(dataDir, 'no-such-dist') }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'web_dist_invalid',
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'web_dist_invalid' &&
+      err.status === 500 &&
+      err.message.includes('no-such-dist') &&
+      JSON.stringify(err.details ?? {}).includes('no-such-dist'),
   )
 })
 

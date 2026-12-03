@@ -1,8 +1,10 @@
 /**
- * Hub HTTP/SSE transport layer.
+ * Hub HTTP/SSE handler layer (Web Standard `Request` -> `Response`).
  *
- * - createHubHandler(kernel): Web Standard handler (testable independently of node:http).
- * - startHub(options): node:http listener (defaults to 3202 / 127.0.0.1; tests should pass port: 0).
+ * - createHubHandler(kernel | options): authentication gate + CORS + core/plugin/product routing;
+ *   static assets are served through an injected `StaticServePort` (built by the composition root).
+ *
+ * The node:http listener / Web Request-Response adapter and static asset serving live in `@helmx/hub-http`.
  */
 export {
   createHubHandler,
@@ -10,14 +12,8 @@ export {
   type KernelHttpTarget,
   type ProductRouteContext,
   type ProductRouteHandler,
+  type StaticServePort,
 } from './hub.js'
-export {
-  startHub,
-  writeWebResponse,
-  type StartHubOptions,
-  type HubHandle,
-  type NodeServerKernelTarget,
-} from './node-server.js'
 export type { CoreRoutesTarget, HttpEventHub } from './routes.js'
 export type { AuthRoutesTarget } from './auth-routes.js'
 export type { AssetRoutesTarget, ConversationArtifactUploadTarget } from './asset-routes.js'
@@ -29,7 +25,6 @@ export type { PluginRoutesTarget, PluginRoutesHost, PluginRoutesStash } from './
 export type { ProfileRoutesTarget } from './profile-routes.js'
 export type { SessionDocRoutesTarget } from './session-doc-routes.js'
 export type { ConversationFileContent } from '../runtime/conversation-service.js'
-export { createStaticServe, StaticServe } from './static.js'
 export {
   DEFAULT_MAX_BODY_BYTES,
   jsonOk,

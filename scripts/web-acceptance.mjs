@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHelmx } from '../packages/hub/dist/app.js'
-import { startHub } from '../packages/kernel/dist/http/index.js'
+import { startHub } from '../packages/hub-http/dist/index.js'
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url))
 const sdkRoot = new URL('../packages/kernel/node_modules/@earendil-works/pi-ai/dist/', import.meta.url)

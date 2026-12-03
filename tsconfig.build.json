@@ -6,6 +6,7 @@
     { "path": "./packages/node" },
     { "path": "./packages/plugin-build" },
     { "path": "./packages/kernel" },
+    { "path": "./packages/hub-http" },
     { "path": "./packages/plugins" },
     { "path": "./packages/hub" },
     { "path": "./packages/cli" }

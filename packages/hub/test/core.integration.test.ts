@@ -12,7 +12,7 @@ import {
   fauxToolCall,
   type FauxResponseStep,
 } from '@earendil-works/pi-ai/providers/faux'
-import { startHub } from '@helmx/kernel'
+import { startHub } from '@helmx/hub-http'
 import { HelmxError, redactJsonValue, type PluginDefinition } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'

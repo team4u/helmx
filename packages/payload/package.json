@@ -12,6 +12,7 @@
     "@earendil-works/pi-durable": "1.8.0",
     "@helmx/cli": "workspace:*",
     "@helmx/hub": "workspace:*",
+    "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/node": "workspace:*",
     "@helmx/plugins": "workspace:*",

@@ -36,7 +36,7 @@ import {
   RemoteExecutionEnv,
 } from '../src/env/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
-import { startHub } from '../src/http/index.js'
+import { startHub } from '@helmx/hub-http'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import {
   createNodeDaemon,

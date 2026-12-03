@@ -26,15 +26,15 @@ const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 const require = createRequire(import.meta.url);
 const defaultTscBin = require.resolve('typescript/bin/tsc');
 
-const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'plugins', 'hub', 'cli'];
-const TYPECHECK_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'plugins', 'hub'];
+const ALL_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'hub-http', 'plugins', 'hub', 'cli'];
+const TYPECHECK_BACKEND_PACKAGES = ['protocol', 'env-io', 'node', 'plugin-build', 'kernel', 'hub-http', 'plugins', 'hub'];
 const UNIT_DEPS_PACKAGES = ['protocol', 'env-io', 'plugin-build', 'kernel'];
 const BUILD_MODES = new Set(['full', 'skip-payload', 'for-typecheck', 'unit-deps']);
 
 export function buildUsageText() {
   return `Usage: node scripts/build.mjs [--skip-payload | --for-typecheck | --unit-deps] [--force|-f] [--quiet|-q]
   --skip-payload   Build all runtime packages, web, plugin clients, and CLI SDK types (skip payload packaging)
-  --for-typecheck  Build 7 backend runtime packages (hub + node closures, excluding cli) and plugin clients
+  --for-typecheck  Build 8 backend runtime packages (hub + node closures, excluding cli) and plugin clients
   --unit-deps      Build unit-tier dependency closure (protocol, env-io, plugin-build, kernel)
   --force, -f      Force full wipe and rebuild (equivalent to HELMX_CLEAN_DIST=1)
   --quiet, -q      Suppress non-error build summary output`;

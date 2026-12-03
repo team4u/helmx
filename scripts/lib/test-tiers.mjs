@@ -20,6 +20,7 @@ export const SUITES = Object.freeze({
   integration: Object.freeze([
     'plugin-build',
     'kernel',
+    'hub-http',
     'plugins',
     'hub',
     'node',

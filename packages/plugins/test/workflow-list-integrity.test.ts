@@ -32,12 +32,12 @@ import {
   AuthService,
   createHubHandler,
   PluginHost,
-  startHub,
   type HttpEventHub,
   type KernelHttpTarget,
   type PluginHostBackend,
   type PluginSessionDocStore,
 } from '@helmx/kernel'
+import { startHub } from '@helmx/hub-http'
 import { createHelmx } from '../../hub/src/app.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
