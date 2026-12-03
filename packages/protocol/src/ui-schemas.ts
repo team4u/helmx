@@ -10,6 +10,7 @@
  * do not pull in server-side TypeBox schema builders or registration validators.
  */
 import { Type, type Static, type TObject } from 'typebox'
+import { OMNIBOX_SURFACE_KINDS } from './search.js'
 import {
   COMPOSER_COMPLETER_DOC_KINDS,
   COMPOSER_COMPLETER_TRIGGERS,
@@ -65,6 +66,14 @@ const SearchKeywordSchema = Type.String({
   pattern: UI_SPEC_PATTERNS.searchKeyword.source,
 })
 const KeywordsSchema = Type.Array(SearchKeywordSchema)
+const OmniboxSurfaceKindSchema = Type.Enum(OMNIBOX_SURFACE_KINDS)
+const CommandSurfacesSchema = Type.Array(OmniboxSurfaceKindSchema, { minItems: 1 })
+const CommandScreenIdSchema = Type.String({
+  minLength: 1,
+  maxLength: 256,
+  pattern: UI_SPEC_PATTERNS.searchKeyword.source,
+})
+const CommandScreenIdsSchema = Type.Array(CommandScreenIdSchema, { minItems: 1 })
 const MarkdownLanguageSchema = Type.String({ pattern: UI_SPEC_PATTERNS.markdownLanguage.source })
 const CompleterDocNameSchema = Type.String({ pattern: UI_SPEC_PATTERNS.completerDocName.source })
 const CompleterItemsFieldSchema = Type.String({ pattern: UI_SPEC_PATTERNS.completerItemsField.source })
@@ -76,6 +85,8 @@ const CommandPaletteSpecSchema = Type.Object({
   shortcut: Type.Optional(CommandShortcutSchema),
   target: Type.Optional(CommandTargetSchema),
   keywords: Type.Optional(KeywordsSchema),
+  surfaces: Type.Optional(CommandSurfacesSchema),
+  screenIds: Type.Optional(CommandScreenIdsSchema),
 })
 
 const ScreenSpecSchema = Type.Object({
@@ -191,7 +202,10 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
 type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
 
 const _uiSchemaParityLocks: [
-  AssertExact<Static<typeof CommandPaletteSpecSchema>, Pick<CommandSpec, 'slash' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords'>>,
+  AssertExact<
+    Static<typeof CommandPaletteSpecSchema>,
+    Pick<CommandSpec, 'slash' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>
+  >,
   AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords'>>,
   AssertExact<Static<typeof SettingsPanelSpecSchema>, Pick<SettingsPanelSpec, 'keywords'>>,
   AssertExact<Static<typeof PluginSlotTargetSchema>, Pick<PluginSlotContributionSpec, 'target'>>,
