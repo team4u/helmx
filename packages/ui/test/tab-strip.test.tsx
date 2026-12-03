@@ -331,8 +331,16 @@ test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, cli
     { key: 'dirty-1', label: 'Editing Note', dirty: true, statusTone: 'warn' },
   ]
 
-  const origScrollIntoView = Element.prototype.scrollIntoView
-  Element.prototype.scrollIntoView = function (this: Element) {
+  const divProto = Object.getPrototypeOf(host) as { scrollIntoView?: unknown }
+  const htmlProto = Object.getPrototypeOf(divProto) as { scrollIntoView?: unknown }
+  const elemProto = Object.getPrototypeOf(htmlProto) as { scrollIntoView?: unknown }
+  const hadDivScroll = Object.hasOwn(divProto, 'scrollIntoView')
+  const origDivScroll = divProto.scrollIntoView
+  const hadHtmlScroll = Object.hasOwn(htmlProto, 'scrollIntoView')
+  const origHtmlScroll = htmlProto.scrollIntoView
+  const hadElemScroll = Object.hasOwn(elemProto, 'scrollIntoView')
+  const origElemScroll = elemProto.scrollIntoView
+  divProto.scrollIntoView = function (this: Element) {
     const k = this.getAttribute('data-tab-key')
     if (k) scrolledKeys.push(k)
   }
@@ -462,7 +470,9 @@ test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, cli
     })
     assert.deepEqual(scrolledKeys, ['dirty-1'])
 
-    ;(Element.prototype as { scrollIntoView?: unknown }).scrollIntoView = undefined
+    divProto.scrollIntoView = undefined
+    htmlProto.scrollIntoView = undefined
+    elemProto.scrollIntoView = undefined
     await act(async () => {
       root.render(
         e(TabStrip, {
@@ -477,7 +487,12 @@ test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, cli
     })
     assert.deepEqual(scrolledKeys, ['dirty-1'])
   } finally {
-    Element.prototype.scrollIntoView = origScrollIntoView
+    if (hadDivScroll) divProto.scrollIntoView = origDivScroll
+    else delete divProto.scrollIntoView
+    if (hadHtmlScroll) htmlProto.scrollIntoView = origHtmlScroll
+    else delete htmlProto.scrollIntoView
+    if (hadElemScroll) elemProto.scrollIntoView = origElemScroll
+    else delete elemProto.scrollIntoView
     act(() => root.unmount())
     host.remove()
   }
