@@ -200,12 +200,41 @@
   overflow: hidden;
 }
 
+/* 跳转链接：仅键盘聚焦时露出（首个 Tab 停靠点），让纯键盘用户绕过整条侧栏。 */
+.helmx-skip-link {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1000;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-size: var(--control-font-sm);
+  box-shadow: var(--shadow-md);
+  text-decoration: none;
+  transform: translateY(-200%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.helmx-skip-link:focus-visible {
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .helmx-main-stage {
   flex: 1 1 0%;
   min-width: 0;
   height: 100%;
   display: flex;
   overflow: hidden;
+}
+
+.helmx-main-stage:focus {
+  outline: none;
 }
 
 .helmx-primary-pane {

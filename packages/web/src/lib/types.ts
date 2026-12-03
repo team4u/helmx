@@ -599,6 +599,8 @@ export interface HelmxStoreValue {
     target: string | ResolvedTarget,
     opts?: { split?: boolean; highlightEntryId?: string; history?: 'push' | 'replace' },
   ): void
+  /** Publishes the sidebar working-set display order (root conversation ids) consumed by Alt+ArrowUp / ArrowDown. */
+  setSidebarWorkingSet(ids: readonly number[]): void
   /** Updates the currently focused panel; switching to 'split' is ignored while the right stage is closed. */
   setFocusedPanel(panel: FocusedPanel): void
   /** Sets the desktop sidebar collapsed state and persists it. */

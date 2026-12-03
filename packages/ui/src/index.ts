@@ -164,6 +164,12 @@ export type {
   UseListKeyboardNavOptions,
   UseListKeyboardNavResult,
 } from './primitives/use-list-keyboard-nav.js'
+export { useArrowItemNavigation } from './primitives/use-arrow-item-navigation.js'
+export type {
+  ArrowItemNavigationOrientation,
+  UseArrowItemNavigationOptions,
+  UseArrowItemNavigationResult,
+} from './primitives/use-arrow-item-navigation.js'
 export {
   Tooltip,
   TooltipProvider,

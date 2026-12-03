@@ -26,11 +26,14 @@ export function HoverIconButton({
   icon,
   onClick,
   className,
+  tabIndex,
 }: {
   title: string
   icon: string
   onClick: (e: React.MouseEvent) => void
   className?: string
+  /** Roving-list owners take the button out of the Tab order (`-1`); it is reached with ArrowRight. */
+  tabIndex?: number
 }) {
   return (
     <Tooltip content={title} side="top">
@@ -38,6 +41,7 @@ export function HoverIconButton({
         variant="ghost"
         size="xs"
         className={className}
+        tabIndex={tabIndex}
         icon={<HelmxIcon name={icon} size={13} />}
         aria-label={title}
         onClick={onClick}

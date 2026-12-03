@@ -17,6 +17,7 @@ import {
   HelmxIcon,
   IconButton,
   Tooltip,
+  useArrowItemNavigation,
 } from '@helmx/ui'
 import {
   useAuthConnection,
@@ -53,6 +54,7 @@ import {
   type SidebarViewItem,
 } from './sidebar-model.js'
 import { SidebarConversationList } from './SidebarConversationList.js'
+import { SIDEBAR_NAV_GROUP_ROVING_SELECTOR, handleSidebarNavKeys } from './sidebar-keyboard.js'
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
 import { useGlobalAttention } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
@@ -65,6 +67,8 @@ import {
 /** 独立「视图」分组：screen: 导航项 + 无导航 target 的自定义客户端侧栏组件。 */
 function ViewNavGroup({ store }: { store: SidebarStoreView }) {
   const { locale, t } = useWebLocale()
+  // Roving Tab stop + ArrowUp / ArrowDown across view rows; ArrowRight reaches the split toggle.
+  const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
   const viewItems = useMemo(
     () => extractSidebarViews(store.groupedUi.sidebarItems, store.conversations, locale),
     [store.groupedUi.sidebarItems, store.conversations, locale],
@@ -76,7 +80,15 @@ function ViewNavGroup({ store }: { store: SidebarStoreView }) {
   if (viewItems.length === 0 && clientItems.length === 0) return null
 
   return (
-    <div className="sidebar-group">
+    <div
+      ref={navKeys.containerRef}
+      className="sidebar-group"
+      onFocusCapture={navKeys.onFocusCapture}
+      onKeyDown={(event) => {
+        handleSidebarNavKeys(event)
+        navKeys.onKeyDown(event)
+      }}
+    >
       <div className="sidebar-group-header">{t('shell.sidebar.viewsHeader')}</div>
       {clientItems.map((item) => (
         <div key={`client:${item.pluginId}/${item.spec.id}`} className="sidebar-client-item">
@@ -123,6 +135,7 @@ function ViewNavGroup({ store }: { store: SidebarStoreView }) {
               <span className="sidebar-split-action">
                 <HoverIconButton
                   className="split-toggle-btn sidebar-split-btn"
+                  tabIndex={-1}
                   title={t('shell.sidebar.openInRightSplit')}
                   icon="columns"
                   onClick={(e) => {
@@ -356,8 +369,15 @@ function ActivityRail({
 /** 设置空间导航：系统中心纵向列表，行结构与对话/视图空间一级导航项同构。 */
 function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNavigate?: () => void }) {
   const { t } = useWebLocale()
+  // Roving Tab stop + ArrowUp / ArrowDown across the five system centers.
+  const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
   return (
-    <div className="sidebar-group settings-nav">
+    <div
+      ref={navKeys.containerRef}
+      className="sidebar-group settings-nav"
+      onFocusCapture={navKeys.onFocusCapture}
+      onKeyDown={navKeys.onKeyDown}
+    >
       {CENTER_TARGETS.map((key) => {
         const presence = resolveSidebarTargetPresence(store, (target) => target.kind === key)
         return (

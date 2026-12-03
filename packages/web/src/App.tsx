@@ -447,6 +447,7 @@ function HelmxShellInner({
     setShellEl(node)
   }, [])
   const panesRef = useRef<HTMLDivElement | null>(null)
+  const mainStageRef = useRef<HTMLElement | null>(null)
   const mobileNavToggleRef = useRef<HTMLButtonElement | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
   const isMobileDrawerOpenRef = useRef(false)
@@ -701,6 +702,17 @@ function HelmxShellInner({
           onToggle={toggleMobileSidebar}
         />
         <MobileQuickNavSlot onVisibilityChange={setMobileQuickEntryVisible} />
+        {/* First Tab stop: jump straight to the main stage instead of walking the sidebar rail. */}
+        <a
+          className="helmx-skip-link"
+          href="#helmx-main"
+          onClick={(event) => {
+            event.preventDefault()
+            mainStageRef.current?.focus({ preventScroll: true })
+          }}
+        >
+          {t('shell.nav.skipToMain')}
+        </a>
         <Sidebar
           id={MOBILE_SIDEBAR_ID}
           drawerMode={isDrawerViewport}
@@ -714,6 +726,9 @@ function HelmxShellInner({
         />
 
         <main
+          ref={mainStageRef}
+          id="helmx-main"
+          tabIndex={-1}
           className="helmx-main-stage"
           aria-hidden={isMobileDrawerOpen || undefined}
           inert={isMobileDrawerOpen || undefined}

@@ -2,6 +2,7 @@ import React from 'react'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { OverlayLayerContext, useOverlayLayer } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
+import { useDialogFocusReturn } from './dialog-focus-return.js'
 
 const DialogInlineContext = React.createContext<boolean>(false)
 
@@ -115,6 +116,7 @@ export const DialogContent = React.forwardRef<
   style,
   tabIndex,
   onOpenAutoFocus,
+  onCloseAutoFocus,
   onPointerDownOutside,
   onInteractOutside,
   ...props
@@ -122,6 +124,12 @@ export const DialogContent = React.forwardRef<
   const layer = React.useContext(OverlayLayerContext)
   const pluginScopeId = useUiScopeId()
   const contentRef = React.useRef<React.ComponentRef<typeof RadixDialog.Content> | null>(null)
+  const focusReturn = useDialogFocusReturn({
+    onOpenAutoFocus,
+    onCloseAutoFocus,
+    focusContainerOnOpen: true,
+    contentRef,
+  })
   const assignContentRef = React.useCallback(
     (node: React.ComponentRef<typeof RadixDialog.Content> | null) => {
       contentRef.current = node
@@ -143,14 +151,8 @@ export const DialogContent = React.forwardRef<
       data-plugin-id={pluginScopeId}
       className={className ?? 'helmx-modal'}
       style={layeredStyle}
-      onOpenAutoFocus={(event) => {
-        if (onOpenAutoFocus !== undefined) {
-          onOpenAutoFocus(event)
-          return
-        }
-        event.preventDefault()
-        contentRef.current?.focus({ preventScroll: true })
-      }}
+      onOpenAutoFocus={focusReturn.onOpenAutoFocus}
+      onCloseAutoFocus={focusReturn.onCloseAutoFocus}
       onPointerDownOutside={(event) => {
         if (isInsideToastOverlay(event.target) || isInsideToastOverlay(event.detail.originalEvent.target)) {
           event.preventDefault()

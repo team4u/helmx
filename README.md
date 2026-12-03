@@ -30,6 +30,7 @@ Open <http://127.0.0.1:3202>, set your master password, add provider keys in **M
 | --- | --- |
 | `⌘K` / `Ctrl+K` (`helmx omnibox search`) | Global search across messages, pages, commands, and plugin resources |
 | `⌘⇧O` / `Ctrl+Shift+O` | Start new topic (press again on standby to switch profile) |
+| `Alt+↑` / `Alt+↓` | Jump to the previous / next conversation with focus back in the composer |
 | `Ctrl+.` / `/plan` | Enter read-only Plan mode |
 | `Ctrl+L` / `⌘J` (`Ctrl+J`) | Switch model or toggle right Workbench |
 | `↑` (empty draft) / `Esc × 2` | Recall queued message or edit history / Abort running turn |

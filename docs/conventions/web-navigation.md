@@ -109,4 +109,12 @@ flowchart LR
 `use-global-shortcuts.ts` 与 `shortcuts-model.ts` 集中维护宿主快捷键（含 `Mod+B` 折叠桌面端侧栏、`Mod+Shift+O` 新建话题以及命令面板/快捷键总览等），并与协议保留集合 `RESERVED_PLUGIN_COMMAND_SHORTCUTS` 严格对齐：
 
 - 在输入框组合输入法（IME `isComposing`）阶段自动抑制快捷键触发；
-- 系统保留按键由内核在插件注册阶段提前拒绝冲突，确保跨浏览器与跨插件场景下全局导航和弦的响应永远确定可靠。
+- 系统保留按键由内核在插件注册阶段提前拒绝冲突，确保跨浏览器与跨插件场景下全局导航和弦的响应永远确定可靠；
+- `Alt+↑` / `Alt+↓` 按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析，不回绕），导航后把焦点交回目标会话输入框。
+
+### 6.1 全键盘操作契约
+
+- **列表与网格漫游**：`@helmx/ui` `useArrowItemNavigation({ itemSelector, orientation: 'vertical' | 'grid', roving })` 用方向键在真实可聚焦项间移动焦点；`roving: true` 时容器只保留一个 Tab 停靠点（WAI-ARIA composite：初值取 `aria-current="page"` 项，之后跟随焦点）。侧栏三个空间（会话工作集 / 视图 / 设置）均启用 roving，行尾 `...` 与分屏按钮 `tabIndex=-1`、由 `→` 到达、`←` 返回；`CardGrid` 内建 `SelectCard` 触发器的四向漫游但不改 Tab 顺序；会话总览卡片网格同样四向漫游。带修饰键的事件（含 `Alt+↑/↓`）一律不拦截。
+- **弹层焦点归还**：Radix ≥ 1.3 的模态关闭只回焦 `DialogTrigger`，而 Helmx 抽屉/弹窗均为 URL 驱动无 trigger；`DialogContent` / `ModalDialog` 统一经 `useDialogFocusReturn` 记录打开前的焦点元素并在关闭时归还（消费方 `onCloseAutoFocus` 调 `preventDefault` 可接管）。
+- **抽屉首焦点**：`DetailDrawer initialFocus="first-field"` 让新建/编辑表单抽屉直接聚焦首个表单控件（角色、新建节点），只读详情保持聚焦容器以播报标题。
+- **跳转链接与时间线**：`App` 首个 Tab 停靠点是「跳到主内容」（聚焦 `<main tabIndex=-1>`）；`.timeline-scroll` 为 `role="region"` 的 Tab 停靠点，聚焦后 PageUp / PageDown 可翻页阅读。

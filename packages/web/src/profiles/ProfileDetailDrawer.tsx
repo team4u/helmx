@@ -123,6 +123,7 @@ export function ProfileDetailDrawer({
       metaClassName="text-subtle break-word"
       aria-label={titleText}
       closeLabel={t('common.close')}
+      initialFocus={isSystem ? 'container' : 'first-field'}
       footer={
         <ProfileDrawerFooter
           canDelete={canDelete}

@@ -20,6 +20,7 @@ export const shellMessages = {
   },
   'shell.nav.toggleNav': { en: 'Toggle navigation bar', 'zh-CN': '切换导航栏' },
   'shell.nav.closeNav': { en: 'Close navigation bar', 'zh-CN': '关闭导航栏' },
+  'shell.nav.skipToMain': { en: 'Skip to main content', 'zh-CN': '跳到主内容' },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',

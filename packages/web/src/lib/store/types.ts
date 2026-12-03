@@ -152,6 +152,7 @@ export type HelmxStoreActions = Pick<
   | 'getPluginSessionDoc'
   | 'retrySessionDoc'
   | 'openTarget'
+  | 'setSidebarWorkingSet'
   | 'setFocusedPanel'
   | 'setSidebarCollapsed'
   | 'toggleSidebarCollapsed'
