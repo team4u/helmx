@@ -22,8 +22,8 @@ export const SKILL_KIT_DIR_PREFIX = 'helmx/' as const
 /** Hard UTF-8 total payload cap for a single `skills.kits_export` response (4 MiB). */
 export const SKILL_KIT_EXPORT_MAX_BYTES = 4 * 1024 * 1024
 
-/** Allowed external plugin identifier pattern (must additionally exclude reserved `builtin:` / `core:` namespaces). */
-export const SKILL_KIT_PLUGIN_ID_PATTERN = /^[A-Za-z0-9:_-]+$/
+/** Allowed external plugin identifier pattern (aligned with `PluginPackageManager` / standalone-bundle: alphanumeric start, `[A-Za-z0-9_-]`, max 128 chars, no `:` colons; also excludes reserved `builtin:` / `core:` namespaces). */
+export const SKILL_KIT_PLUGIN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 
 /** Supported plugin export modes for `skills.kits_export`. */
 export const SKILL_KIT_PLUGIN_MODES = ['bundle', 'source', 'reference'] as const

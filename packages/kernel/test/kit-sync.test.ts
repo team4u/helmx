@@ -205,11 +205,23 @@ describe('KitSyncService manifest boundaries, symlink escape defense, and isolat
       }),
     })
 
-    // 7. Reserved plugin namespace & local path in remote source
+    // 7. Reserved plugin namespace, colon/hyphen-prefixed invalid external plugin IDs, & local path in remote source
     await writeSkillBundle(extRoot, 'kit-bad-plugin-ns', {
       'helmx/kit.json': JSON.stringify({
         schemaVersion: 1,
         plugins: [{ id: 'builtin:memory', source: 'npm:spoof' }],
+      }),
+    })
+    await writeSkillBundle(extRoot, 'kit-bad-plugin-colon', {
+      'helmx/kit.json': JSON.stringify({
+        schemaVersion: 1,
+        plugins: [{ id: 'vendor:plug', source: 'npm:vendor-plug' }],
+      }),
+    })
+    await writeSkillBundle(extRoot, 'kit-bad-plugin-dash', {
+      'helmx/kit.json': JSON.stringify({
+        schemaVersion: 1,
+        plugins: [{ id: '-bad-plug', source: 'npm:bad-plug' }],
       }),
     })
     await writeSkillBundle(extRoot, 'kit-bad-plugin-source', {
@@ -273,6 +285,8 @@ describe('KitSyncService manifest boundaries, symlink escape defense, and isolat
     assert.equal(byId.get('kit-bad-outside-helmx')?.errorCode, 'kit_manifest_invalid')
     assert.equal(byId.get('kit-assistant-target')?.errorCode, 'kit_manifest_invalid')
     assert.equal(byId.get('kit-bad-plugin-ns')?.errorCode, 'kit_manifest_invalid')
+    assert.equal(byId.get('kit-bad-plugin-colon')?.errorCode, 'kit_manifest_invalid')
+    assert.equal(byId.get('kit-bad-plugin-dash')?.errorCode, 'kit_manifest_invalid')
     assert.equal(byId.get('kit-bad-plugin-source')?.errorCode, 'kit_manifest_invalid')
     for (const field of ['nodeId', 'cwd', 'managedByPlugin', 'system']) {
       assert.equal(byId.get(`kit-forbidden-${field}`)?.status, 'invalid_manifest')
@@ -1017,6 +1031,43 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
       422,
     )
     assert.equal(err1Bypass.message.includes(liveSecret), false)
+
+    // Tier 1 filename match: registered secret embedded in an exported file path must be redacted in error & details
+    await skills.saveCustomSkill('filename-leak-skill', {
+      skillMd: '---\nname: filename-leak-skill\ndescription: test\n---\n# Body\n',
+      references: { [`references/${liveSecret}.md`]: 'innocent content\n' },
+    })
+    await profiles.save({
+      id: 'refs-filename-leak',
+      name: 'Refs Leak',
+      skills: ['filename-leak-skill'],
+      system: '# Clean prompt\n',
+    })
+    const errPathLeak = await assertHelmxError(
+      () =>
+        kitSync.exportKit({
+          skillId: 'path-leak-kit',
+          profiles: ['refs-filename-leak'],
+          includeReferencedSkills: true,
+        }),
+      'kit_export_secret_detected',
+      422,
+    )
+    assert.equal(errPathLeak.message.includes(liveSecret), false, 'error message must redact secret in file path')
+    assert.equal(JSON.stringify(errPathLeak.details).includes(liveSecret), false, 'error details must redact secret in file path')
+    assert.ok(errPathLeak.message.includes('[REDACTED].md'))
+
+    // Export rejects colon/leading-hyphen external plugin IDs cleanly
+    await assertHelmxError(
+      () => kitSync.exportKit({ skillId: 'bad-plug-id', plugins: [{ id: 'vendor:plug', mode: 'source' }] }),
+      'validation_error',
+      400,
+    )
+    await assertHelmxError(
+      () => kitSync.exportKit({ skillId: 'bad-plug-id', plugins: [{ id: '-bad', mode: 'source' }] }),
+      'validation_error',
+      400,
+    )
 
     // Tier 2: heuristic sk-xxx -> 422 kit_export_secret_suspected by default, allowed with allowSuspectedSecrets: true
     const err2 = await assertHelmxError(

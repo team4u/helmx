@@ -739,6 +739,7 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
     'source',
     'reference',
     'helmx skills export-kit',
+    'helmx plugins update <id> --source <sourceOrResolvedPath>',
   ]) {
     assert.ok(
       SKILL_KITS_SKILL_MD.includes(marker),

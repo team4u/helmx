@@ -2304,7 +2304,7 @@ export class KitSyncService {
     const secretHitPaths: string[] = []
     for (const key of sortedKeys) {
       if (this.deps.stash.containsSecret(key) || this.deps.stash.containsSecret(sortedFiles[key]!)) {
-        secretHitPaths.push(key)
+        secretHitPaths.push(this.deps.stash.redact(key))
       }
     }
     if (secretHitPaths.length > 0) {
@@ -2317,7 +2317,10 @@ export class KitSyncService {
     }
 
     // ---- Tier 2 Secret Gate: heuristic high-risk patterns (bypassable only with allowSuspectedSecrets: true) ----
-    const suspected = scanSuspectedSecrets(sortedFiles)
+    const suspected = scanSuspectedSecrets(sortedFiles).map((finding) => ({
+      ...finding,
+      path: this.deps.stash.redact(finding.path),
+    }))
     if (suspected.length > 0) {
       if (input.allowSuspectedSecrets !== true) {
         const locations = suspected.map((f) => `${f.path}:${f.line} (${f.kind})`).join(', ')
