@@ -126,6 +126,19 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'buildNodeConnectGuide',
     'HELMX_SEARCH_CAPABILITY_ID',
     'PLUGIN_SEARCH_ITEM_KINDS',
+    'SKILL_KIT_SCHEMA_VERSION',
+    'SKILL_KIT_MANIFEST_PATH',
+    'SKILL_KIT_DIR_PREFIX',
+    'SKILL_KIT_EXPORT_MAX_BYTES',
+    'SKILL_KIT_PLUGIN_MODES',
+    'SKILL_KIT_STATUSES',
+    'SKILL_KIT_ASSET_STATUSES',
+    'SKILL_KIT_PLUGIN_STATUSES',
+    'SKILL_KIT_FORBIDDEN_PROFILE_FIELDS',
+    'isValidExternalPluginId',
+    'assertSafeKitRelativePath',
+    'assertRemotePluginSource',
+    'isValidRemotePluginSource',
   ] as const
 
   /** Server-only contract validators and TypeBox UI/request schemas that must NOT bloat `@helmx/protocol/browser`. */
@@ -398,7 +411,7 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
   } = rootExports
 
   assert.equal(PLUGIN_CORE_OPERATIONS.length, 14)
-  assert.equal(SKILL_CORE_OPERATIONS.length, 5)
+  assert.equal(SKILL_CORE_OPERATIONS.length, 8)
   assert.ok(CORE_OPERATIONS.length >= PLUGIN_CORE_OPERATIONS.length + SKILL_CORE_OPERATIONS.length)
 
   const seenKeys = new Set<string>()
@@ -441,7 +454,7 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
     assert.ok(op && op.action !== false, `missing skill read operation: ${key}`)
     assert.deepEqual(op.action.scope, { conversationIds: [] })
   }
-  for (const key of ['skills.save', 'skills.delete'] as const) {
+  for (const key of ['skills.save', 'skills.delete', 'skills.kits_status', 'skills.kits_record', 'skills.kits_export'] as const) {
     const op = skillOps.find((item) => item.key === key)
     assert.ok(op && op.action !== false, `missing skill governance operation: ${key}`)
     assert.deepEqual(op.action.scope, { topLevelOnly: true, ownedBy: 'human' })

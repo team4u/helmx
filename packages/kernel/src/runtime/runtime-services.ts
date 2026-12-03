@@ -38,12 +38,14 @@ import {
   ConfigService,
   CredentialService,
   defaultExternalSkillRoots,
+  KitSyncService,
   ProfileService,
   ProviderService,
   SecretStash,
   SkillService,
   TemplateService,
 } from '../services/index.js'
+import { findSourceDirByPluginId } from '../plugins/index.js'
 import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '../env/index.js'
 import { AskService } from './asks.js'
 import { ConversationTracker } from './conversations.js'
@@ -99,6 +101,7 @@ export interface AssembledRuntimeServices {
   templatesSvc: TemplateService
   skillsSvc: SkillService
   scopedSkillsSvc: ScopedSkillService
+  kitSyncSvc: KitSyncService
   configSvc: ConfigService
   credentialsSvc: CredentialService
   providersSvc: ProviderService
@@ -137,8 +140,9 @@ export function assembleRuntimeServices(
 ): AssembledRuntimeServices {
   // ---- Phase 1: leaf services (no dependency on the cyclic core) ----
   // Scan machine-level shared skill roots alongside workspace skills; pass an empty array to isolate fully in tests.
+  const externalSkillRoots = init.externalSkillRoots ?? defaultExternalSkillRoots()
   const skillsSvc = new SkillService(init.dataDir, {
-    externalRoots: init.externalSkillRoots ?? defaultExternalSkillRoots(),
+    externalRoots: externalSkillRoots,
     assertWritable: options.assertWritable,
   })
   const configSvc = new ConfigService(init.dataDir)
@@ -616,11 +620,34 @@ export function assembleRuntimeServices(
     },
   })
 
+  // ---- Companion Skill Kit baseline sync & sanitized export ----
+  const kitSyncSvc = new KitSyncService({
+    dataDir: init.dataDir,
+    externalSkillRoots,
+    skills: skillsSvc,
+    scopedSkills: scopedSkillsSvc,
+    profiles: profilesSvc,
+    templates: templatesSvc,
+    stash: options.stashService,
+    listPlugins: () => runtime.listPluginsSnapshot(),
+    getManagedPluginRecord: (pluginId) => runtime.plugins.getManagedPluginRecord(pluginId),
+    resolvePluginSourceDir: (pluginId) =>
+      findSourceDirByPluginId(init.dataDir, pluginId, {
+        transform: (init.buildProvider ?? runtime.plugins.getBuildProvider())?.transformBackendTs,
+      }),
+    getRegisteredTiers: () => models.getRegisteredTiers(),
+    isModelDisabled: (providerId, modelId) => models.isModelDisabled(providerId, modelId),
+    getBuildProvider: () => init.buildProvider ?? runtime.plugins.getBuildProvider(),
+    doctorPluginDir: (dir) => runtime.plugins.doctorExternalPlugin({ dir }),
+    assertWritable: options.assertWritable,
+  })
+
   return {
     profilesSvc,
     templatesSvc,
     skillsSvc,
     scopedSkillsSvc,
+    kitSyncSvc,
     configSvc,
     credentialsSvc,
     providersSvc,

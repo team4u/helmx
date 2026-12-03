@@ -63,6 +63,18 @@ export class SecretStash {
     return text.replace(pattern, (match) => (match === REDACTED_MARKER ? match : REDACTED_MARKER))
   }
 
+  /**
+   * Check whether `text` contains any currently registered secret plaintext without exposing which secret matched.
+   * Used by security export gates (e.g. `KitSyncService.exportKit`) as a non-bypassable red line.
+   */
+  containsSecret(text: string): boolean {
+    if (text === '' || this.globalRedactions.size === 0) return false
+    for (const value of this.globalRedactions.keys()) {
+      if (value !== '' && text.includes(value)) return true
+    }
+    return false
+  }
+
   /** Streaming redaction: buffers only the longest suffix that could still complete a secret, avoiding splitting matches across chunks. */
   createStreamingRedactor(): { push(text: string): string; flush(): string } {
     let pending = ''
