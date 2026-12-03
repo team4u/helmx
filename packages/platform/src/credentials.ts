@@ -162,6 +162,9 @@ export class CredentialService {
       throw new Error('credential value cannot be empty')
     }
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.options.assertWritable?.()
       const store = await this.readStore()
       const existing = store.providers[providerId]
       const now = new Date().toISOString()
@@ -178,6 +181,9 @@ export class CredentialService {
     this.options.assertWritable?.()
     assertId('providerId', providerId)
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.options.assertWritable?.()
       const store = await this.readStore()
       if (store.providers[providerId] === undefined) {
         throw new FileNotFoundError(providerId)
@@ -202,6 +208,9 @@ export class CredentialService {
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     if (typeof value !== 'string' || value === '') throw new Error('secret value cannot be empty')
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.options.assertWritable?.()
       const store = await this.readStore()
       const bucket = store.pluginSecrets[pluginId] ?? {}
       bucket[key] = value
@@ -214,6 +223,9 @@ export class CredentialService {
     this.options.assertWritable?.()
     assertId('pluginId', pluginId)
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.options.assertWritable?.()
       const store = await this.readStore()
       delete store.pluginSecrets[pluginId]
       await this.persist(store)
@@ -229,6 +241,9 @@ export class CredentialService {
     assertId('pluginId', pluginId)
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     await this.enqueue(async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
+      // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
+      this.options.assertWritable?.()
       const store = await this.readStore()
       const bucket = store.pluginSecrets[pluginId]
       if (bucket === undefined || bucket[key] === undefined) return

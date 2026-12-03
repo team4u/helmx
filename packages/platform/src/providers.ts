@@ -115,6 +115,8 @@ export class ProviderService {
       ids.add(p.id)
     }
     await this.enqueue(async () => {
+      // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
+      this.options.assertWritable?.()
       await atomicWriteJson(this.path, { providers: validated })
     })
     return validated
@@ -125,6 +127,8 @@ export class ProviderService {
     this.options.assertWritable?.()
     assertProviderId(id)
     await this.enqueue(async () => {
+      // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
+      this.options.assertWritable?.()
       const current = normalize(await readJsonFileOptional(this.path))
       const next = current.filter((p) => p.id !== id)
       if (next.length === current.length) {

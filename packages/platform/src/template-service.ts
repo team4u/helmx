@@ -114,6 +114,8 @@ export class TemplateService {
     assertTemplateModelEnabled(template.model, hooks?.assertModelEnabled)
 
     const saved = await this.enqueue(async () => {
+      // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
+      this.options?.assertWritable?.()
       const current = normalizeTemplatesFile(await readJsonFileOptional(this.path))
       const idx = current.findIndex((item) => item.id === id)
       let next: PromptTemplate[]
@@ -145,6 +147,8 @@ export class TemplateService {
       throwValidation(`illegal template id: ${id} (must match /^[a-z0-9][a-z0-9_-]{0,63}$/)`)
     }
     const removed = await this.enqueue(async () => {
+      // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
+      this.options?.assertWritable?.()
       const current = normalizeTemplatesFile(await readJsonFileOptional(this.path))
       const existing = current.find((item) => item.id === id)
       if (existing === undefined) {

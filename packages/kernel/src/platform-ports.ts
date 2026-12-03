@@ -18,6 +18,7 @@
  */
 import type {
   CustomSkillSaveInput,
+  MaybePromise,
   ProcessTokenScope,
   Profile,
   ProfileChangedEvent,
@@ -242,5 +243,9 @@ export interface PlatformServices {
   readonly modelSource: ModelSource
 }
 
-/** Platform factory: the composition root supplies it; the kernel invokes it once during boot. */
-export type PlatformFactory = (host: PlatformHostPorts) => PlatformServices
+/**
+ * Platform factory: the composition root supplies it; the kernel awaits it once during boot before any
+ * runtime assembly. An async factory is a hard barrier — nothing is bound and no boot write happens until it
+ * resolves — so factories that must probe or seed can do so deterministically inside the unbound window.
+ */
+export type PlatformFactory = (host: PlatformHostPorts) => MaybePromise<PlatformServices>

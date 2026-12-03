@@ -168,6 +168,8 @@ export class ProfileService {
     const profile = validateProfileInput(input)
     const dir = profileDir(this.dataDir, profile.id)
     const existing = await this.get(profile.id)
+    // Re-check right before the write: the host may have turned closed/fatal during the existence read.
+    this.options?.assertWritable?.()
     await atomicWriteJson(join(dir, 'profile.json'), profile)
     this.invalidateCache(profile.id)
     if (rawSystem !== undefined) {
@@ -203,6 +205,8 @@ export class ProfileService {
       })
     }
     const existing = await this.get(id)
+    // Re-check right before the removal: the host may have turned closed/fatal during the existence read.
+    this.options?.assertWritable?.()
     await rm(profileDir(this.dataDir, id), { recursive: true, force: true })
     this.invalidateCache(id)
     // Notify only for a profile that actually existed (delete on a missing id is an idempotent no-op and must not fabricate a removal event).
@@ -226,6 +230,8 @@ export class ProfileService {
     if (typeof text !== 'string') throw new Error('system text must be a string')
     const path = join(profileDir(this.dataDir, id), 'SYSTEM.md')
     return withFileLock(path, async () => {
+      // Re-check under the lock: the host may have turned closed/fatal while this write waited its turn.
+      this.options?.assertWritable?.()
       await atomicWriteFile(path, text)
       return text
     })

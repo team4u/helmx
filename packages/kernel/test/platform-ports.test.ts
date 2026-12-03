@@ -7,14 +7,16 @@
  *
  * Write guard matrix (every real platform write entry: gateway save/delete, provider key set/delete,
  * plugin secret set/delete, default Profile bootstrap, catalog saves): closed -> `503 runtime_closed`,
- * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (the
- * factory invoked writes before the kernel bound its guard) -> `501 platform_unavailable`. Each entry is
- * proven on its own with a before/after byte snapshot of the data directory.
+ * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (a host write
+ * before the kernel bound its guard: assembly ordering error) -> `500 internal_error` (a missing factory is
+ * the distinct `501 platform_unavailable`). Each entry is proven on its own with a before/after byte snapshot
+ * of the data directory. Queued writes re-check the guard under the queue / file lock, so a kernel that turns
+ * closed/fatal while a write waits never lands it (deterministic lock barriers + deferreds).
  *
- * Determinism: platform write methods consult the host guard synchronously as their first statement
- * (before any `await`), so invoking them inside the factory — before it returns and before the runtime
- * binds its guard — fixes the unbound outcome at invocation time; the test awaits the already-rejected
- * promises afterwards without any timing/polling dependence.
+ * Determinism: `KernelRuntimeOptions.platform` may be async and is awaited before any runtime assembly, so
+ * an async factory is a hard barrier — every write attempted inside it runs and settles while the guard is
+ * provably unbound (500 internal_error), and each attempt is byte-snapshotted on its own. Queued writes that
+ * passed the pre-check re-check the guard under the queue/file lock, so a close() during the wait never lands.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -29,6 +31,8 @@ import { bootstrapKernelRuntime } from '../src/runtime/runtime-bootstrap.js'
 import type { PlatformHostPorts, PlatformServices } from '../src/platform-ports.js'
 import { makeTempDir, cleanupDir } from './helpers.js'
 import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
+import { deferred } from '@helmx/test-kit'
+import { withFileLock } from '@helmx/env-io'
 
 const GATEWAY: ProviderConfig = { id: 'gw-fixture', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
 
@@ -150,28 +154,30 @@ describe('platform ports', { timeout: 60_000 }, () => {
     await cleanupDir(root)
   })
 
-  it('unbound state: writes invoked by the factory before it returns (guard not yet bound) fail closed with 501 platform_unavailable and never reach disk', { timeout: 60_000 }, async () => {
+  it('unbound state: inside the awaited factory barrier, host.assertWritable() and every real write entry fail closed with 500 internal_error and leave disk byte-identical', { timeout: 60_000 }, async () => {
     const root = await makeTempDir('helmx-platform-prebind-')
     const dataDir = join(root, 'data')
-    // Recorded synchronously inside the factory: the direct host guard call plus every write entry's
-    // rejection (platform write methods consult the guard as their first statement, before any await).
-    let directGuardError: unknown
-    let attempted = 0
-    const unbound: Array<Promise<[string, unknown]>> = []
+    // The kernel awaits an async factory before assembling or binding anything, so everything recorded here
+    // happens synchronously-ordered inside the provably unbound window (no fire-and-forget, no timing).
+    const report: {
+      directGuardError: unknown
+      entries: Array<{ entry: string; error: unknown; before: Record<string, string>; after: Record<string, string> }>
+    } = { directGuardError: undefined, entries: [] }
     const kernel = await KernelRuntime.open({
-      platform: (host) => {
+      platform: async (host) => {
         const services = createPlatform(host)
         try {
           host.assertWritable()
         } catch (error) {
-          directGuardError = error
+          report.directGuardError = error
         }
         for (const [entry, write] of platformWriteEntries(facadeOf(services), services)) {
-          attempted += 1
-          unbound.push(write().then(
-            () => [entry, new Error('write succeeded while unbound')] as [string, unknown],
-            (error: unknown) => [entry, error] as [string, unknown],
-          ))
+          const before = await snapshotFiles(host.dataDir)
+          const error = await write().then(
+            () => new Error('write succeeded while unbound'),
+            (err: unknown) => err,
+          )
+          report.entries.push({ entry, error, before, after: await snapshotFiles(host.dataDir) })
         }
         return services
       },
@@ -180,21 +186,51 @@ describe('platform ports', { timeout: 60_000 }, () => {
       autoResume: false,
     })
     try {
-      // The direct call is rejected synchronously while unbound (no dependence on when the promise settles).
-      assert.ok(isHelmx('platform_unavailable', 501)(directGuardError), `direct host.assertWritable() before binding: ${String(directGuardError)}`)
-      assert.equal(attempted, PLATFORM_WRITE_ENTRY_NAMES.length, 'every write entry was invoked before the factory returned')
-      const results = await Promise.all(unbound)
-      assert.deepEqual(results.map(([name]) => name), PLATFORM_WRITE_ENTRY_NAMES)
-      for (const [entry, error] of results) {
-        assert.ok(isHelmx('platform_unavailable', 501)(error), `${entry}: expected 501 platform_unavailable while unbound, got ${String(error)}`)
+      assert.ok(isHelmx('internal_error', 500)(report.directGuardError), `direct host.assertWritable() before binding: ${String(report.directGuardError)}`)
+      assert.deepEqual(report.entries.map((e) => e.entry), PLATFORM_WRITE_ENTRY_NAMES, 'every write entry ran inside the unbound window')
+      for (const { entry, error, before, after } of report.entries) {
+        assert.ok(isHelmx('internal_error', 500)(error), `${entry}: expected 500 internal_error while unbound, got ${String(error)}`)
+        assert.deepEqual(after, before, `${entry}: unbound write must leave the data directory byte-identical`)
+        // Only kernel boot artifacts (SQLite) exist at this point; no platform catalog file may be present.
+        assert.ok(
+          Object.keys(after).every((file) => !/^(providers|credentials|templates)\.json$/.test(file) && !file.startsWith('profiles/')),
+          `${entry}: no platform catalog file may exist while unbound (found ${Object.keys(after).join(', ')})`,
+        )
       }
-      // None of the unbound writes materialized: only the post-bind default Profile bootstrap exists on disk.
+      // After the barrier the kernel bound the real guard and bootstrapped normally: none of the unbound
+      // attempts left a trace, while the post-bind default Profile bootstrap did land.
       const files = Object.keys(await snapshotFiles(dataDir))
-      assert.ok(!files.includes('providers.json'), 'unbound gateway write must not create providers.json')
-      assert.ok(!files.includes('credentials.json'), 'unbound credential/plugin-secret writes must not create credentials.json')
-      assert.ok(!files.includes('templates.json'), 'unbound template write must not create templates.json')
-      assert.ok(files.includes('profiles/assistant/profile.json'), 'the post-bind default Profile bootstrap still runs')
+      assert.ok(!files.includes('providers.json') && !files.includes('credentials.json') && !files.includes('templates.json'), 'unbound writes must not create catalog files')
       assert.ok(!files.includes('profiles/late-role/profile.json'), 'unbound catalog save must not create the profile')
+      assert.ok(files.includes('profiles/assistant/profile.json'), 'the post-bind default Profile bootstrap runs')
+    } finally {
+      await kernel.close()
+      await cleanupDir(root)
+    }
+  })
+
+  it('closed race: a write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after close()', { timeout: 60_000 }, async () => {
+    const root = await makeTempDir('helmx-platform-close-race-')
+    const dataDir = join(root, 'data')
+    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: root, autoResume: false })
+    try {
+      // Hold the credentials.json in-process lock from the test: the queued write cannot reach disk until released.
+      const lockHeld = deferred<void>()
+      const release = deferred<void>()
+      const holding = withFileLock(join(dataDir, 'credentials.json'), async () => {
+        lockHeld.resolve()
+        await release.promise
+      })
+      await lockHeld.promise
+      const pending = kernel.credentials.set('raced-provider', 'sk-raced')
+      // Kernel turns closed while the write is still waiting for the lock.
+      await kernel.close()
+      const before = await snapshotFiles(dataDir)
+      release.resolve()
+      await holding
+      await assert.rejects(pending, isHelmx('runtime_closed', 503), 'the under-lock re-check must reject the queued write')
+      assert.deepEqual(await snapshotFiles(dataDir), before, 'a write queued before close must not land on disk')
+      assert.equal(existsSync(join(dataDir, 'credentials.json')), false)
     } finally {
       await kernel.close()
       await cleanupDir(root)

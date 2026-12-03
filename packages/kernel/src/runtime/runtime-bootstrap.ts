@@ -187,16 +187,20 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     // and fails loudly instead of being dropped or silently permitted (no pre-bind writes exist by design:
     // boot only reads the model source and the default Profile bootstrap runs after binding).
     const publishSlot: { current: PlatformPublish | undefined } = { current: undefined }
+    // Contract: a missing factory is `platform_unavailable` (composition error), but a host write attempted
+    // before the guard is bound is a kernel assembly ordering error -> `internal_error`, fail-closed.
     const assertWritableSlot: { current: () => void } = {
       current: () => {
         throw new HelmxError(
-          'platform_unavailable',
-          'platform write rejected: the kernel writability guard is not bound yet (platform factory wrote before runtime assembly)',
-          501,
+          'internal_error',
+          'platform write rejected: the kernel writability guard is not bound yet (host write before runtime assembly)',
+          500,
         )
       },
     }
-    const platform: PlatformServices = options.platform({
+    // The factory is awaited before anything else is assembled: it may be async, and nothing binds the
+    // guard or publishes events until it resolves (deterministic unbound window).
+    const platform: PlatformServices = await options.platform({
       dataDir,
       publish: (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => {
         if (publishSlot.current === undefined) {

@@ -20,6 +20,7 @@ import {
   TemplateService,
   type PlatformHost,
   type PlatformModelSource,
+  type PlatformWriteOptions,
 } from '../src/index.js'
 
 type PlatformChangeEvent = ProfileChangedEvent | TemplatesChangedEvent
@@ -168,6 +169,92 @@ test('ensureDefault: concurrent bootstrap under the real profile.json lock write
   assert.equal(guardCalls, 3, 'exactly one attempt reaches the in-lock guard check that precedes the write')
   assert.equal((await readFile(join(dataDir, 'profiles', 'assistant', 'SYSTEM.md'), 'utf8')), SYSTEM_DEFAULT)
   assert.ok((await stat(lockPath)).isFile())
+})
+
+/**
+ * Queued-write races: every write re-checks the host guard under its queue / file lock, right before the
+ * atomic write, so a host that turns closed/fatal *after* the pre-check but *before* the lock is acquired
+ * never lands on disk. Barriers are deterministic (microtask-ordered instance queues, real file locks, deferreds).
+ */
+function flipGuard(): { options: PlatformWriteOptions; lock: () => void } {
+  let writable = true
+  return {
+    options: {
+      assertWritable: () => {
+        if (!writable) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      },
+    },
+    lock: () => {
+      writable = false
+    },
+  }
+}
+
+test('queued-write race on instance queues (providers/templates): locking the host after the pre-check rejects under the queue and writes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-queue-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+  for (const [entry, start] of [
+    ['gateways.save', (guard: PlatformWriteOptions) => new ProviderService(dataDir, guard).save([gateway])],
+    ['gateways.delete', (guard: PlatformWriteOptions) => new ProviderService(dataDir, guard).delete('missing')],
+    ['templates.save', (guard: PlatformWriteOptions) => new TemplateService(dataDir, undefined, guard).save('t', { label: 'T', prompt: 'p' })],
+    ['templates.delete', (guard: PlatformWriteOptions) => new TemplateService(dataDir, undefined, guard).delete('missing')],
+  ] as const) {
+    const guard = flipGuard()
+    // The pre-check passes synchronously; the queued callback runs in a later microtask, after the flip below.
+    // The outcome is captured synchronously so the rejection is never left unhandled.
+    const pending = start(guard.options)
+    guard.lock()
+    const outcome = pending.then(
+      () => new Error(`${entry}: write landed after the host locked`),
+      (error: unknown) => error,
+    )
+    const before = await snapshotFiles(dataDir)
+    assert.ok(isRuntimeClosed(await outcome), `${entry}: the under-queue re-check must reject the queued write`)
+    assert.deepEqual(await snapshotFiles(dataDir), before, `${entry}: a queued write must not land after the host locked`)
+  }
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'no queued write may land after the host locked')
+})
+
+test('queued-write race on file locks (provider keys, plugin secrets, default Profile): locking the host while the write waits for the lock rejects under the lock and writes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-lock-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const lockHeld = deferred<void>()
+  const release = deferred<void>()
+  // Hold the credentials.json lock (provider keys + plugin secrets) and the profile.json lock (default bootstrap).
+  const holdingCredentials = withFileLock(join(dataDir, 'credentials.json'), async () => {
+    lockHeld.resolve()
+    await release.promise
+  })
+  const holdingProfile = withFileLock(join(dataDir, 'profiles', 'assistant', 'profile.json'), async () => {
+    await release.promise
+  })
+  await lockHeld.promise
+  const guard = flipGuard()
+  const credentials = new CredentialService(dataDir, guard.options)
+  const profiles = new ProfileService(dataDir, undefined, guard.options)
+  const pending = [
+    credentials.set('gw', 'sk-gw'),
+    credentials.setPluginSecret('test:plugin', 'k', 'v'),
+    profiles.ensureDefault(),
+  ]
+  // Every attempt passed the pre-check while the host was writable and is now waiting for the lock; outcomes
+  // are captured synchronously so no rejection is left unhandled while the snapshots are taken.
+  guard.lock()
+  const outcomes = pending.map((write, index) =>
+    write.then(
+      () => new Error(`write #${index} landed after the host locked`),
+      (error: unknown) => error,
+    ),
+  )
+  const before = await snapshotFiles(dataDir)
+  assert.deepEqual(before, {}, 'nothing existed on disk while the writes were queued')
+  release.resolve()
+  await Promise.all([holdingCredentials, holdingProfile])
+  for (const [index, outcome] of outcomes.entries()) {
+    assert.ok(isRuntimeClosed(await outcome), `write #${index}: the under-lock re-check must reject the queued write`)
+  }
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'no write queued before the host locked may land on disk')
 })
 
 test('guarded Profile and Template operations keep their honest failure modes behind the ports', { timeout: 60_000 }, async (t) => {
