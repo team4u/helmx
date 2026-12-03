@@ -2187,16 +2187,16 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
 
     const coreOwnerHash = formatLocationHash({
       primaryTarget: afterCoreOwner.primaryTarget,
-      rightStack: store.getRightStack(),
+      rightFrame: afterCoreOwner.rightTarget,
       activeModal: null,
     })
     const parsedCoreOwner = parseLocationHash(coreOwnerHash)
     assert.deepEqual(parsedCoreOwner.primaryTarget, primary)
-    assert.deepEqual(parsedCoreOwner.rightStack, [{
+    assert.deepEqual(parsedCoreOwner.rightFrame, {
       kind: 'plugins',
       tab: 'core',
       coreOwner: 'core:host',
-    }])
+    })
 
     // 2. 分屏切换到普通插件受管技能 -> 点击归属按钮仅替换 rightTarget，主屏保持不变
     await act(async () => {
@@ -2227,15 +2227,15 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
 
     const pluginOwnerHash = formatLocationHash({
       primaryTarget: afterPluginOwner.primaryTarget,
-      rightStack: store.getRightStack(),
+      rightFrame: afterPluginOwner.rightTarget,
       activeModal: null,
     })
     const parsedPluginOwner = parseLocationHash(pluginOwnerHash)
     assert.deepEqual(parsedPluginOwner.primaryTarget, primary)
-    assert.deepEqual(parsedPluginOwner.rightStack, [{
+    assert.deepEqual(parsedPluginOwner.rightFrame, {
       kind: 'plugins',
       pluginId: 'builtin:workflow',
-    }])
+    })
 
     // 3. 单独挂载 SkillDetailDrawer({ isSplit: true }) 且不传 onOpenOwner 时，fallback 也必须携带 { split: true }
     const standaloneCalls: Array<{ target: unknown; opts: unknown }> = []

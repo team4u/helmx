@@ -197,7 +197,7 @@ describe("ask-dock", () => {
     assert.ok(btn)
     await act(async () => { btn!.click() })
     assert.deepEqual(
-      store.getRightStack(),
+      store.getRightStage().tabs,
       [{ kind: 'conversation', conversationId: 11 }],
       'child conversation #11 opens on the unified right stage',
     )
@@ -1373,7 +1373,11 @@ describe("ask-dock", () => {
     await act(async () => {
       hydrateNav.patchNav({
         activeModal: null,
-        rightStack: [{ kind: 'conversation', conversationId: 9 }],
+        rightStage: {
+          tabs: [{ kind: 'conversation', conversationId: 9 }],
+          activeKey: 'c:9',
+          mru: ['c:9'],
+        },
         focusedPanel: 'split',
       })
     })
@@ -1383,7 +1387,7 @@ describe("ask-dock", () => {
     assert.equal(radios[1]?.getAttribute('aria-checked'), 'false', 'blocked while split panel is focused')
 
     await act(async () => {
-      hydrateNav.patchNav({ focusedPanel: 'primary', rightStack: [] })
+      hydrateNav.patchNav({ focusedPanel: 'primary', rightStage: { tabs: [], activeKey: '', mru: [] } })
     })
     outside.focus()
 

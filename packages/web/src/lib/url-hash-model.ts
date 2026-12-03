@@ -2,14 +2,13 @@ import { pathRulesForShape } from '@helmx/protocol/browser'
 import {
   CHAT_SURFACE_TAB,
   isOpeningCenterDrawer,
-  isSameRightStageStack,
+  isSameRightStageFrame,
   isSkillsScopeChanged,
   isValidRightTabToken,
   normalizeConversationSurfaceTab,
+  normalizeRightStageFrame,
   normalizeWorkbenchTab,
-  pushRightStageFrame,
-  shouldPushRightStageHistory,
-  topRightStageFrame,
+  shouldPushRightStageFrameHistory,
   type RightStageFrame,
 } from './right-stage-model.js'
 import { isSameResolvedTarget, isPrototypeParamKey, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
@@ -57,7 +56,7 @@ export function resetSymmetricBackFallbackMs(): void {
 export interface WorkspaceLocationState {
   primaryTarget: ResolvedTarget
   target?: ResolvedTarget
-  rightStack: RightStageFrame[]
+  rightFrame: RightStageFrame | null
   activeModal: ActiveModal
 }
 
@@ -452,6 +451,25 @@ export function formatRightFrameToken(frame: RightStageFrame): string {
     const tab = normalizeWorkbenchTab(frame.tab)
     return frame.conversationId !== undefined ? `wb@${frame.conversationId}/${tab}` : `wb/${tab}`
   }
+  if (frame.kind === 'file') {
+    const query = new URLSearchParams()
+    query.set('path', frame.path.trim())
+    if (frame.startLine !== undefined && Number.isSafeInteger(frame.startLine) && frame.startLine > 0) {
+      const lineStr =
+        frame.endLine !== undefined && Number.isSafeInteger(frame.endLine) && frame.endLine >= frame.startLine
+          ? `${frame.startLine}-${frame.endLine}`
+          : String(frame.startLine)
+      query.set('line', lineStr)
+    }
+    return `file@${frame.conversationId}?${query.toString()}`
+  }
+  if (frame.kind === 'artifact') {
+    const base = `artifact/${encodeSegment(frame.artifactId.trim())}`
+    if (frame.conversationId !== undefined && Number.isSafeInteger(frame.conversationId) && frame.conversationId > 0) {
+      return `${base}?conv=${frame.conversationId}`
+    }
+    return base
+  }
   return formatRightTargetValue(frame)
 }
 
@@ -486,27 +504,50 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
     if (!isValidRightTabToken(tab) || tab === CHAT_SURFACE_TAB) return null
     return { kind: 'workbench', tab: normalizeWorkbenchTab(tab) }
   }
+  if (raw.startsWith('file@')) {
+    const qIdx = raw.indexOf('?')
+    if (qIdx === -1) return null
+    const conversationId = parsePositiveInt(raw.slice('file@'.length, qIdx))
+    if (conversationId === null) return null
+    const sub = new URLSearchParams(raw.slice(qIdx + 1))
+    const rawPath = sub.get('path')
+    if (rawPath === null) return null
+    const path = normalizeHashWorkspacePath(rawPath)
+    if (path === null) return null
+    const lineRange = parseHashLineRange(sub.get('line'))
+    return { kind: 'file', conversationId, path, ...lineRange }
+  }
+  if (raw.startsWith('artifact/')) {
+    const qIdx = raw.indexOf('?')
+    const pathPart = qIdx === -1 ? raw : raw.slice(0, qIdx)
+    const rawArtifact = pathPart.slice('artifact/'.length)
+    if (rawArtifact === '' || rawArtifact.includes('/')) return null
+    const artifactId = decodeSegment(rawArtifact)
+    if (artifactId === null) return null
+    if (qIdx === -1) return { kind: 'artifact', artifactId }
+    const sub = new URLSearchParams(raw.slice(qIdx + 1))
+    const convId = parsePositiveInt(sub.get('conv') ?? '')
+    return convId !== null
+      ? { kind: 'artifact', artifactId, conversationId: convId }
+      : { kind: 'artifact', artifactId }
+  }
   return parseRightTargetValue(raw)
 }
 
-function parseRightStackTokens(
+function parseRightFrameTokens(
   tokens: readonly string[],
   sspParams: Record<string, string> | undefined,
-): RightStageFrame[] {
-  let stack: RightStageFrame[] = []
-  for (const token of tokens) {
-    const parsed = parseRightFrameToken(token)
+): RightStageFrame | null {
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    const parsed = parseRightFrameToken(tokens[i]!)
     if (parsed !== null) {
-      stack = pushRightStageFrame(stack, parsed)
+      if (sspParams !== undefined && (parsed.kind === 'screen' || parsed.kind === 'overview')) {
+        return { ...parsed, params: sspParams }
+      }
+      return parsed
     }
   }
-  if (stack.length > 0 && sspParams !== undefined) {
-    const top = stack[stack.length - 1]!
-    if (top.kind === 'screen' || top.kind === 'overview') {
-      stack = [...stack.slice(0, -1), { ...top, params: sspParams }]
-    }
-  }
-  return stack
+  return null
 }
 
 function parseActiveModal(params: URLSearchParams): ActiveModal {
@@ -571,7 +612,7 @@ export function readBootLocation(): StoreBootLocation {
   const parsed = parseLocationHash(rawHash)
   return {
     location: parsed,
-    needsHomeLanding: !hashHasPrimaryTarget(rawHash) && parsed.activeModal === null && parsed.rightStack.length === 0,
+    needsHomeLanding: !hashHasPrimaryTarget(rawHash) && parsed.activeModal === null && parsed.rightFrame === null,
   }
 }
 
@@ -606,7 +647,7 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
       primaryTarget.kind === 'screen' || primaryTarget.kind === 'overview'
         ? applyScreenParams(primaryTarget, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
         : primaryTarget,
-    rightStack: parseRightStackTokens(params.getAll('right'), sspParams),
+    rightFrame: parseRightFrameTokens(params.getAll('right'), sspParams),
     activeModal: parseActiveModal(params),
   }
   Object.defineProperty(state, 'target', {
@@ -635,12 +676,12 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
   query.push(...formatTargetEnvParams(state.primaryTarget))
   // Primary/right screen params occupy the sp.* / ssp.* namespaces respectively: the same screen open twice never crosses params.
   query.push(...formatScreenParams(state.primaryTarget, PRIMARY_SCREEN_PARAM_PREFIX))
-  for (const frame of state.rightStack) {
-    query.push(['right', formatRightFrameToken(frame)])
-  }
-  const topRight = topRightStageFrame(state.rightStack)
-  if (topRight !== undefined && (topRight.kind === 'screen' || topRight.kind === 'overview')) {
-    query.push(...formatScreenParams(topRight, SPLIT_SCREEN_PARAM_PREFIX))
+  if (state.rightFrame !== null) {
+    const normalizedRight = normalizeRightStageFrame(state.rightFrame)
+    query.push(['right', formatRightFrameToken(normalizedRight)])
+    if (normalizedRight.kind === 'screen' || normalizedRight.kind === 'overview') {
+      query.push(...formatScreenParams(normalizedRight, SPLIT_SCREEN_PARAM_PREFIX))
+    }
   }
   const modal = state.activeModal
   // command-palette, shortcuts and hub-changelog are ephemeral UI: never serialized into the URL hash.
@@ -676,10 +717,13 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
 const normalizeModal = (modal: ActiveModal): PersistedModal | null =>
   modal === null || modal.kind === 'command-palette' || modal.kind === 'shortcuts' || modal.kind === 'hub-changelog' ? null : modal
 
-/** Compare location fields one by one (primary, rightStack, persisted modal). */
+/** Compare location fields one by one (primary, rightFrame, persisted modal). */
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {
   if (!isSameResolvedTarget(a.primaryTarget, b.primaryTarget)) return false
-  if (!isSameRightStageStack(a.rightStack, b.rightStack)) return false
+  if ((a.rightFrame === null) !== (b.rightFrame === null)) return false
+  if (a.rightFrame !== null && b.rightFrame !== null && !isSameRightStageFrame(a.rightFrame, b.rightFrame)) {
+    return false
+  }
   const modalA = normalizeModal(a.activeModal)
   const modalB = normalizeModal(b.activeModal)
   if ((modalA === null) !== (modalB === null)) return false
@@ -760,7 +804,7 @@ export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: Wo
   // Skills center scope switches are coordinate-level data-source changes -> push.
   if (isSkillsScopeChanged(prev.primaryTarget, next.primaryTarget)) return true
   if (isTargetSlotChanged(prev.primaryTarget, next.primaryTarget)) return true
-  if (shouldPushRightStageHistory(prev.rightStack, next.rightStack)) return true
+  if (shouldPushRightStageFrameHistory(prev.rightFrame, next.rightFrame)) return true
   const prevModal = normalizeModal(prev.activeModal)
   const nextModal = normalizeModal(next.activeModal)
   if ((prevModal === null) !== (nextModal === null)) return true
@@ -785,8 +829,8 @@ export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: Wo
 
 export type HashSerializable =
   | WorkspaceLocationState
-  | { target: ResolvedTarget; rightStack?: RightStageFrame[]; activeModal?: ActiveModal }
-  | { primaryTarget: ResolvedTarget; rightStack?: RightStageFrame[]; activeModal?: ActiveModal }
+  | { target: ResolvedTarget; rightFrame?: RightStageFrame | null; activeModal?: ActiveModal }
+  | { primaryTarget: ResolvedTarget; rightFrame?: RightStageFrame | null; activeModal?: ActiveModal }
   | ResolvedTarget
 
 /**
@@ -808,7 +852,7 @@ export function serializeHash(input: HashSerializable): string {
   ) {
     return formatLocationHash({
       primaryTarget: input,
-      rightStack: [],
+      rightFrame: null,
       activeModal: null,
     })
   }
@@ -821,7 +865,7 @@ export function serializeHash(input: HashSerializable): string {
 
   return formatLocationHash({
     primaryTarget,
-    rightStack: input.rightStack ?? [],
+    rightFrame: input.rightFrame ?? null,
     activeModal: input.activeModal ?? null,
   })
 }

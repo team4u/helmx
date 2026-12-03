@@ -159,7 +159,7 @@ test('ConversationOverview renders the card grid with honest facts and directly 
       peekItem.click()
     })
     assert.deepEqual(
-      store.getRightStack(),
+      store.getRightStage().tabs,
       [{ kind: 'conversation', conversationId: 11 }],
       'drawer peek opens the existing conversation frame on the right stage',
     )

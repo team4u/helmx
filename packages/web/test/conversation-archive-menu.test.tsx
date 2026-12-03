@@ -33,7 +33,7 @@ const originalFetch = globalThis.fetch
 let root: Root | undefined
 let host: HTMLElement | undefined
 let sendEvent: SseFrameSender | undefined
-let observed: { primary: ResolvedTarget; split: ResolvedTarget | null; rightStack: import('../src/lib/types.js').RightStageFrame[]; notices: Array<{ title: string; level: string }> } | undefined
+let observed: { primary: ResolvedTarget; split: ResolvedTarget | null; rightStage: import('../src/lib/types.js').RightStageState; notices: Array<{ title: string; level: string }> } | undefined
 let navigateTo: ((target: ResolvedTarget) => void) | undefined
 let patchRequests: Array<{ url: string; method: string; body: { tags?: string[] } }> = []
 /** holdPatch=true 时 PATCH 挂起不回包也不广播，供「迟到迁移」测试手动放行。 */
@@ -150,7 +150,7 @@ function App(): React.ReactNode {
   observed = {
     primary: store.primaryTarget,
     split: store.rightTarget,
-    rightStack: store.rightStack,
+    rightStage: store.rightStage,
     notices: store.notices.map((n) => ({ title: n.title, level: n.level })),
   }
   navigateTo = (target) => store.openTarget(target)
@@ -316,12 +316,17 @@ describe("conversation-archive-menu", () => {
 
   test('归档堆叠右舞台会话：从栈顶剥离并保留下层帧与主屏', { timeout: 60_000 }, async () => {
     conversations = [summary(1), summary(2)]
-    await mount('#/c/1?right=wb/artifacts&right=c/2')
+    await mount('#/c/1?right=wb/artifacts')
+    window.history.replaceState(null, '', '#/c/1?right=c/2')
+    await act(async () => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+    })
+    await settle()
     await openMenu(1)
     await clickMenuItem('Archive conversation')
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
-    assert.deepEqual(observed?.rightStack, [{ kind: 'workbench', tab: 'artifacts' }], '堆叠右舞台会话归档后应仅剥离顶层，保留下层工作台')
+    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }], '标签组右舞台会话归档后应仅关闭对应会话标签，保留同行工作台标签')
   })
 
   test('恢复已归档会话不导航：主屏目标保持当前会话', { timeout: 60_000 }, async () => {

@@ -4,7 +4,7 @@
  * hooks; the top-bar pieces and dialogs are the sibling components under the same directory.
  */
 import { Activity, useCallback, useEffect, useRef, useState } from 'react'
-import { Button, HelmxIcon, StatusLight, TabCount, Tabs, TabsList, TabsTrigger, Tooltip } from '@helmx/ui'
+import { HelmxIcon, StatusLight, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { isConversationArchived } from './archive-model.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
@@ -68,7 +68,6 @@ export interface ConversationPaneProps {
   /** Right-stage inline surface tab (`'chat'` / undefined = chat, otherwise workbench panel id). */
   activeSurfaceTab?: string
   onSurfaceTabChange?: (tab: string) => void
-  rightStageBack?: { label: string; onBack: () => void }
   onPromoteToPrimary?: () => void
   /**
    * Keep-alive staging flag (window pool / right-stage stack): false while the pane lives
@@ -85,7 +84,6 @@ export function ConversationPane({
   onCloseSplit,
   activeSurfaceTab,
   onSurfaceTabChange,
-  rightStageBack,
   onPromoteToPrimary,
   staged = true,
 }: ConversationPaneProps) {
@@ -229,7 +227,6 @@ export function ConversationPane({
         detailError={detailError}
         isSplit={isSplit}
         onCloseSplit={onCloseSplit}
-        rightStageBack={rightStageBack}
         onRetry={() => void loadConversationDetail(conversationId, true)}
       />
     )
@@ -241,7 +238,6 @@ export function ConversationPane({
         conversationId={conversationId}
         isSplit={isSplit}
         onCloseSplit={onCloseSplit}
-        rightStageBack={rightStageBack}
       />
     )
   }
@@ -251,10 +247,9 @@ export function ConversationPane({
   const parentTitle = parentSummary?.title.trim() || t('conv.pane.titleFallback', { id: parentConversationId ?? 0 })
   const hideParentLink =
     isSplit === true &&
-    (rightStageBack !== undefined ||
-      (rightStage?.inline === true &&
-        primaryTarget.kind === 'conversation' &&
-        parentConversationId === primaryTarget.conversationId))
+    rightStage?.inline === true &&
+    primaryTarget.kind === 'conversation' &&
+    parentConversationId === primaryTarget.conversationId
   const openParentConversation = (): void => {
     if (parentConversationId === undefined) return
     openTarget(
@@ -268,10 +263,9 @@ export function ConversationPane({
       : undefined
   const hideForkLink =
     isSplit === true &&
-    (rightStageBack !== undefined ||
-      (rightStage?.inline === true &&
-        primaryTarget.kind === 'conversation' &&
-        forkedFrom?.conversationId === primaryTarget.conversationId))
+    rightStage?.inline === true &&
+    primaryTarget.kind === 'conversation' &&
+    forkedFrom?.conversationId === primaryTarget.conversationId
   const openForkSourceConversation = (): void => {
     if (forkedFrom === undefined || forkSourceSummary === undefined) return
     const matchesPrimaryInSplit =
@@ -342,20 +336,6 @@ export function ConversationPane({
   return (
     <div className="helmx-pane">
       <header className="pane-topbar conversation-topbar">
-        {rightStageBack !== undefined ? (
-          <Tooltip content={t('conv.rightStage.backAria', { label: rightStageBack.label })} side="bottom">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="right-stage-back-btn"
-              icon={<HelmxIcon name="arrow-left" size={13} />}
-              aria-label={t('conv.rightStage.backAria', { label: rightStageBack.label })}
-              onClick={rightStageBack.onBack}
-            >
-              <span className="right-stage-back-label">{t('conv.rightStage.backLabel')}</span>
-            </Button>
-          </Tooltip>
-        ) : null}
         <ConversationTitleGroup
           conversation={conversation}
           currentNodeId={currentNodeId}

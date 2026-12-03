@@ -4,13 +4,17 @@
  */
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import {
+  activeRightStageFrame,
   activeRightWorkbenchTab,
   collectRightStageConversationIds,
   DEFAULT_WORKBENCH_TAB,
-  isSameRightStageStack,
-  isTopRightWorkbenchActive,
-  rightStageTopAsResolvedTarget,
-  type RightStageFrame,
+  EMPTY_RIGHT_STAGE,
+  isActiveRightWorkbench,
+  isSameRightStageFrame,
+  isSameRightStageState,
+  openRightStageTab,
+  rightStageActiveAsResolvedTarget,
+  type RightStageState,
 } from '../right-stage-model.js'
 import {
   isSameResolvedTarget,
@@ -25,9 +29,9 @@ import { emptyPlan } from './helpers.js'
 import type { LocationTargetsSlice, NavSlice, NotifyPlan, WorkbenchSlice } from './types.js'
 
 function collectSecondaryNavConversationIds(
-  nav: Pick<NavSlice, 'rightStack' | 'activeModal' | 'highlightedEntry'>,
+  nav: Pick<NavSlice, 'rightStage' | 'activeModal' | 'highlightedEntry'>,
 ): Set<number> {
-  const ids = new Set<number>(collectRightStageConversationIds(nav.rightStack))
+  const ids = new Set<number>(collectRightStageConversationIds(nav.rightStage))
   const modalConvId = modalConversationId(nav.activeModal)
   if (modalConvId !== undefined) {
     ids.add(modalConvId)
@@ -70,13 +74,17 @@ export class StoreNavStateController {
     this.emit = options.onEmit
     this.onNavCommitted = options.onNavCommitted
 
-    const initialRightTarget = rightStageTopAsResolvedTarget(bootLocation.rightStack)
-    const initialRightOpen = bootLocation.rightStack.length > 0
-    const initialWbOpen = isTopRightWorkbenchActive(bootLocation.rightStack)
-    const initialWbTab = activeRightWorkbenchTab(bootLocation.rightStack) ?? DEFAULT_WORKBENCH_TAB
+    const initialRightStage =
+      bootLocation.rightFrame !== null
+        ? openRightStageTab(EMPTY_RIGHT_STAGE, bootLocation.rightFrame, { mode: 'pinned' })
+        : EMPTY_RIGHT_STAGE
+    const initialRightTarget = rightStageActiveAsResolvedTarget(initialRightStage)
+    const initialRightOpen = initialRightStage.tabs.length > 0
+    const initialWbOpen = isActiveRightWorkbench(initialRightStage)
+    const initialWbTab = activeRightWorkbenchTab(initialRightStage) ?? DEFAULT_WORKBENCH_TAB
     this.navState = {
       primaryTarget: bootLocation.primaryTarget,
-      rightStack: bootLocation.rightStack,
+      rightStage: initialRightStage,
       rightTarget: initialRightTarget,
       rightOpen: initialRightOpen,
       rightMaximized: false,
@@ -104,7 +112,7 @@ export class StoreNavStateController {
     }
     this.locationStateCache = {
       primaryTarget: this.navState.primaryTarget,
-      rightStack: this.navState.rightStack,
+      rightFrame: activeRightStageFrame(this.navState.rightStage) ?? null,
       activeModal: this.navState.activeModal,
     }
     this.homeLandingPendingCache = this.computeHomeLandingPending()
@@ -113,7 +121,7 @@ export class StoreNavStateController {
   getNavSlice = (): NavSlice => this.navState
   getLocationTargetsSlice = (): LocationTargetsSlice => this.locationTargetsSlice
   getPrimaryTarget = (): ResolvedTarget => this.navState.primaryTarget
-  getRightStack = (): RightStageFrame[] => this.navState.rightStack
+  getRightStage = (): RightStageState => this.navState.rightStage
   getRightTarget = (): ResolvedTarget | null => this.navState.rightTarget
   getRightOpen = (): boolean => this.navState.rightOpen
   getRightMaximized = (): boolean => this.navState.rightMaximized
@@ -151,19 +159,19 @@ export class StoreNavStateController {
   patchNav = (patch: Partial<NavSlice>, plan = emptyPlan(), deferEmit = false): void => {
     const prev = this.navState
     const next: NavSlice = { ...prev, ...patch }
-    const rightStackChanged = !isSameRightStageStack(prev.rightStack, next.rightStack)
-    if (!rightStackChanged) next.rightStack = prev.rightStack
-    next.rightOpen = next.rightStack.length > 0
+    const rightStageChanged = !isSameRightStageState(prev.rightStage, next.rightStage)
+    if (!rightStageChanged) next.rightStage = prev.rightStage
+    next.rightOpen = next.rightStage.tabs.length > 0
     if (!next.rightOpen) {
       if (next.focusedPanel !== 'primary') next.focusedPanel = 'primary'
       if (next.rightMaximized) next.rightMaximized = false
     } else if (next.rightMaximized && next.focusedPanel !== 'split') {
       next.focusedPanel = 'split'
     }
-    const derivedRightTarget = rightStageTopAsResolvedTarget(next.rightStack)
+    const derivedRightTarget = rightStageActiveAsResolvedTarget(next.rightStage)
     const rightTargetChanged = !isSameResolvedTarget(prev.rightTarget, derivedRightTarget)
     next.rightTarget = rightTargetChanged ? derivedRightTarget : prev.rightTarget
-    const activeWbTab = activeRightWorkbenchTab(next.rightStack)
+    const activeWbTab = activeRightWorkbenchTab(next.rightStage)
     next.workbenchOpen = activeWbTab !== undefined
     if (activeWbTab !== undefined) {
       next.workbenchTab = activeWbTab
@@ -187,7 +195,7 @@ export class StoreNavStateController {
 
     if (
       !primaryChanged &&
-      !rightStackChanged &&
+      !rightStageChanged &&
       !rightTargetChanged &&
       !rightOpenChanged &&
       !rightMaximizedChanged &&
@@ -228,7 +236,7 @@ export class StoreNavStateController {
     }
     if (collapsedChanged) plan.domains.add('sidebarCollapsed')
     if (escChanged) plan.domains.add('pendingEscAbort')
-    if (rightStackChanged) plan.domains.add('rightStack')
+    if (rightStageChanged) plan.domains.add('rightStage')
     if (wbChanged) {
       this.workbenchSlice = {
         workbenchOpen: next.workbenchOpen,
@@ -238,10 +246,17 @@ export class StoreNavStateController {
       plan.domains.add('workbench')
     }
     if (modalChanged) plan.domains.add('activeModal')
-    if (primaryChanged || rightStackChanged || modalChanged) {
+    const prevRightFrame = this.locationStateCache.rightFrame
+    const nextRightFrame = activeRightStageFrame(next.rightStage) ?? null
+    const rightFrameChanged =
+      (prevRightFrame === null) !== (nextRightFrame === null) ||
+      (prevRightFrame !== null &&
+        nextRightFrame !== null &&
+        !isSameRightStageFrame(prevRightFrame, nextRightFrame))
+    if (primaryChanged || rightFrameChanged || modalChanged) {
       this.locationStateCache = {
         primaryTarget: next.primaryTarget,
-        rightStack: next.rightStack,
+        rightFrame: nextRightFrame,
         activeModal: next.activeModal,
       }
       plan.domains.add('locationState')
@@ -272,7 +287,7 @@ export class StoreNavStateController {
     this.patchNav(
       {
         activeModal: null,
-        rightStack: [],
+        rightStage: EMPTY_RIGHT_STAGE,
         rightMaximized: false,
         focusedPanel: 'primary',
         primaryTarget: { kind: 'profiles' },

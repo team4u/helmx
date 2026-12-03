@@ -10,6 +10,7 @@
  *   这里以结构化类型访问并做运行时守卫；store 内部改名时此处显式报错而非静默造假）；
  * - 动作函数不可覆写——真实 store 提供真实动作，用例经可观察状态断言行为。
  */
+import { activeRightStageFrame, normalizeRightStageState } from '../../src/lib/right-stage-model.js'
 import { HelmxExternalStore, type AuthSlice, type CatalogSlice, type NavSlice, type PrefsSlice } from '../../src/lib/helmx-store.js'
 import { emptyLiveState, resetSseClientTimings } from '../../src/lib/live-state.js'
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
@@ -88,9 +89,14 @@ export type TestStoreOverrides = Omit<
   | 'openRightConversation'
   | 'openRightWorkbench'
   | 'setRightConversationTab'
-  | 'promoteRightConversationToPrimary'
-  | 'popRightFrame'
-  | 'truncateRightStack'
+  | 'activateRightTab'
+  | 'pinRightTab'
+  | 'closeRightTab'
+  | 'closeOtherRightTabs'
+  | 'closeRightTabsToRight'
+  | 'promoteRightTargetToPrimary'
+  | 'openFilePreview'
+  | 'openArtifactPreview'
   | 'closeRightStage'
   | 'setRightMaximized'
   | 'toggleRightMaximized'
@@ -134,23 +140,25 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     plugins, uiContributions, pluginDocs, nodes, nodesLoaded,
     conversationArtifacts, loadErrors,
     profiles, profilesLoaded, assetsLoaded, models, modelDefaults, providers, credentials, skills, actions, pluginConfigCatalog, templates,
-    primaryTarget, rightStack, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
+    primaryTarget, rightStage, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
     workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
     notices,
   } = overrides
 
-  const initialRightStack =
-    rightStack !== undefined
-      ? rightStack
+  const initialRightStage =
+    rightStage !== undefined ? normalizeRightStageState(rightStage) : undefined
+  const initialRightFrame =
+    initialRightStage !== undefined
+      ? (activeRightStageFrame(initialRightStage) ?? null)
       : rightTarget !== undefined && rightTarget !== null
-        ? [rightTarget]
+        ? rightTarget
         : workbenchOpen
-          ? [{ kind: 'workbench' as const, tab: workbenchTab ?? 'artifacts' }]
-          : []
+          ? { kind: 'workbench' as const, tab: workbenchTab ?? 'artifacts' }
+          : null
 
   const store = new HelmxExternalStore({
     primaryTarget: primaryTarget ?? { kind: 'conversation', conversationId: 1 },
-    rightStack: initialRightStack,
+    rightFrame: initialRightFrame,
     activeModal: activeModal ?? null,
   })
   const hydrate = hydrationSurface(store)
@@ -185,6 +193,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     templates: templates ?? [],
   })
   hydrate.patchNav({
+    ...(initialRightStage !== undefined ? { rightStage: initialRightStage } : {}),
     focusedPanel: focusedPanel ?? 'primary',
     sidebarCollapsed: sidebarCollapsed ?? false,
     pendingEscAbortConversationId: pendingEscAbortConversationId ?? null,

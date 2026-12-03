@@ -624,15 +624,15 @@ describe("helmx-store-shortcuts", () => {
       capturedStore?.openRightConversation(2)
     })
     await flushMicrotasks()
-    assert.deepEqual(capturedStore?.rightStack, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     dispatchWindowKey(modInit('j'))
     assert.equal(capturedStore?.workbenchOpen, true, '右舞台会话打开时 Mod+J 切换为工作台表面页签')
-    assert.deepEqual(capturedStore?.rightStack, [
+    assert.deepEqual(capturedStore?.rightStage.tabs, [
       { kind: 'conversation', conversationId: 2, tab: 'artifacts' },
     ])
     dispatchWindowKey(modInit('j'))
     assert.equal(capturedStore?.workbenchOpen, false)
-    assert.deepEqual(capturedStore?.rightStack, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     await act(async () => {
       capturedStore?.closeRightStage()
     })
@@ -716,6 +716,16 @@ describe("helmx-store-shortcuts", () => {
       capturedStore?.setWorkbenchOpen(false)
     })
 
+    // 3b) When an italic preview tab is active and primary is idle, Escape closes the active preview tab
+    await act(async () => {
+      capturedStore?.openFilePreview({ conversationId: 1, path: 'README.md' })
+    })
+    assert.equal(capturedStore?.rightStage.previewKey, 'file:1:README.md')
+    dispatchWindowKey({ key: 'Escape' })
+    assert.equal(capturedStore?.rightStage.previewKey, undefined, 'Escape 应关闭当前激活的右侧预览标签页')
+    assert.equal(capturedStore?.rightStage.tabs.length, 1, '关闭预览标签页后应恢复先前的右侧标签页')
+    assert.equal(capturedStore?.rightStage.activeKey, 'c:2')
+
     const popover = document.createElement('div')
     popover.setAttribute('role', 'dialog')
     document.body.appendChild(popover)
@@ -794,10 +804,10 @@ describe("helmx-store-shortcuts", () => {
     await waitForCondition(
       () =>
         artifactRequests.includes(2) &&
-        (document.querySelector('.helmx-workbench-view')?.textContent ?? '').includes('split-artifact.md'),
+        (document.querySelector('.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view')?.textContent ?? '').includes('split-artifact.md'),
     )
     assert.equal(artifactRequests.includes(2), true, 'right conversation inline surface shows conversation #2 artifacts')
-    assert.match(document.querySelector('.helmx-workbench-view')?.textContent ?? '', /split-artifact\.md/)
+    assert.match(document.querySelector('.right-stage-frame[data-right-frame-visible="true"] .helmx-workbench-view')?.textContent ?? '', /split-artifact\.md/)
   })
 
   test('Mod+/ toggles ShortcutsModal (including IME Slash fallback and open-shortcuts event), and Mod+Shift+O resolves new topic or focuses standby composer', { timeout: 60_000 }, async () => {

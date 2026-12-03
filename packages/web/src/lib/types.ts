@@ -92,7 +92,7 @@ export function modalConversationId(modal: ActiveModal): number | undefined {
   return undefined
 }
 
-export type { RightStageFrame } from './right-stage-model.js'
+export type { RightStageFrame, RightStageState, RightStageTabMode } from './right-stage-model.js'
 
 export interface QualifiedUiSpec<T> {
   pluginId: string
@@ -467,9 +467,9 @@ export function isInlineRightStageViewport(): boolean {
 /** Whether a management center shortcut opened from conversation/standby should target the right split. */
 export function shouldOpenCenterInRightSplit(
   isSplit: boolean | undefined,
-  rightStackLength: number,
+  rightTabCount: number,
 ): boolean {
-  return isSplit === true || (rightStackLength === 0 && isInlineRightStageViewport())
+  return isSplit === true || (rightTabCount === 0 && isInlineRightStageViewport())
 }
 
 /** Default turn count for conversation detail requests based on current viewport width. */
@@ -530,9 +530,9 @@ export interface HelmxStoreValue {
 
   // View routing & unified right-stage state
   primaryTarget: ResolvedTarget
-  /** Ordered unified right-stage navigation stack (bottom -> top). */
-  rightStack: import('./right-stage-model.js').RightStageFrame[]
-  /** Top frame projected as a ResolvedTarget (null when empty or top is a workbench frame). */
+  /** Unified right-stage tab group state (`tabs`, `activeKey`, `mru`, optional `previewKey`). */
+  rightStage: import('./right-stage-model.js').RightStageState
+  /** Active frame projected as a ResolvedTarget (null when empty or when active frame is workbench/file/artifact). */
   rightTarget: ResolvedTarget | null
   /** Whether any frame is currently open in the unified right stage. */
   rightOpen: boolean
@@ -611,19 +611,39 @@ export interface HelmxStoreValue {
   setScreenParams(patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }): void
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
-  /** Push (or unwind to) a conversation frame onto the unified right stage. */
+  /** Open (or focus) a conversation tab in the unified right stage. */
   openRightConversation(conversationId: number): void
-  /** Open a workbench panel in the right stage (in-place when inspecting the matching right-stage conversation). */
+  /** Open a flattened workbench panel tab in the right stage (or switch inline `@tab` on an active right conversation). */
   openRightWorkbench(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
-  /** Switch inline surface tab ('chat' or workbench panel id) on a right-stage conversation frame. */
+  /** Switch inline surface tab ('chat' or workbench panel id) on an active right-stage conversation tab. */
   setRightConversationTab(tab: string): void
-  /** Promote the top right-stage conversation to the primary stage (preserving any active workbench tab in the right stage). */
-  promoteRightConversationToPrimary(): void
-  /** Pop the topmost frame from the right stage stack (closes when at depth 1). */
-  popRightFrame(): void
-  /** Jump back to a specific depth in the right stage stack (breadcrumb click). */
-  truncateRightStack(index: number): void
-  /** Close the entire right stage stack. */
+  /** Activate a specific tab in the right stage by key. */
+  activateRightTab(key: string): void
+  /** Pin a preview tab in the right stage (removing its preview status). */
+  pinRightTab(key: string): void
+  /** Close a specific tab in the right stage by key. */
+  closeRightTab(key: string): void
+  /** Close all other tabs in the right stage except `keepKey`. */
+  closeOtherRightTabs(keepKey: string): void
+  /** Close all tabs to the right of `pivotKey` in the right stage. */
+  closeRightTabsToRight(pivotKey: string): void
+  /** Promote the specified (or active) right-stage target frame to the primary stage. */
+  promoteRightTargetToPrimary(key?: string): void
+  /** Open a workspace file preview (italic preview tab on desktop inline viewport, modal on narrow). */
+  openFilePreview(options: {
+    conversationId: number
+    path: string
+    startLine?: number
+    endLine?: number
+    mode?: import('./right-stage-model.js').RightStageTabMode
+  }): void
+  /** Open an artifact preview (italic preview tab on desktop inline viewport, modal on narrow). */
+  openArtifactPreview(options: {
+    artifactId: string
+    conversationId?: number
+    mode?: import('./right-stage-model.js').RightStageTabMode
+  }): void
+  /** Close all tabs in the right stage. */
   closeRightStage(): void
   /** Expand or restore the desktop inline right stage to full width. */
   setRightMaximized(maximized: boolean): void

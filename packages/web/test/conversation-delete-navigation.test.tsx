@@ -20,7 +20,7 @@ let host: HTMLElement | undefined
 let deleteRequest: { conversationId: number; complete(): void } | undefined
 /** 当前挂起的 /api/events 流发送器：流终结（abort/cancel）后自动失效。 */
 let sendEvent: SseFrameSender | undefined
-let observed: { primary: ResolvedTarget; rightTarget: ResolvedTarget | null; rightStack: import('../src/lib/types.js').RightStageFrame[]; modal: ActiveModal } | undefined
+let observed: { primary: ResolvedTarget; rightTarget: ResolvedTarget | null; rightStage: import('../src/lib/types.js').RightStageState; modal: ActiveModal } | undefined
 let navigateTo: ((target: ResolvedTarget) => void) | undefined
 let historyLog: Array<{ method: 'push' | 'replace'; hash: string }> = []
 
@@ -106,7 +106,7 @@ function installFetch(): void {
 
 function App(): React.ReactNode {
   const store = useHelmxStore()
-  observed = { primary: store.primaryTarget, rightTarget: store.rightTarget, rightStack: store.rightStack, modal: store.activeModal }
+  observed = { primary: store.primaryTarget, rightTarget: store.rightTarget, rightStage: store.rightStage, modal: store.activeModal }
   navigateTo = (target) => store.openTarget(target)
   const pane = (target: ResolvedTarget | null, key: string, props: { isSplit?: boolean } = {}) =>
     target?.kind === 'conversation'
@@ -216,13 +216,13 @@ describe("conversation-delete-navigation", () => {
   test('删除右舞台会话只关闭右舞台，主屏会话保持不变', { timeout: 60_000 }, async () => {
     await mount('#/c/1?right=c/2')
     assert.equal(observed?.primary.kind, 'conversation')
-    assert.deepEqual(observed?.rightStack, [{ kind: 'conversation', conversationId: 2 }])
+    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     await clickDelete(1)
     assert.equal(deleteRequest?.conversationId, 2)
     await finishDelete()
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     assert.equal(observed?.rightTarget, null)
-    assert.deepEqual(observed?.rightStack, [])
+    assert.deepEqual(observed?.rightStage.tabs, [])
   })
 
   test('删除本机主屏会话 replace 回该智能体待命态（不选其他会话）', { timeout: 60_000 }, async () => {

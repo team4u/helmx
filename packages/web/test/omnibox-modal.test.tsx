@@ -1225,7 +1225,7 @@ describe('omnibox-modal', () => {
     assert.equal(store.getSearchFocusAnchor()?.anchorId, 'config:builtin:memory/retentionDays')
     const hash = formatLocationHash({
       primaryTarget: store.getPrimaryTarget(),
-      rightStack: [],
+      rightFrame: null,
       activeModal: null,
     })
     assert.equal(hash, '#/settings/plugins/builtin:memory')

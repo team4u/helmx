@@ -13,7 +13,7 @@ import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '
 
 const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
   primaryTarget: target,
-  rightStack: [],
+  rightFrame: null,
   activeModal: null,
 })
 
@@ -76,20 +76,16 @@ test('serializeHash: empty or blank ids count as no sub-item, outputting only th
   assert.equal(serializeHash({ kind: 'models', providerId: '' }), '#/settings/models')
 })
 
-test('serializeHash: the four centers as the main screen compose orthogonally with right stack and modals', { timeout: 60_000 }, () => {
+test('serializeHash: the four centers as the main screen compose orthogonally with right frame and modals', { timeout: 60_000 }, () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'profiles', profileId: 'superagent' },
-    rightStack: [
-      { kind: 'models', providerId: 'anthropic' },
-      { kind: 'workbench', tab: 'artifacts' },
-      { kind: 'conversation', conversationId: 5 },
-    ],
+    rightFrame: { kind: 'conversation', conversationId: 5 },
     activeModal: { kind: 'artifact-preview', artifactId: 'a1' },
   }
   const hash = formatLocationHash(state)
   const search = new URLSearchParams(hash.slice(hash.indexOf('?') + 1))
   assert.equal(hash.startsWith('#/settings/profiles/superagent?'), true)
-  assert.deepEqual(search.getAll('right'), ['settings/models/anthropic', 'wb/artifacts', 'c/5'])
+  assert.deepEqual(search.getAll('right'), ['c/5'])
   assert.equal(search.get('modal'), 'artifact')
 })
 
@@ -160,10 +156,12 @@ test('roundtrip: the four center targets encode and decode losslessly in both di
     baseState({ kind: 'models', providerId: 'deepseek', tab: 'defaults' }),
     {
       primaryTarget: { kind: 'profiles', profileId: 'coder' },
-      rightStack: [
-        { kind: 'nodes', nodeId: 'local' },
-        { kind: 'workbench', tab: 'artifacts' },
-      ],
+      rightFrame: { kind: 'nodes', nodeId: 'local' },
+      activeModal: null,
+    },
+    {
+      primaryTarget: { kind: 'profiles', profileId: 'coder' },
+      rightFrame: { kind: 'workbench', tab: 'artifacts' },
       activeModal: null,
     },
   ]

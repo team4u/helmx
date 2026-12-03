@@ -14,7 +14,7 @@ import type {
   SkillSummary,
 } from '@helmx/protocol/browser'
 import type { ModelCatalogDefaults, ModelDescriptor } from '../api.js'
-import type { RightStageFrame } from '../right-stage-model.js'
+import type { RightStageState } from '../right-stage-model.js'
 import type {
   ActiveModal,
   FocusedPanel,
@@ -100,7 +100,7 @@ export interface WorkbenchSlice {
 
 export interface NavSlice {
   primaryTarget: ResolvedTarget
-  rightStack: RightStageFrame[]
+  rightStage: RightStageState
   rightTarget: ResolvedTarget | null
   rightOpen: boolean
   rightMaximized: boolean
@@ -162,9 +162,14 @@ export type HelmxStoreActions = Pick<
   | 'openRightConversation'
   | 'openRightWorkbench'
   | 'setRightConversationTab'
-  | 'promoteRightConversationToPrimary'
-  | 'popRightFrame'
-  | 'truncateRightStack'
+  | 'activateRightTab'
+  | 'pinRightTab'
+  | 'closeRightTab'
+  | 'closeOtherRightTabs'
+  | 'closeRightTabsToRight'
+  | 'promoteRightTargetToPrimary'
+  | 'openFilePreview'
+  | 'openArtifactPreview'
   | 'closeRightStage'
   | 'setRightMaximized'
   | 'toggleRightMaximized'
@@ -220,7 +225,7 @@ export type StoreDomainKey =
   | 'focusedPanel'
   | 'sidebarCollapsed'
   | 'pendingEscAbort'
-  | 'rightStack'
+  | 'rightStage'
   | 'rightMaximized'
   | 'workbench'
   | 'activeModal'

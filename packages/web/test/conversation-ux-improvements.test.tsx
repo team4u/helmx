@@ -408,23 +408,31 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
         ;(pathLinks[0] as HTMLButtonElement).click()
         await flushMicrotasks()
       })
-      assert.deepEqual(store.getSnapshot().activeModal, {
-        kind: 'workspace-file',
-        conversationId: 1,
-        path: 'src/app.ts',
-        startLine: 11,
-      })
+      assert.equal(store.getSnapshot().activeModal, null)
+      assert.deepEqual(store.getSnapshot().rightStage.tabs, [
+        {
+          kind: 'file',
+          conversationId: 1,
+          path: 'src/app.ts',
+          startLine: 11,
+        },
+      ])
+      assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/app.ts')
 
       await act(async () => {
         ;(pathLinks[1] as HTMLButtonElement).click()
         await flushMicrotasks()
       })
-      assert.deepEqual(store.getSnapshot().activeModal, {
-        kind: 'workspace-file',
-        conversationId: 1,
-        path: 'src/index.ts',
-        startLine: 42,
-      })
+      assert.equal(store.getSnapshot().activeModal, null)
+      assert.deepEqual(store.getSnapshot().rightStage.tabs, [
+        {
+          kind: 'file',
+          conversationId: 1,
+          path: 'src/index.ts',
+          startLine: 42,
+        },
+      ])
+      assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/index.ts')
     } finally {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
     }

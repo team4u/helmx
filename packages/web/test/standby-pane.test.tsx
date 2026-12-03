@@ -154,7 +154,13 @@ describe('standby-pane UX', () => {
 
     // 3. Narrow overlay right stage open
     stubMatchMedia(() => false)
-    const drawerStore = makeStandbyStore({ rightStack: [{ kind: 'workbench', tab: 'artifacts' }] })
+    const drawerStore = makeStandbyStore({
+      rightStage: {
+        tabs: [{ kind: 'workbench', tab: 'artifacts' }],
+        activeKey: 'wb:primary:artifacts',
+        mru: ['wb:primary:artifacts'],
+      },
+    })
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: drawerStore }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )

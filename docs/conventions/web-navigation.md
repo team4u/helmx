@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
 >   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
->   - **统一右侧舞台（`?right=` / `rightStack`）**：所有分屏视图、子代理会话与插件工作台统一收敛为单一有界栈 `rightStack`；`>= 1024px` 在 `.helmx-right-pane` 内联分栏展示，`< 1024px` 降级为单层全/窄屏叠加对话框（`.right-stage-overlay-dialog`），禁止抽屉套抽屉。
+>   - **统一右侧舞台（`?right=` / `rightStage`）**：所有分屏视图、子代理会话、扁平化工作台面板及文件/产物预览标签页统一收敛为平级标签页组 `rightStage`（VS Code 风格斜体预览复用 + 有界 MRU 保活）；`>= 1024px` 在 `.helmx-right-pane` 内联分栏展示，`< 1024px` 降级为单层全/窄屏叠加对话框（`.right-stage-overlay-dialog`），禁止抽屉套抽屉。
 
 ---
 
@@ -37,13 +37,15 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 ### 2.2 统一右侧舞台参数（`right=`）与 `sp.*` / `ssp.*` 命名空间隔离
 
-1. **统一右侧舞台栈（`?right=`）**：主视图右侧的所有内容统一建模为有序栈 `rightStack: RightStageFrame[]`（上限 `MAX_RIGHT_STAGE_DEPTH = 5`），按 `|` 分隔序列化到单一查询参数 `?right=`，支持三类帧令牌：
+1. **统一右侧舞台激活帧（`?right=`）**：主视图右侧的所有内容统一建模为平级标签页组 `rightStage: RightStageState`（`tabs` 上限 `MAX_RIGHT_STAGE_TABS = 12`，支持斜体 `previewKey` 单槽预览复用与 `mru` 保活）。URL 参数 `?right=` 仅序列化当前激活的单一右侧标签令牌（历史回退/外部导航更新当前激活项时保留同主视图下的背景右侧标签页），支持五类帧令牌：
    - **会话帧（`c/<id>[@<tab>]`）**：右侧展示会话（如子代理或对照会话），可选携带 `@<tab>` 表示当前内联切换的工作台页签（默认对话正文），不额外弹嵌套抽屉；
-   - **工作台帧（`wb[@<convId>]/<tab>`）**：在当前或指定会话右侧直接展示插件工作台面板；
+   - **工作台面板帧（`wb[@<convId>]/<tab>`）**：扁平化为独立标签页 `wb:<convId|primary>:<tab>` 直接渲染工作台面板正文，不再套嵌套页签条；
+   - **工作区文件预览帧（`file@<convId>?path=<path>[&line=<start>[-<end>]]`）**：桌面端行/附件/工具卡片文件点击以斜体预览标签页进入右侧舞台，支持固定与单预览槽替换（窄屏 `< 1024px` 自动降级为 `?modal=file` 深链弹窗）；
+   - **产物预览帧（`artifact/<artifactId>[?conv=<convId>]`）**：桌面端产物点击以斜体预览标签页进入右侧舞台（窄屏 `< 1024px` 降级为 `?modal=artifact` 深链弹窗）；
    - **目标视图帧（`<target>`）**：在右侧打开任意主视图路由目标（如 `overview`、`views/<pluginId>/<screenId>`、`a/<profileId>`、`settings/...`；若携带草稿 env 参数则内嵌编码在 `right=` 令牌内）。
 2. **`sp.<k>=<v>` 与 `ssp.<k>=<v>` 严格隔离**：
    - `sp.*` 仅绑定到**主视图（`primaryTarget`）**的 `screen` 或 `overview`；
-   - `ssp.*` 仅绑定到**右侧舞台栈（`rightStack`）**当前的 `screen` 或 `overview`；
+   - `ssp.*` 仅绑定到**右侧舞台（`rightStage`）**当前激活的 `screen` 或 `overview`；
    - 即使左右两侧同时打开同一个插件页面 `#/views/<pluginId>/<screenId>`，两者查询状态也互不覆盖、各自保真。
 3. **参数顺序锁定**：`formatLocationHash` 固定按 `primary env -> sp.* -> right -> ssp.* -> modal` 输出查询键。
 
@@ -96,11 +98,11 @@ flowchart LR
 1. **单一响应式视口切换（`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`）**：
    - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%）；并与 `ModalDockStageSlot` 保持双向互斥；
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
-2. **内联会话多表面切换 & 宿主空间动作**：
-   - 当栈顶为 `{ kind: 'conversation', conversationId, tab? }` 时，保留单一 46px `.pane-topbar` 并在其下渲染单条 36px `Tabs(variant="underline")` `.right-conv-surface-bar`（`[对话 | ...工作台页签]`），通过 React `<Activity>` 保活；在该会话内调用 `openWorkbench` 直接原地切换 `frame.tab`；
-   - 栈深超过 1 时提供返回上一层与面包屑路径（深度为 2 时统一在顶栏右侧展示单一 `Back` 按钮，深度 `>= 3` 在 `.right-stage-subbar` 统一呈现）；
-   - 右侧顶栏提供 **放大/还原（`rightMaximized`，占满 `.helmx-main-stage` 且支持 `Esc` 优先还原）** 与会话帧专属 **移到主视图（`promoteRightConversationToPrimary`，若当前已切在工作台页签则将该工作台保留在右侧）**。
-3. **伴随式右侧记忆（Companion Memory）**：导航控制器为每个主会话在有界 LRU 映射中单独记忆其**伴随型**右侧工作区（如该会话的工作台面板、或由其衍生的子代理树会话），在多个主会话间切换时自动恢复对应工作区；而独立的跨会话对照分屏（如无关根会话、独立 `screen`、`overview`、`settings`）不受主会话切换影响。
+2. **平级标签条（`<RightStageTabBar>`）、扁平工作台 & 宿主空间动作**：
+   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 32px `<TabStrip variant="workspace">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、右键/溢出菜单关闭当前/其他/右侧/全部标签，尾部提供 **`[+]` 工作台面板选择器**、**放大/还原（`rightMaximized`，占满 `.helmx-main-stage` 且支持 `Esc` 优先还原）** 与 **`[×]` 关闭右侧舞台**；
+   - 当激活标签为 `conversation` 帧（`c/<id>`）时，保留内联 `.right-conv-surface-bar`（`[对话 | ...工作台页签]`）与头部 **移到主屏（`promoteRightTargetToPrimary`）** 动作（支持将可晋升的会话/中心/页面/待命标签晋升至主视图；若原会话标签正切在 `@<tab>`，则保留该工作台标签在右侧）；
+   - 当激活标签为 `workbench` 帧（`wb:<convId|primary>:<tab>`）时，直接在 `.helmx-workbench-view` 中扁平渲染 `WorkbenchSurfaceBody`，消除重复的二级横栏或下划线页签条。
+3. **伴随式右侧记忆（Companion Memory）**：导航控制器为每个主会话在有界 LRU 映射中单独记忆完整的**伴随型**右侧标签页组 `RightStageState`（当且仅当组内全部标签均为当前主会话的工作台、文件/产物预览或子代理树会话时视为伴随态），在多个主会话间切换时自动保存并恢复整组伴随标签；而含独立对照根会话、`screen`、`overview`、`settings` 的混合或独立右侧标签组不受主会话切换影响。
 
 ---
 

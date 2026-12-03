@@ -377,10 +377,10 @@ test('#/overview parses and serializes round-trip; belongs to the conversations 
   const parsed = parseLocationHash('#/overview')
   assert.deepEqual(parsed.primaryTarget, { kind: 'overview' })
   assert.equal(hashHasPrimaryTarget('#/overview'), true)
-  assert.equal(formatLocationHash({ ...parsed, rightStack: [], activeModal: null }), '#/overview')
+  assert.equal(formatLocationHash({ ...parsed, rightFrame: null, activeModal: null }), '#/overview')
   assert.equal(spaceForTarget({ kind: 'overview' }), 'conversations', 'the overview is a conversations-space host stage')
   const rightParsed = parseLocationHash('#/overview?right=overview')
-  assert.deepEqual(rightParsed.rightStack, [{ kind: 'overview' }], 'the overview can ride the right stage (same canonical path via the right param)')
+  assert.deepEqual(rightParsed.rightFrame, { kind: 'overview' }, 'the overview can ride the right stage (same canonical path via the right param)')
 })
 
 test('#/overview filter state rides the sp./ssp. route-param namespaces round-trip; history policy keeps param-only changes replace', { timeout: 60_000 }, () => {
@@ -390,7 +390,7 @@ test('#/overview filter state rides the sp./ssp. route-param namespaces round-tr
     kind: 'overview',
     params: { bucket: 'running', profile: 'coder', q: '调研' },
   })
-  assert.deepEqual(parsed.rightStack, [{ kind: 'overview', params: { source: 'automated' } }], 'the right-stage overview carries its own ssp.* filter params')
+  assert.deepEqual(parsed.rightFrame, { kind: 'overview', params: { source: 'automated' } }, 'the right-stage overview carries its own ssp.* filter params')
   // 序列化往返无损（键按字典序稳定输出）。
   const state = { ...parsed, activeModal: null }
   const hash = formatLocationHash(state)
@@ -399,14 +399,14 @@ test('#/overview filter state rides the sp./ssp. route-param namespaces round-tr
   // 主屏从 overview 切回会话：sp.* 无处可挂自然丢弃（重新进入即未筛选态）。
   const leftOverview = parseLocationHash('#/c/1?sp.bucket=running&right=overview&ssp.source=automated')
   assert.deepEqual(leftOverview.primaryTarget, { kind: 'conversation', conversationId: 1 })
-  assert.deepEqual(leftOverview.rightStack, [{ kind: 'overview', params: { source: 'automated' } }], 'the right-stage overview keeps its params')
+  assert.deepEqual(leftOverview.rightFrame, { kind: 'overview', params: { source: 'automated' } }, 'the right-stage overview keeps its params')
   // 非法 sp.* 键与空值沿用 Hash 模型的丢弃纪律（不产生半损参数）。
   assert.deepEqual(
     parseLocationHash('#/overview?sp.bucket=running&sp.bad%20key=v&sp.profile=').primaryTarget,
     { kind: 'overview', params: { bucket: 'running' } },
   )
   // 历史策略：仅筛选参数变化 replace（不污染后退栈）；坐标级切换 push。
-  const base = { rightStack: [], activeModal: null }
+  const base = { rightFrame: null, activeModal: null }
   assert.equal(
     shouldPushLocationHistory(
       { ...base, primaryTarget: { kind: 'overview' } },

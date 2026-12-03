@@ -182,15 +182,14 @@ interface ArtifactInlineMediaProps {
 }
 
 function ArtifactInlineMedia({ artifactId, conversationId, alt, title }: ArtifactInlineMediaProps): ReactNode {
-  const { setActiveModal } = useStoreActions()
+  const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
   const [media, setMedia] = useState<{ url: string; mime: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const label = alt || title || t('conv.attachment.fallbackLabel')
 
   const openPreview = () => {
-    setActiveModal({
-      kind: 'artifact-preview',
+    openArtifactPreview({
       artifactId,
       ...(conversationId !== undefined ? { conversationId } : {}),
     })
@@ -242,15 +241,14 @@ interface WorkspaceInlineMediaProps {
 }
 
 function WorkspaceInlineMedia({ conversationId, fileRef, alt, title }: WorkspaceInlineMediaProps): ReactNode {
-  const { setActiveModal } = useStoreActions()
+  const { openFilePreview } = useStoreActions()
   const { t } = useWebLocale()
   const [media, setMedia] = useState<{ url: string; mime: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const label = alt || title || fileRef.path.split('/').pop() || t('conv.attachment.workspaceFileFallback')
 
   const openPreview = () => {
-    setActiveModal({
-      kind: 'workspace-file',
+    openFilePreview({
       conversationId,
       path: fileRef.path,
       ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
@@ -642,7 +640,7 @@ export const MarkdownView = memo(function MarkdownView({
   onLinkClick,
   resolveImage,
 }: MarkdownViewProps): ReactNode {
-  const { setActiveModal } = useStoreActions()
+  const { openArtifactPreview, openFilePreview } = useStoreActions()
   const summary = useConversationSummary(conversationId)
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
   const { t } = useWebLocale()
@@ -713,8 +711,7 @@ export const MarkdownView = memo(function MarkdownView({
               className="attachment-chip"
               title={t('conv.attachment.clickToPreviewArtifact')}
               onClick={() =>
-                setActiveModal({
-                  kind: 'artifact-preview',
+                openArtifactPreview({
                   artifactId,
                   ...(conversationId !== undefined ? { conversationId } : {}),
                 })
@@ -741,8 +738,7 @@ export const MarkdownView = memo(function MarkdownView({
                 className="attachment-chip"
                 title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
                 onClick={() =>
-                  setActiveModal({
-                    kind: 'workspace-file',
+                  openFilePreview({
                     conversationId: fileRef.conversationId,
                     path: fileRef.path,
                     ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
@@ -858,7 +854,7 @@ export const MarkdownView = memo(function MarkdownView({
       }
       return <ExternalMarkdownImage src={safeSrc} alt={alt} title={title} />
     },
-  }), [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, setActiveModal, t, hasResolveImage])
+  }), [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFilePreview, t, hasResolveImage])
 
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, number> | null>(null)

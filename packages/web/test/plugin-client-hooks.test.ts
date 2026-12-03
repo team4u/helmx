@@ -235,22 +235,22 @@ test('useConversation：reload 调用 loadConversationDetail(id, true) 强制刷
 // openConversationDrawer：统一子会话抽屉入口（不改变工作台开关状态）
 // ---------------------------------------------------------------------------
 
-test('createPluginClientContext.openConversationDrawer：工作台打开时将子会话压入右舞台栈顶并保留底层工作台', { timeout: 60_000 }, () => {
+test('createPluginClientContext.openConversationDrawer：工作台打开时将子会话加入右舞台标签组并保留同行工作台', { timeout: 60_000 }, () => {
   const store = makeStore({ workbenchOpen: true })
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', 1)
   ctx.openConversationDrawer(42)
   assert.equal(store.getActiveModal(), null, '子会话与 activeModal 正交，不占据弹窗槽位')
   assert.deepEqual(
-    store.getRightStack(),
+    store.getRightStage().tabs,
     [
       { kind: 'workbench', tab: 'artifacts' },
       { kind: 'conversation', conversationId: 42 },
     ],
-    '打开子会话应压在工作台之上，而非销毁工作台',
+    '打开子会话应作为同行标签加入右侧舞台，而非销毁工作台',
   )
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '栈顶为无表面页签会话帧时 workbenchOpen 为 false')
-  store.actions.popRightFrame()
-  assert.deepEqual(store.getRightStack(), [{ kind: 'workbench', tab: 'artifacts' }], '退一层后工作台完整恢复')
+  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '激活帧为无表面页签会话时 workbenchOpen 为 false')
+  store.actions.closeRightTab('c:42')
+  assert.deepEqual(store.getRightStage().tabs, [{ kind: 'workbench', tab: 'artifacts' }], '关闭子会话标签后工作台完整恢复')
   assert.equal(store.getWorkbenchSlice().workbenchOpen, true)
 })
 
@@ -259,7 +259,7 @@ test('createPluginClientContext.openConversationDrawer：工作台关闭时同�
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', undefined)
   ctx.openConversationDrawer(7)
   assert.equal(store.getActiveModal(), null)
-  assert.deepEqual(store.getRightStack(), [{ kind: 'conversation', conversationId: 7 }])
+  assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 7 }])
   assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '子会话入口不得强制展开工作台')
 })
 

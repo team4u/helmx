@@ -32,7 +32,7 @@ import { resetRecoverableDrafts } from '../conversation/composer-send/recoverabl
 import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import { setStoredToken, type ModelCatalogDefaults, type ModelDescriptor } from './api.js'
-import { isCompanionRightStage, type RightStageFrame } from './right-stage-model.js'
+import { isCompanionRightStage, type RightStageState } from './right-stage-model.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
 import { StoreRequestManager } from './request-manager.js'
@@ -225,19 +225,20 @@ export class HelmxExternalStore {
     if (bootLocation.primaryTarget.kind === 'conversation') {
       this.cache.touchDetailAccessOrder(bootLocation.primaryTarget.conversationId)
     }
+    const bootRightStage = this.nav.getRightStage()
     if (
       bootLocation.primaryTarget.kind === 'conversation' &&
-      bootLocation.rightStack.length > 0 &&
+      bootRightStage.tabs.length > 0 &&
       isInlineRightStageViewport() &&
       isCompanionRightStage(
-        bootLocation.rightStack,
+        bootRightStage,
         bootLocation.primaryTarget.conversationId,
         this.live.getConversations(),
       )
     ) {
       this.navActions.rememberConversationRightStage(
         bootLocation.primaryTarget.conversationId,
-        bootLocation.rightStack,
+        bootRightStage,
       )
     }
 
@@ -274,9 +275,14 @@ export class HelmxExternalStore {
       openRightConversation: this.navActions.openRightConversation,
       openRightWorkbench: this.navActions.openRightWorkbench,
       setRightConversationTab: this.navActions.setRightConversationTab,
-      promoteRightConversationToPrimary: this.navActions.promoteRightConversationToPrimary,
-      popRightFrame: this.navActions.popRightFrame,
-      truncateRightStack: this.navActions.truncateRightStack,
+      activateRightTab: this.navActions.activateRightTab,
+      pinRightTab: this.navActions.pinRightTab,
+      closeRightTab: this.navActions.closeRightTab,
+      closeOtherRightTabs: this.navActions.closeOtherRightTabs,
+      closeRightTabsToRight: this.navActions.closeRightTabsToRight,
+      promoteRightTargetToPrimary: this.navActions.promoteRightTargetToPrimary,
+      openFilePreview: this.navActions.openFilePreview,
+      openArtifactPreview: this.navActions.openArtifactPreview,
       closeRightStage: this.navActions.closeRightStage,
       setRightMaximized: this.navActions.setRightMaximized,
       toggleRightMaximized: this.navActions.toggleRightMaximized,
@@ -400,7 +406,7 @@ export class HelmxExternalStore {
     this.sidebarWorkingSetIds = ids
   }
   getSidebarWorkingSet = (): readonly number[] => this.sidebarWorkingSetIds
-  getRightStack = (): RightStageFrame[] => this.nav.getRightStack()
+  getRightStage = (): RightStageState => this.nav.getRightStage()
   getRightTarget = (): ResolvedTarget | null => this.nav.getRightTarget()
   getRightOpen = (): boolean => this.nav.getRightOpen()
   getRightMaximized = (): boolean => this.nav.getRightMaximized()

@@ -555,7 +555,7 @@ describe("timeline-workbench-ux", () => {
       store,
       e(
         RightStageContext.Provider,
-        { value: { inline: true, maximized: false, stackDepth: 1, onClose: () => {} } },
+        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
         e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} }),
       ),
     )
@@ -574,23 +574,7 @@ describe("timeline-workbench-ux", () => {
       splitTitleBtn.click()
     })
 
-    // 2) 右屏堆叠返回按钮存在时（rightStageBack !== undefined）也隐藏分叉芯片
-    await ui.render(
-      store,
-      e(
-        RightStageContext.Provider,
-        { value: { inline: true, maximized: false, stackDepth: 2, onClose: () => {} } },
-        e(ConversationPane, {
-          conversationId: 42,
-          isSplit: true,
-          rightStageBack: { label: '会话 #99', onBack: () => {} },
-          onCloseSplit: () => {},
-        }),
-      ),
-    )
-    assert.ok(ui.host.querySelector('.pane-fork-link') === null, '右屏存在返回栈按钮时应隐藏分叉芯片')
-
-    // 3) 右屏内联分屏但左主屏为其他会话 #99 -> 显示分叉芯片，点击在右屏打开源会话 #41
+    // 2) 右屏内联分屏但左主屏为其他会话 #99 -> 显示分叉芯片，点击在右屏打开源会话 #41
     await act(async () => {
       store.actions.openTarget({ kind: 'conversation', conversationId: 99 })
     })
@@ -598,7 +582,7 @@ describe("timeline-workbench-ux", () => {
       store,
       e(
         RightStageContext.Provider,
-        { value: { inline: true, maximized: false, stackDepth: 1, onClose: () => {} } },
+        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
         e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} }),
       ),
     )
@@ -620,7 +604,7 @@ describe("timeline-workbench-ux", () => {
       store,
       e(
         RightStageContext.Provider,
-        { value: { inline: false, maximized: false, stackDepth: 1, onClose: () => { closeSplitCount += 1 } } },
+        { value: { inline: false, maximized: false, tabCount: 1, onClose: () => { closeSplitCount += 1 } } },
         e(ConversationPane, {
           conversationId: 42,
           isSplit: true,
@@ -704,17 +688,19 @@ describe("timeline-workbench-ux", () => {
 
     const ui = mountNode()
     await ui.render(storeMixed, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
-    await waitForCondition(() => ui.host.querySelector('.tab-btn') !== null)
+    await waitForCondition(() => ui.host.querySelector('[data-right-stage-tabstrip]') !== null)
 
-    // 页签标题绝不出现 `产物 (2) 2`
-    const tabTexts = [...ui.host.querySelectorAll('.tab-btn')].map((el) => el.textContent?.trim())
-    assert.ok(tabTexts.includes('Artifacts2'), `预期单次计数徽章，实际: ${JSON.stringify(tabTexts)}`)
-    assert.ok(!tabTexts.some((t) => t?.includes('(2)')))
+    // 扁平化右侧舞台工作台：顶栏直接承载 TabStrip，不再嵌套 .tabs-bar 或旧版 .right-stage-wb-header
+    assert.ok(ui.host.querySelector('.helmx-workbench-view .tabs-bar') === null, 'RightStageShell 下工作台面板应扁平化且无嵌套 tabs-bar')
+    assert.ok(ui.host.querySelector('.right-stage-wb-header') === null)
+    const tabTexts = [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].map((el) => el.textContent?.trim())
+    assert.ok(tabTexts.some((txt) => txt?.includes('Artifacts')), `预期右侧标签栏展示 Artifacts，实际: ${JSON.stringify(tabTexts)}`)
     assert.ok(!tabTexts.some((t) => /MEMORY/i.test(t ?? '')), '不添加 MEMORY.md 标签页')
 
-    // 关闭按钮统一归属右舞台顶栏最右侧，工作台 tabs-bar 不再重复渲染关闭按钮
-    const closeBtn = ui.host.querySelector('.right-stage-wb-header .right-stage-close-btn')
-    assert.ok(closeBtn, '关闭按钮 [×] 应位于统一右舞台顶栏最右侧')
+    // 关闭按钮统一归属右舞台标签栏尾部，工作台不再重复渲染关闭按钮
+    const closeBtn = ui.host.querySelector('.right-stage-tab-trailing .right-stage-close-btn')
+    assert.ok(closeBtn, '关闭按钮 [×] 应位于右侧标签栏尾部')
+    assert.ok(ui.host.querySelector('.right-stage-tab-trailing .right-stage-wb-picker-btn') !== null, '尾部应包含 [+] 工作台面板选择器')
     assert.ok(ui.host.querySelector('.workbench-tabs-scroll .workbench-close-btn') === null)
 
     // 正式产物区可见注册产物与上传附件，不含 spill 文件名
@@ -754,7 +740,11 @@ describe("timeline-workbench-ux", () => {
     await act(async () => {
       previewSpillBtn.click()
     })
-    assert.deepEqual(storeMixed.getActiveModal(), { kind: 'artifact-preview', artifactId: 'art-spill-1', conversationId: 1 })
+    assert.deepEqual(storeMixed.getRightStage().previewKey, 'artifact:art-spill-1')
+    assert.ok(
+      storeMixed.getRightStage().tabs.some((frame) => frame.kind === 'artifact' && frame.artifactId === 'art-spill-1'),
+      '桌面内联视口下点击产物预览应在右侧标签组打开斜体预览标签',
+    )
 
     // 触发下载报错时推送错误通知而不崩溃，恢复正常后可触发下载请求
     failDownload = true
@@ -831,11 +821,13 @@ describe("timeline-workbench-ux", () => {
     })
     const ui = mountNode()
     await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
-    await waitForCondition(() => ui.host.querySelector('.tab-btn') !== null)
+    await waitForCondition(() => ui.host.querySelector('[data-right-stage-tabstrip]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="工作台面板"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="关闭右侧面板"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="正式产物"]') !== null)
-    assert.match(ui.host.textContent ?? '', /产物1/)
+    assert.ok(
+      [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].some((el) => el.textContent?.includes('产物')),
+    )
     assert.match(ui.host.textContent ?? '', /注册产物/)
     assert.match(ui.host.textContent ?? '', /预览/)
     assert.match(ui.host.textContent ?? '', /下载/)
@@ -846,7 +838,9 @@ describe("timeline-workbench-ux", () => {
     await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="Close right panel"]') !== null)
-    assert.match(ui.host.textContent ?? '', /Artifacts1/)
+    assert.ok(
+      [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].some((el) => el.textContent?.includes('Artifacts')),
+    )
     assert.match(ui.host.textContent ?? '', /Registered artifact/)
     localStorage.removeItem('helmx:locale')
   })

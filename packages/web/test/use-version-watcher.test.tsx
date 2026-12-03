@@ -79,7 +79,7 @@ function dispatchVisibility(visible: boolean): void {
 const CLEAN_COMPOSER: ComposerDirtySnapshot = { hasDraftText: false, editingEntry: false, hasAttachments: false, busy: false }
 
 interface Harness {
-  renderStore: (bootId: string | null, overrides?: { activeModal?: HelmxStoreValue['activeModal']; rightStack?: HelmxStoreValue['rightStack'] }) => void
+  renderStore: (bootId: string | null, overrides?: { activeModal?: HelmxStoreValue['activeModal']; rightStage?: HelmxStoreValue['rightStage'] }) => void
   store: () => HelmxExternalStore
   view: () => VersionWatcherView
   fetchCalls: Array<{ url: string; init: RequestInit }>
@@ -158,23 +158,30 @@ function mountWatcher(initialHtml = builtIndexHtml(CURRENT_ENTRY), nav: { locati
   // kernelBootId 经真实 setter 推进（auth 领域订阅通知）；其余覆写按用例一次性水合。
   const renderStore = (
     bootId: string | null,
-    overrides: { activeModal?: HelmxStoreValue['activeModal']; rightStack?: HelmxStoreValue['rightStack'] } = {},
+    overrides: { activeModal?: HelmxStoreValue['activeModal']; rightStage?: HelmxStoreValue['rightStage'] } = {},
   ): void => {
-    const { activeModal, rightStack } = overrides
+    const { activeModal, rightStage } = overrides
     act(() => {
       store.setKernelBootId(bootId)
       if (activeModal !== undefined) store.actions.setActiveModal(activeModal)
-      if (rightStack !== undefined) {
+      if (rightStage !== undefined) {
         store.actions.closeRightStage()
-        for (const frame of rightStack) {
+        for (const frame of rightStage.tabs) {
           if (frame.kind === 'conversation') {
             store.actions.openRightConversation(frame.conversationId)
             if (frame.tab !== undefined) store.actions.setRightConversationTab(frame.tab)
           } else if (frame.kind === 'workbench') {
             store.actions.openRightWorkbench({ tab: frame.tab, conversationId: frame.conversationId })
+          } else if (frame.kind === 'file') {
+            store.actions.openFilePreview(frame)
+          } else if (frame.kind === 'artifact') {
+            store.actions.openArtifactPreview(frame)
           } else {
             store.actions.openTarget(frame, { split: true })
           }
+        }
+        if (rightStage.activeKey !== '') {
+          store.actions.activateRightTab(rightStage.activeKey)
         }
       }
     })
@@ -673,13 +680,19 @@ describe("use-version-watcher", () => {
     try {
       // 窄屏覆盖右舞台（< 1024px）中打开会话 #9 -> 可见草稿 + 覆盖 modal 阻塞
       mockWidth(false)
-      h.renderStore('boot-2', { activeModal: null, rightStack: [{ kind: 'conversation', conversationId: 9 }] })
+      h.renderStore('boot-2', {
+        activeModal: null,
+        rightStage: { tabs: [{ kind: 'conversation', conversationId: 9 }], activeKey: 'c:9', mru: ['c:9'] },
+      })
       await flush()
       assert.equal(h.view().deferReason, 'draft-and-modal', '窄屏右舞台内会话草稿属于当前可见现场且计为覆盖态')
 
       // 切到桌面内联流右舞台（>= 1024px）打开会话 #9 -> 无 modal 阻断，仅 draft
       mockWidth(true)
-      h.renderStore('boot-2', { activeModal: null, rightStack: [{ kind: 'conversation', conversationId: 9 }] })
+      h.renderStore('boot-2', {
+        activeModal: null,
+        rightStage: { tabs: [{ kind: 'conversation', conversationId: 9 }], activeKey: 'c:9', mru: ['c:9'] },
+      })
       await flush()
       assert.equal(h.view().deferReason, 'draft', '宽屏内联右舞台内会话草稿属于当前可见现场')
     } finally {

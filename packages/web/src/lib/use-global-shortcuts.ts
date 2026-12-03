@@ -27,7 +27,11 @@ import {
   type HelmxShortcutDetail,
 } from '../shell/shortcuts-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from './panel-focus.js'
-import { CHAT_SURFACE_TAB, topRightConversationId, topRightStageFrame } from './right-stage-model.js'
+import {
+  activeRightConversationId,
+  activeRightStageFrame,
+  CHAT_SURFACE_TAB,
+} from './right-stage-model.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
@@ -86,7 +90,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const panel = resolveFocusedPanel(store.getFocusedPanel(), rightOpen)
       const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
       const activeModal = store.getActiveModal()
-      const rightStack = store.getRightStack()
+      const rightStage = store.getRightStage()
       const isInlineRight = isInlineRightStageViewport()
       const overlayRightOpen = rightOpen && !isInlineRight
 
@@ -121,33 +125,41 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           store.actions.setRightMaximized(false)
           return
         }
-        const topRight = topRightStageFrame(rightStack)
+        const activeRight = activeRightStageFrame(rightStage)
+        const activeRightIsPreview =
+          activeRight !== undefined &&
+          rightStage.previewKey !== undefined &&
+          rightStage.previewKey === rightStage.activeKey
         if (panel === 'split') {
-          if (topRight?.kind === 'conversation' && topRight.tab !== undefined) {
+          if (activeRight?.kind === 'conversation' && activeRight.tab !== undefined) {
             event.preventDefault()
             store.navActions.clearEscAbortPrompt()
             store.actions.setRightConversationTab(CHAT_SURFACE_TAB)
             return
           }
-          if (topRight?.kind === 'workbench') {
+          if (activeRight !== undefined && (activeRight.kind === 'workbench' || activeRightIsPreview)) {
             event.preventDefault()
             store.navActions.clearEscAbortPrompt()
-            store.actions.popRightFrame()
+            store.actions.closeRightTab(rightStage.activeKey)
             return
           }
         }
-        if (activeTarget.kind !== 'conversation') {
+        if (activeTarget.kind === 'conversation') {
+          const convId = activeTarget.conversationId
+          const conv = store.getConversationSummary(convId) ?? store.getConversationDetail(convId)
+          if (isConversationAbortable(conv)) {
+            event.preventDefault()
+            store.navActions.confirmOrArmEscAbort(convId)
+            return
+          }
+        }
+        if (activeRightIsPreview) {
+          event.preventDefault()
           store.navActions.clearEscAbortPrompt()
+          store.actions.closeRightTab(rightStage.activeKey)
           return
         }
-        const convId = activeTarget.conversationId
-        const conv = store.getConversationSummary(convId) ?? store.getConversationDetail(convId)
-        if (!isConversationAbortable(conv)) {
-          store.navActions.clearEscAbortPrompt()
-          return
-        }
-        event.preventDefault()
-        store.navActions.confirmOrArmEscAbort(convId)
+        store.navActions.clearEscAbortPrompt()
         return
       }
 
@@ -156,9 +168,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (isMod && keyLower === 'j') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
         const workbenchOpen = store.getWorkbenchSlice().workbenchOpen
-        const topRight = topRightStageFrame(rightStack)
-        const rightConvId = topRightConversationId(rightStack)
-        if (!workbenchOpen && activeTarget.kind !== 'conversation' && rightConvId === undefined && topRight?.kind !== 'conversation') {
+        const activeRight = activeRightStageFrame(rightStage)
+        const rightConvId = activeRightConversationId(rightStage)
+        if (!workbenchOpen && activeTarget.kind !== 'conversation' && rightConvId === undefined && activeRight?.kind !== 'conversation') {
           return
         }
         event.preventDefault()
@@ -169,18 +181,21 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isMod && keyLower === 'i') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
-        const topRight = topRightStageFrame(rightStack)
+        const activeRight = activeRightStageFrame(rightStage)
         let targetPanel: FocusedPanel | null = null
-        if (panel === 'split' && topRight?.kind === 'conversation' && topRight.tab === undefined) {
+        if (panel === 'split' && activeRight?.kind === 'conversation' && activeRight.tab === undefined) {
           targetPanel = 'split'
-        } else if (panel === 'split' && topRight?.kind === 'agent') {
+        } else if (panel === 'split' && activeRight?.kind === 'agent') {
           targetPanel = 'split'
-        } else if (overlayRightOpen && topRight?.kind === 'conversation' && topRight.tab === undefined) {
+        } else if (overlayRightOpen && activeRight?.kind === 'conversation' && activeRight.tab === undefined) {
           targetPanel = 'split'
         } else if (
           isInlineRight &&
           !rightMaximized &&
-          (panel === 'primary' || topRight?.kind === 'workbench') &&
+          (panel === 'primary' ||
+            activeRight?.kind === 'workbench' ||
+            activeRight?.kind === 'file' ||
+            activeRight?.kind === 'artifact') &&
           (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')
         ) {
           targetPanel = 'primary'
@@ -204,13 +219,15 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isCtrlOnly && isSemicolonShortcutKey(event)) {
         if (activeModal !== null || hasNonPlusMenuOverlayOpen() || hasNonWorkbenchDialogOpen()) return
-        const topRight = topRightStageFrame(rightStack)
+        const activeRight = activeRightStageFrame(rightStage)
         const targetPanel: FocusedPanel | null =
-          overlayRightOpen && topRight?.kind === 'conversation' && topRight.tab === undefined
+          overlayRightOpen && activeRight?.kind === 'conversation' && activeRight.tab === undefined
             ? 'split'
             : activeTarget.kind === 'conversation' || activeTarget.kind === 'agent'
               ? panel
-              : topRight?.kind === 'workbench' &&
+              : (activeRight?.kind === 'workbench' ||
+                    activeRight?.kind === 'file' ||
+                    activeRight?.kind === 'artifact') &&
                   isInlineRight &&
                   !rightMaximized &&
                   (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')
@@ -218,7 +235,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
                 : null
         if (targetPanel === null) return
         if (targetPanel === 'primary' && (overlayRightOpen || rightMaximized)) return
-        if (targetPanel === 'split' && topRight?.kind === 'conversation' && topRight.tab !== undefined) return
+        if (targetPanel === 'split' && activeRight?.kind === 'conversation' && activeRight.tab !== undefined) return
         event.preventDefault()
         store.navActions.clearEscAbortPrompt()
         const detail: HelmxShortcutDetail = { action: 'toggle-plus-menu', panel: targetPanel }

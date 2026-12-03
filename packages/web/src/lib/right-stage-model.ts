@@ -1,24 +1,50 @@
 /**
- * Pure domain model for the unified right stage (`rightStack`):
- * merges the former split-pane target and right-hand drawer stack into one
- * ordered stack of conversation (with optional inline workbench surface tab),
- * standalone workbench, or secondary ResolvedTarget frames.
- * Zero React/DOM dependencies; shared by helmx-store, url-hash-model,
- * RightStageShell, and unit tests.
+ * Pure domain model for the unified right stage (`rightStage`):
+ * - Right stage renders a peer VS Code-style tab group (`RightStageState`) inside
+ *   the side-by-side split pane on desktop (>= 1024px) or a single overlay dialog
+ *   on narrow viewports.
+ * - Supports conversations (`c:<id>`), flattened per-panel workbenches (`wb:<convId|primary>:<tab>`),
+ *   workspace file previews (`file:<convId>:<path>`), artifact previews (`artifact:<id>`),
+ *   plus agent standby, overview, plugin screen, and setting centers.
+ * - Provides pure non-reordering tab operations with optional preview slot reuse,
+ *   bounded tab count (`MAX_RIGHT_STAGE_TABS`), bounded MRU keep-alive, and
+ *   per-conversation companion memory.
  */
-import type { ConversationSummary } from '@helmx/protocol/browser'
+
 import { isSameResolvedTarget, type ResolvedTarget } from './types.js'
+
+export interface CompanionConversationRef {
+  readonly id: number
+  readonly parentConversationId?: number | undefined
+}
 
 export const DEFAULT_WORKBENCH_TAB = 'artifacts'
 export const CHAT_SURFACE_TAB = 'chat'
-export const MAX_RIGHT_STAGE_DEPTH = 5
+export const MAX_RIGHT_STAGE_TABS = 12
 export const MAX_RIGHT_STAGE_KEEPALIVE_FRAMES = 3
 export const MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES = 30
+
+export type RightStageTabMode = 'pinned' | 'preview'
 
 export type RightStageFrame =
   | { kind: 'conversation'; conversationId: number; tab?: string }
   | { kind: 'workbench'; conversationId?: number; tab: string }
+  | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
+  | { kind: 'artifact'; artifactId: string; conversationId?: number }
   | Exclude<ResolvedTarget, { kind: 'conversation' }>
+
+export interface RightStageState {
+  tabs: readonly RightStageFrame[]
+  activeKey: string
+  mru: readonly string[]
+  previewKey?: string
+}
+
+export const EMPTY_RIGHT_STAGE: RightStageState = {
+  tabs: [],
+  activeKey: '',
+  mru: [],
+}
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 
@@ -27,21 +53,25 @@ export function isValidRightTabToken(raw: string): boolean {
 }
 
 export function normalizeWorkbenchTab(tab: string | undefined): string {
-  if (typeof tab !== 'string') return DEFAULT_WORKBENCH_TAB
+  if (tab === undefined) return DEFAULT_WORKBENCH_TAB
   const trimmed = tab.trim()
-  if (trimmed === CHAT_SURFACE_TAB || !isValidRightTabToken(trimmed)) {
+  if (trimmed === '' || trimmed === CHAT_SURFACE_TAB || !isValidRightTabToken(trimmed)) {
     return DEFAULT_WORKBENCH_TAB
   }
   return trimmed
 }
 
 export function normalizeConversationSurfaceTab(tab: string | undefined): string | undefined {
-  if (typeof tab !== 'string') return undefined
+  if (tab === undefined) return undefined
   const trimmed = tab.trim()
-  if (trimmed === '' || trimmed === CHAT_SURFACE_TAB || CONTROL_CHAR_RE.test(trimmed)) {
+  if (trimmed === '' || trimmed === CHAT_SURFACE_TAB || !isValidRightTabToken(trimmed)) {
     return undefined
   }
   return trimmed
+}
+
+function normalizePositiveInt(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
 export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFrame {
@@ -53,9 +83,33 @@ export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFram
   }
   if (frame.kind === 'workbench') {
     const tab = normalizeWorkbenchTab(frame.tab)
-    return frame.conversationId !== undefined
-      ? { kind: 'workbench', conversationId: frame.conversationId, tab }
+    const conversationId = normalizePositiveInt(frame.conversationId)
+    return conversationId !== undefined
+      ? { kind: 'workbench', conversationId, tab }
       : { kind: 'workbench', tab }
+  }
+  if (frame.kind === 'file') {
+    const startLine = normalizePositiveInt(frame.startLine)
+    const rawEnd = normalizePositiveInt(frame.endLine)
+    const endLine =
+      startLine !== undefined && rawEnd !== undefined && rawEnd >= startLine
+        ? rawEnd
+        : undefined
+    return {
+      kind: 'file',
+      conversationId: frame.conversationId,
+      path: frame.path.trim(),
+      ...(startLine !== undefined ? { startLine } : {}),
+      ...(endLine !== undefined ? { endLine } : {}),
+    }
+  }
+  if (frame.kind === 'artifact') {
+    const conversationId = normalizePositiveInt(frame.conversationId)
+    return {
+      kind: 'artifact',
+      artifactId: frame.artifactId.trim(),
+      ...(conversationId !== undefined ? { conversationId } : {}),
+    }
   }
   return frame
 }
@@ -65,7 +119,11 @@ export function rightStageFrameKey(frame: RightStageFrame): string {
     case 'conversation':
       return `c:${frame.conversationId}`
     case 'workbench':
-      return `wb:${frame.conversationId ?? 'primary'}`
+      return `wb:${frame.conversationId ?? 'primary'}:${normalizeWorkbenchTab(frame.tab)}`
+    case 'file':
+      return `file:${frame.conversationId}:${frame.path.trim()}`
+    case 'artifact':
+      return `artifact:${frame.artifactId.trim()}`
     case 'agent':
       return `a:${frame.profileId}`
     case 'screen':
@@ -87,334 +145,679 @@ export function isSameRightStageFrameIdentity(a: RightStageFrame, b: RightStageF
 
 export function isSameRightStageFrame(a: RightStageFrame, b: RightStageFrame): boolean {
   if (!isSameRightStageFrameIdentity(a, b)) return false
-  if (a.kind === 'conversation' && b.kind === 'conversation') {
-    return normalizeConversationSurfaceTab(a.tab) === normalizeConversationSurfaceTab(b.tab)
+  const na = normalizeRightStageFrame(a)
+  const nb = normalizeRightStageFrame(b)
+  if (na.kind === 'conversation' && nb.kind === 'conversation') {
+    return na.tab === nb.tab
   }
-  if (a.kind === 'workbench' && b.kind === 'workbench') {
-    return normalizeWorkbenchTab(a.tab) === normalizeWorkbenchTab(b.tab)
+  if (na.kind === 'workbench' && nb.kind === 'workbench') {
+    return na.conversationId === nb.conversationId && na.tab === nb.tab
   }
-  if (a.kind !== 'conversation' && a.kind !== 'workbench' && b.kind !== 'conversation' && b.kind !== 'workbench') {
-    return isSameResolvedTarget(a, b)
+  if (na.kind === 'file' && nb.kind === 'file') {
+    return (
+      na.conversationId === nb.conversationId &&
+      na.path === nb.path &&
+      na.startLine === nb.startLine &&
+      na.endLine === nb.endLine
+    )
   }
-  return false
+  if (na.kind === 'artifact' && nb.kind === 'artifact') {
+    return na.artifactId === nb.artifactId && na.conversationId === nb.conversationId
+  }
+  return isSameResolvedTarget(na as ResolvedTarget, nb as ResolvedTarget)
 }
 
-export function isSameRightStageStack(a: readonly RightStageFrame[], b: readonly RightStageFrame[]): boolean {
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i += 1) {
-    if (!isSameRightStageFrame(a[i]!, b[i]!)) return false
+    if (a[i] !== b[i]) return false
   }
   return true
 }
 
-/**
- * Push a frame onto the right stage stack:
- * - If a frame with the same identity is already present, unwind everything above
- *   it and update that slot (prevents A->B->A nesting loops while letting tabs,
- *   params, or center selections update in place).
- * - Otherwise append and drop from the bottom when exceeding `maxDepth`.
- */
-export function pushRightStageFrame(
-  stack: readonly RightStageFrame[],
-  frame: RightStageFrame,
-  maxDepth = MAX_RIGHT_STAGE_DEPTH,
-): RightStageFrame[] {
-  const normalized = normalizeRightStageFrame(frame)
-  const existingIdx = stack.findIndex((item) => isSameRightStageFrameIdentity(item, normalized))
-  if (existingIdx !== -1) {
-    if (existingIdx === stack.length - 1 && isSameRightStageFrame(stack[existingIdx]!, normalized)) {
-      return stack as RightStageFrame[]
+export function isSameRightStageState(a: RightStageState, b: RightStageState): boolean {
+  if (a === b) return true
+  if (a.activeKey !== b.activeKey) return false
+  if ((a.previewKey ?? undefined) !== (b.previewKey ?? undefined)) return false
+  if (a.tabs.length !== b.tabs.length) return false
+  for (let i = 0; i < a.tabs.length; i += 1) {
+    if (!isSameRightStageFrame(a.tabs[i]!, b.tabs[i]!)) return false
+  }
+  return stringArraysEqual(a.mru, b.mru)
+}
+
+function touchMru(
+  mru: readonly string[],
+  tabs: readonly RightStageFrame[],
+  promoteKey?: string,
+): string[] {
+  const validKeys = new Set(tabs.map(rightStageFrameKey))
+  const next: string[] = []
+  const seen = new Set<string>()
+  if (promoteKey !== undefined && validKeys.has(promoteKey)) {
+    next.push(promoteKey)
+    seen.add(promoteKey)
+  }
+  for (const key of mru) {
+    if (validKeys.has(key) && !seen.has(key)) {
+      next.push(key)
+      seen.add(key)
     }
-    return [...stack.slice(0, existingIdx), normalized]
   }
-  const appended = [...stack, normalized]
-  return appended.length > maxDepth ? appended.slice(appended.length - maxDepth) : appended
+  for (const key of validKeys) {
+    if (!seen.has(key)) {
+      next.push(key)
+      seen.add(key)
+    }
+  }
+  return next
+}
+
+function reconcileActiveKey(
+  prevTabs: readonly RightStageFrame[],
+  nextTabs: readonly RightStageFrame[],
+  prevActiveKey: string,
+): string {
+  if (nextTabs.length === 0) return ''
+  const surviving = new Set(nextTabs.map(rightStageFrameKey))
+  if (surviving.has(prevActiveKey)) return prevActiveKey
+  const prevIdx = prevTabs.findIndex((t) => rightStageFrameKey(t) === prevActiveKey)
+  if (prevIdx !== -1) {
+    for (let i = prevIdx + 1; i < prevTabs.length; i += 1) {
+      const candidate = rightStageFrameKey(prevTabs[i]!)
+      if (surviving.has(candidate)) return candidate
+    }
+    for (let i = prevIdx - 1; i >= 0; i -= 1) {
+      const candidate = rightStageFrameKey(prevTabs[i]!)
+      if (surviving.has(candidate)) return candidate
+    }
+  }
+  return rightStageFrameKey(nextTabs[0]!)
+}
+
+function resolveInsertIndex(tabs: readonly RightStageFrame[], activeKey: string): number {
+  const activeIdx = tabs.findIndex((t) => rightStageFrameKey(t) === activeKey)
+  return activeIdx === -1 ? tabs.length : activeIdx + 1
+}
+
+function evictToCapacity(
+  tabs: RightStageFrame[],
+  activeKey: string,
+  mru: string[],
+  previewKey: string | undefined,
+): { tabs: RightStageFrame[]; mru: string[]; previewKey: string | undefined } {
+  let nextTabs = tabs
+  let nextMru = mru
+  let nextPreviewKey = previewKey
+  while (nextTabs.length > MAX_RIGHT_STAGE_TABS) {
+    let victimKey: string | undefined
+    for (let i = nextMru.length - 1; i >= 0; i -= 1) {
+      const candidate = nextMru[i]!
+      if (candidate !== activeKey) {
+        victimKey = candidate
+        break
+      }
+    }
+    if (victimKey === undefined) {
+      const fallback = nextTabs.find((t) => rightStageFrameKey(t) !== activeKey)
+      if (fallback === undefined) break
+      victimKey = rightStageFrameKey(fallback)
+    }
+    nextTabs = nextTabs.filter((t) => rightStageFrameKey(t) !== victimKey)
+    nextMru = nextMru.filter((k) => k !== victimKey)
+    if (nextPreviewKey === victimKey) nextPreviewKey = undefined
+  }
+  return { tabs: nextTabs, mru: nextMru, previewKey: nextPreviewKey }
+}
+
+export function normalizeRightStageState(stage: RightStageState): RightStageState {
+  if (stage.tabs.length === 0) return EMPTY_RIGHT_STAGE
+  const dedupedTabs: RightStageFrame[] = []
+  const seen = new Set<string>()
+  for (const frame of stage.tabs) {
+    const normalized = normalizeRightStageFrame(frame)
+    const key = rightStageFrameKey(normalized)
+    if (!seen.has(key)) {
+      seen.add(key)
+      dedupedTabs.push(normalized)
+    }
+  }
+  if (dedupedTabs.length === 0) return EMPTY_RIGHT_STAGE
+
+  const activeKey = seen.has(stage.activeKey)
+    ? stage.activeKey
+    : (() => {
+        const mruMatch = stage.mru.find((k) => seen.has(k))
+        return mruMatch ?? rightStageFrameKey(dedupedTabs[0]!)
+      })()
+  const previewKey =
+    stage.previewKey !== undefined && seen.has(stage.previewKey) ? stage.previewKey : undefined
+  const mru = touchMru(stage.mru, dedupedTabs, activeKey)
+  const bounded = evictToCapacity(dedupedTabs, activeKey, mru, previewKey)
+  return {
+    tabs: bounded.tabs,
+    activeKey,
+    mru: bounded.mru,
+    ...(bounded.previewKey !== undefined ? { previewKey: bounded.previewKey } : {}),
+  }
 }
 
 /**
- * Replace the top frame (or unwind to an existing matching identity earlier in
- * the stack when jumping back to an earlier frame).
+ * Open or focus a tab in the right stage without reordering existing tabs.
+ * - Existing key: updates frame metadata in place, activates it, and promotes preview -> pinned if `mode === 'pinned'`.
+ * - New key with `mode === 'preview'` when `previewKey` exists: replaces the preview tab slot in place.
+ * - New key otherwise: inserts immediately after the active tab and evicts the LRU tab when exceeding `MAX_RIGHT_STAGE_TABS`.
  */
-export function replaceTopRightStageFrame(
-  stack: readonly RightStageFrame[],
+export function openRightStageTab(
+  stage: RightStageState,
   frame: RightStageFrame,
-): RightStageFrame[] {
+  opts?: { mode?: RightStageTabMode },
+): RightStageState {
   const normalized = normalizeRightStageFrame(frame)
-  if (stack.length === 0) return [normalized]
-  const existingIdx = stack.findIndex((item) => isSameRightStageFrameIdentity(item, normalized))
-  if (existingIdx !== -1 && existingIdx < stack.length - 1) {
-    return [...stack.slice(0, existingIdx), normalized]
+  const key = rightStageFrameKey(normalized)
+  const mode: RightStageTabMode = opts?.mode ?? 'pinned'
+
+  const existingIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === key)
+  if (existingIdx !== -1) {
+    const existing = stage.tabs[existingIdx]!
+    const nextPreviewKey =
+      stage.previewKey === key
+        ? mode === 'pinned'
+          ? undefined
+          : key
+        : stage.previewKey
+    const nextTabs = stage.tabs.slice()
+    nextTabs[existingIdx] = normalized
+    const nextMru = touchMru(stage.mru, nextTabs, key)
+    if (
+      isSameRightStageFrame(existing, normalized) &&
+      stage.activeKey === key &&
+      stage.previewKey === nextPreviewKey &&
+      stringArraysEqual(stage.mru, nextMru)
+    ) {
+      return stage
+    }
+    return {
+      tabs: nextTabs,
+      activeKey: key,
+      mru: nextMru,
+      ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
+    }
   }
-  if (isSameRightStageFrame(stack[stack.length - 1]!, normalized)) {
-    return stack as RightStageFrame[]
+
+  if (mode === 'preview' && stage.previewKey !== undefined) {
+    const previewIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === stage.previewKey)
+    if (previewIdx !== -1) {
+      const nextTabs = stage.tabs.slice()
+      nextTabs[previewIdx] = normalized
+      const nextMru = touchMru(
+        stage.mru.filter((k) => k !== stage.previewKey),
+        nextTabs,
+        key,
+      )
+      return {
+        tabs: nextTabs,
+        activeKey: key,
+        mru: nextMru,
+        previewKey: key,
+      }
+    }
   }
-  return [...stack.slice(0, -1), normalized]
+
+  const insertIdx = resolveInsertIndex(stage.tabs, stage.activeKey)
+  const insertedTabs = [
+    ...stage.tabs.slice(0, insertIdx),
+    normalized,
+    ...stage.tabs.slice(insertIdx),
+  ]
+  const insertedPreviewKey = mode === 'preview' ? key : stage.previewKey
+  const insertedMru = touchMru(stage.mru, insertedTabs, key)
+  const bounded = evictToCapacity(insertedTabs, key, insertedMru, insertedPreviewKey)
+  return {
+    tabs: bounded.tabs,
+    activeKey: key,
+    mru: bounded.mru,
+    ...(bounded.previewKey !== undefined ? { previewKey: bounded.previewKey } : {}),
+  }
 }
 
-export function popRightStageFrame(stack: readonly RightStageFrame[]): RightStageFrame[] {
-  if (stack.length === 0) return stack as RightStageFrame[]
-  return stack.slice(0, -1)
+export function activateRightStageTab(stage: RightStageState, key: string): RightStageState {
+  if (!stage.tabs.some((t) => rightStageFrameKey(t) === key)) return stage
+  const nextMru = touchMru(stage.mru, stage.tabs, key)
+  if (stage.activeKey === key && stringArraysEqual(stage.mru, nextMru)) return stage
+  return {
+    tabs: stage.tabs,
+    activeKey: key,
+    mru: nextMru,
+    ...(stage.previewKey !== undefined ? { previewKey: stage.previewKey } : {}),
+  }
 }
 
-export function truncateRightStageStack(stack: readonly RightStageFrame[], index: number): RightStageFrame[] {
-  if (stack.length === 0) return stack as RightStageFrame[]
-  const clamped = Math.max(0, Math.min(index, stack.length - 1))
-  if (clamped === stack.length - 1) return stack as RightStageFrame[]
-  return stack.slice(0, clamped + 1)
+export function pinRightStageTab(stage: RightStageState, key: string): RightStageState {
+  if (stage.previewKey !== key) return stage
+  if (!stage.tabs.some((t) => rightStageFrameKey(t) === key)) return stage
+  return {
+    tabs: stage.tabs,
+    activeKey: stage.activeKey,
+    mru: stage.mru,
+  }
 }
 
-export function updateTopRightTab(stack: readonly RightStageFrame[], tab: string): RightStageFrame[] {
-  if (stack.length === 0) return stack as RightStageFrame[]
-  const top = stack[stack.length - 1]!
-  if (top.kind === 'workbench') {
-    const normalizedTab = normalizeWorkbenchTab(tab)
-    if (top.tab === normalizedTab) return stack as RightStageFrame[]
-    return [...stack.slice(0, -1), { ...top, tab: normalizedTab }]
+export function closeRightStageTab(stage: RightStageState, key: string): RightStageState {
+  const idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === key)
+  if (idx === -1) return stage
+  const nextTabs = [...stage.tabs.slice(0, idx), ...stage.tabs.slice(idx + 1)]
+  if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
+
+  const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey)
+  const nextPreviewKey = stage.previewKey === key ? undefined : stage.previewKey
+  const promoteKey = nextActiveKey !== stage.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
+  return {
+    tabs: nextTabs,
+    activeKey: nextActiveKey,
+    mru: touchMru(stage.mru, nextTabs, promoteKey),
+    ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
   }
-  if (top.kind === 'conversation') {
-    const normalizedTab = normalizeConversationSurfaceTab(tab)
-    if (normalizeConversationSurfaceTab(top.tab) === normalizedTab) return stack as RightStageFrame[]
-    const nextTop: RightStageFrame =
-      normalizedTab !== undefined
-        ? { kind: 'conversation', conversationId: top.conversationId, tab: normalizedTab }
-        : { kind: 'conversation', conversationId: top.conversationId }
-    return [...stack.slice(0, -1), nextTop]
+}
+
+export function closeOtherRightStageTabs(stage: RightStageState, keepKey: string): RightStageState {
+  const kept = stage.tabs.find((t) => rightStageFrameKey(t) === keepKey)
+  if (kept === undefined) return stage
+  if (stage.tabs.length === 1 && stage.activeKey === keepKey) return stage
+  const nextPreviewKey = stage.previewKey === keepKey ? keepKey : undefined
+  return {
+    tabs: [kept],
+    activeKey: keepKey,
+    mru: [keepKey],
+    ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
   }
-  return stack as RightStageFrame[]
+}
+
+export function closeRightStageTabsToRight(stage: RightStageState, pivotKey: string): RightStageState {
+  const pivotIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === pivotKey)
+  if (pivotIdx === -1 || pivotIdx === stage.tabs.length - 1) return stage
+  const nextTabs = stage.tabs.slice(0, pivotIdx + 1)
+  const surviving = new Set(nextTabs.map(rightStageFrameKey))
+  const nextActiveKey = surviving.has(stage.activeKey) ? stage.activeKey : pivotKey
+  const nextPreviewKey =
+    stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
+  const promoteKey = nextActiveKey !== stage.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
+  return {
+    tabs: nextTabs,
+    activeKey: nextActiveKey,
+    mru: touchMru(stage.mru, nextTabs, promoteKey),
+    ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
+  }
+}
+
+export function closeAllRightStageTabs(): RightStageState {
+  return EMPTY_RIGHT_STAGE
+}
+
+export function updateActiveRightConversationTab(
+  stage: RightStageState,
+  tab: string,
+): RightStageState {
+  const active = activeRightStageFrame(stage)
+  if (active === undefined || active.kind !== 'conversation') return stage
+  const normalizedTab = normalizeConversationSurfaceTab(tab)
+  if (normalizeConversationSurfaceTab(active.tab) === normalizedTab) return stage
+  const idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === stage.activeKey)
+  if (idx === -1) return stage
+  const nextFrame: RightStageFrame =
+    normalizedTab !== undefined
+      ? { kind: 'conversation', conversationId: active.conversationId, tab: normalizedTab }
+      : { kind: 'conversation', conversationId: active.conversationId }
+  const nextTabs = stage.tabs.slice()
+  nextTabs[idx] = nextFrame
+  return {
+    ...stage,
+    tabs: nextTabs,
+  }
+}
+
+export function replaceActiveRightWorkbenchTab(
+  stage: RightStageState,
+  tab: string,
+): RightStageState {
+  const active = activeRightStageFrame(stage)
+  if (active === undefined || active.kind !== 'workbench') return stage
+  const normalizedTab = normalizeWorkbenchTab(tab)
+  if (normalizeWorkbenchTab(active.tab) === normalizedTab) return stage
+  const nextFrame: RightStageFrame =
+    active.conversationId !== undefined
+      ? { kind: 'workbench', conversationId: active.conversationId, tab: normalizedTab }
+      : { kind: 'workbench', tab: normalizedTab }
+  const nextKey = rightStageFrameKey(nextFrame)
+  const existingIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === nextKey)
+  if (existingIdx !== -1) {
+    return activateRightStageTab(stage, nextKey)
+  }
+  const activeIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === stage.activeKey)
+  if (activeIdx === -1) return stage
+  const prevKey = stage.activeKey
+  const nextTabs = stage.tabs.slice()
+  nextTabs[activeIdx] = nextFrame
+  const nextMru = touchMru(
+    stage.mru.map((k) => (k === prevKey ? nextKey : k)),
+    nextTabs,
+    nextKey,
+  )
+  const nextPreviewKey = stage.previewKey === prevKey ? nextKey : stage.previewKey
+  return {
+    tabs: nextTabs,
+    activeKey: nextKey,
+    mru: nextMru,
+    ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
+  }
+}
+
+export function replaceRightFrameParams(
+  stage: RightStageState,
+  frame: RightStageFrame,
+): RightStageState {
+  const normalized = normalizeRightStageFrame(frame)
+  const key = rightStageFrameKey(normalized)
+  const idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === key)
+  if (idx === -1) return stage
+  if (isSameRightStageFrame(stage.tabs[idx]!, normalized)) return stage
+  const nextTabs = stage.tabs.slice()
+  nextTabs[idx] = normalized
+  return {
+    ...stage,
+    tabs: nextTabs,
+  }
 }
 
 export function removeConversationFromRightStage(
-  stack: readonly RightStageFrame[],
+  stage: RightStageState,
   conversationId: number,
-): RightStageFrame[] {
-  const filtered = stack.filter(
-    (frame) =>
-      !((frame.kind === 'conversation' || frame.kind === 'workbench') && frame.conversationId === conversationId),
-  )
-  return filtered.length === stack.length ? (stack as RightStageFrame[]) : filtered
-}
-
-export function topRightStageFrame(stack: readonly RightStageFrame[]): RightStageFrame | undefined {
-  return stack.length > 0 ? stack[stack.length - 1] : undefined
-}
-
-export function topRightConversationId(stack: readonly RightStageFrame[]): number | undefined {
-  for (let i = stack.length - 1; i >= 0; i -= 1) {
-    const frame = stack[i]!
-    if (frame.kind === 'conversation') return frame.conversationId
+): RightStageState {
+  const nextTabs = stage.tabs.filter((frame) => {
+    if (frame.kind === 'conversation') return frame.conversationId !== conversationId
+    if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') {
+      return frame.conversationId !== conversationId
+    }
+    return true
+  })
+  if (nextTabs.length === stage.tabs.length) return stage
+  if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
+  const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey)
+  const surviving = new Set(nextTabs.map(rightStageFrameKey))
+  const nextPreviewKey =
+    stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
+  const promoteKey = nextActiveKey !== stage.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
+  return {
+    tabs: nextTabs,
+    activeKey: nextActiveKey,
+    mru: touchMru(stage.mru, nextTabs, promoteKey),
+    ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
   }
+}
+
+export function activeRightStageFrame(stage: RightStageState): RightStageFrame | undefined {
+  if (stage.tabs.length === 0) return undefined
+  if (stage.activeKey !== '') {
+    const matched = stage.tabs.find((t) => rightStageFrameKey(t) === stage.activeKey)
+    if (matched !== undefined) return matched
+  }
+  return stage.tabs[0]
+}
+
+export function activeRightConversationId(stage: RightStageState): number | undefined {
+  const active = activeRightStageFrame(stage)
+  return active?.kind === 'conversation' ? active.conversationId : undefined
+}
+
+export function rightStageFrameAsResolvedTarget(frame: RightStageFrame): ResolvedTarget | null {
+  if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') {
+    return null
+  }
+  if (frame.kind === 'conversation') {
+    return { kind: 'conversation', conversationId: frame.conversationId }
+  }
+  return frame
+}
+
+export function canPromoteRightFrame(frame: RightStageFrame): boolean {
+  return rightStageFrameAsResolvedTarget(frame) !== null
+}
+
+export function rightStageActiveAsResolvedTarget(stage: RightStageState): ResolvedTarget | null {
+  const active = activeRightStageFrame(stage)
+  return active !== undefined ? rightStageFrameAsResolvedTarget(active) : null
+}
+
+export function activeRightWorkbenchTab(stage: RightStageState): string | undefined {
+  const active = activeRightStageFrame(stage)
+  if (active === undefined) return undefined
+  if (active.kind === 'workbench') return normalizeWorkbenchTab(active.tab)
+  if (active.kind === 'conversation') return normalizeConversationSurfaceTab(active.tab)
   return undefined
 }
 
-export function rightStageTopAsResolvedTarget(stack: readonly RightStageFrame[]): ResolvedTarget | null {
-  const top = topRightStageFrame(stack)
-  if (top === undefined || top.kind === 'workbench') return null
-  if (top.kind === 'conversation') {
-    return { kind: 'conversation', conversationId: top.conversationId }
+export function isActiveRightWorkbench(stage: RightStageState): boolean {
+  const active = activeRightStageFrame(stage)
+  if (active === undefined) return false
+  if (active.kind === 'workbench') return true
+  if (active.kind === 'conversation') {
+    return normalizeConversationSurfaceTab(active.tab) !== undefined
   }
-  return top
+  return false
 }
 
-export function activeRightWorkbenchTab(stack: readonly RightStageFrame[]): string | undefined {
-  const top = topRightStageFrame(stack)
-  if (top === undefined) return undefined
-  if (top.kind === 'workbench') return normalizeWorkbenchTab(top.tab)
-  if (top.kind === 'conversation') return normalizeConversationSurfaceTab(top.tab)
-  return undefined
-}
-
-export function isTopRightWorkbenchActive(stack: readonly RightStageFrame[]): boolean {
-  return activeRightWorkbenchTab(stack) !== undefined
-}
-
-/**
- * Resolve which conversation a workbench frame at `frameIndex` is bound to:
- * explicit `frame.conversationId` wins; otherwise inherit the nearest
- * conversation frame below it in the stack; otherwise follow the primary
- * conversation.
- */
 export function resolveRightWorkbenchConversationId(
-  stack: readonly RightStageFrame[],
-  frameIndex: number,
+  frame: RightStageFrame,
   primaryConversationId: number | undefined,
 ): number | undefined {
-  const frame = stack[frameIndex]
-  if (frame === undefined) return undefined
-  if (frame.kind === 'conversation') return frame.conversationId
-  if (frame.kind !== 'workbench') return undefined
-  if (frame.conversationId !== undefined) return frame.conversationId
-  for (let i = frameIndex - 1; i >= 0; i -= 1) {
-    const below = stack[i]!
-    if (below.kind === 'conversation') return below.conversationId
+  if (frame.kind === 'workbench') {
+    return frame.conversationId ?? primaryConversationId
+  }
+  if (frame.kind === 'conversation' || frame.kind === 'file') {
+    return frame.conversationId
+  }
+  if (frame.kind === 'artifact') {
+    return frame.conversationId ?? primaryConversationId
   }
   return primaryConversationId
 }
 
-export function collectRightStageConversationIds(stack: readonly RightStageFrame[]): number[] {
-  const ids = new Set<number>()
-  for (const frame of stack) {
-    if ((frame.kind === 'conversation' || frame.kind === 'workbench') && frame.conversationId !== undefined) {
-      ids.add(frame.conversationId)
+export function collectRightStageConversationIds(stage: RightStageState): number[] {
+  const ids: number[] = []
+  const seen = new Set<number>()
+  for (const frame of stage.tabs) {
+    let id: number | undefined
+    if (frame.kind === 'conversation' || frame.kind === 'file') {
+      id = frame.conversationId
+    } else if (frame.kind === 'workbench' || frame.kind === 'artifact') {
+      id = frame.conversationId
+    }
+    if (id !== undefined && !seen.has(id)) {
+      seen.add(id)
+      ids.push(id)
     }
   }
-  return [...ids]
+  return ids
 }
 
-export function isRightStageFrameKeepAlive(
-  stackLength: number,
-  index: number,
+export function computeRightStageKeptAliveKeys(
+  stage: RightStageState,
   limit = MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
-): boolean {
-  return index >= Math.max(0, stackLength - limit)
+): Set<string> {
+  const kept = new Set<string>()
+  if (limit <= 0 || stage.tabs.length === 0) return kept
+  const validKeys = new Set(stage.tabs.map(rightStageFrameKey))
+  if (stage.activeKey !== '' && validKeys.has(stage.activeKey)) {
+    kept.add(stage.activeKey)
+  }
+  for (const key of stage.mru) {
+    if (kept.size >= limit) break
+    if (validKeys.has(key)) kept.add(key)
+  }
+  for (const frame of stage.tabs) {
+    if (kept.size >= limit) break
+    kept.add(rightStageFrameKey(frame))
+  }
+  return kept
 }
 
-/** Whether a transition inside a System Center opens an item drawer from its bare list view. */
 export function isOpeningCenterDrawer(
-  prevT: RightStageFrame | ResolvedTarget,
-  nextT: RightStageFrame | ResolvedTarget,
+  prev: RightStageFrame | ResolvedTarget,
+  next: RightStageFrame | ResolvedTarget,
 ): boolean {
-  if (prevT.kind === 'plugins' && nextT.kind === 'plugins') {
-    const prevHasDrawer =
-      (prevT.pluginId !== undefined && prevT.pluginId !== '') ||
-      (prevT.coreOwner !== undefined && prevT.coreOwner !== '')
-    const nextHasDrawer =
-      (nextT.pluginId !== undefined && nextT.pluginId !== '') ||
-      (nextT.coreOwner !== undefined && nextT.coreOwner !== '')
-    return !prevHasDrawer && nextHasDrawer
+  if (prev.kind !== next.kind) return false
+  if (prev.kind === 'plugins' && next.kind === 'plugins') {
+    const prevPluginEmpty = prev.pluginId === undefined && prev.coreOwner === undefined
+    const nextHasItem = next.pluginId !== undefined || next.coreOwner !== undefined
+    return prevPluginEmpty && nextHasItem
   }
-  if (prevT.kind === 'profiles' && nextT.kind === 'profiles') {
-    const prevHasDrawer =
-      (prevT.profileId !== undefined && prevT.profileId !== '') ||
-      (prevT.templateId !== undefined && prevT.templateId !== '')
-    const nextHasDrawer =
-      (nextT.profileId !== undefined && nextT.profileId !== '') ||
-      (nextT.templateId !== undefined && nextT.templateId !== '')
-    return !prevHasDrawer && nextHasDrawer
+  if (prev.kind === 'profiles' && next.kind === 'profiles') {
+    return (
+      (prev.profileId === undefined && next.profileId !== undefined) ||
+      (prev.templateId === undefined && next.templateId !== undefined)
+    )
   }
-  if (prevT.kind === 'skills' && nextT.kind === 'skills') {
-    return prevT.skillId === undefined && nextT.skillId !== undefined
+  if (prev.kind === 'skills' && next.kind === 'skills') {
+    return prev.skillId === undefined && next.skillId !== undefined
   }
-  if (prevT.kind === 'nodes' && nextT.kind === 'nodes') {
-    return prevT.nodeId === undefined && nextT.nodeId !== undefined
+  if (prev.kind === 'nodes' && next.kind === 'nodes') {
+    return prev.nodeId === undefined && next.nodeId !== undefined
   }
-  if (prevT.kind === 'models' && nextT.kind === 'models') {
-    return prevT.providerId === undefined && nextT.providerId !== undefined
+  if (prev.kind === 'models' && next.kind === 'models') {
+    return prev.providerId === undefined && next.providerId !== undefined
   }
   return false
 }
 
-/** Skills center node switch (`nodeId` change): data-source change deserving a history push. */
 export function isSkillsScopeChanged(
-  prevT: RightStageFrame | ResolvedTarget | null,
-  nextT: RightStageFrame | ResolvedTarget | null,
+  prev: RightStageFrame | ResolvedTarget,
+  next: RightStageFrame | ResolvedTarget,
 ): boolean {
-  if (prevT === null || nextT === null || prevT.kind !== 'skills' || nextT.kind !== 'skills') return false
-  return (prevT.nodeId ?? undefined) !== (nextT.nodeId ?? undefined)
+  return (
+    prev.kind === 'skills' &&
+    next.kind === 'skills' &&
+    (prev.nodeId ?? undefined) !== (next.nodeId ?? undefined)
+  )
 }
 
-/**
- * History policy for right-stage stack transitions:
- * - Opening or pushing deeper -> push so browser Back steps back one layer;
- * - Popping, breadcrumb truncating, closing -> replace (or symmetric back);
- * - Same depth & different frame identity, or opening a center item drawer /
- *   switching skills node scope -> push;
- * - In-place workbench/conversation tab switches, screen/overview params, agent
- *   draft env, or center item-to-item switches -> replace.
- */
-export function shouldPushRightStageHistory(
-  prev: readonly RightStageFrame[],
-  next: readonly RightStageFrame[],
+export function shouldPushRightStageFrameHistory(
+  prevFrame: RightStageFrame | null | undefined,
+  nextFrame: RightStageFrame | null | undefined,
 ): boolean {
-  if (isSameRightStageStack(prev, next)) return false
-  if (next.length > prev.length) return true
-  if (next.length < prev.length) return false
-  for (let i = 0; i < prev.length; i += 1) {
-    const prevFrame = prev[i]!
-    const nextFrame = next[i]!
-    if (!isSameRightStageFrameIdentity(prevFrame, nextFrame)) return true
-    if (isOpeningCenterDrawer(prevFrame, nextFrame)) return true
-    if (isSkillsScopeChanged(prevFrame, nextFrame)) return true
-  }
+  const prev = prevFrame != null ? normalizeRightStageFrame(prevFrame) : undefined
+  const next = nextFrame != null ? normalizeRightStageFrame(nextFrame) : undefined
+  if (prev === undefined && next === undefined) return false
+  if (prev === undefined && next !== undefined) return true
+  if (prev !== undefined && next === undefined) return false
+  if (prev === undefined || next === undefined) return false
+  if (isSameRightStageFrame(prev, next)) return false
+  if (!isSameRightStageFrameIdentity(prev, next)) return true
+  if (isOpeningCenterDrawer(prev, next)) return true
+  if (isSkillsScopeChanged(prev, next)) return true
   return false
 }
 
-/**
- * Whether `stack` is a companion right-stage view belonging to `primaryConversationId`
- * (either a workbench scoped to the primary conversation, or a child conversation with a
- * parent chain), as opposed to an independent right-stage view (root conversation split,
- * screen, overview, agent standby, or system center) that stays open across primary switches.
- */
-export function isCompanionRightStage(
-  stack: readonly RightStageFrame[],
+function isCompanionFrame(
+  frame: RightStageFrame,
   primaryConversationId: number | undefined,
-  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId'>>,
+  conversations: ReadonlyArray<CompanionConversationRef>,
 ): boolean {
-  if (stack.length === 0) return false
-  const root = stack[0]!
-  if (root.kind === 'workbench') {
-    return root.conversationId === undefined || root.conversationId === primaryConversationId
+  if (frame.kind === 'workbench') {
+    return frame.conversationId === undefined || frame.conversationId === primaryConversationId
   }
-  if (root.kind === 'conversation') {
-    const conv = conversations.find((c) => c.id === root.conversationId)
+  if (frame.kind === 'conversation') {
+    const conv = conversations.find((c) => c.id === frame.conversationId)
+    return conv !== undefined && conv.parentConversationId !== undefined
+  }
+  if (frame.kind === 'file') {
+    if (primaryConversationId !== undefined && frame.conversationId === primaryConversationId) {
+      return true
+    }
+    const conv = conversations.find((c) => c.id === frame.conversationId)
+    return conv !== undefined && conv.parentConversationId !== undefined
+  }
+  if (frame.kind === 'artifact') {
+    if (frame.conversationId === undefined) return true
+    if (primaryConversationId !== undefined && frame.conversationId === primaryConversationId) {
+      return true
+    }
+    const conv = conversations.find((c) => c.id === frame.conversationId)
     return conv !== undefined && conv.parentConversationId !== undefined
   }
   return false
 }
 
 /**
- * Remember a primary conversation's companion right-stage stack in a bounded LRU map.
- * Empty stacks delete the entry so closed stages stay closed on return.
+ * Whether every tab in `stage` is a companion view belonging to `primaryConversationId`
+ * (scoped workbench, file/artifact previews, or child conversations with a parent chain),
+ * as opposed to an independent right-stage view (root conversation split, screen,
+ * overview, agent standby, or system center) that stays open across primary switches.
+ */
+export function isCompanionRightStage(
+  stage: RightStageState,
+  primaryConversationId: number | undefined,
+  conversations: ReadonlyArray<CompanionConversationRef>,
+): boolean {
+  if (stage.tabs.length === 0) return false
+  return stage.tabs.every((frame) => isCompanionFrame(frame, primaryConversationId, conversations))
+}
+
+function cloneRightStageState(stage: RightStageState): RightStageState {
+  const normalized = normalizeRightStageState(stage)
+  return {
+    tabs: [...normalized.tabs],
+    activeKey: normalized.activeKey,
+    mru: [...normalized.mru],
+    ...(normalized.previewKey !== undefined ? { previewKey: normalized.previewKey } : {}),
+  }
+}
+
+/**
+ * Remember a primary conversation's companion right-stage tab group in a bounded LRU map.
+ * Empty stages delete the entry so closed stages stay closed on return.
  */
 export function setRememberedConversationRightStage(
-  memory: Map<number, RightStageFrame[]>,
+  memory: Map<number, RightStageState>,
   conversationId: number,
-  stack: readonly RightStageFrame[],
+  stage: RightStageState,
   maxEntries = MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES,
 ): void {
-  if (stack.length === 0) {
+  const normalized = cloneRightStageState(stage)
+  if (normalized.tabs.length === 0) {
     memory.delete(conversationId)
     return
   }
-  const normalized = stack.map(normalizeRightStageFrame)
   memory.delete(conversationId)
   memory.set(conversationId, normalized)
-  const cap = Math.max(0, maxEntries)
-  while (memory.size > cap) {
-    const oldest = memory.keys().next().value
-    if (oldest === undefined) break
-    memory.delete(oldest)
+  while (memory.size > maxEntries) {
+    const oldest = memory.keys().next()
+    if (oldest.done) break
+    memory.delete(oldest.value)
   }
 }
 
-/**
- * Read a primary conversation's remembered companion right-stage stack
- * (refreshing LRU recency) and return a shallow copy.
- */
 export function getRememberedConversationRightStage(
-  memory: Map<number, RightStageFrame[]>,
+  memory: Map<number, RightStageState>,
   conversationId: number,
-): RightStageFrame[] | undefined {
-  const saved = memory.get(conversationId)
-  if (saved === undefined || saved.length === 0) return undefined
+): RightStageState | undefined {
+  const existing = memory.get(conversationId)
+  if (existing === undefined) return undefined
   memory.delete(conversationId)
-  memory.set(conversationId, saved)
-  return [...saved]
+  memory.set(conversationId, existing)
+  return cloneRightStageState(existing)
 }
 
-/**
- * Remove a deleted conversation from companion memory: drop its own entry and
- * strip any frame bound to it from other conversations' remembered stacks.
- */
 export function pruneConversationFromRightStageMemory(
-  memory: Map<number, RightStageFrame[]>,
+  memory: Map<number, RightStageState>,
   deletedConversationId: number,
 ): void {
   memory.delete(deletedConversationId)
-  for (const [ownerId, stack] of [...memory.entries()]) {
-    const pruned = removeConversationFromRightStage(stack, deletedConversationId)
-    if (pruned !== stack) {
-      if (pruned.length === 0) memory.delete(ownerId)
-      else memory.set(ownerId, pruned)
+  for (const [key, stage] of Array.from(memory.entries())) {
+    const pruned = removeConversationFromRightStage(stage, deletedConversationId)
+    if (pruned.tabs.length === 0) {
+      memory.delete(key)
+    } else if (!isSameRightStageState(pruned, stage)) {
+      memory.set(key, pruned)
     }
   }
 }

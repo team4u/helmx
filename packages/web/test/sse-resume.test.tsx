@@ -2205,7 +2205,7 @@ describe("sse-resume", () => {
     const c4 = { ...conv(4, 'LowerRightSurviving'), stateChangeSeq: 2, lastEntryId: 40 }
 
     const h = await mountProvider({
-      hash: '#/c/1?right=c/4&right=c/3@artifacts&right=c/2&modal=file&conv=2&path=README.md',
+      hash: '#/c/1?right=c/2&modal=file&conv=2&path=README.md',
       onFetch: (path) => {
         const artMatch = /^\/api\/conversations\/(\d+)\/artifacts/.exec(path)
         if (artMatch) {
@@ -2238,6 +2238,12 @@ describe("sse-resume", () => {
         ui: [],
       }))
       await h.waitFor((o) => o.sseConnected === true && o.conversations === 4)
+      await act(async () => {
+        h.store().openRightConversation(4)
+        h.store().openRightConversation(3)
+        h.store().setRightConversationTab('artifacts')
+        h.store().openRightConversation(2)
+      })
       await h.waitFor(() => h.store().conversationDetails[1] !== undefined && h.store().conversationDetails[2] !== undefined)
 
       // Clear recorded fetches & history before reconnect snapshot deletes #1, #2, #3 (only #4 survives)
@@ -2269,7 +2275,7 @@ describe("sse-resume", () => {
       })
       // 2. Right stack pruned #2 + #3 leaving only surviving #4, modal bound to #2 closed
       assert.deepEqual(h.store().rightTarget, { kind: 'conversation', conversationId: 4 })
-      assert.deepEqual(h.store().rightStack, [{ kind: 'conversation', conversationId: 4 }])
+      assert.deepEqual(h.store().rightStage.tabs, [{ kind: 'conversation', conversationId: 4 }])
       assert.equal(h.store().activeModal, null)
       // 3. History write-back used replace (no dead push entry)
       assert.ok(historyLog.length > 0 && historyLog.every((entry) => entry.method === 'replace'), `expected replace-only history sync, got ${JSON.stringify(historyLog)}`)

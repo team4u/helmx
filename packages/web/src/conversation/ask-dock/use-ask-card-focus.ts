@@ -8,7 +8,7 @@ import { useCallback, useContext, useEffect, useRef } from 'react'
 import type * as React from 'react'
 import { isElementVisibleInDocument } from '../../lib/dom-visibility.js'
 import { resolveFocusedPanel } from '../../lib/panel-focus.js'
-import { topRightStageFrame } from '../../lib/right-stage-model.js'
+import { activeRightStageFrame } from '../../lib/right-stage-model.js'
 import { HelmxExternalStoreContext } from '../../lib/store-context.js'
 import { isInlineRightStageViewport } from '../../lib/types.js'
 import { hasAnyOpenOverlay } from '../../shell/shortcuts-model.js'
@@ -62,20 +62,20 @@ export function useAskCardFocus({
     if (activeModal !== null || hasAnyOpenOverlay(null, false)) return false
     if (externalStore === null) return true
     const rightOpen = externalStore.getRightOpen()
-    const topFrame = topRightStageFrame(externalStore.getRightStack())
+    const activeRight = activeRightStageFrame(externalStore.getRightStage())
     if (rightOpen && !isInlineRightStageViewport()) {
       return (
-        topFrame?.kind === 'conversation' &&
-        topFrame.tab === undefined &&
+        activeRight?.kind === 'conversation' &&
+        activeRight.tab === undefined &&
         shortcutPanel === 'split' &&
-        topFrame.conversationId === hostConversationId
+        activeRight.conversationId === hostConversationId
       )
     }
     if (shortcutPanel === 'split') {
       return (
-        topFrame?.kind === 'conversation' &&
-        topFrame.tab === undefined &&
-        topFrame.conversationId === hostConversationId &&
+        activeRight?.kind === 'conversation' &&
+        activeRight.tab === undefined &&
+        activeRight.conversationId === hostConversationId &&
         resolveFocusedPanel(externalStore.getFocusedPanel(), rightOpen) === 'split'
       )
     }

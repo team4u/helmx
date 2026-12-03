@@ -1,7 +1,6 @@
 import * as React from 'react'
 import { Button, HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useRightStageContext } from './right-stage-context.js'
 
 export interface MaximizeRightStageButtonProps {
   maximized: boolean
@@ -36,17 +35,16 @@ export interface CloseSplitButtonProps {
 }
 
 /**
- * Shared close button (plus host-owned maximize button when inline on desktop)
- * for views rendered in the unified right stage.
+ * Shared close button for panes rendered inside the unified right stage.
+ * Host-level maximize lives in `<RightStageTabBar>`'s trailing slot.
  */
 export function CloseSplitButton({
   onCloseSplit,
   label,
 }: CloseSplitButtonProps): React.JSX.Element {
   const { t } = useWebLocale()
-  const rightStage = useRightStageContext()
   const effectiveLabel = label ?? t('ui.split.closeView')
-  const closeButton = (
+  return (
     <Tooltip content={t('ui.split.closeThisView')} side="bottom">
       <Button
         variant="ghost"
@@ -60,18 +58,6 @@ export function CloseSplitButton({
       </Button>
     </Tooltip>
   )
-  if (rightStage?.inline && rightStage.onToggleMaximize !== undefined) {
-    return (
-      <>
-        <MaximizeRightStageButton
-          maximized={rightStage.maximized}
-          onToggle={rightStage.onToggleMaximize}
-        />
-        {closeButton}
-      </>
-    )
-  }
-  return closeButton
 }
 
 export interface SplitToggleButtonProps {

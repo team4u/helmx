@@ -335,7 +335,7 @@ function ToolWorkspacePathLink({
   startLine?: number
 }): ReactNode {
   const { t } = useWebLocale()
-  const { setActiveModal } = useStoreActions()
+  const { openFilePreview } = useStoreActions()
   const summary = useConversationSummary(conversationId)
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
   const fileRef = useMemo(
@@ -357,8 +357,7 @@ function ToolWorkspacePathLink({
       className="trace-path-link"
       title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
       onClick={() =>
-        setActiveModal({
-          kind: 'workspace-file',
+        openFilePreview({
           conversationId: fileRef.conversationId,
           path: fileRef.path,
           ...(effectiveStartLine !== undefined ? { startLine: effectiveStartLine } : {}),
@@ -786,7 +785,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
 // ---------------------------------------------------------------------------
 
 function ArtifactEntry({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
-  const { setActiveModal } = useStoreActions()
+  const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
   const artifactRef = tool.artifactRef
   if (artifactRef === undefined) return null
@@ -795,7 +794,7 @@ function ArtifactEntry({ tool, conversationId }: { tool: ToolTrace; conversation
       variant="inline"
       icon="external-link"
       title={artifactRef}
-      onClick={() => setActiveModal({ kind: 'artifact-preview', artifactId: artifactRef, conversationId })}
+      onClick={() => openArtifactPreview({ artifactId: artifactRef, conversationId })}
     >
       {t('conv.tool.openFullArtifact')}
     </Button>

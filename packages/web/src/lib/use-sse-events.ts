@@ -42,7 +42,7 @@ import {
   evictSessionDocSubscriptions,
   restoreSessionDocSubscriptions,
 } from './session-docs.js'
-import { collectRightStageConversationIds, topRightStageFrame } from './right-stage-model.js'
+import { activeRightStageFrame, collectRightStageConversationIds } from './right-stage-model.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
 import { modalConversationId } from './types.js'
@@ -96,7 +96,7 @@ function syncDeletedConversationNav(
   const activeModal = store.getActiveModal()
   const primaryHit =
     primaryTarget.kind === 'conversation' && primaryTarget.conversationId === deletedConversationId
-  const rightHit = collectRightStageConversationIds(store.getRightStack()).includes(deletedConversationId)
+  const rightHit = collectRightStageConversationIds(store.getRightStage()).includes(deletedConversationId)
   const modalHit = modalConversationId(activeModal) === deletedConversationId
   if (primaryHit || rightHit || modalHit) store.pendingHistoryMode = 'replace'
   if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
@@ -376,16 +376,17 @@ function dispatchFrameSideEffects(
   if (archivedSummary !== undefined) {
     const fallback = standbyFallbackTarget(archivedSummary)
     const primaryTarget = store.getPrimaryTarget()
-    const rightStack = store.getRightStack()
-    const topRight = topRightStageFrame(rightStack)
+    const rightStage = store.getRightStage()
+    const activeRight = activeRightStageFrame(rightStage)
     const primaryHit =
       primaryTarget.kind === 'conversation' && primaryTarget.conversationId === archivedSummary.id
     const rightTopHit =
-      topRight?.kind === 'conversation' && topRight.conversationId === archivedSummary.id
+      activeRight?.kind === 'conversation' && activeRight.conversationId === archivedSummary.id
     if (primaryHit || rightTopHit) store.pendingHistoryMode = 'replace'
     if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
     if (rightTopHit) {
-      if (rightStack.length === 1 && archivedSummary.parentConversationId === undefined) {
+      if (rightStage.tabs.length === 1 && archivedSummary.parentConversationId === undefined) {
+        store.navActions.pruneConversationFromRightStage(archivedSummary.id)
         store.navActions.openTarget(fallback, { split: true })
       } else {
         store.navActions.pruneConversationFromRightStage(archivedSummary.id)
