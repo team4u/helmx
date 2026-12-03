@@ -4,6 +4,7 @@
  * authoring — real filesystem semantics on isolated temp dirs.
  */
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { after, test, type TestContext } from 'node:test'
 import fs, { existsSync } from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -1024,4 +1025,59 @@ test('skills: deleteCustomSkill fails explicitly when residue cannot be inspecte
   await assert.rejects(() => skills.deleteCustomSkill('demo'), isErrno('EACCES'))
   assert.equal(failing.injected(), 1)
   assert.deepEqual(await snapshotTree(dataDir), before, 'nothing is removed when the residue cannot be confirmed')
+})
+
+test('skills: residue sweeping recognizes only v4 tokens — UUID-shaped names of another version, another variant or an uppercase non-variant nibble are foreign directories that neither delete nor save ever removes', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  const skillsRoot = join(dataDir, 'skills')
+  await mkdir(skillsRoot, { recursive: true })
+  // Foreign lookalikes: every token has the exact 8-4-4-4-12 shape yet is something `randomUUID` never emits, so these
+  // directories are not this service's residue even though they sit beside a bundle of the same id.
+  const foreign = [
+    '.demo.123e4567-e89b-12d3-a456-426614174000.previous', // v1
+    '.demo.a3bb189e-8bf9-3888-9912-ace4e6543002.staging', // v3
+    '.demo.886313e1-3b8a-5372-9b90-0c9aee199e5d.previous', // v5
+    '.demo.3b241101-e2bb-4255-7caf-4136c566a962.staging', // v4, variant nibble just below the RFC 4122 range
+    '.demo.3b241101-e2bb-4255-caf6-4136c566a962.previous', // v4, variant nibble just above the RFC 4122 range
+    '.demo.3B241101-e2bb-4255-8aaf-4136c566a962.previous', // uppercase outside the variant nibble is not produced by randomUUID
+  ]
+  const foreignMd = '---\nname: foreign\n---\nuser bytes\n'
+  for (const name of foreign) {
+    await mkdir(join(skillsRoot, name), { recursive: true })
+    await writeFile(join(skillsRoot, name, 'SKILL.md'), foreignMd)
+  }
+  const assertForeignUntouched = async () => {
+    assert.deepEqual((await readdir(skillsRoot)).filter((entry) => entry !== 'demo'), [...foreign].sort(), 'exactly the foreign lookalikes remain')
+    for (const name of foreign) {
+      assert.equal(await readFile(join(skillsRoot, name, 'SKILL.md'), 'utf8'), foreignMd, `${name} keeps its bytes`)
+    }
+  }
+
+  const uppercaseVariant = '.demo.3b241101-e2bb-4255-Aaaf-4136c566a962.staging'
+  await mkdir(join(skillsRoot, uppercaseVariant), { recursive: true })
+  await writeFile(join(skillsRoot, uppercaseVariant, 'SKILL.md'), foreignMd)
+
+  // Delete path (live bundle missing): a genuine `randomUUID` copy of the id is swept and counts as deleted.
+  // The variant nibble accepts uppercase A/B as well, matching the explicitly required matcher contract.
+  await skills.deleteCustomSkill('demo')
+  assert.equal(existsSync(join(skillsRoot, uppercaseVariant)), false, 'uppercase A/B variant nibble is recognized')
+  await assertForeignUntouched()
+
+  // A fresh real copy is also removed by the save-path sweep.
+  const ownPrevious = `.demo.${randomUUID()}.previous`
+  await mkdir(join(skillsRoot, ownPrevious), { recursive: true })
+  await writeFile(join(skillsRoot, ownPrevious, 'SKILL.md'), '---\nname: demo\n---\nold\n')
+  await skills.deleteCustomSkill('demo')
+  assert.equal(existsSync(join(skillsRoot, ownPrevious)), false, 'a genuine randomUUID copy of the id is removed')
+  await assertForeignUntouched()
+
+  // Save path (post-commit sweep): the staged copy an interrupted first create left behind goes the same way.
+  const ownStaging = `.demo.${randomUUID()}.staging`
+  await mkdir(join(skillsRoot, ownStaging), { recursive: true })
+  await writeFile(join(skillsRoot, ownStaging, 'SKILL.md'), '---\nname: demo\n---\npartial\n')
+  const saved = await skills.saveCustomSkill('demo', { skillMd: '---\nname: demo\n---\nnew\n' })
+  assert.equal(saved.id, 'demo')
+  assert.equal(existsSync(join(skillsRoot, ownStaging)), false, 'the post-commit sweep removes the genuine randomUUID copy too')
+  await assertForeignUntouched()
 })

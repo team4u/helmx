@@ -1199,8 +1199,9 @@ function cloneSkillTree(src: string, dst: string, st: Stats): void {
   fs.chmodSync(dst, st.mode & 0o7777)
 }
 
-/** Canonical (lowercase hex) UUID as produced by `randomUUID`, the token inside every hidden commit copy name. */
-const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+/** UUID v4 token shape used by hidden commit copies: version nibble `4`, RFC 4122 variant nibble `8`/`9`/`a`/`b`
+ * (accepting uppercase `A`/`B` at that nibble). Other UUID versions and variant ranges are not ours. */
+const UUID_V4_RE = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89abAB][0-9a-f]{3}-[0-9a-f]{12}'
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -1208,13 +1209,14 @@ function escapeRegExp(text: string): string {
 
 /**
  * Real directories directly under the skills root that are `skillId`'s own hidden commit copies, identified by the
- * exact `.<id>.<uuid>.staging` / `.<id>.<uuid>.previous` name `stageCustomSkillBundle` gives them (same directory,
+ * exact `.<id>.<uuid v4>.staging` / `.<id>.<uuid v4>.previous` name `stageCustomSkillBundle` gives them (same directory,
  * lstat only, never following a link): a symlink or any other entry carrying such a name is not ours and is left
- * alone, as are other ids' copies. An entry that vanished since the listing is skipped; every other I/O error
+ * alone, as are other ids' copies and directories whose token is merely UUID-shaped but not a canonical v4 as
+ * `randomUUID` emits it. An entry that vanished since the listing is skipped; every other I/O error
  * (EACCES, EIO, ELOOP, ...) propagates so residue is never misreported as absent.
  */
 function listOwnResidueDirs(rootReal: string, skillId: string): string[] {
-  const isOwnName = new RegExp(`^\\.${escapeRegExp(skillId)}\\.${UUID_RE}\\.(?:staging|previous)$`)
+  const isOwnName = new RegExp(`^\\.${escapeRegExp(skillId)}\\.${UUID_V4_RE}\\.(?:staging|previous)$`)
   const out: string[] = []
   for (const entry of readdirSync(rootReal)) {
     if (!isOwnName.test(entry)) continue
