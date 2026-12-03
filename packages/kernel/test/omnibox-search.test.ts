@@ -695,16 +695,29 @@ test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, 
     ['42:10', '42:11'],
   )
 
-  // 5. contextOnly on overview/agent surface: still runs global FTS
+  // 5. contextOnly on overview/agent surface: runs global FTS, scoping agent surface by profileId when present
   ftsCalls.length = 0
   await runOmniboxSearch(deps, { q: 'needle', surface: 'overview', contextOnly: true })
   assert.equal(ftsCalls.length, 1)
   assert.equal(ftsCalls[0]!.options?.conversationId, undefined)
+  assert.equal(ftsCalls[0]!.options?.profileId, undefined)
 
   ftsCalls.length = 0
   await runOmniboxSearch(deps, { q: 'needle', surface: 'agent', contextOnly: true })
   assert.equal(ftsCalls.length, 1)
   assert.equal(ftsCalls[0]!.options?.conversationId, undefined)
+  assert.equal(ftsCalls[0]!.options?.profileId, undefined)
+
+  ftsCalls.length = 0
+  await runOmniboxSearch(deps, {
+    q: 'needle',
+    surface: 'agent',
+    profileId: 'architect',
+    contextOnly: true,
+  })
+  assert.equal(ftsCalls.length, 1)
+  assert.equal(ftsCalls[0]!.options?.conversationId, undefined)
+  assert.equal(ftsCalls[0]!.options?.profileId, 'architect')
 })
 
 test('GET /api/omnibox/search: guarantees current-conversation FTS recall even when global limit truncates older conversations', { timeout: 60_000 }, async (t) => {
@@ -753,6 +766,40 @@ test('GET /api/omnibox/search: guarantees current-conversation FTS recall even w
       (err: unknown) => err instanceof Error && err.message.includes('conversationId'),
     )
   }
+
+  // contextOnly on agent surface with profileId scopes FTS to that profile (no cross-profile leakage or starvation)
+  await kernel.profiles.save({ id: 'prof-alpha', name: 'Alpha' })
+  await kernel.profiles.save({ id: 'prof-beta', name: 'Beta' })
+
+  kernel.__faux.setResponses([fauxAssistantMessage('nebula_profile_token from alpha')])
+  const alphaConv = await kernel.conversations.createConversation({
+    title: 'Alpha Profile Session',
+    profileId: 'prof-alpha',
+  })
+  await kernel.conversations.submitInput(alphaConv.id, 'check nebula_profile_token alpha')
+  await waitFor(() => kernel.conversations.getConversation(alphaConv.id).status !== 'working', { timeoutMs: 10_000 })
+
+  for (let i = 0; i < 3; i += 1) {
+    kernel.__faux.setResponses([fauxAssistantMessage(`nebula_profile_token beta ${i}`)])
+    const betaConv = await kernel.conversations.createConversation({
+      title: `Beta Profile Session ${i}`,
+      profileId: 'prof-beta',
+    })
+    await kernel.conversations.submitInput(betaConv.id, `nebula_profile_token nebula_profile_token beta ${i}`)
+    await waitFor(() => kernel.conversations.getConversation(betaConv.id).status !== 'working', { timeoutMs: 10_000 })
+  }
+
+  const agentScoped = await apiJson<OmniboxSearchResponse>(
+    kernel,
+    'GET',
+    '/api/omnibox/search?q=nebula_profile_token&limit=2&surface=agent&profileId=prof-alpha&contextOnly=true',
+  )
+  assert.equal(agentScoped.status, 200)
+  assert.ok(agentScoped.body.messages.length >= 1, 'profile-scoped agent contextOnly must recall alpha profile hits')
+  assert.ok(
+    agentScoped.body.messages.every((m) => m.conversationId === alphaConv.id),
+    'profile-scoped agent contextOnly must never leak messages from other profiles',
+  )
 })
 
 test('runOmniboxSuggest & GET /api/omnibox/suggest: surface affinity filtering, sorting, timeout/error isolation, redaction, disable lifecycle, and strict validation', { timeout: 60_000 }, async (t) => {

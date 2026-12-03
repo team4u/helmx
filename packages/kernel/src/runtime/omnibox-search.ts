@@ -631,7 +631,12 @@ export async function runOmniboxSearch(
         surface !== undefined &&
         (surface.kind === 'conversation' || surface.kind === 'overview' || surface.kind === 'agent')
       ) {
-        return runFtsSafe({ limit: messagesLimit }).then((res) => ({
+        return runFtsSafe({
+          limit: messagesLimit,
+          ...(surface.kind === 'agent' && surface.profileId !== undefined
+            ? { profileId: surface.profileId }
+            : {}),
+        }).then((res) => ({
           messages: res.hits,
           unavailable: res.unavailable,
         }))
