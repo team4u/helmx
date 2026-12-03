@@ -16,9 +16,10 @@
  * cross-site form/text-plain simple POSTs disguised as JSON; public plugin raw routes do not require JSON
  * (webhook payload formats are defined by plugins).
  *
- * SSE: `kernel.events.response()` is provided by the runtime; the HTTP layer does not buffer, transform,
- * or compress it (gzip only applies to `application/json`, see `gzip.ts`); disconnect (`signal` abort) cancels
- * subscriptions inside the events implementation.
+ * SSE: event streams are opened through the kernel's transport-neutral port (`EventHub.openStream` /
+ * `SessionDocEventHub.openStream|openMultiplexStream`); `sse.ts` owns framing, headers, keepalive, abort binding and
+ * byte backpressure while the runtime owns seq/snapshot/replay/goLive. Responses are never buffered, transformed or
+ * compressed (gzip only applies to `application/json`, see `gzip.ts`); disconnect (`signal` abort) cancels the kernel subscription.
  *
  * Static hosting: non-`/api` GET/HEAD requests are dispatched to the injected `StaticServePort` (built by
  * `startHub({ webDistDir })` in `node-server.ts`); neither the handler nor the kernel resolves or probes directories.
@@ -40,6 +41,7 @@ import {
 import { handleApi, type CoreRoutesTarget } from './routes.js'
 import { assertProcessAuth } from './process-auth.js'
 import { decodeSegments, findPluginRoute, PathDecodeError } from './route-match.js'
+import type { SseTransportOptions } from './sse.js'
 import { acceptsGzip, gzipJsonResponse } from './gzip.js'
 import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 
@@ -91,6 +93,8 @@ export interface HubHandlerOptions {
   staticServe?: StaticServePort
   /** Composition-root product routes (see `ProductRouteHandler`); consulted after auth, before core dispatch. */
   productRoutes?: ProductRouteHandler
+  /** SSE transport budgets (byte backpressure cap / idle heartbeat); defaults suit production, tests tighten them. */
+  sse?: Partial<SseTransportOptions>
 }
 
 const PUBLIC_PATHS = new Set(['/api/auth/setup', '/api/auth/login', '/api/auth/status'])
@@ -106,6 +110,7 @@ export function createHubHandler(
   const redactor: JsonRedactor | undefined = makeRedactor(kernel)
   const staticServe = options.staticServe
   const productRoutes = options.productRoutes
+  const sse = options.sse
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get('origin')
     try {
@@ -167,7 +172,7 @@ export function createHubHandler(
         if (request.method !== 'GET' && request.method !== 'HEAD' && !jsonContentTypeOk(request)) {
           return gzipJsonResponse(request, withCors(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'), origin))
         }
-        return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor), origin))
+        return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor, { sse }), origin))
       }
 
       // Public plugin route exemption (handler performs its own signature verification); shares matcher with dispatch.
@@ -176,7 +181,7 @@ export function createHubHandler(
         return gzipJsonResponse(request, withCors(errorResponse(redactor, 415, 'unsupported_media_type', 'JSON endpoint requires content-type: application/json'), origin))
       }
       if (isPublic) {
-        return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor), origin))
+        return gzipJsonResponse(request, withCors(await handleApi(request, kernel, redactor, { sse }), origin))
       }
 
       const token = bearerToken(request)
@@ -225,6 +230,7 @@ export function createHubHandler(
           await handleApi(request, kernel, redactor, {
             authKind,
             ...(processScope !== undefined ? { processScope } : {}),
+            sse,
           }),
           origin,
         ),

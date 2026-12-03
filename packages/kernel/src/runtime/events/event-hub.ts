@@ -1,30 +1,32 @@
 /**
- * EventHub: event bus with globally persisted seq + SSE snapshot/incremental streams.
+ * EventHub: event bus with globally persisted seq + snapshot/incremental event streams.
  *
  * Semantics (per design doc §1.2):
  * - seq increases monotonically and is persisted (helmx_seq), never regressing across restarts; publish strictly orders
- *   assemble+redact -> encode -> persist nextSeq -> advance in-memory watermark -> append to ring -> broadcast;
+ *   assemble+redact -> serialize -> persist nextSeq -> advance in-memory watermark -> append to ring -> broadcast;
  *   if any step fails, the watermark never advances and no partial state remains (never creates a bare seq gap without a ring entry);
- * - Each instance generates a random bootId (event epoch): both `?afterSeq` and `?bootId` credentials must validate before
+ * - Each instance generates a random bootId (event epoch): both resume credentials (`afterSeq` + `bootId`) must validate before
  *   allowing short-disconnect resumption (initial `resumed` frame + ring replay + live delta, strictly zero duplicates/drops);
  *   cross-epoch, out-of-range (future) seq, or ring gaps always fall back to full snapshot sync rather than skipping gaps
- *   under false success; malformed query parameters (non-non-negative safe integer / length out of range / single credential) fail with 400;
- * - Resume ring: stores immutable SSE bytes encoded once at publish time (shared by live subscribers and replay so subscribers cannot
- *   tamper with replay data and without duplicating the SQLite event table); bounded by both frame count and bytes
- *   (default 1024 frames / 4 MiB, evicting oldest from head); a single frame exceeding the byte budget clears the ring so no client can
- *   resume across it; replay flushes incrementally via ReadableStream.pull at consumer pace instead of stuffing the queue inside start
- *   (fast consumers are never killed by the pending-byte limit; new frames arriving during flush count separately toward slow-consumer budget);
+ *   under false success; the HTTP transport validates the query parameter shape before calling in (malformed -> 400);
+ * - Resume ring: stores immutable serialized frames encoded once at publish time (shared by live subscribers and replay so subscribers
+ *   cannot tamper with replay data and without duplicating the SQLite event table); bounded by both frame count and bytes
+ *   (default 1024 frames / 4 MiB of name+payload bytes, evicting oldest from head); a single frame exceeding the byte budget clears
+ *   the ring so no client can resume across it; the transport drains replay at consumer pace (new frames arriving during the drain
+ *   count separately toward its slow-consumer budget);
  * - Keeps publish and subscribe names (apps call kernel.events.publish(type, payload));
- * - response(request): standard SSE—subscribe+buffer first, then take synchronous snapshot (or ring+headSeq), emit initial
- *   `event: snapshot` (HelmxSnapshot with bootId) or `event: resumed` (HelmxResumedFrame), then frame-by-frame `event: <type>` + `data: {seq,event}`;
- *   both Request.signal abort and ReadableStream.cancel unsubscribe and close the stream; stays open as a pure live stream when idle;
+ * - openStream(sink, resume): transport-neutral stream contract consumed by `@helmx/hub-http`'s SSE adapter—subscribe+buffer
+ *   first, then take the synchronous snapshot (or ring+headSeq) and return the handle whose `handshake` is `snapshot`
+ *   (HelmxSnapshot with bootId) or `resumed` (HelmxResumedFrame); `goLive()` then releases buffered frames newer than the
+ *   handshake watermark and joins the transient live senders; the transport owns framing, headers, keepalive, abort and backpressure;
  * - sseStream(consume): programmatic consumer API (same snapshot-first semantics), returning an unsubscribe handle;
  *   if consumer returns false or throws, that subscription is isolated and cleaned up without affecting others;
- * - Payload boundary validation/assembly lives in event-validation.ts (pure functions); SSE encoding and byte backpressure
- *   primitives live in sse-stream.ts (shared with SessionDocEventHub);
+ * - Payload boundary validation/assembly lives in event-validation.ts (pure functions); the stream port contract and
+ *   frame serialization live in ./event-stream-port.ts (shared with SessionDocEventHub);
  * - Unknown types pass through verbatim as CustomHelmxEvent {type, payload} without masquerading as notifications;
- * - Bounded backpressure: exceeding pending frame/byte caps flags a slow client and closes the stream explicitly (client reconnects
- *   with snapshot to resync), never dropping frames silently; snapshot providers are synchronous, needing no async snapshot system.
+ * - Bounded buffering: exceeding the pending frame cap while buffering flags a slow client and closes the stream explicitly
+ *   (client reconnects with snapshot to resync), never dropping frames silently; byte budgets are enforced by the transport sink;
+ *   snapshot providers are synchronous, needing no async snapshot system.
  *
  * Implementation split: this module owns `EventHub`; `./session-doc-event-hub.ts` owns the per-tuple
  * `SessionDocEventHub`; shared defaults live in `./constants.ts`. `../events.ts` re-exports both.
@@ -40,7 +42,6 @@ import type {
   HelmxEventFrame,
   HelmxResumedFrame,
   HelmxSnapshot,
-  HelmxTransientLiveDeltaFrame,
   HelmxTransientLiveFrame,
   MaybePromise,
 } from '@helmx/protocol'
@@ -53,8 +54,15 @@ import {
   validateConversationStreamEvent,
   validateConversationTurnContextEvent,
 } from '../event-validation.js'
-import { encodeSseChunk, SseStreamController } from '../sse-stream.js'
-import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, MAX_PENDING_EVENTS } from './constants.js'
+import {
+  eventStreamFrameBytes,
+  serializeEventFrame,
+  type EventResumeCredentials,
+  type EventStreamFrame,
+  type EventStreamHandle,
+  type EventStreamSink,
+} from './event-stream-port.js'
+import { MAX_PENDING_EVENTS } from './constants.js'
 
 /**
  * Snapshot provider: omits bootId (injected by the EventHub instance as single source of truth);
@@ -66,9 +74,15 @@ interface EventSubscription {
   unsubscribe(): void
 }
 
+/** Internal buffered subscription shared by `sseStream` and `openStream`: frames buffer until `goLive(watermark)` flushes the newer ones. */
+interface BufferedSubscription {
+  unsubscribe(): void
+  goLive(watermark: number): boolean
+}
+
 /** Result of a single publish delivery. */
 interface EventPublishResult {
-  /** Validated and redacted event frame for this publish (already in SSE ring and broadcast). */
+  /** Validated and redacted event frame for this publish (already in the resume ring and broadcast). */
   readonly frame: HelmxEventFrame
   /** Internal host listener delivery promise/result (once; undefined if not installed). Callers can await
    * when needed (public emitEvent contract) or fire-and-forget on kernel auto-events (trackers, etc.,
@@ -76,13 +90,13 @@ interface EventPublishResult {
   readonly internal: MaybePromise<void> | undefined
 }
 
-/** SSE output frame: initial snapshot/resumed control frame or incremental {seq, event}. */
+/** Stream output frame delivered to programmatic `sseStream` consumers: initial snapshot/resumed control frame or incremental {seq, event}. */
 export type SseFrame = HelmxSnapshot | HelmxEventFrame
 
-/** Resume ring entry: immutable SSE bytes encoded at publish time (prevents subscriber mutation of replay data). */
+/** Resume ring entry: immutable serialized frame encoded at publish time (prevents subscriber mutation of replay data). */
 interface RingEntry {
   seq: number
-  chunk: Uint8Array
+  frame: EventStreamFrame
 }
 
 /** Event dispatched internally to plugin host listeners (`HelmxEvent` plus transient `conversation.live`, `conversation.stream`, and `conversation.turn_context`). */
@@ -131,9 +145,9 @@ export class EventHub {
   private ringBytes = 0
   private readonly ringMaxFrames: number
   private readonly ringMaxBytes: number
-  private readonly subscribers = new Set<(frame: HelmxEventFrame, chunk: Uint8Array) => void>()
-  /** Connected `/api/events` SSE stream transient live senders (excluded from durable `subscribers` / `seq` / `ring`). */
-  private readonly transientStreamSenders = new Set<(chunk: Uint8Array) => void>()
+  private readonly subscribers = new Set<(frame: HelmxEventFrame, bytes: EventStreamFrame) => void>()
+  /** Connected live-stream transient senders (`EventStreamHandle.goLive` joiners; excluded from durable `subscribers` / `seq` / `ring`). */
+  private readonly transientStreamSenders = new Set<(frame: EventStreamFrame) => void>()
   /** Programmatic transient `conversation.live` listeners (never consume durable `seq`). */
   private readonly transientListeners = new Set<(frame: HelmxTransientLiveFrame) => void>()
   /** Latest active live views per conversation (reconciled into `HelmxResumedFrame.conversationLives`). */
@@ -148,9 +162,6 @@ export class EventHub {
   private readonly persistSeq: (seq: number) => void
   private readonly emitDiagnostic: KernelDiagnosticEmitter | undefined
   private readonly streamClosers = new Set<() => void>()
-  private readonly maxPendingBytes: number
-  /** SSE idle heartbeat interval (disabled if <= 0); comment lines keep proxies/intermediaries alive and let clients detect stalls. */
-  private readonly keepaliveMs: number
   /** redact(text) -> redacted text (secret plaintext -> marker; reused recursively by redactJsonValue). */
   redact: (text: string) => string = (t) => t
 
@@ -164,10 +175,6 @@ export class EventHub {
     persistSeq?: (seq: number) => void
     /** Optional structured diagnostic emitter for isolated subscriber/stream callback errors. */
     emitDiagnostic?: KernelDiagnosticEmitter
-    /** Unread byte cap during streaming (slow client threshold); defaults to 1 MiB. */
-    maxPendingBytes?: number
-    /** SSE idle heartbeat interval (ms); defaults to 15s, <= 0 disables (use small values to speed up tests). */
-    keepaliveMs?: number
     /** Event epoch ID (random UUID by default; injectable in tests). */
     bootId?: string
     /** Resume ring frame capacity; defaults to 1024 (tunable in tests to verify eviction). */
@@ -180,8 +187,6 @@ export class EventHub {
     this.snapshot = options.snapshot
     this.persistSeq = options.persistSeq ?? (() => {})
     this.emitDiagnostic = options.emitDiagnostic
-    this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES
-    this.keepaliveMs = options.keepaliveMs ?? DEFAULT_KEEPALIVE_MS
     this.ringMaxFrames = options.ringMaxFrames ?? DEFAULT_RING_MAX_FRAMES
     this.ringMaxBytes = options.ringMaxBytes ?? DEFAULT_RING_MAX_BYTES
   }
@@ -218,10 +223,10 @@ export class EventHub {
   }
 
   /**
-   * Publish an event (strict ordering: assemble+redact -> encode -> persist -> advance memory -> ring -> broadcast
+   * Publish an event (strict ordering: assemble+redact -> serialize -> persist -> advance memory -> ring -> broadcast
    * -> internal host dispatch). Failures in buildEvent/persistSeq throw without advancing the watermark, appending to
    * the ring, or broadcasting—persistence errors never leave a bare seq gap (otherwise the next successful publish would
-   * create a gap in the ring and break resume). Each frame is encoded once (immutable bytes), shared by ring replay and all subscribers.
+   * create a gap in the ring and break resume). Each frame is serialized once (immutable bytes), shared by ring replay and all subscribers.
    *
    * Returns the emitted frame and internal host listener dispatch (exactly once): callers needing to await async internal listeners
    * (public emitEvent) await `internal`; kernel auto-events (trackers, etc.) ignore the return value (fire-and-forget) so synchronous
@@ -238,17 +243,17 @@ export class EventHub {
       options?.internalPayload !== undefined ? this.buildEvent(type, options.internalPayload) : event
     const frame: HelmxEventFrame = { seq: nextSeq, event }
     // V8 cannot freeze non-empty TypedArray views; immutability is guaranteed structurally: the ring only retains these isolated
-    // encoded bytes (never sharing mutable event object graphs with subscribers), and all internal consumers (ring replay /
-    // controller.enqueue) treat them as read-only.
-    const chunk = encodeSseChunk(String(event.type), frame)
+    // serialized bytes (never sharing mutable event object graphs with subscribers), and all internal consumers (ring replay /
+    // sink delivery) treat them as read-only.
+    const bytes = serializeEventFrame(String(event.type), frame)
     this.persistSeq(nextSeq)
     this.seqValue = nextSeq
-    this.pushRing(nextSeq, chunk)
+    this.pushRing(nextSeq, bytes)
     this.reconcileLatestLivesOnDurableEvent(event)
     const conversationId = extractEventConversationId(event)
     for (const deliver of [...this.subscribers]) {
       try {
-        deliver(frame, chunk)
+        deliver(frame, bytes)
       } catch (error) {
         // Isolate errors from individual subscriber callbacks (cleanup is handled per-subscriber) without impacting others.
         this.emitDiagnostic?.({
@@ -305,17 +310,15 @@ export class EventHub {
     const nextRev = (this.liveRevs.get(validated.conversationId) ?? 0) + 1
     this.liveRevs.set(validated.conversationId, nextRev)
     const stamped: ConversationLive = { ...validated, rev: nextRev }
-    let chunk: Uint8Array | undefined
+    let bytes: EventStreamFrame | undefined
     if (this.transientStreamSenders.size > 0) {
       const prevBase = this.latestLiveDeltaBase.get(stamped.conversationId)
       if (prevBase !== undefined && prevBase.rev !== undefined) {
-        const deltaFrame: HelmxTransientLiveDeltaFrame = {
+        bytes = serializeEventFrame('conversation.live.delta', {
           delta: diffConversationLive(prevBase, stamped, prevBase.rev, nextRev),
-        }
-        chunk = encodeSseChunk('conversation.live.delta', deltaFrame)
+        })
       } else {
-        const fullFrame: HelmxTransientLiveFrame = { live: stamped }
-        chunk = encodeSseChunk('conversation.live', fullFrame)
+        bytes = serializeEventFrame('conversation.live', { live: stamped } satisfies HelmxTransientLiveFrame)
       }
     }
     if (isActiveLiveView(stamped)) {
@@ -325,10 +328,10 @@ export class EventHub {
       this.latestLives.delete(stamped.conversationId)
       this.latestLiveDeltaBase.delete(stamped.conversationId)
     }
-    if (chunk !== undefined) {
+    if (bytes !== undefined) {
       for (const send of [...this.transientStreamSenders]) {
         try {
-          send(chunk)
+          send(bytes)
         } catch (error) {
           // isolate broken stream sender (stream cleanup already ran on shutdown)
           this.emitDiagnostic?.({
@@ -342,7 +345,7 @@ export class EventHub {
       }
     }
     if (this.transientListeners.size > 0) {
-      const listenerFrame: HelmxTransientLiveFrame = { live: validated }
+      const listenerFrame = { live: validated } satisfies HelmxTransientLiveFrame
       for (const listen of [...this.transientListeners]) {
         try {
           listen(listenerFrame)
@@ -402,24 +405,24 @@ export class EventHub {
   /** Append to ring: if non-contiguous (defensive guard against any bare seq gap), drop stale segments and rebuild
    * from this frame; evict oldest entries from head when exceeding frame/byte limits; clear the ring if a single frame exceeds
    * the byte budget so no client can resume across it (better to fall back to snapshot than silently skip gaps). */
-  private pushRing(seq: number, chunk: Uint8Array): void {
+  private pushRing(seq: number, frame: EventStreamFrame): void {
     const last = this.ring[this.ring.length - 1]
     if (last !== undefined && last.seq + 1 !== seq) {
       this.ring.length = 0
       this.ringBytes = 0
     }
-    const bytes = chunk.byteLength
+    const bytes = eventStreamFrameBytes(frame)
     if (bytes > this.ringMaxBytes) {
       this.ring.length = 0
       this.ringBytes = 0
       return
     }
-    this.ring.push({ seq, chunk })
+    this.ring.push({ seq, frame })
     this.ringBytes += bytes
     while (this.ring.length > this.ringMaxFrames || this.ringBytes > this.ringMaxBytes) {
       const evicted = this.ring.shift()
       if (evicted === undefined) break
-      this.ringBytes -= evicted.chunk.byteLength
+      this.ringBytes -= eventStreamFrameBytes(evicted.frame)
     }
   }
 
@@ -455,153 +458,107 @@ export class EventHub {
   }
 
   /**
-   * Programmatic SSE stream: registers a buffered subscription first, then captures a snapshot; after emitting the snapshot,
+   * Programmatic stream: registers a buffered subscription first, then captures a snapshot; after emitting the snapshot,
    * flushes buffered frames with seq > snapshot.seq. Unsubscribes cleanly before finishing/rethrowing if the consumer returns
    * false/throws or if snapshot fails, preventing subscriber leaks.
    */
   sseStream(consume: (frame: SseFrame) => boolean | void): EventSubscription {
-    const handle = this.openStream((frame) => consume(frame) !== false)
+    const subscription = this.openBufferedSubscription((frame) => consume(frame) !== false)
     let snap: HelmxSnapshot
     try {
       snap = this.currentSnapshot()
     } catch (error) {
-      handle.unsubscribe()
+      subscription.unsubscribe()
       throw error
     }
     try {
       if (consume(snap) === false) {
-        handle.unsubscribe()
-        return { unsubscribe: handle.unsubscribe }
+        subscription.unsubscribe()
+        return { unsubscribe: subscription.unsubscribe }
       }
     } catch (error) {
       this.emitDiagnostic?.({
         level: 'error',
         source: 'events.stream_consumer',
-        message: 'SSE stream consumer failed while handling snapshot',
+        message: 'Event stream consumer failed while handling snapshot',
         error,
       })
-      handle.unsubscribe()
-      return { unsubscribe: handle.unsubscribe }
+      subscription.unsubscribe()
+      return { unsubscribe: subscription.unsubscribe }
     }
-    handle.goLive(snap.seq)
-    return { unsubscribe: handle.unsubscribe }
+    subscription.goLive(snap.seq)
+    return { unsubscribe: subscription.unsubscribe }
   }
 
   /**
-   * HTTP SSE response: returns Response immediately; initial frame is `snapshot` (or `resumed`), followed by incremental seq frames.
-   * When `?afterSeq` and `?bootId` both validate, emits `resumed` first and replays ring-cached frames by seq;
-   * cross-epoch, future seq, or cache gaps fall back to snapshot; malformed credentials return 400 explicitly.
-   * Replay bytes are NOT stuffed into start all at once (which would hit the 1 MiB pending cap before pull drains and falsely kill
-   * fast consumers); instead they enter the flush queue drained step-by-step via pull at consumer pace, while live frames arriving
-   * mid-flush count against the slow-consumer budget separately (replay entries reference shared ring bytes with 0 double-counting).
-   * Closes and unsubscribes on request.signal abort or ReadableStream.cancel; stays open when idle without falling back to JSON;
-   * writes `: keepalive` comment lines every keepaliveMs during idle periods (started after flush finishes; heartbeats flow through
-   * unified byte backpressure and stop on abort/cancel/close).
+   * Open one live event stream for a transport sink (SSE framing, headers, keepalive, abort and byte budgets belong to
+   * `@helmx/hub-http`). Synchronous and atomic: subscribes (buffering) first, then samples the resume range or the
+   * snapshot within the same window, so frames published in between are neither lost nor duplicated. The returned
+   * handle carries the handshake (`snapshot`, or `resumed` plus ring replay when the credentials are eligible) and
+   * `goLive()`, which flushes buffered frames newer than the handshake watermark and joins the transient live senders.
+   * Snapshot provider failures throw synchronously after unsubscribing (no leaked subscription); the transport maps
+   * them to its error response. Cross-epoch, future seq or ring gaps fall back to a full snapshot instead of a false `resumed`.
    */
-  response(request: Request): Response {
-    const query = EventHub.parseResumeQuery(request)
-    if (query.error !== undefined) {
-      // Strict boundary check: malformed resume credentials fail with 400 rather than being silently ignored or partially applied.
-      return new Response(JSON.stringify({ error: { code: 'invalid_input', message: query.error } }), {
-        status: 400,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      })
-    }
-
-    let unsubscribe: (() => void) | undefined
-    const sendTransientChunk = (chunk: Uint8Array): void => {
-      if (stream.closed) return
-      if (!stream.send(chunk)) stream.close()
-    }
-    const stream = new SseStreamController({
-      request,
-      maxPendingBytes: this.maxPendingBytes,
-      keepaliveMs: this.keepaliveMs,
-      onClose: () => {
-        this.transientStreamSenders.delete(sendTransientChunk)
-        unsubscribe?.()
-        unsubscribe = undefined
-      },
-    })
-
-    // Subscribe first, then sample synchronously (within the same microtask, buffering prevents missed frames); snapshot errors throw synchronously to HTTP.
-    const handle = this.openStream(
-      (_frame, chunk) => stream.send(chunk),
-      () => stream.close(),
-    )
-    unsubscribe = handle.unsubscribe
-
-    const resume = query.resume
-    let liveSeq: number
-    let handshake: Uint8Array
-    let replay: Uint8Array[] = []
-    if (resume !== undefined && this.canResume(resume)) {
-      // Resume: sample headSeq + ring slice (subscription is already live so subsequent publishes enter flush queue or direct write without a gap).
-      liveSeq = this.seqValue
-      const resumedFrame: HelmxResumedFrame = {
-        bootId: this.bootId,
-        seq: resume.afterSeq,
-        headSeq: liveSeq,
-        conversationLives: [...this.latestLives.values()],
-        serverTime: Date.now(),
+  openStream(sink: EventStreamSink, resume?: EventResumeCredentials): EventStreamHandle {
+    const subscription = this.openBufferedSubscription((_frame, bytes) => sink.send(bytes), () => sink.close())
+    try {
+      if (resume !== undefined && this.canResume(resume)) {
+        // Resume: sample headSeq + ring slice (subscription is already live so subsequent publishes buffer or deliver directly without a gap).
+        const headSeq = this.seqValue
+        const resumedFrame: HelmxResumedFrame = {
+          bootId: this.bootId,
+          seq: resume.afterSeq,
+          headSeq,
+          conversationLives: [...this.latestLives.values()],
+          serverTime: Date.now(),
+        }
+        return this.liveStream(
+          subscription,
+          sink,
+          [serializeEventFrame('resumed', resumedFrame)],
+          this.ring.filter((entry) => entry.seq > resume.afterSeq).map((entry) => entry.frame),
+          headSeq,
+        )
       }
-      handshake = encodeSseChunk('resumed', resumedFrame)
-      replay = this.ring.filter((entry) => entry.seq > resume.afterSeq).map((entry) => entry.chunk)
-    } else {
-      let snap: HelmxSnapshot
-      try {
-        snap = this.currentSnapshot()
-      } catch (error) {
-        stream.close()
-        throw error
-      }
-      liveSeq = snap.seq
-      handshake = encodeSseChunk('snapshot', snap)
+      const snap = this.currentSnapshot()
+      return this.liveStream(subscription, sink, [serializeEventFrame('snapshot', snap)], [], snap.seq)
+    } catch (error) {
+      // Snapshot providers throw synchronously: unsubscribe and close the sink before the error reaches the transport.
+      subscription.unsubscribe()
+      throw error
     }
-
-    return stream.toResponse(() => {
-      // Write handshake frame immediately (subject to byte budget); replay bytes are held out for pull-driven flushing
-      // at consumer pace so consumers that haven't called pull yet don't hit the 1 MiB pending cap prematurely.
-      if (!stream.write(handshake)) {
-        stream.close()
-        return
-      }
-      stream.beginReplayFlush(replay)
-      // Flush buffered frames from subscription setup (seq > liveSeq): tail-queued during flush, or written directly.
-      if (!handle.goLive(liveSeq)) return
-      if (!stream.closed) this.transientStreamSenders.add(sendTransientChunk)
-      if (!stream.flushing) stream.startKeepalive()
-    })
   }
 
-  /** Parse `?afterSeq`/`?bootId` resume parameters: omitted means normal connection; when present, both must be paired,
-   * unique, and well-formed (non-negative safe integer / 1..64 non-empty string). Malformed or duplicated params fail with 400
-   * rather than partially resuming (URLSearchParams.get would silently ignore duplicate params, so reject explicitly via getAll). */
-  private static parseResumeQuery(request: Request): { resume?: { afterSeq: number; bootId: string }; error?: string } {
-    let params: URLSearchParams
-    try {
-      params = new URL(request.url).searchParams
-    } catch {
-      return { error: 'cannot parse request URL query parameters' }
+  /** Wrap a live buffered subscription as the transport-facing handle: `goLive` releases buffered frames then attaches the transient sender. */
+  private liveStream(
+    subscription: BufferedSubscription,
+    sink: EventStreamSink,
+    handshake: readonly EventStreamFrame[],
+    replay: readonly EventStreamFrame[],
+    liveSeq: number,
+  ): EventStreamHandle {
+    let transient: ((frame: EventStreamFrame) => void) | undefined
+    const close = (): void => {
+      if (transient !== undefined) {
+        this.transientStreamSenders.delete(transient)
+        transient = undefined
+      }
+      subscription.unsubscribe()
     }
-    const afterSeqAll = params.getAll('afterSeq')
-    const bootIdAll = params.getAll('bootId')
-    if (afterSeqAll.length > 1 || bootIdAll.length > 1) {
-      return { error: '?afterSeq and ?bootId must not be specified multiple times' }
+    return {
+      handshake,
+      replay,
+      goLive: (): boolean => {
+        if (!subscription.goLive(liveSeq)) return false
+        // Transient `conversation.live*` frames flow only once the handshake is on the wire (snapshot carries the live baseline).
+        transient = (frame) => {
+          if (!sink.send(frame)) close()
+        }
+        this.transientStreamSenders.add(transient)
+        return true
+      },
+      close,
     }
-    if (afterSeqAll.length === 0 && bootIdAll.length === 0) return {}
-    if (afterSeqAll.length === 0 || bootIdAll.length === 0) {
-      return { error: '?afterSeq and ?bootId must be provided together to resume' }
-    }
-    const afterSeqRaw = afterSeqAll[0]!
-    const bootIdRaw = bootIdAll[0]!
-    if (!/^\d{1,16}$/.test(afterSeqRaw) || !Number.isSafeInteger(Number(afterSeqRaw))) {
-      return { error: 'afterSeq must be a non-negative safe integer' }
-    }
-    if (bootIdRaw.length === 0 || bootIdRaw.length > 64) {
-      return { error: 'bootId must be a non-empty string of length 1..64' }
-    }
-    return { resume: { afterSeq: Number(afterSeqRaw), bootId: bootIdRaw } }
   }
 
   /** Eligibility for resumption: same epoch, not beyond headSeq, and when (afterSeq, headSeq] is non-empty, the ring must cover
@@ -609,7 +566,7 @@ export class EventHub {
    * <=1024 frames). Otherwise fall back to snapshot—a missing tail frame would leave the client stuck behind headSeq indefinitely
    * while keepalives keep the idle watchdog happy, so never issue a false `resumed`. Equal afterSeq == headSeq resumes with zero
    * replay frames, still requiring matching bootId. */
-  private canResume(resume: { afterSeq: number; bootId: string }): boolean {
+  private canResume(resume: EventResumeCredentials): boolean {
     if (resume.bootId !== this.bootId) return false
     const headSeq = this.seqValue
     if (resume.afterSeq > headSeq) return false
@@ -624,15 +581,15 @@ export class EventHub {
   }
 
   /**
-   * Open an internal buffered subscription: buffers frames first (pairing frames with pre-encoded bytes to avoid re-encoding
-   * on flush), then goLive(snapshotSeq) flushes newer buffered frames and switches to live delivery. If onFrame returns false
+   * Open an internal buffered subscription: buffers frames first (pairing frames with pre-serialized bytes to avoid re-encoding
+   * on flush), then goLive(watermark) flushes newer buffered frames and switches to live delivery. If onFrame returns false
    * (write failure / overflow / consumer stop) or throws, unsubscribes immediately and invokes onStop.
    */
-  private openStream(
-    onFrame: (frame: HelmxEventFrame, chunk: Uint8Array) => boolean,
+  private openBufferedSubscription(
+    onFrame: (frame: HelmxEventFrame, bytes: EventStreamFrame) => boolean,
     onStop?: () => void,
-  ): { unsubscribe(): void; goLive(snapshotSeq: number): boolean } {
-    let buffer: Array<{ seq: number; frame: HelmxEventFrame; chunk: Uint8Array }> = []
+  ): BufferedSubscription {
+    let buffer: Array<{ seq: number; frame: HelmxEventFrame; bytes: EventStreamFrame }> = []
     let live = false
     let done = false
     const stop = (): void => {
@@ -642,16 +599,16 @@ export class EventHub {
       this.streamClosers.delete(stop)
       onStop?.()
     }
-    const deliver = (frame: HelmxEventFrame, chunk: Uint8Array): void => {
+    const deliver = (frame: HelmxEventFrame, bytes: EventStreamFrame): void => {
       let ok = false
       try {
-        ok = onFrame(frame, chunk)
+        ok = onFrame(frame, bytes)
       } catch (error) {
         const conversationId = extractEventConversationId(frame.event)
         this.emitDiagnostic?.({
           level: 'error',
           source: 'events.stream_consumer',
-          message: `SSE stream consumer failed while handling ${frame.event.type}`,
+          message: `Event stream consumer failed while handling ${frame.event.type}`,
           error,
           ...(conversationId !== undefined ? { conversationId } : {}),
         })
@@ -659,7 +616,7 @@ export class EventHub {
       }
       if (!ok) stop()
     }
-    const push = (frame: HelmxEventFrame, chunk: Uint8Array): void => {
+    const push = (frame: HelmxEventFrame, bytes: EventStreamFrame): void => {
       if (done) return
       if (!live) {
         if (buffer.length >= MAX_PENDING_EVENTS) {
@@ -667,21 +624,21 @@ export class EventHub {
           stop()
           return
         }
-        buffer.push({ seq: frame.seq, frame, chunk })
+        buffer.push({ seq: frame.seq, frame, bytes })
         return
       }
-      deliver(frame, chunk)
+      deliver(frame, bytes)
     }
     this.subscribers.add(push)
     this.streamClosers.add(stop)
     return {
       unsubscribe: stop,
-      goLive(snapshotSeq: number): boolean {
+      goLive(watermark: number): boolean {
         if (done) return false
         live = true
         for (const item of buffer) {
-          if (item.seq <= snapshotSeq) continue
-          deliver(item.frame, item.chunk)
+          if (item.seq <= watermark) continue
+          deliver(item.frame, item.bytes)
           if (done) return false
         }
         buffer = []

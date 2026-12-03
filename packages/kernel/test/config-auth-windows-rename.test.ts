@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { JsonConfigFile, atomicWriteFile, atomicWriteJson, copyFilePrivate } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
+import { HelmxError } from '@helmx/protocol'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/index.js'
 import { AuthService } from '../src/services/index.js'
@@ -395,7 +396,11 @@ test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /ap
         }, { enabled: false })
         await host.start()
 
-        const events: HttpEventHub = { response: () => new Response(null, { status: 204 }) }
+        const events: HttpEventHub = {
+          openStream: (): never => {
+            throw new HelmxError('not_implemented', 'global event stream is not wired in this fixture', 501)
+          },
+        }
         const kernel = {
           dataDir: dir,
           auth,

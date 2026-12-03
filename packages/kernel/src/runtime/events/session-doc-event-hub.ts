@@ -1,4 +1,8 @@
-/** `SessionDocEventHub`: per-`(pluginId, name, conversationId)` conversation document streams (see class doc below). */
+/**
+ * `SessionDocEventHub`: per-`(pluginId, name, conversationId)` conversation document streams (see class doc below).
+ * Streams are exposed through the transport-neutral port in `./event-stream-port.ts`; SSE framing, headers, keepalive,
+ * abort and byte backpressure belong to `@helmx/hub-http`.
+ */
 import { encodeSessionDocSubParam, HelmxError } from '@helmx/protocol'
 import type {
   HelmxEventFrame,
@@ -9,62 +13,64 @@ import type {
 } from '@helmx/protocol'
 import { redactJsonValue } from '../../redact.js'
 import { assertSessionDocUpdateShape } from '../event-validation.js'
-import { encodeSseChunk, SseStreamController } from '../sse-stream.js'
-import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, MAX_PENDING_EVENTS } from './constants.js'
+import {
+  serializeEventFrame,
+  type EventStreamFrame,
+  type EventStreamHandle,
+  type EventStreamSink,
+} from './event-stream-port.js'
+import { MAX_PENDING_EVENTS } from './constants.js'
 
-/** Initial frame for a session-doc subscription: {seq, doc}; read atomically via synchronous HTTP provider. */
-interface SessionDocSnapshot {
+/** Initial frame payload for a session-doc subscription: {seq, doc}; read atomically via synchronous provider. */
+export interface SessionDocSnapshot {
   seq: number
   doc: PublicPluginSessionDoc
 }
 
+export interface SessionDocTarget {
+  pluginId: string
+  name: string
+  conversationId: number
+}
+
 interface SessionDocStreamEntry {
-  targets: ReadonlyArray<{ pluginId: string; name: string; conversationId: number }>
+  targets: ReadonlyArray<SessionDocTarget>
   stop: () => void
 }
 
 /** Pending frame buffered during snapshot collection (retains seq so flush emits only frames with seq > snapshot.seq). */
 interface SessionDocQueuedFrame {
   seq: number
-  chunk: Uint8Array
+  frame: EventStreamFrame
 }
 
 interface SessionDocMultiplexQueuedFrame {
   key: string
   seq: number
-  chunk: Uint8Array
+  frame: EventStreamFrame
 }
 
 /**
  * SessionDocEventHub: dedicated event stream for conversation documents.
  *
- * plugin.session_doc.updated never enters global /api/events (prevents write amplification and cross-conversation leaks);
+ * plugin.session_doc.updated never enters the global event bus (prevents write amplification and cross-conversation leaks);
  * this hub dispatches updates for a (pluginId, name, conversationId) tuple exclusively to streams subscribed to that tuple.
  * Frame shape matches the global stream (HelmxEventFrame {seq, event}), while seq uses its own monotonic counter;
- * the initial snapshot frame is fetched via response's synchronous provider (e.g., kernel.plugins.getPublicSessionDoc) right after
+ * the initial snapshot frame is fetched via the stream's synchronous provider (e.g., kernel.plugins.getPublicSessionDoc) right after
  * subscribing, guaranteeing an atomic window without dropped or duplicated frames between snapshot and first delta.
  *
- * Lifecycle: response registers each stream as (targets, stop); hub.close() shuts down all streams (closing ReadableStream
- * and unsubscribing); closeForPlugin / closeForConversation are driven by runtime listeners on core events
+ * Lifecycle: each stream registers as (targets, stop); hub.close() shuts down all streams (closing the transport sink and
+ * unsubscribing); closeForPlugin / closeForConversation are driven by runtime listeners on core events
  * (plugin.changed enabled=false / conversation.deleted), purely event-driven with zero polling overhead.
  */
 export class SessionDocEventHub {
   private seqValue = 0
-  private readonly subscribers = new Map<string, Set<(frame: HelmxEventFrame, getSingleChunk: () => Uint8Array) => void>>()
+  private readonly subscribers = new Map<string, Set<(frame: HelmxEventFrame, getSingleFrame: () => EventStreamFrame) => void>>()
   /** Close handles for each dedicated stream (used by close()/set-close; multiple connections to the same tuple register independently). */
   private readonly streams = new Set<SessionDocStreamEntry>()
-  /** Max pending frames buffered between subscription setup and snapshot flush (overflow closes stream to reconnect). */
+  /** Max pending frames buffered between subscription setup and goLive (overflow closes stream to reconnect). */
   private readonly maxPending = MAX_PENDING_EVENTS
-  /** Unread byte cap during streaming (default 1 MiB; slow clients are closed explicitly rather than queued unboundedly). */
-  private readonly maxPendingBytes: number
-  /** SSE idle heartbeat interval (ms); defaults to 15s, <= 0 disables (for deterministic tests). */
-  private readonly keepaliveMs: number
   private redactFn: (text: string) => string = (t) => t
-
-  constructor(options: { maxPendingBytes?: number; keepaliveMs?: number } = {}) {
-    this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES
-    this.keepaliveMs = options.keepaliveMs ?? DEFAULT_KEEPALIVE_MS
-  }
 
   set redact(fn: (text: string) => string) {
     this.redactFn = fn
@@ -74,7 +80,7 @@ export class SessionDocEventHub {
     return this.seqValue
   }
 
-  private static keyOf(doc: { pluginId: string; name: string; conversationId: number }): string {
+  private static keyOf(doc: SessionDocTarget): string {
     return `${doc.pluginId}\0${doc.name}\0${doc.conversationId}`
   }
 
@@ -122,23 +128,23 @@ export class SessionDocEventHub {
       seq: this.seqValue,
       event: { type: 'plugin.session_doc.updated', doc: clean },
     }
-    let cachedChunk: Uint8Array | undefined
-    const getSingleChunk = (): Uint8Array => {
-      cachedChunk ??= encodeSseChunk('plugin.session_doc.updated', frame)
-      return cachedChunk
+    let cachedFrame: EventStreamFrame | undefined
+    const getSingleFrame = (): EventStreamFrame => {
+      cachedFrame ??= serializeEventFrame('plugin.session_doc.updated', frame)
+      return cachedFrame
     }
     for (const deliver of [...subs]) {
       try {
-        deliver(frame, getSingleChunk)
+        deliver(frame, getSingleFrame)
       } catch {
         // Isolate subscriber callback throws without affecting other subscribers.
       }
     }
   }
 
-  private subscribeWithChunk(
-    doc: { pluginId: string; name: string; conversationId: number },
-    listener: (frame: HelmxEventFrame, getSingleChunk: () => Uint8Array) => void,
+  private subscribeWithFrame(
+    doc: SessionDocTarget,
+    listener: (frame: HelmxEventFrame, getSingleFrame: () => EventStreamFrame) => void,
   ): () => void {
     const key = SessionDocEventHub.keyOf(doc)
     let set = this.subscribers.get(key)
@@ -157,123 +163,113 @@ export class SessionDocEventHub {
 
   /**
    * Subscribe to incremental frames for a specific tuple; returns an unsubscribe function.
-   * Matches EventHub.subscribe semantics: HTTP layer subscribes+buffers first, then captures a synchronous snapshot.
+   * Matches EventHub.subscribe semantics: the stream subscribes+buffers first, then captures a synchronous snapshot.
    */
-  subscribe(
-    doc: { pluginId: string; name: string; conversationId: number },
-    listener: (frame: HelmxEventFrame) => void,
-  ): () => void {
-    return this.subscribeWithChunk(doc, (frame) => listener(frame))
+  subscribe(doc: SessionDocTarget, listener: (frame: HelmxEventFrame) => void): () => void {
+    return this.subscribeWithFrame(doc, (frame) => listener(frame))
   }
 
   /**
-   * Dedicated SSE response: initial `event: snapshot` (PluginSessionDocSnapshot {seq, doc}),
-   * followed by incremental `event: plugin.session_doc.updated` + HelmxEventFrame.
+   * Dedicated session-doc stream: the handshake is `snapshot` ({seq, doc}), followed by incremental
+   * `plugin.session_doc.updated` + HelmxEventFrame frames.
    *
-   * Atomic window: registers buffered subscription first, then invokes synchronous options.snapshot provider
-   * (provider also checks plugin/conversation existence; failures throw synchronously to HTTP), emits snapshot,
-   * and flushes only buffered frames with seq > snapshot.seq—zero dropped or duplicated frames.
-   * If provider fails or request is already aborted, unsubscribes synchronously without creating a stream.
+   * Atomic window: registers buffered subscription first, then invokes the synchronous snapshot provider
+   * (provider also checks plugin/conversation existence; failures throw synchronously to the transport after
+   * unsubscribing), and `goLive()` flushes only buffered frames with seq > snapshot.seq—zero dropped or duplicated frames.
    *
-   * Backpressure & cleanup: buffered phase is bounded by MAX_PENDING_EVENTS, streaming phase by byte cap
-   * (shared sse-stream primitive); overflowing closes the stream explicitly and unsubscribes (no unbounded queuing);
-   * abort / cancel / hub close also shut down the stream cleanly. Reconnecting re-subscribes and resets snapshot (no cross-connection state).
+   * Backpressure & cleanup: the buffered phase is bounded by MAX_PENDING_EVENTS (overflow closes the stream explicitly);
+   * the streaming phase is byte-bounded by the transport sink. A transport-initiated close (abort / cancel / overflow)
+   * calls back into the handle so both sides tear down exactly once; reconnecting re-subscribes and resets the snapshot.
    */
-  response(
-    request: Request,
-    options: {
-      /** Synchronous snapshot provider invoked after subscribing; returns {seq, doc} or throws synchronously. */
-      snapshot: () => SessionDocSnapshot
-      target: { pluginId: string; name: string; conversationId: number }
-    },
-  ): Response {
-    /** Buffered frames arriving before snapshot flush completes (switches to byte backpressure afterward). */
+  openStream(sink: EventStreamSink, options: { target: SessionDocTarget; snapshot: () => SessionDocSnapshot }): EventStreamHandle {
+    /** Buffered frames arriving before goLive (switches to sink byte backpressure afterward). */
     let pending: SessionDocQueuedFrame[] = []
     let streaming = false
+    let closed = false
     let unsubscribe: (() => void) | undefined
-    /** Stream handle registered on shutdown; undefined during provider phase (delete is idempotent). */
+    /** Stream handle registered once the snapshot succeeded; removed on close (delete is idempotent). */
     let streamEntry: SessionDocStreamEntry | undefined
 
-    const stream = new SseStreamController({
-      request,
-      maxPendingBytes: this.maxPendingBytes,
-      keepaliveMs: this.keepaliveMs,
-      onClose: () => {
-        unsubscribe?.()
-        unsubscribe = undefined
-        if (streamEntry !== undefined) this.streams.delete(streamEntry)
-        pending = []
-      },
-    })
+    const close = (): void => {
+      if (closed) return
+      closed = true
+      unsubscribe?.()
+      unsubscribe = undefined
+      if (streamEntry !== undefined) {
+        this.streams.delete(streamEntry)
+        streamEntry = undefined
+      }
+      pending = []
+      sink.close()
+    }
 
     // Subscribe+buffer first (same sync window as snapshot read so no frames are lost; buffered frames keep seq for deduplication).
-    unsubscribe = this.subscribeWithChunk(options.target, (frame, getSingleChunk) => {
-      if (stream.closed) return
-      const chunk = getSingleChunk()
+    unsubscribe = this.subscribeWithFrame(options.target, (frame, getSingleFrame) => {
+      if (closed) return
+      const bytes = getSingleFrame()
       if (streaming) {
-        if (!stream.write(chunk)) stream.close()
+        if (!sink.send(bytes)) close()
         return
       }
       if (pending.length >= this.maxPending) {
         // Backlog exceeded before snapshot flushed (only possible on synchronous burst in provider): close stream explicitly.
-        stream.close()
+        close()
         return
       }
-      pending.push({ seq: frame.seq, chunk })
+      pending.push({ seq: frame.seq, frame: bytes })
     })
 
-    // Synchronous snapshot fetch (if provider fails or request aborted: unsubscribe synchronously without creating a stream or faking a snapshot).
+    // Synchronous snapshot fetch (if provider fails: unsubscribe synchronously without creating a stream or faking a snapshot).
     let snap: SessionDocSnapshot
     try {
-      if (request.signal.aborted) throw new HelmxError('aborted', 'request aborted before subscription was established', 499)
       snap = options.snapshot()
     } catch (error) {
-      stream.close()
+      close()
       throw error
     }
-    const snapshotChunk = encodeSseChunk('snapshot', snap)
-    streamEntry = { targets: [options.target], stop: () => stream.close() }
-    if (!stream.closed) this.streams.add(streamEntry)
+    const handshake = [serializeEventFrame('snapshot', snap)]
+    streamEntry = { targets: [options.target], stop: close }
+    if (!closed) this.streams.add(streamEntry)
 
-    return stream.toResponse(() => {
-      // Buffered subscription and snapshot are ready: emit snapshot first, then flush newer buffered frames
-      // (frames with seq <= snapshot.seq are already reflected in the snapshot and skipped to avoid duplicates).
-      if (!stream.write(snapshotChunk)) {
-        stream.close()
-        return
-      }
-      streaming = true
-      for (const frame of pending) {
-        if (frame.seq <= snap.seq) continue
-        if (!stream.write(frame.chunk)) {
-          stream.close()
-          return
+    return {
+      handshake,
+      replay: [],
+      goLive: (): boolean => {
+        if (closed) return false
+        streaming = true
+        // Buffered frames with seq <= snapshot.seq are already reflected in the snapshot and skipped to avoid duplicates.
+        for (const frame of pending) {
+          if (frame.seq <= snap.seq) continue
+          if (!sink.send(frame.frame)) {
+            close()
+            return false
+          }
         }
-      }
-      pending = []
-      stream.startKeepalive()
-    })
+        pending = []
+        return true
+      },
+      close,
+    }
   }
 
   /**
-   * Multiplexed SessionDoc SSE response: subscribes to a validated non-empty list
-   * of `(pluginId, name, conversationId)` tuples over one SSE connection.
+   * Multiplexed session-doc stream: subscribes to a validated non-empty list
+   * of `(pluginId, name, conversationId)` tuples over one connection.
    *
    * - Subscribes to all targets first so concurrent dispatches during snapshot
    *   collection are buffered and deduplicated per tuple via `seq <= snapshot.seq`.
    * - Validates every tuple via `options.snapshot(sub)` before opening the stream
-   *   (failing fast with `shutdown()` + rethrow when any target is disabled/unregistered/missing).
-   * - Emits initial `SessionDocMultiplexFrame` (`action: 'snapshot'`) per target,
-   *   followed by `'updated'` or `'deleted'` frames only for subscribed tuples,
-   *   plus periodic `: keepalive` heartbeats (`keepaliveMs`, default 15s).
+   *   (failing fast with teardown + rethrow when any target is disabled/unregistered/missing).
+   * - Handshake: initial `SessionDocMultiplexFrame` (`action: 'snapshot'`) per target,
+   *   followed by `'updated'` or `'deleted'` frames only for subscribed tuples.
    */
-  multiplexResponse(
+  openMultiplexStream(
+    sink: EventStreamSink,
     subs: readonly SessionDocSubscription[],
-    request: Request,
     options: {
       snapshot: (sub: SessionDocSubscription) => SessionDocSnapshot
     },
-  ): Response {
+  ): EventStreamHandle {
     if (!Array.isArray(subs) || subs.length === 0) {
       throw new HelmxError('validation_error', 'session doc multiplex subscription requires at least one target', 400)
     }
@@ -290,27 +286,28 @@ export class SessionDocEventHub {
 
     let pending: SessionDocMultiplexQueuedFrame[] = []
     let streaming = false
+    let closed = false
     const unsubscribes: Array<() => void> = []
     let streamEntry: SessionDocStreamEntry | undefined
 
-    const stream = new SseStreamController({
-      request,
-      maxPendingBytes: this.maxPendingBytes,
-      keepaliveMs: this.keepaliveMs,
-      onClose: () => {
-        while (unsubscribes.length > 0) {
-          const unsub = unsubscribes.pop()
-          unsub?.()
-        }
-        if (streamEntry !== undefined) this.streams.delete(streamEntry)
-        pending = []
-      },
-    })
+    const close = (): void => {
+      if (closed) return
+      closed = true
+      while (unsubscribes.length > 0) {
+        unsubscribes.pop()?.()
+      }
+      if (streamEntry !== undefined) {
+        this.streams.delete(streamEntry)
+        streamEntry = undefined
+      }
+      pending = []
+      sink.close()
+    }
 
     for (const target of targets) {
       const key = SessionDocEventHub.keyOf(target)
       const unsub = this.subscribe(target, (frame) => {
-        if (stream.closed) return
+        if (closed) return
         const doc = (frame.event as { doc: PublicPluginSessionDoc }).doc
         const action: SessionDocMultiplexAction = doc.deleted === true ? 'deleted' : 'updated'
         const multiplexFrame: SessionDocMultiplexFrame = {
@@ -321,66 +318,64 @@ export class SessionDocEventHub {
           seq: frame.seq,
           doc,
         }
-        const chunk = encodeSseChunk('session_doc', multiplexFrame)
+        const bytes = serializeEventFrame('session_doc', multiplexFrame)
         if (streaming) {
-          if (!stream.write(chunk)) stream.close()
+          if (!sink.send(bytes)) close()
           return
         }
         if (pending.length >= this.maxPending) {
-          stream.close()
+          close()
           return
         }
-        pending.push({ key, seq: frame.seq, chunk })
+        pending.push({ key, seq: frame.seq, frame: bytes })
       })
       unsubscribes.push(unsub)
     }
 
     const snapshotSeqs = new Map<string, number>()
-    const snapshotChunks: Uint8Array[] = []
+    const handshake: EventStreamFrame[] = []
     try {
-      if (request.signal.aborted) {
-        throw new HelmxError('aborted', 'request aborted before subscription was established', 499)
-      }
       for (const target of targets) {
         const key = SessionDocEventHub.keyOf(target)
         const snap = options.snapshot(target)
         snapshotSeqs.set(key, snap.seq)
-        const multiplexFrame: SessionDocMultiplexFrame = {
-          action: 'snapshot',
-          pluginId: target.pluginId,
-          name: target.name,
-          conversationId: target.conversationId,
-          seq: snap.seq,
-          doc: snap.doc,
-        }
-        snapshotChunks.push(encodeSseChunk('session_doc', multiplexFrame))
+        handshake.push(
+          serializeEventFrame('session_doc', {
+            action: 'snapshot',
+            pluginId: target.pluginId,
+            name: target.name,
+            conversationId: target.conversationId,
+            seq: snap.seq,
+            doc: snap.doc,
+          } satisfies SessionDocMultiplexFrame),
+        )
       }
     } catch (error) {
-      stream.close()
+      close()
       throw error
     }
 
-    streamEntry = { targets, stop: () => stream.close() }
-    if (!stream.closed) this.streams.add(streamEntry)
+    streamEntry = { targets, stop: close }
+    if (!closed) this.streams.add(streamEntry)
 
-    return stream.toResponse(() => {
-      for (const chunk of snapshotChunks) {
-        if (!stream.write(chunk)) {
-          stream.close()
-          return
+    return {
+      handshake,
+      replay: [],
+      goLive: (): boolean => {
+        if (closed) return false
+        streaming = true
+        for (const item of pending) {
+          const snapSeq = snapshotSeqs.get(item.key) ?? -1
+          if (item.seq <= snapSeq) continue
+          if (!sink.send(item.frame)) {
+            close()
+            return false
+          }
         }
-      }
-      streaming = true
-      for (const item of pending) {
-        const snapSeq = snapshotSeqs.get(item.key) ?? -1
-        if (item.seq <= snapSeq) continue
-        if (!stream.write(item.chunk)) {
-          stream.close()
-          return
-        }
-      }
-      pending = []
-      stream.startKeepalive()
-    })
+        pending = []
+        return true
+      },
+      close,
+    }
   }
 }

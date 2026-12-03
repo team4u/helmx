@@ -5,7 +5,8 @@
  * - cross-plugin `kind` and `slash` uniqueness (define phase + commit-point re-check + disabled probes stay non-occupying);
  * - `ctx.sessionDoc` lifecycle (read/write deep cloning / flush / post-delete rejection against orphan writes /
  *   handle expiration on disable / controlled stop window / shared doc vs sessionDoc namespace / 501 without store);
- * - `SessionDocEventHub` dedicated stream (initial snapshot / incremental updates / global stream isolation / abort cleanup);
+ * - `SessionDocEventHub` dedicated / multiplexed stream ports (initial snapshot / incremental updates / global stream
+ *   isolation / atomic window / teardown from either side; SSE framing, keepalive and byte budgets live in `@helmx/hub-http`);
  * - HTTP: `GET docs?conversationId`, dedicated SSE, 404 stop semantics;
  * - `HelmxStore` session document persistence and cascade cleanup on conversation deletion (real sqlite).
  * runner: tsx --test; every test has explicit timeout: 60_000 to guard against deadlocks.
@@ -14,7 +15,6 @@ import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { withTimeout } from '@helmx/test-kit'
 import {
   HelmxError,
   type PluginDefinition,
@@ -30,6 +30,7 @@ import {
 } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
 import { SessionDocEventHub } from '../src/runtime/events.js'
+import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -448,67 +449,56 @@ test('SessionDocEventHub: dispatch only notifies matching triple listeners and r
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub: multiple subscribers on same triple increment subscriberCount and close ends streams cleanly', { timeout: 60_000 }, async () => {
+test('SessionDocEventHub: multiple subscribers on same triple increment subscriberCount and close ends streams cleanly', { timeout: 60_000 }, () => {
   const hub = new SessionDocEventHub()
-  const c1 = new AbortController()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
-  const r1 = hub.response(new Request('http://x', { signal: c1.signal }), {
-    snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }),
-    target,
-  })
+  const first = new RecordingEventSink()
+  const second = new RecordingEventSink()
+  const r1 = hub.openStream(first, { snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }), target })
+  const r2 = hub.openStream(second, { snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }), target })
   // Second stream on same triple: registered independently without clobbering the first.
-  const r2 = hub.response(new Request('http://x'), {
-    snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }),
-    target,
-  })
   assert.equal(hub.subscriberCount, 2, 'each stream counts as one subscription')
+  assert.equal(startStream(r1, first), true)
+  assert.equal(startStream(r2, second), true)
   hub.close()
   assert.equal(hub.subscriberCount, 0, 'close clears all subscriptions')
-  // After close, both streams end server-side and subsequent dispatches deliver nothing.
+  assert.equal(first.closed && second.closed, true, 'close() closes every connected sink')
+  // After close, subsequent dispatches deliver nothing.
   hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 9 } } })
-  for (const res of [r1, r2]) {
-    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
-    let done = false
-    while (!done) {
-      const next = await reader.read()
-      done = next.done === true
-    }
-    assert.ok(done, 'stream terminates after close()')
-  }
-  c1.abort()
+  assert.deepEqual(first.names(), ['snapshot'])
+  assert.deepEqual(second.names(), ['snapshot'])
 })
 
-test('SessionDocEventHub: closeForPlugin and closeForConversation only terminate matching streams', { timeout: 60_000 }, async () => {
+test('SessionDocEventHub: closeForPlugin and closeForConversation only terminate matching streams', { timeout: 60_000 }, () => {
   const hub = new SessionDocEventHub()
   const t1 = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const t2 = { pluginId: 'p:b', name: 'm', conversationId: 2 }
-  const mk = (t: { pluginId: string; name: string; conversationId: number }) =>
-    hub.response(new Request('http://x'), {
-      snapshot: () => ({ seq: 0, doc: { ...t, value: {} } }),
-      target: t,
-    })
-  const r1 = mk(t1)
-  const r2 = mk(t2)
+  const sinks: RecordingEventSink[] = []
+  const open = (t: { pluginId: string; name: string; conversationId: number }) => {
+    const sink = new RecordingEventSink()
+    sinks.push(sink)
+    const handle = hub.openStream(sink, { snapshot: () => ({ seq: 0, doc: { ...t, value: {} } }), target: t })
+    assert.equal(startStream(handle, sink), true)
+    return handle
+  }
+  open(t1)
+  open(t2)
   assert.equal(hub.subscriberCount, 2)
   hub.closeForPlugin('p:a')
   assert.equal(hub.subscriberCount, 1, 'stream for plugin p:a closed')
+  assert.equal(sinks[0]!.closed, true)
+  assert.equal(sinks[1]!.closed, false)
   hub.closeForConversation(2)
   assert.equal(hub.subscriberCount, 0, 'stream for conversation 2 closed')
-  for (const res of [r1, r2]) {
-    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
-    let done = false
-    while (!done) {
-      const next = await reader.read()
-      done = next.done === true
-    }
-  }
+  assert.equal(sinks[1]!.closed, true)
 })
 
-test('SessionDocEventHub.response: re-publishing inside snapshot provider drops covered seqs without dropping or duplicating frames', { timeout: 60_000 }, async () => {
+test('SessionDocEventHub.openStream: re-publishing inside snapshot provider drops covered seqs without dropping or duplicating frames', { timeout: 60_000 }, () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   let providerSeq = 0
-  const response = hub.response(new Request('http://x'), {
+  const sink = new RecordingEventSink()
+  const handle = hub.openStream(sink, {
     // Provider synchronously dispatches: simulates concurrent update after subscription but before snapshot returns.
     // n=1 dispatched inside provider (seq=1, snapshot watermark captured at hub.seq=1),
     // n=2 dispatched after provider returns -> delta delivered cleanly without duplicating n=1.
@@ -519,34 +509,26 @@ test('SessionDocEventHub.response: re-publishing inside snapshot provider drops 
     },
     target,
   })
-  const reader = (response.body as ReadableStream<Uint8Array>).getReader()
-  const decoder = new TextDecoder()
-  let text = ''
-  const first = await reader.read()
-  text += decoder.decode(first.value!, { stream: true })
-  assert.match(text, /event: snapshot/)
-  assert.match(text, /"n":1/, 'snapshot carries provider point-in-time value')
-  // Buffered seq=1 update is already included in snapshot and deduped; nothing arrives until post-watermark update.
-  assert.ok(!text.includes('plugin.session_doc.updated'), 'update included in snapshot must not re-deliver')
+  assert.equal(startStream(handle, sink), true)
+  assert.deepEqual(sink.names(), ['snapshot'], 'update included in snapshot must not re-deliver')
+  assert.equal((sink.frames[0]!.data as { doc: { value: { n: number } } }).doc.value.n, 1)
   hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 2 } } })
-  const second = await reader.read()
-  text += decoder.decode(second.value!, { stream: true })
-  assert.match(text, /event: plugin\.session_doc\.updated/)
-  assert.match(text, /"n":2/, 'update after watermark must arrive')
-  // Final invariant: each frame emitted exactly once (n=1 in snapshot only, n=2 in delta only).
-  assert.equal((text.match(/"n":1/g) ?? []).length, 1)
-  assert.equal((text.match(/"n":2/g) ?? []).length, 1)
-  await reader.cancel().catch(() => {})
+  assert.deepEqual(sink.names(), ['snapshot', 'plugin.session_doc.updated'])
+  const update = sink.frames[1]!.data as HelmxEventFrame
+  assert.equal(update.seq, 2)
+  assert.deepEqual((update.event as { doc: { value: { n: number } } }).doc.value, { n: 2 })
+  handle.close()
   hub.close()
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub.response: synchronous snapshot provider failure cleans up without leaking subscription', { timeout: 60_000 }, () => {
+test('SessionDocEventHub.openStream: synchronous snapshot provider failure cleans up without leaking subscription', { timeout: 60_000 }, () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
+  const sink = new RecordingEventSink()
   assert.throws(
     () =>
-      hub.response(new Request('http://x'), {
+      hub.openStream(sink, {
         snapshot: () => {
           throw new HelmxError('plugin_doc_not_found', 'plugin disabled', 404)
         },
@@ -555,89 +537,56 @@ test('SessionDocEventHub.response: synchronous snapshot provider failure cleans 
     (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found',
   )
   assert.equal(hub.subscriberCount, 0, 'no leaked subscription after provider failure')
+  assert.equal(sink.closed, true, 'sink closed so the transport never opens a stream')
 })
 
-test('SessionDocEventHub.response: buffer overflow during snapshot closes stream cleanly while preserving thrown errors', { timeout: 60_000 }, async () => {
+test('SessionDocEventHub.openStream: buffer overflow during snapshot closes the stream cleanly while preserving thrown errors', { timeout: 60_000 }, () => {
   const target = { pluginId: 'p:overflow', name: 'metrics', conversationId: 1 }
   for (const shouldThrow of [false, true]) {
     const hub = new SessionDocEventHub()
-    const create = () => hub.response(new Request('http://localhost/events'), {
-      target,
-      snapshot: () => {
-        for (let index = 0; index < 514; index++) hub.dispatch({ doc: { ...target, value: index } })
-        if (shouldThrow) throw new Error('snapshot source failed')
-        return { seq: hub.seq, doc: { ...target, value: 514 } }
-      },
-    })
+    const sink = new RecordingEventSink()
+    const create = () =>
+      hub.openStream(sink, {
+        target,
+        snapshot: () => {
+          for (let index = 0; index < 514; index++) hub.dispatch({ doc: { ...target, value: index } })
+          if (shouldThrow) throw new Error('snapshot source failed')
+          return { seq: hub.seq, doc: { ...target, value: 514 } }
+        },
+      })
     if (shouldThrow) assert.throws(create, /snapshot source failed/)
     else {
-      const reader = create().body!.getReader()
-      assert.equal((await reader.read()).done, true)
-      reader.releaseLock()
+      const handle = create()
+      assert.equal(sink.closed, true, 'overflow before the snapshot closes the stream')
+      assert.equal(startStream(handle, sink), false)
+      assert.deepEqual(sink.frames, [], 'closed stream never receives the handshake')
     }
     assert.equal(hub.subscriberCount, 0)
     hub.close()
   }
 })
 
-test('SessionDocEventHub.response: unconsumed stream byte backpressure exceeds cap, terminates stream, and removes subscription', { timeout: 60_000 }, async () => {
-  const hub = new SessionDocEventHub({ maxPendingBytes: 1024 })
-  const controller = new AbortController()
-  const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
-  const response = hub.response(new Request('http://x', { signal: controller.signal }), {
-    snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }),
-    target,
-  })
-  const reader = (response.body as ReadableStream<Uint8Array>).getReader()
-  const first = await reader.read()
-  assert.ok(first.value, 'initial snapshot frame readable')
-  // Stop reading while dispatching large frames until >1KiB pending cap drops slow consumer.
-  for (let i = 0; i < 64; i++) {
-    hub.dispatch({
-      type: 'plugin.session_doc.updated',
-      doc: { ...target, value: { n: i, bulk: 'x'.repeat(128) } },
-    })
-    if (hub.subscriberCount === 0) break
-  }
-  assert.equal(hub.subscriberCount, 0, 'subscription evicted once queued bytes exceed cap')
-  // Already-queued frames remain readable until done; new dispatches deliver nothing further.
-  let done = false
-  while (!done) {
-    const next = await reader.read()
-    done = next.done === true
-  }
-  hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: -1 } } })
-  const after = await reader.read()
-  assert.ok(after.done, 'no new frames delivered after stream termination')
-  controller.abort()
-})
-
-test('SessionDocEventHub.response: emits initial snapshot followed by updates and cleans up on abort', { timeout: 60_000 }, async () => {
+test('SessionDocEventHub.openStream: emits initial snapshot followed by updates and cleans up on close from either side', { timeout: 60_000 }, () => {
   const hub = new SessionDocEventHub()
-  const controller = new AbortController()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
-  const response = hub.response(new Request('http://x', { signal: controller.signal }), {
+  const sink = new RecordingEventSink()
+  const handle = hub.openStream(sink, {
     snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }),
     target,
   })
-  assert.equal(response.headers.get('content-type'), 'text/event-stream')
-  const reader = (response.body as ReadableStream<Uint8Array>).getReader()
-  const decoder = new TextDecoder()
-  let buffered = ''
-  const first = await reader.read()
-  buffered += decoder.decode(first.value!, { stream: true })
-  assert.match(buffered, /event: snapshot/)
-  assert.match(buffered, /"value":\{"n":0\}/)
-  hub.dispatch({
-    type: 'plugin.session_doc.updated',
-    doc: { ...target, value: { n: 2 } },
-  })
-  const second = await reader.read()
-  buffered = decoder.decode(second.value!, { stream: true })
-  assert.match(buffered, /event: plugin\.session_doc\.updated/)
-  assert.match(buffered, /"n":2/)
-  controller.abort()
-  assert.equal(hub.subscriberCount, 0, 'subscription cleaned up after abort')
+  assert.deepEqual(handle.handshake.map((f) => f.name), ['snapshot'])
+  assert.equal(handle.replay.length, 0, 'session-doc streams have no ring replay')
+  assert.equal(startStream(handle, sink), true)
+  assert.deepEqual(sink.frames[0]!.data, { seq: 0, doc: { ...target, value: { n: 0 } } })
+  hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 2 } } })
+  assert.deepEqual(sink.names(), ['snapshot', 'plugin.session_doc.updated'])
+  assert.deepEqual(sink.frames[1]!.data, { seq: 1, event: { type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 2 } } } })
+  // Transport side closes first (abort), then calls back into the handle.
+  sink.close()
+  handle.close()
+  assert.equal(hub.subscriberCount, 0, 'subscription cleaned up after transport close')
+  hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 3 } } })
+  assert.equal(sink.frames.length, 2)
 })
 
 // ---------------------------------------------------------------------------
@@ -741,96 +690,29 @@ test('HelmxStore restores session documents after restart (real sqlite)', { time
 })
 
 // ---------------------------------------------------------------------------
-// SessionDocEventHub keepalive & multiplexResponse
+// SessionDocEventHub dedicated & multiplexed stream ports (SSE framing/keepalive/byte budgets: @helmx/hub-http)
 // ---------------------------------------------------------------------------
 
-function parseMultiplexSse(text: string): Array<{ event: string; data: unknown }> {
-  const frames: Array<{ event: string; data: unknown }> = []
-  for (const block of text.split('\n\n')) {
-    if (block.trim() === '' || block.trimStart().startsWith(':')) continue
-    let event = 'message'
-    let data = ''
-    for (const line of block.split('\n')) {
-      if (line.startsWith('event: ')) event = line.slice('event: '.length)
-      else if (line.startsWith('data: ')) data += line.slice('data: '.length)
-    }
-    frames.push({ event, data: data === '' ? null : (JSON.parse(data) as unknown) })
-  }
-  return frames
-}
-
-test('SessionDocEventHub.response idle keepalive sends comment lines, disables via keepaliveMs=0, and cleans timer on abort/cancel', { timeout: 60_000 }, async () => {
-  const target = { pluginId: 'p:ka', name: 'm', conversationId: 1 }
-
-  // 1. Active keepalive sends `: keepalive\n\n` without incrementing hub.seq, and abort cleans timer.
-  const hub = new SessionDocEventHub({ keepaliveMs: 20 })
-  const controller = new AbortController()
-  const res = hub.response(new Request('http://localhost/events', { signal: controller.signal }), {
-    target,
-    snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }),
-  })
-  const reader = res.body!.getReader()
-  const decoder = new TextDecoder()
-  try {
-    const first = await reader.read()
-    assert.match(decoder.decode(first.value!), /event: snapshot/)
-    const beat = await withTimeout(reader.read(), 2_000, 'keepalive timeout')
-    const beatText = decoder.decode(beat.value!)
-    assert.equal(beatText, ': keepalive\n\n')
-    assert.equal(hub.seq, 0, 'keepalive must not increment SessionDocEventHub.seq')
-    controller.abort()
-    assert.equal(hub.subscriberCount, 0)
-    await new Promise((r) => setTimeout(r, 60))
-    const done = await reader.read()
-    assert.equal(done.done, true, 'no further heartbeat bytes after abort')
-  } finally {
-    controller.abort()
-    await reader.cancel().catch(() => {})
-    hub.close()
-  }
-
-  // 2. keepaliveMs=0 disables heartbeat completely.
-  const silentHub = new SessionDocEventHub({ keepaliveMs: 0 })
-  const silentCtrl = new AbortController()
-  const silentRes = silentHub.response(new Request('http://localhost/events', { signal: silentCtrl.signal }), {
-    target,
-    snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }),
-  })
-  const silentReader = silentRes.body!.getReader()
-  try {
-    await silentReader.read()
-    const gotExtra = await Promise.race([
-      silentReader.read().then(() => true),
-      new Promise<boolean>((r) => setTimeout(() => r(false), 80)),
-    ])
-    assert.equal(gotExtra, false, 'keepaliveMs=0 must not emit heartbeat comments')
-  } finally {
-    silentCtrl.abort()
-    await silentReader.cancel().catch(() => {})
-    silentHub.close()
-  }
-})
-
-test('SessionDocEventHub.multiplexResponse validates subscriptions, emits snapshots + isolated updates/deletes, and dedupes atomic window', { timeout: 60_000 }, async () => {
-  const hub = new SessionDocEventHub({ keepaliveMs: 0 })
+test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snapshots + isolated updates/deletes, and dedupes atomic window', { timeout: 60_000 }, () => {
+  const hub = new SessionDocEventHub()
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }
 
   assert.throws(
-    () => hub.multiplexResponse([], new Request('http://localhost/m'), { snapshot: () => ({ seq: 0, doc: { pluginId: 'p:a', name: 'runs', conversationId: 1, value: null } }) }),
+    () => hub.openMultiplexStream(new RecordingEventSink(), [], { snapshot: () => ({ seq: 0, doc: { pluginId: 'p:a', name: 'runs', conversationId: 1, value: null } }) }),
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
   )
   assert.throws(
     () =>
-      hub.multiplexResponse([subA, { ...subA }], new Request('http://localhost/m'), {
+      hub.openMultiplexStream(new RecordingEventSink(), [subA, { ...subA }], {
         snapshot: () => ({ seq: 0, doc: { ...subA, value: null } }),
       }),
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
   )
   assert.equal(hub.subscriberCount, 0)
 
-  const ctrl = new AbortController()
-  const response = hub.multiplexResponse([subA, subB], new Request('http://localhost/m', { signal: ctrl.signal }), {
+  const sink = new RecordingEventSink()
+  const handle = hub.openMultiplexStream(sink, [subA, subB], {
     snapshot: (sub) => {
       if (sub.pluginId === 'p:a') {
         // Dispatch inside snapshot gathering: same seq is covered by snapshot (deduped), later seq passes through.
@@ -842,46 +724,32 @@ test('SessionDocEventHub.multiplexResponse validates subscriptions, emits snapsh
       return { seq: hub.seq, doc: { ...subB, value: { phase: 'snap-b' } } }
     },
   })
-  assert.equal(response.headers.get('content-type'), 'text/event-stream')
   assert.equal(hub.subscriberCount, 2)
+  assert.equal(handle.handshake.length, 2, 'one snapshot handshake frame per target')
+  assert.equal(startStream(handle, sink), true)
+  const collected = (): SessionDocMultiplexFrame[] => sink.frames.map((f) => f.data as SessionDocMultiplexFrame)
+  assert.deepEqual(
+    collected()
+      .slice(0, 2)
+      .map((f) => ({ action: f.action, pluginId: f.pluginId, name: f.name, conversationId: f.conversationId, value: f.doc.value })),
+    [
+      { action: 'snapshot', pluginId: 'p:a', name: 'runs', conversationId: 1, value: { phase: 'during-snap' } },
+      { action: 'snapshot', pluginId: 'p:b', name: 'state', conversationId: 2, value: { phase: 'snap-b' } },
+    ],
+  )
 
-  const reader = response.body!.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  const collected: SessionDocMultiplexFrame[] = []
-  const readLoop = (async () => {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const parsed = parseMultiplexSse(buffer)
-      collected.length = 0
-      for (const f of parsed) {
-        if (f.event === 'session_doc' && f.data !== null) collected.push(f.data as SessionDocMultiplexFrame)
-      }
-    }
-  })()
+  // Unsubscribed targets must not leak onto this multiplexed connection.
+  hub.dispatch({ doc: { pluginId: 'p:other', name: 'x', conversationId: 1, value: { leak: true } } })
+  hub.dispatch({ doc: { pluginId: 'p:a', name: 'runs', conversationId: 99, value: { leak: true } } })
+  hub.dispatch({ doc: { ...subA, value: { step: 2 } } })
+  hub.dispatch({ doc: { ...subB, value: null, deleted: true } })
 
-  try {
-    await waitFor(() => collected.length >= 2)
-    assert.deepEqual(
-      collected.slice(0, 2).map((f) => ({ action: f.action, pluginId: f.pluginId, name: f.name, conversationId: f.conversationId, value: f.doc.value })),
-      [
-        { action: 'snapshot', pluginId: 'p:a', name: 'runs', conversationId: 1, value: { phase: 'during-snap' } },
-        { action: 'snapshot', pluginId: 'p:b', name: 'state', conversationId: 2, value: { phase: 'snap-b' } },
-      ],
-    )
-
-    // Unsubscribed targets must not leak onto this multiplexed connection.
-    hub.dispatch({ doc: { pluginId: 'p:other', name: 'x', conversationId: 1, value: { leak: true } } })
-    hub.dispatch({ doc: { pluginId: 'p:a', name: 'runs', conversationId: 99, value: { leak: true } } })
-    hub.dispatch({ doc: { ...subA, value: { step: 2 } } })
-    hub.dispatch({ doc: { ...subB, value: null, deleted: true } })
-
-    await waitFor(() => collected.length >= 4)
-    assert.equal(collected.length, 4, 'unsubscribed targets must be filtered out')
-    assert.deepEqual(
-      collected.slice(2).map((f) => ({
+  assert.equal(sink.frames.length, 4, 'unsubscribed targets must be filtered out')
+  assert.ok(sink.frames.every((f) => f.name === 'session_doc'), 'every multiplex frame uses the session_doc event name')
+  assert.deepEqual(
+    collected()
+      .slice(2)
+      .map((f) => ({
         action: f.action,
         pluginId: f.pluginId,
         name: f.name,
@@ -889,29 +757,26 @@ test('SessionDocEventHub.multiplexResponse validates subscriptions, emits snapsh
         value: f.doc.value,
         deleted: f.doc.deleted,
       })),
-      [
-        { action: 'updated', pluginId: 'p:a', name: 'runs', conversationId: 1, value: { step: 2 }, deleted: undefined },
-        { action: 'deleted', pluginId: 'p:b', name: 'state', conversationId: 2, value: null, deleted: true },
-      ],
-    )
-  } finally {
-    ctrl.abort()
-    await reader.cancel().catch(() => {})
-    await readLoop.catch(() => {})
-    hub.close()
-  }
+    [
+      { action: 'updated', pluginId: 'p:a', name: 'runs', conversationId: 1, value: { step: 2 }, deleted: undefined },
+      { action: 'deleted', pluginId: 'p:b', name: 'state', conversationId: 2, value: null, deleted: true },
+    ],
+  )
+  handle.close()
+  hub.close()
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub.multiplexResponse handles snapshot failure cleanup, keepalive, closeForPlugin/closeForConversation, and backpressure', { timeout: 60_000 }, async () => {
+test('SessionDocEventHub.openMultiplexStream: snapshot failure on a later target cleans up earlier subscriptions; closeForPlugin/closeForConversation close matching streams', { timeout: 60_000 }, () => {
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }
 
-  // 1. Throwing on 2nd snapshot cleans up 1st subscription without leaking.
-  const errHub = new SessionDocEventHub({ keepaliveMs: 0 })
+  // 1. Throwing on 2nd snapshot cleans up the 1st subscription without leaking.
+  const errHub = new SessionDocEventHub()
+  const errSink = new RecordingEventSink()
   assert.throws(
     () =>
-      errHub.multiplexResponse([subA, subB], new Request('http://localhost/m'), {
+      errHub.openMultiplexStream(errSink, [subA, subB], {
         snapshot: (sub) => {
           if (sub.pluginId === 'p:b') throw new HelmxError('plugin_doc_not_found', 'missing doc', 404)
           return { seq: 0, doc: { ...sub, value: {} } }
@@ -920,105 +785,28 @@ test('SessionDocEventHub.multiplexResponse handles snapshot failure cleanup, kee
     (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found',
   )
   assert.equal(errHub.subscriberCount, 0)
+  assert.equal(errSink.closed, true)
 
   // 2. closeForPlugin / closeForConversation close the multiplexed stream cleanly when ANY tuple matches.
   for (const killer of [
     (h: SessionDocEventHub) => h.closeForPlugin('p:b'),
     (h: SessionDocEventHub) => h.closeForConversation(2),
   ]) {
-    const hub = new SessionDocEventHub({ keepaliveMs: 25 })
-    const res = hub.multiplexResponse([subA, subB], new Request('http://localhost/m'), {
+    const hub = new SessionDocEventHub()
+    const sink = new RecordingEventSink()
+    const handle = hub.openMultiplexStream(sink, [subA, subB], {
       snapshot: (sub) => ({ seq: 0, doc: { ...sub, value: { ok: true } } }),
     })
     assert.equal(hub.subscriberCount, 2)
-    const reader = res.body!.getReader()
-    const decoder = new TextDecoder()
-    try {
-      let seenKeepalive = false
-      let snapshotCount = 0
-      const deadline = Date.now() + 2_000
-      while (!seenKeepalive) {
-        const remaining = deadline - Date.now()
-        assert.ok(remaining > 0, 'multiplex keepalive timeout')
-        const chunk = await withTimeout(reader.read(), remaining, 'multiplex keepalive timeout')
-        assert.equal(chunk.done, false)
-        const text = decoder.decode(chunk.value!)
-        if (text === ': keepalive\n\n') {
-          seenKeepalive = true
-        } else {
-          assert.match(text, /event: session_doc/)
-          snapshotCount += (text.match(/event: session_doc/g) ?? []).length
-        }
-      }
-      assert.equal(snapshotCount, 2, 'should emit both initial snapshots before keepalive')
-      killer(hub)
-      assert.equal(hub.subscriberCount, 0)
-      let done = false
-      while (!done) {
-        done = (await reader.read()).done === true
-      }
-      assert.equal(done, true)
-    } finally {
-      await reader.cancel().catch(() => {})
-      hub.close()
-    }
-  }
-
-  // 3. Slow consumer backpressure terminates stream and cleans up subscriptions.
-  const bpHub = new SessionDocEventHub({ maxPendingBytes: 512, keepaliveMs: 0 })
-  const ctrl = new AbortController()
-  const bpRes = bpHub.multiplexResponse([subA], new Request('http://localhost/m', { signal: ctrl.signal }), {
-    snapshot: (sub) => ({ seq: 0, doc: { ...sub, value: { init: true } } }),
-  })
-  const bpReader = bpRes.body!.getReader()
-  try {
-    await bpReader.read()
-    for (let i = 0; i < 32; i++) {
-      bpHub.dispatch({ doc: { ...subA, value: { fill: 'x'.repeat(128), i } } })
-      if (bpHub.subscriberCount === 0) break
-    }
-    assert.equal(bpHub.subscriberCount, 0)
-  } finally {
-    ctrl.abort()
-    await bpReader.cancel().catch(() => {})
-    bpHub.close()
-  }
-
-  // 4. Pre-aborted signal rejects cleanly with 499 aborted and zero leaked subscriptions.
-  const abortedHub = new SessionDocEventHub({ keepaliveMs: 10 })
-  const abortedCtrl = new AbortController()
-  abortedCtrl.abort()
-  assert.throws(
-    () =>
-      abortedHub.multiplexResponse([subA, subB], new Request('http://localhost/m', { signal: abortedCtrl.signal }), {
-        snapshot: (sub) => ({ seq: 0, doc: { ...sub, value: {} } }),
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'aborted' && err.status === 499,
-  )
-  assert.equal(abortedHub.subscriberCount, 0)
-
-  // 5. Keepalive accumulation obeys maxPendingBytes on multiplexed streams too.
-  const kaBpHub = new SessionDocEventHub({ maxPendingBytes: 300, keepaliveMs: 5 })
-  const kaCtrl = new AbortController()
-  const kaRes = kaBpHub.multiplexResponse([subA], new Request('http://localhost/m', { signal: kaCtrl.signal }), {
-    snapshot: (sub) => ({ seq: 0, doc: { ...sub, value: { ok: 1 } } }),
-  })
-  const kaReader = kaRes.body!.getReader()
-  try {
-    await kaReader.read()
-    const deadline = Date.now() + 3_000
-    while (kaBpHub.subscriberCount > 0 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 15))
-    }
-    assert.equal(kaBpHub.subscriberCount, 0, 'slow unread multiplex consumer must close under keepalive byte cap')
-    let done = false
-    while (!done) {
-      done = (await kaReader.read()).done === true
-    }
-  } finally {
-    kaCtrl.abort()
-    await kaReader.cancel().catch(() => {})
-    kaBpHub.close()
+    assert.equal(startStream(handle, sink), true)
+    assert.equal(sink.frames.length, 2, 'both initial snapshots written before any update')
+    killer(hub)
+    assert.equal(hub.subscriberCount, 0)
+    assert.equal(sink.closed, true)
+    hub.dispatch({ doc: { ...subA, value: { late: true } } })
+    assert.equal(sink.frames.length, 2, 'closed multiplex stream receives nothing further')
+    handle.close()
+    hub.close()
   }
 })
 

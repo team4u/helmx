@@ -12,6 +12,8 @@ import type { ConversationSummary, HelmxEventFrame, HelmxTransientLiveFrame } fr
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 import { assertThrowsSync, openRuntime } from './helpers/runtime-fixture.js'
+import type { EventStreamHandle } from '../src/runtime/events.js'
+import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
 
 let root: string
 
@@ -314,10 +316,9 @@ describe('conversation.entry / live event', { timeout: 60_000 }, () => {
   it('real turn emits durable entry frames and transient redacted live frames (without advancing durable seq)', { timeout: 60_000 }, async () => {
     const dir = join(root, 'ev1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
-    const sseAbort = new AbortController()
-    const sseFrames: Array<{ event: string; data: unknown }> = []
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-    let readLoop: Promise<void> | undefined
+    // Stream port sink driven like the HTTP transport (wire framing is covered in @helmx/hub-http).
+    const streamSink = new RecordingEventSink()
+    let streamHandle: EventStreamHandle | undefined
     try {
       const durableFrames: HelmxEventFrame[] = []
       const transientFrames: HelmxTransientLiveFrame[] = []
@@ -328,35 +329,14 @@ describe('conversation.entry / live event', { timeout: 60_000 }, () => {
         pluginLiveEvents.push(evt)
       })
 
-      const res = kernel.events.response(new Request('http://localhost/api/events', { signal: sseAbort.signal }))
-      reader = res.body!.getReader()
-      const decoder = new TextDecoder()
-      readLoop = (async () => {
-        let buf = ''
-        for (;;) {
-          const { done, value } = await reader!.read()
-          if (done) break
-          buf += decoder.decode(value, { stream: true })
-          const blocks = buf.split('\n\n')
-          buf = blocks.pop() ?? ''
-          for (const block of blocks) {
-            if (block.trim() === '' || block.trimStart().startsWith(':')) continue
-            let event = 'message'
-            let data = ''
-            for (const line of block.split('\n')) {
-              if (line.startsWith('event: ')) event = line.slice('event: '.length)
-              else if (line.startsWith('data: ')) data += line.slice('data: '.length)
-            }
-            if (data !== '') sseFrames.push({ event, data: JSON.parse(data) })
-          }
-        }
-      })()
+      streamHandle = kernel.events.openStream(streamSink)
+      assert.equal(startStream(streamHandle, streamSink), true)
 
       kernel.__faux.setResponses([fauxAssistantMessage('real-time answer text')])
       await kernel.conversations.submitInput(1, 'trigger event')
       await kernel.conversations.waitForIdle(1)
       await waitFor(() => transientFrames.length >= 1 && pluginLiveEvents.length >= 1, 5_000)
-      await waitFor(() => sseFrames.some((f) => f.event === 'conversation.live'), 5_000)
+      await waitFor(() => streamSink.names().includes('conversation.live'), 5_000)
 
       const entryFrames = durableFrames.filter((f) => f.event.type === 'conversation.entry')
       assert.ok(entryFrames.length >= 1, 'should emit at least one durable conversation.entry frame')
@@ -367,13 +347,11 @@ describe('conversation.entry / live event', { timeout: 60_000 }, () => {
       )
       assert.ok(transientFrames.length >= 1, 'should emit transient conversation.live via subscribeTransientLive')
       assert.ok(pluginLiveEvents.length >= 1, 'should preserve internal host.onEvent("conversation.live") delivery')
-      assert.ok(sseFrames.some((f) => f.event === 'conversation.live'), '/api/events SSE should emit event: conversation.live')
+      assert.ok(streamSink.names().includes('conversation.live'), 'global event stream should deliver conversation.live to the transport sink')
       const payload = JSON.stringify({ durableFrames, transientFrames, pluginLiveEvents })
       assert.ok(!payload.includes('sk-'), 'frames must never leak secret plaintext')
     } finally {
-      sseAbort.abort()
-      await reader?.cancel().catch(() => {})
-      await readLoop?.catch(() => {})
+      streamHandle?.close()
       await kernel.close()
     }
   })

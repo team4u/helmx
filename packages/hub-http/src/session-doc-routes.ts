@@ -4,7 +4,7 @@
  * Strictly validates every `?sub=` tuple via `@helmx/protocol`'s `parseSessionDocSubParam`,
  * rejects empty/malformed/duplicate/over-limit subscriptions with `400 validation_error`,
  * checks plugin/session-doc service availability (`501 not_implemented` when missing),
- * and delegates to `kernel.sessionDocEvents.multiplexResponse(...)` without modifying `plugin-routes.ts`.
+ * and opens the kernel's multiplexed stream over the shared SSE transport adapter (`sse.ts`) without modifying `plugin-routes.ts`.
  */
 import {
   HelmxError,
@@ -15,11 +15,12 @@ import {
 import { type PluginHost, type SessionDocEventHub, ValidationError } from '@helmx/kernel'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'
+import { eventStreamResponse } from './sse.js'
 
 export interface SessionDocRoutesTarget {
   readonly plugins?: Pick<PluginHost, 'getPublicSessionDoc'>
   readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq'> &
-    Partial<Pick<SessionDocEventHub, 'multiplexResponse'>>
+    Partial<Pick<SessionDocEventHub, 'openMultiplexStream'>>
 }
 
 /** Upper bound on `?sub=` tuples per multiplexed SSE connection. */
@@ -67,20 +68,29 @@ export async function handleSessionDocsDomain(
     )
   }
   const port = kernel.sessionDocEvents
-  if (port === undefined || typeof port.multiplexResponse !== 'function') {
+  // Structural port access: keep the hub as `this` (the method reads hub state).
+  const openMultiplexStream = port?.openMultiplexStream?.bind(port)
+  if (port === undefined || typeof openMultiplexStream !== 'function') {
     throw new HelmxError(
       'not_implemented',
       'current runtime does not provide multiplexed conversation document event stream',
       501,
     )
   }
+  if (ctx.request.signal.aborted) {
+    throw new HelmxError('aborted', 'request aborted before subscription was established', 499)
+  }
 
-  return port.multiplexResponse(subs, ctx.request, {
-    snapshot: (sub) => {
-      const doc = snapshotDocOf(plugins, sub.pluginId, sub.name, sub.conversationId)
-      return { seq: port.seq, doc }
-    },
-  })
+  return eventStreamResponse(
+    (sink) =>
+      openMultiplexStream(sink, subs, {
+        snapshot: (sub) => {
+          const doc = snapshotDocOf(plugins, sub.pluginId, sub.name, sub.conversationId)
+          return { seq: port.seq, doc }
+        },
+      }),
+    { request: ctx.request, ...ctx.sse },
+  )
 }
 
 /** Ensures `getPublicSessionDoc` returns synchronously for atomic snapshot-after-subscribe semantics. */

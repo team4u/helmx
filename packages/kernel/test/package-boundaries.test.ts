@@ -289,6 +289,15 @@ test('HTTP transport lives only in @helmx/hub-http and the kernel exposes no Web
     const code = stripComments(readFileSync(file, 'utf8'))
     assert.ok(!/\bcreateHubHandler\b|\bhandleApi\b|\bnode:http\b/.test(code), `${relative(packagesDir, file)} must not define HTTP routing or a node:http listener (lives in @helmx/hub-http)`)
   }
+  // SSE is transport too: the event hubs expose only the transport-neutral stream port (`openStream(sink)` handing
+  // serialized frames to `@helmx/hub-http`); Web streams, `text/event-stream` headers, keepalive and byte budgets
+  // must never creep back into the kernel.
+  assert.ok(!existsSync(join(kernel.root, 'src/runtime/sse-stream.ts')), 'kernel must not carry SSE stream transport sources')
+  for (const file of sourceFiles(join(kernel.root, 'src/runtime/events'))) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    assert.ok(!/\bReadableStream\b|\bResponse\b|\bRequest\b|text\/event-stream/.test(code), `${relative(packagesDir, file)} must stay transport-neutral (SSE framing lives in @helmx/hub-http)`)
+  }
+  assert.ok(/text\/event-stream/.test(readFileSync(join(hubHttp.root, 'src/sse.ts'), 'utf8')), '@helmx/hub-http must own SSE response framing')
   // The composition root consumes the listener through the public entry only.
   const hub = packages.find(({ manifest }) => manifest.name === '@helmx/hub')!
   assert.ok('@helmx/hub-http' in (hub.manifest.dependencies ?? {}), '@helmx/hub must declare @helmx/hub-http as a production dependency (it starts the listener)')

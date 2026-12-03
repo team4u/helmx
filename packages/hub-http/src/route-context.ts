@@ -9,6 +9,7 @@
 import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
 import { errorResponse, readBinaryBodyWithLimit, type JsonRedactor } from './http-utils.js'
 import { ValidationError } from '@helmx/kernel'
+import type { SseTransportOptions } from './sse.js'
 
 export interface RouteContext {
   request: Request
@@ -25,6 +26,8 @@ export interface RouteContext {
     policy: CoreOperationProcessAuth,
     action: { pluginId: string; actionId: string; idempotent?: boolean },
   ) => Promise<void>
+  /** Resolved SSE transport budgets (byte backpressure cap / idle heartbeat) shared by every event stream route. */
+  readonly sse: SseTransportOptions
 }
 
 export function methodNotAllowed(redactor: JsonRedactor | undefined, method: string): Response {

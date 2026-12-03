@@ -22,6 +22,7 @@ import { formatUrlHost, type HubListenInfo } from '@helmx/kernel'
 import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
 import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
 import { createStaticServe } from './static.js'
+import type { SseTransportOptions } from './sse.js'
 
 /** Printable error summary: name + message + stack for Error instances, String() otherwise (private to the adapter log). */
 function describeError(error: unknown): string {
@@ -55,6 +56,8 @@ export interface StartHubOptions {
   webDistDir?: string | false
   /** Composition-root product routes (consulted after auth, before core dispatch; see `HubHandlerOptions.productRoutes`). */
   productRoutes?: ProductRouteHandler
+  /** SSE transport budgets (see `HubHandlerOptions.sse`). */
+  sse?: Partial<SseTransportOptions>
 }
 
 export interface HubHandle {
@@ -194,6 +197,7 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     kernel,
     ...(staticServe !== undefined ? { staticServe } : {}),
     ...(options.productRoutes !== undefined ? { productRoutes: options.productRoutes } : {}),
+    ...(options.sse !== undefined ? { sse: options.sse } : {}),
   })
   const port = options.port ?? DEFAULT_PORT
   const hostname = options.hostname ?? DEFAULT_HOSTNAME
