@@ -28,15 +28,16 @@
     "@earendil-works/pi-schema": "1.8.0",
     "@helmx/protocol": "workspace:*",
     "@helmx/env-io": "workspace:*",
-    "birpc": "^2.9.0",
+    "@helmx/envfabric": "workspace:*",
     "diff": "8.0.4",
-    "typebox": "^1.0.0",
-    "ws": "^8.18.0"
+    "typebox": "^1.0.0"
   },
   "devDependencies": {
     "@helmx/node": "workspace:*",
     "@helmx/plugin-build": "workspace:*",
     "@helmx/test-kit": "workspace:*",
-    "@types/ws": "^8.18.0"
+    "@types/ws": "^8.18.0",
+    "birpc": "^2.9.0",
+    "ws": "^8.18.0"
   }
 }

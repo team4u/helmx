@@ -47,20 +47,6 @@ import { RemoteExecutionEnv } from './remote-env.js'
 import { createScopedExecutionEnv, type EnvTarget, type ScopedExecutionEnv } from './scoped-env.js'
 import type { EnvOptionsComposer } from './env-types.js'
 
-export { ExecOutputHub } from './exec-output.js'
-export { NodeRegistry, tokenAuthenticator, sha256hex, normalizeTunnelTarget } from './registry.js'
-export type { NodeRegistryOptions, NodeConnection, RegisterOutcome, HubConnectionLocal, NodeSideFunctions, NormalizedTunnelTarget, UpgradeWaiterHandle } from './registry.js'
-export { HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, HelmxUpgradeCancelledError } from './registry.js'
-export { RemoteExecutionEnv } from './remote-env.js'
-export type { NodeRpcResolver, RemoteExecutionEnvOptions } from './remote-env.js'
-export { attachNodeWsGateway } from './ws-gateway.js'
-export type { NodeWsGateway, NodeWsGatewayOptions } from './ws-gateway.js'
-export { attachNodeTunnelGateway } from './ws-tunnel-gateway.js'
-export type { NodeTunnelGateway, NodeTunnelGatewayOptions } from './ws-tunnel-gateway.js'
-export { createScopedExecutionEnv } from './scoped-env.js'
-export type { EnvTarget, ScopedExecutionEnv } from './scoped-env.js'
-export type { EnvOptionsComposer } from './env-types.js'
-
 interface EnvFabricOptions {
   /**
    * Hub host platform (defaults to `process.platform`). Only injected by tests or controlled hosts;

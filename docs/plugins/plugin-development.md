@@ -89,7 +89,7 @@ my-plugin/
 
 - **转译机制**：宿主通过 Node `module.registerHooks` + 构建端口 `transformBackendTs` 按依赖闭包同步转译 `.ts` / `.tsx` / `.mts` / `.cts`；`import.meta.url` 指向插件目录内真实源文件路径。
 - **相对导入兼容**：支持 TypeScript `NodeNext` 习惯写法（`.js` 自动映射 `.ts`/`.tsx`、无后缀映射 `.ts`/`.tsx`/`index.ts`）及带 `with { type: 'json' }` 的本地 JSON 导入；拒绝越出插件目录的 TS 符号链接逃逸。
-- **包导入白名单**：允许导入插件自身 `node_modules` 中的 npm 包；对于 `@helmx/*` 仅放行公开契约包 `@helmx/protocol` 与 `@helmx/protocol/browser`（与宿主共享单例以保持 `HelmxError` 等原型一致），禁止导入 `@helmx/kernel`、`@helmx/hub`、`@helmx/env-io`、`@helmx/plugin-build`、`@helmx/plugins`、`@helmx/node` 等宿主内部包。
+- **包导入白名单**：允许导入插件自身 `node_modules` 中的 npm 包；对于 `@helmx/*` 仅放行公开契约包 `@helmx/protocol` 与 `@helmx/protocol/browser`（与宿主共享单例以保持 `HelmxError` 等原型一致），禁止导入 `@helmx/kernel`、`@helmx/hub`、`@helmx/env-io`、`@helmx/envfabric`、`@helmx/plugin-build`、`@helmx/plugins`、`@helmx/node` 等宿主内部包。
 - **运行时不读 `tsconfig` `paths`**：`tsconfig.json` 中的 `paths` 仅服务编辑器与 `tsc --noEmit`；运行时代码内请勿使用自定义路径别名。
 - **`definePlugin` 顶层禁调运行时宿主端口**：`helmx plugins doctor` 会在沙盒后端执行 `definePlugin(ctx)`，此时调用运行时 `ctx.host.*` 端口会直接报 `501 unsupported`。所有宿主查询或变更必须放进 `ctx.action`、`ctx.tool`、`ctx.route`、`ctx.service` 或 `ctx.hook` 回调中。
 

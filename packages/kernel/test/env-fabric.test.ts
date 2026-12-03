@@ -27,14 +27,14 @@ import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
-import type { HubConnectionLocal } from '../src/env/registry.js'
+import type { HubConnectionLocal } from '@helmx/envfabric'
 import { createBirpc } from 'birpc'
 import {
   attachNodeWsGateway,
   attachNodeTunnelGateway,
   createEnvFabric,
   RemoteExecutionEnv,
-} from '../src/env/index.js'
+} from '@helmx/envfabric'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { startHub } from '../src/http/index.js'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -448,7 +448,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
         sock.on('close', () => resolve())
       })
 
-      const { TunnelTable } = await import('../src/env/tunnel-table.js')
+      const { TunnelTable } = await import('@helmx/envfabric/testing')
       const table = new TunnelTable()
       const orphan = new PassThrough()
       table.grant('missing-tunnel-id', orphan)

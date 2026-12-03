@@ -5,7 +5,7 @@
  *
  * `write`/`edit`: writes text atomically and performs exact/fuzzy replacements. Existing targets resolve via
  * `canonicalPath` so symlink writes hit real files and align mutex keys; new files write at lexical
- * absolute paths; read-modify-write windows share per-node canonical path mutexes via `env/file-mutation-queue`
+ * absolute paths; read-modify-write windows share per-node canonical path mutexes via `@helmx/envfabric` `file-mutation-queue`
  * with plugin APIs. On success, `edit` computes real line-level diffs inside the lock prior to writing
  * (sole implementation in `runtime/tool-edit-diff.ts`; matches `@helmx/protocol` `EDIT_TOOL_RESULT_SCHEMA`).
  */
@@ -126,7 +126,7 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
           return { output: [{ type: 'text', text: `invalid_path: ${initialResolved.reason}` }], isError: true }
         }
         const bytes = Buffer.byteLength(args.content, 'utf8')
-        // Mutex queue serializes read-modify-write windows across tools and plugins (see `env/file-mutation-queue.ts`);
+        // Mutex queue serializes read-modify-write windows across tools and plugins (see `@helmx/envfabric` `file-mutation-queue.ts`);
         // creates missing parent directories recursively using target path shape rules (`win32` backslash separators).
         return await writableEnv.withMutationQueue(
           initialResolved.abs,

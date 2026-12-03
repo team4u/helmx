@@ -1,6 +1,6 @@
 /**
  * Managed environment assembly (outer tool assembly layer atop the sole source of truth `ScopedExecutionEnv` in
- * `env/scoped-env.ts`): local inherits `process.env` (real PATH/HOME) while stripping all managed `HELMX_*`
+ * `@helmx/envfabric` `scoped-env.ts`): local inherits `process.env` (real PATH/HOME) while stripping all managed `HELMX_*`
  * variables (case-insensitively), applies pinned overrides via `buildManagedEnv` (`HELMX_ENV` / `HELMX_HUB_URL` /
  * `HELMX_CONVERSATION_ID` / `HELMX_CWD` / `HELMX_DATA_DIR` / `HELMX_NODE_ID` / `HELMX_EXECUTION_SCOPE` / managed
  * `HELMX_TOKEN`), and prepends `deps.cliBinDir` to `PATH`. Remote nodes never inherit Hub host env or default PATH
@@ -9,7 +9,7 @@
  * Never introduce a second env assembly path here.
  */
 import { createHash } from 'node:crypto'
-import { composeExecutionEnv } from '../../env/scoped-env.js'
+import { composeExecutionEnv } from '@helmx/envfabric'
 import type { HelmxToolDeps } from '../tool-deps.js'
 
 /** Assemble tool env: `process.env < options.env < managed vars` (pinned overrides; see `buildManagedEnv`). */

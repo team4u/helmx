@@ -4,8 +4,8 @@
  * `runtime.ts` without changing runtime behavior.
  */
 import type { MaybePromise, PluginSkillAsset, PluginSummary, ProcessTokenScope } from '@helmx/protocol'
-import type { EnvFabric } from '../env/index.js'
-import type { NodeForwardService } from '../env/forward.js'
+import type { EnvFabric } from '@helmx/envfabric'
+import type { NodeForwardService } from '@helmx/envfabric'
 import type { PluginHost } from '../plugins/index.js'
 import type {
   ArtifactService as SvcArtifactService,

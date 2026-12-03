@@ -1,13 +1,18 @@
 /**
- * Public exports for the kernel `env` domain: cross-platform node connection pool and execution environment orchestration.
- * `local` always runs in-process via `NodeExecutionEnv`; remote targets invoke the node daemon's `NodeEnvRpcFunctions`
- * over `/ws/node` WS+birpc and never fall back silently to local.
+ * Public exports of `@helmx/envfabric`: cross-platform node connection pool and execution environment
+ * orchestration. Pure mechanism — depends only on the `@helmx/protocol` / `@helmx/env-io` contracts and
+ * never on the kernel runtime or the composition root (the kernel consumes `EnvFabric`, the Hub wires it).
+ *
+ * `local` always runs in-process via `NodeExecutionEnv`; remote targets invoke the node daemon's
+ * `NodeEnvRpcFunctions` over `/ws/node` WS+birpc and never fall back silently to local.
  */
 
 export { createEnvFabric } from './fabric.js'
-export type { EnvFabric, EnvOptionsComposer } from './fabric.js'
-export { createScopedExecutionEnv, MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
+export type { EnvFabric } from './fabric.js'
+export type { EnvOptionsComposer } from './env-types.js'
+export { createScopedExecutionEnv, composeExecutionEnv, MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
 export type { EnvTarget, ScopedExecutionEnv } from './scoped-env.js'
+export { createLocalExecutionEnv } from './local-host-env.js'
 export { envWithFileMutationQueue, localWithFileMutationQueue } from './file-mutation-queue.js'
 export { NodeRegistry, tokenAuthenticator, sha256hex, sanitizeNodeHealth, normalizeTunnelTarget, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, HelmxUpgradeCancelledError } from './registry.js'
 export type { NodeRegistryOptions, NodeConnection, RegisterOutcome, HubConnectionLocal, NodeSideFunctions, NormalizedTunnelTarget, UpgradeWaiterHandle } from './registry.js'

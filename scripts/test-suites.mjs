@@ -3,7 +3,7 @@
  * Test tier entry point: unit / integration / all suites, invoked by package.json scripts.
  *
  * Why it exists: `pnpm test` runs everything in one go, while local iteration needs a
- * faster pure-unit tier; tests in kernel / node heavily spawn real subprocesses, open
+ * faster pure-unit tier; tests in kernel / envfabric / node heavily spawn real subprocesses, open
  * SQLite, create Git worktrees, and run WebSocket plus the @helmx/node daemon — not pure
  * units. To avoid misclassification, this script only does a [conservative package-level
  * split]:
@@ -11,7 +11,7 @@
  *   unit        = protocol + env-io + test-kit + cli + web + ui + plugin-client (env-io is in-process
  *                 pure scan orchestrator injection tests; web covers happy-dom/React interaction
  *                 and SDK self-tests — none start real services);
- *   integration = plugin-build + kernel + plugins + hub + node + payload plus two path entries —
+ *   integration = plugin-build + envfabric + kernel + plugins + hub + node + payload plus two path entries —
  *                 'cli/test/launcher' (Hub launcher process lifecycle) and 'env-io/test/update'
  *                 (the shared update engine: real subprocesses, staging directories,
  *                 cross-process locks) — tier overrides for process-level suites living inside

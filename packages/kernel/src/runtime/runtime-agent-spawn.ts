@@ -19,7 +19,7 @@ import type {
 } from '@helmx/protocol'
 import { HelmxError, isValidNodeId, NODE_ID_PATTERN, parseModelTierRef } from '@helmx/protocol'
 import type { Harness, Registry } from '@earendil-works/pi-durable'
-import type { EnvFabric } from '../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import { assertSchemaCompilable } from '../plugins/schema.js'
 import type { ConversationService } from './conversation-service.js'
 import type { ConversationTracker } from './conversations.js'

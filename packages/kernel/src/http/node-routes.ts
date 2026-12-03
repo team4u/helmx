@@ -5,7 +5,7 @@
 import { HelmxError, NODE_CORE_OPERATIONS, isStrictSemver, isValidNodeId, REQUEST_SCHEMAS, stripSemverVPrefix, type EnvExecStreamFrame, type NodeIssuedToken } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
 import type { NodeManager } from '../runtime/node-manager.js'
-import type { NodeForwardService } from '../env/forward.js'
+import type { NodeForwardService } from '@helmx/envfabric'
 import { redactJsonValue } from '../redact.js'
 import { isAbsoluteTargetPath } from '@helmx/protocol'
 import { jsonOk, errorResponse, readJsonBody, type JsonRedactor } from './http-utils.js'

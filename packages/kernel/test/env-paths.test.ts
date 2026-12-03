@@ -37,9 +37,7 @@ import {
   targetPathShape,
 } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '../src/env/index.js'
-import { composeExecutionEnv } from '../src/env/scoped-env.js'
-import { createLocalExecutionEnv } from '../src/env/local-host-env.js'
+import { composeExecutionEnv, createLocalExecutionEnv, type EnvFabric } from '@helmx/envfabric'
 import type { DirScanIo, ShellProbeIo } from '@helmx/env-io'
 
 /** Recording ExecutionEnv: captures exact paths and Context passed in, never faking results. */
@@ -74,7 +72,7 @@ function makeRecordingEnv(options: {
   return {
     calls,
     env: {
-      // Mutex key uses the minimal subset (see env/file-mutation-queue.ts): constant-like
+      // Mutex key uses the minimal subset (see @helmx/envfabric file-mutation-queue.ts): constant-like
       // absolutePath/joinPath + controllable canonical; path syntax is controlled by the test itself.
       id: 'remote:stub-node',
       async absolutePath(path, _context) {

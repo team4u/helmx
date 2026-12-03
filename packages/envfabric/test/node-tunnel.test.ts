@@ -21,9 +21,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import type { WebSocket as WsSocket } from 'ws'
 import { HelmxError } from '@helmx/protocol'
-import { NodeRegistry } from '../src/env/registry.js'
-import { attachNodeTunnelGateway, normalizeTunnelHelloFrame } from '../src/env/ws-tunnel-gateway.js'
-import { createEnvFabric, type EnvFabric } from '../src/env/fabric.js'
+import { attachNodeTunnelGateway, createEnvFabric, NodeRegistry, type EnvFabric } from '../src/index.js'
+import { normalizeTunnelHelloFrame } from '../src/ws-tunnel-gateway.js'
 
 class FakeSocket extends EventEmitter {
   OPEN = 1

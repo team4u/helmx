@@ -20,6 +20,8 @@
 | **`LocalHostEnv` / `RemoteExecutionEnv`** | 分别实现 Hub 本地宿主机操作，以及经反向 WebSocket + `birpc` 转发至 `@helmx/node` 的远端执行。 |
 | **`EnvRegistry` & `ScopedEnv`** | 维护已连接节点注册表与按作用域派生的缓存视图；当节点断开、重连或工作目录上下文变化时失效并清理缓存。 |
 
+上述机制（`EnvFabric`、`NodeRegistry`、`LocalHostExecutionEnv` / `RemoteExecutionEnv`、`/ws/node` 网关、`tunnel-table.ts`、`file-mutation-queue.ts`）独立成包 **`@helmx/envfabric`**（`packages/envfabric`），仅依赖 `@helmx/protocol` 与 `@helmx/env-io`；`@helmx/kernel` 以普通依赖消费它（NodeManager 升级控制面、`bash`/`read`/`write`/`edit` 工具、`ctx.host.executionEnv` / `openTunnel`），不内嵌任何实现。
+
 ---
 
 ## 2. 节点工具分工与离线可用性

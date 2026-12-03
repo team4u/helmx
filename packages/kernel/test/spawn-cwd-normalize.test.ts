@@ -30,7 +30,7 @@ import { RuntimeAgentSpawn } from '../src/runtime/runtime-agent-spawn.js'
 import { resolveSpawnTargetChain, resolveSpawnTargetNodeId } from '../src/runtime/spawn-target.js'
 import type { TrustedPlatformHost } from '../src/runtime/target-cwd.js'
 import { ArtifactService, SecretStash } from '../src/services/index.js'
-import type { EnvFabric } from '../src/env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']

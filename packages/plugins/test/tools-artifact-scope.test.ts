@@ -30,11 +30,10 @@ import {
   ensureDataDir,
   InMemoryArtifactRepository,
   SecretStash,
-  type EnvFabric,
 } from '@helmx/kernel'
+import { composeExecutionEnv, type EnvFabric } from '@helmx/envfabric'
 import {
   buildManagedEnv,
-  composeExecutionEnv,
   createBashTool,
   createEditTool,
   createReadTool,

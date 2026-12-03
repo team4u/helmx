@@ -3,6 +3,7 @@
   "references": [
     { "path": "./packages/protocol" },
     { "path": "./packages/env-io" },
+    { "path": "./packages/envfabric" },
     { "path": "./packages/node" },
     { "path": "./packages/plugin-build" },
     { "path": "./packages/kernel" },

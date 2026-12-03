@@ -44,7 +44,7 @@ import {
 } from './upgrade-waiters.js'
 
 /* Upgrade waiters and error types moved to `upgrade-waiters.ts`; tunnel registry moved to `tunnel-table.ts`;
- * re-exported here to preserve existing env public exports (`env/index.ts`, `fabric.ts`). */
+ * re-exported here so `NodeRegistry` callers keep one import site (`index.ts` re-exports the registry surface). */
 export {
   HelmxUpgradeBusyError,
   HelmxUpgradeTimeoutError,

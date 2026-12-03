@@ -6,7 +6,7 @@
  * Output layout (dist/ is the publish package root; the release agent runs npm pack/publish inside dist):
  *   package.json     publish manifest (name defaults to @helmx/hub, overridable via the build env
  *                    HELMX_PAYLOAD_PACKAGE; manifest.name shares the same source). dependencies
- *                    = the root set of the hub/kernel/plugins/plugin-build/env-io/protocol production
+ *                    = the root set of the hub/kernel/plugins/plugin-build/envfabric/env-io/protocol production
  *                    dependency closure: external dependencies are pinned to the exact versions actually
  *                    installed by pnpm in the repository, @helmx/* packages are materialized as
  *                    file:./<pkg>.tgz (each carrying its own dist/ and package.json). The consumer
@@ -14,8 +14,8 @@
  *                    node_modules verbatim (file: tarballs install byte-for-byte; exercised end-to-end
  *                    by the PAYLOAD_NPM_SMOKE e2e), completing the dependencies (esbuild platform
  *                    packages install automatically per target platform via optionalDependencies).
- *   hub.tgz kernel.tgz plugins.tgz plugin-build.tgz env-io.tgz protocol.tgz
- *                    the six @helmx runtime packages as npm archives ONLY — the payload root never
+ *   hub.tgz kernel.tgz plugins.tgz plugin-build.tgz envfabric.tgz env-io.tgz protocol.tgz
+ *                    the seven @helmx runtime packages as npm archives ONLY — the payload root never
  *                    carries their unpacked directories. Runtime Node resolution, built-in plugin asset
  *                    probing (node_modules/@helmx/plugins/dist/<name>) and the launch entry all operate
  *                    on the consumer-side node_modules layout, so a second unpacked copy would be pure
@@ -94,6 +94,8 @@ const inputs = [
   ['plugins package.json', path.join(repoRoot, 'packages/plugins/package.json')],
   ['plugin-build dist entry', path.join(repoRoot, 'packages/plugin-build/dist/index.js')],
   ['plugin-build package.json', path.join(repoRoot, 'packages/plugin-build/package.json')],
+  ['envfabric dist entry', path.join(repoRoot, 'packages/envfabric/dist/index.js')],
+  ['envfabric package.json', path.join(repoRoot, 'packages/envfabric/package.json')],
   ['env-io dist entry', path.join(repoRoot, 'packages/env-io/dist/index.js')],
   ['env-io package.json', path.join(repoRoot, 'packages/env-io/package.json')],
   ['protocol dist entry', path.join(repoRoot, 'packages/protocol/dist/index.js')],
@@ -169,7 +171,7 @@ function computeInputFingerprint() {
     if (existsSync(abs)) hashFileInto(hash, rel, abs);
   }
   hashDirectoryInto(hash, 'packages/payload/src', path.join(payloadPkgRoot, 'src'));
-  for (const pkg of ['hub', 'kernel', 'plugins', 'plugin-build', 'env-io', 'protocol', 'cli', 'node']) {
+  for (const pkg of ['hub', 'kernel', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol', 'cli', 'node']) {
     hashFileInto(hash, `packages/${pkg}/package.json`, path.join(repoRoot, 'packages', pkg, 'package.json'));
     hashDirectoryInto(hash, `packages/${pkg}/dist`, path.join(repoRoot, 'packages', pkg, 'dist'));
   }
@@ -220,11 +222,11 @@ if (!forceClean && existsSync(fingerprintCachePath)) {
   }
 }
 
-// --- Root dependency set: production dependencies of hub ∪ kernel ∪ plugins ∪ plugin-build ∪ env-io ∪ protocol; @helmx/* installs from archives ------
+// --- Root dependency set: production dependencies of hub ∪ kernel ∪ plugins ∪ plugin-build ∪ envfabric ∪ env-io ∪ protocol; @helmx/* installs from archives ------
 // External dependency versions come from the exact package.json version of the repository's installed
 // pnpm resolution (the real package the node_modules symlink points at) — never carry ^/~ floating
 // ranges into the publish contract (reproducible installs).
-const RUNTIME_PKGS = ['kernel', 'plugins', 'hub', 'plugin-build', 'env-io', 'protocol'];
+const RUNTIME_PKGS = ['kernel', 'plugins', 'hub', 'plugin-build', 'envfabric', 'env-io', 'protocol'];
 const pkgJsonOf = Object.fromEntries(
   RUNTIME_PKGS.map((dir) => [dir, JSON.parse(readFileSync(path.join(repoRoot, 'packages', dir, 'package.json'), 'utf-8'))]),
 );
@@ -271,6 +273,7 @@ rootDependencies['@helmx/protocol'] = 'file:./protocol.tgz';
 rootDependencies['@helmx/kernel'] = 'file:./kernel.tgz';
 rootDependencies['@helmx/plugins'] = 'file:./plugins.tgz';
 rootDependencies['@helmx/plugin-build'] = 'file:./plugin-build.tgz';
+rootDependencies['@helmx/envfabric'] = 'file:./envfabric.tgz';
 rootDependencies['@helmx/env-io'] = 'file:./env-io.tgz';
 rootDependencies['@helmx/hub'] = 'file:./hub.tgz';
 
@@ -295,12 +298,12 @@ const distPackageJson = {
   name: payloadPackageName,
   version: payloadPkg.version,
   type: 'module',
-  description: 'helmx Hub runtime payload (six @helmx runtime archives + cli bundle + web dist and a zero-dependency launch entry)',
+  description: 'helmx Hub runtime payload (seven @helmx runtime archives + cli bundle + web dist and a zero-dependency launch entry)',
   license: 'MIT',
   repository: { type: 'git', url: 'git+https://github.com/team4u/helmx.git', directory: 'packages/payload' },
   publishConfig: { access: 'public' },
   engines: { node: rootPkg.engines?.node ?? '>=24.12.0' },
-  files: ['hub.tgz', 'kernel.tgz', 'plugins.tgz', 'plugin-build.tgz', 'env-io.tgz', 'protocol.tgz', 'cli', 'web', 'start.mjs', 'update-handoff.mjs', 'CHANGELOG.md', 'manifest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
+  files: ['hub.tgz', 'kernel.tgz', 'plugins.tgz', 'plugin-build.tgz', 'envfabric.tgz', 'env-io.tgz', 'protocol.tgz', 'cli', 'web', 'start.mjs', 'update-handoff.mjs', 'CHANGELOG.md', 'manifest.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
   dependencies: Object.fromEntries(Object.keys(rootDependencies).sort().map((k) => [k, rootDependencies[k]])),
   ...(peerOverrides.size > 0
     ? { overrides: Object.fromEntries([...peerOverrides.entries()].sort(([a], [b]) => a.localeCompare(b))) }
@@ -344,7 +347,7 @@ const copyPluginsDistFilter = (src) => {
   }
   return true;
 };
-for (const dir of ['hub', 'kernel', 'plugins', 'plugin-build', 'env-io', 'protocol']) {
+for (const dir of ['hub', 'kernel', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol']) {
   cpSync(path.join(repoRoot, 'packages', dir, 'dist'), path.join(stagingDir, dir, 'dist'), {
     recursive: true,
     filter: dir === 'plugins' ? copyPluginsDistFilter : copyRuntimeDistFilter,
@@ -370,7 +373,7 @@ cpSync(path.join(repoRoot, 'THIRD_PARTY_NOTICES.md'), path.join(stagingDir, 'THI
 // archive uniformly, and leftover workspace:* protocols inside sub-packages would make consumer-side
 // npm install fail outright (npm doesn't support the workspace: protocol); at runtime Node's
 // level-by-level upward resolution hits the same instances in the root node_modules.
-for (const component of ['hub', 'kernel', 'plugins', 'plugin-build', 'env-io', 'protocol', 'cli']) {
+for (const component of ['hub', 'kernel', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol', 'cli']) {
   const manifestPath = path.join(stagingDir, component, 'package.json');
   const componentPackage = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const deps = Object.fromEntries(
@@ -412,7 +415,7 @@ if (missingPrebuilt.length > 0) {
 
 // Directory-shaped file: dependencies produce junctions pointing into staging on Windows; archive installs are safe to move.
 await Promise.all(
-  ['hub', 'protocol', 'kernel', 'plugins', 'plugin-build', 'env-io'].map((dir) =>
+  ['hub', 'protocol', 'kernel', 'plugins', 'plugin-build', 'envfabric', 'env-io'].map((dir) =>
     createTar(
       { cwd: path.join(stagingDir, dir), file: path.join(stagingDir, `${dir}.tgz`), gzip: true, portable: true, prefix: 'package' },
       ['package.json', 'dist'],
@@ -437,7 +440,7 @@ if (stale.length > 0) {
 }
 
 // --- manifest (version / entry / checksum contract; paths relative to the payload root, POSIX separators) ----
-// The six @helmx runtime entries point at the consumer-side npm install layout
+// The seven @helmx runtime entries point at the consumer-side npm install layout
 // (node_modules/@helmx/<pkg>/...): that is where Node resolution, plugin asset probing and the launch
 // entry actually operate. Their checksums pin the exact bytes packed into the archives — npm
 // materializes file: tarballs verbatim (verified end-to-end by the PAYLOAD_NPM_SMOKE e2e), so
@@ -462,6 +465,9 @@ const entries = {
   pluginBuild: 'node_modules/@helmx/plugin-build/dist/index.js',
   pluginBuildPackageJson: 'node_modules/@helmx/plugin-build/package.json',
   pluginBuildArchive: 'plugin-build.tgz',
+  envFabric: 'node_modules/@helmx/envfabric/dist/index.js',
+  envFabricPackageJson: 'node_modules/@helmx/envfabric/package.json',
+  envFabricArchive: 'envfabric.tgz',
   envIo: 'node_modules/@helmx/env-io/dist/index.js',
   envIoPackageJson: 'node_modules/@helmx/env-io/package.json',
   envIoArchive: 'env-io.tgz',
@@ -492,10 +498,10 @@ const manifest = {
 };
 writeFileSync(path.join(stagingDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 
-// --- tgz-only layout: drop the transient unpacked staging directories of the six archived packages ----
+// --- tgz-only layout: drop the transient unpacked staging directories of the seven archived packages ----
 // They were packing inputs only (runtime operates on node_modules); keeping them would duplicate
 // every package as ~6 MiB of compressed dead weight inside the publish artifact.
-for (const dir of ['hub', 'kernel', 'plugins', 'plugin-build', 'env-io', 'protocol']) {
+for (const dir of ['hub', 'kernel', 'plugins', 'plugin-build', 'envfabric', 'env-io', 'protocol']) {
   rmSync(path.join(stagingDir, dir), { recursive: true, force: true });
 }
 
@@ -516,8 +522,8 @@ if (outputSha256 !== null) {
 const stats = walkStats(stagingDir);
 console.log(`[payload] assembly complete: ${stagingDir}`);
 console.log(`[payload] publish package name: ${distPackageJson.name}@${distPackageJson.version} (overridable via HELMX_PAYLOAD_PACKAGE)`);
-console.log(`[payload] root dependencies: ${Object.keys(rootDependencies).length} entries (${externalDeps.length} exact external pins + ${externalPeers.length} peers + @helmx/* file:./<pkg>.tgz ×6)`);
+console.log(`[payload] root dependencies: ${Object.keys(rootDependencies).length} entries (${externalDeps.length} exact external pins + ${externalPeers.length} peers + @helmx/* file:./<pkg>.tgz ×7)`);
 console.log(`[payload] ${stats.files} files, ${(stats.bytes / 1024 / 1024).toFixed(1)} MiB total`);
 console.log(`[payload] runtime asset directories packed into plugins.tgz: ${copiedAssets.length}: ${copiedAssets.join(', ')}`);
-console.log('[payload] note: node_modules is not bundled; consumers run npm install --omit=dev --ignore-scripts to unpack the six @helmx archives and complete dependencies (verified by start.mjs check)');
+console.log('[payload] note: node_modules is not bundled; consumers run npm install --omit=dev --ignore-scripts to unpack the seven @helmx archives and complete dependencies (verified by start.mjs check)');
 console.log(`[payload] cli entry: cli/dist/index.js is the same zero-dependency bundle as the dist-cli artifact (${path.basename(cliArtifact.bundleFile)})`);

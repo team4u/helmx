@@ -46,7 +46,7 @@ import {
   TemplateService,
 } from '../services/index.js'
 import { findSourceDirByPluginId } from '../plugins/index.js'
-import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '../env/index.js'
+import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '@helmx/envfabric'
 import { AskService } from './asks.js'
 import { ConversationTracker } from './conversations.js'
 import { projectDetailEntry } from './entry-projection.js'

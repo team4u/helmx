@@ -20,6 +20,12 @@
       "@helmx/env-io/hub-payload": [
         "packages/env-io/src/hub-payload.ts"
       ],
+      "@helmx/envfabric": [
+        "packages/envfabric/src/index.ts"
+      ],
+      "@helmx/envfabric/testing": [
+        "packages/envfabric/src/testing.ts"
+      ],
       "@helmx/node": [
         "packages/node/src/index.ts"
       ],
@@ -51,6 +57,8 @@
     "packages/protocol/test/**/*.ts",
     "packages/env-io/src/**/*.ts",
     "packages/env-io/test/**/*.ts",
+    "packages/envfabric/src/**/*.ts",
+    "packages/envfabric/test/**/*.ts",
     "packages/test-kit/src/**/*.ts",
     "packages/test-kit/test/**/*.ts",
     "packages/plugin-build/src/**/*.ts",

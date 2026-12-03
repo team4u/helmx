@@ -1,5 +1,5 @@
 /**
- * tunnel-table.ts: node passthrough tunnel registration table (split out of `env/registry.ts`).
+ * tunnel-table.ts: node passthrough tunnel registration table (split out of `registry.ts`).
  *
  * Responsibilities: stores and settles two maps—in-flight tunnels (`pending`, opened by `openTunnel`
  * awaiting auth hello on the dedicated gateway) and established tunnels (`active`, syncing Duplex

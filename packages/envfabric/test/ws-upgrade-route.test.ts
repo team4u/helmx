@@ -14,7 +14,7 @@ import { EventEmitter } from 'node:events'
 import type { Duplex } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import type { WebSocket, WebSocketServer } from 'ws'
-import { attachWsUpgradeRoute } from '../src/env/ws-upgrade-route.js'
+import { attachWsUpgradeRoute } from '../src/ws-upgrade-route.js'
 
 class FakeSocket extends EventEmitter {
   destroyed = false

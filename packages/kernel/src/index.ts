@@ -19,34 +19,5 @@ export {
   type ProductRouteContext,
   type ProductRouteHandler,
 } from './http/index.js';
-export {
-  createEnvFabric,
-  createScopedExecutionEnv,
-  NodeRegistry,
-  RemoteExecutionEnv,
-  ExecOutputHub,
-  attachNodeWsGateway,
-  attachNodeTunnelGateway,
-  tokenAuthenticator,
-  sha256hex,
-  HelmxUpgradeBusyError,
-  sanitizeNodeHealth,
-} from './env/index.js';
-export type {
-  EnvFabric,
-  EnvOptionsComposer,
-  EnvTarget,
-  ScopedExecutionEnv,
-  NodeRegistryOptions,
-  NodeConnection,
-  RegisterOutcome,
-  HubConnectionLocal,
-  NodeRpcResolver,
-  RemoteExecutionEnvOptions,
-  NodeWsGateway,
-  NodeWsGatewayOptions,
-  NodeTunnelGateway,
-  NodeTunnelGatewayOptions,
-} from './env/index.js';
 export * from './plugins/index.js';
 export * from './services/index.js';

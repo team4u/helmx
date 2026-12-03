@@ -25,7 +25,7 @@ import {
   validateOrThrow,
   type EditToolResult,
 } from '@helmx/protocol'
-import { createLocalExecutionEnv } from '../src/env/local-host-env.js'
+import { createLocalExecutionEnv } from '@helmx/envfabric'
 import { KernelRuntime } from '../src/runtime/index.js'
 import {
   ArtifactService,

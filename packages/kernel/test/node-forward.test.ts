@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor, withTimeout } from '@helmx/test-kit'
-import { attachNodeWsGateway, attachNodeTunnelGateway, createEnvFabric, NodeForwardService } from '../src/env/index.js'
+import { attachNodeWsGateway, attachNodeTunnelGateway, createEnvFabric, NodeForwardService } from '@helmx/envfabric'
 import { createNodeDaemon } from '@helmx/node'
 
 let rootDir: string

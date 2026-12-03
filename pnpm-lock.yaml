@@ -220,6 +220,37 @@ importers:
         specifier: workspace:*
         version: link:../test-kit
 
+  packages/envfabric:
+    dependencies:
+      '@earendil-works/chord':
+        specifier: 1.8.0
+        version: 1.8.0(esbuild@0.28.2)(react@19.3.1)(ws@8.22.1)
+      '@earendil-works/pi-durable':
+        specifier: 1.8.0
+        version: 1.8.0(@smithy/signature-v4@5.7.5)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@7.2.0))(react@19.3.1)(supports-color@7.2.0)(undici@7.30.2)(ws@8.22.1)
+      '@helmx/env-io':
+        specifier: workspace:*
+        version: link:../env-io
+      '@helmx/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      birpc:
+        specifier: ^2.9.0
+        version: 2.9.0
+      ws:
+        specifier: ^8.18.0
+        version: 8.22.1
+    devDependencies:
+      '@helmx/node':
+        specifier: workspace:*
+        version: link:../node
+      '@helmx/test-kit':
+        specifier: workspace:*
+        version: link:../test-kit
+      '@types/ws':
+        specifier: ^8.18.0
+        version: 8.18.2
+
   packages/hub:
     dependencies:
       '@helmx/env-io':
@@ -247,6 +278,9 @@ importers:
       '@earendil-works/pi-durable':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.5)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@7.2.0))(react@19.3.1)(supports-color@7.2.0)(undici@7.30.2)(ws@8.22.1)
+      '@helmx/envfabric':
+        specifier: workspace:*
+        version: link:../envfabric
       '@helmx/node':
         specifier: workspace:*
         version: link:../node
@@ -280,21 +314,18 @@ importers:
       '@helmx/env-io':
         specifier: workspace:*
         version: link:../env-io
+      '@helmx/envfabric':
+        specifier: workspace:*
+        version: link:../envfabric
       '@helmx/protocol':
         specifier: workspace:*
         version: link:../protocol
-      birpc:
-        specifier: ^2.9.0
-        version: 2.9.0
       diff:
         specifier: 8.0.4
         version: 8.0.4
       typebox:
         specifier: ^1.0.0
         version: 1.4.4
-      ws:
-        specifier: ^8.18.0
-        version: 8.22.1
     devDependencies:
       '@helmx/node':
         specifier: workspace:*
@@ -308,6 +339,12 @@ importers:
       '@types/ws':
         specifier: ^8.18.0
         version: 8.18.2
+      birpc:
+        specifier: ^2.9.0
+        version: 2.9.0
+      ws:
+        specifier: ^8.18.0
+        version: 8.22.1
 
   packages/node:
     dependencies:
@@ -459,6 +496,9 @@ importers:
       '@happy-dom/global-registrator':
         specifier: ^21.0.4
         version: 21.0.4
+      '@helmx/envfabric':
+        specifier: workspace:*
+        version: link:../envfabric
       '@helmx/kernel':
         specifier: workspace:*
         version: link:../kernel

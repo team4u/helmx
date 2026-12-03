@@ -51,7 +51,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 /** Each file's queue tail (Promise<void>: resolves once all preceding tasks settle; never rejects). */
 const queues = new Map<string, Promise<void>>()
 
-/** Internal/test queue-enqueue notification listeners (never exported from `env/index`). */
+/** Internal/test queue-enqueue notification listeners (exposed only via `@helmx/envfabric/testing`). */
 const enqueueListeners = new Set<(event: { key: string; waiting: boolean }) => void>()
 
 /** Set of lock keys held by the current async chain (used for nested reentrancy detection). */
@@ -265,12 +265,12 @@ export async function localWithFileMutationQueue<T>(
   )
 }
 
-/** Current queue size (diagnostics/testing only; not exported from `env/index`). */
+/** Current queue size (diagnostics/testing only; exposed only via `@helmx/envfabric/testing`). */
 export function fileMutationQueueSize(): number {
   return queues.size
 }
 
-/** Subscribe to queue enqueue events (diagnostics/testing only; not exported from `env/index`): fires synchronously right after key resolution and queue insertion. */
+/** Subscribe to queue enqueue events (diagnostics/testing only; exposed only via `@helmx/envfabric/testing`): fires synchronously right after key resolution and queue insertion. */
 export function onFileMutationEnqueue(listener: (event: { key: string; waiting: boolean }) => void): () => void {
   enqueueListeners.add(listener)
   return () => {

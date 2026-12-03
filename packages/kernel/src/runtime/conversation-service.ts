@@ -35,7 +35,7 @@ import type {
 } from '@helmx/protocol'
 import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
-import type { EnvFabric } from '../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import type { ArtifactService as SvcArtifactService, Profile, ProfileService, SecretStash } from '../services/index.js'
 import { createKeyedMutex } from '../shared/keyed-mutex.js'
 import { completeConversationTextHelper } from './conversation-text.js'

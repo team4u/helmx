@@ -6,7 +6,7 @@
  * - Shell execution engine (`runShell` / `runGate` / `bash` tool): `tools/shell-exec.ts` —
  *   real process groups, timeout/abort handling, cross-chunk UTF-8 fidelity, explicit errors on output limit overflow;
  * - Managed env assembly (`buildToolEnv` / `buildManagedEnv` / `executionScopeHash`): `tools/managed-env.ts` —
- *   pinned `HELMX_*` variable overrides, assembled coherently under `env/scoped-env.ts` `ScopedExecutionEnv`;
+ *   pinned `HELMX_*` variable overrides, assembled coherently under `@helmx/envfabric` `scoped-env.ts` `ScopedExecutionEnv`;
  * - Lexical path resolution (`resolveTargetPath`): `tools/target-path.ts` — picks pure posix/win32 rules based on
  *   target path shape rather than Hub host's `node:path` default; `isAbsoluteTargetPath`/`targetPathShape`
  *   re-exported from `@helmx/protocol`;
@@ -15,7 +15,7 @@
  * - File tools (`read` / `write` / `edit`): `tools/file-ops.ts` + `tools/file-env.ts` + `tools/tool-target.ts` —
  *   local and remote nodes share a single `ExecutionEnv` substrate and template via
  *   `acquireNodeFileEnv` / `createWritableFileEnv`; read-modify-write serializes via
- *   `env/file-mutation-queue`; edit line-level diffs live solely in `runtime/tool-edit-diff.ts`;
+ *   `@helmx/envfabric` `file-mutation-queue`; edit line-level diffs live solely in `runtime/tool-edit-diff.ts`;
  * - `register_artifact` / `read_artifact`: `tools/artifact-tools.ts` — real regular-file copy
  *   registration (15 MiB cap, bounded single-fd read, explicit rejection on concurrent mutation) and
  *   paginated spill artifact reading (UTF-8 boundary alignment guarantees progress); `read_artifact`

@@ -8,7 +8,7 @@
  * - File family (`read`/`write`/`edit`/`register_artifact`): action-parameterized (`read`/`write`/`edit`)
  *   preserving exact character-for-character legacy phrasing expectations.
  */
-import type { EnvFabric } from '../../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 
 /** File tool action verb (used in guard messages for consistency across file tools). */
@@ -30,7 +30,7 @@ function shellNodeOfflineText(nodeId: string): string {
  *
  * `isOnline` fails fast only when the node is already known offline; post-check in-flight connection drops during
  * RPC are governed by `RemoteExecutionEnv` (awaits reconnection while honoring context cancellation — see
- * `env/remote-env.ts` offline resilience semantics). These two paths intentionally differ.
+ * `@helmx/envfabric` `remote-env.ts` offline resilience semantics). These two paths intentionally differ.
  */
 export function remoteShellGuardText(envFabric: EnvFabric | undefined, nodeId: string): string | undefined {
   if (envFabric === undefined) return shellEnvFabricMissingText(nodeId)

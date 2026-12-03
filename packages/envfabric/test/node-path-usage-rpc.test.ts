@@ -32,8 +32,7 @@ import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import type { HubConnectionLocal } from '../src/env/registry.js'
-import { attachNodeWsGateway, createEnvFabric } from '../src/env/index.js'
+import { attachNodeWsGateway, createEnvFabric, type HubConnectionLocal } from '../src/index.js'
 import { createNodeDaemon, type NodeDaemon, type NodeIdentity } from '@helmx/node'
 
 let rootDir: string

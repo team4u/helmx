@@ -7,7 +7,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { HelmxError, isValidNodeId } from '@helmx/protocol'
-import { sha256hex } from '../../env/index.js'
+import { sha256hex } from '@helmx/envfabric'
 import type { ConfigService, SecretStash } from '../../services/index.js'
 
 export interface NodeTokenRegistryDeps {

@@ -18,7 +18,7 @@ import {
   attachNodeWsGateway,
   attachNodeTunnelGateway,
   createEnvFabric,
-} from '../src/env/index.js'
+} from '../src/index.js'
 import { createNodeDaemon } from '@helmx/node'
 
 let rootDir: string

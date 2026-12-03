@@ -17,7 +17,7 @@ import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } fro
 import { describeError } from './http-utils.js'
 import { createStaticServe } from './static.js'
 import { HelmxError } from '@helmx/protocol'
-import { attachNodeWsGateway, attachNodeTunnelGateway, type EnvFabric, type NodeWsGateway } from '../env/index.js'
+import { attachNodeWsGateway, attachNodeTunnelGateway, type EnvFabric, type NodeWsGateway } from '@helmx/envfabric'
 import { formatUrlHost, type HubListenInfo } from '../runtime/hub-access.js'
 
 export type NodeServerKernelTarget = KernelHttpTarget & {

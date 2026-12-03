@@ -16,7 +16,7 @@ import { after, before, describe, it } from 'node:test'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
-import { createEnvFabric, type EnvFabric } from '../src/env/index.js'
+import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
