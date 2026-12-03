@@ -7,9 +7,14 @@
  *
  * Write guard matrix (every real platform write entry: gateway save/delete, provider key set/delete,
  * plugin secret set/delete, default Profile bootstrap, catalog saves): closed -> `503 runtime_closed`,
- * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (factory
- * wrote before the kernel bound its guard) -> `501 platform_unavailable`; in every state the data
- * directory stays byte-identical.
+ * fatal storage -> the recorded fatal error (see context-and-fatal-storage.test.ts), unbound (the
+ * factory invoked writes before the kernel bound its guard) -> `501 platform_unavailable`. Each entry is
+ * proven on its own with a before/after byte snapshot of the data directory.
+ *
+ * Determinism: platform write methods consult the host guard synchronously as their first statement
+ * (before any `await`), so invoking them inside the factory — before it returns and before the runtime
+ * binds its guard — fixes the unbound outcome at invocation time; the test awaits the already-rejected
+ * promises afterwards without any timing/polling dependence.
  */
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -23,7 +28,7 @@ import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import { bootstrapKernelRuntime } from '../src/runtime/runtime-bootstrap.js'
 import type { PlatformHostPorts, PlatformServices } from '../src/platform-ports.js'
 import { makeTempDir, cleanupDir } from './helpers.js'
-import { snapshotFiles } from '@helmx/test-kit/node'
+import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
 
 const GATEWAY: ProviderConfig = { id: 'gw-fixture', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
 
@@ -133,40 +138,41 @@ describe('platform ports', { timeout: 60_000 }, () => {
     } finally {
       await kernel.close()
     }
-    // Closed state: every platform write entry rejects before touching disk; the data directory is byte-identical.
-    const before = await snapshotFiles(dataDir)
+    // Closed state (stable instance): every platform write entry rejects before touching disk; each entry
+    // is proven on its own with a before/after byte snapshot of the data directory.
     const entries = platformWriteEntries(facadeOf(built[0]!), built[0]!)
     assert.deepEqual(entries.map(([name]) => name), PLATFORM_WRITE_ENTRY_NAMES)
     for (const [entry, write] of entries) {
-      await assert.rejects(write, isHelmx('runtime_closed', 503), `${entry}: expected 503 runtime_closed after close`)
+      await assertRejectedWriteLeavesDirUnchanged(dataDir, write, isHelmx('runtime_closed', 503), `closed ${entry}`)
     }
-    assert.deepEqual(await snapshotFiles(dataDir), before, 'rejected writes must leave every file byte-identical')
     // Reads stay available while closed; only mutations are gated.
     assert.deepEqual(await kernel.credentials.listAll(), { [GATEWAY.id]: 'sk-gw-fixture' })
     await cleanupDir(root)
   })
 
-  it('unbound state: platform writes attempted by the factory before the kernel binds its guard fail closed with 501 platform_unavailable and never reach disk', { timeout: 60_000 }, async () => {
+  it('unbound state: writes invoked by the factory before it returns (guard not yet bound) fail closed with 501 platform_unavailable and never reach disk', { timeout: 60_000 }, async () => {
     const root = await makeTempDir('helmx-platform-prebind-')
     const dataDir = join(root, 'data')
-    const unbound: Array<[string, unknown]> = []
+    // Recorded synchronously inside the factory: the direct host guard call plus every write entry's
+    // rejection (platform write methods consult the guard as their first statement, before any await).
+    let directGuardError: unknown
     let attempted = 0
+    const unbound: Array<Promise<[string, unknown]>> = []
     const kernel = await KernelRuntime.open({
-      // Misbehaving factory: drives every real platform write entry during assembly, before the runtime
-      // binds its writability guard, recording each outcome instead of throwing.
       platform: (host) => {
         const services = createPlatform(host)
-        void (async () => {
-          for (const [entry, write] of platformWriteEntries(facadeOf(services), services)) {
-            attempted += 1
-            try {
-              await write()
-              unbound.push([entry, new Error('write succeeded while unbound')])
-            } catch (error) {
-              unbound.push([entry, error])
-            }
-          }
-        })()
+        try {
+          host.assertWritable()
+        } catch (error) {
+          directGuardError = error
+        }
+        for (const [entry, write] of platformWriteEntries(facadeOf(services), services)) {
+          attempted += 1
+          unbound.push(write().then(
+            () => [entry, new Error('write succeeded while unbound')] as [string, unknown],
+            (error: unknown) => [entry, error] as [string, unknown],
+          ))
+        }
         return services
       },
       dataDir,
@@ -174,12 +180,12 @@ describe('platform ports', { timeout: 60_000 }, () => {
       autoResume: false,
     })
     try {
-      for (let i = 0; i < 500 && unbound.length < PLATFORM_WRITE_ENTRY_NAMES.length; i += 1) {
-        await new Promise((r) => setTimeout(r, 10))
-      }
-      assert.equal(attempted, PLATFORM_WRITE_ENTRY_NAMES.length, 'every write entry must have been attempted while unbound')
-      assert.deepEqual(unbound.map(([name]) => name), PLATFORM_WRITE_ENTRY_NAMES)
-      for (const [entry, error] of unbound) {
+      // The direct call is rejected synchronously while unbound (no dependence on when the promise settles).
+      assert.ok(isHelmx('platform_unavailable', 501)(directGuardError), `direct host.assertWritable() before binding: ${String(directGuardError)}`)
+      assert.equal(attempted, PLATFORM_WRITE_ENTRY_NAMES.length, 'every write entry was invoked before the factory returned')
+      const results = await Promise.all(unbound)
+      assert.deepEqual(results.map(([name]) => name), PLATFORM_WRITE_ENTRY_NAMES)
+      for (const [entry, error] of results) {
         assert.ok(isHelmx('platform_unavailable', 501)(error), `${entry}: expected 501 platform_unavailable while unbound, got ${String(error)}`)
       }
       // None of the unbound writes materialized: only the post-bind default Profile bootstrap exists on disk.

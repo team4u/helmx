@@ -397,3 +397,21 @@ export async function snapshotFiles(root: string): Promise<Record<string, string
   await walk(root)
   return out
 }
+
+/**
+ * Run one rejected write and prove it never touched disk: the data directory snapshot taken immediately
+ * before the attempt must be byte-identical afterwards (per-entry, so each write path is proven on its own).
+ */
+export async function assertRejectedWriteLeavesDirUnchanged(
+  dir: string,
+  run: () => Promise<unknown>,
+  expect: (err: unknown) => boolean,
+  label: string,
+): Promise<void> {
+  const before = await snapshotFiles(dir)
+  await assert.rejects(run, (err: unknown) => {
+    assert.ok(expect(err), `${label}: unexpected error ${String(err)}`)
+    return true
+  })
+  assert.deepEqual(await snapshotFiles(dir), before, `${label}: rejected write must leave the directory byte-identical`)
+}
