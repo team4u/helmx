@@ -36,9 +36,7 @@ Inside Agent turns, ALWAYS call \`core:nodes.*\` via \`run_action({ actionId: "c
 - \`core:nodes.forwards\` (\`{}\`) — list active one-shot foreground TCP port-forwarding sessions.
 - \`core:nodes.forward_inspect\` (\`{ id }\`) — inspect one active foreground TCP port-forwarding session by \`forwardId\`.
 
-## Host-Governance Mutating Actions (\`core:nodes.*\`)
-
-Require a **top-level \`ownedBy: "human"\` conversation** (automatically rejected from subagent or \`ownedBy: "helmx"\` automated sessions):
+## Mutating Node Actions (\`core:nodes.*\`)
 
 - \`core:nodes.upgrade\` (\`{ id, targetVersion?, registryUrl? }\`) — execute a self-upgrade on an online registered remote node.
 - \`core:nodes.auto_upgrade_retry\` (\`{ id }\`) — immediately retry Hub-managed automatic version-follow upgrade for an eligible online remote node (ignores cooldown).

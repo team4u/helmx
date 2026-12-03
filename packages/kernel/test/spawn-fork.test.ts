@@ -15,7 +15,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -1363,6 +1363,184 @@ describe('KernelRuntime.forkConversation optional entryId clean anchor', { timeo
       )
     } finally {
       await kernel.close()
+    }
+  })
+
+  it('projects forkedFrom across peer forkConversation, spawnAgent({ fork: true }), SSE upserts, cold restart, and multi-hop tombstoned artifact GC', { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpRoot, 'fork-lineage-'))
+    const open = () => {
+      const { models, faux } = makeFauxModels()
+      return KernelRuntime.open({
+        dataDir: dir,
+        cwd: dir,
+        model: 'faux/faux-1',
+        models,
+      }).then((kernel) => ({ kernel, faux }))
+    }
+
+    let peerForkId = 0
+    let peerForkExpectedEntryId: number | undefined
+    let spawnedForkId = 0
+    let spawnedForkExpectedEntryId: number | undefined
+    let plainChildId = 0
+    let hopBId = 0
+    let hopCId = 0
+    let rootArtifactId = ''
+    let rootArtifactDiskPath = ''
+
+    const first = await open()
+    try {
+      const { kernel, faux } = first
+      await kernel.start()
+
+      const upsertEvents: Array<{ id: number; parentConversationId?: number; forkedFrom?: { conversationId: number; entryId?: number } }> = []
+      const unsub = kernel.events.subscribe((frame) => {
+        if (frame.event.type === 'conversation.upsert' && 'conversation' in frame.event) {
+          upsertEvents.push({
+            id: frame.event.conversation.id,
+            parentConversationId: frame.event.conversation.parentConversationId,
+            forkedFrom: frame.event.conversation.forkedFrom,
+          })
+        }
+      })
+
+      // Seed root conversation #1 with one turn + an artifact for multi-hop fork GC check.
+      faux.setResponses([
+        fauxAssistantMessage('root turn 1'),
+        fauxAssistantMessage('spawned fork reply'),
+        fauxAssistantMessage('plain child reply'),
+        fauxAssistantMessage('hop B turn'),
+      ])
+      await kernel.conversations.submitInput(1, 'seed root')
+      await kernel.conversations.waitForIdle(1)
+      const rootDetail = await kernel.conversations.getConversationDetail(1, { limit: 20 })
+      const anchorEntryId = Number(rootDetail.entries.at(-1)?.id)
+      assert.ok(Number.isSafeInteger(anchorEntryId) && anchorEntryId > 0)
+
+      const rootArt = await kernel.conversations.createArtifact(1, {
+        name: 'shared.txt',
+        bytes: new TextEncoder().encode('multi-hop artifact payload'),
+      })
+      rootArtifactId = rootArt.id
+      rootArtifactDiskPath = join(dir, rootArt.path)
+      assert.equal(existsSync(rootArtifactDiskPath), true)
+
+      // 1. Peer forkConversation (explicit entryId): parentConversationId === undefined, forkedFrom populated on summary + SSE + tracker.
+      const peerFork = await kernel.conversations.forkConversation(1, {
+        title: 'Peer Fork',
+        entryId: anchorEntryId,
+      })
+      peerForkId = peerFork.id
+      peerForkExpectedEntryId = anchorEntryId
+      assert.equal(peerFork.parentConversationId, undefined)
+      assert.equal(peerFork.ownedBy, 'human')
+      assert.deepEqual(peerFork.forkedFrom, { conversationId: 1, entryId: anchorEntryId })
+      assert.deepEqual(kernel.conversations.getConversation(peerFork.id).forkedFrom, {
+        conversationId: 1,
+        entryId: anchorEntryId,
+      })
+      assert.deepEqual(
+        kernel.conversations.listConversations().find((c) => c.id === peerFork.id)?.forkedFrom,
+        { conversationId: 1, entryId: anchorEntryId },
+      )
+      assert.deepEqual(
+        upsertEvents.find((e) => e.id === peerFork.id)?.forkedFrom,
+        { conversationId: 1, entryId: anchorEntryId },
+      )
+
+      // 2. spawnAgent({ fork: true }): orthogonal parentConversationId AND forkedFrom present on FIRST upsert event and summary.
+      const spawnRes = await kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1,
+        fork: true,
+        prompt: 'forked child work',
+      })
+      assert.equal(spawnRes, 'spawned fork reply')
+      const spawnedFork = kernel.conversations
+        .listConversations()
+        .find((c) => c.parentConversationId === 1 && c.forkedFrom !== undefined)
+      assert.ok(spawnedFork !== undefined, 'spawnAgent({ fork: true }) child must expose forkedFrom')
+      spawnedForkId = spawnedFork.id
+      spawnedForkExpectedEntryId = spawnedFork.forkedFrom?.entryId
+      assert.equal(spawnedFork.parentConversationId, 1)
+      assert.equal(spawnedFork.forkedFrom?.conversationId, 1)
+      assert.ok(
+        typeof spawnedForkExpectedEntryId === 'number' && spawnedForkExpectedEntryId > 0,
+        'spawnAgent({ fork: true }) must record positive anchor entryId',
+      )
+      const firstSpawnUpsert = upsertEvents.find((e) => e.id === spawnedFork.id)
+      assert.deepEqual(firstSpawnUpsert?.forkedFrom, {
+        conversationId: 1,
+        entryId: spawnedForkExpectedEntryId,
+      })
+
+      // 3. Non-fork spawnAgent({ fork: false }): parentConversationId set, forkedFrom stays undefined.
+      const plainRes = await kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1,
+        prompt: 'plain child work',
+      })
+      assert.equal(plainRes, 'plain child reply')
+      const plainChild = kernel.conversations
+        .listConversations()
+        .find((c) => c.parentConversationId === 1 && c.id !== spawnedFork.id)
+      assert.ok(plainChild !== undefined)
+      plainChildId = plainChild.id
+      assert.equal(plainChild.forkedFrom, undefined)
+
+      // 4. Multi-hop fork chain (#1 -> hopB -> hopC): verify middle hop deletion retains forkSources edge for ancestor GC.
+      const hopB = await kernel.conversations.forkConversation(1, { title: 'Hop B' })
+      hopBId = hopB.id
+      await kernel.conversations.submitInput(hopB.id, 'hop B input')
+      await kernel.conversations.waitForIdle(hopB.id)
+      const hopC = await kernel.conversations.forkConversation(hopB.id, { title: 'Hop C' })
+      hopCId = hopC.id
+      assert.equal(hopC.forkedFrom?.conversationId, hopB.id)
+
+      unsub()
+    } finally {
+      await first.kernel.close()
+    }
+
+    // 5. Cold restart recovery: forkedFrom matches runtime identically for peer fork, spawnAgent({ fork: true }), plain child, and hopC.
+    const second = await open()
+    try {
+      const { kernel } = second
+      await kernel.start()
+
+      const recPeer = kernel.conversations.getConversation(peerForkId)
+      assert.equal(recPeer.parentConversationId, undefined)
+      assert.deepEqual(recPeer.forkedFrom, { conversationId: 1, entryId: peerForkExpectedEntryId })
+
+      const recSpawnFork = kernel.conversations.getConversation(spawnedForkId)
+      assert.equal(recSpawnFork.parentConversationId, 1)
+      assert.deepEqual(recSpawnFork.forkedFrom, { conversationId: 1, entryId: spawnedForkExpectedEntryId })
+
+      const recPlainChild = kernel.conversations.getConversation(plainChildId)
+      assert.equal(recPlainChild.parentConversationId, 1)
+      assert.equal(recPlainChild.forkedFrom, undefined)
+
+      const recHopC = kernel.conversations.getConversation(hopCId)
+      assert.equal(recHopC.forkedFrom?.conversationId, hopBId)
+
+      // Delete peerFork + root #1 (cascades spawnedFork & plainChild), leaving #1 tombstoned because hopB & hopC descend from it.
+      await kernel.conversations.deleteConversation(peerForkId)
+      await kernel.conversations.deleteConversation(1)
+      assert.equal(existsSync(rootArtifactDiskPath), true, 'root artifact stays alive while descendants hopB/hopC exist')
+
+      // Delete middle hop B: forkSources must keep B -> #1 edge intact so hopC can still read #1's artifact AND later trigger GC!
+      await kernel.conversations.deleteConversation(hopBId)
+      assert.equal(existsSync(rootArtifactDiskPath), true, 'root artifact stays alive while grandchild hopC exists')
+      const hopCRead = await kernel.conversations.readAuthorizedArtifact(hopCId, rootArtifactId)
+      assert.equal(new TextDecoder().decode(hopCRead.bytes), 'multi-hop artifact payload')
+
+      // Deleting last descendant hopC must reclaim tombstoned ancestor #1's artifact via preserved middle-hop edge!
+      await kernel.conversations.deleteConversation(hopCId)
+      assert.equal(
+        existsSync(rootArtifactDiskPath),
+        false,
+        'deleting final multi-hop descendant must reclaim tombstoned root artifact through middle-hop forkSources edge',
+      )
+    } finally {
+      await second.kernel.close()
     }
   })
 })

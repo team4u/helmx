@@ -18,13 +18,11 @@ export type CoreOperationBodyMode = 'required' | 'optional' | 'none'
 
 /**
  * Authorization policy for ephemeral `process` tokens (`authKind === 'process'`) on Core HTTP endpoints:
- * - `'allow'`: permitted for any valid process token (default for `GET`);
- * - `'guarded'`: permitted only against `helmx`-owned targets via `*Guarded` / forced `ownedBy: 'helmx'`;
- * - `'local-human-governance'`: permitted only for a scoped process token bound to `nodeId === 'local'`
- *   and a live top-level `ownedBy === 'human'` conversation (passing `CONVERSATION_ACTION_GUARD_CAPABILITY_ID`);
- * - `'forbid'`: unconditionally rejected with `403 forbidden` (default for non-`GET` methods).
+ * - `'allow'` (default): permitted for any valid process token (still subject to Plan Mode
+ *   `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` and self-mutation guards when scoped to a conversation);
+ * - `'forbid'`: unconditionally rejected with `403 forbidden`.
  */
-export type CoreOperationProcessAuth = 'allow' | 'guarded' | 'local-human-governance' | 'forbid'
+export type CoreOperationProcessAuth = 'allow' | 'forbid'
 
 /** Execution coordinate scope cryptographically bound to a managed child-process Bearer token. */
 export interface ProcessTokenScope {
@@ -46,7 +44,7 @@ export interface CoreOperationHttpSpec {
   readonly path: string
   /** HTTP success status code (defaults to `200`). */
   readonly status?: number
-  /** Process-token authorization policy (`GET` defaults to `'allow'`; all other methods default to `'forbid'`). */
+  /** Process-token authorization policy (defaults to `'allow'`). */
   readonly processAuth?: CoreOperationProcessAuth
   /** Maps `:paramName` URL segments to property names on the validated input object. */
   readonly pathParams?: Readonly<Record<string, string>>
@@ -136,11 +134,8 @@ export type CoreActionOperationKey<TOps extends readonly CoreOperationSpec[]> =
   CoreActionOperations<TOps>['key']
 
 // ---------------------------------------------------------------------------
-// Shared JSON Schema & scope primitives for Core Operation declarations
+// Shared JSON Schema primitives for Core Operation declarations
 // ---------------------------------------------------------------------------
-
-export const CORE_HOST_GOVERNANCE_SCOPE: ConversationScope = { topLevelOnly: true, ownedBy: 'human' }
-export const CORE_NO_CONVERSATION_SCOPE: ConversationScope = { conversationIds: [] }
 
 export const CORE_EMPTY_INPUT_SCHEMA: JsonSchema = {
   type: 'object',

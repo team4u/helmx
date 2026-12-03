@@ -40,7 +40,7 @@ interface ConversationContextOpsHost {
   readonly hasRuntimeModelOverride?: (id: number) => boolean
   readonly clearRuntimeModelOverride?: (id: number) => void
   readonly withOwnership: (summary: ConversationSummary) => ConversationSummary
-  readonly recordForkSource?: (conversationId: number, sourceConversationId: number) => void
+  readonly recordForkSource?: (conversationId: number, sourceConversationId: number, entryId?: number) => void
   readonly resolveForkCwd?: (input: {
     sourceConversationId: number
     nodeId: string
@@ -297,7 +297,7 @@ export class ConversationContextOps {
           parentConversationId: effectiveParentId,
         })
       }
-      this.host.recordForkSource?.(newId, id)
+      this.host.recordForkSource?.(newId, id, entryId)
       this.host.store.upsertConv({
         id: newId,
         title,

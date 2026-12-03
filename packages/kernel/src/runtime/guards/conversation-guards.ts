@@ -4,13 +4,10 @@
  * Single source of truth shared by HTTP routes (`http/conversation-routes.ts`),
  * kernel `ConversationService` (`runtime/conversation-service.ts`), and `core:conversations.*`
  * actions (`runtime/core-actions.ts`):
- * - Watchdog Ownership Red Line (`AGENTS.md` §3): refuses `helmx`-owned sessions from mutating
- *   `human`-owned conversations (or cascading across `human`-owned descendants) and binds every
- *   automated mutation to kernel guarded APIs (`expectedOwnership: 'helmx'` + optional CAS watermark);
- * - Self-mutation guard: forbids a conversation from invoking destructive `abort`/`reset`/`delete`
- *   on itself (`409 self_mutation_forbidden`);
- * - Create/fork ownership guard: ensures automated (`helmx`-owned) callers never create or fork
- *   `human`-owned conversations (defaulting to `'helmx'` and rejecting explicit `'human'`);
+ * - Optional CAS `expectedStateSeq` verification shared across human and agent callers;
+ * - Self-mutation guard: forbids a conversation from invoking destructive `continue`/`abort`/`reset`/
+ *   `delete`/`bulk_delete` or self-approving `asks.answer` on itself (`409 self_mutation_forbidden`);
+ * - Create/fork ownership validation: honors explicit `'human' | 'helmx'` or inherits defaults cleanly;
  * - Search query/option validation and list filter normalization shared across HTTP and core actions.
  */
 import {
@@ -21,22 +18,22 @@ import {
   type ConversationOwnership,
   type ConversationSearchOptions,
   type ConversationSummary,
-  type GuardedMutationExpectation,
   type PluginActionContext,
 } from '@helmx/protocol'
 import { parseSearchTerms, validateSearchOptions } from '../fts-search.js'
 
 export interface ConversationGuardDeps {
-  readonly ownership: { getOwnership(conversationId: number): ConversationOwnership }
+  readonly ownership?: { getOwnership(conversationId: number): ConversationOwnership }
   readonly conversations: {
-    listConversations(filter?: ConversationListFilter): ConversationSummary[]
+    listConversations?(filter?: ConversationListFilter): ConversationSummary[]
     getConversation(conversationId: number): ConversationSummary
   }
 }
 
-export type ConversationMutationAccess =
-  | { readonly guarded: false }
-  | { readonly guarded: true; readonly guard: GuardedMutationExpectation }
+export interface ConversationMutationAccess {
+  readonly expectedStateSeq?: number
+  readonly assertExpectedStateSeq?: () => void
+}
 
 export interface ConversationListQueryInput {
   readonly profileId?: string
@@ -64,24 +61,39 @@ export function assertValidConversationOwnership(
   return ownedBy
 }
 
-/** Forbid a session from invoking destructive `abort`/`reset`/`delete` on itself (`409 self_mutation_forbidden`). */
+/** Forbid a session or scoped process caller from invoking destructive self-mutations (`409 self_mutation_forbidden`). */
+export function assertNotSelfConversationId(
+  callerConversationId: number | undefined,
+  targetConversationId: number,
+  actionLabel: string,
+  details?: Record<string, unknown>,
+): void {
+  if (callerConversationId !== undefined && callerConversationId === targetConversationId) {
+    throw new HelmxError(
+      'self_mutation_forbidden',
+      `conversation ${targetConversationId} cannot invoke ${actionLabel} on itself`,
+      409,
+      { conversationId: targetConversationId, ...details },
+    )
+  }
+}
+
+/** Forbid a session from invoking destructive `continue`/`abort`/`reset`/`delete`/`bulk_delete` on itself (`409 self_mutation_forbidden`). */
 export function assertNotSelfConversationMutation(
   context: PluginActionContext,
   targetConversationId: number,
   actionId: string,
 ): void {
-  if (context.conversationId !== undefined && context.conversationId === targetConversationId) {
-    throw new HelmxError(
-      'self_mutation_forbidden',
-      `conversation ${targetConversationId} cannot invoke core:conversations.${actionId} on itself`,
-      409,
-      { conversationId: targetConversationId, actionId },
-    )
-  }
+  assertNotSelfConversationId(
+    context.conversationId,
+    targetConversationId,
+    `core:conversations.${actionId}`,
+    { actionId },
+  )
 }
 
 /** Validate optional `expectedStateSeq` CAS watermark shape at boundary (`400 validation_error`). */
-function assertOptionalExpectedStateSeq(expectedStateSeq: number | undefined): void {
+export function assertOptionalExpectedStateSeq(expectedStateSeq: number | undefined): void {
   if (
     expectedStateSeq !== undefined &&
     (!Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0)
@@ -95,14 +107,14 @@ function assertOptionalExpectedStateSeq(expectedStateSeq: number | undefined): v
   }
 }
 
-/** Verify CAS watermark for direct / human-session callers when they explicitly opt into `expectedStateSeq`. */
-function assertDirectExpectedStateSeq(
-  deps: Pick<ConversationGuardDeps, 'conversations'>,
+/** Verify CAS watermark against live conversation `stateChangeSeq` (`409 state_seq_conflict` on mismatch). */
+export function assertConversationExpectedStateSeq(
+  getConversation: (conversationId: number) => ConversationSummary,
   targetConversationId: number,
   expectedStateSeq: number | undefined,
 ): void {
   if (expectedStateSeq === undefined) return
-  const current = deps.conversations.getConversation(targetConversationId)
+  const current = getConversation(targetConversationId)
   if (current.stateChangeSeq !== expectedStateSeq) {
     throw new HelmxError(
       'state_seq_conflict',
@@ -118,152 +130,57 @@ function assertDirectExpectedStateSeq(
 }
 
 /**
- * Authorize a conversation mutation and determine whether it must execute through the kernel's
- * atomic guarded mutation pipeline:
- * - Direct HTTP/CLI (`context.conversationId === undefined`) or `human`-owned session callers:
- *   honors optional `expectedStateSeq` and returns `{ guarded: false }`;
- * - `helmx`-owned (automated) session callers:
- *   1. Enforces Watchdog Ownership Red Line up-front (`403 ownership_violation`) on the target
- *      (and all derived descendants when `checkSubtree: true`);
- *   2. Returns `{ guarded: true, guard: { expectedOwnership: 'helmx', expectedStateSeq? } }` so the
- *      caller MUST execute through the corresponding `*Guarded` API, closing any mid-await TOCTOU
- *      human-ownership takeover race atomically inside `withMutationGate`.
+ * Validate optional CAS `expectedStateSeq` on a conversation mutation and return a synchronous
+ * commit-time re-check closure (`assertBeforeCommit`). Full agent-human parity allows both
+ * `human` and `helmx` sessions as well as `process` tokens to mutate any conversation.
  */
 export function resolveConversationMutationAccess(
-  deps: ConversationGuardDeps,
-  context: PluginActionContext,
+  deps: Pick<ConversationGuardDeps, 'conversations'>,
+  _context: PluginActionContext,
   targetConversationId: number,
   options?: { checkSubtree?: boolean; expectedStateSeq?: number },
 ): ConversationMutationAccess {
-  assertOptionalExpectedStateSeq(options?.expectedStateSeq)
-  const isProcessCaller = context.authKind === 'process'
-  if (context.conversationId === undefined && !isProcessCaller) {
-    assertDirectExpectedStateSeq(deps, targetConversationId, options?.expectedStateSeq)
-    return { guarded: false }
+  const expectedStateSeq = options?.expectedStateSeq
+  assertOptionalExpectedStateSeq(expectedStateSeq)
+  if (expectedStateSeq === undefined) {
+    return {}
   }
-  const callerOwnedBy =
-    context.conversationId !== undefined ? deps.ownership.getOwnership(context.conversationId) : undefined
-  if (!isProcessCaller && callerOwnedBy !== 'helmx') {
-    assertDirectExpectedStateSeq(deps, targetConversationId, options?.expectedStateSeq)
-    return { guarded: false }
-  }
-
-  const targetOwnedBy = deps.ownership.getOwnership(targetConversationId)
-  if (targetOwnedBy === 'human') {
-    throw new HelmxError(
-      'ownership_violation',
-      isProcessCaller && callerOwnedBy !== 'helmx'
-        ? `process credential cannot mutate human-owned conversation ${targetConversationId}`
-        : `helmx-owned conversation ${context.conversationId} cannot mutate human-owned conversation ${targetConversationId}`,
-      403,
-      {
-        ...(context.conversationId !== undefined ? { callerConversationId: context.conversationId } : {}),
-        targetConversationId,
-        ...(callerOwnedBy !== undefined ? { callerOwnedBy } : {}),
-        ...(isProcessCaller ? { authKind: 'process' } : {}),
-        targetOwnedBy,
-      },
+  const assertExpectedStateSeq = (): void => {
+    assertConversationExpectedStateSeq(
+      (id) => deps.conversations.getConversation(id),
+      targetConversationId,
+      expectedStateSeq,
     )
   }
-
-  if (options?.checkSubtree === true) {
-    const childrenOf = new Map<number, number[]>()
-    for (const conv of deps.conversations.listConversations()) {
-      if (conv.parentConversationId === undefined) continue
-      const list = childrenOf.get(conv.parentConversationId)
-      if (list !== undefined) list.push(conv.id)
-      else childrenOf.set(conv.parentConversationId, [conv.id])
-    }
-    const queue = [...(childrenOf.get(targetConversationId) ?? [])]
-    const visited = new Set<number>([targetConversationId])
-    while (queue.length > 0) {
-      const childId = queue.shift()!
-      if (visited.has(childId)) continue
-      visited.add(childId)
-      const childOwnedBy = deps.ownership.getOwnership(childId)
-      if (childOwnedBy === 'human') {
-        throw new HelmxError(
-          'ownership_violation',
-          isProcessCaller && callerOwnedBy !== 'helmx'
-            ? `process credential cannot delete conversation ${targetConversationId}: derived conversation ${childId} is owned by human`
-            : `helmx-owned conversation ${context.conversationId} cannot delete conversation ${targetConversationId}: derived conversation ${childId} is owned by human`,
-          403,
-          {
-            ...(context.conversationId !== undefined ? { callerConversationId: context.conversationId } : {}),
-            targetConversationId,
-            blockedDescendantId: childId,
-            ...(callerOwnedBy !== undefined ? { callerOwnedBy } : {}),
-            ...(isProcessCaller ? { authKind: 'process' } : {}),
-            targetOwnedBy: childOwnedBy,
-          },
-        )
-      }
-      for (const grand of childrenOf.get(childId) ?? []) queue.push(grand)
-    }
-  }
-
-  return {
-    guarded: true,
-    guard: {
-      expectedOwnership: 'helmx',
-      ...(options?.expectedStateSeq !== undefined ? { expectedStateSeq: options.expectedStateSeq } : {}),
-    },
-  }
+  assertExpectedStateSeq()
+  return { expectedStateSeq, assertExpectedStateSeq }
 }
 
 /**
  * Resolve ownership for conversation creation/forking invoked from an action context:
- * - Automated (`helmx`-owned or `process` credential) callers cannot create or fork `human`-owned
- *   conversations (`403 ownership_violation` on explicit `'human'`), and default to `'helmx'` when omitted
- *   (never silently defaulting to `'human'`);
- * - Direct HTTP/CLI user callers and `human`-owned session callers honor explicit `ownedBy`, or return
- *   `undefined` so `createConversation`/`forkConversation` inherit parent/source ownership.
+ * validates explicit `'human' | 'helmx'` when supplied, or returns `undefined` so `createConversation`
+ * defaults to `'human'` (or inherits parent ownership) and `forkConversation` inherits source ownership.
  */
 function resolveDerivedConversationOwnership(
-  deps: Pick<ConversationGuardDeps, 'ownership'>,
-  context: PluginActionContext,
   explicitOwnedBy: ConversationOwnership | undefined,
-  operation: 'create' | 'fork',
 ): ConversationOwnership | undefined {
-  const validated =
-    explicitOwnedBy !== undefined ? assertValidConversationOwnership(explicitOwnedBy) : undefined
-  const isProcessCaller = context.authKind === 'process'
-  const callerOwnedBy =
-    context.conversationId !== undefined ? deps.ownership.getOwnership(context.conversationId) : undefined
-  if (!isProcessCaller && callerOwnedBy !== 'helmx') return validated
-  if (validated === 'human') {
-    throw new HelmxError(
-      'ownership_violation',
-      isProcessCaller && callerOwnedBy !== 'helmx'
-        ? `process credential cannot ${operation} a human-owned conversation`
-        : `helmx-owned conversation ${context.conversationId} cannot ${operation} a human-owned conversation`,
-      403,
-      {
-        ...(context.conversationId !== undefined ? { callerConversationId: context.conversationId } : {}),
-        ...(callerOwnedBy !== undefined ? { callerOwnedBy } : {}),
-        ...(isProcessCaller ? { authKind: 'process' } : {}),
-        requestedOwnedBy: 'human',
-        operation,
-      },
-    )
-  }
-  return 'helmx'
+  return explicitOwnedBy !== undefined ? assertValidConversationOwnership(explicitOwnedBy) : undefined
 }
 
 export function resolveCreateConversationOwnership(
-  deps: Pick<ConversationGuardDeps, 'ownership'>,
-  context: PluginActionContext,
+  _deps: Pick<ConversationGuardDeps, 'ownership'>,
+  _context: PluginActionContext,
   explicitOwnedBy?: ConversationOwnership,
 ): ConversationOwnership | undefined {
-  return resolveDerivedConversationOwnership(deps, context, explicitOwnedBy, 'create')
+  return resolveDerivedConversationOwnership(explicitOwnedBy)
 }
 
 export function resolveForkConversationOwnership(
-  deps: Pick<ConversationGuardDeps, 'ownership'>,
-  context: PluginActionContext,
+  _deps: Pick<ConversationGuardDeps, 'ownership'>,
+  _context: PluginActionContext,
   explicitOwnedBy?: ConversationOwnership,
 ): ConversationOwnership | undefined {
-  return resolveDerivedConversationOwnership(deps, context, explicitOwnedBy, 'fork')
+  return resolveDerivedConversationOwnership(explicitOwnedBy)
 }
 
 /**

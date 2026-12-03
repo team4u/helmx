@@ -3,7 +3,10 @@
  * consumed by HTTP routes, kernel services, and `core:*` actions.
  */
 export {
+  assertConversationExpectedStateSeq,
+  assertNotSelfConversationId,
   assertNotSelfConversationMutation,
+  assertOptionalExpectedStateSeq,
   assertValidConversationOwnership,
   normalizeConversationListFilter,
   normalizeConversationSearchInput,

@@ -31,10 +31,11 @@ import {
   type JsonRedactor,
 } from './http-utils.js'
 import { handleApi, type CoreRoutesTarget } from './routes.js'
+import { assertProcessAuth } from './process-auth.js'
 import { decodeSegments, findPluginRoute, PathDecodeError } from './route-match.js'
 import { createStaticServe, type StaticServe } from './static.js'
 import { acceptsGzip, gzipJsonResponse } from './gzip.js'
-import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
+import { HelmxError, type CoreOperationProcessAuth, type ProcessTokenScope } from '@helmx/protocol'
 
 /**
  * Context forwarded by `createHubHandler` to `ProductRouteHandler` after Bearer authentication.
@@ -43,6 +44,10 @@ export interface ProductRouteContext {
   readonly authKind: 'user' | 'process'
   readonly processScope?: ProcessTokenScope
   readonly redactor?: JsonRedactor
+  readonly assertProcessAuth?: (
+    policy: CoreOperationProcessAuth,
+    action: { pluginId: string; actionId: string; idempotent?: boolean },
+  ) => Promise<void>
 }
 
 /**
@@ -225,6 +230,8 @@ export function createHubHandler(
           authKind,
           ...(processScope !== undefined ? { processScope } : {}),
           redactor,
+          assertProcessAuth: (policy, action) =>
+            assertProcessAuth({ authKind, processScope }, kernel, policy, action),
         })
         if (handled !== undefined) {
           return gzipJsonResponse(request, withCors(handled, origin))

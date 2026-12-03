@@ -132,7 +132,7 @@ export function createStepsStateManager(deps: {
     if (!isStepsConversationEligible(conv)) {
       throw new HelmxError(
         'steps_unsupported_conversation',
-        `Live steps checklist is only supported on top-level human conversations (conversation ${conv.id} is not eligible)`,
+        `Live steps checklist is only supported on top-level conversations (conversation ${conv.id} is not eligible)`,
         403,
         { conversationId: conv.id },
       )

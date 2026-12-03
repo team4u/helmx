@@ -796,7 +796,7 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
   assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.entry'))
   assert.ok(CONVERSATIONS_SKILL_MD.includes('core:conversations.artifacts_list'))
   assert.ok(CONVERSATIONS_SKILL_MD.includes('compact'))
-  assert.ok(CONVERSATIONS_SKILL_MD.includes('403 ownership_violation'))
+  assert.ok(!CONVERSATIONS_SKILL_MD.includes('403 ownership_violation'))
   assert.ok(CONVERSATIONS_SKILL_MD.includes('run_action({ discover: true, pluginId: "core:conversations" })'))
   assert.ok(!CONVERSATIONS_SKILL_MD.includes('list: true'))
   assert.ok(CONVERSATIONS_SKILL_MD.includes('409 self_mutation_forbidden'))

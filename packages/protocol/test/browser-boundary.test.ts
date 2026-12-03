@@ -447,18 +447,20 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
   for (const key of ['plugins.config_set', 'plugins.enable', 'plugins.disable', 'plugins.reload', 'plugins.rescan'] as const) {
     const op = pluginOps.find((item) => item.key === key)
     assert.ok(op && op.action !== false, `missing actionable plugin operation: ${key}`)
-    assert.deepEqual(op.action.scope, { topLevelOnly: true, ownedBy: 'human' })
+    assert.equal(op.action.scope, undefined)
+    assert.equal(op.http.processAuth, undefined)
   }
   for (const key of ['skills.list', 'skills.catalog', 'skills.read'] as const) {
     const op = skillOps.find((item) => item.key === key)
     assert.ok(op && op.action !== false, `missing skill read operation: ${key}`)
-    assert.deepEqual(op.action.scope, { conversationIds: [] })
+    assert.equal(op.action.scope, undefined)
+    assert.equal(op.http.processAuth, undefined)
   }
   for (const key of ['skills.save', 'skills.delete', 'skills.kits_status', 'skills.kits_record', 'skills.kits_export'] as const) {
     const op = skillOps.find((item) => item.key === key)
-    assert.ok(op && op.action !== false, `missing skill governance operation: ${key}`)
-    assert.deepEqual(op.action.scope, { topLevelOnly: true, ownedBy: 'human' })
-    assert.equal(op.http.processAuth, 'local-human-governance')
+    assert.ok(op && op.action !== false, `missing skill operation: ${key}`)
+    assert.equal(op.action.scope, undefined)
+    assert.equal(op.http.processAuth, undefined)
   }
 })
 

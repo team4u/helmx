@@ -11,7 +11,6 @@ import type { PluginClientAssets } from '../asset-paths.js'
 import {
   asConversationEntryEvent,
   asDeletedConversationId,
-  isTopLevelHumanConversation,
 } from '../shared-helpers.js'
 
 export { asConversationEntryEvent, asDeletedConversationId as asPlanDeletedConversationId }
@@ -36,7 +35,6 @@ export const PLAN_COMMAND_ID = 'toggle-plan' as const
 export const PLAN_COMMAND_SLASH = 'plan' as const
 export const PLAN_ELIGIBLE_SCOPE: ConversationScope = {
   topLevelOnly: true,
-  ownedBy: 'human',
 }
 export const PLAN_TOOL_SAVE = 'plan_save' as const
 export const PLAN_TOOL_PROPOSE = 'plan_propose' as const
@@ -213,11 +211,11 @@ export const PLAN_SESSION_VIEW_SCHEMA: JsonSchema = {
 
 const PLAN_SLASH_RE = /^\/plan(?:\s+([\s\S]*))?$/
 
-/** Plan mode is restricted strictly to top-level human-owned conversations. */
+/** Plan mode is supported on top-level conversations (`parentConversationId === undefined`, both `human` and `helmx`). */
 export function isPlanConversationEligible(
   conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'>,
 ): boolean {
-  return isTopLevelHumanConversation(conv)
+  return conv.parentConversationId === undefined
 }
 
 export function parsePlanSlashInput(

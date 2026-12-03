@@ -25,7 +25,7 @@ export interface ConversationRecoveryHost {
     options?: { deferUnregisteredProvider?: boolean },
   ) => Promise<{ deferredProvider?: boolean } | void>
   readonly tracker: Pick<ConversationTracker, 'observe'>
-  readonly onForkSource?: (conversationId: number, sourceConversationId: number) => void
+  readonly onForkSource?: (conversationId: number, sourceConversationId: number, entryId?: number) => void
 }
 
 export async function recoverConversations(
@@ -40,7 +40,13 @@ export async function recoverConversations(
     for (const record of page.items) {
       const id = Number(record.id)
       if (record.parent?.conversationId !== undefined) {
-        host.onForkSource?.(id, Number(record.parent.conversationId))
+        const sourceConversationId = Number(record.parent.conversationId)
+        const rawAt = record.parent.at !== undefined ? Number(record.parent.at) : undefined
+        const entryId =
+          rawAt !== undefined && Number.isSafeInteger(rawAt) && rawAt > 0 ? rawAt : undefined
+        if (Number.isSafeInteger(sourceConversationId) && sourceConversationId > 0) {
+          host.onForkSource?.(id, sourceConversationId, entryId)
+        }
       }
       if (host.store.isDeleted(id)) continue
       if (!host.store.getConv(id)) {

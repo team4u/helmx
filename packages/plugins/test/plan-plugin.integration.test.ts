@@ -168,11 +168,11 @@ test('T3 & T4: /plan <task> first turn transforms input, derives clean title, en
     const cmd = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'commandPalette')
     assert.ok(cmd)
     assert.equal((cmd.spec as { slash?: unknown }).slash, PLAN_COMMAND_SLASH)
-    assert.deepEqual((cmd.spec as { scope?: unknown }).scope, { topLevelOnly: true, ownedBy: 'human' })
+    assert.deepEqual((cmd.spec as { scope?: unknown }).scope, { topLevelOnly: true })
     const panel = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'workbench.panel')
     assert.ok(panel)
     assert.equal((panel.spec as { id?: unknown }).id, PLAN_PANEL_ID)
-    assert.deepEqual((panel.spec as { scope?: unknown }).scope, { topLevelOnly: true, ownedBy: 'human' })
+    assert.deepEqual((panel.spec as { scope?: unknown }).scope, { topLevelOnly: true })
     const clientMod = await kernel.plugins.getClientModule(PLAN_PLUGIN_ID, 'index.tsx')
     assert.match(clientMod.code, /PlanMenuItem/)
     assert.match(clientMod.code, /PlanToolbarButton/)
@@ -212,7 +212,8 @@ test('T3 & T4: /plan <task> first turn transforms input, derives clean title, en
       'normal mode with subagent active should still allow mentions.catalog',
     )
 
-    // T4 (scope guards): subagent & helmx-owned conversations reject toggle/set_mode with 400 plan_unsupported_conversation
+    // T4 (scope guards): child/subagent conversations reject toggle/set_mode with 400 plan_unsupported_conversation,
+    // while top-level helmx-owned conversations are eligible (scope: { topLevelOnly: true }).
     const helmxConv = await kernel.conversations.createConversation({
       title: 'Background job',
       ownedBy: 'helmx',
@@ -222,33 +223,41 @@ test('T3 & T4: /plan <task> first turn transforms input, derives clean title, en
       parentConversationId: convNormal.id,
       ownedBy: 'human',
     })
-    for (const unsupportedId of [helmxConv.id, childConv.id]) {
-      await assertRejectsCode(
-        () => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'toggle', { conversationId: unsupportedId }),
-        'plan_unsupported_conversation',
-        400,
-      )
-      await assertRejectsCode(
-        () =>
-          kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', {
-            conversationId: unsupportedId,
-            mode: 'planning',
-          }),
-        'plan_unsupported_conversation',
-        400,
-      )
-    }
+    await assertRejectsCode(
+      () => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'toggle', { conversationId: childConv.id }),
+      'plan_unsupported_conversation',
+      400,
+    )
+    await assertRejectsCode(
+      () =>
+        kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', {
+          conversationId: childConv.id,
+          mode: 'planning',
+        }),
+      'plan_unsupported_conversation',
+      400,
+    )
 
-    // `/plan` submitted to helmx-owned conversation is ignored by onInput (does not enter planning mode)
-    const helmxReqs: CapturedTurnRequest[] = []
-    env.faux.setResponses([captureRequest(helmxReqs, 'helmx normal')])
-    await kernel.conversations.submitInput(helmxConv.id, '/plan ignore me', { origin: 'human' })
-    await kernel.conversations.waitForIdle(helmxConv.id)
+    // `/plan` submitted to child/subagent conversation is ignored by onInput (does not enter planning mode)
+    const childReqs: CapturedTurnRequest[] = []
+    env.faux.setResponses([captureRequest(childReqs, 'child normal')])
+    await kernel.conversations.submitInput(childConv.id, '/plan ignore me', { origin: 'human' })
+    await kernel.conversations.waitForIdle(childConv.id)
     assert.equal(
-      (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'get', { conversationId: helmxConv.id }) as PlanSessionView).mode,
+      (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'get', { conversationId: childConv.id }) as PlanSessionView).mode,
       'normal',
     )
-    assert.equal(helmxReqs[0]!.sectionsById[PLAN_MODE_SECTION_ID], undefined)
+    assert.equal(childReqs[0]!.sectionsById[PLAN_MODE_SECTION_ID], undefined)
+
+    // Top-level helmx-owned conversation can enter and exit planning mode cleanly.
+    const helmxPlanning = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'toggle', {
+      conversationId: helmxConv.id,
+    })) as PlanSessionView
+    assert.equal(helmxPlanning.mode, 'planning')
+    const helmxBackToNormal = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'toggle', {
+      conversationId: helmxConv.id,
+    })) as PlanSessionView
+    assert.equal(helmxBackToNormal.mode, 'normal')
 
     // T3: `/plan <task>` on untitled first turn
     const convPlan = await kernel.conversations.createConversation({ profileId: 'assistant' })

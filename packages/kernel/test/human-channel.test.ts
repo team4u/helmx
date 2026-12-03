@@ -719,7 +719,7 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
   })
 })
 
-test('non-builtin ctx.host, core:* action guards, and scoped vs unscoped HTTP process token governance', { timeout: 60_000 }, async (t) => {
+test('ctx.host parity, core:* action parity, HTTP process token parity, self-approval & Plan Mode guards', { timeout: 60_000 }, async (t) => {
   const { kernel, faux } = await openRuntimeWithCleanup(t, 'helmx-hc-security-')
 
   let extHost!: HelmxHostApi
@@ -740,144 +740,93 @@ test('non-builtin ctx.host, core:* action guards, and scoped vs unscoped HTTP pr
 
   const humanConv = await kernel.conversations.createConversation({ title: 'Human Owned' })
 
-  // 1. Non-builtin ctx.host restrictions & core:* mutating action block
-  assert.throws(() => extHost.markConversationOwnership(humanConv.id, 'helmx'), isHelmxErr('forbidden', 403))
-  await assertRejectsCode(
-    () => extHost.createConversation({ title: 'bad', ownedBy: 'human' }),
-    'ownership_violation',
-    403,
-  )
-  const autoConv = await extHost.createConversation({ title: 'Auto Default' })
+  // 1. Full parity on ctx.host across external and builtin plugins (create defaults 'human', fork inherits source + sets forkedFrom)
+  const extDefaultConv = await extHost.createConversation({ title: 'Ext Default' })
+  assert.equal(extDefaultConv.ownedBy, 'human')
+  const autoConv = await extHost.createConversation({ title: 'Auto Explicit', ownedBy: 'helmx' })
   assert.equal(autoConv.ownedBy, 'helmx')
 
-  await assertRejectsCode(
-    () => extHost.forkConversation(humanConv.id, { ownedBy: 'human' }),
-    'ownership_violation',
-    403,
-  )
-  await assertRejectsCode(
-    () => extHost.updateConversation(humanConv.id, { title: 'hijack' }),
-    'ownership_conflict',
-    409,
-  )
-  await assertRejectsCode(
-    () => extHost.setConversationRuntimeModel(humanConv.id, { model: 'faux/faux-1' }),
-    'ownership_conflict',
-    409,
-  )
-
-  // Non-builtin works normally on helmx-owned conversations; builtin:* obeys ownership defaults on create/fork
-  // and is restricted to title/tags metadata on human conversations.
-  const updatedAuto = await extHost.updateConversation(autoConv.id, { title: 'Auto Updated' })
-  assert.equal(updatedAuto.title, 'Auto Updated')
-  const builtinAuto = await builtinHost.createConversation({ title: 'Builtin Auto Default' })
+  const builtinDefaultConv = await builtinHost.createConversation({ title: 'Builtin Default' })
+  assert.equal(builtinDefaultConv.ownedBy, 'human')
+  const builtinAuto = await builtinHost.createConversation({ title: 'Builtin Explicit', ownedBy: 'helmx' })
   assert.equal(builtinAuto.ownedBy, 'helmx')
-  await assertRejectsCode(
-    () => builtinHost.createConversation({ title: 'bad', ownedBy: 'human' }),
-    'ownership_violation',
-    403,
-  )
-  await assertRejectsCode(
-    () => builtinHost.forkConversation(humanConv.id, { ownedBy: 'human' }),
-    'ownership_violation',
-    403,
-  )
+
   faux.setResponses([() => fauxAssistantMessage('fork seed')])
   await kernel.conversations.submitInput(humanConv.id, 'seed turn for fork')
   await kernel.conversations.waitForIdle(humanConv.id)
-  const builtinForkAuto = await builtinHost.forkConversation(humanConv.id, { title: 'Builtin Fork Default' })
-  assert.equal(builtinForkAuto.ownedBy, 'helmx')
+
+  const extForkHuman = await extHost.forkConversation(humanConv.id, { title: 'Ext Fork Human' })
+  assert.equal(extForkHuman.ownedBy, 'human')
+  assert.equal(extForkHuman.parentConversationId, undefined)
+  assert.equal(extForkHuman.forkedFrom?.conversationId, humanConv.id)
+
+  const builtinForkHelmx = await builtinHost.forkConversation(humanConv.id, {
+    title: 'Builtin Fork Explicit Helmx',
+    ownedBy: 'helmx',
+  })
+  assert.equal(builtinForkHelmx.ownedBy, 'helmx')
+  assert.equal(builtinForkHelmx.forkedFrom?.conversationId, humanConv.id)
+
+  const updatedHumanByExt = await extHost.updateConversation(humanConv.id, { title: 'Ext Updated', tags: ['ext'] })
+  assert.equal(updatedHumanByExt.title, 'Ext Updated')
+  assert.deepEqual(updatedHumanByExt.tags, ['ext'])
+
+  const rtModelHuman = await extHost.setConversationRuntimeModel(humanConv.id, { model: 'faux/faux-1' })
+  assert.equal(rtModelHuman.runtimeModelOverride, true)
+  await extHost.setConversationRuntimeModel(humanConv.id, null)
+
+  extHost.markConversationOwnership(humanConv.id, 'helmx')
+  assert.equal(kernel.ownership.getOwnership(humanConv.id), 'helmx')
+  extHost.markConversationOwnership(humanConv.id, 'human')
+  assert.equal(kernel.ownership.getOwnership(humanConv.id), 'human')
+
+  const updatedAuto = await extHost.updateConversation(autoConv.id, { title: 'Auto Updated' })
+  assert.equal(updatedAuto.title, 'Auto Updated')
+
   const updatedHumanByBuiltin = await builtinHost.updateConversation(humanConv.id, {
     title: 'Builtin Updated',
     tags: ['tagged'],
+    model: 'faux/faux-1',
   })
   assert.equal(updatedHumanByBuiltin.title, 'Builtin Updated')
   assert.deepEqual(updatedHumanByBuiltin.tags, ['tagged'])
-  for (const disallowedPatch of [{ model: 'faux/faux-1' }, { cwd: '/tmp/hijack' }, { profileId: 'other' }]) {
-    await assertRejectsCode(
-      () => builtinHost.updateConversation(humanConv.id, disallowedPatch),
-      'ownership_conflict',
-      409,
-    )
-  }
-  builtinHost.markConversationOwnership(humanConv.id, 'helmx')
-  assert.equal(kernel.ownership.getOwnership(humanConv.id), 'helmx')
-  builtinHost.markConversationOwnership(humanConv.id, 'human')
-  assert.equal(kernel.ownership.getOwnership(humanConv.id), 'human')
 
-  // Non-builtin plugins cannot invoke mutating core:* actions (prevents bypassing humanChannel/ownership guards).
-  for (const [targetPluginId, actionId, payload] of [
-    ['core:conversations', 'send', { conversationId: humanConv.id, text: 'spoof', origin: 'human' }],
-    ['core:conversations', 'delete', { conversationId: humanConv.id }],
-    ['core:asks', 'answer', { askId: 'missing-ask', answers: {} }],
-    ['core:plugins', 'config_set', { id: 'ext:untrusted-shape', values: { label: 'spoof' } }],
-    ['core:plugins', 'enable', { id: 'ext:untrusted-shape' }],
-  ] as const) {
-    assert.throws(
-      () => extHost.prepareAction(targetPluginId, actionId, payload),
-      isHelmxErr('forbidden', 403),
-      `extHost.prepareAction(${targetPluginId}.${actionId}) must reject with 403`,
-    )
-    await assertRejectsCode(
-      () => extHost.invokeAction(targetPluginId, actionId, payload),
-      'forbidden',
-      403,
-    )
-  }
-
-  // Missing callerPluginId on plugin surface is also fail-closed for mutating core:* actions.
-  await assertRejectsCode(
-    () =>
-      kernel.plugins.invokeAction(
-        'core:plugins',
-        'config_set',
-        { id: 'ext:untrusted-shape', values: { label: 'anon-spoof' } },
-        {},
-        { surface: 'plugin' },
-      ),
-    'forbidden',
-    403,
-  )
-
-  // Read-only idempotent core:* queries remain allowed for external plugins; builtin:* mutating core:* access requires conversationId + scope match.
+  // Both external and builtin plugins can prepare/invoke core:* actions without ownership/plugin-id bans.
   const pluginList = (await extHost.invokeAction('core:plugins', 'list', {})) as Array<{ id: string }>
   assert.ok(Array.isArray(pluginList) && pluginList.some((p) => p.id === 'ext:untrusted-shape'))
-  await assertRejectsCode(
-    () =>
-      builtinHost.invokeAction('core:plugins', 'config_set', {
-        id: 'ext:untrusted-shape',
-        values: { label: 'missing-conv-id' },
-      }),
-    'forbidden',
-    403,
+  assert.doesNotThrow(() =>
+    extHost.prepareAction('core:plugins', 'config_set', { id: 'ext:untrusted-shape', values: { label: 'prep-ok' } }),
   )
-  await assertRejectsCode(
-    () =>
-      builtinHost.invokeAction(
-        'core:plugins',
-        'config_set',
-        { id: 'ext:untrusted-shape', values: { label: 'helmx-conv-scope' } },
-        { conversationId: autoConv.id },
-      ),
-    'conversation_scope_violation',
-    403,
+  const extCfgRes = await extHost.invokeAction('core:plugins', 'config_set', {
+    id: 'ext:untrusted-shape',
+    values: { label: 'by-ext' },
+  })
+  assert.deepEqual(extCfgRes, { ok: true })
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'by-ext')
+
+  const builtinCfgFromAuto = await builtinHost.invokeAction(
+    'core:plugins',
+    'config_set',
+    { id: 'ext:untrusted-shape', values: { label: 'by-builtin-auto' } },
+    { conversationId: autoConv.id },
   )
+  assert.deepEqual(builtinCfgFromAuto, { ok: true })
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'by-builtin-auto')
+
   const builtinCfgRes = await builtinHost.invokeAction(
     'core:plugins',
     'config_set',
-    {
-      id: 'ext:untrusted-shape',
-      values: { label: 'by-builtin' },
-    },
+    { id: 'ext:untrusted-shape', values: { label: 'by-builtin' } },
     { conversationId: humanConv.id },
   )
   assert.deepEqual(builtinCfgRes, { ok: true })
   assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'by-builtin')
 
-  // 2. HTTP governance boundary for process tokens:
-  //    - unscoped / remote-node / child / helmx-owned / deleted / Plan-guarded process tokens get 403;
-  //    - local top-level human conversation scoped tokens pass 'local-human-governance' & own artifact upload;
-  //    - 'forbid' routes (asks.answer, asks.cancel, credentials.*) remain 403 for all process tokens.
+  // 2. HTTP process token parity + retained invariants:
+  //    - unscoped, local/remote/child/helmx scoped tokens all pass core routes, credentials, env/exec, artifacts, asks;
+  //    - tampered MAC/scope still fails 401;
+  //    - self-approval on own conversation's pending ask fails 409 self_mutation_forbidden (both /api/asks and /api/actions);
+  //    - active Plan Mode (CONVERSATION_ACTION_GUARD_CAPABILITY_ID) blocks non-idempotent HTTP & action mutations for scoped tokens.
   const { token: userToken } = await kernel.auth.setup('human-pass-12345')
   const processHandle = kernel.auth.createProcessToken()
   t.after(() => processHandle.dispose(), { timeout: 60_000 })
@@ -891,10 +840,8 @@ test('non-builtin ctx.host, core:* action guards, and scoped vs unscoped HTTP pr
   })
   const childScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: childHumanConv.id })
   const helmxScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: autoConv.id })
-  const deletedConv = await kernel.conversations.createConversation({ title: 'Temp Deleted', ownedBy: 'human' })
-  await kernel.conversations.deleteConversation(deletedConv.id)
-  const deletedScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: deletedConv.id })
   const otherHumanConv = await kernel.conversations.createConversation({ title: 'Other Human', ownedBy: 'human' })
+  const otherHumanScoped = processHandle.tokenForScope({ nodeId: 'local', conversationId: otherHumanConv.id })
 
   const askForCancel = kernel.asks.createAsk({
     id: 'ask-guard-cancel',
@@ -929,67 +876,7 @@ test('non-builtin ctx.host, core:* action guards, and scoped vs unscoped HTTP pr
     return { status: res.status, body: parsed }
   }
 
-  // Unscoped process token is rejected with 403 across governance, credentials, asks, env/exec, actions, and foreign artifacts.
-  const artifactPayload = { name: 'note.txt', contentBase64: Buffer.from('hello').toString('base64') }
-  for (const [method, path, body] of [
-    ['PUT', '/api/plugins/ext%3Auntrusted-shape/config', { values: { label: 'v2' } }],
-    ['POST', '/api/plugins/ext%3Auntrusted-shape/disable'],
-    ['POST', '/api/plugins/ext%3Auntrusted-shape/enable'],
-    ['POST', '/api/plugins/ext%3Auntrusted-shape/reload'],
-    ['POST', '/api/plugins/rescan'],
-    ['POST', '/api/plugins/install', { source: '/tmp/no-install' }],
-    ['POST', '/api/plugins/ext%3Auntrusted-shape/update'],
-    ['POST', '/api/plugins/ext%3Auntrusted-shape/remove'],
-    ['PUT', '/api/providers', []],
-    ['PUT', '/api/credentials/faux', { apiKey: 'sk-hijack' }],
-    ['DELETE', '/api/credentials/faux'],
-    ['POST', '/api/models/refresh', {}],
-    ['PUT', '/api/models/default', {}],
-    ['PUT', '/api/models/filter', {}],
-    ['POST', '/api/profiles', { id: 'p2', name: 'P2' }],
-    ['POST', '/api/nodes/issue', { nodeId: 'remote-hijack' }],
-    ['DELETE', '/api/nodes/remote-a'],
-    ['POST', '/api/env/exec', { command: 'echo ok' }],
-    ['POST', '/api/asks/ask-guard-cancel/cancel'],
-    ['POST', '/api/asks/ask-guard-answer/answer', { answers: { ok: true } }],
-    ['POST', `/api/conversations/${humanConv.id}/artifacts`, artifactPayload],
-    ['POST', '/api/actions/core%3Amodels/refresh', { input: {}, conversationId: humanConv.id }],
-    ['POST', '/api/actions/core%3Aasks/cancel', { input: { id: 'ask-guard-cancel' }, conversationId: humanConv.id }],
-  ] as const) {
-    const res = await httpCall(method, path, unscopedProcessToken, body)
-    assert.equal(res.status, 403, `${method} ${path} must return 403 for unscoped process token`)
-  }
-
-  // Remote-node, child, helmx-owned, and deleted scoped tokens are rejected with 403 on local-human-governance routes.
-  for (const [label, scopedToken] of [
-    ['remoteScoped', remoteScoped],
-    ['childScoped', childScoped],
-    ['helmxScoped', helmxScoped],
-    ['deletedScoped', deletedScoped],
-  ] as const) {
-    assert.equal(
-      (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', scopedToken, { values: { label } })).status,
-      403,
-      `${label} must be forbidden on plugin config_set`,
-    )
-    assert.equal(
-      (await httpCall('POST', '/api/models/refresh', scopedToken, {})).status,
-      403,
-      `${label} must be forbidden on models.refresh`,
-    )
-    assert.equal(
-      (await httpCall('POST', '/api/nodes/issue', scopedToken, { nodeId: 'node-b' })).status,
-      403,
-      `${label} must be forbidden on nodes.issue`,
-    )
-    assert.equal(
-      (await httpCall('POST', '/api/env/exec', scopedToken, { command: 'echo ok' })).status,
-      403,
-      `${label} must be forbidden on POST /api/env/exec`,
-    )
-  }
-
-  // Tampered MAC or scope claims are rejected at authentication (401 unauthorized).
+  // Tampered MAC or scope claims are still rejected at authentication (401 unauthorized).
   const scopeParts = localHumanScoped.split('~')
   const lastHex = scopeParts[4]!.slice(-1)
   const flippedHex = lastHex === '0' ? '1' : '0'
@@ -999,48 +886,82 @@ test('non-builtin ctx.host, core:* action guards, and scoped vs unscoped HTTP pr
     assert.equal((await httpCall('GET', '/api/plugins', badToken)).status, 401, 'tampered scoped token must return 401')
   }
 
-  // Valid local top-level human scoped token succeeds on local-human-governance routes and self artifact uploads.
+  // Unscoped, remote, child, helmx, and local human process tokens all succeed across core governance, credentials, env/exec & foreign artifacts.
+  const artifactPayload = { name: 'note.txt', contentBase64: Buffer.from('hello').toString('base64') }
+  for (const [label, token] of [
+    ['unscoped', unscopedProcessToken],
+    ['remoteScoped', remoteScoped],
+    ['childScoped', childScoped],
+    ['helmxScoped', helmxScoped],
+    ['localHumanScoped', localHumanScoped],
+  ] as const) {
+    assert.equal(
+      (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', token, { values: { label } })).status,
+      200,
+      `${label} must succeed on plugin config_set`,
+    )
+  }
+  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', helmxScoped)).status, 200)
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, false)
+  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', childScoped)).status, 200)
+  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, true)
+  const refreshAllowed = await httpCall('POST', '/api/models/refresh', helmxScoped, {})
+  assert.notEqual(refreshAllowed.status, 403, 'helmxScoped must pass process auth on models.refresh')
+  assert.equal((await httpCall('PUT', '/api/models/default', unscopedProcessToken, { thinkingLevel: 'low' })).status, 200)
+  assert.equal((await httpCall('POST', '/api/nodes/issue', childScoped, { nodeId: 'node-scoped-ok' })).status, 201)
   assert.equal(
-    (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', localHumanScoped, { values: { label: 'v2' } }))
-      .status,
+    (
+      await httpCall('POST', '/api/env/exec', helmxScoped, {
+        command: [process.execPath, '-e', 'process.stdout.write("hi")'],
+      })
+    ).status,
     200,
   )
-  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.publicConfig?.label, 'v2')
-  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', localHumanScoped)).status, 200)
-  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, false)
-  assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', localHumanScoped)).status, 200)
-  assert.equal(kernel.plugins.get('ext:untrusted-shape')?.enabled, true)
-  const refreshAllowed = await httpCall('POST', '/api/models/refresh', localHumanScoped, {})
-  assert.notEqual(refreshAllowed.status, 403, 'valid localHumanScoped must pass process auth on models.refresh')
-  assert.equal((await httpCall('PUT', '/api/models/default', localHumanScoped, { thinkingLevel: 'low' })).status, 200)
-  assert.equal((await httpCall('POST', '/api/nodes/issue', localHumanScoped, { nodeId: 'node-scoped-ok' })).status, 201)
-  assert.equal((await httpCall('POST', '/api/env/exec', localHumanScoped, { command: [process.execPath, '-e', 'process.stdout.write("hi")'] })).status, 200)
+  assert.equal((await httpCall('PUT', '/api/credentials/faux', localHumanScoped, { value: 'sk-cli-ok' })).status, 200)
+  assert.equal((await httpCall('DELETE', '/api/credentials/faux', helmxScoped)).status, 200)
   assert.equal(
     (await httpCall('POST', `/api/conversations/${humanConv.id}/artifacts`, localHumanScoped, artifactPayload)).status,
     201,
   )
-
-  // Scoped process token still gets 403 on another human conversation's artifact upload and on all 'forbid' routes.
   assert.equal(
     (await httpCall('POST', `/api/conversations/${otherHumanConv.id}/artifacts`, localHumanScoped, artifactPayload)).status,
-    403,
+    201,
   )
-  for (const [method, path, body] of [
-    ['POST', '/api/asks/ask-guard-cancel/cancel'],
-    ['POST', '/api/asks/ask-guard-answer/answer', { answers: { ok: true } }],
-    ['PUT', '/api/credentials/faux', { apiKey: 'sk-nope' }],
-    ['DELETE', '/api/credentials/faux'],
-    ['POST', '/api/actions/core%3Aasks/cancel', { input: { id: 'ask-guard-cancel' }, conversationId: humanConv.id }],
-    ['POST', '/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: true } }, conversationId: humanConv.id }],
-  ] as const) {
-    assert.equal(
-      (await httpCall(method, path, localHumanScoped, body)).status,
-      403,
-      `${method} ${path} must remain 403 even for valid local human scoped process token`,
-    )
+
+  // Self-approval guard: token scoped to ask's own conversation (humanConv.id) MUST get 409 self_mutation_forbidden
+  // on both POST /api/asks/:id/answer and POST /api/actions/core%3Aasks/answer (even with omitted or spoofed conversationId).
+  const selfHttpAnswer = await httpCall('POST', '/api/asks/ask-guard-answer/answer', localHumanScoped, {
+    answers: { ok: 'true' },
+  })
+  assert.equal(selfHttpAnswer.status, 409)
+  assert.equal((selfHttpAnswer.body.error as { code?: string })?.code, 'self_mutation_forbidden')
+
+  for (const body of [
+    { input: { id: 'ask-guard-answer', answers: { ok: 'true' } }, conversationId: humanConv.id },
+    { input: { id: 'ask-guard-answer', answers: { ok: 'true' } } },
+    { input: { id: 'ask-guard-answer', answers: { ok: 'true' } }, conversationId: otherHumanConv.id },
+  ]) {
+    const selfActionAnswer = await httpCall('POST', '/api/actions/core%3Aasks/answer', localHumanScoped, body)
+    assert.equal(selfActionAnswer.status, 409)
+    assert.equal((selfActionAnswer.body.error as { code?: string })?.code, 'self_mutation_forbidden')
   }
 
-  // Active CONVERSATION_ACTION_GUARD_CAPABILITY_ID (e.g. Plan mode) blocks local-human-governance HTTP mutations for scoped tokens.
+  // Cross-conversation process token (otherHumanScoped) CAN answer askForAnswer on humanConv.id!
+  const crossAnswerRes = await httpCall('POST', '/api/asks/ask-guard-answer/answer', otherHumanScoped, {
+    answers: { ok: 'true' },
+  })
+  assert.equal(crossAnswerRes.status, 200)
+  const answeredAsk = await askForAnswer
+  assert.equal(answeredAsk.status, 'answered')
+  assert.equal(answeredAsk.answers.ok, 'true')
+
+  // Process token can cancel pending ask via HTTP and actions.
+  const cancelByProcess = await httpCall('POST', '/api/asks/ask-guard-cancel/cancel', helmxScoped)
+  assert.equal(cancelByProcess.status, 200)
+  const cancelledAsk = await askForCancel
+  assert.equal(cancelledAsk.status, 'cancelled')
+
+  // Active CONVERSATION_ACTION_GUARD_CAPABILITY_ID (e.g. Plan mode) STILL blocks non-idempotent HTTP & action mutations for scoped tokens.
   await kernel.plugins.register({
     id: 'test:plan-guard-sim',
     definePlugin(ctx) {
@@ -1061,22 +982,32 @@ test('non-builtin ctx.host, core:* action guards, and scoped vs unscoped HTTP pr
   assert.equal((await httpCall('POST', '/api/models/refresh', localHumanScoped, {})).status, 403)
   assert.equal((await httpCall('POST', '/api/nodes/issue', localHumanScoped, { nodeId: 'node-blocked' })).status, 403)
   assert.equal((await httpCall('POST', '/api/env/exec', localHumanScoped, { command: 'echo blocked' })).status, 403)
-  await kernel.plugins.disable('test:plan-guard-sim')
-
-  // Read routes remain permitted with both unscoped and scoped process tokens.
-  assert.equal((await httpCall('GET', '/api/plugins', unscopedProcessToken)).status, 200)
+  assert.equal(
+    (await httpCall('POST', `/api/conversations/${humanConv.id}/artifacts`, localHumanScoped, artifactPayload)).status,
+    403,
+  )
+  assert.equal(
+    (
+      await httpCall('POST', '/api/actions/core%3Aplugins/config_set', localHumanScoped, {
+        input: { id: 'ext:untrusted-shape', values: { label: 'blocked-action' } },
+      })
+    ).status,
+    403,
+  )
+  // Read routes remain permitted while Plan Mode is active.
+  assert.equal((await httpCall('GET', '/api/plugins', localHumanScoped)).status, 200)
   assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/manifest', localHumanScoped)).status, 200)
   assert.equal((await httpCall('GET', '/api/plugins/ext%3Auntrusted-shape/config', localHumanScoped)).status, 200)
+  await kernel.plugins.disable('test:plan-guard-sim')
 
-  // Human user token succeeds across plugin governance, ask cancel, and credentials.
+  // Unscoped read route & human user token continue working normally.
+  assert.equal((await httpCall('GET', '/api/plugins', unscopedProcessToken)).status, 200)
   assert.equal(
     (await httpCall('PUT', '/api/plugins/ext%3Auntrusted-shape/config', userToken, { values: { label: 'v3' } })).status,
     200,
   )
   assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/disable', userToken)).status, 200)
   assert.equal((await httpCall('POST', '/api/plugins/ext%3Auntrusted-shape/enable', userToken)).status, 200)
-  assert.equal((await httpCall('POST', '/api/asks/ask-guard-cancel/cancel', userToken)).status, 200)
-  await kernel.asks.cancelAsk('ask-guard-answer', 'cancelled')
 })
 
 // ---------------------------------------------------------------------------

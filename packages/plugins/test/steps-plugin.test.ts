@@ -259,7 +259,7 @@ test('contracts & pure helpers: normalizeStepItems, bounds, redaction, and prese
 
   assert.equal(isStepsConversationEligible(undefined), false)
   assert.equal(isStepsConversationEligible(makeConversationSummary({ id: 1 })), true)
-  assert.equal(isStepsConversationEligible(makeConversationSummary({ id: 2, ownedBy: 'helmx' })), false)
+  assert.equal(isStepsConversationEligible(makeConversationSummary({ id: 2, ownedBy: 'helmx' })), true)
   assert.equal(isStepsConversationEligible(makeConversationSummary({ id: 3, parentConversationId: 1 })), false)
 
   assert.deepEqual(normalizeStepItems([]), [])
@@ -348,7 +348,7 @@ test('registration & manifest: bilingual UI copy, English tool schemas, replay=s
     assert.equal(tool.promptSnippet, undefined, 'update_steps uses description + promptGuidelines without duplicating promptSnippet')
     assert.equal(HAN_RE.test(tool.description), false)
     assert.equal(HAN_RE.test(JSON.stringify(tool.promptGuidelines)), false)
-    assert.deepEqual(tool.scope, { topLevelOnly: true, ownedBy: 'human' })
+    assert.deepEqual(tool.scope, { topLevelOnly: true })
 
     const dockSlot = manifest.ui.find((u) => u.surface === 'plugin.slot')
     assert.equal(dockSlot?.spec['target'], COMPOSER_DOCK_SLOT)
@@ -453,7 +453,7 @@ test('update_steps tool, actions (get/clear/dismiss), redaction, and ineligible 
     assert.deepEqual(clearedView, createEmptyStepsSessionView())
     assert.equal(h.readSessionDoc(1), null)
 
-    // 6. Scope guards for subagent / automated conversations
+    // 6. Scope guards: subagent conversations remain excluded; top-level automated conversations are eligible.
     await assertRejectsCode(
       () => h.host.executeTool(STEPS_TOOL_UPDATE, { steps: [{ title: 'X', status: 'pending' }] }, { conversationId: 2 }),
       'conversation_scope_violation',
@@ -463,9 +463,16 @@ test('update_steps tool, actions (get/clear/dismiss), redaction, and ineligible 
       'steps_unsupported_conversation',
     )
     await assertRejectsCode(
-      () => h.host.invokeAction(STEPS_PLUGIN_ID, 'dismiss', { conversationId: 3 }),
+      () => h.host.invokeAction(STEPS_PLUGIN_ID, 'dismiss', { conversationId: 2 }),
       'steps_unsupported_conversation',
     )
+    await h.host.executeTool(
+      STEPS_TOOL_UPDATE,
+      { steps: [{ title: 'Top-level auto step', status: 'in_progress' }] },
+      { conversationId: 3 },
+    )
+    const dismissedAuto = (await h.host.invokeAction(STEPS_PLUGIN_ID, 'dismiss', { conversationId: 3 })) as StepsSessionView
+    assert.equal(dismissedAuto.dismissed, true)
   } finally {
     await h.close()
   }

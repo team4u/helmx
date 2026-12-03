@@ -68,8 +68,14 @@ export interface ConversationContextUsage {
   compacting?: boolean
 }
 
-/** Conversation ownership: human-owned (default; automation red-line) vs helmx-owned background/managed session. */
+/** Conversation ownership: UI foreground/background classification (`human` default vs `helmx` background/automated sessions) plus internal plugin GC sanity. */
 export type ConversationOwnership = 'human' | 'helmx'
+
+/** Read-only provenance of a forked conversation (orthogonal to delegation `parentConversationId`). */
+export interface ConversationForkSource {
+  conversationId: number
+  entryId?: number
+}
 
 /** Generic conversation summary used in conversation lists / SSE snapshots. */
 export interface ConversationSummary {
@@ -82,6 +88,8 @@ export interface ConversationSummary {
   parentConversationId?: number
   /** Parent-conversation tool call ID that derived this sub-conversation or most recently resumed it (lets the frontend link the sub-conversation immediately while the subagent runs). */
   parentToolCallId?: string
+  /** Read-only provenance when this conversation was forked from another conversation (orthogonal to `parentConversationId`). */
+  forkedFrom?: ConversationForkSource
   /** Conversation ownership (default 'human'; background/managed conversations created by plugins or the kernel are marked 'helmx'). */
   ownedBy?: ConversationOwnership
   /** Bound compute node ID (defaults to 'local'). */

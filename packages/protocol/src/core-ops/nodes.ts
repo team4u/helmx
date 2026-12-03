@@ -7,7 +7,6 @@ import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
   CORE_FORWARD_ID_SCHEMA,
-  CORE_HOST_GOVERNANCE_SCOPE,
   CORE_NODE_ID_SCHEMA,
   CORE_OBJECT_OUTPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
@@ -104,7 +103,6 @@ export const NODE_CORE_OPERATIONS = [
       bodyMode: 'required',
       responseHeaders: { 'cache-control': 'no-store' },
       redactResponse: false,
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'issue'],
@@ -132,14 +130,12 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'nodeId' },
       bodyMode: 'none',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'remove'],
       positional: [{ field: 'id', required: true, label: 'nodeId' }],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -188,7 +184,6 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'nodeId' },
       bodyMode: 'optional',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'upgrade'],
@@ -197,7 +192,6 @@ export const NODE_CORE_OPERATIONS = [
       sharedCommand: true,
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -219,14 +213,12 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'nodeId' },
       bodyMode: 'none',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'retry-upgrade'],
       positional: [{ field: 'id', required: true, label: 'nodeId' }],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -296,14 +288,12 @@ export const NODE_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'forwardId' },
       bodyMode: 'none',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['nodes', 'forward-stop'],
       positional: [{ field: 'id', required: true, label: 'forwardId' }],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },

@@ -9,7 +9,6 @@ import {
   type JsonSchema,
   type PluginDefinition,
 } from '@helmx/protocol'
-import { isTopLevelHumanConversation } from '../shared-helpers.js'
 
 export const STEPS_PLUGIN_ID = 'builtin:steps' as const
 export const STEPS_KV_NAMESPACE = 'steps' as const
@@ -26,7 +25,6 @@ export type StepsSettledOutcome = 'completed' | 'failed' | 'aborted'
 
 export const STEPS_ELIGIBLE_SCOPE = {
   topLevelOnly: true,
-  ownedBy: 'human',
 } as const satisfies ConversationScope
 
 export interface StepItem {
@@ -197,7 +195,7 @@ export const STEPS_SESSION_VIEW_SCHEMA: JsonSchema = {
 export function isStepsConversationEligible(
   conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined,
 ): boolean {
-  return isTopLevelHumanConversation(conv)
+  return conv !== undefined && conv.parentConversationId === undefined
 }
 
 export function isStepTerminalStatus(status: StepStatus): boolean {

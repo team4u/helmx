@@ -3,7 +3,12 @@
  * plus conversation status/summary projection helpers (`convStatusOf`, `summaryOf`).
  */
 
-import type { ConversationOwnership, ConversationStatus, ConversationSummary } from '@helmx/protocol'
+import type {
+  ConversationForkSource,
+  ConversationOwnership,
+  ConversationStatus,
+  ConversationSummary,
+} from '@helmx/protocol'
 import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { parseStoredStringArray } from './shared.js'
@@ -262,6 +267,7 @@ export interface ConversationSummaryInput {
   pendingAskSince?: number
   effectiveModelRef?: string
   runtimeModelOverride?: boolean
+  forkedFrom?: ConversationForkSource
 }
 
 export function summaryOf({
@@ -274,6 +280,7 @@ export function summaryOf({
   pendingAskSince,
   effectiveModelRef,
   runtimeModelOverride,
+  forkedFrom,
 }: ConversationSummaryInput): ConversationSummary {
   return {
     id: meta.id,
@@ -283,6 +290,14 @@ export function summaryOf({
     parentConversationId: meta.parentConversationId,
     ...(meta.parentToolCallId !== undefined && meta.parentToolCallId !== ''
       ? { parentToolCallId: meta.parentToolCallId }
+      : {}),
+    ...(forkedFrom !== undefined
+      ? {
+          forkedFrom: {
+            conversationId: forkedFrom.conversationId,
+            ...(forkedFrom.entryId !== undefined ? { entryId: forkedFrom.entryId } : {}),
+          },
+        }
       : {}),
     ownedBy: meta.ownedBy === 'helmx' ? 'helmx' : 'human',
     nodeId: meta.nodeId || 'local',

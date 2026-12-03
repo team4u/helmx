@@ -400,12 +400,13 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         return errorResponse(redactor, 404, 'not_found', 'route not found')
       }
 
-      const processPolicy =
-        route.spec.http.processAuth ?? (route.spec.http.method === 'GET' ? 'allow' : 'forbid')
+      const processPolicy = route.spec.http.processAuth ?? 'allow'
       await assertProcessRequestAuth(ctx, processPolicy, {
         pluginId: `core:${route.spec.domain}`,
         actionId: route.spec.id,
-        idempotent: route.spec.action !== false && route.spec.action.idempotent === true,
+        idempotent:
+          route.spec.http.method === 'GET' ||
+          (route.spec.action !== false && route.spec.action.idempotent === true),
       })
 
       const pathObj = matchSegments(route.segments, ctx.segments)
@@ -423,7 +424,7 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         }
       }
       if (route.spec.key === 'conversations.create' || route.spec.key === 'conversations.fork') {
-        bodyForSchema = resolveHttpCreateForkOwnership(bodyForSchema, ctx.authKind ?? 'user').rest
+        bodyForSchema = resolveHttpCreateForkOwnership(bodyForSchema).rest
       }
       if (route.spec.http.bodyMode !== 'none') {
         if (route.spec.http.pathParams) {

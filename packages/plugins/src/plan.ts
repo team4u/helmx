@@ -182,7 +182,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
 
       ctx.action<{ conversationId?: number }, PlanSessionView>({
         id: 'toggle',
-        description: 'Toggle planning mode for a top-level human conversation (--conversation-id or --current)',
+        description: 'Toggle planning mode for a top-level conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         inputSchema: {
@@ -199,7 +199,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
 
       ctx.action<{ conversationId?: number; mode: PlanMode }, PlanSessionView>({
         id: 'set_mode',
-        description: 'Set planning mode (normal or planning) for a top-level human conversation (--conversation-id or --current)',
+        description: 'Set planning mode (normal or planning) for a top-level conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         inputSchema: {
@@ -246,7 +246,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       >({
         id: 'update_draft',
         description:
-          'Update the plan draft title and markdown for a top-level human conversation (--conversation-id or --current)',
+          'Update the plan draft title and markdown for a top-level conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         inputSchema: {

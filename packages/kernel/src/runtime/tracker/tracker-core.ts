@@ -26,6 +26,7 @@
 
 import type {
   ConversationEntry,
+  ConversationForkSource,
   ConversationInput,
   ConversationLive,
   ConversationSummary,
@@ -71,6 +72,8 @@ export interface TrackerCoreOptions {
   readonly hasRuntimeModelOverride?: (conversationId: number) => boolean
   /** Derived symbolic tier reference lookup (attached to derived ConversationSummary frames). */
   readonly effectiveModelRefOf?: (conversationId: number) => string | undefined
+  /** Derived fork provenance lookup (attached to derived ConversationSummary frames). */
+  readonly forkSourceOf?: (conversationId: number) => ConversationForkSource | undefined
   /** Diagnostic channel sink (defaults to defaultDiagnosticSink). */
   readonly onDiagnostic?: KernelDiagnosticSink
 }
@@ -89,6 +92,8 @@ export class TrackerCore {
   readonly hasRuntimeModelOverride: ((conversationId: number) => boolean) | undefined
   /** Derived symbolic tier reference lookup (if omitted, treated as undefined). */
   readonly effectiveModelRefOf: ((conversationId: number) => string | undefined) | undefined
+  /** Derived fork provenance lookup (if omitted, treated as undefined). */
+  readonly forkSourceOf: ((conversationId: number) => ConversationForkSource | undefined) | undefined
   /** conversation -> per-conversation aggregate mirror (created on observe or first write; deleted wholesale on stopObserving). */
   readonly mirrors = new Map<number, ConversationMirror>()
   /** conversation -> latest visible timeline entry ID (`0` when none; excludes `pi.system` and rewound intervals). */
@@ -109,6 +114,7 @@ export class TrackerCore {
     this.modelsOf = options.models
     this.hasRuntimeModelOverride = options.hasRuntimeModelOverride
     this.effectiveModelRefOf = options.effectiveModelRefOf
+    this.forkSourceOf = options.forkSourceOf
     this.isClosedFn = options.isClosed
     this.diagnosticSink = options.onDiagnostic
   }

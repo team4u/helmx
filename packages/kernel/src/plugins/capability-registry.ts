@@ -16,8 +16,6 @@
  */
 import {
   HelmxError,
-  isBuiltinNamespace,
-  isCoreNamespace,
   matchesConversationScope,
   type ActionManifest,
   type ConversationScope,
@@ -96,13 +94,13 @@ export interface CapabilityExecutionOptions {
   isPluginRegistered: (pluginId: string) => boolean;
   /** Trusted invocation surface and host-stamped callerPluginId (defaults to fail-closed `{ surface: 'http' }`). */
   caller?: ActionCallerIdentity;
-  /** Optional host-level conversation action guard callback invoked for plugin-surface calls carrying conversationId. */
+  /** Optional host-level conversation action guard callback invoked for plugin-surface and scoped process calls carrying conversationId. */
   assertConversationActionGuard?: (input: {
     conversationId: number;
     pluginId: string;
     actionId: string;
     idempotent: boolean;
-    surface: 'plugin';
+    surface: 'run_action' | 'plugin';
   }) => void;
 }
 
@@ -200,59 +198,20 @@ export class CapabilityRegistry {
     }
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
     this.actions.assertInvocableBy(entry, caller);
-    if (caller.authKind === 'process') {
-      if (
-        entry.scope?.ownedBy === 'human' ||
-        (Array.isArray(entry.scope?.conversationIds) && entry.scope.conversationIds.length === 0) ||
-        (pluginId === 'core:asks' && actionId === 'answer') ||
-        (pluginId === 'core:plugins' && entry.idempotent !== true)
-      ) {
-        throw new HelmxError(
-          'forbidden',
-          `Action ${pluginId}.${actionId} is not allowed with process credentials`,
-          403,
-          { pluginId, actionId, authKind: 'process' },
-        );
-      }
-    }
-    if (caller.surface === 'plugin' && isCoreNamespace(pluginId) && entry.idempotent !== true) {
-      if (!(typeof caller.callerPluginId === 'string' && isBuiltinNamespace(caller.callerPluginId))) {
-        throw new HelmxError(
-          'forbidden',
-          `Plugin ${caller.callerPluginId ?? '<unknown>'} cannot invoke mutating core action ${pluginId}.${actionId} via ctx.host.invokeAction`,
-          403,
-          {
-            pluginId,
-            actionId,
-            surface: caller.surface,
-            ...(caller.callerPluginId !== undefined ? { callerPluginId: caller.callerPluginId } : {}),
-          },
-        );
-      }
-      if (context.conversationId === undefined) {
-        throw new HelmxError(
-          'forbidden',
-          `Builtin plugin ${caller.callerPluginId} must supply conversationId when invoking mutating core action ${pluginId}.${actionId}`,
-          403,
-          {
-            pluginId,
-            actionId,
-            surface: caller.surface,
-            callerPluginId: caller.callerPluginId,
-          },
-        );
-      }
-    }
     assertScopeAllows(pluginId, `Action ${pluginId}.${actionId}`, entry.scope, context.conversationId, options.getConversation);
     validatePluginInput(pluginId, actionId, entry.inputSchema, input);
     const idempotent = entry.idempotent === true;
-    if (caller.surface === 'plugin' && context.conversationId !== undefined && options.assertConversationActionGuard !== undefined) {
+    if (
+      (caller.surface === 'plugin' || caller.authKind === 'process') &&
+      context.conversationId !== undefined &&
+      options.assertConversationActionGuard !== undefined
+    ) {
       options.assertConversationActionGuard({
         conversationId: context.conversationId,
         pluginId,
         actionId,
         idempotent,
-        surface: 'plugin',
+        surface: caller.surface === 'plugin' ? 'plugin' : 'run_action',
       });
     }
     return { idempotent };
