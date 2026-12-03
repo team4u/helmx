@@ -5,18 +5,23 @@
  * outbound redaction until rotation / removal / disposal, and every mutation persists BEFORE committing memory,
  * redactions, or the caller's commit hooks (serialized, so concurrent mutations never clobber the snapshot).
  *
+ * * Final-commit guard: the host writability guard is re-checked through `updateBy`'s `beforeRename` right before the
+ * committing rename (after the temp write / fsync / close awaits), so a host that turns non-writable while the temp file
+ * is being written commits nothing — no disk change, no generation bump, no memory change, no hook, no redaction.
+ *
  * The service satisfies the kernel's `NodeCredentialPort` structurally; the structural fit itself is checked where
  * the composition root injects `createPlatform` into `KernelRuntime.open` (kernel / hub typecheck).
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { HelmxError } from '@helmx/protocol'
 import { JsonConfigFile } from '@helmx/env-io'
 import { cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
-import { NodeTokenService, type NodeTokenConfigPort } from '../src/index.js'
+import { NodeTokenService, type NodeTokenConfigPort, type PlatformWriteOptions } from '../src/index.js'
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
 
@@ -161,7 +166,10 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
   const dataDir = await makeTempDir('helmx-node-token-atomic-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
   const file = new JsonConfigFile(join(dataDir, 'config.json'))
-  const config: NodeTokenConfigPort = { get: () => file.get(), updateBy: (mutate) => file.updateBy(mutate) }
+  const config: NodeTokenConfigPort = {
+    get: () => file.get(),
+    updateBy: (mutate, options) => file.updateBy(mutate, options),
+  }
   const live = new Set<string>()
   const tokens = new NodeTokenService(config, {
     addRedaction: (secret) => {
@@ -203,13 +211,13 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
   const firstWriteEntered = deferred<void>()
   const releaseFirstWrite = deferred<void>()
   let writes = 0
-  config.updateBy = async (mutate) => {
+  config.updateBy = async (mutate, options) => {
     writes += 1
     if (writes === 1) {
       firstWriteEntered.resolve()
       await releaseFirstWrite.promise
     }
-    return origUpdate(mutate)
+    return origUpdate(mutate, options)
   }
   const pA = tokens.issueToken('conc-a', () => undefined)
   await firstWriteEntered.promise
@@ -306,4 +314,67 @@ test('in-lock node-level mutation: a table corrupted by another writer after loa
   assert.equal(tokens.digestOf('seed-node'), sha256(issued.token), 'the local mirror keeps the last committed digest')
   assert.equal(live.size, 2, 'redactions are untouched')
   assert.deepEqual(await nodesOf(dataDir), { 'seed-node': '', other: 42 }, 'the corrupt file is left as found (never reset)')
+})
+
+test('final-commit guard: a host that turns non-writable while the temp file is written is vetoed at the rename itself (nothing committed, no hook, no redaction, no residue)', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-node-token-rename-window-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Seed through a permissive instance so the guarded instance also has a registered node to remove.
+  const seeded = await harness(dataDir).tokens.issueToken('seeded-node', (x) => x)
+  let hostClosed = false
+  const lateGuard: PlatformWriteOptions = {
+    assertWritable: () => {
+      if (hostClosed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+    },
+  }
+  const live = new Set<string>()
+  const tokens = new NodeTokenService(
+    new JsonConfigFile(join(dataDir, 'config.json')),
+    {
+      addRedaction: (secret) => {
+        live.add(secret)
+        return () => {
+          live.delete(secret)
+        }
+      },
+    },
+    lateGuard,
+  )
+  await tokens.load()
+  // The window a mutate-tail or lock-turn check would miss: the host is writable through the lock, the mutate
+  // callback and the temp write, and turns non-writable as the temp handle closes (the last await before the
+  // rename). Only the beforeRename checkpoint can observe it, and it must veto the commit.
+  const realOpen = fsp.open.bind(fsp)
+  const openStub = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+    const handle = await realOpen(...args)
+    const realClose = handle.close.bind(handle)
+    handle.close = async () => {
+      await realClose()
+      hostClosed = true
+    }
+    return handle
+  })
+  try {
+    const before = await snapshotFiles(dataDir)
+    await assert.rejects(() => tokens.issueToken('late-node', () => new Error('commit hook must not run')), isHelmx('runtime_closed', 503))
+    assert.equal(hostClosed, true, 'the write reached its last pre-rename await')
+    assert.deepEqual(await snapshotFiles(dataDir), before, 'a vetoed issue leaves config.json byte-identical with no temp or lock residue')
+    assert.equal(tokens.has('late-node'), false, 'a vetoed issue registers nothing in memory')
+    assert.equal(live.size, 0, 'a vetoed issue registers no plaintext redaction')
+    assert.deepEqual(await nodesOf(dataDir), { 'seeded-node': sha256(seeded.token) })
+
+    hostClosed = false
+    await assert.rejects(
+      () =>
+        tokens.removeToken('seeded-node', {
+          beforeRelease: () => new Error('beforeRelease must not run'),
+          afterRelease: () => new Error('afterRelease must not run'),
+        }),
+      isHelmx('runtime_closed', 503),
+    )
+    assert.deepEqual(await snapshotFiles(dataDir), before, 'a vetoed removal leaves config.json byte-identical with no temp or lock residue')
+    assert.equal(tokens.digestOf('seeded-node'), sha256(seeded.token), 'a vetoed removal keeps the registered digest')
+  } finally {
+    openStub.mock.restore()
+  }
 })

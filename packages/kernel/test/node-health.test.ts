@@ -619,7 +619,7 @@ test('NodeManager: a failed config.json.nodes write rolls back nothing because i
   // env-io's JsonConfigFile); individual writes are failed from the test to prove persist-before-commit ordering.
   const configPort: NodeTokenConfigPort = {
     get: () => configFile.get(),
-    updateBy: (mutate) => configFile.updateBy(mutate),
+    updateBy: (mutate, options) => configFile.updateBy(mutate, options),
   }
   const stash = new SecretStash()
   const nodeCredentials = new NodeTokenService(configPort, { addRedaction: (secret) => stash.addRedaction(secret) })
@@ -658,13 +658,13 @@ test('NodeManager: a failed config.json.nodes write rolls back nothing because i
 
   const origUpdate = configPort.updateBy
   let failNextUpdate: Error | undefined
-  configPort.updateBy = async (mutate) => {
+  configPort.updateBy = async (mutate, options) => {
     if (failNextUpdate !== undefined) {
       const err = failNextUpdate
       failNextUpdate = undefined
       throw err
     }
-    return origUpdate(mutate)
+    return origUpdate(mutate, options)
   }
 
   try {
@@ -722,13 +722,13 @@ test('NodeManager: a failed config.json.nodes write rolls back nothing because i
     const firstWriteEntered = deferred<void>()
     const releaseFirstWrite = deferred<void>()
     let writeCount = 0
-    configPort.updateBy = async (mutate) => {
+    configPort.updateBy = async (mutate, options) => {
       writeCount += 1
       if (writeCount === 1) {
         firstWriteEntered.resolve()
         await releaseFirstWrite.promise
       }
-      return origUpdate(mutate)
+      return origUpdate(mutate, options)
     }
 
     const pA = nodes.issueNodeToken('conc-a')

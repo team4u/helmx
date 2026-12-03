@@ -9,6 +9,9 @@
  * committing memory, swapping redactions, or running the caller's commit hooks, so a failed write leaves
  * memory, listeners, redactions and active connections untouched — and a concurrent writer (another instance,
  * the CLI, an external edit) never has its `nodes` entries or root keys overwritten by a stale local snapshot.
+ * The host writability guard is consulted at entry, on the queue turn, when the locked write starts and — as the
+ * final-commit check — through `beforeRename` right before the rename flips the temp file into place (after every
+ * write await, before every retry): a veto there commits nothing (no generation bump, no hook, no memory change).
  * The in-memory index is a boot-time mirror of the table plus this instance's own committed changes; it is
  * deliberately not synchronized live across instances (one Hub owns a data directory).
  *
@@ -24,11 +27,15 @@ import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
  * Minimal `config.json` access the node token table needs: `get()` for the boot-time load and `updateBy` for an
  * in-lock read-modify-write. `@helmx/env-io` `JsonConfigFile` bound to `<dataDir>/config.json` satisfies it:
  * the mutate callback runs synchronously against the freshest on-disk state under the file lock, and a callback
- * that throws (corrupt table, unknown node) rejects without writing or advancing the generation.
+ * that throws (corrupt table, unknown node) rejects without writing or advancing the generation. `beforeRename`
+ * is mandatory here: it is the final-commit guard the service relies on (synchronous, right before the rename).
  */
 export interface NodeTokenConfigPort {
   get(): Promise<Record<string, unknown>>
-  updateBy(mutate: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Record<string, unknown>>
+  updateBy(
+    mutate: (current: Record<string, unknown>) => Record<string, unknown>,
+    options: { beforeRename: () => void },
+  ): Promise<Record<string, unknown>>
 }
 
 export interface NodeTokenServiceOptions {
@@ -88,20 +95,22 @@ export class NodeTokenService {
   }
 
   /**
-   * Apply one node-level change to the latest on-disk table inside the config file lock. The live guard is
-   * consulted when the mutation starts (`run`) and again on the lock turn, synchronously right before the atomic
-   * write, so a host that turned closed/fatal while the mutation waited for the file lock never lands it.
-   * Only `nodes[nodeId]` is touched: every other node digest and every other config root key are preserved as
-   * read under the lock, never recomputed from the local mirror.
+   * Apply one node-level change to the latest on-disk table inside the config file lock. `WriteGuard.run` checks
+   * the live guard as the locked write starts; the authoritative final-commit check is `beforeRename`, invoked
+   * by the env-io mechanism synchronously right before the rename (after the temp write / fsync / chmod / close
+   * awaits and before every transient-lock retry), so a host that turned closed/fatal at any point while the
+   * mutation waited for the lock or for the temp write never lands it. Only `nodes[nodeId]` is touched: every
+   * other node digest and every other config root key are preserved as read under the lock, never recomputed
+   * from the local mirror.
    */
   private mutateNodeEntry(
     apply: (nodes: Record<string, string> | undefined) => Record<string, string>,
   ): Promise<void> {
     return this.guard.run(async () => {
-      await this.config.updateBy((current) => {
-        this.guard.check()
-        return { ...current, nodes: apply(readNodesTable(current)) }
-      })
+      await this.config.updateBy(
+        (current) => ({ ...current, nodes: apply(readNodesTable(current)) }),
+        { beforeRename: () => this.guard.check() },
+      )
     })
   }
 
