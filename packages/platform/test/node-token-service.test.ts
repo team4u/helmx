@@ -5,9 +5,11 @@
  * outbound redaction until rotation / removal / disposal, and every mutation persists BEFORE committing memory,
  * redactions, or the caller's commit hooks (serialized, so concurrent mutations never clobber the snapshot).
  *
- * * Final-commit guard: the host writability guard is re-checked through `updateBy`'s `beforeRename` right before the
- * committing rename (after the temp write / fsync / close awaits), so a host that turns non-writable while the temp file
- * is being written commits nothing — no disk change, no generation bump, no memory change, no hook, no redaction.
+ * * Final-commit guard: the host writability guard is re-checked through `updateBy`'s `beforeRename` right before every
+ * committing rename attempt (after the temp write / fsync / close awaits, and again on each transient-lock retry), so a
+ * host that turns non-writable while the temp file is being written or during a rename backoff commits nothing — zero
+ * rename attempts past the veto, no disk change, no generation bump, no invalidation listener, no memory change, no hook,
+ * no redaction.
  *
  * The service satisfies the kernel's `NodeCredentialPort` structurally; the structural fit itself is checked where
  * the composition root injects `createPlatform` into `KernelRuntime.open` (kernel / hub typecheck).
@@ -18,7 +20,7 @@ import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { HelmxError } from '@helmx/protocol'
-import { JsonConfigFile } from '@helmx/env-io'
+import { getJsonConfigGeneration, JsonConfigFile, onJsonConfigInvalidated } from '@helmx/env-io'
 import { cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
 import { NodeTokenService, type NodeTokenConfigPort, type PlatformWriteOptions } from '../src/index.js'
@@ -316,7 +318,48 @@ test('in-lock node-level mutation: a table corrupted by another writer after loa
   assert.deepEqual(await nodesOf(dataDir), { 'seed-node': '', other: 42 }, 'the corrupt file is left as found (never reset)')
 })
 
-test('final-commit guard: a host that turns non-writable while the temp file is written is vetoed at the rename itself (nothing committed, no hook, no redaction, no residue)', { timeout: 60_000 }, async (t) => {
+/** The atomic-write temp (`.<uuid>.tmp` sibling of the target), as opposed to the cross-process lock file's own temp. */
+function isAtomicWriteTemp(path: string): boolean {
+  return /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(path)
+}
+
+function errnoError(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`simulated system error (${code})`), { code, errno: -4048, syscall: 'rename' })
+}
+
+/** Guard that stays permissive until the test flips `closed`; every consultation after that rejects with 503. */
+function guardUntilHostCloses(): { options: PlatformWriteOptions; close(): void; checks(): number } {
+  let closed = false
+  let checks = 0
+  return {
+    options: {
+      assertWritable: () => {
+        checks += 1
+        if (closed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      },
+    },
+    close: () => {
+      closed = true
+    },
+    checks: () => checks,
+  }
+}
+
+/** Process-wide facts the veto must leave untouched: write generation of the canonical config path + invalidation listener. */
+async function observeConfigFacts(file: JsonConfigFile): Promise<{ generation(): number; listenerCalls(): number; release(): void }> {
+  const canonical = await file.getCanonicalPath()
+  let listenerCalls = 0
+  const release = onJsonConfigInvalidated((path) => {
+    if (path === canonical) listenerCalls += 1
+  })
+  return {
+    generation: () => getJsonConfigGeneration(canonical ?? ''),
+    listenerCalls: () => listenerCalls,
+    release,
+  }
+}
+
+test('rename window: a host that turns non-writable as the temp file closes is vetoed before any rename attempt; bytes, generation, listeners, memory, redactions and hooks stay untouched', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-rename-window-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
   // Seed through a permissive instance so the guarded instance also has a registered node to remove.
@@ -327,9 +370,10 @@ test('final-commit guard: a host that turns non-writable while the temp file is 
       if (hostClosed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
     },
   }
+  const file = new JsonConfigFile(join(dataDir, 'config.json'))
   const live = new Set<string>()
   const tokens = new NodeTokenService(
-    new JsonConfigFile(join(dataDir, 'config.json')),
+    file,
     {
       addRedaction: (secret) => {
         live.add(secret)
@@ -341,24 +385,40 @@ test('final-commit guard: a host that turns non-writable while the temp file is 
     lateGuard,
   )
   await tokens.load()
+  const facts = await observeConfigFacts(file)
+  t.after(() => facts.release(), { timeout: 60_000 })
+  const generationBefore = facts.generation()
   // The window a mutate-tail or lock-turn check would miss: the host is writable through the lock, the mutate
-  // callback and the temp write, and turns non-writable as the temp handle closes (the last await before the
-  // rename). Only the beforeRename checkpoint can observe it, and it must veto the commit.
+  // callback and the temp write, and turns non-writable as the config temp handle closes (the last await before
+  // the rename). Only the beforeRename checkpoint can observe it, and it must veto before the rename is attempted.
+  // (The cross-process lock file is also created through `fsp.open` on its own temp; it closes before the mutate
+  // callback runs, so only the atomic-write temp `.<uuid>.tmp` may flip the host here.)
   const realOpen = fsp.open.bind(fsp)
   const openStub = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
     const handle = await realOpen(...args)
-    const realClose = handle.close.bind(handle)
-    handle.close = async () => {
-      await realClose()
-      hostClosed = true
+    if (isAtomicWriteTemp(String(args[0]))) {
+      const realClose = handle.close.bind(handle)
+      handle.close = async () => {
+        await realClose()
+        hostClosed = true
+      }
     }
     return handle
+  })
+  const realRename = fsp.rename.bind(fsp)
+  let configRenameAttempts = 0
+  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    if (String(args[1]).endsWith(join(dataDir, 'config.json'))) configRenameAttempts += 1
+    return realRename(...args)
   })
   try {
     const before = await snapshotFiles(dataDir)
     await assert.rejects(() => tokens.issueToken('late-node', () => new Error('commit hook must not run')), isHelmx('runtime_closed', 503))
     assert.equal(hostClosed, true, 'the write reached its last pre-rename await')
-    assert.deepEqual(await snapshotFiles(dataDir), before, 'a vetoed issue leaves config.json byte-identical with no temp or lock residue')
+    assert.equal(configRenameAttempts, 0, 'the veto happened before any rename attempt: the temp file never became the target')
+    assert.deepEqual(await snapshotFiles(dataDir), before, 'config.json is byte-identical with no temp or lock residue')
+    assert.equal(facts.generation(), generationBefore, 'a vetoed write does not advance the config write generation')
+    assert.equal(facts.listenerCalls(), 0, 'a vetoed write notifies no invalidation listener')
     assert.equal(tokens.has('late-node'), false, 'a vetoed issue registers nothing in memory')
     assert.equal(live.size, 0, 'a vetoed issue registers no plaintext redaction')
     assert.deepEqual(await nodesOf(dataDir), { 'seeded-node': sha256(seeded.token) })
@@ -372,9 +432,62 @@ test('final-commit guard: a host that turns non-writable while the temp file is 
         }),
       isHelmx('runtime_closed', 503),
     )
-    assert.deepEqual(await snapshotFiles(dataDir), before, 'a vetoed removal leaves config.json byte-identical with no temp or lock residue')
+    assert.equal(configRenameAttempts, 0, 'the removal was vetoed before any rename attempt too')
+    assert.deepEqual(await snapshotFiles(dataDir), before, 'a vetoed removal leaves config.json byte-identical with no residue')
+    assert.equal(facts.generation(), generationBefore)
+    assert.equal(facts.listenerCalls(), 0)
     assert.equal(tokens.digestOf('seeded-node'), sha256(seeded.token), 'a vetoed removal keeps the registered digest')
   } finally {
+    renameStub.mock.restore()
     openStub.mock.restore()
+  }
+})
+
+test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-node-token-rename-retry-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const seeded = await harness(dataDir).tokens.issueToken('seeded-node', (x) => x)
+  const guard = guardUntilHostCloses()
+  const file = new JsonConfigFile(join(dataDir, 'config.json'))
+  const live = new Set<string>()
+  const tokens = new NodeTokenService(
+    file,
+    {
+      addRedaction: (secret) => {
+        live.add(secret)
+        return () => {
+          live.delete(secret)
+        }
+      },
+    },
+    guard.options,
+  )
+  await tokens.load()
+  const facts = await observeConfigFacts(file)
+  t.after(() => facts.release(), { timeout: 60_000 })
+  const generationBefore = facts.generation()
+  const realRename = fsp.rename.bind(fsp)
+  let configRenameAttempts = 0
+  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    if (String(args[1]).endsWith(join(dataDir, 'config.json'))) {
+      configRenameAttempts += 1
+      // First attempt: transient target lock (Windows handle contention) — the host closes during the backoff.
+      guard.close()
+      throw errnoError('EPERM')
+    }
+    return realRename(...args)
+  })
+  try {
+    const before = await snapshotFiles(dataDir)
+    await assert.rejects(() => tokens.issueToken('retry-node', () => new Error('commit hook must not run')), isHelmx('runtime_closed', 503))
+    assert.equal(configRenameAttempts, 1, 'the retried attempt was vetoed by beforeRename before reaching fsp.rename')
+    assert.deepEqual(await snapshotFiles(dataDir), before, 'the original file survives the veto and no temp or lock file is left behind')
+    assert.equal(facts.generation(), generationBefore, 'a vetoed retry does not advance the config write generation')
+    assert.equal(facts.listenerCalls(), 0)
+    assert.equal(tokens.has('retry-node'), false, 'a vetoed retry registers nothing in memory')
+    assert.equal(live.size, 0, 'a vetoed retry registers no plaintext redaction')
+    assert.deepEqual(await nodesOf(dataDir), { 'seeded-node': sha256(seeded.token) })
+  } finally {
+    renameStub.mock.restore()
   }
 })
