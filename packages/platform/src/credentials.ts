@@ -280,6 +280,9 @@ export class CredentialService {
   }
 
   private async persist(store: CredentialStore): Promise<void> {
+    // Final guard right before the atomic write: the host may have turned closed/fatal while the
+    // read-modify-write was awaiting the store read inside the lock.
+    this.options.assertWritable?.()
     // Always 0600: hard permission invariant for secret files.
     await atomicWriteJson(this.path, store, { mode: 0o600 })
   }

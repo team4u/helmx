@@ -115,7 +115,9 @@ export class ProviderService {
       ids.add(p.id)
     }
     await this.enqueue(async () => {
-      // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
+      // Entry re-check: the host may have turned closed/fatal while this write waited its turn.
+      this.options.assertWritable?.()
+      // Final re-check immediately before the atomic write.
       this.options.assertWritable?.()
       await atomicWriteJson(this.path, { providers: validated })
     })
@@ -134,6 +136,8 @@ export class ProviderService {
       if (next.length === current.length) {
         throw new Error(`provider not found: ${id}`)
       }
+      // Final re-check after the read, immediately before the atomic write.
+      this.options.assertWritable?.()
       await atomicWriteJson(this.path, { providers: next })
     })
   }

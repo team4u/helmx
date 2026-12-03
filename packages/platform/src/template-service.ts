@@ -129,6 +129,8 @@ export class TemplateService {
         }
         next = [...current, template]
       }
+      // Final re-check after the read/compute, immediately before the atomic write.
+      this.options?.assertWritable?.()
       await atomicWriteJson(this.path, { templates: next })
       return template
     })
@@ -155,6 +157,8 @@ export class TemplateService {
         throw new HelmxError('not_found', `template not found: ${id}`, 404, { templateId: id })
       }
       const next = current.filter((item) => item.id !== id)
+      // Final re-check after the read/compute, immediately before the atomic write.
+      this.options?.assertWritable?.()
       await atomicWriteJson(this.path, { templates: next })
       return existing
     })

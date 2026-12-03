@@ -7,10 +7,11 @@
  * Long-term MEMORY.md is autonomously managed by the builtin:memory plugin and does not belong here.
  */
 import { readdir, rm, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { DEFAULT_PROFILE_ID, HelmxError, assertProfileId, isJsonObject, validateProfileInput } from '@helmx/protocol'
 import type { Profile, ProfileChangedEvent, ProfileStarterPrompt } from '@helmx/protocol'
-import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, withFileLock } from '@helmx/env-io'
+import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, renameAtomically, withFileLock } from '@helmx/env-io'
 import type { PlatformWriteOptions } from './providers.js'
 
 export type { Profile }
@@ -87,26 +88,46 @@ export class ProfileService {
 
   /**
    * Bootstrap the default assistant profile on first startup (returns existing profile unchanged without
-   * overwriting user edits). The existence check and both writes run under the `profile.json` write lock so
-   * concurrent bootstrap attempts never race into duplicate writes; the host writability guard is evaluated
-   * before the lock and again inside it, right before the first byte lands.
+   * overwriting user edits). Runs under the `profile.json` write lock so concurrent bootstrap attempts never
+   * race into duplicate writes. Both files are fully staged (fsynced temp files) before any target is
+   * committed, and the host guard is consulted at the final decision point and again between the two
+   * commits: a host that turns closed/fatal in that window aborts the commit and rolls the first target
+   * back, so the directory always equals its pre-call snapshot on rejection (never a half-written Profile).
    */
   async ensureDefault(): Promise<Profile> {
     this.options?.assertWritable?.()
     const dir = profileDir(this.dataDir, DEFAULT_PROFILE_ID)
     const filePath = join(dir, 'profile.json')
+    const systemPath = join(dir, 'SYSTEM.md')
     return withFileLock(filePath, async () => {
       const existing = await this.get(DEFAULT_PROFILE_ID)
       if (existing !== undefined) return existing
-      this.options?.assertWritable?.()
       const profile: Profile = {
         id: DEFAULT_PROFILE_ID,
         name: DEFAULT_PROFILE_NAME,
         tags: [DEFAULT_PROFILE_ID],
         managedByPlugin: 'core:profiles',
       }
-      await atomicWriteJson(filePath, profile)
-      await atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT)
+      // Final decision point: once past this guard the commit runs to completion or rolls back entirely.
+      this.options?.assertWritable?.()
+      const stagedProfile = join(dir, `.profile.json.stage-${randomUUID()}`)
+      const stagedSystem = join(dir, `.SYSTEM.md.stage-${randomUUID()}`)
+      try {
+        await atomicWriteJson(stagedProfile, profile)
+        await atomicWriteFile(stagedSystem, SYSTEM_DEFAULT)
+        await renameAtomically(stagedProfile, filePath)
+        try {
+          // Second-file window: a host that turned closed/fatal here must not keep a half-written Profile.
+          this.options?.assertWritable?.()
+          await renameAtomically(stagedSystem, systemPath)
+        } catch (error) {
+          await rm(filePath, { force: true })
+          throw error
+        }
+      } finally {
+        await rm(stagedProfile, { force: true }).catch(() => {})
+        await rm(stagedSystem, { force: true }).catch(() => {})
+      }
       this.cache.delete(profile.id)
       return profile
     })
@@ -175,6 +196,8 @@ export class ProfileService {
     if (rawSystem !== undefined) {
       await this.updateSystem(profile.id, rawSystem)
     } else if (existing === undefined) {
+      // Final re-check immediately before the second file of a new Profile lands.
+      this.options?.assertWritable?.()
       await atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT)
     }
     // Emit only after all writes succeed: validateProfileInput already strips `system` (detail endpoints attach it on demand).

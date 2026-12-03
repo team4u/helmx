@@ -237,6 +237,37 @@ describe('platform ports', { timeout: 60_000 }, () => {
     }
   })
 
+  it('closed race on instance queues (providers/templates): writes that passed the pre-check reject on their queue turn once close() flipped the state, and nothing lands', { timeout: 60_000 }, async () => {
+    const root = await makeTempDir('helmx-platform-close-race-queue-')
+    const dataDir = join(root, 'data')
+    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: root, autoResume: false })
+    try {
+      // Pre-checks pass synchronously while open; both callbacks run on their queue turn afterwards.
+      const pending = [
+        kernel.providers.save([GATEWAY]).then(
+          () => new Error('providers.save landed after close'),
+          (error: unknown) => error,
+        ),
+        kernel.templates.save('late', { label: 'Late', prompt: 'p' }).then(
+          () => new Error('templates.save landed after close'),
+          (error: unknown) => error,
+        ),
+      ]
+      // close() flips the kernel to closed synchronously, before the queued callbacks get their turn.
+      await kernel.close()
+      const before = await snapshotFiles(dataDir)
+      for (const outcome of pending) {
+        assert.ok(isHelmx('runtime_closed', 503)(await outcome), 'the queue-turn re-check must reject the queued write')
+      }
+      assert.deepEqual(await snapshotFiles(dataDir), before, 'queued writes must not land after close()')
+      assert.equal(existsSync(join(dataDir, 'providers.json')), false)
+      assert.equal(existsSync(join(dataDir, 'templates.json')), false)
+    } finally {
+      await kernel.close()
+      await cleanupDir(root)
+    }
+  })
+
   it('the bound host guard is consulted exactly once by every default store write entry before anything lands on disk', { timeout: 60_000 }, async () => {
     const root = await makeTempDir('helmx-platform-bootstrap-')
     const dataDir = join(root, 'data')

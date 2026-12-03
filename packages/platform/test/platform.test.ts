@@ -4,7 +4,8 @@
  * change events flow through the host publish port, and the host writability guard gates writes.
  */
 import assert from 'node:assert/strict'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type ProviderConfig, type TemplatesChangedEvent } from '@helmx/protocol'
@@ -165,8 +166,9 @@ test('ensureDefault: concurrent bootstrap under the real profile.json lock write
   const [a, b] = await Promise.all([first, second])
   assert.deepEqual(a, b)
   assert.equal(a.id, 'assistant')
-  // Exactly one in-lock guard call happened: only the writing attempt re-checks the guard right before writing.
-  assert.equal(guardCalls, 3, 'exactly one attempt reaches the in-lock guard check that precedes the write')
+  // Only the writing attempt reaches the in-lock guards (final decision point + second-file window): 2 more
+  // calls in total; the attempt that found the existing profile consulted nothing further and wrote nothing.
+  assert.equal(guardCalls, 4, 'exactly one attempt performs the two in-lock guard checks that bracket the commit')
   assert.equal((await readFile(join(dataDir, 'profiles', 'assistant', 'SYSTEM.md'), 'utf8')), SYSTEM_DEFAULT)
   assert.ok((await stat(lockPath)).isFile())
 })
@@ -255,6 +257,129 @@ test('queued-write race on file locks (provider keys, plugin secrets, default Pr
     assert.ok(isRuntimeClosed(await outcome), `write #${index}: the under-lock re-check must reject the queued write`)
   }
   assert.deepEqual(await snapshotFiles(dataDir), before, 'no write queued before the host locked may land on disk')
+})
+
+/**
+ * Final-write guard: every persist path consults the live guard again after its awaits (queue turn, lock
+ * acquisition, store read) and immediately before the atomic write/removal. A guard that starts rejecting on
+ * its Nth call pins the exact guard sequence of each entry and proves the final check is the one that stops
+ * the write with nothing on disk changed.
+ */
+function guardRejectingOnCall(rejectAt: number): { options: PlatformWriteOptions; calls: () => number } {
+  let calls = 0
+  return {
+    calls: () => calls,
+    options: {
+      assertWritable: () => {
+        calls += 1
+        if (calls >= rejectAt) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      },
+    },
+  }
+}
+
+async function expectFinalGuardRejection(
+  dataDir: string,
+  label: string,
+  rejectAt: number,
+  op: (options: PlatformWriteOptions) => Promise<unknown>,
+): Promise<void> {
+  const guard = guardRejectingOnCall(rejectAt)
+  const before = await snapshotFiles(dataDir)
+  const outcome = op(guard.options).then(
+    () => new Error(`${label}: write landed`),
+    (error: unknown) => error,
+  )
+  assert.ok(isRuntimeClosed(await outcome), `${label}: expected 503 runtime_closed from guard call #${rejectAt}`)
+  assert.equal(guard.calls(), rejectAt, `${label}: the rejection must come from the final guard (call #${rejectAt}) with no further consultation`)
+  assert.deepEqual(await snapshotFiles(dataDir), before, `${label}: a write stopped by the final guard must leave the directory byte-identical`)
+}
+
+test('final-write guard: every persist path re-checks the live guard after its awaits and right before the atomic write/removal', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-final-guard-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+  // Seed through permissive stores so delete paths reach their final guard instead of failing on a missing record.
+  await new ProviderService(dataDir).save([gateway])
+  await new CredentialService(dataDir).set('gw', 'sk-gw')
+  await new TemplateService(dataDir).save('t1', { label: 'T1', prompt: 'p' })
+  await new ProfileService(dataDir).save({ id: 'seeded', name: 'Seeded' })
+
+  // Guard sequence per entry: pre-check -> (queue/lock entry) -> [reads/awaits] -> final check.
+  await expectFinalGuardRejection(dataDir, 'providers.save', 3, (o) => new ProviderService(dataDir, o).save([{ ...gateway, label: 'late' }]))
+  await expectFinalGuardRejection(dataDir, 'providers.delete', 3, (o) => new ProviderService(dataDir, o).delete('gw'))
+  await expectFinalGuardRejection(dataDir, 'providerKeys.set', 3, (o) => new CredentialService(dataDir, o).set('late', 'sk-late'))
+  await expectFinalGuardRejection(dataDir, 'providerKeys.delete', 3, (o) => new CredentialService(dataDir, o).delete('gw'))
+  await expectFinalGuardRejection(dataDir, 'pluginSecrets.setPluginSecret', 3, (o) => new CredentialService(dataDir, o).setPluginSecret('test:plugin', 'k', 'v'))
+  await expectFinalGuardRejection(dataDir, 'templates.save', 3, (o) => new TemplateService(dataDir, undefined, o).save('late', { label: 'L', prompt: 'p' }))
+  await expectFinalGuardRejection(dataDir, 'templates.delete', 3, (o) => new TemplateService(dataDir, undefined, o).delete('t1'))
+  await expectFinalGuardRejection(dataDir, 'profiles.save', 2, (o) => new ProfileService(dataDir, undefined, o).save({ id: 'late', name: 'Late' }))
+  await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 2, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
+  await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
+  // The seeded state is intact: no entry reached its write.
+  assert.deepEqual(await new ProviderService(dataDir).list(), [gateway])
+  assert.deepEqual(await new CredentialService(dataDir).listAll(), { gw: 'sk-gw' })
+  assert.deepEqual(await new TemplateService(dataDir).list(), [(await new TemplateService(dataDir).list())[0]])
+  assert.ok(await new ProfileService(dataDir).get('seeded'))
+  assert.equal(await new ProfileService(dataDir).get('late'), undefined)
+})
+
+test('queued-write race on the SYSTEM.md lock (profiles.updateSystem): locking the host while the write waits for the lock rejects under the lock and writes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-system-lock-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  await new ProfileService(dataDir).save({ id: 'writer', name: 'Writer' })
+  const systemPath = join(dataDir, 'profiles', 'writer', 'SYSTEM.md')
+  const lockHeld = deferred<void>()
+  const release = deferred<void>()
+  const holding = withFileLock(systemPath, async () => {
+    lockHeld.resolve()
+    await release.promise
+  })
+  await lockHeld.promise
+  const guard = flipGuard()
+  const pending = new ProfileService(dataDir, undefined, guard.options).updateSystem('writer', 'late system')
+  // The pre-check passed while writable; the write is now waiting for the lock. Lock the host, then release.
+  guard.lock()
+  const outcome = pending.then(
+    () => new Error('updateSystem landed after the host locked'),
+    (error: unknown) => error,
+  )
+  const before = await snapshotFiles(dataDir)
+  release.resolve()
+  await holding
+  assert.ok(isRuntimeClosed(await outcome), 'the under-lock re-check must reject the queued write')
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'a write queued before the host locked must not land on disk')
+})
+
+test('ensureDefault second-file window: a host that turns closed between the two commits aborts and rolls back to the pre-call snapshot', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-window-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> final decision point (2) -> second-file window (3).
+  const guard = guardRejectingOnCall(3)
+  const profiles = new ProfileService(dataDir, undefined, guard.options)
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'precondition: nothing exists before the bootstrap')
+  await assert.rejects(() => profiles.ensureDefault(), isRuntimeClosed)
+  assert.equal(guard.calls(), 3, 'the rejection must come from the second-file window guard')
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'the committed profile.json must be rolled back and no staged temp may remain')
+  assert.equal(await profiles.get('assistant'), undefined)
+  // The next attempt (writable again) bootstraps cleanly: the rollback left no residue behind.
+  const fresh = new ProfileService(dataDir)
+  assert.equal((await fresh.ensureDefault()).id, 'assistant')
+  assert.equal(await fresh.getSystem('assistant'), SYSTEM_DEFAULT)
+})
+
+test('ensureDefault commit failure after the first rename rolls back profile.json so the directory equals its pre-call snapshot', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-commit-fail-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Make the SYSTEM.md commit fail deterministically: a directory sits where the file must be renamed to.
+  const systemDir = join(dataDir, 'profiles', 'assistant', 'SYSTEM.md')
+  await mkdir(systemDir, { recursive: true })
+  const before = await snapshotFiles(dataDir)
+  const profiles = new ProfileService(dataDir)
+  await assert.rejects(() => profiles.ensureDefault())
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'the first commit (profile.json) must be rolled back when the second commit fails')
+  assert.equal(existsSync(join(dataDir, 'profiles', 'assistant', 'profile.json')), false)
+  assert.deepEqual((await readdir(join(dataDir, 'profiles', 'assistant'))).sort(), ['SYSTEM.md'], 'no staged temp file may remain')
 })
 
 test('guarded Profile and Template operations keep their honest failure modes behind the ports', { timeout: 60_000 }, async (t) => {
