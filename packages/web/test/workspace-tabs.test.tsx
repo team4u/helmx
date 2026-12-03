@@ -1042,6 +1042,73 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
+  test('DOM interactions: Close All from [c/1, agent:coder (active)] settles on sole fixed agent:coder without falling back to c/1 profile', { timeout: 60_000 }, async () => {
+    const profiles: Profile[] = [
+      { id: 'assistant', name: 'Personal Assistant', description: '', skills: [] },
+      { id: 'coder', name: 'Coder', description: '', skills: [] },
+    ]
+    const conv1 = makeConv(1, { title: 'Assistant Working', profileId: 'assistant', status: 'working' })
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv1],
+      profiles,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            TooltipProvider,
+            null,
+            e(HelmxExternalStoreContext.Provider, { value: store }, e(WorkspaceTabBar)),
+          ),
+        )
+      })
+
+      await act(async () => {
+        store.actions.openTarget({ kind: 'agent', profileId: 'coder' })
+      })
+
+      assert.equal(host.querySelectorAll('[role="tab"]').length, 2)
+      assert.ok(host.querySelector('[data-tab-key="c/1"]') !== null)
+      const coderTabBefore = host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')
+      assert.ok(coderTabBefore !== null)
+      assert.equal(coderTabBefore.getAttribute('data-fixed'), null)
+
+      const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+      assert.ok(stripMenuBtn !== null)
+      await act(async () => {
+        stripMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      })
+      const closeAllItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Close all',
+      )
+      assert.ok(closeAllItem !== undefined, 'active-tab menu includes Close all')
+      await act(async () => {
+        closeAllItem!.click()
+      })
+
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+      assert.equal(formatLocationHash(store.getLocationState()), '#/a/coder')
+      assert.equal(host.querySelectorAll('[role="tab"]').length, 1)
+      assert.ok(host.querySelector('[data-tab-key="c/1"]') === null)
+      const coderTabAfter = host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')
+      assert.ok(coderTabAfter !== null)
+      assert.equal(coderTabAfter.getAttribute('data-fixed'), 'true')
+      assert.ok(coderTabAfter.querySelector('.helmx-tab-strip-close') === null)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
   test('App.tsx placement: mounts <WorkspaceTabBar /> inside .helmx-primary-pane directly above primary pane content', { timeout: 60_000 }, async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string): MediaQueryList => {

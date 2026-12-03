@@ -217,12 +217,16 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       })
       if (standbyProfileId !== null) {
         const standbyFallback: ResolvedTarget = { kind: 'agent', profileId: standbyProfileId }
-        if (!isSameResolvedTarget(standbyFallback, primaryTargetRef.current)) {
-          stateRef.current = next
-          setState(next)
-          openTarget(standbyFallback, { history: 'replace' })
+        if (isSameResolvedTarget(standbyFallback, primaryTargetRef.current)) {
+          const seeded = seedSinglePreviewWorkspaceTab(primaryTargetRef.current, catalogRef.current)
+          stateRef.current = seeded
+          setState(seeded)
           return
         }
+        stateRef.current = next
+        setState(next)
+        openTarget(standbyFallback, { history: 'replace' })
+        return
       }
 
       const fallback = defaultSpaceTarget('conversations', {
