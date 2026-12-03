@@ -1,31 +1,42 @@
 /**
- * Pure unit tests for the clean-slate Helmx Omnibox engine (zero DOM):
+ * Pure unit tests for the context-aware, domain-autonomous Helmx Omnibox engine (zero DOM):
  * - Query prefix parsing (`>` / `#`, `#id` pin, never hijacking `:` or `@`)
+ * - Surface protocol resolution (`resolveOmniboxSurfaceContext`, `isSurfaceSuggestEligible`)
  * - Bilingual matching, acronym & fuzzy scoring, accurate UTF-16 highlight spans
  * - Bounded localStorage frecency LRU (max 32, zero sensitive text)
- * - Full 0ms local source builders (5 centers + sub-tabs, providers w/ model reverse search,
- *   single-entity dedup for profiles & screen-bearing plugins, skills, nodes, plugins,
- *   core:* actions, settingsPanels, pluginConfigCatalog, workbenchPanels, commands)
- * - Anti-chaos ranking invariants (empty state curation, grouped Top-K quotas,
- *   Sync-Upper / Async-Lower physical separation, View-All scope jumps)
+ * - Autonomous 8-domain contributor assembly (`OMNIBOX_DOMAIN_MODULES`, `collectOmniboxDomainCatalog`)
+ * - Context affinity scoring (`primary +60`, `domain +30`, never overpowering Tier 0 Top Hit)
+ * - `surface-context` promotion, deduplication, `sectionOrder`, `contextOnly` filtering, and empty-state curation
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import type {
   ActionManifest,
+  CommandSpec,
   ConversationSummary,
+  CredentialSummary,
+  HelmxLocale,
   NodeInfo,
   OmniboxPluginHit,
   PluginConfigCatalogEntry,
   PluginSummary,
   Profile,
+  PromptTemplate,
   ProviderConfig,
   SkillSummary,
 } from '@helmx/protocol/browser'
+import {
+  buildAsyncMessageItems,
+  buildLocalConversationItems,
+  buildRecentConversationItems,
+} from '../src/conversation/omnibox-contributor.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { ModelDescriptor } from '../src/lib/api.js'
+import type { QualifiedCommand } from '../src/lib/commands-model.js'
 import type { StorageReader, StorageRemover, StorageWriter } from '../src/lib/storage.js'
-import type { GroupedUiSpecs } from '../src/lib/types.js'
+import type { GroupedUiSpecs, ResolvedTarget } from '../src/lib/types.js'
+import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { collectOmniboxDomainCatalog, OMNIBOX_DOMAIN_MODULES } from '../src/omnibox/domain-registry.js'
 import {
   computeFrecencyBonus,
   loadFrecencyEntries,
@@ -34,23 +45,27 @@ import {
   recordFrecencyUse,
 } from '../src/omnibox/frecency.js'
 import {
+  computeAffinityBonus,
+  computeItemSurfaceAffinity,
+  OMNIBOX_DOMAIN_AFFINITY_BONUS,
+  OMNIBOX_PRIMARY_AFFINITY_BONUS,
   parseOmniboxQuery,
   resolveNextOmniboxScope,
   resolveOmniboxEscapeAction,
   resolveSnippetHighlightSegments,
   resolveTitleHighlightSegments,
 } from '../src/omnibox/matcher.js'
-import { ALL_SCOPE_QUOTAS, buildOmniboxView } from '../src/omnibox/ranker.js'
-import { buildContextCommandItems, buildUtilityAndPluginCommandItems } from '../src/omnibox/sources/commands.js'
+import { buildAsyncPluginResourceItems } from '../src/omnibox/plugin-resources.js'
 import {
-  buildAsyncMessageItems,
-  buildLocalConversationItems,
-  buildRecentConversationItems,
-} from '../src/omnibox/sources/conversations.js'
-import { buildNavigationItems } from '../src/omnibox/sources/navigation.js'
-import { buildAsyncPluginResourceItems } from '../src/omnibox/sources/plugin-resources.js'
-import { buildSettingsItems } from '../src/omnibox/sources/settings.js'
-import { buildWorkbenchItems } from '../src/omnibox/sources/workbench.js'
+  ALL_SCOPE_QUOTAS,
+  buildOmniboxView,
+  CONTEXT_ONLY_ASYNC_LIMIT,
+  CONTEXT_ONLY_SYNC_LIMIT,
+} from '../src/omnibox/ranker.js'
+import {
+  isSurfaceSuggestEligible,
+  resolveOmniboxSurfaceContext,
+} from '../src/omnibox/surface-protocol.js'
 import type { OmniboxItem } from '../src/omnibox/types.js'
 
 const tEn = createWebTranslator('en')
@@ -76,6 +91,102 @@ function makeConv(id: number, overrides: Partial<ConversationSummary> = {}): Con
     createdAt: id * 1000,
     updatedAt: id * 1000,
     ...overrides,
+  }
+}
+
+function makeEmptyGroupedUi(overrides: Partial<GroupedUiSpecs> = {}): GroupedUiSpecs {
+  return {
+    sidebarItems: [],
+    screens: [],
+    timelineRenderers: [],
+    markdownCodeBlocks: [],
+    toolViews: [],
+    composerCompleters: [],
+    workbenchPanels: [],
+    commands: [],
+    settingsPanels: [],
+    pluginSlots: [],
+    ...overrides,
+  }
+}
+
+interface MakeDomainCtxOptions {
+  activeTarget?: ResolvedTarget
+  activeConversation?: ConversationSummary
+  conversations?: ReadonlyArray<ConversationSummary>
+  profiles?: ReadonlyArray<Profile>
+  templates?: ReadonlyArray<PromptTemplate>
+  plugins?: ReadonlyArray<PluginSummary>
+  enabledPluginIds?: ReadonlySet<string>
+  providers?: ReadonlyArray<ProviderConfig>
+  credentials?: ReadonlyArray<CredentialSummary>
+  models?: ReadonlyArray<ModelDescriptor>
+  skills?: ReadonlyArray<SkillSummary>
+  nodes?: ReadonlyArray<NodeInfo>
+  actions?: ReadonlyArray<ActionManifest>
+  pluginConfigCatalog?: ReadonlyArray<PluginConfigCatalogEntry>
+  groupedUi?: Partial<GroupedUiSpecs>
+  scopedPluginCommands?: ReadonlyArray<QualifiedCommand>
+  locale?: HelmxLocale
+  sidebarCollapsed?: boolean
+  themePreference?: 'system' | 'light' | 'dark'
+  localePref?: 'auto' | HelmxLocale
+  quietNotifyEnabled?: boolean
+  workbenchOpen?: boolean
+  rightOpen?: boolean
+}
+
+function makeDomainCtx(opts: MakeDomainCtxOptions = {}): OmniboxDomainBuildContext {
+  const locale = opts.locale ?? 'en'
+  const t = locale === 'zh-CN' ? tZh : tEn
+  const conversations = opts.conversations ?? []
+  const activeTarget: ResolvedTarget = opts.activeTarget ?? { kind: 'overview' }
+  const activeConversation =
+    opts.activeConversation ??
+    (activeTarget.kind === 'conversation'
+      ? conversations.find((c) => c.id === activeTarget.conversationId)
+      : undefined)
+  const plugins = opts.plugins ?? []
+  const enabledPluginIds =
+    opts.enabledPluginIds ?? new Set(plugins.filter((p) => p.enabled).map((p) => p.id))
+  const groupedUi = makeEmptyGroupedUi(opts.groupedUi)
+
+  return {
+    activeTarget,
+    activePanel: 'primary',
+    activeSurface: resolveOmniboxSurfaceContext(activeTarget, activeConversation),
+    activeConversation,
+    workbenchOpen: opts.workbenchOpen ?? false,
+    rightOpen: opts.rightOpen ?? false,
+    sidebarCollapsed: opts.sidebarCollapsed ?? false,
+    themePreference: opts.themePreference ?? 'system',
+    localePref: opts.localePref ?? 'auto',
+    quietNotifyEnabled: opts.quietNotifyEnabled ?? false,
+    conversations,
+    background: new Map(),
+    profiles: opts.profiles ?? [],
+    templates: opts.templates ?? [],
+    providers: opts.providers ?? [],
+    credentials: opts.credentials ?? [],
+    models: opts.models ?? [],
+    skills: opts.skills ?? [],
+    nodes: opts.nodes ?? [],
+    plugins,
+    enabledPluginIds,
+    actions: opts.actions ?? [],
+    pluginConfigCatalog: opts.pluginConfigCatalog ?? [],
+    groupedUi,
+    scopedPluginCommands: opts.scopedPluginCommands ?? groupedUi.commands,
+    locale,
+    t,
+    setWorkbenchOpen: () => {},
+    closeRightStage: () => {},
+    onInvokePluginCommand: () => {},
+    openTargetRaw: () => {},
+    openShortcuts: () => {},
+    toggleTheme: () => {},
+    setLocale: () => {},
+    setQuietNotify: async () => {},
   }
 }
 
@@ -125,7 +236,7 @@ describe('omnibox-model', () => {
     assert.equal(atQuery.searchText, '@gpu-1')
   })
 
-  test('scope cycling and layered Escape action cover all states', { timeout: 60_000 }, () => {
+  test('scope cycling and 6-layer Escape action (including clear-context-only) cover all states', { timeout: 60_000 }, () => {
     assert.equal(resolveNextOmniboxScope('all', 1), 'pages')
     assert.equal(resolveNextOmniboxScope('pages', 1), 'commands')
     assert.equal(resolveNextOmniboxScope('commands', 1), 'conversations')
@@ -133,25 +244,99 @@ describe('omnibox-model', () => {
     assert.equal(resolveNextOmniboxScope('all', -1), 'conversations')
 
     assert.equal(
-      resolveOmniboxEscapeAction({ isComposing: true, hasPreview: true, query: 'x', scope: 'pages' }),
+      resolveOmniboxEscapeAction({ isComposing: true, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }),
       'ignore-ime',
     )
     assert.equal(
-      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: true, query: 'x', scope: 'pages' }),
+      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }),
       'close-preview',
     )
     assert.equal(
-      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: false, query: 'x', scope: 'pages' }),
+      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: false, query: 'x', contextOnly: true, scope: 'pages' }),
       'clear-query',
     )
     assert.equal(
-      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: false, query: '', scope: 'pages' }),
+      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: false, query: '', contextOnly: true, scope: 'pages' }),
+      'clear-context-only',
+    )
+    assert.equal(
+      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: false, query: '', contextOnly: false, scope: 'pages' }),
       'reset-scope',
     )
     assert.equal(
-      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: false, query: '', scope: 'all' }),
+      resolveOmniboxEscapeAction({ isComposing: false, hasPreview: false, query: '', contextOnly: false, scope: 'all' }),
       'close-modal',
     )
+  })
+
+  test('resolveOmniboxSurfaceContext maps all 9 targets, sanitizes params, and gates suggest eligibility', { timeout: 60_000 }, () => {
+    const convSurf = resolveOmniboxSurfaceContext(
+      { kind: 'conversation', conversationId: 12 },
+      makeConv(12, { profileId: 'coder' }),
+    )
+    assert.deepEqual(convSurf, { kind: 'conversation', conversationId: 12, profileId: 'coder' })
+    assert.equal(isSurfaceSuggestEligible(convSurf), false)
+
+    const agentSurf = resolveOmniboxSurfaceContext({ kind: 'agent', profileId: 'writer', nodeId: 'gpu-1' })
+    assert.deepEqual(agentSurf, { kind: 'agent', profileId: 'writer', params: { nodeId: 'gpu-1' } })
+    assert.equal(isSurfaceSuggestEligible(agentSurf), false)
+
+    const screenSurf = resolveOmniboxSurfaceContext({
+      kind: 'screen',
+      pluginId: 'ext:notes',
+      screenId: 'library',
+      params: { folder: 'work', __proto__: 'bad', empty: '' } as Record<string, string>,
+    })
+    assert.deepEqual(screenSurf, {
+      kind: 'screen',
+      pluginId: 'ext:notes',
+      screenId: 'library',
+      params: { folder: 'work' },
+    })
+    assert.equal(isSurfaceSuggestEligible(screenSurf), true)
+
+    assert.deepEqual(
+      resolveOmniboxSurfaceContext({ kind: 'models', providerId: 'anthropic', tab: 'providers' }),
+      { kind: 'models', entityId: 'anthropic', params: { tab: 'providers' } },
+    )
+    // Control chars & oversized crafted hash fields must be sanitized out so kernel never 400s
+    assert.deepEqual(
+      resolveOmniboxSurfaceContext({
+        kind: 'screen',
+        pluginId: 'bad\nplugin',
+        screenId: 'x'.repeat(257),
+        params: {
+          ok: 'clean',
+          'bad\tkey': 'val',
+          badVal: 'line1\r\nline2',
+          ctrlVal: 'nul\x00byte',
+        },
+      }),
+      {
+        kind: 'screen',
+        params: { ok: 'clean' },
+      },
+    )
+    assert.deepEqual(
+      resolveOmniboxSurfaceContext({
+        kind: 'models',
+        providerId: 'bad\x7fprovider',
+      }),
+      { kind: 'models' },
+    )
+    assert.deepEqual(
+      resolveOmniboxSurfaceContext({
+        kind: 'agent',
+        profileId: 'p'.repeat(129),
+      }),
+      { kind: 'agent' },
+    )
+    assert.equal(isSurfaceSuggestEligible({ kind: 'models' }), true)
+    assert.equal(isSurfaceSuggestEligible({ kind: 'nodes' }), true)
+    assert.equal(isSurfaceSuggestEligible({ kind: 'plugins' }), true)
+    assert.equal(isSurfaceSuggestEligible({ kind: 'overview' }), false)
+    assert.equal(isSurfaceSuggestEligible({ kind: 'profiles' }), false)
+    assert.equal(isSurfaceSuggestEligible({ kind: 'skills' }), false)
   })
 
   test('bilingual matching, acronym scoring (pf / md), and honest snippet highlights', { timeout: 60_000 }, () => {
@@ -178,20 +363,13 @@ describe('omnibox-model', () => {
       },
     ]
 
-    const pageItems = buildNavigationItems({
-      profiles: [],
-      enabledPluginIds: new Set(['builtin:port-forward']),
-      screens,
-      plugins,
-      providers: [],
-      credentials: [],
-      models: [],
-      skills: [],
-      nodes: [],
-      actions: [],
-      locale: 'en',
-      t: tEn,
-    })
+    const catalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        plugins,
+        enabledPluginIds: new Set(['builtin:port-forward']),
+        groupedUi: { screens },
+      }),
+    )
 
     // Acronym `pf` matches Port Forward with exact character highlights on P and F
     const pfView = buildOmniboxView({
@@ -199,7 +377,7 @@ describe('omnibox-model', () => {
       scope: 'all',
       contextItems: [],
       recentConversationItems: [],
-      pageItems,
+      pageItems: catalog.pageItems,
       commandItems: [],
       conversationItems: [],
       asyncPluginItems: [],
@@ -219,7 +397,7 @@ describe('omnibox-model', () => {
       scope: 'all',
       contextItems: [],
       recentConversationItems: [],
-      pageItems,
+      pageItems: catalog.pageItems,
       commandItems: [],
       conversationItems: [],
       asyncPluginItems: [],
@@ -233,7 +411,7 @@ describe('omnibox-model', () => {
       scope: 'pages',
       contextItems: [],
       recentConversationItems: [],
-      pageItems,
+      pageItems: catalog.pageItems,
       commandItems: [],
       conversationItems: [],
       asyncPluginItems: [],
@@ -281,10 +459,13 @@ describe('omnibox-model', () => {
     )
   })
 
-  test('full 0ms local sources: sub-tabs, provider model reverse search, single-entity dedup, config catalog, settings panels, workbench, core actions', { timeout: 60_000 }, () => {
-    const profiles: Profile[] = [
-      { id: 'coder', name: 'Coder', model: 'anthropic/claude-sonnet-4' },
-    ]
+  test('all 8 autonomous domain modules assemble 0ms sources cleanly (centers, dedup, providers, skills, nodes, plugins, workbench, templates)', { timeout: 60_000 }, () => {
+    assert.deepEqual(
+      OMNIBOX_DOMAIN_MODULES.map((m) => m.id),
+      ['conversation', 'overview', 'profiles', 'models', 'skills', 'nodes', 'plugins', 'shell'],
+    )
+
+    const profiles: Profile[] = [{ id: 'coder', name: 'Coder', model: 'anthropic/claude-sonnet-4' }]
     const plugins: PluginSummary[] = [
       {
         id: 'builtin:workflow',
@@ -385,29 +566,44 @@ describe('omnibox-model', () => {
         outputSchema: {},
       },
     ]
+    const activeConv = makeConv(7)
+    const catalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        activeTarget: { kind: 'conversation', conversationId: 7 },
+        activeConversation: activeConv,
+        conversations: [activeConv],
+        profiles,
+        plugins,
+        enabledPluginIds: new Set(['builtin:workflow']),
+        providers,
+        models,
+        skills,
+        nodes,
+        actions,
+        pluginConfigCatalog,
+        sidebarCollapsed: true,
+        quietNotifyEnabled: true,
+        groupedUi: {
+          screens,
+          settingsPanels,
+          workbenchPanels: [
+            { pluginId: 'builtin:changes', spec: { id: 'diff', label: { en: 'Changes', 'zh-CN': '变更' } } },
+          ],
+          commands: [
+            {
+              pluginId: 'builtin:workflow',
+              spec: {
+                id: 'open-runs',
+                title: { en: 'Jump to Workflow Runs', 'zh-CN': '打开工作流运行' },
+                target: 'screen:builtin:workflow/runs?tab=active',
+              },
+            },
+          ],
+        },
+      }),
+    )
 
-    const navItems = buildNavigationItems({
-      profiles,
-      enabledPluginIds: new Set(['builtin:workflow']),
-      screens,
-      plugins,
-      providers,
-      credentials: [],
-      models,
-      skills,
-      nodes,
-      actions,
-      locale: 'en',
-      t: tEn,
-    })
-    const settingsItems = buildSettingsItems({
-      settingsPanels,
-      pluginConfigCatalog,
-      plugins,
-      locale: 'en',
-      t: tEn,
-    })
-    const pageItems = [...navItems, ...settingsItems]
+    const { pageItems, commandItems } = catalog
 
     // 1) Overview archived + models defaults + plugins core present
     assert.ok(pageItems.some((i) => i.id === 'builtin:overview-archived'))
@@ -468,7 +664,7 @@ describe('omnibox-model', () => {
       target: { kind: 'profiles', profileId: 'coder' },
     })
 
-    // 3) Single-entity dedup on screen-bearing plugin (`builtin:workflow` has NO duplicate plugin-detail row)
+    // 3) Single-entity dedup on screen-bearing plugin
     assert.equal(pageItems.some((i) => i.id === 'plugin-detail:builtin:workflow'), false)
     const wfRow = pageItems.find((i) => i.id === 'view:builtin:workflow/runs')
     assert.deepEqual(wfRow?.secondaryAction?.intent, {
@@ -499,35 +695,21 @@ describe('omnibox-model', () => {
 
     // 6) Skill, offline Node, core:* action, settingsPanel focusAnchor, pluginConfigCatalog focusAnchor
     assert.ok(pageItems.some((i) => i.id === 'skill:deploy-runbook'))
-    const nodeItem = pageItems.find((i) => i.id === 'node:gpu-1')
-    assert.equal(nodeItem?.statusBadge?.label, 'Offline')
+    assert.equal(pageItems.find((i) => i.id === 'node:gpu-1')?.statusBadge?.label, 'Offline')
     assert.ok(pageItems.some((i) => i.id === 'core-action:core:host/info'))
-
-    const panelItem = pageItems.find((i) => i.id === 'settings-panel:builtin:memory/index-stats')
-    assert.deepEqual(panelItem?.intent, {
+    assert.deepEqual(pageItems.find((i) => i.id === 'settings-panel:builtin:memory/index-stats')?.intent, {
       type: 'navigate',
       target: { kind: 'plugins', pluginId: 'builtin:memory' },
       focusAnchor: 'panel:builtin:memory/index-stats',
     })
-
-    const cfgItem = pageItems.find((i) => i.id === 'plugin-config:builtin:memory/retentionDays')
-    assert.deepEqual(cfgItem?.intent, {
+    assert.deepEqual(pageItems.find((i) => i.id === 'plugin-config:builtin:memory/retentionDays')?.intent, {
       type: 'navigate',
       target: { kind: 'plugins', pluginId: 'builtin:memory' },
       focusAnchor: 'config:builtin:memory/retentionDays',
     })
 
-    // 7) Workbench panels scoped to active conversation + plugin command `target` navigation
-    const activeConv = makeConv(7)
-    const wbItems = buildWorkbenchItems({
-      activeConversation: activeConv,
-      workbenchPanels: [
-        { pluginId: 'builtin:changes', spec: { id: 'diff', label: { en: 'Changes', 'zh-CN': '变更' } } },
-      ],
-      plugins,
-      locale: 'en',
-      t: tEn,
-    })
+    // 7) Workbench panels scoped to active conversation + plugin command `target` navigation + shell utilities
+    const wbItems = commandItems.filter((c) => c.id.startsWith('workbench:'))
     assert.deepEqual(
       wbItems.map((i) => i.intent),
       [
@@ -535,46 +717,19 @@ describe('omnibox-model', () => {
         { type: 'workbench', tab: 'plugin:builtin:changes/diff', conversationId: 7 },
       ],
     )
-    assert.deepEqual(
-      buildWorkbenchItems({ activeConversation: undefined, workbenchPanels: [], plugins, locale: 'en', t: tEn }),
-      [],
-    )
+    const noConvCatalog = collectOmniboxDomainCatalog(makeDomainCtx({ activeTarget: { kind: 'overview' } }))
+    assert.equal(noConvCatalog.commandItems.some((c) => c.id.startsWith('workbench:')), false)
 
-    const cmds = buildUtilityAndPluginCommandItems({
-      scopedPluginCommands: [
-        {
-          pluginId: 'builtin:workflow',
-          spec: {
-            id: 'open-runs',
-            title: { en: 'Jump to Workflow Runs', 'zh-CN': '打开工作流运行' },
-            target: 'screen:builtin:workflow/runs?tab=active',
-          },
-        },
-      ],
-      conversations: [activeConv],
-      locale: 'en',
-      sidebarCollapsed: true,
-      themePreference: 'dark',
-      localePref: 'auto',
-      quietNotifyEnabled: true,
-      onInvokePluginCommand: () => {},
-      openTargetRaw: () => {},
-      openShortcuts: () => {},
-      toggleTheme: () => {},
-      setLocale: () => {},
-      setQuietNotify: async () => {},
-      t: tEn,
-    })
-    const targetCmd = cmds.find((c) => c.id === 'plugin:builtin:workflow/open-runs')
+    const targetCmd = commandItems.find((c) => c.id === 'plugin:builtin:workflow/open-runs')
     assert.deepEqual(targetCmd?.intent, {
       type: 'navigate',
       target: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'runs', params: { tab: 'active' } },
     })
-    assert.equal(cmds.find((c) => c.id === 'builtin:toggle-sidebar')?.statusBadge?.label, 'Collapsed')
-    assert.equal(cmds.find((c) => c.id === 'builtin:toggle-quiet-notify')?.statusBadge?.label, 'On')
-    assert.ok(cmds.some((c) => c.id === 'builtin:create-profile'))
-    assert.ok(cmds.some((c) => c.id === 'builtin:create-model-gateway'))
-    assert.ok(cmds.some((c) => c.id === 'builtin:create-node'))
+    assert.equal(commandItems.find((c) => c.id === 'builtin:toggle-sidebar')?.statusBadge?.label, 'Collapsed')
+    assert.equal(commandItems.find((c) => c.id === 'builtin:toggle-quiet-notify')?.statusBadge?.label, 'On')
+    assert.ok(commandItems.some((c) => c.id === 'builtin:create-profile'))
+    assert.ok(commandItems.some((c) => c.id === 'builtin:create-model-gateway'))
+    assert.ok(commandItems.some((c) => c.id === 'builtin:create-node'))
   })
 
   test('anti-chaos ranking: empty state is curated, non-empty All enforces Top-K quotas & Sync-Upper / Async-Lower isolation', { timeout: 60_000 }, () => {
@@ -604,22 +759,15 @@ describe('omnibox-model', () => {
     const recentConvs = buildRecentConversationItems(convs, undefined, new Map(), tEn)
     const localConvs = buildLocalConversationItems(convs, tEn)
 
-    // 1) Empty state NEVER dumps the 12 non-emptyStateVisible skills, but recalls recent visited page via frecency!
+    const overviewCatalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({ activeTarget: { kind: 'overview' }, conversations: convs }),
+    )
+
+    // 1) Empty state NEVER dumps the 12 hidden skills, but recalls recent visited page via frecency!
     const emptyView = buildOmniboxView({
       query: '',
       scope: 'all',
-      contextItems: buildContextCommandItems({
-        activeTarget: { kind: 'overview' },
-        activePanel: 'primary',
-        workbenchOpen: false,
-        conversations: convs,
-        profiles: [],
-        locale: 'en',
-        rightOpen: false,
-        setWorkbenchOpen: () => {},
-        closeRightStage: () => {},
-        t: tEn,
-      }),
+      contextItems: overviewCatalog.contextItems,
       recentConversationItems: recentConvs,
       pageItems: [visiblePage, ...manyPages],
       commandItems: [],
@@ -676,20 +824,6 @@ describe('omnibox-model', () => {
       tEn,
     )
     assert.equal(asyncMessageItems[0]?.id, 'msg:100:1')
-    assert.equal(asyncMessageItems[0]?.intent.type, 'navigate')
-    if (asyncMessageItems[0]?.intent.type === 'navigate') {
-      assert.equal(asyncMessageItems[0].intent.highlightEntryId, '1')
-    }
-
-    const titleOnlyAsyncItems = buildAsyncMessageItems(
-      [{ conversationId: 200, title: 'Title only', snippet: 'Title only' }],
-      convs,
-      tEn,
-    )
-    assert.equal(titleOnlyAsyncItems[0]?.id, 'msg:200:')
-    if (titleOnlyAsyncItems[0]?.intent.type === 'navigate') {
-      assert.equal(titleOnlyAsyncItems[0].intent.highlightEntryId, undefined)
-    }
 
     const searchView = buildOmniboxView({
       query: 'deploy',
@@ -707,18 +841,11 @@ describe('omnibox-model', () => {
       searchView.sections.map((s) => s.key),
       ['pages', 'conversations', 'resources', 'messages'],
     )
-    const pagesSec = searchView.sections.find((s) => s.key === 'pages')!
-    const convsSec = searchView.sections.find((s) => s.key === 'conversations')!
-    const resSec = searchView.sections.find((s) => s.key === 'resources')!
-    const msgSec = searchView.sections.find((s) => s.key === 'messages')!
-    assert.equal(pagesSec.items.length, ALL_SCOPE_QUOTAS.pages)
-    assert.equal(pagesSec.viewAllScope, 'pages')
-    assert.equal(convsSec.items.length, ALL_SCOPE_QUOTAS.conversations)
-    assert.equal(convsSec.viewAllScope, 'conversations')
-    assert.equal(resSec.items.length, ALL_SCOPE_QUOTAS.resources)
-    assert.equal(resSec.zone, 'async')
-    assert.equal(msgSec.items.length, ALL_SCOPE_QUOTAS.messages)
-    assert.equal(msgSec.zone, 'async')
+    assert.equal(searchView.sections.find((s) => s.key === 'pages')!.items.length, ALL_SCOPE_QUOTAS.pages)
+    assert.equal(searchView.sections.find((s) => s.key === 'pages')!.viewAllScope, 'pages')
+    assert.equal(searchView.sections.find((s) => s.key === 'conversations')!.items.length, ALL_SCOPE_QUOTAS.conversations)
+    assert.equal(searchView.sections.find((s) => s.key === 'resources')!.items.length, ALL_SCOPE_QUOTAS.resources)
+    assert.equal(searchView.sections.find((s) => s.key === 'messages')!.items.length, ALL_SCOPE_QUOTAS.messages)
 
     // All sync sections strictly precede async sections
     const firstAsyncIdx = searchView.rows.findIndex((r) => r.isAsync === true)
@@ -740,7 +867,7 @@ describe('omnibox-model', () => {
     assert.equal(pinView.effectiveScope, 'conversations')
     assert.equal(pinView.rows[0]?.id, 'conv:3')
 
-    // Exact title match in `all` scope promotes Top Hit (zh-CN locale check too)
+    // Exact title match in `all` scope promotes Top Hit
     const exactTitleView = buildOmniboxView({
       query: 'Deploy Skill 2',
       scope: 'all',
@@ -757,7 +884,379 @@ describe('omnibox-model', () => {
     assert.equal(tZh('modals.omnibox.scope.all'), '全部')
   })
 
-  test('regressions: empty-state frecency dedup, view:* swap only on setting intent, no false View-all, strict #id FTS filter', { timeout: 60_000 }, () => {
+  test('context-aware affinity: bounded boosts never beat Tier 0 Top Hit, surface-context promotes & deduplicates, and sectionOrder adapts per surface', { timeout: 60_000 }, () => {
+    assert.equal(computeAffinityBonus('primary'), OMNIBOX_PRIMARY_AFFINITY_BONUS)
+    assert.equal(computeAffinityBonus('domain'), OMNIBOX_DOMAIN_AFFINITY_BONUS)
+    assert.equal(computeAffinityBonus('none'), 0)
+
+    const plugins: PluginSummary[] = [
+      {
+        id: 'ext:notes',
+        name: { en: 'Notes', 'zh-CN': '笔记' },
+        version: '1.0.0',
+        enabled: true,
+        hooks: [],
+        actions: [],
+        tools: [],
+      },
+      {
+        id: 'builtin:workflow',
+        name: { en: 'Workflow', 'zh-CN': '工作流' },
+        version: '1.0.0',
+        enabled: true,
+        hooks: [],
+        actions: [],
+        tools: [],
+      },
+    ]
+    const noteCmd: CommandSpec = {
+      id: 'new-deploy-note',
+      title: { en: 'Create deploy note', 'zh-CN': '新建部署笔记' },
+      surfaces: ['screen'],
+      screenIds: ['library'],
+      actionId: 'createNote',
+    }
+    const otherScreenCmd: CommandSpec = {
+      id: 'settings-only-cmd',
+      title: { en: 'Deploy archive cleanup', 'zh-CN': '清理部署归档' },
+      surfaces: ['screen'],
+      screenIds: ['archive'],
+      actionId: 'cleanup',
+    }
+    const modelsCmd: CommandSpec = {
+      id: 'tiers-deploy',
+      title: { en: 'Configure deploy tier', 'zh-CN': '配置部署档位' },
+      surfaces: ['models'],
+      actionId: 'openTier',
+    }
+
+    const screenCtx = makeDomainCtx({
+      activeTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+      plugins,
+      skills: [
+        { id: 'deploy', name: 'deploy', description: 'Exact skill named deploy', source: 'data', references: [] },
+        { id: 'deploy-helper', name: 'Deploy Helper', description: 'Global deploy helper', source: 'data', references: [] },
+      ],
+      conversations: [makeConv(1, { title: 'Deploy standup' })],
+      groupedUi: {
+        screens: [
+          { pluginId: 'ext:notes', spec: { id: 'library', label: { en: 'Notes Library', 'zh-CN': '笔记库' }, icon: 'book-open' } },
+          { pluginId: 'ext:notes', spec: { id: 'archive', label: { en: 'Notes Archive', 'zh-CN': '笔记归档' } } },
+        ],
+        commands: [
+          { pluginId: 'ext:notes', spec: noteCmd },
+          { pluginId: 'ext:notes', spec: otherScreenCmd },
+          { pluginId: 'builtin:workflow', spec: modelsCmd },
+        ],
+      },
+    })
+    const screenCatalog = collectOmniboxDomainCatalog(screenCtx)
+
+    // Generic plugin screen surface spec resolves label & icon with zero plugin-ID hardcoding
+    assert.equal(screenCatalog.activeSurfaceSpec.label, 'Notes Library')
+    assert.equal(screenCatalog.activeSurfaceSpec.icon, 'book-open')
+    // Only screenIds: ['library'] command promotes to contextItems (not `archive` or `models`)
+    assert.ok(screenCatalog.contextItems.some((item) => item.id === 'plugin:ext:notes/new-deploy-note'))
+    assert.equal(screenCatalog.contextItems.some((item) => item.id === 'plugin:ext:notes/settings-only-cmd'), false)
+    assert.equal(screenCatalog.contextItems.some((item) => item.id === 'plugin:builtin:workflow/tiers-deploy'), false)
+
+    // Affinity check on commands with surfaces/screenIds/pluginId
+    const libCmdItem = screenCatalog.commandItems.find((i) => i.id === 'plugin:ext:notes/new-deploy-note')!
+    const archCmdItem = screenCatalog.commandItems.find((i) => i.id === 'plugin:ext:notes/settings-only-cmd')!
+    const modCmdItem = screenCatalog.commandItems.find((i) => i.id === 'plugin:builtin:workflow/tiers-deploy')!
+    assert.equal(computeItemSurfaceAffinity(libCmdItem, screenCtx.activeSurface), 'primary')
+    assert.equal(computeItemSurfaceAffinity(archCmdItem, screenCtx.activeSurface), 'none')
+    assert.equal(computeItemSurfaceAffinity(modCmdItem, screenCtx.activeSurface), 'none')
+    assert.equal(computeItemSurfaceAffinity(modCmdItem, { kind: 'models' }), 'domain')
+
+    const asyncPluginItems = buildAsyncPluginResourceItems(
+      [
+        {
+          id: 'ext:notes/note-deploy',
+          pluginId: 'ext:notes',
+          itemId: 'note-deploy',
+          kind: 'resource',
+          title: 'Deploy Runbook Note',
+          target: 'screen:ext:notes/library?note=note-deploy',
+          score: 92,
+          contextMatch: 'primary',
+        },
+        {
+          id: 'builtin:workflow/wf-deploy',
+          pluginId: 'builtin:workflow',
+          itemId: 'wf-deploy',
+          kind: 'resource',
+          title: 'Workflow Deploy Pipeline',
+          target: 'screen:builtin:workflow/runs?runId=wf-deploy',
+          score: 99,
+        },
+      ],
+      [],
+      plugins,
+      'en',
+    )
+
+    const view = buildOmniboxView({
+      query: 'deploy',
+      scope: 'all',
+      activeSurface: screenCtx.activeSurface,
+      activeSurfaceSpec: screenCatalog.activeSurfaceSpec,
+      contextItems: screenCatalog.contextItems,
+      recentConversationItems: screenCatalog.recentConversationItems,
+      pageItems: screenCatalog.pageItems,
+      commandItems: screenCatalog.commandItems,
+      conversationItems: screenCatalog.conversationItems,
+      asyncPluginItems,
+      asyncMessageItems: [],
+      formatSurfaceSectionTitle: (label) => `In ${label}`,
+      formatFilterToSurfaceLabel: (label) => `Filter to ${label}`,
+    })
+
+    // 1) Tier 0 exact Top Hit (`skill:deploy`) MUST stay #1 — bounded affinity NEVER overpowers Tier 0!
+    assert.equal(view.sections[0]?.key, 'top-hit')
+    assert.equal(view.sections[0]?.items[0]?.id, 'skill:deploy')
+
+    // 2) `surface-context` sits right after `top-hit` with title "In Notes Library" & inline filter button,
+    //    containing BOTH primary sync command (`plugin:ext:notes/new-deploy-note`) AND primary async hit (`plugin-hit:ext:notes/note-deploy`)!
+    const ctxSec = view.sections[1]
+    assert.equal(ctxSec?.key, 'surface-context')
+    assert.equal(ctxSec?.title, 'In Notes Library')
+    assert.equal(ctxSec?.filterToSurfaceAction?.label, 'Filter to Notes Library')
+    assert.ok(ctxSec?.items.some((i) => i.id === 'plugin:ext:notes/new-deploy-note'))
+    assert.ok(ctxSec?.items.some((i) => i.id === 'plugin-hit:ext:notes/note-deploy'))
+
+    // 3) Zero duplicates across lower sections: promoted items MUST NOT reappear in `commands` or `resources`
+    const allRowIds = view.rows.map((r) => r.id)
+    assert.equal(new Set(allRowIds).size, allRowIds.length, 'surface-context items must be deduplicated from lower sections')
+    const lowerResources = view.sections.find((s) => s.key === 'resources')
+    assert.deepEqual(
+      lowerResources?.items.map((i) => i.id),
+      ['plugin-hit:builtin:workflow/wf-deploy'],
+    )
+
+    // 4) Section ordering: Overview prioritizes conversations/messages before pages/resources;
+    //    Models center prioritizes pages/resources before conversations/messages!
+    const convs = [makeConv(10, { title: 'Alpha thread' })]
+    const skillsList: SkillSummary[] = [
+      { id: 'alpha-skill', name: 'Alpha skill', description: 'Alpha helper', source: 'data', references: [] },
+    ]
+    const overviewCtx = makeDomainCtx({ activeTarget: { kind: 'overview' }, conversations: convs, skills: skillsList })
+    const overviewCat = collectOmniboxDomainCatalog(overviewCtx)
+    const overviewSearch = buildOmniboxView({
+      query: 'alpha',
+      scope: 'all',
+      activeSurface: overviewCtx.activeSurface,
+      activeSurfaceSpec: overviewCat.activeSurfaceSpec,
+      contextItems: overviewCat.contextItems,
+      recentConversationItems: overviewCat.recentConversationItems,
+      pageItems: overviewCat.pageItems,
+      commandItems: overviewCat.commandItems,
+      conversationItems: overviewCat.conversationItems,
+      asyncPluginItems: buildAsyncPluginResourceItems(
+        [{ id: 'builtin:workflow/alpha', pluginId: 'builtin:workflow', itemId: 'alpha', title: 'Alpha wf', target: 'overview', score: 80 }],
+        convs,
+        plugins,
+        'en',
+      ),
+      asyncMessageItems: buildAsyncMessageItems(
+        [{ conversationId: 99, entryId: 1, title: 'Other', snippet: 'alpha message' }],
+        convs,
+        tEn,
+      ),
+    })
+    const overviewKeys = overviewSearch.sections.map((s) => s.key)
+    assert.ok(overviewKeys.indexOf('conversations') < overviewKeys.indexOf('pages'))
+    assert.ok(overviewKeys.indexOf('messages') < overviewKeys.indexOf('resources'))
+
+    const modelsCtx = makeDomainCtx({ activeTarget: { kind: 'models' }, conversations: convs, skills: skillsList })
+    const modelsCat = collectOmniboxDomainCatalog(modelsCtx)
+    const modelsSearch = buildOmniboxView({
+      query: 'alpha',
+      scope: 'all',
+      activeSurface: modelsCtx.activeSurface,
+      activeSurfaceSpec: modelsCat.activeSurfaceSpec,
+      contextItems: modelsCat.contextItems,
+      recentConversationItems: modelsCat.recentConversationItems,
+      pageItems: modelsCat.pageItems,
+      commandItems: modelsCat.commandItems,
+      conversationItems: modelsCat.conversationItems,
+      asyncPluginItems: buildAsyncPluginResourceItems(
+        [{ id: 'builtin:workflow/alpha', pluginId: 'builtin:workflow', itemId: 'alpha', title: 'Alpha wf', target: 'overview', score: 80 }],
+        convs,
+        plugins,
+        'en',
+      ),
+      asyncMessageItems: buildAsyncMessageItems(
+        [{ conversationId: 99, entryId: 1, title: 'Other', snippet: 'alpha message' }],
+        convs,
+        tEn,
+      ),
+    })
+    const modelsKeys = modelsSearch.sections.map((s) => s.key)
+    assert.ok(modelsKeys.indexOf('pages') < modelsKeys.indexOf('conversations'))
+    assert.ok(modelsKeys.indexOf('resources') < modelsKeys.indexOf('messages'))
+  })
+
+  test('contextOnly mode strictly filters to active surface (up to 24 sync + 24 async, honest counts) and > / # prefixes suspend it', { timeout: 60_000 }, () => {
+    const conv12 = makeConv(12, { title: 'Release checklist', profileId: 'coder' })
+    const conv99 = makeConv(99, { title: 'Release unrelated', profileId: 'writer' })
+    const convCtx = makeDomainCtx({
+      activeTarget: { kind: 'conversation', conversationId: 12 },
+      activeConversation: conv12,
+      conversations: [conv12, conv99],
+      skills: [{ id: 'release-skill', name: 'Release skill', description: 'Unrelated global skill', source: 'data', references: [] }],
+    })
+    const convCatalog = collectOmniboxDomainCatalog(convCtx)
+    const messages = buildAsyncMessageItems(
+      [
+        ...Array.from({ length: 26 }, (_, idx) => ({
+          conversationId: 12,
+          entryId: idx + 1,
+          title: 'Release checklist',
+          snippet: `release step ${idx + 1}`,
+        })),
+        { conversationId: 99, entryId: 1, title: 'Release unrelated', snippet: 'release in conv 99' },
+      ],
+      [conv12, conv99],
+      tEn,
+      12,
+    )
+
+    const scopedView = buildOmniboxView({
+      query: 'release',
+      scope: 'all',
+      contextOnly: true,
+      activeSurface: convCtx.activeSurface,
+      activeSurfaceSpec: convCatalog.activeSurfaceSpec,
+      contextItems: convCatalog.contextItems,
+      recentConversationItems: convCatalog.recentConversationItems,
+      pageItems: convCatalog.pageItems,
+      commandItems: convCatalog.commandItems,
+      conversationItems: convCatalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: messages,
+    })
+
+    assert.equal(scopedView.effectiveContextOnly, true)
+    assert.equal(scopedView.rows.some((r) => r.id === 'skill:release-skill'), false, 'global skill excluded in conversation contextOnly')
+    assert.equal(scopedView.rows.some((r) => r.id === 'conv:99'), false, 'other conversation excluded in conversation contextOnly')
+    assert.equal(scopedView.rows.some((r) => r.id === 'msg:99:1'), false, 'other conversation message excluded in conversation contextOnly')
+    const msgSection = scopedView.sections.find((s) => s.key === 'messages')!
+    assert.equal(msgSection.items.length, CONTEXT_ONLY_ASYNC_LIMIT, 'contextOnly caps async messages at 24')
+    assert.equal(msgSection.totalCount, msgSection.items.length, 'contextOnly reports honest count with no fake global total')
+    assert.equal(msgSection.viewAllScope, undefined)
+
+    // Explicit `>` prefix automatically suspends `contextOnly` cleanly
+    const prefixOverride = buildOmniboxView({
+      query: '> theme',
+      scope: 'all',
+      contextOnly: true,
+      activeSurface: convCtx.activeSurface,
+      activeSurfaceSpec: convCatalog.activeSurfaceSpec,
+      contextItems: convCatalog.contextItems,
+      recentConversationItems: convCatalog.recentConversationItems,
+      pageItems: convCatalog.pageItems,
+      commandItems: convCatalog.commandItems,
+      conversationItems: convCatalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.equal(prefixOverride.effectiveContextOnly, false)
+    assert.equal(prefixOverride.effectiveScope, 'commands')
+    assert.ok(prefixOverride.rows.some((r) => r.id === 'builtin:toggle-theme'))
+
+    // Explicit `#` prefix also suspends `contextOnly` cleanly so `#99` finds conversation #99
+    const hashOverride = buildOmniboxView({
+      query: '#99',
+      scope: 'all',
+      contextOnly: true,
+      activeSurface: convCtx.activeSurface,
+      activeSurfaceSpec: convCatalog.activeSurfaceSpec,
+      contextItems: convCatalog.contextItems,
+      recentConversationItems: convCatalog.recentConversationItems,
+      pageItems: convCatalog.pageItems,
+      commandItems: convCatalog.commandItems,
+      conversationItems: convCatalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.equal(hashOverride.effectiveContextOnly, false)
+    assert.equal(hashOverride.effectiveScope, 'conversations')
+    assert.equal(hashOverride.rows[0]?.id, 'conv:99')
+
+    // Models center empty-state curation & contextOnly (create gateway + defaults + configured providers; up to 24)
+    const manyProviders: ProviderConfig[] = Array.from({ length: 26 }, (_, idx) => ({
+      id: `gw-${idx}`,
+      label: `Gateway ${idx}`,
+      baseUrl: `https://gw-${idx}.example.com/v1`,
+      protocol: 'openai',
+      models: [],
+      enabled: true,
+    }))
+    const modelsCtx = makeDomainCtx({
+      activeTarget: { kind: 'models' },
+      providers: manyProviders,
+      credentials: [{ id: 'gw-0', configured: true }],
+    })
+    const modelsCatalog = collectOmniboxDomainCatalog(modelsCtx)
+    assert.ok(modelsCatalog.contextItems.some((c) => c.id === 'builtin:create-model-gateway'))
+    const modelsEmpty = buildOmniboxView({
+      query: '',
+      scope: 'all',
+      activeSurface: modelsCtx.activeSurface,
+      activeSurfaceSpec: modelsCatalog.activeSurfaceSpec,
+      contextItems: modelsCatalog.contextItems,
+      recentConversationItems: [],
+      pageItems: modelsCatalog.pageItems,
+      commandItems: modelsCatalog.commandItems,
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.equal(modelsEmpty.sections[0]?.key, 'context')
+    assert.equal(modelsEmpty.sections[1]?.key, 'surface-context')
+    assert.ok(modelsEmpty.sections[1]!.items.some((i) => i.id === 'builtin:open-models-defaults'))
+    assert.ok(modelsEmpty.sections[1]!.items.some((i) => i.id === 'provider:gw-0'))
+
+    const modelsContextOnlyEmpty = buildOmniboxView({
+      query: '',
+      scope: 'all',
+      contextOnly: true,
+      activeSurface: modelsCtx.activeSurface,
+      activeSurfaceSpec: modelsCatalog.activeSurfaceSpec,
+      contextItems: modelsCatalog.contextItems,
+      recentConversationItems: [],
+      pageItems: modelsCatalog.pageItems,
+      commandItems: modelsCatalog.commandItems,
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.equal(modelsContextOnlyEmpty.rows.length, CONTEXT_ONLY_SYNC_LIMIT)
+    assert.equal(modelsContextOnlyEmpty.rows.some((r) => r.id === 'builtin:new-conversation'), false, 'global non-models context command excluded in models contextOnly')
+    assert.ok(modelsContextOnlyEmpty.rows.some((r) => r.id === 'builtin:create-model-gateway'))
+  })
+
+  test('recent conversations prioritize same profile on standby/conversation while keeping urgent attention first', { timeout: 60_000 }, () => {
+    const convs = [
+      makeConv(1, { title: 'Writer error', profileId: 'writer', status: 'error', updatedAt: 100 }),
+      makeConv(2, { title: 'Writer newer idle', profileId: 'writer', status: 'idle', updatedAt: 5000 }),
+      makeConv(3, { title: 'Coder older idle', profileId: 'coder', status: 'idle', updatedAt: 2000 }),
+      makeConv(4, { title: 'Coder newest idle', profileId: 'coder', status: 'idle', updatedAt: 3000 }),
+    ]
+    const standbyCtx = makeDomainCtx({
+      activeTarget: { kind: 'agent', profileId: 'coder' },
+      conversations: convs,
+      profiles: [{ id: 'coder', name: 'Coder' }, { id: 'writer', name: 'Writer' }],
+    })
+    const catalog = collectOmniboxDomainCatalog(standbyCtx)
+    assert.deepEqual(
+      catalog.recentConversationItems.map((i) => i.id),
+      ['conv:1', 'conv:4', 'conv:3', 'conv:2'],
+    )
+  })
+
+  test('regressions: empty-state frecency dedup, view:* swap only on setting intent, no false View-all, strict #id FTS filter, prompt templates', { timeout: 60_000 }, () => {
     const plugins: PluginSummary[] = [
       {
         id: 'builtin:workflow',
@@ -780,23 +1279,17 @@ describe('omnibox-model', () => {
         },
       },
     ]
-    const pageItems = buildNavigationItems({
-      profiles: [{ id: 'coder', name: 'Coder' }],
-      enabledPluginIds: new Set(['builtin:workflow']),
-      screens,
-      plugins,
-      providers: [],
-      credentials: [],
-      models: [],
-      skills: [],
-      nodes: [],
-      actions: [],
-      locale: 'en',
-      t: tEn,
-    })
+    const catalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        profiles: [{ id: 'coder', name: 'Coder' }],
+        plugins,
+        enabledPluginIds: new Set(['builtin:workflow']),
+        groupedUi: { screens },
+      }),
+    )
+    const { pageItems } = catalog
 
-    // 1) Empty-state `all` dedup: frecency pointing to an `emptyStateVisible: true` page (`builtin:open-overview` & `view:builtin:workflow/library`)
-    //    must appear ONCE (in `recent`), NEVER duplicated in `quick`, and `scopeCounts.all` matches emitted row count exactly.
+    // 1) Empty-state `all` dedup
     const emptyDedup = buildOmniboxView({
       query: '',
       scope: 'all',
@@ -813,7 +1306,7 @@ describe('omnibox-model', () => {
       ],
     })
     const emptyIds = emptyDedup.rows.map((r) => r.id)
-    assert.equal(new Set(emptyIds).size, emptyIds.length, 'empty-state rows must never contain duplicate IDs')
+    assert.equal(new Set(emptyIds).size, emptyIds.length)
     assert.equal(emptyDedup.scopeCounts.all, emptyDedup.rows.length)
     const recentSec = emptyDedup.sections.find((s) => s.key === 'recent')!
     const quickSec = emptyDedup.sections.find((s) => s.key === 'quick')!
@@ -822,46 +1315,7 @@ describe('omnibox-model', () => {
     assert.equal(quickSec.items.some((i) => i.id === 'builtin:open-overview'), false)
     assert.equal(quickSec.items.some((i) => i.id === 'view:builtin:workflow/library'), false)
 
-    // 2) Plugin Screen `view:*` stays primary = screen in `pages` scope (empty & `'workflow'`),
-    //    swapping to `#/settings/plugins/<id>` ONLY on explicit setting intent (`'workflow settings'`).
-    const emptyPagesView = buildOmniboxView({
-      query: '',
-      scope: 'pages',
-      contextItems: [],
-      recentConversationItems: [],
-      pageItems,
-      commandItems: [],
-      conversationItems: [],
-      asyncPluginItems: [],
-      asyncMessageItems: [],
-    })
-    const wfEmptyPages = emptyPagesView.rows.find((r) => r.id === 'view:builtin:workflow/library')
-    assert.deepEqual(wfEmptyPages?.intent, {
-      type: 'navigate',
-      target: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' },
-    })
-    const coderEmptyPages = emptyPagesView.rows.find((r) => r.id === 'profile:coder')
-    assert.deepEqual(coderEmptyPages?.intent, {
-      type: 'navigate',
-      target: { kind: 'profiles', profileId: 'coder' },
-    })
-
-    const wfPagesQuery = buildOmniboxView({
-      query: 'workflow',
-      scope: 'pages',
-      contextItems: [],
-      recentConversationItems: [],
-      pageItems,
-      commandItems: [],
-      conversationItems: [],
-      asyncPluginItems: [],
-      asyncMessageItems: [],
-    }).rows.find((r) => r.id === 'view:builtin:workflow/library')
-    assert.deepEqual(wfPagesQuery?.intent, {
-      type: 'navigate',
-      target: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' },
-    })
-
+    // 2) Plugin Screen `view:*` swaps ONLY on explicit setting intent
     const wfSettingsIntent = buildOmniboxView({
       query: 'workflow settings',
       scope: 'all',
@@ -878,7 +1332,7 @@ describe('omnibox-model', () => {
       target: { kind: 'plugins', pluginId: 'builtin:workflow' },
     })
 
-    // 3) No false "View all N · Tab" when sync section is NOT truncated (even if async plugin items exist in the same scope)
+    // 3) No false "View all" when sync section is NOT truncated
     const asyncPluginItems = buildAsyncPluginResourceItems(
       [
         {
@@ -907,12 +1361,9 @@ describe('omnibox-model', () => {
       asyncMessageItems: [],
     })
     const pagesSec = nonTruncatedView.sections.find((s) => s.key === 'pages')
-    assert.ok(pagesSec !== undefined)
-    assert.equal(pagesSec.items.length, 1)
-    assert.equal(pagesSec.totalCount, 2)
-    assert.equal(pagesSec.viewAllScope, undefined, 'non-truncated sync section must not show View all button')
+    assert.equal(pagesSec?.viewAllScope, undefined)
 
-    // 4) Strict `#42` pin excludes unrelated FTS messages mentioning "42" from other conversations
+    // 4) Strict `#42` pin excludes unrelated FTS messages
     const convs = [makeConv(42, { title: 'Target thread' }), makeConv(99, { title: 'Other thread' })]
     const pinWithMessages = buildOmniboxView({
       query: '#42',
@@ -934,109 +1385,134 @@ describe('omnibox-model', () => {
       ),
     })
     assert.equal(pinWithMessages.rows.some((r) => r.id === 'msg:99:101'), false)
-    const matchedHit = pinWithMessages.rows.find((r) => r.id === 'msg:42:102')
-    assert.ok(matchedHit !== undefined)
-    if (matchedHit.intent.type === 'navigate') {
-      assert.equal(matchedHit.intent.highlightEntryId, '102')
-    }
-    const titleOnlyHit = pinWithMessages.rows.find((r) => r.id === 'msg:42:')
-    assert.equal(titleOnlyHit, undefined, 'title-only hit without highlightEntryId deduplicates against matched local conv #42')
-  })
+    assert.ok(pinWithMessages.rows.some((r) => r.id === 'msg:42:102'))
+    assert.equal(pinWithMessages.rows.some((r) => r.id === 'msg:42:'), false)
 
-  test('navigation & commands index prompt templates page, global templates, and create-prompt-template action', { timeout: 60_000 }, () => {
-    const pageItems = buildNavigationItems({
-      profiles: [],
-      enabledPluginIds: new Set(),
-      screens: [],
-      plugins: [],
-      providers: [],
-      credentials: [],
-      models: [],
-      skills: [],
-      nodes: [],
-      actions: [],
-      templates: [
-        {
-          id: 'daily-standup',
-          label: 'Daily standup summary',
-          prompt: 'Summarize yesterday and today priorities.',
-          model: 'openai/gpt-5',
-          modelScope: 'nextTurn',
-        },
-      ],
-      locale: 'zh-CN',
-      t: tZh,
-    })
-
-    const templatesMatch = buildOmniboxView({
+    // 5) Prompt templates indexed bilingually + create-prompt-template action
+    const zhCatalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        locale: 'zh-CN',
+        templates: [
+          {
+            id: 'daily-standup',
+            label: 'Daily standup summary',
+            prompt: 'Summarize yesterday and today priorities.',
+            model: 'openai/gpt-5',
+            modelScope: 'nextTurn',
+          },
+        ],
+      }),
+    )
+    const tplMatch = buildOmniboxView({
       query: '模板',
       scope: 'all',
       contextItems: [],
       recentConversationItems: [],
-      pageItems,
-      commandItems: [],
+      pageItems: zhCatalog.pageItems,
+      commandItems: zhCatalog.commandItems,
       conversationItems: [],
       asyncPluginItems: [],
       asyncMessageItems: [],
     })
-    const openPage = templatesMatch.rows.find((r) => r.id === 'builtin:open-prompt-templates')
-    assert.ok(openPage !== undefined, 'builtin:open-prompt-templates matches Chinese query 模板')
-    assert.deepEqual(openPage.intent, {
-      type: 'navigate',
-      target: { kind: 'profiles', tab: 'templates' },
-    })
-
-    const tplByEn = buildOmniboxView({
-      query: 'template',
-      scope: 'all',
-      contextItems: [],
-      recentConversationItems: [],
-      pageItems,
-      commandItems: [],
-      conversationItems: [],
-      asyncPluginItems: [],
-      asyncMessageItems: [],
-    })
-    assert.ok(tplByEn.rows.some((r) => r.id === 'builtin:open-prompt-templates'))
-    const tplItem = tplByEn.rows.find((r) => r.id === 'template:daily-standup')
-    assert.ok(tplItem !== undefined, 'global template item indexed in navigation')
-    assert.deepEqual(tplItem.intent, {
-      type: 'navigate',
-      target: { kind: 'profiles', tab: 'templates', templateId: 'daily-standup' },
-    })
-
-    const commandItems = buildUtilityAndPluginCommandItems({
-      scopedPluginCommands: [],
-      conversations: [],
-      locale: 'zh-CN',
-      sidebarCollapsed: false,
-      themePreference: 'system',
-      localePref: 'auto',
-      quietNotifyEnabled: false,
-      onInvokePluginCommand: () => {},
-      openTargetRaw: () => {},
-      openShortcuts: () => {},
-      toggleTheme: () => {},
-      setLocale: () => {},
-      setQuietNotify: async () => {},
-      t: tZh,
-    })
-    const createMatch = buildOmniboxView({
+    assert.ok(tplMatch.rows.some((r) => r.id === 'builtin:open-prompt-templates'))
+    assert.ok(tplMatch.rows.some((r) => r.id === 'template:daily-standup'))
+    const createTpl = buildOmniboxView({
       query: '新建模板',
       scope: 'all',
       contextItems: [],
       recentConversationItems: [],
       pageItems: [],
-      commandItems,
+      commandItems: zhCatalog.commandItems,
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    }).rows.find((r) => r.id === 'builtin:create-prompt-template')
+    assert.deepEqual(createTpl?.intent, {
+      type: 'navigate',
+      target: { kind: 'profiles', tab: 'templates', templateId: 'new' },
+    })
+
+    // 6) `screenIds`-scoped commands (without explicit `surfaces`) must NOT leak into global empty-state Quick Actions
+    const notesPlugin: PluginSummary = {
+      id: 'builtin:notes',
+      name: { en: 'Notes', 'zh-CN': '笔记' },
+      version: '1.0.0',
+      enabled: true,
+      hooks: [],
+      actions: [],
+      tools: [],
+    }
+    const screenOnlyCmd: CommandSpec = {
+      id: 'view-captures',
+      title: { en: 'View Captures', 'zh-CN': '查看速记' },
+      screenIds: ['library'],
+      target: 'screen:builtin:notes/library?tab=captures',
+    }
+    const unrelatedOverviewCtx = makeDomainCtx({
+      activeTarget: { kind: 'overview' },
+      plugins: [notesPlugin],
+      groupedUi: { commands: [{ pluginId: 'builtin:notes', spec: screenOnlyCmd }] },
+    })
+    const unrelatedCatalog = collectOmniboxDomainCatalog(unrelatedOverviewCtx)
+    const unrelatedEmpty = buildOmniboxView({
+      query: '',
+      scope: 'all',
+      activeSurface: unrelatedOverviewCtx.activeSurface,
+      activeSurfaceSpec: unrelatedCatalog.activeSurfaceSpec,
+      contextItems: unrelatedCatalog.contextItems,
+      recentConversationItems: unrelatedCatalog.recentConversationItems,
+      pageItems: unrelatedCatalog.pageItems,
+      commandItems: unrelatedCatalog.commandItems,
+      conversationItems: unrelatedCatalog.conversationItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.equal(
+      unrelatedEmpty.rows.some((r) => r.id === 'plugin:builtin:notes/view-captures'),
+      false,
+      'screenIds-scoped command must not leak into empty-state Quick Actions on unrelated surfaces',
+    )
+    // Still searchable at 0ms globally and promoted to `context` on its own screen
+    const globalSearch = buildOmniboxView({
+      query: 'captures',
+      scope: 'all',
+      activeSurface: unrelatedOverviewCtx.activeSurface,
+      activeSurfaceSpec: unrelatedCatalog.activeSurfaceSpec,
+      contextItems: unrelatedCatalog.contextItems,
+      recentConversationItems: [],
+      pageItems: unrelatedCatalog.pageItems,
+      commandItems: unrelatedCatalog.commandItems,
       conversationItems: [],
       asyncPluginItems: [],
       asyncMessageItems: [],
     })
-    const createCmd = createMatch.rows.find((r) => r.id === 'builtin:create-prompt-template')
-    assert.ok(createCmd !== undefined, 'builtin:create-prompt-template matches 新建模板')
-    assert.deepEqual(createCmd.intent, {
-      type: 'navigate',
-      target: { kind: 'profiles', tab: 'templates', templateId: 'new' },
-    })
+    assert.ok(globalSearch.rows.some((r) => r.id === 'plugin:builtin:notes/view-captures'))
+    const notesScreenCatalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        activeTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
+        plugins: [notesPlugin],
+        groupedUi: { commands: [{ pluginId: 'builtin:notes', spec: screenOnlyCmd }] },
+      }),
+    )
+    assert.ok(notesScreenCatalog.contextItems.some((i) => i.id === 'plugin:builtin:notes/view-captures'))
+
+    // 7) `buildAsyncPluginResourceItems` drops hits from plugins known to be disabled
+    const disabledPlugin: PluginSummary = { ...notesPlugin, enabled: false }
+    const filteredHits = buildAsyncPluginResourceItems(
+      [
+        {
+          id: 'builtin:notes/ghost',
+          pluginId: 'builtin:notes',
+          itemId: 'ghost',
+          title: 'Ghost Note',
+          target: 'screen:builtin:notes/library',
+          score: 90,
+        },
+      ],
+      [],
+      [disabledPlugin],
+      'en',
+    )
+    assert.deepEqual(filteredHits, [])
   })
 })

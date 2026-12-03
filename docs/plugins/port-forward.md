@@ -60,7 +60,7 @@ helmx port-forward start --id <ruleId>
 ### 3. 运行态投影与界面集成
 
 - **双文档分离**：规则配置持久化在公开文档 `ctx.doc('rules')`；实时监听态（`listenerState`: `'stopped' | 'listening' | 'error'`、`activeConnections`、`totalConnections`、`startedAt`、`lastError`）通过瞬态公开文档 `ctx.doc('runtime', { durable: false })` 发布（状态变化/错误/0-1 连接跳变立即推送，稳态连接计数按 `1s` 合并节流）。
-- **4 处 UI 与搜索集成**：管理主屏 `PortForwardManagerScreen`、设置面板概览 `PortForwardSettingsPanel`、节点详情抽屉插槽 `NodePortForwardsSection`（`NODE_DETAIL_SECTION_SLOT`）、命令面板 `port-forward-create`（直达 `?create=1`）以及 `helmx.search` 全局搜索（直达 `?edit=<id>`）。
+- **4 处 UI 与上下文搜索集成**：管理主屏 `PortForwardManagerScreen`、设置面板概览 `PortForwardSettingsPanel`、节点详情抽屉插槽 `NodePortForwardsSection`（`NODE_DETAIL_SECTION_SLOT`）、命令面板 `port-forward-create`（直达 `?create=1`）以及声明 `meta.surfaces: ['nodes']` 领域亲和度与空态 `suggest` 的 `helmx.search` 提供方（在「端口映射」主屏获 `primary`、宿主「节点管理」获 `domain` 亲和度；位于具体节点详情 `surface.entityId` 时对当前节点规则加权并在空态置顶，随后按异常 > 监听中 > 已停止排序，直达 `?edit=<id>`）。
 
 ## 动作、工具与 CLI 速查
 

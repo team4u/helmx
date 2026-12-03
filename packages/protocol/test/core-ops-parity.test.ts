@@ -4,9 +4,11 @@ import {
   ASK_CORE_OPERATIONS,
   AUTH_CORE_OPERATIONS,
   CONVERSATION_CORE_OPERATIONS,
+  CONVERSATION_DTO_SCHEMAS,
   CORE_CLI_COMMAND_PATHS,
   CORE_OPERATIONS,
   CREDENTIAL_CORE_OPERATIONS,
+  HelmxError,
   MODEL_CORE_OPERATIONS,
   NODE_CORE_OPERATIONS,
   OMNIBOX_CORE_OPERATIONS,
@@ -16,11 +18,9 @@ import {
   SKILL_CORE_OPERATIONS,
   TEMPLATE_CORE_OPERATIONS,
   assertSchemaCompilable,
+  validateOrThrow,
   type CoreOperationSpec,
 } from '../src/index.js'
-
-const EXPECTED_HOST_GOVERNANCE_SCOPE = { topLevelOnly: true, ownedBy: 'human' } as const
-const EXPECTED_NO_CONVERSATION_SCOPE = { conversationIds: [] } as const
 
 const VALID_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 
@@ -250,6 +250,8 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
       'Security red line: uninstalls and removes plugin packages from disk; human HTTP/CLI only.',
     'omnibox.search':
       'Web/CLI interactive Mod+K Omnibox aggregate view helper across UI screens/commands/resources; agents search via core:conversations.search and domain actions.',
+    'omnibox.suggest':
+      'Web/CLI interactive Mod+K Omnibox empty-state surface suggestion view helper across active UI providers; agents query domain actions directly.',
   }
 
   const expectedNonActionKeys = new Set(Object.keys(ALLOWED_NON_ACTION_CORE_OPERATIONS))
@@ -292,18 +294,23 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
   assert.ok(modelsDefaultGet && modelsDefaultGet.action !== false)
   assert.equal(modelsDefaultGet.action.idempotent, true)
 
-  // Verify host governance & no-conversation scope guards on sensitive core:* actions
+  // Verify full agent-human parity: core:* operations carry no Watchdog ownership/no-conversation scope locks
+  // and default processAuth to 'allow' (credentials.* stays action: false for LLM secret hygiene while allowing CLI/process token).
   for (const key of [
     'nodes.remove',
     'nodes.upgrade',
     'nodes.auto_upgrade_retry',
     'nodes.forward_stop',
+    'asks.answer',
     'asks.cancel',
     'plugins.config_set',
     'plugins.enable',
     'plugins.disable',
     'plugins.reload',
     'plugins.rescan',
+    'skills.list',
+    'skills.catalog',
+    'skills.read',
     'skills.save',
     'skills.delete',
     'skills.kits_status',
@@ -313,13 +320,74 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     'templates.delete',
   ]) {
     const op = byKey.get(key)
-    assert.ok(op && op.action !== false, `missing actionable governance operation ${key}`)
-    assert.deepEqual(op.action.scope, EXPECTED_HOST_GOVERNANCE_SCOPE, `${key} must enforce host governance scope`)
+    assert.ok(op && op.action !== false, `missing actionable parity operation ${key}`)
+    assert.equal(op.action.scope, undefined, `${key} must not enforce retired conversation scope restrictions`)
+    assert.equal(op.http.processAuth, undefined, `${key} must default processAuth to 'allow'`)
   }
 
-  for (const key of ['asks.answer', 'skills.list', 'skills.catalog', 'skills.read']) {
+  for (const key of ['credentials.set', 'credentials.delete']) {
     const op = byKey.get(key)
-    assert.ok(op && op.action !== false, `missing actionable non-conversation operation ${key}`)
-    assert.deepEqual(op.action.scope, EXPECTED_NO_CONVERSATION_SCOPE, `${key} must enforce no-conversation scope`)
+    assert.ok(op && op.action === false, `${key} must keep action: false to protect plaintext secrets from LLM context`)
+    assert.equal(op.http.processAuth, undefined, `${key} must allow CLI/process tokens`)
+  }
+})
+
+test('CONVERSATION_DTO_SCHEMAS.summary validates optional forkedFrom lineage orthogonally to parentConversationId', { timeout: 60_000 }, () => {
+  const baseSummary = {
+    id: 2,
+    profileId: 'assistant',
+    title: 'Forked Chat',
+    tags: [],
+    cwd: '/workspace',
+    model: 'faux/faux-1',
+    thinkingLevel: 'off',
+    status: 'idle',
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    ownedBy: 'human',
+  }
+
+  assert.doesNotThrow(() => validateOrThrow(CONVERSATION_DTO_SCHEMAS.summary, baseSummary, 'invalid summary'))
+  assert.doesNotThrow(() =>
+    validateOrThrow(
+      CONVERSATION_DTO_SCHEMAS.summary,
+      {
+        ...baseSummary,
+        forkedFrom: { conversationId: 1 },
+      },
+      'invalid summary',
+    ),
+  )
+  assert.doesNotThrow(() =>
+    validateOrThrow(
+      CONVERSATION_DTO_SCHEMAS.summary,
+      {
+        ...baseSummary,
+        parentConversationId: 1,
+        forkedFrom: { conversationId: 1, entryId: 12 },
+      },
+      'invalid summary',
+    ),
+  )
+
+  for (const badForkedFrom of [
+    {},
+    { conversationId: 0 },
+    { conversationId: -1 },
+    { conversationId: 1.5 },
+    { conversationId: 1, entryId: 0 },
+    { conversationId: 1, entryId: -2 },
+    { conversationId: 1, entryId: 2, extra: true },
+  ]) {
+    assert.throws(
+      () => validateOrThrow(CONVERSATION_DTO_SCHEMAS.summary, { ...baseSummary, forkedFrom: badForkedFrom }, 'invalid summary'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
+      `expected invalid forkedFrom ${JSON.stringify(badForkedFrom)} to fail schema validation`,
+    )
   }
 })

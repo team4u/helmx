@@ -124,6 +124,7 @@ export const modalsMessages = {
   'modals.omnibox.scope.commands': { en: 'Commands', 'zh-CN': '命令' },
   'modals.omnibox.scope.conversations': { en: 'Conversations', 'zh-CN': '会话' },
   'modals.omnibox.group.topHit': { en: 'Top hit', 'zh-CN': '最佳匹配' },
+  'modals.omnibox.group.surfaceContext': { en: 'Current view', 'zh-CN': '当前界面' },
   'modals.omnibox.group.context': { en: 'Current context', 'zh-CN': '当前上下文' },
   'modals.omnibox.group.recent': { en: 'Recent', 'zh-CN': '最近访问' },
   'modals.omnibox.group.quick': { en: 'Quick navigation & commands', 'zh-CN': '快速导航与命令' },
@@ -132,6 +133,20 @@ export const modalsMessages = {
   'modals.omnibox.group.conversations': { en: 'Conversations', 'zh-CN': '会话' },
   'modals.omnibox.group.resources': { en: 'Plugin resources', 'zh-CN': '插件资源' },
   'modals.omnibox.group.messages': { en: 'Messages', 'zh-CN': '消息正文' },
+  'modals.omnibox.surfaceSectionTitle': { en: 'In {label}', 'zh-CN': '当前：{label}' },
+  'modals.omnibox.contextPill': { en: 'In {label}', 'zh-CN': '在 {label} 中' },
+  'modals.omnibox.contextPillClear': { en: 'Remove {label} filter', 'zh-CN': '移除 {label} 筛选' },
+  'modals.omnibox.filterToSurface': { en: 'Filter to {label}', 'zh-CN': '仅搜此界面' },
+  'modals.omnibox.filterToSurfaceAria': { en: 'Filter search to {label}', 'zh-CN': '将搜索限定在 {label}' },
+  'modals.omnibox.contextSearchPlaceholder': { en: 'Search in {label}...', 'zh-CN': '在 {label} 中搜索...' },
+  'modals.omnibox.suggestFailed': {
+    en: 'Contextual suggestions are temporarily unavailable',
+    'zh-CN': '当前界面推荐暂时不可用',
+  },
+  'modals.omnibox.emptyContextHint': {
+    en: 'No matching items in {label}; press Backspace to search everywhere',
+    'zh-CN': '当前界面「{label}」暂无匹配项，按 Backspace 搜全局',
+  },
   'modals.omnibox.viewAll': { en: 'View all {count} · Tab', 'zh-CN': '查看全部 {count} 项 · Tab' },
   'modals.omnibox.matchedModel': { en: 'Model: {model}', 'zh-CN': '匹配模型：{model}' },
   'modals.omnibox.failedPlugins': {

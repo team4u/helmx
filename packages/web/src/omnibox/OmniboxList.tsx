@@ -19,6 +19,7 @@ export interface OmniboxListProps {
   onExecute: (item: OmniboxItem, options?: { forceSplit?: boolean; secondary?: boolean }) => void
   onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
   onJumpScope: (scope: DedicatedOmniboxScope) => void
+  onEnableContextOnly?: () => void
 }
 
 export function OmniboxList({
@@ -34,6 +35,7 @@ export function OmniboxList({
   onExecute,
   onHover,
   onJumpScope,
+  onEnableContextOnly,
 }: OmniboxListProps): React.JSX.Element | null {
   if (rows.length === 0) return null
 
@@ -42,6 +44,7 @@ export function OmniboxList({
       {sections.map((section, sectionIdx) => {
         const prevZone = sectionIdx > 0 ? sections[sectionIdx - 1]?.zone : undefined
         const showAsyncDivider = section.zone === 'async' && prevZone !== undefined && prevZone !== 'async'
+        const sectionHeading = section.title ?? t(omniboxGroupLabelKey(section.key))
 
         return (
           <React.Fragment key={section.key}>
@@ -51,7 +54,19 @@ export function OmniboxList({
               role="presentation"
               data-omnibox-section={section.key}
             >
-              <span>{t(omniboxGroupLabelKey(section.key))}</span>
+              <span>{sectionHeading}</span>
+              {section.filterToSurfaceAction !== undefined && onEnableContextOnly !== undefined && (
+                <Button
+                  type="button"
+                  variant="inline"
+                  size="xs"
+                  className="omnibox-filter-surface-btn"
+                  data-omnibox-section-filter="true"
+                  onClick={onEnableContextOnly}
+                >
+                  {section.filterToSurfaceAction.label}
+                </Button>
+              )}
               {section.viewAllScope !== undefined && (
                 <Button
                   type="button"

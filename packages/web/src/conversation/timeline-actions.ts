@@ -26,7 +26,7 @@ export interface TimelineEntryActions {
   forkFromHere: (entryId: string) => Promise<void>
   /** 撤回排队输入并转入编辑：按撤回结果选择原地编辑锚点或警告提示（不抛出）。 */
   withdrawQueuedForEdit: (subId: string, target: EditRequestTarget) => Promise<void>
-  /** 直接丢弃人类排队输入（不回填草稿、不弹编辑；失败或已执行时显式通知）。 */
+  /** 直接丢弃排队输入（不回填草稿、不弹编辑；失败或已执行时显式通知）。 */
   discardQueued: (subId: string) => Promise<void>
   /** 将排队中的 `followUp`（如后台 agent 汇报）就地提升为 `steer`，在下一工具步骤边界立即注入。 */
   promoteQueued: (subId: string) => Promise<void>

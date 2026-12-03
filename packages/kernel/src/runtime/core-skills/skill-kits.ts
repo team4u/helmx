@@ -20,7 +20,7 @@ managedByPlugin: {{MANAGED_BY}}
 
 Companion kits live inside any skill directory at \`helmx/kit.json\` and bundle portable Profiles (\`helmx/profiles/<id>/\`), global Prompt Templates (\`helmx/templates/templates.json\`), and external Plugin dependencies (remote \`source\` or embedded \`helmx/plugins/<id>/\`).
 
-All \`core:skills.kits_*\` actions require a top-level \`ownedBy: "human"\` session (\`CORE_HOST_GOVERNANCE_SCOPE\`). Prefer \`run_action\` over \`bash\` whenever a \`core:*\` action exists; reserve \`bash\` for CLI-only operations (\`npx skills update\`, \`helmx plugins install/update\`, \`helmx skills export-kit <outDir>\`).
+Prefer \`run_action\` over \`bash\` whenever a \`core:*\` action exists (\`core:skills.kits_status\`, \`core:skills.kits_record\`, \`core:skills.kits_export\`); reserve \`bash\` for CLI-only operations (\`npx skills update\`, \`helmx plugins install/update\`, \`helmx skills export-kit <outDir>\`).
 
 ## 1. Install / Sync / Update Workflow
 

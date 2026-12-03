@@ -3,7 +3,7 @@
 > [!NOTE]
 > **Quick Overview / 使用须知**
 > - `helmx` CLI 与 Hub Web API 完全对等，所有命令均支持 `--json`（成功输出 JSON 至 stdout，失败输出结构化错误至 stderr 并以非零码退出）。
-> - 运行在受管子代理进程内时，系统注入 `HELMX_ENV=1` 与 `HELMX_CONVERSATION_ID`：`--current` 自动定位当前会话，且 `conversations delete` / `conversations watch` 会主动拒绝自删或自等死锁。
+> - 运行在受管子代理进程内时，系统注入 `HELMX_ENV=1`、`HELMX_CONVERSATION_ID` 与受管 `process` Token：CLI 拥有与人工同等的跨会话与宿主管理能力（`send` 自动标注诚实来源 `origin: 'agent'`），`--current` 自动定位当前会话，且 CLI 与服务端主动拒绝作用于自身的破坏性操作（`continue` / `abort` / `reset` / `delete` 及自批 `asks answer` 报 `409 self_mutation_forbidden`）与 `conversations watch` 自等死锁。
 > - `helmx-node` 为运行在受管计算节点上的独立守护进程，负责接入 Hub 与跨节点执行；发布模式下所有 CLI 命令自动委托给 `current.json` 指向的活跃版本，仅诊断与恢复命令保留启动器故障隔离兜底。
 
 ---
@@ -19,7 +19,7 @@
 | 节点守护进程运维（远端） | `helmx-node service install --hub <url> --token <tok>` · `helmx-node start -d` · `helmx-node stop` · `helmx-node status` · `helmx-node doctor` · `helmx-node upgrade` |
 | 跨节点命令执行 | `helmx env exec --node <nodeId> --cwd /repo -- pnpm test` |
 | 工作流、工作树与代码变更 | `helmx workflows run ./flow.js --wait --result-only` · `helmx workflows inspect <runId>` · `helmx workflows resume-failed --standalone` · `helmx worktrees list` · `helmx worktrees cleanup --worktree-id <id> --delete-branch` · `helmx changes inspect --current` |
-| 全局搜索与插件管理 | `helmx omnibox search "deploy"` · `helmx search "error"` · `helmx plugins doctor ./my-plugin` · `helmx plugins install ./my-plugin --enable` · `helmx plugins config <id> --set key=val` |
+| 全局搜索与插件管理 | `helmx omnibox search "deploy"` · `helmx omnibox suggest --surface models` · `helmx search "error"` · `helmx plugins doctor ./my-plugin` · `helmx plugins install ./my-plugin --enable` · `helmx plugins config <id> --set key=val` |
 
 ---
 
@@ -39,7 +39,7 @@
 | `HELMX_DATA_DIR` | 数据目录（CLI 默认 `~/.helmx`，Hub / Node 同用） |
 | `HELMX_CONVERSATION_ID` | `--current` 标志自动读取的目标会话 ID |
 | `HELMX_NODE_ID` | `helmx nodes upgrade --current` 与 `helmx nodes forward --current` 读取的目标节点 ID |
-| `HELMX_ENV` | 受管进程内为 `1`，开启防误伤校验（拒绝 `conversations delete` / `conversations watch` 作用于自身） |
+| `HELMX_ENV` | 受管进程内为 `1`，开启防误伤校验（CLI 侧拒绝 `conversations delete` / `conversations watch` 作用于自身；服务端同步对 `process` Token 拦截自身 `continue`/`abort`/`reset`/`delete` 与自批 `asks answer`，报 `409 self_mutation_forbidden`） |
 | `HELMX_NPM_REGISTRY` | 覆盖 `start`/`restart`/`update` 与 `helmx-node upgrade` 使用的 npm registry URL |
 | `HELMX_HUB_UPDATE_TAG` | 覆盖 Hub 默认更新/安装 dist-tag（默认 `latest`） |
 
@@ -89,11 +89,11 @@
 | `helmx conversations create` | `--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>` |
 | `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m>`、`--thinking <level\|''>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`（至少需提供一项更新字段） |
 | `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>>`、`--thinking <level\|''>`、`--reset-on-run-end`、`--clear`（与 `--model`/`--thinking`/`--reset-on-run-end` 互斥）。设置或清除会话临时运行态模型覆写，不改写持久化覆写也不推进 `stateChangeSeq`（存在挂起审批时报 `409 ask_pending`） |
-| `helmx conversations delete [id...]` | `--current`（支持批量删除并级联清理衍生子会话；受 plugin 托管会话及自身受管进程 `self_delete_forbidden` 会被保护） |
-| `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文） |
+| `helmx conversations delete [id...]` | `--current`（支持批量删除并级联清理衍生子会话；受 plugin 托管会话被保护，受管进程内自删由 CLI `self_delete_forbidden` 与服务端 `409 self_mutation_forbidden` 双重拦截） |
+| `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations compact [id]` | `--current`、`--instructions <text>`（触发上下文后台摘要压缩） |
-| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>` |
-| `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本） |
+| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`。保持同级（`parentConversationId: undefined`）且摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
+| `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）。撤回尚在队列中未执行的提交 |
 | `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）。将排队中的 `followUp` 提交就地提升为 `steer`，使其在下一工具步骤边界立即注入 |
 | `helmx conversations watch <id>` | `--timeout <ms>`（超时以退出码 `124` 退出）、`--quiet`。监听指定会话直至 `done` / `idle` / `error` 终态（**不支持 `--current`**，防止死锁） |
@@ -103,18 +103,19 @@
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx ask [text]` | 一次性问答（建会话 -> 提交并等待回复；支持与非 TTY stdin 拼接）。标志：`--profile <id>`、`--node <nodeId>`、`--title <t>`、`--cwd <dir>`、`--model <m>`、`--tags <csv\|json>`、`--timeout <ms>`、`--delete-on-success`（失败始终保留会话供排查） |
-| `helmx send [id] <text>` | 向已有会话发送消息。标志：`--current`、`--model <provider/model\|tier/<id>>`（要求会话空闲）、`--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max\|''>`（要求会话空闲）、`--when-busy <steer\|followUp\|reject>`、`--when-pending-ask <supersede\|reject>`、`--origin <human\|agent\|trigger>`、`--meta <json>`、`--attach <id1,id2>`、`--replace-from <entryId>`、`--wait`（阻塞等待结果并打印答复） |
-| `helmx abort [id]` | `--current`。中止正在运行中的会话当前轮次 |
+| `helmx send [id] <text>` | 向已有会话发送消息（支持 `human` 与 `helmx` 会话；使用受管 `process` Token 时服务端锁定 `origin: 'agent'`）。标志：`--current`、`--model <provider/model\|tier/<id>>`（要求会话空闲）、`--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max\|''>`（要求会话空闲）、`--when-busy <steer\|followUp\|reject>`、`--when-pending-ask <supersede\|reject>`、`--origin <human\|agent\|trigger>`、`--meta <json>`、`--attach <id1,id2>`、`--replace-from <entryId>`、`--wait`（阻塞等待结果并打印答复） |
+| `helmx abort [id]` | `--current`。中止正在运行中的会话当前轮次（受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx search <query>` | 会话全文搜索。标志：`--profile <id>`、`--owned-by <human\|helmx>`、`--top-level`、`--limit <1-100>`、`--max-per-conversation <1-20>` |
-| `helmx omnibox search <query>` | 统一全站搜索（跨消息与已激活插件 Search Provider）。标志：`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
+| `helmx omnibox search <query>` | 上下文感知联合搜索（`GET /api/omnibox/search`，融合会话全文搜索与活跃 `helmx.search` 插件提供方）。标志：`--surface <conversation\|agent\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`、`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`（纯字符串键值对 JSON 对象，最多 8 键、每键/值上限 128 字符，拒绝原型键）、`--context-only`（仅查当前界面亲和提供方及界面作用域 FTS）、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
+| `helmx omnibox suggest` | 获取当前界面的 Omnibox 空态上下文推荐（`GET /api/omnibox/suggest`，仅调用匹配当前界面亲和度且实现 `suggest()` 的激活插件）。必填：`--surface <conversation\|agent\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`；可选：`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
 
 ### 审批（Asks）
 
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx asks list` | `--conversation <id>`、`--current`（与 `--conversation` 互斥）、`--status <pending\|answered\|cancelled\|superseded>` |
-| `helmx asks answer <id>` | `--answers <json>`（必填，字段名到字符串或字符串数组映射）、`--expected-state-seq <n>`（可选 CAS 乐观锁序列号） |
-| `helmx asks cancel <id>` | 取消挂起的交互式提问 |
+| `helmx asks answer <id>` | `--answers <json>`（必填，字段名到字符串或字符串数组映射）、`--expected-state-seq <n>`（可选 CAS 乐观锁序列号）。支持人工及跨会话 Agent / `process` Token 答复；禁止审批自身会话的挂起提问（`409 self_mutation_forbidden`） |
+| `helmx asks cancel <id>` | 取消挂起的交互式提问（支持人工及跨会话 Agent / `process` Token 调用） |
 
 ---
 
@@ -183,9 +184,9 @@
 | `helmx models filter` | 不传写标志列出禁用模型；传入 `--provider <id>` 配合可重复 `--disable <modelId>` 替换禁用列表，或传 `--clear`（配 `--provider` 清空该网关，省略 `--provider` 清空全部） |
 | `helmx providers list` | 读取已配置的自定义网关列表（不包含密钥） |
 | `helmx providers set` | `--input <jsonArray>`（必填，完整替换 `ProviderConfig[]`，严禁含明文密钥） |
-| `helmx credentials list` | 查看服务端加密凭据 ID 列表（不暴露明文） |
-| `helmx credentials set <id>` | `--value <secret>`（只写不读；省略 `--value` 在 TTY 掩码交互输入） |
-| `helmx credentials delete <id>` | 删除指定服务端凭据 |
+| `helmx credentials list` | 查看服务端加密凭据 ID 列表（不暴露明文；`credentials.*` 维持 `action: false` 不进入 LLM 工具上下文，CLI 正常可用） |
+| `helmx credentials set <id>` | `--value <secret>`（只写不读；省略 `--value` 在 TTY 掩码交互输入；支持人类与 `process` Token 调用） |
+| `helmx credentials delete <id>` | 删除指定服务端凭据（支持人类与 `process` Token 调用） |
 | `helmx api <method> <path>` | 原始 HTTP 逃生舱：`method` 支持 `GET\|POST\|PUT\|PATCH\|DELETE`，支持 `--input <json>` 与可重复 `--field <k=v>`（`GET` 禁传请求体） |
 
 ---

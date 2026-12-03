@@ -1,6 +1,7 @@
 /**
- * Maps asynchronous `/api/omnibox/search` `pluginItems` (`OmniboxPluginHit[]`)
- * into unified `OmniboxItem` rows with strict target validation.
+ * Maps asynchronous `/api/omnibox/search` `pluginItems` and `/api/omnibox/suggest`
+ * `items` (`OmniboxPluginHit[]`) into unified `OmniboxItem` rows with strict target
+ * validation and preserved `contextMatch` affinity metadata.
  */
 import {
   resolveLocalizedText,
@@ -9,9 +10,9 @@ import {
   type OmniboxPluginHit,
   type PluginSummary,
 } from '@helmx/protocol/browser'
-import { resolveTargetString } from '../../lib/types.js'
-import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind } from '../types.js'
-import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './helpers.js'
+import { resolveTargetString } from '../lib/types.js'
+import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './item-helpers.js'
+import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind } from './types.js'
 
 export function buildAsyncPluginResourceItems(
   hits: ReadonlyArray<OmniboxPluginHit>,
@@ -25,6 +26,9 @@ export function buildAsyncPluginResourceItems(
 
   for (const hit of hits) {
     if (seen.has(hit.id)) continue
+    const plugin = pluginById.get(hit.pluginId)
+    // Plugin Iron Rule #1: never surface ghost hits from a plugin known to be disabled.
+    if (plugin !== undefined && !plugin.enabled) continue
     const resolvedTarget = resolveTargetString(hit.target, [...conversations])
     if (resolvedTarget === null) continue
     seen.add(hit.id)
@@ -33,7 +37,6 @@ export function buildAsyncPluginResourceItems(
     if (title === '') continue
     const subtitle = resolveOptionalLocalizedText(hit.subtitle, locale)
     const badgeLabel = resolveOptionalLocalizedText(hit.badge, locale)
-    const plugin = pluginById.get(hit.pluginId)
     const pluginName =
       plugin !== undefined ? resolveLocalizedText(plugin.name, locale) || hit.pluginId : hit.pluginId
     const breadcrumb =
@@ -58,6 +61,10 @@ export function buildAsyncPluginResourceItems(
       ...(badgeLabel !== undefined ? { statusBadge: { label: badgeLabel, tone: 'neutral' as const } } : {}),
       isAsync: true,
       ...(typeof hit.score === 'number' && Number.isFinite(hit.score) ? { providerScore: hit.score } : {}),
+      ...(hit.contextMatch !== undefined ? { contextMatch: hit.contextMatch } : {}),
+      affinity: {
+        pluginId: hit.pluginId,
+      },
       searchTerms: {
         primary: dedupeStrings([title, ...extractLocalizedStrings(hit.title)]),
         breadcrumb: dedupeStrings([

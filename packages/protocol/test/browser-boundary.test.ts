@@ -126,6 +126,8 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'buildNodeConnectGuide',
     'HELMX_SEARCH_CAPABILITY_ID',
     'PLUGIN_SEARCH_ITEM_KINDS',
+    'OMNIBOX_SURFACE_KINDS',
+    'isOmniboxSurfaceKind',
     'SKILL_KIT_SCHEMA_VERSION',
     'SKILL_KIT_MANIFEST_PATH',
     'SKILL_KIT_DIR_PREFIX',
@@ -283,6 +285,41 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
     assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
     assert.equal(stripped.spec.target, undefined)
     assert.equal(Object.hasOwn(stripped.spec, 'target'), false)
+  }
+
+  // Command surfaces & screenIds: valid arrays preserved, malformed/empty/duplicate arrays stripped
+  const scopedCmd = parsePluginUiContribution({
+    pluginId: 'demo:plugin',
+    surface: 'commandPalette',
+    spec: {
+      id: 'c8',
+      title: 'Scoped',
+      target: 'screen:demo:plugin/main',
+      surfaces: ['screen', 'conversation'],
+      screenIds: ['main', 'editor'],
+    },
+  })
+  assert.ok(scopedCmd !== undefined && scopedCmd.surface === 'commandPalette')
+  assert.deepEqual(scopedCmd.spec.surfaces, ['screen', 'conversation'])
+  assert.deepEqual(scopedCmd.spec.screenIds, ['main', 'editor'])
+
+  for (const badSurfaces of [[], ['unknown'], ['screen', 'screen'], 'screen', [42]]) {
+    const stripped = parsePluginUiContribution({
+      pluginId: 'demo:plugin',
+      surface: 'commandPalette',
+      spec: { id: 'c9', title: 'Bad surfaces', surfaces: badSurfaces },
+    })
+    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
+    assert.equal(Object.hasOwn(stripped.spec, 'surfaces'), false)
+  }
+  for (const badScreenIds of [[], [''], [' padded'], ['main', 'main'], ['a\nb'], 'main']) {
+    const stripped = parsePluginUiContribution({
+      pluginId: 'demo:plugin',
+      surface: 'commandPalette',
+      spec: { id: 'c10', title: 'Bad screenIds', screenIds: badScreenIds },
+    })
+    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
+    assert.equal(Object.hasOwn(stripped.spec, 'screenIds'), false)
   }
 
   // Legacy 'command' alias is retired and rejected as unknown surface
@@ -447,18 +484,20 @@ test('core-ops/plugins & skills: declarative specs stay structurally valid and s
   for (const key of ['plugins.config_set', 'plugins.enable', 'plugins.disable', 'plugins.reload', 'plugins.rescan'] as const) {
     const op = pluginOps.find((item) => item.key === key)
     assert.ok(op && op.action !== false, `missing actionable plugin operation: ${key}`)
-    assert.deepEqual(op.action.scope, { topLevelOnly: true, ownedBy: 'human' })
+    assert.equal(op.action.scope, undefined)
+    assert.equal(op.http.processAuth, undefined)
   }
   for (const key of ['skills.list', 'skills.catalog', 'skills.read'] as const) {
     const op = skillOps.find((item) => item.key === key)
     assert.ok(op && op.action !== false, `missing skill read operation: ${key}`)
-    assert.deepEqual(op.action.scope, { conversationIds: [] })
+    assert.equal(op.action.scope, undefined)
+    assert.equal(op.http.processAuth, undefined)
   }
   for (const key of ['skills.save', 'skills.delete', 'skills.kits_status', 'skills.kits_record', 'skills.kits_export'] as const) {
     const op = skillOps.find((item) => item.key === key)
-    assert.ok(op && op.action !== false, `missing skill governance operation: ${key}`)
-    assert.deepEqual(op.action.scope, { topLevelOnly: true, ownedBy: 'human' })
-    assert.equal(op.http.processAuth, 'local-human-governance')
+    assert.ok(op && op.action !== false, `missing skill operation: ${key}`)
+    assert.equal(op.action.scope, undefined)
+    assert.equal(op.http.processAuth, undefined)
   }
 })
 

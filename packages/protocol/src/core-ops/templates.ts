@@ -7,7 +7,6 @@ import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
-  CORE_HOST_GOVERNANCE_SCOPE,
   CORE_OBJECT_OUTPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
   cloneProtocolJsonSchema,
@@ -62,7 +61,6 @@ export const TEMPLATE_CORE_OPERATIONS = [
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.templateSave),
       methodNotAllowed: true,
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['templates', 'save'],
@@ -72,7 +70,6 @@ export const TEMPLATE_CORE_OPERATIONS = [
     },
     action: {
       exposeToPrompt: false,
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
     },
   },
   {
@@ -94,7 +91,6 @@ export const TEMPLATE_CORE_OPERATIONS = [
       pathValidators: { id: 'id' },
       bodyMode: 'none',
       methodNotAllowed: true,
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['templates', 'delete'],
@@ -102,7 +98,6 @@ export const TEMPLATE_CORE_OPERATIONS = [
     },
     action: {
       exposeToPrompt: false,
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
     },
   },
 ] as const satisfies readonly CoreOperationSpec[]

@@ -18,13 +18,13 @@ import type {
   ConversationBulkDeleteResponse,
   ConversationDetail,
   ConversationEntry,
+  ConversationForkSource,
   ConversationInit,
   ConversationInputResult,
   ConversationListFilter,
   ConversationOwnership,
   ConversationPatch,
   ConversationPromoteQueuedResponse,
-  ConversationSearchOptions,
   ConversationSubmissionInfo,
   ConversationSummary,
   ConversationWithdrawResponse,
@@ -43,6 +43,7 @@ import { readWorkspaceFile, type ConversationFileContent } from './workspace-fil
 import type { ConversationTracker } from './conversations.js'
 import type { EventHub } from './events.js'
 import { requireConv } from './conversation-require.js'
+import type { SearchOptions } from './fts-search.js'
 import type { ResolvedModelRef } from './models.js'
 import type { HelmxStore } from './store.js'
 import {
@@ -166,8 +167,13 @@ export class ConversationService {
   private readonly runtimeModelOverrides = new Map<number, { resetOnRunEnd: boolean }>()
   /** Derived symbolic tier references (`'tier/<id>'`) for active conversations (never persisted in SQLite). */
   private readonly effectiveModelRefs = new Map<number, string>()
-  /** Derived fork history edges (`conversationId -> forkSourceConversationId`), hydrated from `pi-durable` on startup and updated on `forkConversation`. */
-  private readonly forkSources = new Map<number, number>()
+  /**
+   * Derived fork history edges (`conversationId -> { conversationId, entryId? }`), hydrated from `pi-durable`
+   * on startup and updated on `forkConversation` / `spawnAgent({ fork: true })`.
+   * Entries are intentionally retained across deletes so `collectReclaimableTombstonedAncestors` can walk
+   * tombstoned middle hops for multi-hop fork artifact GC.
+   */
+  private readonly forkSources = new Map<number, ConversationForkSource>()
 
   private readonly withMutationGate = <T>(id: number, op: () => Promise<T>): Promise<T> =>
     this.mutationMutex.run(id, op)
@@ -237,7 +243,7 @@ export class ConversationService {
     this.attachments = new ConversationAttachments({
       store,
       artifactsSvc,
-      forkSourceOf: (id) => this.forkSources.get(id),
+      forkSourceOf: (id) => this.forkSources.get(id)?.conversationId,
     })
 
     this.rewind = new ConversationRewind({
@@ -288,8 +294,8 @@ export class ConversationService {
         this.runtimeModelOverrides.delete(id)
       },
       withOwnership: (summary) => this.withOwnership(summary),
-      recordForkSource: (conversationId, sourceConversationId) => {
-        this.forkSources.set(conversationId, sourceConversationId)
+      recordForkSource: (conversationId, sourceConversationId, entryId) => {
+        this.recordForkSource(conversationId, sourceConversationId, entryId)
       },
       resolveForkCwd: this.o.resolveForkCwd,
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
@@ -344,7 +350,7 @@ export class ConversationService {
       ownershipOf: this.o.ownershipOf,
       summaryWithOwnership: (id) => this.summaryWithOwnership(id),
       withOwnership: (summary) => this.withOwnership(summary),
-      forkSourceOf: (id) => this.forkSources.get(id),
+      forkSourceOf: (id) => this.forkSources.get(id)?.conversationId,
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       withMutationGate: (id, op) => this.withMutationGate(id, op),
       withMutationGates: this.withMutationGates,
@@ -470,6 +476,7 @@ export class ConversationService {
     const ownedBy = this.o.ownershipOf(summary.id)
     const hasRuntime = this.runtimeModelOverrides.has(summary.id)
     const effectiveModelRef = this.effectiveModelRefs.get(summary.id)
+    const forkedFrom = this.forkSourceOf(summary.id)
     let next: ConversationSummary = summary
     if (hasRuntime) {
       if (next.runtimeModelOverride !== true) next = { ...next, runtimeModelOverride: true }
@@ -483,7 +490,37 @@ export class ConversationService {
       const { effectiveModelRef: _droppedRef, ...rest } = next
       next = rest
     }
+    if (forkedFrom !== undefined) {
+      if (
+        next.forkedFrom?.conversationId !== forkedFrom.conversationId ||
+        next.forkedFrom?.entryId !== forkedFrom.entryId
+      ) {
+        next = { ...next, forkedFrom }
+      }
+    } else if (next.forkedFrom !== undefined) {
+      const { forkedFrom: _droppedForkedFrom, ...rest } = next
+      next = rest
+    }
     return { ...next, ownedBy }
+  }
+
+  forkSourceOf(id: number): ConversationForkSource | undefined {
+    const src = this.forkSources.get(id)
+    if (src === undefined) return undefined
+    return {
+      conversationId: src.conversationId,
+      ...(src.entryId !== undefined ? { entryId: src.entryId } : {}),
+    }
+  }
+
+  recordForkSource(conversationId: number, sourceConversationId: number, entryId?: number): void {
+    if (!Number.isSafeInteger(sourceConversationId) || sourceConversationId <= 0) return
+    const validEntryId =
+      entryId !== undefined && Number.isSafeInteger(entryId) && entryId > 0 ? entryId : undefined
+    this.forkSources.set(conversationId, {
+      conversationId: sourceConversationId,
+      ...(validEntryId !== undefined ? { entryId: validEntryId } : {}),
+    })
   }
 
   effectiveModelRefOf(id: number): string | undefined {
@@ -598,18 +635,22 @@ export class ConversationService {
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
     guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
   ): Promise<ConversationSummary> {
     return this.profileAlignment.withConversationChange(id, () =>
-      this.lifecycle.setConversationRuntimeModel(id, target, guard),
+      this.lifecycle.setConversationRuntimeModel(id, target, guard, assertBeforeCommit),
     )
   }
 
   async setConversationRuntimeModel(
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+    extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationSummary> {
     this.assertWritable()
-    return this.withMutationGate(id, () => this.applyRuntimeModelOverride(id, target))
+    return this.withMutationGate(id, () =>
+      this.applyRuntimeModelOverride(id, target, undefined, extra?.assertBeforeCommit),
+    )
   }
 
   async setConversationRuntimeModelGuarded(
@@ -702,9 +743,9 @@ export class ConversationService {
     )
   }
 
-  async deleteConversation(id: number): Promise<void> {
+  async deleteConversation(id: number, extra?: { assertBeforeCommit?: () => void }): Promise<void> {
     this.assertWritable()
-    return this.lifecycle.deleteConversation(id)
+    return this.lifecycle.deleteConversation(id, extra?.assertBeforeCommit)
   }
 
   async deleteConversationGuarded(
@@ -969,7 +1010,7 @@ export class ConversationService {
     return this.tracker.getLastAssistantText(id) ?? ''
   }
 
-  async search(query: string, options?: ConversationSearchOptions): Promise<SearchHit[]> {
+  async search(query: string, options?: SearchOptions): Promise<SearchHit[]> {
     const normalized = normalizeConversationSearchInput(query, options)
     return this.store.search(normalized.query, normalized.options)
   }
@@ -1030,8 +1071,8 @@ export class ConversationService {
         alignConversationModel: (id, emitEvent, profileCache, options) =>
           this.alignConversationModel(id, emitEvent, profileCache, options),
         tracker: this.tracker,
-        onForkSource: (conversationId, sourceConversationId) => {
-          this.forkSources.set(conversationId, sourceConversationId)
+        onForkSource: (conversationId, sourceConversationId, entryId) => {
+          this.recordForkSource(conversationId, sourceConversationId, entryId)
         },
       },
       onMissingMirror,

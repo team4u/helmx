@@ -212,6 +212,38 @@ export default {
 3. **宿主事件总线**：`await ctx.host.emitEvent('my-plugin:updated', payload, { broadcast: false })` 与 `ctx.host.onEvent('my-plugin:updated', handler)`（停用自动退订）。
 4. **UI 子插槽**：使用 `PluginSlot` 与 `ctx.ui.slot`（见下文）。
 
+### 接入 Omnibox 上下文搜索与空态推荐（`helmx.search`）
+
+插件可通过能力总线注册 `HELMX_SEARCH_CAPABILITY_ID`（`'helmx.search'`），将业务资源接入 `Mod+K` 全局搜索与界面空态推荐（内核按声明式规则聚合，零插件 ID 硬编码）：
+
+```typescript
+import { HELMX_SEARCH_CAPABILITY_ID, type PluginSearchProvider } from '@helmx/protocol';
+
+ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+  meta: {
+    label: { en: 'My Resources', 'zh-CN': '我的资源' },
+    icon: 'layers',
+    // 可选：声明除自身 screen/plugins 外的领域界面亲和度（如 ['models'] 或 ['nodes']）
+    surfaces: ['models'],
+  },
+  search(input, signal) {
+    if (signal.aborted) return [];
+    // input 携带 query / limit / locale? / conversationId? / surface?: OmniboxSurfaceContext
+    // 可读取 input.surface?.entityId 或 input.surface?.params 对当前上下文适度加权，并在摘要输出前调用 ctx.host.redact
+    return [];
+  },
+  suggest(input, signal) {
+    if (signal.aborted) return [];
+    // 仅在当前激活界面命中 primary（自身 screen/plugins）或 domain（meta.surfaces）亲和度时由 GET /api/omnibox/suggest 触发
+    // input 含必填 surface: OmniboxSurfaceContext 与 limit / locale? / conversationId?
+    return [];
+  },
+});
+```
+
+- **界面亲和度与限额**：当用户位于本插件的 `screen` 或 `plugins` 详情界面时自动命中 `'primary'` 亲和度（默认单插件返回上限提升至 12，正常为 8；`contextOnly` 模式下上限最高 24）；声明了 `meta.surfaces` 且命中当前 `surface.kind` 时获得 `'domain'` 亲和度。
+- **超时、脱敏与停用净身**：提供方每次调用受超时信号 `signal` 保护（默认 `200ms`），务必检查 `signal.aborted` 并在返回前对敏感文本调用 `ctx.host.redact`（内核亦会执行响应校验与 `SecretStash` 兜底脱敏）；插件停用后能力自动释放，Web 侧 SWR 推荐缓存即时失效。
+
 ## 前端开发：`client.tsx` 单轨、UI HIG 与宿主插槽
 
 ### 双共享模块与编译边界
@@ -429,6 +461,7 @@ ctx.ui.command({
 - **宿主保留组合禁占**：`RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）不可占用，注册期按冲突桶拦截（由于在 Linux/Windows 上 `Mod` 解析为 `Ctrl`，同修饰键与物理键的 `Mod+*` 与 `Ctrl+*` 视为冲突）。
 - **IME 防误触**：全局派发使用 `matchesPluginCommandShortcut`，在 `event.isComposing` 期间抑制触发，并兼容中文输入法下按 `event.code`（如 `Period`、`KeyP`）精确匹配。
 - **待命页（Standby）完全对齐**：在新建话题未发送首条消息的待命页（`#/a/<profileId>`），宿主构造 `standbyScopeTarget`（`{ profileId, tags: [], ownedBy: 'human', model? }`）过滤指令与 `+` 菜单项，并通过 `draftMeta` / `setDraftMeta` 将模式状态随首条消息写入 `inputMeta`。输入区插槽组件可使用 `useComposerCommand(commandId, handler)` 接管命令在当前面板（含待命页）的本地切换，或用 `usePanelShortcut` 按 `[data-helmx-panel]` 面板隔离响应快捷键（左右分屏互不串台）。
+- **Omnibox 界面亲和（`surfaces` / `screenIds`）**：`ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重）与 `screenIds?: string[]`（非空去重，匹配本插件 `ctx.ui.screen` ID）。匹配当前激活界面时命令提升到 Omnibox 上下文分组；仅针对特定界面声明的命令不会出现在无关页面的空态快捷操作中，但输入关键词时仍可全局 0ms 搜出。
 
 ### 样式隔离、静态卫生门禁与代码分割
 
@@ -551,7 +584,7 @@ export default {
 | 会话控制与命令 | `createConversation`（`/new`）、`forkConversation`（`/fork`）、`continueConversation`（`/retry`）、`abortConversation`（`/stop`）、`resetConversation`（`/clear`）、`compactConversation`（`/compact`）、`updateConversation` | 创建与分叉强制锁定 `ownedBy: 'human'`（拒绝传 `ownedBy`）；所有操作均在入口及提交点复核目标会话属于 `'human'`（操作 `'helmx'` 会话一律 `409 ownership_conflict`）；刻意不开放 `deleteConversation` 与 `replaceFromEntryId` |
 | 提问交互 | `listAsks`、`answerAsk` | `listAsks` 缺省仅返回目标 `'human'` 会话自身的 Ask；传 `{ includeDescendants: true }` 可递归聚合其名下 `'helmx'` 子孙会话的 Ask（最多 32 层且不跨越中间 `'human'` 会话）。`answerAsk` 同步校验归属范围（跨无关或跨人类分支报 `403 ask_conversation_mismatch`），并在提问所在会话维度上强制 `expectedStateSeq` 乐观锁 |
 | 生命周期隔离 | 启用授权 / 停用吊销 | 停用或重载后句柄立即失效（`409 plugin_context_expired`）；在途调用计入 `liveTasks` 硬阻断停用 |
-| 与 `ctx.host` 对比 | 非内置插件红线 | 后台自动化只能通过 `ctx.host.*Guarded` 操作 `'helmx'` 会话；非内置插件无法通过 `ctx.host` 新建/分叉/修改 `'human'` 会话、不能调 `deliverAgentReport` 或 `markConversationOwnership`，也不能通过 `ctx.host.invokeAction` 调用非幂等 `core:*` 动作（全部 `403` / `409`） |
+| 与 `ctx.host` 对比 | 定位分工 | `ctx.humanChannel` 专用于外部真实人类聊天终端，由宿主盖章不可伪造的 `origin: 'human'` 与 `input.channel`；常规插件协作、汇报与自动化可直接通过 `ctx.host` 操作 `'human'` 与 `'helmx'` 会话（含 `createConversation`、`forkConversation`、`updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport`、`markConversationOwnership`）及通过 `ctx.host.invokeAction` 调用 `core:*` 动作；后台 GC 清理例程建议使用 `*Guarded` 端口附加 `expectedOwnership: 'helmx'` 避免误删人类对话 |
 
 ## 自举受管技能与配置 / 凭据管理
 
@@ -666,7 +699,7 @@ helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
 | `plugin_client_ui_hygiene_failed` | 使用了 `<select>`、`<input type="search">`、Emoji、废弃类名（如 `.btn` / `.modal-*` / `.card`）或未包裹在 `@media (hover: hover)` 内的 `:hover` | 改用 `@helmx/ui` 原语、`HelmxIcon`，并将 `:hover` 放入 `@media (hover: hover)` |
 | `409 plugin_has_live_tasks` | 存在执行中的动作/工具/子代理、开放的 `openTunnel` / SSE 流式响应，或 `service.liveTasks()` 非空 | 等待在途任务结束或主动关闭流式连接后再停用/重载（不可 `--force`） |
 | `409 plugin_in_use` | 存在活跃依赖插件、持久 Cron/Webhook 规则或 Profile/会话模型引用 | 先停用占用资源或依赖方，或使用 `helmx plugins disable <id> --force` |
-| `409 ownership_conflict` / `403 forbidden` | 外部插件试图通过 `ctx.host` 修改 `'human'` 会话或通过 `invokeAction` 调用非幂等 `core:*` 动作 | 自动化业务限定操作 `'helmx'` 会话；人类终端交互迁移至 `ctx.humanChannel(spec)` |
+| `409 ownership_conflict` / `409 self_mutation_forbidden` | `ctx.humanChannel` 句柄误操作 `'helmx'` 会话、`*Guarded` 端口核验 `expectedOwnership` 失配，或会话内尝试破坏性自操作/自批自身 `AskDoc` | 确保 `HumanChannelHandle` 仅面向 `'human'` 会话、`*Guarded` 目标归属与 CAS 水位一致，且不对自身会话调用 `continue`/`abort`/`reset`/`delete` 或自批 `asks.answer` |
 | `413 plugin_doc_too_large` / `plugin_kv_too_large` | 单文档超过 2 MiB 或单条 KV 超过 256 KiB | 拆分大状态为 `ctx.kv` 分条存储或 `ctx.sessionDoc`，二进制与大文本写入产物/文件资产 |
 | `outDir already exists and contains non-prebuilt entry` | `helmx plugins build` 目标目录内混入了非构建产物的自定义文件或子目录 | 清理或更换 `--out` 指向干净输出目录，避免覆盖自有文件 |
 | `409 plugin_package_already_installed` | 从不同来源路径安装了已存在 ID 的插件 | 原路径热更新请使用同一规范本地路径；切换来源请用 `helmx plugins update <id> --source <src>` |

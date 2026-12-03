@@ -93,6 +93,8 @@ export function ConversationPane({
   const summary = useConversationSummary(conversationId)
   const parentConversationId = summary?.parentConversationId ?? detail?.parentConversationId
   const parentSummary = useConversationSummary(parentConversationId)
+  const forkedFrom = summary?.forkedFrom ?? detail?.forkedFrom
+  const forkSourceSummary = useConversationSummary(forkedFrom?.conversationId)
   const convArtifacts = useConversationArtifacts(conversationId)
   const detailError = useLoadError(`conversation:${conversationId}`)
   const { primaryTarget } = useLocationTargets()
@@ -260,13 +262,38 @@ export function ConversationPane({
       isSplit ? { split: true } : undefined,
     )
   }
+  const forkSourceTitle =
+    forkSourceSummary !== undefined
+      ? forkSourceSummary.title.trim() || t('conv.pane.titleFallback', { id: forkSourceSummary.id })
+      : undefined
+  const hideForkLink =
+    isSplit === true &&
+    (rightStageBack !== undefined ||
+      (rightStage?.inline === true &&
+        primaryTarget.kind === 'conversation' &&
+        forkedFrom?.conversationId === primaryTarget.conversationId))
+  const openForkSourceConversation = (): void => {
+    if (forkedFrom === undefined || forkSourceSummary === undefined) return
+    const matchesPrimaryInSplit =
+      isSplit === true &&
+      primaryTarget.kind === 'conversation' &&
+      forkedFrom.conversationId === primaryTarget.conversationId
+    if (matchesPrimaryInSplit) {
+      if (onCloseSplit !== undefined) onCloseSplit()
+      else openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId })
+      return
+    }
+    openTarget(
+      { kind: 'conversation', conversationId: forkedFrom.conversationId },
+      isSplit ? { split: true } : undefined,
+    )
+  }
   const profile = profiles.find((p) => p.id === conversation.profileId)
   const pinnedStarters = selectEmptyPinnedStarters(profile?.starters)
   const profileStarters = pinnedStarters.length > 0 ? pinnedStarters : undefined
   const enabledPluginIds = collectEnabledPluginIds(plugins)
   const canCreateThread = profile !== undefined &&
-    isHumanSelectableProfile(profile, enabledPluginIds) &&
-    (conversation.ownedBy ?? 'human') === 'human'
+    isHumanSelectableProfile(profile, enabledPluginIds)
   const archived = isConversationArchived(conversation)
   const canManageArchive = isConversationArchivable(conversation)
   const commitTitle = (): void => {
@@ -341,6 +368,10 @@ export function ConversationPane({
           hideParentLink={hideParentLink}
           parentTitle={parentTitle}
           onOpenParent={openParentConversation}
+          forkedFrom={forkedFrom}
+          hideForkLink={hideForkLink}
+          forkSourceTitle={forkSourceTitle}
+          onOpenForkSource={openForkSourceConversation}
         />
         <ConversationPaneActions
           conversation={conversation}

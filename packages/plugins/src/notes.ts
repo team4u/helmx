@@ -17,7 +17,12 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { compactOneLine, rankSearchCandidates } from './search-utils.js'
+import {
+  compactOneLine,
+  descendingSuggestScore,
+  normalizeSearchLimit,
+  rankSearchCandidates,
+} from './search-utils.js'
 import { getConversationOrUndefined } from './shared-helpers.js'
 import {
   DELETE_INPUT_SCHEMA,
@@ -416,10 +421,56 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
+      const normalizeFolderScope = (raw: string | undefined): string => {
+        if (typeof raw !== 'string') return ''
+        return raw.trim().replace(/^\/+|\/+$/g, '')
+      }
+
+      const matchesSurfaceScope = (
+        note: ScannedNoteRecord,
+        params: Record<string, string> | undefined,
+      ): boolean => {
+        const activeFolder = normalizeFolderScope(params?.folder)
+        const activeTag = params?.tag?.trim() ?? ''
+        if (activeFolder === '' && activeTag === '') return false
+        if (
+          activeFolder !== '' &&
+          note.folder !== activeFolder &&
+          !note.folder.startsWith(`${activeFolder}/`)
+        ) {
+          return false
+        }
+        if (activeTag !== '' && !note.tags.includes(activeTag)) {
+          return false
+        }
+        return true
+      }
+
+      const toNoteSearchItem = (note: ScannedNoteRecord, score: number): PluginSearchItem => {
+        const title = compactOneLine(ctx.host.redact(note.title)) ?? ctx.host.redact(note.path)
+        const subtitle = buildSearchSubtitle(note, (t) => ctx.host.redact(t))
+        return {
+          id: `note:${note.path}`,
+          kind: 'resource',
+          title,
+          ...(subtitle !== undefined ? { subtitle } : {}),
+          breadcrumb: [{ en: 'Notes Library', 'zh-CN': '笔记库' }],
+          icon: 'file-text',
+          badge: { en: 'Note', 'zh-CN': '笔记' },
+          target: buildNoteDeepLinkTarget(note),
+          score,
+        }
+      }
+
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+        meta: {
+          label: { en: 'Notes Library', 'zh-CN': '笔记库' },
+          icon: 'book-open',
+        },
         async search(input, signal) {
           if (signal.aborted) return []
           const vaultDir = await resolveEffectiveVaultDir()
+          if (signal.aborted) return []
           const scanned = await scanVaultNotes(vaultDir, { signal, includeBody: true })
           if (signal.aborted) return []
 
@@ -431,9 +482,9 @@ export function createNotesPlugin(): PluginDefinition {
             fields: (note) => ({
               primary: [compactOneLine(ctx.host.redact(note.title)), note.path],
               secondary: [
-                ...note.tags,
+                ...note.tags.map((tag) => ctx.host.redact(tag)),
                 note.folder,
-                note.searchBody !== undefined ? ctx.host.redact(note.searchBody) : note.excerpt,
+                note.searchBody !== undefined ? ctx.host.redact(note.searchBody) : ctx.host.redact(note.excerpt),
               ],
               keywords: [
                 'note',
@@ -448,22 +499,33 @@ export function createNotesPlugin(): PluginDefinition {
               ],
             }),
             tieBreaker: (note) => `${String(Number.MAX_SAFE_INTEGER - note.modifiedAt).padStart(16, '0')}:${note.path}`,
-            toResult: (note, score) => {
-              const title = compactOneLine(ctx.host.redact(note.title)) ?? note.path
-              const subtitle = buildSearchSubtitle(note, (t) => ctx.host.redact(t))
-              return {
-                id: `note:${note.path}`,
-                kind: 'resource',
-                title,
-                ...(subtitle !== undefined ? { subtitle } : {}),
-                breadcrumb: [{ en: 'Notes Library', 'zh-CN': '笔记库' }],
-                icon: 'file-text',
-                badge: { en: 'Note', 'zh-CN': '笔记' },
-                target: buildNoteDeepLinkTarget(note),
-                score,
-              }
-            },
+            scoreBoost: (note) => (matchesSurfaceScope(note, input.surface?.params) ? 6 : 0),
+            toResult: toNoteSearchItem,
           })
+        },
+        async suggest(input, signal) {
+          if (signal.aborted) return []
+          const maxResults = normalizeSearchLimit(input.limit)
+          if (maxResults === 0) return []
+          const vaultDir = await resolveEffectiveVaultDir()
+          if (signal.aborted) return []
+          const scanned = await scanVaultNotes(vaultDir, { signal, includeBody: false })
+          if (signal.aborted) return []
+
+          const scopePriority = (note: ScannedNoteRecord): number =>
+            matchesSurfaceScope(note, input.surface.params) ? 0 : 1
+          const ordered = [...scanned.allNotes].sort(
+            (a, b) =>
+              scopePriority(a) - scopePriority(b) ||
+              b.modifiedAt - a.modifiedAt ||
+              a.path.localeCompare(b.path),
+          )
+          const results: PluginSearchItem[] = []
+          for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
+            if (signal.aborted) return []
+            results.push(toNoteSearchItem(ordered[i]!, descendingSuggestScore(results.length)))
+          }
+          return results
         },
       })
 
@@ -503,6 +565,42 @@ export function createNotesPlugin(): PluginDefinition {
         icon: 'book-open',
         target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,
         keywords: ['notes', 'vault', '笔记', '速记'],
+      })
+      ctx.ui.command({
+        id: 'view-all-notes',
+        title: { en: 'View All Notes', 'zh-CN': '查看全部笔记' },
+        description: {
+          en: 'Reset folder and tag filters to view the full recent notes stream.',
+          'zh-CN': '重置目录与标签筛选，查看全部最近笔记流。',
+        },
+        icon: 'book-open',
+        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,
+        keywords: ['notes', 'all', 'recent', 'stream', 'vault', '笔记', '全部', '最近'],
+        screenIds: [NOTES_SCREEN_ID],
+      })
+      ctx.ui.command({
+        id: 'view-inbox',
+        title: { en: 'Filter Inbox Folder', 'zh-CN': '筛选收件箱目录' },
+        description: {
+          en: 'Filter the Notes Library view to quick captures inside the inbox folder.',
+          'zh-CN': '将笔记库筛选到 inbox 收件箱目录。',
+        },
+        icon: 'notebook-pen',
+        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?folder=inbox`,
+        keywords: ['notes', 'captures', 'inbox', 'quick', '笔记', '速记', '收件箱'],
+        screenIds: [NOTES_SCREEN_ID],
+      })
+      ctx.ui.command({
+        id: 'open-assistant',
+        title: { en: 'Open Notes Assistant', 'zh-CN': '打开笔记助手' },
+        description: {
+          en: 'Open the Notes Assistant conversation to capture or organize notes.',
+          'zh-CN': '打开笔记与速记助手会话，快速记录或整理笔记。',
+        },
+        icon: 'notebook-pen',
+        target: `conversation:profile:${NOTES_PROFILE_ID}`,
+        keywords: ['notes', 'assistant', 'chat', 'capture', '笔记', '笔记助手', '速记'],
+        screenIds: [NOTES_SCREEN_ID],
       })
     },
   }

@@ -7,6 +7,7 @@ import type { OmniboxGroupKey, OmniboxScope } from './types.js'
 
 const GROUP_LABEL_KEYS: Record<OmniboxGroupKey, WebMessageKey> = {
   'top-hit': 'modals.omnibox.group.topHit',
+  'surface-context': 'modals.omnibox.group.surfaceContext',
   context: 'modals.omnibox.group.context',
   recent: 'modals.omnibox.group.recent',
   quick: 'modals.omnibox.group.quick',

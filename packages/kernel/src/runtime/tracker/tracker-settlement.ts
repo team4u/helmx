@@ -289,6 +289,7 @@ export class TrackerSettlement {
           lastEntryId: this.core.lastEntryIds.get(conversationId) ?? updated.lastEntryId ?? 0,
           effectiveModelRef: this.core.effectiveModelRefOf?.(conversationId),
           runtimeModelOverride: this.core.hasRuntimeModelOverride?.(conversationId),
+          forkedFrom: this.core.forkSourceOf?.(conversationId),
         })
         const cachedUsage = this.summary.peekUsage(conversationId)
         const settledSummary = cachedUsage === undefined ? settledRaw : { ...settledRaw, contextUsage: cachedUsage }

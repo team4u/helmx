@@ -258,23 +258,26 @@ export async function handleActionsDomain(
     if (ctx.authKind === 'process') {
       const coreOp = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
       if (coreOp !== undefined) {
-        const policy = coreOp.http.processAuth ?? (coreOp.http.method === 'GET' ? 'allow' : 'forbid')
-        if (policy === 'forbid' || policy === 'local-human-governance') {
-          await assertProcessRequestAuth(ctx, policy, {
-            pluginId,
-            actionId,
-            idempotent: coreOp.action !== false && coreOp.action.idempotent === true,
-          })
-        }
+        const policy = coreOp.http.processAuth ?? 'allow'
+        await assertProcessRequestAuth(ctx, policy, {
+          pluginId,
+          actionId,
+          idempotent:
+            coreOp.http.method === 'GET' ||
+            (coreOp.action !== false && coreOp.action.idempotent === true),
+        })
       }
     }
     const body = await readJsonBody(ctx.request)
-    const { input, conversationId } = parseActionInvokeBody(body)
+    const { input, conversationId: bodyConversationId } = parseActionInvokeBody(body)
+    const scopedConversationId =
+      ctx.authKind === 'process' ? ctx.processScope?.conversationId : undefined
+    const effectiveConversationId = scopedConversationId ?? bodyConversationId
     const result = await kernel.plugins.invokeAction(
       pluginId,
       actionId,
       input,
-      conversationId !== undefined ? { conversationId } : undefined,
+      effectiveConversationId !== undefined ? { conversationId: effectiveConversationId } : undefined,
       { surface: 'http', ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}) },
     )
     // Null is a valid action output; undefined violates the output contract so reject it explicitly.

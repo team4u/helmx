@@ -45,15 +45,14 @@ const VALID_PROPOSE_OUTCOMES: ReadonlySet<string> = new Set<PlanProposeOutcome>(
 ])
 
 /**
- * Top-level human conversations only: standby drafts (`undefined`), subagents (`parentConversationId !== undefined`),
- * and `helmx`-owned background conversations are excluded from Plan controls.
+ * Top-level conversations only (both `human` and `helmx`): standby drafts (`undefined`)
+ * and subagents (`parentConversationId !== undefined`) are excluded from Plan controls.
  */
 export function isPlanEligibleConversation(
   conversation: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined,
 ): conversation is Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> {
   if (conversation === undefined) return false
   if (conversation.parentConversationId !== undefined) return false
-  if ((conversation.ownedBy ?? 'human') !== 'human') return false
   return true
 }
 

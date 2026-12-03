@@ -1,11 +1,10 @@
 /**
- * `core:conversations`: conversation search / read / create and the seven guarded mutations.
+ * `core:conversations`: conversation search / read / create / fork and lifecycle mutations.
  * Driven by `@helmx/protocol` `CONVERSATION_CORE_OPERATIONS` via `registerCoreActionsFromOperations`.
- * Ownership and self-mutation invariants are summarized in `./index.ts`.
+ * Self-mutation, honest origin, and optional CAS invariants are summarized in `./index.ts`.
  */
 import {
   CONVERSATION_CORE_OPERATIONS,
-  HelmxError,
   type ConversationOwnership,
   type MaybePromise,
   type PluginActionContext,
@@ -31,13 +30,13 @@ import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'
 
-/** Execute one conversation mutation with optional self-mutation guard and atomic Watchdog access resolution. */
+/** Execute one conversation mutation with optional self-mutation guard and optional CAS watermark. */
 function runConversationMutation<TIn extends { conversationId: number; expectedStateSeq?: number }>(
   runtime: CoreActionsRuntimeHost,
   context: PluginActionContext,
   input: TIn,
   actionId: string,
-  options: { forbidSelfMutation?: boolean; checkSubtree?: boolean },
+  options: { forbidSelfMutation?: boolean },
   mutate: (
     target: {
       conversationId: number
@@ -53,7 +52,6 @@ function runConversationMutation<TIn extends { conversationId: number; expectedS
   const { conversationId, expectedStateSeq, ...rest } = input
   const access = resolveConversationMutationAccess(runtime, context, conversationId, {
     expectedStateSeq,
-    ...(options.checkSubtree === true ? { checkSubtree: true } : {}),
   })
   return mutate({ conversationId, rest, context }, access)
 }
@@ -115,8 +113,10 @@ export function registerConversationCoreActions(
         {},
         ({ conversationId, rest }, access) => {
           const patch = parseConversationPatch(rest)
-          return access.guarded
-            ? runtime.conversations.updateConversationGuarded(conversationId, patch, access.guard)
+          return access.assertExpectedStateSeq !== undefined
+            ? runtime.conversations.updateConversation(conversationId, patch, {
+                assertBeforeCommit: access.assertExpectedStateSeq,
+              })
             : runtime.conversations.updateConversation(conversationId, patch)
         },
       ),
@@ -130,12 +130,10 @@ export function registerConversationCoreActions(
         {},
         ({ conversationId, rest }, access) => {
           const target = parseConversationRuntimeModelBody(rest)
-          return access.guarded
-            ? runtime.conversations.setConversationRuntimeModelGuarded(
-                conversationId,
-                target,
-                access.guard,
-              )
+          return access.assertExpectedStateSeq !== undefined
+            ? runtime.conversations.setConversationRuntimeModel(conversationId, target, {
+                assertBeforeCommit: access.assertExpectedStateSeq,
+              })
             : runtime.conversations.setConversationRuntimeModel(conversationId, target)
         },
       ),
@@ -164,15 +162,15 @@ export function registerConversationCoreActions(
             ...(parsed.model !== undefined ? { model: parsed.model } : {}),
             ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
             ...(parsed.modelScope !== undefined ? { modelScope: parsed.modelScope } : {}),
+            ...(access.assertExpectedStateSeq !== undefined
+              ? { assertBeforeCommit: access.assertExpectedStateSeq }
+              : {}),
           }
-          const { submissionId } = access.guarded
-            ? await runtime.conversations.submitInputGuarded(
-                conversationId,
-                parsed.text,
-                submitOpts,
-                access.guard,
-              )
-            : await runtime.conversations.submitInput(conversationId, parsed.text, submitOpts)
+          const { submissionId } = await runtime.conversations.submitInput(
+            conversationId,
+            parsed.text,
+            submitOpts,
+          )
           if (wait === true) {
             return runtime.conversations.waitForInput(conversationId, submissionId, ctx.signal)
           }
@@ -188,9 +186,12 @@ export function registerConversationCoreActions(
         'continue',
         { forbidSelfMutation: true },
         async ({ conversationId, rest, context: ctx }, access) => {
-          const { submissionId } = access.guarded
-            ? await runtime.conversations.continueConversationGuarded(conversationId, access.guard)
-            : await runtime.conversations.continueConversation(conversationId)
+          const { submissionId } =
+            access.assertExpectedStateSeq !== undefined
+              ? await runtime.conversations.continueConversation(conversationId, {
+                  assertBeforeCommit: access.assertExpectedStateSeq,
+                })
+              : await runtime.conversations.continueConversation(conversationId)
           if (rest.wait === true) {
             return runtime.conversations.waitForInput(conversationId, submissionId, ctx.signal)
           }
@@ -206,11 +207,11 @@ export function registerConversationCoreActions(
         'withdraw',
         {},
         ({ conversationId, rest }, access) =>
-          access.guarded
-            ? runtime.conversations.withdrawQueuedInputGuarded(
+          access.assertExpectedStateSeq !== undefined
+            ? runtime.conversations.withdrawQueuedInput(
                 conversationId,
                 { submissionId: rest.submissionId },
-                access.guard,
+                { assertBeforeCommit: access.assertExpectedStateSeq },
               )
             : runtime.conversations.withdrawQueuedInput(conversationId, {
                 submissionId: rest.submissionId,
@@ -225,11 +226,11 @@ export function registerConversationCoreActions(
         'promote',
         {},
         ({ conversationId, rest }, access) =>
-          access.guarded
-            ? runtime.conversations.promoteQueuedInputGuarded(
+          access.assertExpectedStateSeq !== undefined
+            ? runtime.conversations.promoteQueuedInput(
                 conversationId,
                 { submissionId: rest.submissionId },
-                access.guard,
+                { assertBeforeCommit: access.assertExpectedStateSeq },
               )
             : runtime.conversations.promoteQueuedInput(conversationId, {
                 submissionId: rest.submissionId,
@@ -244,8 +245,10 @@ export function registerConversationCoreActions(
         'abort',
         { forbidSelfMutation: true },
         async ({ conversationId }, access) => {
-          if (access.guarded) {
-            await runtime.conversations.abortConversationGuarded(conversationId, access.guard)
+          if (access.assertExpectedStateSeq !== undefined) {
+            await runtime.conversations.abortConversation(conversationId, {
+              assertBeforeCommit: access.assertExpectedStateSeq,
+            })
           } else {
             await runtime.conversations.abortConversation(conversationId)
           }
@@ -262,8 +265,10 @@ export function registerConversationCoreActions(
         { forbidSelfMutation: true },
         ({ conversationId, rest }, access) => {
           const parsed = parseConversationResetBody(rest)
-          return access.guarded
-            ? runtime.conversations.resetConversationGuarded(conversationId, parsed, access.guard)
+          return access.assertExpectedStateSeq !== undefined
+            ? runtime.conversations.resetConversation(conversationId, parsed, {
+                assertBeforeCommit: access.assertExpectedStateSeq,
+              })
             : runtime.conversations.resetConversation(conversationId, parsed)
         },
       ),
@@ -277,8 +282,10 @@ export function registerConversationCoreActions(
         {},
         ({ conversationId, rest }, access) => {
           const parsed = parseConversationCompactBody(rest)
-          return access.guarded
-            ? runtime.conversations.compactConversationGuarded(conversationId, parsed, access.guard)
+          return access.assertExpectedStateSeq !== undefined
+            ? runtime.conversations.compactConversation(conversationId, parsed, {
+                assertBeforeCommit: access.assertExpectedStateSeq,
+              })
             : runtime.conversations.compactConversation(conversationId, parsed)
         },
       ),
@@ -302,10 +309,12 @@ export function registerConversationCoreActions(
         context,
         input as { conversationId: number; expectedStateSeq?: number },
         'delete',
-        { forbidSelfMutation: true, checkSubtree: true },
+        { forbidSelfMutation: true },
         async ({ conversationId }, access) => {
-          if (access.guarded) {
-            await runtime.conversations.deleteConversationGuarded(conversationId, access.guard)
+          if (access.assertExpectedStateSeq !== undefined) {
+            await runtime.conversations.deleteConversation(conversationId, {
+              assertBeforeCommit: access.assertExpectedStateSeq,
+            })
           } else {
             await runtime.conversations.deleteConversation(conversationId)
           }
@@ -315,33 +324,10 @@ export function registerConversationCoreActions(
 
     'conversations.bulk_delete': (input, context) => {
       const ids = [...new Set(input.ids as number[])]
-      let guarded = false
       for (const conversationId of ids) {
         assertNotSelfConversationMutation(context, conversationId, 'bulk_delete')
-        let access: ConversationMutationAccess
-        try {
-          access = resolveConversationMutationAccess(runtime, context, conversationId, {
-            checkSubtree: true,
-          })
-        } catch (err) {
-          // A missing target ID in a batch should be reported per-item in `failures` by
-          // `deleteConversationsGuarded` rather than failing the whole batch, unless it is the caller itself.
-          if (
-            err instanceof HelmxError &&
-            err.code === 'not_found' &&
-            (err.details as { conversationId?: unknown } | undefined)?.conversationId === conversationId &&
-            conversationId !== context.conversationId
-          ) {
-            guarded = true
-            continue
-          }
-          throw err
-        }
-        if (access.guarded) guarded = true
       }
-      return guarded
-        ? runtime.conversations.deleteConversationsGuarded(ids, { expectedOwnership: 'helmx' })
-        : runtime.conversations.deleteConversations(ids)
+      return runtime.conversations.deleteConversations(ids)
     },
 
     'conversations.artifacts_list': (input) =>

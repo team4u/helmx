@@ -94,7 +94,7 @@ sequenceDiagram
   - `toolView` `subagent-card` / `workflow-card`：将调用收口为 `26px .trace-row`，只消费有界 `presentationMeta` 与共享 1Hz 时钟；
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；
-  - `sidebarItem` + `screen` `library` + `helmx.search`：全屏「工作流库」（支持工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、`WorkflowRunDrawer` 实时观察与带结果进对话、源码只读浏览及两步确认删除）。
+  - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：全屏「工作流库」（支持工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、`WorkflowRunDrawer` 实时观察与带结果进对话、源码只读浏览及两步确认删除）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest` 的 `helmx.search` 提供方（在工作流库界面按 `primary` 亲和度按名称返回已保存工作流推荐）。
 
 ## 动作、工具与 CLI 速查
 

@@ -360,6 +360,7 @@ export function assembleRuntimeServices(
       isClosed: () => runtime.isClosing,
       hasRuntimeModelOverride: (id) => late.conversations.get().hasRuntimeModelOverride(id),
       effectiveModelRefOf: (id) => late.conversations.get().effectiveModelRefOf(id),
+      forkSourceOf: (id) => late.conversations.get().forkSourceOf(id),
       events: {
         onSummaryChanged: (summary) => {
           if (options.store.getConv(summary.id) === undefined || options.store.isDeleted(summary.id)) return

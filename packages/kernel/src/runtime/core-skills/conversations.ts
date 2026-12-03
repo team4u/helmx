@@ -23,7 +23,7 @@ Use this skill whenever the user asks to search past conversations, recall prior
 ## Golden Rule: Prefer Structured \`run_action\` Over Shell CLI
 
 Inside Agent turns, call structured internal actions via \`run_action\` instead of shelling out to \`helmx\` in \`bash\`:
-- \`run_action\` enforces strict JSON Schema validation, returns structured JSON directly, and applies built-in ownership and self-mutation safety guards.
+- \`run_action\` enforces strict JSON Schema validation, returns structured JSON directly, and applies built-in self-mutation, honest origin, and optional CAS safety guards.
 - Discover all reachable core actions live: \`run_action({ discover: true, pluginId: "core:conversations" })\` (or \`pluginId: "core:"\` / \`pluginId: "builtin:"\`, optionally narrowed with \`query\`).
 - Inspect the exact \`inputSchema\` / \`outputSchema\` of any action without side effects: \`run_action({ actionId: "core:conversations.<id>", describe: true })\`.
 
@@ -61,17 +61,16 @@ All lifecycle operations run via \`run_action({ actionId: "core:conversations.<i
 - **\`core:conversations.abort\`**: \`{ conversationId }\` — abort the target conversation's in-flight turn.
 - **\`core:conversations.reset\`**: \`{ conversationId, handoff? }\` — reset context cleanly with optional \`handoff\` as the first message.
 - **\`core:conversations.compact\`**: \`{ conversationId, instructions? }\` — trigger context compaction with optional custom \`instructions\`.
-- **\`core:conversations.fork\`**: \`{ conversationId, entryId?, title? }\` — branch a conversation from an optional \`entryId\` (defaults to latest clean anchor).
+- **\`core:conversations.fork\`**: \`{ conversationId, entryId?, title?, ownedBy? }\` — branch a peer-level conversation (\`parentConversationId: undefined\`) from an optional \`entryId\` (defaults to latest clean anchor), inheriting source \`ownedBy\` by default and recording read-only \`forkedFrom: { conversationId, entryId? }\`.
 - **\`core:conversations.delete\`**: \`{ conversationId }\` — delete a conversation (cascades derived child conversations; plugin-managed conversations are protected).
-- **\`core:conversations.bulk_delete\`**: \`{ ids }\` — batch-delete multiple conversations (1..1000 IDs, returning \`{ deleted, failures }\`; enforces self-delete and ownership guards on every target ID before deleting).
+- **\`core:conversations.bulk_delete\`**: \`{ ids }\` — batch-delete multiple conversations (1..1000 IDs, returning \`{ deleted, failures }\`; enforces self-delete protection on every target ID before deleting).
 
 ## Safety Boundaries (Enforced by the Kernel)
 
-- **Watchdog Ownership Red Line**: \`helmx\`-owned background/automated sessions MAY read human conversations (\`search\`, \`list\`, \`get\`, \`entry\`) for recall and diagnostics, but CANNOT mutate human-owned conversations (\`update\`, \`runtime_model\`, \`send\`, \`continue\`, \`withdraw\`, \`abort\`, \`reset\`, \`compact\`, \`delete\`, \`bulk_delete\`) — rejected with \`403 ownership_violation\`.
-- **Self-Mutation Forbidden**: Inside a conversation, calling \`core:conversations.continue\`, \`core:conversations.abort\`, \`core:conversations.reset\`, \`core:conversations.delete\`, or \`core:conversations.bulk_delete\` against your own \`conversationId\` is rejected with \`409 self_mutation_forbidden\`.
-- **Honest \`origin\` Enforcement**: Calling \`core:conversations.send\` inside any conversation context always records \`origin: "agent"\`.
-- **Scope-Blocked Core Actions**: Never call \`core:skills.{list,catalog,read}\` or \`core:asks.answer\` from inside a conversation — both carry \`scope: { conversationIds: [] }\` and fail with \`403\` before reaching handlers. Use \`load_skill\` for reading skills, and let humans answer approval asks.
-- **Host-Governance Mutations**: Host-level mutations (\`core:nodes.{remove,upgrade,forward_stop}\`, \`core:plugins.{config_set,enable,disable,reload,rescan}\`, \`core:asks.cancel\`, \`core:skills.{save,delete}\`) require a top-level \`ownedBy: "human"\` conversation and are rejected from subagent or automated sessions.
+- **Full Agent-Human Capability Parity**: Both \`human\` and \`helmx\` conversations (as well as \`process\` tokens) can operate across \`human\` and \`helmx\` conversations (including \`send\`, \`fork\`, \`create\`, \`abort\`, \`continue\`, \`update\`, \`reset\`, \`compact\`, \`delete\`, and cross-conversation \`core:asks.answer\` / \`core:asks.cancel\`). \`ownedBy: "human" | "helmx"\` is UI foreground/background classification plus internal plugin GC sanity, not a permission wall.
+- **Self-Mutation Forbidden**: Inside a conversation (or with its scoped \`process\` token), calling \`core:conversations.continue\`, \`core:conversations.abort\`, \`core:conversations.reset\`, \`core:conversations.delete\`, or \`core:conversations.bulk_delete\` against your own \`conversationId\` — or calling \`core:asks.answer\` on an AskDoc belonging to your own conversation — is rejected with \`409 self_mutation_forbidden\`.
+- **Honest \`origin\` Enforcement**: Calling \`core:conversations.send\` inside any conversation context or with a \`process\` token always records \`origin: "agent"\`.
+- **Optional CAS (\`expectedStateSeq\`) & Plan Mode**: Conversation mutations and \`core:asks.answer\` honor optional \`expectedStateSeq\` optimistic concurrency checks, and active Plan Mode still blocks non-idempotent mutations for that conversation.
 `
 
 const conversationsSkillVars: Record<string, string> = {

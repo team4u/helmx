@@ -13,7 +13,8 @@
  *   `GET /api/omnibox/search` aggregation.
  */
 import assert from 'node:assert/strict'
-import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, symlink, utimes, writeFile } from 'node:fs/promises'
+import net from 'node:net'
 import path from 'node:path'
 import { test } from 'node:test'
 import {
@@ -21,6 +22,8 @@ import {
   parseNonEmptyLocalizedText,
   type LocalizedText,
   type OmniboxSearchResponse,
+  type OmniboxSuggestResponse,
+  type PluginSearchItem,
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { createHubHandler } from '@helmx/kernel'
@@ -28,16 +31,22 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../hub/src/app.js'
 import { CHANGES_PLUGIN_ID, CHANGES_SCREEN_ID } from '../src/changes.js'
 import { MAGPIE_PLUGIN_ID } from '../src/magpie.js'
-import { NOTES_PLUGIN_ID, NOTES_SCREEN_ID } from '../src/notes.js'
+import { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID } from '../src/notes.js'
 import { PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_SCREEN_ID } from '../src/port-forward.js'
-import { compactOneLine, rankSearchCandidates, scoreSearchFields } from '../src/search-utils.js'
+import {
+  compactOneLine,
+  descendingSuggestScore,
+  rankSearchCandidates,
+  scoreSearchFields,
+} from '../src/search-utils.js'
 import { TIERS_PLUGIN_ID, TIERS_SCREEN_ID } from '../src/tiers.js'
-import { TRIGGERS_PLUGIN_ID } from '../src/triggers.js'
+import { TRIGGERS_PLUGIN_ID, createTriggersPlugin } from '../src/triggers.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import {
   cleanupDir,
   makeFauxProvider,
   makeTempDir,
+  openMinimalRuntime,
 } from './helpers/plugin-test-env.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
@@ -110,8 +119,10 @@ async function queryOmniboxHttp(
   env: { handler: (req: Request) => Promise<Response>; token: string },
   query: string,
   limit = 10,
+  extraParams: Record<string, string> = {},
 ): Promise<OmniboxSearchResponse> {
-  const url = `http://127.0.0.1:3202/api/omnibox/search?q=${encodeURIComponent(query)}&limit=${limit}`
+  const qs = new URLSearchParams({ q: query, limit: String(limit), ...extraParams })
+  const url = `http://127.0.0.1:3202/api/omnibox/search?${qs.toString()}`
   const res = await env.handler(
     new Request(url, {
       headers: { authorization: `Bearer ${env.token}` },
@@ -119,6 +130,58 @@ async function queryOmniboxHttp(
   )
   assert.equal(res.status, 200, `GET ${url} should succeed`)
   return (await res.json()) as OmniboxSearchResponse
+}
+
+async function suggestOmniboxHttp(
+  env: { handler: (req: Request) => Promise<Response>; token: string },
+  params: Record<string, string>,
+): Promise<OmniboxSuggestResponse> {
+  const qs = new URLSearchParams(params)
+  const url = `http://127.0.0.1:3202/api/omnibox/suggest?${qs.toString()}`
+  const res = await env.handler(
+    new Request(url, {
+      headers: { authorization: `Bearer ${env.token}` },
+    }),
+  )
+  assert.equal(res.status, 200, `GET ${url} should succeed`)
+  return (await res.json()) as OmniboxSuggestResponse
+}
+
+function assertStrictlyDescendingScores(where: string, items: readonly Pick<PluginSearchItem, 'score'>[]): void {
+  for (let i = 0; i < items.length; i += 1) {
+    const score = items[i]!.score
+    assert.ok(typeof score === 'number' && score >= 1 && score <= 100, `${where}[${i}].score must be in 1..100`)
+    if (i > 0) {
+      assert.ok(items[i - 1]!.score! > score, `${where} scores must strictly descend (${items[i - 1]!.score} > ${score})`)
+    }
+  }
+}
+
+async function bindEphemeralServer(): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = net.createServer()
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject)
+      resolve()
+    })
+  })
+  const address = server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  return {
+    port: address.port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve())
+      }),
+  }
+}
+
+async function findFreeLoopbackPort(): Promise<number> {
+  const bound = await bindEphemeralServer()
+  const { port } = bound
+  await bound.close()
+  return port
 }
 
 test('search-utils: scoring hierarchy, multi-token matching, limit, abort, and one-line compaction', TIMEOUT, () => {
@@ -221,6 +284,43 @@ test('search-utils: scoring hierarchy, multi-token matching, limit, abort, and o
     [],
   )
 
+  // scoreBoost reorders matched items before slicing, clamps to 100, and never fabricates matches
+  const boosted = rankSearchCandidates({
+    query: 'deploy',
+    limit: 2,
+    items: [
+      { id: 'alpha-deploy', boost: 0 },
+      { id: 'beta-deploy', boost: 6 },
+      { id: 'unrelated', boost: 50 },
+    ],
+    fields: (i) => ({ primary: [i.id] }),
+    tieBreaker: (i) => i.id,
+    scoreBoost: (i) => i.boost,
+    toResult: (i, score) => ({ id: i.id, score }),
+  })
+  assert.deepEqual(
+    boosted.map((r) => r.id),
+    ['beta-deploy', 'alpha-deploy'],
+  )
+  assert.equal(boosted[0]!.score, 84)
+  assert.equal(boosted[1]!.score, 78)
+
+  const capped = rankSearchCandidates({
+    query: 'deploy',
+    limit: 2,
+    items: [{ id: 'deploy' }],
+    fields: (i) => ({ primary: [i.id] }),
+    tieBreaker: (i) => i.id,
+    scoreBoost: () => 20,
+    toResult: (i, score) => ({ id: i.id, score }),
+  })
+  assert.equal(capped[0]!.score, 100)
+
+  // descendingSuggestScore
+  assert.equal(descendingSuggestScore(0), 100)
+  assert.equal(descendingSuggestScore(1), 99)
+  assert.equal(descendingSuggestScore(150), 1)
+
   // compactOneLine
   assert.equal(compactOneLine('  hello \n\t  world  '), 'hello world')
   assert.equal(compactOneLine('   '), undefined)
@@ -318,14 +418,30 @@ test('enriched UI specs: screens, settingsPanels, and navigation commands pass P
     assert.ok(Array.isArray(magpieSettings['keywords']) && (magpieSettings['keywords'] as string[]).includes('quota'))
     assertNoEmoji('magpie settingsPanel.keywords', magpieSettings['keywords'])
 
-    // 6) builtin:workflow
+    // 6) builtin:workflow (screen + screen-scoped tab commands)
     const wfScreen = findUi(WORKFLOW_PLUGIN_ID, 'screen', 'library')
     assert.ok(wfScreen, 'builtin:workflow screen should register')
     assertBilingualMetadata('workflow screen.description', wfScreen['description'])
     assert.ok(Array.isArray(wfScreen['keywords']) && (wfScreen['keywords'] as string[]).includes('workflow'))
     assertNoEmoji('workflow screen.keywords', wfScreen['keywords'])
 
-    // 7) builtin:notes
+    const wfDefsCmd = findUi(WORKFLOW_PLUGIN_ID, 'commandPalette', 'view-definitions')
+    assert.ok(wfDefsCmd, 'builtin:workflow view-definitions command should register')
+    assertBilingualMetadata('workflow view-definitions.title', wfDefsCmd['title'])
+    assertBilingualMetadata('workflow view-definitions.description', wfDefsCmd['description'])
+    assert.equal(wfDefsCmd['target'], `screen:${WORKFLOW_PLUGIN_ID}/library`)
+    assert.deepEqual(wfDefsCmd['screenIds'], ['library'])
+    assertNoEmoji('workflow view-definitions.keywords', wfDefsCmd['keywords'])
+
+    const wfRunsCmd = findUi(WORKFLOW_PLUGIN_ID, 'commandPalette', 'view-runs')
+    assert.ok(wfRunsCmd, 'builtin:workflow view-runs command should register')
+    assertBilingualMetadata('workflow view-runs.title', wfRunsCmd['title'])
+    assertBilingualMetadata('workflow view-runs.description', wfRunsCmd['description'])
+    assert.equal(wfRunsCmd['target'], `screen:${WORKFLOW_PLUGIN_ID}/library?tab=runs`)
+    assert.deepEqual(wfRunsCmd['screenIds'], ['library'])
+    assertNoEmoji('workflow view-runs.keywords', wfRunsCmd['keywords'])
+
+    // 7) builtin:notes (screen + global command + screen-scoped commands)
     const notesScreen = findUi(NOTES_PLUGIN_ID, 'screen', NOTES_SCREEN_ID)
     assert.ok(notesScreen, 'builtin:notes screen should register')
     assertBilingualMetadata('notes screen.description', notesScreen['description'])
@@ -337,22 +453,81 @@ test('enriched UI specs: screens, settingsPanels, and navigation commands pass P
     assertBilingualMetadata('notes command.title', notesCmd['title'])
     assertBilingualMetadata('notes command.description', notesCmd['description'])
     assert.equal(notesCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assert.equal(notesCmd['screenIds'], undefined, 'open-library stays globally discoverable')
     assertNoEmoji('notes command.keywords', notesCmd['keywords'])
+
+    const notesAllCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'view-all-notes')
+    assert.ok(notesAllCmd, 'builtin:notes view-all-notes command should register')
+    assertBilingualMetadata('notes view-all-notes.title', notesAllCmd['title'])
+    assertBilingualMetadata('notes view-all-notes.description', notesAllCmd['description'])
+    assert.equal(notesAllCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
+    assert.deepEqual(notesAllCmd['screenIds'], [NOTES_SCREEN_ID])
+    assertNoEmoji('notes view-all-notes.keywords', notesAllCmd['keywords'])
+
+    const notesInboxCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'view-inbox')
+    assert.ok(notesInboxCmd, 'builtin:notes view-inbox command should register')
+    assertBilingualMetadata('notes view-inbox.title', notesInboxCmd['title'])
+    assertBilingualMetadata('notes view-inbox.description', notesInboxCmd['description'])
+    assert.equal(notesInboxCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?folder=inbox`)
+    assert.deepEqual(notesInboxCmd['screenIds'], [NOTES_SCREEN_ID])
+    assertNoEmoji('notes view-inbox.keywords', notesInboxCmd['keywords'])
+
+    const notesAssistantCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'open-assistant')
+    assert.ok(notesAssistantCmd, 'builtin:notes open-assistant command should register')
+    assertBilingualMetadata('notes open-assistant.title', notesAssistantCmd['title'])
+    assertBilingualMetadata('notes open-assistant.description', notesAssistantCmd['description'])
+    assert.equal(notesAssistantCmd['target'], `conversation:profile:${NOTES_PROFILE_ID}`)
+    assert.deepEqual(notesAssistantCmd['screenIds'], [NOTES_SCREEN_ID])
+    assertNoEmoji('notes open-assistant.keywords', notesAssistantCmd['keywords'])
+
+    // 8) All 5 built-in helmx.search providers declare bilingual meta (and domain surfaces where applicable)
+    const expectedMeta: ReadonlyArray<{
+      pluginId: string
+      icon: string
+      surfaces?: readonly string[]
+    }> = [
+      { pluginId: NOTES_PLUGIN_ID, icon: 'book-open' },
+      { pluginId: WORKFLOW_PLUGIN_ID, icon: 'git-branch' },
+      { pluginId: TRIGGERS_PLUGIN_ID, icon: 'clock' },
+      { pluginId: TIERS_PLUGIN_ID, icon: 'layers', surfaces: ['models'] },
+      { pluginId: PORT_FORWARD_PLUGIN_ID, icon: 'network', surfaces: ['nodes'] },
+    ]
+    for (const expected of expectedMeta) {
+      const provider = findProvider(env.app, expected.pluginId)
+      assert.ok(provider, `${expected.pluginId} should provide helmx.search`)
+      assert.ok(provider.meta !== undefined, `${expected.pluginId} must declare provider.meta`)
+      assertBilingualMetadata(`${expected.pluginId} meta.label`, provider.meta.label)
+      assert.equal(provider.meta.icon, expected.icon)
+      assert.deepEqual(provider.meta.surfaces, expected.surfaces)
+      assert.equal(typeof provider.suggest, 'function', `${expected.pluginId} must implement suggest()`)
+    }
   } finally {
     await env.close()
   }
 })
 
-test('builtin:workflow helmx.search: searches saved definitions, returns valid ?wf= deep links, respects limit/signal, and releases on disable', TIMEOUT, async () => {
+test('builtin:workflow helmx.search: searches & suggests saved definitions with valid ?wf= deep links, redaction, limit/signal, and disable cleanup', TIMEOUT, async () => {
   const env = await openTestApp()
   try {
+    const wfSecret = 'sk-workflow-secret-token-778899'
+    env.app.kernel.stash.addRedaction(wfSecret)
+
     await env.app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'save', {
       script: [
         'export const meta = {',
         '  name: "release-pipeline",',
-        '  description: "Automated canary release verification",',
+        `  description: "Automated canary release verification (${wfSecret})",`,
         '  whenToUse: "Run before shipping a tag",',
         '  phases: [{ title: "Build" }, { title: "Verify" }],',
+        '}',
+        'return { ok: true }',
+      ].join('\n'),
+    })
+    await env.app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'save', {
+      script: [
+        'export const meta = {',
+        '  name: "alpha-lint",',
+        '  description: "Quick workspace hygiene sweep",',
         '}',
         'return { ok: true }',
       ].join('\n'),
@@ -369,6 +544,7 @@ test('builtin:workflow helmx.search: searches saved definitions, returns valid ?
 
     const provider = findProvider(env.app, WORKFLOW_PLUGIN_ID)
     assert.ok(provider, 'builtin:workflow should provide helmx.search')
+    assert.ok(typeof provider.suggest === 'function')
 
     const hits = await provider.search({ query: 'canary', limit: 8 }, new AbortController().signal)
     assert.equal(hits.length, 1)
@@ -378,25 +554,60 @@ test('builtin:workflow helmx.search: searches saved definitions, returns valid ?
     assert.equal(hit.icon, 'workflow')
     assert.deepEqual(hit.breadcrumb, [{ en: 'Workflow Library', 'zh-CN': '工作流库' }])
     assert.equal(hit.target, `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodeURIComponent('release-pipeline')}`)
+    assert.equal(JSON.stringify(hit).includes(wfSecret), false, 'secret must be redacted in search hits')
     const wfParams = parseTargetQuery(hit.target, `screen:${WORKFLOW_PLUGIN_ID}/library`)
     assert.equal(wfParams.get('wf'), 'release-pipeline')
 
-    // Limit enforcement
+    // Limit & AbortSignal enforcement on search
     const limited = await provider.search({ query: 'release', limit: 1 }, new AbortController().signal)
     assert.equal(limited.length, 1)
-
-    // AbortSignal enforcement
     const abortedHits = await provider.search({ query: 'release', limit: 8 }, AbortSignal.abort())
     assert.deepEqual(abortedHits, [])
 
-    // HTTP omnibox aggregation includes workflow hit
+    // suggest(): deterministic order, descending scores, valid ?wf= targets, redaction, limit, abort
+    const wfSurface = { kind: 'screen' as const, pluginId: WORKFLOW_PLUGIN_ID, screenId: 'library' }
+    const suggested = await provider.suggest({ limit: 8, surface: wfSurface }, new AbortController().signal)
+    assert.deepEqual(
+      suggested.map((item) => item.id),
+      ['workflow:alpha-lint', 'workflow:release-notes', 'workflow:release-pipeline'],
+    )
+    assertStrictlyDescendingScores('workflow.suggest', suggested)
+    assert.equal(JSON.stringify(suggested).includes(wfSecret), false, 'secret must be redacted in suggest hits')
+    for (const item of suggested) {
+      const params = parseTargetQuery(item.target, `screen:${WORKFLOW_PLUGIN_ID}/library`)
+      assert.equal(params.get('wf'), item.title)
+    }
+
+    const suggestLimited = await provider.suggest({ limit: 2, surface: wfSurface }, new AbortController().signal)
+    assert.deepEqual(
+      suggestLimited.map((item) => item.id),
+      ['workflow:alpha-lint', 'workflow:release-notes'],
+    )
+    assert.deepEqual(await provider.suggest({ limit: 0, surface: wfSurface }, new AbortController().signal), [])
+    assert.deepEqual(await provider.suggest({ limit: 8, surface: wfSurface }, AbortSignal.abort()), [])
+
+    // HTTP omnibox search & suggest aggregation
     const httpRes = await queryOmniboxHttp(env, 'canary')
     assert.ok(
       httpRes.pluginItems.some((item) => item.pluginId === WORKFLOW_PLUGIN_ID && item.target === hit.target),
       'GET /api/omnibox/search should include builtin:workflow hit',
     )
+    const httpSuggest = await suggestOmniboxHttp(env, {
+      surface: 'screen',
+      pluginId: WORKFLOW_PLUGIN_ID,
+      screenId: 'library',
+    })
+    assert.deepEqual(
+      httpSuggest.items.map((item) => `${item.pluginId}/${item.itemId}:${item.contextMatch}`),
+      [
+        `${WORKFLOW_PLUGIN_ID}/workflow:alpha-lint:primary`,
+        `${WORKFLOW_PLUGIN_ID}/workflow:release-notes:primary`,
+        `${WORKFLOW_PLUGIN_ID}/workflow:release-pipeline:primary`,
+      ],
+    )
+    assert.equal(JSON.stringify(httpSuggest).includes(wfSecret), false)
 
-    // Disabling plugin immediately releases capability and removes hits from /api/omnibox/search
+    // Disabling plugin immediately releases capability and removes search & suggest hits
     await env.app.kernel.plugins.disable(WORKFLOW_PLUGIN_ID)
     assert.equal(findProvider(env.app, WORKFLOW_PLUGIN_ID), undefined)
     const afterDisable = await queryOmniboxHttp(env, 'canary')
@@ -404,16 +615,29 @@ test('builtin:workflow helmx.search: searches saved definitions, returns valid ?
       afterDisable.pluginItems.some((item) => item.pluginId === WORKFLOW_PLUGIN_ID),
       false,
     )
+    const suggestAfterDisable = await suggestOmniboxHttp(env, {
+      surface: 'screen',
+      pluginId: WORKFLOW_PLUGIN_ID,
+      screenId: 'library',
+    })
+    assert.deepEqual(suggestAfterDisable.items, [])
   } finally {
     await env.close()
   }
 })
 
-test('builtin:triggers helmx.search: searches crons + webhooks with parseTriggerSelection targets, leaks ZERO secrets, and releases on disable', TIMEOUT, async () => {
+test('builtin:triggers helmx.search: searches & suggests crons + webhooks with enabled/errored priority, ZERO secret leaks, and disable cleanup', TIMEOUT, async () => {
   const env = await openTestApp()
   try {
     const webhookSecret = 'whsec_ultra_sensitive_secret_token_987654321'
 
+    await env.app.kernel.plugins.invokeAction(TRIGGERS_PLUGIN_ID, 'cron_create', {
+      id: 'weekly-digest',
+      description: 'Weekly engineering report',
+      schedule: '30 9 * * 1',
+      text: 'Summarize merged PRs',
+      enabled: false,
+    })
     await env.app.kernel.plugins.invokeAction(TRIGGERS_PLUGIN_ID, 'cron_create', {
       id: 'nightly-audit',
       description: 'Nightly security sweep',
@@ -422,11 +646,11 @@ test('builtin:triggers helmx.search: searches crons + webhooks with parseTrigger
       enabled: true,
     })
     await env.app.kernel.plugins.invokeAction(TRIGGERS_PLUGIN_ID, 'cron_create', {
-      id: 'weekly-digest',
-      description: 'Weekly engineering report',
-      schedule: '30 9 * * 1',
-      text: 'Summarize merged PRs',
-      enabled: false,
+      id: 'daily-backup',
+      description: 'Daily backup check',
+      schedule: '0 1 * * *',
+      text: 'Check snapshot health',
+      enabled: true,
     })
     await env.app.kernel.plugins.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
       id: 'github-deploy',
@@ -436,6 +660,7 @@ test('builtin:triggers helmx.search: searches crons + webhooks with parseTrigger
 
     const provider = findProvider(env.app, TRIGGERS_PLUGIN_ID)
     assert.ok(provider, 'builtin:triggers should provide helmx.search')
+    assert.ok(typeof provider.suggest === 'function')
 
     // Cron search by schedule & id
     const cronHits = await provider.search({ query: 'nightly', limit: 8 }, new AbortController().signal)
@@ -459,57 +684,211 @@ test('builtin:triggers helmx.search: searches crons + webhooks with parseTrigger
     assert.equal(hookParams.get('tab'), 'webhook')
     assert.equal(hookParams.get('trigger'), 'webhook:github-deploy')
 
-    // ZERO secret leaks: searching the secret yields 0 hits and NO hit serialization contains the secret
+    // ZERO secret leaks in search
     const secretQueryHits = await provider.search({ query: webhookSecret, limit: 8 }, new AbortController().signal)
     assert.deepEqual(secretQueryHits, [], 'searching webhook secret must return zero hits (no oracle)')
 
     const allTriggerHits = await provider.search({ query: 'trigger', limit: 10 }, new AbortController().signal)
-    assert.equal(allTriggerHits.length, 3)
+    assert.equal(allTriggerHits.length, 4)
     assert.equal(JSON.stringify(allTriggerHits).includes(webhookSecret), false, 'webhook secret must never appear in hits')
 
-    // Limit enforcement across combined crons + webhooks
+    // Limit & AbortSignal on search
     const limited = await provider.search({ query: 'trigger', limit: 2 }, new AbortController().signal)
     assert.equal(limited.length, 2)
-
-    // AbortSignal
     assert.deepEqual(await provider.search({ query: 'trigger', limit: 8 }, AbortSignal.abort()), [])
 
-    // HTTP omnibox aggregation + secret check
+    // suggest(): enabled crons (deterministic id order) -> active webhooks -> disabled crons, ZERO secrets
+    const triggerSurface = { kind: 'screen' as const, pluginId: TRIGGERS_PLUGIN_ID, screenId: 'manager' }
+    const suggested = await provider.suggest({ limit: 8, surface: triggerSurface }, new AbortController().signal)
+    assert.deepEqual(
+      suggested.map((item) => item.id),
+      ['cron:daily-backup', 'cron:nightly-audit', 'webhook:github-deploy', 'cron:weekly-digest'],
+    )
+    assertStrictlyDescendingScores('triggers.suggest', suggested)
+    assert.equal(JSON.stringify(suggested).includes(webhookSecret), false, 'webhook secret must never appear in suggest hits')
+    assert.equal(suggested[0]!.target, `screen:${TRIGGERS_PLUGIN_ID}/manager?tab=cron&trigger=${encodeURIComponent('cron:daily-backup')}`)
+    assert.equal(suggested[2]!.target, `screen:${TRIGGERS_PLUGIN_ID}/manager?tab=webhook&trigger=${encodeURIComponent('webhook:github-deploy')}`)
+
+    const suggestLimited = await provider.suggest({ limit: 2, surface: triggerSurface }, new AbortController().signal)
+    assert.deepEqual(
+      suggestLimited.map((item) => item.id),
+      ['cron:daily-backup', 'cron:nightly-audit'],
+    )
+    assert.deepEqual(await provider.suggest({ limit: 8, surface: triggerSurface }, AbortSignal.abort()), [])
+
+    // HTTP omnibox search & suggest aggregation + secret check
     const httpRes = await queryOmniboxHttp(env, 'github-deploy')
     assert.ok(httpRes.pluginItems.some((i) => i.pluginId === TRIGGERS_PLUGIN_ID && i.target === hookHit.target))
     assert.equal(JSON.stringify(httpRes).includes(webhookSecret), false)
+
+    const httpSuggest = await suggestOmniboxHttp(env, {
+      surface: 'screen',
+      pluginId: TRIGGERS_PLUGIN_ID,
+      screenId: 'manager',
+    })
+    assert.deepEqual(
+      httpSuggest.items.map((item) => `${item.itemId}:${item.contextMatch}`),
+      [
+        'cron:daily-backup:primary',
+        'cron:nightly-audit:primary',
+        'webhook:github-deploy:primary',
+        'cron:weekly-digest:primary',
+      ],
+    )
+    assert.equal(JSON.stringify(httpSuggest).includes(webhookSecret), false)
 
     // Disable releases capability cleanly
     await env.app.kernel.plugins.disable(TRIGGERS_PLUGIN_ID, { force: true })
     assert.equal(findProvider(env.app, TRIGGERS_PLUGIN_ID), undefined)
     const afterDisable = await queryOmniboxHttp(env, 'github-deploy')
     assert.equal(afterDisable.pluginItems.some((i) => i.pluginId === TRIGGERS_PLUGIN_ID), false)
+    const suggestAfterDisable = await suggestOmniboxHttp(env, {
+      surface: 'screen',
+      pluginId: TRIGGERS_PLUGIN_ID,
+      screenId: 'manager',
+    })
+    assert.deepEqual(suggestAfterDisable.items, [])
   } finally {
     await env.close()
   }
 })
 
-test('builtin:tiers helmx.search: searches tiers + templates with valid ?edit= and ?tab=templates targets, respects limit/signal, and releases on disable', TIMEOUT, async () => {
+test('builtin:triggers suggest(): prioritizes errored crons ahead of healthy enabled crons, webhooks, and disabled crons', TIMEOUT, async () => {
+  const rt = await openMinimalRuntime([], { prefix: 'helmx-omnibox-triggers-err-' })
+  try {
+    const futureRunAt = Date.now() + 3_600_000
+    rt.kernel.documentStore.set(`${TRIGGERS_PLUGIN_ID}:crons`, {
+      version: 1,
+      jobs: [
+        {
+          id: 'zeta-disabled',
+          rev: 'rev-1',
+          schedule: '0 4 * * *',
+          timezone: 'UTC',
+          text: 'disabled task',
+          enabled: false,
+          catchUp: false,
+          mode: 'isolated',
+          keepLast: 10,
+        },
+        {
+          id: 'alpha-healthy',
+          rev: 'rev-2',
+          schedule: '0 3 * * *',
+          timezone: 'UTC',
+          text: 'healthy task',
+          enabled: true,
+          catchUp: false,
+          mode: 'isolated',
+          keepLast: 10,
+          nextRunAt: futureRunAt,
+        },
+        {
+          id: 'z-broken-enabled',
+          rev: 'rev-3',
+          schedule: '0 2 * * *',
+          timezone: 'UTC',
+          text: 'broken enabled task',
+          enabled: true,
+          catchUp: false,
+          mode: 'isolated',
+          keepLast: 10,
+          nextRunAt: futureRunAt,
+          lastError: 'delivery failed: upstream timeout',
+        },
+        {
+          id: 'b-broken-disabled',
+          rev: 'rev-4',
+          schedule: '0 5 * * *',
+          timezone: 'UTC',
+          text: 'broken disabled task',
+          enabled: false,
+          catchUp: false,
+          mode: 'isolated',
+          keepLast: 10,
+          lastError: 'delivery failed: profile missing',
+        },
+      ],
+    })
+    rt.kernel.documentStore.set(`${TRIGGERS_PLUGIN_ID}:webhooks`, {
+      webhooks: [
+        {
+          id: 'alpha-hook',
+          rev: 'rev-h1',
+          hasSecret: true,
+          description: 'Inbound deploy hook',
+          mode: 'isolated',
+          keepLast: 10,
+          createdAt: 1_700_000_000_000,
+        },
+      ],
+    })
+    await rt.kernel.documentStore.flush()
+    await rt.kernel.plugins.register(createTriggersPlugin())
+
+    const provider = rt.kernel.plugins
+      .consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)
+      .find((entry) => entry.pluginId === TRIGGERS_PLUGIN_ID)?.impl
+    assert.ok(provider?.suggest, 'builtin:triggers should expose suggest()')
+
+    const items = await provider.suggest(
+      { limit: 10, surface: { kind: 'screen', pluginId: TRIGGERS_PLUGIN_ID, screenId: 'manager' } },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      items.map((item) => item.id),
+      [
+        'cron:z-broken-enabled',
+        'cron:b-broken-disabled',
+        'cron:alpha-healthy',
+        'webhook:alpha-hook',
+        'cron:zeta-disabled',
+      ],
+    )
+    assert.deepEqual(items[0]!.badge, { en: 'Error', 'zh-CN': '异常' })
+    assert.deepEqual(items[1]!.badge, { en: 'Error', 'zh-CN': '异常' })
+    assert.deepEqual(items[2]!.badge, { en: 'Enabled', 'zh-CN': '启用' })
+    assert.deepEqual(items[4]!.badge, { en: 'Disabled', 'zh-CN': '停用' })
+    assertStrictlyDescendingScores('triggers.errored.suggest', items)
+  } finally {
+    await rt.close()
+  }
+})
+
+test('builtin:tiers helmx.search: declares models surface affinity, searches & suggests active template + tiers, redacts secrets, and releases on disable', TIMEOUT, async () => {
   const env = await openTestApp()
   try {
+    const tierSecret = 'sk-tier-secret-445566'
+    env.app.kernel.stash.addRedaction(tierSecret)
+
+    await env.app.kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
+      id: 'scout',
+      model: 'faux/fast',
+      description: `Quick codebase exploration (${tierSecret})`,
+    })
     await env.app.kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
       id: 'architect',
       model: 'faux/flagship',
       description: 'Deep design planning and execution',
     })
-    await env.app.kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'scout',
-      model: 'faux/fast',
-      description: 'Quick codebase exploration',
+    await env.app.kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'save_template', {
+      id: 'eng-backup',
+      name: 'Backup Roster',
+      description: 'Inactive fallback preset',
+      tiers: {
+        scout: { model: 'faux/fast', description: 'Backup scout' },
+      },
     })
     await env.app.kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'save_template', {
       id: 'eng-default',
-      name: 'Daily Engineering',
+      name: `Daily Engineering (${tierSecret})`,
       description: 'Balanced flagship and fast roster',
     })
 
     const provider = findProvider(env.app, TIERS_PLUGIN_ID)
     assert.ok(provider, 'builtin:tiers should provide helmx.search')
+    assert.ok(typeof provider.suggest === 'function')
+    assert.deepEqual(provider.meta?.surfaces, ['models'])
 
     // Search tier by id / model ref
     const tierHits = await provider.search({ query: 'architect', limit: 8 }, new AbortController().signal)
@@ -521,19 +900,71 @@ test('builtin:tiers helmx.search: searches tiers + templates with valid ?edit= a
     const tierParams = parseTargetQuery(tierHit.target, `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}`)
     assert.equal(tierParams.get('edit'), 'architect')
 
-    // Search template by display name
+    // Search template by display name (with secret redacted, no oracle)
+    assert.deepEqual(await provider.search({ query: tierSecret, limit: 8 }, new AbortController().signal), [])
     const tplHits = await provider.search({ query: 'Daily Engineering', limit: 8 }, new AbortController().signal)
     assert.equal(tplHits.length, 1)
     const tplHit = tplHits[0]!
     assert.equal(tplHit.id, 'template:eng-default')
-    assert.equal(tplHit.title, 'Daily Engineering')
+    assert.equal(JSON.stringify(tplHit).includes(tierSecret), false)
     const tplParams = parseTargetQuery(tplHit.target, `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}`)
     assert.equal(tplParams.get('tab'), 'templates')
 
-    // Limit & AbortSignal
+    // Limit & AbortSignal on search
     const limited = await provider.search({ query: 'faux/fast', limit: 1 }, new AbortController().signal)
     assert.equal(limited.length, 1)
     assert.deepEqual(await provider.search({ query: 'faux/fast', limit: 8 }, AbortSignal.abort()), [])
+
+    // suggest(): active template first, then configured tiers in deterministic id order (inactive templates excluded)
+    const modelsSurface = { kind: 'models' as const }
+    const suggested = await provider.suggest({ limit: 8, surface: modelsSurface }, new AbortController().signal)
+    assert.deepEqual(
+      suggested.map((item) => item.id),
+      ['template:eng-default', 'tier:architect', 'tier:scout'],
+    )
+    assertStrictlyDescendingScores('tiers.suggest', suggested)
+    assert.deepEqual(suggested[0]!.badge, { en: 'Active', 'zh-CN': '当前生效' })
+    assert.equal(JSON.stringify(suggested).includes(tierSecret), false, 'secrets must be redacted in tiers.suggest')
+
+    const suggestLimited = await provider.suggest({ limit: 2, surface: modelsSurface }, new AbortController().signal)
+    assert.deepEqual(
+      suggestLimited.map((item) => item.id),
+      ['template:eng-default', 'tier:architect'],
+    )
+    assert.deepEqual(await provider.suggest({ limit: 8, surface: modelsSurface }, AbortSignal.abort()), [])
+
+    // HTTP /api/omnibox/suggest?surface=models automatically grants domain affinity to builtin:tiers
+    const httpSuggestModels = await suggestOmniboxHttp(env, { surface: 'models' })
+    assert.deepEqual(
+      httpSuggestModels.items
+        .filter((item) => item.pluginId === TIERS_PLUGIN_ID)
+        .map((item) => `${item.itemId}:${item.contextMatch}`),
+      ['template:eng-default:domain', 'tier:architect:domain', 'tier:scout:domain'],
+    )
+    assert.equal(JSON.stringify(httpSuggestModels).includes(tierSecret), false)
+
+    // HTTP /api/omnibox/suggest on builtin:tiers screen grants primary affinity
+    const httpSuggestScreen = await suggestOmniboxHttp(env, {
+      surface: 'screen',
+      pluginId: TIERS_PLUGIN_ID,
+      screenId: TIERS_SCREEN_ID,
+    })
+    assert.deepEqual(
+      httpSuggestScreen.items.map((item) => `${item.itemId}:${item.contextMatch}`),
+      ['template:eng-default:primary', 'tier:architect:primary', 'tier:scout:primary'],
+    )
+
+    // When activeTemplate is cleared (e.g. direct tier mutation), suggest returns only configured tiers
+    await env.app.kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
+      id: 'critic',
+      model: 'faux/flagship',
+      description: 'Code reviewer',
+    })
+    const suggestedNoActive = await provider.suggest({ limit: 8, surface: modelsSurface }, new AbortController().signal)
+    assert.deepEqual(
+      suggestedNoActive.map((item) => item.id),
+      ['tier:architect', 'tier:critic', 'tier:scout'],
+    )
 
     // HTTP omnibox aggregation
     const httpRes = await queryOmniboxHttp(env, 'architect')
@@ -544,16 +975,23 @@ test('builtin:tiers helmx.search: searches tiers + templates with valid ?edit= a
     assert.equal(findProvider(env.app, TIERS_PLUGIN_ID), undefined)
     const afterDisable = await queryOmniboxHttp(env, 'architect')
     assert.equal(afterDisable.pluginItems.some((i) => i.pluginId === TIERS_PLUGIN_ID), false)
+    const suggestAfterDisable = await suggestOmniboxHttp(env, { surface: 'models' })
+    assert.equal(suggestAfterDisable.items.some((i) => i.pluginId === TIERS_PLUGIN_ID), false)
   } finally {
     await env.close()
   }
 })
 
-test('builtin:port-forward helmx.search: searches rules by name/node/ports with valid ?edit= targets, respects limit/signal, and releases on disable', TIMEOUT, async () => {
+test('builtin:port-forward helmx.search: declares nodes surface affinity, prioritizes error->listening->stopped & active nodeId in suggest/search, redacts secrets, and releases on disable', TIMEOUT, async () => {
   const env = await openTestApp()
+  const blocker = await bindEphemeralServer()
   try {
-    const r1 = (await env.app.kernel.plugins.invokeAction(PORT_FORWARD_PLUGIN_ID, 'create', {
-      name: 'Postgres Staging',
+    const pfSecret = 'sk-pf-secret-112233'
+    env.app.kernel.stash.addRedaction(pfSecret)
+
+    const livePort = await findFreeLoopbackPort()
+    const rStoppedWest = (await env.app.kernel.plugins.invokeAction(PORT_FORWARD_PLUGIN_ID, 'create', {
+      name: `Postgres West (${pfSecret})`,
       nodeId: 'gpu-west-1',
       listenHost: '127.0.0.1',
       listenPort: 15432,
@@ -561,84 +999,212 @@ test('builtin:port-forward helmx.search: searches rules by name/node/ports with 
       targetPort: 5432,
       enabled: false,
     })) as { item: { id: string } }
-    const r2 = (await env.app.kernel.plugins.invokeAction(PORT_FORWARD_PLUGIN_ID, 'create', {
-      name: 'Redis Cache',
+    const rListeningWest = (await env.app.kernel.plugins.invokeAction(PORT_FORWARD_PLUGIN_ID, 'create', {
+      name: 'Redis West',
       nodeId: 'gpu-west-1',
       listenHost: '127.0.0.1',
-      listenPort: 16379,
+      listenPort: livePort,
       targetHost: '127.0.0.1',
       targetPort: 6379,
+      enabled: true,
+    })) as { item: { id: string } }
+    const rErrorEast = (await env.app.kernel.plugins.invokeAction(PORT_FORWARD_PLUGIN_ID, 'create', {
+      name: 'Postgres East',
+      nodeId: 'gpu-east-2',
+      listenHost: '127.0.0.1',
+      listenPort: blocker.port,
+      targetHost: '10.0.0.22',
+      targetPort: 5432,
       enabled: false,
     })) as { item: { id: string } }
+    // Trigger real EADDRINUSE against `blocker` so `rErrorEast` enters runtime state `'error'`.
+    await assert.rejects(() =>
+      env.app.kernel.plugins.invokeAction(PORT_FORWARD_PLUGIN_ID, 'start', { id: rErrorEast.item.id }),
+    )
 
     const provider = findProvider(env.app, PORT_FORWARD_PLUGIN_ID)
     assert.ok(provider, 'builtin:port-forward should provide helmx.search')
+    assert.ok(typeof provider.suggest === 'function')
+    assert.deepEqual(provider.meta?.surfaces, ['nodes'])
 
-    // Search by label
+    // Search by label & verify valid ?edit= target + secret redaction
+    assert.deepEqual(await provider.search({ query: pfSecret, limit: 8 }, new AbortController().signal), [])
     const byName = await provider.search({ query: 'Postgres', limit: 8 }, new AbortController().signal)
-    assert.equal(byName.length, 1)
-    const pgHit = byName[0]!
-    assert.equal(pgHit.id, `rule:${r1.item.id}`)
+    assert.equal(byName.length, 2)
+    assert.equal(JSON.stringify(byName).includes(pfSecret), false)
+    const pgHit = byName.find((h) => h.id === `rule:${rStoppedWest.item.id}`)!
+    assert.ok(pgHit)
     assert.equal(pgHit.kind, 'resource')
-    assert.equal(pgHit.title, 'Postgres Staging')
     assert.equal(pgHit.icon, 'network')
     const pgParams = parseTargetQuery(pgHit.target, `screen:${PORT_FORWARD_PLUGIN_ID}/${PORT_FORWARD_SCREEN_ID}`)
-    assert.equal(pgParams.get('edit'), r1.item.id)
+    assert.equal(pgParams.get('edit'), rStoppedWest.item.id)
 
-    // Search by listenPort / remoteHost / nodeId
-    const byPort = await provider.search({ query: '16379', limit: 8 }, new AbortController().signal)
+    // Surface-aware node boost in search(): matching nodeId ranks ahead of equal-score sibling without hiding it
+    const boostedWest = await provider.search(
+      { query: 'Postgres', limit: 8, surface: { kind: 'nodes', entityId: 'gpu-west-1' } },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      boostedWest.map((h) => h.id),
+      [`rule:${rStoppedWest.item.id}`, `rule:${rErrorEast.item.id}`],
+    )
+    assert.ok(boostedWest[0]!.score! > boostedWest[1]!.score!)
+
+    const boostedEast = await provider.search(
+      { query: 'Postgres', limit: 8, surface: { kind: 'nodes', entityId: 'gpu-east-2' } },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      boostedEast.map((h) => h.id),
+      [`rule:${rErrorEast.item.id}`, `rule:${rStoppedWest.item.id}`],
+    )
+    assert.ok(boostedEast[0]!.score! > boostedEast[1]!.score!)
+
+    // Search by listenPort / remoteHost / nodeId + AbortSignal
+    const byPort = await provider.search({ query: String(livePort), limit: 8 }, new AbortController().signal)
     assert.equal(byPort.length, 1)
-    assert.equal(byPort[0]!.id, `rule:${r2.item.id}`)
+    assert.equal(byPort[0]!.id, `rule:${rListeningWest.item.id}`)
 
     const byRemoteHost = await provider.search({ query: '10.0.0.12', limit: 8 }, new AbortController().signal)
     assert.equal(byRemoteHost.length, 1)
-    assert.equal(byRemoteHost[0]!.id, `rule:${r1.item.id}`)
+    assert.equal(byRemoteHost[0]!.id, `rule:${rStoppedWest.item.id}`)
 
     const byNodeLimited = await provider.search({ query: 'gpu-west-1', limit: 1 }, new AbortController().signal)
     assert.equal(byNodeLimited.length, 1)
-
-    // AbortSignal
     assert.deepEqual(await provider.search({ query: 'gpu-west-1', limit: 8 }, AbortSignal.abort()), [])
 
-    // HTTP omnibox aggregation
-    const httpRes = await queryOmniboxHttp(env, '15432')
-    assert.ok(httpRes.pluginItems.some((i) => i.pluginId === PORT_FORWARD_PLUGIN_ID && i.target === pgHit.target))
+    // suggest() without entityId: strictly prioritizes error -> listening -> stopped
+    const suggestedAll = await provider.suggest(
+      { limit: 8, surface: { kind: 'nodes' } },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      suggestedAll.map((item) => item.id),
+      [`rule:${rErrorEast.item.id}`, `rule:${rListeningWest.item.id}`, `rule:${rStoppedWest.item.id}`],
+    )
+    assert.deepEqual(suggestedAll[0]!.badge, { en: 'Error', 'zh-CN': '异常' })
+    assert.deepEqual(suggestedAll[1]!.badge, { en: 'Listening', 'zh-CN': '监听中' })
+    assert.deepEqual(suggestedAll[2]!.badge, { en: 'Stopped', 'zh-CN': '已停止' })
+    assertStrictlyDescendingScores('port-forward.suggest.all', suggestedAll)
+    assert.equal(JSON.stringify(suggestedAll).includes(pfSecret), false)
+
+    // suggest() with nodes surface + entityId='gpu-west-1': prioritizes gpu-west-1 rules (listening -> stopped) BEFORE gpu-east-2 error rule!
+    const suggestedWest = await provider.suggest(
+      { limit: 8, surface: { kind: 'nodes', entityId: 'gpu-west-1' } },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      suggestedWest.map((item) => item.id),
+      [`rule:${rListeningWest.item.id}`, `rule:${rStoppedWest.item.id}`, `rule:${rErrorEast.item.id}`],
+    )
+    assertStrictlyDescendingScores('port-forward.suggest.west', suggestedWest)
+
+    // Limit & AbortSignal on suggest()
+    const suggestLimited = await provider.suggest(
+      { limit: 2, surface: { kind: 'nodes', entityId: 'gpu-west-1' } },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      suggestLimited.map((item) => item.id),
+      [`rule:${rListeningWest.item.id}`, `rule:${rStoppedWest.item.id}`],
+    )
+    assert.deepEqual(
+      await provider.suggest({ limit: 8, surface: { kind: 'nodes' } }, AbortSignal.abort()),
+      [],
+    )
+
+    // HTTP /api/omnibox/suggest?surface=nodes&entityId=gpu-west-1 automatically grants domain affinity
+    const httpSuggestNodes = await suggestOmniboxHttp(env, {
+      surface: 'nodes',
+      entityId: 'gpu-west-1',
+    })
+    assert.deepEqual(
+      httpSuggestNodes.items
+        .filter((item) => item.pluginId === PORT_FORWARD_PLUGIN_ID)
+        .map((item) => `${item.itemId}:${item.contextMatch}`),
+      [
+        `rule:${rListeningWest.item.id}:domain`,
+        `rule:${rStoppedWest.item.id}:domain`,
+        `rule:${rErrorEast.item.id}:domain`,
+      ],
+    )
+    assert.equal(JSON.stringify(httpSuggestNodes).includes(pfSecret), false)
+
+    // HTTP /api/omnibox/search with nodes surface grants domain affinity + node boost
+    const httpSearchNodes = await queryOmniboxHttp(env, 'Postgres', 10, {
+      surface: 'nodes',
+      entityId: 'gpu-west-1',
+    })
+    const pfHttpHits = httpSearchNodes.pluginItems.filter((i) => i.pluginId === PORT_FORWARD_PLUGIN_ID)
+    assert.deepEqual(
+      pfHttpHits.map((i) => `${i.itemId}:${i.contextMatch}`),
+      [`rule:${rStoppedWest.item.id}:domain`, `rule:${rErrorEast.item.id}:domain`],
+    )
 
     // Disable releases capability cleanly
     await env.app.kernel.plugins.disable(PORT_FORWARD_PLUGIN_ID, { force: true })
     assert.equal(findProvider(env.app, PORT_FORWARD_PLUGIN_ID), undefined)
     const afterDisable = await queryOmniboxHttp(env, '15432')
     assert.equal(afterDisable.pluginItems.some((i) => i.pluginId === PORT_FORWARD_PLUGIN_ID), false)
+    const suggestAfterDisable = await suggestOmniboxHttp(env, { surface: 'nodes' })
+    assert.equal(suggestAfterDisable.items.some((i) => i.pluginId === PORT_FORWARD_PLUGIN_ID), false)
   } finally {
+    await blocker.close()
     await env.close()
   }
 })
 
-test('builtin:notes helmx.search: searches Vault notes by title/tags/path/body, skips hidden & escaping symlinks, returns valid deep-link targets, respects limit/signal, and releases on disable', TIMEOUT, async () => {
+test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware priority/boost, skips hidden & escaping symlinks, redacts secrets, respects limit/signal, and releases on disable', TIMEOUT, async () => {
   const outsideDir = await makeTempDir('helmx-omnibox-notes-outside-')
   const env = await openTestApp()
   try {
+    const noteSecret = 'sk-notes-secret-998877'
+    env.app.kernel.stash.addRedaction(noteSecret)
+
     const vaultDir = path.join(env.dataDir, 'notes')
     await mkdir(path.join(vaultDir, 'inbox', '2026-04'), { recursive: true })
     await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
     await mkdir(path.join(vaultDir, '.git'), { recursive: true })
 
+    const capOlderPath = path.join(vaultDir, 'inbox', '2026-04', '20260412-0930-k8s-tip.md')
+    const capNewerPath = path.join(vaultDir, 'inbox', '2026-04', '20260413-1100-blueprint-cap.md')
+    const docOlderPath = path.join(vaultDir, 'topics', 'sqlite-wal.md')
+    const docNewerPath = path.join(vaultDir, 'topics', 'blueprint-doc.md')
+
     await writeFile(
-      path.join(vaultDir, 'inbox', '2026-04', '20260412-0930-k8s-tip.md'),
+      capOlderPath,
       '---\ntitle: "Kubernetes 排障速记"\ntags: ["运维", "k8s"]\ncaptured_at: "2026-04-12T09:30:00Z"\n---\n\n使用 kubectl describe pod 定位 CrashLoopBackOff。\n',
       'utf-8',
     )
     await writeFile(
-      path.join(vaultDir, 'topics', 'sqlite-wal.md'),
+      capNewerPath,
+      `---\ntitle: "Architecture Capture (${noteSecret})"\ntags: ["arch"]\ncaptured_at: "2026-04-13T11:00:00Z"\n---\n\nShared blueprint keyword inside capture body with ${noteSecret}.\n`,
+      'utf-8',
+    )
+    await writeFile(
+      docOlderPath,
       '---\ntitle: "SQLite WAL 性能调优"\ntags: ["数据库", "sqlite"]\n---\n\n开启 WAL 模式和 busy_timeout 可显著降低锁竞争。\n',
+      'utf-8',
+    )
+    await writeFile(
+      docNewerPath,
+      '---\ntitle: "Architecture Document"\ntags: ["arch"]\n---\n\nShared blueprint keyword inside document body.\n',
       'utf-8',
     )
     await writeFile(path.join(vaultDir, '.git', 'hidden-note.md'), '# Kubernetes hidden\n', 'utf-8')
     await writeFile(path.join(outsideDir, 'leak.md'), '# Kubernetes outside leak\n', 'utf-8')
     await symlink(path.join(outsideDir, 'leak.md'), path.join(vaultDir, 'topics', 'leak-link.md'))
 
+    // Assign deterministic modifiedAt timestamps:
+    // docNewer (4000) > capNewer (3000) > capOlder (2000) > docOlder (1000)
+    await utimes(docOlderPath, 1_700_001_000, 1_700_001_000)
+    await utimes(capOlderPath, 1_700_002_000, 1_700_002_000)
+    await utimes(capNewerPath, 1_700_003_000, 1_700_003_000)
+    await utimes(docNewerPath, 1_700_004_000, 1_700_004_000)
+
     const provider = findProvider(env.app, NOTES_PLUGIN_ID)
     assert.ok(provider, 'builtin:notes should provide helmx.search')
+    assert.ok(typeof provider.suggest === 'function')
 
     // Search inbox note by body keyword -> unified deep link (?path=), icon, and badge
     const captureHits = await provider.search({ query: 'CrashLoopBackOff', limit: 8 }, new AbortController().signal)
@@ -675,29 +1241,170 @@ test('builtin:notes helmx.search: searches Vault notes by title/tags/path/body, 
     assert.deepEqual([...docParams.keys()], ['path'])
     assert.equal(docParams.get('path'), 'topics/sqlite-wal.md')
 
-    // Unified search keywords match across all Vault folders
+    // Unified search keywords match across all Vault folders (all 4 notes carry keyword '速记')
     const captureKeywordHits = await provider.search({ query: '速记', limit: 10 }, new AbortController().signal)
-    assert.equal(captureKeywordHits.length, 2)
+    assert.equal(captureKeywordHits.length, 4)
+
+    // Secret redaction: searching secret yields 0 hits and hits never contain secret
+    assert.deepEqual(await provider.search({ query: noteSecret, limit: 8 }, new AbortController().signal), [])
+
+    // Surface folder-aware boost in search(): boosts active folder subtree without hiding other folders
+    const searchOnInbox = await provider.search(
+      {
+        query: 'blueprint',
+        limit: 8,
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'inbox' } },
+      },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      searchOnInbox.map((h) => h.id),
+      ['note:inbox/2026-04/20260413-1100-blueprint-cap.md', 'note:topics/blueprint-doc.md'],
+    )
+    assert.ok(searchOnInbox[0]!.score! > searchOnInbox[1]!.score!)
+    assert.equal(JSON.stringify(searchOnInbox).includes(noteSecret), false)
+
+    const searchOnTopics = await provider.search(
+      {
+        query: 'blueprint',
+        limit: 8,
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'topics' } },
+      },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      searchOnTopics.map((h) => h.id),
+      ['note:topics/blueprint-doc.md', 'note:inbox/2026-04/20260413-1100-blueprint-cap.md'],
+    )
+    assert.ok(searchOnTopics[0]!.score! > searchOnTopics[1]!.score!)
+
+    // Score boost clamps cleanly at 100 on exact title matches
+    const exactBoosted = await provider.search(
+      {
+        query: 'Architecture Document',
+        limit: 8,
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'topics' } },
+      },
+      new AbortController().signal,
+    )
+    assert.equal(exactBoosted[0]!.score, 100)
 
     // Hidden files and symlinks escaping Vault must never appear
     const k8sHits = await provider.search({ query: 'Kubernetes', limit: 10 }, new AbortController().signal)
     assert.equal(k8sHits.length, 1)
     assert.equal(k8sHits[0]!.id, 'note:inbox/2026-04/20260412-0930-k8s-tip.md')
 
-    // Limit & AbortSignal enforcement
+    // Limit & AbortSignal enforcement on search
     const limited = await provider.search({ query: 'notes', limit: 1 }, new AbortController().signal)
     assert.equal(limited.length, 1)
     assert.deepEqual(await provider.search({ query: 'notes', limit: 8 }, AbortSignal.abort()), [])
 
-    // HTTP omnibox aggregation includes builtin:notes hit
+    // suggest() with folder=inbox: newest inbox notes first, then rest of Vault if space remains
+    const suggestInbox = await provider.suggest(
+      {
+        limit: 4,
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'inbox' } },
+      },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      suggestInbox.map((item) => item.id),
+      [
+        'note:inbox/2026-04/20260413-1100-blueprint-cap.md',
+        'note:inbox/2026-04/20260412-0930-k8s-tip.md',
+        'note:topics/blueprint-doc.md',
+        'note:topics/sqlite-wal.md',
+      ],
+    )
+    assertStrictlyDescendingScores('notes.suggest.inbox', suggestInbox)
+    assert.equal(JSON.stringify(suggestInbox).includes(noteSecret), false)
+
+    // suggest() with folder=topics: newest topics notes first, then rest of Vault if space remains
+    const suggestTopics = await provider.suggest(
+      {
+        limit: 4,
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'topics' } },
+      },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      suggestTopics.map((item) => item.id),
+      [
+        'note:topics/blueprint-doc.md',
+        'note:topics/sqlite-wal.md',
+        'note:inbox/2026-04/20260413-1100-blueprint-cap.md',
+        'note:inbox/2026-04/20260412-0930-k8s-tip.md',
+      ],
+    )
+    assertStrictlyDescendingScores('notes.suggest.topics', suggestTopics)
+
+    // suggest() without folder/tag param: recently modified notes across entire Vault
+    const suggestDefault = await provider.suggest(
+      {
+        limit: 4,
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID },
+      },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      suggestDefault.map((item) => item.id),
+      [
+        'note:topics/blueprint-doc.md',
+        'note:inbox/2026-04/20260413-1100-blueprint-cap.md',
+        'note:inbox/2026-04/20260412-0930-k8s-tip.md',
+        'note:topics/sqlite-wal.md',
+      ],
+    )
+
+    // suggest() limit & AbortSignal
+    const suggestLimited = await provider.suggest(
+      {
+        limit: 2,
+        surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID, params: { folder: 'inbox' } },
+      },
+      new AbortController().signal,
+    )
+    assert.equal(suggestLimited.length, 2)
+    assert.deepEqual(
+      await provider.suggest(
+        { limit: 8, surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID } },
+        AbortSignal.abort(),
+      ),
+      [],
+    )
+
+    // HTTP omnibox search & suggest aggregation
     const httpRes = await queryOmniboxHttp(env, 'CrashLoopBackOff')
     assert.ok(httpRes.pluginItems.some((i) => i.pluginId === NOTES_PLUGIN_ID && i.target === captureHit.target))
+
+    const httpSuggest = await suggestOmniboxHttp(env, {
+      surface: 'screen',
+      pluginId: NOTES_PLUGIN_ID,
+      screenId: NOTES_SCREEN_ID,
+      surfaceParams: JSON.stringify({ folder: 'inbox' }),
+    })
+    assert.deepEqual(
+      httpSuggest.items.map((item) => `${item.itemId}:${item.contextMatch}`),
+      [
+        'note:inbox/2026-04/20260413-1100-blueprint-cap.md:primary',
+        'note:inbox/2026-04/20260412-0930-k8s-tip.md:primary',
+        'note:topics/blueprint-doc.md:primary',
+        'note:topics/sqlite-wal.md:primary',
+      ],
+    )
+    assert.equal(JSON.stringify(httpSuggest).includes(noteSecret), false)
 
     // Disable releases capability cleanly
     await env.app.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true })
     assert.equal(findProvider(env.app, NOTES_PLUGIN_ID), undefined)
     const afterDisable = await queryOmniboxHttp(env, 'CrashLoopBackOff')
     assert.equal(afterDisable.pluginItems.some((i) => i.pluginId === NOTES_PLUGIN_ID), false)
+    const suggestAfterDisable = await suggestOmniboxHttp(env, {
+      surface: 'screen',
+      pluginId: NOTES_PLUGIN_ID,
+      screenId: NOTES_SCREEN_ID,
+    })
+    assert.deepEqual(suggestAfterDisable.items, [])
   } finally {
     await env.close()
     await cleanupDir(outsideDir)

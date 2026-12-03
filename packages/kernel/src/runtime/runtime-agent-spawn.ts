@@ -446,6 +446,7 @@ export class RuntimeAgentSpawn {
         nodeId,
         thinkingLevelOverride,
         title,
+        forkedFrom,
       }) => {
         const profile = await this.deps.conversations.readProfile(profileId)
         const parentMeta = this.deps.store.getConv(parentId)
@@ -473,6 +474,13 @@ export class RuntimeAgentSpawn {
         )
         const parentToolCallId = finalRequest.parentToolCallId
         await this.deps.conversations.commitChildRegistration(parentId, childId, () => {
+          if (forkedFrom !== undefined) {
+            this.deps.conversations.recordForkSource(
+              childId,
+              forkedFrom.conversationId,
+              forkedFrom.entryId,
+            )
+          }
           this.deps.store.upsertConv({
             id: childId,
             title: normalizedTitle,

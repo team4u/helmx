@@ -22,6 +22,7 @@ import type { ConversationService } from '../runtime/conversation-service.js'
 import { readSkillForOperation, type ScopedSkillService } from '../runtime/scoped-skills.js'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { buildContentDisposition, errorResponse, jsonOk, readBinaryBodyWithLimit, readJsonBody, type JsonRedactor } from './http-utils.js'
+import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import { parseSkillSaveBody, requireIdParam, ValidationError } from './validate.js'
 import type { RouteContext } from './route-context.js'
@@ -102,20 +103,13 @@ export async function postConversationArtifact(
   id: number,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
+  await assertProcessRequestAuth(ctx, 'allow', {
+    pluginId: 'core:conversations',
+    actionId: 'artifacts_upload',
+    idempotent: false,
+  })
   // Verify conversation exists upfront (missing -> 404 immediately to avoid orphaned artifacts).
-  const detail = await kernel.conversations.getConversationDetail(id, { limit: 1 })
-  if (
-    ctx.authKind === 'process' &&
-    (detail.ownedBy ?? 'human') !== 'helmx' &&
-    ctx.processScope?.conversationId !== id
-  ) {
-    throw new HelmxError(
-      'forbidden',
-      `process token cannot upload artifacts to human-owned conversation #${id}`,
-      403,
-      { conversationId: id, authKind: 'process' },
-    )
-  }
+  await kernel.conversations.getConversationDetail(id, { limit: 1 })
   const contentType = (ctx.request.headers.get('content-type') ?? '').toLowerCase()
   let name: string
   let bytes: Uint8Array

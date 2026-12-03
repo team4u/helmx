@@ -5,9 +5,7 @@
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
-  CORE_HOST_GOVERNANCE_SCOPE,
   CORE_ID_SCHEMA,
-  CORE_NO_CONVERSATION_SCOPE,
   CORE_OK_OUTPUT_SCHEMA,
   cloneProtocolJsonSchema,
   extendCoreObjectSchema,
@@ -66,14 +64,12 @@ export const ASK_CORE_OPERATIONS = [
       pathParams: { askId: 'id' },
       pathValidators: { askId: 'id' },
       bodyMode: 'none',
-      processAuth: 'forbid',
     },
     cli: {
       command: ['asks', 'cancel'],
       positional: [{ field: 'id', required: true, label: 'id' }],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -81,7 +77,8 @@ export const ASK_CORE_OPERATIONS = [
     key: 'asks.answer',
     domain: 'asks',
     id: 'answer',
-    description: 'Answer a pending AskDoc approval request (human HTTP/CLI only; blocked in all conversation contexts)',
+    description:
+      'Answer a pending AskDoc approval request (supports optional CAS expectedStateSeq; self-approval of caller conversation is forbidden)',
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.askAnswer, { id: CORE_ID_SCHEMA }, ['id']),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
@@ -91,14 +88,12 @@ export const ASK_CORE_OPERATIONS = [
       pathValidators: { askId: 'id' },
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.askAnswer),
-      processAuth: 'forbid',
     },
     cli: {
       command: ['asks', 'answer'],
       positional: [{ field: 'id', required: true, label: 'id' }],
     },
     action: {
-      scope: CORE_NO_CONVERSATION_SCOPE,
       exposeToPrompt: false,
     },
   },

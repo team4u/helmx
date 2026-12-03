@@ -119,11 +119,15 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   }, [isHighlighted, isEditing])
   const isClamped = canClampSettled && !clampExpanded && !isHighlighted && !isEditing
 
+  const isQueued = item.queuedMode !== undefined
+  const canEdit = item.origin === 'human' || isQueued
+  const canDiscardQueued = isQueued && onDiscardQueued !== undefined
+
   const editRequest = async (): Promise<void> => {
-    if (item.origin !== 'human') return
+    if (!canEdit) return
     const attachments =
       item.attachments !== undefined && item.attachments.length > 0 ? { attachments: item.attachments } : {}
-    if (item.queuedMode === undefined) {
+    if (!isQueued) {
       const numericId = Number(item.entryId)
       if (!Number.isSafeInteger(numericId) || numericId <= 0) {
         pushNotice({
@@ -148,7 +152,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   }
 
   const discardRequest = async (): Promise<void> => {
-    if (item.origin !== 'human' || item.queuedMode === undefined || onDiscardQueued === undefined) return
+    if (!canDiscardQueued) return
     const subId = queuedSubmissionId(item.entryId)
     setDiscarding(true)
     try {
@@ -268,18 +272,18 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       <div className="msg-human-footer">
         <span className="msg-hover-bar">
           {hasText ? <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" /> : null}
-          {item.origin === 'human' ? (
+          {canEdit ? (
             <IconButton
               icon={<HelmxIcon name="edit" size={12} />}
               variant="ghost"
               size="xs"
               pending={withdrawing}
               disabled={discarding}
-              label={item.queuedMode !== undefined ? t('conv.human.withdrawQueueAndEdit') : t('conv.human.editAndResend')}
+              label={isQueued ? t('conv.human.withdrawQueueAndEdit') : t('conv.human.editAndResend')}
               onClick={() => void editRequest()}
             />
           ) : null}
-          {item.origin === 'human' && item.queuedMode !== undefined && onDiscardQueued !== undefined ? (
+          {canDiscardQueued ? (
             <IconButton
               icon={<HelmxIcon name="x" size={12} />}
               variant="ghost"
@@ -290,7 +294,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
               onClick={() => void discardRequest()}
             />
           ) : null}
-          {item.queuedMode === undefined ? (
+          {!isQueued ? (
             <IconButton
               icon={<HelmxIcon name="git-fork" size={12} />}
               variant="ghost"

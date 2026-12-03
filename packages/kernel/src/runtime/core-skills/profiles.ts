@@ -42,8 +42,8 @@ Manage roles (Profiles) via \`run_action({ actionId: "core:profiles.<id>", input
 Manage cross-profile reusable prompt templates (\`<dataDir>/templates.json\`, max 50 items) via \`run_action({ actionId: "core:templates.<id>", input })\`:
 
 - **\`core:templates.list\`**: \`{}\` — list all global reusable prompt templates (public idempotent read).
-- **\`core:templates.save\`**: \`{ id, label, prompt, model?, thinkingLevel?, modelScope? }\` — create or replace a global template by slug ID (\`^[a-z0-9][a-z0-9_-]{0,63}$\`; \`modelScope\`: \`"nextTurn"\` [default] or \`"session"\`, requires \`model\` or \`thinkingLevel\`; host governance scope: top-level \`ownedBy: "human"\` only).
-- **\`core:templates.delete\`**: \`{ id }\` — delete a global template by ID (host governance scope).
+- **\`core:templates.save\`**: \`{ id, label, prompt, model?, thinkingLevel?, modelScope? }\` — create or replace a global template by slug ID (\`^[a-z0-9][a-z0-9_-]{0,63}$\`; \`modelScope\`: \`"nextTurn"\` [default] or \`"session"\`, requires \`model\` or \`thinkingLevel\`).
+- **\`core:templates.delete\`**: \`{ id }\` — delete a global template by ID.
 
 ## Guardrails & Invariants (Enforced by the Kernel)
 

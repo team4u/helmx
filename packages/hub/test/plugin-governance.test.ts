@@ -532,7 +532,12 @@ test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete')?.idempotent, false)
     assert.equal(notesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'library')
     assert.equal(notesManifest.ui.filter((u) => u.surface === 'sidebar.item').length, 2)
-    assert.equal(notesManifest.ui.find((u) => u.surface === 'commandPalette')?.spec.id, 'open-library')
+    assert.deepEqual(
+      notesManifest.ui
+        .filter((u) => u.surface === 'commandPalette')
+        .map((u) => u.spec.id),
+      ['open-assistant', 'open-library', 'view-all-notes', 'view-inbox'],
+    )
   } finally {
     await app.close()
   }

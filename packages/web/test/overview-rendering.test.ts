@@ -352,7 +352,8 @@ test('ConversationOverview source filter: hidden when no automated trees exist; 
   })
   const mount = await mountOverview(mixed)
   try {
-    assert.ok(mount.container.querySelector('[aria-label="Filter by source"]') !== null, 'automated trees present: source switcher surfaces')
+    const sourceTrigger = mount.container.querySelector<HTMLElement>('[aria-label="Filter by source"]')
+    assert.ok(sourceTrigger !== null, 'automated trees present: source switcher surfaces')
     assert.equal(mount.container.querySelectorAll('.overview-card').length, 1, 'default human view hides automated cards')
     assert.ok(mount.container.querySelector('.overview-card')?.textContent?.includes('人类主线对话'))
 
@@ -368,11 +369,47 @@ test('ConversationOverview source filter: hidden when no automated trees exist; 
       { kind: 'overview', params: { source: 'automated', bucket: 'needs_attention' } },
       'clicking View switches to automated needs_attention view',
     )
+    assert.match(sourceTrigger.textContent ?? '', /Automated \(2\)/, 'source select displays automated session count when > 0')
     assert.equal(mount.container.querySelectorAll('.overview-card').length, 1)
     assert.ok(mount.container.querySelector('.overview-card')?.textContent?.includes('Cron · broken'))
     assert.ok(mount.container.querySelector('.overview-automated-banner') === null, 'banner hides outside human source view')
   } finally {
     await mount.unmount()
+  }
+
+  // zh-CN locale: automated count renders as 自动化会话 (2); when 0 automated cards (deep-linked), omits count
+  const zhAutomated = overviewStore({
+    locale: 'zh-CN',
+    conversations: [
+      conv({ id: 10, title: '人类主线对话', profileId: 'assistant', status: 'idle', createdAt: 9000, updatedAt: 9000 }),
+      conv({ id: 11, title: 'Cron · morning', profileId: 'assistant', ownedBy: 'helmx', status: 'done', createdAt: 9500, updatedAt: 9500 }),
+      conv({ id: 12, title: 'Cron · night', profileId: 'assistant', ownedBy: 'helmx', status: 'idle', createdAt: 9600, updatedAt: 9600 }),
+    ],
+    primaryTarget: { kind: 'overview', params: { source: 'automated' } },
+  })
+  const zhMount = await mountOverview(zhAutomated)
+  try {
+    const zhTrigger = zhMount.container.querySelector<HTMLElement>('[aria-label="按来源筛选"]')
+    assert.ok(zhTrigger !== null)
+    assert.match(zhTrigger.textContent ?? '', /自动化会话 \(2\)/, 'zh-CN source select displays 自动化会话 (N) count')
+  } finally {
+    await zhMount.unmount()
+  }
+
+  const zeroDeepLink = overviewStore({
+    locale: 'zh-CN',
+    conversations: [
+      conv({ id: 10, title: '人类主线对话', profileId: 'assistant', status: 'idle', createdAt: 9000, updatedAt: 9000 }),
+    ],
+    primaryTarget: { kind: 'overview', params: { source: 'automated' } },
+  })
+  const zeroMount = await mountOverview(zeroDeepLink)
+  try {
+    const zeroTrigger = zeroMount.container.querySelector<HTMLElement>('[aria-label="按来源筛选"]')
+    assert.ok(zeroTrigger !== null)
+    assert.equal(zeroTrigger.textContent?.trim(), '自动化会话', '0 automated sessions omits count suffix')
+  } finally {
+    await zeroMount.unmount()
   }
 })
 

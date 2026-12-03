@@ -2,7 +2,7 @@
 
 Helmx 采用微内核 + 全业务插件化架构：内核包（`@helmx/kernel`）只保留持久会话与通用 Profile/技能底座、跨节点执行底座（EnvFabric）、Model/Auth 与插件宿主（`PluginHost`）四块通用机制；协作编排、记忆、界面渲染与运维连接器全部以插件形态承载，由产品组合根（`packages/hub/src/app.ts` 的 `createHelmx`）装配并开放统一扩展面。
 
-本文面向内核/插件贡献者与技术选型开发者，系统说明 17 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/归属权红线、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
+本文面向内核/插件贡献者与技术选型开发者，系统说明 17 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
 
 包依赖保持单向：`@helmx/kernel` 与 `@helmx/plugins` 互相独立、绝不反向依赖 `@helmx/hub`；`@helmx/ui` 零插件运行时依赖，`@helmx/plugin-client` 依赖 `@helmx/ui` 与 `@helmx/protocol`。
 
-**可信执行前提**：Helmx 插件是**进程内可信代码，不设权限沙箱**。隔离体现于专属数据目录、持久化存储命名空间、凭据隔离（`SecretStash`）与会话归属权边界（`ownedBy`）；任意插件在进程内天然拥有宿主代码权限，只应安装与启用可信来源。
+**可信执行前提**：Helmx 插件是**进程内可信代码，不设权限沙箱**。隔离体现于专属数据目录、持久化存储命名空间、凭据隔离（`SecretStash`）、来源诚实（`origin` / `input.channel`）与内部后台 GC 守卫（`*Guarded`）；任意插件在进程内天然拥有宿主代码权限，只应安装与启用可信来源。
 
 ## 当前状态
 
@@ -118,41 +118,39 @@ sequenceDiagram
 
 幂等承诺（`idempotent: true`）：工作流引擎在运行前通过 `prepareAction` 读取定义端 `idempotent`。`idempotent: true` 的动作在成功后进入前缀缓存复用，并在中断恢复（`resume`）时允许安全重跑；缺省 `false` 的动作一旦处于已发起未结算状态，账本会标记 `workflow_action_uncertain` 并阻止自动重跑副作用。
 
-## `ctx.host` 八大切片与安全 / 归属权边界
+## `ctx.host` 八大切片与安全 / 协作边界
 
 `ctx.host`（`HelmxHostApi`）在运行时是绑定当前插件 ID 的单一扁平对象；在协议类型上按职责拆为 **8 个能力切片**（窄依赖方可直接引用切片或 `Pick<HelmxHostApi, ...>`）：
 
 | 能力切片 | 端口成员 | 核心约束与 501 / 权限语义 |
 | :--- | :--- | :--- |
 | 外部事件 `HelmxHostTriggerApi` | `dispatchTrigger(envelope)` | 经统一防逃逸包裹投递；无显式目标会话时选最新无父链 `human` 归属 assistant 会话 |
-| 输入与会话 `HelmxHostConversationApi` | `deliverAgentReport`、`submitInputGuarded`、`createConversation`、`forkConversation`、`listConversations`、`searchConversations`、`getConversation`、`getConversationDetail`、`getConversationSubmission`、`updateConversation`、`updateConversationGuarded`、`setConversationRuntimeModel`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded`、`getConversationOwnership`、`manageConversation`、`markConversationOwnership` | 严格执行 `ownedBy: 'human' \| 'helmx'` 归属红线（见下文）；可选后端端口未接线时显式报 `501 not_supported`；`manageConversation` 保护活跃会话免被删除（`409 conversation_managed_by_plugin`） |
+| 输入与会话 `HelmxHostConversationApi` | `deliverAgentReport`、`submitInputGuarded`、`createConversation`、`forkConversation`、`listConversations`、`searchConversations`、`getConversation`、`getConversationDetail`、`getConversationSubmission`、`updateConversation`、`updateConversationGuarded`、`setConversationRuntimeModel`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded`、`getConversationOwnership`、`manageConversation`、`markConversationOwnership` | 支持全平权会话协作（`*Guarded` 端口专供内部后台 GC 与恢复回路做 `expectedOwnership` / `expectedStateSeq` 原子复核）；可选后端端口未接线时显式报 `501 not_supported`；`manageConversation` 保护活跃会话免被删除（`409 conversation_managed_by_plugin`） |
 | 人机审批 `HelmxHostAskApi` | `createAsk`、`cancelAsk` | `AskDoc` 支持 `expectedStateSeq` 乐观锁；`createAsk` 在 answered / cancelled / superseded 三态均正常 resolve |
 | 子代理与执行 `HelmxHostAgentApi` | `spawnAgent`、`runGate`、`execEnv`、`resolveSpawnTarget`、`listActiveSpawnExecutions` | 靶点继承或显式覆盖 `nodeId`/`cwd`，节点离线显式报 `409 node_offline`，绝不静默回退 `local` |
-| 动作互调与治理 `HelmxHostActionApi` | `prepareAction`、`invokeAction`、`listActions`、`listPlugins`、`listUi` | 由 `PluginHost` 直接提供；`invokeAction` 返回值自动过 `redactJsonValue`；非内置插件禁调非幂等 `core:*` 动作 |
+| 动作互调与治理 `HelmxHostActionApi` | `prepareAction`、`invokeAction`、`listActions`、`listPlugins`、`listUi` | 由 `PluginHost` 直接提供；`invokeAction` 返回值自动过 `redactJsonValue`；内置与外部插件均可在 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）约束下调用 `core:*` 与插件动作 |
 | 资产端口 `HelmxHostAssetApi` | `profiles`、`skills`、`secrets`、`listArtifacts`、`createArtifact`、`readArtifact` | `profiles`（含 `directory` / `getSystem` / `save`）、`skills`（含 `ensureSkill`）、`secrets`（绑定自身 `pluginId`）；`readArtifact` 按会话或祖先链（上限 32 跳）授权并返回隔离字节拷贝，不暴露磁盘路径 |
 | 节点与文件 `HelmxHostEnvApi` | `nodeIpc`（`isOnline` / `getNodeHubUrl` / `nodePlatform` / `listNodes`）、`openTunnel`、`executionEnv`、`withFileLock`、`atomicWriteFile`、`inspectNodePathUsage` | `listNodes()` 返回无凭据只读快照；`openTunnel` 跟踪活动 Duplex 并在停用预检体现；`executionEnv` 代理受 epoch 守卫、用后即弃 |
 | 通用机制 `HelmxHostCoreApi` | `isClosing`、`redact`、`completeText`、`refreshModels`、`listModels`、`onEvent`、`emitEvent` | `onEvent`/`emitEvent` 对内建事件经 `HostEventMap` 提供强类型重载，支持 `{ broadcast?: boolean }` 进程内派发，停用自动退订 |
 
-### 安全与归属权红线（内核执行层强制）
+### 安全与协作边界（内核执行层强制）
 
-1. **会话归属权隔离（`ownedBy: 'human' | 'helmx'`）**：
-   - `helmx_conversations.owned_by` 缺省为 `'human'`。旧版无守卫的会话提交/中止/重置/压缩接口已从 `HelmxHostConversationApi` 移除。
-   - **自动化受控汇报（`deliverAgentReport`）**：仅限内置插件（`builtin:*`）调用（外部插件报 `403 forbidden`）；强制锁定 `origin: 'agent'`、必填非空 `requestId` 与 `meta.renderer`、缺省 `whenBusy: 'followUp'`（仅支持 `'followUp' | 'steer'`），禁止附件挂载或历史截断。
-   - **守护变更端口（`*Guarded`）**：`submitInputGuarded`、`updateConversationGuarded`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded` 在会话串行域内、于不可逆 SDK 调用前同步复核会话存在性、`ownedBy === 'helmx'`（严禁 `'human'`）与可选 `expectedStateSeq` CAS 水位；失配抛 `404` / `409 ownership_conflict` / `409 state_seq_conflict`，绝不执行副作用。
-   - **非内置与内置插件的 `ctx.host` 约束**：
-     - `createConversation` 与 `forkConversation` 默认锁定 `ownedBy: 'helmx'`，显式传入 `'human'` 一律报 `403 ownership_violation`；
-     - `updateConversation` 与 `setConversationRuntimeModel` 对非内置插件严格限制在 `'helmx'` 归属会话（`'human'` 会话报 `409 ownership_conflict`）；内置插件对 `'human'` 会话调用 `updateConversation` 也仅允许修改 `title` 与 `tags`；
-     - `markConversationOwnership` 仅限 `builtin:*` 调用（外部插件报 `403 forbidden`）。
+1. **全平权会话协作与 `*Guarded` 后台 GC 核验（`ownedBy: 'human' | 'helmx'`）**：
+   - `helmx_conversations.owned_by` 缺省为 `'human'`，仅承担 Web 前后台降噪分类与内部后台 GC 核验，**不作为阻断插件或 Agent 操作 `human` 会话的权限墙**。
+   - **常规 `ctx.host` 会话端口（内置与外部插件一致）**：
+     - `createConversation` 未传 `ownedBy` 时默认 `'human'`；`forkConversation` 未传 `ownedBy` 时默认继承源会话 `ownedBy` 且保持同级（`parentConversationId: undefined`），同步投影只读 `forkedFrom?: { conversationId, entryId? }` 血缘；
+     - `updateConversation`、`setConversationRuntimeModel`、`deliverAgentReport` 与 `markConversationOwnership` 均对内置及外部插件开放；其中 `deliverAgentReport` 保持结构化汇报契约（锁定 `origin: 'agent'`、必填非空 `requestId` 与 `meta.renderer`、缺省 `whenBusy: 'followUp'` 且仅支持 `'followUp' | 'steer'`，禁止附件挂载或历史截断）。
+   - **后台 GC 守护端口（`*Guarded`）**：`submitInputGuarded`、`updateConversationGuarded`、`abortConversationGuarded`、`deleteConversationGuarded`、`resetConversationGuarded`、`compactConversationGuarded` 保留用于内部自动化回路（如 `triggers` `keepLast` 清理、`workflow` 恢复与级联中止、`swarm` 成员唤醒与清理、`spawn` 中止桥），在会话串行域内、于不可逆 SDK 调用前同步复核存在性、`expectedOwnership`（严禁误删 `'human'` 会话）与可选 `expectedStateSeq` CAS 水位；失配抛 `404` / `409 ownership_conflict` / `409 state_seq_conflict`，绝不执行副作用。
 2. **第一方人类交互渠道（`ctx.humanChannel`）**：
-   - 外部聊天终端（微信、飞书、Telegram、Discord 等）必须通过 `ctx.humanChannel(spec)` 获取 `HumanChannelHandle`。
-   - 句柄的每项操作均严格检验目标会话 `ownedBy === 'human'`（操作 `'helmx'` 会话报 `409 ownership_conflict`），并在提交前再次执行同步 `commitGuard`；`submitInput` 由宿主盖章写入 `origin: 'human'` 与不可伪造的 `input.channel = { pluginId, externalMessageId?, externalThreadId?, senderName? }`（任何 `onInput` 钩子不得篡改 `input.channel`，违规报 `500 invalid_hook_result`）；启用即授权、停用或重载立即吊销（`409 plugin_context_expired`）。
-3. **非内置插件 `core:*` 动作与 `process` 令牌隔离**：
-   - 非内置插件不得通过 `ctx.host.invokeAction` 调用非幂等 `core:*` 写动作（返回 `403 forbidden`；只读幂等查询不受影响），防止绕过 `ctx.humanChannel` 与归属权守卫；内置插件调用非幂等 `core:*` 动作必须显式提供 `conversationId` 并通过 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 校验。
-   - HTTP `process` 凭证调用 `ownedBy: 'human'` 作用域动作、`core:asks.answer` 或非幂等 `core:plugins.*` 动作同样被 `403 forbidden` 拦截；面向用户的 `/api/plugins/*` 接口对完整 `HELMX_TOKEN` 保持开放，支持 Agent 自主开发与管理插件。
+   - 外部聊天终端（微信、飞书、Telegram、Discord 等）通过 `ctx.humanChannel(spec)` 获取 `HumanChannelHandle`，用于代表真实人类向对话投递消息。
+   - 句柄面向 `ownedBy === 'human'` 会话（入口与提交前 `commitGuard` 复核，操作 `'helmx'` 会话报 `409 ownership_conflict`）；`submitInput` 由宿主盖章写入 `origin: 'human'` 与不可伪造的 `input.channel = { pluginId, externalMessageId?, externalThreadId?, senderName? }`（任何 `onInput` 钩子不得篡改 `input.channel`，违规报 `500 invalid_hook_result`）；启用即授权、停用或重载立即吊销（`409 plugin_context_expired`）。
+3. **动作调用、`process` 令牌与防自毁自批守卫**：
+   - 内置与外部插件均可通过 `ctx.host.invokeAction` 调用 `core:*` 与其他插件动作；会话内 `run_action` 与携带 `(nodeId, conversationId)` 作用域的 HTTP `process` 凭证与人工享有同等跨会话及宿主治理能力（含 `conversations.*`、`plugins.*`、`models.*`、`profiles.*`、`nodes.*`、`skills.*`、`templates.*`、`asks.answer/cancel` 与 Hub 更新）。
+   - 内核在 `run_action` 与 HTTP `process` 凭证双端统一实施三条硬护栏：① `conversations.send` 锁定诚实来源 `origin: 'agent'`；② 对当前自身会话发起破坏性操作（`continue` / `abort` / `reset` / `delete` / 含自身的 `bulk_delete`）或自批自身会话的 `AskDoc`（`asks.answer`）一律返回 **`409 self_mutation_forbidden`**；③ 当会话处于只读 Plan Mode 时，经 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截非幂等写动作（`403 action_read_only_violation`）；此外 `credentials.*` 维持 `action: false` 以防明文密钥进入 LLM 工具上下文。
 4. **`SecretStash` 如实边界**：
    - `configSchema` 声明 `secret: true` 的字段与 `ctx.host.secrets` 写入的值均存储于 `credentials.json`（权限 `0600`）并自动登记 `SecretStash` 逐值脱敏，覆盖日志、SSE、`ctx.doc` / `ctx.sessionDoc` / `ctx.kv`、动作输出、`ctx.route` 文本与 JSON 响应、文本产物及工作流详情；但不承诺对 shell 子进程或同进程内可信插件代码零泄漏。
 5. **EnvFabric 目标与工作树纪律**：
-   - `execEnv` / `runGate` 不得静默回退到本机；插件不得通过 `execEnv`/`executionEnv` 反向调用宿主机 `helmx` CLI 来绕过类型契约与归属权守卫；受管 Git Worktree 清理由 `builtin:worktree` 的 `cleanup_worktree` 动作承担，不在 `ctx.host` 暴露。
+   - `execEnv` / `runGate` 不得静默回退到本机；插件不应通过 `execEnv`/`executionEnv` 反向调用宿主机 `helmx` CLI 来绕过类型契约与生命周期追踪；受管 Git Worktree 清理由 `builtin:worktree` 的 `cleanup_worktree` 动作承担，不在 `ctx.host` 暴露。
 
 ## 配置、持久状态与只读契约自省
 

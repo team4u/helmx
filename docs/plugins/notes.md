@@ -70,8 +70,8 @@
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
 - **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，统一 Vault 目录树与最近笔记卡片流，支持 `folder`、`tag`、`path` URL Hash 双向同步与分屏，`inbox/` 作为普通目录与其他文件夹统一展示）。
-- **命令面板**：`open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）。
-- **全局搜索**：提供 `helmx.search` 能力，按标题、标签、路径与正文匹配 Vault 笔记，命中统一深链直达 `screen:builtin:notes/library?path=<encoded>`，停用即时释放。
+- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
+- **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——在「笔记库」界面自动获得 `primary` 亲和度，搜索按标题、标签、路径与正文匹配 Vault 笔记并对当前 `surface.params.{folder,tag}` 筛选范围加权，空态 `suggest` 按当前目录/标签优先返回最近更新的笔记条目（不读全文提速）；命中统一深链直达 `screen:builtin:notes/library?path=<encoded>`，停用即时释放。
 
 ## 配置、数据边界与停用语义
 

@@ -23,6 +23,7 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
+const { RightStageContext } = await import('../src/ui/right-stage-context.js')
 const { WorkbenchView } = await import('../src/conversation/WorkbenchView.js')
 
 const e = React.createElement
@@ -322,6 +323,7 @@ describe("timeline-workbench-ux", () => {
       ownedBy: 'helmx',
     })
     const baseStore = makeTestStore({
+      profiles: [{ id: 'coder', name: 'Coder', tags: [] }],
       conversations: [conv],
       conversationDetails: { 42: { ...conv, entries: [] } },
       conversationArtifacts: {
@@ -330,8 +332,12 @@ describe("timeline-workbench-ux", () => {
     })
 
     const ui = mountNode()
-    // 1) 主屏无分屏态：有 .pane-action-label、.pane-split-btn、标题点击打开详情 Popover，工作台在仅有 spill 时仍可点击
+    // 1) 主屏无分屏态：有 .pane-action-label、.pane-split-btn、标题点击打开详情 Popover，工作台在仅有 spill 时仍可点击；
+    //    且 ownedBy='helmx' 会话只要所属角色人类可选，顶栏同样开放「新话题」按钮
     await ui.render(baseStore, e(ConversationPane, { conversationId: 42 }))
+
+    const newTopicBtn = ui.host.querySelector<HTMLButtonElement>('button[aria-label^="New topic"]')
+    assert.ok(newTopicBtn !== null, 'ownedBy=helmx 会话所属角色为人类可选时，顶栏应允许新建话题')
 
     const workbenchBtn = ui.host.querySelector('button[aria-label="Workbench"]') as HTMLButtonElement | null
     assert.ok(workbenchBtn)
@@ -408,6 +414,239 @@ describe("timeline-workbench-ux", () => {
       parentButton.click()
     })
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
+  })
+
+  test('ConversationPane 分叉会话顶栏提供源会话回跳按钮与标题浮层血统元信息', { timeout: 60_000 }, async () => {
+    const source = makeConversation(41, { title: '原始探索' })
+    const forked = makeConversation(42, {
+      title: '分叉实验',
+      forkedFrom: { conversationId: 41, entryId: 12 },
+    })
+    const store = makeTestStore({
+      conversations: [source, forked],
+      conversationDetails: { 42: { ...forked, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 42 },
+    })
+    const ui = mountNode()
+    await ui.render(store, e(ConversationPane, { conversationId: 42 }))
+
+    const forkBtn = ui.host.querySelector<HTMLButtonElement>('button.pane-fork-link')
+    assert.ok(forkBtn !== null, '源会话存在时应渲染可点击的 .pane-fork-link 按钮')
+    assert.ok(forkBtn.querySelector('svg') !== null, '分叉回跳按钮应包含 git-fork 矢量图标')
+    assert.equal(forkBtn.textContent, 'Forked from 原始探索')
+    assert.ok(ui.host.querySelector('.pane-fork-deleted') === null)
+
+    // 切换中文 locale 即时反映双语文案
+    await act(async () => {
+      store.setLocale('zh-CN')
+    })
+    assert.equal(forkBtn.textContent, '分叉自 原始探索')
+
+    // 打开标题浮层验证血统元信息（含 #conversationId 与 #entryId）
+    const titleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(titleBtn !== null)
+    await act(async () => {
+      titleBtn.click()
+    })
+    const popover = document.body.querySelector('.pane-title-popover')
+    assert.ok(popover !== null, '点击标题后应渲染 .pane-title-popover')
+    assert.match(popover.textContent ?? '', /分叉自/)
+    assert.match(popover.textContent ?? '', /#41 · 条目 #12/)
+
+    // 点击顶栏分叉回跳按钮导航到源会话
+    await act(async () => {
+      forkBtn.click()
+    })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
+  })
+
+  test('ConversationPane 分叉源会话已删除时渲染不可点击静态标签并保留浮层已删除标记', { timeout: 60_000 }, async () => {
+    const forked = makeConversation(43, {
+      title: '孤立分叉',
+      forkedFrom: { conversationId: 41, entryId: 9 },
+    })
+    const store = makeTestStore({
+      conversations: [forked],
+      conversationDetails: { 43: { ...forked, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 43 },
+    })
+    const ui = mountNode()
+    await ui.render(store, e(ConversationPane, { conversationId: 43 }))
+
+    assert.ok(ui.host.querySelector('button.pane-fork-link') === null, '源会话已删除时不得渲染可点击链接按钮')
+    const deletedLabel = ui.host.querySelector<HTMLElement>('.pane-fork-deleted')
+    assert.ok(deletedLabel !== null, '源会话已删除时应渲染静态 .pane-fork-deleted 标签')
+    assert.equal(deletedLabel.tagName, 'SPAN')
+    assert.ok(deletedLabel.querySelector('svg') !== null)
+    assert.equal(deletedLabel.textContent, 'Forked from #41 (deleted)')
+
+    // 点击静态标签不得触发跳转（杜绝 404 死链）
+    await act(async () => {
+      deletedLabel.click()
+    })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 43 })
+
+    // 标题浮层展示已删除标记与条目锚点
+    const titleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(titleBtn !== null)
+    await act(async () => {
+      titleBtn.click()
+    })
+    const popover = document.body.querySelector('.pane-title-popover')
+    assert.ok(popover !== null)
+    assert.match(popover.textContent ?? '', /#41 · entry #9 \(deleted\)/)
+
+    // 切换中文验证已删除静态标签
+    await act(async () => {
+      store.setLocale('zh-CN')
+    })
+    assert.equal(deletedLabel.textContent, '分叉自 #41（已删除）')
+    assert.match(popover.textContent ?? '', /#41 · 条目 #9（已删除）/)
+    await act(async () => {
+      titleBtn.click()
+    })
+
+    // 无 entryId 的已删除分叉源：浮层不显示条目锚点
+    const forkedNoEntry = makeConversation(45, {
+      title: '无锚点孤立分叉',
+      forkedFrom: { conversationId: 41 },
+    })
+    const storeNoEntry = makeTestStore({
+      conversations: [forkedNoEntry],
+      conversationDetails: { 45: { ...forkedNoEntry, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 45 },
+    })
+    await ui.render(storeNoEntry, e(ConversationPane, { key: 'conv-45', conversationId: 45 }))
+    const titleBtn2 = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(titleBtn2 !== null)
+    await act(async () => {
+      titleBtn2.click()
+    })
+    const popover2 = document.body.querySelector('.pane-title-popover')
+    assert.ok(popover2 !== null)
+    assert.match(popover2.textContent ?? '', /#41 \(deleted\)/)
+    assert.doesNotMatch(popover2.textContent ?? '', /entry #/)
+  })
+
+  test('ConversationPane 右分屏去重与子会话顶栏互斥但标题浮层保留分叉血统', { timeout: 60_000 }, async () => {
+    const parent = makeConversation(40, { title: '父会话' })
+    const source = makeConversation(41, { title: '源会话' })
+    const forked = makeConversation(42, {
+      title: '右屏分叉',
+      forkedFrom: { conversationId: 41, entryId: 5 },
+    })
+    const childAndForked = makeConversation(44, {
+      title: '子会话且带分叉源',
+      parentConversationId: 40,
+      forkedFrom: { conversationId: 41, entryId: 7 },
+    })
+    const store = makeTestStore({
+      conversations: [parent, source, forked, childAndForked],
+      conversationDetails: {
+        42: { ...forked, entries: [] },
+        44: { ...childAndForked, entries: [] },
+      },
+      primaryTarget: { kind: 'conversation', conversationId: 41 },
+    })
+    const ui = mountNode()
+
+    // 1) 右屏内联分屏且左主屏就是源会话 #41 -> 顶栏隐藏分叉回跳芯片，但浮层仍展示血统
+    await ui.render(
+      store,
+      e(
+        RightStageContext.Provider,
+        { value: { inline: true, maximized: false, stackDepth: 1, onClose: () => {} } },
+        e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} }),
+      ),
+    )
+    assert.ok(ui.host.querySelector('.pane-fork-link') === null, '右内联分屏与左主屏匹配源会话时应隐藏顶栏分叉芯片')
+    assert.ok(ui.host.querySelector('.pane-fork-deleted') === null)
+    const splitTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(splitTitleBtn !== null)
+    await act(async () => {
+      splitTitleBtn.click()
+    })
+    const splitPopover = document.body.querySelector('.pane-title-popover')
+    assert.ok(splitPopover !== null)
+    assert.match(splitPopover.textContent ?? '', /#41 · entry #5/)
+    // 关闭浮层
+    await act(async () => {
+      splitTitleBtn.click()
+    })
+
+    // 2) 右屏堆叠返回按钮存在时（rightStageBack !== undefined）也隐藏分叉芯片
+    await ui.render(
+      store,
+      e(
+        RightStageContext.Provider,
+        { value: { inline: true, maximized: false, stackDepth: 2, onClose: () => {} } },
+        e(ConversationPane, {
+          conversationId: 42,
+          isSplit: true,
+          rightStageBack: { label: '会话 #99', onBack: () => {} },
+          onCloseSplit: () => {},
+        }),
+      ),
+    )
+    assert.ok(ui.host.querySelector('.pane-fork-link') === null, '右屏存在返回栈按钮时应隐藏分叉芯片')
+
+    // 3) 右屏内联分屏但左主屏为其他会话 #99 -> 显示分叉芯片，点击在右屏打开源会话 #41
+    await act(async () => {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 99 })
+    })
+    await ui.render(
+      store,
+      e(
+        RightStageContext.Provider,
+        { value: { inline: true, maximized: false, stackDepth: 1, onClose: () => {} } },
+        e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} }),
+      ),
+    )
+    const splitDiffForkBtn = ui.host.querySelector<HTMLButtonElement>('button.pane-fork-link')
+    assert.ok(splitDiffForkBtn !== null, '左主屏与分叉源不同时应展示分叉回跳芯片')
+    await act(async () => {
+      splitDiffForkBtn.click()
+    })
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 41 })
+
+    // 恢复左主屏为源会话 #41
+    await act(async () => {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 41 })
+    })
+
+    // 4) 右屏浮层模式（inline=false）左主屏为源会话 #41：点击分叉按钮触发 onCloseSplit，不在右屏重复打开 #41
+    let closeSplitCount = 0
+    await ui.render(
+      store,
+      e(
+        RightStageContext.Provider,
+        { value: { inline: false, maximized: false, stackDepth: 1, onClose: () => { closeSplitCount += 1 } } },
+        e(ConversationPane, {
+          conversationId: 42,
+          isSplit: true,
+          onCloseSplit: () => { closeSplitCount += 1 },
+        }),
+      ),
+    )
+    const overlayForkBtn = ui.host.querySelector<HTMLButtonElement>('button.pane-fork-link')
+    assert.ok(overlayForkBtn !== null, '非内联右屏模式应保留源会话回跳按钮')
+    await act(async () => {
+      overlayForkBtn.click()
+    })
+    assert.equal(closeSplitCount, 1, '源会话已在主屏打开时应关闭右屏回到主屏，避免右屏重复打开源会话')
+
+    // 5) 同时具有 parentConversationId 与 forkedFrom：顶栏仅显示父会话回退，不显示分叉芯片；浮层仍展示分叉血统
+    await ui.render(store, e(ConversationPane, { conversationId: 44 }))
+    assert.ok(ui.host.querySelector('.pane-parent-link') !== null, '子会话顶栏应展示父会话链接')
+    assert.ok(ui.host.querySelector('.pane-fork-link') === null, '存在 parentConversationId 时顶栏不叠加分叉芯片')
+    const childTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(childTitleBtn !== null)
+    await act(async () => {
+      childTitleBtn.click()
+    })
+    const childPopover = document.body.querySelector('.pane-title-popover')
+    assert.ok(childPopover !== null)
+    assert.match(childPopover.textContent ?? '', /#41 · entry #7/)
   })
 
   test('ArtifactsTab 分离正式产物与 spill、支持预览下载与插件工作台', { timeout: 60_000 }, async () => {

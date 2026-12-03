@@ -56,7 +56,7 @@ import {
   canRecallOnArrowUp,
   isComposerSubmitEnterEvent,
   isPlainArrowUpEvent,
-  latestHumanQueuedInput,
+  latestRecallableQueuedInput,
 } from './keybindings-model.js'
 import {
   mergePromptTemplates,
@@ -165,7 +165,6 @@ export const Composer = memo(function Composer({
     [slashPluginCommands, menuSlotPluginIds],
   )
 
-  const composerEditable = (conversation.ownedBy ?? 'human') === 'human'
   const [nextTurnState, setNextTurnState] = useState<{
     conversationId: number
     override: NextTurnModelOverride
@@ -265,7 +264,7 @@ export const Composer = memo(function Composer({
       dirtySink,
       commandRegistry,
       nextTurnOverride:
-        composerEditable && !working && conversation.pendingAskCount === 0 ? rawNextTurnOverride : null,
+        !working && conversation.pendingAskCount === 0 ? rawNextTurnOverride : null,
       onApplyNextTurnOverride: applyTemplateNextTurnOverride,
       onClearTemplatePreset: handleClearTemplatePreset,
       onConsumeNextTurnOverride: consumeNextTurnOverride,
@@ -274,7 +273,7 @@ export const Composer = memo(function Composer({
   )
 
   const nextTurnAllowed =
-    composerEditable && !working && conversation.pendingAskCount === 0 && editingEntryId === null
+    !working && conversation.pendingAskCount === 0 && editingEntryId === null
   nextTurnAllowedRef.current = nextTurnAllowed
   useEffect(() => {
     onEditingEntryIdChange?.(editingEntryId)
@@ -311,7 +310,6 @@ export const Composer = memo(function Composer({
       model: nextTurnOverride?.model,
       thinkingLevel: nextTurnOverride?.thinkingLevel,
       scope: nextTurnOverride?.modelScope,
-      disabled: !composerEditable,
       busy: working || conversation.pendingAskCount > 0 || editingEntryId !== null || sending,
       onChange: handleNextTurnChange,
     }),
@@ -319,7 +317,6 @@ export const Composer = memo(function Composer({
       nextTurnOverride?.model,
       nextTurnOverride?.thinkingLevel,
       nextTurnOverride?.modelScope,
-      composerEditable,
       working,
       conversation.pendingAskCount,
       editingEntryId,
@@ -337,8 +334,8 @@ export const Composer = memo(function Composer({
       ? conversationProfile.starters
       : undefined
   const mergedTemplates = useMemo(
-    () => (composerEditable ? mergePromptTemplates(profileStarters, globalTemplates) : []),
-    [composerEditable, profileStarters, globalTemplates],
+    () => mergePromptTemplates(profileStarters, globalTemplates),
+    [profileStarters, globalTemplates],
   )
   const handleSelectSlashTemplate = useCallback(
     (tpl: ResolvedPromptTemplate) => {
@@ -449,7 +446,7 @@ export const Composer = memo(function Composer({
       canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)
     ) {
       const liveQueued = externalStore?.getConversationLive(conversation.id)?.queuedInputs
-      const queued = latestHumanQueuedInput(liveQueued)
+      const queued = latestRecallableQueuedInput(liveQueued)
       if (queued !== undefined) {
         e.preventDefault()
         void withdrawQueuedInput(queued)
@@ -531,23 +528,19 @@ export const Composer = memo(function Composer({
             commands: plusMenuCommands,
             commandsDisabled: runningCommand !== null,
             onRunCommand: runPluginCommandDirect,
-            ...(composerEditable
+            onManageTemplates: () =>
+              openTarget(
+                { kind: 'profiles', tab: 'templates' },
+                shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+                  ? { split: true }
+                  : undefined,
+              ),
+            ...(profileStarters !== undefined || globalTemplates.length > 0
               ? {
-                  onManageTemplates: () =>
-                    openTarget(
-                      { kind: 'profiles', tab: 'templates' },
-                      shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
-                        ? { split: true }
-                        : undefined,
-                    ),
-                  ...(profileStarters !== undefined || globalTemplates.length > 0
-                    ? {
-                        starters: profileStarters,
-                        globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
-                        startersDisabled: sendInFlight,
-                        onApplyStarter: applyStarter,
-                      }
-                    : {}),
+                  starters: profileStarters,
+                  globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
+                  startersDisabled: sendInFlight,
+                  onApplyStarter: applyStarter,
                 }
               : {}),
           })}
@@ -640,7 +633,7 @@ export const Composer = memo(function Composer({
                 <TemplateSlotComposer
                   handleRef={templateHandleRef}
                   session={templateSession}
-                  disabled={sendInFlight || !composerEditable}
+                  disabled={sendInFlight}
                   browseNodeId={conversation.nodeId || 'local'}
                   onSlotChange={updateTemplateSlot}
                   onSubmit={(ev) => {

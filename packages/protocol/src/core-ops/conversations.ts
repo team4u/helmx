@@ -171,7 +171,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'create',
     description:
-      'Create a new conversation (automated helmx sessions default to ownedBy="helmx" and cannot create human-owned conversations)',
+      'Create a new conversation (defaults to ownedBy="human" unless explicitly specified)',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInit),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
@@ -180,7 +180,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       status: 201,
       bodyMode: 'required',
       methodNotAllowed: true,
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'create'],
@@ -212,7 +211,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationPatch),
       methodNotAllowed: true,
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'update'],
@@ -244,7 +242,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationRuntimeModel),
       methodNotAllowed: true,
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'runtime-model'],
@@ -263,7 +260,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'send',
     description:
-      'Submit input to a conversation (optionally waiting for the reply); forces origin="agent" in session context and uses guarded CAS submission for automated callers',
+      'Submit input to a conversation (optionally waiting for the reply); forces origin="agent" in session or process-token context and supports optional CAS expectedStateSeq',
     inputSchema: extendCoreObjectSchema(
       REQUEST_SCHEMAS.conversationInput,
       { conversationId: SAFE_POSITIVE_INT, wait: { type: 'boolean' } },
@@ -283,7 +280,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       queryParams: ['wait'],
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInput),
-      processAuth: 'guarded',
     },
     cli: {
       command: ['send'],
@@ -305,7 +301,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'continue',
     description:
-      'Continue an idle conversation from its current context without rewinding or adding a new user message (optionally waiting for the reply); self-continue forbidden and uses guarded CAS for automated callers',
+      'Continue an idle conversation from its current context without rewinding or adding a new user message (optionally waiting for the reply); self-continue forbidden',
     inputSchema: extendCoreObjectSchema(
       CORE_EMPTY_INPUT_SCHEMA,
       { conversationId: SAFE_POSITIVE_INT, wait: { type: 'boolean' } },
@@ -324,7 +320,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       queryParams: ['wait'],
       bodyMode: 'none',
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'continue'],
@@ -355,7 +350,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationWithdraw),
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'withdraw'],
@@ -384,7 +378,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationPromote),
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'promote'],
@@ -400,7 +393,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'abort',
     description:
-      'Abort the currently running turn of another conversation (self-abort forbidden; uses guarded CAS abort for automated callers)',
+      'Abort the currently running turn of another conversation (self-abort forbidden)',
     inputSchema: {
       type: 'object',
       properties: { conversationId: SAFE_POSITIVE_INT },
@@ -414,7 +407,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathParams: { id: 'conversationId' },
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'none',
-      processAuth: 'guarded',
     },
     cli: {
       command: ['abort'],
@@ -443,7 +435,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationReset),
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'reset'],
@@ -473,7 +464,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationCompact),
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'compact'],
@@ -489,7 +479,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'fork',
     description:
-      'Fork a new conversation from a specified entry or latest clean anchor (inherits source ownership; automated helmx sessions always produce helmx-owned forks)',
+      'Fork a new conversation from a specified entry or latest clean anchor (inherits source ownership by default; peer-level unless parentConversationId is set)',
     inputSchema: extendCoreObjectSchema(
       REQUEST_SCHEMAS.conversationFork,
       { conversationId: SAFE_POSITIVE_INT },
@@ -504,7 +494,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationFork),
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'fork'],
@@ -538,7 +527,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       pathValidators: { id: 'positiveInt' },
       bodyMode: 'none',
       methodNotAllowed: true,
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'delete'],
@@ -562,7 +550,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
       path: '/api/conversations/bulk-delete',
       bodyMode: 'required',
       methodNotAllowed: true,
-      processAuth: 'guarded',
     },
     cli: {
       command: ['conversations', 'delete'],

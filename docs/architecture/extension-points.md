@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **后端四 Hook + 三类核心存储**：`input`、`before_turn`、`agent_spawn`（around）、`turn_settled` 覆盖完整推理周期；状态与数据按高频会话（`ctx.sessionDoc`）、低频全局（`ctx.doc` <= 2 MiB）与键值对（`ctx.kv` <= 256 KiB）分层。
 >   - **10 种 `ctx.ui` 表面 + 8 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
->   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住权限边界；流式动态路由纳入 `liveTasks` 并全链路脱敏。
+>   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住人类渠道来源诚实与只读规划边界；流式动态路由纳入 `liveTasks` 并全链路脱敏。
 
 ---
 
@@ -51,7 +51,7 @@ flowchart LR
 插件通过 `ctx.action({ id, inputSchema, outputSchema, idempotent?, ... })` 声明的动作自动同步映射到 HTTP、CLI、`run_action`、Workflow 与 Web 五端（拓扑图见 [overview.md](./overview.md)）。
 
 - **模型侧动态发现与自省**：工具 `run_action` 支持 **`{ discover: true, pluginId?, query? }`** 按插件或关键词列出当前可用动作，支持 **`{ describe: true, actionId }`** 拉取精确参数 Schema，再通过默认调用形态执行业务操作。
-- **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action` 或委托 `invokeAction` 发起的非幂等操作，违规时返回 **`403 action_read_only_violation`**。
+- **跨插件动作守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）**：能力 ID `helmx.conversation-action-guard` 允许策略插件（如 `builtin:plan` 只读规划模式）拦截会话内通过 `run_action`、委托 `invokeAction` 或该会话子进程携带 `process` Token 发起的非幂等写操作，违规时返回 **`403 action_read_only_violation`**。
 
 ---
 
@@ -63,6 +63,11 @@ flowchart LR
 
 - `ctx.provide(capabilityId, implementation)` 注册满足 `CAPABILITY_ID_PATTERN` 规范的命名能力；
 - `ctx.consume(capabilityId)` 与 `ctx.onCapabilityChanged` 按需订阅并响应提供方启停变化（内置协作契约集中定义在 [contracts.ts](../../packages/plugins/src/contracts.ts)）。
+- **上下文感知 Omnibox 搜索与推荐（`HELMX_SEARCH_CAPABILITY_ID = 'helmx.search'`）**：内核通过 `GET /api/omnibox/search` 与 `GET /api/omnibox/suggest` 聚合活跃 `PluginSearchProvider`（定义见 [search.ts](../../packages/protocol/src/search.ts)），严禁基于插件 ID 硬编码：
+  - `meta?: { label?, icon?, surfaces?: ReadonlyArray<OmniboxSurfaceKind> }` 声明可选展示信息与领域界面亲和度；
+  - `search(input, signal)` 接收 `query`、`limit`、`locale?`、`conversationId?` 与 `surface?: OmniboxSurfaceContext`（`kind` 枚举为 `OMNIBOX_SURFACE_KINDS`：`conversation | agent | overview | screen | profiles | models | skills | nodes | plugins`）；
+  - `suggest?(input, signal)` 可选空态推荐，接收必填 `surface: OmniboxSurfaceContext`；内核仅对匹配当前界面亲和度（插件自身 `screen` / `plugins` 界面为 `'primary'`，`meta.surfaces` 命中为 `'domain'`）且实现 `suggest` 的活跃提供方调用，结果标注 `contextMatch` 并按 `primary > domain` 排序；
+  - 执行期强制单提供方超时隔离（默认 `200ms`）、`SecretStash` 出站脱敏与诚实局部失败报告（`failedPlugins`），停用插件即时释放。
 
 ### 4.2 持久化键值与文档存储分层
 
@@ -74,9 +79,9 @@ flowchart LR
 
 ### 4.3 交互渠道闭环（`ctx.humanChannel`）
 
-外部聊天软件桥接器或自定义人类终端插件通过 `ctx.humanChannel(spec)` 注册受权 `HumanChannelHandle`：
+外部聊天软件桥接器或自定义人类终端插件通过 `ctx.humanChannel(spec)` 注册受权 `HumanChannelHandle`（专用于代表真实人类投递消息；常规插件协作与自动化可直接经 `ctx.host` / `ctx.action` 操作 `human` 与 `helmx` 会话）：
 
-- 创建出的会话锁定 `ownedBy: 'human'`，所有投递锁定 `origin: 'human'`；
+- 创建与分叉出的会话锁定 `ownedBy: 'human'`，所有投递锁定 `origin: 'human'`；
 - 宿主依据渠道定义与会话绑定关系同步核验 `ownedBy === 'human'` 并加盖不可伪造的 **`input.channel`** 元数据（详细规则见 [ask-doc-channels.md](./ask-doc-channels.md)）。
 
 ---
@@ -120,7 +125,7 @@ flowchart LR
 | `toolView` | `'tool.view'` | 自定义特定工具调用条目的折叠摘要与展开视图（建议配合 `useTimelineToolCalls` 读取同回合工具追踪）。 |
 | `composerCompleter` | `'composer.completer'` | 输入框触发字符补全数据源；`COMPOSER_COMPLETER_TRIGGERS` 限定合法触发符为 **`'@'` \| `'#'` \| `':'`**（`'/'` 保留给宿主命令与技能，禁止用于补全器）。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'` 与 `preferredWidth: 'compact' \| 'wide'` 自适应宿主容器，以及右栏会话内联页签切换）。 |
-| `command` | `'commandPalette'` | 命令面板动作、斜杠命令与可选全局快捷键绑定。 |
+| `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选全局快捷键绑定，以及基于 `surfaces` / `screenIds` 的 Omnibox 上下文亲和声明。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
 | `slot` | `'plugin.slot'` | 精准注入宿主预留的 8 个界面扩展插槽之一。 |
 
@@ -148,3 +153,6 @@ flowchart LR
 2. **待命态与落库会话交互对等**：
    - [AgentStandbyPane.tsx](../../packages/web/src/conversation/AgentStandbyPane.tsx) 通过 `ComposerCommandContext`、`useStandbyPluginCommands` 与 `useStandbyCommandScope`（构建 `{ profileId, tags: [], ownedBy: 'human', model }` 待命范围上下文）完整接入插件命令、快捷键、`COMPOSER_STATUS_SLOT`、`COMPOSER_TOOLBAR_SLOT` 与 `COMPOSER_MENU_SLOT`；
    - 用户在尚未落库的新建对话待命页面即可直接切换计划/工作树等插件草稿选项或执行快捷命令，随首条消息发送一次性同步生效。
+3. **命令面板上下文亲和（`CommandSpec.surfaces` / `screenIds`）**：
+   - `ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重、成员须在 `OMNIBOX_SURFACE_KINDS` 内）与 `screenIds?: string[]`（非空去重且经 trim 的 screen ID 列表），在注册期由 [ui-spec-validators.ts](../../packages/kernel/src/plugins/ui-spec-validators.ts) 强校验；
+   - 命中当前激活界面或所属插件 Screen 时，命令在 `Mod+K` 提升至当前界面上下文分组；仅声明 `screenIds` / `surfaces` 的受限命令不会泄漏到无关界面的空态快捷操作中，但输入关键词时仍支持全局 0ms 检索。

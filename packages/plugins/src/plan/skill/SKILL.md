@@ -10,7 +10,7 @@ Use `builtin:plan` for controlled read-only codebase exploration, structured req
 
 ## Eligibility & Entrypoints
 
-- **Strict scope**: Plan Mode ONLY supports **top-level human-owned conversations** (`parentConversationId === undefined && (ownedBy ?? 'human') === 'human'`). Subagents and `ownedBy: 'helmx'` conversations reject `toggle`, `set_mode`, and `update_draft` with `400 plan_unsupported_conversation` (`get` returns `{ mode: "normal", awaitingApproval: false }`).
+- **Strict scope**: Plan Mode supports **top-level conversations** (`parentConversationId === undefined`, both `human` and `helmx`). Subagents reject `toggle`, `set_mode`, and `update_draft` with `400 plan_unsupported_conversation` (`get` returns `{ mode: "normal", awaitingApproval: false }`).
 - **User entrypoints**: `/plan` or `/plan <task>` in Composer, `+` menu -> Plan Mode, `Ctrl+.`, or `run_action` with `builtin:plan.toggle` / `builtin:plan.set_mode` in normal mode (CLI for terminals/scripts: `helmx plan toggle --current` / `helmx plan set_mode --current --input '{"mode":"planning"}'`).
 
 ## Read-Only Planning Sandbox & Tools

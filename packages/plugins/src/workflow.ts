@@ -16,7 +16,12 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import { compactOneLine, rankSearchCandidates } from './search-utils.js'
+import {
+  compactOneLine,
+  descendingSuggestScore,
+  normalizeSearchLimit,
+  rankSearchCandidates,
+} from './search-utils.js'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
@@ -219,7 +224,40 @@ export function createWorkflowPlugin(): PluginDefinition {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME],
       })
 
+      const toWorkflowSearchItem = (wf: SavedWorkflowSummary, score: number): PluginSearchItem => {
+        const description =
+          wf.description !== undefined ? compactOneLine(ctx.host.redact(wf.description)) : undefined
+        const whenToUse =
+          wf.whenToUse !== undefined ? compactOneLine(ctx.host.redact(wf.whenToUse)) : undefined
+        const phaseTitles = wf.phases?.map((phase) => ctx.host.redact(phase.title)) ?? []
+        const subtitle =
+          description ??
+          whenToUse ??
+          (phaseTitles.length > 0 ? compactOneLine(phaseTitles.join(' -> ')) : undefined)
+        const badge =
+          wf.metadataError !== undefined
+            ? { en: 'Metadata issue', 'zh-CN': '元数据异常' }
+            : wf.phases !== undefined && wf.phases.length > 0
+              ? { en: `${wf.phases.length} phases`, 'zh-CN': `${wf.phases.length} 阶段` }
+              : undefined
+        return {
+          id: `workflow:${wf.name}`,
+          kind: 'resource',
+          title: wf.name,
+          ...(subtitle !== undefined ? { subtitle } : {}),
+          breadcrumb: [{ en: 'Workflow Library', 'zh-CN': '工作流库' }],
+          icon: 'workflow',
+          ...(badge !== undefined ? { badge } : {}),
+          target: `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodeURIComponent(wf.name)}`,
+          score,
+        }
+      }
+
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+        meta: {
+          label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+          icon: 'git-branch',
+        },
         search(input, signal) {
           if (signal.aborted) return []
           const saved = workflows.list()
@@ -241,35 +279,22 @@ export function createWorkflowPlugin(): PluginDefinition {
               }
             },
             tieBreaker: (wf) => wf.name,
-            toResult: (wf, score) => {
-              const description =
-                wf.description !== undefined ? compactOneLine(ctx.host.redact(wf.description)) : undefined
-              const whenToUse =
-                wf.whenToUse !== undefined ? compactOneLine(ctx.host.redact(wf.whenToUse)) : undefined
-              const phaseTitles = wf.phases?.map((phase) => ctx.host.redact(phase.title)) ?? []
-              const subtitle =
-                description ??
-                whenToUse ??
-                (phaseTitles.length > 0 ? compactOneLine(phaseTitles.join(' -> ')) : undefined)
-              const badge =
-                wf.metadataError !== undefined
-                  ? { en: 'Metadata issue', 'zh-CN': '元数据异常' }
-                  : wf.phases !== undefined && wf.phases.length > 0
-                    ? { en: `${wf.phases.length} phases`, 'zh-CN': `${wf.phases.length} 阶段` }
-                    : undefined
-              return {
-                id: `workflow:${wf.name}`,
-                kind: 'resource',
-                title: wf.name,
-                ...(subtitle !== undefined ? { subtitle } : {}),
-                breadcrumb: [{ en: 'Workflow Library', 'zh-CN': '工作流库' }],
-                icon: 'workflow',
-                ...(badge !== undefined ? { badge } : {}),
-                target: `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodeURIComponent(wf.name)}`,
-                score,
-              }
-            },
+            toResult: toWorkflowSearchItem,
           })
+        },
+        suggest(input, signal) {
+          if (signal.aborted) return []
+          const maxResults = normalizeSearchLimit(input.limit)
+          if (maxResults === 0) return []
+          const saved = workflows.list()
+          if (signal.aborted) return []
+          const ordered = [...saved].sort((a, b) => a.name.localeCompare(b.name))
+          const results: PluginSearchItem[] = []
+          for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
+            if (signal.aborted) return []
+            results.push(toWorkflowSearchItem(ordered[i]!, descendingSuggestScore(results.length)))
+          }
+          return results
         },
       })
 

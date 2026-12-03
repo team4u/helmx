@@ -78,7 +78,6 @@ export const PROFILE_CORE_OPERATIONS = [
       status: 201,
       bodyMode: 'required',
       methodNotAllowed: true,
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['profiles', 'create'],
@@ -111,7 +110,6 @@ export const PROFILE_CORE_OPERATIONS = [
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileUpdate),
       methodNotAllowed: true,
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['profiles', 'update'],
@@ -144,7 +142,6 @@ export const PROFILE_CORE_OPERATIONS = [
       pathValidators: { id: 'id' },
       bodyMode: 'none',
       methodNotAllowed: true,
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['profiles', 'delete'],

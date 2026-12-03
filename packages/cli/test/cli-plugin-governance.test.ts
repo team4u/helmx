@@ -447,3 +447,175 @@ test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conver
   assert.notEqual(bad.code, 0)
   assert.ok(bad.err.includes('mutually exclusive'), bad.err)
 })
+
+test('omnibox search context flags & omnibox suggest: forwards surface context, validates client-side, and renders human/json output', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-omnibox-ctx-')
+  const searchResponse = {
+    query: 'alpha',
+    messages: [],
+    pluginItems: [
+      {
+        pluginId: 'builtin:notes',
+        itemId: 'note-1',
+        id: 'builtin:notes/note-1',
+        kind: 'resource',
+        title: { en: 'Alpha Note', 'zh-CN': '阿尔法笔记' },
+        target: 'screen:builtin:notes/notes?note=1',
+        contextMatch: 'primary',
+        score: 95,
+      },
+    ],
+  }
+  const suggestResponse = {
+    surface: {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'notes',
+      profileId: 'assistant',
+      entityId: 'note-1',
+      conversationId: 12,
+      params: { folder: 'work' },
+    },
+    items: [
+      {
+        pluginId: 'builtin:notes',
+        itemId: 'recent-1',
+        id: 'builtin:notes/recent-1',
+        kind: 'resource',
+        title: { en: 'Recent Work Note', 'zh-CN': '最近工作笔记' },
+        target: 'screen:builtin:notes/notes?note=recent-1',
+        contextMatch: 'primary',
+        score: 90,
+      },
+    ],
+    failedPlugins: ['ext:flaky'],
+  }
+  const encodedParams = encodeURIComponent('{"folder":"work"}')
+  const hub = await startMockHub(
+    {
+      [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}&contextOnly=1`]: () => ({
+        body: searchResponse,
+      }),
+      [`GET /api/omnibox/suggest?limit=5&locale=zh-CN&conversationId=12&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}`]: () => ({
+        body: suggestResponse,
+      }),
+      'GET /api/omnibox/suggest?surface=models': () => ({
+        body: { surface: { kind: 'models' }, items: [] },
+      }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '12' })
+
+  const searchCtx = await runCliCaptured(
+    [
+      'omnibox',
+      'search',
+      'alpha',
+      '--surface',
+      'screen',
+      '--plugin',
+      'builtin:notes',
+      '--screen',
+      'notes',
+      '--profile',
+      'assistant',
+      '--entity',
+      'note-1',
+      '--surface-params',
+      '{"folder":"work"}',
+      '--context-only',
+      '--limit',
+      '10',
+      '--locale',
+      'en',
+      '--conversation',
+      '7',
+      '--json',
+    ],
+    env,
+  )
+  assert.equal(searchCtx.code, 0, searchCtx.err)
+  assert.deepEqual(JSON.parse(searchCtx.out), searchResponse)
+
+  const suggestJson = await runCliCaptured(
+    [
+      'omnibox',
+      'suggest',
+      '--surface',
+      'screen',
+      '--plugin',
+      'builtin:notes',
+      '--screen',
+      'notes',
+      '--profile',
+      'assistant',
+      '--entity',
+      'note-1',
+      '--surface-params',
+      '{"folder":"work"}',
+      '--limit',
+      '5',
+      '--locale',
+      'zh-CN',
+      '--current',
+      '--json',
+    ],
+    env,
+  )
+  assert.equal(suggestJson.code, 0, suggestJson.err)
+  assert.deepEqual(JSON.parse(suggestJson.out), suggestResponse)
+
+  const suggestHuman = await runCliCaptured(
+    [
+      'omnibox',
+      'suggest',
+      '--surface',
+      'screen',
+      '--plugin',
+      'builtin:notes',
+      '--screen',
+      'notes',
+      '--profile',
+      'assistant',
+      '--entity',
+      'note-1',
+      '--surface-params',
+      '{"folder":"work"}',
+      '--limit',
+      '5',
+      '--locale',
+      'zh-CN',
+      '--current',
+    ],
+    env,
+  )
+  assert.equal(suggestHuman.code, 0, suggestHuman.err)
+  assert.ok(suggestHuman.out.includes('Recent Work Note'), suggestHuman.out)
+  assert.ok(suggestHuman.out.includes('primary'), suggestHuman.out)
+  assert.ok(suggestHuman.err.includes('ext:flaky'), suggestHuman.err)
+
+  const minimalSuggest = await runCliCaptured(['omnibox', 'suggest', '--surface', 'models', '--json'], env)
+  assert.equal(minimalSuggest.code, 0, minimalSuggest.err)
+  assert.deepEqual(JSON.parse(minimalSuggest.out), { surface: { kind: 'models' }, items: [] })
+
+  // Client-side validation rejects invalid inputs without contacting Hub
+  const hitsBeforeBad = hub.recorded.hits.length
+  const badCases: Array<{ argv: string[]; expectedCode: string }> = [
+    { argv: ['omnibox', 'suggest'], expectedCode: 'missing_required_flag' },
+    { argv: ['omnibox', 'suggest', '--surface', 'bogus'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'suggest', '--surface', 'screen', 'extra'], expectedCode: 'unexpected_positional' },
+    { argv: ['omnibox', 'suggest', '--surface', 'screen', '--conversation', '1', '--current'], expectedCode: 'conflicting_flags' },
+    { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{bad-json'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{"__proto__":"x"}'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--surface', 'nope'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--surface-params', '[1,2]'], expectedCode: 'invalid_flag_value' },
+  ]
+  for (const tc of badCases) {
+    const res = await runCliCaptured([...tc.argv, '--json'], env)
+    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
+    const errPayload = JSON.parse(res.err) as { error?: { code?: string } }
+    assert.equal(errPayload.error?.code, tc.expectedCode, `wrong error code for ${tc.argv.join(' ')}`)
+  }
+  assert.equal(hub.recorded.hits.length, hitsBeforeBad)
+})

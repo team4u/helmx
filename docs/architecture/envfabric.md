@@ -72,7 +72,7 @@
 
 1. **反向 WS 与 Join Token**：`@helmx/node` 守护进程使用 Hub 签发的 **Join Token** 主动建立长连接接入 Hub，天然适应内网与 NAT 后部署环境。
 2. **启动恢复宽限（`node-join-grace`）**：Hub 进程启动初期通过 `waitForNodesOnline` 等待已登记节点重新挂回在线状态，降低刚启动瞬间恢复历史任务时的假离线误报。
-3. **IPC 桥接**：本地工具子进程携带受限 `process` Token 通过 Hub 受保护 HTTP/IPC 接口调用核准动作，受归属权守卫隔离。
+3. **IPC 桥接**：本地工具子进程携带作用域绑定至 `(nodeId, conversationId)` 的 `process` Token 通过 Hub HTTP/IPC 接口调用全部核心与插件动作（与人工能力平权，强制 `origin: 'agent'`、`409 self_mutation_forbidden` 防自毁自批及 Plan Mode 只读守卫）。
 
 ---
 

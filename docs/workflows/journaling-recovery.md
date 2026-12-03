@@ -81,7 +81,7 @@ flowchart TD
    - **原生子会话原地 Reattach**：对中断时已在目标节点跑起来的原生子会话，恢复引擎绕过工作流 `runtimeReadyGate` 与 `semaphore` 并发配额直接重新挂载监听（避免恢复本身死锁），并保留已有 `execution` 现场。
    - **Cleanup 并发等待保护（v0.8.0）**：`reattachWithWorktree` 持有对应工作树的 `store.withWorktreeLock`，因此恢复过程中收到 `cleanup_worktree` 会安全排队等待恢复落锁，不会抢删正在被 reattach 的工作区；同时 HTTP 网关在 `harness.resume()` 与全部插件 `reconcile()` 完成前统一返回 **`503 hub_starting`**。
 3. **阶段三 · 终态结算与后台投递边界**：
-   - **后台工作流 / 后台子代理**：绑定 `conversationId` 的运行恢复到终态后，通过 `ctx.host.deliverAgentReport` 向父会话递交结算汇报（父会话正 `working` 且开启临时模型覆写 `runtimeModelOverride === true` 时使用 `followUp`，常规使用 `steer`；遇到 `state_seq_conflict` 自动重试一次），全链路经由内核归属权与 CAS 水位线校验守护；未绑定会话的独立运行（`conversationId === undefined`；0-agent 时亦无需载体会话）在重启期间同样安全结算为终态或原地续跑，且不向人类会话发送虚假汇报。
+   - **后台工作流 / 后台子代理**：绑定 `conversationId` 的运行恢复到终态后，通过 `ctx.host.deliverAgentReport` 向父会话递交结算汇报（父会话正 `working` 且开启临时模型覆写 `runtimeModelOverride === true` 时使用 `followUp`，常规使用 `steer`；遇到 `state_seq_conflict` 自动重试一次），全链路经由内核 `deliverAgentReport` 契约与 CAS 水位线校验守护；未绑定会话的独立运行（`conversationId === undefined`；0-agent 时亦无需载体会话）在重启期间同样安全结算为终态或原地续跑，且不向人类会话发送虚假汇报。
    - **孤儿同步任务防护**：重启前已失去前端/CLI 连接的同步工作流，在恢复时安全守卫中止其遗留原生 `childConversationIds` 以免在后台空耗资源，且不向父会话发送后台报告通知。
 
 ---

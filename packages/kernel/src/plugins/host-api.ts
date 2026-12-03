@@ -5,7 +5,6 @@
  */
 import {
   HelmxError,
-  isBuiltinNamespace,
   type ActionManifest,
   type HelmxAgentReportOptions,
   type HelmxHostApi,
@@ -188,21 +187,6 @@ export function normalizeAgentReportOptions(
   }
 }
 
-const HUMAN_CONVERSATION_ALLOWED_BUILTIN_PATCH_KEYS = new Set(['title', 'tags']);
-
-function collectDisallowedHumanPatchKeys(patch: unknown): string[] | null {
-  if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
-    return null;
-  }
-  const disallowed: string[] = [];
-  for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
-    if (value !== undefined && !HUMAN_CONVERSATION_ALLOWED_BUILTIN_PATCH_KEYS.has(key)) {
-      disallowed.push(key);
-    }
-  }
-  return disallowed;
-}
-
 export function wrapHostApi(
   state: PluginState,
   epoch: number,
@@ -307,63 +291,17 @@ export function wrapHostApi(
       );
     },
 
-    // Conversation (guarded mutation ports stay kernel-enforced: unwired -> explicit 501, never a fallback)
+    // Conversation (guarded mutation ports stay kernel-enforced for internal background GC: unwired -> explicit 501)
     deliverAgentReport: (id, text, opts) =>
       tracked('host.deliverAgentReport', async () => {
-        if (!isBuiltinNamespace(pluginId)) {
-          throw new HelmxError(
-            'forbidden',
-            `Plugin ${pluginId} cannot call host.deliverAgentReport: restricted to builtin:* plugins`,
-            403,
-            { pluginId },
-          );
-        }
         const normalized = normalizeAgentReportOptions(id, text, opts);
         await backend.deliverAgentReport(id, text, normalized);
       }),
     submitInputGuarded: optionalPort('submitInputGuarded', 'guarded input submission', conversationScope),
     createConversation: (init) =>
-      tracked('host.createConversation', () => {
-        if (init === undefined) {
-          return backend.createConversation({ ownedBy: 'helmx' });
-        }
-        if (init !== null && typeof init === 'object' && !Array.isArray(init)) {
-          const rawOwnedBy = (init as Record<string, unknown>)['ownedBy'];
-          if (rawOwnedBy === 'human') {
-            throw new HelmxError(
-              'ownership_violation',
-              `Plugin ${pluginId} cannot create human-owned conversations via host.createConversation; use ctx.humanChannel(spec)`,
-              403,
-              { pluginId, requestedOwnership: 'human' },
-            );
-          }
-          if (rawOwnedBy === undefined) {
-            return backend.createConversation({ ...init, ownedBy: 'helmx' });
-          }
-        }
-        return backend.createConversation(init);
-      }),
+      tracked('host.createConversation', () => backend.createConversation(init)),
     forkConversation: (id, opts) =>
-      tracked('host.forkConversation', () => {
-        if (opts === undefined) {
-          return backend.forkConversation(id, { ownedBy: 'helmx' });
-        }
-        if (opts !== null && typeof opts === 'object' && !Array.isArray(opts)) {
-          const rawOwnedBy = (opts as Record<string, unknown>)['ownedBy'];
-          if (rawOwnedBy === 'human') {
-            throw new HelmxError(
-              'ownership_violation',
-              `Plugin ${pluginId} cannot fork into a human-owned conversation via host.forkConversation; use ctx.humanChannel(spec)`,
-              403,
-              { pluginId, conversationId: id, requestedOwnership: 'human' },
-            );
-          }
-          if (rawOwnedBy === undefined) {
-            return backend.forkConversation(id, { ...opts, ownedBy: 'helmx' });
-          }
-        }
-        return backend.forkConversation(id, opts);
-      }),
+      tracked('host.forkConversation', () => backend.forkConversation(id, opts)),
     listConversations: (filter) => {
       guard('host.listConversations');
       return backend.listConversations(filter);
@@ -377,76 +315,13 @@ export function wrapHostApi(
       tracked('host.getConversationDetail', () => backend.getConversationDetail(id, options)),
     getConversationSubmission: optionalPort('getConversationSubmission', 'durable submission lookup', conversationScope),
     updateConversation: (id, patch) =>
-      tracked('host.updateConversation', () => {
-        const currentOwnership = backend.getConversationOwnership(id);
-        if (currentOwnership !== 'helmx') {
-          if (!isBuiltinNamespace(pluginId)) {
-            throw new HelmxError(
-              'ownership_conflict',
-              `Plugin ${pluginId} cannot call host.updateConversation on ${currentOwnership}-owned conversation ${id}`,
-              409,
-              {
-                pluginId,
-                conversationId: id,
-                currentOwnership,
-                expectedOwnership: 'helmx',
-              },
-            );
-          }
-          const disallowedKeys = collectDisallowedHumanPatchKeys(patch);
-          if (disallowedKeys === null || disallowedKeys.length > 0) {
-            throw new HelmxError(
-              'ownership_conflict',
-              `Builtin plugin ${pluginId} can only update title/tags via host.updateConversation on ${currentOwnership}-owned conversation ${id}`,
-              409,
-              {
-                pluginId,
-                conversationId: id,
-                currentOwnership,
-                expectedOwnership: 'helmx',
-                ...(disallowedKeys !== null ? { disallowedKeys } : {}),
-              },
-            );
-          }
-          return backend.updateConversation(id, patch);
-        }
-        if (backend.updateConversationGuarded !== undefined) {
-          return backend.updateConversationGuarded(id, patch, { expectedOwnership: 'helmx' });
-        }
-        return backend.updateConversation(id, patch);
-      }),
+      tracked('host.updateConversation', () => backend.updateConversation(id, patch)),
     updateConversationGuarded: optionalPort('updateConversationGuarded', 'guarded conversation update', conversationScope),
-    setConversationRuntimeModel: (id, target) => {
-      guard('host.setConversationRuntimeModel');
-      const port = backend.setConversationRuntimeModel;
-      if (port === undefined) {
-        throw new HelmxError(
-          'not_supported',
-          'Current host has not wired runtime model switching (host.setConversationRuntimeModel)',
-          501,
-          conversationScope(id),
-        );
-      }
-      return deps.tracker.withTask(pluginId, 'host.setConversationRuntimeModel', () => {
-        if (!isBuiltinNamespace(pluginId)) {
-          const currentOwnership = backend.getConversationOwnership(id);
-          if (currentOwnership !== 'helmx') {
-            throw new HelmxError(
-              'ownership_conflict',
-              `Plugin ${pluginId} cannot call host.setConversationRuntimeModel on ${currentOwnership}-owned conversation ${id}`,
-              409,
-              {
-                pluginId,
-                conversationId: id,
-                currentOwnership,
-                expectedOwnership: 'helmx',
-              },
-            );
-          }
-        }
-        return Promise.resolve(port(id, target));
-      });
-    },
+    setConversationRuntimeModel: optionalPort(
+      'setConversationRuntimeModel',
+      'runtime model switching',
+      conversationScope,
+    ),
     abortConversationGuarded: optionalPort('abortConversationGuarded', 'guarded abort', conversationScope),
     deleteConversationGuarded: optionalPort('deleteConversationGuarded', 'guarded conversation deletion', conversationScope),
     resetConversationGuarded: optionalPort('resetConversationGuarded', 'guarded context reset', conversationScope),
@@ -459,14 +334,6 @@ export function wrapHostApi(
       acquire('host.manageConversation')(() => backend.manageConversation(id, pluginId)),
     markConversationOwnership: (id, owner) => {
       guard('host.markConversationOwnership');
-      if (!isBuiltinNamespace(pluginId)) {
-        throw new HelmxError(
-          'forbidden',
-          `Plugin ${pluginId} cannot call host.markConversationOwnership: restricted to builtin:* plugins`,
-          403,
-          { pluginId },
-        );
-      }
       backend.markConversationOwnership(id, owner);
     },
 

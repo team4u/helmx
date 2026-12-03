@@ -14,6 +14,7 @@ import { isBlockedVersionActive, resolveUpdaterConfig, startHubUpdater } from '.
 import { createHubUpdateRoutes } from '../src/updater-routes.js';
 import { hubControlRecordPath } from '../src/control.js';
 import { makeJsonRedactor } from '@helmx/kernel';
+import { HelmxError } from '@helmx/protocol';
 
 function fakeCore(spec: { latest: string; fail?: Error }): HubUpdateCore {
   return {
@@ -291,7 +292,7 @@ test('hub-update routes & updater: handle case-insensitive content-type and surf
   assert.match(updater.status().lastError ?? '', /update-ready\.json/);
 });
 
-test('hub-update routes: reject process tokens on apply and redact errors via context.redactor', { timeout: 60_000 }, async (t) => {
+test('hub-update routes: allow process tokens unless guarded (e.g. Plan Mode) and redact errors via context.redactor', { timeout: 60_000 }, async (t) => {
   const { mkdir } = await import('node:fs/promises');
   const root = useTempDir(t, 'helmx-hub-routes-sec-');
   const dataDir = join(root, 'data');
@@ -328,11 +329,25 @@ test('hub-update routes: reject process tokens on apply and redact errors via co
 
   const redactor = makeJsonRedactor((text) => text.replaceAll(secret, '[REDACTED]'));
 
-  // 1. Process tokens are forbidden on POST /api/hub-update/apply.
-  const procRes = await routes(makeApply({ force: true }), { authKind: 'process', redactor });
-  assert.ok(procRes !== undefined && procRes.status === 403);
-  assert.equal((await procRes.json()).error.code, 'forbidden');
-  assert.equal(spawned, 0, 'process token must never invoke spawnHandoff');
+  // 1a. Active process auth guard (e.g. Plan Mode) blocks POST /api/hub-update/apply before spawnHandoff.
+  const guardedProcRes = await routes(makeApply({ force: true }), {
+    authKind: 'process',
+    redactor,
+    assertProcessAuth: () => {
+      throw new HelmxError('forbidden', 'blocked by Plan mode', 403);
+    },
+  });
+  assert.ok(guardedProcRes !== undefined && guardedProcRes.status === 403);
+  assert.equal((await guardedProcRes.json()).error.code, 'forbidden');
+  assert.equal(spawned, 0, 'guarded process token must not invoke spawnHandoff');
+
+  // 1b. Unguarded process token is allowed on POST /api/hub-update/apply and still redacts secrets.
+  const procErrRes = await routes(makeApply({ force: true }), { authKind: 'process', redactor });
+  assert.ok(procErrRes !== undefined && procErrRes.status === 500);
+  assert.equal(spawned, 1, 'process token must be permitted to invoke spawnHandoff');
+  const procErrText = await procErrRes.text();
+  assert.ok(!procErrText.includes(secret), 'process apply error payload must not expose secrets');
+  assert.ok(procErrText.includes('[REDACTED]'), 'process apply error payload must include redacted marker');
 
   // 2. Redactor scrubs secret values in GET /api/hub-update/status (lastError) and apply spawn errors.
   const statusRes = await routes(new Request('http://x/api/hub-update/status'), { authKind: 'user', redactor });
