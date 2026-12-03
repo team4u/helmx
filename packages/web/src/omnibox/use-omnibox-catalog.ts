@@ -32,6 +32,7 @@ import {
   useSidebarCollapsed,
   useSkills,
   useStoreActions,
+  useTemplates,
   useThemePreferencesState,
   useWorkbenchState,
 } from '../lib/store-context.js'
@@ -113,6 +114,7 @@ export function useOmniboxCatalog({
   const credentials = useCredentials()
   const models = useModels()
   const skills = useSkills()
+  const templates = useTemplates()
   const nodes = useNodes()
   const catalogActions = useCatalogActions()
   const pluginConfigCatalog = usePluginConfigCatalog()
@@ -235,6 +237,7 @@ export function useOmniboxCatalog({
         skills,
         nodes,
         actions: catalogActions,
+        templates,
         locale,
         t,
       }),
@@ -249,6 +252,7 @@ export function useOmniboxCatalog({
       skills,
       nodes,
       catalogActions,
+      templates,
       locale,
       t,
     ],

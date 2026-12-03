@@ -73,7 +73,13 @@ interface ConversationServiceOptions {
   readonly profilesSvc: ProfileService
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
-  readonly toolDeps: { defaultCwd: string }
+  readonly toolDeps: {
+    defaultCwd: string
+    loadSkillForConversation?: (
+      conversationId: number,
+      input: { skillId: string; path?: string },
+    ) => Promise<{ text: string; references?: readonly string[] }>
+  }
   /** Release stale backend cache when conversation target changes (host injects envFabric.evictConversation). */
   readonly evictConversationBase: (conversationId: number) => void
   /** Permanent conversation deletion hook (host cleans up subagent session aliases, etc.). */
@@ -399,6 +405,8 @@ export class ConversationService {
       stageContinueInputs: (id, inputs) => this.tracker.stageContinueInputs(id, inputs),
       clearStagedContinueInputs: (id) => this.tracker.clearStagedContinueInputs(id),
       lastRunFailureFirst: (id) => this.tracker.lastRunFailureFirst(id),
+      loadSkillForConversation: this.o.toolDeps.loadSkillForConversation,
+      redact: (t) => this.o.stash.redact(t),
     })
   }
 

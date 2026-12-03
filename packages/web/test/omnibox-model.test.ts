@@ -942,4 +942,101 @@ describe('omnibox-model', () => {
     const titleOnlyHit = pinWithMessages.rows.find((r) => r.id === 'msg:42:')
     assert.equal(titleOnlyHit, undefined, 'title-only hit without highlightEntryId deduplicates against matched local conv #42')
   })
+
+  test('navigation & commands index prompt templates page, global templates, and create-prompt-template action', { timeout: 60_000 }, () => {
+    const pageItems = buildNavigationItems({
+      profiles: [],
+      enabledPluginIds: new Set(),
+      screens: [],
+      plugins: [],
+      providers: [],
+      credentials: [],
+      models: [],
+      skills: [],
+      nodes: [],
+      actions: [],
+      templates: [
+        {
+          id: 'daily-standup',
+          label: 'Daily standup summary',
+          prompt: 'Summarize yesterday and today priorities.',
+          model: 'openai/gpt-5',
+          modelScope: 'nextTurn',
+        },
+      ],
+      locale: 'zh-CN',
+      t: tZh,
+    })
+
+    const templatesMatch = buildOmniboxView({
+      query: '模板',
+      scope: 'all',
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems,
+      commandItems: [],
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    const openPage = templatesMatch.rows.find((r) => r.id === 'builtin:open-prompt-templates')
+    assert.ok(openPage !== undefined, 'builtin:open-prompt-templates matches Chinese query 模板')
+    assert.deepEqual(openPage.intent, {
+      type: 'navigate',
+      target: { kind: 'profiles', tab: 'templates' },
+    })
+
+    const tplByEn = buildOmniboxView({
+      query: 'template',
+      scope: 'all',
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems,
+      commandItems: [],
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    assert.ok(tplByEn.rows.some((r) => r.id === 'builtin:open-prompt-templates'))
+    const tplItem = tplByEn.rows.find((r) => r.id === 'template:daily-standup')
+    assert.ok(tplItem !== undefined, 'global template item indexed in navigation')
+    assert.deepEqual(tplItem.intent, {
+      type: 'navigate',
+      target: { kind: 'profiles', tab: 'templates', templateId: 'daily-standup' },
+    })
+
+    const commandItems = buildUtilityAndPluginCommandItems({
+      scopedPluginCommands: [],
+      conversations: [],
+      locale: 'zh-CN',
+      sidebarCollapsed: false,
+      themePreference: 'system',
+      localePref: 'auto',
+      quietNotifyEnabled: false,
+      onInvokePluginCommand: () => {},
+      openTargetRaw: () => {},
+      openShortcuts: () => {},
+      toggleTheme: () => {},
+      setLocale: () => {},
+      setQuietNotify: async () => {},
+      t: tZh,
+    })
+    const createMatch = buildOmniboxView({
+      query: '新建模板',
+      scope: 'all',
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems: [],
+      commandItems,
+      conversationItems: [],
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+    })
+    const createCmd = createMatch.rows.find((r) => r.id === 'builtin:create-prompt-template')
+    assert.ok(createCmd !== undefined, 'builtin:create-prompt-template matches 新建模板')
+    assert.deepEqual(createCmd.intent, {
+      type: 'navigate',
+      target: { kind: 'profiles', tab: 'templates', templateId: 'new' },
+    })
+  })
 })

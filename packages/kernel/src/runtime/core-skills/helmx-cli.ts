@@ -147,6 +147,7 @@ Read the reference files first when a scenario matches:
 - In a top-level \`ownedBy: "human"\` session, prefer \`run_action\` with \`core:skills.save\` (\`{ id, skillMd, references? }\`) and \`core:skills.delete\` (\`{ id }\`) to create/update/remove Hub global custom skills atomically (equivalent terminal CLI: \`helmx skills save <id> ...\` and \`helmx skills delete <id>\`).
 - The \`description\` decides triggering — write it concretely and scenario-specific; keep details out of \`SKILL.md\` and let the index point to \`references/*.md\`.
 - After writing, verify recognition with \`helmx skills list [--current]\` and readability with \`helmx skills read <id> [--current]\`.
+- Human inputs starting with \`/skill:<id> [message]\` automatically inline \`SKILL.md\` (and the \`<skill_files>\` reference index) into the first turn's model context without needing a separate \`load_skill\` call; nested \`references/*\` files are still loaded on demand via \`load_skill({ skillId, path })\`.
 `
 
 const helmxCliSkillVars: Record<string, string> = {

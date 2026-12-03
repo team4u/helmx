@@ -60,6 +60,7 @@ export const conversationMessages = {
   'conv.human.sentAt': { en: 'Sent at {time}', 'zh-CN': '发送于 {time}' },
   'conv.human.editingBadge': { en: 'Editing…', 'zh-CN': '正在编辑…' },
   'conv.human.expandLongMessage': { en: 'Show full message', 'zh-CN': '展开完整消息' },
+  'conv.human.viewSkill': { en: 'View skill: /skill:{skillId}', 'zh-CN': '查看技能：/skill:{skillId}' },
 
   // --- Context dividers -------------------------------------------------------
   'conv.divider.handoffSummary': { en: 'Handoff summary', 'zh-CN': '交接摘要' },

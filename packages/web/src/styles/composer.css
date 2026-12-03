@@ -871,6 +871,13 @@ button.attachment-chip:disabled {
   gap: 8px;
 }
 
+.composer-plus-menu-label-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .composer-plus-menu-slash-hint {
   font-size: 11px;
   line-height: 1.3;

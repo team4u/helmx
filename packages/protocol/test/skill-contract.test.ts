@@ -5,7 +5,13 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseSkillFrontmatter, parseSkillFrontmatterLines } from '../src/index.js'
+import {
+  SKILL_SLASH_COMMAND_PREFIX,
+  parseLeadingSkillInvocation,
+  parseSkillFrontmatter,
+  parseSkillFrontmatterLines,
+} from '../src/index.js'
+import { parseLeadingSkillInvocation as parseFromBrowser } from '../src/browser.js'
 
 test('parseSkillFrontmatterLines: keeps YAML order and duplicate keys, skips comments and blank lines, strips symmetric quotes', { timeout: 60_000 }, () => {
   assert.deepEqual(
@@ -47,4 +53,50 @@ test('parseSkillFrontmatter: last duplicate key wins, missing fence yields empty
   })
   assert.deepEqual(parseSkillFrontmatter('# no frontmatter\n'), { name: '', description: '' })
   assert.throws(() => parseSkillFrontmatter('---\nmanagedByPlugin:\n---\n'), /managedByPlugin value is empty/)
+})
+
+test('parseLeadingSkillInvocation: matches bare, single-line, multiline, leading-space inputs and rejects invalid or mid-sentence forms', { timeout: 60_000 }, () => {
+  assert.equal(SKILL_SLASH_COMMAND_PREFIX, '/skill:')
+  assert.equal(parseLeadingSkillInvocation, parseFromBrowser)
+
+  // Bare /skill:id
+  assert.deepEqual(parseLeadingSkillInvocation('/skill:git-commit'), {
+    kind: 'match',
+    skillId: 'git-commit',
+    remainder: '',
+  })
+
+  // Leading spaces + single-line remainder
+  assert.deepEqual(parseLeadingSkillInvocation('   /skill:git-commit   please review staged diff  '), {
+    kind: 'match',
+    skillId: 'git-commit',
+    remainder: 'please review staged diff',
+  })
+
+  // Multiline remainder preserves internal newlines while trimming outer whitespace
+  assert.deepEqual(parseLeadingSkillInvocation('/skill:my.skill_1\n  line 1\n\nline 2  \n'), {
+    kind: 'match',
+    skillId: 'my.skill_1',
+    remainder: 'line 1\n\nline 2',
+  })
+
+  // Mid-sentence or non-skill slash commands return none
+  assert.deepEqual(parseLeadingSkillInvocation('请看 /skill:git-commit'), { kind: 'none' })
+  assert.deepEqual(parseLeadingSkillInvocation('/new topic'), { kind: 'none' })
+  assert.deepEqual(parseLeadingSkillInvocation('hello world'), { kind: 'none' })
+
+  // Empty or illegal skill id returns invalid with rawToken and diagnostic reason
+  const emptyRes = parseLeadingSkillInvocation('/skill: hello')
+  assert.equal(emptyRes.kind, 'invalid')
+  if (emptyRes.kind === 'invalid') {
+    assert.equal(emptyRes.rawToken, '/skill:')
+    assert.ok(emptyRes.reason.length > 0)
+  }
+
+  const badRes = parseLeadingSkillInvocation('/skill:../bad rest')
+  assert.equal(badRes.kind, 'invalid')
+  if (badRes.kind === 'invalid') {
+    assert.equal(badRes.rawToken, '/skill:../bad')
+    assert.match(badRes.reason, /illegal skill id/)
+  }
 })

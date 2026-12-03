@@ -93,6 +93,7 @@ export interface ComposerPlusMenuGroupProps {
   globalTemplates?: ReadonlyArray<PromptTemplate>
   startersDisabled?: boolean
   onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  onManageTemplates?: () => void
 }
 
 export interface ComposerCompletionGroupProps {
@@ -372,6 +373,29 @@ export function ComposerInputShell({
     </span>
   )
 
+  const manageTemplatesAffordance =
+    plusMenu.onManageTemplates !== undefined ? (
+      <button
+        type="button"
+        tabIndex={-1}
+        className="composer-plus-menu-slash-trigger composer-plus-menu-manage-trigger"
+        title={t('composer.plusMenu.manageTemplatesTitle')}
+        onClick={() => {
+          closePlusMenu()
+          plusMenu.onManageTemplates?.()
+        }}
+      >
+        {t('composer.plusMenu.manageTemplatesShort')}
+      </button>
+    ) : null
+
+  const topTemplateActions = (
+    <span className="composer-plus-menu-label-actions">
+      {slashSearchAffordance}
+      {manageTemplatesAffordance}
+    </span>
+  )
+
   const templateScopeLabels = {
     session: t('composer.model.defaultModeLabel'),
     nextTurn: t('composer.model.nextTurnModeLabel'),
@@ -626,7 +650,7 @@ export function ComposerInputShell({
                                   ? t('composer.plusMenu.profileTemplatesHeading')
                                   : t('composer.plusMenu.startersHeading')}
                               </span>
-                              {slashSearchAffordance}
+                              {topTemplateActions}
                             </DropdownMenuLabel>
                             {plusMenu.starters!.map((starter, index) =>
                               renderTemplateMenuItem(`starter:${index}:${starter.label}`, starter),
@@ -642,7 +666,7 @@ export function ComposerInputShell({
                               ) : (
                                 <DropdownMenuLabel className="composer-plus-menu-label-row">
                                   <span>{t('composer.plusMenu.globalTemplatesHeading')}</span>
-                                  {slashSearchAffordance}
+                                  {topTemplateActions}
                                 </DropdownMenuLabel>
                               )}
                               {plusMenu.globalTemplates!.map((tpl) =>
@@ -652,6 +676,19 @@ export function ComposerInputShell({
                           </>
                         ) : null}
                       </div>
+                    </>
+                  ) : plusMenu.onManageTemplates !== undefined ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        icon="sliders"
+                        onSelect={() => {
+                          plusMenuClosedByActionRef.current = true
+                          plusMenu.onManageTemplates?.()
+                        }}
+                      >
+                        {t('composer.plusMenu.manageTemplatesItem')}
+                      </DropdownMenuItem>
                     </>
                   ) : null}
                 </DropdownMenuContent>

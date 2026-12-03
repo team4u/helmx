@@ -151,6 +151,7 @@ export const modalsMessages = {
   'modals.omnibox.page.overviewAttention': { en: 'Conversations needing attention', 'zh-CN': '需处理的会话' },
   'modals.omnibox.page.modelsDefaults': { en: 'Global model defaults', 'zh-CN': '全局默认模型' },
   'modals.omnibox.page.pluginsCore': { en: 'Core capabilities', 'zh-CN': '内核能力' },
+  'modals.omnibox.page.promptTemplates': { en: 'Prompt templates', 'zh-CN': '通用模板' },
   'modals.omnibox.action.configureProfile': { en: 'Configure', 'zh-CN': '配置角色' },
   'modals.omnibox.action.openAgent': { en: 'Start chat', 'zh-CN': '发起对话' },
   'modals.omnibox.action.pluginSettings': { en: 'Plugin settings', 'zh-CN': '插件设置' },
@@ -164,6 +165,10 @@ export const modalsMessages = {
   'modals.omnibox.subtitle.pluginsCore': {
     en: 'Built-in kernel actions and CLI capabilities',
     'zh-CN': '内核内置动作与 CLI 能力',
+  },
+  'modals.omnibox.subtitle.promptTemplates': {
+    en: 'Global reusable prompt templates and model presets',
+    'zh-CN': '全局可复用提示模板与模型预设',
   },
   'modals.omnibox.status.online': { en: 'Online', 'zh-CN': '在线' },
   'modals.omnibox.status.offline': { en: 'Offline', 'zh-CN': '离线' },
@@ -181,6 +186,7 @@ export const modalsMessages = {
   'modals.omnibox.crumb.workbench': { en: 'Workbench', 'zh-CN': '工作台' },
   'modals.omnibox.cmd.openWorkbenchTab': { en: 'Workbench: {label}', 'zh-CN': '工作台：{label}' },
   'modals.omnibox.cmd.createProfile': { en: 'Create agent profile', 'zh-CN': '新建智能体角色' },
+  'modals.omnibox.cmd.createPromptTemplate': { en: 'New prompt template', 'zh-CN': '新建通用模板' },
   'modals.omnibox.cmd.createGateway': { en: 'Add custom model gateway', 'zh-CN': '添加自定义模型网关' },
   'modals.omnibox.cmd.createNode': { en: 'Enroll compute node', 'zh-CN': '接入计算节点' },
 

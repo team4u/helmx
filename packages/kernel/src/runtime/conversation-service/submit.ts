@@ -18,7 +18,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
 import { InboxDoc, LiveDoc, type EntryId, type Harness } from '@earendil-works/pi-durable'
 import type { ConversationInput, ConversationSummary, GuardedMutationExpectation, PromptModelScope } from '@helmx/protocol'
-import { HelmxError, MODEL_TIER_PREFIX, PROMPT_MODEL_SCOPES } from '@helmx/protocol'
+import { HelmxError, MODEL_TIER_PREFIX, PROMPT_MODEL_SCOPES, parseLeadingSkillInvocation } from '@helmx/protocol'
+import { FileNotFoundError } from '../../services/index.js'
 import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
 import type { ConversationAttachments } from '../conversation-attachments.js'
 import type { ConversationInputPipeline } from '../conversation-input.js'
@@ -81,6 +82,13 @@ export interface ConversationSubmitHost {
   readonly clearStagedContinueInputs: (id: number) => void
   /** First entry ID of the latest failed run (`pi.live.runFailure.first`), if recorded. */
   readonly lastRunFailureFirst: (id: number) => number | undefined
+  /** Scoped skill loader for server-side `/skill:<id>` inline expansion on human inputs. */
+  readonly loadSkillForConversation?: (
+    conversationId: number,
+    input: { skillId: string; path?: string },
+  ) => Promise<{ text: string; references?: readonly string[] }>
+  /** Secret redactor applied to expanded skill text and reference lists. */
+  readonly redact: (text: string) => string
 }
 
 export class ConversationSubmit {
@@ -269,10 +277,57 @@ export class ConversationSubmit {
 
     host.assertOpen()
 
+    let modelPromptText = prepared.effectiveText
+    if (prepared.finalInput.origin === 'human') {
+      const skillInvoke = parseLeadingSkillInvocation(prepared.effectiveText)
+      if (skillInvoke.kind === 'invalid') {
+        throw new HelmxError(
+          'validation_error',
+          `invalid /skill:<id> invocation '${skillInvoke.rawToken}': ${skillInvoke.reason}`,
+          400,
+          { token: skillInvoke.rawToken },
+        )
+      }
+      if (skillInvoke.kind === 'match') {
+        if (host.loadSkillForConversation === undefined) {
+          throw new HelmxError(
+            'not_implemented',
+            'ScopedSkillService is not configured to resolve /skill:<id> invocations',
+            501,
+            { skillId: skillInvoke.skillId },
+          )
+        }
+        let result: { text: string; references?: readonly string[] }
+        try {
+          result = await host.loadSkillForConversation(id, { skillId: skillInvoke.skillId })
+        } catch (err) {
+          if (err instanceof FileNotFoundError) {
+            throw new HelmxError('not_found', err.message, 404, { skillId: skillInvoke.skillId })
+          }
+          throw err
+        }
+        host.assertOpen()
+        host.assertNotDeleting(id)
+        if (opts?.mutationGuard !== undefined) {
+          host.assertMutationGuard(id, opts.mutationGuard)
+        }
+        opts?.assertBeforeCommit?.()
+        const filesSection =
+          result.references !== undefined && result.references.length > 0
+            ? `\n\n<skill_files>\n${result.references.map((r) => host.redact(r)).join('\n')}\n</skill_files>`
+            : ''
+        const skillBlock = `<skill id="${skillInvoke.skillId}">\n${host.redact(result.text)}${filesSection}\n</skill>`
+        modelPromptText =
+          skillInvoke.remainder !== ''
+            ? `${skillBlock}\n\n${skillInvoke.remainder}`
+            : `${skillBlock}\n\nFollow the instructions in the <skill> block above.`
+      }
+    }
+
     const content =
       prepared.resolvedAttachments !== undefined
-        ? await host.buildAttachmentContent(prepared.effectiveText, prepared.resolvedAttachments)
-        : prepared.effectiveText
+        ? await host.buildAttachmentContent(modelPromptText, prepared.resolvedAttachments)
+        : modelPromptText
 
     const dispatchWithModelOverride = async <T>(
       insideMutationGate: boolean,

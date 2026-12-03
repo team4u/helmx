@@ -977,9 +977,14 @@ describe('TemplateSlotComposer & starter integration', () => {
     const labelRows = [...scrollBox.querySelectorAll<HTMLElement>('.composer-plus-menu-label-row')]
     assert.equal(labelRows.length, 1, 'only the first visible template group header carries the slash affordance row')
 
-    const slashTrigger = scrollBox.querySelector<HTMLButtonElement>('button.composer-plus-menu-slash-trigger')
+    const slashTrigger = scrollBox.querySelector<HTMLButtonElement>(
+      'button.composer-plus-menu-slash-trigger:not(.composer-plus-menu-manage-trigger)',
+    )
     assert.ok(slashTrigger !== null, 'empty draft exposes clickable .composer-plus-menu-slash-trigger')
     assert.ok(scrollBox.querySelector('.composer-plus-menu-slash-hint') === null)
+    const manageTrigger = scrollBox.querySelector<HTMLButtonElement>('button.composer-plus-menu-manage-trigger')
+    assert.ok(manageTrigger !== null, 'templates label row exposes compact manage trigger alongside slash affordance')
+    assert.equal(manageTrigger.textContent?.trim(), 'Manage')
 
     // Click `.composer-plus-menu-slash-trigger` -> closes `+` menu, inserts `/`, opens CommandPopover, sets caret to 1.
     await act(async () => {
@@ -1005,7 +1010,10 @@ describe('TemplateSlotComposer & starter integration', () => {
     })
     const scrollBoxNonEmpty = document.body.querySelector<HTMLElement>('.composer-plus-menu-templates-scroll')!
     assert.ok(scrollBoxNonEmpty !== null)
-    assert.ok(scrollBoxNonEmpty.querySelector('button.composer-plus-menu-slash-trigger') === null)
+    assert.ok(
+      scrollBoxNonEmpty.querySelector('button.composer-plus-menu-slash-trigger:not(.composer-plus-menu-manage-trigger)') ===
+        null,
+    )
     const slashHint = scrollBoxNonEmpty.querySelector<HTMLElement>('span.composer-plus-menu-slash-hint')
     assert.ok(slashHint !== null, 'non-empty draft renders non-clickable .composer-plus-menu-slash-hint')
     await act(async () => {
@@ -1475,5 +1483,106 @@ describe('TemplateSlotComposer & starter integration', () => {
     } finally {
       assetsApi.saveTemplate = origSaveTemplate
     }
+  })
+
+  test('Composer and StandbyComposer `+` menus expose Manage templates entry when templates exist and when 0 templates exist', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const conv = makeConv(60, { status: 'idle' })
+    const opened: Array<{ target: unknown; opts: unknown }> = []
+
+    // 1. With templates (Composer): clicking compact Manage button navigates to { kind: 'profiles', tab: 'templates' }
+    const storeWithTpl = makeStore({
+      locale: 'zh-CN',
+      templates: [{ id: 'daily', label: '每日总结', prompt: '汇报进度' }],
+      conversations: [conv],
+      conversationDetails: { 60: { ...conv, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 60 },
+    })
+    storeWithTpl.actions.openTarget = ((target: unknown, opts: unknown) => {
+      opened.push({ target, opts })
+    }) as typeof storeWithTpl.actions.openTarget
+
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: storeWithTpl }, e(Composer, { conversation: conv, prefill: null, isSplit: true })),
+    )
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'split' } }),
+      )
+    })
+    const manageBtn = document.body.querySelector<HTMLButtonElement>('button.composer-plus-menu-manage-trigger')
+    assert.ok(manageBtn !== null, 'renders compact Manage trigger in label row when templates exist')
+    assert.equal(manageBtn.textContent?.trim(), '管理')
+    assert.equal(manageBtn.title, '管理通用模板')
+    await act(async () => {
+      manageBtn.click()
+    })
+    await flushMacrotask(0)
+    assert.ok(document.body.querySelector('.composer-plus-menu') === null, 'clicking Manage closes + menu')
+    assert.deepEqual(opened[0], { target: { kind: 'profiles', tab: 'templates' }, opts: { split: true } })
+    mounted.unmount()
+
+    // 2. With 0 templates and 0 starters (Composer): renders DropdownMenuItem "Manage prompt templates"
+    const emptyProfile: Profile = { id: 'empty-prof', name: 'Empty', tags: [] }
+    const emptyConv = makeConv(61, { profileId: 'empty-prof', status: 'idle' })
+    const storeEmpty = makeStore({
+      locale: 'zh-CN',
+      profiles: [emptyProfile],
+      templates: [],
+      conversations: [emptyConv],
+      conversationDetails: { 61: { ...emptyConv, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 61 },
+    })
+    storeEmpty.actions.openTarget = ((target: unknown, opts: unknown) => {
+      opened.push({ target, opts })
+    }) as typeof storeEmpty.actions.openTarget
+
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: storeEmpty }, e(Composer, { conversation: emptyConv, prefill: null })),
+    )
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+      )
+    })
+    const manageMenuItem = [...document.body.querySelectorAll<HTMLElement>('.composer-plus-menu [role="menuitem"]')].find(
+      (el) => (el.textContent ?? '').includes('管理提示模板'),
+    )
+    assert.ok(manageMenuItem !== undefined, 'renders Manage prompt templates item when 0 templates exist')
+    await act(async () => {
+      manageMenuItem.click()
+    })
+    await flushMacrotask(0)
+    assert.deepEqual(opened[1], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
+    mounted.unmount()
+
+    // 3. StandbyComposer with 0 templates (en locale): renders "Manage prompt templates" item
+    resetStandbyDrafts()
+    const standbyStore = makeStore({
+      locale: 'en',
+      profiles: [emptyProfile],
+      templates: [],
+    })
+    standbyStore.actions.openTarget = ((target: unknown, opts: unknown) => {
+      opened.push({ target, opts })
+    }) as typeof standbyStore.actions.openTarget
+
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: standbyStore }, e(AgentStandbyPane, { profileId: 'empty-prof' })),
+    )
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+      )
+    })
+    const standbyManageItem = [
+      ...document.body.querySelectorAll<HTMLElement>('.composer-plus-menu [role="menuitem"]'),
+    ].find((el) => (el.textContent ?? '').includes('Manage prompt templates'))
+    assert.ok(standbyManageItem !== undefined, 'StandbyComposer renders Manage prompt templates item when 0 templates exist')
+    await act(async () => {
+      standbyManageItem.click()
+    })
+    await flushMacrotask(0)
+    assert.deepEqual(opened[2], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
   })
 })

@@ -201,6 +201,53 @@
   word-break: break-word;
 }
 
+.msg-human-skill-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: var(--control-h-xs);
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.msg-human-skill-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-human-skill-chip:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+@media (hover: hover) {
+  .msg-human-skill-chip:hover {
+    border-color: var(--border-focus);
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+}
+
+.msg-human-skill-chip + .msg-ai-body,
+.msg-human-skill-chip + .msg-human-body-wrap {
+  margin-top: 6px;
+}
+
 /* 胶囊内 Markdown 正文：对齐 AI 正文 Soft Ink 墨阶（白底 + 最深墨是刺眼主因之一），
    压缩块级间距使短消息与纯文本时代的胶囊高度一致 */
 .msg-human-pill .msg-ai-body {

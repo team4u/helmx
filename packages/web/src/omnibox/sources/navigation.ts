@@ -15,11 +15,13 @@ import {
   type NodeInfo,
   type PluginSummary,
   type Profile,
+  type PromptTemplate,
   type ProviderConfig,
   type SkillSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { ModelDescriptor } from '../../lib/api.js'
+import { summarizeSingleLine } from '../../lib/format.js'
 import type { GroupedUiSpecs } from '../../lib/types.js'
 import { buildDefaultProviders, buildMergedProviders } from '../../models/model-center-model.js'
 import { buildCoreCapabilityOwners, formatCoreCliCommand } from '../../plugins/core-capability-model.js'
@@ -38,6 +40,7 @@ export interface BuildNavigationItemsInput {
   skills: ReadonlyArray<SkillSummary>
   nodes: ReadonlyArray<NodeInfo>
   actions: ReadonlyArray<ActionManifest>
+  templates?: ReadonlyArray<PromptTemplate>
   locale: HelmxLocale
   t: WebMessageTranslator
 }
@@ -71,6 +74,7 @@ export function buildNavigationItems(input: BuildNavigationItemsInput): OmniboxI
     skills,
     nodes,
     actions,
+    templates,
     locale,
     t,
   } = input
@@ -316,6 +320,42 @@ export function buildNavigationItems(input: BuildNavigationItemsInput): OmniboxI
         exactTokens: ['profiles'],
       },
       intent: { type: 'navigate', target: { kind: 'profiles' } },
+    },
+    {
+      id: 'builtin:open-prompt-templates',
+      kind: 'setting',
+      scope: 'pages',
+      group: 'pages',
+      title: t('modals.omnibox.page.promptTemplates'),
+      breadcrumb: [profilesCrumb],
+      subtitle: t('modals.omnibox.subtitle.promptTemplates'),
+      icon: 'sliders',
+      emptyStateVisible: false,
+      recentEligible: true,
+      searchTerms: {
+        primary: dedupeStrings([
+          t('modals.omnibox.page.promptTemplates'),
+          'Prompt templates',
+          'Global prompt templates',
+          '通用模板',
+          '提示模板',
+        ]),
+        breadcrumb: dedupeStrings([profilesCrumb, 'Profiles', '角色']),
+        aliases: [
+          'template',
+          'templates',
+          'prompt',
+          'prompts',
+          'starter',
+          'profiles/templates',
+          '模板',
+          '提示词',
+          '提示模板',
+          '通用模板',
+        ],
+        exactTokens: ['profiles/templates', 'templates'],
+      },
+      intent: { type: 'navigate', target: { kind: 'profiles', tab: 'templates' } },
     },
     {
       id: 'builtin:open-provider-auth',
@@ -641,6 +681,42 @@ export function buildNavigationItems(input: BuildNavigationItemsInput): OmniboxI
         },
       })
     }
+  }
+
+  // 10. Global Prompt Templates (`#/settings/profiles/templates/<id>`)
+  const templatesPageTitle = t('modals.omnibox.page.promptTemplates')
+  for (const tpl of templates ?? []) {
+    const summary = summarizeSingleLine(tpl.prompt)
+    items.push({
+      id: `template:${tpl.id}`,
+      kind: 'setting',
+      scope: 'pages',
+      group: 'pages',
+      title: tpl.label,
+      breadcrumb: [templatesPageTitle],
+      ...(summary !== '' ? { subtitle: summary } : {}),
+      icon: 'sliders',
+      emptyStateVisible: false,
+      recentEligible: true,
+      searchTerms: {
+        primary: dedupeStrings([tpl.label, tpl.id]),
+        breadcrumb: dedupeStrings([templatesPageTitle, profilesCrumb, 'Prompt templates', '通用模板', '提示模板']),
+        aliases: dedupeStrings([
+          tpl.id,
+          tpl.label,
+          tpl.model,
+          summary,
+          'template',
+          'templates',
+          'prompt',
+          '模板',
+          '提示模板',
+          '通用模板',
+        ]),
+        exactTokens: dedupeStrings([tpl.id, `template:${tpl.id}`]),
+      },
+      intent: { type: 'navigate', target: { kind: 'profiles', tab: 'templates', templateId: tpl.id } },
+    })
   }
 
   return items

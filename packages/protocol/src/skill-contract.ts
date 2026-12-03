@@ -11,10 +11,51 @@
 /** Skill id pattern: 1-64 chars of [A-Za-z0-9._-] starting alphanumerically. */
 export const SKILL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 
+/** Leading slash invocation prefix for inline skill expansion (`"/skill:<id> ..."`). */
+export const SKILL_SLASH_COMMAND_PREFIX = '/skill:' as const
+
+/** Discriminated result of parsing a leading `/skill:<id>` invocation from human input. */
+export type LeadingSkillInvocationParseResult =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'invalid'; readonly rawToken: string; readonly reason: string }
+  | { readonly kind: 'match'; readonly skillId: string; readonly remainder: string }
+
 /** Validate a skill id; throws on anything else (illegal ids never enter a catalog). */
 export function assertSkillId(id: string): void {
   if (!SKILL_ID_PATTERN.test(id)) {
     throw new Error(`illegal skill id: ${id}`)
+  }
+}
+
+/**
+ * Parse a leading `/skill:<id> [remainder]` invocation (PI-style inline skill command).
+ * Mid-sentence occurrences do not match; leading whitespace before `/skill:` is ignored.
+ */
+export function parseLeadingSkillInvocation(text: string): LeadingSkillInvocationParseResult {
+  const trimmedStart = text.trimStart()
+  if (!trimmedStart.startsWith(SKILL_SLASH_COMMAND_PREFIX)) {
+    return { kind: 'none' }
+  }
+  const match = /^\/skill:(\S*)([\s\S]*)$/.exec(trimmedStart)
+  const rawId = match?.[1] ?? ''
+  const rest = match?.[2] ?? ''
+  const rawToken = `${SKILL_SLASH_COMMAND_PREFIX}${rawId}`
+  if (rawId === '') {
+    return { kind: 'invalid', rawToken, reason: 'missing skill id after /skill:' }
+  }
+  try {
+    assertSkillId(rawId)
+  } catch (err) {
+    return {
+      kind: 'invalid',
+      rawToken,
+      reason: err instanceof Error ? err.message : String(err),
+    }
+  }
+  return {
+    kind: 'match',
+    skillId: rawId,
+    remainder: rest.trim(),
   }
 }
 

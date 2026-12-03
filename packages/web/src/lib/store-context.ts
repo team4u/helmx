@@ -211,6 +211,10 @@ export function useSkills(): SkillSummary[] {
   return useDomainSlice('skills', (s) => s.getSkills())
 }
 
+export function useOptionalSkills(): SkillSummary[] | undefined {
+  return useDomainSlice('skills', (s) => s.getSkills(), () => undefined)
+}
+
 export function usePluginConfigCatalog(): PluginConfigCatalogEntry[] {
   return useDomainSlice('pluginConfigCatalog', (s) => s.getPluginConfigCatalog())
 }

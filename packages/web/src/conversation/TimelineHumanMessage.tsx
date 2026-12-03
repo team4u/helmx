@@ -2,12 +2,12 @@
  * Human / queued / external-origin input pill row for ConversationTimeline.
  */
 import { memo, useEffect, useId, useState } from 'react'
-import { resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
+import { parseLeadingSkillInvocation, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
 import { CopyButton, HelmxIcon, IconButton, Button } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
-import { useOptionalPlugins, useStoreActions } from '../lib/store-context.js'
+import { useOptionalPlugins, useOptionalSkills, useStoreActions } from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import {
@@ -59,9 +59,10 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { pushNotice } = useStoreActions()
+  const { openTarget, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
+  const skills = useOptionalSkills()
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -91,6 +92,17 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const humanTime = formatMessageTime(item.createdAt)
   const humanFullTime = formatFullTimestamp(item.createdAt)
   const hasHumanTime = item.createdAt !== undefined && humanTime !== ''
+  const leadingSkill = item.origin === 'human' ? parseLeadingSkillInvocation(item.text) : ({ kind: 'none' } as const)
+  const matchedSkill = leadingSkill.kind === 'match' ? skills?.find((s) => s.id === leadingSkill.skillId) : undefined
+  const matchedSkillName = matchedSkill?.name?.trim()
+  const leadingSkillLabel =
+    leadingSkill.kind === 'match'
+      ? matchedSkillName && matchedSkillName !== leadingSkill.skillId
+        ? `${matchedSkillName} (${leadingSkill.skillId})`
+        : leadingSkill.skillId
+      : undefined
+  const displayBodyText = leadingSkill.kind === 'match' ? leadingSkill.remainder : item.text
+  const hasBodyText = displayBodyText.trim() !== ''
   const hasText = item.text.trim() !== ''
   const hasAttachments = item.attachments !== undefined && item.attachments.length > 0
   const showPill = hasText || !hasAttachments
@@ -104,8 +116,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
 
   const canClampSettled =
     showPill &&
+    hasBodyText &&
     item.queuedMode === undefined &&
-    shouldClampSettledHumanText(item.text)
+    shouldClampSettledHumanText(displayBodyText)
   const [clampExpanded, setClampExpanded] = useState(false)
   const clampBodyId = useId()
   useEffect(() => {
@@ -185,9 +198,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
     }
   }
 
-  const markdownBody = <MarkdownView text={item.text} conversationId={conversation.id} breaks />
+  const markdownBody = hasBodyText ? <MarkdownView text={displayBodyText} conversationId={conversation.id} breaks /> : null
   const bodyContent =
-    queuedCollapse?.collapsed === true && !longOpen ? (
+    markdownBody === null ? null : queuedCollapse?.collapsed === true && !longOpen ? (
       <span id={collapseBodyId} className="msg-human-collapsed-text">
         {queuedCollapse.preview}
       </span>
@@ -249,6 +262,24 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       ) : null}
       {showPill ? (
         <div className={`msg-human-pill selectable${item.queuedMode !== undefined ? ' msg-human-pill-queued' : ''}${queuedCollapse?.collapsed === true ? ' msg-human-pill-collapsible' : ''}${isEditing ? ' msg-human-pill-editing' : ''}`}>
+          {leadingSkill.kind === 'match' && leadingSkillLabel !== undefined ? (
+            <button
+              type="button"
+              className="msg-human-skill-chip"
+              title={t('conv.human.viewSkill', { skillId: leadingSkill.skillId })}
+              onClick={(e) => {
+                const isSplitPanel =
+                  e.currentTarget.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel') === 'split'
+                openTarget(
+                  { kind: 'skills', skillId: leadingSkill.skillId },
+                  isSplitPanel ? { split: true } : undefined,
+                )
+              }}
+            >
+              <HelmxIcon name="sparkles" size={11} />
+              <span className="msg-human-skill-chip-label">{leadingSkillLabel}</span>
+            </button>
+          ) : null}
           {bodyContent}
           {queuedCollapse?.collapsed === true ? (
             <button

@@ -124,7 +124,7 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { setActiveModal } = useStoreActions()
+  const { openTarget, setActiveModal } = useStoreActions()
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
@@ -530,12 +530,18 @@ export const Composer = memo(function Composer({
             commands: plusMenuCommands,
             commandsDisabled: runningCommand !== null,
             onRunCommand: runPluginCommandDirect,
-            ...(composerEditable && (profileStarters !== undefined || globalTemplates.length > 0)
+            ...(composerEditable
               ? {
-                  starters: profileStarters,
-                  globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
-                  startersDisabled: sendInFlight,
-                  onApplyStarter: applyStarter,
+                  onManageTemplates: () =>
+                    openTarget({ kind: 'profiles', tab: 'templates' }, isSplit ? { split: true } : undefined),
+                  ...(profileStarters !== undefined || globalTemplates.length > 0
+                    ? {
+                        starters: profileStarters,
+                        globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
+                        startersDisabled: sendInFlight,
+                        onApplyStarter: applyStarter,
+                      }
+                    : {}),
                 }
               : {}),
           })}

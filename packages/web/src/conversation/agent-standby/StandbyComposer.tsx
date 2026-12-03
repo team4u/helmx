@@ -21,7 +21,7 @@ import { PluginSlot, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
-import { useGroupedUi, useTemplates } from '../../lib/store-context.js'
+import { useGroupedUi, useStoreActions, useTemplates } from '../../lib/store-context.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
@@ -99,6 +99,7 @@ export function StandbyComposer({
   onResetEnvToDefault,
 }: StandbyComposerProps) {
   const { locale, t } = useWebLocale()
+  const { openTarget } = useStoreActions()
   const groupedUi = useGroupedUi()
   const globalTemplates = useTemplates()
   const isMobile = useIsMobile(680)
@@ -311,6 +312,8 @@ export function StandbyComposer({
         commands: plusMenuCommands,
         commandsDisabled: inFlight,
         onRunCommand: runCommandDirect,
+        onManageTemplates: () =>
+          openTarget({ kind: 'profiles', tab: 'templates' }, isSplit ? { split: true } : undefined),
         ...(onApplyStarter !== undefined && (profileStarters !== undefined || globalTemplates.length > 0)
           ? {
               starters: profileStarters,

@@ -114,6 +114,9 @@ export const composerMessages = {
     en: 'Type / to search all templates and commands',
     'zh-CN': '输入 / 搜索全部模板与命令',
   },
+  'composer.plusMenu.manageTemplatesShort': { en: 'Manage', 'zh-CN': '管理' },
+  'composer.plusMenu.manageTemplatesTitle': { en: 'Manage prompt templates', 'zh-CN': '管理通用模板' },
+  'composer.plusMenu.manageTemplatesItem': { en: 'Manage prompt templates', 'zh-CN': '管理提示模板' },
   'composer.starter.slotsCount': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
 
   // ---- Interactive template slot composer ----

@@ -1,0 +1,275 @@
+/**
+ * Integration tests for server-side PI-style `/skill:<id>` inline expansion in `ConversationSubmit.submitInput`
+ * across real `KernelRuntime`, `ScopedSkillService`, `ProfileService`, `SkillService`, `pi-durable`, and `faux`.
+ */
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { after, before, describe, it, type TestContext } from 'node:test'
+import { createModels, createProvider } from '@earendil-works/pi-ai/models'
+import { createFauxCore, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { HelmxError, deriveConversationTitle } from '@helmx/protocol'
+import { KernelRuntime } from '../src/runtime/index.js'
+import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
+
+let savedModel: string | undefined
+before(() => {
+  savedModel = process.env['HELMX_MODEL']
+  delete process.env['HELMX_MODEL']
+})
+after(() => {
+  if (savedModel === undefined) delete process.env['HELMX_MODEL']
+  else process.env['HELMX_MODEL'] = savedModel
+})
+
+function buildFauxCatalog() {
+  const core = createFauxCore({
+    provider: 'faux',
+    models: [
+      { id: 'base', name: 'Base Model' },
+      { id: 'alt', name: 'Alt Model' },
+    ],
+  })
+  const fullMap = {
+    off: null,
+    minimal: 'minimal',
+    low: 'low',
+    medium: 'medium',
+    high: 'high',
+    xhigh: 'xhigh',
+    max: 'max',
+  }
+  const enriched = core.models.map((m) => ({
+    ...m,
+    reasoning: true,
+    thinkingLevelMap: fullMap,
+  }))
+  const provider = createProvider({
+    id: core.provider,
+    auth: { apiKey: { name: 'Faux', resolve: async () => ({ auth: {} }) } },
+    models: enriched,
+    api: {
+      stream: core.stream as never,
+      streamSimple: core.streamSimple as never,
+      fetchDeferred: core.fetchDeferred as never,
+      cancelDeferred: core.cancelDeferred as never,
+    },
+  })
+  const models = createModels()
+  models.setProvider(provider)
+  return { models, core }
+}
+
+function writeSkill(dataDir: string, id: string, skillMd: string, refs: Record<string, string> = {}): void {
+  const dir = join(dataDir, 'skills', id)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), skillMd, 'utf8')
+  for (const [rel, body] of Object.entries(refs)) {
+    const target = join(dir, rel)
+    mkdirSync(join(target, '..'), { recursive: true })
+    writeFileSync(target, body, 'utf8')
+  }
+}
+
+function extractUserPromptTexts(captured: Array<{ messages: Array<{ role: string; content: unknown }> }>): string[] {
+  return captured.map((req) => {
+    const users = req.messages.filter((m) => m.role === 'user')
+    const last = users[users.length - 1]
+    if (!last) return ''
+    if (typeof last.content === 'string') return last.content
+    if (Array.isArray(last.content)) {
+      return last.content
+        .filter((part): part is { type: 'text'; text: string } => part?.type === 'text' && typeof part.text === 'string')
+        .map((part) => part.text)
+        .join('\n')
+    }
+    return ''
+  })
+}
+
+async function openFixture(t: TestContext) {
+  const dataDir = await makeTempDir('helmx-inline-skill-')
+  const { models, core } = buildFauxCatalog()
+  const kernel = await KernelRuntime.open({
+    dataDir,
+    cwd: dataDir,
+    model: 'faux/base',
+    models: models as never,
+  })
+  t.after(async () => {
+    await kernel.close()
+    await cleanupDir(dataDir)
+  }, { timeout: 60_000 })
+  await kernel.models.setDefaultModel('faux/base', 'low')
+  return { kernel, core, dataDir }
+}
+
+describe('server-side /skill:<id> inline expansion in submitInput', { timeout: 60_000 }, () => {
+  it('expands <skill> + <skill_files> + remainder into turn 1 model prompt while keeping helmx.input text and auto-title clean', { timeout: 60_000 }, async (t) => {
+    const { kernel, core, dataDir } = await openFixture(t)
+    writeSkill(
+      dataDir,
+      'my-skill',
+      '---\nname: My Skill\ndescription: Custom workflow skill\n---\n\n# Steps\n\nFollow these steps carefully.\n',
+      { 'references/guide.md': '# Detailed Guide\n' },
+    )
+
+    const observedPrompts: string[] = []
+    core.setResponses([
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('skill applied')
+      },
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('bare skill applied')
+      },
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('rewound skill applied')
+      },
+    ])
+
+    const conv = await kernel.conversations.createConversation({})
+    await kernel.conversations.submitInput(conv.id, '/skill:my-skill please check src/app.ts')
+    await kernel.conversations.waitForIdle(conv.id)
+
+    assert.equal(observedPrompts.length, 1)
+    assert.ok(observedPrompts[0]!.startsWith('<skill id="my-skill">\n'))
+    assert.ok(observedPrompts[0]!.includes('Follow these steps carefully.'))
+    assert.ok(observedPrompts[0]!.includes('<skill_files>\nreferences/guide.md\n</skill_files>'))
+    assert.ok(observedPrompts[0]!.endsWith('\n</skill>\n\nplease check src/app.ts'))
+
+    const detail = await kernel.conversations.getConversationDetail(conv.id)
+    assert.equal(detail.title, deriveConversationTitle('/skill:my-skill please check src/app.ts'))
+    assert.ok(detail.title.startsWith('/skill:my-skill '))
+    assert.ok(!detail.title.includes('<skill'))
+    const inputEntries = detail.entries.filter((entry) => entry.kind === 'helmx.input')
+    assert.equal(inputEntries.length, 1)
+    assert.equal((inputEntries[0]!.data as { text: string }).text, '/skill:my-skill please check src/app.ts')
+
+    // Bare /skill:my-skill (empty remainder) injects fallback instruction cleanly
+    await kernel.conversations.submitInput(conv.id, '/skill:my-skill')
+    await kernel.conversations.waitForIdle(conv.id)
+    assert.equal(observedPrompts.length, 2)
+    assert.ok(observedPrompts[1]!.endsWith('\n</skill>\n\nFollow the instructions in the <skill> block above.'))
+
+    // Rewind path (replaceFromEntryId) also expands /skill:<id> on model prompt while storing clean input
+    const firstInputEntryId = Number(inputEntries[0]!.id)
+    await kernel.conversations.submitInput(conv.id, '/skill:my-skill edited follow-up', {
+      replaceFromEntryId: firstInputEntryId,
+    })
+    await kernel.conversations.waitForIdle(conv.id)
+    assert.equal(observedPrompts.length, 3)
+    assert.ok(observedPrompts[2]!.includes('<skill id="my-skill">'))
+    assert.ok(observedPrompts[2]!.endsWith('\n</skill>\n\nedited follow-up'))
+  })
+
+  it('rejects disallowed (403), nonexistent (404), and invalid syntax (400) invocations without silent fallback', { timeout: 60_000 }, async (t) => {
+    const { kernel, dataDir } = await openFixture(t)
+    writeSkill(dataDir, 'blocked-skill', '---\nname: Blocked\ndescription: Disallowed\n---\n\nBody.\n')
+    await kernel.profiles.save({
+      id: 'restricted',
+      name: 'Restricted',
+      model: 'faux/base',
+      skills: [],
+    })
+
+    const restrictedConv = await kernel.conversations.createConversation({ profileId: 'restricted' })
+    await assert.rejects(
+      () => kernel.conversations.submitInput(restrictedConv.id, '/skill:blocked-skill go'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'skill_not_available' && err.status === 403,
+    )
+
+    // Disabled plugin skill also rejects with 403 skill_not_available
+    writeSkill(
+      dataDir,
+      'plugin-owned-skill',
+      '---\nname: Plugin Owned\ndescription: Managed\nmanagedByPlugin: builtin:missing-or-disabled\n---\n\nBody.\n',
+    )
+    const defaultConv = await kernel.conversations.createConversation({})
+    await assert.rejects(
+      () => kernel.conversations.submitInput(defaultConv.id, '/skill:plugin-owned-skill run'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'skill_not_available' && err.status === 403,
+    )
+
+    // Nonexistent skill rejects with 404 not_found
+    await assert.rejects(
+      () => kernel.conversations.submitInput(defaultConv.id, '/skill:does-not-exist hello'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+
+    // Invalid syntax rejects with 400 validation_error
+    await assert.rejects(
+      () => kernel.conversations.submitInput(defaultConv.id, '/skill:'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      () => kernel.conversations.submitInput(defaultConv.id, '/skill:../bad test'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+  })
+
+  it('ignores /skill: prefix on origin=agent deliveries and combines with model + modelScope overrides', { timeout: 60_000 }, async (t) => {
+    const { kernel, core, dataDir } = await openFixture(t)
+    writeSkill(dataDir, 'my-skill', '---\nname: My Skill\ndescription: Skill\n---\n\n# Body\n')
+
+    const observedModels: string[] = []
+    await kernel.plugins.register({
+      id: 'test:skill-model-observer',
+      definePlugin(ctx) {
+        ctx.hook.onBeforeTurn((payload) => {
+          observedModels.push(payload.conversation.model)
+          return { action: 'continue' }
+        })
+      },
+    })
+
+    const observedPrompts: string[] = []
+    core.setResponses([
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('agent ok')
+      },
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('nextTurn ok')
+      },
+      (ctx) => {
+        observedPrompts.push(...extractUserPromptTexts([{ messages: ctx.messages as never }]))
+        return fauxAssistantMessage('session ok')
+      },
+    ])
+
+    // origin: 'agent' starting with /skill:../bad or /skill:nonexistent is NOT parsed/rejected as a skill invocation
+    const helmxConv = await kernel.conversations.createConversation({ ownedBy: 'helmx' })
+    await kernel.conversations.submitInputGuarded(
+      helmxConv.id,
+      '/skill:../not-a-skill agent report text',
+      { origin: 'agent' },
+      {},
+    )
+    await kernel.conversations.waitForIdle(helmxConv.id)
+    assert.equal(observedPrompts[0], '/skill:../not-a-skill agent report text')
+
+    // Combining /skill:my-skill with model + modelScope: 'nextTurn' and 'session'
+    const humanConv = await kernel.conversations.createConversation({ model: 'faux/base' })
+    await kernel.conversations.submitInput(humanConv.id, '/skill:my-skill check diff', {
+      model: 'faux/alt',
+      modelScope: 'nextTurn',
+    })
+    await kernel.conversations.waitForIdle(humanConv.id)
+    assert.equal(observedModels[1], 'faux/alt')
+    assert.ok(observedPrompts[1]!.includes('<skill id="my-skill">'))
+    assert.equal(kernel.conversations.getConversation(humanConv.id).model, 'faux/base')
+
+    await kernel.conversations.submitInput(humanConv.id, '/skill:my-skill persist model', {
+      model: 'faux/alt',
+      modelScope: 'session',
+    })
+    await kernel.conversations.waitForIdle(humanConv.id)
+    await waitFor(() => kernel.conversations.getConversation(humanConv.id).model === 'faux/alt')
+    assert.equal(observedModels[2], 'faux/alt')
+    assert.ok(observedPrompts[2]!.includes('<skill id="my-skill">'))
+  })
+})

@@ -37,6 +37,7 @@ import {
   lastEditableHumanInput,
   shouldClampSettledHumanText,
   type AssistantTurn,
+  type EditRequestTarget,
   type HumanInputItem,
 } from '../src/conversation/timeline-model.js'
 
@@ -1129,6 +1130,149 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
       if (origClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+    }
+  })
+
+  it('TimelineHumanMessage renders .msg-human-skill-chip for /skill:<id>, strips prefix from Markdown, supports bare invocation & lossless Copy/Edit', { timeout: 60_000 }, async () => {
+    const conv = makeConversation({ id: 77 })
+    const openedTargets: Array<{ target: unknown; opts: unknown }> = []
+    const editRequests: EditRequestTarget[] = []
+    const origClipboard = navigator.clipboard
+    const copiedTexts: string[] = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text)
+        },
+      },
+    })
+
+    try {
+      const store = makeMountedStore({
+        locale: 'zh-CN',
+        conversations: [conv],
+        skills: [
+          {
+            id: 'git-commit',
+            name: 'Git Commit',
+            description: 'Generate commit message',
+            references: [],
+            source: 'data',
+          },
+        ],
+      })
+      store.actions.openTarget = ((target: unknown, opts: unknown) => {
+        openedTargets.push({ target, opts })
+      }) as typeof store.actions.openTarget
+
+      const mounted = await mountDomRoot(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(
+            'div',
+            { 'data-helmx-panel': 'split' },
+            e(TimelineHumanMessage, {
+              item: {
+                kind: 'human',
+                key: 'h-skill-with-body',
+                entryId: '101',
+                text: '/skill:git-commit 请帮我检查 staged diff',
+                origin: 'human',
+                fallback: false,
+              },
+              conversation: conv,
+              onRequestEdit: (target) => editRequests.push(target),
+              onForkFromHere: async () => {},
+              onWithdrawQueuedEdit: async () => {},
+            }),
+            e(TimelineHumanMessage, {
+              item: {
+                kind: 'human',
+                key: 'h-skill-bare',
+                entryId: '102',
+                text: '/skill:git-commit',
+                origin: 'human',
+                fallback: false,
+              },
+              conversation: conv,
+              onRequestEdit: (target) => editRequests.push(target),
+              onForkFromHere: async () => {},
+              onWithdrawQueuedEdit: async () => {},
+            }),
+            e(TimelineHumanMessage, {
+              item: {
+                kind: 'human',
+                key: 'h-agent-raw',
+                entryId: '103',
+                text: '/skill:git-commit automated report',
+                origin: 'agent',
+                fallback: false,
+              },
+              conversation: conv,
+              onRequestEdit: () => {},
+              onForkFromHere: async () => {},
+              onWithdrawQueuedEdit: async () => {},
+            }),
+          ),
+        ),
+      )
+      mountedRoots.push(mounted)
+      await flushMicrotasks()
+      const { host } = mounted
+
+      const rows = host.querySelectorAll('.msg-human-row')
+      assert.equal(rows.length, 3)
+
+      // 1. Human /skill:git-commit + remainder
+      const row1 = rows[0]!
+      const chip1 = row1.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')
+      assert.ok(chip1 !== null, 'renders .msg-human-skill-chip')
+      assert.equal(chip1.textContent?.trim(), 'Git Commit (git-commit)')
+      assert.equal(chip1.title, '查看技能：/skill:git-commit')
+      const body1 = row1.querySelector('.msg-ai-body')
+      assert.ok(body1 !== null, 'renders remainder Markdown body')
+      assert.equal(body1.textContent?.trim(), '请帮我检查 staged diff')
+      assert.ok(!body1.textContent?.includes('/skill:git-commit'), 'strips /skill:git-commit from Markdown body')
+
+      await act(async () => {
+        chip1.click()
+      })
+      assert.deepEqual(openedTargets[0], {
+        target: { kind: 'skills', skillId: 'git-commit' },
+        opts: { split: true },
+      })
+
+      // Copy & Edit remain 100% lossless
+      const copyBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]')
+      assert.ok(copyBtn !== null, 'copy button present')
+      await act(async () => {
+        copyBtn.click()
+      })
+      assert.equal(copiedTexts[0], '/skill:git-commit 请帮我检查 staged diff')
+
+      const editBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]')
+      assert.ok(editBtn !== null, 'edit button present')
+      await act(async () => {
+        editBtn.click()
+      })
+      assert.deepEqual(editRequests[0], {
+        text: '/skill:git-commit 请帮我检查 staged diff',
+        entryId: 101,
+      })
+
+      // 2. Bare /skill:git-commit renders chip only with no empty Markdown body
+      const row2 = rows[1]!
+      assert.ok(row2.querySelector('button.msg-human-skill-chip') !== null)
+      assert.ok(row2.querySelector('.msg-ai-body') === null, 'bare /skill:git-commit renders no Markdown paragraph underneath')
+
+      // 3. origin='agent' never parses /skill: into a chip
+      const row3 = rows[2]!
+      assert.ok(row3.querySelector('button.msg-human-skill-chip') === null)
+      assert.ok(row3.querySelector('.msg-ai-body')?.textContent?.includes('/skill:git-commit automated report'))
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
     }
   })
 })

@@ -477,7 +477,10 @@ export function assembleRuntimeServices(
       profilesSvc,
       artifactsSvc,
       stash: options.stashService,
-      toolDeps: { defaultCwd: init.cwd },
+      toolDeps: {
+        defaultCwd: init.cwd,
+        loadSkillForConversation: toolDeps.loadSkillForConversation,
+      },
       evictConversationBase: (id) => envFabric.evictConversation(id),
       onConversationDeleted: (id) => late.agentSpawn.get().deleteConversationSessions(id),
       managedConversations: ownership.managedConversations,
