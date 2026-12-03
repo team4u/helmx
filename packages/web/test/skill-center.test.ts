@@ -1544,6 +1544,12 @@ function stubSkillActions(overrides: Partial<Pick<ScopeFetchStub, 'catalogRespon
         headers: { 'Content-Type': 'application/json' },
       })
     }
+    if (parsed.pathname === '/api/skills/kits') {
+      return new Response(JSON.stringify({ kits: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
     const readMatch = /^\/api\/skills\/([^/]+)$/.exec(parsed.pathname)
     if (readMatch !== null) {
       const actionInput: Record<string, unknown> = {

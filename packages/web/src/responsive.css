@@ -337,6 +337,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .skill-reader-toolbar { flex-wrap: nowrap; padding: 6px 8px; gap: 6px; }
   .skill-reader-file { flex: 1 1 auto; min-width: 0; }
   .skill-file-select { min-width: 0; max-width: none; }
+  .skill-file-picker-trigger { min-width: 0; max-width: none; }
   .skill-reader-toolbar-meta { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; gap: 6px; }
   .skill-reader-mode .segmented-control-btn { padding: 0 8px; }
   .skill-reader-lines { display: none; }

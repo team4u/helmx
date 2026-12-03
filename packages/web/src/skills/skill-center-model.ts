@@ -13,10 +13,23 @@ import {
   isValidCoreOwnerId,
   type SkillSummary,
 } from '@helmx/protocol/browser'
+import type { BadgeTone } from '@helmx/ui'
 import { assetsApi } from '../lib/api.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isNodeSourceSkill } from './skill-scope-model.js'
+import type { SkillKitAssetStatus, SkillKitStatus, SkillKitStatusSummary } from './skill-kits-api.js'
+import {
+  SKILL_KIT_MANIFEST_PATH,
+  summarizeSkillReferences,
+  type SkillReferenceSummary,
+} from './skill-reader-model.js'
+
+export { SKILL_KIT_MANIFEST_PATH, summarizeSkillReferences }
+export type { SkillKitAssetStatus, SkillKitStatus, SkillKitStatusSummary, SkillReferenceSummary }
+
+/** Default local assistant profile ID for companion kit sync handoff (`#/a/assistant`). */
+export const DEFAULT_KIT_SYNC_PROFILE_ID = 'assistant'
 
 export type SkillCategoryTab = 'all' | 'core' | 'builtin' | 'plugins' | 'agents' | 'node' | 'workspace'
 
@@ -226,6 +239,119 @@ export function resolveSkillOwnerTarget(
     return isValidCoreOwnerId(owner) ? { kind: 'plugins', tab: 'core', coreOwner: owner } : null
   }
   return { kind: 'plugins', pluginId: owner }
+}
+
+/** Index companion kit status summaries by `skillId` for O(1) lookup across cards and drawer. */
+export function indexSkillKitsBySkillId(
+  kits: readonly SkillKitStatusSummary[] | null | undefined,
+): ReadonlyMap<string, SkillKitStatusSummary> {
+  const map = new Map<string, SkillKitStatusSummary>()
+  if (!Array.isArray(kits)) return map
+  for (const kit of kits) {
+    if (kit.skillId !== '') {
+      map.set(kit.skillId, kit)
+    }
+  }
+  return map
+}
+
+/** Whether a companion kit currently requires user-triggered assistant synchronization. */
+export function isSkillKitPendingSync(kitStatus: SkillKitStatusSummary | undefined): boolean {
+  return kitStatus !== undefined && (kitStatus.status === 'uninstalled' || kitStatus.status === 'outdated')
+}
+
+/** Build a compact localized summary of companion kit asset counts (profiles / templates / plugins). */
+export function formatSkillKitAssetSummary(
+  kitStatus: SkillKitStatusSummary,
+  t: WebMessageTranslator,
+): string {
+  const parts: string[] = []
+  if (kitStatus.profiles.length > 0) {
+    parts.push(t('skills.kit.assetProfiles', { count: kitStatus.profiles.length }))
+  }
+  if (kitStatus.templates.length > 0) {
+    parts.push(t('skills.kit.assetTemplates', { count: kitStatus.templates.length }))
+  }
+  if (kitStatus.plugins.length > 0) {
+    parts.push(t('skills.kit.assetPlugins', { count: kitStatus.plugins.length }))
+  }
+  return parts.join(' · ')
+}
+
+export interface SkillKitBadgeDescriptor {
+  label: string
+  tone: BadgeTone
+  icon: 'boxes' | 'alert-triangle'
+  title: string
+  needsSync: boolean
+}
+
+/**
+ * Derive the restrained companion-kit `<Badge>` descriptor for SkillCard and SkillDetailDrawer.
+ * Returns `null` for ordinary skills without `helmx/kit.json` and without kit status metadata.
+ */
+export function getSkillKitBadge(
+  hasKitManifest: boolean,
+  kitStatus: SkillKitStatusSummary | undefined,
+  t: WebMessageTranslator,
+): SkillKitBadgeDescriptor | null {
+  if (kitStatus !== undefined) {
+    if (kitStatus.status === 'invalid_manifest') {
+      return {
+        label: t('skills.kit.badgeInvalid'),
+        tone: 'warn',
+        icon: 'alert-triangle',
+        title: kitStatus.error
+          ? t('skills.kit.invalidManifestDetail', { error: kitStatus.error })
+          : t('skills.kit.badgeInvalidTitle'),
+        needsSync: false,
+      }
+    }
+    const assetSummary = formatSkillKitAssetSummary(kitStatus, t)
+    if (kitStatus.status === 'uninstalled' || kitStatus.status === 'outdated') {
+      const baseTitle =
+        kitStatus.status === 'uninstalled'
+          ? t('skills.kit.statusUninstalledTitle')
+          : t('skills.kit.statusOutdatedTitle')
+      return {
+        label: t('skills.kit.badgePendingSync'),
+        tone: 'accent',
+        icon: 'boxes',
+        title: assetSummary !== '' ? `${baseTitle} (${assetSummary})` : baseTitle,
+        needsSync: true,
+      }
+    }
+    const baseTitle = t('skills.kit.statusUpToDateTitle')
+    return {
+      label: t('skills.kit.badge'),
+      tone: 'neutral',
+      icon: 'boxes',
+      title: assetSummary !== '' ? `${baseTitle} (${assetSummary})` : baseTitle,
+      needsSync: false,
+    }
+  }
+
+  if (hasKitManifest) {
+    return {
+      label: t('skills.kit.badge'),
+      tone: 'neutral',
+      icon: 'boxes',
+      title: t('skills.kit.badgeTitle'),
+      needsSync: false,
+    }
+  }
+
+  return null
+}
+
+/** Build the prefilled standby composer draft prompt for handing companion kit sync to the assistant. */
+export function buildSkillKitSyncDraft(skillId: string, t: WebMessageTranslator): string {
+  return t('skills.kit.syncDraftPrompt', { id: skillId })
+}
+
+/** Resolve the unique Hash navigation target for default local assistant standby (`#/a/assistant`). */
+export function resolveSkillKitSyncTarget(): Extract<ResolvedTarget, { kind: 'agent' }> {
+  return { kind: 'agent', profileId: DEFAULT_KIT_SYNC_PROFILE_ID }
 }
 
 /** Skill HTTP API facade consumed by the skill center and drawer. */

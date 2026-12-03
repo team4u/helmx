@@ -56,6 +56,47 @@ export const skillsMessages = {
   },
   'skills.card.copied': { en: 'Copied', 'zh-CN': '已复制' },
   'skills.card.referenceFiles': { en: '{count} reference files', 'zh-CN': '{count} 个参考文件' },
+  'skills.card.workflowFiles': { en: '{count} workflow scripts', 'zh-CN': '{count} 个工作流脚本' },
+  'skills.card.workflowBadge': { en: '{count} workflows', 'zh-CN': '{count} 工作流' },
+
+  // Companion skill kits badges, diagnostics, and assistant sync handoff.
+  'skills.kit.badge': { en: 'Kit', 'zh-CN': '套件' },
+  'skills.kit.badgeTitle': { en: 'Bundled companion kit (helmx/kit.json)', 'zh-CN': '携带伴生套件（helmx/kit.json）' },
+  'skills.kit.badgePendingSync': { en: 'Kit · Sync pending', 'zh-CN': '套件 · 待同步' },
+  'skills.kit.badgeInvalid': { en: 'Kit · Invalid', 'zh-CN': '套件 · 清单异常' },
+  'skills.kit.badgeInvalidTitle': { en: 'Companion kit manifest is invalid', 'zh-CN': '伴生套件清单校验失败' },
+  'skills.kit.invalidManifestDetail': {
+    en: 'Invalid kit manifest: {error}',
+    'zh-CN': '伴生套件清单异常：{error}',
+  },
+  'skills.kit.statusUninstalledTitle': {
+    en: 'Companion kit has not been synced yet',
+    'zh-CN': '伴生套件尚未同步到本地',
+  },
+  'skills.kit.statusOutdatedTitle': {
+    en: 'Companion kit has updates pending sync',
+    'zh-CN': '伴生套件有待同步更新',
+  },
+  'skills.kit.statusUpToDateTitle': {
+    en: 'Companion kit is up to date',
+    'zh-CN': '伴生套件已同步至最新',
+  },
+  'skills.kit.assetProfiles': { en: '{count} profiles', 'zh-CN': '{count} 个角色' },
+  'skills.kit.assetTemplates': { en: '{count} templates', 'zh-CN': '{count} 个模板' },
+  'skills.kit.assetPlugins': { en: '{count} plugins', 'zh-CN': '{count} 个插件' },
+  'skills.kit.syncWithAssistant': { en: 'Sync with Assistant', 'zh-CN': '交由助手同步' },
+  'skills.kit.syncWithAssistantTitle': {
+    en: 'Open Assistant standby with a prefilled sync draft for {id}',
+    'zh-CN': '跳转本地助手待命页并预填 {id} 的同步草稿',
+  },
+  'skills.kit.syncDraftPrompt': {
+    en: '/skill:{id} Please inspect and sync the companion profiles, templates, and plugins bundled with this skill.',
+    'zh-CN': '/skill:{id} 请检查并同步该技能携带的伴生角色、模板与插件依赖',
+  },
+  'skills.kit.loadFailed': {
+    en: 'Could not check companion kit status (catalog remains usable): {error}',
+    'zh-CN': '伴生套件状态检测失败（不影响技能浏览）：{error}',
+  },
 
   // SkillCenter copy ('Refresh' button label reuses common.refresh).
   'skills.center.title': { en: 'Skills Center', 'zh-CN': '技能中心' },
@@ -108,9 +149,55 @@ export const skillsMessages = {
     'zh-CN': '会话 #{id} 不存在。',
   },
 
-  // Compact file reader model copy (frontmatter metadata card).
+  // Compact file reader model copy (frontmatter metadata card & grouped file picker).
   'skills.reader.metadataHeading': { en: 'Skill metadata', 'zh-CN': '技能元数据' },
   'skills.reader.mainFile': { en: 'Main file', 'zh-CN': '主规程' },
+  'skills.reader.filesHeader': { en: 'Skill files', 'zh-CN': '技能文件' },
+  'skills.reader.searchFilesPlaceholder': { en: 'Filter by path or filename…', 'zh-CN': '按路径或文件名检索…' },
+  'skills.reader.searchFilesLabel': { en: 'Search skill files', 'zh-CN': '搜索技能文件' },
+  'skills.reader.noMatchingFiles': { en: 'No matching files', 'zh-CN': '未找到匹配的文件' },
+
+  // Companion kit API validation errors
+  'skills.kitsApi.invalid': {
+    en: 'core:skills.kits_status invalid output: {detail}',
+    'zh-CN': 'core:skills.kits_status 输出不合法：{detail}',
+  },
+  'skills.kitsApi.kitsArrayRequired': {
+    en: 'kits must be an array',
+    'zh-CN': 'kits 必须是数组',
+  },
+  'skills.kitsApi.entryNotObject': {
+    en: 'kits[{index}] is not an object',
+    'zh-CN': 'kits[{index}] 不是对象',
+  },
+  'skills.kitsApi.skillIdRequired': {
+    en: 'kits[{index}].skillId must be a non-empty string',
+    'zh-CN': 'kits[{index}].skillId 必须是非空字符串',
+  },
+  'skills.kitsApi.statusInvalid': {
+    en: 'kits[{index}].status must be uninstalled|outdated|up_to_date|invalid_manifest',
+    'zh-CN': 'kits[{index}].status 必须是 uninstalled|outdated|up_to_date|invalid_manifest',
+  },
+  'skills.kitsApi.sourceInvalid': {
+    en: 'kits[{index}].source must be data|agents|node',
+    'zh-CN': 'kits[{index}].source 必须是 data|agents|node',
+  },
+  'skills.kitsApi.versionInvalid': {
+    en: 'kits[{index}].version must be a string',
+    'zh-CN': 'kits[{index}].version 必须是字符串',
+  },
+  'skills.kitsApi.errorInvalid': {
+    en: 'kits[{index}].error must be a string',
+    'zh-CN': 'kits[{index}].error 必须是字符串',
+  },
+  'skills.kitsApi.assetsArrayRequired': {
+    en: 'kits[{index}].{field} must be an array',
+    'zh-CN': 'kits[{index}].{field} 必须是数组',
+  },
+  'skills.kitsApi.assetEntryInvalid': {
+    en: 'kits[{index}].{field}[{assetIndex}] must carry non-empty string id and status',
+    'zh-CN': 'kits[{index}].{field}[{assetIndex}] 必须包含非空字符串 id 与 status',
+  },
 
   // Scoped node-skill API validation errors
   'skills.scopeApi.catalogInvalid': {
