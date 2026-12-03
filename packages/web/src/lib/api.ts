@@ -1,4 +1,10 @@
 import { readStorageItem, setOrRemoveStorageItem } from './storage.js'
+import type {
+  OmniboxSearchResponse,
+  OmniboxSuggestResponse,
+  OmniboxSurfaceContext,
+  OmniboxSurfaceKind,
+} from '../omnibox/surface-protocol.js'
 
 import type {
   ActionManifest,
@@ -30,7 +36,6 @@ import type {
   NodeInfo,
   NodeIssuedToken,
   NodeUpgradeCheckResult,
-  OmniboxSearchResponse,
   PluginConfigCatalogEntry,
   PluginConfigFieldSchema,
   PluginConfigFieldSource,
@@ -807,7 +812,68 @@ export interface OmniboxSearchOptions {
   limit?: number
   locale?: HelmxLocale
   conversationId?: number
+  surface?: OmniboxSurfaceKind | OmniboxSurfaceContext
+  pluginId?: string
+  screenId?: string
+  profileId?: string
+  entityId?: string
+  surfaceParams?: Record<string, string> | string
+  contextOnly?: boolean
   signal?: AbortSignal
+}
+
+export interface OmniboxSuggestOptions {
+  limit?: number
+  locale?: HelmxLocale
+  conversationId?: number
+  signal?: AbortSignal
+}
+
+function appendOmniboxSurfaceQueryParams(
+  params: string[],
+  surface: OmniboxSurfaceKind | OmniboxSurfaceContext | undefined,
+  overrides?: {
+    pluginId?: string
+    screenId?: string
+    profileId?: string
+    entityId?: string
+    surfaceParams?: Record<string, string> | string
+  },
+): void {
+  const surfaceObj = typeof surface === 'object' ? surface : undefined
+  const surfaceKind = typeof surface === 'string' ? surface : surfaceObj?.kind
+  const pluginId = overrides?.pluginId ?? surfaceObj?.pluginId
+  const screenId = overrides?.screenId ?? surfaceObj?.screenId
+  const profileId = overrides?.profileId ?? surfaceObj?.profileId
+  const entityId = overrides?.entityId ?? surfaceObj?.entityId
+  const rawSurfaceParams = overrides?.surfaceParams ?? surfaceObj?.params
+
+  if (surfaceKind !== undefined) {
+    params.push(`surface=${encodeURIComponent(surfaceKind)}`)
+  }
+  if (pluginId !== undefined && pluginId !== '') {
+    params.push(`pluginId=${encodeURIComponent(pluginId)}`)
+  }
+  if (screenId !== undefined && screenId !== '') {
+    params.push(`screenId=${encodeURIComponent(screenId)}`)
+  }
+  if (profileId !== undefined && profileId !== '') {
+    params.push(`profileId=${encodeURIComponent(profileId)}`)
+  }
+  if (entityId !== undefined && entityId !== '') {
+    params.push(`entityId=${encodeURIComponent(entityId)}`)
+  }
+  if (rawSurfaceParams !== undefined) {
+    const serialized =
+      typeof rawSurfaceParams === 'string'
+        ? rawSurfaceParams.trim()
+        : Object.keys(rawSurfaceParams).length > 0
+          ? JSON.stringify(rawSurfaceParams)
+          : ''
+    if (serialized !== '') {
+      params.push(`surfaceParams=${encodeURIComponent(serialized)}`)
+    }
+  }
 }
 
 export const omniboxApi = {
@@ -819,12 +885,44 @@ export const omniboxApi = {
     if (opts?.locale !== undefined) {
       params.push(`locale=${encodeURIComponent(opts.locale)}`)
     }
-    if (opts?.conversationId !== undefined) {
-      params.push(`conversationId=${encodeURIComponent(String(opts.conversationId))}`)
+    const conversationId =
+      opts?.conversationId ?? (typeof opts?.surface === 'object' ? opts.surface.conversationId : undefined)
+    if (conversationId !== undefined) {
+      params.push(`conversationId=${encodeURIComponent(String(conversationId))}`)
+    }
+    appendOmniboxSurfaceQueryParams(params, opts?.surface, {
+      ...(opts?.pluginId !== undefined ? { pluginId: opts.pluginId } : {}),
+      ...(opts?.screenId !== undefined ? { screenId: opts.screenId } : {}),
+      ...(opts?.profileId !== undefined ? { profileId: opts.profileId } : {}),
+      ...(opts?.entityId !== undefined ? { entityId: opts.entityId } : {}),
+      ...(opts?.surfaceParams !== undefined ? { surfaceParams: opts.surfaceParams } : {}),
+    })
+    if (opts?.contextOnly === true) {
+      params.push('contextOnly=true')
     }
     return apiRequest<OmniboxSearchResponse>(
       'GET',
       `/api/omnibox/search?${params.join('&')}`,
+      undefined,
+      opts?.signal,
+    )
+  },
+  suggest: (surface: OmniboxSurfaceContext, opts?: OmniboxSuggestOptions) => {
+    const params: string[] = []
+    appendOmniboxSurfaceQueryParams(params, surface)
+    if (opts?.limit !== undefined) {
+      params.push(`limit=${encodeURIComponent(String(opts.limit))}`)
+    }
+    if (opts?.locale !== undefined) {
+      params.push(`locale=${encodeURIComponent(opts.locale)}`)
+    }
+    const conversationId = opts?.conversationId ?? surface.conversationId
+    if (conversationId !== undefined) {
+      params.push(`conversationId=${encodeURIComponent(String(conversationId))}`)
+    }
+    return apiRequest<OmniboxSuggestResponse>(
+      'GET',
+      `/api/omnibox/suggest?${params.join('&')}`,
       undefined,
       opts?.signal,
     )

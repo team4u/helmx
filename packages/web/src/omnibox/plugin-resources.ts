@@ -1,17 +1,18 @@
 /**
- * Maps asynchronous `/api/omnibox/search` `pluginItems` (`OmniboxPluginHit[]`)
- * into unified `OmniboxItem` rows with strict target validation.
+ * Maps asynchronous `/api/omnibox/search` `pluginItems` and `/api/omnibox/suggest`
+ * `items` (`OmniboxPluginHit[]`) into unified `OmniboxItem` rows with strict target
+ * validation and preserved `contextMatch` affinity metadata.
  */
 import {
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
-  type OmniboxPluginHit,
   type PluginSummary,
 } from '@helmx/protocol/browser'
-import { resolveTargetString } from '../../lib/types.js'
-import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind } from '../types.js'
-import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './helpers.js'
+import { resolveTargetString } from '../lib/types.js'
+import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './item-helpers.js'
+import type { OmniboxPluginHit } from './surface-protocol.js'
+import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind } from './types.js'
 
 export function buildAsyncPluginResourceItems(
   hits: ReadonlyArray<OmniboxPluginHit>,
@@ -58,6 +59,10 @@ export function buildAsyncPluginResourceItems(
       ...(badgeLabel !== undefined ? { statusBadge: { label: badgeLabel, tone: 'neutral' as const } } : {}),
       isAsync: true,
       ...(typeof hit.score === 'number' && Number.isFinite(hit.score) ? { providerScore: hit.score } : {}),
+      ...(hit.contextMatch !== undefined ? { contextMatch: hit.contextMatch } : {}),
+      affinity: {
+        pluginId: hit.pluginId,
+      },
       searchTerms: {
         primary: dedupeStrings([title, ...extractLocalizedStrings(hit.title)]),
         breadcrumb: dedupeStrings([

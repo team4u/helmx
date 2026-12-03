@@ -1,12 +1,13 @@
 /**
- * DOM & integration tests for OmniboxModal and useSearchFocusAnchor:
+ * DOM & integration tests for context-aware OmniboxModal and useSearchFocusAnchor:
  * - Scope tabs (`All`, `Pages & Settings`, `Commands`, `Conversations`) + `Tab`/`Shift+Tab` cycling + `View all N · Tab`
  * - Primary `Enter`, split `Mod+Enter`, secondary `Alt+Enter` & inline secondary action button
- * - Single debounced `/api/omnibox/search` call: AbortController, generation race guard,
- *   Sync-Upper / Async-Lower selection pinning, safe `<mark>` highlights, honest degraded callouts
- * - IME composition guard, pointer-hover guard, layered `Esc` (IME -> preview -> query -> scope -> close)
- * - Plugin `client + actionId` preview & declarative `target` navigation
- * - `useSearchFocusAnchor` landing highlight (immediate + async MutationObserver) never serialized to URL hash
+ * - Context Pill UI (`In <Label> ×`), toggle via scope bar or inline section button, Backspace/Esc layering, `>`/`#` suspension
+ * - First-Paint Anchor anti-race when async `surface-context` hits insert above painted sync rows
+ * - 0ms SWR empty-state `/api/omnibox/suggest` caching + stale-while-revalidate refresh + honest failure notices
+ * - Surface-specific scenarios: plugin screen, models center, and conversation surface
+ * - Single debounced `/api/omnibox/search` call with surface & `contextOnly` query params, AbortController, safe `<mark>` highlights
+ * - `useSearchFocusAnchor` landing highlight never serialized to URL hash
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -15,11 +16,11 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type {
   ConversationSummary,
-  OmniboxSearchResponse,
   PluginConfigCatalogEntry,
   PluginSummary,
   PluginUiContribution,
 } from '@helmx/protocol/browser'
+import type { OmniboxSearchResponse, OmniboxSuggestResponse } from '../src/omnibox/surface-protocol.js'
 import { ensureHappyDom, resetHappyDom, typeIntoControl } from './helpers/dom-harness.js'
 import { makeTestStore } from './helpers/store.js'
 
@@ -28,6 +29,7 @@ ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { readHostStyles } = await import('./helpers/host-styles.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
+const { clearOmniboxSuggestCache } = await import('../src/omnibox/use-omnibox-search.js')
 const { useSearchFocusAnchor, SEARCH_FOCUS_HIGHLIGHT_CLASS } = await import('../src/lib/use-search-focus-anchor.js')
 const { formatLocationHash } = await import('../src/lib/url-hash-model.js')
 const { OMNIBOX_FRECENCY_STORAGE_KEY } = await import('../src/omnibox/frecency.js')
@@ -90,6 +92,7 @@ describe('omnibox-modal', () => {
 
   beforeEach(() => {
     resetHappyDom()
+    clearOmniboxSuggestCache()
     window.localStorage.removeItem(OMNIBOX_FRECENCY_STORAGE_KEY)
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -98,6 +101,7 @@ describe('omnibox-modal', () => {
 
   afterEach(async () => {
     globalThis.fetch = originalFetch
+    clearOmniboxSuggestCache()
     await act(async () => {
       root.unmount()
     })
@@ -135,7 +139,7 @@ describe('omnibox-modal', () => {
     await settle()
 
     const input = getInput()
-    // Empty state hides the 8 skills
+    // Empty state on conversation surface hides the 8 skills
     assert.equal(getRows().some((row) => row.textContent?.includes('Skill Alpha 0')), false)
 
     // Type query -> All scope caps pages at 5 and shows "View all N · Tab" button
@@ -221,7 +225,6 @@ describe('omnibox-modal', () => {
 
     const coderRow = getRows().find((r) => r.dataset.omniboxId === 'profile:coder')
     assert.ok(coderRow !== undefined)
-    // Top hit or first row is profile:coder
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }))
     })
@@ -266,7 +269,7 @@ describe('omnibox-modal', () => {
     assert.deepEqual(opened[2]?.opts, { split: true })
   })
 
-  test('async /api/omnibox/search: Sync-Upper selection pinning, AbortController cancellation, safe <mark> highlights, and honest degraded notices', { timeout: 60_000 }, async () => {
+  test('async /api/omnibox/search: Sync-Upper selection pinning, surface params serialization, AbortController, safe <mark> highlights, and honest degraded notices', { timeout: 60_000 }, async () => {
     const requests: Array<{ url: string; signal: AbortSignal | undefined; resolve: (res: Response) => void }> = []
     globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
       const urlStr = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url
@@ -277,7 +280,11 @@ describe('omnibox-modal', () => {
 
     const store = makeTestStore({
       activeModal: { kind: 'command-palette' },
-      conversations: [makeConversation(11, { title: 'Deploy notes' })],
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConversation(1, { title: 'Active thread', profileId: 'coder' }),
+        makeConversation(11, { title: 'Deploy notes', profileId: 'coder' }),
+      ],
       skills: [
         { id: 'deploy-one', name: 'Deploy One', description: 'First deploy skill', source: 'data', references: [] },
         { id: 'deploy-two', name: 'Deploy Two', description: 'Second deploy skill', source: 'data', references: [] },
@@ -292,6 +299,8 @@ describe('omnibox-modal', () => {
       )
     })
     await settle()
+    // Conversation surface must NOT fire `/api/omnibox/suggest`
+    assert.equal(requests.length, 0)
 
     const input = getInput()
     await act(async () => {
@@ -300,6 +309,9 @@ describe('omnibox-modal', () => {
     await settle(40)
     assert.equal(requests.length, 1)
     assert.ok(requests[0]!.url.includes('/api/omnibox/search'))
+    assert.ok(requests[0]!.url.includes('surface=conversation'))
+    assert.ok(requests[0]!.url.includes('conversationId=1'))
+    assert.ok(requests[0]!.url.includes('profileId=coder'))
 
     // Typing continuation aborts first in-flight request
     await act(async () => {
@@ -307,17 +319,18 @@ describe('omnibox-modal', () => {
     })
     assert.equal(requests[0]!.signal?.aborted, true, 'superseding query must abort prior request')
 
-    // User picks the 2nd sync row (`skill:deploy-two`) BEFORE async results arrive
+    // On conversation surface, `conversations` precedes `pages`: rows are [conv:11, skill:deploy-one, skill:deploy-two]
+    // User navigates down to `skill:deploy-one` BEFORE async results arrive
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     })
     const activeBefore = document.querySelector<HTMLElement>('.palette-listbox [aria-selected="true"]')
-    assert.equal(activeBefore?.dataset.omniboxId, 'skill:deploy-two')
+    assert.equal(activeBefore?.dataset.omniboxId, 'skill:deploy-one')
 
     await settle(40)
     assert.equal(requests.length, 2)
 
-    // Async lower-zone payload arrives with plugin hit, FTS message with HTML & highlights, AND degraded warnings
+    // Async payload arrives with plugin hit, FTS message with HTML & highlights, AND degraded warnings
     const payload: OmniboxSearchResponse = {
       query: 'deploy',
       messages: [
@@ -354,7 +367,7 @@ describe('omnibox-modal', () => {
 
     // Pinned selection NEVER jumps when async lower-zone results arrive!
     const activeAfter = document.querySelector<HTMLElement>('.palette-listbox [aria-selected="true"]')
-    assert.equal(activeAfter?.dataset.omniboxId, 'skill:deploy-two')
+    assert.equal(activeAfter?.dataset.omniboxId, 'skill:deploy-one')
 
     // Async divider separates upper sync rows from lower async rows
     assert.ok(document.querySelector('.omnibox-zone-divider') !== null)
@@ -376,7 +389,7 @@ describe('omnibox-modal', () => {
     })
     assert.equal(window.localStorage.getItem(OMNIBOX_FRECENCY_STORAGE_KEY), null)
 
-    // Strict `#999` pin skips remote `/api/omnibox/search` and shows "No matching results" (not empty hint)
+    // Strict `#999` pin skips remote `/api/omnibox/search` and shows "No matching results"
     const prevRequestCount = requests.length
     await act(async () => {
       typeIntoControl(input, '#999')
@@ -386,6 +399,314 @@ describe('omnibox-modal', () => {
     const emptyStatus = document.querySelector('.palette-empty')
     assert.ok(emptyStatus !== null)
     assert.ok(emptyStatus.textContent?.includes('No matching results'))
+  })
+
+  test('plugin screen: 0ms SWR empty-state suggest, First-Paint Anchor anti-race, Context Pill UI, and Backspace / Esc layering', { timeout: 60_000 }, async () => {
+    const fetchLog: string[] = []
+    let pendingSearchResolve: ((res: Response) => void) | undefined
+    let pendingSuggestResolve: ((res: Response) => void) | undefined
+    let deferNextSuggest = false
+    let suggestCount = 0
+    let fakeNow = 10_000
+
+    globalThis.fetch = ((url: string | URL | Request) => {
+      const urlStr = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url
+      fetchLog.push(urlStr)
+      if (urlStr.includes('/api/omnibox/suggest')) {
+        suggestCount += 1
+        const seq = suggestCount
+        const makeRes = () => {
+          const payload: OmniboxSuggestResponse = {
+            surface: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { folder: 'work' } },
+            items: [
+              {
+                id: `ext:notes/recent-${seq}`,
+                pluginId: 'ext:notes',
+                itemId: `recent-${seq}`,
+                kind: 'resource',
+                title: { en: `Recent Note #${seq}`, 'zh-CN': `最近笔记 #${seq}` },
+                target: `screen:ext:notes/library?note=recent-${seq}`,
+                score: 90,
+                contextMatch: 'primary',
+              },
+            ],
+          }
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (deferNextSuggest) {
+          deferNextSuggest = false
+          return new Promise<Response>((resolve) => {
+            pendingSuggestResolve = () => resolve(makeRes())
+          })
+        }
+        return Promise.resolve(makeRes())
+      }
+      if (urlStr.includes('/api/omnibox/search')) {
+        return new Promise<Response>((resolve) => {
+          pendingSearchResolve = resolve
+        })
+      }
+      return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    }) as typeof fetch
+
+    const plugin = makePlugin('ext:notes', 'Notes')
+    const uiContributions: PluginUiContribution[] = [
+      {
+        pluginId: 'ext:notes',
+        surface: 'screen',
+        spec: {
+          id: 'library',
+          label: { en: 'Notes Library', 'zh-CN': '笔记库' },
+          icon: 'book-open',
+        },
+      },
+    ]
+
+    let closed = false
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { folder: 'work' } },
+      plugins: [plugin],
+      uiContributions,
+      skills: [
+        { id: 'deploy-skill', name: 'Deploy Skill', description: 'Global deploy skill', source: 'data', references: [] },
+      ],
+    })
+
+    // 1) Mount on plugin screen -> 0ms `/api/omnibox/suggest` fires immediately & populates `surface-context`
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => { closed = true }} searchDebounceMs={20} suggestNow={() => fakeNow} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+
+    assert.equal(suggestCount, 1)
+    assert.ok(fetchLog[0]!.includes('/api/omnibox/suggest'))
+    assert.ok(fetchLog[0]!.includes('surface=screen'))
+    assert.ok(fetchLog[0]!.includes('pluginId=ext%3Anotes'))
+    assert.ok(fetchLog[0]!.includes('screenId=library'))
+    assert.ok(fetchLog[0]!.includes('surfaceParams='))
+
+    const surfaceHeader = document.querySelector<HTMLElement>('[data-omnibox-section="surface-context"]')
+    assert.ok(surfaceHeader !== null)
+    assert.ok(surfaceHeader.textContent?.includes('In Notes Library'))
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/recent-1'))
+
+    // 2) Re-open within 30s TTL -> serves cached item immediately with ZERO extra `/api/omnibox/suggest` requests
+    fakeNow += 10_000
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => { closed = true }} searchDebounceMs={20} suggestNow={() => fakeNow} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+    assert.equal(suggestCount, 1, 'fresh SWR cache hit must not refetch')
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/recent-1'))
+
+    // 3) Advance clock past 30s TTL and re-open -> stale-while-revalidate paints `#1` immediately while revalidating `#2`
+    fakeNow += 35_000
+    deferNextSuggest = true
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => { closed = true }} searchDebounceMs={20} suggestNow={() => fakeNow} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle()
+    assert.equal(suggestCount, 2, 'expired SWR entry should trigger background revalidation')
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/recent-1'), 'stale cached item renders immediately while revalidating')
+    assert.ok(pendingSuggestResolve !== undefined)
+
+    await act(async () => {
+      pendingSuggestResolve!(new Response('{}'))
+      await Promise.resolve()
+    })
+    await settle()
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'plugin-hit:ext:notes/recent-2'), 'fresh revalidated item replaces stale entry')
+
+    // 4) First-Paint Anchor anti-race: type "deploy" -> sync row `skill:deploy-skill` paints at 0ms ->
+    //    late async `surface-context` note inserts ABOVE it -> selection stays anchored on `skill:deploy-skill`!
+    const input = getInput()
+    await act(async () => {
+      typeIntoControl(input, 'deploy')
+    })
+    await settle(35)
+    assert.ok(pendingSearchResolve !== undefined)
+    assert.equal(getRows()[0]?.dataset.omniboxId, 'skill:deploy-skill')
+    assert.equal(
+      document.querySelector<HTMLElement>('.palette-listbox [aria-selected="true"]')?.dataset.omniboxId,
+      'skill:deploy-skill',
+    )
+
+    const asyncNotesPayload: OmniboxSearchResponse = {
+      query: 'deploy',
+      messages: [],
+      pluginItems: [
+        {
+          id: 'ext:notes/deploy-doc',
+          pluginId: 'ext:notes',
+          itemId: 'deploy-doc',
+          kind: 'resource',
+          title: 'Deploy Architecture Note',
+          target: 'screen:ext:notes/library?note=deploy-doc',
+          score: 96,
+          contextMatch: 'primary',
+        },
+      ],
+    }
+    await act(async () => {
+      pendingSearchResolve!(
+        new Response(JSON.stringify(asyncNotesPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      await Promise.resolve()
+    })
+    await settle()
+
+    // Async primary note inserted at rows[0] ABOVE `skill:deploy-skill` (rows[1]),
+    // yet First-Paint Anchor keeps active selection pinned on `skill:deploy-skill`!
+    const rowsAfterAsync = getRows()
+    assert.equal(rowsAfterAsync[0]?.dataset.omniboxId, 'plugin-hit:ext:notes/deploy-doc')
+    assert.equal(rowsAfterAsync[1]?.dataset.omniboxId, 'skill:deploy-skill')
+    assert.equal(
+      document.querySelector<HTMLElement>('.palette-listbox [aria-selected="true"]')?.dataset.omniboxId,
+      'skill:deploy-skill',
+      'First-Paint Anchor must prevent late async above-insertion from hijacking blind Enter',
+    )
+
+    // ArrowUp smoothly reaches the newly arrived primary note hit at rows[0]
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    })
+    assert.equal(
+      document.querySelector<HTMLElement>('.palette-listbox [aria-selected="true"]')?.dataset.omniboxId,
+      'plugin-hit:ext:notes/deploy-doc',
+    )
+
+    // 5) Click inline "Filter to Notes Library" section button -> activates Context Pill inside header & passes `contextOnly=true`!
+    const sectionFilterBtn = document.querySelector<HTMLButtonElement>('[data-omnibox-section-filter="true"]')
+    assert.ok(sectionFilterBtn !== null)
+    pendingSearchResolve = undefined
+    await act(async () => {
+      sectionFilterBtn.click()
+    })
+    await settle(35)
+
+    const pill = document.querySelector<HTMLElement>('[data-omnibox-context-pill="active"]')
+    assert.ok(pill !== null, 'Context Pill must render inside header when contextOnly is active')
+    assert.ok(pill.textContent?.includes('In Notes Library'))
+    assert.ok(fetchLog[fetchLog.length - 1]!.includes('contextOnly=true'))
+    // Global skill is filtered out under Context Pill
+    assert.equal(getRows().some((r) => r.dataset.omniboxId === 'skill:deploy-skill'), false)
+
+    // Leading `>` suspends Context Pill cleanly
+    await act(async () => {
+      typeIntoControl(input, '> theme')
+    })
+    assert.equal(
+      document.querySelector<HTMLElement>('[data-omnibox-context-pill="active"]')?.dataset.suspended,
+      'true',
+    )
+    assert.ok(getRows().some((r) => r.dataset.omniboxId === 'builtin:toggle-theme'))
+
+    // Clear query, then Backspace on empty query removes Context Pill cleanly
+    await act(async () => {
+      typeIntoControl(input, '')
+    })
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
+    })
+    assert.ok(document.querySelector('[data-omnibox-context-pill="active"]') === null)
+
+    // Re-enable Context Pill via scope-bar toggle button, switch scope to `pages`, and verify layered Esc:
+    // Esc 1 (clear-context-only) -> Esc 2 (reset-scope) -> Esc 3 (close-modal)
+    const toggleBtn = document.querySelector<HTMLButtonElement>('[data-omnibox-context-toggle="true"]')
+    assert.ok(toggleBtn !== null)
+    await act(async () => {
+      toggleBtn.click()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    assert.ok(document.querySelector('[data-omnibox-context-pill="active"]') !== null)
+
+    // Esc 1 clears Context Pill (keeps scope & modal open)
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.querySelector('[data-omnibox-context-pill="active"]') === null)
+    assert.equal(closed, false)
+
+    // Esc 2 resets scope to All
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(closed, false)
+
+    // Esc 3 closes modal
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(closed, true)
+  })
+
+  test('models center empty state shows gateway context command, defaults, configured providers, and honest suggest failure notice', { timeout: 60_000 }, async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'backend unavailable' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch
+
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'models' },
+      providers: [
+        {
+          id: 'acme-gw',
+          label: 'Acme Gateway',
+          baseUrl: 'https://acme.example.com/v1',
+          protocol: 'openai',
+          models: ['gpt-5'],
+          enabled: true,
+        },
+      ],
+      credentials: [{ id: 'acme-gw', configured: true }],
+    })
+
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => {}} searchDebounceMs={20} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle(20)
+
+    const rowIds = getRows().map((r) => r.dataset.omniboxId)
+    assert.ok(rowIds.includes('builtin:create-model-gateway'), 'models center promotes create-model-gateway')
+    assert.ok(rowIds.includes('builtin:open-models-defaults'), 'models center curates global defaults')
+    assert.ok(rowIds.includes('provider:acme-gw'), 'models center curates configured providers')
+
+    const notice = document.querySelector('.palette-status-notice')
+    assert.ok(notice !== null, 'failed suggest call renders honest degraded notice')
+    assert.ok(notice.textContent?.includes('Contextual suggestions are temporarily unavailable'))
   })
 
   test('IME guard, layered Esc (IME -> preview -> query -> scope -> close), and plugin command preview / target', { timeout: 60_000 }, async () => {
@@ -435,7 +756,6 @@ describe('omnibox-modal', () => {
     await settle()
 
     const input = getInput()
-    // Open client command preview
     const previewRow = getRows().find((r) => r.dataset.omniboxId === 'plugin:demo:tools/inspect')
     assert.ok(previewRow !== undefined)
     await act(async () => {
@@ -444,7 +764,6 @@ describe('omnibox-modal', () => {
     assert.ok(document.querySelector('.palette-preview') !== null)
     assert.equal(closed, false)
 
-    // Switch scope to commands and type a query
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
       typeIntoControl(input, 'inspect')
@@ -459,7 +778,6 @@ describe('omnibox-modal', () => {
     assert.equal(input.value, 'inspect')
     assert.equal(closed, false)
 
-    // End IME composition
     await act(async () => {
       input.dispatchEvent(new Event('compositionend'))
     })
@@ -593,7 +911,6 @@ describe('omnibox-modal', () => {
 
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'plugins', pluginId: 'builtin:memory' })
     assert.equal(store.getSearchFocusAnchor()?.anchorId, 'config:builtin:memory/retentionDays')
-    // URL hash NEVER contains searchFocusAnchor!
     const hash = formatLocationHash({
       primaryTarget: store.getPrimaryTarget(),
       rightStack: [],
@@ -601,7 +918,6 @@ describe('omnibox-modal', () => {
     })
     assert.equal(hash, '#/settings/plugins/builtin:memory')
 
-    // Async mount of target anchor via MutationObserver receives highlight class and scrollIntoView
     await act(async () => {
       root.render(
         <HostStoreProviders value={store}>

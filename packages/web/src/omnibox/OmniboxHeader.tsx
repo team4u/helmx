@@ -11,6 +11,11 @@ export interface OmniboxHeaderProps {
   activeDescendantId: string | undefined
   attachInputRef: (el: HTMLInputElement | null) => void
   onCleared: () => void
+  contextOnly: boolean
+  contextSuspended: boolean
+  surfaceLabel: string
+  surfaceIcon?: string
+  onClearContextOnly: () => void
 }
 
 export function OmniboxHeader({
@@ -22,11 +27,44 @@ export function OmniboxHeader({
   activeDescendantId,
   attachInputRef,
   onCleared,
+  contextOnly,
+  contextSuspended,
+  surfaceLabel,
+  surfaceIcon,
+  onClearContextOnly,
 }: OmniboxHeaderProps): React.JSX.Element {
   const { t } = useWebLocale()
+  const placeholder =
+    contextOnly && !contextSuspended && surfaceLabel !== ''
+      ? t('modals.omnibox.contextSearchPlaceholder', { label: surfaceLabel })
+      : t('modals.palette.searchPlaceholder')
+
   return (
     <div className="palette-header">
       <div className="palette-search-wrap">
+        {contextOnly && surfaceLabel !== '' && (
+          <span
+            className={`helmx-toolbar-pill helmx-toolbar-pill--accent omnibox-context-pill${contextSuspended ? ' is-suspended' : ''}`}
+            data-omnibox-context-pill="active"
+            data-suspended={contextSuspended ? 'true' : undefined}
+          >
+            <span className="helmx-toolbar-pill-main omnibox-context-pill-label" title={surfaceLabel}>
+              {surfaceIcon !== undefined && <HelmxIcon name={surfaceIcon} size={12} />}
+              <span className="omnibox-context-pill-text">
+                {t('modals.omnibox.contextPill', { label: surfaceLabel })}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="helmx-toolbar-pill-clear"
+              aria-label={t('modals.omnibox.contextPillClear', { label: surfaceLabel })}
+              title={t('modals.omnibox.contextPillClear', { label: surfaceLabel })}
+              onClick={onClearContextOnly}
+            >
+              <HelmxIcon name="x" size={11} />
+            </button>
+          </span>
+        )}
         <SearchBox
           surface="frameless"
           className="palette-search-box"
@@ -41,7 +79,7 @@ export function OmniboxHeader({
           ariaExpanded={ariaExpanded}
           {...(activeDescendantId !== undefined ? { ariaActiveDescendant: activeDescendantId } : {})}
           ariaLabel={t('modals.palette.searchAria')}
-          placeholder={t('modals.palette.searchPlaceholder')}
+          placeholder={placeholder}
           value={query}
           onChange={onQueryChange}
         />
