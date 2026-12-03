@@ -10,7 +10,9 @@
  *   `withProcessFileLock` for the same canonical path (lock order is always in-process -> cross-process, never
  *   reversed or re-entered), reads the latest on-disk root inside both, lets `mutate` validate and merge against
  *   it, and commits through `atomicWriteJson` (sibling temp + fsync + `0600` + bounded rename retry): several Hub
- *   processes racing a setup or a login therefore serialize on one lock file and never overwrite each other;
+ *   processes racing a setup or a login therefore serialize on one lock file and never overwrite each other.
+ *   An optional `beforeRename` guard runs synchronously right before the rename flips the temp file into place
+ *   (on every retry) — the last point at which a policy (host writability) can still veto the commit.
  * - The root must be a JSON object on both sides of the write: a missing file reads as `{}`, corrupt JSON
  *   throws `FileParseError` and a non-object root on disk throws explicitly (never silently reset to `{}`);
  *   a `mutate` callback returning anything but a non-null, non-array object is rejected before any byte
@@ -181,11 +183,18 @@ export class JsonConfigFile {
    * in between. `mutate` must be synchronous and return the next value directly (async side effects are not
    * covered by the lock); throwing rejects the update with the file untouched. The returned root is validated
    * before the write: anything but a non-null, non-array object rejects explicitly (file untouched, generation
-   * not advanced) instead of persisting a broken config file. `mutate` returning and the start of
-   * `atomicWriteJson` happen in one synchronous turn, so a policy checkpoint at the end of `mutate` is a valid
-   * final write guard for callers that cannot wrap the write themselves.
+   * not advanced) instead of persisting a broken config file.
+   *
+   * `options.beforeRename` is the final-commit guard for callers with a live policy (e.g. host writability): it
+   * runs synchronously right before the rename that makes the temp file the target — after every write await and
+   * on every transient-lock retry — inside both locks. Throwing aborts the update: the file is untouched, the
+   * temp file is removed, the generation is not advanced and the error propagates unchanged. Checks inside
+   * `mutate` are only a lock-turn checkpoint, never the final one (the write still awaits afterwards).
    */
-  updateBy(mutate: (current: JsonConfigData) => JsonConfigData): Promise<JsonConfigData> {
+  updateBy(
+    mutate: (current: JsonConfigData) => JsonConfigData,
+    options?: { beforeRename?: () => void },
+  ): Promise<JsonConfigData> {
     return withFileLock(this.path, () =>
       withProcessFileLock(this.path, async () => {
         const current = await this.readUnlocked()
@@ -195,7 +204,7 @@ export class JsonConfigFile {
             `mutate callback returned an invalid config file root (expected a non-null, non-array object, got ${describeRoot(next)}): ${this.path}`,
           )
         }
-        await atomicWriteJson(this.path, next)
+        await atomicWriteJson(this.path, next, { beforeRename: options?.beforeRename })
         const key = await this.getCanonicalPath()
         if (key !== undefined) bumpGeneration(key)
         return next

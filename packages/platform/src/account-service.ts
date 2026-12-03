@@ -12,8 +12,9 @@
  * function of the password and a fresh or just-read salt); the uniqueness of `setup` and the token-append decision
  * are taken inside the lock on the freshest state, so two Hub processes racing a setup see exactly one success and
  * concurrent logins never drop each other's tokens. The live `WriteGuard` is consulted at entry (fail fast before
- * scrypt) and as the last statement of `mutate`: `updateBy` starts the atomic write in the same synchronous turn,
- * so a host that turned non-writable while the operation waited can never land bytes.
+ * scrypt) and through `updateBy`'s `beforeRename` hook: synchronously right before the rename that commits the
+ * temp file (after every write await, on every retry), so a host that turned non-writable while the operation
+ * waited on scrypt or on the locks can never land bytes.
  *
  * Managed in-process process tokens are a kernel mechanism (`ProcessTokenAuthority`): this service classifies
  * persisted account tokens only and never aggregates the process authority.
@@ -154,19 +155,21 @@ export class AccountService {
     const salt = randomBytes(16)
     const passwordHash = await hashPassword(password, salt)
     const { token, record } = issueToken()
-    await this.config.updateBy((current) => {
-      // Linearization point: the freshest on-disk root decides uniqueness; every losing racer (same process or
-      // another Hub) observes the winner's `auth` block and rejects explicitly without touching the file.
-      if (parseAuthState(current) !== undefined) {
-        throw new HelmxError(
-          'already_setup',
-          'authentication is already configured; duplicate setup is forbidden (clean up config.json manually to reset)',
-          409,
-        )
-      }
-      this.guard.check()
-      return { ...current, auth: { passwordSalt: salt.toString('hex'), passwordHash, tokens: { t1: record } } }
-    })
+    await this.config.updateBy(
+      (current) => {
+        // Linearization point: the freshest on-disk root decides uniqueness; every losing racer (same process or
+        // another Hub) observes the winner's `auth` block and rejects explicitly without touching the file.
+        if (parseAuthState(current) !== undefined) {
+          throw new HelmxError(
+            'already_setup',
+            'authentication is already configured; duplicate setup is forbidden (clean up config.json manually to reset)',
+            409,
+          )
+        }
+        return { ...current, auth: { passwordSalt: salt.toString('hex'), passwordHash, tokens: { t1: record } } }
+      },
+      { beforeRename: () => this.guard.check() },
+    )
     return { token }
   }
 
@@ -184,22 +187,24 @@ export class AccountService {
       throw new HelmxError('invalid_credentials', 'invalid password', 401)
     }
     const { token, record } = issueToken()
-    await this.config.updateBy((current) => {
-      const latest = parseAuthState(current)
-      if (latest === undefined) {
-        throw new HelmxError('auth_not_setup', 'authentication is not configured yet; run setup first', 409)
-      }
-      // The token is appended only against the credentials that were just verified: an external reset + re-setup
-      // landing between verification and this critical section must never mint a token for the old password.
-      if (latest.passwordSalt !== verified.passwordSalt || latest.passwordHash !== verified.passwordHash) {
-        throw new HelmxError('auth_state_conflict', 'authentication state changed while logging in; retry', 409)
-      }
-      this.guard.check()
-      // Append to the raw token table (unknown / malformed sibling entries and unknown `auth` fields survive verbatim).
-      const auth = current['auth'] as Record<string, unknown>
-      const tokens = isJsonObject(auth['tokens']) ? auth['tokens'] : {}
-      return { ...current, auth: { ...auth, tokens: { ...tokens, [nextTokenKey(tokens)]: record } } }
-    })
+    await this.config.updateBy(
+      (current) => {
+        const latest = parseAuthState(current)
+        if (latest === undefined) {
+          throw new HelmxError('auth_not_setup', 'authentication is not configured yet; run setup first', 409)
+        }
+        // The token is appended only against the credentials that were just verified: an external reset + re-setup
+        // landing between verification and this critical section must never mint a token for the old password.
+        if (latest.passwordSalt !== verified.passwordSalt || latest.passwordHash !== verified.passwordHash) {
+          throw new HelmxError('auth_state_conflict', 'authentication state changed while logging in; retry', 409)
+        }
+        // Append to the raw token table (unknown / malformed sibling entries and unknown `auth` fields survive verbatim).
+        const auth = current['auth'] as Record<string, unknown>
+        const tokens = isJsonObject(auth['tokens']) ? auth['tokens'] : {}
+        return { ...current, auth: { ...auth, tokens: { ...tokens, [nextTokenKey(tokens)]: record } } }
+      },
+      { beforeRename: () => this.guard.check() },
+    )
     return { token }
   }
 

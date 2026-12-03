@@ -483,18 +483,18 @@ function guardRejectingOnCall(rejectAt: number): { options: PlatformWriteOptions
   }
 }
 
-test('final-write guard: setup and login re-check the live guard inside the config lock right before the atomic write', { timeout: 60_000 }, async (t) => {
+test('final-write guard: setup and login re-check the live guard through beforeRename, after every write await and right before the committing rename', { timeout: 60_000 }, async (t) => {
   const root = await makeTempDir('helmx-account-final-guard-')
   t.after(() => cleanupDir(root), { timeout: 60_000 })
   const dataDir = join(root, 'data')
   await fsp.mkdir(dataDir, { recursive: true })
-  // Guard sequence per entry: pre-check (1) -> final check at the tail of the read-modify-write (2), after the
-  // scrypt awaits and inside the cross-process lock; rejecting on #2 pins the final write.
+  // Guard sequence per entry: pre-check (1) -> beforeRename final check (2), after the scrypt awaits, inside the
+  // cross-process config lock and after the temp file was written and closed; rejecting on #2 pins the commit.
   const setupGuard = guardRejectingOnCall(2)
   const before = await snapshotFiles(root)
   await assert.rejects(() => new AccountService(dataDir, setupGuard.options).setup('final-guard-pw-123'), isHelmx('runtime_closed', 503))
   assert.equal(setupGuard.calls(), 2)
-  assert.deepEqual(await snapshotFiles(root), before, 'a setup stopped by the final guard must write nothing (no lock residue either)')
+  assert.deepEqual(await snapshotFiles(root), before, 'a setup stopped by the final guard must write nothing (no temp or lock residue either)')
 
   const { token } = await new AccountService(dataDir).setup('final-guard-pw-123')
   const loginGuard = guardRejectingOnCall(2)
@@ -503,4 +503,32 @@ test('final-write guard: setup and login re-check the live guard inside the conf
   assert.equal(loginGuard.calls(), 2)
   assert.deepEqual(await snapshotFiles(root), seeded, 'a login stopped by the final guard must not append a token')
   assert.equal(await new AccountService(dataDir).verifyToken(token), true)
+
+  // The window a mutate-tail check would miss: the host is still writable when the temp file is written and turns
+  // non-writable as the temp handle closes (the last await before the rename). Only a checkpoint at the rename
+  // itself can observe it, and it must veto the commit.
+  let hostClosed = false
+  const realOpen = fsp.open.bind(fsp)
+  const openStub = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+    const handle = await realOpen(...args)
+    const realClose = handle.close.bind(handle)
+    handle.close = async () => {
+      await realClose()
+      hostClosed = true
+    }
+    return handle
+  })
+  try {
+    const lateGuard: PlatformWriteOptions = {
+      assertWritable: () => {
+        if (hostClosed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      },
+    }
+    await assert.rejects(() => new AccountService(dataDir, lateGuard).login('final-guard-pw-123'), isHelmx('runtime_closed', 503))
+  } finally {
+    openStub.mock.restore()
+  }
+  assert.equal(hostClosed, true, 'the write reached its last pre-rename await')
+  assert.deepEqual(await snapshotFiles(root), seeded, 'a login vetoed at the rename commits nothing and leaves no residue')
+  assert.deepEqual(Object.keys((await readAuth(dataDir)).auth.tokens), ['t1'])
 })

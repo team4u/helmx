@@ -324,9 +324,9 @@ test('final-write guard: every persist path re-checks the live guard after its a
   // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
   await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
   await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
-  // Account setup/login: pre-check (1) -> final check at the tail of the config read-modify-write (2), after the
-  // scrypt awaits and inside the config lock; `JsonConfigFile.updateBy` starts the atomic write in the same
-  // synchronous turn, so rejecting on #2 pins the final write.
+  // Account setup/login: pre-check (1) -> final check through `JsonConfigFile.updateBy`'s `beforeRename` (2),
+  // after the scrypt awaits and after the temp write, synchronously right before the committing rename; rejecting
+  // on #2 pins the commit (see account-service.test.ts for the close-after-temp-write window).
   const accountDir = join(dataDir, 'accounts')
   await mkdir(accountDir)
   await expectFinalGuardRejection(dataDir, 'accounts.setup', 2, (o) => new AccountService(accountDir, o).setup('seed-account-pw'))
