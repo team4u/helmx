@@ -1,18 +1,17 @@
 /**
- * Kernel contract tests for the plugin package manager port (`packageManagerProvider`):
- * Kernel does not bundle package installation/fetching logic; `packageManagerProvider` is
- * injected explicitly via `PluginHostOptions.packageManagerProvider` / `KernelRuntimeOptions.packageManagerProvider`
- * (wired with `createPluginPackageManager` from `@helmx/plugin-build` in `@helmx/hub`).
+ * Kernel contract tests for the external plugin management port (`pluginManagementProvider`):
+ * the kernel host carries no management policy; `@helmx/plugin-build` `createPluginManagement` is
+ * injected by the composition root (`KernelRuntimeOptions.pluginManagementProvider`, wired in
+ * `@helmx/hub`) and drives the host through `PluginHost.managementHost()`.
  *
  * Coverage:
- * - `PluginHost`: install/update/remove reject explicitly with `501 unsupported_package_manager` when unwired;
- *   `loadPackageManager()` is a safe no-op when unwired;
- * - `PluginHost` wired with `createPluginPackageManager`: installs, updates, restores `managed` metadata on
- *   `loadPackageManager()`, and removes cleanly;
- * - `KernelRuntime`: unwired runtime rejects install/update/remove and HTTP `/api/plugins/install`, `:id/update`,
- *   `:id/remove` with `501 unsupported_package_manager`;
- * - `KernelRuntime` wired with `createPluginPackageManager`: end-to-end install, restart persistence of
- *   `PluginSummary.managed`, corrupt `config.json.pluginPackages` boot rejection (`config_corrupt`), and remove.
+ * - `KernelRuntime`: an unwired runtime rejects management operations and HTTP `/api/plugins/doctor`,
+ *   `/install`, `:id/reload`, `:id/update`, `:id/remove`, `/rescan` explicitly with
+ *   `501 unsupported_plugin_management` (no phantom capability);
+ * - a standalone `PluginHost` + `createPluginManagement` over `managementHost()`: installs, updates,
+ *   restores `managed` metadata through `attachManagedPackages`, rescans, and removes cleanly;
+ * - `KernelRuntime` wired with `createPluginManagement`: end-to-end install / remove through
+ *   `kernel.pluginManagement`, and corrupt `config.json.pluginPackages` boot rejection (`config_corrupt`).
  */
 import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -21,11 +20,12 @@ import { join } from 'node:path'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
-import { createPluginBuildProvider, createPluginPackageManager } from '@helmx/plugin-build'
+import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build'
 import { createHubHandler } from '../src/http/hub.js'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
+import { ConfigService } from '../src/services/config.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
 
@@ -63,72 +63,65 @@ function writeLocalPlugin(parent: string, id: string, version = '1.0.0'): string
   return dir
 }
 
-test('PluginHost: install/update/remove reject with 501 unsupported_package_manager when packageManagerProvider is unwired', { timeout: 60_000 }, async () => {
-  const dataDir = join(workDir, 'host-unwired')
-  mkdirSync(dataDir, { recursive: true })
-  const host = new PluginHost({
-    dataDir,
-    host: { ...createPluginHostBackendFixture(), emitEvent: () => {} },
-    docs: new MemoryDocStore(),
-  })
-  try {
-    await host.loadPackageManager()
-    await assertRejectsCode(() => host.installPluginPackage('/tmp/some-plugin'), 'unsupported_package_manager', 501)
-    await assertRejectsCode(() => host.updatePluginPackage('some-plugin'), 'unsupported_package_manager', 501)
-    await assertRejectsCode(() => host.removePluginPackage('some-plugin'), 'unsupported_package_manager', 501)
-  } finally {
-    await host.dispose()
-  }
-})
-
-test('PluginHost: wired with createPluginPackageManager installs, updates, restores managed metadata on loadPackageManager, and removes', { timeout: 60_000 }, async () => {
+test('PluginHost + createPluginManagement: install, update, restart with managed metadata, rescan, and remove', { timeout: 60_000 }, async () => {
   const dataDir = join(workDir, 'host-wired')
   const srcRoot = join(workDir, 'src')
   mkdirSync(dataDir, { recursive: true })
   const srcDir = writeLocalPlugin(srcRoot, 'port-demo', '1.0.0')
+  const buildProvider = createPluginBuildProvider()
 
-  const makeHost = () =>
-    new PluginHost({
+  // Same wiring as `KernelRuntime.initialize()`: management over `managementHost()`, records attached to summaries.
+  const makeHost = async () => {
+    const host = new PluginHost({
       dataDir,
-      cwd: srcRoot,
       host: { ...createPluginHostBackendFixture(), emitEvent: () => {} },
       docs: new MemoryDocStore(),
-      buildProvider: createPluginBuildProvider(),
-      packageManagerProvider: createPluginPackageManager,
+      buildProvider,
     })
+    const management = createPluginManagement({
+      dataDir,
+      cwd: srcRoot,
+      config: new ConfigService(dataDir),
+      host: host.managementHost(),
+      buildProvider,
+    })
+    host.attachManagedPackages((pluginId) => management.getRecord(pluginId))
+    await management.load()
+    return { host, management }
+  }
 
-  const first = makeHost()
+  const first = await makeHost()
   try {
-    await first.loadPackageManager()
-    const installed = await first.installPluginPackage(srcDir, { enable: true })
+    const installed = await first.management.install(srcDir, { enable: true })
     assert.equal(installed.record.pluginId, 'port-demo')
     assert.equal(installed.summary.enabled, true)
     assert.equal(installed.summary.managed?.installedVersion, '1.0.0')
-    assert.equal(first.get('port-demo')?.managed?.installId, installed.record.id)
+    assert.equal(first.host.get('port-demo')?.managed?.installId, installed.record.id)
+    assert.ok(first.management.findSourceDir)
+    assert.equal(await first.management.findSourceDir('port-demo'), join(dataDir, 'installed-plugins', 'port-demo'))
 
     writeLocalPlugin(srcRoot, 'port-demo', '1.1.0')
-    const updated = await first.updatePluginPackage('port-demo')
+    const updated = await first.management.update('port-demo')
     assert.equal(updated.changed, true)
     assert.equal(updated.record.version, '1.1.0')
   } finally {
-    await first.dispose()
+    await first.host.dispose()
   }
 
-  const second = makeHost()
+  const second = await makeHost()
   try {
-    await second.loadPackageManager()
-    await second.rescanExternalPlugins()
-    const restored = second.get('port-demo')
+    assert.deepEqual(await second.management.scan(), ['port-demo'])
+    const restored = second.host.get('port-demo')
     assert.equal(restored?.managed?.installedVersion, '1.1.0')
-    const removed = await second.removePluginPackage('port-demo')
+    const removed = await second.management.remove('port-demo')
     assert.equal(removed.pluginId, 'port-demo')
-    assert.equal(second.get('port-demo'), undefined)
+    assert.equal(second.host.get('port-demo'), undefined)
   } finally {
-    await second.dispose()
+    await second.host.dispose()
   }
 })
 
-test('KernelRuntime: unwired packageManagerProvider rejects API and HTTP install/update/remove with 501 unsupported_package_manager', { timeout: 60_000 }, async () => {
+test('KernelRuntime: unwired pluginManagementProvider rejects HTTP doctor/reload/rescan/install/update/remove with 501 unsupported_plugin_management', { timeout: 60_000 }, async () => {
   const dataDir = join(workDir, 'kernel-unwired')
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
@@ -142,9 +135,7 @@ test('KernelRuntime: unwired packageManagerProvider rejects API and HTTP install
   })
   try {
     await kernel.start()
-    await assertRejectsCode(() => kernel.plugins.installPluginPackage('/tmp/x'), 'unsupported_package_manager', 501)
-    await assertRejectsCode(() => kernel.plugins.updatePluginPackage('x'), 'unsupported_package_manager', 501)
-    await assertRejectsCode(() => kernel.plugins.removePluginPackage('x'), 'unsupported_package_manager', 501)
+    assert.equal(kernel.pluginManagement, undefined)
 
     const handler = createHubHandler(kernel as never)
     const { token } = await kernel.auth.setup('plugin-mgr-pass-12345')
@@ -162,23 +153,24 @@ test('KernelRuntime: unwired packageManagerProvider rejects API and HTTP install
       return { status: res.status, body: (await res.json()) as { error?: { code?: string } } }
     }
 
-    const installRes = await call('/api/plugins/install', { source: '/tmp/x' })
-    assert.equal(installRes.status, 501)
-    assert.equal(installRes.body.error?.code, 'unsupported_package_manager')
-
-    const updateRes = await call('/api/plugins/x/update')
-    assert.equal(updateRes.status, 501)
-    assert.equal(updateRes.body.error?.code, 'unsupported_package_manager')
-
-    const removeRes = await call('/api/plugins/x/remove')
-    assert.equal(removeRes.status, 501)
-    assert.equal(removeRes.body.error?.code, 'unsupported_package_manager')
+    for (const [path, body] of [
+      ['/api/plugins/doctor', { id: 'builtin:mentions' }],
+      ['/api/plugins/rescan', undefined],
+      ['/api/plugins/install', { source: '/tmp/x' }],
+      ['/api/plugins/x/reload', undefined],
+      ['/api/plugins/x/update', undefined],
+      ['/api/plugins/x/remove', undefined],
+    ] as const) {
+      const res = await call(path, body)
+      assert.equal(res.status, 501, `${path} must reject explicitly when management is unwired`)
+      assert.equal(res.body.error?.code, 'unsupported_plugin_management')
+    }
   } finally {
     await kernel.close()
   }
 })
 
-test('KernelRuntime: wired packageManagerProvider warms store on boot (rejecting corrupt config) and supports install/remove', { timeout: 60_000 }, async () => {
+test('KernelRuntime: wired pluginManagementProvider warms records on boot (rejecting corrupt config) and exposes kernel.pluginManagement', { timeout: 60_000 }, async () => {
   const dataDir = join(workDir, 'kernel-wired')
   const srcDir = writeLocalPlugin(join(workDir, 'src-kernel'), 'kernel-pkg', '1.0.0')
   const models = createModels()
@@ -191,14 +183,18 @@ test('KernelRuntime: wired packageManagerProvider warms store on boot (rejecting
     model: 'faux/faux-1',
     models,
     buildProvider: createPluginBuildProvider(),
-    packageManagerProvider: createPluginPackageManager,
+    pluginManagementProvider: createPluginManagement,
     autoResume: false,
   })
   try {
-    const installed = await kernel.plugins.installPluginPackage(srcDir, { enable: true })
+    const management = kernel.pluginManagement
+    assert.ok(management, 'wired runtime exposes the management port')
+    const installed = await management.install(srcDir, { enable: true })
     assert.equal(installed.summary.managed?.installedVersion, '1.0.0')
-    const removed = await kernel.plugins.removePluginPackage('kernel-pkg')
+    assert.equal(kernel.plugins.get('kernel-pkg')?.managed?.installId, installed.record.id)
+    const removed = await management.remove('kernel-pkg')
     assert.equal(removed.pluginId, 'kernel-pkg')
+    assert.equal(kernel.plugins.get('kernel-pkg'), undefined)
   } finally {
     await kernel.close()
   }
@@ -213,7 +209,7 @@ test('KernelRuntime: wired packageManagerProvider warms store on boot (rejecting
       cwd: corruptDir,
       model: 'faux/faux-1',
       models,
-      packageManagerProvider: createPluginPackageManager,
+      pluginManagementProvider: createPluginManagement,
       autoResume: false,
     }),
     (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt',

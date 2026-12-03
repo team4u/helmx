@@ -6,7 +6,7 @@
  * Production sources (`packages/<pkg>/src/**`) must never import `@helmx/kernel/testing`.
  */
 export { parseProfileBody } from './http/validate.js';
-export { debugBackendTsLoaderState } from './plugins/backend-ts-loader.js';
+export { debugBackendTsLoaderState } from '@helmx/env-io';
 export { EventHub } from './runtime/events.js';
 export { wrapModelsForCompaction } from './runtime/models.js';
 export {

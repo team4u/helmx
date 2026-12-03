@@ -2,7 +2,6 @@
  * Plugin state transition helpers: registration cleanup, fault isolation/rollback,
  * placeholder registration, UI validation, and summary decoration.
  */
-import { join } from 'node:path';
 import {
   HelmxError,
   isBuiltinNamespace,
@@ -12,7 +11,7 @@ import {
   type PluginDefinition,
   type PluginDiagnosticError,
   type PluginHumanChannelInfo,
-  type PluginPackageManagerPort,
+  type PluginPackageRecord,
   type PluginSummary,
 } from '@helmx/protocol';
 import {
@@ -31,7 +30,7 @@ import {
   wrapEnableError,
   wrapRegistrationError,
 } from './lifecycle-helpers.js';
-import { pluginDataDirName } from './plugin-dir-name.js';
+import { pluginDataDir } from './plugin-dir-name.js';
 import { toJsonSafeError, type JsonSafeErrorInfo } from './shared.js';
 import type { PluginTaskTracker } from './tracking.js';
 import type { PluginConfigStore, PluginState } from './types.js';
@@ -240,7 +239,7 @@ export function registerFailedPlaceholder(
       enabled: false,
       phase: 'idle',
       epoch: 1,
-      dataDir: join(ctx.dataDir, 'plugins', pluginDataDirName(spec.id)),
+      dataDir: pluginDataDir(ctx.dataDir, spec.id),
       hooks: new Set(),
       services: [],
       providers: [],
@@ -282,11 +281,11 @@ export function summaryWithManagedPackage(
   state: PluginState,
   capabilityRegistry: CapabilityRegistry,
   uiRegistry: UiRegistry,
-  packageManager?: Pick<PluginPackageManagerPort, 'getRecord'>,
+  managedRecordOf?: (pluginId: string) => PluginPackageRecord | undefined,
   publicConfig?: Record<string, unknown>,
 ): PluginSummary {
   const base = pluginSummaryOf(state, capabilityRegistry, uiRegistry, publicConfig);
-  const record = packageManager?.getRecord(base.id);
+  const record = managedRecordOf?.(base.id);
   if (record === undefined || isBuiltinNamespace(base.id)) return base;
   return {
     ...base,

@@ -21,7 +21,7 @@ import {
   type PluginConfigFieldSchema,
 } from '@helmx/protocol'
 import type { ConfigStorePort, CredentialStorePort } from '@helmx/protocol'
-import type { PluginConfigStore } from '../plugins/plugin-host.js'
+import type { PluginConfigStore } from '../plugins/index.js'
 
 function clonePlainBucket(bucket: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {}

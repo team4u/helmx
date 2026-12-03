@@ -24,6 +24,7 @@ import {
   type ConversationSummary,
   type JsonSchema,
 } from '@helmx/protocol'
+import { createPluginManagement } from '@helmx/plugin-build'
 import { handleApi } from '../src/http/routes.js'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
@@ -41,6 +42,8 @@ async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxH
     cwd: dir,
     model: 'faux/faux-1',
     models,
+    // Production wiring (hub): external plugin management port for doctor / reload / rescan.
+    pluginManagementProvider: createPluginManagement,
   })
   return Object.assign(runtime, { __faux: faux })
 }

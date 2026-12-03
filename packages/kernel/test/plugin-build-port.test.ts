@@ -21,14 +21,13 @@ import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
-import { doctorPluginDir } from '../src/plugins/plugin-doctor.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
+import { MemoryDocStore, cleanupDir, doctorPluginDir, makeTempDir } from './helpers.js'
 
 let dataDir: string
 
@@ -96,7 +95,8 @@ test('backend-ts-loader: TS load without transform rejects with unsupported_back
   // The tsx test runner already installs a TS loader hook, so we spawn a clean Node child process
   // (matching external-plugin-ts / plugin-dx-loop pattern).
   const { execFileSync } = await import('node:child_process')
-  const loaderUrl = pathToFileURL(fileURLToPath(new URL('../src/plugins/backend-ts-loader.ts', import.meta.url))).href
+  // Shared loader instance: the `@helmx/env-io` dist module `@helmx/plugin-build` imports in the child.
+  const loaderUrl = import.meta.resolve('@helmx/env-io')
   const providerUrl = import.meta.resolve('@helmx/plugin-build')
   const childSrc = `
 const { registerPluginTsRoot } = await import(${JSON.stringify(loaderUrl)})

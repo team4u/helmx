@@ -84,6 +84,7 @@ flowchart LR
   Protocol --> PluginClient
   UI --> PluginClient
   Protocol --> PluginBuild
+  EnvIO --> PluginBuild
   Protocol --> NodePkg
   EnvIO --> NodePkg
 
@@ -95,6 +96,7 @@ flowchart LR
   Plugins --> Hub
   HubHTTP --> Hub
   Protocol --> Hub
+  PluginBuild --> Hub
 
   Protocol --> CLI
   PluginClient --> Web
@@ -107,9 +109,9 @@ flowchart LR
 | Workspace 包 | 职责与核心约束 |
 | :--- | :--- |
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
-| `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取（原子写、`FileNotFoundError`/`FileParseError` 安全读、路径键文件锁）、路径安全校验、命令执行与流压缩原语。 |
+| `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取（原子写、`FileNotFoundError`/`FileParseError` 安全读、路径键文件锁）、路径安全校验、命令执行与流压缩原语；并承载内核宿主与插件管理两侧共用的后端 TS 模块钩子（`registerPluginTsRoot`，进程内唯一实例）与预编译 `dist-client/` 读取器。 |
 | `@helmx/envfabric` | EnvFabric 纯机制：节点连接注册表（`/ws/node` WS+birpc 网关）、本地/远端 `ExecutionEnv`、作用域环境变量组装、TCP 透传隧道、文件修改串行队列与升级等待器；仅依赖 `@helmx/protocol` 与 `@helmx/env-io`，不含 NodeManager/HTTP 路由等策略。 |
-| `@helmx/kernel` | 微内核引擎与 Web 标准 HTTP 处理器 `createHubHandler`（鉴权、CORS、核心与插件路由、JSON gzip）；**绝不**导入 `@helmx/plugins`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经 `@helmx/protocol` 端口接入，缺失注入即 `platform_unavailable`）。 |
+| `@helmx/kernel` | 微内核引擎与 Web 标准 HTTP 处理器 `createHubHandler`（鉴权、CORS、核心与插件路由、JSON gzip）；通用 `PluginHost` 只保留注册 / 生命周期 / Hook / Capability / Action / Tool / Route / UI / liveTasks 机制，并经 `PluginManagementHost` 端口（`managementHost()`）被外部插件管理驱动；**绝不**导入 `@helmx/plugins`、`@helmx/plugin-build`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经 `@helmx/protocol` 端口接入，缺失注入即 `platform_unavailable`）。 |
 | `@helmx/hub-http` | node:http 监听与 Web Request/Response 适配（`startHub`，默认 3202）、生产静态托管（`createStaticServe`，`webDistDir` 显式校验失败即 `web_dist_invalid`），并在内核暴露 EnvFabric 时挂载 `/ws/node` 与隧道网关（来自 `@helmx/envfabric`）；零业务逻辑，依赖 `@helmx/kernel` 与 `@helmx/envfabric`。 |
 | `@helmx/platform` | `~/.helmx` 平台目录服务的默认实现（`profiles/`、`templates.json`、`providers.json`、`credentials.json`）；仅依赖 `@helmx/protocol` + `@helmx/env-io`，以 `createPlatform(host)` 工厂交给组合根注入 `KernelRuntimeOptions.platform`。 |
 | `@helmx/plugins` | 18 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
@@ -117,7 +119,7 @@ flowchart LR
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
 | `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
 | `@helmx/web` / `@helmx/cli` | 分别承接前端工作台渲染与终端命令交互；其中 `@helmx/web` 通过 `window.__HELMX_SHARED__` 向异步加载的插件包暴露共享模块。 |
-| `@helmx/node` / `@helmx/plugin-build` / `@helmx/test-kit` | 分别为远端执行节点代理、`client.tsx` 外部打包器与仅用于测试的 `@helmx/test-kit` 基座。 |
+| `@helmx/node` / `@helmx/plugin-build` / `@helmx/test-kit` | 分别为远端执行节点代理、`client.tsx` 外部打包器 + 外部插件管理默认实现（`createPluginManagement`：`installed-plugins` 扫描 / doctor / 热重载 / 受管包事务，仅依赖 `@helmx/protocol` 端口与 `@helmx/env-io`，零内核反向依赖）与仅用于测试的 `@helmx/test-kit` 基座。 |
 
 ### 3.1 平台服务端口（Platform Ports）
 

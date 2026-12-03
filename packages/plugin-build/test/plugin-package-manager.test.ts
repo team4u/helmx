@@ -5,9 +5,10 @@
  * - path security: install target escape, local self-install inside managed tree;
  * - staging cleanup on failure: `.staging` leaves zero residue and no half-written artifacts when the runner fails;
  * - local install: copy semantics (no symlinks), and `remove` leaves the user source directory untouched;
- * - full install / update / remove / rollback transactions against `PackageManagerHost` and `PluginPackageManagerStore`;
+ * - full install / update / remove / rollback transactions against the generic host port
+ *   (`PluginManagementHost` stub + real 4-stage doctor over a fake dry-run host) and `PluginPackageManagerStore`;
  * - `createPackageRunner`: Windows-safe npm resolution, tail cap, and process-tree timeout termination;
- * - `createPluginPackageManager` factory and `tailLines`.
+ * - `createPluginManagement` factory and `tailLines`.
  *
  * Every test specifies `{ timeout: 60_000 }` against deadlocks.
  */
@@ -17,18 +18,19 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, readFil
 import { rename as fsRename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import {
   HelmxError,
-  type PackageManagerHost,
-  type PluginDoctorReport,
+  type PluginDefinition,
+  type PluginDoctorHost,
+  type PluginManagementHost,
   type PluginPackageRecord,
   type PluginPackagesConfigPort,
+  type PluginSummary,
 } from '@helmx/protocol'
 import {
   createPackageRunner,
-  createPluginPackageManager,
+  createPluginManagement,
   parsePluginSource,
   PluginPackageManager,
   PluginPackageManagerStore,
@@ -274,7 +276,7 @@ test('install from a Windows-style local path missing on this host fails honestl
 })
 
 // ---------------------------------------------------------------------------
-// Test harness: fake runner + structural PackageManagerHost stub
+// Test harness: fake runner + structural PluginManagementHost stub (real doctor over a fake dry-run host)
 // ---------------------------------------------------------------------------
 
 /** Minimal valid external plugin source (conventional entry layout). */
@@ -308,7 +310,9 @@ interface TestEnv {
   dataDir: string
   cwd: string
   store: FaultInjectingStore
-  host: PackageManagerHost
+  host: PluginManagementHost
+  /** Reload hook the manager invokes after a directory swap (update commit / rollback restore); tests may replace `fn`. */
+  reloadInstalledPlugin: { fn: (pluginId: string) => Promise<PluginSummary> }
   manager: PluginPackageManager
   hostCalls: string[]
   registered: Map<string, { enabled: boolean }>
@@ -339,106 +343,51 @@ function readTestManifest(dir: string): { id?: string; main?: string; clientDepe
   return undefined
 }
 
-async function doctorTestDir(dir: string): Promise<PluginDoctorReport> {
-  const manifest = readTestManifest(dir)
-  if (manifest === undefined || typeof manifest.main !== 'string' || manifest.main.length === 0) {
-    return {
-      dir,
-      ok: false,
-      checks: [
-        {
-          id: 'manifest',
-          label: 'manifest and entry resolution',
-          error: { code: 'plugin_manifest_missing', message: `External plugin ${dir} is missing manifest` },
-        },
-      ],
-    }
-  }
-  const entryPath = join(dir, manifest.main)
-  if (!existsSync(entryPath)) {
-    return {
-      dir,
-      ok: false,
-      checks: [
-        {
-          id: 'manifest',
-          label: 'manifest and entry resolution',
-          error: { code: 'plugin_entry_missing', message: `Missing entry file ${entryPath}` },
-        },
-      ],
-    }
-  }
-  let def: { id?: string; definePlugin?: (ctx: unknown) => void } | undefined
-  try {
-    const mod = (await import(`${pathToFileURL(entryPath).href}?helmxdoc=${Date.now()}-${Math.random()}`)) as {
-      default?: { id?: string; definePlugin?: (ctx: unknown) => void }
-    }
-    def = mod.default
-  } catch (err) {
-    return {
-      dir,
-      ...(manifest.id !== undefined ? { pluginId: manifest.id } : {}),
-      ok: false,
-      checks: [
-        {
-          id: 'backend',
-          label: 'backend module isolated import',
-          error: { code: 'plugin_load_failed', message: err instanceof Error ? err.message : String(err) },
-        },
-      ],
-    }
-  }
-  const pluginId = def?.id ?? manifest.id
-  try {
-    def?.definePlugin?.({
-      action() {},
-      tool() {},
-      service() {},
-      route() {},
-      configSchema() {},
-      doc: () => ({ get: () => ({}), set() {}, update() {}, flush: async () => {} }),
-      sessionDoc: () => ({ get: () => ({}), set() {}, update() {}, delete() {}, listConversationIds: () => [], flush: async () => {} }),
-      kv: () => ({ get: () => undefined, set() {}, delete: () => false, list: () => ({ items: [] }), clear() {}, flush: async () => {} }),
-      provide() {},
-      consume: () => [],
-      hook: { onInput() {}, onBeforeTurn() {}, onAgentSpawn() {}, onTurnSettled() {} },
-      ui: {
-        sidebarItem() {},
-        screen() {},
-        timelineRenderer() {},
-        markdownCodeBlock() {},
-        toolView() {},
-        composerCompleter() {},
-        workbenchPanel() {},
-        command() {},
-        settingsPanel() {},
-        slot() {},
-      },
-    })
-  } catch (err) {
-    return {
-      dir,
-      ...(pluginId !== undefined ? { pluginId } : {}),
-      ok: false,
-      checks: [
-        {
-          id: 'register',
-          label: 'real registration dry-run',
-          error: { code: 'plugin_registration_failed', message: err instanceof Error ? err.message : String(err) },
-        },
-      ],
-    }
-  }
+/**
+ * Stub `ctx` for the fake doctor dry-run host: registration APIs are no-ops, so only real
+ * `definePlugin` throws surface (the doctor's `register` stage); the doctor itself is the real one.
+ */
+function doctorStubCtx(): Record<string, unknown> {
   return {
-    dir,
-    ...(pluginId !== undefined ? { pluginId } : {}),
-    ok: true,
-    checks: [
-      { id: 'manifest', label: 'manifest and entry resolution' },
-      { id: 'backend', label: 'backend module isolated import' },
-      { id: 'register', label: 'real registration dry-run' },
-      { id: 'client', label: 'frontend module compilation and export validation' },
-    ],
+    action() {},
+    tool() {},
+    service() {},
+    route() {},
+    configSchema() {},
+    doc: () => ({ get: () => ({}), set() {}, update() {}, delete() {}, flush: async () => {} }),
+    sessionDoc: () => ({ get: () => ({}), set() {}, update() {}, delete() {}, listConversationIds: () => [], flush: async () => {} }),
+    kv: () => ({ get: () => undefined, set() {}, delete: () => false, list: () => ({ items: [] }), clear() {}, flush: async () => {} }),
+    provide() {},
+    consume: () => [],
+    hook: { onInput() {}, onBeforeTurn() {}, onAgentSpawn() {}, onTurnSettled() {} },
+    ui: {
+      sidebarItem() {},
+      screen() {},
+      timelineRenderer() {},
+      markdownCodeBlock() {},
+      toolView() {},
+      composerCompleter() {},
+      workbenchPanel() {},
+      command() {},
+      settingsPanel() {},
+      slot() {},
+    },
+  }
+}
+
+/** Fake dry-run host: records the last registered definition so the doctor's summary lookup succeeds. */
+function makeDoctorHost(): PluginDoctorHost {
+  let registered: PluginDefinition | undefined
+  return {
+    async register(definition) {
+      await definition.definePlugin(doctorStubCtx() as never)
+      registered = definition
+    },
+    list: () =>
+      registered === undefined
+        ? []
+        : [toSummary(new Map([[registered.id, { id: registered.id, version: registered.version, enabled: false }]]), registered.id)],
+    async dispose() {},
   }
 }
 
@@ -453,19 +402,27 @@ function makeEnv(runner?: PackageRunner): TestEnv {
   const registerFailIds = new Set<string>()
   const enableFailIds = new Set<string>()
   const purgeFailIds = new Set<string>()
-  const host: PackageManagerHost = {
-    async registerManagedPlugin(dir: string) {
-      hostCalls.push(`register:${dir}`)
-      const id = readPluginIdFromDir(dir)
+  const hostCallsList = hostCalls
+  const host: PluginManagementHost = {
+    async register(definition, options) {
+      const id = definition.id
+      hostCallsList.push(`register:${id}`)
       if (registerFailIds.has(id)) {
         throw new HelmxError('plugin_register_failed_simulated', `simulated register failed: ${id}`, 500, { pluginId: id })
       }
-      registered.set(id, { enabled: false })
-      summaries.set(id, { id, version: readPluginVersionFromDir(dir), enabled: false })
-      return { summary: toSummary(summaries, id), pluginId: id }
+      registered.set(id, { enabled: options?.enabled === true })
+      summaries.set(id, { id, version: definition.version, enabled: options?.enabled === true })
     },
-    async enableManagedPlugin(pluginId: string) {
-      hostCalls.push(`enable:${pluginId}`)
+    registerFailed() {
+      throw new Error('package manager must never record failed placeholders')
+    },
+    async unregister(pluginId) {
+      hostCallsList.push(`remove:${pluginId}`)
+      registered.delete(pluginId)
+      summaries.delete(pluginId)
+    },
+    async enable(pluginId) {
+      hostCallsList.push(`enable:${pluginId}`)
       const entry = registered.get(pluginId)
       if (!entry) throw new HelmxError('unknown_plugin', `plugin not registered: ${pluginId}`, 404, { pluginId })
       if (enableFailIds.has(pluginId)) {
@@ -473,51 +430,45 @@ function makeEnv(runner?: PackageRunner): TestEnv {
       }
       entry.enabled = true
       summaries.set(pluginId, { ...(summaries.get(pluginId) ?? { id: pluginId }), enabled: true })
-      return toSummary(summaries, pluginId)
     },
-    async updateManagedPlugin(pluginId: string) {
-      hostCalls.push(`update:${pluginId}`)
-      const entry = registered.get(pluginId)
-      if (!entry) throw new HelmxError('unknown_plugin', `plugin not registered: ${pluginId}`, 404, { pluginId })
-      summaries.set(pluginId, { id: pluginId, version: readPluginVersionFromDir(join(dataDir, 'installed-plugins', pluginId)), enabled: entry.enabled })
-      return { summary: toSummary(summaries, pluginId) }
+    notifyPluginChanged(pluginId) {
+      hostCallsList.push(`notify:${pluginId}`)
     },
-    notifyManagedPluginChanged(pluginId: string) {
-      hostCalls.push(`notify:${pluginId}`)
-    },
-    assertManagedPluginUpdateSafe(pluginId: string) {
-      hostCalls.push(`assert-safe:${pluginId}`)
+    assertPluginUpdateIdle(pluginId) {
+      hostCallsList.push(`assert-safe:${pluginId}`)
       const entry = registered.get(pluginId)
       if (!entry) throw new HelmxError('unknown_plugin', `plugin not registered: ${pluginId}`, 404, { pluginId })
       if (updateBlockedIds.has(pluginId)) {
         throw new HelmxError('plugin_has_live_tasks', `plugin ${pluginId} has active tasks; update swap rejected`, 409, { pluginId })
       }
     },
-    async removeManagedPlugin(pluginId: string) {
-      hostCalls.push(`remove:${pluginId}`)
-      const entry = registered.get(pluginId)
-      if (!entry) return { wasEnabled: false }
-      registered.delete(pluginId)
-      summaries.delete(pluginId)
-      return { wasEnabled: entry.enabled }
-    },
-    async purgePluginPersistentData(pluginId: string) {
-      hostCalls.push(`purge:${pluginId}`)
+    async purgePluginPersistentData(pluginId) {
+      hostCallsList.push(`purge:${pluginId}`)
       if (purgeFailIds.has(pluginId)) {
         throw new HelmxError('store_flush_failed_simulated', `simulated purge failed: ${pluginId}`, 500, { pluginId })
       }
     },
-    listSummaries: () => [...summaries.values()].map((s) => toSummary(summaries, s.id)),
-    doctorDir: (dir) => doctorTestDir(dir),
-    verifyPrebuiltDir: () => undefined,
-    readClientDependencies: (dir) => readTestManifest(dir)?.clientDependencies ?? [],
-    externalPluginsDir: (dir) => join(dir, 'installed-plugins'),
+    list: () => [...summaries.values()].map((s) => toSummary(summaries, s.id)),
+    createDoctorHost: (dataDir) => {
+      hostCallsList.push(`doctor-host:${dataDir}`)
+      return makeDoctorHost()
+    },
+  }
+  const reloadInstalledPlugin: TestEnv['reloadInstalledPlugin'] = {
+    async fn(pluginId) {
+      hostCallsList.push(`update:${pluginId}`)
+      const entry = registered.get(pluginId)
+      if (!entry) throw new HelmxError('unknown_plugin', `plugin not registered: ${pluginId}`, 404, { pluginId })
+      summaries.set(pluginId, { id: pluginId, version: readPluginVersionFromDir(join(dataDir, 'installed-plugins', pluginId)), enabled: entry.enabled })
+      return toSummary(summaries, pluginId)
+    },
   }
   const manager = new PluginPackageManager({
     dataDir,
     cwd,
     store,
     host,
+    reloadInstalledPlugin: (pluginId) => reloadInstalledPlugin.fn(pluginId),
     ...(runner !== undefined ? { runner } : {}),
   })
   return {
@@ -525,6 +476,7 @@ function makeEnv(runner?: PackageRunner): TestEnv {
     cwd,
     store,
     host,
+    reloadInstalledPlugin,
     manager,
     hostCalls,
     registered,
@@ -537,15 +489,6 @@ function makeEnv(runner?: PackageRunner): TestEnv {
       rmSync(cwd, { recursive: true, force: true })
     },
   }
-}
-
-function readPluginIdFromDir(dir: string): string {
-  const manifest = join(dir, 'plugin.json')
-  if (existsSync(manifest)) {
-    const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { id?: string }
-    if (parsed.id !== undefined) return parsed.id
-  }
-  throw new Error('test plugin directory missing plugin.json id')
 }
 
 function readPluginVersionFromDir(dir: string): string {
@@ -602,14 +545,14 @@ const FAIL_RUNNER: PackageRunner = async (_cmd, _args) => ({
 })
 
 // ---------------------------------------------------------------------------
-// Local install / remove transactions & createPluginPackageManager
+// Local install / remove transactions & createPluginManagement
 // ---------------------------------------------------------------------------
 
-test('createPluginPackageManager: builds PluginPackageManagerPort with load/getRecord/listRecords/install/remove', { timeout: 60_000 }, async () => {
+test('createPluginManagement: builds PluginManagementPort with load/getRecord/listRecords/install/remove', { timeout: 60_000 }, async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'factory-demo', '1.2.3')
-    const manager = createPluginPackageManager({
+    const manager = createPluginManagement({
       dataDir: env.dataDir,
       cwd: env.cwd,
       config: createJsonConfigPort(env.dataDir),
@@ -622,7 +565,7 @@ test('createPluginPackageManager: builds PluginPackageManagerPort with load/getR
     assert.equal(manager.getRecord('factory-demo')?.version, '1.2.3')
     assert.equal(manager.listRecords().length, 1)
 
-    const reloaded = createPluginPackageManager({
+    const reloaded = createPluginManagement({
       dataDir: env.dataDir,
       cwd: env.cwd,
       config: createJsonConfigPort(env.dataDir),
@@ -664,7 +607,7 @@ test('local install copies into managed directory (non-symlink), persists record
     assert.equal(removed.wasEnabled, true)
     const removeAt = env.hostCalls.indexOf('remove:demo-local')
     const purgeAt = env.hostCalls.indexOf('purge:demo-local')
-    assert.ok(removeAt >= 0, 'should call removeManagedPlugin')
+    assert.ok(removeAt >= 0, 'should call unregister')
     assert.ok(purgeAt > removeAt, 'should call purgePluginPersistentData after unregistering instance')
     assert.ok(!existsSync(managed), 'managed directory should be deleted')
     assert.ok(existsSync(join(userSrc, 'index.mjs')), 'user source directory must stay intact')
@@ -922,7 +865,7 @@ test('install transaction rolls back and deletes newly copied target directory w
 test('honest update rollback: failed restore reload no longer falsely reports old version active', { timeout: 60_000 }, async () => {
   const env = makeEnv()
   let updateCalls = 0
-  env.host.updateManagedPlugin = async (pluginId: string) => {
+  env.reloadInstalledPlugin.fn = async (pluginId) => {
     updateCalls += 1
     throw new HelmxError('plugin_reload_failed_simulated', `simulated reload failed #${updateCalls}`, 500, { pluginId })
   }
@@ -946,12 +889,13 @@ test('honest update rollback: failed restore reload no longer falsely reports ol
 
 test('successful update rollback path: restore reload success still reports rolledBack:true', { timeout: 60_000 }, async () => {
   const env = makeEnv()
-  const original = env.host.updateManagedPlugin
+  const original = env.reloadInstalledPlugin.fn
   let calls = 0
-  env.host.updateManagedPlugin = async (pluginId: string, dir: string, options: { keepEnabled: boolean }) => {
+  env.reloadInstalledPlugin.fn = async (pluginId) => {
     calls += 1
-    if (calls === 1) throw new HelmxError('plugin_reload_failed_simulated', 'first reload failed', 500, { pluginId })
-    return original(pluginId, dir, options)
+    // Commit reload fails; the rollback restore reload that follows succeeds.
+    if (calls === 1) throw new HelmxError('plugin_reload_failed_simulated', 'commit reload failed', 500, { pluginId })
+    return original(pluginId)
   }
   try {
     const userSrc = writeLocalPlugin(env.cwd, 'ok-rollback', '1.0.0')
@@ -961,6 +905,7 @@ test('successful update rollback path: restore reload success still reports roll
     const err = (await assertRejectsCode(() => env.manager.update('ok-rollback'), 'plugin_package_update_failed', 500)) as HelmxError
     assert.equal((err.details as { rolledBack?: boolean }).rolledBack, true)
     assert.match(err.message, /rolled back to previous directory and instance/)
+    assert.equal(calls, 2, 'commit reload plus exactly one restore reload')
   } finally {
     env.close()
   }
@@ -968,7 +913,7 @@ test('successful update rollback path: restore reload success still reports roll
 
 test('install record save fails and rollback deregister fails: keeps directory and instance, rolledBack:false', { timeout: 60_000 }, async () => {
   const env = makeEnv()
-  env.host.removeManagedPlugin = async () => {
+  env.host.unregister = async () => {
     throw new HelmxError('plugin_has_live_tasks', 'simulated live task blocks removal', 409, { pluginId: 'keep-dir' })
   }
   try {
@@ -989,13 +934,12 @@ test('install record save fails and rollback deregister fails: keeps directory a
 test('install register fails due to concurrent same-name instance: preserves directory for that instance, rolledBack:false', { timeout: 60_000 }, async () => {
   const env = makeEnv()
   let registerAttempted = false
-  env.host.registerManagedPlugin = async (dir: string) => {
-    const manifest = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')) as { id: string }
+  env.host.register = async (definition) => {
     registerAttempted = true
-    throw new HelmxError('plugin_already_registered', `plugin already registered: ${manifest.id}`, 409, { pluginId: manifest.id })
+    throw new HelmxError('plugin_already_registered', `plugin already registered: ${definition.id}`, 409, { pluginId: definition.id })
   }
-  const originalList = env.host.listSummaries.bind(env.host)
-  env.host.listSummaries = () => {
+  const originalList = env.host.list.bind(env.host)
+  env.host.list = () => {
     const base = originalList()
     return registerAttempted && !base.some((s) => s.id === 'raced-plugin')
       ? [...base, toSummary(new Map([['raced-plugin', { id: 'raced-plugin', enabled: true }]]), 'raced-plugin')]
@@ -1046,7 +990,10 @@ test('install: same canonical local source hot-updates idempotently; different s
     )
 
     const manualSrc = writeLocalPlugin(env.cwd, 'manual-plugin', '1.0.0')
-    await env.host.registerManagedPlugin(manualSrc, { enabled: true })
+    await env.host.register(
+      { id: 'manual-plugin', version: '1.0.0', definePlugin() {} },
+      { enabled: true },
+    )
     await assert.rejects(
       env.manager.install(manualSrc),
       (err: unknown) => err instanceof HelmxError && err.code === 'plugin_package_already_installed' && err.status === 409,
@@ -1194,6 +1141,7 @@ test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), 
           cwd: env.cwd,
           store: env.store,
           host: env.host,
+          reloadInstalledPlugin: (pluginId) => env.reloadInstalledPlugin.fn(pluginId),
           runner: timeoutRunner,
           commandTimeoutMs: 800,
         })
@@ -1230,8 +1178,8 @@ test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), 
 test('install, local reinstall, and update notify host after record persistence; unchanged source skips reload with changed:false', { timeout: 60_000 }, async () => {
   const env = makeEnv()
   const observedOnNotify: Array<{ id: string; version?: string; sourceRaw?: string }> = []
-  const origNotify = env.host.notifyManagedPluginChanged.bind(env.host)
-  env.host.notifyManagedPluginChanged = (pluginId: string) => {
+  const origNotify = env.host.notifyPluginChanged.bind(env.host)
+  env.host.notifyPluginChanged = (pluginId: string) => {
     const rec = env.store.getRecord(pluginId)
     observedOnNotify.push({ id: pluginId, version: rec?.version, sourceRaw: rec?.source.raw })
     origNotify(pluginId)
@@ -1299,7 +1247,7 @@ test('install rejects local source missing explicit manifest (plugin.json or pac
   }
 })
 
-test('npm install passes "--" before spec, strips tarball symlinks/dotfiles/node_modules, and runs doctorDir once per install/update', { timeout: 60_000 }, async () => {
+test('npm install passes "--" before spec, strips tarball symlinks/dotfiles/node_modules, and runs the doctor once per install/update', { timeout: 60_000 }, async () => {
   const { cpSync } = await import('node:fs')
   const scratch = mkdtempSync(join(tmpdir(), 'helmx-npm-tar-'))
   const packCalls: string[][] = []
@@ -1331,15 +1279,15 @@ test('npm install passes "--" before spec, strips tarball symlinks/dotfiles/node
   }
   const env = makeEnv(runner)
   let doctorCalls = 0
-  const origDoctor = env.host.doctorDir.bind(env.host)
-  env.host.doctorDir = async (dir, opts) => {
+  const origDoctor = env.host.createDoctorHost.bind(env.host)
+  env.host.createDoctorHost = (dataDir) => {
     doctorCalls += 1
-    return origDoctor(dir, opts)
+    return origDoctor(dataDir)
   }
   try {
     const installed = await env.manager.install('npm:tar-plugin@^1.0.0')
     assert.equal(installed.record.pluginId, 'tar-plugin')
-    assert.equal(doctorCalls, 1, 'install must run doctorDir only once')
+    assert.equal(doctorCalls, 1, 'install must run the doctor only once')
     const packArgs = packCalls[0]!
     const sepIdx = packArgs.indexOf('--')
     assert.ok(sepIdx >= 0 && packArgs[sepIdx + 1] === 'tar-plugin@^1.0.0', 'npm pack must pass -- before spec')
@@ -1351,14 +1299,14 @@ test('npm install passes "--" before spec, strips tarball symlinks/dotfiles/node
     doctorCalls = 0
     const src = writeLocalPlugin(env.cwd, 'tar-plugin', '1.1.0')
     await env.manager.update('tar-plugin', { source: src })
-    assert.equal(doctorCalls, 1, 'update must run doctorDir only once')
+    assert.equal(doctorCalls, 1, 'update must run the doctor only once')
   } finally {
     env.close()
     rmSync(scratch, { recursive: true, force: true })
   }
 })
 
-test('local reinstall rolls back when store.save fails; installRuntimeDeps rejects corrupt package.json; update errors label update stage', { timeout: 60_000 }, async () => {
+test('local reinstall rolls back when store.save fails; corrupt package.json rejects with plugin_manifest_invalid; update errors label update stage', { timeout: 60_000 }, async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'reinstall-rb', '1.0.0')
@@ -1370,10 +1318,11 @@ test('local reinstall rolls back when store.save fails; installRuntimeDeps rejec
     const manifestAfter = JSON.parse(readFileSync(join(env.dataDir, 'installed-plugins', 'reinstall-rb', 'plugin.json'), 'utf8')) as { version: string }
     assert.equal(manifestAfter.version, '1.0.0')
 
-    // Corrupt package.json in staging fails with typed HelmxError instead of raw SyntaxError.
+    // Corrupt package.json in staging fails with the typed manifest error (explicit manifest discipline
+    // in the real manifest reader) instead of a raw SyntaxError.
     const badPkgSrc = writeLocalPlugin(env.cwd, 'bad-pkg-json', '1.0.0')
     writeFileSync(join(badPkgSrc, 'package.json'), '{not-json')
-    await assertRejectsCode(() => env.manager.install(badPkgSrc), 'plugin_package_install_failed', 422)
+    await assertRejectsCode(() => env.manager.install(badPkgSrc), 'plugin_manifest_invalid', 500)
   } finally {
     env.close()
   }
@@ -1390,6 +1339,7 @@ test('local reinstall rolls back when store.save fails; installRuntimeDeps rejec
       cwd: envFailUpdate.cwd,
       store: envFailUpdate.store,
       host: envFailUpdate.host,
+      reloadInstalledPlugin: (pluginId) => envFailUpdate.reloadInstalledPlugin.fn(pluginId),
       runner: FAIL_RUNNER,
     })
     await assertRejectsCode(() => failingMgr.update('git-stage-test'), 'plugin_package_update_failed', 500)
@@ -1467,6 +1417,7 @@ test('A3-2: update and same-source reinstall preserve staging backup and report 
         cwd: env.cwd,
         store: env.store,
         host: env.host,
+        reloadInstalledPlugin: (pluginId) => env.reloadInstalledPlugin.fn(pluginId),
         rename: async (oldPath, newPath) => {
           if (failMode === 'swap-and-restore' && !oldPath.endsWith('swap-fail-up') && newPath.endsWith('swap-fail-up')) {
             throw new Error('simulated EACCES during swap/restore')
@@ -1496,7 +1447,7 @@ test('A3-2: update and same-source reinstall preserve staging backup and report 
       await env.manager.install(src)
       writeLocalPlugin(env.cwd, 'commit-fail-up', '2.0.0')
 
-      env.host.updateManagedPlugin = async (pluginId: string) => {
+      env.reloadInstalledPlugin.fn = async (pluginId) => {
         throw new HelmxError('plugin_reload_failed_simulated', 'simulated reload error', 500, { pluginId })
       }
       const mgr = new PluginPackageManager({
@@ -1504,6 +1455,7 @@ test('A3-2: update and same-source reinstall preserve staging backup and report 
         cwd: env.cwd,
         store: env.store,
         host: env.host,
+        reloadInstalledPlugin: (pluginId) => env.reloadInstalledPlugin.fn(pluginId),
         rename: async (oldPath, newPath) => {
           if (oldPath.endsWith('backup') && newPath.endsWith('commit-fail-up')) {
             throw new Error('simulated EBUSY restoring backup')
@@ -1538,6 +1490,7 @@ test('A3-2: update and same-source reinstall preserve staging backup and report 
         cwd: env.cwd,
         store: env.store,
         host: env.host,
+        reloadInstalledPlugin: (pluginId) => env.reloadInstalledPlugin.fn(pluginId),
         rename: async (oldPath, newPath) => {
           if (!oldPath.endsWith('reinstall-backup') && newPath.endsWith('reinstall-backup')) {
             throw new Error('simulated swap/restore failure in reinstall')
@@ -1568,6 +1521,7 @@ test('A3-2: update and same-source reinstall preserve staging backup and report 
         cwd: env.cwd,
         store: env.store,
         host: env.host,
+        reloadInstalledPlugin: (pluginId) => env.reloadInstalledPlugin.fn(pluginId),
         rename: async (oldPath, newPath) => {
           if (oldPath.endsWith('payload') && newPath.endsWith('restore-ok-clean')) {
             throw new Error('simulated payload rename failure')

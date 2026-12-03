@@ -1,11 +1,15 @@
 /**
  * Automatic discovery and dynamic loading of external plugin directories.
  *
+ * Part of `@helmx/plugin-build` (external plugin management); drives the live host only through
+ * the `@helmx/protocol` `PluginManagementHost` port and never imports `@helmx/kernel`.
+ *
  * Module layout: manifest parsing (`plugin.json` / `package.json#helmx` field) lives in
- * `plugin-manifest.ts`; startup full scans and incremental rescans (`loadExternalPlugins` /
- * `rescanExternalPlugins`) live in `scan-visitor.ts`; this module owns entrypoint resolution,
- * module import & definition boundary validation, definition normalization, controlled hot reload
- * (`reload`), and source directory lookup.
+ * `plugin-manifest.ts`; startup full scans and incremental rescans live in `scan-visitor.ts`; this
+ * module owns entrypoint resolution, module import & definition boundary validation, definition
+ * normalization, controlled hot reload (`reload`), and source directory lookup. Backend TS
+ * transpilation uses the shared `@helmx/env-io` loader (the same ref-counted hook instance the
+ * kernel host binds to each registered external plugin instance via `register({ tsRoot })`).
  *
  * Physical directory separation (eliminates `ctx.dataDir` blind-probe execution risk):
  * 1. `<dataDir>/plugins/<pluginDataDirName(pluginId)>` is strictly per-plugin runtime data
@@ -19,7 +23,7 @@
  * - Missing manifests fail explicitly with `plugin_manifest_missing` without importing any file;
  *   corrupt manifests, non-objects, missing/invalid `main`, path traversal, symlink escapes, or
  *   missing entry files throw explicit `HelmxError`s (`plugin_manifest_invalid` / `plugin_entry_missing`).
- * - `.ts` / `.tsx` / `.mts` / `.cts` entrypoints are transpiled in-process by `backend-ts-loader`.
+ * - `.ts` / `.tsx` / `.mts` / `.cts` entrypoints are transpiled in-process by the shared `@helmx/env-io` TS loader.
  * - IO errors: only ENOENT / ENOTDIR count as missing files; EACCES and other IO errors throw explicitly.
  */
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
@@ -32,14 +36,14 @@ import {
   isCoreNamespace,
   isReservedPluginNamespace,
   parseNonEmptyLocalizedText,
-  type LocalizedText,
   type PluginBuildProvider,
   type PluginDefinition,
-  type PluginDiagnosticError,
+  type PluginRegisterFailedSpec,
   type PluginSummary,
 } from '@helmx/protocol';
-import { registerPluginTsRoot, nextPluginGeneration, type BackendTsTransformFn } from './backend-ts-loader.js';
-import { externalPluginsDir } from './plugin-dir-name.js';
+import { registerPluginTsRoot, nextPluginGeneration, type BackendTsTransformFn } from '@helmx/env-io';
+import { readPrebuiltClientManifest, verifyPrebuiltClientDir } from '@helmx/env-io';
+import { externalPluginsDir } from './installed-plugins-dir.js';
 import {
   MANIFEST_PLUGIN_ID_PATTERN,
   readHelmxClientDependencies,
@@ -49,41 +53,34 @@ import {
   readManifest,
   readManifestOptional,
 } from './plugin-manifest.js';
-import { readPrebuiltClientManifest, verifyPrebuiltClientDir } from './ui-registry.js';
 
-/** Minimal host surface required for loading (structurally compatible with PluginHost for isolated tests). */
+/**
+ * Minimal host surface required for loading (structurally satisfied by `PluginManagementHost`;
+ * `registerFailed` is optional so isolated test stubs without it keep throwing instead of recording placeholders).
+ */
 export interface ExternalPluginHost {
   register(
     definition: PluginDefinition,
-    options?: { enabled?: boolean; isolateFailure?: boolean },
+    options?: { enabled?: boolean; isolateFailure?: boolean; tsRoot?: string },
   ): Promise<void>;
   list(): PluginSummary[] | Promise<PluginSummary[]>;
-  /** Optional: register a failed placeholder during scan/load (provided by PluginHost; test stubs without it preserve throw behavior). */
-  registerFailed?(spec: {
-    id: string;
-    name?: LocalizedText;
-    description?: LocalizedText;
-    version?: string;
-    error: PluginDiagnosticError;
-  }): void;
-  /**
-   * Optional host build port accessor (provided by PluginHost): obtains the external-plugin TS
-   * transpiler from PluginHostOptions.buildProvider. When missing, loading TS sources rejects explicitly
-   * (`unsupported_backend_ts_build`); plain JS plugins are unaffected.
-   */
-  getBuildProvider?(): PluginBuildProvider | undefined;
+  registerFailed?(spec: PluginRegisterFailedSpec): void;
 }
 
-/** Extract the backend TS transpile function from a host-like object (returns undefined when build port is unwired; shared with scan-visitor). */
-export function tsTransformOf(
-  host: { getBuildProvider?(): PluginBuildProvider | undefined },
-): BackendTsTransformFn | undefined {
-  return host.getBuildProvider?.()?.transformBackendTs;
-}
-
-/** Full host surface required for reload/rescan (adds unregister; structurally compatible with PluginHost). */
+/** Full host surface required for reload/rescan (adds unregister; structurally satisfied by `PluginManagementHost`). */
 export interface ReloadablePluginHost extends ExternalPluginHost {
   unregister(pluginId: string, options?: { force?: boolean; skipInUse?: boolean }): Promise<void>;
+}
+
+/** Host manifest invariant: after a completed lifecycle operation the plugin must be in `list()`; otherwise internal state is inconsistent (500). */
+export async function requirePluginSummary(
+  host: Pick<ReloadablePluginHost, 'list'>,
+  pluginId: string,
+  error: { code: string; message: string; details?: Record<string, unknown> },
+): Promise<PluginSummary> {
+  const summary = (await host.list()).find((s) => s.id === pluginId);
+  if (!summary) throw new HelmxError(error.code, error.message, 500, error.details);
+  return summary;
 }
 
 // ---------------------------------------------------------------------------
@@ -454,13 +451,6 @@ export function verifyDeclaredPrebuiltDir(dirPath: string): string | undefined {
   return verifyPrebuiltClientDir(prebuiltRoot, dirPath).rootReal;
 }
 
-/** Package-internal mapping from normalized external `PluginDefinition` to its canonical source root directory (`realpath`), allowing `PluginHost` to bind `registerPluginTsRoot` to the registered plugin instance lifetime. */
-const definitionTsRoots = new WeakMap<PluginDefinition, string>();
-
-export function getDefinitionTsRoot(definition: PluginDefinition): string | undefined {
-  return definitionTsRoots.get(definition);
-}
-
 export function normalizeDefinition(definition: PluginDefinition, dirPath: string): PluginDefinition {
   const normalized = { ...definition };
   // Frontend controlled npm dependencies: external plugins honor manifest declarations anchored to dirPath only.
@@ -509,7 +499,6 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
       const resolvedRoot = resolve(dirPath, helmxClientRoot);
       assertContainedInPluginDir(dirPath, dirReal, helmxClientRoot, resolvedRoot, 'clientRoot');
       normalized.clientRoot = resolvedRoot;
-      definitionTsRoots.set(normalized, dirReal);
       return normalized;
     }
     if (normalized.prebuiltClientDir === undefined) {
@@ -517,7 +506,6 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
     } else {
       delete normalized.clientRoot;
     }
-    definitionTsRoots.set(normalized, dirReal);
     return normalized;
   }
   if (typeof clientRoot !== 'string' || clientRoot.length === 0) {
@@ -533,7 +521,6 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
     assertContainedInPluginDir(dirPath, dirReal, clientRoot, resolvedRoot, 'clientRoot');
     normalized.clientRoot = resolvedRoot;
   }
-  definitionTsRoots.set(normalized, dirReal);
   return normalized;
 }
 
@@ -616,14 +603,16 @@ async function findPluginSource(
  * 3. Atomic swap: unregister old instance (live-task guard rejects with 409 unless ready), then re-register
  *    with a fresh cache-busting import; enabled state is preserved across reload via persisted `pluginEnabled`.
  *
- * Reload imposes no persistent overhead on resident TS transpilation (`registerPluginTsRoot` ref-counting).
+ * The re-registered instance keeps its TS root for its own lifetime through the host's `register({ tsRoot })`
+ * binding; the import-time root held here is released in `finally`.
  */
 export async function reloadExternalPlugin(
   dataDir: string,
   pluginId: string,
   plugins: ReloadablePluginHost,
-  options: { doctor?: (dir: string) => Promise<void> } = {},
+  options: { doctor?: (dir: string) => Promise<void>; buildProvider?: PluginBuildProvider } = {},
 ): Promise<{ pluginId: string; wasEnabled: boolean; generation: number }> {
+  const transform = options.buildProvider?.transformBackendTs;
   if (isBuiltinNamespace(pluginId)) {
     throw new HelmxError(
       'plugin_locked',
@@ -637,7 +626,7 @@ export async function reloadExternalPlugin(
     throw new HelmxError('unknown_plugin', `unregistered plugin: ${pluginId}`, 404, { pluginId });
   }
   const wasEnabled = current.enabled;
-  const source = await findPluginSource(dataDir, pluginId, { transform: tsTransformOf(plugins) });
+  const source = await findPluginSource(dataDir, pluginId, { transform });
   if (source === undefined) {
     const codeRoot = externalPluginsDir(dataDir);
     throw new HelmxError(
@@ -655,7 +644,7 @@ export async function reloadExternalPlugin(
 
   // Obtain a fresh cache-busting generation for the actual reload import.
   const entryPath = await resolveReloadEntryPath(sourceDir, pluginId);
-  const releaseTsRoot = registerPluginTsRoot(sourceDir, { transform: tsTransformOf(plugins) });
+  const releaseTsRoot = registerPluginTsRoot(sourceDir, { transform });
   try {
     const generation = nextPluginGeneration(sourceDir);
     const definition = await importReloadedDefinition(sourceDir, entryPath, pluginId, generation);
@@ -747,7 +736,7 @@ interface ReloadSwap {
 /** Register the reloaded definition; on failure roll back to the pre-reload definition without masking the root error. */
 async function registerReloadedDefinition(plugins: ReloadablePluginHost, swap: ReloadSwap): Promise<void> {
   try {
-    await plugins.register(swap.definition, { enabled: swap.wasEnabled });
+    await plugins.register(swap.definition, { enabled: swap.wasEnabled, tsRoot: swap.sourceDir });
   } catch (err) {
     const rollbackError = await rollbackReload(plugins, swap);
     throw new HelmxError(
@@ -773,6 +762,7 @@ async function rollbackReload(plugins: ReloadablePluginHost, swap: ReloadSwap): 
   try {
     await plugins.register(normalizeDefinition(swap.rollbackDefinition, swap.sourceDir), {
       enabled: swap.wasEnabled,
+      tsRoot: swap.sourceDir,
     });
   } catch (rollbackErr) {
     return rollbackErr;

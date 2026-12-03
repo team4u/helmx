@@ -12,9 +12,10 @@ import {
   HelmxError,
   isJsonObject,
   isReservedPluginNamespace,
-  type PackageManagerHost,
   type PluginPackageSource,
 } from '@helmx/protocol';
+import { verifyDeclaredPrebuiltDir } from './external-loader.js';
+import { readHelmxClientDependencies } from './plugin-manifest.js';
 import { commandError, tailLines, type RunResult } from './package-runner.js';
 
 const COPY_IGNORE = new Set(['node_modules', '.git', '.staging']);
@@ -246,14 +247,13 @@ export async function fetchIntoStaging(
  */
 export async function installRuntimeDeps(
   dir: string,
-  host: PackageManagerHost,
   run: StageRunner,
   stage: PackageStage,
 ): Promise<void> {
   const pkgJson = join(dir, 'package.json');
   const hasPkg = (await statIfExists(pkgJson)) !== undefined;
-  const declaredClientSpecs = host.readClientDependencies(dir);
-  const prebuiltDir = host.verifyPrebuiltDir(dir);
+  const declaredClientSpecs = readHelmxClientDependencies(dir);
+  const prebuiltDir = verifyDeclaredPrebuiltDir(dir);
   const clientSpecs = prebuiltDir !== undefined ? [] : declaredClientSpecs;
   const ranges = new Map<string, string>();
   let hasBackendRuntimeDeps = false;

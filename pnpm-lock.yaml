@@ -471,6 +471,10 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+    devDependencies:
+      '@helmx/test-kit':
+        specifier: workspace:*
+        version: link:../test-kit
 
   packages/plugin-client:
     dependencies:

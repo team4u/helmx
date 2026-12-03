@@ -9,12 +9,19 @@
  * and procfs access, case-aware environment variable primitives, host shell probing, atomic
  * file writes with contextual safe reads (`FileNotFoundError` / `FileParseError`) and path-keyed
  * in-process / cross-process file locks, and the tolerant directory scanner (entries whose
- * metadata cannot be read are skipped) live here so the Hub host, the remote node daemon, and
- * the plugin compiler share a single implementation.
+ * metadata cannot be read are skipped) live here so the Hub host, the remote node daemon, and the
+ * plugin compiler share a single implementation.
+ *
+ * Plugin loading primitives shared by the Hub host (`@helmx/kernel`) and the external plugin
+ * management implementation (`@helmx/plugin-build`) also live here because neither may depend on
+ * the other: the process-wide backend TypeScript module loader (one ref-counted hook instance)
+ * and the prebuilt `dist-client/` directory reader.
  */
 export * from './atomic-write.js'
 export * from './file-io.js'
 export * from './file-lock.js'
+export * from './plugin-ts-loader.js'
+export * from './prebuilt-client-dir.js'
 export * from './path-usage.js'
 export * from './node-path-usage-io.js'
 export * from './process-env.js'

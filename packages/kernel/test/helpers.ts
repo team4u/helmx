@@ -22,7 +22,52 @@ import {
   type CleanupRegistrar,
   type WaitForOptions,
 } from '@helmx/test-kit/node'
-import type { PluginConfigStore, PluginDocStore } from '../src/plugins/index.js'
+import { createPluginManagement, doctorPluginDir as buildDoctorPluginDir } from '@helmx/plugin-build'
+import type { PluginBuildProvider, PluginDoctorReport, PluginManagementPort, PluginPackagesConfigPort } from '@helmx/protocol'
+import { createPluginDoctorHost, type PluginConfigStore, type PluginDocStore, type PluginHost } from '../src/plugins/index.js'
+
+/** In-memory install-record store (`config.json` `pluginPackages` equivalent) for tests that never restart the kernel. */
+function inMemoryPackagesConfig(): PluginPackagesConfigPort {
+  let current: Record<string, unknown> = {}
+  return {
+    get: async () => structuredClone(current),
+    updateBy: async (mutate) => {
+      current = mutate(structuredClone(current))
+      return structuredClone(current)
+    },
+  }
+}
+
+/**
+ * Real `@helmx/plugin-build` management port over a test `PluginHost` — the production wiring of
+ * `KernelRuntime.initialize()` (`managementHost()` + `attachManagedPackages`), minus record warming.
+ */
+export function createPluginManagementFor(host: PluginHost, dataDir: string): PluginManagementPort {
+  const buildProvider = host.getBuildProvider()
+  const management = createPluginManagement({
+    dataDir,
+    cwd: dataDir,
+    config: inMemoryPackagesConfig(),
+    host: host.managementHost(),
+    ...(buildProvider !== undefined ? { buildProvider } : {}),
+  })
+  host.attachManagedPackages((pluginId) => management.getRecord(pluginId))
+  return management
+}
+
+/**
+ * Real 4-stage doctor over the kernel dry-run host — the exact production wiring of
+ * `PluginHost.managementHost().createDoctorHost` (same build port for the dry-run registration).
+ */
+export function doctorPluginDir(
+  dir: string,
+  options: { buildProvider?: PluginBuildProvider } = {},
+): Promise<PluginDoctorReport> {
+  return buildDoctorPluginDir(dir, {
+    ...(options.buildProvider !== undefined ? { buildProvider: options.buildProvider } : {}),
+    createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, options.buildProvider),
+  })
+}
 
 /** Creates an isolated temporary data directory for each test suite (for real filesystem tests). */
 export async function makeTempDir(prefix = 'helmx-services-test-'): Promise<string> {

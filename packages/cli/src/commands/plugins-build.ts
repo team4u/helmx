@@ -2,7 +2,8 @@
  * Local plugin builder command (`helmx plugins build`):
  * - default mode: precompiles plugin client modules into static `dist-client/` artifacts without contacting Hub;
  * - `--bundle <outDir>` mode: builds a zero-dependency standalone plugin artifact (`plugin.json` + `index.mjs` +
- *   optional plaintext `dist-client/`) and runs full 4-stage `doctorPluginDir` verification before swapping into place.
+ *   optional plaintext `dist-client/`) and runs the full 4-stage `doctorPluginDir` verification
+ *   (`@helmx/plugin-build` doctor over the kernel dry-run host) before swapping into place.
  */
 import {
   HelmxError,
@@ -13,6 +14,7 @@ import {
   type BuildPluginStandaloneBundleResult,
   type PluginBuildProvider,
   type PluginClientNpmRoot,
+  type PluginDoctorHost,
   type PluginDoctorReport,
 } from '@helmx/protocol'
 import fsp from 'node:fs/promises'
@@ -275,13 +277,16 @@ interface PluginBuildModuleExports {
     options: BuildPluginStandaloneBundleOptions,
   ) => Promise<BuildPluginStandaloneBundleResult>
   createPluginBuildProvider?: () => PluginBuildProvider
-}
-
-interface KernelDoctorModuleExports {
+  /** Static 4-stage doctor; the registration dry-run needs a kernel dry-run host factory. */
   doctorPluginDir?: (
     dir: string,
-    options?: { buildProvider?: PluginBuildProvider },
+    options: { buildProvider?: PluginBuildProvider; createDoctorHost: (dataDir: string) => PluginDoctorHost },
   ) => Promise<PluginDoctorReport>
+}
+
+/** Kernel exports the only dry-run host factory (`createPluginDoctorHost`); the CLI never bundles kernel statically. */
+interface KernelDoctorHostModuleExports {
+  createPluginDoctorHost?: (dataDir: string, buildProvider?: PluginBuildProvider) => PluginDoctorHost
 }
 
 async function importRuntimePackage<T>(
@@ -333,36 +338,39 @@ async function loadStandaloneBundleToolchain(env: NodeJS.ProcessEnv): Promise<{
     options: BuildPluginStandaloneBundleOptions,
   ) => Promise<BuildPluginStandaloneBundleResult>
   createPluginBuildProvider: () => PluginBuildProvider
-  doctorPluginDir: (
-    dir: string,
-    options?: { buildProvider?: PluginBuildProvider },
-  ) => Promise<PluginDoctorReport>
+  doctorPluginDir: (dir: string, options?: { buildProvider?: PluginBuildProvider }) => Promise<PluginDoctorReport>
 }> {
   const pluginBuildPkg = ['@helmx', 'plugin-build'].join('/')
   const kernelPkg = ['@helmx', 'kernel'].join('/')
   const [buildMod, kernelMod] = await Promise.all([
     loadPluginBuildModule(env),
-    importRuntimePackage<KernelDoctorModuleExports>(env, kernelPkg, 'plugin doctor verifier'),
+    importRuntimePackage<KernelDoctorHostModuleExports>(env, kernelPkg, 'plugin doctor dry-run host'),
   ])
   if (
     typeof buildMod.buildPluginStandaloneBundle !== 'function' ||
-    typeof buildMod.createPluginBuildProvider !== 'function'
+    typeof buildMod.createPluginBuildProvider !== 'function' ||
+    typeof buildMod.doctorPluginDir !== 'function'
   ) {
     throw new CliError(
-      `standalone plugin bundler unavailable (${pluginBuildPkg} does not export buildPluginStandaloneBundle/createPluginBuildProvider)`,
+      `standalone plugin bundler unavailable (${pluginBuildPkg} does not export buildPluginStandaloneBundle/createPluginBuildProvider/doctorPluginDir)`,
       'plugin_build_unavailable',
     )
   }
-  if (typeof kernelMod.doctorPluginDir !== 'function') {
+  if (typeof kernelMod.createPluginDoctorHost !== 'function') {
     throw new CliError(
-      `plugin doctor verifier unavailable (${kernelPkg} does not export doctorPluginDir)`,
+      `plugin doctor dry-run host unavailable (${kernelPkg} does not export createPluginDoctorHost)`,
       'plugin_build_unavailable',
     )
   }
+  const createDoctorHost = kernelMod.createPluginDoctorHost
   return {
     buildPluginStandaloneBundle: buildMod.buildPluginStandaloneBundle,
     createPluginBuildProvider: buildMod.createPluginBuildProvider,
-    doctorPluginDir: kernelMod.doctorPluginDir,
+    doctorPluginDir: (dir, options = {}) =>
+      buildMod.doctorPluginDir!(dir, {
+        ...(options.buildProvider !== undefined ? { buildProvider: options.buildProvider } : {}),
+        createDoctorHost: (dataDir) => createDoctorHost(dataDir, options.buildProvider),
+      }),
   }
 }
 

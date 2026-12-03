@@ -1,15 +1,36 @@
 /**
- * Public exports for the plugin host module: PluginHost, hook pipeline, schema validation, and task tracking.
- * Protocol contract types are re-exported from `@helmx/protocol` as the single source of truth.
+ * Public exports for the generic plugin host: PluginHost, dry-run doctor host, hook pipeline,
+ * schema validation, and task tracking. Protocol contract types are re-exported from
+ * `@helmx/protocol` as the single source of truth. External plugin management (scan / doctor /
+ * reload / package install) is NOT part of this package: see `@helmx/plugin-build`, which drives
+ * the host through `PluginHost.managementHost()`.
  */
-export * from './plugin-host.js';
-export { findSourceDirByPluginId, reloadExternalPlugin, type ExternalPluginHost, type ReloadablePluginHost } from './external-loader.js';
-export { loadExternalPlugins, rescanExternalPlugins } from './scan-visitor.js';
-export { EXTERNAL_PLUGINS_DIR_NAME, PLUGIN_DATA_DIR_NAME, externalPluginsDir, pluginDataDirName } from './plugin-dir-name.js';
-export { readHelmxClientDependencies, readHelmxClientDist } from './plugin-manifest.js';
-export { readPrebuiltClientManifest, readPrebuiltClientBundle } from './ui-registry.js'
-export { registerPluginTsRoot, nextPluginGeneration, type BackendTsTransformFn } from './backend-ts-loader.js';
-export { doctorPluginDir } from './plugin-doctor.js';
-export { HookPipeline, HOOK_ALLOWED_ACTIONS, assertHookPayload } from './hooks.js'
+export { PluginHost, type PluginRegisterOptions } from './plugin-host.js';
+export { createPluginDoctorHost } from './plugin-doctor-host.js';
+export { PLUGIN_DATA_DIR_NAME, pluginDataDir, pluginDataDirName } from './plugin-dir-name.js';
+export { HookPipeline, HOOK_ALLOWED_ACTIONS, assertHookPayload } from './hooks.js';
 export { PluginTaskTracker } from './tracking.js';
 export { validatePluginInput, validatePluginOutput, validateOrThrow, assertSchemaCompilable } from './schema.js';
+export type { PluginDocStore, PluginSessionDocStore, PluginDocRegistryOptions } from './doc-registry.js';
+export { PLUGIN_DOC_MAX_JSON_BYTES } from './doc-registry.js';
+export type { PluginKvStore, PluginKvRawEntry, PluginKvRegistryOptions } from './kv-registry.js';
+export { PLUGIN_KV_MAX_VALUE_BYTES } from './kv-registry.js';
+export { CAPABILITY_ID_PATTERN } from './capability-service-registry.js';
+export {
+  type ActionCallerIdentity,
+  type ActionInvocationSurface,
+  type CapabilityDescriptor,
+  type CapabilitySchemas,
+  descriptorSchemas,
+  type PluginRouteEntry,
+  PROVIDER_SAFE_TOOL_NAME,
+  actionToolAlias,
+} from './capability-registry.js';
+export type {
+  PluginConfigStore,
+  PluginHostBackend,
+  PluginHostOptions,
+  PluginPhase,
+  PluginProviderPort,
+  PluginState,
+} from './types.js';

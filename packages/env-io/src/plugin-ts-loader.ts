@@ -1,5 +1,11 @@
 /**
- * Backend plugin TypeScript module loader (`external-loader` transpilation foundation).
+ * Backend plugin TypeScript module loader (transpilation foundation for external plugins).
+ *
+ * Shared by the Hub host (`@helmx/kernel` `PluginHost`, which binds a root to each registered
+ * external plugin instance lifetime) and the external plugin management implementation
+ * (`@helmx/plugin-build` scan / reload / doctor imports) so both retain roots through ONE
+ * process-wide ref-counted hook instance. Lives in `@helmx/env-io` because neither consumer may
+ * depend on the other; it depends only on `@helmx/protocol` and `node:*`.
  *
  * - Transpiles `.ts`/`.tsx`/`.mts`/`.cts` source files inside registered plugin roots (via realpath)
  *   using Node `module.registerHooks` + the host build port's `transformBackendTs`;
@@ -90,7 +96,7 @@ export function nextPluginGeneration(rootDir: string): number {
 /** Lazily registered Node module hooks instance; deregistered once all roots are released. */
 let hooks: ModuleHooks | undefined;
 
-/** Host-side package resolver: captures this module's `import.meta.resolve` pointing at the kernel workspace. */
+/** Host-side package resolver: this module's `import.meta.resolve`, evaluated inside the host dependency graph shared with the kernel (preserves `@helmx/protocol` singletons). */
 const hostMetaResolve = import.meta.resolve;
 
 /** Returns true if `target` (lexical or real path) lies within `root` (cross-platform via `relative` + `sep`). */
@@ -399,7 +405,7 @@ function ensureHooks(): void {
       if (transform === undefined) {
         throw new HelmxError(
           'unsupported_backend_ts_build',
-          `Host has not wired plugin build port (PluginHostOptions.buildProvider.transformBackendTs): cannot transpile external plugin TS source ${file}`,
+          `Host has not wired plugin build port (PluginBuildProvider.transformBackendTs): cannot transpile external plugin TS source ${file}`,
           501,
           { file },
         );

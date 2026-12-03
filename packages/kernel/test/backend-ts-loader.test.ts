@@ -1,5 +1,6 @@
 /**
- * Security boundary tests for backend-ts-loader (`registerPluginTsRoot` & `PUBLIC_BACKEND_HELMX_PACKAGES`):
+ * Security boundary tests for the shared backend TS loader (`@helmx/env-io` `registerPluginTsRoot` &
+ * `PUBLIC_BACKEND_HELMX_PACKAGES`, bound to registered instances by the kernel `PluginHost`):
  * - Explicit `@helmx/*` public allowlist: only `@helmx/protocol` and `@helmx/protocol/browser` resolve
  *   from the host (preserving exact singleton identity such as `HelmxError`, including across `?helmxgen`
  *   hot-reload generations);
@@ -18,16 +19,14 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { HelmxError as HostHelmxError } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import {
-  PUBLIC_BACKEND_HELMX_PACKAGES,
-  registerPluginTsRoot,
-} from '../src/plugins/backend-ts-loader.js'
+import { PUBLIC_BACKEND_HELMX_PACKAGES, registerPluginTsRoot } from '@helmx/env-io'
 import { useTempDir } from './helpers.js'
 
-const loaderUrl = pathToFileURL(fileURLToPath(new URL('../src/plugins/backend-ts-loader.ts', import.meta.url))).href
+// The child process must share the exact loader module instance `@helmx/plugin-build` imports (dist build).
+const loaderUrl = import.meta.resolve('@helmx/env-io')
 const protocolUrl = import.meta.resolve('@helmx/protocol')
 const providerUrl = import.meta.resolve('@helmx/plugin-build')
 

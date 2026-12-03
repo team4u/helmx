@@ -21,7 +21,9 @@ import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HelmxError, clientNpmRootsOf, type PackageManagerHost } from '@helmx/protocol'
+import { HelmxError, clientNpmRootsOf, type PluginManagementHost } from '@helmx/protocol'
+import { makePluginSummary } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import {
   buildPluginClientBundleDir,
   clearClientCompilerMemoryCache,
@@ -30,19 +32,18 @@ import {
   PluginPackageManager,
   PluginPackageManagerStore,
   type PackageRunner,
-} from '@helmx/plugin-build'
+} from '../src/index.js'
 import {
   assertExternalDefinition,
   importPluginDefinition,
   normalizeDefinition,
   resolvePluginEntry,
   verifyDeclaredPrebuiltDir,
-} from '../src/plugins/external-loader.js'
-import { externalPluginsDir } from '../src/plugins/plugin-dir-name.js'
-import { readHelmxClientDependencies } from '../src/plugins/plugin-manifest.js'
-import { doctorPluginDir } from '../src/plugins/plugin-doctor.js'
-import { ConfigService } from '../src/services/config.js'
-import { cleanupDir, makePluginSummary, makeTempDir, useTempDir } from './helpers.js'
+} from '../src/external-loader.js'
+import { externalPluginsDir } from '../src/installed-plugins-dir.js'
+import { readHelmxClientDependencies } from '../src/plugin-manifest.js'
+import { doctorPluginDir } from '../src/plugin-doctor.js'
+import { createJsonConfigPort, makeStubDoctorHost } from './helpers/management-host-stub.js'
 
 let workDir: string
 
@@ -335,12 +336,12 @@ test('disk cache reuses across memory isolation boundary and invalidates stale b
 test('doctor uses production compiler path end-to-end: passes when ready, fails structurally on client check when missing', { timeout: 60_000 }, async () => {
   const okDir = makePluginDir({ name: 'chart-plugin-ok', clientDeps: ['fake-chart-lib'] })
   await importNormalized(okDir) // warm module cache (doctor uses isolated loader, mutually independent)
-  const report = await doctorPluginDir(okDir, { buildProvider: createPluginBuildProvider() })
+  const report = await doctorPluginDir(okDir, { buildProvider: createPluginBuildProvider(), createDoctorHost: makeStubDoctorHost })
   assert.equal(report.ok, true, JSON.stringify(report.checks, null, 2))
   assert.equal(report.pluginId, 'chart-plugin')
 
   const missingDir = makePluginDir({ name: 'chart-plugin-no-lib', clientDeps: ['fake-chart-lib'], installLib: false })
-  const missingReport = await doctorPluginDir(missingDir, { buildProvider: createPluginBuildProvider() })
+  const missingReport = await doctorPluginDir(missingDir, { buildProvider: createPluginBuildProvider(), createDoctorHost: makeStubDoctorHost })
   assert.equal(missingReport.ok, false)
   const clientCheck = missingReport.checks.find((c) => c.id === 'client')
   assert.ok(clientCheck?.error)
@@ -357,34 +358,35 @@ interface NpmCall {
   cwd: string
 }
 
-function makeTestPackageManager(dataDir: string, pluginId: string, runner: PackageRunner): PluginPackageManager {
-  const host: PackageManagerHost = {
-    async registerManagedPlugin() {
-      return { summary: makePluginSummary({ id: pluginId, name: 'x', enabled: false }), pluginId }
+function makeTestPackageManager(dataDir: string, runner: PackageRunner): PluginPackageManager {
+  const registered = new Map<string, ReturnType<typeof makePluginSummary>>()
+  const host: PluginManagementHost = {
+    async register(definition) {
+      registered.set(definition.id, makePluginSummary({ id: definition.id, name: 'x', enabled: false }))
     },
-    async enableManagedPlugin() {
+    registerFailed() {
+      throw new Error('package manager must never record failed placeholders')
+    },
+    async unregister(pluginId) {
+      registered.delete(pluginId)
+    },
+    async enable() {
       throw new HelmxError('unused', 'this test does not enable', 500)
     },
-    assertManagedPluginUpdateSafe() {},
-    async updateManagedPlugin() {
-      return { summary: makePluginSummary({ id: pluginId, name: 'x', enabled: false }) }
-    },
-    notifyManagedPluginChanged() {},
-    async removeManagedPlugin() {
-      return { wasEnabled: false }
-    },
+    notifyPluginChanged() {},
+    assertPluginUpdateIdle() {},
     async purgePluginPersistentData() {},
-    listSummaries: () => [],
-    doctorDir: doctorPluginDir,
-    verifyPrebuiltDir: verifyDeclaredPrebuiltDir,
-    readClientDependencies: readHelmxClientDependencies,
-    externalPluginsDir,
+    list: () => [...registered.values()],
+    createDoctorHost: makeStubDoctorHost,
   }
   return new PluginPackageManager({
     dataDir,
     cwd: workDir,
-    store: new PluginPackageManagerStore(new ConfigService(dataDir)),
+    store: new PluginPackageManagerStore(createJsonConfigPort(dataDir)),
     host,
+    reloadInstalledPlugin: async () => makePluginSummary({ id: 'unused', name: 'x', enabled: false }),
+    // Production always wires the build port (Hub composition root): backend TS transpilation for `.ts` entries.
+    buildProvider: createPluginBuildProvider(),
     runner,
   })
 }
@@ -413,7 +415,7 @@ test('managed install installs declared frontend deps with --no-save using packa
     helmx: { clientDependencies: ['client-chart', 'client-extra/subpath'] },
   })
 
-  const manager = makeTestPackageManager(dataDir, 'managed-client-dep', runner)
+  const manager = makeTestPackageManager(dataDir, runner)
   const result = await manager.install(srcDir)
   assert.equal(result.record.pluginId, 'managed-client-dep')
   const installCall = calls.find((c) => c.args[0] === 'install')
@@ -436,7 +438,7 @@ test('without frontend dependency declaration, install keeps original command (-
   writeFileSync(join(srcDir, 'index.ts'), `export default { id: 'plain-plugin', definePlugin() {} }\n`, 'utf8')
   writeJson(join(srcDir, 'package.json'), { name: 'plain-plugin', dependencies: { leftmost: '^1.0.0' } })
 
-  const manager = makeTestPackageManager(dataDir, 'plain-plugin', runner)
+  const manager = makeTestPackageManager(dataDir, runner)
   await manager.install(srcDir)
   const installCall = calls.find((c) => c.args[0] === 'install')
   assert.ok(installCall)
@@ -490,7 +492,7 @@ test('managed install with valid prebuilt dist-client skips clientDependencies (
     }
     const dataDir = useTempDir(t, 'helmx-pkg-prebuilt-only-')
     const srcDir = await buildPluginWithPrebuilt('prebuilt-frontend-only')
-    const manager = makeTestPackageManager(dataDir, 'prebuilt-frontend-only', runner)
+    const manager = makeTestPackageManager(dataDir, runner)
     const result = await manager.install(srcDir)
     assert.equal(result.record.pluginId, 'prebuilt-frontend-only')
     assert.equal(calls.length, 0, 'prebuilt plugin with no backend runtime deps must not invoke npm install')
@@ -505,7 +507,7 @@ test('managed install with valid prebuilt dist-client skips clientDependencies (
     }
     const dataDir = useTempDir(t, 'helmx-pkg-prebuilt-backend-')
     const srcDir = await buildPluginWithPrebuilt('prebuilt-with-backend-deps', { 'backend-sdk': '^2.0.0' })
-    const manager = makeTestPackageManager(dataDir, 'prebuilt-with-backend-deps', runner)
+    const manager = makeTestPackageManager(dataDir, runner)
     const result = await manager.install(srcDir)
     assert.equal(result.record.pluginId, 'prebuilt-with-backend-deps')
     assert.equal(calls.length, 1, 'should invoke npm install once for backend runtime dependencies')
@@ -532,7 +534,7 @@ test('managed install rejects corrupt prebuilt dist-client explicitly without si
   writeFileSync(join(srcDir, 'index.ts'), `export default { id: 'corrupt-prebuilt-plugin', definePlugin() {} }\n`, 'utf8')
   // Intentionally leave dist-client/ without manifest.json
 
-  const manager = makeTestPackageManager(dataDir, 'corrupt-prebuilt-plugin', runner)
+  const manager = makeTestPackageManager(dataDir, runner)
   await assert.rejects(
     manager.install(srcDir),
     (err: unknown) => err instanceof HelmxError && err.code === 'prebuilt_client_invalid',
@@ -588,7 +590,7 @@ test('external-loader allows alias/symlinked plugin parent paths (e.g. Windows 8
     calls.push({ cmd, args, cwd: opts.cwd })
     return { code: 0, stdout: '', stderr: '' }
   }
-  const manager = makeTestPackageManager(aliasDataDir, 'alias-prebuilt-plugin', runner)
+  const manager = makeTestPackageManager(aliasDataDir, runner)
   const installed = await manager.install(aliasPluginDir)
   assert.equal(installed.record.pluginId, 'alias-prebuilt-plugin')
   assert.equal(calls.length, 0)

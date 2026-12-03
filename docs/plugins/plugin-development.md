@@ -72,7 +72,7 @@ my-plugin/
 }
 ```
 
-清单解析与边界规则（`packages/kernel/src/plugins/plugin-manifest.ts`、`external-loader.ts`）：
+清单解析与边界规则（`packages/plugin-build/src/plugin-manifest.ts`、`external-loader.ts`——外部插件的扫描 / 加载 / doctor / 热重载 / 受管包全部归属 `@helmx/plugin-build`，内核通用宿主仅经 `PluginHost.managementHost()` 端口被驱动）：
 
 1. **显式清单强制（无盲猜探测）**：目录内**必须**存在 `plugin.json`（且声明非空字符串 `main`），或在 `package.json` 内显式声明 `"helmx": { "main": "..." }`。缺少两者会直接报 `plugin_manifest_missing`；仅放一个普通 `package.json` 不会被识别为插件。
 2. **TS 入口映射**：`package.json` 的 `helmx.main` 若声明编译产物后缀（`.js` / `.mjs` / `.cjs`），加载器会优先探测同目录同名 `.ts` / `.mts` / `.cts` 源码。`main` 路径越出插件目录（含符号链接逃逸）立即拒绝（`plugin_manifest_invalid`）。
@@ -630,7 +630,7 @@ helmx plugins doctor my-plugin                 # 按已注册插件 ID
 
 1. **`manifest`**：校验 `plugin.json` 或 `package.json#helmx`，确认 `main` 存在且未越根或符号链接逃逸。
 2. **`backend`**：注册临时 TS 钩子并用递增代数 `?helmxgen=N` 隔离导入入口，校验 `PluginDefinition` 结构。
-3. **`register`**：在临时目录启动沙盒 `PluginHostCore`（配备内存临时 `DoctorDocStore` / `DoctorSessionDocStore` / `DoctorKvStore` 与 `doctorBackend`），真实执行 `definePlugin` 并捕获 `screens` 与 `manifest`（`PluginManifestProjection`）；`doctorBackend` 仅放行结构性接口（`isClosing`、`redact`、`onEvent`、`emitEvent`、`withFileLock`、`listActiveSpawnExecutions`），顶层误调运行时 `ctx.host.*` 端口会如实失败（`501 unsupported`）。
+3. **`register`**：通过内核提供的干跑宿主工厂（`createPluginDoctorHost`：临时目录上的沙盒 `PluginHost`，配备内存临时 `DoctorDocStore` / `DoctorSessionDocStore` / `DoctorKvStore` 与 `doctorBackend`）真实执行 `definePlugin` 并捕获 `screens` 与 `manifest`（`PluginManifestProjection`）；`doctorBackend` 仅放行结构性接口（`isClosing`、`redact`、`onEvent`、`emitEvent`、`withFileLock`、`listActiveSpawnExecutions`），顶层误调运行时 `ctx.host.*` 端口会如实失败（`501 unsupported`）。
 4. **`client`**：逐一编译所有声明的 `clientRoot` 模块（或验证 `prebuiltClientDir`）、核对具名 `export` 真实存在（杜绝运行期空白组件），并对 `clientRoot` 执行 5 条 UI/CSS 静态卫生扫描（`plugin_client_ui_hygiene_failed`）。
 
 ### 2. 发现、启停、热重载与受管包
@@ -709,9 +709,10 @@ helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
 | 内容 | 位置 |
 | :--- | :--- |
 | 脚手架模板与 CLI 命令 | `packages/cli/src/commands/scaffold-templates.ts`、`plugins*.ts` |
-| 外部加载、清单解析、doctor、TS 钩子、KV 与渠道 | `packages/kernel/src/plugins/` |
+| 通用宿主（注册 / 生命周期 / Hook / Capability / KV / 渠道 / `managementHost()` 端口） | `packages/kernel/src/plugins/` |
 | 内置插件自包含开发技能（`plugin-dev`） | `packages/kernel/src/runtime/core-skills/plugin-dev.ts`、`ui-hig.ts` |
-| 前端编译、CSS 作用域隔离、预编译与包管理 | `packages/plugin-build/src/` |
+| 外部插件管理（清单解析、扫描加载、热重载、doctor、受管包安装）与前端编译、CSS 作用域隔离、预编译 | `packages/plugin-build/src/` |
+| 共享后端 TS 模块钩子与预编译 `dist-client/` 读取器 | `packages/env-io/src/plugin-ts-loader.ts`、`prebuilt-client-dir.ts` |
 | 共享设计系统与插件运行时 SDK | `packages/ui/src/`、`packages/plugin-client/src/` |
 | 相关测试 | `packages/kernel/test/plugins.test.ts`、`plugin-*.test.ts`；`packages/cli/test/`；`packages/plugin-build/test/`；`packages/ui/test/`；`packages/plugin-client/test/` |
 

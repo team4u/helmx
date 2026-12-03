@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
+import { managementOf, openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
 
 interface CapturedRequest {
   toolNames: string[]
@@ -151,7 +151,7 @@ test('磁盘外部插件：rescan 后默认隐藏，启用即自动进入目录�
   }`)
 
   try {
-    const rescanned = await host.rescanExternalPlugins()
+    const rescanned = await managementOf(env.kernel).rescan()
     assert.ok(rescanned.registered.includes('external-notice'))
     requests.length = 0
     env.faux.setResponses([capture()])

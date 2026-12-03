@@ -19,8 +19,7 @@ import { gunzipSync } from 'node:zlib'
 import {
   AuthService,
   createHubHandler,
-  doctorPluginDir,
-  loadExternalPlugins,
+  createPluginDoctorHost,
   PluginHost,
   SkillService,
   type HttpEventHub,
@@ -28,6 +27,7 @@ import {
   type PluginHostBackend,
 } from '@helmx/kernel'
 import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
+import { doctorPluginDir, scanExternalPlugins } from '@helmx/plugin-build'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
 import {
@@ -1075,7 +1075,7 @@ test('外部插件 dist-client-only 分发：无源码无 node_modules 无 build
     })
 
     // Doctor WITHOUT buildProvider succeeds!
-    const okReport = await doctorPluginDir(pluginDir, {})
+    const okReport = await doctorPluginDir(pluginDir, { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
     assert.equal(okReport.ok, true, `expected doctor ok without buildProvider, got: ${JSON.stringify(okReport)}`)
 
     // Load and enable on PluginHost WITHOUT buildProvider!
@@ -1086,7 +1086,7 @@ test('外部插件 dist-client-only 分发：无源码无 node_modules 无 build
       host: makeBackend(),
     })
     try {
-      await loadExternalPlugins(hostDataDir, host)
+      await scanExternalPlugins({ dataDir: hostDataDir, host })
       await host.enable('my-prebuilt-ext')
       const mod = await host.getClientModule('my-prebuilt-ext', 'index.tsx')
       assert.match(mod.code, /ExtScreen/)
@@ -1103,7 +1103,7 @@ test('外部插件 dist-client-only 分发：无源码无 node_modules 无 build
     await writeFile(join(escapePluginDir, 'plugin.json'), JSON.stringify({ id: 'escape-ext', main: 'index.mjs' }))
     await writeFile(join(escapePluginDir, 'index.mjs'), 'export default { id: "escape-ext", name: "E", version: "0.1.0", definePlugin() {} }\n')
     await symlink(outsideDist, join(escapePluginDir, PREBUILT_CLIENT_DIR_NAME))
-    const escapeReport = await doctorPluginDir(escapePluginDir, {})
+    const escapeReport = await doctorPluginDir(escapePluginDir, { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
     assert.equal(escapeReport.ok, false)
     assert.ok(escapeReport.checks.some((c) => c.error?.code === 'invalid_plugin_definition'))
   } finally {

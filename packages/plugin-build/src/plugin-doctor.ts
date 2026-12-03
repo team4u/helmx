@@ -1,6 +1,8 @@
 /**
  * Static doctor diagnostics for external plugin directories: executes real load + real registration
- * checks rather than a separate approximate validator.
+ * checks rather than a separate approximate validator. Part of `@helmx/plugin-build`; the
+ * registration dry-run runs on a disposable host supplied by the caller (`createDoctorHost`: the
+ * kernel `PluginHost` dry-run factory), so this module never imports `@helmx/kernel`.
  *
  * Pipeline:
  * 1. Manifest & entry resolution (`resolvePluginEntry`);
@@ -15,238 +17,32 @@ import { tmpdir } from 'node:os';
 import {
   HelmxError,
   clientNpmRootsOf,
-  compareCodeUnit,
   type PluginBuildProvider,
   type PluginDefinition,
   type PluginDoctorCheck,
+  type PluginDoctorHostFactory,
   type PluginDoctorReport,
   type PluginManifestProjection,
   type PluginSummary,
 } from '@helmx/protocol';
-import {
-  PluginHostCore,
-  type PluginRegisterOptions,
-} from './plugin-host-core.js';
-import type {
-  PluginHostBackend,
-  PluginHostOptions,
-  PluginKvStore,
-  PluginSessionDocStore,
-} from './types.js';
-import { nextPluginGeneration, registerPluginTsRoot } from './backend-ts-loader.js';
+import { nextPluginGeneration, registerPluginTsRoot } from '@helmx/env-io';
+import { readPrebuiltClientBundle, verifyPrebuiltClientDir } from '@helmx/env-io';
 import {
   importPluginDefinition,
   normalizeDefinition,
   resolvePluginEntry,
 } from './external-loader.js';
-import { readPrebuiltClientBundle, verifyPrebuiltClientDir } from './ui-registry.js';
 import { scanPluginClientDirUiHygiene } from './plugin-ui-hygiene.js';
 
-export interface PluginDoctorHost {
-  register(definition: PluginDefinition, options?: PluginRegisterOptions): Promise<void>;
-  list(): PluginSummary[];
-  dispose(): Promise<void>;
-}
-
-export type PluginDoctorHostFactory = (options: PluginHostOptions) => PluginDoctorHost;
-
-/** Ephemeral in-memory doc store used during `doctor` registration checks (touches no durable storage). */
-class DoctorDocStore {
-  private values = new Map<string, unknown>();
-  get<T>(key: string, initial: T): T {
-    return this.values.has(key) ? (structuredClone(this.values.get(key)) as T) : initial;
-  }
-  set<T>(key: string, value: T): void {
-    this.values.set(key, structuredClone(value));
-  }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}:`;
-    for (const key of [...this.values.keys()]) {
-      if (key.startsWith(prefix) && !key.slice(prefix.length).includes(':')) this.values.delete(key);
-    }
-  }
-  async flush(): Promise<void> {}
-}
-
-/** Ephemeral in-memory sessionDoc store used during `doctor` registration checks (touches no durable storage). */
-class DoctorSessionDocStore implements PluginSessionDocStore {
-  private values = new Map<string, Map<string, Map<number, string>>>();
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.values.get(pluginId)?.get(name)?.get(conversationId);
-  }
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    let byName = this.values.get(pluginId);
-    if (!byName) {
-      byName = new Map();
-      this.values.set(pluginId, byName);
-    }
-    let byConv = byName.get(name);
-    if (!byConv) {
-      byConv = new Map();
-      byName.set(name, byConv);
-    }
-    byConv.set(conversationId, valueJson);
-  }
-  delete(pluginId: string, name: string, conversationId: number): void {
-    const byName = this.values.get(pluginId);
-    const byConv = byName?.get(name);
-    if (!byName || !byConv) return;
-    byConv.delete(conversationId);
-    if (byConv.size === 0) byName.delete(name);
-    if (byName.size === 0) this.values.delete(pluginId);
-  }
-  deletePlugin(pluginId: string): void {
-    this.values.delete(pluginId);
-  }
-  listConversationIds(pluginId: string, name: string): number[] {
-    const byConv = this.values.get(pluginId)?.get(name);
-    return byConv ? [...byConv.keys()].sort((a, b) => a - b) : [];
-  }
-  async flush(): Promise<void> {}
-}
-
-/** Ephemeral in-memory KV store used during `doctor` registration checks (touches no durable storage). */
-class DoctorKvStore implements PluginKvStore {
-  private values = new Map<string, Map<string, Map<string, { valueJson: string; updatedAt: number }>>>();
-  get(pluginId: string, namespace: string, key: string) {
-    const entry = this.values.get(pluginId)?.get(namespace)?.get(key);
-    return entry ? { ...entry } : undefined;
-  }
-  put(pluginId: string, namespace: string, key: string, valueJson: string): number {
-    let byNs = this.values.get(pluginId);
-    if (!byNs) {
-      byNs = new Map();
-      this.values.set(pluginId, byNs);
-    }
-    let byKey = byNs.get(namespace);
-    if (!byKey) {
-      byKey = new Map();
-      byNs.set(namespace, byKey);
-    }
-    const updatedAt = Date.now();
-    byKey.set(key, { valueJson, updatedAt });
-    return updatedAt;
-  }
-  delete(pluginId: string, namespace: string, key: string): boolean {
-    return this.values.get(pluginId)?.get(namespace)?.delete(key) ?? false;
-  }
-  list(pluginId: string, namespace: string, opts?: { prefix?: string; limit?: number; cursor?: string }) {
-    const byKey = this.values.get(pluginId)?.get(namespace);
-    if (!byKey) return { items: [] };
-    const keys = [...byKey.keys()]
-      .filter((k) => (opts?.prefix === undefined || k.startsWith(opts.prefix)) && (opts?.cursor === undefined || compareCodeUnit(k, opts.cursor) > 0))
-      .sort(compareCodeUnit);
-    const hasMore = opts?.limit !== undefined && keys.length > opts.limit;
-    const pageKeys = hasMore ? keys.slice(0, opts.limit) : keys;
-    const items: Array<{ key: string; valueJson: string; updatedAt: number }> = [];
-    for (const key of pageKeys) {
-      const entry = byKey.get(key);
-      if (entry !== undefined) items.push({ key, ...entry });
-    }
-    const lastItem = items[items.length - 1];
-    return { items, ...(hasMore && lastItem !== undefined ? { nextCursor: lastItem.key } : {}) };
-  }
-  clearNamespace(pluginId: string, namespace: string): void {
-    this.values.get(pluginId)?.delete(namespace);
-  }
-  deletePlugin(pluginId: string): void {
-    this.values.delete(pluginId);
-  }
-  async flush(): Promise<void> {}
-}
-
-/**
- * Typed Doctor host backend stub: every runtime `ctx.host.*` capability throws 501 `unsupported`
- * explicitly (no `Proxy`, no `as unknown as` casts, never mocks data). Only structural primitives needed
- * during dry-run registration (`isClosing`, identity `redact`, no-op `onEvent`/`emitEvent`, `withFileLock`,
- * and empty `listActiveSpawnExecutions`) are active.
- */
-function doctorBackend(): PluginHostBackend {
-  const unavailable = (what: string): never => {
-    throw new HelmxError(
-      'unsupported',
-      `Doctor static check does not provide host runtime capability '${what}' (plugins must not invoke host ports at top level of definePlugin)`,
-      501,
-    );
-  };
-  return {
-    isClosing: () => false,
-    redact: (text: string) => text,
-    listActiveSpawnExecutions: () => [],
-    onEvent: () => () => {},
-    emitEvent: () => {},
-    withFileLock: <T,>(_path: string, fn: () => Promise<T>): Promise<T> => fn(),
-    nodeIpc: undefined,
-    openTunnel: undefined,
-    profiles: {
-      list: () => unavailable('host.profiles.list'),
-      get: () => unavailable('host.profiles.get'),
-      getSystem: () => unavailable('host.profiles.getSystem'),
-      save: () => unavailable('host.profiles.save'),
-      directory: () => unavailable('host.profiles.directory'),
-    },
-    skills: {
-      list: () => unavailable('host.skills.list'),
-      readFile: () => unavailable('host.skills.readFile'),
-      ensureSkill: () => unavailable('host.skills.ensureSkill'),
-    },
-    secrets: {
-      get: () => unavailable('host.secrets.get'),
-      set: () => unavailable('host.secrets.set'),
-      delete: () => unavailable('host.secrets.delete'),
-      addRedaction: () => unavailable('host.secrets.addRedaction'),
-    },
-    dispatchTrigger: () => unavailable('host.dispatchTrigger'),
-    deliverAgentReport: () => unavailable('host.deliverAgentReport'),
-    submitInputGuarded: () => unavailable('host.submitInputGuarded'),
-    createConversation: () => unavailable('host.createConversation'),
-    forkConversation: () => unavailable('host.forkConversation'),
-    listConversations: () => unavailable('host.listConversations'),
-    searchConversations: () => unavailable('host.searchConversations'),
-    getConversation: () => unavailable('host.getConversation'),
-    getConversationDetail: () => unavailable('host.getConversationDetail'),
-    getConversationSubmission: () => unavailable('host.getConversationSubmission'),
-    updateConversation: () => unavailable('host.updateConversation'),
-    updateConversationGuarded: () => unavailable('host.updateConversationGuarded'),
-    setConversationRuntimeModel: () => unavailable('host.setConversationRuntimeModel'),
-    abortConversationGuarded: () => unavailable('host.abortConversationGuarded'),
-    deleteConversationGuarded: () => unavailable('host.deleteConversationGuarded'),
-    resetConversationGuarded: () => unavailable('host.resetConversationGuarded'),
-    compactConversationGuarded: () => unavailable('host.compactConversationGuarded'),
-    humanChannel: {
-      submitInput: () => unavailable('channel.submitInput'),
-      waitForInput: () => unavailable('channel.waitForInput'),
-      withdrawQueuedInput: () => unavailable('channel.withdrawQueuedInput'),
-      continueConversation: () => unavailable('channel.continueConversation'),
-      abortConversation: () => unavailable('channel.abortConversation'),
-      resetConversation: () => unavailable('channel.resetConversation'),
-      compactConversation: () => unavailable('channel.compactConversation'),
-      createConversation: () => unavailable('channel.createConversation'),
-      forkConversation: () => unavailable('channel.forkConversation'),
-      updateConversation: () => unavailable('channel.updateConversation'),
-      listAsks: () => unavailable('channel.listAsks'),
-      getAsk: () => unavailable('channel.getAsk'),
-      answerAsk: () => unavailable('channel.answerAsk'),
-    },
-    getConversationOwnership: () => unavailable('host.getConversationOwnership'),
-    markConversationOwnership: () => unavailable('host.markConversationOwnership'),
-    spawnAgent: () => unavailable('host.spawnAgent'),
-    runGate: () => unavailable('host.runGate'),
-    resolveSpawnTarget: () => unavailable('host.resolveSpawnTarget'),
-    inspectNodePathUsage: () => unavailable('host.inspectNodePathUsage'),
-    atomicWriteFile: () => unavailable('host.atomicWriteFile'),
-    refreshModels: () => unavailable('host.refreshModels'),
-    listModels: () => unavailable('host.listModels'),
-    completeText: () => unavailable('host.completeText'),
-    executionEnv: () => unavailable('host.executionEnv'),
-    execEnv: () => unavailable('host.execEnv'),
-    listArtifacts: () => unavailable('host.listArtifacts'),
-    createArtifact: () => unavailable('host.createArtifact'),
-    readArtifact: () => unavailable('host.readArtifact'),
-    createAsk: () => unavailable('host.createAsk'),
-    cancelAsk: () => unavailable('host.cancelAsk'),
-    manageConversation: () => unavailable('host.manageConversation'),
-  };
+/** Options of `doctorPluginDir`: the optional build port and the required dry-run host factory. */
+export interface PluginDoctorOptions {
+  /** Client compiler / backend TS transpiler; TS or client-compiling plugins reject explicitly when unwired. */
+  buildProvider?: PluginBuildProvider;
+  /**
+   * Disposable dry-run host factory (kernel `PluginHost` based). Required: a real registration
+   * check is the doctor's third stage, never an approximate static validator.
+   */
+  createDoctorHost: PluginDoctorHostFactory;
 }
 
 /** Normalizes a thrown error into a serializable doctor diagnostic object. */
@@ -269,13 +65,7 @@ function toErrorInfo(err: unknown): { code: string; message: string; details?: u
  * Only rejects if the doctor harness itself fails (e.g., temp directory creation); plugin defects are
  * returned inside `checks`.
  */
-export async function doctorPluginDir(
-  dir: string,
-  options: {
-    buildProvider?: PluginBuildProvider;
-    hostFactory?: PluginDoctorHostFactory;
-  } = {},
-): Promise<PluginDoctorReport> {
+export async function doctorPluginDir(dir: string, options: PluginDoctorOptions): Promise<PluginDoctorReport> {
   let releaseTsRoot: (() => void) | undefined;
   try {
     if (statSync(dir).isDirectory()) {
@@ -295,12 +85,9 @@ export async function doctorPluginDir(
 
 async function doctorPluginDirInternal(
   dir: string,
-  options: {
-    buildProvider?: PluginBuildProvider;
-    hostFactory?: PluginDoctorHostFactory;
-  },
+  options: PluginDoctorOptions,
 ): Promise<PluginDoctorReport> {
-  const createHost: PluginDoctorHostFactory = options.hostFactory ?? ((opts) => new PluginHostCore(opts));
+  const createHost = options.createDoctorHost;
   const checks: PluginDoctorCheck[] = [];
   const push = (id: string, label: string, run: () => void | Promise<void>): Promise<boolean> =>
     (async () => {
@@ -336,18 +123,10 @@ async function doctorPluginDirInternal(
   // Isolate registration and compilation checks inside a temporary scratch dir to avoid mutating host data.
   const registerOk = await withDoctorScratch(async (scratch) =>
     push('register', 'real registration dry-run', async () => {
-      let host: PluginDoctorHost | undefined;
+      let host: ReturnType<PluginDoctorHostFactory> | undefined;
       const wrapped = withClientCapture(resolvedDef, clientRefs, screenIds);
       try {
-        host = createHost({
-          dataDir: scratch,
-          host: doctorBackend(),
-          docs: new DoctorDocStore(),
-          sessionDocs: new DoctorSessionDocStore(),
-          kv: new DoctorKvStore(),
-          deferServices: true,
-          buildProvider: options.buildProvider,
-        });
+        host = createHost(scratch);
         await host.register(wrapped, {
           enabled: false,
           onManifestProjected: (projected) => {
