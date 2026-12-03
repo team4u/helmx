@@ -627,12 +627,15 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
     t.after(() => env.close(), { timeout: 60_000 })
     return env.host.listActions().filter((m) => m.pluginId === 'core:skills')
   })())
-  assert.equal(manifests.length, 5)
+  assert.equal(manifests.length, 8)
   for (const manifest of manifests) {
     assert.equal(manifest.exposeToPrompt, false)
-    if (manifest.id === 'save' || manifest.id === 'delete') {
+    if (manifest.id === 'save' || manifest.id === 'delete' || manifest.id === 'kits_record') {
       assert.deepEqual(manifest.scope, { topLevelOnly: true, ownedBy: 'human' })
       assert.notEqual(manifest.idempotent, true)
+    } else if (manifest.id === 'kits_status' || manifest.id === 'kits_export') {
+      assert.deepEqual(manifest.scope, { topLevelOnly: true, ownedBy: 'human' })
+      assert.equal(manifest.idempotent, true)
     } else {
       assert.deepEqual(manifest.scope, { conversationIds: [] })
       assert.equal(manifest.idempotent, true)

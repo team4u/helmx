@@ -70,7 +70,8 @@ type PluginToolApi = Pick<ToolExecutionApi, 'conversationId'> & {
   output?: (chunk: string) => void
 }
 
-const MAX_DISCOVER_DESCRIPTION_CHARS = 96
+const MAX_DISCOVER_DESCRIPTION_CHARS = 72
+const MAX_DISCOVER_PARAM_SUMMARY_CHARS = 128
 
 /**
  * Compact single-line description for `run_action({ discover: true })` so unfiltered discovery
@@ -84,6 +85,20 @@ function compactDiscoverDescription(description: string): string {
   const lastSpace = slice.lastIndexOf(' ')
   const cut = lastSpace >= Math.floor(MAX_DISCOVER_DESCRIPTION_CHARS * 0.6) ? slice.slice(0, lastSpace) : slice
   return `${cut.replace(/[.,;:\s]+$/, '')}…`
+}
+
+/**
+ * Cap verbose `parameterSummary` strings in `run_action({ discover: true })` at a comma boundary
+ * so actions with 8+ schema fields stay compact while short signatures remain verbatim.
+ */
+function compactDiscoverParameterSummary(summary: string): string {
+  if (summary.length <= MAX_DISCOVER_PARAM_SUMMARY_CHARS) return summary
+  const suffix = ', … (describe)'
+  const budget = MAX_DISCOVER_PARAM_SUMMARY_CHARS - suffix.length
+  const slice = summary.slice(0, budget)
+  const lastComma = slice.lastIndexOf(', ')
+  const cut = lastComma >= Math.floor(budget * 0.4) ? slice.slice(0, lastComma) : slice.trimEnd()
+  return `${cut}${suffix}`
 }
 
 /** Kernel/plugin tool execution wrapper: ensures aborted calls always rethrow instead of returning masked errors. */
@@ -301,7 +316,7 @@ export class RuntimeToolRegistry {
           .map((m) => ({
             actionId: `${m.pluginId}.${m.id}`,
             description: compactDiscoverDescription(redact(m.description)),
-            parameterSummary: compactActionSignature(m.inputSchema),
+            parameterSummary: compactDiscoverParameterSummary(compactActionSignature(m.inputSchema)),
             ...(m.idempotent ? { idempotent: true as const } : {}),
             ...(m.exposeAsTool === true && m.toolName !== undefined ? { toolName: m.toolName } : {}),
           }))
