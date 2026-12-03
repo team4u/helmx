@@ -263,6 +263,14 @@
   flex-shrink: 0;
 }
 
+.helmx-md-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+
 .helmx-md-toolbar-mode {
   flex-shrink: 0;
 }

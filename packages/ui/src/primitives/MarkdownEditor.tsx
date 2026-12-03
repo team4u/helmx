@@ -172,8 +172,12 @@ function computeSourceCursorContext(text: string, selectionStart: number, select
   const currentLine = lines[lines.length - 1] ?? ''
   const inStructuredBlock = inFence || STRUCTURED_SOURCE_LINE_RE.test(currentLine)
 
+  const after = text.slice(clampedEnd)
+
   return {
     textBeforeCursor: before,
+    textAfterCursor: after,
+    hasSelection: !empty,
     isAtDocStart: empty && clampedStart === 0,
     isAtDocEnd: empty && clampedEnd === text.length,
     inStructuredBlock,
@@ -552,30 +556,42 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       ],
     )
 
-    const syncQuickPickForContext = useCallback((ctx: MarkdownEditorCursorContext): void => {
-      if (!enableSlotInserterRef.current || !canEditRef.current) {
-        if (quickPickOpenRef.current) setQuickPickOpen(false)
-        return
-      }
-      if (hasTrailingDoubleBraceTrigger(ctx.textBeforeCursor)) {
-        if (dismissedPrefixRef.current !== ctx.textBeforeCursor) {
-          setQuickPickOpen(true)
+    const syncQuickPickForContext = useCallback(
+      (ctx: MarkdownEditorCursorContext, options?: { allowOpen?: boolean }): void => {
+        const allowOpen = options?.allowOpen === true
+        if (!enableSlotInserterRef.current || !canEditRef.current || ctx.hasSelection === true) {
+          if (quickPickOpenRef.current) {
+            quickPickOpenRef.current = false
+            setQuickPickOpen(false)
+          }
+          return
         }
-      } else {
-        if (dismissedPrefixRef.current !== null) {
-          setQuickPickDismissedPrefix(null)
+        if (hasTrailingDoubleBraceTrigger(ctx.textBeforeCursor, ctx.textAfterCursor)) {
+          if (allowOpen && dismissedPrefixRef.current !== ctx.textBeforeCursor) {
+            quickPickOpenRef.current = true
+            setQuickPickOpen(true)
+          }
+        } else {
+          if (dismissedPrefixRef.current !== null) {
+            dismissedPrefixRef.current = null
+            setQuickPickDismissedPrefix(null)
+          }
+          if (quickPickOpenRef.current) {
+            quickPickOpenRef.current = false
+            setQuickPickOpen(false)
+          }
         }
-        if (quickPickOpenRef.current) {
-          setQuickPickOpen(false)
-        }
-      }
-    }, [])
+      },
+      [],
+    )
 
     const quickPickTotalItems = TEMPLATE_SLOT_PRESETS.length + 1
 
     const handlePickQuickPreset = useCallback(
       (token: string): void => {
+        quickPickOpenRef.current = false
         setQuickPickOpen(false)
+        dismissedPrefixRef.current = null
         setQuickPickDismissedPrefix(null)
         replaceBeforeCursorImpl(2, token)
       },
@@ -583,7 +599,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     )
 
     const handleOpenCustomFromQuickPick = useCallback((): void => {
+      quickPickOpenRef.current = false
       setQuickPickOpen(false)
+      dismissedPrefixRef.current = null
       setQuickPickDismissedPrefix(null)
       replaceBeforeCursorImpl(2, '')
       setBuilderOpen(true)
@@ -608,6 +626,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const interceptQuickPickKey = useCallback((event: KeyboardEvent, ctx: MarkdownEditorCursorContext): boolean => {
       if (!quickPickOpenRef.current || !enableSlotInserterRef.current) return false
       if (event.isComposing || event.keyCode === 229) return false
+      // Never intercept modified browser/editor shortcuts (e.g. Ctrl+End, Cmd+Enter, Shift+Home).
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
 
       if (
         event.key === 'ArrowDown' ||
@@ -620,7 +640,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         return true
       }
 
-      if (event.key === 'Tab' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (event.key === 'Tab') {
         const idx = quickPickNavRef.current.activeIndex
         if (idx >= 0 && idx < TEMPLATE_SLOT_PRESETS.length) {
           event.preventDefault()
@@ -637,7 +657,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
+        quickPickOpenRef.current = false
         setQuickPickOpen(false)
+        dismissedPrefixRef.current = ctx.textBeforeCursor
         setQuickPickDismissedPrefix(ctx.textBeforeCursor)
         return true
       }
@@ -811,7 +833,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               valueRef.current = nextMarkdown
               onChangeRef.current(nextMarkdown)
               if (editorRef.current !== null) {
-                syncQuickPickRef.current(editorRef.current.getCursorContext())
+                syncQuickPickRef.current(editorRef.current.getCursorContext(), { allowOpen: true })
               }
             },
             onSelectionChange: (nextState) => {
@@ -821,7 +843,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             },
             onCursorContextChange: (ctx) => {
               if (abortController.signal.aborted) return
-              syncQuickPickRef.current(ctx)
+              syncQuickPickRef.current(ctx, { allowOpen: false })
               onCursorContextChangeRef.current?.(ctx)
             },
             onKeyDown: (event, cursorCtx) => {
@@ -920,6 +942,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         if (next !== 'wysiwyg' && next !== 'source') return
         if (next === effectiveMode) return
         setLinkOpen(false)
+        quickPickOpenRef.current = false
         setQuickPickOpen(false)
         if (next === 'wysiwyg') {
           if (forceSourceFallback) return
@@ -944,7 +967,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         lastEmittedValueRef.current = nextValue
         valueRef.current = nextValue
         onChangeRef.current(nextValue)
-        syncQuickPickRef.current(ctx)
+        syncQuickPickRef.current(ctx, { allowOpen: true })
         onCursorContextChangeRef.current?.(ctx)
       },
       [recordSourceSelection],
@@ -953,7 +976,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const handleSourceSelectOrMove = useCallback(
       (ta: HTMLTextAreaElement): void => {
         const ctx = recordSourceSelection(ta)
-        syncQuickPickRef.current(ctx)
+        syncQuickPickRef.current(ctx, { allowOpen: false })
         onCursorContextChangeRef.current?.(ctx)
       },
       [recordSourceSelection],
@@ -1412,23 +1435,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                     ) : null}
                   </div>
 
-                  {enableTemplateSlotInserter ? (
-                    <>
-                      <span className="helmx-md-toolbar-sep" aria-hidden="true" />
-                      <div className="helmx-md-toolbar-group">
-                        <TemplateSlotBuilderPopover
-                          open={builderOpen}
-                          onOpenChange={setBuilderOpen}
-                          disabled={toolbarDisabled}
-                          showTriggerButton
-                          portalContainer={portalContainer}
-                          onInsertToken={insertTextImpl}
-                          onCancelFocusEditor={() => focusEditor()}
-                        />
-                      </div>
-                    </>
-                  ) : null}
-
                   <span className="helmx-md-toolbar-sep" aria-hidden="true" />
 
                   <div className="helmx-md-toolbar-group">
@@ -1466,20 +1472,23 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                       onClick={handleTriggerFileUpload}
                     />
                   ) : null}
-                  {enableTemplateSlotInserter ? (
-                    <TemplateSlotBuilderPopover
-                      open={builderOpen}
-                      onOpenChange={setBuilderOpen}
-                      disabled={!canEdit}
-                      showTriggerButton
-                      portalContainer={portalContainer}
-                      onInsertToken={insertTextImpl}
-                      onCancelFocusEditor={() => focusEditor()}
-                    />
-                  ) : null}
                 </div>
               )}
             </div>
+
+            {enableTemplateSlotInserter ? (
+              <div className="helmx-md-toolbar-actions">
+                <TemplateSlotBuilderPopover
+                  open={builderOpen}
+                  onOpenChange={setBuilderOpen}
+                  disabled={toolbarDisabled}
+                  showTriggerButton
+                  portalContainer={portalContainer}
+                  onInsertToken={insertTextImpl}
+                  onCancelFocusEditor={() => focusEditor()}
+                />
+              </div>
+            ) : null}
 
             <div className="helmx-md-toolbar-mode">
               <SegmentedControl

@@ -193,7 +193,8 @@ export function TemplateSlotBuilderPopover({
       <PopoverPortal container={portalContainer}>
         <PopoverContent
           portalled={false}
-          align="start"
+          align={showTriggerButton ? 'end' : 'start'}
+          collisionPadding={8}
           sideOffset={6}
           className="helmx-md-slot-popover"
           onOpenAutoFocus={(event) => {

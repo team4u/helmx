@@ -41,6 +41,7 @@ import {
   postProcessSerializedMarkdown,
   roundTripMarkdownForTest,
 } from '../src/primitives/markdown-editor/runtime.js'
+import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/presets.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
@@ -827,5 +828,112 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     } finally {
       styleEl.remove()
     }
+  })
+
+  test('pins Insert variable trigger outside scrollable toolbar controls and prevents QuickPick modifier hijack or mid-slot open', TIMEOUT, async () => {
+    // 1. Pure trigger helper distinguishes unclosed `{{` from closed `{{...}}` slots.
+    assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', ''), true)
+    assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', '\nnext'), true)
+    assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', ' and {{other}}'), true)
+    assert.equal(hasTrailingDoubleBraceTrigger('Mode {{', 'mode:fast|deep}}'), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('Mode {{', 'mode:fast|deep}} and {{other}}'), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('Mode {{', '}}'), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('${{', ''), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('{{{', ''), false)
+
+    let currentValue = 'Mode {{mode:fast|deep}}'
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    const forwardedModifierKeys: string[] = []
+
+    function RegressionHarness() {
+      const [val, setVal] = React.useState(currentValue)
+      currentValue = val
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="field"
+          value={val}
+          onChange={setVal}
+          enableTemplateSlotInserter
+          highlightTemplateSlots
+          onEditorKeyDown={(e) => {
+            if (e.ctrlKey || e.metaKey || e.shiftKey) {
+              forwardedModifierKeys.push(`${e.ctrlKey ? 'Ctrl+' : ''}${e.metaKey ? 'Meta+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`)
+            }
+          }}
+        />
+      )
+    }
+
+    const { host } = mount(<RegressionHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'regression editor mount')
+
+    // 2. Insert variable trigger lives in `.helmx-md-toolbar-actions`, outside `.helmx-md-toolbar-controls`
+    // and directly before `.helmx-md-toolbar-mode` in WYSIWYG mode.
+    const toolbar = host.querySelector('.helmx-md-toolbar')
+    const controls = host.querySelector('.helmx-md-toolbar-controls')
+    const actions = host.querySelector('.helmx-md-toolbar-actions')
+    const modeWrap = host.querySelector('.helmx-md-toolbar-mode')
+    const slotTrigger = host.querySelector<HTMLButtonElement>('.helmx-md-slot-trigger')
+    assert.ok(toolbar !== null && controls !== null && actions !== null && modeWrap !== null && slotTrigger !== null)
+    assert.ok(controls.contains(slotTrigger) === false, 'slot trigger must not sit inside horizontal-scrolling controls')
+    assert.ok(actions.contains(slotTrigger), 'slot trigger must live in pinned .helmx-md-toolbar-actions')
+    assert.ok(actions.nextElementSibling === modeWrap, 'actions slot precedes .helmx-md-toolbar-mode')
+
+    // 3. In Source mode: toolbar keeps pinned `.helmx-md-toolbar-actions`; clicking mid-slot inside
+    // `{{mode:fast|deep}}` or at an existing unclosed `{{` does NOT open QuickPick.
+    act(() => {
+      editorRef.current?.setMode('source')
+    })
+    const ta = host.querySelector<HTMLTextAreaElement>('.helmx-md-source-textarea')!
+    const sourceActions = host.querySelector('.helmx-md-toolbar-actions')
+    const sourceTrigger = host.querySelector<HTMLButtonElement>('.helmx-md-slot-trigger')
+    assert.ok(sourceActions !== null && sourceTrigger !== null && sourceActions.contains(sourceTrigger))
+
+    act(() => {
+      ta.focus()
+      ta.setSelectionRange(7, 7) // Right after `{{` inside `Mode {{mode:fast|deep}}`
+      ta.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      ta.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+    assert.ok(host.querySelector('.helmx-md-quickpick') === null, 'clicking inside closed slot must not open QuickPick')
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(ta, 'Saved {{')
+      ta.setSelectionRange(8, 8)
+      ta.dispatchEvent(new Event('click', { bubbles: true }))
+      ta.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+    assert.ok(host.querySelector('.helmx-md-quickpick') === null, 'clicking after unclosed {{ without typing must not open QuickPick')
+
+    // 4. Typing `{{` opens QuickPick, while Ctrl+End / Meta+Enter / Shift+ArrowDown pass through unhijacked.
+    act(() => {
+      editorRef.current?.setMode('wysiwyg')
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 're-mount wysiwyg')
+
+    act(() => {
+      editorRef.current?.focus('end')
+      editorRef.current?.insertText(' {{')
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-quickpick') !== null, 'typing {{ opens QuickPick')
+
+    const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+    act(() => {
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', ctrlKey: true, bubbles: true, cancelable: true }))
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(forwardedModifierKeys, ['Ctrl+End', 'Meta+Enter', 'Shift+ArrowDown'])
+    assert.ok(host.querySelector('.helmx-md-slot-popover') === null, 'Ctrl+End + Enter must not hijack into custom slot builder')
+    assert.ok(currentValue.endsWith(' {{'), 'modifier shortcuts must not strip trailing {{')
+
+    // Plain Enter still confirms active item (Required {{input}}) when QuickPick is open.
+    act(() => {
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.equal(currentValue, 'Mode {{mode:fast|deep}} {{input}}')
+    assert.ok(host.querySelector('.helmx-md-quickpick') === null)
   })
 })

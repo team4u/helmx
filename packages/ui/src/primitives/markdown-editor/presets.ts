@@ -159,15 +159,31 @@ export function buildCustomSlotToken(params: {
 }
 
 /**
- * Returns `true` when `textBeforeCursor` ends with a standalone `{{` opener
- * (ignoring GitHub Actions `${{` and Mustache triple braces `{{{`).
+ * Returns `true` when `textBeforeCursor` ends with a standalone unclosed `{{` opener
+ * (ignoring GitHub Actions `${{`, Mustache triple braces `{{{`, and an opener whose
+ * matching `}}` or `}` already appears ahead on the same line after the cursor).
  */
-export function hasTrailingDoubleBraceTrigger(textBeforeCursor: string): boolean {
+export function hasTrailingDoubleBraceTrigger(
+  textBeforeCursor: string,
+  textAfterCursor = '',
+): boolean {
   if (!textBeforeCursor.endsWith('{{')) return false
   const prefixIdx = textBeforeCursor.length - 3
   if (prefixIdx >= 0) {
     const prev = textBeforeCursor[prefixIdx]
     if (prev === '$' || prev === '{') return false
+  }
+  if (textAfterCursor !== '') {
+    const newlineIdx = textAfterCursor.search(/[\r\n]/)
+    const lineAfter = newlineIdx === -1 ? textAfterCursor : textAfterCursor.slice(0, newlineIdx)
+    if (lineAfter.startsWith('}')) return false
+    const nextCloseIdx = lineAfter.indexOf('}}')
+    if (nextCloseIdx !== -1) {
+      const nextOpenIdx = lineAfter.indexOf('{{')
+      if (nextOpenIdx === -1 || nextCloseIdx < nextOpenIdx) {
+        return false
+      }
+    }
   }
   return true
 }

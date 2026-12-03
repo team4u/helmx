@@ -43,6 +43,8 @@ export interface MarkdownEditorActiveState {
 
 export interface MarkdownEditorCursorContext {
   textBeforeCursor: string
+  textAfterCursor?: string
+  hasSelection?: boolean
   isAtDocStart: boolean
   isAtDocEnd: boolean
   inStructuredBlock: boolean

@@ -199,6 +199,8 @@ export const EMPTY_ACTIVE_STATE: MarkdownEditorActiveState = Object.freeze({
 
 export const EMPTY_CURSOR_CONTEXT: MarkdownEditorCursorContext = Object.freeze({
   textBeforeCursor: '',
+  textAfterCursor: '',
+  hasSelection: false,
   isAtDocStart: true,
   isAtDocEnd: true,
   inStructuredBlock: false,
@@ -856,10 +858,13 @@ function computeCursorContext(state: EditorState | undefined): MarkdownEditorCur
     }
   }
   const textBeforeCursor = state.doc.textBetween(0, from, '\n', LEAF_TEXT_SERIALIZER)
+  const textAfterCursor = state.doc.textBetween(to, state.doc.content.size, '\n', LEAF_TEXT_SERIALIZER)
   const startPos = Selection.atStart(state.doc).from
   const endPos = Selection.atEnd(state.doc).to
   return {
     textBeforeCursor,
+    textAfterCursor,
+    hasSelection: !empty,
     isAtDocStart: empty && from <= startPos,
     isAtDocEnd: empty && to >= endPos,
     inStructuredBlock,
