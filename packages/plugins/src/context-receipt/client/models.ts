@@ -1,4 +1,5 @@
-/** Self-contained client models, safe parsers, formatters, and section sorters for builtin:context-receipt. */
+/** Self-contained client models, safe parsers, formatters, usage resolver, and section sorters for builtin:context-receipt. */
+import type { ConversationContextUsage } from '@helmx/protocol/browser'
 import type {
   ContextReceiptBaselineStatus,
   ContextReceiptChangeReason,
@@ -313,4 +314,159 @@ export function sortSectionsForDisplay(
 
 export function errorTextOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+export type ContextUsageTone = 'default' | 'warn' | 'high'
+
+export interface ContextUsageDisplay {
+  readonly text: string
+  readonly tone: ContextUsageTone
+  readonly isCompacting: boolean
+  readonly isEstimatedFallback: boolean
+  readonly percent?: number
+  readonly usedLabel?: string
+  readonly windowLabel?: string
+}
+
+export interface ContextBucketShares {
+  readonly baseSystem: number
+  readonly sections: number
+  readonly tools: number
+  readonly history: number
+}
+
+/** Match the pi footer token tiers (<1k raw, <10k one-decimal k, <1M rounded k, <10M one-decimal M, then rounded M). */
+export function formatContextTokens(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '0'
+  if (count < 1000) return String(Math.round(count))
+  if (count < 10_000) return `${(count / 1000).toFixed(1)}k`
+  if (count < 1_000_000) return `${Math.round(count / 1000)}k`
+  if (count < 10_000_000) return `${(count / 1_000_000).toFixed(1)}M`
+  return `${Math.round(count / 1_000_000)}M`
+}
+
+function toneForPercent(percent: number): ContextUsageTone {
+  if (percent > 90) return 'high'
+  if (percent > 70) return 'warn'
+  return 'default'
+}
+
+/**
+ * Resolve the leftmost composer pill label and capacity tone from kernel
+ * `conversation.contextUsage`, falling back to an active `receipt` record only
+ * while the first turn has not yet settled a kernel usage count.
+ */
+export function resolveContextUsageDisplay(
+  usage: ConversationContextUsage | undefined,
+  latest: ContextReceiptRecord | null,
+  compactingText: string,
+): ContextUsageDisplay | null {
+  const knownWindow =
+    usage?.contextWindow !== undefined &&
+    Number.isFinite(usage.contextWindow) &&
+    usage.contextWindow > 0
+      ? usage.contextWindow
+      : undefined
+  const windowLabel = knownWindow !== undefined ? formatContextTokens(knownWindow) : undefined
+
+  if (usage?.compacting === true) {
+    return {
+      text: compactingText,
+      tone: 'default',
+      isCompacting: true,
+      isEstimatedFallback: false,
+      ...(windowLabel !== undefined ? { windowLabel } : {}),
+    }
+  }
+
+  if (usage?.tokens === null) {
+    return {
+      text: windowLabel !== undefined ? `?/${windowLabel}` : '?',
+      tone: 'default',
+      isCompacting: false,
+      isEstimatedFallback: false,
+      ...(windowLabel !== undefined ? { windowLabel } : {}),
+    }
+  }
+
+  if (usage !== undefined && typeof usage.tokens === 'number' && Number.isFinite(usage.tokens) && usage.tokens > 0) {
+    const usedLabel = formatContextTokens(usage.tokens)
+    if (knownWindow !== undefined && windowLabel !== undefined) {
+      const percent = (usage.tokens / knownWindow) * 100
+      return {
+        text: `${percent.toFixed(1)}%/${windowLabel}`,
+        tone: toneForPercent(percent),
+        isCompacting: false,
+        isEstimatedFallback: false,
+        percent,
+        usedLabel,
+        windowLabel,
+      }
+    }
+    return {
+      text: usedLabel,
+      tone: 'default',
+      isCompacting: false,
+      isEstimatedFallback: false,
+      usedLabel,
+    }
+  }
+
+  // First-turn in-flight fallback before the kernel publishes a positive contextUsage count
+  if (latest !== null) {
+    const isMeasured = latest.measuredUsage !== undefined
+    const tokens = isMeasured ? latest.measuredUsage!.promptTokens : latest.totalEstimatedTokens
+    const prefix = isMeasured ? '' : '~'
+    const formattedUsed = `${prefix}${formatContextTokens(tokens)}`
+    if (knownWindow !== undefined && windowLabel !== undefined) {
+      const percent = (tokens / knownWindow) * 100
+      return {
+        text: `${prefix}${percent.toFixed(1)}%/${windowLabel}`,
+        tone: isMeasured ? toneForPercent(percent) : 'default',
+        isCompacting: false,
+        isEstimatedFallback: !isMeasured,
+        percent,
+        usedLabel: formattedUsed,
+        windowLabel,
+      }
+    }
+    return {
+      text: formattedUsed,
+      tone: 'default',
+      isCompacting: false,
+      isEstimatedFallback: !isMeasured,
+      usedLabel: formattedUsed,
+    }
+  }
+
+  return null
+}
+
+/** Allocate integer bucket percentages summing cleanly to 100 via largest remainder. */
+export function computeBucketShares(record: ContextReceiptRecord): ContextBucketShares {
+  const parts = [
+    Math.max(0, record.baseSystemEstimatedTokens),
+    Math.max(0, record.sectionsEstimatedTokens),
+    Math.max(0, record.toolsEstimatedTokens),
+    Math.max(0, record.historyEstimatedTokens),
+  ] as const
+  const sum = parts[0] + parts[1] + parts[2] + parts[3]
+  if (!Number.isFinite(sum) || sum <= 0) {
+    return { baseSystem: 0, sections: 0, tools: 0, history: 0 }
+  }
+  const exact = parts.map((v) => (v / sum) * 100)
+  const floors = exact.map((v) => Math.floor(v))
+  let remainder = 100 - (floors[0]! + floors[1]! + floors[2]! + floors[3]!)
+  const order = [0, 1, 2, 3].sort((a, b) => (exact[b]! - floors[b]!) - (exact[a]! - floors[a]!))
+  for (let i = 0; i < order.length && remainder > 0; i++) {
+    const idx = order[i]!
+    floors[idx] = (floors[idx] ?? 0) + 1
+    remainder -= 1
+  }
+  return {
+    baseSystem: floors[0]!,
+    sections: floors[1]!,
+    tools: floors[2]!,
+    history: floors[3]!,
+  }
 }

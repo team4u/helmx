@@ -1,8 +1,9 @@
-/* builtin:context-receipt composer status pill & popover details.
- * Pill trigger reuses host .helmx-toolbar-pill geometry/hover/open styling directly;
+/* builtin:context-receipt composer status pill & streamlined 3-layer popover.
+ * Pill trigger reuses host .helmx-toolbar-pill geometry/tones/hover/open styling directly;
  * interactive history/toggle buttons reuse @helmx/ui <Button> and <IconButton>. */
 
 .context-receipt-trigger {
+  order: -2;
   max-width: 240px;
   text-overflow: ellipsis;
 }
@@ -10,20 +11,22 @@
 .context-receipt-trigger-label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.context-receipt-trigger-tag {
-  font-size: 10.5px;
-  opacity: 0.92;
+.context-receipt-issue-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--warn);
+  flex-shrink: 0;
 }
 
 .context-receipt-popover {
-  width: min(392px, calc(100vw - 24px));
+  width: min(376px, calc(100vw - 24px));
   max-height: min(460px, 68dvh);
   overflow-y: auto;
   padding: 10px 12px;
@@ -54,17 +57,49 @@
   white-space: nowrap;
 }
 
-.context-receipt-history {
+.context-receipt-window {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: var(--radius-xs, 5px);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
 }
 
-.context-receipt-history-label {
-  font-size: 11px;
-  color: var(--fg-muted);
-  margin-right: 2px;
+.context-receipt-window-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-receipt-window-value {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.context-receipt-window-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+
+.context-receipt-window-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--fg-muted);
+}
+
+.context-receipt-window-fill--warn {
+  background: var(--warn);
+}
+
+.context-receipt-window-fill--high {
+  background: var(--err);
 }
 
 .context-receipt-status-block {
@@ -92,13 +127,14 @@
   flex-wrap: wrap;
 }
 
-.context-receipt-prefix-hash {
+.context-receipt-request-seq {
   font-size: 11px;
-  color: var(--fg-muted);
+  font-weight: 600;
+  color: var(--fg);
 }
 
 .context-receipt-note {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--fg-muted);
   line-height: 1.4;
 }
@@ -119,32 +155,14 @@
 .context-receipt-measured {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 9px;
-  border-radius: var(--radius-xs, 5px);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-}
-
-.context-receipt-measured-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 3px;
 }
 
 .context-receipt-measured-row {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-}
-
-.context-receipt-measured-label {
-  font-size: 11px;
-  color: var(--fg-muted);
-  flex-shrink: 0;
 }
 
 .context-receipt-measured-right {
@@ -153,6 +171,12 @@
   flex-wrap: wrap;
   gap: 4px;
   font-size: 11.5px;
+}
+
+.context-receipt-measured-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
 }
 
 .context-receipt-measured-value {
@@ -167,59 +191,74 @@
   color: var(--fg-muted);
 }
 
-.context-receipt-buckets {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.context-receipt-bucket {
+.context-receipt-composition {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border-radius: var(--radius-xs, 5px);
-  border: 1px solid var(--border);
-  background: var(--bg);
+  gap: 5px;
 }
 
-.context-receipt-bucket-label {
+.context-receipt-composition-bar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  gap: 1px;
+  background: var(--bg-muted);
+}
+
+.context-receipt-comp-seg {
+  min-width: 2px;
+  height: 100%;
+}
+
+.context-receipt-comp-seg--system {
+  background: var(--fg-secondary);
+}
+
+.context-receipt-comp-seg--sections {
+  background: var(--accent);
+}
+
+.context-receipt-comp-seg--tools {
+  background: var(--warn);
+}
+
+.context-receipt-comp-seg--history {
+  background: color-mix(in srgb, var(--fg-muted) 65%, transparent);
+}
+
+.context-receipt-composition-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   font-size: 11px;
   color: var(--fg-muted);
 }
 
-.context-receipt-bucket-value {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fg);
-}
-
-.context-receipt-bucket-meta {
-  font-size: 10.5px;
-  color: var(--fg-muted);
-}
-
-.context-receipt-summary-bar {
-  display: flex;
+.context-receipt-comp-item {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 8px;
-  border-radius: var(--radius-xs, 5px);
-  background: var(--bg-muted);
-  font-size: 11.5px;
+  gap: 4px;
+  white-space: nowrap;
 }
 
-.context-receipt-summary-label {
-  color: var(--fg-muted);
+.context-receipt-comp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
-.context-receipt-summary-value {
-  font-weight: 600;
-  color: var(--fg);
+.context-receipt-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.context-receipt-sections {
+.context-receipt-anomalies,
+.context-receipt-details-body {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -269,16 +308,11 @@
   font-size: 11px;
 }
 
-.context-receipt-tools-box {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
 .context-receipt-tool-list {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  padding-top: 2px;
 }
 
 .context-receipt-tool-chip {
@@ -288,6 +322,21 @@
   background: var(--bg-subtle);
   font-size: 11px;
   color: var(--fg);
+}
+
+.context-receipt-history {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 2px;
+  border-top: 1px solid var(--border);
+}
+
+.context-receipt-history-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+  margin-right: 2px;
 }
 
 .context-receipt-error {

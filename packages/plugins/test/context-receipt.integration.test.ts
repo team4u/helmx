@@ -93,6 +93,7 @@ test('context-receipt 集成：默认启用/UI就绪 → 稳定与真实漂移�
         (item.spec as { target?: string }).target === COMPOSER_STATUS_SLOT,
     )
   assert.ok(slot, '默认启用即向 COMPOSER_STATUS_SLOT 注册药丸')
+  assert.equal((slot.spec as { order?: number }).order, 5, '上下文胶囊须排在 token-speed (10) 与 magpie (20) 之前')
 
   const client = await env.app.kernel.plugins.getClientModule(CONTEXT_RECEIPT_PLUGIN_ID, 'index.tsx')
   assert.ok(client.code.length > 0)

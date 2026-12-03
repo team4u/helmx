@@ -418,22 +418,6 @@ export const composerMessages = {
   'composer.kbd.navConfirmClose': { en: '↑↓ select · Enter confirm · Esc close', 'zh-CN': '↑↓ 选择 · Enter 确认 · Esc 关闭' },
   'composer.kbd.navConfirm': { en: '↑↓ select · Enter confirm', 'zh-CN': '↑↓ 选择 · Enter 确认' },
 
-  // ---- Context usage readout ----
-  'composer.context.compactingStatus': { en: 'Compacting…', 'zh-CN': '精简中…' },
-  'composer.context.unknownAfterCompaction': {
-    en: 'No new reply since the last compaction; context usage unknown',
-    'zh-CN': '最近一次精简后尚无新的回答，上下文用量未知',
-  },
-  'composer.context.unknownNoWindow': { en: 'Context usage unknown (model window unknown)', 'zh-CN': '上下文用量未知（模型窗口未知）' },
-  'composer.context.estimateTitle': {
-    en: 'Context estimate {tokens} tokens (model window unknown; no percentage shown)',
-    'zh-CN': '上下文估算 {tokens} tokens（模型窗口未知，不显示百分比）',
-  },
-  'composer.context.usageTitle': {
-    en: 'Context usage {percent}% (about {used} / {window} tokens)',
-    'zh-CN': '上下文占用 {percent}%（约 {used} / {window} tokens）',
-  },
-
   // ---- Conversation duration readout（状态行仅保留等待审批秒表；累计时长归标题浮层与大纲）----
   'composer.duration.waiting': { en: 'Waiting {duration}', 'zh-CN': '等待审批 {duration}' },
 

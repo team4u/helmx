@@ -924,7 +924,7 @@ button.attachment-chip:disabled {
   display: none;
 }
 
-/* 输入框下方只读遥测状态行（ContextUsageStatus + COMPOSER_STATUS_SLOT 插件贡献） */
+/* 输入框下方遥测与上下文状态行（ConversationDurationStatus + COMPOSER_STATUS_SLOT 插件贡献） */
 .composer-status-row {
   display: flex;
   align-items: center;
@@ -959,26 +959,23 @@ button.attachment-chip:disabled {
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
 }
-.composer-status-row:not(:has(.composer-context-status)):not(:has(.composer-duration-status)):not(:has(.composer-status-slot:not(:empty))),
-.composer-status-row:not(:has(.composer-context-status)):not(:has(.composer-duration-status)):has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) {
+.composer-status-row:not(:has(.composer-duration-status)):not(:has(.composer-status-slot:not(:empty))),
+.composer-status-row:not(:has(.composer-duration-status)):has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) {
   display: none;
 }
-.composer-status-row .composer-context-status,
+/* 状态行宿主侧仅保留「等待审批」秒表（order: -1 位于左侧上下文胶囊之后、其余插件指标之前，恒为 warn 色调） */
 .composer-status-row .composer-duration-status {
+  order: -1;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
   white-space: nowrap;
-  color: var(--fg-muted);
+  color: var(--warn);
   font-size: 11.5px;
   line-height: 1.4;
   user-select: none;
 }
-.composer-status-row .composer-context-status-warn { color: var(--warn); }
-.composer-status-row .composer-context-status-high { color: var(--err); }
-/* 状态行时长读数只剩「等待审批」秒表，恒为 warn 色调 */
-.composer-status-row .composer-duration-status { color: var(--warn); }
 .composer-status-row .composer-status-slot {
   display: contents;
 }

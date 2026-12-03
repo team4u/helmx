@@ -181,7 +181,7 @@ export function createContextReceiptPlugin(options: ContextReceiptPluginOptions 
       ctx.ui.slot({
         id: 'context-receipt-pill',
         target: COMPOSER_STATUS_SLOT,
-        order: 20,
+        order: 5,
         client: { module: 'index.tsx', export: 'ContextReceiptPill' },
       })
     },

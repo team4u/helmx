@@ -1,5 +1,5 @@
 /** Bilingual (en + zh-CN) UI copy dictionary and label formatters for builtin:context-receipt (zero Emoji). */
-import type { HelmxLocale, LocalizedText } from '@helmx/ui'
+import type { LocalizedText } from '@helmx/ui'
 import type {
   ContextReceiptChangeReason,
   ContextReceiptOutcome,
@@ -9,42 +9,55 @@ import type {
 import { formatCompactTokens, formatReceiptDurationMs } from './models.js'
 
 export const CONTEXT_RECEIPT_COPY = {
-  popoverTitle: { en: 'Context Receipt', 'zh-CN': '上下文回执' },
-  close: { en: 'Close context receipt', 'zh-CN': '关闭上下文回执' },
+  popoverTitle: { en: 'Context', 'zh-CN': '上下文' },
+  close: { en: 'Close context details', 'zh-CN': '关闭上下文详情' },
+  compactingStatus: { en: 'Compacting…', 'zh-CN': '精简中…' },
+  windowHeading: { en: 'Current window', 'zh-CN': '当前窗口' },
+  windowCompactingHint: { en: 'Compacting context in progress…', 'zh-CN': '正在精简上下文…' },
+  windowUnknownAfterCompaction: {
+    en: 'No new reply since last compaction; usage pending.',
+    'zh-CN': '最近一次精简后尚无新回复，用量待统计。',
+  },
+  windowUnknownNoWindow: {
+    en: 'Model context window unknown.',
+    'zh-CN': '模型上下文窗口未知。',
+  },
+  noReceiptTitle: { en: 'No request receipt yet', 'zh-CN': '暂无本轮请求回执' },
+  noReceiptDescription: {
+    en: 'Send a message to record context breakdown and cache hit metrics.',
+    'zh-CN': '新发一轮请求后记录上下文构成与缓存命中回执。',
+  },
   statusStable: { en: 'Cache prefix stable', 'zh-CN': '前缀稳定' },
   statusDrifted: { en: 'Cache prefix drifted', 'zh-CN': '前缀变化' },
   statusReset: { en: 'Baseline reset', 'zh-CN': '基线重置' },
-  measuredHeading: { en: 'Measured usage', 'zh-CN': '实测回执' },
   cacheHitLabel: { en: 'Cache hit', 'zh-CN': '缓存命中' },
-  measuredPromptLabel: { en: 'Prompt', 'zh-CN': '实测输入' },
+  measuredPromptLabel: { en: 'Prompt', 'zh-CN': '输入' },
   measuredOutputLabel: { en: 'Output', 'zh-CN': '输出' },
-  cacheReadShort: { en: 'read', 'zh-CN': '读' },
-  cacheWriteShort: { en: 'write', 'zh-CN': '写' },
-  uncachedShort: { en: 'new', 'zh-CN': '新输入' },
+  estimatedPromptLabel: { en: 'Estimated prompt', 'zh-CN': '预估输入' },
   usageUnreported: { en: 'Usage not reported by provider', 'zh-CN': '供应商未上报实测用量' },
   outcomePending: { en: 'In flight', 'zh-CN': '请求中' },
   outcomeError: { en: 'Failed', 'zh-CN': '失败' },
   outcomeAborted: { en: 'Aborted', 'zh-CN': '已中止' },
   outcomeDeferred: { en: 'Deferred', 'zh-CN': '已挂起' },
-  pillFailedSuffix: { en: 'failed', 'zh-CN': '失败' },
-  bucketBaseSystem: { en: 'Base system', 'zh-CN': '基础系统词' },
-  bucketSections: { en: 'Sections', 'zh-CN': '提示分段' },
-  bucketTools: { en: 'Tools', 'zh-CN': '工具声明' },
-  bucketHistory: { en: 'History', 'zh-CN': '历史消息' },
-  totalEstimated: { en: 'Total est.', 'zh-CN': '合计估算' },
+  compositionHeading: { en: 'Composition', 'zh-CN': '构成占比' },
+  bucketBaseSystem: { en: 'System', 'zh-CN': '系统' },
+  bucketSections: { en: 'Sections', 'zh-CN': '分段' },
+  bucketTools: { en: 'Tools', 'zh-CN': '工具' },
+  bucketHistory: { en: 'History', 'zh-CN': '历史' },
   prefixDigest: { en: 'Prefix SHA-256', 'zh-CN': '前缀摘要' },
-  sectionsHeading: { en: 'Prompt sections', 'zh-CN': '系统分段' },
+  anomaliesHeading: { en: 'Changed / warnings', 'zh-CN': '告警与变更分段' },
   noSections: { en: 'No active prompt sections.', 'zh-CN': '当前无生效分段。' },
   removedSectionsLabel: { en: 'Removed sections:', 'zh-CN': '已移除分段：' },
   addedToolsLabel: { en: 'Added tools:', 'zh-CN': '新增工具：' },
   removedToolsLabel: { en: 'Removed tools:', 'zh-CN': '移除工具：' },
-  historyHeading: { en: 'Recent requests', 'zh-CN': '最近请求' },
+  historyHeading: { en: 'Recent', 'zh-CN': '最近' },
   historyLoading: { en: 'Loading history...', 'zh-CN': '加载历史记录…' },
   sectionWarnBadge: { en: 'warn', 'zh-CN': '告警' },
-  pillDriftedSuffix: { en: 'drifted', 'zh-CN': '前缀变化' },
 } as const satisfies Record<string, LocalizedText>
 
-export const OUTCOME_COPY: Readonly<Record<Exclude<ContextReceiptOutcome, 'ok'>, LocalizedText>> = {
+export const OUTCOME_COPY: Readonly<
+  Record<Exclude<ContextReceiptOutcome, 'ok'>, { readonly en: string; readonly 'zh-CN': string }>
+> = {
   pending: CONTEXT_RECEIPT_COPY.outcomePending,
   error: CONTEXT_RECEIPT_COPY.outcomeError,
   aborted: CONTEXT_RECEIPT_COPY.outcomeAborted,
@@ -81,22 +94,48 @@ export const SECTION_DIFF_COPY: Readonly<Record<Exclude<ContextReceiptSectionDif
   reordered: { en: 'reordered', 'zh-CN': '重排' },
 }
 
-export function contextReceiptTriggerAriaLabel(
-  locale: HelmxLocale,
-  seq: number,
-  compactTokens: string,
-  measured?: { promptTokens: string; cacheHitPercent: string },
-): LocalizedText {
-  void locale
-  if (measured !== undefined) {
+export interface ContextPillAriaParams {
+  readonly displayText: string
+  readonly isCompacting: boolean
+  readonly cacheHitPercent?: string
+  readonly seq?: number
+  readonly drifted?: boolean
+  readonly warnCount?: number
+  readonly outcome?: ContextReceiptOutcome
+}
+
+export function contextPillAriaLabel(params: ContextPillAriaParams): LocalizedText {
+  if (params.isCompacting) {
     return {
-      en: `Context receipt for request #${seq}, ${measured.promptTokens} prompt tokens, ${measured.cacheHitPercent} cache hit`,
-      'zh-CN': `第 ${seq} 次请求上下文回执，实测 ${measured.promptTokens} prompt tokens，缓存命中 ${measured.cacheHitPercent}`,
+      en: 'Context: compacting…',
+      'zh-CN': '上下文：正在精简…',
     }
   }
+  const enParts = [`Context ${params.displayText}`]
+  const zhParts = [`上下文 ${params.displayText}`]
+  if (params.seq !== undefined) {
+    enParts.push(`request #${params.seq}`)
+    zhParts.push(`第 ${params.seq} 次请求`)
+  }
+  if (params.cacheHitPercent !== undefined) {
+    enParts.push(`cache hit ${params.cacheHitPercent}`)
+    zhParts.push(`缓存命中 ${params.cacheHitPercent}`)
+  }
+  if (params.drifted) {
+    enParts.push('cache prefix drifted')
+    zhParts.push('前缀变化')
+  }
+  if (params.warnCount !== undefined && params.warnCount > 0) {
+    enParts.push(`${params.warnCount} warn sections`)
+    zhParts.push(`${params.warnCount} 项分段告警`)
+  }
+  if (params.outcome !== undefined && params.outcome !== 'pending' && params.outcome !== 'ok') {
+    enParts.push(OUTCOME_COPY[params.outcome].en.toLowerCase())
+    zhParts.push(OUTCOME_COPY[params.outcome]['zh-CN'])
+  }
   return {
-    en: `Context receipt for request #${seq}, ~${compactTokens} estimated tokens`,
-    'zh-CN': `第 ${seq} 次请求上下文回执，约 ${compactTokens} 估算 tokens`,
+    en: enParts.join(', '),
+    'zh-CN': zhParts.join('，'),
   }
 }
 
@@ -109,6 +148,13 @@ export function contextReceiptSubtitle(
   const attemptSuffix = attempt > 1 ? ` · try ${attempt}` : ''
   const durationSuffix = durationMs !== undefined ? ` · ${formatReceiptDurationMs(durationMs)}` : ''
   return `${model} · #${seq}${attemptSuffix}${durationSuffix}`
+}
+
+export function requestLabel(seq: number): LocalizedText {
+  return {
+    en: `Request #${seq}`,
+    'zh-CN': `请求 #${seq}`,
+  }
 }
 
 export function measuredBreakdownMeta(
@@ -125,16 +171,16 @@ export function measuredBreakdownMeta(
   }
 }
 
-export function toolsToggleLabel(count: number, expanded: boolean): LocalizedText {
+export function detailsToggleLabel(sectionCount: number, toolCount: number, expanded: boolean): LocalizedText {
   if (expanded) {
     return {
-      en: `Hide ${count} delivered tools`,
-      'zh-CN': `收起 ${count} 个下发工具`,
+      en: 'Hide details',
+      'zh-CN': '收起明细',
     }
   }
   return {
-    en: `Show ${count} delivered tools`,
-    'zh-CN': `查看 ${count} 个下发工具`,
+    en: `Show details (${sectionCount} sections · ${toolCount} tools)`,
+    'zh-CN': `查看明细（${sectionCount} 个分段 · ${toolCount} 个工具）`,
   }
 }
 

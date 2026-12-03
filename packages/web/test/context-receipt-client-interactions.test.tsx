@@ -1,13 +1,16 @@
 /**
  * builtin:context-receipt compiled client TSX interactive DOM & contract tests:
  * - Fast Refresh compliance (exports only PascalCase ContextReceiptPill + CSS);
- * - Standby (`conversation === undefined`) and missing/`null` sessionDoc render null;
- * - Neutral `.helmx-toolbar-pill` on stable/reset receipts; `.helmx-toolbar-pill--warn` on drifted or warn sections;
- * - Popover opens via click, renders 4 token buckets, sorted sections (`warn` -> drifted -> chars desc),
- *   drift reasons/removed sections/tool diffs, reset explanation, and collapsible tool names list;
- * - When `historyCount > 1`, opening loads `history` action and switches between requests (`#2` <-> `#1`),
- *   surfacing explicit error alert on action rejection;
- * - Zero Emoji in rendered output across `en` and `zh-CN`.
+ * - Standby (`conversation === undefined`) and empty conversation (`contextUsage` missing/0 & `doc === null`) render null;
+ * - Cold-open historical conversation (`doc === null`, positive `contextUsage`) renders neutral `.helmx-toolbar-pill` (`37.5%/200k`, zero `<svg>`),
+ *   and opens Popover showing Layer 1 window bar + compact `<EmptyState>` receipt prompt;
+ * - Capacity tones strictly control pill class (`>70%` warn / `>90%` err), while cache drift/warn/error displays
+ *   `[data-context-receipt-dot="true"]` WITHOUT hijacking a low-occupancy pill (`9.1%/200k`) to yellow;
+ * - `compacting: true` renders localized `Compacting…` / `精简中…` with zero `<svg>` and suppresses pre-compaction dot;
+ * - First-turn `pending` (`tokens: 0`, `doc !== null`) renders `~` fallback instead of disappearing;
+ * - 3-layer Popover: Layer 1 window bar, Layer 2 measured usage & 4-bucket `%` share legend, Layer 3 auto-surfaced anomalies
+ *   + single details toggle hiding normal sections & delivered tools until clicked + compact history switching & error surfacing;
+ * - Live SSE settlement refreshes open Popover immediately; zero Emoji across `en` and `zh-CN`.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -54,7 +57,10 @@ function hex(ch: string): string {
   return ch.repeat(64)
 }
 
-function makeConv(id: number): ConversationSummary {
+function makeConv(
+  id: number,
+  contextUsage?: ConversationSummary['contextUsage'],
+): ConversationSummary {
   return {
     id,
     title: `Conv #${id}`,
@@ -71,6 +77,7 @@ function makeConv(id: number): ConversationSummary {
     pendingAskCount: 0,
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
+    ...(contextUsage !== undefined ? { contextUsage } : {}),
   }
 }
 
@@ -241,7 +248,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     assert.deepEqual(exportNames, ['ContextReceiptPill'])
   })
 
-  test('renders null on standby and when receipt sessionDoc is null', TIMEOUT, async () => {
+  test('renders null on standby and empty conversations when both contextUsage and receipt doc are absent', TIMEOUT, async () => {
     const { ctx } = makeCtx()
     const harness = createSessionDocHarness(null)
     const container = document.createElement('div')
@@ -269,6 +276,21 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
         )
       })
       assert.equal(container.innerHTML, '')
+
+      await act(async () => {
+        root.render(
+          e(
+            PluginClientHostContext.Provider,
+            { value: harness.hostPort },
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, { conversation: makeConv(10, { tokens: 0, contextWindow: 200_000 }) }),
+            ),
+          ),
+        )
+      })
+      assert.equal(container.innerHTML, '')
     } finally {
       await act(async () => {
         root.unmount()
@@ -277,19 +299,9 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     }
   })
 
-  test('renders neutral pill when healthy, warn pill when drifted/warn, opens Popover with breakdown and sorted sections', TIMEOUT, async () => {
-    const cleanReceipt = makeReceipt({
-      seq: 1,
-      sections: [{ id: 'profile.system', chars: 800, estimatedTokens: 200, sha256: hex('b'), diff: 'unchanged' }],
-      sectionsChars: 800,
-      sectionsEstimatedTokens: 200,
-      warnCount: 0,
-      baselineStatus: 'stable',
-      prefixChanged: false,
-      totalEstimatedTokens: 900,
-    })
-    const harness = createSessionDocHarness({ latest: cleanReceipt, historyCount: 1 })
-    const { ctx, calls } = makeCtx({ locale: 'en' })
+  test('renders neutral pill with zero svg on cold open and shows current window bar + compact EmptyState in Popover', TIMEOUT, async () => {
+    const { ctx } = makeCtx({ locale: 'en' })
+    const harness = createSessionDocHarness(null)
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
@@ -299,74 +311,133 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
           e(
             PluginClientHostContext.Provider,
             { value: harness.hostPort },
-            e(PluginClientContext.Provider, { value: ctx }, e(ContextReceiptPill, { conversation: makeConv(10) })),
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, { conversation: makeConv(10, { tokens: 75_000, contextWindow: 200_000 }) }),
+            ),
           ),
         )
       })
       const pill = container.querySelector('button.context-receipt-trigger')
       assert.ok(pill !== null)
+      assert.equal(pill.textContent, '37.5%/200k')
+      assert.ok(pill.querySelector('svg') === null, 'trigger pill contains zero svg')
       assert.equal(pill.classList.contains('helmx-toolbar-pill--warn'), false)
-      assert.match(pill.textContent ?? '', /#1/)
-      assert.match(pill.textContent ?? '', /~900/)
-      assert.equal(EMOJI_RE.test(pill.textContent ?? ''), false)
+      assert.equal(pill.classList.contains('helmx-toolbar-pill--err'), false)
+      assert.ok(pill.querySelector('[data-context-receipt-dot="true"]') === null)
 
-      // Update to drifted receipt with warn section
-      const drifted = makeReceipt({
-        seq: 2,
-        baselineStatus: 'drifted',
-        prefixChanged: true,
-        changedReasons: ['sections_changed', 'tools_changed'],
-        removedSectionIds: ['old.rule'],
-        addedToolNames: ['notes_save'],
-        removedToolNames: ['update_steps'],
-        sections: [
-          { id: 'z.unchanged', chars: 2000, estimatedTokens: 500, sha256: hex('b'), diff: 'unchanged' },
-          { id: 'a.drifted', chars: 120, estimatedTokens: 30, sha256: hex('c'), diff: 'changed' },
-          { id: 'b.warn', chars: 40, estimatedTokens: 10, sha256: hex('d'), diff: 'unchanged', tone: 'warn' },
-        ],
-        sectionsChars: 2160,
-        sectionsEstimatedTokens: 540,
-        warnCount: 1,
-        totalEstimatedTokens: 1240,
-      })
       await act(async () => {
-        harness.setDoc(10, { latest: drifted, historyCount: 1 })
-      })
-      const warnPill = container.querySelector('button.context-receipt-trigger')
-      assert.ok(warnPill !== null)
-      assert.equal(warnPill.classList.contains('helmx-toolbar-pill--warn'), true)
-      assert.match(warnPill.textContent ?? '', /drifted/)
-
-      // Click pill to open Popover
-      await act(async () => {
-        warnPill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        pill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       })
       const popover = document.body.querySelector('.context-receipt-popover')
       assert.ok(popover !== null)
       const popText = popover.textContent ?? ''
-      assert.match(popText, /Context Receipt/)
+      assert.match(popText, /75k \/ 200k \(37\.5%\)/)
+      assert.match(popText, /No request receipt yet/)
+      assert.ok(popover.querySelector('.empty-state-compact') !== null)
+      assert.equal(EMOJI_RE.test(popText), false)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  test('separates capacity tones (>70% warn, >90% err) from drift/warn dot, suppresses dot while compacting, and auto-surfaces anomalies before collapse', TIMEOUT, async () => {
+    const driftedLowUsage = makeReceipt({
+      seq: 2,
+      baselineStatus: 'drifted',
+      prefixChanged: true,
+      changedReasons: ['sections_changed', 'tools_changed'],
+      removedSectionIds: ['old.rule'],
+      addedToolNames: ['notes_save'],
+      removedToolNames: ['update_steps'],
+      sections: [
+        { id: 'z.unchanged', chars: 2000, estimatedTokens: 500, sha256: hex('b'), diff: 'unchanged' },
+        { id: 'a.drifted', chars: 120, estimatedTokens: 30, sha256: hex('c'), diff: 'changed' },
+        { id: 'b.warn', chars: 40, estimatedTokens: 10, sha256: hex('d'), diff: 'unchanged', tone: 'warn' },
+      ],
+      baseSystemEstimatedTokens: 100,
+      sectionsEstimatedTokens: 540,
+      toolsEstimatedTokens: 200,
+      historyEstimatedTokens: 400,
+      warnCount: 1,
+      totalEstimatedTokens: 1240,
+      measuredUsage: {
+        inputTokens: 1_400,
+        cacheReadTokens: 16_800,
+        cacheWriteTokens: 0,
+        promptTokens: 18_200,
+        outputTokens: 612,
+        cacheHitRate: 0.923,
+      },
+    })
+    const harness = createSessionDocHarness({ latest: driftedLowUsage, historyCount: 1 })
+    const { ctx, calls } = makeCtx({ locale: 'en' })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const renderWithUsage = async (contextUsage: ConversationSummary['contextUsage']) => {
+      await act(async () => {
+        root.render(
+          e(
+            PluginClientHostContext.Provider,
+            { value: harness.hostPort },
+            e(PluginClientContext.Provider, { value: ctx }, e(ContextReceiptPill, { conversation: makeConv(10, contextUsage) })),
+          ),
+        )
+      })
+    }
+
+    try {
+      // 9.1% utilization + drifted receipt -> neutral pill + yellow issue dot (never turns 9.1% pill yellow!)
+      await renderWithUsage({ tokens: 18_200, contextWindow: 200_000 })
+      const lowPill = container.querySelector('button.context-receipt-trigger')
+      assert.ok(lowPill !== null)
+      assert.equal(lowPill.textContent, '9.1%/200k')
+      assert.equal(lowPill.classList.contains('helmx-toolbar-pill--warn'), false)
+      assert.equal(lowPill.classList.contains('helmx-toolbar-pill--err'), false)
+      assert.ok(lowPill.querySelector('[data-context-receipt-dot="true"]') !== null)
+      assert.equal(EMOJI_RE.test(lowPill.getAttribute('aria-label') ?? ''), false)
+
+      // Open Popover -> 3 layers, 4-bucket share legend sums cleanly to %, anomalies shown while normal section + tools start collapsed
+      await act(async () => {
+        lowPill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      const popover = document.body.querySelector('.context-receipt-popover')
+      assert.ok(popover !== null)
+      const popText = popover.textContent ?? ''
+      assert.match(popText, /Current window/)
+      assert.match(popText, /18k \/ 200k \(9\.1%\)/)
       assert.match(popText, /Cache prefix drifted/)
       assert.match(popText, /Section text changed/)
       assert.match(popText, /Tools changed/)
       assert.match(popText, /old\.rule/)
       assert.match(popText, /notes_save/)
       assert.match(popText, /update_steps/)
-      assert.match(popText, /~1\.2k tok/)
-      assert.equal(EMOJI_RE.test(popText), false)
+      assert.match(popText, /Cache hit92%|Cache hit\s*92%/)
+      // 4 buckets show percentage shares rather than conflicting raw tok cards
+      assert.match(popover.querySelector('.context-receipt-composition-legend')?.textContent ?? '', /System \d+%/)
+      assert.match(popover.querySelector('.context-receipt-composition-legend')?.textContent ?? '', /History \d+%/)
       assert.equal(calls.length, 0, 'history action skipped when historyCount <= 1')
 
-      // Check sorted section ordering: warn first, then drifted, then unchanged
-      const sectionIds = [...popover.querySelectorAll('.context-receipt-section-id')].map((n) => n.textContent)
-      assert.deepEqual(sectionIds, ['b.warn', 'a.drifted', 'z.unchanged'])
+      // Collapsed by default: anomalous sections [b.warn, a.drifted] are surfaced; z.unchanged and tools stay collapsed
+      const collapsedSectionIds = [...popover.querySelectorAll('.context-receipt-section-id')].map((n) => n.textContent)
+      assert.deepEqual(collapsedSectionIds, ['b.warn', 'a.drifted'])
+      assert.equal(popover.querySelectorAll('.context-receipt-tool-chip').length, 0)
 
-      // Toggle delivered tools visibility
-      const toggleBtn = popover.querySelector('.context-receipt-tools-box button')
+      // Expand unified details toggle -> shows all sorted sections (no duplicates!) + delivered tool chips
+      const toggleBtn = popover.querySelector('.context-receipt-details button')
       assert.ok(toggleBtn !== null)
       assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
       await act(async () => {
         toggleBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       })
       assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
+      const expandedSectionIds = [...popover.querySelectorAll('.context-receipt-section-id')].map((n) => n.textContent)
+      assert.deepEqual(expandedSectionIds, ['b.warn', 'a.drifted', 'z.unchanged'])
       const toolChips = [...popover.querySelectorAll('.context-receipt-tool-chip')].map((n) => n.textContent)
       assert.deepEqual(toolChips, ['read', 'bash'])
 
@@ -376,7 +447,29 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       await act(async () => {
         closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       })
-      assert.equal(document.body.querySelector('.context-receipt-popover') === null, true)
+      assert.ok(document.body.querySelector('.context-receipt-popover') === null)
+
+      // >70% turns pill warn; >90% turns pill err
+      await renderWithUsage({ tokens: 75_100, contextWindow: 100_000 })
+      const warnPill = container.querySelector('button.context-receipt-trigger')!
+      assert.equal(warnPill.textContent, '75.1%/100k')
+      assert.equal(warnPill.classList.contains('helmx-toolbar-pill--warn'), true)
+      assert.equal(warnPill.classList.contains('helmx-toolbar-pill--err'), false)
+
+      await renderWithUsage({ tokens: 92_000, contextWindow: 100_000 })
+      const errPill = container.querySelector('button.context-receipt-trigger')!
+      assert.equal(errPill.textContent, '92.0%/100k')
+      assert.equal(errPill.classList.contains('helmx-toolbar-pill--err'), true)
+      assert.equal(errPill.classList.contains('helmx-toolbar-pill--warn'), false)
+
+      // compacting: true shows Compacting… with zero <svg> and suppresses stale pre-compaction dot
+      await renderWithUsage({ tokens: null, contextWindow: 100_000, compacting: true })
+      const compactPill = container.querySelector('button.context-receipt-trigger')!
+      assert.equal(compactPill.textContent, 'Compacting…')
+      assert.ok(compactPill.querySelector('svg') === null)
+      assert.equal(compactPill.classList.contains('helmx-toolbar-pill--warn'), false)
+      assert.equal(compactPill.classList.contains('helmx-toolbar-pill--err'), false)
+      assert.ok(compactPill.querySelector('[data-context-receipt-dot="true"]') === null)
     } finally {
       await act(async () => {
         root.unmount()
@@ -427,11 +520,16 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
           e(
             PluginClientHostContext.Provider,
             { value: harness.hostPort },
-            e(PluginClientContext.Provider, { value: ctx }, e(ContextReceiptPill, { conversation: makeConv(10) })),
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, { conversation: makeConv(10, { tokens: 12_000, contextWindow: 100_000 }) }),
+            ),
           ),
         )
       })
       const pill = container.querySelector('button.context-receipt-trigger')!
+      assert.equal(pill.textContent, '12.0%/100k')
       await act(async () => {
         pill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       })
@@ -439,7 +537,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       assert.equal(calls[0]!.actionId, 'history')
 
       const popover = document.body.querySelector('.context-receipt-popover')!
-      assert.match(popover.textContent ?? '', /上下文回执/)
+      assert.match(popover.textContent ?? '', /当前窗口/)
       assert.match(popover.textContent ?? '', /因切换模型重置对比基线/)
       assert.equal(EMOJI_RE.test(popover.textContent ?? ''), false)
 
@@ -452,7 +550,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       })
       assert.equal(histBtns[1]!.getAttribute('aria-pressed'), 'true')
       assert.match(popover.textContent ?? '', /当前会话首次记录的模型请求/)
-      assert.match(popover.textContent ?? '', /~500 tok/)
+      assert.match(popover.textContent ?? '', /~500/)
 
       // Close, enable failure, reopen -> renders explicit alert rather than swallowing error
       const closeBtn = popover.querySelector('.context-receipt-popover-header button')!
@@ -474,7 +572,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     }
   })
 
-  test('renders measured cache hit rate & prompt delta in pill/popover, stays honest on pending/unreported/failed, and refreshes live open Popover on settlement', TIMEOUT, async () => {
+  test('keeps first-turn pending pill visible via ~ fallback, stays honest on unreported/failed, and refreshes live open Popover on settlement', TIMEOUT, async () => {
     const r1 = makeReceipt({
       seq: 1,
       outcome: 'ok',
@@ -535,21 +633,25 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     document.body.appendChild(container)
     const root = createRoot(container)
     try {
+      // First-turn in-flight: kernel summary tokens still 0, yet doc is present -> renders ~fallback + drift dot
       await act(async () => {
         root.render(
           e(
             PluginClientHostContext.Provider,
             { value: harness.hostPort },
-            e(PluginClientContext.Provider, { value: ctx }, e(ContextReceiptPill, { conversation: makeConv(10) })),
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, { conversation: makeConv(10, { tokens: 0, contextWindow: 200_000 }) }),
+            ),
           ),
         )
       })
 
-      // Pending drifted pill shows ~estimate + drifted tag, NEVER 0%
       const pendingPill = container.querySelector('button.context-receipt-trigger')!
-      assert.match(pendingPill.textContent ?? '', /#2/)
-      assert.match(pendingPill.textContent ?? '', /~12\.5k/)
-      assert.equal((pendingPill.textContent ?? '').includes('%'), false)
+      assert.equal(pendingPill.textContent, '~6.3%/200k')
+      assert.equal(pendingPill.classList.contains('helmx-toolbar-pill--warn'), false)
+      assert.ok(pendingPill.querySelector('[data-context-receipt-dot="true"]') !== null)
 
       // Open Popover while #2 is still pending -> shows In flight badge & estimated delta
       await act(async () => {
@@ -565,22 +667,21 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
         harness.setDoc(10, { latest: r2Settled, historyCount: 2 })
       })
       assert.ok(calls.length >= 2, 're-queries history when outcome settles while popover is open')
-      assert.match(pendingPill.textContent ?? '', /12\.4k/)
-      assert.match(pendingPill.textContent ?? '', /4%/)
+      assert.equal(pendingPill.textContent, '6.2%/200k')
       assert.match(openPop.textContent ?? '', /2\.4s/)
       assert.match(openPop.textContent ?? '', /4%/)
       assert.match(openPop.textContent ?? '', /读 500 \/ 写 1k \/ 新输入 10\.9k/)
       assert.match(openPop.textContent ?? '', /\+2\.4k/)
 
-      // Unreported ok receipt (no measuredUsage) never shows 0%
+      // Unreported ok receipt (no measuredUsage) never shows fake 0% cache hit
       const unreported = makeReceipt({ seq: 3, outcome: 'ok', warnCount: 0 })
       await act(async () => {
         harness.setDoc(10, { latest: unreported, historyCount: 1 })
       })
-      assert.equal((pendingPill.textContent ?? '').includes('%'), false)
       assert.match(openPop.textContent ?? '', /供应商未上报实测用量/)
+      assert.equal(/缓存命中/.test(openPop.textContent ?? ''), false)
 
-      // Failed error receipt turns pill warn, shows failed tag + redacted error, and never fabricates 0%
+      // Failed error receipt keeps issue dot on pill, shows Failed badge + redacted error in Popover, never fakes 0% cache hit
       const failed = makeReceipt({
         seq: 4,
         outcome: 'error',
@@ -591,9 +692,9 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       await act(async () => {
         harness.setDoc(10, { latest: failed, historyCount: 1 })
       })
-      assert.equal(pendingPill.classList.contains('helmx-toolbar-pill--warn'), true)
-      assert.match(pendingPill.textContent ?? '', /失败/)
-      assert.equal((pendingPill.textContent ?? '').includes('%'), false)
+      assert.equal(pendingPill.classList.contains('helmx-toolbar-pill--warn'), false)
+      assert.ok(pendingPill.querySelector('[data-context-receipt-dot="true"]') !== null)
+      assert.match(openPop.textContent ?? '', /失败/)
       assert.match(openPop.textContent ?? '', /upstream rate limit exceeded/)
       assert.equal(EMOJI_RE.test(openPop.textContent ?? ''), false)
     } finally {
