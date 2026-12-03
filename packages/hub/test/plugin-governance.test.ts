@@ -20,6 +20,7 @@ import { HelmxPluginConfigStore } from '@helmx/kernel/testing'
 import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
 import {
   createHubTestApp,
+  managementOf,
   makeConversationSummary,
   MemoryDocStore,
   useTempDir,
@@ -162,7 +163,7 @@ export default { id: 'svc-fail', name: 'svc-fail', async definePlugin(ctx) {
     await rejectsCode(kernel.plugins.enable('fix-me'), 'plugin_load_failed', 409)
     writeFileSync(join(fixDir, 'index.mjs'), PING_PLUGIN('fix-me'))
     writeFileSync(join(fixDir, 'plugin.json'), JSON.stringify({ id: 'fix-me', main: 'index.mjs' }))
-    const reloaded = await kernel.plugins.reloadExternalPlugin('fix-me')
+    const reloaded = await managementOf(kernel).reload('fix-me')
     assert.equal(reloaded.summary.status, 'disabled')
     assert.equal(reloaded.summary.error, undefined)
     await kernel.plugins.enable('fix-me')

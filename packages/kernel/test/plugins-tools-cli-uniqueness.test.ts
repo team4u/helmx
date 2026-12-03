@@ -594,7 +594,7 @@ test('PluginHost.registerCoreAction: reserves core:* namespace, stays invisible 
         }),
       'invalid_plugin_definition',
     );
-    const { assertExternalDefinition } = await import('../src/plugins/external-loader.js');
+    const { assertExternalDefinition } = await import('@helmx/plugin-build');
     throwsCode(
       () => assertExternalDefinition({ id: 'core:evil', definePlugin: () => {} }, '/tmp/fake-ext'),
       'invalid_plugin_definition',

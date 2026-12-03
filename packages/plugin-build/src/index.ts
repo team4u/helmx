@@ -1,9 +1,12 @@
 /**
- * @helmx/plugin-build — default implementation of the plugin build port (`PluginBuildProvider`).
+ * @helmx/plugin-build — plugin build port (`PluginBuildProvider`) and external plugin management
+ * (`PluginManagementPort`) default implementations.
  *
- * Injected explicitly into the kernel `PluginHost` (`PluginHostOptions.buildProvider`) by the product
- * composition root (`@helmx/hub`). Depends only on `@helmx/protocol`, `@helmx/env-io` (shared atomic
- * writes), and `esbuild`, with zero reverse dependency on `kernel`, `hub`, or `web`.
+ * Injected explicitly by the product composition root (`@helmx/hub`): the build provider into the
+ * kernel `PluginHost` (`PluginHostOptions.buildProvider`) and the management port into
+ * `KernelRuntime` (`pluginManagementProvider`, bound to `PluginHost.managementHost()`). Depends only
+ * on `@helmx/protocol`, `@helmx/env-io` (shared atomic writes, backend TS loader, prebuilt client
+ * reader), and `esbuild`, with zero reverse dependency on `kernel`, `hub`, or `web`.
  *
  * Capabilities:
  * - `compileClientModule`: compiles `client.tsx` into browser ESM (shared dependency shims, CSS
@@ -14,6 +17,11 @@
  *   `dist-client/`, and slim `plugin.json` into a zero-dependency standalone directory;
  * - `scopePluginCss`: scopes plugin stylesheets under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
  * - `transformBackendTs`: synchronously transpiles external plugin backend TypeScript to ESM.
+ *
+ * External plugin management (drives the live host only through `PluginManagementHost`):
+ * - `createPluginManagement`: `<dataDir>/installed-plugins` startup scan / rescan, controlled hot reload
+ *   with doctor preflight and rollback, static 4-stage `doctorPluginDir`, and npm / git / local package
+ *   install / update / remove transactions with persisted records.
  */
 import { HelmxError, type PluginBuildProvider } from '@helmx/protocol';
 import { transformBackendTs } from './backend-ts-transform.js';
@@ -49,12 +57,10 @@ export {
 // Test-only utility: installs the Node chunk bridge on `globalThis` when executing split bundles in Node.
 export { installNodeChunkBridge } from './node-chunk-bridge.js';
 export {
-  createPluginPackageManager,
   PluginPackageManager,
   createPackageRunner,
   defaultPackageRunner,
   tailLines,
-  type CreatePluginPackageManagerOptions,
   type PackageRunner,
   type PackageRunnerOptions,
   type PluginPackageManagerOptions,
@@ -62,6 +68,46 @@ export {
 } from './package-manager.js';
 export { PluginPackageManagerStore } from './package-store.js';
 export { parsePluginSource } from './package-source.js';
+export {
+  createPluginManagement,
+  doctorExternalPlugin,
+  reloadExternalPluginFlow,
+  type CreatePluginManagementOptions,
+} from './plugin-management.js';
+export { doctorPluginDir, type PluginDoctorOptions } from './plugin-doctor.js';
+export {
+  findSourceDirByPluginId,
+  normalizeDefinition,
+  reloadExternalPlugin,
+  resolvePluginEntry,
+  verifyDeclaredPrebuiltDir,
+  assertExternalDefinition,
+  importPluginDefinition,
+  type ExternalPluginHost,
+  type ReloadablePluginHost,
+} from './external-loader.js';
+export { scanExternalPlugins, rescanExternalPlugins, type ExternalPluginScanOptions } from './scan-visitor.js';
+export {
+  EXTERNAL_PLUGINS_DIR_NAME,
+  externalPluginsDir,
+} from './installed-plugins-dir.js';
+export {
+  MANIFEST_PLUGIN_ID_PATTERN,
+  readHelmxClientDependencies,
+  readHelmxClientDist,
+  readHelmxClientRoot,
+  readHelmxField,
+  readManifest,
+  readManifestMeta,
+  readManifestOptional,
+} from './plugin-manifest.js';
+export {
+  scanPluginClientDirUiHygiene,
+  scanPluginCssUiHygiene,
+  scanPluginTsxUiHygiene,
+  type PluginUiHygieneRule,
+  type PluginUiHygieneViolation,
+} from './plugin-ui-hygiene.js';
 
 export interface CreatePluginBuildProviderOptions {
   /**

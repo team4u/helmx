@@ -9,11 +9,13 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { join, relative, sep } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { loadExternalPlugins, registerPluginTsRoot } from '@helmx/kernel'
+import { registerPluginTsRoot } from '@helmx/env-io'
+import { scanExternalPlugins } from '@helmx/plugin-build'
 import { debugBackendTsLoaderState } from '@helmx/kernel/testing'
 import {
   cleanupDir,
   createHubTestApp,
+  managementOf,
   makeTempDir,
   useTempDir,
   type HubTestApp,
@@ -332,14 +334,14 @@ test('TS 语法错误定位与 4 类越界/逃逸契约：全部降级为 failed
   assert.equal(globalFlag('__escDotdotSentinel'), undefined)
 })
 
-test('ID 冲突失败后释放 TS 根并支持改 ID 重载，以及 loadExternalPlugins 直调 TS 插件', { timeout: 60_000 }, async () => {
+test('ID 冲突失败后释放 TS 根并支持改 ID 重载，以及 scanExternalPlugins 直调 TS 插件', { timeout: 60_000 }, async () => {
   const pluginsDir = join(sharedDataDir, 'installed-plugins')
   const second = join(pluginsDir, 'second')
   mkdirSync(second, { recursive: true })
   writeFileSync(join(second, 'plugin.json'), JSON.stringify({ main: 'index.ts' }))
   writeFileSync(join(second, 'index.ts'), "export default { id: 'dup', definePlugin() {} }\n")
 
-  const reg0 = await loadExternalPlugins(sharedDataDir, sharedApp.kernel.plugins)
+  const reg0 = await scanExternalPlugins({ dataDir: sharedDataDir, host: sharedApp.kernel.plugins, buildProvider: sharedApp.kernel.plugins.getBuildProvider() })
   assert.ok(!reg0.includes('dup'))
   assert.equal(sharedApp.kernel.plugins.list().find((p) => p.id === 'second')?.error?.code, 'plugin_already_registered')
 
@@ -360,7 +362,7 @@ test('ID 冲突失败后释放 TS 根并支持改 ID 重载，以及 loadExterna
 } }\n`,
   )
 
-  const reg1 = await loadExternalPlugins(sharedDataDir, sharedApp.kernel.plugins)
+  const reg1 = await scanExternalPlugins({ dataDir: sharedDataDir, host: sharedApp.kernel.plugins, buildProvider: sharedApp.kernel.plugins.getBuildProvider() })
   assert.ok(reg1.includes('second-fixed') && reg1.includes('ts-extra'))
   assert.equal(sharedApp.kernel.plugins.list().find((p) => p.id === 'ts-extra')?.enabled, false)
   await sharedApp.kernel.plugins.enable('second-fixed')
@@ -386,8 +388,9 @@ test('TS 根释放、引用计数与 fallback 映射（纯 node 子进程生产�
   const childSrc = `
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-const kernelDistUrl = pathToFileURL(createRequire(${JSON.stringify(hubPkgUrl)}).resolve('@helmx/kernel')).href;
-const { registerPluginTsRoot } = await import(kernelDistUrl);
+// Shared loader instance: the @helmx/env-io dist module the host and @helmx/plugin-build import.
+const envIoDistUrl = pathToFileURL(createRequire(${JSON.stringify(hubPkgUrl)}).resolve('@helmx/env-io')).href;
+const { registerPluginTsRoot } = await import(envIoDistUrl);
 const { createPluginBuildProvider } = await import(${JSON.stringify(providerUrl)});
 const root = ${JSON.stringify(dirPath)};
 const release = registerPluginTsRoot(root, { transform: createPluginBuildProvider().transformBackendTs });
@@ -455,13 +458,13 @@ test('PluginHost 绑定 TS 根生命周期：运行期动态 import 持续可用
     await app.kernel.plugins.enable('dyn-ts')
     await app.kernel.plugins.enable('dyn-dispose')
 
-    // Runtime dynamic .ts import executes AFTER loadExternalPlugins temporary ref was released.
+    // Runtime dynamic .ts import executes AFTER scanExternalPlugins temporary ref was released.
     const res = (await app.kernel.plugins.invokeAction('dyn-ts', 'loadNow', {})) as { val: string }
     assert.equal(res.val, 'loaded-at-action-time')
 
     // Reload failure rolls back cleanly to the previous active TS root without leaking extra ref-counts.
     writeFileSync(join(pluginDir, 'index.ts'), 'export const broken = {{{\n')
-    await assert.rejects(() => app.kernel.plugins.reloadExternalPlugin('dyn-ts'))
+    await assert.rejects(() => managementOf(app.kernel).reload('dyn-ts'))
     assert.equal(debugBackendTsLoaderState().activeRoots, baselineRoots + 2)
     const stillWorks = (await app.kernel.plugins.invokeAction('dyn-ts', 'loadNow', {})) as { val: string }
     assert.equal(stillWorks.val, 'loaded-at-action-time')

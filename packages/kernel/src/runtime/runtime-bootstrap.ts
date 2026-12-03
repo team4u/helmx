@@ -13,7 +13,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Models, ModelsStore, Provider } from '@earendil-works/pi-ai'
 import { Harness, createRegistry, type EnvTarget as HarnessEnvTarget, type Registry, type SessionEnd } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { HelmxError, type PluginBuildProvider, type PluginPackageManagerProvider } from '@helmx/protocol'
+import { HelmxError, type PluginBuildProvider, type PluginManagementProvider } from '@helmx/protocol'
 import { CredentialService, DEFAULT_PROFILE_ID, ProviderService, ensureDataDir, resolveDataDir } from '../services/index.js'
 import {
   createDiagnosticEmitter,
@@ -64,11 +64,13 @@ export interface KernelBootOptions {
    */
   buildProvider?: PluginBuildProvider
   /**
-   * Managed plugin package manager provider (`npm`/`git`/local install, update, remove): injected with
-   * default implementation (`@helmx/plugin-build` `createPluginPackageManager`) by the composition root (`hub`);
-   * kernel carries no package installer. Rejects explicitly when missing (`501 unsupported_package_manager`).
+   * External plugin management provider (`<dataDir>/installed-plugins` scan / doctor / reload plus
+   * `npm`/`git`/local install, update, remove): injected with the default implementation
+   * (`@helmx/plugin-build` `createPluginManagement`) by the composition root (`hub`); the kernel host
+   * carries no management policy. Management operations reject explicitly when missing
+   * (`501 unsupported_plugin_management`).
    */
-  packageManagerProvider?: PluginPackageManagerProvider
+  pluginManagementProvider?: PluginManagementProvider
   /** Optional diagnostic sink (receives redacted internal errors/warnings; defaults to `console.error`). */
   onDiagnostic?: KernelDiagnosticSink
 }

@@ -15,6 +15,7 @@ import {
   MemoryDocStore,
   assertRejectsCode,
   cleanupDir,
+  createPluginManagementFor,
   deferred,
   makeTempDir,
 } from './helpers.js'
@@ -435,9 +436,10 @@ test('pluginSummaryOf / emitPluginChanged: deactivating window and enabled+lastE
   assert.equal(afterDisable.clientHashes, undefined);
 });
 
-test('clientHashes: reloadExternalPlugin recompiles and emits updated clientHashes immediately', { timeout: 60_000 }, async (t) => {
+test('clientHashes: hot reload recompiles and emits updated clientHashes immediately', { timeout: 60_000 }, async (t) => {
   const host = makeHost();
   t.after(() => host.dispose(), { timeout: 60_000 });
+  const management = createPluginManagementFor(host, dataDir);
 
   const pluginDir = join(dataDir, 'installed-plugins', 'ext-hash-reload');
   mkdirSync(join(pluginDir, 'client'), { recursive: true });
@@ -458,7 +460,7 @@ test('clientHashes: reloadExternalPlugin recompiles and emits updated clientHash
   );
   writeFileSync(join(pluginDir, 'client', 'index.tsx'), 'export function MainScreen() { return "rel-v1"; }\n');
 
-  const rescan = await host.rescanExternalPlugins();
+  const rescan = await management.rescan();
   assert.ok(rescan.registered.includes('ext-hash-reload'));
   assert.equal(host.get('ext-hash-reload')?.clientHashes, undefined);
 
@@ -470,7 +472,7 @@ test('clientHashes: reloadExternalPlugin recompiles and emits updated clientHash
   // Edit client.tsx on disk and trigger reloadExternalPlugin.
   writeFileSync(join(pluginDir, 'client', 'index.tsx'), 'export function MainScreen() { return "rel-v2"; }\n');
   eventPayloads.length = 0;
-  const reloaded = await host.reloadExternalPlugin('ext-hash-reload');
+  const reloaded = await management.reload('ext-hash-reload');
   assert.equal(reloaded.wasEnabled, true);
   const hashV2 = reloaded.summary.clientHashes?.['index.tsx'];
   assert.ok(hashV2 && hashV2.length > 0);

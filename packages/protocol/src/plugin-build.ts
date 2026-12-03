@@ -197,8 +197,8 @@ export interface BuildPluginStandaloneBundleOptions {
   /** Defaults to `false`: standalone bundles omit binary `.gz` siblings to remain 100% pure UTF-8 text. */
   readonly emitGzip?: boolean;
   /**
-   * Optional post-staging verification callback (e.g. 4-stage `doctorPluginDir` injected by
-   * kernel/hub/CLI). Runs against the staging directory before atomic swap into `outDir`;
+   * Optional post-staging verification callback (the 4-stage `doctorPluginDir` of
+   * `@helmx/plugin-build`, wired by hub/CLI). Runs against the staging directory before atomic swap into `outDir`;
    * any rejection aborts the build with `422 plugin_bundle_doctor_failed` and leaves `outDir` untouched.
    */
   readonly verifyDir?: (stagedDir: string) => Promise<void>;

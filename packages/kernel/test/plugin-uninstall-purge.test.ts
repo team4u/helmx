@@ -5,7 +5,7 @@
  * - uninstall purge deletes all persisted docs for that plugin from SQLite (global docs + all
  *   conversation session docs), and restarts never resurrect them;
  * - purge awaits SQL DELETE completion before resolving (no external flush patch needed);
- * - real PluginPackageManager.remove deletes directory/record only after purge succeeds;
+ * - real `PluginPackageManager.remove` (host via `PluginHost.managementHost()`) deletes directory/record only after purge succeeds;
  * - failed purge DELETE rejects remove explicitly, preserving directory and record for retry;
  * - colon-namespaced plugin IDs (such as `demo:sub`) are not collaterally deleted by `demo` purge;
  * - other plugins' data and kernel metadata keys (without colons) remain untouched;
@@ -119,7 +119,7 @@ test('purgePluginPersistentData: clears all global and session docs from SQLite 
 
     // Uninstall purge (matching package-manager.remove call site): awaits SQL DELETE before resolving --
     // no flushPublic workaround; reopening store verifies persistence immediately.
-    await host.asPackageManagerHost().purgePluginPersistentData('demo')
+    await host.managementHost().purgePluginPersistentData('demo')
 
     assert.equal(handle.store.getPluginDoc('__global', 'demo:records'), undefined, 'target plugin global doc should be deleted')
     assert.equal(handle.store.getPluginSessionDoc('demo', 'runs', 1), undefined, 'target plugin session doc should be deleted')
@@ -184,7 +184,10 @@ test('PluginPackageManager.remove: removes directory and install record only aft
       dataDir: base,
       cwd: base,
       store: pkgStore,
-      host: host.asPackageManagerHost(),
+      host: host.managementHost(),
+      reloadInstalledPlugin: async () => {
+        throw new HelmxError('unused', 'remove never reloads', 500)
+      },
     })
     await host.register({
       id: 'demo',
@@ -221,7 +224,10 @@ test('purge DELETE failure: remove rejects explicitly keeping directory/record i
       dataDir: base,
       cwd: base,
       store: pkgStore,
-      host: host.asPackageManagerHost(),
+      host: host.managementHost(),
+      reloadInstalledPlugin: async () => {
+        throw new HelmxError('unused', 'remove never reloads', 500)
+      },
     })
     await host.register({
       id: 'demo',
@@ -254,7 +260,10 @@ test('purge DELETE failure: remove rejects explicitly keeping directory/record i
       dataDir: base,
       cwd: base,
       store: retryPkgStore,
-      host: retryHost.asPackageManagerHost(),
+      host: retryHost.managementHost(),
+      reloadInstalledPlugin: async () => {
+        throw new HelmxError('unused', 'remove never reloads', 500)
+      },
     })
     const removed = await retryManager.remove('demo')
     assert.equal(removed.pluginId, 'demo')

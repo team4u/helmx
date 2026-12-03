@@ -2,16 +2,14 @@
  * Plugin registration, unregistration, enable, and disable lifecycle transactions.
  */
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   HelmxError,
   type HelmxPluginContext,
   type PluginBuildProvider,
   type PluginDefinition,
-  type PluginManifestProjection,
 } from '@helmx/protocol';
-import { registerPluginTsRoot } from './backend-ts-loader.js';
-import { getDefinitionTsRoot } from './external-loader.js';
+import { registerPluginTsRoot } from '@helmx/env-io';
+import type { PluginRegisterOptions } from './plugin-host.js';
 import {
   getActiveEnabledPluginIds,
   normalizeDependencies,
@@ -20,7 +18,7 @@ import {
   settleLifecycleChanged,
 } from './lifecycle-helpers.js';
 import { buildPluginManifestProjection } from './manifest-projection.js';
-import { pluginDataDirName } from './plugin-dir-name.js';
+import { pluginDataDir } from './plugin-dir-name.js';
 import { activatePluginServices } from './plugin-host-barrier.js';
 import {
   assertDependenciesSatisfied,
@@ -114,11 +112,7 @@ function commitEnabled(state: PluginState, ctx: PluginLifecycleContext): void {
 
 export async function runRegisterTransaction(
   definition: PluginDefinition,
-  options: {
-    enabled?: boolean;
-    isolateFailure?: boolean;
-    onManifestProjected?: (manifest: PluginManifestProjection) => void;
-  },
+  options: PluginRegisterOptions,
   seq: number,
   isolate: boolean,
   ctx: PluginLifecycleContext,
@@ -132,12 +126,12 @@ export async function runRegisterTransaction(
 
   const wantsEnabled = resolveInitialEnabled(definition, ctx.configStore, options);
   if (wantsEnabled) assertDependenciesSatisfied(ctx.plugins, pluginId, dependencies);
-  const dataDir = join(ctx.dataDir, 'plugins', pluginDataDirName(pluginId));
+  const dataDir = pluginDataDir(ctx.dataDir, pluginId);
   mkdirSync(dataDir, { recursive: true });
-  const tsRootDir = getDefinitionTsRoot(definition);
+  // Bind a declared backend TS source root to this instance's lifetime (released on unregister/dispose).
   const releaseTsRoot =
-    tsRootDir !== undefined
-      ? registerPluginTsRoot(tsRootDir, { transform: ctx.buildProvider?.transformBackendTs })
+    options.tsRoot !== undefined
+      ? registerPluginTsRoot(options.tsRoot, { transform: ctx.buildProvider?.transformBackendTs })
       : undefined;
 
   const state: PluginState = {

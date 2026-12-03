@@ -4,6 +4,7 @@ import { parseDocNameParam } from '../../http/validate.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 import { readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
+import { requirePluginManagement } from './plugin-management.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'
 
@@ -12,6 +13,7 @@ export function registerPluginCoreActions(
   registrar: CoreActionRegistrar,
   pluginHost: PluginHost,
 ): void {
+  const management = () => requirePluginManagement(runtime)
   registerCoreActionsFromOperations(registrar, PLUGIN_CORE_OPERATIONS, {
     'plugins.list': () => pluginHost.list(),
 
@@ -35,13 +37,15 @@ export function registerPluginCoreActions(
     'plugins.config_get': (input) =>
       readSanitizedPluginConfig(pluginHost, input.id as string, (text) => runtime.stash.redact(text)),
 
-    'plugins.doctor': async (input) =>
-      pluginHost.doctorExternalPlugin(
-        resolvePluginDoctorTarget(
-          input as { target?: string; path?: string; id?: string },
-          { allowTarget: true },
-        ),
-      ),
+    // Target validation (400) precedes the management-port check (501): bad input is a caller error
+    // regardless of how the kernel was assembled.
+    'plugins.doctor': async (input) => {
+      const target = resolvePluginDoctorTarget(
+        input as { target?: string; path?: string; id?: string },
+        { allowTarget: true },
+      )
+      return management().doctor(target)
+    },
 
     'plugins.config_set': async (input) => {
       await pluginHost.setConfig(input.id as string, { ...(input.values as Record<string, unknown>) })
@@ -58,8 +62,8 @@ export function registerPluginCoreActions(
       return pluginHost.list()
     },
 
-    'plugins.reload': async (input) => pluginHost.reloadExternalPlugin(input.id as string),
+    'plugins.reload': async (input) => management().reload(input.id as string),
 
-    'plugins.rescan': async () => pluginHost.rescanExternalPlugins(),
+    'plugins.rescan': async () => management().rescan(),
   })
 }

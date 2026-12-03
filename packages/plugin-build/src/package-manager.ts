@@ -3,8 +3,8 @@
  *
  * Follows pi's source model (npm / git / local), with helmx semantics:
  * staging copy + full doctor preflight + atomic move into managed directory +
- * persisted record + registration into PluginHost. No marketplace DB, versioned pool,
- * or migration scripts.
+ * persisted record + registration into the generic host (`PluginManagementHost`).
+ * No marketplace DB, versioned pool, or migration scripts.
  */
 import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -12,20 +12,25 @@ import {
   HelmxError,
   isCoreNamespace,
   isReservedPluginNamespace,
-  type PackageManagerHost,
   type PluginBuildProvider,
   type PluginDoctorReport,
   type PluginInstallResult,
-  type PluginPackageManagerPort,
-  type PluginPackageManagerProviderContext,
+  type PluginManagementHost,
   type PluginPackageRecord,
   type PluginPackageSource,
   type PluginRemoveResult,
   type PluginSummary,
   type PluginUpdateResult,
 } from '@helmx/protocol';
-import { parsePluginSource } from './package-source.js';
-import { PluginPackageManagerStore } from './package-store.js';
+import { registerPluginTsRoot } from '@helmx/env-io';
+import { externalPluginsDir } from './installed-plugins-dir.js';
+import {
+  importPluginDefinition,
+  normalizeDefinition,
+  requirePluginSummary,
+  resolvePluginEntry,
+} from './external-loader.js';
+import { doctorPluginDir } from './plugin-doctor.js';
 import {
   commandError,
   defaultPackageRunner,
@@ -45,6 +50,8 @@ import {
   samePackageSource,
   type PackageStage,
 } from './package-fs.js';
+import { PluginPackageManagerStore } from './package-store.js';
+import { parsePluginSource } from './package-source.js';
 
 export {
   createPackageRunner,
@@ -60,14 +67,17 @@ export interface PluginPackageManagerOptions {
   /** Hub working directory (base directory for resolving relative local paths). */
   cwd: string;
   store: PluginPackageManagerStore;
-  host: PackageManagerHost;
+  /** Generic host port (registry ops, in-flight guard, persistent-data purge, dry-run doctor host). */
+  host: PluginManagementHost;
+  /**
+   * Reload the already-installed plugin `pluginId` from its managed directory after a directory
+   * swap (rollback / update commit): no doctor preflight, enabled state preserved by the host.
+   */
+  reloadInstalledPlugin: (pluginId: string) => Promise<PluginSummary>;
   runner?: PackageRunner;
   /** Per-command timeout in ms (defaults to 120s). */
   commandTimeoutMs?: number;
-  /**
-   * Plugin build port (shared instance with PluginHostOptions.buildProvider):
-   * used during doctor preflight for client module compilation and backend TS transpilation.
-   */
+  /** Build port used during doctor preflight for client module compilation and backend TS transpilation. */
   buildProvider?: PluginBuildProvider;
   /** Test seam for injecting filesystem rename failures during atomic swap/rollback tests. */
   rename?: (oldPath: string, newPath: string) => Promise<void>;
@@ -75,26 +85,6 @@ export interface PluginPackageManagerOptions {
 
 interface SwapBackupState {
   backupPreserved: boolean;
-}
-
-export interface CreatePluginPackageManagerOptions extends PluginPackageManagerProviderContext {
-  runner?: PackageRunner;
-  commandTimeoutMs?: number;
-}
-
-/** Creates a `PluginPackageManager` backed by a `PluginPackageManagerStore` over `options.config`. */
-export function createPluginPackageManager(
-  options: CreatePluginPackageManagerOptions,
-): PluginPackageManager {
-  return new PluginPackageManager({
-    dataDir: options.dataDir,
-    cwd: options.cwd,
-    store: new PluginPackageManagerStore(options.config),
-    host: options.host,
-    ...(options.runner !== undefined ? { runner: options.runner } : {}),
-    ...(options.commandTimeoutMs !== undefined ? { commandTimeoutMs: options.commandTimeoutMs } : {}),
-    ...(options.buildProvider !== undefined ? { buildProvider: options.buildProvider } : {}),
-  });
 }
 
 function errorDetail(err: unknown): { message: string; stack?: string } | undefined {
@@ -119,11 +109,12 @@ async function removeDirectoryOrReport(target: string): Promise<string | undefin
  * Plugin package manager: all install/update/remove operations are serialized through a manager-level queue,
  * while PluginHost maintains its own per-plugin lifecycle queue.
  */
-export class PluginPackageManager implements PluginPackageManagerPort {
+export class PluginPackageManager {
   private readonly dataDir: string;
   private readonly cwd: string;
   private readonly store: PluginPackageManagerStore;
-  private readonly host: PackageManagerHost;
+  private readonly host: PluginManagementHost;
+  private readonly reloadInstalledPlugin: (pluginId: string) => Promise<PluginSummary>;
   private readonly runner: PackageRunner;
   private readonly timeoutMs: number;
   private readonly buildProvider?: PluginBuildProvider;
@@ -135,6 +126,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     this.cwd = options.cwd;
     this.store = options.store;
     this.host = options.host;
+    this.reloadInstalledPlugin = options.reloadInstalledPlugin;
     this.runner = options.runner ?? defaultPackageRunner;
     this.timeoutMs = options.commandTimeoutMs ?? 120_000;
     this.buildProvider = options.buildProvider;
@@ -160,7 +152,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
   }
 
   private pluginsDir(): string {
-    return this.host.externalPluginsDir(this.dataDir);
+    return externalPluginsDir(this.dataDir);
   }
 
   private stagingRoot(): string {
@@ -196,7 +188,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     stage: PackageStage,
   ): Promise<{ payloadDir: string; pluginId: string; dirName: string; report: PluginDoctorReport }> {
     const payloadDir = await fetchIntoStaging(source, staging, this.pluginsDir(), this.run, stage);
-    await installRuntimeDeps(payloadDir, this.host, this.run, stage);
+    await installRuntimeDeps(payloadDir, this.run, stage);
     const identified = await this.identifyPlugin(payloadDir, source);
     return { payloadDir, ...identified };
   }
@@ -224,9 +216,9 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     currentSummary: PluginSummary,
   ): Promise<{ summary: PluginSummary; enableError?: { message: string; code: string } }> {
     try {
-      return { summary: await this.host.enableManagedPlugin(pluginId) };
+      return { summary: await this.enableInstalledPlugin(pluginId) };
     } catch (err) {
-      const fallback = this.host.listSummaries().find((s) => s.id === pluginId);
+      const fallback = this.host.list().find((s) => s.id === pluginId);
       return {
         summary: { ...currentSummary, ...(fallback !== undefined ? { enabled: fallback.enabled } : {}) },
         enableError: {
@@ -308,7 +300,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
       }
       if (rollbackError === undefined && restoreOldInstance) {
         try {
-          await this.host.updateManagedPlugin(pluginId, target, { keepEnabled: true });
+          await this.reloadInstalledPlugin(pluginId);
         } catch (restoreErr) {
           rollbackError = {
             message: `previous directory restored, but reloading the previous plugin instance failed: ${errorMessage(restoreErr)}; plugin may be unregistered and require manual recovery`,
@@ -330,6 +322,56 @@ export class PluginPackageManager implements PluginPackageManagerPort {
         },
       );
     }
+  }
+
+  // --- host integration (registry ops on the generic host) ------------------------------
+
+  /**
+   * Register a moved-in directory disabled (TS root bound to the instance lifetime by the host);
+   * a registration that leaves no summary is an inconsistent host state.
+   */
+  private async registerDirectoryDisabled(target: string): Promise<{ summary: PluginSummary; pluginId: string }> {
+    const releaseTsRoot = registerPluginTsRoot(target, {
+      transform: this.buildProvider?.transformBackendTs,
+    });
+    try {
+      const entryPath = await resolvePluginEntry(target);
+      const definition = normalizeDefinition(await importPluginDefinition(target, entryPath), target);
+      await this.host.register(definition, { enabled: false, tsRoot: target });
+      const summary = await requirePluginSummary(this.host, definition.id, {
+        code: 'plugin_package_install_failed',
+        message: `Plugin ${definition.id} missing from host summary list after managed install registration`,
+        details: { pluginId: definition.id, dir: target },
+      });
+      return { summary, pluginId: definition.id };
+    } finally {
+      releaseTsRoot();
+    }
+  }
+
+  private async enableInstalledPlugin(pluginId: string): Promise<PluginSummary> {
+    await this.host.enable(pluginId);
+    return requirePluginSummary(this.host, pluginId, {
+      code: 'plugin_enable_failed',
+      message: `Plugin ${pluginId} missing from host summary list after enable`,
+      details: { pluginId },
+    });
+  }
+
+  /** Unregister when present; reports the prior enabled state for the caller's result. */
+  private async unregisterInstalledPlugin(pluginId: string): Promise<{ wasEnabled: boolean }> {
+    const current = this.host.list().find((s) => s.id === pluginId);
+    if (current === undefined) return { wasEnabled: false };
+    await this.host.unregister(pluginId);
+    return { wasEnabled: current.enabled === true };
+  }
+
+  /** Doctor preflight on a staged payload (real load + registration dry-run + client compile). */
+  private doctorStagedDir(dir: string): Promise<PluginDoctorReport> {
+    return doctorPluginDir(dir, {
+      ...(this.buildProvider !== undefined ? { buildProvider: this.buildProvider } : {}),
+      createDoctorHost: this.host.createDoctorHost,
+    });
   }
 
   // --- install -------------------------------------------------------------
@@ -364,7 +406,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
             { pluginId },
           );
         }
-        if (this.host.listSummaries().some((s) => s.id === pluginId)) {
+        if (this.host.list().some((s) => s.id === pluginId)) {
           throw new HelmxError(
             'plugin_package_already_installed',
             `plugin ${pluginId} is already registered (possibly manually placed in plugins directory); refusing duplicate install`,
@@ -407,7 +449,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     }
 
     const record = await this.persistInstallRecord(pluginId, parsed, target, registered.pluginId, summary);
-    this.host.notifyManagedPluginChanged(registered.pluginId);
+    this.host.notifyPluginChanged(registered.pluginId);
     return {
       record,
       summary: this.attachManaged(summary, record),
@@ -419,9 +461,9 @@ export class PluginPackageManager implements PluginPackageManagerPort {
   private async registerInstalledPlugin(
     pluginId: string,
     target: string,
-  ): Promise<Awaited<ReturnType<PackageManagerHost['registerManagedPlugin']>>> {
+  ): Promise<{ summary: PluginSummary; pluginId: string }> {
     try {
-      return await this.host.registerManagedPlugin(target, { enabled: false });
+      return await this.registerDirectoryDisabled(target);
     } catch (err) {
       throw await this.rollbackFailedRegistration(err, pluginId, target);
     }
@@ -433,7 +475,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
    * directory is deleted and a failed deletion is reported instead of hidden.
    */
   private async rollbackFailedRegistration(err: unknown, pluginId: string, target: string): Promise<HelmxError> {
-    if (this.host.listSummaries().some((s) => s.id === pluginId)) {
+    if (this.host.list().some((s) => s.id === pluginId)) {
       return new HelmxError(
         'plugin_package_install_failed',
         `Plugin ${pluginId} registration failed after install: same name plugin registered concurrently; keeping existing directory and instance without managed record: ${errorMessage(err)}`,
@@ -497,7 +539,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     target: string,
     registeredId: string,
   ): Promise<HelmxError> {
-    const unregisterError = await this.unregisterInstalledPlugin(registeredId);
+    const unregisterError = await this.unregisterQuietly(registeredId);
     if (unregisterError !== undefined) {
       return new HelmxError(
         'plugin_package_install_failed',
@@ -541,9 +583,9 @@ export class PluginPackageManager implements PluginPackageManagerPort {
   }
 
   /** Unregister a freshly registered instance; resolves to the raw failure (undefined on success) so callers can attach its stack. */
-  private async unregisterInstalledPlugin(pluginId: string): Promise<unknown> {
+  private async unregisterQuietly(pluginId: string): Promise<unknown> {
     try {
-      await this.host.removeManagedPlugin(pluginId);
+      await this.host.unregister(pluginId);
       return undefined;
     } catch (err) {
       return err;
@@ -560,9 +602,9 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     options: { enable?: boolean },
   ): Promise<PluginInstallResult> {
     const pluginId = existingRecord.pluginId;
-    const isRegistered = this.host.listSummaries().some((s) => s.id === pluginId);
+    const isRegistered = this.host.list().some((s) => s.id === pluginId);
     if (isRegistered) {
-      await this.host.assertManagedPluginUpdateSafe(pluginId);
+      await this.host.assertPluginUpdateIdle(pluginId);
     }
     const target = existingRecord.installPath;
     return await this.atomicSwapAndCommit({
@@ -575,8 +617,8 @@ export class PluginPackageManager implements PluginPackageManagerPort {
       backupState,
       commitTransaction: async () => {
         let { summary } = isRegistered
-          ? await this.host.updateManagedPlugin(pluginId, target, { keepEnabled: true })
-          : await this.host.registerManagedPlugin(target, { enabled: false });
+          ? { summary: await this.reloadInstalledPlugin(pluginId) }
+          : await this.registerDirectoryDisabled(target);
         let enableError: { message: string; code: string } | undefined;
         if (options.enable !== false && !summary.enabled) {
           ({ summary, enableError } = await this.tryEnablePlugin(pluginId, summary));
@@ -589,7 +631,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
           installedAt: existingRecord.installedAt,
           updatedAt: Date.now(),
         });
-        this.host.notifyManagedPluginChanged(pluginId);
+        this.host.notifyPluginChanged(pluginId);
         return {
           record: updated,
           summary: this.attachManaged(summary, updated),
@@ -625,7 +667,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
         throw new HelmxError('unknown_plugin_package', `plugin ${pluginId} has no managed install record (only managed packages can be updated)`, 404, { pluginId });
       }
       const targetSource = overrideSource ?? record.source;
-      await this.host.assertManagedPluginUpdateSafe(pluginId);
+      await this.host.assertPluginUpdateIdle(pluginId);
       await this.ensureStagingRoot();
       const staging = await mkdtemp(join(this.stagingRoot(), 'pkg-'));
       const backupState: SwapBackupState = { backupPreserved: false };
@@ -644,7 +686,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
         const target = record.installPath;
         assertInsideDataDir(this.pluginsDir(), target);
         const previousVersion = record.version;
-        const currentSummary = this.host.listSummaries().find((s) => s.id === pluginId);
+        const currentSummary = this.host.list().find((s) => s.id === pluginId);
         const targetIsHealthy =
           currentSummary !== undefined &&
           currentSummary.error === undefined &&
@@ -671,7 +713,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
               installedAt: record.installedAt,
               updatedAt: Date.now(),
             });
-            this.host.notifyManagedPluginChanged(pluginId);
+            this.host.notifyPluginChanged(pluginId);
             return {
               record: updated,
               summary: this.attachManaged(currentSummary, updated),
@@ -690,7 +732,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
           operationLabel: 'update reload',
           backupState,
           commitTransaction: async () => {
-            const { summary } = await this.host.updateManagedPlugin(pluginId, target, { keepEnabled: true });
+            const summary = await this.reloadInstalledPlugin(pluginId);
             const updated = await this.store.save({
               pluginId,
               source: targetSource,
@@ -699,7 +741,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
               installedAt: record.installedAt,
               updatedAt: Date.now(),
             });
-            this.host.notifyManagedPluginChanged(pluginId);
+            this.host.notifyPluginChanged(pluginId);
             return {
               record: updated,
               summary: this.attachManaged(summary, updated),
@@ -731,7 +773,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
       if (record === undefined) {
         throw new HelmxError('unknown_plugin_package', `plugin ${pluginId} has no managed install record (delete manually placed plugin directories directly)`, 404, { pluginId });
       }
-      const { wasEnabled } = await this.host.removeManagedPlugin(pluginId);
+      const { wasEnabled } = await this.unregisterInstalledPlugin(pluginId);
       await this.host.purgePluginPersistentData(pluginId);
       const target = record.installPath;
       assertInsideDataDir(this.pluginsDir(), target);
@@ -746,10 +788,7 @@ export class PluginPackageManager implements PluginPackageManagerPort {
     payloadDir: string,
     source: PluginPackageSource,
   ): Promise<{ pluginId: string; dirName: string; report: PluginDoctorReport }> {
-    const report = await this.host.doctorDir(
-      payloadDir,
-      this.buildProvider !== undefined ? { buildProvider: this.buildProvider } : undefined,
-    );
+    const report = await this.doctorStagedDir(payloadDir);
     if (report.ok && report.pluginId !== undefined) {
       return { pluginId: report.pluginId, dirName: report.pluginId, report };
     }

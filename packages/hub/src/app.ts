@@ -1,5 +1,6 @@
-import { hubVersion, KernelRuntime, loadExternalPlugins } from '@helmx/kernel';
-import { createPluginBuildProvider, createPluginPackageManager } from '@helmx/plugin-build';
+import { hubVersion, KernelRuntime } from '@helmx/kernel';
+import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build';
+import { HelmxError } from '@helmx/protocol';
 import { createMentionsPlugin } from '@helmx/plugins/mentions';
 import { createWorkflowPlugin } from '@helmx/plugins/workflow';
 import { createWorktreePlugin } from '@helmx/plugins/worktree';
@@ -43,10 +44,10 @@ export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open
 /** Composition root selects plugins, default enabled states, and Hub-level product policies (like automatic node version-follow). */
 export async function createHelmx(options: HelmxOptions = {}) {
   // Default product composition injects the plugin build provider (`client.tsx` compilation + external TS transpilation)
-  // and the plugin package manager (`npm`/`git`/local install, update, remove); callers may override via
-  // `options.buildProvider` / `options.packageManagerProvider`. The kernel itself does not bundle esbuild or a package
-  // installer (separating mechanism from tooling) and explicitly rejects unwired capabilities (`unsupported_client_build`,
-  // `unsupported_package_manager`, etc.).
+  // and the external plugin management port (`<dataDir>/installed-plugins` scan / doctor / reload plus `npm`/`git`/local
+  // install, update, remove); callers may override via `options.buildProvider` / `options.pluginManagementProvider`. The
+  // kernel host itself carries no bundler, loader, or installer (separating mechanism from tooling) and explicitly
+  // rejects unwired capabilities (`unsupported_client_build`, `unsupported_plugin_management`, etc.).
   const {
     autoStart = true,
     autoUpgradeNodes,
@@ -56,7 +57,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
   const kernel = await KernelRuntime.open({
     ...kernelOptions,
     buildProvider: options.buildProvider ?? createPluginBuildProvider(),
-    packageManagerProvider: options.packageManagerProvider ?? createPluginPackageManager,
+    pluginManagementProvider: options.pluginManagementProvider ?? createPluginManagement,
     autoResume: false,
   });
   const autoUpgrade = new NodeAutoUpgradeCoordinator({
@@ -132,7 +133,17 @@ export async function createHelmx(options: HelmxOptions = {}) {
     await kernel.plugins.register(createStepsPlugin());
     await kernel.plugins.register(createPortForwardPlugin());
     await kernel.plugins.register(createNotesPlugin());
-    await loadExternalPlugins(kernel.dataDir, kernel.plugins);
+    // Discover external plugins under `<dataDir>/installed-plugins` AFTER built-ins so an id collision
+    // becomes a `failed` placeholder instead of displacing a built-in; all discoveries start disabled.
+    const pluginManagement = kernel.pluginManagement;
+    if (pluginManagement === undefined) {
+      throw new HelmxError(
+        'unsupported_plugin_management',
+        'createHelmx requires an external plugin management provider (pluginManagementProvider) to scan installed plugins',
+        500,
+      );
+    }
+    await pluginManagement.scan();
     // Run `prepare -> start` across all registered plugins before resuming the SDK scheduler.
     // Two-phase boot (autoStart: false) defers this to the entrypoint after the HTTP listener opens;
     // when `kernel.start()` finishes, `onStarted` wakes `autoUpgrade.onHubReady()`.

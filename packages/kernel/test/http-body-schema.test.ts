@@ -1188,7 +1188,7 @@ test('plugins & skills router parity: unwired 501 not_supported, static routes, 
   const calls = newCallLog()
   const kernel = makeKernel(calls)
 
-  // Unwired optional plugin DX/package methods return 501 not_supported
+  // Without a management port every management route rejects explicitly (no phantom capability, no fallback).
   for (const [m, p, body] of [
     ['POST', '/api/plugins/doctor', { id: 'builtin:x' }],
     ['POST', '/api/plugins/rescan', undefined],
@@ -1199,7 +1199,7 @@ test('plugins & skills router parity: unwired 501 not_supported, static routes, 
   ] as const) {
     const res = await call(kernel, m, p, body)
     assert.equal(res.status, 501, `${m} ${p} should return 501 when unwired`)
-    assert.equal(res.code, 'not_supported')
+    assert.equal(res.code, 'unsupported_plugin_management')
   }
 
   // Body schema + path param guards on plugins doctor/disable/config

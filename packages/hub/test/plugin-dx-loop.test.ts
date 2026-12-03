@@ -7,19 +7,29 @@
  * - 受管包管理 HTTP 路由（POST /api/plugins/install | :id/update | :id/remove、GET /api/plugins managed 映射与跨重启恢复）。
  */
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { HelmxError as HostHelmxError, type PluginReloadResult, type PluginRescanResult } from '@helmx/protocol'
+import { HelmxError as HostHelmxError, type PluginBuildProvider, type PluginDoctorReport, type PluginReloadResult, type PluginRescanResult } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { doctorPluginDir } from '@helmx/kernel'
+import { createPluginDoctorHost } from '@helmx/kernel'
+import { doctorPluginDir } from '@helmx/plugin-build'
 import {
   createHubTestApp,
+  managementOf,
   openHubHandlerEnv,
   useTempDir,
   type HubHandlerTestEnv,
 } from './helpers/hub-test-env.js'
+
+/** Real 4-stage doctor over the kernel dry-run host (production wiring of `PluginHost.managementHost().createDoctorHost`). */
+function doctorDir(dir: string, buildProvider?: PluginBuildProvider): Promise<PluginDoctorReport> {
+  return doctorPluginDir(dir, {
+    ...(buildProvider !== undefined ? { buildProvider } : {}),
+    createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, buildProvider),
+  })
+}
 
 let env: HubHandlerTestEnv
 
@@ -171,8 +181,9 @@ test('代际边界加载：?helmxgen 入口重初始化模块图并向相对依�
   const childSrc = `
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-const kernelDistUrl = pathToFileURL(createRequire(${JSON.stringify(hubPkgUrl)}).resolve('@helmx/kernel')).href
-const { registerPluginTsRoot, nextPluginGeneration } = await import(kernelDistUrl)
+// Shared loader instance: the @helmx/env-io dist module the host and @helmx/plugin-build import.
+const envIoDistUrl = pathToFileURL(createRequire(${JSON.stringify(hubPkgUrl)}).resolve('@helmx/env-io')).href
+const { registerPluginTsRoot, nextPluginGeneration } = await import(envIoDistUrl)
 const { createPluginBuildProvider } = await import(${JSON.stringify(import.meta.resolve('@helmx/plugin-build'))})
 const entry = ${JSON.stringify(join(dirPath, 'index.ts'))}
 const release = registerPluginTsRoot(${JSON.stringify(dirPath)}, { transform: createPluginBuildProvider().transformBackendTs })
@@ -204,7 +215,7 @@ test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS
   const pluginsDir = join(useTempDir(t, 'helmx-dx-doc-'), 'plugins')
   const buildProvider = createPluginBuildProvider()
 
-  const healthy = await doctorPluginDir(writeMinimalPlugin(pluginsDir, 'dx-healthy').dirPath, { buildProvider })
+  const healthy = await doctorDir(writeMinimalPlugin(pluginsDir, 'dx-healthy').dirPath, buildProvider)
   assert.equal(healthy.ok, true)
   assert.deepEqual(healthy.checks.map((c) => c.id), ['manifest', 'backend', 'register', 'client'])
   assert.equal(healthy.summary?.id, 'dx-healthy')
@@ -213,7 +224,7 @@ test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS
   const badManifestDir = join(pluginsDir, 'dx-bad-manifest')
   mkdirSync(badManifestDir, { recursive: true })
   writeFileSync(join(badManifestDir, 'plugin.json'), '{ not valid json')
-  const badManifest = await doctorPluginDir(badManifestDir, { buildProvider })
+  const badManifest = await doctorDir(badManifestDir, buildProvider)
   assert.equal(badManifest.ok, false)
   assert.deepEqual(badManifest.checks.map((c) => c.id), ['manifest'])
   assert.equal(badManifest.checks[0]!.error?.code, 'plugin_manifest_invalid')
@@ -222,7 +233,7 @@ test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS
   mkdirSync(syntaxDir, { recursive: true })
   writeFileSync(join(syntaxDir, 'plugin.json'), JSON.stringify({ id: 'dx-syntax', main: 'index.ts' }))
   writeFileSync(join(syntaxDir, 'index.ts'), 'export default { id: "dx-syntax", definePlugin( {}\n')
-  const syntaxReport = await doctorPluginDir(syntaxDir, { buildProvider })
+  const syntaxReport = await doctorDir(syntaxDir, buildProvider)
   assert.equal(syntaxReport.ok, false)
   const backendCheck = syntaxReport.checks.find((c) => c.id === 'backend')!
   assert.equal(backendCheck.error?.code, 'plugin_load_failed')
@@ -239,7 +250,7 @@ test('doctorPluginDir：健康插件与前端组件通过，损坏 manifest / TS
 }
 export default { id: 'dx-dup-action', definePlugin }\n`,
   )
-  const dupReport = await doctorPluginDir(dupDir, { buildProvider })
+  const dupReport = await doctorDir(dupDir, buildProvider)
   assert.equal(dupReport.ok, false)
   assert.equal(dupReport.checks.find((c) => c.id === 'register')?.error?.code, 'duplicate_action')
 
@@ -247,13 +258,13 @@ export default { id: 'dx-dup-action', definePlugin }\n`,
     actualExportName: 'NotThePanelYouWant',
     declaredExportName: 'SamplePanel',
   })
-  const danglingReport = await doctorPluginDir(danglingDir, { buildProvider })
+  const danglingReport = await doctorDir(danglingDir, buildProvider)
   assert.equal(danglingReport.ok, false)
   const clientErr = danglingReport.checks.find((c) => c.id === 'client')!.error!
   assert.equal(clientErr.code, 'invalid_client_export')
   assert.ok(clientErr.message.includes('SamplePanel'))
 
-  const clientOkReport = await doctorPluginDir(writeClientPlugin(pluginsDir, 'dx-client-ok'), { buildProvider })
+  const clientOkReport = await doctorDir(writeClientPlugin(pluginsDir, 'dx-client-ok'), buildProvider)
   assert.equal(clientOkReport.ok, true)
   assert.equal(clientOkReport.checks.find((c) => c.id === 'client')?.error, undefined)
 })
@@ -267,26 +278,26 @@ test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际�
 
   // 1. rescan：新目录默认停用，已启用插件不受扰，二次扫描无新增
   writeMinimalPlugin(pluginsDir, 'dx-first')
-  const firstScan = await env.kernel.plugins.rescanExternalPlugins()
+  const firstScan = await managementOf(env.kernel).rescan()
   assert.ok(firstScan.registered.includes('dx-first'))
   await env.kernel.plugins.enable('dx-first')
   assert.equal(((await env.kernel.plugins.invokeAction('dx-first', 'probe', {})) as { value: string }).value, 'v1')
 
   writeMinimalPlugin(pluginsDir, 'dx-second')
-  const secondScan = await env.kernel.plugins.rescanExternalPlugins()
+  const secondScan = await managementOf(env.kernel).rescan()
   assert.deepEqual(secondScan.registered, ['dx-second'])
   assert.equal(secondScan.plugins.find((p) => p.id === 'dx-second')?.enabled, false)
   assert.equal(((await env.kernel.plugins.invokeAction('dx-first', 'probe', {})) as { value: string }).value, 'v1')
-  assert.deepEqual((await env.kernel.plugins.rescanExternalPlugins()).registered, [])
+  assert.deepEqual((await managementOf(env.kernel).rescan()).registered, [])
 
   // 2. reload 健康代码：保持启用、代际递增、新模块图生效
   const { dirPath: liveDir, counterName } = writeMinimalPlugin(pluginsDir, 'dx-live')
-  await env.kernel.plugins.rescanExternalPlugins()
+  await managementOf(env.kernel).rescan()
   await env.kernel.plugins.enable('dx-live')
   assert.equal(((await env.kernel.plugins.invokeAction('dx-live', 'probe', {})) as { value: string }).value, 'v1')
   const initsBefore = (globalThis as Record<string, unknown>)[counterName] as number
   writeFileSync(join(liveDir, 'index.ts'), readFileSync(join(liveDir, 'index.ts'), 'utf8').replace('v1', 'v2'))
-  const reloaded = await env.kernel.plugins.reloadExternalPlugin('dx-live')
+  const reloaded = await managementOf(env.kernel).reload('dx-live')
   assert.equal(reloaded.wasEnabled, true)
   assert.ok(reloaded.generation >= 2 && reloaded.summary.enabled)
   assert.equal(((await env.kernel.plugins.invokeAction('dx-live', 'probe', {})) as { value: string }).value, 'v2')
@@ -294,11 +305,11 @@ test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际�
 
   // 3. reload 坏代码预检失败（422 + doctor report），旧实例继续服务
   const { dirPath: keepDir } = writeMinimalPlugin(pluginsDir, 'dx-keep')
-  await env.kernel.plugins.rescanExternalPlugins()
+  await managementOf(env.kernel).rescan()
   await env.kernel.plugins.enable('dx-keep')
   writeFileSync(join(keepDir, 'index.ts'), 'export default { id: "dx-keep", definePlugin(( {}\n')
   await assert.rejects(
-    env.kernel.plugins.reloadExternalPlugin('dx-keep'),
+    managementOf(env.kernel).reload('dx-keep'),
     (err: unknown) =>
       err instanceof HostHelmxError &&
       err.code === 'plugin_reload_preflight_failed' &&
@@ -309,36 +320,36 @@ test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际�
 
   // 4. 内置插件 403、未注册 404、在途任务 409、停用态保持停用
   await assert.rejects(
-    env.kernel.plugins.reloadExternalPlugin('builtin:mentions'),
+    managementOf(env.kernel).reload('builtin:mentions'),
     (err: unknown) => err instanceof HostHelmxError && err.code === 'plugin_locked' && err.status === 403,
   )
   await assert.rejects(
-    env.kernel.plugins.reloadExternalPlugin('dx-never-exists'),
+    managementOf(env.kernel).reload('dx-never-exists'),
     (err: unknown) => err instanceof HostHelmxError && err.code === 'unknown_plugin',
   )
 
   const { dirPath: offDir } = writeMinimalPlugin(pluginsDir, 'dx-off')
-  await env.kernel.plugins.rescanExternalPlugins()
+  await managementOf(env.kernel).rescan()
   let releaseBusy!: () => void
   const busyGate = new Promise<void>((resolve) => { releaseBusy = resolve })
   const inFlight = env.kernel.plugins.withTask('dx-first', 'dx-test-busy', async () => busyGate)
   await assert.rejects(
-    env.kernel.plugins.reloadExternalPlugin('dx-first'),
+    managementOf(env.kernel).reload('dx-first'),
     (err: unknown) => err instanceof HostHelmxError && err.code === 'plugin_has_live_tasks' && err.status === 409,
   )
   releaseBusy()
   await inFlight
-  assert.equal((await env.kernel.plugins.reloadExternalPlugin('dx-first')).pluginId, 'dx-first')
+  assert.equal((await managementOf(env.kernel).reload('dx-first')).pluginId, 'dx-first')
 
   writeFileSync(join(offDir, 'index.ts'), readFileSync(join(offDir, 'index.ts'), 'utf8').replace('v1', 'v2'))
-  const offReloaded = await env.kernel.plugins.reloadExternalPlugin('dx-off')
+  const offReloaded = await managementOf(env.kernel).reload('dx-off')
   assert.equal(offReloaded.wasEnabled, false)
   assert.equal(offReloaded.summary.enabled, false)
 
   // 5. 切换期冲突回滚（slash 唯一性冲突 → rolledBack=true，旧实例继续服务）
   const { dirPath: dirA } = writeMinimalPlugin(pluginsDir, 'dx-a')
   writeSlashPlugin(pluginsDir, 'dx-b', 'dxdupe')
-  await env.kernel.plugins.rescanExternalPlugins()
+  await managementOf(env.kernel).rescan()
   await env.kernel.plugins.enable('dx-a')
   await env.kernel.plugins.enable('dx-b')
   const originalA = readFileSync(join(dirA, 'index.ts'), 'utf8')
@@ -350,7 +361,7 @@ test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际�
     )
   writeFileSync(join(dirA, 'index.ts'), injectedA)
   await assert.rejects(
-    env.kernel.plugins.reloadExternalPlugin('dx-a'),
+    managementOf(env.kernel).reload('dx-a'),
     (err: unknown) =>
       err instanceof HostHelmxError &&
       err.code === 'plugin_reload_failed' &&
@@ -358,26 +369,26 @@ test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际�
   )
   assert.equal(((await env.kernel.plugins.invokeAction('dx-a', 'probe', {})) as { value: string }).value, 'v1')
   writeFileSync(join(dirA, 'index.ts'), originalA)
-  assert.equal((await env.kernel.plugins.reloadExternalPlugin('dx-a')).summary.enabled, true)
+  assert.equal((await managementOf(env.kernel).reload('dx-a')).summary.enabled, true)
 })
 
 test('DX HTTP 路由契约：POST /api/plugins/doctor | rescan | :id/reload 鉴权、参数校验与 404/422 信封', { timeout: 60_000 }, async () => {
   const pluginsDir = join(env.dataDir, 'installed-plugins')
   const { dirPath } = writeMinimalPlugin(pluginsDir, 'dx-http-pl')
-  await env.kernel.plugins.rescanExternalPlugins()
+  await managementOf(env.kernel).rescan()
   await env.kernel.plugins.enable('dx-http-pl')
 
   // 按 id doctor 及互斥校验
-  const byId = await env.kernel.plugins.doctorExternalPlugin({ id: 'dx-http-pl' })
+  const byId = await managementOf(env.kernel).doctor({ id: 'dx-http-pl' })
   assert.equal(byId.ok, true)
   assert.equal(byId.requestedId, 'dx-http-pl')
   assert.ok(byId.dir.endsWith('dx-http-pl'))
   await assert.rejects(
-    env.kernel.plugins.doctorExternalPlugin({ id: 'dx-not-registered' }),
+    managementOf(env.kernel).doctor({ id: 'dx-not-registered' }),
     (err: unknown) => err instanceof HostHelmxError && err.code === 'plugin_source_missing',
   )
   await assert.rejects(
-    env.kernel.plugins.doctorExternalPlugin({ id: 'dx-http-pl', dir: '/abs' }),
+    managementOf(env.kernel).doctor({ id: 'dx-http-pl', dir: '/abs' }),
     (err: unknown) => err instanceof HostHelmxError && err.code === 'validation_error',
   )
 
@@ -550,7 +561,7 @@ test('受管包跨重启恢复：config.json.pluginPackages 持久驱动 managed
 
   const first = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
-    await first.kernel.plugins.installPluginPackage(src)
+    await managementOf(first.kernel).install(src)
   } finally {
     await first.app.close()
   }
@@ -560,7 +571,7 @@ test('受管包跨重启恢复：config.json.pluginPackages 持久驱动 managed
     const summary = second.kernel.plugins.list().find((p) => p.id === 'restart-demo')
     assert.ok(summary?.managed)
     assert.equal(summary.managed.source.kind, 'local')
-    assert.equal((await second.kernel.plugins.removePluginPackage('restart-demo')).pluginId, 'restart-demo')
+    assert.equal((await managementOf(second.kernel).remove('restart-demo')).pluginId, 'restart-demo')
   } finally {
     await second.app.close()
   }

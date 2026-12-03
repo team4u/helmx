@@ -1,7 +1,8 @@
 /**
  * scan-visitor.ts: shared `<dataDir>/installed-plugins/` directory visitor used by both startup
- * scanning (`loadExternalPlugins`) and incremental discovery (`rescanExternalPlugins`),
- * parameterized by `ScanVisitPolicy`.
+ * scanning (`scanExternalPlugins`) and incremental discovery (`rescanExternalPlugins`),
+ * parameterized by `ScanVisitPolicy`. Drives the live host only through the structural
+ * `ExternalPluginHost` surface of `PluginManagementHost`.
  *
  * Runtime data under `<dataDir>/plugins/` (`ctx.dataDir`) is physically separated and never scanned.
  */
@@ -13,16 +14,24 @@ import {
   type PluginDefinition,
   type PluginDiagnosticError,
 } from '@helmx/protocol';
-import { nextPluginGeneration, registerPluginTsRoot, type BackendTsTransformFn } from './backend-ts-loader.js';
-import { externalPluginsDir } from './plugin-dir-name.js';
+import { nextPluginGeneration, registerPluginTsRoot, type BackendTsTransformFn } from '@helmx/env-io';
+import type { PluginBuildProvider } from '@helmx/protocol';
+import { externalPluginsDir } from './installed-plugins-dir.js';
 import {
   importPluginDefinition,
   normalizeDefinition,
   resolvePluginEntry,
-  tsTransformOf,
   type ExternalPluginHost,
 } from './external-loader.js';
 import { readManifestMeta } from './plugin-manifest.js';
+
+/** Shared scan inputs: the external plugin code root and the live host that registers discoveries. */
+export interface ExternalPluginScanOptions {
+  dataDir: string;
+  host: ExternalPluginHost;
+  /** Host build port (backend TS transpiler); TS plugins reject explicitly when unwired. */
+  buildProvider?: PluginBuildProvider;
+}
 
 /**
  * Imports a plugin definition; if its ID collides with an existing plugin (possibly due to an older
@@ -167,7 +176,8 @@ async function visitExternalPluginDirs(params: ScanVisitParams): Promise<void> {
       }
       const normalized = normalizeDefinition(definition, dirPath);
       existingIds.add(normalized.id);
-      await plugins.register(normalized, { enabled: false, isolateFailure: true });
+      // Bind the TS source root to the registered instance lifetime (host releases it on unregister/dispose).
+      await plugins.register(normalized, { enabled: false, isolateFailure: true, tsRoot: dirPath });
       registered.push(normalized.id);
     } catch (err) {
       // Single-directory fault fallback registration (scan/load phase; define/enable failures during
@@ -186,7 +196,8 @@ async function visitExternalPluginDirs(params: ScanVisitParams): Promise<void> {
  * without blocking other directories; define/enable faults during `register` are downgraded to `failed` entries
  * by `PluginHost`'s `isolateFailure` mechanism, likewise without interrupting the loop.
  */
-export async function loadExternalPlugins(dataDir: string, plugins: ExternalPluginHost): Promise<string[]> {
+export async function scanExternalPlugins(options: ExternalPluginScanOptions): Promise<string[]> {
+  const { dataDir, host: plugins, buildProvider } = options;
   const registered: string[] = [];
   const existingIds = new Set<string>();
   for (const summary of await plugins.list()) existingIds.add(summary.id);
@@ -195,7 +206,7 @@ export async function loadExternalPlugins(dataDir: string, plugins: ExternalPlug
     plugins,
     existingIds,
     registered,
-    transform: tsTransformOf(plugins),
+    transform: buildProvider?.transformBackendTs,
     policy: {
       fastSkipDirNameEqualsId: false,
       alreadyRegistered: 'fail',
@@ -212,9 +223,9 @@ export async function loadExternalPlugins(dataDir: string, plugins: ExternalPlug
  * the skipped directory count (already-registered directories).
  */
 export async function rescanExternalPlugins(
-  dataDir: string,
-  plugins: ExternalPluginHost,
+  options: ExternalPluginScanOptions,
 ): Promise<{ registered: string[]; skipped: number }> {
+  const { dataDir, host: plugins, buildProvider } = options;
   const registered: string[] = [];
   let skipped = 0;
   const existingIds = new Set<string>();
@@ -224,7 +235,7 @@ export async function rescanExternalPlugins(
     plugins,
     existingIds,
     registered,
-    transform: tsTransformOf(plugins),
+    transform: buildProvider?.transformBackendTs,
     policy: {
       fastSkipDirNameEqualsId: true,
       alreadyRegistered: 'skip',

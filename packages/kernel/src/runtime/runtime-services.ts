@@ -23,7 +23,7 @@ import type {
   ForkCwdResolverCapability,
   ModelsChangedEvent,
   PluginBuildProvider,
-  PluginPackageManagerProvider,
+  PluginManagementProvider,
   TurnSettledPayload,
 } from '@helmx/protocol'
 import {
@@ -45,7 +45,6 @@ import {
   SkillService,
   TemplateService,
 } from '../services/index.js'
-import { findSourceDirByPluginId } from '../plugins/index.js'
 import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '../env/index.js'
 import { AskService } from './asks.js'
 import { ConversationTracker } from './conversations.js'
@@ -91,8 +90,8 @@ export interface RuntimeServicesInit extends BootstrappedKernelContext {
   externalSkillRoots?: readonly string[]
   /** Plugin build port (`KernelBootOptions.buildProvider` passthrough; Hub injects default implementation). */
   buildProvider?: PluginBuildProvider
-  /** Managed plugin package manager provider (`KernelBootOptions.packageManagerProvider` passthrough; Hub injects default). */
-  packageManagerProvider?: PluginPackageManagerProvider
+  /** External plugin management provider (`KernelBootOptions.pluginManagementProvider` passthrough; Hub injects default). */
+  pluginManagementProvider?: PluginManagementProvider
   nodeUpgradeTimeoutMs: number
 }
 
@@ -645,15 +644,24 @@ export function assembleRuntimeServices(
     templates: templatesSvc,
     stash: options.stashService,
     listPlugins: () => runtime.listPluginsSnapshot(),
-    getManagedPluginRecord: (pluginId) => runtime.plugins.getManagedPluginRecord(pluginId),
-    resolvePluginSourceDir: (pluginId) =>
-      findSourceDirByPluginId(init.dataDir, pluginId, {
-        transform: (init.buildProvider ?? runtime.plugins.getBuildProvider())?.transformBackendTs,
-      }),
     getRegisteredTiers: () => models.getRegisteredTiers(),
     isModelDisabled: (providerId, modelId) => models.isModelDisabled(providerId, modelId),
     getBuildProvider: () => init.buildProvider ?? runtime.plugins.getBuildProvider(),
-    doctorPluginDir: (dir) => runtime.plugins.doctorExternalPlugin({ dir }),
+    // Managed package metadata / source dir lookup / static doctor come from the external plugin
+    // management port, which is attached during `initialize()` (after services assemble): resolved
+    // lazily at call time and absent while no management provider is wired.
+    get getManagedPluginRecord() {
+      const management = runtime.pluginManagement
+      return management === undefined ? undefined : (pluginId: string) => management.getRecord(pluginId)
+    },
+    get resolvePluginSourceDir() {
+      const management = runtime.pluginManagement
+      return management === undefined ? undefined : (pluginId: string) => management.findSourceDir(pluginId)
+    },
+    get doctorPluginDir() {
+      const management = runtime.pluginManagement
+      return management === undefined ? undefined : (dir: string) => management.doctor({ dir })
+    },
     assertWritable: options.assertWritable,
   })
 

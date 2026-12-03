@@ -1,7 +1,8 @@
 /**
- * Plugin HTTP routes: `/api/plugins` (management, doctor/rescan/install, config,
- * docs including dedicated sessionDoc SSE, `client.mjs`, and dynamic `routes/` dispatch)
- * and `/api/actions` (action manifest and invocation).
+ * Plugin HTTP routes: `/api/plugins` (host governance, management port operations — doctor /
+ * reload / rescan / install / update / remove via `PluginManagementPort` — config, docs including
+ * dedicated sessionDoc SSE, `client.mjs`, and dynamic `routes/` dispatch) and `/api/actions`
+ * (action manifest and invocation).
  *
  * Disable double-gate: re-checks plugin enabled status via summary before dispatch (409 if disabled)
  * and tracks handler execution in `liveTasks` (shared with actions/tools for disable blocking).
@@ -13,6 +14,7 @@ import {
   isPluginSummaryActive,
   PLUGIN_CORE_OPERATIONS,
   type CoreOperationSpec,
+  type PluginManagementPort,
 } from '@helmx/protocol'
 import { redactJsonValue } from '../redact.js'
 import type { PluginHost } from '../plugins/index.js'
@@ -59,12 +61,6 @@ export type PluginRoutesHost = Pick<
       | 'withTask'
       | 'beginTask'
       | 'endTask'
-      | 'doctorExternalPlugin'
-      | 'reloadExternalPlugin'
-      | 'rescanExternalPlugins'
-      | 'installPluginPackage'
-      | 'updatePluginPackage'
-      | 'removePluginPackage'
       | 'assertConversationActionGuard'
     >
   >
@@ -74,12 +70,26 @@ export type PluginRoutesStash = Pick<SecretStash, 'redact'> &
 
 export interface PluginRoutesTarget {
   readonly plugins: PluginRoutesHost
+  /** External plugin management port (`undefined` in kernels assembled without a provider). */
+  readonly pluginManagement?: PluginManagementPort
   readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq' | 'response'>
   readonly stash?: PluginRoutesStash
 }
 
+/** Management operations reject explicitly with `501 unsupported_plugin_management` when unwired (no phantom routes). */
+function requireManagement(kernel: Pick<PluginRoutesTarget, 'pluginManagement'>): PluginManagementPort {
+  if (kernel.pluginManagement === undefined) {
+    throw new HelmxError(
+      'unsupported_plugin_management',
+      'Current kernel has not wired external plugin management (doctor / reload / rescan / package install, update, remove unavailable)',
+      501,
+    )
+  }
+  return kernel.pluginManagement
+}
+
 function dispatchPluginJsonRoutes(
-  kernel: Pick<PluginRoutesTarget, 'plugins' | 'stash'>,
+  kernel: Pick<PluginRoutesTarget, 'plugins' | 'pluginManagement' | 'stash'>,
 ): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
   return createCoreOperationRouter(PLUGIN_CORE_OPERATIONS, {
     'plugins.list': () => kernel.plugins.list(),
@@ -127,15 +137,12 @@ function dispatchPluginJsonRoutes(
           { allowTarget: false },
         )
       },
-      handle: (input, { redactor }) => {
-        if (kernel.plugins.doctorExternalPlugin === undefined) {
-          return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin static doctor checks')
-        }
+      handle: (input) => {
         const target = resolvePluginDoctorTarget(
           input as { path?: string; id?: string },
           { allowTarget: false },
         )
-        return kernel.plugins.doctorExternalPlugin(target)
+        return requireManagement(kernel).doctor(target)
       },
     },
 
@@ -155,45 +162,24 @@ function dispatchPluginJsonRoutes(
       return kernel.plugins.list()
     },
 
-    'plugins.reload': (input, { redactor }) => {
-      if (kernel.plugins.reloadExternalPlugin === undefined) {
-        return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin hot reload')
-      }
-      return kernel.plugins.reloadExternalPlugin(input.id as string)
-    },
+    'plugins.reload': (input) => requireManagement(kernel).reload(input.id as string),
 
-    'plugins.rescan': (_input, { redactor }) => {
-      if (kernel.plugins.rescanExternalPlugins === undefined) {
-        return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin rescan')
-      }
-      return kernel.plugins.rescanExternalPlugins()
-    },
+    'plugins.rescan': () => requireManagement(kernel).rescan(),
 
-    'plugins.install': (input, { redactor }) => {
-      if (kernel.plugins.installPluginPackage === undefined) {
-        return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin package installation')
-      }
+    'plugins.install': (input) => {
       const source = input.source as string
-      return kernel.plugins.installPluginPackage(
+      return requireManagement(kernel).install(
         source,
         input.enable !== undefined ? { enable: input.enable as boolean } : {},
       )
     },
 
-    'plugins.update': (input, { redactor }) => {
-      if (kernel.plugins.updatePluginPackage === undefined) {
-        return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin package updates')
-      }
+    'plugins.update': (input) => {
       const opts = input.source !== undefined ? { source: input.source as string } : {}
-      return kernel.plugins.updatePluginPackage(input.id as string, opts)
+      return requireManagement(kernel).update(input.id as string, opts)
     },
 
-    'plugins.remove': (input, { redactor }) => {
-      if (kernel.plugins.removePluginPackage === undefined) {
-        return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin package removal')
-      }
-      return kernel.plugins.removePluginPackage(input.id as string)
-    },
+    'plugins.remove': (input) => requireManagement(kernel).remove(input.id as string),
   })
 }
 

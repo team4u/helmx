@@ -6,14 +6,15 @@
  * - Plugin config value redaction (`secret: true` fields masked to `'******'` / `''`, non-secret
  *   fields passed through `SecretStash` redaction when supplied);
  * - Sanitized config snapshot assembly (`{ values, schema, sources? }`);
- * - Doctor target resolution (`target` / `path` / `id` mutual exclusion + `assertDoctorTargetDir`).
+ * - Doctor target resolution (`target` / `path` / `id` mutual exclusion + the protocol
+ *   `assertDoctorTargetDir` path rule) before the management port (`PluginManagementPort.doctor`) runs.
  */
 import {
+  assertDoctorTargetDir,
   HelmxError,
   type PluginConfigFieldSchema,
   type PluginConfigFieldSource,
 } from '@helmx/protocol'
-import { assertDoctorTargetDir } from '../../plugins/doctor-target.js'
 import { redactJsonValue } from '../../redact.js'
 
 export interface PluginConfigReadHost {
@@ -96,7 +97,7 @@ export function looksLikePluginPathTarget(value: string): boolean {
 /**
  * Single-source doctor target resolver shared by `POST /api/plugins/doctor` (`allowTarget: false`)
  * and `core:plugins.doctor` (`allowTarget: true`). Enforces mutual exclusion and validates path
- * targets with `assertDoctorTargetDir` before invoking `PluginHost.doctorExternalPlugin`.
+ * targets with `assertDoctorTargetDir` before invoking the management port (`PluginManagementPort.doctor`).
  */
 export function resolvePluginDoctorTarget(
   input: PluginDoctorTargetInput,

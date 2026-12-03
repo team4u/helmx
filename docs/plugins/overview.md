@@ -9,26 +9,27 @@ flowchart LR
   P["@helmx/protocol (跨端契约、零重依赖)"]
   K["@helmx/kernel (PluginHost 与四大通用机制)"]
   PL["@helmx/plugins (18 个内置插件与业务契约)"]
-  PB["@helmx/plugin-build (TS 转译 / client 构建 / 包管理)"]
+  PB["@helmx/plugin-build (外部插件管理 / TS 转译 / client 构建)"]
   H["@helmx/hub (createHelmx 组合根)"]
   EXT["external plugins (dataDir/installed-plugins/)"]
 
   P --> K
   P --> PL
   P --> PB
+  PB -->|"PluginManagementHost 端口驱动注册 / 守卫 / 清理"| K
   K --> H
   PL --> H
   PB --> H
-  EXT --> K
+  EXT --> PB
 ```
 
-包依赖保持单向：`@helmx/kernel` 与 `@helmx/plugins` 互相独立、绝不反向依赖 `@helmx/hub`；`@helmx/ui` 零插件运行时依赖，`@helmx/plugin-client` 依赖 `@helmx/ui` 与 `@helmx/protocol`。
+包依赖保持单向：`@helmx/kernel` 与 `@helmx/plugins` 互相独立、绝不反向依赖 `@helmx/hub`，内核也不依赖 `@helmx/plugin-build`（外部插件管理只通过 `@helmx/protocol` 端口驱动通用宿主）；`@helmx/ui` 零插件运行时依赖，`@helmx/plugin-client` 依赖 `@helmx/ui` 与 `@helmx/protocol`。
 
 **可信执行前提**：Helmx 插件是**进程内可信代码，不设权限沙箱**。隔离体现于专属数据目录、持久化存储命名空间、凭据隔离（`SecretStash`）、来源诚实（`origin` / `input.channel`）与内部后台 GC 守卫（`*Guarded`）；任意插件在进程内天然拥有宿主代码权限，只应安装与启用可信来源。
 
 ## 当前状态
 
-`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **18 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `loadExternalPlugins` 扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件。
+`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **18 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
 
 按生态分工分组总览如下：
 

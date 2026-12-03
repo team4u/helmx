@@ -10,7 +10,6 @@ import { HelmxError, type PluginManifestProjection } from '@helmx/protocol'
 import {
   PluginHost,
   actionToolAlias,
-  doctorPluginDir,
   type PluginConfigStore,
   type PluginHostBackend,
 } from '../src/plugins/index.js'
@@ -21,6 +20,7 @@ import {
   MemoryDocStore,
   assertRejectsCode,
   cleanupDir,
+  doctorPluginDir,
   makeTempDir,
 } from './helpers.js'
 import { createPluginHostFixture, makeHostApi as createPluginHostApi, throwsCode } from './helpers/plugins-fixture.js'

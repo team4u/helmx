@@ -12,8 +12,9 @@ import * as ts from 'typescript';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
 import { analyzeUiSource, collectSourceUiFiles } from '../../../scripts/lib/ui-hygiene.mjs';
-import { doctorPluginDir } from '../src/plugins/plugin-doctor.js';
-import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../src/plugins/plugin-ui-hygiene.js';
+import { doctorPluginDir } from '../src/plugin-doctor.js';
+import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../src/plugin-ui-hygiene.js';
+import { makeStubDoctorHost } from './helpers/management-host-stub.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -115,7 +116,7 @@ export function MainScreen() {
 `,
   });
 
-  const report = await doctorPluginDir(pluginDir, { buildProvider });
+  const report = await doctorPluginDir(pluginDir, { buildProvider, createDoctorHost: makeStubDoctorHost });
   assert.equal(report.ok, true, `expected clean plugin to pass doctor: ${JSON.stringify(report.checks)}`);
   assert.deepEqual(
     report.checks.map((c) => c.id),
@@ -285,7 +286,7 @@ export function MainScreen() {
 
   for (const tc of cases) {
     const dir = writeExternalClientPlugin(baseDir, tc.id, { tsx: tc.tsx, css: tc.css });
-    const report = await doctorPluginDir(dir, { buildProvider });
+    const report = await doctorPluginDir(dir, { buildProvider, createDoctorHost: makeStubDoctorHost });
     assert.equal(report.ok, false, `${tc.id} must fail doctor`);
     assert.deepEqual(
       report.checks.map((c) => c.id),

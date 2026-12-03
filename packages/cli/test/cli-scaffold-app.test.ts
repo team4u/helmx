@@ -17,8 +17,8 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import ts from 'typescript'
 import { PLUGIN_CLIENT_SHARED_EXPORTS, UI_SHARED_EXPORTS } from '@helmx/protocol'
-import { doctorPluginDir } from '@helmx/kernel'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { createPluginDoctorHost } from '@helmx/kernel'
+import { createPluginBuildProvider, doctorPluginDir } from '@helmx/plugin-build'
 import { SCAFFOLD_CLIENT_APP_TSX, SCAFFOLD_CLIENT_INDEX_TSX } from '../src/commands/scaffold-templates.js'
 import {
   makeCliEnv,
@@ -196,7 +196,8 @@ test('plugins init --template app end-to-end: real 4-stage doctor passes with ma
   const { dir } = JSON.parse(r.out) as { dir: string }
 
   // Real doctor: manifest/backend/register/client 4 stages + screen capture
-  const report = await doctorPluginDir(dir, { buildProvider: createPluginBuildProvider() })
+  const buildProvider = createPluginBuildProvider()
+  const report = await doctorPluginDir(dir, { buildProvider, createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, buildProvider) })
   assert.ok(report.ok, `doctor should pass: ${JSON.stringify(report.checks)}`)
   assert.deepEqual(
     report.checks.map((c) => c.id),
@@ -211,7 +212,8 @@ test('comparison: full template passes doctor with empty screens list', { timeou
   assert.equal(r.code, 0, r.err)
   const { dir } = JSON.parse(r.out) as { dir: string }
 
-  const report = await doctorPluginDir(dir, { buildProvider: createPluginBuildProvider() })
+  const buildProvider = createPluginBuildProvider()
+  const report = await doctorPluginDir(dir, { buildProvider, createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, buildProvider) })
   assert.ok(report.ok)
   assert.deepEqual(report.screens, [], 'full template registers workbenchPanel only and declares no screen')
 })

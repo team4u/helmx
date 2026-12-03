@@ -1,5 +1,5 @@
 /**
- * `reloadExternalPlugin` atomic-swap contract against a stub host (kernel-level, no PluginHost):
+ * `reloadExternalPlugin` atomic-swap contract against a stub host (`@helmx/plugin-build`, no kernel host):
  * - happy path unregisters the old instance before registering the fresh normalized definition with the
  *   preserved enabled state and returning the advanced generation;
  * - a failing swap rolls back to the pre-reload definition (`rolledBack: true`); a failing rollback is reported
@@ -14,8 +14,9 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
-import { reloadExternalPlugin, type ReloadablePluginHost } from '../src/plugins/external-loader.js'
-import { assertRejectsCode, cleanupDir, makePluginSummary, makeTempDir } from './helpers.js'
+import { reloadExternalPlugin, type ReloadablePluginHost } from '../src/external-loader.js'
+import { makePluginSummary } from '@helmx/test-kit'
+import { assertRejectsCode, cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 
 const PLUGIN_ID = 'ext-reload-swap'
 const PLUGIN_SOURCE = `export default { id: '${PLUGIN_ID}', name: 'Ext Reload Swap', definePlugin() {} }\n`
@@ -90,7 +91,7 @@ test('reloadExternalPlugin swaps unregister -> fresh normalized register with th
   const [register] = registeredExactly(calls, 1)
   assert.ok(register !== undefined)
   assert.equal(register.definition?.id, PLUGIN_ID)
-  assert.deepEqual(register.options, { enabled: true })
+  assert.deepEqual(register.options, { enabled: true, tsRoot: sourceDir }, 'enabled state preserved; TS root bound to the new instance lifetime')
   assert.equal(register.definition?.clientRoot, sourceDir, 'registered definition must be normalized (clientRoot defaults to the source dir)')
 })
 
@@ -129,8 +130,8 @@ test('reloadExternalPlugin rolls back to the pre-reload definition when the swap
   assert.deepEqual(mutationsOf(calls), ['unregister', 'register', 'register'])
   const [swap, rollback] = registeredExactly(calls, 2)
   assert.ok(swap !== undefined && rollback !== undefined)
-  assert.deepEqual(swap.options, { enabled: false })
-  assert.deepEqual(rollback.options, { enabled: false }, 'rollback must preserve the pre-reload enabled state')
+  assert.deepEqual(swap.options, { enabled: false, tsRoot: sourceDir }, 'swap binds the TS root to the new instance lifetime')
+  assert.deepEqual(rollback.options, { enabled: false, tsRoot: sourceDir }, 'rollback must preserve the pre-reload enabled state')
   assert.equal(rollback.definition?.id, PLUGIN_ID)
   assert.equal(rollback.definition?.clientRoot, sourceDir, 'rollback registers the normalized pre-reload definition')
 })

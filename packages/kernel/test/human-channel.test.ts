@@ -20,11 +20,11 @@ import {
 } from '@helmx/protocol'
 import { registerClosableTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
 import { createHubHandler } from '../src/http/hub.js'
-import { doctorPluginDir } from '../src/plugins/plugin-doctor.js'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import {
+  doctorPluginDir,
   MemoryDocStore,
   assertRejectsCode,
   deferred,

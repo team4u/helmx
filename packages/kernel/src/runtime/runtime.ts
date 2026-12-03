@@ -18,6 +18,7 @@ import {
   type ConversationInput,
   type TurnSettledPayload,
   type MaybePromise,
+  type PluginManagementPort,
   type PluginSkillAsset,
   type PluginSummary,
   type ProcessTokenScope,
@@ -105,6 +106,7 @@ export class KernelRuntime {
   private hubUrlValue: string
   private hubListenInfoValue: HubListenInfo | undefined
   private pluginHost: PluginHost | undefined
+  private pluginManagementPort: PluginManagementPort | undefined
   /** Startup lifecycle fact (read-only for service wiring; flipped once `resume` and `reconcile` both complete — see `start()`). */
   #started = false
   private startPromise: Promise<void> | undefined
@@ -163,7 +165,7 @@ export class KernelRuntime {
         providers: options.providers,
         externalSkillRoots: options.externalSkillRoots,
         buildProvider: options.buildProvider,
-        packageManagerProvider: options.packageManagerProvider,
+        pluginManagementProvider: options.pluginManagementProvider,
         nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 120_000,
       })
       await runtime.initialize()
@@ -314,7 +316,6 @@ export class KernelRuntime {
     await this.svc.pluginConfig.load()
     this.pluginHost = new PluginHost({
       dataDir: this.dataDir,
-      cwd: this.init.cwd,
       deferServices: true,
       redactText: (text) => this.stashService.redact(text),
       emitDiagnostic: (input) => this.emitDiagnostic(input),
@@ -327,14 +328,26 @@ export class KernelRuntime {
       sessionDocs: createPluginSessionDocStore(this.store),
       kv: this.kvStore,
       config: this.svc.pluginConfig,
-      packagesConfig: this.svc.configSvc,
       buildProvider: this.init.buildProvider,
-      packageManagerProvider: this.init.packageManagerProvider,
     })
     registerCoreActions(this, this.pluginHost)
     this.models.bindPluginHost(this.pluginHost)
-    // Warm managed package install records (`config.json` `pluginPackages`; throws on corruption) when wired.
-    await this.pluginHost.loadPackageManager()
+    // External plugin management (`@helmx/plugin-build` default) drives the host through
+    // `managementHost()`; summaries decorate `managed` metadata from its install records and the
+    // record store is warmed eagerly (`config.json` `pluginPackages`; throws on corruption).
+    const managementProvider = this.init.pluginManagementProvider
+    if (managementProvider !== undefined) {
+      const management = managementProvider({
+        dataDir: this.dataDir,
+        cwd: this.init.cwd,
+        config: this.svc.configSvc,
+        host: this.pluginHost.managementHost(),
+        ...(this.init.buildProvider !== undefined ? { buildProvider: this.init.buildProvider } : {}),
+      })
+      this.pluginManagementPort = management
+      this.pluginHost.attachManagedPackages((pluginId) => management.getRecord(pluginId))
+      await management.load()
+    }
 
     const modelEpochBeforeRecover = this.models.alignmentEpoch
     const profileEpochBeforeRecover = this.svc.profilesSvc.mutationEpoch
@@ -703,6 +716,11 @@ export class KernelRuntime {
 
   listPluginsSnapshot(): ReadonlyArray<PluginSummary> {
     return this.pluginHost !== undefined ? this.pluginHost.list() : []
+  }
+
+  /** External plugin management port (`undefined` when no provider was injected). */
+  get pluginManagement(): PluginManagementPort | undefined {
+    return this.pluginManagementPort
   }
 
   private async dispatchTurnSettled(payload: TurnSettledPayload, consumed: ConversationInput[]): Promise<void> {

@@ -23,9 +23,11 @@ import {
   createHubHandler,
   sha256hex,
   startHub,
+  type KernelRuntime,
   type PluginConfigStore,
   type PluginDocStore,
 } from '@helmx/kernel'
+import type { PluginManagementPort } from '@helmx/protocol'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
 
 export {
@@ -38,6 +40,15 @@ export {
   waitFor,
 }
 export type { GitTemplate }
+
+/**
+ * `createHelmx` 始终注入外部插件管理端口；返回 `kernel.pluginManagement`（缺失即断言失败，绝不回退到宿主方法）。
+ */
+export function managementOf(kernel: Pick<KernelRuntime, 'pluginManagement'>): PluginManagementPort {
+  const management = kernel.pluginManagement
+  assert.ok(management, 'createHelmx wires external plugin management (kernel.pluginManagement)')
+  return management
+}
 
 export type FauxProviderOptions = Parameters<typeof fauxProvider>[0]
 export type FauxProviderHandle = ReturnType<typeof fauxProvider>

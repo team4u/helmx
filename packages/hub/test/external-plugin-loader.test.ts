@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { loadExternalPlugins, pluginDataDirName } from '@helmx/kernel'
+import { pluginDataDirName } from '@helmx/kernel'
+import { scanExternalPlugins } from '@helmx/plugin-build'
 import {
   cleanupDir,
   createHubTestApp,
@@ -314,7 +315,7 @@ test('故障隔离与边界拒绝：无 manifest 零执行 / 坏 manifest / 冒�
   expectFailed('no-setup', 'invalid_plugin_definition')
 })
 
-test('loadExternalPlugins 直调：返回新注册 ID 列表，缺失 installed-plugins 目录返回空数组', { timeout: 60_000 }, async (t) => {
+test('scanExternalPlugins 直调：返回新注册 ID 列表，缺失 installed-plugins 目录返回空数组', { timeout: 60_000 }, async (t) => {
   const dirPath = join(sharedDataDir, 'installed-plugins', 'direct-loader')
   mkdirSync(dirPath, { recursive: true })
   writeFileSync(join(dirPath, 'plugin.json'), JSON.stringify({ id: 'direct-loader', main: 'index.mjs' }))
@@ -334,12 +335,12 @@ test('loadExternalPlugins 直调：返回新注册 ID 列表，缺失 installed-
   },
 }\n`,
   )
-  const registered = await loadExternalPlugins(sharedDataDir, sharedApp.kernel.plugins)
+  const registered = await scanExternalPlugins({ dataDir: sharedDataDir, host: sharedApp.kernel.plugins, buildProvider: sharedApp.kernel.plugins.getBuildProvider() })
   assert.ok(registered.includes('direct-loader'))
   assert.equal(sharedApp.kernel.plugins.list().find((p) => p.id === 'direct-loader')?.enabled, false)
 
   const emptyRoot = useTempDir(t, 'helmx-ext-empty-')
-  assert.deepEqual(await loadExternalPlugins(emptyRoot, sharedApp.kernel.plugins), [])
+  assert.deepEqual(await scanExternalPlugins({ dataDir: emptyRoot, host: sharedApp.kernel.plugins }), [])
 })
 
 test('pluginEnabled 跨重启恢复：持久化 true 自动启用，持久化 false 保持停用', { timeout: 60_000 }, async (t) => {

@@ -76,12 +76,14 @@ flowchart LR
   Protocol --> PluginClient
   UI --> PluginClient
   Protocol --> PluginBuild
+  EnvIO --> PluginBuild
   Protocol --> NodePkg
   EnvIO --> NodePkg
 
   Kernel --> Hub
   Plugins --> Hub
   Protocol --> Hub
+  PluginBuild --> Hub
 
   Protocol --> CLI
   PluginClient --> Web
@@ -94,14 +96,14 @@ flowchart LR
 | Workspace 包 | 职责与核心约束 |
 | :--- | :--- |
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
-| `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取、路径安全校验、命令执行与流压缩原语。 |
-| `@helmx/kernel` | 微内核引擎与 HTTP/WS 服务；**绝不**导入 `@helmx/plugins`、`@helmx/hub` 或 `@helmx/web`。 |
+| `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取、路径安全校验、命令执行与流压缩原语；并承载内核宿主与插件管理两侧共用的后端 TS 模块钩子（`registerPluginTsRoot`，进程内唯一实例）与预编译 `dist-client/` 读取器。 |
+| `@helmx/kernel` | 微内核引擎与 HTTP/WS 服务；通用 `PluginHost` 只保留注册 / 生命周期 / Hook / Capability / Action / Tool / Route / UI / liveTasks 机制，并经 `PluginManagementHost` 端口（`managementHost()`）被外部插件管理驱动；**绝不**导入 `@helmx/plugins`、`@helmx/plugin-build`、`@helmx/hub` 或 `@helmx/web`。 |
 | `@helmx/plugins` | 18 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
 | `@helmx/hub` | 唯一组合根；装配内核实例、挂载默认内置插件列表，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
 | `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
 | `@helmx/web` / `@helmx/cli` | 分别承接前端工作台渲染与终端命令交互；其中 `@helmx/web` 通过 `window.__HELMX_SHARED__` 向异步加载的插件包暴露共享模块。 |
-| `@helmx/node` / `@helmx/plugin-build` / `@helmx/test-kit` | 分别为远端执行节点代理、`client.tsx` 外部打包器与仅用于测试的 `@helmx/test-kit` 基座。 |
+| `@helmx/node` / `@helmx/plugin-build` / `@helmx/test-kit` | 分别为远端执行节点代理、`client.tsx` 外部打包器 + 外部插件管理默认实现（`createPluginManagement`：`installed-plugins` 扫描 / doctor / 热重载 / 受管包事务，仅依赖 `@helmx/protocol` 端口与 `@helmx/env-io`，零内核反向依赖）与仅用于测试的 `@helmx/test-kit` 基座。 |
 
 ---
 

@@ -16,11 +16,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { createModels } from '@earendil-works/pi-ai/models'
-import { KernelRuntime, doctorPluginDir } from '@helmx/kernel'
+import { KernelRuntime, createPluginDoctorHost } from '@helmx/kernel'
 import {
   buildPluginStandaloneBundle,
   createPluginBuildProvider,
-  createPluginPackageManager,
+  createPluginManagement,
+  doctorPluginDir,
   type PackageRunner,
 } from '@helmx/plugin-build'
 import { HelmxError, PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
@@ -166,7 +167,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.ins
     pluginDir: srcDir,
     outDir: bundleDir,
     verifyDir: async (stagedDir) => {
-      const report = await doctorPluginDir(stagedDir, { buildProvider })
+      const report = await doctorPluginDir(stagedDir, { buildProvider, createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir, buildProvider) })
       if (!report.ok) {
         throw new HelmxError('plugin_bundle_doctor_failed', JSON.stringify(report.checks), 422, { report })
       }
@@ -183,7 +184,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.ins
   assert.equal(existsSync(join(bundleDir, 'node_modules')), false, 'bundle must not contain node_modules')
 
   // 4-stage doctor passes on the standalone bundle even WITHOUT buildProvider (pure ESM + prebuilt plaintext client).
-  const doctorWithoutBuildProvider = await doctorPluginDir(bundleDir)
+  const doctorWithoutBuildProvider = await doctorPluginDir(bundleDir, { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
   assert.equal(
     doctorWithoutBuildProvider.ok,
     true,
@@ -210,11 +211,13 @@ test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.ins
     models,
     autoResume: false,
     // Deliberately omit buildProvider to prove zero runtime esbuild / TS transpilation is needed.
-    packageManagerProvider: (ctx) => createPluginPackageManager({ ...ctx, runner: spyRunner }),
+    pluginManagementProvider: (ctx) => createPluginManagement({ ...ctx, runner: spyRunner }),
   })
   teardown.push(() => kernel.close())
 
-  const installResult = await kernel.plugins.installPluginPackage(bundleDir, { enable: true })
+  const management = kernel.pluginManagement
+  assert.ok(management, 'wired runtime exposes the management port')
+  const installResult = await management.install(bundleDir, { enable: true })
   assert.equal(runnerCalls.length, 0, `expected zero npm/subprocess calls, got: ${JSON.stringify(runnerCalls)}`)
   assert.equal(installResult.record.pluginId, 'calc-widget')
   assert.equal(installResult.summary.id, 'calc-widget')

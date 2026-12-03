@@ -20,7 +20,7 @@ import {
   validatePluginConfigFieldValue,
   type PluginConfigFieldSchema,
 } from '@helmx/protocol'
-import type { PluginConfigStore } from '../plugins/plugin-host.js'
+import type { PluginConfigStore } from '../plugins/index.js'
 import type { ConfigService } from '../services/config.js'
 import type { CredentialService } from '../services/credentials.js'
 

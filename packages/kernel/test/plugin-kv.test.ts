@@ -14,13 +14,13 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { HelmxError, type PluginKvHandle } from '@helmx/protocol'
-import { PluginHost, PLUGIN_KV_MAX_VALUE_BYTES, doctorPluginDir } from '../src/plugins/index.js'
+import { PluginHost, PLUGIN_KV_MAX_VALUE_BYTES } from '../src/plugins/index.js'
 import { SecretStash } from '../src/services/index.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { createGlobalDocumentStore, createPluginKvStore } from '../src/runtime/runtime-host-backend.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { cleanupDir, makeTempDir } from './helpers.js'
+import { cleanupDir, doctorPluginDir, makeTempDir } from './helpers.js'
 
 async function openKvEnv(
   dir: string,
