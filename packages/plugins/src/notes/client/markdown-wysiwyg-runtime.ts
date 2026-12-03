@@ -1,7 +1,7 @@
 /**
  * Dynamically imported Headless Milkdown WYSIWYG Markdown runtime for `builtin:notes`.
  *
- * Encapsulates `@milkdown/core` + CommonMark + GFM + History + Listener + ProseMirror so the
+ * Encapsulates `@milkdown/core` + CommonMark + GFM + History + ProseMirror so the
  * editor engine is code-split into an on-demand async chunk and never ships in the initial
  * Notes Library bundle or in runtime `npmDependencies` of prebuilt plugins.
  */
@@ -49,7 +49,6 @@ import {
   toggleStrikethroughCommand,
 } from '@milkdown/preset-gfm'
 import { history, redoCommand, undoCommand } from '@milkdown/plugin-history'
-import { listener, listenerCtx } from '@milkdown/plugin-listener'
 import { $prose } from '@milkdown/utils'
 import { lift, setBlockType } from '@milkdown/prose/commands'
 import type { MarkType, Node as ProseNode } from '@milkdown/prose/model'
@@ -213,7 +212,8 @@ function getActiveLinkHref(state: EditorState, linkType: MarkType | undefined): 
   return href
 }
 
-function computeActiveState(state: EditorState): WysiwygActiveState {
+function computeActiveState(state: EditorState | undefined): WysiwygActiveState {
+  if (!state?.selection) return EMPTY_ACTIVE_STATE
   const { $from } = state.selection
   let headingLevel: 0 | 1 | 2 | 3 = 0
   let codeBlock = false
@@ -345,6 +345,9 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
   options.signal?.addEventListener('abort', onAbort, { once: true })
 
   let editor: Editor | null = null
+  const mountEl = options.container.ownerDocument.createElement('div')
+  mountEl.className = 'notes-wysiwyg-mount'
+  options.container.appendChild(mountEl)
 
   const serializeDoc = (doc: ProseNode): string => {
     if (editor === null) return lastSerialized
@@ -440,7 +443,7 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
   try {
     const candidate = Editor.make()
       .config((ctx) => {
-        ctx.set(rootCtx, options.container)
+        ctx.set(rootCtx, mountEl)
         ctx.set(defaultValueCtx, options.initialMarkdown)
         ctx.set(remarkStringifyOptionsCtx, { ...REMARK_STRINGIFY_OPTIONS })
         ctx.update(editorViewOptionsCtx, (prev) => ({
@@ -451,16 +454,10 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
             spellcheck: 'false',
           },
         }))
-        ctx.get(listenerCtx).selectionUpdated((innerCtx) => {
-          if (destroyed) return
-          const view = innerCtx.get(editorViewCtx)
-          options.onSelectionChange?.(computeActiveState(view.state))
-        })
       })
       .use(commonmark)
       .use(gfm)
       .use(history)
-      .use(listener)
       .use(interactionPlugin)
 
     editor = candidate
@@ -468,8 +465,9 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
 
     if (destroyed || options.signal?.aborted) {
       destroyed = true
+      options.signal?.removeEventListener('abort', onAbort)
       await candidate.destroy(true)
-      options.container.replaceChildren()
+      mountEl.remove()
       return createNoopDestroyedInstance(options.initialMarkdown)
     }
 
@@ -726,12 +724,18 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
         if (destroyed) return
         destroyed = true
         options.signal?.removeEventListener('abort', onAbort)
+        mountEl.remove()
         const target = editor
         editor = null
         if (target !== null) {
-          void target.destroy(true).catch(() => {
-            // Ignore teardown errors during unmount.
-          })
+          void target
+            .destroy(true)
+            .catch(() => {
+              // Ignore teardown errors during unmount.
+            })
+            .finally(() => {
+              mountEl.remove()
+            })
         }
       },
     }
@@ -742,8 +746,14 @@ export async function createWysiwygEditor(options: WysiwygEditorOptions): Promis
   } catch (err) {
     destroyed = true
     options.signal?.removeEventListener('abort', onAbort)
+    mountEl.remove()
     if (editor !== null) {
-      void editor.destroy(true).catch(() => {})
+      void editor
+        .destroy(true)
+        .catch(() => {})
+        .finally(() => {
+          mountEl.remove()
+        })
       editor = null
     }
     throw err

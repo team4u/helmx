@@ -1752,4 +1752,75 @@ describe('notes-client-interactions', () => {
       mounted.unmount()
     }
   })
+
+  test('Real Headless Milkdown createWysiwygEditor in happy-dom: initializes with onSelectionChange without crashing and survives StrictMode abort-then-remount race on shared container', TIMEOUT, async () => {
+    const runtimeMod = (await importBuiltinClientModule(
+      'builtin:notes',
+      'markdown-wysiwyg-runtime.ts',
+    )) as {
+      createWysiwygEditor: (opts: TestWysiwygOptions) => Promise<{
+        toggleHeading: (level: 1 | 2 | 3) => void
+        toggleBold: () => void
+        getActiveState: () => TestWysiwygActiveState
+        getMarkdown: () => string
+        destroy: () => void
+      }>
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    try {
+      const userChanges1: string[] = []
+      const selectionStates1: TestWysiwygActiveState[] = []
+      const abort1 = new AbortController()
+
+      const userChanges2: string[] = []
+      const selectionStates2: TestWysiwygActiveState[] = []
+      const abort2 = new AbortController()
+
+      // Simulate React StrictMode / rapid remount: start instance 1, abort it mid-flight, and
+      // immediately mount instance 2 into the exact same host container.
+      const p1 = runtimeMod.createWysiwygEditor({
+        container,
+        initialMarkdown: '# First Aborted\n\nStale body.',
+        signal: abort1.signal,
+        onUserMarkdownChange: (md) => userChanges1.push(md),
+        onSelectionChange: (st) => selectionStates1.push(st),
+      })
+      abort1.abort()
+
+      const p2 = runtimeMod.createWysiwygEditor({
+        container,
+        initialMarkdown: '# Vault Overview\n\nSee [Linked Guide](./linked.md) and **bold** text.',
+        signal: abort2.signal,
+        onUserMarkdownChange: (md) => userChanges2.push(md),
+        onSelectionChange: (st) => selectionStates2.push(st),
+      })
+
+      const [inst1, inst2] = await Promise.all([p1, p2])
+      try {
+        // Instance 1 cleanup must NOT wipe out instance 2's live ProseMirror DOM!
+        assert.equal(container.querySelectorAll('.notes-wysiwyg-mount').length, 1, 'only live instance wrapper must remain')
+        const pm = container.querySelector('.ProseMirror') as HTMLElement | null
+        assert.ok(pm !== null, 'second instance .ProseMirror must stay mounted in container')
+        assert.ok((pm.textContent ?? '').includes('Vault Overview'), 'live ProseMirror renders second instance markdown')
+        assert.equal(userChanges1.length, 0, 'aborted instance must never emit user changes')
+        assert.equal(userChanges2.length, 0, 'initial Milkdown hydration must never emit false-dirty user changes')
+        assert.ok(selectionStates2.length >= 1, 'real Milkdown must emit initial onSelectionChange cleanly')
+
+        // Real imperative Milkdown command mutates ProseMirror doc and fires onUserMarkdownChange
+        inst2.toggleHeading(2)
+        assert.equal(inst2.getActiveState().headingLevel, 2)
+        assert.ok(userChanges2.length >= 1, 'imperative command after hydration emits onUserMarkdownChange')
+        assert.ok(inst2.getMarkdown().includes('## Vault Overview'))
+      } finally {
+        inst1.destroy()
+        inst2.destroy()
+      }
+
+      assert.equal(container.querySelectorAll('.notes-wysiwyg-mount').length, 0, 'destroy removes per-instance mount wrapper cleanly')
+    } finally {
+      container.remove()
+    }
+  })
 })

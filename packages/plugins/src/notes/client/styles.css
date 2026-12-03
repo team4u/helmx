@@ -126,8 +126,6 @@
 }
 
 .helmx-master-detail-master.notes-sidebar {
-  display: flex;
-  flex-direction: column;
   min-height: 0;
   overflow: hidden;
   background: var(--bg-subtle);
@@ -286,8 +284,6 @@
 
 /* ---- Right Detail Pane (Stream Mode A + Reader Mode B) ---- */
 .helmx-master-detail-detail.notes-detail-pane {
-  display: flex;
-  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;

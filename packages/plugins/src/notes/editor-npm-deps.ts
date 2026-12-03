@@ -20,7 +20,6 @@ export const NOTES_EDITOR_NPM_SPECIFIERS = [
   '@milkdown/preset-commonmark',
   '@milkdown/preset-gfm',
   '@milkdown/plugin-history',
-  '@milkdown/plugin-listener',
   '@milkdown/utils',
   '@milkdown/prose/commands',
   '@milkdown/prose/model',

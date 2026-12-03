@@ -265,7 +265,6 @@ export function NoteWysiwygEditor({
         const runtime = await activeLoader.load()
         if (abortController.signal.aborted) return
 
-        container.replaceChildren()
         const instance = await runtime.createWysiwygEditor({
           container,
           initialMarkdown: initialBody,
@@ -308,7 +307,6 @@ export function NoteWysiwygEditor({
 
         if (abortController.signal.aborted) {
           instance.destroy()
-          container.replaceChildren()
           return
         }
 
@@ -328,14 +326,12 @@ export function NoteWysiwygEditor({
     return () => {
       abortController.abort()
       if (localInstance !== null) {
+        if (editorRef.current === localInstance) {
+          editorRef.current = null
+        }
         localInstance.destroy()
         localInstance = null
       }
-      if (editorRef.current !== null) {
-        editorRef.current.destroy()
-        editorRef.current = null
-      }
-      container.replaceChildren()
     }
   }, [mode, mountKey, loader])
 
