@@ -1,0 +1,1603 @@
+/**
+ * Unified Headless Milkdown WYSIWYG + Markdown Source editor primitive (`@helmx/ui`).
+ *
+ * Supports three container variants across Helmx core and plugins:
+ * - `document`: full-height document editor (Notes, `SYSTEM.md`, standalone Markdown files);
+ * - `field` (default): compact bordered form control wired to `<Field>` via `useFieldControlProps`;
+ * - `composer`: frameless auto-growing chat composer with `hardBreakStyle: 'newline'` (`Shift+Enter`),
+ *   clean multi-line paste, collapsible toolbar, and pre-Enter `onEditorKeyDown` interception.
+ *
+ * Fast Refresh compliant: exports only React components and TS types.
+ */
+import * as React from 'react'
+import { createPortal } from 'react-dom'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type AriaAttributes,
+  type CSSProperties,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react'
+import { Callout } from '../callout.js'
+import { joinClass } from '../join-class.js'
+import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
+import { Button, IconButton } from './Button.js'
+import { useFieldControlProps } from './field-context.js'
+import { Input, Textarea } from './Input.js'
+import { LoadingState } from './LoadingState.js'
+import { Popover, PopoverContent, PopoverPortal, PopoverTrigger } from './Popover.js'
+import { SegmentedControl } from './Tabs.js'
+import {
+  TemplateSlotBuilderPopover,
+  TemplateSlotQuickPick,
+} from './TemplateSlotInserter.js'
+import { CodeLanguagePicker } from './CodeLanguagePicker.js'
+import { useListKeyboardNav } from './use-list-keyboard-nav.js'
+import { MARKDOWN_EDITOR_COPY } from './markdown-editor/copy.js'
+import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
+import {
+  defaultMarkdownEditorLoader,
+  type CodeBlockLabels,
+  type CodeBlockPreviewSlot,
+  type CodeLanguagePickerRequest,
+  type MarkdownEditorActiveState,
+  type MarkdownEditorCursorContext,
+  type MarkdownEditorLoader,
+  type MarkdownEditorResolvedImage,
+  type MarkdownHardBreakStyle,
+  type MarkdownWysiwygEditorInstance,
+} from './markdown-editor/loader.js'
+import {
+  TEMPLATE_SLOT_PRESETS,
+  buildPresetQuickToken,
+  hasTrailingDoubleBraceTrigger,
+} from './markdown-editor/presets.js'
+
+export type MarkdownEditorVariant = 'document' | 'field' | 'composer'
+export type MarkdownEditorMode = 'wysiwyg' | 'source'
+
+export interface MarkdownEditorKeyContext extends MarkdownEditorCursorContext {
+  mode: MarkdownEditorMode
+}
+
+export interface MarkdownEditorHandle {
+  focus: (pos?: 'start' | 'end') => void
+  getCursorContext: () => MarkdownEditorCursorContext
+  replaceBeforeCursor: (deleteChars: number, insertText: string) => void
+  insertText: (fragment: string) => void
+  setCodeBlockLanguage: (pos: number | undefined, language: string) => void
+  getActiveState: () => MarkdownEditorActiveState
+  getMode: () => MarkdownEditorMode
+  setMode: (mode: MarkdownEditorMode) => void
+  getMarkdown: () => string
+}
+
+export interface MarkdownEditorProps {
+  variant?: MarkdownEditorVariant
+  value: string
+  onChange: (next: string) => void
+  defaultMode?: MarkdownEditorMode
+  mode?: MarkdownEditorMode
+  onModeChange?: (mode: MarkdownEditorMode) => void
+  placeholder?: string
+  disabled?: boolean
+  readOnly?: boolean
+  invalid?: boolean
+  required?: boolean
+  id?: string
+  'aria-label'?: string
+  'aria-describedby'?: string
+  'aria-invalid'?: AriaAttributes['aria-invalid']
+  className?: string
+  minRows?: number
+  maxHeight?: number | string
+  promptSafe?: boolean
+  hardBreakStyle?: MarkdownHardBreakStyle
+  highlightTemplateSlots?: boolean
+  enableTemplateSlotInserter?: boolean
+  toolbarVisible?: boolean
+  forceSourceFallback?: boolean
+  headerSlot?: ReactNode
+  belowEditorSlot?: ReactNode
+  footerSlot?: ReactNode
+  warningSlot?: ReactNode
+  onSave?: () => void
+  onLinkClick?: (href: string, event: MouseEvent) => void
+  resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
+  onUploadFiles?: (files: File[]) => void | Promise<void>
+  uploading?: boolean
+  onEditorKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorKeyContext) => boolean | void
+  onCursorContextChange?: (ctx: MarkdownEditorCursorContext) => void
+  registerEditorCleanup?: (cleanup: (() => void) | null) => void
+  loader?: MarkdownEditorLoader
+}
+
+const INITIAL_ACTIVE_STATE: MarkdownEditorActiveState = {
+  headingLevel: 0,
+  bold: false,
+  italic: false,
+  strike: false,
+  inlineCode: false,
+  codeBlock: false,
+  codeBlockLanguage: '',
+  bulletList: false,
+  orderedList: false,
+  taskList: false,
+  blockquote: false,
+  linkHref: null,
+}
+
+const FENCE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/
+const STRUCTURED_SOURCE_LINE_RE = /^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?|\|)/
+
+function computeSourceCursorContext(text: string, selectionStart: number, selectionEnd: number): MarkdownEditorCursorContext {
+  const clampedStart = Math.max(0, Math.min(selectionStart, text.length))
+  const clampedEnd = Math.max(clampedStart, Math.min(selectionEnd, text.length))
+  const empty = clampedStart === clampedEnd
+  const before = text.slice(0, clampedStart)
+  const lines = before.split('\n')
+
+  let inFence = false
+  let fenceChar = ''
+  let fenceLen = 0
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const line = lines[i]!
+    if (!inFence) {
+      const m = FENCE_LINE_RE.exec(line)
+      if (m !== null) {
+        inFence = true
+        fenceChar = m[1]![0]!
+        fenceLen = m[1]!.length
+      }
+    } else {
+      const closeRe = fenceChar === '`'
+        ? new RegExp(`^[ \\t]{0,3}\`{${fenceLen},}[ \\t]*$`)
+        : new RegExp(`^[ \\t]{0,3}~{${fenceLen},}[ \\t]*$`)
+      if (closeRe.test(line)) {
+        inFence = false
+      }
+    }
+  }
+
+  const currentLine = lines[lines.length - 1] ?? ''
+  const inStructuredBlock = inFence || STRUCTURED_SOURCE_LINE_RE.test(currentLine)
+
+  return {
+    textBeforeCursor: before,
+    isAtDocStart: empty && clampedStart === 0,
+    isAtDocEnd: empty && clampedEnd === text.length,
+    inStructuredBlock,
+  }
+}
+
+function BulletListGlyph(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="9" y1="6" x2="20" y2="6" />
+      <line x1="9" y1="12" x2="20" y2="12" />
+      <line x1="9" y1="18" x2="20" y2="18" />
+      <circle cx="4.5" cy="6" r="1" fill="currentColor" />
+      <circle cx="4.5" cy="12" r="1" fill="currentColor" />
+      <circle cx="4.5" cy="18" r="1" fill="currentColor" />
+    </svg>
+  )
+}
+
+function OrderedListGlyph(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="10" y1="6" x2="21" y2="6" />
+      <line x1="10" y1="12" x2="21" y2="12" />
+      <line x1="10" y1="18" x2="21" y2="18" />
+      <path d="M4 6h1v4" />
+      <path d="M4 10h2" />
+      <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+    </svg>
+  )
+}
+
+function BlockquoteGlyph(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V21z" />
+      <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3z" />
+    </svg>
+  )
+}
+
+function LinkGlyph(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  )
+}
+
+function TableGlyph(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="3" y1="10" x2="21" y2="10" />
+      <line x1="9" y1="4" x2="9" y2="20" />
+      <line x1="15" y1="4" x2="15" y2="20" />
+    </svg>
+  )
+}
+
+export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
+  function MarkdownEditor(
+    {
+      variant = 'field',
+      value,
+      onChange,
+      defaultMode = 'wysiwyg',
+      mode: controlledMode,
+      onModeChange,
+      placeholder,
+      disabled = false,
+      readOnly = false,
+      invalid,
+      required,
+      id,
+      'aria-label': ariaLabelProp,
+      'aria-describedby': ariaDescribedByProp,
+      'aria-invalid': ariaInvalidProp,
+      className,
+      minRows,
+      maxHeight,
+      promptSafe = false,
+      hardBreakStyle,
+      highlightTemplateSlots = false,
+      enableTemplateSlotInserter = false,
+      toolbarVisible,
+      forceSourceFallback = false,
+      headerSlot,
+      belowEditorSlot,
+      footerSlot,
+      warningSlot,
+      onSave,
+      onLinkClick,
+      resolveImageSrc,
+      onUploadFiles,
+      uploading: externalUploading = false,
+      onEditorKeyDown,
+      onCursorContextChange,
+      registerEditorCleanup,
+      loader,
+    },
+    ref,
+  ) {
+    const locale = useUiLocale()
+    const editorHost = useMarkdownEditorHost()
+    const editorHostRef = useRef(editorHost)
+    editorHostRef.current = editorHost
+
+    const t = useCallback(
+      (entry: (typeof MARKDOWN_EDITOR_COPY)[keyof typeof MARKDOWN_EDITOR_COPY]) =>
+        resolveLocalizedText(entry, locale),
+      [locale],
+    )
+
+    const fieldControlProps = useFieldControlProps({
+      id,
+      required,
+      invalid,
+      'aria-invalid': ariaInvalidProp,
+      'aria-describedby': ariaDescribedByProp,
+    })
+
+    const resolvedControlId = variant === 'field' ? fieldControlProps.id : id
+    const resolvedRequired = variant === 'field' ? fieldControlProps.required === true : required === true
+    const resolvedInvalid =
+      variant === 'field'
+        ? fieldControlProps['aria-invalid'] === true || fieldControlProps['aria-invalid'] === 'true'
+        : invalid === true || ariaInvalidProp === true || ariaInvalidProp === 'true'
+    const resolvedDescribedBy =
+      variant === 'field' ? fieldControlProps['aria-describedby'] : ariaDescribedByProp
+    const resolvedAriaLabel = ariaLabelProp ?? (resolvedControlId === undefined ? t(MARKDOWN_EDITOR_COPY.defaultEditorAriaLabel) : undefined)
+
+    const effectiveHardBreakStyle: MarkdownHardBreakStyle =
+      hardBreakStyle ?? (variant === 'composer' ? 'newline' : 'backslash')
+    const showToolbar = toolbarVisible ?? variant !== 'composer'
+    const canEdit = !disabled && !readOnly
+
+    const [uncontrolledMode, setUncontrolledMode] = useState<MarkdownEditorMode>(() =>
+      forceSourceFallback ? 'source' : defaultMode,
+    )
+    const requestedMode = controlledMode ?? uncontrolledMode
+    const effectiveMode: MarkdownEditorMode = forceSourceFallback ? 'source' : requestedMode
+
+    const [fallbackError, setFallbackError] = useState<string | null>(null)
+    const [editorLoading, setEditorLoading] = useState<boolean>(false)
+    const [activeState, setActiveState] = useState<MarkdownEditorActiveState>(INITIAL_ACTIVE_STATE)
+    const [linkOpen, setLinkOpen] = useState<boolean>(false)
+    const [linkDraft, setLinkDraft] = useState<string>('')
+    const [builderOpen, setBuilderOpen] = useState<boolean>(false)
+    const [codeLangPicker, setCodeLangPicker] = useState<CodeLanguagePickerRequest | null>(null)
+    const [codePreviewSlots, setCodePreviewSlots] = useState<ReadonlyArray<CodeBlockPreviewSlot>>([])
+    const [quickPickOpen, setQuickPickOpen] = useState<boolean>(false)
+    const [quickPickDismissedPrefix, setQuickPickDismissedPrefix] = useState<string | null>(null)
+    const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
+    const [internalUploadingCount, setInternalUploadingCount] = useState<number>(0)
+    const [isDragOver, setIsDragOver] = useState<boolean>(false)
+
+    const linkInputId = useId()
+
+    const hostRef = useRef<HTMLDivElement | null>(null)
+    const fileInputRef = useRef<HTMLInputElement | null>(null)
+    const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+    const sourceSelectionRef = useRef<{ start: number; end: number }>({
+      start: value.length,
+      end: value.length,
+    })
+    const dragDepthRef = useRef<number>(0)
+    const editorRef = useRef<MarkdownWysiwygEditorInstance | null>(null)
+    const mountedHostRef = useRef<HTMLDivElement | null>(null)
+    const mountedConfigKeyRef = useRef<string>('')
+    const mountedLoaderRef = useRef<MarkdownEditorLoader | null>(null)
+    const pendingFocusRef = useRef<{ pos?: 'start' | 'end' } | null>(null)
+    const lastEmittedValueRef = useRef<string | null>(null)
+
+    const valueRef = useRef(value)
+    valueRef.current = value
+    const effectiveModeRef = useRef(effectiveMode)
+    effectiveModeRef.current = effectiveMode
+    const canEditRef = useRef(canEdit)
+    canEditRef.current = canEdit
+    const onChangeRef = useRef(onChange)
+    onChangeRef.current = onChange
+    const onModeChangeRef = useRef(onModeChange)
+    onModeChangeRef.current = onModeChange
+    const onSaveRef = useRef(onSave)
+    onSaveRef.current = onSave
+    const onLinkClickRef = useRef(onLinkClick)
+    onLinkClickRef.current = onLinkClick
+    const resolveImageSrcRef = useRef(resolveImageSrc)
+    resolveImageSrcRef.current = resolveImageSrc
+    const onUploadFilesRef = useRef(onUploadFiles)
+    onUploadFilesRef.current = onUploadFiles
+    const onEditorKeyDownRef = useRef(onEditorKeyDown)
+    onEditorKeyDownRef.current = onEditorKeyDown
+    const onCursorContextChangeRef = useRef(onCursorContextChange)
+    onCursorContextChangeRef.current = onCursorContextChange
+    const registerEditorCleanupRef = useRef(registerEditorCleanup)
+    registerEditorCleanupRef.current = registerEditorCleanup
+    const enableSlotInserterRef = useRef(enableTemplateSlotInserter)
+    enableSlotInserterRef.current = enableTemplateSlotInserter
+    const quickPickOpenRef = useRef(quickPickOpen)
+    quickPickOpenRef.current = quickPickOpen
+    const dismissedPrefixRef = useRef(quickPickDismissedPrefix)
+    dismissedPrefixRef.current = quickPickDismissedPrefix
+
+    const setMode = useCallback(
+      (nextMode: MarkdownEditorMode): void => {
+        if (forceSourceFallback && nextMode === 'wysiwyg') return
+        if (controlledMode === undefined) {
+          setUncontrolledMode(nextMode)
+        }
+        onModeChangeRef.current?.(nextMode)
+      },
+      [controlledMode, forceSourceFallback],
+    )
+
+    const destroyLiveEditor = useCallback((): void => {
+      const inst = editorRef.current
+      editorRef.current = null
+      mountedHostRef.current = null
+      mountedConfigKeyRef.current = ''
+      mountedLoaderRef.current = null
+      setCodePreviewSlots([])
+      registerEditorCleanupRef.current?.(null)
+      if (inst !== null) {
+        inst.destroy()
+      }
+    }, [])
+
+    const getCurrentCursorContext = useCallback((): MarkdownEditorCursorContext => {
+      if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
+        return editorRef.current.getCursorContext()
+      }
+      const ta = sourceTextareaRef.current
+      const text = valueRef.current
+      const start = ta !== null ? ta.selectionStart : sourceSelectionRef.current.start
+      const end = ta !== null ? ta.selectionEnd : sourceSelectionRef.current.end
+      return computeSourceCursorContext(text, start, end)
+    }, [])
+
+    const replaceBeforeCursorImpl = useCallback((deleteChars: number, insertFragment: string): void => {
+      const safeDelete = Math.max(0, deleteChars)
+      if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
+        editorRef.current.replaceBeforeCursor(safeDelete, insertFragment)
+        return
+      }
+      const ta = sourceTextareaRef.current
+      const currentText = valueRef.current
+      const rawStart = ta !== null ? ta.selectionStart : sourceSelectionRef.current.start
+      const rawEnd = ta !== null ? ta.selectionEnd : sourceSelectionRef.current.end
+      const end = Math.max(0, Math.min(rawEnd, currentText.length))
+      const start = Math.max(0, Math.min(rawStart, end) - safeDelete)
+      const nextValue = `${currentText.slice(0, start)}${insertFragment}${currentText.slice(end)}`
+      const nextCaret = start + insertFragment.length
+      sourceSelectionRef.current = { start: nextCaret, end: nextCaret }
+      valueRef.current = nextValue
+      lastEmittedValueRef.current = nextValue
+      onChangeRef.current(nextValue)
+      if (ta !== null) {
+        queueMicrotask(() => {
+          try {
+            ta.focus()
+            ta.setSelectionRange(nextCaret, nextCaret)
+            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextValue, nextCaret, nextCaret))
+          } catch {
+            // Ignore focus/selection errors in non-interactive DOM environments.
+          }
+        })
+      }
+    }, [])
+
+    const insertTextImpl = useCallback((fragment: string): void => {
+      if (fragment === '') return
+      if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
+        editorRef.current.insertText(fragment)
+        return
+      }
+      const ta = sourceTextareaRef.current
+      const currentText = valueRef.current
+      const rawStart = ta !== null ? ta.selectionStart : sourceSelectionRef.current.start
+      const rawEnd = ta !== null ? ta.selectionEnd : sourceSelectionRef.current.end
+      const start = Math.max(0, Math.min(rawStart, currentText.length))
+      const end = Math.max(start, Math.min(rawEnd, currentText.length))
+      const nextValue = `${currentText.slice(0, start)}${fragment}${currentText.slice(end)}`
+      const nextCaret = start + fragment.length
+      sourceSelectionRef.current = { start: nextCaret, end: nextCaret }
+      valueRef.current = nextValue
+      lastEmittedValueRef.current = nextValue
+      onChangeRef.current(nextValue)
+      if (ta !== null) {
+        queueMicrotask(() => {
+          try {
+            ta.focus()
+            ta.setSelectionRange(nextCaret, nextCaret)
+            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextValue, nextCaret, nextCaret))
+          } catch {
+            // Ignore focus/selection errors in non-interactive DOM environments.
+          }
+        })
+      }
+    }, [])
+
+    const focusEditor = useCallback((pos?: 'start' | 'end'): void => {
+      if (effectiveModeRef.current === 'wysiwyg') {
+        if (editorRef.current !== null) {
+          editorRef.current.focus(pos)
+        } else {
+          pendingFocusRef.current = { pos }
+        }
+        return
+      }
+      const ta = sourceTextareaRef.current
+      if (ta === null) return
+      try {
+        ta.focus()
+        if (pos === 'start') {
+          ta.setSelectionRange(0, 0)
+          sourceSelectionRef.current = { start: 0, end: 0 }
+        } else if (pos === 'end') {
+          const len = ta.value.length
+          ta.setSelectionRange(len, len)
+          sourceSelectionRef.current = { start: len, end: len }
+        }
+      } catch {
+        // Ignore non-interactive DOM errors.
+      }
+    }, [])
+
+    const codeBlockLabels = useMemo<CodeBlockLabels>(
+      () => ({
+        enableWrap: t(MARKDOWN_EDITOR_COPY.codeEnableWrap),
+        disableWrap: t(MARKDOWN_EDITOR_COPY.codeDisableWrap),
+        copy: t(MARKDOWN_EDITOR_COPY.codeCopy),
+        copied: t(MARKDOWN_EDITOR_COPY.codeCopied),
+        editCode: t(MARKDOWN_EDITOR_COPY.codeEditButton),
+        collapseCode: t(MARKDOWN_EDITOR_COPY.codePreviewButton),
+        selectLanguage: t(MARKDOWN_EDITOR_COPY.codeSelectLanguage),
+      }),
+      [t],
+    )
+
+    const setCodeBlockLanguageImpl = useCallback((pos: number | undefined, language: string): void => {
+      editorRef.current?.setCodeBlockLanguage(pos, language)
+    }, [])
+
+    useImperativeHandle(
+      ref,
+      (): MarkdownEditorHandle => ({
+        focus: focusEditor,
+        getCursorContext: getCurrentCursorContext,
+        replaceBeforeCursor: replaceBeforeCursorImpl,
+        insertText: insertTextImpl,
+        setCodeBlockLanguage: setCodeBlockLanguageImpl,
+        getActiveState: () =>
+          effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null
+            ? editorRef.current.getActiveState()
+            : INITIAL_ACTIVE_STATE,
+        getMode: () => effectiveModeRef.current,
+        setMode,
+        getMarkdown: () =>
+          effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null
+            ? editorRef.current.getMarkdown()
+            : valueRef.current,
+      }),
+      [
+        focusEditor,
+        getCurrentCursorContext,
+        replaceBeforeCursorImpl,
+        insertTextImpl,
+        setCodeBlockLanguageImpl,
+        setMode,
+      ],
+    )
+
+    const syncQuickPickForContext = useCallback((ctx: MarkdownEditorCursorContext): void => {
+      if (!enableSlotInserterRef.current || !canEditRef.current) {
+        if (quickPickOpenRef.current) setQuickPickOpen(false)
+        return
+      }
+      if (hasTrailingDoubleBraceTrigger(ctx.textBeforeCursor)) {
+        if (dismissedPrefixRef.current !== ctx.textBeforeCursor) {
+          setQuickPickOpen(true)
+        }
+      } else {
+        if (dismissedPrefixRef.current !== null) {
+          setQuickPickDismissedPrefix(null)
+        }
+        if (quickPickOpenRef.current) {
+          setQuickPickOpen(false)
+        }
+      }
+    }, [])
+
+    const quickPickTotalItems = TEMPLATE_SLOT_PRESETS.length + 1
+
+    const handlePickQuickPreset = useCallback(
+      (token: string): void => {
+        setQuickPickOpen(false)
+        setQuickPickDismissedPrefix(null)
+        replaceBeforeCursorImpl(2, token)
+      },
+      [replaceBeforeCursorImpl],
+    )
+
+    const handleOpenCustomFromQuickPick = useCallback((): void => {
+      setQuickPickOpen(false)
+      setQuickPickDismissedPrefix(null)
+      replaceBeforeCursorImpl(2, '')
+      setBuilderOpen(true)
+    }, [replaceBeforeCursorImpl])
+
+    const quickPickNav = useListKeyboardNav({
+      count: quickPickTotalItems,
+      initialIndex: 0,
+      loop: true,
+      enabled: quickPickOpen && enableTemplateSlotInserter,
+      onSelect: (index) => {
+        if (index >= 0 && index < TEMPLATE_SLOT_PRESETS.length) {
+          handlePickQuickPreset(buildPresetQuickToken(TEMPLATE_SLOT_PRESETS[index]!))
+        } else if (index === TEMPLATE_SLOT_PRESETS.length) {
+          handleOpenCustomFromQuickPick()
+        }
+      },
+    })
+    const quickPickNavRef = useRef(quickPickNav)
+    quickPickNavRef.current = quickPickNav
+
+    const interceptQuickPickKey = useCallback((event: KeyboardEvent, ctx: MarkdownEditorCursorContext): boolean => {
+      if (!quickPickOpenRef.current || !enableSlotInserterRef.current) return false
+      if (event.isComposing || event.keyCode === 229) return false
+
+      if (
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key === 'Enter'
+      ) {
+        quickPickNavRef.current.onKeyDown(event)
+        return true
+      }
+
+      if (event.key === 'Tab' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const idx = quickPickNavRef.current.activeIndex
+        if (idx >= 0 && idx < TEMPLATE_SLOT_PRESETS.length) {
+          event.preventDefault()
+          handlePickQuickPreset(buildPresetQuickToken(TEMPLATE_SLOT_PRESETS[idx]!))
+          return true
+        }
+        if (idx === TEMPLATE_SLOT_PRESETS.length) {
+          event.preventDefault()
+          handleOpenCustomFromQuickPick()
+          return true
+        }
+      }
+
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setQuickPickOpen(false)
+        setQuickPickDismissedPrefix(ctx.textBeforeCursor)
+        return true
+      }
+
+      return false
+    }, [handlePickQuickPreset, handleOpenCustomFromQuickPick])
+
+    const interceptQuickPickKeyRef = useRef(interceptQuickPickKey)
+    interceptQuickPickKeyRef.current = interceptQuickPickKey
+    const syncQuickPickRef = useRef(syncQuickPickForContext)
+    syncQuickPickRef.current = syncQuickPickForContext
+
+    // Close quick-pick if template slot inserter is turned off or editor becomes read-only/disabled.
+    useEffect(() => {
+      if (!enableTemplateSlotInserter || !canEdit) {
+        setQuickPickOpen(false)
+        setBuilderOpen(false)
+      }
+    }, [enableTemplateSlotInserter, canEdit])
+
+    // Support clicking an enclosing `<Field>` `<label htmlFor={resolvedControlId}>` in WYSIWYG mode.
+    useEffect(() => {
+      if (effectiveMode !== 'wysiwyg' || ! resolvedControlId || typeof document === 'undefined') return
+      const onDocClick = (event: MouseEvent): void => {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const label = target.closest('label')
+        if (label instanceof HTMLLabelElement && label.htmlFor === resolvedControlId) {
+          editorRef.current?.focus()
+        }
+      }
+      document.addEventListener('click', onDocClick)
+      return () => document.removeEventListener('click', onDocClick)
+    }, [effectiveMode, resolvedControlId])
+
+    // Sync live runtime attributes without remounting Milkdown.
+    useEffect(() => {
+      editorRef.current?.setEditable(canEdit)
+    }, [canEdit])
+
+    useEffect(() => {
+      editorRef.current?.setPlaceholder(placeholder)
+    }, [placeholder])
+
+    useEffect(() => {
+      editorRef.current?.setHighlightTemplateSlots(highlightTemplateSlots)
+    }, [highlightTemplateSlots])
+
+    useEffect(() => {
+      editorRef.current?.setCodeBlockLabels(codeBlockLabels)
+    }, [codeBlockLabels])
+
+    useEffect(() => {
+      editorRef.current?.refreshCodeBlockPreviews()
+    }, [editorHost.hasCodeBlockPreview])
+
+    useEffect(() => {
+      if (effectiveMode !== 'wysiwyg' || !canEdit) {
+        setCodeLangPicker(null)
+      }
+    }, [effectiveMode, canEdit])
+
+    useEffect(() => {
+      editorRef.current?.setControlAttributes({
+        controlId: resolvedControlId,
+        ariaLabel: resolvedAriaLabel,
+        ariaDescribedBy: resolvedDescribedBy,
+        ariaInvalid: resolvedInvalid,
+        ariaRequired: resolvedRequired,
+      })
+    }, [resolvedControlId, resolvedAriaLabel, resolvedDescribedBy, resolvedInvalid, resolvedRequired])
+
+    // Controlled `value` synchronization into live ProseMirror doc (e.g. Composer send -> "", starter prefill, recall).
+    useEffect(() => {
+      if (effectiveMode !== 'wysiwyg') {
+        lastEmittedValueRef.current = null
+        return
+      }
+      if (value === lastEmittedValueRef.current) return
+      const inst = editorRef.current
+      if (inst === null) return
+      if (value !== inst.getMarkdown()) {
+        inst.setMarkdown(value)
+      }
+    }, [effectiveMode, value])
+
+    const runtimeSchemaKey = `${promptSafe ? 'prompt' : 'std'}:${effectiveHardBreakStyle}`
+
+    // Lazy-load and mount Headless Milkdown whenever WYSIWYG mode is active.
+    useEffect(() => {
+      if (effectiveMode !== 'wysiwyg') {
+        destroyLiveEditor()
+        setEditorLoading(false)
+        setActiveState(INITIAL_ACTIVE_STATE)
+        return
+      }
+
+      const container = hostRef.current
+      if (container === null) return
+
+      const activeLoader = loader ?? defaultMarkdownEditorLoader
+
+      // Returning from React `<Activity mode="hidden">` with an intact live Milkdown instance:
+      // preserve ProseMirror EditorView + Undo/Redo history without recreating.
+      if (
+        editorRef.current !== null &&
+        mountedHostRef.current === container &&
+        mountedConfigKeyRef.current === runtimeSchemaKey &&
+        mountedLoaderRef.current === activeLoader
+      ) {
+        editorRef.current.setEditable(canEditRef.current)
+        if (valueRef.current !== editorRef.current.getMarkdown()) {
+          editorRef.current.setMarkdown(valueRef.current)
+        }
+        setActiveState(editorRef.current.getActiveState())
+        setEditorLoading(false)
+        registerEditorCleanupRef.current?.(destroyLiveEditor)
+        return () => {
+          if (registerEditorCleanupRef.current === undefined) {
+            destroyLiveEditor()
+          }
+        }
+      }
+
+      destroyLiveEditor()
+
+      const abortController = new AbortController()
+      let localInstance: MarkdownWysiwygEditorInstance | null = null
+      const initialMarkdown = valueRef.current
+      setEditorLoading(true)
+
+      void (async () => {
+        try {
+          const runtime = await activeLoader.load()
+          if (abortController.signal.aborted) return
+
+          const instance = await runtime.createMarkdownWysiwygEditor({
+            container,
+            initialMarkdown,
+            editable: canEditRef.current,
+            placeholder,
+            promptSafe,
+            hardBreakStyle: effectiveHardBreakStyle,
+            highlightTemplateSlots,
+            controlId: resolvedControlId,
+            ariaLabel: resolvedAriaLabel,
+            ariaDescribedBy: resolvedDescribedBy,
+            ariaInvalid: resolvedInvalid,
+            ariaRequired: resolvedRequired,
+            codeBlockLabels,
+            hasCodeBlockPreview: (lang) => editorHostRef.current.hasCodeBlockPreview(lang),
+            onCodeBlockPreviewSlotsChange: (slots) => {
+              if (!abortController.signal.aborted) {
+                setCodePreviewSlots(slots)
+              }
+            },
+            signal: abortController.signal,
+            onRequestCodeLanguagePicker: (req) => {
+              if (!abortController.signal.aborted && canEditRef.current) {
+                setCodeLangPicker(req)
+              }
+            },
+            onUserMarkdownChange: (nextMarkdown) => {
+              if (abortController.signal.aborted) return
+              lastEmittedValueRef.current = nextMarkdown
+              valueRef.current = nextMarkdown
+              onChangeRef.current(nextMarkdown)
+              if (editorRef.current !== null) {
+                syncQuickPickRef.current(editorRef.current.getCursorContext())
+              }
+            },
+            onSelectionChange: (nextState) => {
+              if (!abortController.signal.aborted) {
+                setActiveState(nextState)
+              }
+            },
+            onCursorContextChange: (ctx) => {
+              if (abortController.signal.aborted) return
+              syncQuickPickRef.current(ctx)
+              onCursorContextChangeRef.current?.(ctx)
+            },
+            onKeyDown: (event, cursorCtx) => {
+              if (interceptQuickPickKeyRef.current(event, cursorCtx)) {
+                return true
+              }
+              if (onEditorKeyDownRef.current !== undefined) {
+                return onEditorKeyDownRef.current(event, {
+                  ...cursorCtx,
+                  mode: 'wysiwyg',
+                })
+              }
+              return false
+            },
+            onSave: () => {
+              onSaveRef.current?.()
+            },
+            onLinkClick: (href, nativeEvent) => {
+              onLinkClickRef.current?.(href, nativeEvent)
+            },
+            ...(resolveImageSrcRef.current !== undefined
+              ? {
+                  resolveImageSrc: (src: string, sig: AbortSignal) =>
+                    resolveImageSrcRef.current !== undefined
+                      ? resolveImageSrcRef.current(src, sig)
+                      : Promise.resolve(null),
+                }
+              : {}),
+          })
+
+          if (abortController.signal.aborted) {
+            instance.destroy()
+            return
+          }
+
+          // Catch up if controlled `value` changed while the async chunk was loading.
+          if (valueRef.current !== initialMarkdown) {
+            instance.setMarkdown(valueRef.current)
+          }
+
+          localInstance = instance
+          editorRef.current = instance
+          mountedHostRef.current = container
+          mountedConfigKeyRef.current = runtimeSchemaKey
+          mountedLoaderRef.current = activeLoader
+          registerEditorCleanupRef.current?.(destroyLiveEditor)
+          setActiveState(instance.getActiveState())
+          setEditorLoading(false)
+
+          if (pendingFocusRef.current !== null) {
+            const pending = pendingFocusRef.current
+            pendingFocusRef.current = null
+            instance.focus(pending.pos)
+          }
+        } catch (err: unknown) {
+          if (abortController.signal.aborted) return
+          const message = err instanceof Error ? err.message : String(err)
+          setEditorLoading(false)
+          setFallbackError(message)
+          if (controlledMode === undefined) {
+            setUncontrolledMode('source')
+          }
+          onModeChangeRef.current?.('source')
+        }
+      })()
+
+      return () => {
+        if (localInstance === null) {
+          abortController.abort()
+          return
+        }
+        if (registerEditorCleanupRef.current === undefined) {
+          abortController.abort()
+          if (editorRef.current === localInstance) {
+            editorRef.current = null
+            mountedHostRef.current = null
+            mountedConfigKeyRef.current = ''
+            mountedLoaderRef.current = null
+          }
+          localInstance.destroy()
+          localInstance = null
+        }
+      }
+      // Runtime prop updates (`placeholder`, `highlightTemplateSlots`, `canEdit`, ARIA attrs, `value`)
+      // are synced imperatively in dedicated effects so Milkdown never remounts on prop updates.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [effectiveMode, runtimeSchemaKey, loader, destroyLiveEditor])
+
+    const handleModeSegmentedChange = useCallback(
+      (next: string): void => {
+        if (next !== 'wysiwyg' && next !== 'source') return
+        if (next === effectiveMode) return
+        setLinkOpen(false)
+        setQuickPickOpen(false)
+        if (next === 'wysiwyg') {
+          if (forceSourceFallback) return
+          setFallbackError(null)
+        }
+        setMode(next)
+      },
+      [effectiveMode, forceSourceFallback, setMode],
+    )
+
+    const recordSourceSelection = useCallback((ta: HTMLTextAreaElement): MarkdownEditorCursorContext => {
+      const start = ta.selectionStart ?? ta.value.length
+      const end = ta.selectionEnd ?? start
+      sourceSelectionRef.current = { start, end }
+      return computeSourceCursorContext(ta.value, start, end)
+    }, [])
+
+    const handleSourceChange = useCallback(
+      (event: ChangeEvent<HTMLTextAreaElement>): void => {
+        const nextValue = event.target.value
+        const ctx = recordSourceSelection(event.target)
+        lastEmittedValueRef.current = nextValue
+        valueRef.current = nextValue
+        onChangeRef.current(nextValue)
+        syncQuickPickRef.current(ctx)
+        onCursorContextChangeRef.current?.(ctx)
+      },
+      [recordSourceSelection],
+    )
+
+    const handleSourceSelectOrMove = useCallback(
+      (ta: HTMLTextAreaElement): void => {
+        const ctx = recordSourceSelection(ta)
+        syncQuickPickRef.current(ctx)
+        onCursorContextChangeRef.current?.(ctx)
+      },
+      [recordSourceSelection],
+    )
+
+    const handleSourceKeyDown = useCallback(
+      (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+        const native = event.nativeEvent
+        if (native.isComposing || event.keyCode === 229) return
+        const ctx = recordSourceSelection(event.currentTarget)
+
+        if (interceptQuickPickKeyRef.current(native, ctx)) {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+
+        if (onEditorKeyDownRef.current !== undefined) {
+          const handled = onEditorKeyDownRef.current(native, { ...ctx, mode: 'source' })
+          if (handled === true || native.defaultPrevented || event.defaultPrevented) {
+            event.preventDefault()
+            event.stopPropagation()
+            return
+          }
+        }
+
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') {
+          if (onSaveRef.current !== undefined) {
+            event.preventDefault()
+            event.stopPropagation()
+            onSaveRef.current()
+          }
+        }
+      },
+      [recordSourceSelection],
+    )
+
+    const handleRootKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      if (event.defaultPrevented) return
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') {
+        if (onSaveRef.current !== undefined) {
+          event.preventDefault()
+          onSaveRef.current()
+        }
+      }
+    }, [])
+
+    const handleLinkOpenChange = useCallback((open: boolean): void => {
+      setLinkOpen(open)
+      if (open) {
+        setLinkDraft(editorRef.current?.getActiveState().linkHref ?? '')
+      }
+    }, [])
+
+    const applyLink = useCallback((): void => {
+      editorRef.current?.setLink(linkDraft)
+      setLinkOpen(false)
+    }, [linkDraft])
+
+    const removeLink = useCallback((): void => {
+      editorRef.current?.setLink('')
+      setLinkDraft('')
+      setLinkOpen(false)
+    }, [])
+
+    const handleLinkKeyDown = useCallback(
+      (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          applyLink()
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          setLinkOpen(false)
+          editorRef.current?.focus()
+        }
+      },
+      [applyLink],
+    )
+
+    const preventFocusLoss = useCallback((event: ReactMouseEvent<HTMLButtonElement>): void => {
+      event.preventDefault()
+    }, [])
+
+    const dispatchFilesUpload = useCallback(async (files: File[]): Promise<void> => {
+      const uploader = onUploadFilesRef.current
+      if (uploader === undefined || !canEditRef.current || files.length === 0) return
+      setInternalUploadingCount((c) => c + 1)
+      try {
+        await uploader(files)
+      } finally {
+        setInternalUploadingCount((c) => Math.max(0, c - 1))
+      }
+    }, [])
+
+    const handleFileInputChange = useCallback(
+      (event: ChangeEvent<HTMLInputElement>): void => {
+        const files = Array.from(event.target.files ?? [])
+        event.target.value = ''
+        if (files.length > 0) {
+          void dispatchFilesUpload(files)
+        }
+      },
+      [dispatchFilesUpload],
+    )
+
+    const handleTriggerFileUpload = useCallback((): void => {
+      if (!canEditRef.current || onUploadFilesRef.current === undefined) return
+      fileInputRef.current?.click()
+    }, [])
+
+    const handlePaste = useCallback(
+      (event: ClipboardEvent<HTMLElement>): void => {
+        if (!canEditRef.current || onUploadFilesRef.current === undefined) return
+        const dt = event.clipboardData
+        if (!dt) return
+        const imageFiles: File[] = []
+        for (const f of Array.from(dt.files ?? [])) {
+          if (f.type.startsWith('image/')) {
+            imageFiles.push(f)
+          }
+        }
+        if (imageFiles.length === 0 && dt.items) {
+          for (const item of Array.from(dt.items)) {
+            if (item.kind === 'file' && item.type.startsWith('image/')) {
+              const file = item.getAsFile()
+              if (file !== null) imageFiles.push(file)
+            }
+          }
+        }
+        if (imageFiles.length === 0) return
+        event.preventDefault()
+        event.stopPropagation()
+        void dispatchFilesUpload(imageFiles)
+      },
+      [dispatchFilesUpload],
+    )
+
+    const hasDraggedFiles = (dt: DataTransfer | null): boolean => {
+      if (!dt) return false
+      if (dt.files && dt.files.length > 0) return true
+      if (dt.types && Array.from(dt.types).includes('Files')) return true
+      return false
+    }
+
+    const handleDragEnter = useCallback((event: DragEvent<HTMLDivElement>): void => {
+      if (!canEditRef.current || onUploadFilesRef.current === undefined) return
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      event.preventDefault()
+      dragDepthRef.current += 1
+      setIsDragOver(true)
+    }, [])
+
+    const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>): void => {
+      if (!canEditRef.current || onUploadFilesRef.current === undefined) return
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      event.preventDefault()
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'copy'
+      }
+      setIsDragOver(true)
+    }, [])
+
+    const handleDragLeave = useCallback((event: DragEvent<HTMLDivElement>): void => {
+      if (onUploadFilesRef.current === undefined) return
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+      if (dragDepthRef.current === 0) {
+        setIsDragOver(false)
+      }
+    }, [])
+
+    const handleDrop = useCallback(
+      (event: DragEvent<HTMLDivElement>): void => {
+        dragDepthRef.current = 0
+        setIsDragOver(false)
+        if (!canEditRef.current || onUploadFilesRef.current === undefined) return
+        const files = Array.from(event.dataTransfer?.files ?? [])
+        if (files.length === 0) return
+        event.preventDefault()
+        event.stopPropagation()
+        void dispatchFilesUpload(files)
+      },
+      [dispatchFilesUpload],
+    )
+
+    const isUploading = externalUploading || internalUploadingCount > 0
+    const toolbarDisabled = !canEdit || (effectiveMode === 'wysiwyg' && editorLoading)
+
+    const modeItems = useMemo(
+      () => [
+        { value: 'wysiwyg', label: t(MARKDOWN_EDITOR_COPY.modeWysiwyg) },
+        { value: 'source', label: t(MARKDOWN_EDITOR_COPY.modeSource) },
+      ],
+      [t],
+    )
+
+    const rootStyle = useMemo<CSSProperties | undefined>(() => {
+      const vars: Record<string, string | number> = {}
+      if (minRows !== undefined && Number.isFinite(minRows) && minRows > 0) {
+        vars['--helmx-md-min-rows'] = Math.trunc(minRows)
+      }
+      if (maxHeight !== undefined) {
+        vars['--helmx-md-max-height'] = typeof maxHeight === 'number' ? `${maxHeight}px` : maxHeight
+      }
+      return Object.keys(vars).length > 0 ? (vars as CSSProperties) : undefined
+    }, [minRows, maxHeight])
+
+    const rootClassName = joinClass(
+      'helmx-md-root',
+      variant === 'document'
+        ? 'helmx-md-root--document'
+        : variant === 'composer'
+          ? 'helmx-md-root--composer'
+          : 'helmx-md-root--field',
+      isDragOver ? 'is-drag-over' : undefined,
+      resolvedInvalid ? 'is-invalid' : undefined,
+      disabled ? 'is-disabled' : undefined,
+      readOnly ? 'is-readonly' : undefined,
+      className,
+    )
+
+    return (
+      <div
+        ref={setPortalContainer}
+        className={rootClassName}
+        style={rootStyle}
+        data-variant={variant}
+        data-mode={effectiveMode}
+        onKeyDown={handleRootKeyDown}
+        onPaste={handlePaste}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {onUploadFiles !== undefined ? (
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="helmx-md-file-input"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={handleFileInputChange}
+          />
+        ) : null}
+
+        {showToolbar ? (
+          <div className="helmx-md-toolbar" role="toolbar" aria-label={t(MARKDOWN_EDITOR_COPY.toolbarLabel)}>
+            <div className="helmx-md-toolbar-controls">
+              {effectiveMode === 'wysiwyg' ? (
+                <>
+                  <div className="helmx-md-toolbar-group">
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.heading1)}
+                      active={activeState.headingLevel === 1}
+                      disabled={toolbarDisabled}
+                      icon={<span className="helmx-md-glyph">H1</span>}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleHeading(1)}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.heading2)}
+                      active={activeState.headingLevel === 2}
+                      disabled={toolbarDisabled}
+                      icon={<span className="helmx-md-glyph">H2</span>}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleHeading(2)}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.heading3)}
+                      active={activeState.headingLevel === 3}
+                      disabled={toolbarDisabled}
+                      icon={<span className="helmx-md-glyph">H3</span>}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleHeading(3)}
+                    />
+                  </div>
+
+                  <span className="helmx-md-toolbar-sep" aria-hidden="true" />
+
+                  <div className="helmx-md-toolbar-group">
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.bold)}
+                      active={activeState.bold}
+                      disabled={toolbarDisabled}
+                      icon={<span className="helmx-md-glyph helmx-md-glyph--bold">B</span>}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleBold()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.italic)}
+                      active={activeState.italic}
+                      disabled={toolbarDisabled}
+                      icon={<span className="helmx-md-glyph helmx-md-glyph--italic">I</span>}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleItalic()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.strike)}
+                      active={activeState.strike}
+                      disabled={toolbarDisabled}
+                      icon={<span className="helmx-md-glyph helmx-md-glyph--strike">S</span>}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleStrike()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.inlineCode)}
+                      active={activeState.inlineCode}
+                      disabled={toolbarDisabled}
+                      icon="code"
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleInlineCode()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.codeBlock)}
+                      active={activeState.codeBlock}
+                      disabled={toolbarDisabled}
+                      icon="file-code"
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.insertCodeBlock()}
+                    />
+                  </div>
+
+                  <span className="helmx-md-toolbar-sep" aria-hidden="true" />
+
+                  <div className="helmx-md-toolbar-group">
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.bulletList)}
+                      active={activeState.bulletList}
+                      disabled={toolbarDisabled}
+                      icon={<BulletListGlyph />}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleBulletList()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.orderedList)}
+                      active={activeState.orderedList}
+                      disabled={toolbarDisabled}
+                      icon={<OrderedListGlyph />}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleOrderedList()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.taskList)}
+                      active={activeState.taskList}
+                      disabled={toolbarDisabled}
+                      icon="check-square"
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleTaskList()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.blockquote)}
+                      active={activeState.blockquote}
+                      disabled={toolbarDisabled}
+                      icon={<BlockquoteGlyph />}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.toggleBlockquote()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.horizontalRule)}
+                      disabled={toolbarDisabled}
+                      icon="minus"
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.insertHr()}
+                    />
+                    <Popover open={linkOpen} onOpenChange={handleLinkOpenChange}>
+                      <PopoverTrigger asChild>
+                        <IconButton
+                          variant="ghost"
+                          size="xs"
+                          label={t(MARKDOWN_EDITOR_COPY.link)}
+                          active={activeState.linkHref !== null}
+                          disabled={toolbarDisabled}
+                          icon={<LinkGlyph />}
+                        />
+                      </PopoverTrigger>
+                      <PopoverPortal container={portalContainer}>
+                        <PopoverContent
+                          portalled={false}
+                          align="start"
+                          sideOffset={6}
+                          className="helmx-md-link-popover"
+                        >
+                          <label className="helmx-md-link-label" htmlFor={linkInputId}>
+                            {t(MARKDOWN_EDITOR_COPY.linkUrlLabel)}
+                          </label>
+                          <Input
+                            id={linkInputId}
+                            size="sm"
+                            mono
+                            value={linkDraft}
+                            placeholder={t(MARKDOWN_EDITOR_COPY.linkUrlPlaceholder)}
+                            onChange={(e) => setLinkDraft(e.target.value)}
+                            onKeyDown={handleLinkKeyDown}
+                          />
+                          <div className="helmx-md-link-actions">
+                            {activeState.linkHref !== null ? (
+                              <Button variant="ghost" size="xs" onClick={removeLink}>
+                                {t(MARKDOWN_EDITOR_COPY.linkRemove)}
+                              </Button>
+                            ) : null}
+                            <Button variant="primary" size="xs" onClick={applyLink}>
+                              {t(MARKDOWN_EDITOR_COPY.linkApply)}
+                            </Button>
+                          </div>
+                        </PopoverContent>
+                      </PopoverPortal>
+                    </Popover>
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.table)}
+                      disabled={toolbarDisabled}
+                      icon={<TableGlyph />}
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.insertTable()}
+                    />
+                    {onUploadFiles !== undefined ? (
+                      <IconButton
+                        variant="ghost"
+                        size="xs"
+                        label={t(MARKDOWN_EDITOR_COPY.attachFile)}
+                        disabled={toolbarDisabled || isUploading}
+                        pending={isUploading}
+                        icon="paperclip"
+                        onMouseDown={preventFocusLoss}
+                        onClick={handleTriggerFileUpload}
+                      />
+                    ) : null}
+                  </div>
+
+                  {enableTemplateSlotInserter ? (
+                    <>
+                      <span className="helmx-md-toolbar-sep" aria-hidden="true" />
+                      <div className="helmx-md-toolbar-group">
+                        <TemplateSlotBuilderPopover
+                          open={builderOpen}
+                          onOpenChange={setBuilderOpen}
+                          disabled={toolbarDisabled}
+                          showTriggerButton
+                          portalContainer={portalContainer}
+                          onInsertToken={insertTextImpl}
+                          onCancelFocusEditor={() => focusEditor()}
+                        />
+                      </div>
+                    </>
+                  ) : null}
+
+                  <span className="helmx-md-toolbar-sep" aria-hidden="true" />
+
+                  <div className="helmx-md-toolbar-group">
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.undo)}
+                      disabled={toolbarDisabled}
+                      icon="rotate-ccw"
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.undo()}
+                    />
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.redo)}
+                      disabled={toolbarDisabled}
+                      icon="rotate-cw"
+                      onMouseDown={preventFocusLoss}
+                      onClick={() => editorRef.current?.redo()}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="helmx-md-toolbar-group">
+                  <span className="helmx-md-source-badge">{t(MARKDOWN_EDITOR_COPY.sourceBadge)}</span>
+                  {onUploadFiles !== undefined ? (
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(MARKDOWN_EDITOR_COPY.attachFile)}
+                      disabled={!canEdit || isUploading}
+                      pending={isUploading}
+                      icon="paperclip"
+                      onClick={handleTriggerFileUpload}
+                    />
+                  ) : null}
+                  {enableTemplateSlotInserter ? (
+                    <TemplateSlotBuilderPopover
+                      open={builderOpen}
+                      onOpenChange={setBuilderOpen}
+                      disabled={!canEdit}
+                      showTriggerButton
+                      portalContainer={portalContainer}
+                      onInsertToken={insertTextImpl}
+                      onCancelFocusEditor={() => focusEditor()}
+                    />
+                  ) : null}
+                </div>
+              )}
+            </div>
+
+            <div className="helmx-md-toolbar-mode">
+              <SegmentedControl
+                size="sm"
+                aria-label={t(MARKDOWN_EDITOR_COPY.modeSwitchLabel)}
+                value={effectiveMode}
+                items={modeItems}
+                disabled={disabled || forceSourceFallback}
+                onValueChange={handleModeSegmentedChange}
+              />
+            </div>
+          </div>
+        ) : enableTemplateSlotInserter ? (
+          <TemplateSlotBuilderPopover
+            open={builderOpen}
+            onOpenChange={setBuilderOpen}
+            disabled={!canEdit}
+            showTriggerButton={false}
+            portalContainer={portalContainer}
+            onInsertToken={insertTextImpl}
+            onCancelFocusEditor={() => focusEditor()}
+          />
+        ) : null}
+
+        {warningSlot !== undefined && warningSlot !== null ? (
+          <div className="helmx-md-warnings">{warningSlot}</div>
+        ) : null}
+
+        {fallbackError !== null ? (
+          <div className="helmx-md-warnings">
+            <Callout tone="warn" title={t(MARKDOWN_EDITOR_COPY.fallbackTitle)}>
+              <div>{t(MARKDOWN_EDITOR_COPY.fallbackBody)}</div>
+              <div className="mono break-word">{fallbackError}</div>
+            </Callout>
+          </div>
+        ) : null}
+
+        {headerSlot !== undefined && headerSlot !== null ? (
+          <div className="helmx-md-header-slot">{headerSlot}</div>
+        ) : null}
+
+        <div className="helmx-md-surface-anchor">
+          {effectiveMode === 'wysiwyg' ? (
+            <div
+              className="helmx-md-surface"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  editorRef.current?.focus('end')
+                }
+              }}
+            >
+              {editorLoading ? (
+                <div className="helmx-md-loading">
+                  <LoadingState label={t(MARKDOWN_EDITOR_COPY.loadingEditor)} />
+                </div>
+              ) : null}
+              <div
+                ref={hostRef}
+                className={editorLoading ? 'helmx-md-host helmx-md-host--hidden' : 'helmx-md-host'}
+              />
+            </div>
+          ) : (
+            <Textarea
+              ref={sourceTextareaRef}
+              mono
+              id={resolvedControlId}
+              required={resolvedRequired ? true : undefined}
+              invalid={resolvedInvalid}
+              aria-label={ariaLabelProp ?? (resolvedControlId === undefined ? t(MARKDOWN_EDITOR_COPY.sourceTextareaLabel) : undefined)}
+              aria-describedby={resolvedDescribedBy}
+              placeholder={placeholder}
+              disabled={disabled}
+              readOnly={readOnly}
+              rows={minRows}
+              className="helmx-md-source-textarea"
+              value={value}
+              onChange={handleSourceChange}
+              onKeyDown={handleSourceKeyDown}
+              onKeyUp={(e) => handleSourceSelectOrMove(e.currentTarget)}
+              onClick={(e) => handleSourceSelectOrMove(e.currentTarget)}
+              onSelect={(e) => handleSourceSelectOrMove(e.currentTarget)}
+            />
+          )}
+
+          {enableTemplateSlotInserter ? (
+            <TemplateSlotQuickPick
+              open={quickPickOpen}
+              activeIndex={quickPickNav.activeIndex}
+              onActiveIndexChange={quickPickNav.setActiveIndex}
+              getItemRef={quickPickNav.getItemRef}
+              onPickPresetToken={handlePickQuickPreset}
+              onOpenCustomBuilder={handleOpenCustomFromQuickPick}
+            />
+          ) : null}
+
+          <CodeLanguagePicker
+            open={codeLangPicker !== null}
+            anchorEl={codeLangPicker?.anchorEl ?? null}
+            currentLanguage={codeLangPicker?.language ?? ''}
+            portalContainer={portalContainer}
+            onSelectLanguage={(nextLang) => {
+              const targetPos = codeLangPicker?.pos
+              setCodeLangPicker(null)
+              editorRef.current?.setCodeBlockLanguage(targetPos, nextLang)
+            }}
+            onClose={() => {
+              setCodeLangPicker(null)
+              editorRef.current?.focus()
+            }}
+          />
+        </div>
+
+        {belowEditorSlot !== undefined && belowEditorSlot !== null ? (
+          <div className="helmx-md-below-slot">{belowEditorSlot}</div>
+        ) : null}
+
+        {footerSlot !== undefined && footerSlot !== null ? (
+          <div className="helmx-md-footer-slot">{footerSlot}</div>
+        ) : null}
+
+        {typeof window !== 'undefined'
+          ? codePreviewSlots.map((slot) =>
+              createPortal(
+                editorHost.renderCodeBlockPreview({ language: slot.language, code: slot.code }),
+                slot.container,
+                slot.id,
+              ),
+            )
+          : null}
+      </div>
+    )
+  },
+)
+MarkdownEditor.displayName = 'MarkdownEditor'

@@ -52,6 +52,9 @@ const UI_HOST_EXPORTS = [
   'ModalWindowProvider',
   'ModalDockStageSlot',
   'ModalMinimizedBar',
+  'MarkdownEditorHostContext',
+  'MarkdownEditorHostProvider',
+  'useMarkdownEditorHost',
 ] as const
 
 /** Semantic DOM marker classes intentionally unstyled in `@helmx/ui` CSS (visuals carried by sibling classes). */

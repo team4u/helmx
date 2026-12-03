@@ -157,6 +157,10 @@ export interface MarkdownCodeBlockProps {
   code: string
   /** Owning conversation context (undefined when rendered without a conversation). */
   conversationId?: number
+  /** Visual chrome density (`'standalone'` default; `'embedded'` omits outer wrapper/header inside `<MarkdownEditor />`). */
+  chrome?: 'standalone' | 'embedded'
+  /** When `true`, interactive blocks disable mutating actions/submissions during editor preview. */
+  readOnlyPreview?: boolean
 }
 
 // 4. tool.view (take over tool-call inline cards by toolName)
@@ -1118,6 +1122,9 @@ export const UI_SHARED_EXPORTS = [
   'Stack',
   'Input',
   'Textarea',
+  'MarkdownEditor',
+  'preloadMarkdownEditorRuntime',
+  'createMarkdownEditorLoader',
   'Field',
   'HelperText',
   'ErrorText',
