@@ -5,19 +5,19 @@
  * - Managed in-process tokens are issued/verified by the kernel's `ProcessTokenAuthority` (shared instance,
  *   never persisted); `verifyToken` recognizes them first so child-process auth works before setup;
  * - All digest comparisons use `timingSafeEqual`; password length >= 8.
- * Concurrent `config.json` updates are serialized via `ConfigService` to preserve keys owned by other modules.
+ * Concurrent `config.json` updates are serialized through the `@helmx/env-io` `JsonConfigFile` file lock
+ * to preserve keys owned by other modules.
  *
  * Concurrency mutex uses a two-level lock: `setup`/`login` acquire a `dataDir`-shared auth operation lock
  * first (serializing across AuthService instances so concurrent setups succeed only once), then acquire
- * the `config.json` file lock via `ConfigService.update`. Lock ordering is always `auth -> config`, never
+ * the `config.json` file lock via `JsonConfigFile.update`. Lock ordering is always `auth -> config`, never
  * reversed, preventing deadlocks that would happen if `setup`/`login` reused the `config.json` lock directly.
  */
 import { randomBytes, scrypt as scryptCallback } from 'node:crypto'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
-import { ConfigService, onConfigInvalidated } from './config.js'
-import { withFileLock } from '@helmx/env-io'
+import { JsonConfigFile, getJsonConfigGeneration, onJsonConfigInvalidated, withFileLock } from '@helmx/env-io'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import { safeEqualHex, sha256Hex } from '../shared/hex-crypto.js'
 
@@ -87,13 +87,13 @@ interface AuthCacheEntry {
 /**
  * In-process auth snapshot cache and in-flight read deduplication (keyed by canonical `config.json` path).
  * Shared across instances because HTTP middleware calls `verifyToken`/`status` at high frequency and runtime/tests
- * instantiate multiple `AuthService(dataDir)` objects; cleared uniformly via `onConfigInvalidated` on writes
- * or invalidations, with `generation` guarding against stale reads repopulating the cache concurrently.
+ * instantiate multiple `AuthService(dataDir)` objects; cleared uniformly via `onJsonConfigInvalidated` on
+ * writes or invalidations, with `generation` guarding against stale reads repopulating the cache concurrently.
  */
 const authStateCache = new Map<string, AuthCacheEntry>()
 const inflightAuthReads = new Map<string, Promise<AuthPersistedState | undefined>>()
 
-onConfigInvalidated((canonicalPath) => {
+onJsonConfigInvalidated((canonicalPath) => {
   authStateCache.delete(canonicalPath)
   inflightAuthReads.delete(canonicalPath)
 })
@@ -135,14 +135,14 @@ function parseAuthState(config: Record<string, unknown>): AuthPersistedState | u
 }
 
 export class AuthService {
-  private readonly config: ConfigService
+  private readonly config: JsonConfigFile
   /** Auth operation lock key: shared per `dataDir` (mutually exclusive across all instances for the same `dataDir`). */
   private readonly lockPath: string
   /** Kernel-managed process token authority (shared instance; consulted before persisted account tokens). */
   private readonly processTokens: ProcessTokenAuthority
 
   constructor(dataDir: string, processTokens: ProcessTokenAuthority) {
-    this.config = new ConfigService(dataDir)
+    this.config = new JsonConfigFile(join(dataDir, 'config.json'))
     this.lockPath = join(dataDir, 'auth')
     this.processTokens = processTokens
   }
@@ -155,7 +155,7 @@ export class AuthService {
   private async readStateCached(): Promise<AuthPersistedState | undefined> {
     const key = await this.config.getCanonicalPath()
     if (key === undefined) return this.readStateFromDisk()
-    const currentGen = this.config.getGenerationSync(key)
+    const currentGen = getJsonConfigGeneration(key)
     const cached = authStateCache.get(key)
     if (cached !== undefined && cached.generation === currentGen) {
       return cached.state
@@ -168,7 +168,7 @@ export class AuthService {
       const { config, generation, canonicalPath } = await this.config.getWithGeneration()
       const state = parseAuthState(config)
       // Populate cache only if generation did not advance during read (prevents stale reads overwriting concurrent writes).
-      if (canonicalPath !== undefined && this.config.getGenerationSync(canonicalPath) === generation) {
+      if (canonicalPath !== undefined && getJsonConfigGeneration(canonicalPath) === generation) {
         authStateCache.set(canonicalPath, { generation, state })
       }
       return state

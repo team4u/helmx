@@ -17,7 +17,7 @@ import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigService } from '../src/services/index.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js';
 import { HelmxError, type PluginDefinition, type PluginSummary } from '@helmx/protocol';
@@ -355,7 +355,7 @@ test('unpersisted plugins do not write defaults on register; in-memory host beha
 test('HelmxPluginConfigStore: pluginEnabled persists to config.json independently of plugins config/credentials across restarts', { timeout: 60_000 }, async () => {
   const credentialsDir = join(dataDir, 'cred');
   mkdirSync(credentialsDir, { recursive: true });
-  const config = new ConfigService(dataDir);
+  const config = new JsonConfigFile(join(dataDir, 'config.json'));
   const credentials = new CredentialService(credentialsDir);
   const store = new HelmxPluginConfigStore({ config, secrets: credentials });
   await store.load();
@@ -372,7 +372,7 @@ test('HelmxPluginConfigStore: pluginEnabled persists to config.json independentl
   assert.deepEqual(raw['plugins'], { 'builtin:herdr': { endpoint: 'unix:///x' } }, 'pluginEnabled and plugins config are separate');
 
   // New instance (simulated restart): getEnabled can read synchronously after load warmup
-  const store2 = new HelmxPluginConfigStore({ config: new ConfigService(dataDir), secrets: new CredentialService(credentialsDir) });
+  const store2 = new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) });
   await store2.load();
   assert.equal(store2.getEnabled('builtin:herdr'), false);
   assert.equal(store2.getEnabled('builtin:mentions'), true);
@@ -388,13 +388,13 @@ test('HelmxPluginConfigStore load: invalid structure or non-boolean pluginEnable
 
   write({ pluginEnabled: ['nope'] });
   await assert.rejects(
-    new HelmxPluginConfigStore({ config: new ConfigService(dataDir), secrets: new CredentialService(credentialsDir) }).load(),
+    new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) }).load(),
     (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt',
   );
 
   write({ pluginEnabled: { 'builtin:herdr': 'yes' } });
   await assert.rejects(
-    new HelmxPluginConfigStore({ config: new ConfigService(dataDir), secrets: new CredentialService(credentialsDir) }).load(),
+    new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) }).load(),
     (err: unknown) => err instanceof HelmxError && err.code === 'config_corrupt',
   );
 });
@@ -402,7 +402,7 @@ test('HelmxPluginConfigStore load: invalid structure or non-boolean pluginEnable
 test('HelmxPluginConfigStore setEnabled: non-boolean argument fails 400 validation_error without disk write', { timeout: 60_000 }, async () => {
   const credentialsDir = join(dataDir, 'cred');
   mkdirSync(credentialsDir, { recursive: true });
-  const store = new HelmxPluginConfigStore({ config: new ConfigService(dataDir), secrets: new CredentialService(credentialsDir) });
+  const store = new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) });
   await store.load();
   await assert.rejects(
     store.setEnabled('p:x', 'true' as unknown as boolean),

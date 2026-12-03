@@ -1,9 +1,9 @@
 /**
  * In-process file serialization keyed by canonical real path.
- * Why not per-instance queues: AuthService, the runtime, and plugins each instantiate separate
- * `ConfigService` / `CredentialService` objects, and per-instance queues wouldn't stop concurrent
+ * Why not per-instance queues: the auth service, the runtime, and plugins each hold separate
+ * `JsonConfigFile` / credential store objects, and per-instance queues wouldn't stop concurrent
  * reads of stale files across instances from overwriting each other. Keying a process-wide lock
- * by canonical real path ensures all instances for the same `dataDir` serialize reads/writes.
+ * by canonical real path ensures all instances for the same file serialize reads/writes.
  * See `withFileLock` for in-process mutex; see `withProcessFileLock` for cross-process mutex.
  * Non-reentrant: `fn` must never acquire the lock for the same path again (deadlock).
  */

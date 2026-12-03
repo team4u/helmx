@@ -10,7 +10,8 @@ import { KernelRuntime, ModelRegistry } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { createFileModelsStore } from '../src/runtime/models-store.js'
 import { CredentialService, ProviderService } from '@helmx/platform'
-import { ConfigService, SecretStash, ensureDataDir } from '../src/services/index.js'
+import { SecretStash, ensureDataDir } from '../src/services/index.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { HelmxError } from '@helmx/protocol'
 import { deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -319,7 +320,7 @@ test('during provider unregister rebuild window: new stream acquisitions reject 
   await ensureDataDir(dataDir)
   const providersSvc = new ProviderService(dataDir)
   const credentialsSvc = new CredentialService(dataDir)
-  const configSvc = new ConfigService(dataDir)
+  const configSvc = new JsonConfigFile(join(dataDir, 'config.json'))
   // Gate providersSvc.list: pause during the 2nd call (rebuild during unregister) to hold open the
   // window after busy-check passed and before catalog swap completes.
   let listCalls = 0

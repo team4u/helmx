@@ -422,7 +422,8 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   const { HelmxError } = await import('@helmx/protocol')
   const { ModelRegistry } = await import('../src/runtime/model-registry.js')
   const { createFileModelsStore } = await import('../src/runtime/models-store.js')
-  const { ConfigService, SecretStash } = await import('../src/services/index.js')
+  const { SecretStash } = await import('../src/services/index.js')
+  const { JsonConfigFile } = await import('@helmx/env-io')
 
   const dir = await makeTempDir('helmx-model-reg-fixes-')
   t.after(async () => { await cleanupDir(dir) }, { timeout: 60_000 })
@@ -433,7 +434,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   const registry = new ModelRegistry(
     {
       modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
-      defaultsStore: new ConfigService(dir),
+      defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
       setModels: () => {},
@@ -496,7 +497,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   const regCompaction = new ModelRegistry(
     {
       modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
-      defaultsStore: new ConfigService(dir),
+      defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
       setModels: () => {},
@@ -516,7 +517,7 @@ it('ModelRegistry constructor preserves defaults.thinkingLevel, names exact corr
   const regPerModel = new ModelRegistry(
     {
       modelSource: createPlatform({ dataDir: dir, publish: () => undefined, assertWritable: () => {} }).modelSource,
-      defaultsStore: new ConfigService(dir),
+      defaultsStore: new JsonConfigFile(join(dir, 'config.json')),
       stash: new SecretStash(),
       modelsStore: createFileModelsStore(dir),
       setModels: () => {},

@@ -15,7 +15,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { ConfigService, PluginHost, type PluginHostBackend } from '@helmx/kernel'
+import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
+import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
@@ -373,7 +374,7 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   const credentialsDir = join(dataDir, 'cred')
   mkdirSync(credentialsDir, { recursive: true })
   const store = new HelmxPluginConfigStore({
-    config: new ConfigService(dataDir),
+    config: new JsonConfigFile(join(dataDir, 'config.json')),
     secrets: new CredentialService(credentialsDir),
   })
   await store.load()

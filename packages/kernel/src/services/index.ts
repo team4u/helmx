@@ -1,15 +1,15 @@
 /**
- * @helmx/kernel service layer unified exports: durable storage helpers, config, secrets, skills,
- * skill kits, and conversation artifacts. Platform-owned catalogs (profiles, templates, model
- * gateways, credentials) live in `@helmx/platform` and reach the kernel through
+ * @helmx/kernel service layer unified exports: durable storage helpers, secrets, skills,
+ * skill kits, and conversation artifacts. The `config.json` file mechanism (lock, atomic write,
+ * write generations) lives in `@helmx/env-io` (`JsonConfigFile`) and reaches kernel consumers
+ * through the `ConfigStorePort` / `ModelDefaultsStore` ports. Platform-owned catalogs (profiles,
+ * templates, model gateways, credentials) live in `@helmx/platform` and reach the kernel through
  * `@helmx/protocol` platform ports.
  */
 export {
   resolveDataDir,
   ensureDataDir,
 } from './paths.js'
-
-export { ConfigService } from './config.js'
 
 export {
   SecretStash,

@@ -8,7 +8,7 @@
  * 2. Registration parses the persisted enabled state before acquiring any assets: when `getEnabled`
  *    throws (preserving the original error) or returns a non-boolean value (explicitly rejected),
  *    registry, hooks, managed assets, and plugin data directory have zero leftover state.
- * 3. `HelmxPluginConfigStore` read-modify-write runs entirely inside the `ConfigService.update`
+ * 3. `HelmxPluginConfigStore` read-modify-write runs entirely inside the `JsonConfigFile.update`
  *    file-lock callback: it mutates only its own nested key without clobbering keys updated
  *    concurrently by other modules (verified deterministically by interposing writes at `updateBy`
  *    entry — waiting outside the lock and performing no second read inside, avoiding deadlock);
@@ -21,7 +21,7 @@ import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigService } from '../src/services/index.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js';
 import { HelmxError, type PluginDefinition } from '@helmx/protocol';
@@ -334,7 +334,7 @@ test('getEnabled returns non-boolean value: rejected explicitly (no truthy coerc
 });
 
 // ---------------------------------------------------------------------------
-// 3. ConfigService callback form + HelmxPluginConfigStore in-lock read-modify-write
+// 3. HelmxPluginConfigStore in-lock read-modify-write (callback form semantics live in env-io tests)
 // ---------------------------------------------------------------------------
 
 /**
@@ -344,7 +344,7 @@ test('getEnabled returns non-boolean value: rejected explicitly (no truthy coerc
  * delegate to `updateBy`): an out-of-lock stale snapshot would overwrite intervening writes, whereas the
  * callback sees the latest in-lock state and updates only its owned keys.
  */
-class InterposingConfigService extends ConfigService {
+class InterposingConfigFile extends JsonConfigFile {
   interpose: (() => Promise<void>) | undefined;
   override updateBy(mutate: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Record<string, unknown>> {
     const fn = this.interpose;
@@ -356,25 +356,15 @@ class InterposingConfigService extends ConfigService {
   }
 }
 
-function makeRealStore(config: ConfigService, credentials: CredentialService): HelmxPluginConfigStore {
+function makeRealStore(config: JsonConfigFile, credentials: CredentialService): HelmxPluginConfigStore {
   return new HelmxPluginConfigStore({ config, secrets: credentials });
 }
-
-test('ConfigService callback form reads latest in-lock value while preserving object-patch semantics', { timeout: 60_000 }, async () => {
-  const a = new ConfigService(dataDir);
-  const b = new ConfigService(dataDir);
-  await Promise.all([a.update({ k1: 'v1' }), b.update({ k2: 'v2' })]);
-  const out = await a.update((current) => ({ ...current, k1Upper: String(current['k1']).toUpperCase() }));
-  assert.equal(out['k1Upper'], 'V1', 'callback observes latest k1 inside lock (even from non-empty initial file)');
-  const raw = JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>;
-  assert.deepEqual(raw, { k1: 'v1', k2: 'v2', k1Upper: 'V1' });
-});
 
 test('setEnabled during concurrent updates to auth/other keys never overwrites them with stale snapshots (deterministic injection)', { timeout: 60_000 }, async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
-  const cfg = new InterposingConfigService(dataDir);
-  const other = new ConfigService(dataDir);
+  const cfg = new InterposingConfigFile(join(dataDir, 'config.json'));
+  const other = new JsonConfigFile(join(dataDir, 'config.json'));
   await other.update({ auth: { passwordHash: 'h0' }, model: 'faux/1' });
 
   const store = makeRealStore(cfg, new CredentialService(credDir));
@@ -396,8 +386,8 @@ test('setEnabled during concurrent updates to auth/other keys never overwrites t
 test('two stores concurrently updating different pluginEnabled keys preserve both writes (deterministic injection)', { timeout: 60_000 }, async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
-  const cfgA = new InterposingConfigService(dataDir);
-  const cfgB = new ConfigService(dataDir);
+  const cfgA = new InterposingConfigFile(join(dataDir, 'config.json'));
+  const cfgB = new JsonConfigFile(join(dataDir, 'config.json'));
   const storeA = makeRealStore(cfgA, new CredentialService(credDir));
   const storeB = makeRealStore(cfgB, new CredentialService(credDir));
   await storeA.load();
@@ -418,8 +408,8 @@ test('two stores concurrently updating different pluginEnabled keys preserve bot
 test('plugin config write preserves intervening external updates and updates only this plugin nested key', { timeout: 60_000 }, async () => {
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
-  const cfg = new InterposingConfigService(dataDir);
-  const other = new ConfigService(dataDir);
+  const cfg = new InterposingConfigFile(join(dataDir, 'config.json'));
+  const other = new JsonConfigFile(join(dataDir, 'config.json'));
   await other.update({ plugins: { 'p:other': { keep: 1 } }, theme: 'dark' });
 
   const store = makeRealStore(cfg, new CredentialService(credDir));
@@ -441,7 +431,7 @@ test('writing when pluginEnabled is corrupt throws config_corrupt explicitly, ne
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
   const configPath = join(dataDir, 'config.json');
-  const store = makeRealStore(new ConfigService(dataDir), new CredentialService(credDir));
+  const store = makeRealStore(new JsonConfigFile(join(dataDir, 'config.json')), new CredentialService(credDir));
   await store.load();
 
   // After loading cleanly, corrupt pluginEnabled on disk with non-boolean mapping
@@ -462,7 +452,7 @@ test('writing when plugins field is corrupt throws config_corrupt explicitly wit
   const credDir = join(dataDir, 'cred');
   mkdirSync(credDir, { recursive: true });
   const configPath = join(dataDir, 'config.json');
-  const store = makeRealStore(new ConfigService(dataDir), new CredentialService(credDir));
+  const store = makeRealStore(new JsonConfigFile(join(dataDir, 'config.json')), new CredentialService(credDir));
   await store.load();
 
   writeFileSync(configPath, JSON.stringify({ plugins: 'corrupt' }), 'utf8');
@@ -477,7 +467,7 @@ test('writing when plugins field is corrupt throws config_corrupt explicitly wit
 test('concurrent host.setConfig writes share instance serialization without clobbering or materializing defaults', { timeout: 60_000 }, async () => {
   const credDir = join(dataDir, 'cred-concurrent');
   mkdirSync(credDir, { recursive: true });
-  const cfg = new InterposingConfigService(dataDir);
+  const cfg = new InterposingConfigFile(join(dataDir, 'config.json'));
   const store = makeRealStore(cfg, new CredentialService(credDir));
   await store.load();
 
@@ -532,7 +522,7 @@ test('concurrent host.setConfig writes share instance serialization without clob
   });
 
   // Secret-only patch via host.setConfig preserves external plain-field edits on disk without overwriting config.json.
-  const externalCfg = new ConfigService(dataDir);
+  const externalCfg = new JsonConfigFile(join(dataDir, 'config.json'));
   await externalCfg.updateBy((cur) => ({
     ...cur,
     plugins: {

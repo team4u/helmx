@@ -243,7 +243,6 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
   // Injection boundary: the kernel never constructs the fabric itself (the Hub injects `createEnvFabric` through
   // the required `KernelRuntimeOptions.execution` factory) and never touches the connection registry — it holds only
   // the narrow `ExecutionTargetPort` / `NodeControlPort` and consumes envfabric for mechanism types/helpers.
-  // Code only: comments and string literals (e.g. diagnostics naming the factory) never create a dependency.
   const kernelSources = sourceFiles(join(kernel.root, 'src'))
   for (const file of kernelSources) {
     const code = stripComments(readFileSync(file, 'utf8'))
@@ -293,6 +292,30 @@ test('HTTP transport lives only in @helmx/hub-http and the kernel exposes no Web
   // The composition root consumes the listener through the public entry only.
   const hub = packages.find(({ manifest }) => manifest.name === '@helmx/hub')!
   assert.ok('@helmx/hub-http' in (hub.manifest.dependencies ?? {}), '@helmx/hub must declare @helmx/hub-http as a production dependency (it starts the listener)')
+})
+
+test('config file mechanism lives only in @helmx/env-io and the kernel binds it to config.json behind narrow ports', { timeout: 60_000 }, () => {
+  const packages = workspacePackages()
+  const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
+  const envIo = packages.find(({ manifest }) => manifest.name === '@helmx/env-io')!
+  assert.ok(envIo, 'missing standalone package @helmx/env-io')
+  // The former `packages/kernel/src/services/config.ts` must not reappear: the locked JSON config file mechanism
+  // (in-process file lock, atomic write, write generations + invalidation listeners) has exactly one home.
+  assert.ok(!existsSync(join(kernel.root, 'src/services/config.ts')), 'kernel must not carry the config file mechanism')
+  assert.ok('@helmx/env-io' in (kernel.manifest.dependencies ?? {}), 'kernel must declare @helmx/env-io as a production dependency')
+  // Injection boundary: assembly binds `JsonConfigFile` to `<dataDir>/config.json` and hands kernel consumers only the
+  // `ConfigStorePort` / `ModelDefaultsStore` / `PluginPackagesConfigPort` ports; the removed kernel `ConfigService`
+  // class must never be referenced again.
+  for (const file of sourceFiles(join(kernel.root, 'src'))) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    assert.ok(!/\bConfigService\b/.test(code), `${relative(packagesDir, file)} must not reference the removed kernel ConfigService (bind @helmx/env-io JsonConfigFile at assembly and consume it through narrow ports)`)
+  }
+  // The mechanism itself is pure node:* + sibling env-io modules: it never reaches back into kernel runtime types.
+  const mechanism = join(envIo.root, 'src/json-config-file.ts')
+  assert.ok(existsSync(mechanism), '@helmx/env-io must own the JsonConfigFile mechanism')
+  for (const { specifier } of imports(mechanism)) {
+    assert.ok(specifier.startsWith('node:') || specifier.startsWith('./'), `${relative(packagesDir, mechanism)} must stay a pure node:* / sibling-module mechanism (${specifier})`)
+  }
 })
 
 test('workspace production dependency graph is acyclic', { timeout: 60_000 }, () => {

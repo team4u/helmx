@@ -25,7 +25,7 @@ import { createHubHandler } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/plugin-host.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
-import { ConfigService } from '../src/services/config.js'
+import { JsonConfigFile } from '@helmx/env-io'
 import { createPluginHostBackendFixture, MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
@@ -81,7 +81,7 @@ test('PluginHost + createPluginManagement: install, update, restart with managed
     const management = createPluginManagement({
       dataDir,
       cwd: srcRoot,
-      config: new ConfigService(dataDir),
+      config: new JsonConfigFile(join(dataDir, 'config.json')),
       host: host.managementHost(),
       buildProvider,
     })

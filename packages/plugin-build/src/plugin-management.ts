@@ -33,7 +33,7 @@ import { rescanExternalPlugins, scanExternalPlugins, type ExternalPluginScanOpti
 export interface CreatePluginManagementOptions {
   dataDir: string;
   cwd: string;
-  /** Install record store backing (`config.json` `pluginPackages`); structurally satisfied by `ConfigService`. */
+  /** Install record store backing (`config.json` `pluginPackages`); structurally satisfied by the `@helmx/env-io` `JsonConfigFile` mechanism. */
   config: PluginPackagesConfigPort;
   host: PluginManagementHost;
   buildProvider?: PluginBuildProvider;
