@@ -79,6 +79,8 @@ const ALLOWED_NON_ACTION_CORE_OPERATIONS: Readonly<Record<string, string>> = {
     'Security red line: uninstalls and removes plugin packages from disk; human HTTP/CLI only.',
   'omnibox.search':
     'Web/CLI interactive Mod+K Omnibox aggregate view helper across UI screens/commands/resources.',
+  'omnibox.suggest':
+    'Web/CLI interactive Mod+K Omnibox empty-state context suggestion view helper for active UI surfaces.',
 }
 
 /**
