@@ -1,6 +1,6 @@
 /**
  * Pure state machine & storage helpers for the host's multi-viewer window pool
- * (`artifact-preview`, `workspace-file`, `hub-changelog`).
+ * (`artifact-preview`, `workspace-file`, `hub-changelog`, `skill-preview`).
  *
  * Keeps docked/minimized viewer instances mounted across `activeModal` switches,
  * `Mod+K` / `Mod+/` transient command overlays, and conversation navigation,
@@ -12,14 +12,14 @@ import {
   type ModalWindowMode,
 } from '@helmx/ui'
 import { readStorageItem, writeStorageItem, type StorageReader, type StorageWriter } from '../lib/storage.js'
-import type { ActiveModal } from '../lib/types.js'
+import { modalConversationId, type ActiveModal } from '../lib/types.js'
 
 export const MODAL_DOCK_RATIO_STORAGE_KEY = 'helmx:modal-dock-ratio'
 export const MAX_VIEWER_POOL_SIZE = 5
 
 export type ViewerModalSpec = Extract<
   NonNullable<ActiveModal>,
-  { kind: 'artifact-preview' | 'workspace-file' | 'hub-changelog' }
+  { kind: 'artifact-preview' | 'workspace-file' | 'hub-changelog' | 'skill-preview' }
 >
 
 export interface ViewerPoolItem {
@@ -48,7 +48,8 @@ export function isViewerModal(modal: ActiveModal): modal is ViewerModalSpec {
     modal !== null &&
     (modal.kind === 'artifact-preview' ||
       modal.kind === 'workspace-file' ||
-      modal.kind === 'hub-changelog')
+      modal.kind === 'hub-changelog' ||
+      modal.kind === 'skill-preview')
   )
 }
 
@@ -64,14 +65,13 @@ export function viewerModalKey(spec: ViewerModalSpec): string {
       return `file:${spec.conversationId}:${spec.path}`
     case 'hub-changelog':
       return `changelog:${spec.from ?? ''}`
+    case 'skill-preview':
+      return `skill:${spec.conversationId ?? 'hub'}:${spec.skillId}`
   }
 }
 
 export function viewerConversationId(spec: ViewerModalSpec): number | undefined {
-  if (spec.kind === 'artifact-preview' || spec.kind === 'workspace-file') {
-    return spec.conversationId
-  }
-  return undefined
+  return modalConversationId(spec)
 }
 
 export function isSameViewerSpec(a: ViewerModalSpec, b: ViewerModalSpec): boolean {
@@ -89,6 +89,9 @@ export function isSameViewerSpec(a: ViewerModalSpec, b: ViewerModalSpec): boolea
   }
   if (a.kind === 'hub-changelog' && b.kind === 'hub-changelog') {
     return (a.from ?? undefined) === (b.from ?? undefined)
+  }
+  if (a.kind === 'skill-preview' && b.kind === 'skill-preview') {
+    return a.skillId === b.skillId && (a.conversationId ?? undefined) === (b.conversationId ?? undefined)
   }
   return false
 }

@@ -8,7 +8,8 @@ import { useCallback, useMemo } from 'react'
 import type { ModelPickerControlCopy } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useOptionalStoreActions } from '../lib/store-context.js'
+import { useHelmxExternalStore, useOptionalStoreActions } from '../lib/store-context.js'
+import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 
 /** Build the localized control copy from the web translator. */
 export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPickerControlCopy {
@@ -51,12 +52,16 @@ export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPicke
  * tests): outside <HelmxStoreProvider> the notice channel is simply absent —
  * refresh outcomes then surface through their own copy, never a fake toast.
  */
-export function useModelPickerControlAdapter(conversationId?: number): {
+export function useModelPickerControlAdapter(
+  conversationId?: number,
+  isSplit?: boolean,
+): {
   copy: ModelPickerControlCopy
   onNotice: ((message: string, tone: 'info' | 'warning' | 'error') => void) | undefined
   onOpenModelsCenter: (() => void) | undefined
 } {
   const { t } = useWebLocale()
+  const externalStore = useHelmxExternalStore()
   const actions = useOptionalStoreActions()
   const copy = useMemo(() => buildModelPickerControlCopy(t), [t])
   const onNotice = useCallback(
@@ -71,8 +76,22 @@ export function useModelPickerControlAdapter(conversationId?: number): {
     [actions, conversationId],
   )
   const onOpenModelsCenter = useMemo(
-    () => (actions ? () => actions.openTarget({ kind: 'models' }) : undefined),
-    [actions],
+    () =>
+      actions
+        ? () => {
+            const primaryKind = externalStore?.getPrimaryTarget().kind
+            const inConversationOrStandby =
+              conversationId !== undefined ||
+              isSplit !== undefined ||
+              primaryKind === 'conversation' ||
+              primaryKind === 'agent'
+            const split = inConversationOrStandby
+              ? shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+              : false
+            actions.openTarget({ kind: 'models' }, split ? { split: true } : undefined)
+          }
+        : undefined,
+    [actions, conversationId, externalStore, isSplit],
   )
   return { copy, onNotice, onOpenModelsCenter }
 }

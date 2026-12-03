@@ -228,6 +228,10 @@ const WorkspaceFilePreviewModal = lazyWithRetry(
   () => lazy(() => import('./conversation/WorkspaceFilePreviewModal.js').then((m) => ({ default: m.WorkspaceFilePreviewModal }))),
   { overlay: true },
 )
+const SkillPreviewModal = lazyWithRetry(
+  () => lazy(() => import('./skills/SkillPreviewModal.js').then((m) => ({ default: m.SkillPreviewModal }))),
+  { overlay: true },
+)
 
 function renderPaneTarget(
   target: ResolvedTarget,
@@ -808,6 +812,7 @@ function HelmxShellInner({
           ArtifactPreviewModal={ArtifactPreviewModal}
           WorkspaceFilePreviewModal={WorkspaceFilePreviewModal}
           HubChangelogModal={HubChangelogModal}
+          SkillPreviewModal={SkillPreviewModal}
         />
 
         {activeModal?.kind === 'command-palette' && (

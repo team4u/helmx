@@ -24,7 +24,7 @@
 import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { topRightStageFrame } from '../lib/right-stage-model.js'
-import type { ActiveModal, ResolvedTarget, RightStageFrame } from '../lib/types.js'
+import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageFrame } from '../lib/types.js'
 import { resolveStandingStatusIndicator } from './background-activity-model.js'
 import { resolveNotificationRootId } from './quiet-notify-model.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -319,10 +319,8 @@ export function collectViewedConversationIds(input: {
   if (topRight?.kind === 'conversation') {
     viewed.add(topRight.conversationId)
   }
-  const modal = input.activeModal
-  if (modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') {
-    if (modal.conversationId !== undefined) viewed.add(modal.conversationId)
-  }
+  const modalConvId = input.activeModal !== undefined ? modalConversationId(input.activeModal) : undefined
+  if (modalConvId !== undefined) viewed.add(modalConvId)
   return viewed
 }
 

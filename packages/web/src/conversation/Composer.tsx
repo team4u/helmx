@@ -20,6 +20,7 @@ import {
   useStoreActions,
   useTemplates,
 } from '../lib/store-context.js'
+import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
@@ -533,7 +534,12 @@ export const Composer = memo(function Composer({
             ...(composerEditable
               ? {
                   onManageTemplates: () =>
-                    openTarget({ kind: 'profiles', tab: 'templates' }, isSplit ? { split: true } : undefined),
+                    openTarget(
+                      { kind: 'profiles', tab: 'templates' },
+                      shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+                        ? { split: true }
+                        : undefined,
+                    ),
                   ...(profileStarters !== undefined || globalTemplates.length > 0
                     ? {
                         starters: profileStarters,
@@ -648,6 +654,7 @@ export const Composer = memo(function Composer({
             modelPicker: (
               <ModelPicker
                 conversation={conversation}
+                isSplit={isSplit}
                 nextTurnMode={nextTurnMode}
                 onReturnFocus={returnFocusToTextarea}
               />

@@ -12,7 +12,14 @@ import {
   rightStageTopAsResolvedTarget,
   type RightStageFrame,
 } from '../right-stage-model.js'
-import { isSameResolvedTarget, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SearchFocusAnchor } from '../types.js'
+import {
+  isSameResolvedTarget,
+  modalConversationId,
+  type ActiveModal,
+  type FocusedPanel,
+  type ResolvedTarget,
+  type SearchFocusAnchor,
+} from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { emptyPlan } from './helpers.js'
 import type { LocationTargetsSlice, NavSlice, NotifyPlan, WorkbenchSlice } from './types.js'
@@ -21,9 +28,9 @@ function collectSecondaryNavConversationIds(
   nav: Pick<NavSlice, 'rightStack' | 'activeModal' | 'highlightedEntry'>,
 ): Set<number> {
   const ids = new Set<number>(collectRightStageConversationIds(nav.rightStack))
-  const modal = nav.activeModal
-  if ((modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') && modal.conversationId !== undefined) {
-    ids.add(modal.conversationId)
+  const modalConvId = modalConversationId(nav.activeModal)
+  if (modalConvId !== undefined) {
+    ids.add(modalConvId)
   }
   if (nav.highlightedEntry !== null) ids.add(nav.highlightedEntry.conversationId)
   return ids

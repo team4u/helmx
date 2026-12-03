@@ -4,6 +4,7 @@
  */
 import type { ArtifactMetadata, ConversationDetail } from '@helmx/protocol/browser'
 import { collectRightStageConversationIds } from '../right-stage-model.js'
+import { modalConversationId } from '../types.js'
 import { DEFAULT_CONVERSATION_WINDOW_LIMIT } from '../../conversation/conversation-window-model.js'
 import { errorText } from '../error-text.js'
 import { evictConversationDetails, type LiveState } from '../live-state.js'
@@ -204,11 +205,7 @@ export class StoreCacheRetentionController {
     if (collectRightStageConversationIds(navState.rightStack).includes(id)) {
       return true
     }
-    const modal = navState.activeModal
-    if (
-      (modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') &&
-      modal.conversationId === id
-    ) {
+    if (modalConversationId(navState.activeModal) === id) {
       return true
     }
     if (navState.highlightedEntry?.conversationId === id) return true

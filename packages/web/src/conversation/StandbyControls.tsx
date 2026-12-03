@@ -49,7 +49,7 @@ export function StandbyModelPicker({
   const models = useModels()
   const hostModels = useHostModels()
   const { t } = useWebLocale()
-  const { copy, onNotice } = useModelPickerControlAdapter()
+  const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(undefined, isSplit)
   const lockedNote = t('composer.model.lockedNote')
 
   const effectiveModel = resolveStandbyEffectiveModel(
@@ -166,6 +166,7 @@ export function StandbyModelPicker({
       disabled={disabled}
       copy={copy}
       onNotice={onNotice}
+      onOpenModelsCenter={onOpenModelsCenter}
       onReturnFocus={onReturnFocus}
       onApply={(model, level) => {
         updateStandbyDraft(draftKey, {

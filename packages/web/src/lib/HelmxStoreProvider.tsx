@@ -24,6 +24,7 @@ import {
 } from './store-context.js'
 import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { applyDocumentLocale } from './theme-preferences.js'
+import { modalConversationId } from './types.js'
 import { formatLocationHash, getSymmetricBackFallbackMs, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory } from './url-hash-model.js'
 import { useGlobalShortcuts } from './use-global-shortcuts.js'
 import { useSseEvents } from './use-sse-events.js'
@@ -131,9 +132,8 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
     const nextVisible = new Set<number>()
     if (primaryTarget.kind === 'conversation') nextVisible.add(primaryTarget.conversationId)
     for (const id of collectRightStageConversationIds(rightStack)) nextVisible.add(id)
-    if (activeModal?.kind === 'artifact-preview' || activeModal?.kind === 'workspace-file') {
-      if (activeModal.conversationId !== undefined) nextVisible.add(activeModal.conversationId)
-    }
+    const modalConvId = modalConversationId(activeModal)
+    if (modalConvId !== undefined) nextVisible.add(modalConvId)
     store.requests.syncVisibleConversations(nextVisible)
   }, [primaryTarget, rightStack, activeModal, store])
 

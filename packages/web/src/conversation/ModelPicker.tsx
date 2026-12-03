@@ -27,16 +27,17 @@ import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 
 export interface ModelPickerProps {
   conversation: ConversationSummary
+  isSplit?: boolean
   nextTurnMode?: ModelPickerNextTurnMode
   onReturnFocus?: () => boolean | void
 }
 
-export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: ModelPickerProps) {
+export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus }: ModelPickerProps) {
   const models = useModels()
   const hostModels = useHostModels()
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const { copy, onNotice } = useModelPickerControlAdapter(conversation.id)
+  const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(conversation.id, isSplit)
   const [pending, setPending] = useState(false)
 
   const configuredBaseline =
@@ -210,6 +211,7 @@ export function ModelPicker({ conversation, nextTurnMode, onReturnFocus }: Model
       pending={pending}
       copy={copy}
       onNotice={onNotice}
+      onOpenModelsCenter={onOpenModelsCenter}
       onApply={apply}
       onResetDefault={resetToProfileDefault}
       onReturnFocus={onReturnFocus}

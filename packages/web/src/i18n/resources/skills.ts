@@ -97,6 +97,17 @@ export const skillsMessages = {
   'skills.drawer.readingContent': { en: 'Reading skill content…', 'zh-CN': '正在读取技能内容…' },
   'skills.drawer.fileEmpty': { en: 'The file is empty', 'zh-CN': '文件内容为空' },
 
+  // SkillPreviewModal copy.
+  'skills.preview.openInCenter': { en: 'Open in Skills Center', 'zh-CN': '在技能中心打开' },
+  'skills.preview.notFound': {
+    en: 'Skill "{id}" is not available in the current scope.',
+    'zh-CN': '当前作用域下未找到技能 "{id}"。',
+  },
+  'skills.preview.conversationNotFound': {
+    en: 'Conversation #{id} does not exist.',
+    'zh-CN': '会话 #{id} 不存在。',
+  },
+
   // Compact file reader model copy (frontmatter metadata card).
   'skills.reader.metadataHeading': { en: 'Skill metadata', 'zh-CN': '技能元数据' },
   'skills.reader.mainFile': { en: 'Main file', 'zh-CN': '主规程' },

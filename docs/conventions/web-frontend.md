@@ -71,7 +71,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 | 类别 | 组件名与用途 | 触发与路由归属 |
 | :--- | :--- | :--- |
-| **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
+| **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable`）<br>**`SkillPreviewModal`**：技能定义与参考文件阅读（支持 Hub 与会话 `(nodeId, cwd)` 作用域，`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file` / `modal=skill`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
 | **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：全局命令面板与联合搜索<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
 | **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台，`dockable`） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
 

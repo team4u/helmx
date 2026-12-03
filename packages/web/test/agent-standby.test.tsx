@@ -393,7 +393,7 @@ describe('agent-standby', () => {
     assert.ok(textarea(MAIN_LABEL), 'the input renders after a successful retry')
   })
 
-  test('zero available models on standby shows onboarding CTA linking to Models Center (#/settings/models)', { timeout: 60_000 }, async () => {
+  test('zero available models on standby shows onboarding CTA opening Models Center in right split on wide viewport', { timeout: 60_000 }, async () => {
     state.modelsOverride = { models: [], thinkingLevels: {} }
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const ctaBanner = document.querySelector('.agent-standby-pane .callout-warn')
@@ -403,8 +403,9 @@ describe('agent-standby', () => {
     await act(async () => {
       ctaBtn.click()
     })
-    await waitForCondition(() => store.getPrimaryTarget().kind === 'models')
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'models' })
+    await waitForCondition(() => store.getRightTarget()?.kind === 'models')
+    assert.deepEqual(store.getRightTarget(), { kind: 'models' })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   })
 
   test('standby one-turn override: stages nextTurnMode, supports clear, and sends { model, thinkingLevel } on first submit while keeping baseline on create/patch', { timeout: 60_000 }, async () => {

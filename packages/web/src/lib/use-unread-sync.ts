@@ -11,7 +11,7 @@ import { topRightStageFrame } from './right-stage-model.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isArtifactsWatermarkCurrent } from './sync-watermarks.js'
-import type { ActiveModal, ResolvedTarget, RightStageFrame } from './types.js'
+import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageFrame } from './types.js'
 
 export interface UseUnreadSyncOptions {
   store: HelmxExternalStore
@@ -47,10 +47,8 @@ export function useUnreadSync({
     if (topRight?.kind === 'conversation') {
       ids.add(topRight.conversationId)
     }
-    const modal = store.getActiveModal()
-    if (modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file') {
-      if (modal.conversationId !== undefined) ids.add(modal.conversationId)
-    }
+    const modalConvId = modalConversationId(store.getActiveModal())
+    if (modalConvId !== undefined) ids.add(modalConvId)
     return [...ids]
   }, [store])
 

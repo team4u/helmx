@@ -21,7 +21,8 @@ import { PluginSlot, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
-import { useGroupedUi, useStoreActions, useTemplates } from '../../lib/store-context.js'
+import { useGroupedUi, useHelmxExternalStore, useStoreActions, useTemplates } from '../../lib/store-context.js'
+import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
@@ -99,6 +100,7 @@ export function StandbyComposer({
   onResetEnvToDefault,
 }: StandbyComposerProps) {
   const { locale, t } = useWebLocale()
+  const externalStore = useHelmxExternalStore()
   const { openTarget } = useStoreActions()
   const groupedUi = useGroupedUi()
   const globalTemplates = useTemplates()
@@ -313,7 +315,12 @@ export function StandbyComposer({
         commandsDisabled: inFlight,
         onRunCommand: runCommandDirect,
         onManageTemplates: () =>
-          openTarget({ kind: 'profiles', tab: 'templates' }, isSplit ? { split: true } : undefined),
+          openTarget(
+            { kind: 'profiles', tab: 'templates' },
+            shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+              ? { split: true }
+              : undefined,
+          ),
         ...(onApplyStarter !== undefined && (profileStarters !== undefined || globalTemplates.length > 0)
           ? {
               starters: profileStarters,

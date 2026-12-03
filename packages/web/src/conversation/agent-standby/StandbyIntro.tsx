@@ -8,7 +8,8 @@ import type { Profile } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, Kbd, Stack } from '@helmx/ui'
 import { type HelmxShortcutEventDetail } from '@helmx/plugin-client'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
-import { useStoreActions } from '../../lib/store-context.js'
+import { useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
+import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
 import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts-model.js'
 import { useIsMobile } from '../composer-model.js'
 import { COMPOSER_SHORTCUTS } from '../keybindings-model.js'
@@ -54,6 +55,7 @@ export function StandbyIntro({
   onSwitchProfile,
   onApplyStarter,
 }: StandbyIntroProps) {
+  const externalStore = useHelmxExternalStore()
   const { openTarget } = useStoreActions()
   const { t } = useWebLocale()
   const isMobile = useIsMobile(680)
@@ -111,7 +113,14 @@ export function StandbyIntro({
                 variant="primary"
                 size="xs"
                 icon="key"
-                onClick={() => openTarget({ kind: 'models' }, isSplit ? { split: true } : undefined)}
+                onClick={() =>
+                  openTarget(
+                    { kind: 'models' },
+                    shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStack().length ?? 0)
+                      ? { split: true }
+                      : undefined,
+                  )
+                }
               >
                 {t('composer.standby.configureModels')}
               </Button>

@@ -1,6 +1,6 @@
 /**
  * Bounded keep-alive viewer stage for host preview windows
- * (`ArtifactPreviewModal`, `WorkspaceFilePreviewModal`, `HubChangelogModal`).
+ * (`ArtifactPreviewModal`, `WorkspaceFilePreviewModal`, `HubChangelogModal`, `SkillPreviewModal`).
  *
  * Keeps docked and minimized viewer instances mounted with stable React keys
  * across `activeModal` transitions, `Mod+K` / `Mod+/` transient command modals,
@@ -37,6 +37,7 @@ import { isSameResolvedTarget } from '../lib/types.js'
 import type { ArtifactPreviewModalProps } from '../conversation/ArtifactPreviewModal.js'
 import type { WorkspaceFilePreviewModalProps } from '../conversation/WorkspaceFilePreviewModal.js'
 import type { HubChangelogModalProps } from '../modals/HubChangelogModal.js'
+import type { SkillPreviewModalProps } from '../skills/SkillPreviewModal.js'
 import {
   applyViewerWindowModeChange,
   isTransientOverlayModal,
@@ -55,12 +56,14 @@ export interface ViewerWindowStageProps {
   ArtifactPreviewModal: ComponentType<ArtifactPreviewModalProps>
   WorkspaceFilePreviewModal: ComponentType<WorkspaceFilePreviewModalProps>
   HubChangelogModal: ComponentType<HubChangelogModalProps>
+  SkillPreviewModal: ComponentType<SkillPreviewModalProps>
 }
 
 export function ViewerWindowStage({
   ArtifactPreviewModal,
   WorkspaceFilePreviewModal,
   HubChangelogModal,
+  SkillPreviewModal,
 }: ViewerWindowStageProps): ReactNode {
   const { t } = useWebLocale()
   const externalStore = useContext(HelmxExternalStoreContext)
@@ -218,6 +221,27 @@ export function ViewerWindowStage({
               <ArtifactPreviewModal
                 windowId={key}
                 artifactId={spec.artifactId}
+                conversationId={spec.conversationId}
+                onWindowModeChange={onModeChange}
+                onClose={onClose}
+              />
+            </Suspense>
+          )
+        }
+
+        if (spec.kind === 'skill-preview') {
+          return (
+            <Suspense
+              key={key}
+              fallback={
+                <div className={fallbackClass}>
+                  <LoadingState label={t('skills.drawer.readingContent')} iconSize={13} />
+                </div>
+              }
+            >
+              <SkillPreviewModal
+                windowId={key}
+                skillId={spec.skillId}
                 conversationId={spec.conversationId}
                 onWindowModeChange={onModeChange}
                 onClose={onClose}

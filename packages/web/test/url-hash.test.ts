@@ -1062,3 +1062,83 @@ test('parse/format: 角色中心 templates 页签（#/settings/profiles/template
   assert.equal(shouldPushLocationHistory(templatesList, templatesDetail), true)
   assert.equal(shouldPushLocationHistory(templatesDetail, templatesList), false)
 })
+
+test('parse/format/equality/history: skill-preview 深链弹窗与 node 参数零碰撞', { timeout: 60_000 }, () => {
+  // 1. Bare skill-preview and conversation-bound skill-preview roundtrip
+  const hubSkill: WorkspaceLocationState = {
+    ...conversation(1),
+    activeModal: { kind: 'skill-preview', skillId: 'git-commit' },
+  }
+  const convSkill: WorkspaceLocationState = {
+    ...conversation(1),
+    activeModal: { kind: 'skill-preview', skillId: 'git-commit', conversationId: 42 },
+  }
+  assert.deepEqual(parseLocationHash('#/c/1?modal=skill&id=git-commit').activeModal, {
+    kind: 'skill-preview',
+    skillId: 'git-commit',
+  })
+  assert.deepEqual(parseLocationHash('#/c/1?modal=skill&id=git-commit&conv=42').activeModal, {
+    kind: 'skill-preview',
+    skillId: 'git-commit',
+    conversationId: 42,
+  })
+  assert.deepEqual(roundtrip(hubSkill), hubSkill)
+  assert.deepEqual(roundtrip(convSkill), convSkill)
+
+  // Invalid id / invalid conv handling
+  assert.equal(parseLocationHash('#/c/1?modal=skill').activeModal, null)
+  assert.equal(parseLocationHash('#/c/1?modal=skill&id=').activeModal, null)
+  assert.deepEqual(parseLocationHash('#/c/1?modal=skill&id=git-commit&conv=abc').activeModal, {
+    kind: 'skill-preview',
+    skillId: 'git-commit',
+  })
+
+  // Equality & history push rules
+  assert.equal(isSameLocationState(hubSkill, { ...hubSkill }), true)
+  assert.equal(isSameLocationState(hubSkill, convSkill), false)
+  assert.equal(
+    isSameLocationState(
+      hubSkill,
+      { ...conversation(1), activeModal: { kind: 'skill-preview', skillId: 'other-skill' } },
+    ),
+    false,
+  )
+  assert.equal(shouldPushLocationHistory(conversation(1), hubSkill), true)
+  assert.equal(shouldPushLocationHistory(hubSkill, convSkill), true)
+  assert.equal(
+    shouldPushLocationHistory(
+      hubSkill,
+      { ...conversation(1), activeModal: { kind: 'skill-preview', skillId: 'other-skill' } },
+    ),
+    true,
+  )
+  assert.equal(shouldPushLocationHistory(convSkill, { ...convSkill }), false)
+
+  // 2. Zero collision with ?node= on #/a/... and #/settings/skills
+  const agentWithSkillModal = parseLocationHash('#/a/assistant?node=prod&modal=skill&id=git-commit')
+  assert.deepEqual(agentWithSkillModal.primaryTarget, {
+    kind: 'agent',
+    profileId: 'assistant',
+    nodeId: 'prod',
+  })
+  assert.deepEqual(agentWithSkillModal.activeModal, {
+    kind: 'skill-preview',
+    skillId: 'git-commit',
+  })
+  const agentHash = formatLocationHash(agentWithSkillModal)
+  assert.equal(agentHash, '#/a/assistant?node=prod&modal=skill&id=git-commit')
+  assert.deepEqual(roundtrip(agentWithSkillModal), agentWithSkillModal)
+
+  const skillsCenterWithSkillModal = parseLocationHash('#/settings/skills?node=prod&modal=skill&id=git-commit')
+  assert.deepEqual(skillsCenterWithSkillModal.primaryTarget, {
+    kind: 'skills',
+    nodeId: 'prod',
+  })
+  assert.deepEqual(skillsCenterWithSkillModal.activeModal, {
+    kind: 'skill-preview',
+    skillId: 'git-commit',
+  })
+  const skillsHash = formatLocationHash(skillsCenterWithSkillModal)
+  assert.equal(skillsHash, '#/settings/skills?node=prod&modal=skill&id=git-commit')
+  assert.deepEqual(roundtrip(skillsCenterWithSkillModal), skillsCenterWithSkillModal)
+})

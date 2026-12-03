@@ -59,7 +59,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { openTarget, pushNotice } = useStoreActions()
+  const { setActiveModal, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
   const skills = useOptionalSkills()
@@ -267,13 +267,12 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
               type="button"
               className="msg-human-skill-chip"
               title={t('conv.human.viewSkill', { skillId: leadingSkill.skillId })}
-              onClick={(e) => {
-                const isSplitPanel =
-                  e.currentTarget.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel') === 'split'
-                openTarget(
-                  { kind: 'skills', skillId: leadingSkill.skillId },
-                  isSplitPanel ? { split: true } : undefined,
-                )
+              onClick={() => {
+                setActiveModal({
+                  kind: 'skill-preview',
+                  skillId: leadingSkill.skillId,
+                  conversationId: conversation.id,
+                })
               }}
             >
               <HelmxIcon name="sparkles" size={11} />

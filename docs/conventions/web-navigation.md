@@ -53,7 +53,7 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 | 分类 | 具体组件 | 是否写入 Hash | 关闭与回退行为 |
 | :--- | :--- | :--- | :--- |
-| **可分享深链弹窗** | `ArtifactPreviewModal` (`modal=artifact`)、`WorkspaceFilePreviewModal` (`modal=file`) | **写入 Hash**（携带 `id`/`conv`/`path`/`line`） | 推入历史记录；关闭或浏览器后退时对称关闭弹窗并回到原页面。 |
+| **可分享深链弹窗** | `ArtifactPreviewModal` (`modal=artifact`)、`WorkspaceFilePreviewModal` (`modal=file`)、`SkillPreviewModal` (`modal=skill`) | **写入 Hash**（携带 `id`/`conv`/`path`/`line`；`skill` 仅写 `id` 与可选 `conv`） | 推入历史记录；关闭或浏览器后退时对称关闭弹窗并回到原页面。 |
 | **瞬态 `ActiveModal`** | `OmniboxModal` (`command-palette`)、`ShortcutsModal` (`shortcuts`)、`HubChangelogModal` (`hub-changelog`) | 不写入 Hash | 由顶层 `ActiveModal` 管理；刷新不保留，`Esc` 关闭。 |
 | **组件局部 `<ModalDialog>`** | `DirectoryPickerModal`、`ImageLightboxModal` | 不写入 Hash | 归属所属业务组件内部开关状态，不进入导航路由树。 |
 
@@ -83,7 +83,7 @@ flowchart LR
 | 导航动作 | 历史栈策略 | 设计原因 |
 | :--- | :--- | :--- |
 | 切换主目标（不同会话、不同设置中心、插件 `#/views/...` 页面） | **`push`** | 构成清晰的用户路径，支持自然前进后退。 |
-| 打开/切换可分享深链弹窗（`modal=artifact` / `modal=file`）或分屏 | **`push`** | 保障浏览深链后后退能精确返回关闭前视角。 |
+| 打开/切换可分享深链弹窗（`modal=artifact` / `modal=file` / `modal=skill`）或分屏 | **`push`** | 保障浏览深链后后退能精确返回关闭前视角。 |
 | 更新同页面筛选参数（`sp.*` / `ssp.*`）、更新草稿环境 | **`replace`** | 避免微调筛选或目录选择把历史栈填满无意义步骤。 |
 | 待命页首发落库切入 `#/c/<id>`、非法 Hash 纠正 | **`replace`** | 消除无效中间态与死链回退。 |
 

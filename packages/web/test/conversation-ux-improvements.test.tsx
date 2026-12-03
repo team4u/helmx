@@ -1239,9 +1239,11 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       await act(async () => {
         chip1.click()
       })
-      assert.deepEqual(openedTargets[0], {
-        target: { kind: 'skills', skillId: 'git-commit' },
-        opts: { split: true },
+      assert.equal(openedTargets.length, 0, 'skill chip click opens preview modal instead of navigating directly')
+      assert.deepEqual(store.getSnapshot().activeModal, {
+        kind: 'skill-preview',
+        skillId: 'git-commit',
+        conversationId: 77,
       })
 
       // Copy & Edit remain 100% lossless

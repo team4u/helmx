@@ -78,11 +78,13 @@ const DEFAULT_PRIMARY: ResolvedTarget = { kind: 'profiles' }
 const MODAL_KIND_TO_KEY = {
   'artifact-preview': 'artifact',
   'workspace-file': 'file',
+  'skill-preview': 'skill',
 } as const
 
 const MODAL_KEY_TO_KIND = {
   artifact: 'artifact-preview',
   file: 'workspace-file',
+  skill: 'skill-preview',
 } as const
 
 /** Path segments keep only colons readable; slashes inside a segment must be encoded so they never confuse target separators. */
@@ -532,6 +534,13 @@ function parseActiveModal(params: URLSearchParams): ActiveModal {
       const lineRange = parseHashLineRange(params.get('line'))
       return { kind: 'workspace-file', conversationId: fileConvId, path, ...lineRange }
     }
+    case 'skill-preview': {
+      if (subId === undefined) return null
+      const skillConvId = parsePositiveInt(params.get('conv') ?? '')
+      return skillConvId === null
+        ? { kind: 'skill-preview', skillId: subId }
+        : { kind: 'skill-preview', skillId: subId, conversationId: skillConvId }
+    }
   }
 }
 
@@ -652,6 +661,11 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
             : String(modal.startLine)
         query.push(['line', lineStr])
       }
+    } else if (modal.kind === 'skill-preview') {
+      query.push(['id', modal.skillId])
+      if (modal.conversationId !== undefined && Number.isSafeInteger(modal.conversationId) && modal.conversationId > 0) {
+        query.push(['conv', String(modal.conversationId)])
+      }
     }
   }
   const search = new URLSearchParams(query).toString()
@@ -680,6 +694,10 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
       && modalA.path === modalB.path
       && (modalA.startLine ?? undefined) === (modalB.startLine ?? undefined)
       && (modalA.endLine ?? undefined) === (modalB.endLine ?? undefined)
+  }
+  if (modalA.kind === 'skill-preview' && modalB.kind === 'skill-preview') {
+    return modalA.skillId === modalB.skillId
+      && (modalA.conversationId ?? undefined) === (modalB.conversationId ?? undefined)
   }
   return true
 }
@@ -757,6 +775,10 @@ export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: Wo
       || prevModal.path !== nextModal.path
       || (prevModal.startLine ?? undefined) !== (nextModal.startLine ?? undefined)
       || (prevModal.endLine ?? undefined) !== (nextModal.endLine ?? undefined)
+  }
+  if (prevModal.kind === 'skill-preview' && nextModal.kind === 'skill-preview') {
+    return prevModal.skillId !== nextModal.skillId
+      || (prevModal.conversationId ?? undefined) !== (nextModal.conversationId ?? undefined)
   }
   return false
 }

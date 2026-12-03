@@ -35,6 +35,7 @@ import { ViewerWindowStage } from '../src/shell/ViewerWindowStage.js'
 import type { ArtifactPreviewModalProps } from '../src/conversation/ArtifactPreviewModal.js'
 import type { WorkspaceFilePreviewModalProps } from '../src/conversation/WorkspaceFilePreviewModal.js'
 import type { HubChangelogModalProps } from '../src/modals/HubChangelogModal.js'
+import type { SkillPreviewModalProps } from '../src/skills/SkillPreviewModal.js'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
 import { resetHappyDom } from './helpers/dom-harness.js'
@@ -139,6 +140,34 @@ describe('viewer-window-pool-model pure state machine', { timeout: 60_000 }, () 
     pool = removeViewerByKey(pool, 'artifact:a3')
     assert.deepEqual(pool.map((i) => i.key), ['artifact:a5'])
   })
+
+  test('tracks skill-preview pool keys, suspends/restores across transient Mod+K, and prunes only conversation-bound skill previews', { timeout: 60_000 }, () => {
+    let pool: ViewerPoolItem[] = []
+    const convSkill = { kind: 'skill-preview' as const, skillId: 'git-commit', conversationId: 1 }
+    const hubSkill = { kind: 'skill-preview' as const, skillId: 'helmx-cli' }
+
+    pool = reconcileViewerPoolOnActiveModal(pool, null, convSkill).pool
+    assert.equal(pool[0]?.key, 'skill:1:git-commit')
+    pool = applyViewerWindowModeChange(pool, 'skill:1:git-commit', 'minimized')
+    assert.equal(pool[0]?.parked, true)
+
+    pool = reconcileViewerPoolOnActiveModal(pool, convSkill, hubSkill).pool
+    assert.equal(pool.length, 2)
+    assert.equal(pool.find((i) => i.key === 'skill:hub:helmx-cli')?.parked, false)
+
+    // Mod+K suspends unparked hubSkill -> Esc restores it
+    pool = reconcileViewerPoolOnActiveModal(pool, hubSkill, { kind: 'command-palette' }).pool
+    assert.equal(pool.find((i) => i.key === 'skill:hub:helmx-cli')?.suspendedByTransient, true)
+    const restored = reconcileViewerPoolOnActiveModal(pool, { kind: 'command-palette' }, null, {
+      navigatedWhileTransient: false,
+    })
+    assert.deepEqual(restored.restoreSuspendedSpec, hubSkill)
+    pool = restored.pool
+
+    // Deleting conversation 1 prunes skill:1:git-commit while keeping skill:hub:helmx-cli alive
+    pool = pruneDeletedConversationsFromPool(pool, new Set([2]))
+    assert.deepEqual(pool.map((i) => i.key), ['skill:hub:helmx-cli'])
+  })
 })
 
 describe('ViewerWindowStage DOM integration', { timeout: 60_000 }, () => {
@@ -197,6 +226,22 @@ describe('ViewerWindowStage DOM integration', { timeout: 60_000 }, () => {
     )
   }
 
+  function StubSkillModal({ skillId, conversationId, windowId, onWindowModeChange, onClose }: SkillPreviewModalProps) {
+    return (
+      <ModalDialog
+        open
+        dockable
+        windowId={windowId}
+        onWindowModeChange={onWindowModeChange}
+        onClose={onClose}
+        size="lg"
+        title={`Skill ${skillId}`}
+      >
+        <div id={`skill-preview-${conversationId ?? 'hub'}-${skillId}`}>{`${skillId}@${conversationId ?? 'hub'}`}</div>
+      </ModalDialog>
+    )
+  }
+
   test('docks artifact without unmount, opens second file modal concurrently, updates docked line range in place, and prunes deleted conversation viewers', { timeout: 60_000 }, async () => {
     const store = makeTestStore({
       conversations: [makeSummary(1), makeSummary(2)],
@@ -217,6 +262,7 @@ describe('ViewerWindowStage DOM integration', { timeout: 60_000 }, () => {
                 ArtifactPreviewModal={StubArtifactModal}
                 WorkspaceFilePreviewModal={StubFileModal}
                 HubChangelogModal={StubChangelogModal}
+                SkillPreviewModal={StubSkillModal}
               />
             </ModalWindowProvider>
           </HelmxExternalStoreContext.Provider>,
@@ -264,7 +310,16 @@ describe('ViewerWindowStage DOM integration', { timeout: 60_000 }, () => {
       assert.equal(store.getActiveModal(), null, 'updating already-docked file clears modal overlay immediately')
       assert.equal(document.getElementById('file-2-README.md')?.textContent, 'README.md:42')
 
-      // 5. Delete Conv 1 -> parked Artifact 1 is pruned while Conv 2's docked README.md stays alive!
+      // 5. Open docked skill preview for Conv 1 -> Delete Conv 1 -> Conv 1 viewers pruned while Conv 2's docked README.md stays alive!
+      await act(async () => {
+        store.actions.setActiveModal({ kind: 'skill-preview', skillId: 'git-commit', conversationId: 1 })
+      })
+      assert.equal(document.getElementById('skill-preview-1-git-commit')?.textContent, 'git-commit@1')
+      await act(async () => {
+        registry.setMode('skill:1:git-commit', 'minimized')
+      })
+      assert.equal(registry.getEntry('skill:1:git-commit')?.mode, 'minimized')
+
       await act(async () => {
         store.updateLive((prev) => ({
           ...prev,
@@ -272,6 +327,7 @@ describe('ViewerWindowStage DOM integration', { timeout: 60_000 }, () => {
         }))
       })
       assert.ok(document.getElementById('toggle-spec-1') === null, 'deleted conversation viewer pruned')
+      assert.ok(document.getElementById('skill-preview-1-git-commit') === null, 'deleted conversation skill viewer pruned')
       assert.equal(document.getElementById('file-2-README.md')?.textContent, 'README.md:42', 'surviving conversation viewer stays docked')
     } finally {
       await act(async () => {

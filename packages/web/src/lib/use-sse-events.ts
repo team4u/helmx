@@ -45,6 +45,7 @@ import {
 import { collectRightStageConversationIds, topRightStageFrame } from './right-stage-model.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
+import { modalConversationId } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
 export interface UseSseEventsOptions {
@@ -96,9 +97,7 @@ function syncDeletedConversationNav(
   const primaryHit =
     primaryTarget.kind === 'conversation' && primaryTarget.conversationId === deletedConversationId
   const rightHit = collectRightStageConversationIds(store.getRightStack()).includes(deletedConversationId)
-  const modalHit =
-    (activeModal?.kind === 'artifact-preview' || activeModal?.kind === 'workspace-file') &&
-    activeModal.conversationId === deletedConversationId
+  const modalHit = modalConversationId(activeModal) === deletedConversationId
   if (primaryHit || rightHit || modalHit) store.pendingHistoryMode = 'replace'
   if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
   store.navActions.pruneConversationFromRightStage(deletedConversationId)

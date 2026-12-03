@@ -76,7 +76,21 @@ export type ActiveModal =
   | { kind: 'hub-changelog'; from?: string }
   | { kind: 'artifact-preview'; artifactId: string; conversationId?: number }
   | { kind: 'workspace-file'; conversationId: number; path: string; startLine?: number; endLine?: number }
+  | { kind: 'skill-preview'; skillId: string; conversationId?: number }
   | null
+
+/** Returns the conversation ID bound to a conversation-scoped modal, or `undefined` if unbound. */
+export function modalConversationId(modal: ActiveModal): number | undefined {
+  if (modal === null) return undefined
+  if (
+    modal.kind === 'artifact-preview' ||
+    modal.kind === 'workspace-file' ||
+    modal.kind === 'skill-preview'
+  ) {
+    return modal.conversationId
+  }
+  return undefined
+}
 
 export type { RightStageFrame } from './right-stage-model.js'
 
@@ -448,6 +462,14 @@ export function isInlineRightStageViewport(): boolean {
     return window.matchMedia(`(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`).matches
   }
   return typeof window.innerWidth === 'number' && window.innerWidth >= RIGHT_STAGE_INLINE_MIN_WIDTH
+}
+
+/** Whether a management center shortcut opened from conversation/standby should target the right split. */
+export function shouldOpenCenterInRightSplit(
+  isSplit: boolean | undefined,
+  rightStackLength: number,
+): boolean {
+  return isSplit === true || (rightStackLength === 0 && isInlineRightStageViewport())
 }
 
 /** Default turn count for conversation detail requests based on current viewport width. */
