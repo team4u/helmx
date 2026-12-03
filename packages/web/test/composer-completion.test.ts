@@ -31,6 +31,7 @@ import { groupUiContributions } from '../src/lib/types.js'
 import type { ArtifactMetadata } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { CommandPopover } from '../src/conversation/CommandPopover.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
   buildCompletionActionCall,
@@ -273,6 +274,7 @@ function typeInto(ta: HTMLTextAreaElement, text: string): void {
 }
 
 async function mount(conversation: ConversationSummary, opts: LocalMountOptions) {
+  setComposerEditorMode('source')
   const made = makeStore(conversation, opts)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -292,7 +294,7 @@ async function mount(conversation: ConversationSummary, opts: LocalMountOptions)
     })
   }
   render(null)
-  const ta = (): HTMLTextAreaElement => host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+  const ta = (): HTMLTextAreaElement => host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
   const type = async (text: string): Promise<void> => {
     await act(async () => { typeInto(ta(), text) })
   }
@@ -316,7 +318,11 @@ async function mount(conversation: ConversationSummary, opts: LocalMountOptions)
     completionPopover,
     completionItems,
     rerenderPrefill: (p: { text: string; tick: number; onlyIfEmpty?: boolean } | null) => { render(p) },
-    unmount: () => { act(() => root?.unmount()); host.remove() },
+    unmount: () => {
+      act(() => root?.unmount())
+      host.remove()
+      setComposerEditorMode('wysiwyg')
+    },
   }
 }
 

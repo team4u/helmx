@@ -750,6 +750,86 @@ button.attachment-chip:disabled {
   overflow-y: auto;
 }
 
+.composer-editor-host {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.composer-box .helmx-md-root--composer {
+  --helmx-md-min-rows: 1;
+  --helmx-md-max-height: 200px;
+}
+
+.composer-box .helmx-md-root--composer .helmx-md-toolbar {
+  padding: 4px 10px 4px;
+  margin-bottom: 0;
+  border-radius: 17px 17px 0 0;
+}
+
+.composer-box .helmx-md-root--composer .helmx-md-toolbar-mode {
+  display: none;
+}
+
+.composer-box .helmx-md-root--composer .helmx-md-surface,
+.composer-box .helmx-md-root--composer .helmx-md-host {
+  min-height: 36px;
+}
+
+.composer-box .helmx-md-root--composer .helmx-md-host {
+  padding: 8px 14px 4px;
+}
+
+.composer-box .helmx-md-root--composer .helmx-md-prosemirror,
+.composer-box .helmx-md-root--composer .helmx-md-source-textarea {
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.composer-box .helmx-md-root--composer .helmx-md-prosemirror {
+  min-height: 24px;
+  outline: none;
+}
+
+.composer-box .helmx-md-root--composer .helmx-md-source-textarea {
+  width: 100%;
+  min-height: 36px;
+  max-height: 200px;
+  padding: 8px 14px 4px;
+  overflow-y: auto;
+}
+
+@media (max-width: 680px) {
+  .composer-box .helmx-md-root--composer {
+    --helmx-md-max-height: 120px;
+  }
+
+  .composer-box .helmx-md-root--composer .helmx-md-source-textarea {
+    max-height: 120px;
+  }
+}
+
+@media (max-height: 450px) {
+  .composer-box .helmx-md-root--composer {
+    --helmx-md-max-height: 90px;
+  }
+
+  .composer-box .helmx-md-root--composer .helmx-md-surface,
+  .composer-box .helmx-md-root--composer .helmx-md-host,
+  .composer-box .helmx-md-root--composer .helmx-md-source-textarea {
+    min-height: 34px;
+  }
+
+  .composer-box .helmx-md-root--composer .helmx-md-host,
+  .composer-box .helmx-md-root--composer .helmx-md-source-textarea {
+    padding: 5px 10px 3px;
+  }
+
+  .composer-box .helmx-md-root--composer .helmx-md-source-textarea {
+    max-height: 90px;
+  }
+}
+
 .composer-toolbar {
   min-height: 36px;
   padding: 0 6px 6px;
@@ -995,6 +1075,28 @@ button.attachment-chip:disabled {
   gap: 4px;
   min-width: 0;
   line-height: normal;
+}
+.composer-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.composer-editor-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.composer-format-toggle,
+.composer-mode-toggle {
+  color: var(--fg-muted);
+}
+.composer-format-toggle.is-active,
+.composer-mode-toggle.is-active {
+  color: var(--fg);
+  background: var(--bg-muted);
 }
 .composer-toolbar-right { justify-content: flex-end; }
 .composer-toolbar-left > button, .composer-extras, .composer-toolbar-right > button { flex-shrink: 0; }

@@ -10,8 +10,10 @@ import {
   type ModelPickerNextTurnMode,
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import type { MarkdownEditorKeyContext } from '@helmx/ui'
 import { conversationsApi } from '../lib/api.js'
 import { findComposerShortcutCommand, pluginSlashCommandsFor } from '../lib/commands-model.js'
+import { isImeComposing } from '../lib/ime.js'
 import {
   useConversationDetail,
   useGroupedUi,
@@ -35,7 +37,11 @@ import {
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
-import { useComposerController, useFocusComposerShortcut } from './composer-controller.js'
+import {
+  focusComposerInput,
+  useComposerController,
+  useFocusComposerShortcut,
+} from './composer-controller.js'
 import {
   busyEnterMode,
   canConfigureSessionEnv,
@@ -52,7 +58,7 @@ import {
 } from './conversation-duration-model.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
 import {
-  canRecallOnArrowUp,
+  canRecallFromCursorContext,
   isComposerSubmitEnterEvent,
   isPlainArrowUpEvent,
   latestRecallableQueuedInput,
@@ -390,10 +396,7 @@ export const Composer = memo(function Composer({
   )
 
   const returnFocusToTextarea = useCallback(() => {
-    const el = textareaRef.current
-    if (el === null) return false
-    el.focus()
-    return true
+    return focusComposerInput(textareaRef)
   }, [])
 
   const abortTurn = async (): Promise<void> => {
@@ -404,43 +407,44 @@ export const Composer = memo(function Composer({
     }
   }
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.defaultPrevented || e.nativeEvent.defaultPrevented) return
-    if (completions.shouldDeferKeyToPopover(e)) return
-    if (e.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && editingEntryId !== null) {
-      e.preventDefault()
-      e.stopPropagation()
+  const onEditorKeyDown = (event: KeyboardEvent, ctx: MarkdownEditorKeyContext): boolean => {
+    if (event.defaultPrevented || completions.shouldDeferKeyToPopover(event)) return false
+    if (event.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && editingEntryId !== null) {
+      event.preventDefault()
+      event.stopPropagation()
       cancelEdit()
-      return
+      return true
     }
-    if (isComposerSubmitEnterEvent(e) && !e.nativeEvent.isComposing) {
-      e.preventDefault()
+    if (isComposerSubmitEnterEvent(event, ctx.inStructuredBlock) && !isImeComposing(event)) {
+      event.preventDefault()
       if (editingEntryId !== null) {
         void send('followUp')
-        return
+        return true
       }
-      void send(working ? busyEnterMode(e.metaKey || e.ctrlKey) : 'followUp')
-      return
+      void send(working ? busyEnterMode(event.metaKey || event.ctrlKey) : 'followUp')
+      return true
     }
     if (
-      isPlainArrowUpEvent(e) &&
-      !e.nativeEvent.isComposing &&
+      isPlainArrowUpEvent(event) &&
+      !isImeComposing(event) &&
       editingEntryId === null &&
-      canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)
+      canRecallFromCursorContext(readLiveDraft(), ctx.isAtDocStart)
     ) {
       const liveQueued = externalStore?.getConversationLive(conversation.id)?.queuedInputs
       const queued = latestRecallableQueuedInput(liveQueued)
       if (queued !== undefined) {
-        e.preventDefault()
+        event.preventDefault()
         void withdrawQueuedInput(queued)
-        return
+        return true
       }
       const target = lastEditableHumanInput(detail?.entries ?? [])
       if (target !== undefined) {
-        e.preventDefault()
+        event.preventDefault()
         applyHistoryEdit(target)
+        return true
       }
     }
+    return false
   }
 
   const imagePreviewInput = useMemo(
@@ -491,7 +495,7 @@ export const Composer = memo(function Composer({
             value: text,
             placeholder: getComposerPlaceholder(working, isMobile, t),
             onDraftTextChange: setDraftState,
-            onKeyDown,
+            onEditorKeyDown,
             completions,
             fileHandlers,
           })}

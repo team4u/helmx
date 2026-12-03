@@ -12,6 +12,7 @@ import { useHelmxExternalStore, useStoreActions } from '../../lib/store-context.
 import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
 import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts-model.js'
 import { useIsMobile } from '../composer-model.js'
+import { focusComposerInput } from '../composer-controller.js'
 import { COMPOSER_SHORTCUTS } from '../keybindings-model.js'
 import { StandbyProfilePicker } from '../StandbyProfilePicker.js'
 import { isCoarseTouchViewport, type StandbyProfileOption } from '../standby-model.js'
@@ -63,17 +64,14 @@ export function StandbyIntro({
   const returnFocusToStandbyTextarea = useCallback(
     (explicit = false): boolean => {
       if (!explicit && (isMobile || isCoarseTouchViewport())) return false
-      const el = textareaRef.current
-      if (el === null || !el.isConnected) return false
-      el.focus({ preventScroll: true })
-      return true
+      return focusComposerInput(textareaRef)
     },
-    [isMobile],
+    [isMobile, textareaRef],
   )
 
   const focusStandbyTextareaFallback = useCallback((): void => {
-    textareaRef.current?.focus({ preventScroll: true })
-  }, [])
+    focusComposerInput(textareaRef)
+  }, [textareaRef])
 
   const openAllShortcuts = useCallback((): void => {
     if (typeof window === 'undefined') return

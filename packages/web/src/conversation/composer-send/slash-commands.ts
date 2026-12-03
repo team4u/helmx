@@ -19,7 +19,11 @@ import {
   parseCompactSlashCommand,
   shouldRestoreEditOnFailure,
 } from '../composer-model.js'
-import { focusWithCaret } from '../composer-controller.js'
+import {
+  countRemovableTriggerChars,
+  focusComposerInputWithCaret,
+  getRegisteredComposerInputHandle,
+} from '../composer-controller.js'
 import { dispatchPluginSlashCommand } from '../plugin-command-exec.js'
 import type { ComposerSendCore } from './core.js'
 import type { ComposerNotices } from './notices.js'
@@ -89,13 +93,14 @@ export function useComposerSlashCommands(
       }
       const targetConversationId = conversation.id
       const gen = ++commandGenRef.current
-      const el = textareaRef.current
+      const handle = getRegisteredComposerInputHandle(textareaRef)
+      const el = handle?.getEditableElement() ?? textareaRef.current
       const before = liveDraftRef.current
       const beforeTemplate = templateSessionRef.current
       const currentTarget = before.targetEntryId
-      const caret = el?.selectionStart ?? before.text.length
+      const caret = el instanceof HTMLTextAreaElement ? (el.selectionStart ?? before.text.length) : before.text.length
       const resolved = mode === 'token' ? removeTokenBeforeCaret(before.text, caret) : { next: '', nextCaret: 0 }
-      const expectedAfterClear = draftVersionOf(resolved.next, currentTarget, attachments)
+      let expectedAfterClear = draftVersionOf(resolved.next, currentTarget, attachments)
 
       try {
         await dispatchPluginSlashCommand({
@@ -113,10 +118,16 @@ export function useComposerSlashCommands(
           applyDraftUpdate: () => {
             if (mode !== 'none' && isActiveMountedConversation(targetConversationId)) {
               setTemplateSession(undefined)
-              setText(resolved.next)
-              syncLiveDraft(resolved.next, currentTarget, attachments)
-              if (mode === 'token' && el !== null && el.isConnected) {
-                focusWithCaret(el, resolved.nextCaret)
+              if (mode === 'token' && handle !== null && beforeTemplate === undefined) {
+                const deleteChars = countRemovableTriggerChars(handle.getCursorContext().textBeforeCursor)
+                handle.replaceBeforeCursor(deleteChars, '')
+                expectedAfterClear = draftVersionOf(liveDraftRef.current.text, currentTarget, attachments)
+              } else {
+                setText(resolved.next)
+                syncLiveDraft(resolved.next, currentTarget, attachments)
+                if (mode === 'token') {
+                  focusComposerInputWithCaret(textareaRef, resolved.nextCaret)
+                }
               }
             }
           },

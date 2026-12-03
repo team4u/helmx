@@ -18,6 +18,7 @@ const { createRoot } = await import('react-dom/client')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { conversationsApi } = await import('../src/lib/api.js')
+const { setComposerEditorMode } = await import('../src/conversation/composer-model.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 
 const e = React.createElement
@@ -68,6 +69,7 @@ function mountComposerApp(
   initialConv: ConversationSummary,
   extraTiers: ModelTierCatalogEntry[] = [],
 ): MountedHarness {
+  setComposerEditorMode('source')
   const store = makeTestStore({
     conversations: [initialConv],
     models: BASE_MODELS,
@@ -87,7 +89,7 @@ function mountComposerApp(
     host,
     store,
     rerender: (nextConv, prefill = null) => render(nextConv, prefill),
-    ta: () => host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!,
+    ta: () => host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!,
     unmount: () => {
       act(() => root.unmount())
       host.remove()
@@ -156,6 +158,7 @@ function stubComposerApis(opts?: { submitError?: Error }): {
 
 describe('Composer one-turn override & runtimeModelOverride', () => {
   afterEach(() => {
+    setComposerEditorMode('wysiwyg')
     resetHappyDom()
   }, { timeout: 60_000 })
 

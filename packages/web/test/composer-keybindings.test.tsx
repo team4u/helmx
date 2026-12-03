@@ -38,12 +38,14 @@ import type {
 import { COMPOSER_DOCK_SLOT } from '@helmx/protocol'
 import { groupUiContributions, type HelmxStoreValue } from '../src/lib/types.js'
 import {
+  canRecallFromCursorContext,
   canRecallOnArrowUp,
   isCaretAtFirstLine,
   isComposerSubmitEnterEvent,
   isPlainArrowUpEvent,
   latestRecallableQueuedInput,
 } from '../src/conversation/keybindings-model.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, resetStandbyDrafts } from '../src/conversation/standby-model.js'
 
 ensureHappyDom()
@@ -86,6 +88,21 @@ describe("composer-keybindings", () => {
     assert.equal(isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, altKey: false }), true)
     assert.equal(isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: true, altKey: false }), false, 'Shift+Enter is newline only')
     assert.equal(isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, altKey: true }), false, 'Alt+Enter alias forbidden')
+    assert.equal(
+      isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, true),
+      false,
+      'plain Enter inside structured blocks continues block instead of sending',
+    )
+    assert.equal(
+      isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, ctrlKey: true, metaKey: false, altKey: false }, true),
+      true,
+      'Ctrl+Enter submits inside structured blocks',
+    )
+    assert.equal(
+      isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: true, altKey: false }, true),
+      true,
+      'Cmd+Enter submits inside structured blocks',
+    )
   })
 
   test('keybindings-model: canRecallOnArrowUp passes only for an empty draft on the first line', { timeout: 60_000 }, () => {
@@ -96,6 +113,9 @@ describe("composer-keybindings", () => {
     assert.equal(canRecallOnArrowUp('', null), true)
     assert.equal(canRecallOnArrowUp('draft', 0), false)
     assert.equal(canRecallOnArrowUp('\nsecond', 1), false)
+    assert.equal(canRecallFromCursorContext('', true), true)
+    assert.equal(canRecallFromCursorContext('', false), false)
+    assert.equal(canRecallFromCursorContext('draft', true), false)
   })
 
   test('keybindings-model: latestRecallableQueuedInput skips trigger and takes the newest human or agent queued input', { timeout: 60_000 }, () => {
@@ -170,6 +190,7 @@ describe("composer-keybindings", () => {
       item.host.remove()
     }
     document.body.innerHTML = ''
+    setComposerEditorMode('wysiwyg')
     conversationsApi.patch = originalPatch
     conversationsApi.submitInput = originalSubmitInput
     conversationsApi.withdraw = originalWithdraw
@@ -207,7 +228,12 @@ describe("composer-keybindings", () => {
     ]
   }
 
-  function mountTree(node: React.ReactNode, panel?: 'primary' | 'split'): HTMLElement {
+  function mountTree(
+    node: React.ReactNode,
+    panel?: 'primary' | 'split',
+    editorMode: 'wysiwyg' | 'source' = 'source',
+  ): HTMLElement {
+    setComposerEditorMode(editorMode)
     const host = document.createElement('div')
     if (panel !== undefined) host.setAttribute('data-helmx-panel', panel)
     document.body.appendChild(host)
@@ -270,8 +296,8 @@ describe("composer-keybindings", () => {
       'split',
     )
 
-    const primaryTa = primaryHost.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    const splitTa = splitHost.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const primaryTa = primaryHost.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const splitTa = splitHost.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     // Ctrl+L on the textarea never calls stopPropagation to block the outer global listener
     let bubbledToWindow = false
@@ -440,7 +466,7 @@ describe("composer-keybindings", () => {
     const conv = makeConv({ id: 1, model: 'faux/m2', thinkingLevel: 'off' })
     const store = makeTestStore({ conversations: [conv], models: makeModels() })
     const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
     await act(async () => {
@@ -495,7 +521,7 @@ describe("composer-keybindings", () => {
     })
 
     const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     // Alt+ArrowUp never triggers a withdrawal
     await act(async () => {
@@ -585,7 +611,7 @@ describe("composer-keybindings", () => {
       conversationLives: { 8: live },
     })
     const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
@@ -606,7 +632,7 @@ describe("composer-keybindings", () => {
     }
     const store = makeTestStore({ conversations: [conv], conversationDetails: { 9: detail } })
     const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     let windowEscCount = 0
     const onWinEsc = (ev: KeyboardEvent): void => {
@@ -850,7 +876,7 @@ describe("composer-keybindings", () => {
       assert.match(modelBtn.textContent ?? '', /glm-5\.3/, 'first paint inherits the global default model short name')
       assert.match(modelBtn.textContent ?? '', /· max/, 'first paint inherits the global default thinking level')
 
-      const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+      const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
       const reverseTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
       await act(async () => {
         ta.dispatchEvent(reverseTab)
@@ -926,7 +952,7 @@ describe("composer-keybindings", () => {
     const conv = makeConv({ id: 20, status: 'working' })
     const store = makeTestStore({ conversations: [conv] })
     const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     // Shift+Enter and Alt+Enter never trigger a submit
     await act(async () => { typeInto(ta, '待验证') })
@@ -971,7 +997,7 @@ describe("composer-keybindings", () => {
       pluginDocs: { 'p1/cat': { items: [{ id: 'm1', label: '@记忆', insertText: '@记忆 ' }] } },
     })
     const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     let leakedEsc = 0
     const spy = (ev: KeyboardEvent) => { if (ev.key === 'Escape') leakedEsc++ }
@@ -1094,7 +1120,7 @@ describe("composer-keybindings", () => {
       host.textContent?.includes('发送第一条消息开始新话题；会话将在首次发送时创建'),
       'the intro hint renders the zh-CN copy',
     )
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     assert.equal(
       ta.getAttribute('aria-label'),
       '向 个人助理 输入首条消息',

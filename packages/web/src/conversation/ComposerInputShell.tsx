@@ -17,18 +17,32 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  MarkdownEditor,
   Tooltip,
+  preloadMarkdownEditorRuntime,
   resolveLocalizedText,
   type BadgeTone,
+  type MarkdownEditorCursorContext,
+  type MarkdownEditorHandle,
+  type MarkdownEditorKeyContext,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { QualifiedCommand, SlashMenuItem } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { formatBytes } from '../lib/format.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
+import { useIsomorphicLayoutEffect } from './agent-standby/use-isomorphic-layout-effect.js'
 import { CommandPopover } from './CommandPopover.js'
 import { CompletionPopover } from './CompletionPopover.js'
 import type { MergedCompletionItem } from './composer-completion-model.js'
+import {
+  focusComposerInput,
+  focusWithCaret,
+  notifyComposerInputMount,
+  registerComposerInputHandle,
+  type ComposerInputHandle,
+} from './composer-controller.js'
+import { setComposerEditorMode, useComposerEditorMode, type ComposerEditorMode } from './composer-model.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import {
@@ -40,6 +54,56 @@ import { parsePromptTemplate } from './template-slots-model.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
+
+function findActiveEditableElement(
+  hostEl: HTMLElement | null,
+  mode: ComposerEditorMode,
+): HTMLElement | null {
+  if (hostEl === null) return null
+  return mode === 'source'
+    ? hostEl.querySelector<HTMLElement>('.helmx-md-source-textarea')
+    : hostEl.querySelector<HTMLElement>('.helmx-md-prosemirror')
+}
+
+function createSyntheticTextareaKeyEvent(
+  event: KeyboardEvent,
+  targetEl: HTMLTextAreaElement,
+): React.KeyboardEvent<HTMLTextAreaElement> {
+  return {
+    key: event.key,
+    code: event.code,
+    keyCode: event.keyCode,
+    which: event.which,
+    shiftKey: event.shiftKey,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+    repeat: event.repeat,
+    nativeEvent: event,
+    currentTarget: targetEl,
+    target: (event.target as EventTarget | null) ?? targetEl,
+    get defaultPrevented() {
+      return event.defaultPrevented
+    },
+    isDefaultPrevented: () => event.defaultPrevented,
+    preventDefault: () => event.preventDefault(),
+    stopPropagation: () => event.stopPropagation(),
+    isPropagationStopped: () => false,
+    persist: () => {},
+    isTrusted: event.isTrusted,
+    timeStamp: event.timeStamp,
+    type: event.type,
+    bubbles: event.bubbles,
+    cancelable: event.cancelable,
+    eventPhase: event.eventPhase,
+    view: event.view as unknown as React.AbstractView,
+    detail: event.detail,
+    charCode: event.charCode,
+    location: event.location,
+    locale: '',
+    getModifierState: (keyArg: string) => event.getModifierState(keyArg),
+  }
+}
 
 export interface ComposerAttachmentItem {
   key: string
@@ -63,10 +127,14 @@ export interface ComposerDraftGroupProps {
   value: string
   placeholder: string
   readOnly?: boolean
+  highlightTemplateSlots?: boolean
   onTextChange: (value: string, caret: number) => void
+  onMarkdownChange?: (value: string) => void
+  onCursorContextChange?: (ctx: MarkdownEditorCursorContext) => void
   onKeyUp: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   onClick: (e: React.MouseEvent<HTMLTextAreaElement>) => void
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
+  onEditorKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorKeyContext) => boolean | void
   onPaste: (e: React.ClipboardEvent) => void
 }
 
@@ -240,10 +308,32 @@ export function ComposerInputShell({
 }: ComposerInputShellProps): React.JSX.Element {
   const { locale, t } = useWebLocale()
   const composerBoxRef = useRef<HTMLDivElement | null>(null)
+  const editorHostRef = useRef<HTMLDivElement | null>(null)
+  const editorRef = useRef<MarkdownEditorHandle | null>(null)
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
+  const [formatBarOpen, setFormatBarOpen] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
+  const editorMode = useComposerEditorMode()
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => {
+        void preloadMarkdownEditorRuntime()
+      }, { timeout: 1500 })
+      return () => win.cancelIdleCallback?.(id)
+    }
+    const timerId = window.setTimeout(() => {
+      void preloadMarkdownEditorRuntime()
+    }, 200)
+    return () => window.clearTimeout(timerId)
+  }, [])
 
   useEffect(() => {
     if (lightboxAtt !== null && !attachments.some((att) => att.previewUrl === lightboxAtt.src)) {
@@ -296,10 +386,7 @@ export function ComposerInputShell({
         plusMenuClosedByActionRef.current = true
         plusMenuCloseFocusTextareaRef.current = true
         setPlusMenuOpen(false)
-        const ta = textareaRef.current
-        if (ta !== null && ta.isConnected && !ta.disabled) {
-          ta.focus({ preventScroll: true })
-        }
+        focusComposerInput(textareaRef)
       } else {
         plusMenuClosedByActionRef.current = false
         plusMenuCloseFocusTextareaRef.current = false
@@ -347,10 +434,196 @@ export function ComposerInputShell({
     !plusMenuDisabled &&
     !startersDisabled
 
+  const hasTemplateEditor = slots.templateEditor !== undefined
+  const editorModeRef = useRef<ComposerEditorMode>(editorMode)
+  editorModeRef.current = editorMode
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+
+  // Suppress false completion/slash detection triggered synchronously by
+  // external controlled-value updates (e.g. prefill, starter, history recall,
+  // or send reset) while allowing genuine typing and explicit / search.
+  const lastUserValueRef = useRef(draft.value)
+  const pendingExternalCursorSuppressRef = useRef(draft.value !== '')
+  const suppressProgrammaticCursorRef = useRef(false)
+  if (draft.value !== lastUserValueRef.current) {
+    lastUserValueRef.current = draft.value
+    pendingExternalCursorSuppressRef.current = true
+  }
+
+  useEffect(() => {
+    pendingExternalCursorSuppressRef.current = false
+  }, [draft.value, editorMode, hasTemplateEditor])
+
+  const syncActiveEditableElement = useCallback((): void => {
+    const host = editorHostRef.current
+    const el = hasTemplateEditor ? null : findActiveEditableElement(host, editorModeRef.current)
+    if (el !== null) {
+      if (el.getAttribute('data-composer-draft-managed') !== 'true') {
+        el.setAttribute('data-composer-draft-managed', 'true')
+      }
+      if (el.getAttribute('enterkeyhint') !== 'send') {
+        el.setAttribute('enterkeyhint', 'send')
+      }
+    }
+    const nextRefEl = el as HTMLTextAreaElement | null
+    if (textareaRef.current !== nextRefEl) {
+      textareaRef.current = nextRefEl
+      notifyComposerInputMount(textareaRef)
+    }
+  }, [hasTemplateEditor, textareaRef])
+
+  useIsomorphicLayoutEffect(() => {
+    if (hasTemplateEditor) {
+      registerComposerInputHandle(textareaRef, null)
+      if (textareaRef.current !== null) {
+        textareaRef.current = null
+        notifyComposerInputMount(textareaRef)
+      }
+      return
+    }
+
+    const handle: ComposerInputHandle = {
+      getEditableElement: () => findActiveEditableElement(editorHostRef.current, editorModeRef.current),
+      getHostElement: () => editorHostRef.current,
+      focus: (pos) => {
+        editorRef.current?.focus(pos)
+      },
+      focusWithCaret: (caret) => {
+        if (editorModeRef.current === 'wysiwyg') {
+          editorRef.current?.focus('end')
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+              const host = editorHostRef.current
+              const active = typeof document !== 'undefined' ? document.activeElement : null
+              if (
+                host !== null &&
+                active !== null &&
+                !host.contains(active) &&
+                active !== document.body &&
+                active !== document.documentElement
+              ) {
+                return
+              }
+              editorRef.current?.focus('end')
+            })
+          }
+          return
+        }
+        const ta = findActiveEditableElement(editorHostRef.current, 'source')
+        if (ta !== null) {
+          focusWithCaret(ta, caret)
+        } else {
+          editorRef.current?.focus('end')
+        }
+      },
+      getCursorContext: () =>
+        editorRef.current?.getCursorContext() ?? {
+          textBeforeCursor: draftRef.current.value,
+          isAtDocStart: draftRef.current.value.length === 0,
+          isAtDocEnd: true,
+          inStructuredBlock: false,
+        },
+      replaceBeforeCursor: (deleteChars, insertText) => {
+        suppressProgrammaticCursorRef.current = true
+        editorRef.current?.replaceBeforeCursor(deleteChars, insertText)
+        queueMicrotask(() => {
+          suppressProgrammaticCursorRef.current = false
+        })
+      },
+      insertText: (fragment) => {
+        editorRef.current?.insertText(fragment)
+      },
+      isDisabled: () => false,
+    }
+
+    registerComposerInputHandle(textareaRef, handle)
+    syncActiveEditableElement()
+
+    const host = editorHostRef.current
+    let observer: MutationObserver | null = null
+    if (host !== null && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(() => {
+        syncActiveEditableElement()
+      })
+      observer.observe(host, { childList: true, subtree: true })
+    }
+
+    return () => {
+      observer?.disconnect()
+      registerComposerInputHandle(textareaRef, null)
+    }
+  }, [hasTemplateEditor, editorMode, syncActiveEditableElement, textareaRef])
+
+  const handleEditorModeChange = useCallback((nextMode: ComposerEditorMode): void => {
+    setComposerEditorMode(nextMode)
+  }, [])
+
+  const handleToggleEditorMode = useCallback((): void => {
+    const nextMode: ComposerEditorMode = editorModeRef.current === 'wysiwyg' ? 'source' : 'wysiwyg'
+    setComposerEditorMode(nextMode)
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        editorRef.current?.focus('end')
+      })
+    } else {
+      editorRef.current?.focus('end')
+    }
+  }, [])
+
+  const handleMarkdownChange = useCallback((nextValue: string): void => {
+    lastUserValueRef.current = nextValue
+    pendingExternalCursorSuppressRef.current = false
+    const currentDraft = draftRef.current
+    if (currentDraft.onMarkdownChange !== undefined) {
+      currentDraft.onMarkdownChange(nextValue)
+      return
+    }
+    const ctx = editorRef.current?.getCursorContext()
+    currentDraft.onTextChange(nextValue, ctx !== undefined ? ctx.textBeforeCursor.length : nextValue.length)
+  }, [])
+
+  const handleEditorCursorContextChange = useCallback((ctx: MarkdownEditorCursorContext): void => {
+    if (pendingExternalCursorSuppressRef.current || suppressProgrammaticCursorRef.current) return
+    draftRef.current.onCursorContextChange?.(ctx)
+  }, [])
+
+  const handleEditorKeyDown = useCallback((event: KeyboardEvent, ctx: MarkdownEditorKeyContext): boolean | void => {
+    const currentDraft = draftRef.current
+    if (currentDraft.onEditorKeyDown !== undefined) {
+      return currentDraft.onEditorKeyDown(event, ctx)
+    }
+    const editable = findActiveEditableElement(editorHostRef.current, editorModeRef.current)
+    const fallbackTarget =
+      editable instanceof HTMLTextAreaElement
+        ? editable
+        : (currentDraft.textareaRef.current ?? ({ value: currentDraft.value, selectionStart: currentDraft.value.length } as HTMLTextAreaElement))
+    currentDraft.onKeyDown(createSyntheticTextareaKeyEvent(event, fallbackTarget))
+    return event.defaultPrevented
+  }, [])
+
+  const handleHostPasteCapture = useCallback((e: React.ClipboardEvent): void => {
+    draftRef.current.onPaste(e)
+    const hasFiles = (e.clipboardData?.files?.length ?? 0) > 0
+    if (hasFiles || e.defaultPrevented) {
+      e.stopPropagation()
+    }
+  }, [])
+
+  const handleHostDropCapture = useCallback((e: React.DragEvent): void => {
+    const hasFiles = (e.dataTransfer?.files?.length ?? 0) > 0
+    if (hasFiles) {
+      dnd.onDrop(e)
+      e.stopPropagation()
+    }
+  }, [dnd])
+
   const handleQuickSlashSearch = (): void => {
     plusMenuCloseFocusTextareaRef.current = true
     plusMenuClosedByActionRef.current = true
     setPlusMenuOpen(false)
+    lastUserValueRef.current = '/'
+    pendingExternalCursorSuppressRef.current = false
     draft.onTextChange('/', 1)
   }
 
@@ -510,23 +783,39 @@ export function ComposerInputShell({
             slots.templateEditor
           ) : (
             <>
-              <textarea
-                aria-label={draft.ariaLabel}
-                ref={textareaRef}
-                className="composer-textarea selectable"
-                data-composer-draft-managed="true"
-                value={draft.value}
-                rows={1}
-                readOnly={draft.readOnly ?? false}
-                placeholder={draft.placeholder}
-                onChange={(e) => draft.onTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-                onKeyUp={draft.onKeyUp}
-                onClick={draft.onClick}
-                onKeyDown={draft.onKeyDown}
-                onPaste={draft.onPaste}
-                enterKeyHint="send"
-                spellCheck={false}
-              />
+              <div
+                ref={editorHostRef}
+                className="composer-editor-host"
+                onPasteCapture={handleHostPasteCapture}
+                onDropCapture={handleHostDropCapture}
+                onPointerDownCapture={() => {
+                  pendingExternalCursorSuppressRef.current = false
+                  suppressProgrammaticCursorRef.current = false
+                }}
+                onKeyDownCapture={() => {
+                  pendingExternalCursorSuppressRef.current = false
+                  suppressProgrammaticCursorRef.current = false
+                }}
+              >
+                <MarkdownEditor
+                  ref={editorRef}
+                  variant="composer"
+                  promptSafe
+                  hardBreakStyle="newline"
+                  mode={editorMode}
+                  onModeChange={handleEditorModeChange}
+                  toolbarVisible={editorMode === 'wysiwyg' && formatBarOpen}
+                  value={draft.value}
+                  placeholder={draft.placeholder}
+                  readOnly={draft.readOnly ?? false}
+                  highlightTemplateSlots={draft.highlightTemplateSlots ?? false}
+                  aria-label={draft.ariaLabel}
+                  maxHeight={200}
+                  onChange={handleMarkdownChange}
+                  onCursorContextChange={handleEditorCursorContextChange}
+                  onEditorKeyDown={handleEditorKeyDown}
+                />
+              </div>
               {completions.slashOpen ? (
                 <CommandPopover
                   query={completions.popoverQuery}
@@ -535,6 +824,7 @@ export function ComposerInputShell({
                   onClose={completions.onCloseSlash}
                   anchorRef={composerBoxRef}
                   inputRef={textareaRef}
+                  editorRootRef={editorHostRef}
                 />
               ) : null}
               <CompletionPopover
@@ -545,6 +835,7 @@ export function ComposerInputShell({
                 onClose={completions.onCloseCompletion}
                 anchorRef={composerBoxRef}
                 inputRef={textareaRef}
+                editorRootRef={editorHostRef}
               />
             </>
           )}
@@ -592,12 +883,7 @@ export function ComposerInputShell({
                     plusMenuClosedByActionRef.current = false
                     if (closeFocusTextarea) {
                       event.preventDefault()
-                      const ta = textareaRef.current
-                      if (ta !== null && ta.isConnected && !ta.disabled) {
-                        ta.focus({ preventScroll: true })
-                        const end = ta.value.length
-                        ta.setSelectionRange(end, end)
-                      }
+                      focusComposerInput(textareaRef, 'end')
                       return
                     }
                     const active = document.activeElement
@@ -704,7 +990,34 @@ export function ComposerInputShell({
                 onChange={plusMenu.onFileInputChange}
               />
             </div>
-            {slots.sendControls}
+            <div className="composer-toolbar-actions">
+              {!hasTemplateEditor ? (
+                <div className="composer-editor-controls">
+                  <IconButton
+                    icon="edit-3"
+                    variant="ghost"
+                    size="sm"
+                    active={editorMode === 'wysiwyg' && formatBarOpen}
+                    disabled={editorMode !== 'wysiwyg'}
+                    className="composer-format-toggle"
+                    aria-label={t('composer.editor.toggleFormatBar')}
+                    title={t('composer.editor.toggleFormatBar')}
+                    onClick={() => setFormatBarOpen((open) => !open)}
+                  />
+                  <IconButton
+                    icon={editorMode === 'wysiwyg' ? 'code' : 'eye'}
+                    variant="ghost"
+                    size="sm"
+                    active={editorMode === 'source'}
+                    className="composer-mode-toggle"
+                    aria-label={editorMode === 'wysiwyg' ? t('composer.editor.switchToSource') : t('composer.editor.switchToWysiwyg')}
+                    title={editorMode === 'wysiwyg' ? t('composer.editor.switchToSource') : t('composer.editor.switchToWysiwyg')}
+                    onClick={handleToggleEditorMode}
+                  />
+                </div>
+              ) : null}
+              {slots.sendControls}
+            </div>
           </div>
         </div>
         {slots.statusRow !== undefined ? <ComposerStatusRow>{slots.statusRow}</ComposerStatusRow> : null}
