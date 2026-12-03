@@ -177,6 +177,67 @@ test('commandPalette: target / keywords / description validation and triggerabil
       'description must be display copy',
     );
   }
+
+  // Optional surfaces & screenIds validation
+  validateUiSpecEarly(
+    'commandPalette',
+    {
+      id: 'scoped-cmd',
+      target: 'screen:p1/main',
+      surfaces: ['screen', 'conversation', 'plugins'],
+      screenIds: ['main', 'p1/detail'],
+    },
+    'scoped-cmd',
+    ctx,
+  );
+  for (const badSurfaces of [[], ['bogus'], ['screen', 'invalid'], 'screen', [123]]) {
+    expectThrow(
+      () =>
+        validateUiSpecEarly(
+          'commandPalette',
+          { id: 'bad-surf', target: 'screen:p1/main', surfaces: badSurfaces },
+          'bad-surf',
+          ctx,
+        ),
+      'invalid_ui_spec',
+      'surfaces must be a non-empty array of valid Omnibox surface kinds',
+    );
+  }
+  expectThrow(
+    () =>
+      validateUiSpecEarly(
+        'commandPalette',
+        { id: 'dup-surf', target: 'screen:p1/main', surfaces: ['screen', 'screen'] },
+        'dup-surf',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'surfaces contains duplicate items',
+  );
+  for (const badScreenIds of [[], [''], ['   '], [' leading'], ['trailing '], ['a\nb'], ['x'.repeat(257)], 'main', [123]]) {
+    expectThrow(
+      () =>
+        validateUiSpecEarly(
+          'commandPalette',
+          { id: 'bad-screen-ids', target: 'screen:p1/main', screenIds: badScreenIds },
+          'bad-screen-ids',
+          ctx,
+        ),
+      'invalid_ui_spec',
+      'screenIds must be a non-empty array of non-empty trimmed strings',
+    );
+  }
+  expectThrow(
+    () =>
+      validateUiSpecEarly(
+        'commandPalette',
+        { id: 'dup-screen-ids', target: 'screen:p1/main', screenIds: ['main', 'main'] },
+        'dup-screen-ids',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'screenIds contains duplicate items',
+  );
 });
 
 test('screen and settings.panel: optional description and keywords validate cleanly', { timeout: 60_000 }, () => {

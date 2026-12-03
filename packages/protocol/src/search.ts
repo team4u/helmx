@@ -16,12 +16,63 @@ export const HELMX_SEARCH_CAPABILITY_ID = 'helmx.search' as const
 export const PLUGIN_SEARCH_ITEM_KINDS = ['page', 'setting', 'resource', 'command'] as const
 export type PluginSearchItemKind = (typeof PLUGIN_SEARCH_ITEM_KINDS)[number]
 
+/** Host UI surface kinds recognized by context-aware Omnibox search & empty-state suggestions. */
+export const OMNIBOX_SURFACE_KINDS = [
+  'conversation',
+  'agent',
+  'overview',
+  'screen',
+  'profiles',
+  'models',
+  'skills',
+  'nodes',
+  'plugins',
+] as const
+export type OmniboxSurfaceKind = (typeof OMNIBOX_SURFACE_KINDS)[number]
+
+const OMNIBOX_SURFACE_KIND_SET: ReadonlySet<string> = new Set(OMNIBOX_SURFACE_KINDS)
+
+/** Runtime type guard for {@link OmniboxSurfaceKind}. */
+export function isOmniboxSurfaceKind(value: unknown): value is OmniboxSurfaceKind {
+  return typeof value === 'string' && OMNIBOX_SURFACE_KIND_SET.has(value)
+}
+
+/** Active UI surface context passed to Omnibox search/suggest and `helmx.search` providers. */
+export interface OmniboxSurfaceContext {
+  kind: OmniboxSurfaceKind
+  conversationId?: number
+  profileId?: string
+  pluginId?: string
+  screenId?: string
+  entityId?: string
+  params?: Record<string, string>
+}
+
+/** Surface affinity classification stamped on `OmniboxPluginHit` when a provider matches the active surface. */
+export type OmniboxContextMatch = 'primary' | 'domain'
+
+/** Optional declarative metadata attached to a `PluginSearchProvider` (zero plugin-id hardcoding in kernel). */
+export interface PluginSearchProviderMeta {
+  label?: LocalizedText
+  icon?: string
+  surfaces?: ReadonlyArray<OmniboxSurfaceKind>
+}
+
 /** Query passed to active `helmx.search` capability providers. */
 export interface PluginSearchQuery {
   query: string
   limit: number
   locale?: HelmxLocale
   conversationId?: number
+  surface?: OmniboxSurfaceContext
+}
+
+/** Empty-state suggestion query passed to surface-matched `helmx.search` providers implementing `suggest`. */
+export interface PluginSearchSuggestQuery {
+  limit: number
+  locale?: HelmxLocale
+  conversationId?: number
+  surface: OmniboxSurfaceContext
 }
 
 /** Single search item returned by a plugin `helmx.search` provider. */
@@ -40,14 +91,17 @@ export interface PluginSearchItem {
 
 /** Backend dynamic search capability implemented by plugins via `ctx.provide('helmx.search', provider)`. */
 export interface PluginSearchProvider {
+  readonly meta?: PluginSearchProviderMeta
   search(input: PluginSearchQuery, signal: AbortSignal): MaybePromise<PluginSearchItem[]>
+  suggest?(input: PluginSearchSuggestQuery, signal: AbortSignal): MaybePromise<PluginSearchItem[]>
 }
 
-/** Plugin dynamic search hit returned by `GET /api/omnibox/search` (`id` is `${pluginId}/${itemId}`). */
+/** Plugin dynamic search hit returned by `GET /api/omnibox/search` and `GET /api/omnibox/suggest` (`id` is `${pluginId}/${itemId}`). */
 export interface OmniboxPluginHit extends Omit<PluginSearchItem, 'id'> {
   pluginId: string
   itemId: string
   id: string
+  contextMatch?: OmniboxContextMatch
 }
 
 /** Validated query parameters of `GET /api/omnibox/search`. */
@@ -56,6 +110,13 @@ export interface OmniboxSearchQuery {
   limit?: number
   locale?: HelmxLocale
   conversationId?: number
+  surface?: OmniboxSurfaceKind
+  pluginId?: string
+  screenId?: string
+  profileId?: string
+  entityId?: string
+  surfaceParams?: string
+  contextOnly?: boolean
 }
 
 /** Aggregated response of `GET /api/omnibox/search`. */
@@ -64,6 +125,26 @@ export interface OmniboxSearchResponse {
   messages: SearchHit[]
   pluginItems: OmniboxPluginHit[]
   messagesUnavailable?: boolean
+  failedPlugins?: string[]
+}
+
+/** Validated query parameters of `GET /api/omnibox/suggest`. */
+export interface OmniboxSuggestQuery {
+  surface: OmniboxSurfaceKind
+  limit?: number
+  locale?: HelmxLocale
+  conversationId?: number
+  pluginId?: string
+  screenId?: string
+  profileId?: string
+  entityId?: string
+  surfaceParams?: string
+}
+
+/** Aggregated response of `GET /api/omnibox/suggest`. */
+export interface OmniboxSuggestResponse {
+  surface: OmniboxSurfaceContext
+  items: OmniboxPluginHit[]
   failedPlugins?: string[]
 }
 

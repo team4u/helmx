@@ -39,6 +39,8 @@ export interface SearchOptions extends ConversationSearchOptions {
   limit?: number
   /** Maximum hits returned from any single conversation (positive integer `1..20`; defaults to 2). */
   maxPerConversation?: number
+  /** Restrict hits to a single conversation ID (positive safe integer). */
+  conversationId?: number
   /** Restrict hits to conversations bound to this Profile ID. */
   profileId?: string
   /** Restrict hits by conversation ownership (`'human' | 'helmx'`). */
@@ -52,6 +54,19 @@ export function validateSearchOptions(options?: SearchOptions): SearchOptions | 
   if (options === undefined) return undefined
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     throw new HelmxError('validation_error', 'search options must be an object', 400)
+  }
+  if (
+    options.conversationId !== undefined &&
+    (typeof options.conversationId !== 'number' ||
+      !Number.isSafeInteger(options.conversationId) ||
+      options.conversationId < 1)
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      'conversationId must be a positive safe integer',
+      400,
+      { conversationId: options.conversationId },
+    )
   }
   if (options.profileId !== undefined && (typeof options.profileId !== 'string' || options.profileId.trim() === '')) {
     throw new HelmxError('validation_error', 'profileId must be a non-empty string', 400, {
@@ -200,6 +215,10 @@ export function buildFtsSearchSql(
     : ''
   const convClauses: string[] = []
   const convParams: Array<string | number> = []
+  if (validated?.conversationId !== undefined) {
+    convClauses.push('AND helmx_conversation_fts.conversation_id = ?')
+    convParams.push(validated.conversationId)
+  }
   if (validated?.profileId !== undefined) {
     convClauses.push('AND c.profile_id = ?')
     convParams.push(validated.profileId)

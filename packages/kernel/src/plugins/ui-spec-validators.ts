@@ -15,6 +15,7 @@ import { Compile, type Validator } from 'typebox/compile';
 import type { TLocalizedValidationError } from 'typebox/error';
 import {
   HelmxError,
+  OMNIBOX_SURFACE_KINDS,
   RESERVED_SLASH_COMMANDS,
   SIDEBAR_ITEM_BADGE_FIELDS,
   UI_SPEC_PATTERNS,
@@ -134,6 +135,8 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
       '/shortcut',
       '/target',
       '/keywords',
+      '/surfaces',
+      '/screenIds',
     ]);
     if (err?.instancePath.startsWith('/slash')) {
       return {
@@ -162,8 +165,34 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
         details: { pluginId, id },
       };
     }
+    if (err?.instancePath.startsWith('/surfaces')) {
+      return {
+        message: `plugin ${pluginId} ui.command surfaces must be a non-empty array of valid Omnibox surface kinds (${OMNIBOX_SURFACE_KINDS.join(' | ')})`,
+        details: { pluginId, id },
+      };
+    }
+    if (err?.instancePath.startsWith('/screenIds')) {
+      return {
+        message: `plugin ${pluginId} ui.command screenIds must be a non-empty array of non-empty trimmed strings`,
+        details: { pluginId, id },
+      };
+    }
     return { message: `plugin ${pluginId} ui.command actionPluginId must be a non-empty plugin ID`, details: { pluginId, id } };
   });
+  const surfaces = spec['surfaces'] as string[] | undefined;
+  if (surfaces !== undefined) {
+    assertUniqueStrings(surfaces, pluginId, 'ui.command surfaces contains duplicate items', {
+      pluginId,
+      id,
+    });
+  }
+  const screenIds = spec['screenIds'] as string[] | undefined;
+  if (screenIds !== undefined) {
+    assertUniqueStrings(screenIds, pluginId, 'ui.command screenIds contains duplicate items', {
+      pluginId,
+      id,
+    });
+  }
   const shortcut = spec['shortcut'] as string | undefined;
   if (shortcut !== undefined) {
     const parsedShortcut = parsePluginCommandShortcut(shortcut);

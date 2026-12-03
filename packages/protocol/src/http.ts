@@ -252,6 +252,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'models filter',
   'search',
   'omnibox search',
+  'omnibox suggest',
   'api',
 ] as const
 

@@ -16,11 +16,10 @@ import {
   isConversationStatus,
   type ConversationListFilter,
   type ConversationOwnership,
-  type ConversationSearchOptions,
   type ConversationSummary,
   type PluginActionContext,
 } from '@helmx/protocol'
-import { parseSearchTerms, validateSearchOptions } from '../fts-search.js'
+import { parseSearchTerms, validateSearchOptions, type SearchOptions } from '../fts-search.js'
 
 export interface ConversationGuardDeps {
   readonly ownership?: { getOwnership(conversationId: number): ConversationOwnership }
@@ -189,8 +188,8 @@ export function resolveForkConversationOwnership(
  */
 export function normalizeConversationSearchInput(
   query: unknown,
-  options?: ConversationSearchOptions,
-): { query: string; options: ConversationSearchOptions | undefined } {
+  options?: SearchOptions,
+): { query: string; options: SearchOptions | undefined } {
   if (typeof query !== 'string') {
     throw new HelmxError('validation_error', 'search query must be a string', 400)
   }
@@ -201,7 +200,8 @@ export function normalizeConversationSearchInput(
   if (validated === undefined) {
     return { query, options: undefined }
   }
-  const normalized: ConversationSearchOptions = {
+  const normalized: SearchOptions = {
+    ...(validated.conversationId !== undefined ? { conversationId: validated.conversationId } : {}),
     ...(validated.profileId !== undefined ? { profileId: validated.profileId } : {}),
     ...(validated.ownedBy !== undefined ? { ownedBy: validated.ownedBy } : {}),
     ...(validated.topLevelOnly !== undefined ? { topLevelOnly: validated.topLevelOnly } : {}),

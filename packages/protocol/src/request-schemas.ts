@@ -18,7 +18,11 @@ import type {
 } from './http.js'
 import { HELMX_LOCALES } from './locale.js'
 import type { PluginConfigFieldValue } from './plugin-dto.js'
-import type { OmniboxSearchQuery } from './search.js'
+import {
+  OMNIBOX_SURFACE_KINDS,
+  type OmniboxSearchQuery,
+  type OmniboxSuggestQuery,
+} from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
 import {
   SKILL_KIT_PLUGIN_MODES,
@@ -42,6 +46,7 @@ export const REQUEST_SCHEMA_PATTERNS = Object.freeze({
   host: /^[^\s\x00-\x1f\x7f]+$/,
   envName: ENV_NAME_REGEX,
   noNulByte: /^[^\u0000]*$/,
+  singleLineTrimmed: /^\S(?:[^\r\n\t\x00-\x1f\x7f]*\S)?$/,
 })
 
 /** Reusable TypeBox schema primitives (valid JSON Schema consumed by `@helmx/protocol`'s `validateOrThrow` cache). */
@@ -239,12 +244,48 @@ const ConversationSearchQuerySchema = Type.Object(
   { additionalProperties: false },
 )
 
+const OmniboxSurfaceKindSchema = Type.Enum(OMNIBOX_SURFACE_KINDS)
+const OmniboxSurfaceIdSchema = Type.String({
+  minLength: 1,
+  maxLength: 128,
+  pattern: REQUEST_SCHEMA_PATTERNS.singleLineTrimmed.source,
+})
+const OmniboxEntityIdSchema = Type.String({
+  minLength: 1,
+  maxLength: 256,
+  pattern: REQUEST_SCHEMA_PATTERNS.singleLineTrimmed.source,
+})
+const OmniboxSurfaceParamsSchema = Type.String({
+  minLength: 1,
+  maxLength: 4096,
+  pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source,
+})
+
+const OMNIBOX_CONTEXT_PROPS = {
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+  locale: Type.Optional(Type.Enum(HELMX_LOCALES)),
+  conversationId: Type.Optional(SafePositiveInt),
+  pluginId: Type.Optional(OmniboxSurfaceIdSchema),
+  screenId: Type.Optional(OmniboxEntityIdSchema),
+  profileId: Type.Optional(OmniboxSurfaceIdSchema),
+  entityId: Type.Optional(OmniboxEntityIdSchema),
+  surfaceParams: Type.Optional(OmniboxSurfaceParamsSchema),
+}
+
 const OmniboxSearchQuerySchema = Type.Object(
   {
     q: NonWhitespaceString,
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-    locale: Type.Optional(Type.Enum(HELMX_LOCALES)),
-    conversationId: Type.Optional(SafePositiveInt),
+    surface: Type.Optional(OmniboxSurfaceKindSchema),
+    ...OMNIBOX_CONTEXT_PROPS,
+    contextOnly: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+)
+
+const OmniboxSuggestQuerySchema = Type.Object(
+  {
+    surface: OmniboxSurfaceKindSchema,
+    ...OMNIBOX_CONTEXT_PROPS,
   },
   { additionalProperties: false },
 )
@@ -526,6 +567,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationBulkDelete: ConversationBulkDeleteSchema,
   conversationSearchQuery: ConversationSearchQuerySchema,
   omniboxSearchQuery: OmniboxSearchQuerySchema,
+  omniboxSuggestQuery: OmniboxSuggestQuerySchema,
   conversationListQuery: ConversationListQuerySchema,
   profileStarter: ProfileStarterSchema,
   templateSave: TemplateSaveSchema,
@@ -570,6 +612,7 @@ const _requestSchemaParityLocks: [
   AssertExact<Static<typeof ConversationBulkDeleteSchema>, { ids: number[] }>,
   AssertExact<Static<typeof ConversationSearchQuerySchema>, { q: string } & ConversationSearchOptions>,
   AssertExact<Static<typeof OmniboxSearchQuerySchema>, OmniboxSearchQuery>,
+  AssertExact<Static<typeof OmniboxSuggestQuerySchema>, OmniboxSuggestQuery>,
   AssertExact<Static<typeof ConversationListQuerySchema>, ConversationListFilter & { all?: boolean }>,
   AssertExact<Static<typeof NodeUpgradeSchema>, NodeUpgradeInput>,
   AssertExact<Static<typeof EnvExecSchema>['command'], EnvExecRequest['command']>,
@@ -586,6 +629,6 @@ const _requestSchemaParityLocks: [
   AssertExact<Static<typeof SkillKitExportSchema>, SkillKitExportInput>,
 ] = [
   true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-  true, true, true, true, true, true,
+  true, true, true, true, true, true, true,
 ]
 void _requestSchemaParityLocks
