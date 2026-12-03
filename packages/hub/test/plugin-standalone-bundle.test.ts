@@ -10,7 +10,8 @@
  *   without any runtime `buildProvider` (zero esbuild / zero npm / zero TS transpilation).
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
@@ -23,7 +24,7 @@ import {
   type PackageRunner,
 } from '@helmx/plugin-build'
 import { HelmxError, PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
-import { useTempDir } from './helpers/hub-test-env.js'
+import { cleanupDir } from './helpers/hub-test-env.js'
 
 function listFilesRecursive(root: string, prefix = ''): string[] {
   const out: string[] = []
@@ -39,7 +40,15 @@ function listFilesRecursive(root: string, prefix = ''): string[] {
 }
 
 test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.install(enable:true) with zero npm calls and live backend/frontend execution', { timeout: 60_000 }, async (t) => {
-  const rootDir = useTempDir(t, 'helmx-standalone-e2e-')
+  // node:test runs `after` hooks in registration order and Windows keeps SQLite / plugin files locked
+  // until the runtime is closed: tear the kernel down BEFORE removing the temp dir (a `useTempDir`
+  // cleanup registered first would run first and fail with EPERM on Windows).
+  const rootDir = mkdtempSync(join(tmpdir(), 'helmx-standalone-e2e-'))
+  const teardown: Array<() => Promise<void>> = []
+  t.after(async () => {
+    for (const close of teardown.reverse()) await close()
+    await cleanupDir(rootDir)
+  }, { timeout: 60_000 })
   const srcDir = join(rootDir, 'src-plugin')
   const bundleDir = join(rootDir, 'bundle-out')
   const hubDataDir = join(rootDir, 'hub-data')
@@ -203,9 +212,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.ins
     // Deliberately omit buildProvider to prove zero runtime esbuild / TS transpilation is needed.
     packageManagerProvider: (ctx) => createPluginPackageManager({ ...ctx, runner: spyRunner }),
   })
-  t.after(async () => {
-    await kernel.close()
-  }, { timeout: 60_000 })
+  teardown.push(() => kernel.close())
 
   const installResult = await kernel.plugins.installPluginPackage(bundleDir, { enable: true })
   assert.equal(runnerCalls.length, 0, `expected zero npm/subprocess calls, got: ${JSON.stringify(runnerCalls)}`)
