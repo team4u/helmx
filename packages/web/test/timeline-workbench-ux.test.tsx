@@ -322,6 +322,7 @@ describe("timeline-workbench-ux", () => {
       ownedBy: 'helmx',
     })
     const baseStore = makeTestStore({
+      profiles: [{ id: 'coder', name: 'Coder', tags: [] }],
       conversations: [conv],
       conversationDetails: { 42: { ...conv, entries: [] } },
       conversationArtifacts: {
@@ -330,8 +331,12 @@ describe("timeline-workbench-ux", () => {
     })
 
     const ui = mountNode()
-    // 1) 主屏无分屏态：有 .pane-action-label、.pane-split-btn、标题点击打开详情 Popover，工作台在仅有 spill 时仍可点击
+    // 1) 主屏无分屏态：有 .pane-action-label、.pane-split-btn、标题点击打开详情 Popover，工作台在仅有 spill 时仍可点击；
+    //    且 ownedBy='helmx' 会话只要所属角色人类可选，顶栏同样开放「新话题」按钮
     await ui.render(baseStore, e(ConversationPane, { conversationId: 42 }))
+
+    const newTopicBtn = ui.host.querySelector<HTMLButtonElement>('button[aria-label^="New topic"]')
+    assert.ok(newTopicBtn !== null, 'ownedBy=helmx 会话所属角色为人类可选时，顶栏应允许新建话题')
 
     const workbenchBtn = ui.host.querySelector('button[aria-label="Workbench"]') as HTMLButtonElement | null
     assert.ok(workbenchBtn)

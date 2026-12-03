@@ -293,7 +293,7 @@ test('ConversationTimeline: 外部来源（agent / trigger）行附加 msg-human
   assert.match(html, /msg-origin-tag/)
 })
 
-test('ConversationTimeline: 空闲保留队列渲染暂停横幅、立即发送按钮与人类丢弃按钮（agent 胶囊无编辑/丢弃）', { timeout: 60_000 }, () => {
+test('ConversationTimeline: 空闲保留队列渲染暂停横幅、立即发送按钮，human 与 agent 排队胶囊均支持编辑与丢弃', { timeout: 60_000 }, () => {
   const live: ConversationLive = {
     conversationId: 1,
     text: '',
@@ -308,8 +308,9 @@ test('ConversationTimeline: 空闲保留队列渲染暂停横幅、立即发送�
   assert.match(idleHtml, /Queued · paused until next send/)
   assert.match(idleHtml, /Paused with 2 queued message\(s\)\./)
   assert.match(idleHtml, /Send queued/)
-  assert.equal((idleHtml.match(/aria-label="Discard queued message"/g) ?? []).length, 1, '仅人类排队消息显示丢弃按钮')
-  assert.equal((idleHtml.match(/aria-label="Withdraw queue and edit"/g) ?? []).length, 1, '仅人类排队消息显示编辑按钮')
+  assert.equal((idleHtml.match(/aria-label="Discard queued message"/g) ?? []).length, 2, 'human 与 agent 排队消息均显示丢弃按钮')
+  assert.equal((idleHtml.match(/aria-label="Withdraw queue and edit"/g) ?? []).length, 2, 'human 与 agent 排队消息均显示编辑按钮')
+  assert.equal((idleHtml.match(/msg-human-row-external/g) ?? []).length, 1, 'origin=agent 仍保持外部来源视觉标识')
 
   for (const status of ['working', 'blocked', 'error'] as const) {
     const busyHtml = renderTimeline(status, { live })

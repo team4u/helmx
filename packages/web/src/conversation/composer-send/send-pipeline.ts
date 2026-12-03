@@ -37,7 +37,7 @@ export interface ComposerSendPipeline {
   /** Submit explicit text (consumes no draft / edit anchor / attachments;
    * rejects honestly on failure). */
   readonly sendExplicit: (raw: string, whenBusy?: WhenBusy) => Promise<void>
-  /** ↑ queued-withdraw re-edit: withdraws the newest human queued input from
+  /** ↑ queued-withdraw re-edit: withdraws the newest recallable queued input from
    * queuedInputs and prefills the draft (no history-rollback banner). */
   readonly withdrawQueuedInput: (queued: QueuedConversationInput) => Promise<void>
 }
@@ -61,8 +61,6 @@ export function useComposerSendPipeline(
   onConsumeNextTurnOverrideRef.current = input.onConsumeNextTurnOverride
   const pendingAskCountRef = useRef(conversation.pendingAskCount)
   pendingAskCountRef.current = conversation.pendingAskCount
-  const ownedByRef = useRef(conversation.ownedBy)
-  ownedByRef.current = conversation.ownedBy
   const { t, pushNotice } = ctx
   const { notifyErrorFor } = ctx.notices
   const { envBlocker } = ctx.env
@@ -90,7 +88,7 @@ export function useComposerSendPipeline(
     publishHiddenDirty,
   } = core
 
-  /** ↑ queued-withdraw re-edit: withdraw the newest human queued input from
+  /** ↑ queued-withdraw re-edit: withdraw the newest recallable queued input from
    * pi.inbox first, then prefill text and attachments. */
   const withdrawQueuedInput = useCallback(async (queued: QueuedConversationInput): Promise<void> => {
     if (withdrawingRef.current || sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current) return
@@ -232,8 +230,7 @@ export function useComposerSendPipeline(
     const canApplyOneTurn =
       !working &&
       pendingAskCountRef.current === 0 &&
-      targetEntryId === null &&
-      (ownedByRef.current ?? 'human') === 'human'
+      targetEntryId === null
     const stagedOneTurn = canApplyOneTurn ? normalizeNextTurnOverride(nextTurnOverrideRef.current) : undefined
     // Freeze the draft at the send instant: on failure the rollback only
     // applies while the Composer is still in the expected post-optimistic-clear

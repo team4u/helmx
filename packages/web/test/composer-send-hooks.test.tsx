@@ -365,7 +365,7 @@ test('withdrawQueuedInput：撤回成功且草稿干净时整体替换为排队�
   }
 })
 
-test('nextTurnOverride：idle 发送透传 model/thinkingLevel 且仅在成功后消费；失败保留，busy/编辑/Ask/helmx 忽略且不消费', { timeout: 60_000 }, async () => {
+test('nextTurnOverride：idle 发送（含 ownedBy=helmx）透传 model/thinkingLevel 且仅在成功后消费；失败保留，busy/编辑/Ask 忽略且不消费', { timeout: 60_000 }, async () => {
   const opts: { submitError?: Error } = {}
   const api = stubApi(opts)
   const consumed: NextTurnModelOverride[] = []
@@ -392,7 +392,7 @@ test('nextTurnOverride：idle 发送透传 model/thinkingLevel 且仅在成功�
     assert.equal(api.submits.length, 2)
     assert.deepEqual(consumed, [staged])
 
-    // 3. working / editing / pendingAskCount > 0 / ownedBy=helmx 时不附加且不消费
+    // 3. working / editing / pendingAskCount > 0 时不附加且不消费；ownedBy=helmx 正常附加并消费
     h.rerender({ working: true, nextTurnOverride: staged })
     act(() => h.api().setDraftState('忙时插话'))
     await act(async () => { await h.api().send('steer') })
@@ -404,18 +404,21 @@ test('nextTurnOverride：idle 发送透传 model/thinkingLevel 且仅在成功�
     act(() => h.api().setDraftState('等待审批'))
     await act(async () => { await h.api().send() })
     assert.equal(api.submits[3]!.payload.model, undefined)
+    assert.equal(consumed.length, 1)
 
     h.rerender({ conversation: { ...conv(1), ownedBy: 'helmx' }, nextTurnOverride: staged })
-    act(() => h.api().setDraftState('托管会话'))
+    act(() => h.api().setDraftState('介入子代理'))
     await act(async () => { await h.api().send() })
-    assert.equal(api.submits[4]!.payload.model, undefined)
+    assert.equal(api.submits[4]!.payload.model, 'anthropic/claude-opus-4-6')
+    assert.equal(api.submits[4]!.payload.thinkingLevel, 'high')
+    assert.equal(consumed.length, 2)
 
     h.rerender({ conversation: conv(1), nextTurnOverride: staged })
     act(() => h.api().applyHistoryEdit({ text: '编辑消息', entryId: 12 }))
     await act(async () => { await h.api().send() })
     assert.equal(api.submits[5]!.payload.replaceFromEntryId, 12)
     assert.equal(api.submits[5]!.payload.model, undefined)
-    assert.equal(consumed.length, 1)
+    assert.equal(consumed.length, 2)
   } finally {
     api.restore()
     h.unmount()

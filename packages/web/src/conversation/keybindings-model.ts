@@ -6,8 +6,8 @@
  *
  * Strictly one function per shortcut:
  * - ↑: with an empty draft on the first line, prefer withdrawing the newest
- *   human queued input of this conversation; only fall back to history editing
- *   when the queue is empty (no Alt+Up alias);
+ *   recallable (`human` or `agent`) queued input of this conversation; only
+ *   fall back to history editing when none is queued (no Alt+Up alias);
  * - Enter / Mod+Enter / Shift+Enter: idle send / busy steer / busy followUp /
  *   newline (no Alt+Enter alias);
  * - Esc: close input-area popovers (stopPropagation prevents an outer double-Esc
@@ -65,14 +65,14 @@ export function canRecallOnArrowUp(value: string, selectionStart: number | null)
 }
 
 /**
- * Pick the newest human (origin === 'human') queued input from the current
- * conversation's live.queuedInputs.
- * - Entries from non-human origins (agent / trigger) or without a valid
- *   submissionId are always skipped;
+ * Pick the newest recallable (`origin === 'human' | 'agent'`) queued input from
+ * the current conversation's live.queuedInputs.
+ * - Automated trigger payloads (`origin === 'trigger'`) or entries without a
+ *   valid submissionId are skipped;
  * - The newest is selected by the greatest createdAt; ties take the queue tail
  *   (last occurrence).
  */
-export function latestHumanQueuedInput(
+export function latestRecallableQueuedInput(
   queuedInputs: ReadonlyArray<QueuedConversationInput> | undefined,
 ): QueuedConversationInput | undefined {
   if (!Array.isArray(queuedInputs) || queuedInputs.length === 0) return undefined
@@ -81,7 +81,7 @@ export function latestHumanQueuedInput(
     if (
       item === null ||
       item === undefined ||
-      item.origin !== 'human' ||
+      (item.origin !== 'human' && item.origin !== 'agent') ||
       typeof item.submissionId !== 'string' ||
       item.submissionId === '' ||
       typeof item.text !== 'string'
