@@ -22,7 +22,6 @@ import {
   type LocalizedText,
   type MaybePromise,
   type PluginActionContext,
-  type PluginActionSpec,
   type PluginBuildProvider,
   type PluginClientBundle,
   type PluginConfigCatalogEntry,
@@ -53,8 +52,10 @@ import { CapabilityServiceRegistry } from './capability-service-registry.js';
 import {
   CapabilityRegistry,
   type ActionCallerIdentity,
+  type ActionDelegate,
   type CapabilityDescriptor,
   type PluginRouteEntry,
+  type RegistrableActionSpec,
   parseQualifiedActionId,
 } from './capability-registry.js';
 import { UiRegistry } from './ui-registry.js';
@@ -197,8 +198,17 @@ export class PluginHost {
     });
   }
 
-  /** Register a kernel-owned action under the reserved `core:*` namespace. */
-  registerCoreAction<TIn, TOut>(ownerId: string, spec: PluginActionSpec<TIn, TOut>): void {
+  /**
+   * Register a kernel-owned action under the reserved `core:*` namespace: either with a kernel `handler`, or
+   * (when `delegate` is given and no handler) as a delegated identity whose execution is a plugin action. The
+   * public contract (id / schemas / auth / CLI metadata) stays kernel-declared; availability follows the
+   * delegate plugin's lifecycle (disabled -> gone from catalogs, `409 plugin_disabled` on invocation).
+   */
+  registerCoreAction<TIn, TOut>(
+    ownerId: string,
+    spec: RegistrableActionSpec<TIn, TOut>,
+    options?: { delegate?: ActionDelegate },
+  ): void {
     this.assertNotDisposed();
     if (typeof ownerId !== 'string' || !isValidCoreOwnerId(ownerId)) {
       throw new HelmxError(
@@ -208,7 +218,7 @@ export class PluginHost {
         { ownerId },
       );
     }
-    this.capabilityRegistry.registerAction(ownerId, spec);
+    this.capabilityRegistry.registerAction(ownerId, spec, options?.delegate);
     this.coreOwnerIds.add(ownerId);
   }
 

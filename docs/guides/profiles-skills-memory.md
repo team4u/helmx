@@ -104,14 +104,13 @@ Helmx 会按会话所在的节点和工作区，自动合并多处来源的技�
 
 ### 3. 内核与插件自带的受管技能
 
-- **6 个内核受管技能**（随系统启动自动更新维护）：
+- **5 个内核受管技能**（随系统启动自动更新维护）：
   - `helmx-cli`：Helmx CLI 速查手册；
   - `plugin-dev`：插件与全栈微应用开发自包含手册（包含后端 API、前端 SDK 与 UI 规范）；
   - `conversations`：会话检索、条目回溯与精简读取；
   - `profiles`：角色配置与护栏管理；
-  - `nodes`：计算节点排查、升级与跨节点命令执行；
-  - `skill-kits`：伴生技能套件（`helmx/kit.json`）同步更新与脱敏导出规程。
-- **插件受管技能**：由内置插件按自身启停动态维护（如 `memory`、`triggers`、`port-forward`、`generative-ui`、`model-tiers`、`swarm` 等）；插件一旦停用，其受管技能立即从目录中移除，不留失效说明。
+  - `nodes`：计算节点排查、升级与跨节点命令执行。
+- **插件受管技能**：由内置插件按自身启停动态维护（如 `memory`、`triggers`、`port-forward`、`generative-ui`、`model-tiers`、`swarm`、`skill-kits` 等）；插件一旦停用，其受管技能立即不可加载，不留失效说明。其中 `skill-kits`（`builtin:skill-kits`）是伴生技能套件（`helmx/kit.json`）同步更新与脱敏导出规程。
 
 ### 4. 在「技能中心」跨节点浏览与在对话中调用
 
@@ -167,7 +166,7 @@ helmx skills read deploy-check --node gpu-worker-1 --cwd /workspace/train-repo -
 
 #### 一键脱敏导出（三种插件模式 + 两级密钥门禁）
 
-在本地终端使用 `helmx skills export-kit <outDir>`（或对话中让助手调用 `core:skills.kits_export`）打包导出标准 Skill 目录：
+在本地终端使用 `helmx skills export-kit <outDir>`（或对话中让助手调用 `core:skills.kits_export`）打包导出标准 Skill 目录。该能力由 `builtin:skill-kits` 插件实现（动作 id、命令与路径不变），插件停用时显式报 `plugin_disabled`：
 
 ```bash
 # 将角色、模板与插件按各自模式打包到 ./my-review-kit/
@@ -195,7 +194,7 @@ helmx skills export-kit ./my-review-kit \
 
 接收方通过 `npx skills add/update` 拉取或更新技能到 `~/.agents/skills/<id>/` 后，可在顶层人类会话通过 `/skill:<id>` 或「技能中心 -> 交由助手同步」触发协同更新（也可在终端用 `helmx skills kits` / `helmx skills kits-record <id>` 查看或记录基线）：
 
-- **基线对账（`<dataDir>/kits-state.json`）**：`KitSyncService` 记录上次同步快照并计算五态差异：
+- **基线对账（`<dataDir>/kits-state.json`）**：`builtin:skill-kits` 插件记录上次同步快照并计算五态差异：
   - `clean_update`：本地未改动且上游有更新时静默快进 L1 便携字段（`model`/`thinkingLevel` 仅在本地未覆写且对应 `tier/*` 可用时同步），**本机 `cwd`、`nodeId`、本地覆写模型与 `MEMORY.md` 零损保留**；
   - `conflict`：本地与上游同时修改时返回 `(base, local, upstream)` 三方原文，由助手拟定合并稿并经 `ask_user` 确认后再写入；
   - `deleted_locally`：默认跳过，尊重本地删除意图；

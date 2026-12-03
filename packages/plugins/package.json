@@ -125,6 +125,10 @@
     "./notes/contracts": {
       "types": "./dist/notes/contracts.d.ts",
       "import": "./dist/notes/contracts.js"
+    },
+    "./skill-kits": {
+      "types": "./dist/skill-kits.d.ts",
+      "import": "./dist/skill-kits.js"
     }
   },
   "scripts": {

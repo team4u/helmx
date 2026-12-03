@@ -39,7 +39,6 @@ import type { Harness, Registry, ToolRegistration } from '@earendil-works/pi-dur
 import type { JsonValue } from '@earendil-works/chord/json'
 import {
   ArtifactService as SvcArtifactService,
-  KitSyncService,
   SecretStash,
 } from '../services/index.js'
 import { PluginHost } from '../plugins/index.js'
@@ -536,6 +535,11 @@ export class KernelRuntime {
     }
   }
 
+  /** Public twin of the storage writability guard for host backend ports (plugin-side writes through the kernel guard). */
+  assertStorageWritable(): void {
+    this.assertWritable()
+  }
+
   private handleFatalStorageError(source: 'harness' | 'store', error: unknown): void {
     if (this.closed) return
     const safeDetail = this.stashService.redact(formatDiagnosticError(error))
@@ -819,7 +823,8 @@ export class KernelRuntime {
    * `core:skills.*` actions, `/api/skills*` routes, core/plugin managed-skill bootstrap and KitSync. */
   get skills(): SkillStorePort { return this.svc.skillsSvc }
   get scopedSkills(): ScopedSkillService { return this.svc.scopedSkillsSvc }
-  get kitSync(): KitSyncService { return this.svc.kitSyncSvc }
+  /** Machine-level shared skill roots scanned alongside Hub skills (same set the SkillService was built with). */
+  get externalSkillRoots(): readonly string[] { return this.init.externalSkillRoots }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
   /** Provider API keys for `/api/credentials*` (ids only over HTTP; plaintext is in-process only). */
   get credentials(): ProviderKeyStore { return this.svc.providerKeysSvc }

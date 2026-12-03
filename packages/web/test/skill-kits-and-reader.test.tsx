@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
-import type { Profile, SkillSummary } from '@helmx/protocol/browser'
+import type { PluginSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
 import {
   ensureHappyDom,
   flushMacrotask,
@@ -120,6 +120,20 @@ function makeLargeKitSkill(id = 'review-suite'): SkillSummary {
   })
 }
 
+/** Active `builtin:skill-kits` summary: kit status is a plugin capability, so the store must advertise the plugin. */
+function skillKitsPlugin(enabled = true): PluginSummary {
+  return {
+    id: 'builtin:skill-kits',
+    name: 'Skill Kits',
+    version: '0.1.0',
+    enabled,
+    status: enabled ? 'active' : 'disabled',
+    hooks: [],
+    actions: [],
+    tools: [],
+  }
+}
+
 async function mountWithStore(
   element: React.ReactElement,
   overrides: TestStoreOverrides = {},
@@ -129,6 +143,7 @@ async function mountWithStore(
     assetsLoaded: true,
     sseConnected: true,
     profiles: [makeAssistantProfile()],
+    plugins: [skillKitsPlugin()],
     ...overrides,
   })
   const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, element))
@@ -835,6 +850,46 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
       )
       assert.deepEqual(seenKitUrls, ['/api/skills/kits?nodeId=code2'])
       assert.ok(host.querySelector('[data-skill-id="remote-kit"]')?.textContent?.includes('Kit · Sync pending'))
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('never calls the kit action and shows no kit diagnostics while builtin:skill-kits is disabled (no phantom UI)', { timeout: 60_000 }, async () => {
+    const kitSkill = makeLargeKitSkill('review-suite')
+    const originalFetch = globalThis.fetch
+    const calls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calls.push(String(input))
+      return new Response(JSON.stringify({ error: { code: 'not_found', message: 'unexpected' } }), { status: 404 })
+    }) as typeof fetch
+    try {
+      const { host } = await mountWithStore(
+        e(SkillCenter, {
+          inlineDrawer: true,
+          kitsTransport: {
+            listKits: async () => {
+              calls.push('injected-transport')
+              return { kits: [] }
+            },
+          },
+        }),
+        {
+          locale: 'en',
+          skills: [kitSkill],
+          primaryTarget: { kind: 'skills' },
+          plugins: [skillKitsPlugin(false)],
+        },
+      )
+      await flushMicrotasks()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.deepEqual(calls, [], 'no kit request may be issued while the plugin is disabled')
+      assert.ok(host.querySelector('.skill-kits-diagnostics') === null, 'no diagnostics without the plugin')
+      // Cards still render the neutral fallback Kit badge derived from helmx/kit.json on disk.
+      const card = host.querySelector<HTMLElement>('[data-skill-id="review-suite"]')
+      assert.ok(card !== null)
+      const fallbackBadge = card.querySelector<HTMLElement>('[data-kit-status="manifest"]')
+      assert.ok(fallbackBadge !== null && fallbackBadge.textContent === 'Kit')
     } finally {
       globalThis.fetch = originalFetch
     }

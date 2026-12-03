@@ -395,6 +395,8 @@ test('skills save & delete CLI: sends PUT/DELETE /api/skills/:id, loads local fi
 })
 
 test('skills kits / kits-record / export-kit CLI: queries kits, records baselines, writes exported UTF-8 files atomically, and enforces client-side guards', { timeout: 60_000 }, async (t) => {
+  // The CLI still calls `/api/skills/kits*`; the Hub routes delegate through `core:skills.kits_*`.
+  // These HTTP fixtures exercise the CLI contract independently of the plugin implementation.
   const dir = useTempDir(t, 'helmx-cli-kits-')
   const workDir = useTempDir(t, 'helmx-cli-kits-out-')
   const exportedFiles: Record<string, string> = {
@@ -544,4 +546,46 @@ test('skills kits / kits-record / export-kit CLI: queries kits, records baseline
   assert.equal(symRes.code, 1)
   assert.equal(parseCliError(symRes).code, 'invalid_target_dir')
   assert.equal(hub.hits.length, hitsBeforeBad)
+})
+
+test('skills kits* commands surface the Hub `plugin_disabled` rejection verbatim while builtin:skill-kits is disabled (no ghost success)', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-kits-off-')
+  const workDir = useTempDir(t, 'helmx-cli-kits-off-out-')
+  const disabledBody = {
+    error: { code: 'plugin_disabled', message: 'Plugin builtin:skill-kits is disabled or transitioning', details: { pluginId: 'builtin:skill-kits', phase: 'idle' } },
+  }
+  const hub = await startMockHub(
+    {
+      'GET /api/skills/kits': () => ({ status: 409, body: disabledBody }),
+      'POST /api/skills/kits/team-kit/record': () => ({ status: 409, body: disabledBody }),
+      'POST /api/skills/kits/export': () => ({ status: 409, body: disabledBody }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+  const outDir = path.join(workDir, 'team-kit')
+
+  // 1. status
+  const kitsRes = await runCliCaptured(['skills', 'kits', '--json'], env)
+  assert.equal(kitsRes.code, 1)
+  const kitsErr = parseCliError(kitsRes)
+  assert.equal(kitsErr.code, 'plugin_disabled')
+  assert.match(kitsErr.message, /builtin:skill-kits/)
+
+  // 2. record
+  const recRes = await runCliCaptured(['skills', 'kits-record', 'team-kit', '--json'], env)
+  assert.equal(recRes.code, 1)
+  assert.equal(parseCliError(recRes).code, 'plugin_disabled')
+
+  // 3. export: the Hub rejection is surfaced before any file is written locally
+  const exportRes = await runCliCaptured(['skills', 'export-kit', 'team-kit', '--skill-id', 'team-kit', '--json'], env, { cwd: workDir })
+  assert.equal(exportRes.code, 1)
+  assert.equal(parseCliError(exportRes).code, 'plugin_disabled')
+  await assert.rejects(() => fsp.access(path.join(outDir, 'SKILL.md')))
+
+  // 4. The original command table stays registered (parsing happens client-side) and the request paths are the original ones
+  assert.deepEqual(
+    hub.hits.map((h) => `${h.method} ${h.path}`).filter((h) => h.includes('/api/skills/kits')),
+    ['GET /api/skills/kits', 'POST /api/skills/kits/team-kit/record', 'POST /api/skills/kits/export'],
+  )
 })

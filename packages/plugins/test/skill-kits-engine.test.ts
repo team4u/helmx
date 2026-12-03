@@ -1,5 +1,5 @@
 /**
- * Comprehensive unit & integration tests for companion Skill Kits (`helmx/kit.json`):
+ * Companion Skill Kit engine unit & integration tests (`builtin:skill-kits`, policy now owned by `@helmx/plugins`):
  * - Manifest boundary validation, path containment inside `helmx/`, duplicate asset IDs,
  *   forbidden profile fields, `assistant` lock, symlink escape defense, and single-kit isolation;
  * - `<dataDir>/kits-state.json` corruption detection (`500 config_corrupt`) & baseline lifecycle;
@@ -10,36 +10,139 @@
  * - Remote node kits returning `remote_plugin_path_unsupported` honestly for embedded `path` plugins;
  * - `exportKit` sanitization, three plugin modes (`bundle` / `source` / `reference`), 4-stage doctor
  *   verification, two-tier secret gate (`SecretStash` hard red line + heuristic suspected gate),
- *   and 4 MiB total UTF-8 size limit;
- * - End-to-end `KernelRuntime` HTTP + `core:skills.kits_*` + `local-human-governance` auth guard.
+ *   and 4 MiB total UTF-8 size limit.
+ *
+ * The kernel side is represented by an in-memory `ctx.host.kitSync` stub mirroring the documented port
+ * semantics; file lock / atomic writes use the real `@helmx/env-io` mechanisms the host forwards to.
  */
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import {
   HelmxError,
   SKILL_KIT_EXPORT_MAX_BYTES,
+  type BuildPluginStandaloneBundleOptions,
+  type BuildPluginStandaloneBundleResult,
+  type HelmxHostKitSyncApi,
+  type KitSyncScope,
   type ModelTierSpec,
-  type PluginBuildProvider,
   type PluginDoctorReport,
   type PluginPackageRecord,
   type PluginSummary,
   type SkillSummary,
 } from '@helmx/protocol'
-import { handleApi } from '@helmx/hub-http'
-import { KernelRuntime } from '../src/runtime/index.js'
-import {
-  KitSyncService,
-  SecretStash,
-  type KitScopedSkillsPort,
-  type StandalonePluginBundleOptions,
-  type StandalonePluginBundleResult,
-} from '../src/services/index.js'
-import { createPlatform, ProfileService, SkillService, TemplateService } from '@helmx/platform'
-import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
-import { createEnvFabric } from '@helmx/envfabric'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { atomicWriteFile, withFileLock } from '@helmx/env-io'
+import { SecretStash } from '@helmx/kernel'
+import { ProfileService, SkillService, TemplateService } from '@helmx/platform'
+import { KIT_FILE_MAX_BYTES, KitSyncEngine, type KitSyncEngineDeps } from '../src/skill-kits.js'
+
+interface PortStub {
+  readonly dataDir: string
+  readonly externalSkillRoots?: readonly string[]
+  registeredTiers?: Record<string, ModelTierSpec>
+  disabledModels?: Set<string>
+  managedRecords?: Map<string, PluginPackageRecord>
+  buildStandaloneBundle?: (opts: BuildPluginStandaloneBundleOptions) => Promise<BuildPluginStandaloneBundleResult>
+  doctor?: (dir: string) => Promise<PluginDoctorReport>
+  /** When set, scoped (node / workspace) skills are served from this in-memory catalog instead of raising. */
+  scopedCatalog?: (scope: KitSyncScope) => Promise<{ skills: SkillSummary[] }>
+  scopedRead?: (skillId: string, relPath: string, scope: KitSyncScope) => Promise<string>
+}
+
+/**
+ * In-memory stand-in for the kernel's `ctx.host.kitSync` port: same coordinate semantics as the kernel adapter
+ * (Hub `<dataDir>/skills/<id>`, first existing shared root, local-node workspace cwd).
+ */
+function makeKitSyncPort(stub: PortStub, bundle: EngineBundle): HelmxHostKitSyncApi {
+  return {
+    getKitsStatePath: () => join(stub.dataDir, 'kits-state.json'),
+    getStagingRoot: () => join(stub.dataDir, '.staging'),
+    getInstalledPluginsDir: () => join(stub.dataDir, 'installed-plugins'),
+    resolveLocalSkillDir: (skill, scope) => {
+      if (skill.source === undefined || skill.source === 'data') return join(stub.dataDir, 'skills', skill.id)
+      if (skill.source === 'agents') {
+        for (const root of stub.externalSkillRoots ?? []) {
+          const candidate = join(root, skill.id)
+          try {
+            lstatSync(candidate)
+            return candidate
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+            throw err
+          }
+        }
+        return undefined
+      }
+      if (skill.source === 'node') {
+        if ((scope.nodeId ?? 'local') === 'local' && scope.cwd !== undefined && scope.cwd !== '') {
+          return join(scope.cwd, '.helmx', 'skills', skill.id)
+        }
+        return undefined
+      }
+      return undefined
+    },
+    listSkills: async (scope) => {
+      if (scope.nodeId === undefined) return bundle.skills.list()
+      if (stub.scopedCatalog === undefined) {
+        throw new HelmxError('unsupported', 'scoped skill catalog service is not available', 501)
+      }
+      return (await stub.scopedCatalog(scope)).skills
+    },
+    readRemoteSkillFile: async (skillId, relPath, scope) => {
+      if (stub.scopedRead === undefined) {
+        throw new HelmxError('unsupported', 'scoped skill reader is not available for remote kit', 501)
+      }
+      return stub.scopedRead(skillId, relPath, scope)
+    },
+    listTemplates: () => bundle.templates.list(),
+    containsSecret: (text) => bundle.stash.containsSecret(text),
+    assertWritable: () => {},
+    getRegisteredTiers: () => stub.registeredTiers ?? {},
+    isModelDisabled: (providerId, modelId) => (stub.disabledModels ?? new Set()).has(`${providerId}/${modelId}`),
+    getManagedPluginRecord: (pluginId) => stub.managedRecords?.get(pluginId),
+    resolvePluginSourceDir: async () => undefined,
+    doctorPluginDir: async (dir) => stub.doctor?.(dir),
+    buildPluginStandaloneBundle: async (opts) => stub.buildStandaloneBundle?.(opts),
+  }
+}
+
+interface EngineBundle {
+  engine: KitSyncEngine
+  profiles: ProfileService
+  templates: TemplateService
+  skills: SkillService
+  stash: SecretStash
+  /** Installed plugin snapshot read by the engine on every call (tests reassign it directly). */
+  plugins: PluginSummary[]
+}
+
+/** Build the engine against real platform catalogs + the port stub (deps mirror the plugin's `ctx.host` wiring). */
+function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}): EngineBundle {
+  const dataDir = stub.dataDir
+  const bundle: EngineBundle = {
+    engine: undefined as unknown as KitSyncEngine,
+    profiles: new ProfileService(dataDir),
+    templates: new TemplateService(dataDir),
+    skills: new SkillService(dataDir, stub.externalSkillRoots ?? []),
+    stash: new SecretStash(),
+    plugins: [],
+  }
+  const port = makeKitSyncPort(stub, bundle)
+  bundle.engine = new KitSyncEngine({
+    kitSync: port,
+    profiles: bundle.profiles,
+    skills: bundle.skills,
+    listPlugins: () => bundle.plugins,
+    redact: (text) => bundle.stash.redact(text),
+    withFileLock: (path, fn) => withFileLock(path, fn),
+    atomicWriteFile: (path, content) => atomicWriteFile(path, content),
+    ...overrides,
+  })
+  return bundle
+}
 
 async function writeText(filePath: string, content: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true })
@@ -95,7 +198,7 @@ after(async () => {
   await cleanupDir(root)
 }, { timeout: 60_000 })
 
-describe('KitSyncService manifest boundaries, symlink escape defense, and isolation', { timeout: 60_000 }, () => {
+describe('KitSyncEngine manifest boundaries, symlink escape defense, and isolation', { timeout: 60_000 }, () => {
   it('validates helmx/kit.json boundaries, rejects escapes/forbidden fields/duplicates, and isolates broken kits', { timeout: 60_000 }, async () => {
     const dataDir = join(root, 'manifest-bounds')
     const extRoot = join(root, 'manifest-bounds-agents')
@@ -105,10 +208,7 @@ describe('KitSyncService manifest boundaries, symlink escape defense, and isolat
     await writeText(join(outsideDir, 'SYSTEM.md'), '# Escaped\n')
     await writeText(join(outsideDir, 'secret.txt'), 'outside-secret\n')
 
-    const skills = new SkillService(dataDir, [extRoot])
-    const profiles = new ProfileService(dataDir)
-    const templates = new TemplateService(dataDir)
-    const stash = new SecretStash()
+    const { engine: kitSync } = makeEngine({ dataDir, externalSkillRoots: [extRoot] })
 
     // 1. Valid sibling kit (must survive even when 9 broken kits coexist alongside it).
     await writeSkillBundle(extRoot, 'kit-valid', {
@@ -252,16 +352,6 @@ describe('KitSyncService manifest boundaries, symlink escape defense, and isolat
     const symHelmxDir = await writeSkillBundle(extRoot, 'kit-sym-helmx', {})
     await symlink(outsideDir, join(symHelmxDir, 'helmx'))
 
-    const kitSync = new KitSyncService({
-      dataDir,
-      externalSkillRoots: [extRoot],
-      skills,
-      profiles,
-      templates,
-      stash,
-      listPlugins: () => [],
-    })
-
     const res = await kitSync.listStatus()
     const byId = new Map(res.kits.map((k) => [k.skillId, k]))
 
@@ -309,18 +399,7 @@ describe('KitSyncService manifest boundaries, symlink escape defense, and isolat
   it('rejects corrupt kits-state.json explicitly with 500 config_corrupt without silent reset', { timeout: 60_000 }, async () => {
     const dataDir = join(root, 'corrupt-state')
     await mkdir(dataDir, { recursive: true })
-    const skills = new SkillService(dataDir)
-    const profiles = new ProfileService(dataDir)
-    const templates = new TemplateService(dataDir)
-    const stash = new SecretStash()
-    const kitSync = new KitSyncService({
-      dataDir,
-      skills,
-      profiles,
-      templates,
-      stash,
-      listPlugins: () => [],
-    })
+    const { engine: kitSync } = makeEngine({ dataDir })
 
     // Invalid JSON
     await writeFile(join(dataDir, 'kits-state.json'), '{not-json', 'utf8')
@@ -352,21 +431,20 @@ describe('KitSyncService manifest boundaries, symlink escape defense, and isolat
   })
 })
 
-describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit ownership', { timeout: 60_000 }, () => {
+describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, and cross-kit ownership', { timeout: 60_000 }, () => {
   it('handles full sync lifecycle, L2/L3 preservation, zero Web false conflicts, deleted_locally anti-resurrection, conflicts, and owned_by_other_kit', { timeout: 60_000 }, async () => {
     const dataDir = join(root, 'reconcile')
     const extRoot = join(root, 'reconcile-agents')
-    const skills = new SkillService(dataDir, [extRoot])
-    const profiles = new ProfileService(dataDir)
-    const templates = new TemplateService(dataDir)
-    const stash = new SecretStash()
-
-    let pluginsSnapshot: PluginSummary[] = []
-    const registeredTiers: Record<string, ModelTierSpec> = {
-      fast: { model: 'faux/fast-1' },
-      pro: { model: 'faux/pro-1' },
-    }
-    let disabledModels = new Set<string>()
+    const disabledModels = new Set<string>()
+    const { engine: kitSync, profiles, templates, plugins } = makeEngine({
+      dataDir,
+      externalSkillRoots: [extRoot],
+      registeredTiers: {
+        fast: { model: 'faux/fast-1' },
+        pro: { model: 'faux/pro-1' },
+      },
+      disabledModels,
+    })
 
     const kitDir = await writeSkillBundle(extRoot, 'kit-alpha', {
       'helmx/kit.json': JSON.stringify({
@@ -407,17 +485,6 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
     // Pre-existing unmanaged template collision before first sync
     await templates.save('tpl-notes', { label: 'My Local Notes', prompt: 'My custom prompt' })
 
-    const kitSync = new KitSyncService({
-      dataDir,
-      externalSkillRoots: [extRoot],
-      skills,
-      profiles,
-      templates,
-      stash,
-      listPlugins: () => pluginsSnapshot,
-      getRegisteredTiers: () => registeredTiers,
-      isModelDisabled: (p, m) => disabledModels.has(`${p}/${m}`),
-    })
 
     // Step 1: initial uninstalled state
     const initial = await kitSync.listStatus()
@@ -449,7 +516,7 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
       modelScope: 'nextTurn',
     })
     await templates.save('tpl-notes', { label: 'Notes', prompt: 'Summarize notes v1' })
-    pluginsSnapshot = [
+    plugins.push(
       { id: 'panel-a', name: 'Panel A', enabled: true, hooks: [], actions: [], tools: [] },
       {
         id: 'ext-b',
@@ -465,7 +532,7 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
           source: { kind: 'npm', raw: 'npm:ext-b@^1.0.0', spec: 'ext-b@^1.0.0' },
         },
       },
-    ]
+    )
 
     const recorded = await kitSync.recordKit({ id: 'kit-alpha' })
     assert.equal(recorded.ok, true)
@@ -587,7 +654,7 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
     )
 
     // Step 4: plugin source_changed & disabled tier missingTier
-    disabledModels = new Set(['faux/pro-1'])
+    disabledModels.add('faux/pro-1')
     await writeText(
       join(kitDir, 'helmx/kit.json'),
       JSON.stringify({
@@ -630,11 +697,6 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
 
   it('flags remote node embedded path plugins as remote_plugin_path_unsupported while reconciling profiles, templates, and remote npm plugins', { timeout: 60_000 }, async () => {
     const dataDir = join(root, 'remote-kit')
-    const skills = new SkillService(dataDir)
-    const profiles = new ProfileService(dataDir)
-    const templates = new TemplateService(dataDir)
-    const stash = new SecretStash()
-
     const remoteFiles: Record<string, string> = {
       'helmx/kit.json': JSON.stringify({
         schemaVersion: 1,
@@ -658,29 +720,15 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
       references: Object.keys(remoteFiles),
     }
 
-    const scopedSkills: KitScopedSkillsPort = {
-      listCatalog: async ({ nodeId, cwd }) => ({
-        nodeId: nodeId ?? 'remote-1',
-        ...(cwd !== undefined ? { cwd } : {}),
-        skills: [remoteSkill],
-        shadowedNodeSkillIds: [],
-      }),
-      readScoped: async ({ skillId, path: relPath }) => {
-        if (skillId !== 'remote-ops-kit' || relPath === undefined || !Object.hasOwn(remoteFiles, relPath)) {
-          throw new HelmxError('not_found', `missing ${skillId}/${String(relPath)}`, 404)
-        }
-        return { text: remoteFiles[relPath]! }
-      },
-    }
-
-    const kitSync = new KitSyncService({
+    const { engine: kitSync } = makeEngine({
       dataDir,
-      skills,
-      scopedSkills,
-      profiles,
-      templates,
-      stash,
-      listPlugins: () => [],
+      scopedCatalog: async () => ({ skills: [remoteSkill] }),
+      scopedRead: async (skillId, relPath) => {
+        if (skillId !== 'remote-ops-kit' || !Object.hasOwn(remoteFiles, relPath)) {
+          throw new HelmxError('not_found', `missing ${skillId}/${relPath}`, 404)
+        }
+        return remoteFiles[relPath]!
+      },
     })
 
     const res = await kitSync.listStatus({ nodeId: 'remote-1', cwd: '/srv/project' })
@@ -704,13 +752,11 @@ describe('KitSyncService 5-state reconciliation, L2/L3 protection, and cross-kit
   })
 })
 
-describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, and size cap', { timeout: 60_000 }, () => {
+describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, and size cap', { timeout: 60_000 }, () => {
   it('sanitizes L2/L3 fields, converts concrete models to modelHint, supports bundle/source/reference modes, and runs 4-stage doctor', { timeout: 60_000 }, async () => {
     const dataDir = join(root, 'export-modes')
-    const skills = new SkillService(dataDir)
-    const profiles = new ProfileService(dataDir)
-    const templates = new TemplateService(dataDir)
-    const stash = new SecretStash()
+    const managedStub: PortStub = { dataDir, externalSkillRoots: [] }
+    const { engine: kitSync, profiles, templates, skills } = makeEngine(managedStub)
 
     // Seed custom referenced skill & managed core skill
     await skills.saveCustomSkill('helper-skill', {
@@ -803,34 +849,23 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
       ],
     ])
 
-    let bundleCalls: StandalonePluginBundleOptions[] = []
+    let bundleCalls: BuildPluginStandaloneBundleOptions[] = []
     let doctorCalls: string[] = []
     let doctorShouldFail = false
-    let buildProvider: (PluginBuildProvider & {
-      buildPluginStandaloneBundle?: (opts: StandalonePluginBundleOptions) => Promise<StandalonePluginBundleResult>
-    }) | undefined
-
-    const makeService = () =>
-      new KitSyncService({
-        dataDir,
-        skills,
-        profiles,
-        templates,
-        stash,
-        listPlugins: () => [],
-        getManagedPluginRecord: (id) => managedRecords.get(id),
-        getBuildProvider: () => buildProvider,
-        doctorPluginDir: async (dir): Promise<PluginDoctorReport> => {
-          doctorCalls.push(dir)
-          return doctorShouldFail
-            ? {
-                dir,
-                ok: false,
-                checks: [{ id: 'register', label: 'Register', error: { code: 'bad_plugin', message: 'boom' } }],
-              }
-            : { dir, ok: true, checks: [{ id: 'manifest', label: 'Manifest' }] }
-        },
-      })
+    managedStub.managedRecords = managedRecords
+    managedStub.doctor = async (dir): Promise<PluginDoctorReport> => {
+      doctorCalls.push(dir)
+      return doctorShouldFail
+        ? {
+            dir,
+            ok: false,
+            checks: [{ id: 'register', label: 'Register', error: { code: 'bad_plugin', message: 'boom' } }],
+          }
+        : { dir, ok: true, checks: [{ id: 'manifest', label: 'Manifest' }] }
+    }
+    // Until a standalone bundler is wired the port resolves `undefined` (-> 501 unsupported_plugin_bundle).
+    managedStub.buildStandaloneBundle = undefined
+    const makeService = () => kitSync
 
     // 1. Reference mode without remote source -> 400 plugin_missing_remote_source
     await assertHelmxError(
@@ -855,12 +890,7 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
     )
 
     // 3. Wire mock buildPluginStandaloneBundle and verify doctor failure -> 422 plugin_bundle_doctor_failed + staging cleanup
-    buildProvider = {
-      compileClientModule: async () => {
-        throw new Error('unused')
-      },
-      transformBackendTs: (t) => t.source,
-      buildPluginStandaloneBundle: async (opts) => {
+    managedStub.buildStandaloneBundle = async (opts) => {
         bundleCalls.push(opts)
         await writeText(
           join(opts.outDir, 'plugin.json'),
@@ -876,7 +906,6 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
           hasClient: true,
           sizeWarning: 'bundle-plug exceeds 512 KiB (simulated)',
         }
-      },
     }
 
     doctorShouldFail = true
@@ -977,10 +1006,7 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
 
   it('enforces two-tier secret gate (SecretStash unbypassable + heuristic bypassable) and 4 MiB total cap', { timeout: 60_000 }, async () => {
     const dataDir = join(root, 'export-secrets')
-    const skills = new SkillService(dataDir)
-    const profiles = new ProfileService(dataDir)
-    const templates = new TemplateService(dataDir)
-    const stash = new SecretStash()
+    const { engine: kitSync, profiles, skills, stash } = makeEngine({ dataDir, externalSkillRoots: [] })
 
     const liveSecret = 'LIVE_SUPER_SECRET_CREDENTIAL_987654321'
     stash.addRedaction(liveSecret)
@@ -999,15 +1025,6 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
       id: 'huge-profile',
       name: 'Huge',
       system: 'x'.repeat(SKILL_KIT_EXPORT_MAX_BYTES + 1024),
-    })
-
-    const kitSync = new KitSyncService({
-      dataDir,
-      skills,
-      profiles,
-      templates,
-      stash,
-      listPlugins: () => [],
     })
 
     // Tier 1: SecretStash live credential -> 422 kit_export_secret_detected (NEVER echoes secret; CANNOT bypass!)
@@ -1090,113 +1107,5 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
       'kit_export_too_large',
       413,
     )
-  })
-})
-
-describe('KernelRuntime HTTP + core:skills.kits_* integration & processAuth parity', { timeout: 60_000 }, () => {
-  it('exposes /api/skills/kits*, core:skills.kits_*, bootstraps skill-kits, and allows process tokens across conversations', { timeout: 60_000 }, async () => {
-    const dir = join(root, 'runtime-e2e')
-    const extRoot = join(root, 'runtime-e2e-agents')
-    await writeSkillBundle(extRoot, 'demo-kit', {
-      'helmx/kit.json': JSON.stringify({
-        schemaVersion: 1,
-        version: '0.1.0',
-        profiles: [{ id: 'kit-helper', path: 'helmx/profiles/kit-helper' }],
-      }),
-      'helmx/profiles/kit-helper/profile.json': JSON.stringify({ name: 'Kit Helper' }),
-      'helmx/profiles/kit-helper/SYSTEM.md': '# Kit Helper\n',
-    })
-
-    const { models } = makeFauxModels()
-    const runtime = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      models,
-      externalSkillRoots: [extRoot],
-    })
-    try {
-      // 1. Core managed skill `skill-kits` is bootstrapped on disk with managedByPlugin: core:skills
-      const skillList = await runtime.skills.list()
-      const skillKits = skillList.find((s) => s.id === 'skill-kits')
-      assert.ok(skillKits, 'skill-kits core skill must be bootstrapped')
-      assert.equal(skillKits.managedByPlugin, 'core:skills')
-
-      // 2. HTTP GET /api/skills/kits works for user auth
-      const statusRes = await handleApi(new Request('http://hub/api/skills/kits'), runtime as never)
-      assert.equal(statusRes.status, 200)
-      const statusBody = (await statusRes.json()) as { kits: Array<{ skillId: string; status: string }> }
-      assert.equal(statusBody.kits.length, 1)
-      assert.equal(statusBody.kits[0]?.skillId, 'demo-kit')
-      assert.equal(statusBody.kits[0]?.status, 'uninstalled')
-
-      // 3. Process tokens from both child/helmx-owned and top-level human conversations are permitted
-      const child = await runtime.conversations.createConversation({
-        title: 'child',
-        parentConversationId: 1,
-        ownedBy: 'helmx',
-      })
-      const okChildProcessRes = await handleApi(
-        new Request('http://hub/api/skills/kits'),
-        runtime as never,
-        undefined,
-        { authKind: 'process', processScope: { nodeId: 'local', conversationId: child.id } },
-      )
-      assert.equal(okChildProcessRes.status, 200)
-
-      const okProcessRes = await handleApi(
-        new Request('http://hub/api/skills/kits'),
-        runtime as never,
-        undefined,
-        { authKind: 'process', processScope: { nodeId: 'local', conversationId: 1 } },
-      )
-      assert.equal(okProcessRes.status, 200)
-
-      // 4. Create profile + POST /api/skills/kits/demo-kit/record + POST /api/skills/kits/export
-      await runtime.profiles.save({ id: 'kit-helper', name: 'Kit Helper', system: '# Kit Helper\n' })
-      const recRes = await handleApi(
-        new Request('http://hub/api/skills/kits/demo-kit/record', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({}),
-        }),
-        runtime as never,
-      )
-      assert.equal(recRes.status, 200)
-      const recBody = (await recRes.json()) as { ok: boolean; skillId: string }
-      assert.equal(recBody.ok, true)
-      assert.equal(recBody.skillId, 'demo-kit')
-
-      const exportRes = await handleApi(
-        new Request('http://hub/api/skills/kits/export', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ skillId: 'exported-demo', profiles: ['kit-helper'] }),
-        }),
-        runtime as never,
-      )
-      assert.equal(exportRes.status, 200)
-      const exportBody = (await exportRes.json()) as { files: Record<string, string>; totalBytes: number; warnings: string[] }
-      assert.ok(exportBody.files['helmx/kit.json'])
-      assert.ok(exportBody.files['helmx/profiles/kit-helper/SYSTEM.md'])
-      assert.ok(exportBody.totalBytes > 0)
-
-      // 5. Invoke via core:skills.kits_status action API
-      const actionRes = await handleApi(
-        new Request(`http://hub/api/actions/${encodeURIComponent('core:skills')}/kits_status`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ input: {}, conversationId: 1 }),
-        }),
-        runtime as never,
-      )
-      assert.equal(actionRes.status, 200)
-      const actionBody = (await actionRes.json()) as { kits: Array<{ skillId: string; status: string }> }
-      assert.equal(actionBody.kits[0]?.status, 'up_to_date')
-    } finally {
-      await runtime.close()
-    }
   })
 })

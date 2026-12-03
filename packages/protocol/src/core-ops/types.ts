@@ -94,6 +94,19 @@ export interface CoreOperationCliSpec {
   readonly sharedCommand?: boolean
 }
 
+/**
+ * Implementation delegation for an operation whose policy belongs to a plugin (`ctx.action`) while its public
+ * contract stays kernel-declared: the `core:<domain>.<id>` action identity, schemas, auth and CLI metadata are
+ * unchanged, only the execution is delegated to `pluginId.actionId` (the sole implementation; plugins cannot
+ * own `core:` themselves). The action catalog gates delegated entries on the delegate plugin's lifecycle, so a
+ * disabled plugin removes them from every catalog and rejects invocation with `409 plugin_disabled` — never a
+ * fallback, a duplicate implementation or a ghost.
+ */
+export interface CoreOperationDelegate {
+  readonly pluginId: string
+  readonly actionId: string
+}
+
 export interface CoreOperationActionSpec {
   /** Whether the action is idempotent/read-only (default `false`). */
   readonly idempotent?: boolean
@@ -121,14 +134,33 @@ export interface CoreOperationSpec<
   readonly http: CoreOperationHttpSpec
   readonly cli: CoreOperationCliSpec
   readonly action: CoreOperationActionSpec | false
+  /** When set, execution is delegated to the owning plugin's action (see `CoreOperationDelegate`); the `core:*` identity is kept. */
+  readonly delegate?: CoreOperationDelegate
 }
 
 export type CoreOperationKey<TOps extends readonly CoreOperationSpec[]> = TOps[number]['key']
 
+/** Actionable operations (declared `action` metadata). Delegated ones register their `core:*` identity without a kernel handler. */
 export type CoreActionOperations<TOps extends readonly CoreOperationSpec[]> = Extract<
   TOps[number],
   { readonly action: CoreOperationActionSpec }
 >
+
+/** Delegated actionable operations: registered for discovery/identity but executed by the delegate plugin action. */
+export type CoreDelegatedOperations<TOps extends readonly CoreOperationSpec[]> = Extract<
+  CoreActionOperations<TOps>,
+  { readonly delegate: CoreOperationDelegate }
+>
+
+/** Handler-backed operations: actionable and not delegated (these need a kernel handler). */
+export type CoreHandlerOperations<TOps extends readonly CoreOperationSpec[]> = Exclude<
+  CoreActionOperations<TOps>,
+  { readonly delegate: CoreOperationDelegate }
+>
+
+export type CoreHandlerOperationKey<TOps extends readonly CoreOperationSpec[]> = CoreHandlerOperations<TOps>['key']
+
+export type CoreDelegatedOperationKey<TOps extends readonly CoreOperationSpec[]> = CoreDelegatedOperations<TOps>['key']
 
 export type CoreActionOperationKey<TOps extends readonly CoreOperationSpec[]> =
   CoreActionOperations<TOps>['key']

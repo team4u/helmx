@@ -8,6 +8,7 @@ import {
   type ActionManifest,
   type HelmxAgentReportOptions,
   type HelmxHostApi,
+  type HelmxHostKitSyncApi,
   type HelmxHostOpenTunnelPort,
   type MaybePromise,
   type NodeTunnelTarget,
@@ -184,6 +185,61 @@ export function normalizeAgentReportOptions(
       ...metaRecord,
       renderer: metaRecord.renderer,
     },
+  }
+}
+
+/**
+ * Wraps the companion skill kit port: every member is guarded (and tracked when async) per call. The backend
+ * port is resolved at call time (never captured at wrap time) so a host may install it after registration;
+ * an unwired port rejects every member with explicit 501 `not_supported` — never a silent fallback.
+ */
+function wrapKitSyncPort(
+  backend: PluginHostBackend,
+  guard: (what: string) => void,
+  tracked: <T>(what: string, op: () => Promise<T>) => Promise<T>,
+): HelmxHostKitSyncApi {
+  const what = (member: string): string => `host.kitSync.${member}`
+  const sync = <Args extends unknown[], T>(member: string, fn: (port: HelmxHostKitSyncApi, ...args: Args) => T) =>
+    ((...args: Args): T => {
+      guard(what(member))
+      const port = backend.kitSync
+      if (port === undefined) {
+        throw new HelmxError('not_supported', `Current host has not wired companion skill kit support (${what(member)})`, 501)
+      }
+      return fn(port, ...args)
+    }) as (...args: Args) => T
+  const asyncMember = <Args extends unknown[], T>(
+    member: string,
+    fn: (port: HelmxHostKitSyncApi, ...args: Args) => Promise<T>,
+  ) =>
+    ((...args: Args): Promise<T> =>
+      tracked(what(member), () => {
+        const port = backend.kitSync
+        if (port === undefined) {
+          throw new HelmxError('not_supported', `Current host has not wired companion skill kit support (${what(member)})`, 501)
+        }
+        return fn(port, ...args)
+      })) as (...args: Args) => Promise<T>
+  return {
+    getKitsStatePath: sync('getKitsStatePath', (port) => port.getKitsStatePath()),
+    getStagingRoot: sync('getStagingRoot', (port) => port.getStagingRoot()),
+    getInstalledPluginsDir: sync('getInstalledPluginsDir', (port) => port.getInstalledPluginsDir()),
+    resolveLocalSkillDir: sync('resolveLocalSkillDir', (port, skill, scope) => port.resolveLocalSkillDir(skill, scope)),
+    listSkills: asyncMember('listSkills', (port, scope) => port.listSkills(scope)),
+    readRemoteSkillFile: asyncMember('readRemoteSkillFile', (port, skillId, relPath, scope) =>
+      port.readRemoteSkillFile(skillId, relPath, scope),
+    ),
+    listTemplates: asyncMember('listTemplates', (port) => port.listTemplates()),
+    containsSecret: sync('containsSecret', (port, text) => port.containsSecret(text)),
+    assertWritable: sync('assertWritable', (port) => port.assertWritable()),
+    getRegisteredTiers: sync('getRegisteredTiers', (port) => port.getRegisteredTiers()),
+    isModelDisabled: sync('isModelDisabled', (port, providerId, modelId) => port.isModelDisabled(providerId, modelId)),
+    getManagedPluginRecord: sync('getManagedPluginRecord', (port, pluginId) => port.getManagedPluginRecord(pluginId)),
+    resolvePluginSourceDir: asyncMember('resolvePluginSourceDir', (port, pluginId) => port.resolvePluginSourceDir(pluginId)),
+    doctorPluginDir: asyncMember('doctorPluginDir', (port, dir) => port.doctorPluginDir(dir)),
+    buildPluginStandaloneBundle: asyncMember('buildPluginStandaloneBundle', (port, options) =>
+      port.buildPluginStandaloneBundle(options),
+    ),
   }
 }
 
@@ -414,6 +470,9 @@ export function wrapHostApi(
       conversationId,
       artifactId,
     })),
+    // Asset: companion skill kit port (kernel-owned coordinates + service facts consumed by `builtin:skill-kits`).
+    // Synchronous members only pass the lifecycle guard; async members are tracked like every other host call.
+    kitSync: wrapKitSyncPort(backend, guard, tracked),
 
     // Env: nodeIpc (read-only node reachability/metadata; `nodePlatform` comes from the execution port and is undefined when offline/unreported).
     // An unwired port keeps only `isOnline`, which rejects with its own 501 code.

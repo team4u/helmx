@@ -28,7 +28,19 @@ import type {
   WhenPendingAsk,
 } from './conversation.js'
 import type { ArtifactMetadata } from './artifact.js'
-import type { Profile, SkillSummary, ModelCatalog, ModelProvidersRefreshResult, ModelTierSpec } from './assets.js'
+import type {
+  Profile,
+  PromptTemplate,
+  SkillSummary,
+  ModelCatalog,
+  ModelProvidersRefreshResult,
+  ModelTierSpec,
+} from './assets.js'
+import type {
+  BuildPluginStandaloneBundleOptions,
+  BuildPluginStandaloneBundleResult,
+} from './plugin-build.js'
+import type { KitSyncScope } from './skill-kits.js'
 import type {
   EnvExecRequest,
   EnvExecResponse,
@@ -54,8 +66,10 @@ import type {
   PluginActionVisibility,
   PluginConfigFieldSchema,
   PluginDocOptions,
+  PluginDoctorReport,
   PluginHumanChannelInfo,
   PluginInUseItem,
+  PluginPackageRecord,
   PluginPromptFields,
   PluginRouteMethod,
   PluginSummary,
@@ -1066,7 +1080,7 @@ export interface HelmxHostActionApi {
   listUi(): PluginUiContribution[]
 }
 
-/** `ctx.host` 资产域：Profile / 技能 / 插件私有 secrets 端口与会话产物的读写。 */
+/** `ctx.host` 资产域：Profile / 技能 / 插件私有 secrets 端口、会话产物的读写，以及伴生技能套件窄端口。 */
 export interface HelmxHostAssetApi {
   /** Profile 数据端口（读 + system 读取；写入仍经 HTTP/CLI 管理面）。 */
   readonly profiles: HelmxHostProfilesPort
@@ -1096,6 +1110,71 @@ export interface HelmxHostAssetApi {
     conversationId: number,
     artifactId: string,
   ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
+  /**
+   * 伴生技能套件坐标与内核服务事实（`builtin:skill-kits` 专用窄端口，见 `HelmxHostKitSyncApi`）；
+   * 宿主未接线时每次调用显式报 501 `not_supported`，绝不回退到其它端口。
+   */
+  readonly kitSync: HelmxHostKitSyncApi
+}
+
+/**
+ * `ctx.host.kitSync`: kernel-owned coordinates and service facts consumed by `builtin:skill-kits`.
+ *
+ * 机制与策略分离：宿主只提供"东西在哪 / 哪些已登记"的事实与既有内核服务的窄代理，不含任何伴生套件
+ * 策略（manifest 规则、五态对账、`kits-state.json` 格式、脱敏导出全部属于插件）。每个成员要么解析
+ * 内核拥有的坐标（路径 / 本地技能目录），要么转发到已有内核服务（技能目录、模板、模型档位、
+ * SecretStash、外部插件管理 / 构建端口）；缺失能力显式报错，绝不回退。
+ */
+export interface HelmxHostKitSyncApi {
+  /** Absolute path of the baseline ledger `<dataDir>/kits-state.json` (file format owned by the plugin). */
+  getKitsStatePath(): string
+  /** Absolute staging root `<dataDir>/.staging` for transient bundle outputs (the plugin creates and removes its own sub-directories). */
+  getStagingRoot(): string
+  /** Absolute directory of Hub-managed external plugin installs (`<dataDir>/installed-plugins`). */
+  getInstalledPluginsDir(): string
+  /**
+   * Absolute directory of a skill that lives on this host — Hub (`<dataDir>/skills/<id>`), machine shared
+   * roots (`<root>/<id>`, first existing candidate), or a local-node workspace (`<cwd>/.helmx/skills/<id>`);
+   * `undefined` when the skill is only reachable remotely (readers must go through `readRemoteSkillFile`).
+   */
+  resolveLocalSkillDir(skill: SkillSummary, scope: KitSyncScope): string | undefined
+  /**
+   * Visible skills for the scope: the Hub catalog when `nodeId` is absent, otherwise the merged
+   * node / workspace catalog. Rejects with `501 unsupported` when no scoped catalog service is wired.
+   */
+  listSkills(scope: KitSyncScope): Promise<SkillSummary[]>
+  /** Read one file of a skill that has no local directory (remote node / workspace) through the scoped skill reader. */
+  readRemoteSkillFile(skillId: string, relPath: string, scope: KitSyncScope): Promise<string>
+  /** All global prompt templates (L1 catalog rows; never carries host bindings). */
+  listTemplates(): Promise<PromptTemplate[]>
+  /** Whether any registered `SecretStash` value occurs in `text` (boolean probe only; never reveals the value). */
+  containsSecret(text: string): boolean
+  /** Reject writes while the kernel is closing or in fatal storage fault (`503 runtime_closed` / recorded fault). */
+  assertWritable(): void
+  /** Currently registered model tiers (`tier/<id>` -> concrete model + optional thinking level). */
+  getRegisteredTiers(): Record<string, ModelTierSpec>
+  /** Whether a concrete `providerId/modelId` is filtered out of the model catalog. */
+  isModelDisabled(providerId: string, modelId: string): boolean
+  /**
+   * Managed external plugin package record; `undefined` when the plugin is unmanaged or no external plugin
+   * management port is wired (members below resolve the port lazily on every call, so late attachment is visible).
+   */
+  getManagedPluginRecord(pluginId: string): PluginPackageRecord | undefined
+  /** Installed source directory of an external plugin; `undefined` when unknown or no management port is wired. */
+  resolvePluginSourceDir(pluginId: string): Promise<string | undefined>
+  /**
+   * Run the static 4-stage doctor on a built plugin directory; resolves `undefined` when no management port
+   * is wired (callers then skip the verification step, exactly as before the port existed).
+   */
+  doctorPluginDir(dir: string): Promise<PluginDoctorReport | undefined>
+  /**
+   * Build a standalone UTF-8 plugin bundle (backend `index.mjs` + optional plaintext `dist-client/`);
+   * resolves `undefined` when the wired build provider lacks the capability (the plugin reports
+   * `501 unsupported_plugin_bundle`).
+   */
+  buildPluginStandaloneBundle(
+    options: BuildPluginStandaloneBundleOptions,
+  ): Promise<BuildPluginStandaloneBundleResult | undefined>
 }
 
 /** `ctx.host` 节点与文件域：节点状态与透传隧道、执行环境、跨节点命令、文件锁与原子写。 */

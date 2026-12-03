@@ -702,6 +702,7 @@ export const assetsApi = {
   },
 
   listSkills: (opts?: { signal?: AbortSignal }) => apiRequest<SkillSummary[]>('GET', '/api/skills', undefined, opts?.signal),
+  /** Companion skill kit status (`GET /api/skills/kits`); served by the `builtin:skill-kits` plugin, 409 `plugin_disabled` while it is disabled. */
   listSkillKits: (scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }) => {
     const params = new URLSearchParams()
     if (scope?.nodeId !== undefined && scope.nodeId !== '') params.set('nodeId', scope.nodeId)

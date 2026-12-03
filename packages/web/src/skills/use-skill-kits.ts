@@ -1,14 +1,17 @@
 /**
  * Non-blocking companion skill kits status hook (Fast Refresh safe; no component exports).
  *
- * Fetches `GET /api/skills/kits[?nodeId=...&cwd=...]` with generation-based race
- * protection and AbortController cleanup. Failures degrade non-blockingly so
- * the skill catalog remains fully browsable while exposing a restrained error.
+ * Kit status is a `builtin:skill-kits` plugin capability: when the plugin is not active the hook stays in
+ * its empty state without touching the network, so kit badges and diagnostics vanish with the plugin.
+ * While active it fetches `GET /api/skills/kits` with generation-based race protection and AbortController cleanup. Failures degrade non-blockingly so the skill catalog remains fully browsable
+ * while exposing a restrained error.
  */
 import { useEffect, useRef, useState } from 'react'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { usePlugins } from '../lib/store-context.js'
 import {
   fetchSkillKits,
+  isSkillKitsPluginActive,
   type SkillKitsTransport,
   type SkillKitStatusSummary,
 } from './skill-kits-api.js'
@@ -37,6 +40,8 @@ export function useSkillKits(
   const [state, setState] = useState<SkillKitsState>(INITIAL_STATE)
   const generationRef = useRef(0)
   const prevScopeKeyRef = useRef<string | undefined>(undefined)
+  const plugins = usePlugins()
+  const pluginActive = isSkillKitsPluginActive(plugins)
   const scopeNodeId = scope?.nodeId
   const scopeCwd = scope?.cwd
   const scopeKey = `${scopeNodeId ?? ''}\0${scopeCwd ?? ''}`
@@ -45,6 +50,11 @@ export function useSkillKits(
     const generation = ++generationRef.current
     const scopeChanged = prevScopeKeyRef.current !== undefined && prevScopeKeyRef.current !== scopeKey
     prevScopeKeyRef.current = scopeKey
+    // The plugin owns the capability: no plugin -> no request, no diagnostics, no badges (never a fallback route).
+    if (!pluginActive) {
+      setState(INITIAL_STATE)
+      return
+    }
     const controller = typeof AbortController === 'function' ? new AbortController() : undefined
     const nextScope =
       scopeNodeId !== undefined || (scopeCwd !== undefined && scopeCwd !== '')
@@ -82,7 +92,7 @@ export function useSkillKits(
     return () => {
       controller?.abort()
     }
-  }, [scopeKey, scopeNodeId, scopeCwd, t, reloadSeq, transport])
+  }, [scopeKey, scopeNodeId, scopeCwd, t, reloadSeq, transport, pluginActive])
 
   return state
 }

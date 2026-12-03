@@ -1,9 +1,9 @@
-/** `core:skills`: skill listing/catalog/read (HTTP/CLI only) and host-governance custom skill save/delete. */
-import {
-  SKILL_CORE_OPERATIONS,
-  type SkillKitExportInput,
-  type SkillKitRecordInput,
-} from '@helmx/protocol'
+/**
+ * `core:skills`: skill listing/catalog/read (HTTP/CLI only) and host-governance custom skill save/delete.
+ * `SKILL_CORE_OPERATIONS` retains the public `core:skills.kits_*` identities. Their `delegate` metadata
+ * binds execution to plugin actions, so these operations need no kernel handler.
+ */
+import { SKILL_CORE_OPERATIONS } from '@helmx/protocol'
 import { parseSkillSaveBody } from '../../shared/request-validation.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { readSkillForOperation } from '../scoped-skills.js'
@@ -38,15 +38,5 @@ export function registerSkillCoreActions(runtime: CoreActionsRuntimeHost, plugin
       await runtime.skills.deleteCustomSkill(input.id as string)
       return { ok: true }
     },
-
-    'skills.kits_status': (input) =>
-      runtime.kitSync.listStatus({
-        ...(input.nodeId !== undefined ? { nodeId: input.nodeId as string } : {}),
-        ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
-      }),
-
-    'skills.kits_record': (input) => runtime.kitSync.recordKit(input as unknown as SkillKitRecordInput),
-
-    'skills.kits_export': (input) => runtime.kitSync.exportKit(input as unknown as SkillKitExportInput),
   })
 }

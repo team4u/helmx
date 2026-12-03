@@ -16,6 +16,10 @@ import type { CoreOperationSpec } from './types.js'
 export type {
   CoreActionOperationKey,
   CoreActionOperations,
+  CoreDelegatedOperationKey,
+  CoreDelegatedOperations,
+  CoreHandlerOperationKey,
+  CoreHandlerOperations,
   CoreOperationActionSpec,
   CoreOperationBodyMode,
   CoreOperationCliSpec,
@@ -27,6 +31,12 @@ export type {
   CoreOperationProcessAuth,
   CoreOperationSpec,
   ProcessTokenScope,
+} from './types.js'
+export {
+  CORE_NODE_ID_SCHEMA,
+  CORE_SKILL_ID_SCHEMA,
+  cloneProtocolJsonSchema,
+  extendCoreObjectSchema,
 } from './types.js'
 export {
   NODE_CORE_OPERATIONS,
@@ -76,6 +86,9 @@ export {
 } from './omnibox.js'
 export {
   SKILL_CORE_OPERATIONS,
+  SKILL_KITS_EXPORT_OPERATION,
+  SKILL_KITS_RECORD_OPERATION,
+  SKILL_KITS_STATUS_OPERATION,
   type SkillCoreOperation,
   type SkillCoreOperationKey,
 } from './skills.js'

@@ -30,6 +30,7 @@
  * this module is the composition root.
  */
 import type { PluginActionSpec } from '@helmx/protocol'
+import type { RegistrableActionSpec } from '../../plugins/capability-registry.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerAskCoreActions } from './ask.js'
@@ -42,11 +43,27 @@ import { registerSkillCoreActions } from './skill.js'
 import { registerTemplateCoreActions } from './template.js'
 import { registerCore, type CoreActionRegistrar } from './shared.js'
 
-/** Register all kernel-owned `core:*` actions onto `pluginHost`. */
+/**
+ * Register all kernel-owned `core:*` actions onto `pluginHost`. Kernel handlers go through `registerCore`
+ * (strict-JSON output normalization); delegated identities (plugin-owned policy, no handler) pass straight
+ * through so the registry binds them to their delegate action.
+ */
 export function registerCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: PluginHost): void {
   const hostProxy = {
-    registerCoreAction: <TIn, TOut>(ownerId: string, spec: PluginActionSpec<TIn, TOut>): void =>
-      registerCore(pluginHost, ownerId, spec),
+    registerCoreAction: <TIn, TOut>(
+      ownerId: string,
+      spec: RegistrableActionSpec<TIn, TOut>,
+      options?: Parameters<PluginHost['registerCoreAction']>[2],
+    ): void => {
+      if (options?.delegate !== undefined) {
+        pluginHost.registerCoreAction(ownerId, spec, options)
+        return
+      }
+      if (spec.handler === undefined) {
+        throw new Error(`Core action ${ownerId}.${spec.id} declares neither handler nor delegate`)
+      }
+      registerCore(pluginHost, ownerId, spec as PluginActionSpec<TIn, TOut>)
+    },
   } as CoreActionRegistrar
   registerConversationCoreActions(runtime, hostProxy)
   registerProfileCoreActions(runtime, hostProxy)

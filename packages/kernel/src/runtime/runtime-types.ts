@@ -19,11 +19,7 @@ import type {
   SkillStorePort,
   TemplateStorePort,
 } from '../platform-ports.js'
-import type {
-  ArtifactService as SvcArtifactService,
-  KitSyncService,
-  SecretStash,
-} from '../services/index.js'
+import type { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
 import type { AskService } from './asks.js'
 import type { ConversationService } from './conversation-service.js'
 import type { HubListenInfo } from './hub-access.js'
@@ -62,7 +58,6 @@ export interface CoreActionsRuntimeHost {
   readonly profiles: ProfileCatalogPort
   readonly skills: SkillStorePort
   readonly scopedSkills: ScopedSkillService
-  readonly kitSync: KitSyncService
   readonly templates: TemplateStorePort
   readonly stash: SecretStash
 }
@@ -72,9 +67,12 @@ export interface CoreActionsRuntimeHost {
 export interface RuntimeHostBackendSource {
   readonly isClosing: boolean
   readonly dataDir: string
+  /** Machine-level shared skill roots scanned alongside Hub skills (`~/.agents/skills` by default). */
+  readonly externalSkillRoots: readonly string[]
   readonly profiles: ProfileCatalogPort
   readonly skills: Pick<SkillReader, 'list'>
   readonly scopedSkills: ScopedSkillService
+  readonly templates: TemplateStorePort
   readonly stash: SecretStash
   readonly envFabric: ExecutionTargetPort
   readonly nodes: NodeManager
@@ -85,6 +83,12 @@ export interface RuntimeHostBackendSource {
   readonly models: ModelRegistry
   readonly agentSpawn: RuntimeAgentSpawn
   readonly asks: AskService
+  /** Plugin host (build provider lookup for companion kit bundle export). */
+  readonly plugins: PluginHost
+  /** External plugin management port (`undefined` when the composition root wired none). */
+  readonly pluginManagement: PluginManagementPort | undefined
+  /** Storage writability guard shared by every kernel write path (fatal fault / closing). */
+  assertStorageWritable(): void
   ensurePluginSkill(asset: PluginSkillAsset, pluginId: string): Promise<void>
   onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void
   emitHostEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void>

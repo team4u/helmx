@@ -221,6 +221,36 @@ function stripComments(text: string): string {
     .replace(/`(?:\\.|[^`\\])*`/g, '``')
 }
 
+test('companion skill kit policy lives only in @helmx/plugins (builtin:skill-kits); the kernel exposes just the ctx.host.kitSync port', { timeout: 60_000 }, () => {
+  const packages = workspacePackages()
+  const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
+  const plugins = packages.find(({ manifest }) => manifest.name === '@helmx/plugins')!
+  // The engine (manifest rules, reconciliation, kits-state.json format, export sanitization) and the SOP skill
+  // left the kernel: only the narrow `ctx.host.kitSync` coordinate port remains in the host backend adapter.
+  assert.ok(!existsSync(join(kernel.root, 'src/services/kit-sync-service.ts')), 'KitSyncService must not live in the kernel')
+  assert.ok(!existsSync(join(kernel.root, 'src/runtime/core-skills/skill-kits.ts')), 'the skill-kits SOP is a plugin managed skill, not a core skill')
+  for (const file of sourceFiles(join(kernel.root, 'src'))) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    for (const token of ['KitSyncService', 'KitSyncEngine', 'kit_manifest_invalid', 'kit_export_secret', 'SKILL_KITS_SKILL_MD']) {
+      assert.ok(!code.includes(token), `${relative(packagesDir, file)} must not carry companion kit policy (${token})`)
+    }
+    if (!file.endsWith('runtime-host-backend.ts')) {
+      assert.ok(!code.includes('kits-state.json'), `${relative(packagesDir, file)} must not touch the kits-state.json ledger`)
+    }
+  }
+  // The plugin owns the policy and bootstraps its SOP skill; it must not import kernel internals.
+  assert.ok(existsSync(join(plugins.root, 'src/skill-kits.ts')), 'builtin:skill-kits plugin definition must exist in @helmx/plugins')
+  assert.ok(existsSync(join(plugins.root, 'src/skill-kits/engine.ts')), 'companion kit engine must live in @helmx/plugins')
+  const skillMd = readFileSync(join(plugins.root, 'src/skill-kits/skill/SKILL.md'), 'utf8')
+  assert.ok(skillMd.includes('managedByPlugin: builtin:skill-kits'), 'skill-kits SOP must be managed by builtin:skill-kits')
+  // The public identities stay `core:skills.kits_*` (kernel-declared, plugin-delegated); the plugin's own
+  // implementation actions are internal and must never be advertised in managed skills.
+  for (const token of ['core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export']) {
+    assert.ok(skillMd.includes(token), `SOP must document the public identity ${token}`)
+  }
+  assert.equal(/builtin:skill-kits\./.test(skillMd), false, 'SOP must not reference the internal implementation action ids')
+})
+
 test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!

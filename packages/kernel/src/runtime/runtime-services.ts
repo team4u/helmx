@@ -35,7 +35,6 @@ import {
 } from '@helmx/protocol'
 import {
   ArtifactService as SvcArtifactService,
-  KitSyncService,
   SecretStash,
 } from '../services/index.js'
 import type {
@@ -118,7 +117,6 @@ export interface AssembledRuntimeServices {
   templatesSvc: TemplateStorePort
   skillsSvc: SkillStorePort
   scopedSkillsSvc: ScopedSkillService
-  kitSyncSvc: KitSyncService
   /** `<dataDir>/config.json` store (`@helmx/env-io` mechanism bound at assembly); kernel consumers see only the port. */
   configSvc: ConfigStorePort
   providersSvc: ProviderCatalogPort
@@ -690,44 +688,12 @@ export function assembleRuntimeServices(
     },
   })
 
-  // ---- Companion Skill Kit baseline sync & sanitized export ----
-  const kitSyncSvc = new KitSyncService({
-    dataDir: init.dataDir,
-    externalSkillRoots: init.externalSkillRoots,
-    skills: skillsSvc,
-    scopedSkills: scopedSkillsSvc,
-    profiles: profilesSvc,
-    templates: templatesSvc,
-    stash: options.stashService,
-    listPlugins: () => runtime.listPluginsSnapshot(),
-    getRegisteredTiers: () => models.getRegisteredTiers(),
-    isModelDisabled: (providerId, modelId) => models.isModelDisabled(providerId, modelId),
-    getBuildProvider: () => init.buildProvider ?? runtime.plugins.getBuildProvider(),
-    // Managed package metadata / source dir lookup / static doctor come from the external plugin
-    // management port, which is attached during `initialize()` (after services assemble): resolved
-    // lazily at call time and absent while no management provider is wired.
-    get getManagedPluginRecord() {
-      const management = runtime.pluginManagement
-      return management === undefined ? undefined : (pluginId: string) => management.getRecord(pluginId)
-    },
-    get resolvePluginSourceDir() {
-      const management = runtime.pluginManagement
-      return management === undefined ? undefined : (pluginId: string) => management.findSourceDir(pluginId)
-    },
-    get doctorPluginDir() {
-      const management = runtime.pluginManagement
-      return management === undefined ? undefined : (dir: string) => management.doctor({ dir })
-    },
-    assertWritable: options.assertWritable,
-  })
-
   return {
     profilesSvc,
     templatesSvc,
     nodeCredentials,
     skillsSvc,
     scopedSkillsSvc,
-    kitSyncSvc,
     configSvc,
     providersSvc,
     providerKeysSvc,

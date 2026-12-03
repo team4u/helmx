@@ -21,7 +21,6 @@ import {
   type ConversationScope,
   type ConversationSummary,
   type PluginActionContext,
-  type PluginActionSpec,
   type PluginActionVisibility,
   type PluginRouteSpec,
   type PluginToolContext,
@@ -30,7 +29,7 @@ import {
 import { validatePluginInput, validatePluginOutput } from './schema.js';
 import type { PluginTaskTracker } from './tracking.js';
 import { jsonClone } from './shared.js';
-import { ActionRegistry, type ActionCallerIdentity } from './capability-registry/action-registry.js';
+import { ActionRegistry, type ActionCallerIdentity, type ActionDelegate, type RegistrableActionSpec } from './capability-registry/action-registry.js';
 import { ToolRegistry } from './capability-registry/tool-registry.js';
 import { RouteRegistry, type PluginRouteEntry } from './capability-registry/route-registry.js';
 import {
@@ -56,6 +55,7 @@ export {
   type CapabilitySchemas,
 } from './capability-registry/derived-tools.js';
 export type { PluginRouteEntry } from './capability-registry/route-registry.js';
+export type { ActionDelegate, RegistrableActionSpec } from './capability-registry/action-registry.js';
 
 /**
  * Name-resolved capability: the unified `CapabilityDescriptor` (the exact projection `listTools` advertised,
@@ -115,8 +115,8 @@ export class CapabilityRegistry {
     list: CapabilityDescriptor[];
   };
 
-  registerAction<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
-    this.actions.register(pluginId, spec, this.tools.entriesOf(pluginId));
+  registerAction<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>, delegate?: ActionDelegate): void {
+    this.actions.register(pluginId, spec, this.tools.entriesOf(pluginId), delegate);
     this.mutationEpoch += 1;
   }
 
@@ -200,6 +200,19 @@ export class CapabilityRegistry {
     this.actions.assertInvocableBy(entry, caller);
     assertScopeAllows(pluginId, `Action ${pluginId}.${actionId}`, entry.scope, context.conversationId, options.getConversation);
     validatePluginInput(pluginId, actionId, entry.inputSchema, input);
+    if (entry.delegate !== undefined) {
+      // Delegated core identity: availability follows the delegate plugin exactly like its own actions, and the
+      // implementation action must exist (a registered plugin that no longer declares it is an explicit failure).
+      options.assertActive(entry.delegate.pluginId);
+      if (this.actions.get(entry.delegate.pluginId, entry.delegate.actionId) === undefined) {
+        throw new HelmxError(
+          'unknown_action',
+          `Plugin ${entry.delegate.pluginId} action ${entry.delegate.actionId} (delegate of ${pluginId}.${actionId}) is not declared`,
+          404,
+          { pluginId: entry.delegate.pluginId, actionId: entry.delegate.actionId },
+        );
+      }
+    }
     const idempotent = entry.idempotent === true;
     if (
       (caller.surface === 'plugin' || caller.authKind === 'process') &&
@@ -227,13 +240,31 @@ export class CapabilityRegistry {
     this.prepareAction(pluginId, actionId, input, context, options);
     const entry = this.actions.get(pluginId, actionId)!;
     const caller: ActionCallerIdentity = options.caller ?? { surface: 'http' };
+    if (entry.delegate !== undefined) {
+      // Delegated execution: re-enter through the delegate plugin action over the kernel's `delegate` channel
+      // (stamped with the core owner, without the caller's authKind). Visibility, input/output validation and
+      // task tracking therefore apply as for the plugin's own actions — an in-flight delegation shows up as the
+      // plugin's live task and blocks disabling it — while the Plan Mode guard and process-token semantics stay
+      // decisions of the delegating core identity alone (already enforced above with the caller's true surface).
+      return this.invokeAction(entry.delegate.pluginId, entry.delegate.actionId, input, context, {
+        ...options,
+        caller: { surface: 'delegate', callerPluginId: pluginId },
+      });
+    }
+    const handler = entry.handler;
+    if (handler === undefined) {
+      throw new HelmxError('internal_error', `Action ${pluginId}.${actionId} has neither handler nor delegate`, 500, {
+        pluginId,
+        actionId,
+      });
+    }
     // Construct a fresh sanitized context: never trust caller-supplied `callerPluginId`, `callId`, or `authKind`.
     // `callerPluginId` and `authKind` are stamped exclusively from host-trusted invocation channels.
     const effectiveContext: PluginActionContext = {
       ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
       ...(context.signal !== undefined ? { signal: context.signal } : {}),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
-      ...(caller.surface === 'plugin' &&
+      ...((caller.surface === 'plugin' || caller.surface === 'delegate') &&
       typeof caller.callerPluginId === 'string' &&
       caller.callerPluginId.trim().length > 0
         ? { callerPluginId: caller.callerPluginId }
@@ -245,7 +276,7 @@ export class CapabilityRegistry {
         : {}),
     };
     const raw = await options.tracker.withTask(pluginId, `action:${pluginId}.${actionId}`, () =>
-      Promise.resolve(entry.handler(input as never, effectiveContext)),
+      Promise.resolve(handler(input as never, effectiveContext)),
     );
     validatePluginOutput(pluginId, actionId, entry.outputSchema, raw);
     return jsonClone(raw);

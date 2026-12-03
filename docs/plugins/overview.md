@@ -2,13 +2,13 @@
 
 Helmx 采用微内核 + 全业务插件化架构：内核包（`@helmx/kernel`）只保留持久会话与通用 Profile/技能底座、跨节点执行底座（EnvFabric）、Model/Auth 与插件宿主（`PluginHost`）四块通用机制；协作编排、记忆、界面渲染与运维连接器全部以插件形态承载，由产品组合根（`packages/hub/src/app.ts` 的 `createHelmx`）装配并开放统一扩展面。
 
-本文面向内核/插件贡献者与技术选型开发者，系统说明 18 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
+本文面向内核/插件贡献者与技术选型开发者，系统说明 19 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
 ```mermaid
 flowchart LR
   P["@helmx/protocol (跨端契约、零重依赖)"]
   K["@helmx/kernel (PluginHost 与四大通用机制)"]
-  PL["@helmx/plugins (18 个内置插件与业务契约)"]
+  PL["@helmx/plugins (19 个内置插件与业务契约)"]
   PB["@helmx/plugin-build (外部插件管理 / TS 转译 / client 构建)"]
   H["@helmx/hub (createHelmx 组合根)"]
   EXT["external plugins (dataDir/installed-plugins/)"]
@@ -29,7 +29,7 @@ flowchart LR
 
 ## 当前状态
 
-`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **18 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
+`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **19 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
 
 按生态分工分组总览如下：
 
@@ -53,6 +53,7 @@ flowchart LR
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
+| 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出：三个 `internal` 动作是唯一实现，原 `core:skills.kits_*` 身份（`run_action` / Workflow / `/api/skills/kits*` / `helmx skills kits*`）经 protocol `CoreOperationSpec.delegate` 委托到这些动作，并由动作目录按插件启停门控；经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力，内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
 
 ## `definePlugin(ctx)` 完整契约与启动屏障
 
@@ -107,7 +108,7 @@ sequenceDiagram
 | 消费端 | 映射形态 | 边界与补充说明 |
 | :--- | :--- | :--- |
 | HTTP | `POST /api/actions/:pluginId/:actionId` | `pluginId` 含 `:` 时 URL 编码；入参出参均经 Schema 校验，出参经 `SecretStash` 脱敏 |
-| CLI | `helmx <plugin> <action>` | 自动剥离 `builtin:` 前缀，`cli.command` 可整体覆写路径；支持 `cli.positional`（含 `readFileInto` 本地文件读取）与 `cli.timeoutMs`（`0` 表示无超时） |
+| CLI | `helmx <plugin> <action>` | 自动剥离 `builtin:` 前缀，`cli.command` 可整体覆写路径；支持 `cli.positional`（含 `readFileInto` 本地文件读取）与 `cli.timeoutMs`（`0` 表示无超时）；停用插件后对应动态命令即时消失 |
 | Agent Tool | 直投模型工具或 `run_action` 元工具 | `exposeAsTool: true \| { name?, description?, replay?, formatOutput? }` 直接注入工具列表；缺省经 `run_action({ actionId, input })` 调用、`run_action({ discover: true, query?, pluginId? })` 检索目录、`run_action({ actionId, describe: true })` 查看完整 Schema |
 | Workflow | 编排脚本 `action('pluginId.actionId', input, options)` | 在第一个 `.` 拆分 `pluginId` 与 `actionId` |
 | Web UI | `usePluginContext().callAction` / `usePluginAction` 或声明式 `helmx:action` Spec | 受 `visibility` 与运行时鉴权约束 |
@@ -117,6 +118,8 @@ sequenceDiagram
 - **`'public'`**：五端全可达。未设 `exposeAsTool` 且 `exposeToPrompt !== false` 的公开动作，只要匹配当前会话 `scope`，会自动投射进系统提示词 `<available_actions>` 目录，随插件启停即时增删。
 - **`'ui'`**：保留 HTTP、`Web callAction`（含 `GET /api/actions` 清单供前端校验）与 `ctx.host.invokeAction`；从 CLI 动态命令与 `<available_actions>` 目录隐藏，并拒绝 `run_action`（执行与自省）、Workflow DSL 与 `exposeAsTool`。
 - **`'internal'`**：仅限插件间通过 `ctx.host.invokeAction` 调用（内核在 `PluginActionContext` 上盖章写入不可伪造的 `callerPluginId`，忽略调用方自填值）；从 `GET /api/actions` 省略，拒绝 HTTP、`run_action`、Workflow DSL、`exposeAsTool` 与 `composer.completer` 绑定。
+
+**委托核心身份（`CoreOperationSpec.delegate`）**：插件拥有的策略需要保留既有 `core:*` 动作身份、HTTP 路径与静态 CLI 契约时（如 `core:skills.kits_*` → `builtin:skill-kits`），内核按原 schema / 鉴权 / CLI 元数据注册该 `core:*` 动作但不写业务 handler，执行经内核 `delegate` 通道转发到插件的 `internal` 实现动作（调用方印章为 `core:<domain>`，任务计入插件在途任务）；动作目录按 `delegate.pluginId` 的启停门控——插件停用后该身份从 `run_action` 发现、`/api/actions`、Workflow 校验中即时消失，调用显式 `409 plugin_disabled`，未注册则 `404 unknown_plugin`，零插件 ID 特判、零业务双实现。
 
 幂等承诺（`idempotent: true`）：工作流引擎在运行前通过 `prepareAction` 读取定义端 `idempotent`。`idempotent: true` 的动作在成功后进入前缀缓存复用，并在中断恢复（`resume`）时允许安全重跑；缺省 `false` 的动作一旦处于已发起未结算状态，账本会标记 `workflow_action_uncertain` 并阻止自动重跑副作用。
 
@@ -131,7 +134,7 @@ sequenceDiagram
 | 人机审批 `HelmxHostAskApi` | `createAsk`、`cancelAsk` | `AskDoc` 支持 `expectedStateSeq` 乐观锁；`createAsk` 在 answered / cancelled / superseded 三态均正常 resolve |
 | 子代理与执行 `HelmxHostAgentApi` | `spawnAgent`、`runGate`、`execEnv`、`resolveSpawnTarget`、`listActiveSpawnExecutions` | 靶点继承或显式覆盖 `nodeId`/`cwd`，节点离线显式报 `409 node_offline`，绝不静默回退 `local` |
 | 动作互调与治理 `HelmxHostActionApi` | `prepareAction`、`invokeAction`、`listActions`、`listPlugins`、`listUi` | 由 `PluginHost` 直接提供；`invokeAction` 返回值自动过 `redactJsonValue`；内置与外部插件均可在 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）约束下调用 `core:*` 与插件动作 |
-| 资产端口 `HelmxHostAssetApi` | `profiles`、`skills`、`secrets`、`listArtifacts`、`createArtifact`、`readArtifact` | `profiles`（含 `directory` / `getSystem` / `save`）、`skills`（含 `ensureSkill`）、`secrets`（绑定自身 `pluginId`）；`readArtifact` 按会话或祖先链（上限 32 跳）授权并返回隔离字节拷贝，不暴露磁盘路径 |
+| 资产端口 `HelmxHostAssetApi` | `profiles`、`skills`、`secrets`、`listArtifacts`、`createArtifact`、`readArtifact`、`kitSync` | `profiles`（含 `directory` / `getSystem` / `save`）、`skills`（含 `ensureSkill`）、`secrets`（绑定自身 `pluginId`）；`readArtifact` 按会话或祖先链（上限 32 跳）授权并返回隔离字节拷贝，不暴露磁盘路径；`kitSync`（`HelmxHostKitSyncApi`）只提供伴生套件所需的内核坐标与既有服务窄代理（账本路径、本地技能目录、节点目录读取、模板、`SecretStash.containsSecret` 布尔探针、模型档位、外部插件管理 / 构建端口、写保护），伴生套件策略本身属于 `builtin:skill-kits`，宿主未接线时每次调用显式 `501 not_supported` |
 | 节点与文件 `HelmxHostEnvApi` | `nodeIpc`（`isOnline` / `getNodeHubUrl` / `nodePlatform` / `listNodes`）、`openTunnel`、`executionEnv`、`withFileLock`、`atomicWriteFile`、`inspectNodePathUsage` | `listNodes()` 返回无凭据只读快照；`openTunnel` 跟踪活动 Duplex 并在停用预检体现；`executionEnv` 代理受 epoch 守卫、用后即弃 |
 | 通用机制 `HelmxHostCoreApi` | `isClosing`、`redact`、`completeText`、`refreshModels`、`listModels`、`onEvent`、`emitEvent` | `onEvent`/`emitEvent` 对内建事件经 `HostEventMap` 提供强类型重载，支持 `{ broadcast?: boolean }` 进程内派发，停用自动退订 |
 

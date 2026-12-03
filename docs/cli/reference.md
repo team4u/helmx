@@ -171,6 +171,8 @@
 | `helmx skills kits-record <id>` | `--remove`（清除该套件基线记录）、`--profile <id>` / `--template <id>` / `--plugin <id>`（均可重复，仅记录指定资产）、`--input <json>`、`--current` / `--node` / `--cwd`。校验当前磁盘状态并将已同步上游快照写入 `kits-state.json` |
 | `helmx skills export-kit <outDir>` | `--skill-id <id>`（默认取 `<outDir>` 目录名）、`--name <n>`、`--description <d>`、`--version <v>`、`--profile <id>`（可重复）、`--template <id>`（可重复）、`--plugin <id[:bundle\|source\|reference][=remoteSource]>`（默认 `bundle`，可重复）、`--with-skills`（包含导出角色引用的非托管自定义技能）、`--allow-suspected-secrets`（人工核实后放行启发式疑似凭据；**绝不绕过 `SecretStash` 已登记凭据红线**）、`--input <json>`。执行资产净身与两级密钥门禁后原子写入本地目录 |
 
+> `helmx skills kits*` 三条命令由 `builtin:skill-kits` 插件实现（Hub 侧经原 `core:skills.kits_*` 动作委托）。命令表与离线帮助保持静态；插件停用时 Hub 对实际请求显式返回 `plugin_disabled`，CLI 原样呈现错误，不会伪造成功。
+
 ---
 
 ## 六、模型、网关、凭据与原始 HTTP

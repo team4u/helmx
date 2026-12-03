@@ -5,7 +5,7 @@
 > - **解决的问题**：厘清微内核机制、内置插件策略与组合根之间的代码边界，明确包依赖方向、生命周期与系统诚实性红线，防止编排逻辑或业务耦合回流内核。
 > - **核心速览**：
 >   - **机制与策略分离**：`@helmx/kernel` 只承担 Pi Durable 会话引擎、EnvFabric 执行环境、PluginHost 扩展宿主与核心安全闭环；工作流、worktree、看板、记忆、规划守卫等全在插件层。
->   - **严格单向依赖**：`@helmx/hub` 作为唯一组合根连接 `@helmx/kernel` 与 18 个内置插件；内核零依赖插件，前端共享层 `@helmx/plugin-client` 零反向依赖 `@helmx/web`。
+>   - **严格单向依赖**：`@helmx/hub` 作为唯一组合根连接 `@helmx/kernel` 与 19 个内置插件；内核零依赖插件，前端共享层 `@helmx/plugin-client` 零反向依赖 `@helmx/web`。
 >   - **单点声明多端映射**：业务能力通过 `ctx.action` 统一映射到 HTTP、CLI、`run_action` 工具、Workflow 与 Web 五端，停用插件即消除其全部界面与提示词入口。
 
 ---
@@ -60,7 +60,7 @@ flowchart LR
   EnvIO["@helmx/env-io (跨节点环境原语)"]
   EnvFabric["@helmx/envfabric (EnvFabric 执行环境机制)"]
   Kernel["@helmx/kernel (微内核运行时)"]
-  Plugins["@helmx/plugins (18 个内置插件与契约)"]
+  Plugins["@helmx/plugins (19 个内置插件与契约)"]
   UI["@helmx/ui (Quiet Surface 设计原语)"]
   PluginClient["@helmx/plugin-client (插件前端 SDK)"]
   Hub["@helmx/hub (组合根与自升级协调器)"]
@@ -112,10 +112,10 @@ flowchart LR
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
 | `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取（原子写、`FileNotFoundError`/`FileParseError` 安全读、路径键文件锁）、锁式 JSON 配置文件机制（`JsonConfigFile`：读在进程内文件锁下，读改写在同一进程内锁 + 按规范路径的跨进程 `withProcessFileLock` 下先读最新盘面再合并 + 原子写，锁序固定为进程内 → 跨进程，可选 `beforeRename` 守卫在每次 rename 提交前（含重试）同步复核宿主可写性、抛错即不落盘；根必须为对象、损坏显式报错，并按规范路径维护进程级写代际与失效监听供派生缓存校验）、路径安全校验、命令执行与流压缩原语；并承载内核宿主与插件管理两侧共用的后端 TS 模块钩子（`registerPluginTsRoot`，进程内唯一实例）与预编译 `dist-client/` 读取器。 |
 | `@helmx/envfabric` | EnvFabric 纯机制：节点连接注册表（`/ws/node` WS+birpc 网关）、本地/远端 `ExecutionEnv`、作用域环境变量组装、TCP 透传隧道、文件修改串行队列与升级等待器；`createEnvFabric` 只暴露 `execution`（运行时执行端口）与 `control`（受控连接/健康/升级/tunnel/output-sink + `attach(server)` 挂载节点网关）两个结构端口，`registry` 为实现内部（测试经 `@helmx/envfabric/testing` 钩子访问）；仅依赖 `@helmx/protocol` 与 `@helmx/env-io`，不含 NodeManager/HTTP 路由等策略。 |
-| `@helmx/kernel` | 微内核引擎：会话运行时、事件总线（`EventHub` / `SessionDocEventHub` 的 seq/epoch、校验与脱敏、快照+订阅/replay/goLive 原子窗口全部留内核，并只经传输中立流端口 `openStream(sink, resume?)` / `openMultiplexStream(sink, subs, { snapshot })`（`packages/kernel/src/runtime/events/event-stream-port.ts`：`EventStreamSink` 接收 `{ name, data: Uint8Array }` 序列化帧，`EventStreamHandle` 暴露 `handshake` / `replay` / `goLive()` / `close()`，不含 `Request`/`Response`/Web Stream）、与传输无关的请求校验（`packages/kernel/src/shared/request-validation.ts`，`core:*` 动作与 HTTP 路由同源）；`config.json` 文件机制归 `@helmx/env-io`，内核装配期把 `JsonConfigFile` 绑定到 `<dataDir>/config.json` 并只经 `ConfigStorePort` / `ModelDefaultsStore` / `PluginPackagesConfigPort` 窄端口交给消费者（内核不持有配置服务类）；通用 `PluginHost` 只保留注册 / 生命周期 / Hook / Capability / Action / Tool / Route / UI / liveTasks 机制，并经 `PluginManagementHost` 端口（`managementHost()`）被外部插件管理驱动；跨节点执行只持消费侧窄端口 `ExecutionTargetPort`（`packages/kernel/src/runtime/execution-ports.ts`）与 `NodeControlPort`，fabric 由必填 `KernelRuntimeOptions.execution` factory 创建且 kernel 绝不 import `createEnvFabric`，节点加入令牌只经平台 `NodeCredentialPort`（内核不生成秘密、不读写 `config.json.nodes`，EnvFabric 的 `authenticate` 端口由 `tokenAuthenticator(port.digestOf)` 显式绑定、缺绑定即 `platform_unavailable`）；`KernelRuntime` 结构满足 `@helmx/hub-http` 的 `CoreRoutesTarget` 等路由端口；**绝不**导入 `@helmx/plugins`、`@helmx/plugin-build`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经内核消费侧窄端口 `packages/kernel/src/platform-ports.ts` 接入，会话运行时仅读取端、禁 service locator，缺失注入即 `platform_unavailable`）。 |
+| `@helmx/kernel` | 微内核引擎：会话运行时、事件总线（`EventHub` / `SessionDocEventHub` 的 seq/epoch、校验与脱敏、快照+订阅/replay/goLive 原子窗口全部留内核，并只经传输中立流端口 `openStream(sink, resume?)` / `openMultiplexStream(sink, subs, { snapshot })`（`packages/kernel/src/runtime/events/event-stream-port.ts`：`EventStreamSink` 接收 `{ name, data: Uint8Array }` 序列化帧，`EventStreamHandle` 暴露 `handshake` / `replay` / `goLive()` / `close()`，不含 `Request`/`Response`/Web Stream）、与传输无关的请求校验（`packages/kernel/src/shared/request-validation.ts`，`core:*` 动作与 HTTP 路由同源）；`config.json` 文件机制归 `@helmx/env-io`，内核装配期把 `JsonConfigFile` 绑定到 `<dataDir>/config.json` 并只经 `ConfigStorePort` / `ModelDefaultsStore` / `PluginPackagesConfigPort` 窄端口交给消费者（内核不持有配置服务类）；通用 `PluginHost` 只保留注册 / 生命周期 / Hook / Capability / Action（支持委托给插件实现） / Tool / Route / UI / liveTasks 机制，并经 `PluginManagementHost` 端口（`managementHost()`）被外部插件管理驱动；跨节点执行只持消费侧窄端口 `ExecutionTargetPort`（`packages/kernel/src/runtime/execution-ports.ts`）与 `NodeControlPort`，fabric 由必填 `KernelRuntimeOptions.execution` factory 创建且 kernel 绝不 import `createEnvFabric`，节点加入令牌只经平台 `NodeCredentialPort`（内核不生成秘密、不读写 `config.json.nodes`，EnvFabric 的 `authenticate` 端口由 `tokenAuthenticator(port.digestOf)` 显式绑定、缺绑定即 `platform_unavailable`）；`KernelRuntime` 结构满足 `@helmx/hub-http` 的 `CoreRoutesTarget` 等路由端口；**绝不**导入 `@helmx/plugins`、`@helmx/plugin-build`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经内核消费侧窄端口 `packages/kernel/src/platform-ports.ts` 接入，会话运行时仅读取端、禁 service locator，缺失注入即 `platform_unavailable`）。 |
 | `@helmx/hub-http` | HTTP/SSE 传输边界：Web 标准 `createHubHandler`（Bearer 门禁、CORS、`503 hub_starting`、核心/插件/产品路由静态分发表、JSON gzip、process-token 授权与 Plan guard 下传）、node:http 监听与 Web Request/Response 适配（`startHub`，默认 3202）、生产静态托管（`createStaticServe`，`webDistDir` 显式校验失败即 `web_dist_invalid`），并在内核暴露 `nodeControl` 时经 `NodeControlPort.attach(server)` 挂载 `/ws/node` 与隧道网关（不触碰 registry）；SSE 传输适配 `sse.ts` 是唯一的帧编码（`event: <name>\ndata: <json>\n\n`）、响应头、空闲 keepalive、`Request.signal` abort / `cancel` 绑定、流字节预算与背压所在，`eventStreamResponse` 以内核 `EventStreamSink` 身份同步打开流、先写 handshake、再按 pull 节奏排空 replay、最后 `goLive()`（预算经 `HubHandlerOptions.sse` 调整），`?afterSeq`/`?bootId` 的 400 `invalid_input` 查询校验亦在此；只经 `CoreRoutesTarget` 等结构端口与内核公开入口消费内核，零业务状态，依赖 `@helmx/kernel`、`@helmx/envfabric`、`@helmx/env-io` 与 `@helmx/protocol`。 |
 | `@helmx/platform` | `~/.helmx` 平台目录服务与单用户账户策略的默认实现（`profiles/`、`templates.json`、`skills/<id>/` 技能包目录（另只读扫描机器级共享根 `~/.agents/skills`）、`providers.json`、`credentials.json`、`config.json.auth` 账户 setup/login/持久 token、`config.json.nodes` 节点加入令牌凭据 `NodeTokenService`（签发 `nodeId:secret`、只持久化 sha256 摘要、锁内单节点增删 / 轮换并管理明文脱敏生命周期），并派生模型目录数据源 `modelSource`）；仅依赖 `@helmx/protocol` + `@helmx/env-io`，以 `createPlatform(host)` 工厂交给组合根注入 `KernelRuntimeOptions.platform`，结构对接在 Hub 处类型检查。 |
-| `@helmx/plugins` | 18 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
+| `@helmx/plugins` | 19 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
 | `@helmx/hub` | 唯一组合根；装配内核实例（注入 `createPlatform` / `createEnvFabric` / `createPluginManagement` 三默认实现，均可覆盖；每 Hub 恰一份 EnvFabric，同一 `control` 端口同时供内核与 `startHub` 节点网关使用），并以 `installCliBinDir` 注入 `helmx` CLI 包装器安装端口 `KernelRuntimeOptions.cliBin`（`<dataDir>/bin` 布局、`HELMX_CLI_ENTRY`/仓库入口解析与各平台 shim 格式均为 Hub 产品策略，kernel 只持 `CliBinDirectoryPort` 并消费返回目录前置到本机受管 `PATH`）、挂载默认内置插件列表，经 `@helmx/hub-http` 的 `startHub` 监听端口，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
 | `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
@@ -135,7 +135,7 @@ flowchart LR
 | `AccountPort`（status/setup/login/verifyToken） | 公开 `auth.status` / `auth.setup` / `auth.login` 路由与 HTTP Bearer 网关的账户令牌校验（仅持久化账户 token；缺失绑定显式 `501 platform_unavailable`，内核不自建账户服务） | `@helmx/platform` AccountService：与内核各写者共用 `@helmx/env-io` `JsonConfigFile` 的 `config.json` 读改写（跨进程锁内读最新盘面，setup 唯一性与加 token 判定在线性化点内完成，外部字段浅合并保留），账户读快照直接按该机制的写代际校验，无需运行时额外订阅；写守卫入口快检 + `updateBy` 的 `beforeRename` 终检 |
 | `NodeCredentialPort`（load/has/digestOf/nodeIds/assertIssuableNodeId/issueToken/removeToken/dispose）| `NodeManager` 节点控制面（`issueNodeToken` / `removeNode` / `listNodes` / 升级 `hasNode`）与 EnvFabric `authenticate`（`tokenAuthenticator(digestOf)`，fail-closed）；签发 / 移除的提交钩子在串行临界区内运行，使令牌轮换与断连原子 | `@helmx/platform` `NodeTokenService`：经 env-io `JsonConfigFile` 的 `get` / 锁内 `updateBy`，只对指定 nodeId 在锁内最新盘面 `config.json.nodes`（nodeId -> sha256(token)）上增删 / 轮换，保留其他节点摘要与全部根字段（绝不以本机镜像整体替换），损坏显式 `config_corrupt`，最终提交守卫经 `updateBy` 的 `beforeRename`（rename 前同步最后一检，否决即零提交）；明文只在签发时返回一次并经宿主 `addRedaction` 端口注册到内核 SecretStash，轮换 / 移除 / dispose 时释放。与账户 token（`config.json.auth`）和 `ProcessTokenAuthority` 是互不相干的凭据域 |
 | `ProcessTokenIssuer` / `ProcessTokenAuthority` | 内核自有子进程令牌签发与校验（内存认证机制；HTTP Bearer 网关先经它分类托管进程 token，再经 `AccountPort` 校验账户 token，两者不混用、托管格式失败不回退） | 内核 `shared/process-token-authority.ts` |
-| `ProfileCatalogPort` / `TemplateStorePort` / `SkillStorePort` / `ProviderCatalogPort` / `ProviderKeyStore` / `PluginSecretStore` | 仍由内核托管、待迁往 Hub 注册的适配器：`core:profiles.*`、`core:templates.*`、`core:skills.*`（自建技能保存/删除）、`/api/skills*`、`/api/profiles*`、`/api/templates*`、`/api/providers*`、`/api/credentials*`、插件宿主 `ctx.host.secrets`、Skill Kit 导入、`HelmxPluginConfigStore` 密钥面 | `@helmx/platform` 对应服务 |
+| `ProfileCatalogPort` / `TemplateStorePort` / `SkillStorePort` / `ProviderCatalogPort` / `ProviderKeyStore` / `PluginSecretStore` | 仍由内核托管、待迁往 Hub 注册的适配器：`core:profiles.*`、`core:templates.*`、`core:skills.*`（自建技能保存/删除）、`/api/skills*`、`/api/profiles*`、`/api/templates*`、`/api/providers*`、`/api/credentials*`、插件宿主 `ctx.host.secrets`、`HelmxPluginConfigStore` 密钥面 | `@helmx/platform` 对应服务 |
 
 组合根通过 `KernelRuntime.open({ platform: createPlatform, externalSkillRoots })` 注入工厂；内核在启动期以自身的 `dataDir`、解析后的机器级共享技能根（`externalSkillRoots ?? []`，`~/.agents/skills` 默认由 Hub 注入）、事件总线 `publish`、可写性守卫与秘密脱敏注册（`addRedaction`，绑定到内核 SecretStash）调用一次工厂，并在装配时把各端口交给具体消费者（`KernelRuntime` 不暴露 `platform` 聚合）。平台服务发布的 `profile.changed` / `templates.changed` 经内核 `EventHub` 单点投递；所有平台写入口（目录增删、Provider Key、插件密钥、账户 setup/login、节点令牌写入、默认 Profile 引导、受管/自建技能同步）统一经平台 `WriteGuard` 在原子写前复核内核可写性。未注入工厂时启动显式失败（`501 platform_unavailable`），不存在内核自建的回退实现。
 
@@ -143,13 +143,13 @@ flowchart LR
 
 ## 4. 组合根 `createHelmx()` 与内置插件生态
 
-组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与 18 个内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块：
+组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与 19 个内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块：
 
 | 类别 | 内置插件 ID |
 | :--- | :--- |
 | **协作与编排** | `mentions`、`workflow`、`worktree`、`changes`、`swarm` |
 | **辅助与认知** | `memory`、`notes`、`plan`、`steps`、`title`、`token-speed`、`context-receipt`、`tiers` |
-| **展示与连接** | `json-render`、`mermaid`、`triggers`、`magpie`、`port-forward` |
+| **展示与连接** | `json-render`、`mermaid`、`triggers`、`magpie`、`port-forward`、`skill-kits` |
 
 ### 启动阶段与停用保障
 
@@ -186,6 +186,7 @@ flowchart TB
 
 - **核心操作与 CLI 双向锁定**：内核HTTP路由、CLI命令组（`packages/cli/src/commands/`）与 `@helmx/protocol` 中的 `CORE_CLI_COMMAND_PATHS` 及内核内置 `helmx-cli` 技能文档保持一致性校验，CLI 所有核心查询与变更命令均提供 `--json` 机器可读输出与 `--current` 当前会话推断。
 - **插件业务能力发现**：模型侧通过 `run_action` 配合 `discover: true` 检索当前已激活插件的公开动作，通过 `describe: true` 查看完整 JSON Schema，再发起受权调用；受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 约束时（如处于 `builtin:plan` 只读规划态），非幂等动作调用将被拦截。
+- **委托核心身份**：`CoreOperationSpec.delegate` 让插件成为某个既有 `core:*` 操作的唯一实现而公开契约（动作 id、HTTP 路径、schema、鉴权、静态 CLI 命令）保持不变；内核注册该身份但不写 handler，`CapabilityRegistry` 以 `delegate` 通道转发到插件的 `internal` 动作，并按委托插件的启停门控目录可发现性与调用（停用 → 全部目录消失 + `409 plugin_disabled`）。
 
 ---
 

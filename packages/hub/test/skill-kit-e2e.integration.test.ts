@@ -8,6 +8,9 @@
  *   `helmx/plugins/<id>/` while `load_skill({ path })` expands it, installs the embedded standalone
  *   bundle (`POST /api/plugins/install`), creates the profile/template, records baseline
  *   (`POST /api/skills/kits/:id/record`), and verifies `GET /api/skills/kits` converges to `up_to_date`.
+ *
+ * Companion kit policy is owned by the `builtin:skill-kits` plugin: these original routes are served by the
+ * original `core:skills.kits_*` actions, which the kernel delegates to the plugin's internal actions.
  */
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'

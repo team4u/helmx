@@ -5,11 +5,14 @@
  * - `GET /api/skills/kits[?nodeId=...&cwd=...]` -> `{ kits: SkillKitStatusSummary[] }`
  * - Each item carries `{ skillId, source?, version?, status, error?, profiles, templates, plugins }`.
  *
+ * The route is served by the `builtin:skill-kits` plugin (the Hub rejects with `409 plugin_disabled` while
+ * that plugin is disabled), so consumers gate on `isSkillKitsPluginActive` and never call a fallback.
  * Validates required fields strictly at the boundary (preserving unknown extra
  * backend properties such as three-way diff snapshots); malformed responses
  * throw explicitly so callers can degrade non-blockingly with a restrained
  * diagnostic instead of silently swallowing corruption.
  */
+import { isPluginSummaryActive, SKILL_KITS_PLUGIN_ID, type PluginSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { assetsApi } from '../lib/api.js'
 import type { SkillScope } from './skill-scope-model.js'
@@ -44,6 +47,11 @@ export interface SkillKitsTransport {
 
 const DEFAULT_SKILL_KITS_TRANSPORT: SkillKitsTransport = {
   listKits: (scope, opts) => assetsApi.listSkillKits(scope, opts),
+}
+
+/** Whether the `builtin:skill-kits` plugin is currently active (kit badges / sync affordances exist only then). */
+export function isSkillKitsPluginActive(plugins: readonly PluginSummary[]): boolean {
+  return plugins.some((plugin) => plugin.id === SKILL_KITS_PLUGIN_ID && isPluginSummaryActive(plugin))
 }
 
 const SKILL_KIT_STATUS_VALUES = new Set<SkillKitStatus>([

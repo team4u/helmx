@@ -12,6 +12,11 @@
  * Scoped calls go through the core skills endpoints (GET /api/skills/scoped/catalog
  * and GET /api/skills/:id?nodeId=...&cwd=...); responses are boundary-validated here
  * (external input) and failures surface verbatim.
+ *
+ * `skills kits` / `skills kits-record` / `skills export-kit` are static commands like the rest of the table;
+ * their Hub-side implementation is the `builtin:skill-kits` plugin behind the `core:skills.kits_*` actions, so
+ * while that plugin is disabled the Hub rejects them with `409 plugin_disabled` (reported verbatim, never faked).
+ * Static help stays offline by design; availability is enforced at invocation by the Hub's action catalog.
  */
 import { lstatSync, mkdirSync, realpathSync, type Stats } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
