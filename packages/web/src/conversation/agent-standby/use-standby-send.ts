@@ -14,6 +14,7 @@ import { errorText } from '../../lib/error-text.js'
 import { useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../../lib/types.js'
+import { recordStandbyTabCommit } from '../../shell/workspace-tabs-model.js'
 import {
   executeStandbySend,
   getStandbyDraft,
@@ -100,6 +101,9 @@ export function useStandbySend(input: {
         })
       },
       navigateToConversation: (conversationId) => {
+        if (!isSplit) {
+          recordStandbyTabCommit(profileId, conversationId)
+        }
         openTarget(
           { kind: 'conversation', conversationId },
           { history: 'replace', ...(isSplit ? { split: true } : {}) },

@@ -70,6 +70,7 @@ import {
 } from './shell/split-ratio-model.js'
 import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
+import { WorkspaceTabBar } from './shell/WorkspaceTabBar.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
 
 /** SSE 断线横幅展示防抖：短于 1500ms 的瞬断或页面初始握手不闪现重连提示。 */
@@ -742,6 +743,7 @@ function HelmxShellInner({
           <VersionBannerSlot />
           <HubUpgradedNotice />
           <HubUpdateCard />
+          <WorkspaceTabBar />
           <div
             ref={panesRef}
             className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}

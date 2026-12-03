@@ -288,9 +288,16 @@ button, a, input, select, textarea { touch-action: manipulation; }
   /* 默认只为左上角固定汉堡按钮让位；仅当插件 quickEntry 真实可见（mq-quick-on）时
      叠加让位宽度，无插件快捷入口时顶栏与壳层顶部卡片左让位收敛至 48px。 */
   .version-banner,
+  .helmx-main-stage > .workspace-tab-bar,
   .helmx-panes > .helmx-pane > .pane-topbar,
   .helmx-primary-pane .helmx-pane > .pane-topbar {
     padding-left: max(48px, calc(env(safe-area-inset-left) + 44px));
+  }
+  .helmx-main-stage > .workspace-tab-bar {
+    min-height: calc(44px + env(safe-area-inset-top));
+    height: calc(44px + env(safe-area-inset-top));
+    padding-top: env(safe-area-inset-top);
+    padding-right: max(8px, env(safe-area-inset-right));
   }
   .helmx-panes > .helmx-pane:first-child > .pane-topbar,
   .helmx-primary-pane .helmx-pane > .pane-topbar {
@@ -298,6 +305,13 @@ button, a, input, select, textarea { touch-action: manipulation; }
     height: calc(46px + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
     padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .helmx-main-stage > .workspace-tab-bar ~ .helmx-panes > .helmx-pane > .pane-topbar,
+  .helmx-main-stage > .workspace-tab-bar ~ .helmx-panes .helmx-primary-pane .helmx-pane > .pane-topbar {
+    min-height: 46px;
+    height: 46px;
+    padding-top: 0;
+    padding-left: 12px;
   }
   .helmx-sidebar {
     padding-top: env(safe-area-inset-top);
@@ -308,9 +322,14 @@ button, a, input, select, textarea { touch-action: manipulation; }
     margin-left: max(48px, calc(env(safe-area-inset-left) + 44px));
   }
   .helmx-shell.mq-quick-on .version-banner,
+  .helmx-shell.mq-quick-on .helmx-main-stage > .workspace-tab-bar,
   .helmx-shell.mq-quick-on .helmx-panes > .helmx-pane > .pane-topbar,
   .helmx-shell.mq-quick-on .helmx-primary-pane .helmx-pane > .pane-topbar {
     padding-left: max(88px, calc(env(safe-area-inset-left) + 84px));
+  }
+  .helmx-shell.mq-quick-on .helmx-main-stage > .workspace-tab-bar ~ .helmx-panes > .helmx-pane > .pane-topbar,
+  .helmx-shell.mq-quick-on .helmx-main-stage > .workspace-tab-bar ~ .helmx-panes .helmx-primary-pane .helmx-pane > .pane-topbar {
+    padding-left: 12px;
   }
   .helmx-shell.mq-quick-on .helmx-main-stage > .helmx-card.hub-update-card {
     margin-left: max(88px, calc(env(safe-area-inset-left) + 84px));
