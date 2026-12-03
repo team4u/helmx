@@ -97,9 +97,18 @@ export {
 } from './turn-context.js'
 export {
   runOmniboxSearch,
+  runOmniboxSuggest,
+  matchProviderSurfaceAffinity,
+  parseSurfaceParams,
+  parseOmniboxSurfaceContext,
   OMNIBOX_DEFAULT_LIMIT,
   OMNIBOX_MAX_ITEMS_PER_PLUGIN,
+  OMNIBOX_PRIMARY_PROVIDER_LIMIT,
+  OMNIBOX_CONTEXT_ONLY_DEFAULT_LIMIT,
+  OMNIBOX_CONTEXT_ONLY_MAX_ITEMS_PER_PLUGIN,
   OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS,
   type OmniboxSearchDeps,
+  type OmniboxSuggestDeps,
   type OmniboxSearchOptions,
+  type OmniboxSurfaceQueryFields,
 } from './omnibox-search.js'

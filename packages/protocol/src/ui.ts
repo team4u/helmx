@@ -10,6 +10,7 @@ import type { ConversationAttachmentRef, ConversationEntry, ConversationScope, C
 import type { NodeInfo } from './env-rpc.js'
 import type { HelmxLocale, LocaleTranslator, LocalizedText } from './locale.js'
 import type { PluginSummary } from './plugin-dto.js'
+import { isOmniboxSurfaceKind, type OmniboxSurfaceKind } from './search.js'
 import { isReservedPluginCommandShortcut, parsePluginCommandShortcut } from './shortcut.js'
 import { isPlainObject } from './utils.js'
 
@@ -289,6 +290,10 @@ export interface CommandSpec extends UiSpecBase {
   /** Declarative navigation target (trimmed non-empty string, max 512 chars, same syntax as `SidebarItemSpec.target`). */
   target?: string
   keywords?: string[]
+  /** Optional Omnibox surfaces where this command has context affinity (non-empty unique list when declared). */
+  surfaces?: OmniboxSurfaceKind[]
+  /** Optional screen IDs where this command has context affinity (non-empty trimmed unique strings when declared). */
+  screenIds?: string[]
 }
 
 export interface SettingsPanelSpec extends UiSpecBase {
@@ -499,9 +504,10 @@ export interface OverviewCardMetaSlotProps {
 
 /** commandPalette `target` wire limit; the registration boundary already rejects violations, this is the read-side guard. */
 const COMMAND_TARGET_MAX_LENGTH = 512
+const COMMAND_SCREEN_ID_MAX_LENGTH = 256
 const COMMAND_SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 
-/** `UI_SURFACES.commandPalette.normalize`: canonicalizes valid non-reserved `shortcut` and trims single-line `target`, dropping invalid values instead of trusting them. */
+/** `UI_SURFACES.commandPalette.normalize`: canonicalizes valid non-reserved `shortcut`, trims single-line `target`, and strips malformed `surfaces`/`screenIds` instead of trusting raw wire values. */
 function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unknown>): CommandSpec {
   let spec = baseUnknown as CommandSpec
   if (Object.hasOwn(rawSpec, 'shortcut')) {
@@ -521,6 +527,37 @@ function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unkn
       if (trimmed !== rawTarget) spec = { ...spec, target: trimmed }
     } else {
       const { target: _ignored, ...rest } = spec
+      spec = rest
+    }
+  }
+  if (Object.hasOwn(rawSpec, 'surfaces')) {
+    const rawSurfaces = rawSpec['surfaces']
+    if (
+      !Array.isArray(rawSurfaces) ||
+      rawSurfaces.length === 0 ||
+      !rawSurfaces.every((item) => isOmniboxSurfaceKind(item)) ||
+      new Set(rawSurfaces).size !== rawSurfaces.length
+    ) {
+      const { surfaces: _ignored, ...rest } = spec
+      spec = rest
+    }
+  }
+  if (Object.hasOwn(rawSpec, 'screenIds')) {
+    const rawScreenIds = rawSpec['screenIds']
+    if (
+      !Array.isArray(rawScreenIds) ||
+      rawScreenIds.length === 0 ||
+      !rawScreenIds.every(
+        (item) =>
+          typeof item === 'string' &&
+          item.length >= 1 &&
+          item.length <= COMMAND_SCREEN_ID_MAX_LENGTH &&
+          item === item.trim() &&
+          !COMMAND_SINGLE_LINE_CONTROL_RE.test(item),
+      ) ||
+      new Set(rawScreenIds).size !== rawScreenIds.length
+    ) {
+      const { screenIds: _ignored, ...rest } = spec
       spec = rest
     }
   }
