@@ -405,3 +405,62 @@ test('Q2', { timeout: 60_000 }, () => { appendFileSync(${JSON.stringify(orderFil
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('shard-worker: a stalled file dumps its recorded failures once (the spec summary never prints when the shard is killed)', { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'helmx-shard-stall-dump-'))
+  try {
+    writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}')
+    const manifestPath = path.join(dir, 'manifest-stall-dump.json')
+    // F1 fails with a real assertion; the nested suite fails through its child; H1 stays silent
+    // past the stall window (three warnings) before its own timeout cancels it, letting the
+    // process drain so the parent test can read the complete stderr.
+    writeFileSync(
+      path.join(dir, 'stall-dump.test.ts'),
+      `import test, { describe } from 'node:test'
+import assert from 'node:assert/strict'
+test('F1 fails', { timeout: 60_000 }, async () => { assert.equal(await Promise.resolve(1), 2) })
+describe('nested suite', { timeout: 60_000 }, () => {
+  test('inner fails', { timeout: 60_000 }, () => { throw new Error('inner boom') })
+})
+test('H1 silent', { timeout: 600 }, () => new Promise(() => {}))
+`,
+    )
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ pool: 'pure', repoRoot: dir, files: ['stall-dump.test.ts'], stallWarnMs: 150 }),
+    )
+
+    const env = { ...process.env }
+    delete env.NODE_TEST_CONTEXT
+    const runTestsScript = path.join(repoRoot, 'scripts', 'run-tests.mjs')
+    const res = await runChildAsync(process.execPath, [runTestsScript, '--shard-worker', manifestPath], { cwd: repoRoot, env })
+    assert.equal(res.status, 1, `stalled shard-worker must exit 1:\n${res.stderr}\n${res.stdout}`)
+    const warnings = res.stderr.match(/\[shard-worker\] stall: no test event for \d+ms while running file 1\/1 stall-dump\.test\.ts/g) ?? []
+    assert.ok(warnings.length >= 2, `expected repeated stall warnings:\n${res.stderr}`)
+
+    // One dump per failure batch, placed right after the first stall warning, never repeated.
+    const dumps = res.stderr.match(/\[shard-worker\] 3 failed test\(s\) recorded in file 1\/1 stall-dump\.test\.ts before the stall/g) ?? []
+    assert.equal(dumps.length, 1, `failure dump must be printed exactly once:\n${res.stderr}`)
+    const firstWarning = res.stderr.indexOf('[shard-worker] stall:')
+    const dumpAt = res.stderr.indexOf('3 failed test(s) recorded')
+    const secondWarning = res.stderr.indexOf('[shard-worker] stall:', firstWarning + 1)
+    assert.ok(firstWarning < dumpAt && dumpAt < secondWarning, `dump must sit between the first and second stall warning:\n${res.stderr}`)
+
+    // The user error is the cause of node:test's ERR_TEST_FAILURE wrapper: the dump must carry the
+    // original AssertionError header, its source frame, and the expected/actual pair.
+    const dumpBlock = res.stderr.slice(dumpAt, secondWarning)
+    assert.match(dumpBlock, /✖ F1 fails \(.*stall-dump\.test\.ts:\d+:\d+\)/)
+    assert.match(dumpBlock, /AssertionError \[ERR_ASSERTION\]: Expected values to be strictly equal:/)
+    assert.match(dumpBlock, /at TestContext\.<anonymous> \(.*stall-dump\.test\.ts:3:/)
+    assert.match(dumpBlock, /\n {6}actual: 1\n {6}expected: 2/)
+    assert.match(dumpBlock, /✖ inner fails \(/)
+    assert.match(dumpBlock, /Error: inner boom\n\s+at TestContext\.<anonymous>/)
+    // The subtestsFailed parent only aggregates children that are dumped on their own.
+    assert.match(dumpBlock, /✖ nested suite \(.*\): 1 subtest failed/)
+    assert.doesNotMatch(dumpBlock, /ERR_TEST_FAILURE/, 'the wrapper error must not replace the user error')
+    // The spec summary still prints normally once the file drains: no duplicated failure list in stdout.
+    assert.match(res.stdout, /✖ failing tests:/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -19,6 +19,7 @@ import { once } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { finished } from 'node:stream/promises';
+import { inspect } from 'node:util';
 import { mock, run } from 'node:test';
 import { spec } from 'node:test/reporters';
 
@@ -26,6 +27,27 @@ const ROOT_SUMMARY_DIAGNOSTIC_RE = /^(tests|suites|pass|fail|cancelled|skipped|t
 /** Default silence window before the stall watchdog warns; manifest `stallWarnMs` overrides (0 disables). */
 const DEFAULT_STALL_WARN_MS = 120_000;
 const RESTORED_CONSOLE_METHODS = ['error', 'warn', 'log'];
+/** Per-value cap for `expected` / `actual` in dumped failure details (spec summary prints them uncapped). */
+const MAX_DUMP_VALUE_CHARS = 2_000;
+
+/**
+ * One failed test from a `test:fail` event, formatted like the spec reporter's end-of-run
+ * `failing tests` entry: the user error is the `cause` of a `testCodeFailure` wrapper, while a
+ * `subtestsFailed` parent only aggregates children that are dumped on their own.
+ */
+function formatFailureForDump(data) {
+  const name = typeof data?.name === 'string' ? data.name : '(unnamed)';
+  const loc = typeof data?.file === 'string' ? ` (${data.file}:${data?.line ?? 0}:${data?.column ?? 0})` : '';
+  const head = `\u2716 ${name}${loc}`;
+  const error = data?.details?.error;
+  if (error == null) return head;
+  if (error.failureType === 'subtestsFailed') return `${head}: ${error.message ?? 'subtests failed'}`;
+  const userError = error.failureType === 'testCodeFailure' && error.cause != null ? error.cause : error;
+  const body = typeof userError.stack === 'string' && userError.stack !== '' ? userError.stack : String(userError.message ?? userError);
+  const valueLine = (label, value) =>
+    value === undefined ? '' : `\n    ${label}: ${inspect(value, { depth: 4, maxArrayLength: 40 }).slice(0, MAX_DUMP_VALUE_CHARS)}`;
+  return `${head}\n    ${body.split('\n').join('\n    ')}${valueLine('actual', userError.actual)}${valueLine('expected', userError.expected)}`;
+}
 
 function snapshotProcessEnv() {
   return { ...process.env };
@@ -150,10 +172,17 @@ async function main() {
 
   // Stall watchdog: armed per file (covering module load too, before any test event exists) and
   // re-armed on each warning so a hung file keeps logging until run-tests.mjs kills the tree.
+  //
+  // node:test's root test only finalizes when the event loop drains, so a file whose failed tests
+  // leak a ref'ed handle never reaches the spec reporter's end-of-shard `failing tests` summary.
+  // The watchdog therefore dumps the failures already recorded for the stalled file (once per
+  // batch) on stderr, so a shard killed by the suite timeout still names the assertion that failed.
   let stallTimer = null;
   let stallAnchorMs = 0;
   let stallLabel = '';
   let lastEventType = 'none';
+  let fileFailures = [];
+  let fileFailuresDumped = 0;
   const touchProgress = (type) => {
     stallAnchorMs = performance.now();
     lastEventType = type;
@@ -162,11 +191,25 @@ async function main() {
     if (stallTimer) clearInterval(stallTimer);
     stallTimer = null;
   };
+  const dumpStalledFileFailures = () => {
+    if (fileFailures.length === fileFailuresDumped) return;
+    const batch = fileFailures.slice(fileFailuresDumped);
+    fileFailuresDumped = fileFailures.length;
+    console.error(
+      `[shard-worker] ${batch.length} failed test(s) recorded in ${stallLabel} before the stall ` +
+        `(the spec summary is never printed if this shard is killed):`,
+    );
+    for (const data of batch) {
+      console.error(`  ${formatFailureForDump(data).split('\n').join('\n  ')}`);
+    }
+  };
   const armStallWatchdog = (label) => {
-    if (!(stallWarnMs > 0)) return;
     disarmStallWatchdog();
     stallLabel = label;
     lastEventType = 'none';
+    fileFailures = [];
+    fileFailuresDumped = 0;
+    if (!(stallWarnMs > 0)) return;
     touchProgress('file-start');
     stallTimer = setInterval(() => {
       const idleMs = Math.round(performance.now() - stallAnchorMs);
@@ -177,6 +220,7 @@ async function main() {
         `[shard-worker] stall: no test event for ${idleMs}ms while running ${stallLabel} ` +
           `(last event: ${lastEventType}); if this repeats until the suite timeout, this file is hung`,
       );
+      dumpStalledFileFailures();
       touchProgress('stall-warning');
     }, stallWarnMs);
     stallTimer.unref?.();
@@ -310,6 +354,7 @@ async function main() {
           if (ev.type === 'test:fail') {
             fileSuccess = false;
             anyFailed = true;
+            fileFailures.push(ev.data);
           }
           await writeEvent(reporter, ev);
         }
