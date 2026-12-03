@@ -60,7 +60,7 @@ helmx tiers apply-template --id daily-eng
 
 - **自动目录（`before_turn`）**：当 `autoInjectCatalog` 开启（默认 `true`）且至少存在 1 个可用且未禁用的档位时，向系统段注入紧凑的 `<available_model_tiers>` 目录（列明 `tier/<id>`、预设 `effort` 与定位说明，并提示通过 `model` 参数而非 `agentType` / `profileId` 传递）。
 - **受管技能 `model-tiers`**：启动时自举通用多档位协作指南（探索 -> 拍板 -> 编码 -> 盲审 / Fork 专家会诊 / Gate 失败逐级升级），不含硬编码档位名或具体供应商模型名。
-- **Omnibox 联合搜索（`helmx.search`）**：将所有激活档位（跳转 `?edit=<id>`）与已保存模板（跳转 `?tab=templates`）接入 `Mod+K` 全局搜索。
+- **Omnibox 联合搜索与空态推荐（`helmx.search`）**：声明 `meta.surfaces: ['models']` 领域亲和度并实现空态 `suggest`——在「模型档位」主屏（`primary`）与宿主「模型中心」（`domain`）的 `Mod+K` 空态中优先推荐当前生效模板与已绑定档位，搜索命中激活档位直达 `?edit=<id>`、已保存模板直达 `?tab=templates`。
 
 ### 5. Web 界面与共享选择器集成
 

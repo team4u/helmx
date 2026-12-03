@@ -19,7 +19,7 @@
 | 节点守护进程运维（远端） | `helmx-node service install --hub <url> --token <tok>` · `helmx-node start -d` · `helmx-node stop` · `helmx-node status` · `helmx-node doctor` · `helmx-node upgrade` |
 | 跨节点命令执行 | `helmx env exec --node <nodeId> --cwd /repo -- pnpm test` |
 | 工作流、工作树与代码变更 | `helmx workflows run ./flow.js --wait --result-only` · `helmx workflows inspect <runId>` · `helmx workflows resume-failed --standalone` · `helmx worktrees list` · `helmx worktrees cleanup --worktree-id <id> --delete-branch` · `helmx changes inspect --current` |
-| 全局搜索与插件管理 | `helmx omnibox search "deploy"` · `helmx search "error"` · `helmx plugins doctor ./my-plugin` · `helmx plugins install ./my-plugin --enable` · `helmx plugins config <id> --set key=val` |
+| 全局搜索与插件管理 | `helmx omnibox search "deploy"` · `helmx omnibox suggest --surface models` · `helmx search "error"` · `helmx plugins doctor ./my-plugin` · `helmx plugins install ./my-plugin --enable` · `helmx plugins config <id> --set key=val` |
 
 ---
 
@@ -106,7 +106,8 @@
 | `helmx send [id] <text>` | 向已有会话发送消息（支持 `human` 与 `helmx` 会话；使用受管 `process` Token 时服务端锁定 `origin: 'agent'`）。标志：`--current`、`--model <provider/model\|tier/<id>>`（要求会话空闲）、`--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max\|''>`（要求会话空闲）、`--when-busy <steer\|followUp\|reject>`、`--when-pending-ask <supersede\|reject>`、`--origin <human\|agent\|trigger>`、`--meta <json>`、`--attach <id1,id2>`、`--replace-from <entryId>`、`--wait`（阻塞等待结果并打印答复） |
 | `helmx abort [id]` | `--current`。中止正在运行中的会话当前轮次（受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx search <query>` | 会话全文搜索。标志：`--profile <id>`、`--owned-by <human\|helmx>`、`--top-level`、`--limit <1-100>`、`--max-per-conversation <1-20>` |
-| `helmx omnibox search <query>` | 统一全站搜索（跨消息与已激活插件 Search Provider）。标志：`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
+| `helmx omnibox search <query>` | 上下文感知联合搜索（`GET /api/omnibox/search`，融合会话全文搜索与活跃 `helmx.search` 插件提供方）。标志：`--surface <conversation\|agent\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`、`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`（纯字符串键值对 JSON 对象，最多 8 键、每键/值上限 128 字符，拒绝原型键）、`--context-only`（仅查当前界面亲和提供方及界面作用域 FTS）、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
+| `helmx omnibox suggest` | 获取当前界面的 Omnibox 空态上下文推荐（`GET /api/omnibox/suggest`，仅调用匹配当前界面亲和度且实现 `suggest()` 的激活插件）。必填：`--surface <conversation\|agent\|overview\|screen\|profiles\|models\|skills\|nodes\|plugins>`；可选：`--plugin <id>`、`--screen <id>`、`--profile <id>`、`--entity <id>`、`--surface-params <json>`、`--limit <1-100>`、`--locale <en\|zh-CN>`、`--conversation <id>`、`--current`（`--conversation` 与 `--current` 互斥） |
 
 ### 审批（Asks）
 

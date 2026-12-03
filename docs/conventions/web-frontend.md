@@ -72,7 +72,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 | 类别 | 组件名与用途 | 触发与路由归属 |
 | :--- | :--- | :--- |
 | **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable`）<br>**`SkillPreviewModal`**：技能定义与参考文件阅读（支持 Hub 与会话 `(nodeId, cwd)` 作用域，`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file` / `modal=skill`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
-| **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：全局命令面板与联合搜索<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
+| **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：上下文感知全局命令面板与联合搜索（4 个固定 Scope 页签 + 可移除当前界面 Context Pill + 领域自治贡献模块 + 首帧锚点防竞态选中）<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
 | **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台，`dockable`） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
 
 ---
@@ -112,3 +112,4 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 - **Fast Refresh 单一导出约束**：凡 `.tsx` 组件文件**只允许导出 React 组件与 TypeScript 类型**；任何纯工具函数、数据转换器或常量定义必须独立拆入 `.ts`（如 `*-model.ts`）模块。
 - **REST 动词约定**：整份配置替换（如 `PUT /api/profiles/:id`、`PUT /api/providers`、`PUT /api/credentials/:id`、`PUT /api/models/default`、`PUT /api/models/filter`、`PUT /api/plugins/:id/config`）统一采用 **`PUT`**；增量补丁更新（如 `PATCH /api/conversations/:id`）采用 **`PATCH`**。
 - **工具追踪渲染边界**：时间线工具追踪列表与插件 `tool.view` 严格消费 [ui.ts](../../packages/protocol/src/ui.ts) 定义的 `ToolViewProps` 标准字段（`input`、`status`、`result`、`presentationMeta`、`resultTruncation`、`artifactRef`）与 `useTimelineToolCalls`，不假定或硬解析非规范扩展属性。
+- **Omnibox 领域自治与交互不变量**：[OmniboxModal.tsx](../../packages/web/src/omnibox/OmniboxModal.tsx) 采用纯函数领域模块装配（[domain-registry.ts](../../packages/web/src/omnibox/domain-registry.ts) 汇总 `conversation` / `overview` / `profiles` / `models` / `skills` / `nodes` / `plugins` / `shell` 各自的 `omnibox-contributor.ts`，零插件 ID 硬编码与零全局可变注册表）；顶部维持 4 个静态 Scope 页签（`All` / `Pages & Settings` / `Commands` / `Conversations`）搭配可移除的当前界面 **Context Pill**（`contextOnly`，支持 `Backspace` / `Esc` 分层清除，且被 `>` / `#` 前缀挂起）；输入检索期间由 [use-omnibox-selection.ts](../../packages/web/src/omnibox/use-omnibox-selection.ts) 启用**首帧锚点（First-Paint Anchor）**锁定首个同步命中行，确保迟到的异步上下文结果插入上方时绝不劫持盲按 `Enter`。

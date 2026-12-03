@@ -70,8 +70,8 @@
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
 - **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，支持 `tab`、`tag`、`path` URL Hash 双向同步与分屏）。
-- **命令面板**：`open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）。
-- **全局搜索**：提供 `helmx.search` 能力，按标题、标签、路径与正文匹配 Vault 笔记，命中直达 `screen:builtin:notes/library?path=<encoded>`（`inbox/` 速记附带 `tab=captures`），停用即时释放。
+- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-captures`（切换到速记流 `?tab=captures`）、`view-docs`（切换到文档目录 `?tab=docs`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
+- **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——在「笔记库」界面自动获得 `primary` 亲和度，搜索按标题、标签、路径与正文匹配 Vault 笔记并对当前 `surface.params.tab`（`captures` / `docs`）加权，空态 `suggest` 按当前标签优先返回最近更新的笔记条目（不读全文提速）；命中直达 `screen:builtin:notes/library?path=<encoded>`（`inbox/` 速记附带 `tab=captures`），停用即时释放。
 
 ## 配置、数据边界与停用语义
 

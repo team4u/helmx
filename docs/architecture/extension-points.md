@@ -63,6 +63,11 @@ flowchart LR
 
 - `ctx.provide(capabilityId, implementation)` 注册满足 `CAPABILITY_ID_PATTERN` 规范的命名能力；
 - `ctx.consume(capabilityId)` 与 `ctx.onCapabilityChanged` 按需订阅并响应提供方启停变化（内置协作契约集中定义在 [contracts.ts](../../packages/plugins/src/contracts.ts)）。
+- **上下文感知 Omnibox 搜索与推荐（`HELMX_SEARCH_CAPABILITY_ID = 'helmx.search'`）**：内核通过 `GET /api/omnibox/search` 与 `GET /api/omnibox/suggest` 聚合活跃 `PluginSearchProvider`（定义见 [search.ts](../../packages/protocol/src/search.ts)），严禁基于插件 ID 硬编码：
+  - `meta?: { label?, icon?, surfaces?: ReadonlyArray<OmniboxSurfaceKind> }` 声明可选展示信息与领域界面亲和度；
+  - `search(input, signal)` 接收 `query`、`limit`、`locale?`、`conversationId?` 与 `surface?: OmniboxSurfaceContext`（`kind` 枚举为 `OMNIBOX_SURFACE_KINDS`：`conversation | agent | overview | screen | profiles | models | skills | nodes | plugins`）；
+  - `suggest?(input, signal)` 可选空态推荐，接收必填 `surface: OmniboxSurfaceContext`；内核仅对匹配当前界面亲和度（插件自身 `screen` / `plugins` 界面为 `'primary'`，`meta.surfaces` 命中为 `'domain'`）且实现 `suggest` 的活跃提供方调用，结果标注 `contextMatch` 并按 `primary > domain` 排序；
+  - 执行期强制单提供方超时隔离（默认 `200ms`）、`SecretStash` 出站脱敏与诚实局部失败报告（`failedPlugins`），停用插件即时释放。
 
 ### 4.2 持久化键值与文档存储分层
 
@@ -120,7 +125,7 @@ flowchart LR
 | `toolView` | `'tool.view'` | 自定义特定工具调用条目的折叠摘要与展开视图（建议配合 `useTimelineToolCalls` 读取同回合工具追踪）。 |
 | `composerCompleter` | `'composer.completer'` | 输入框触发字符补全数据源；`COMPOSER_COMPLETER_TRIGGERS` 限定合法触发符为 **`'@'` \| `'#'` \| `':'`**（`'/'` 保留给宿主命令与技能，禁止用于补全器）。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'` 与 `preferredWidth: 'compact' \| 'wide'` 自适应宿主容器，以及右栏会话内联页签切换）。 |
-| `command` | `'commandPalette'` | 命令面板动作、斜杠命令与可选全局快捷键绑定。 |
+| `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选全局快捷键绑定，以及基于 `surfaces` / `screenIds` 的 Omnibox 上下文亲和声明。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
 | `slot` | `'plugin.slot'` | 精准注入宿主预留的 8 个界面扩展插槽之一。 |
 
@@ -148,3 +153,6 @@ flowchart LR
 2. **待命态与落库会话交互对等**：
    - [AgentStandbyPane.tsx](../../packages/web/src/conversation/AgentStandbyPane.tsx) 通过 `ComposerCommandContext`、`useStandbyPluginCommands` 与 `useStandbyCommandScope`（构建 `{ profileId, tags: [], ownedBy: 'human', model }` 待命范围上下文）完整接入插件命令、快捷键、`COMPOSER_STATUS_SLOT`、`COMPOSER_TOOLBAR_SLOT` 与 `COMPOSER_MENU_SLOT`；
    - 用户在尚未落库的新建对话待命页面即可直接切换计划/工作树等插件草稿选项或执行快捷命令，随首条消息发送一次性同步生效。
+3. **命令面板上下文亲和（`CommandSpec.surfaces` / `screenIds`）**：
+   - `ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重、成员须在 `OMNIBOX_SURFACE_KINDS` 内）与 `screenIds?: string[]`（非空去重且经 trim 的 screen ID 列表），在注册期由 [ui-spec-validators.ts](../../packages/kernel/src/plugins/ui-spec-validators.ts) 强校验；
+   - 命中当前激活界面或所属插件 Screen 时，命令在 `Mod+K` 提升至当前界面上下文分组；仅声明 `screenIds` / `surfaces` 的受限命令不会泄漏到无关界面的空态快捷操作中，但输入关键词时仍支持全局 0ms 检索。

@@ -212,6 +212,38 @@ export default {
 3. **宿主事件总线**：`await ctx.host.emitEvent('my-plugin:updated', payload, { broadcast: false })` 与 `ctx.host.onEvent('my-plugin:updated', handler)`（停用自动退订）。
 4. **UI 子插槽**：使用 `PluginSlot` 与 `ctx.ui.slot`（见下文）。
 
+### 接入 Omnibox 上下文搜索与空态推荐（`helmx.search`）
+
+插件可通过能力总线注册 `HELMX_SEARCH_CAPABILITY_ID`（`'helmx.search'`），将业务资源接入 `Mod+K` 全局搜索与界面空态推荐（内核按声明式规则聚合，零插件 ID 硬编码）：
+
+```typescript
+import { HELMX_SEARCH_CAPABILITY_ID, type PluginSearchProvider } from '@helmx/protocol';
+
+ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+  meta: {
+    label: { en: 'My Resources', 'zh-CN': '我的资源' },
+    icon: 'layers',
+    // 可选：声明除自身 screen/plugins 外的领域界面亲和度（如 ['models'] 或 ['nodes']）
+    surfaces: ['models'],
+  },
+  search(input, signal) {
+    if (signal.aborted) return [];
+    // input 携带 query / limit / locale? / conversationId? / surface?: OmniboxSurfaceContext
+    // 可读取 input.surface?.entityId 或 input.surface?.params 对当前上下文适度加权，并在摘要输出前调用 ctx.host.redact
+    return [];
+  },
+  suggest(input, signal) {
+    if (signal.aborted) return [];
+    // 仅在当前激活界面命中 primary（自身 screen/plugins）或 domain（meta.surfaces）亲和度时由 GET /api/omnibox/suggest 触发
+    // input 含必填 surface: OmniboxSurfaceContext 与 limit / locale? / conversationId?
+    return [];
+  },
+});
+```
+
+- **界面亲和度与限额**：当用户位于本插件的 `screen` 或 `plugins` 详情界面时自动命中 `'primary'` 亲和度（默认单插件返回上限提升至 12，正常为 8；`contextOnly` 模式下上限最高 24）；声明了 `meta.surfaces` 且命中当前 `surface.kind` 时获得 `'domain'` 亲和度。
+- **超时、脱敏与停用净身**：提供方每次调用受超时信号 `signal` 保护（默认 `200ms`），务必检查 `signal.aborted` 并在返回前对敏感文本调用 `ctx.host.redact`（内核亦会执行响应校验与 `SecretStash` 兜底脱敏）；插件停用后能力自动释放，Web 侧 SWR 推荐缓存即时失效。
+
 ## 前端开发：`client.tsx` 单轨、UI HIG 与宿主插槽
 
 ### 双共享模块与编译边界
@@ -429,6 +461,7 @@ ctx.ui.command({
 - **宿主保留组合禁占**：`RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）不可占用，注册期按冲突桶拦截（由于在 Linux/Windows 上 `Mod` 解析为 `Ctrl`，同修饰键与物理键的 `Mod+*` 与 `Ctrl+*` 视为冲突）。
 - **IME 防误触**：全局派发使用 `matchesPluginCommandShortcut`，在 `event.isComposing` 期间抑制触发，并兼容中文输入法下按 `event.code`（如 `Period`、`KeyP`）精确匹配。
 - **待命页（Standby）完全对齐**：在新建话题未发送首条消息的待命页（`#/a/<profileId>`），宿主构造 `standbyScopeTarget`（`{ profileId, tags: [], ownedBy: 'human', model? }`）过滤指令与 `+` 菜单项，并通过 `draftMeta` / `setDraftMeta` 将模式状态随首条消息写入 `inputMeta`。输入区插槽组件可使用 `useComposerCommand(commandId, handler)` 接管命令在当前面板（含待命页）的本地切换，或用 `usePanelShortcut` 按 `[data-helmx-panel]` 面板隔离响应快捷键（左右分屏互不串台）。
+- **Omnibox 界面亲和（`surfaces` / `screenIds`）**：`ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重）与 `screenIds?: string[]`（非空去重，匹配本插件 `ctx.ui.screen` ID）。匹配当前激活界面时命令提升到 Omnibox 上下文分组；仅针对特定界面声明的命令不会出现在无关页面的空态快捷操作中，但输入关键词时仍可全局 0ms 搜出。
 
 ### 样式隔离、静态卫生门禁与代码分割
 
