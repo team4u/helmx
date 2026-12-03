@@ -353,6 +353,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     valueRef.current = value
     const effectiveModeRef = useRef(effectiveMode)
     effectiveModeRef.current = effectiveMode
+    const editorLoadingRef = useRef(editorLoading)
+    editorLoadingRef.current = editorLoading
     const canEditRef = useRef(canEdit)
     canEditRef.current = canEdit
     const onChangeRef = useRef(onChange)
@@ -480,7 +482,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const focusEditor = useCallback((pos?: 'start' | 'end'): void => {
       if (effectiveModeRef.current === 'wysiwyg') {
-        if (editorRef.current !== null) {
+        if (editorRef.current !== null && !editorLoadingRef.current) {
           editorRef.current.focus(pos)
         } else {
           pendingFocusRef.current = { pos }
@@ -869,12 +871,6 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           registerEditorCleanupRef.current?.(destroyLiveEditor)
           setActiveState(instance.getActiveState())
           setEditorLoading(false)
-
-          if (pendingFocusRef.current !== null) {
-            const pending = pendingFocusRef.current
-            pendingFocusRef.current = null
-            instance.focus(pending.pos)
-          }
         } catch (err: unknown) {
           if (abortController.signal.aborted) return
           const message = err instanceof Error ? err.message : String(err)
@@ -908,6 +904,16 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       // are synced imperatively in dedicated effects so Milkdown never remounts on prop updates.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [effectiveMode, runtimeSchemaKey, loader, destroyLiveEditor])
+
+    // Flush deferred focus only after `editorLoading` clears and `.helmx-md-host--hidden` is removed from DOM.
+    useEffect(() => {
+      if (effectiveMode !== 'wysiwyg' || editorLoading) return
+      const inst = editorRef.current
+      if (inst === null || pendingFocusRef.current === null) return
+      const pending = pendingFocusRef.current
+      pendingFocusRef.current = null
+      inst.focus(pending.pos)
+    }, [effectiveMode, editorLoading])
 
     const handleModeSegmentedChange = useCallback(
       (next: string): void => {

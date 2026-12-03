@@ -27,6 +27,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   getComposerPlaceholder,
   parseCompactSlashCommand,
+  setComposerEditorMode,
 } from '../src/conversation/composer-model.js'
 
 const enT = createWebTranslator('en')
@@ -55,6 +56,7 @@ describe("compaction-ui", () => {
 
   beforeEach(() => {
     savedResizeObserver = globalThis.ResizeObserver
+    setComposerEditorMode('source')
   })
 
   afterEach(() => {
@@ -70,6 +72,7 @@ describe("compaction-ui", () => {
     window.history.replaceState(null, '', '/')
     globalThis.fetch = originalFetch
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = savedResizeObserver
+    setComposerEditorMode('wysiwyg')
   })
 
   function makeConversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
@@ -300,7 +303,7 @@ describe("compaction-ui", () => {
     })
 
     // Placeholder switches to the busy variant
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     assert.equal(ta.placeholder, getComposerPlaceholder(true, false, enT))
 
     // Empty draft shows the stop button
@@ -352,7 +355,7 @@ describe("compaction-ui", () => {
       root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation: idleConv, prefill: null })))
     })
 
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
 
     // 1) /compact <instructions>
     await act(async () => {

@@ -20,7 +20,7 @@
  *    searchable language trigger, line-wrap toggle, and copy confirmation) + live `highlight.js`
  *    `Decoration.inline` syntax highlighting.
  */
-import { findTemplateSlotOccurrences } from '@helmx/protocol'
+import { findTemplateSlotOccurrences } from '@helmx/protocol/browser'
 import {
   Editor,
   commands,
@@ -1716,6 +1716,7 @@ export async function createMarkdownWysiwygEditor(
   const hardBreakStyle: MarkdownHardBreakStyle = options.hardBreakStyle ?? 'backslash'
 
   let destroyed = false
+  let cleanedUp = false
   let hydrated = false
   let suppressUserChange = false
   let editable = options.editable ?? true
@@ -1741,11 +1742,6 @@ export async function createMarkdownWysiwygEditor(
     activeNoncePrefix = pre.noncePrefix
     return pre.markdown
   }
-
-  const onAbort = (): void => {
-    destroyed = true
-  }
-  options.signal?.addEventListener('abort', onAbort, { once: true })
 
   let editor: Editor | null = null
   const activeNodeViewCleanups = new Set<() => void>()
@@ -1822,6 +1818,35 @@ export async function createMarkdownWysiwygEditor(
   const mountEl = options.container.ownerDocument.createElement('div')
   mountEl.className = 'helmx-md-mount'
   options.container.appendChild(mountEl)
+
+  const cleanupMountedEditor = (): void => {
+    if (cleanedUp) return
+    cleanedUp = true
+    destroyed = true
+    options.signal?.removeEventListener('abort', onAbort)
+    flushNodeViewCleanups()
+    mountEl.remove()
+    const target = editor
+    editor = null
+    if (target !== null) {
+      void target
+        .destroy(true)
+        .catch(() => {
+          // Ignore teardown errors during unmount.
+        })
+        .finally(() => {
+          mountEl.remove()
+        })
+    }
+  }
+
+  function onAbort(): void {
+    destroyed = true
+    if (hydrated) {
+      cleanupMountedEditor()
+    }
+  }
+  options.signal?.addEventListener('abort', onAbort, { once: true })
 
   const serializeDoc = (doc: ProseNode): string => {
     if (editor === null) return lastSerialized
@@ -2152,8 +2177,10 @@ export async function createMarkdownWysiwygEditor(
 
     if (destroyed || options.signal?.aborted) {
       destroyed = true
+      cleanedUp = true
       options.signal?.removeEventListener('abort', onAbort)
       flushNodeViewCleanups()
+      mountEl.remove()
       await candidate.destroy(true)
       mountEl.remove()
       return createNoopDestroyedInstance(options.initialMarkdown)
@@ -2592,42 +2619,14 @@ export async function createMarkdownWysiwygEditor(
         return editor.action((ctx) => serializeDoc(ctx.get(editorViewCtx).state.doc))
       },
       destroy() {
-        if (destroyed) return
-        destroyed = true
-        options.signal?.removeEventListener('abort', onAbort)
-        flushNodeViewCleanups()
-        mountEl.remove()
-        const target = editor
-        editor = null
-        if (target !== null) {
-          void target
-            .destroy(true)
-            .catch(() => {
-              // Ignore teardown errors during unmount.
-            })
-            .finally(() => {
-              mountEl.remove()
-            })
-        }
+        cleanupMountedEditor()
       },
     }
 
     emitSelectionAndCursor()
     return instance
   } catch (err) {
-    destroyed = true
-    options.signal?.removeEventListener('abort', onAbort)
-    flushNodeViewCleanups()
-    mountEl.remove()
-    if (editor !== null) {
-      void editor
-        .destroy(true)
-        .catch(() => {})
-        .finally(() => {
-          mountEl.remove()
-        })
-      editor = null
-    }
+    cleanupMountedEditor()
     throw err
   }
 }

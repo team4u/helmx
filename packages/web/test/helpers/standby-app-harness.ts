@@ -4,6 +4,7 @@ import type { Root } from 'react-dom/client'
 import type { ConversationSummary, Profile } from '@helmx/protocol'
 import { jsonResponse } from '@helmx/test-kit'
 import type { ModelDescriptor } from '../../src/lib/api.js'
+import { setComposerEditorMode } from '../../src/conversation/composer-model.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
 import { resetStandbyDrafts, standbyDraftKey } from '../../src/conversation/standby-model.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
@@ -347,10 +348,12 @@ export function resetStandbyHarness(clearPluginCache = false): void {
   resetStandbyDrafts()
   resetCompletionQueryDebounceMs()
   if (clearPluginCache) resetPluginClientCache()
+  setComposerEditorMode('wysiwyg')
   resetHappyDom()
 }
 
 export async function mountStandbyApp(hash: string): Promise<void> {
+  setComposerEditorMode('source')
   const [{ createRoot }, { App }] = await Promise.all([
     import('react-dom/client'),
     import('../../src/App.js'),
@@ -386,6 +389,7 @@ export async function mountStandbyPane(
   primaryTarget: ResolvedTarget = { kind: 'agent', profileId: 'assistant' },
   overrides: TestStoreOverrides = {},
 ): Promise<HelmxExternalStore> {
+  setComposerEditorMode('source')
   const [
     { createRoot },
     { AgentStandbyPane },

@@ -18,7 +18,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import type { LocalizedText } from '@helmx/protocol'
+import type { LocalizedText } from '@helmx/protocol/browser'
 import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 import { Input } from './Input.js'

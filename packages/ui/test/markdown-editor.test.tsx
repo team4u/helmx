@@ -766,4 +766,66 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     )
     assert.equal(modeBtn.textContent, 'Preview')
   })
+
+  test('destroys mount cleanly on <Activity mode="hidden"> / post-mount abort and flushes deferred focus after loading clears', { timeout: 60_000 }, async () => {
+    const styleEl = document.createElement('style')
+    styleEl.textContent = '.helmx-md-host--hidden { display: none; }'
+    document.head.appendChild(styleEl)
+
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let setVisibleFn!: (visible: boolean) => void
+
+    function ActivityHarness() {
+      const [visible, setVisible] = React.useState(true)
+      const [val, setVal] = React.useState('Activity test')
+      setVisibleFn = setVisible
+      return (
+        <React.Activity mode={visible ? 'visible' : 'hidden'}>
+          <MarkdownEditor ref={editorRef} variant="composer" value={val} onChange={setVal} />
+        </React.Activity>
+      )
+    }
+
+    try {
+      const { host } = mount(<ActivityHarness />)
+      // Request focus immediately while async Milkdown chunk is still mounting & .helmx-md-host--hidden is display:none.
+      editorRef.current?.focus('end')
+
+      await waitForCondition(
+        () =>
+          host.querySelector('.helmx-md-prosemirror') !== null &&
+          host.querySelector('.helmx-md-host--hidden') === null,
+        'initial mount and loading clear',
+      )
+      await waitForCondition(
+        () => document.activeElement === host.querySelector('.helmx-md-prosemirror'),
+        'deferred focus lands after .helmx-md-host--hidden clears',
+      )
+      assert.equal(host.querySelectorAll('.helmx-md-mount').length, 1)
+
+      // Hide under <Activity mode="hidden"> -> teardown removes .helmx-md-mount cleanly (no zombie DOM leak).
+      act(() => {
+        setVisibleFn(false)
+      })
+      await waitForCondition(
+        () => host.querySelectorAll('.helmx-md-mount').length === 0,
+        '<Activity mode="hidden"> cleans up mount element',
+      )
+
+      // Wake back to visible -> request deferred focus again -> exactly 1 mount and focus lands cleanly!
+      act(() => {
+        setVisibleFn(true)
+      })
+      editorRef.current?.focus('end')
+      await waitForCondition(
+        () =>
+          host.querySelectorAll('.helmx-md-mount').length === 1 &&
+          document.activeElement === host.querySelector('.helmx-md-prosemirror'),
+        'wake from <Activity> creates single mount and applies deferred focus',
+      )
+      assert.equal(host.querySelectorAll('.helmx-md-mount').length, 1)
+    } finally {
+      styleEl.remove()
+    }
+  })
 })

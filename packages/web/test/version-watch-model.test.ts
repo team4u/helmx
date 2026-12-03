@@ -26,6 +26,7 @@ import {
   parseIndexHtmlProductionEntry,
   probeAllowed,
   probeLatestIndexEntry,
+  readTextInputValue,
   RELOAD_CACHE_BUSTER_PARAM,
   resolveVersionDeferReason,
   shouldReloadNow,
@@ -256,6 +257,11 @@ describe("version-watch-model", () => {
     const readonly = docOf('<html><body><input readonly /></body></html>').querySelector('input')
     const textarea = docOf('<html><body><textarea></textarea></body></html>').querySelector('textarea')
     const managed = docOf('<html><body><textarea data-composer-draft-managed="true"></textarea></body></html>').querySelector('textarea')
+    const ceDoc = docOf('<html><body><div contenteditable="true" data-composer-draft-managed="true"><p>hi</p><span id="nested-child">txt</span></div><div contenteditable="false">ro</div><div contenteditable="true" aria-readonly="true">locked</div></body></html>')
+    const ce = ceDoc.querySelector('[contenteditable="true"]')
+    const ceNested = ceDoc.querySelector('#nested-child')
+    const ceFalse = ceDoc.querySelector('[contenteditable="false"]')
+    const ceReadonly = ceDoc.querySelector('[aria-readonly="true"]')
     const div = docOf('<html><body><div></div></body></html>').querySelector('div')
     assert.equal(isTextInputElement(input), true)
     assert.equal(isTextInputElement(search), true)
@@ -264,10 +270,17 @@ describe("version-watch-model", () => {
     assert.equal(isTextInputElement(disabled), false)
     assert.equal(isTextInputElement(readonly), false)
     assert.equal(isTextInputElement(textarea), true)
+    assert.equal(isTextInputElement(ce), true)
+    assert.equal(isTextInputElement(ceNested), true)
+    assert.equal(isTextInputElement(ceFalse), false)
+    assert.equal(isTextInputElement(ceReadonly), false)
     assert.equal(isTextInputElement(div), false)
     assert.equal(isTextInputElement(null), false)
     assert.equal(isComposerManagedInput(managed), true)
+    assert.equal(isComposerManagedInput(ce), true)
+    assert.equal(isComposerManagedInput(ceNested), true)
     assert.equal(isComposerManagedInput(textarea), false)
+    assert.equal(readTextInputValue(ce!), 'hitxt')
   })
 
   test('element visibility check: disconnected, hidden attr, or display:none ancestor returns false', { timeout: 60_000 }, () => {

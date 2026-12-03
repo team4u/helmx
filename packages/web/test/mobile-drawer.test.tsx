@@ -796,13 +796,13 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       root = createRoot(container)
       root.render(e(App))
     })
-    await waitForCondition(() => container.querySelector('.agent-standby-pane[data-agent="assistant"] textarea.composer-textarea') !== null)
+    await waitForCondition(() => container.querySelector('.agent-standby-pane[data-agent="assistant"] [data-composer-draft-managed="true"]') !== null)
     await flushAnimationFrames()
 
     const shell = container.querySelector<HTMLElement>('.helmx-shell')!
     const toggleBtn = container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
     const main = container.querySelector<HTMLElement>('main.helmx-main-stage')!
-    const initialTa = container.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="assistant"] textarea.composer-textarea')!
+    const initialTa = container.querySelector<HTMLElement>('.agent-standby-pane[data-agent="assistant"] [data-composer-draft-managed="true"]')!
     assert.ok(initialTa !== null)
     assert.ok(document.activeElement !== initialTa, 'passive cold load on mobile does not auto-focus standby textarea')
 
@@ -823,12 +823,12 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       sidebarCoderItem.click()
     })
     await waitForCondition(() => {
-      const ta = container.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')
+      const ta = container.querySelector<HTMLElement>('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]')
       return !shell.classList.contains('sidebar-open') && ta !== null && document.activeElement === ta
     })
     assert.ok(!shell.classList.contains('sidebar-open'), 'selecting New Topic closes mobile sidebar drawer')
     assert.equal(main.hasAttribute('inert'), false, 'main stage drops inert synchronously when drawer closes')
-    const coderTa = container.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')!
+    const coderTa = container.querySelector<HTMLElement>('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]')!
     assert.ok(coderTa !== null)
     assert.ok(document.activeElement === coderTa, 'Sidebar drawer multi-profile New Topic focuses standby textarea on mobile')
     assert.ok(document.activeElement !== toggleBtn, 'drawer close must not steal focus back to hamburger button')
@@ -851,12 +851,12 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       reselectCoderItem.click()
     })
     await waitForCondition(() => {
-      const ta = container.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')
+      const ta = container.querySelector<HTMLElement>('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]')
       return !shell.classList.contains('sidebar-open') && ta !== null && document.activeElement === ta
     })
     assert.ok(!shell.classList.contains('sidebar-open'))
     assert.ok(
-      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea'),
+      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]'),
       're-selecting same agent from mobile drawer still focuses standby textarea',
     )
 
@@ -878,11 +878,11 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       overviewAssistantItem.click()
     })
     await waitForCondition(() => {
-      const ta = container.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="assistant"] textarea.composer-textarea')
+      const ta = container.querySelector<HTMLElement>('.agent-standby-pane[data-agent="assistant"] [data-composer-draft-managed="true"]')
       return ta !== null && document.activeElement === ta
     })
     assert.ok(
-      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="assistant"] textarea.composer-textarea'),
+      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="assistant"] [data-composer-draft-managed="true"]'),
       'Overview New Topic dropdown focuses standby textarea on mobile',
     )
 
@@ -900,11 +900,11 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       convNewBtn.click()
     })
     await waitForCondition(() => {
-      const ta = container.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="assistant"] textarea.composer-textarea')
+      const ta = container.querySelector<HTMLElement>('.agent-standby-pane[data-agent="assistant"] [data-composer-draft-managed="true"]')
       return ta !== null && document.activeElement === ta
     })
     assert.ok(
-      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="assistant"] textarea.composer-textarea'),
+      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="assistant"] [data-composer-draft-managed="true"]'),
       'Conversation topbar New Topic focuses standby textarea on mobile',
     )
 
@@ -931,11 +931,11 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       modal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => {
-      const ta = container.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')
+      const ta = container.querySelector<HTMLElement>('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]')
       return ta !== null && document.activeElement === ta
     })
     assert.ok(
-      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea'),
+      document.activeElement === container.querySelector('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]'),
       'Command Palette Open agent focuses standby textarea on mobile',
     )
 
@@ -1060,13 +1060,13 @@ test('tablet viewport (760px): disables mq-quick-on while keeping drawer swipe a
       root = createRoot(container)
       root.render(e(App, { connectionBannerDelayMs: 60_000 }))
     })
-    await waitForCondition(() => container.querySelector('.helmx-shell') !== null && container.querySelector('textarea.composer-textarea') !== null)
+    await waitForCondition(() => container.querySelector('.helmx-shell') !== null && container.querySelector('[data-composer-draft-managed="true"]') !== null)
 
     const shell = container.querySelector<HTMLElement>('.helmx-shell')!
     assert.ok(!shell.classList.contains('mq-quick-on'), '760px tablet must not set mq-quick-on even when quickEntry exists')
     assert.ok(container.querySelector('.mobile-quick-nav') === null, '760px tablet must not mount .mobile-quick-nav')
 
-    const ta = container.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const ta = container.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
     assert.equal(ta.getAttribute('enterkeyhint'), 'send')
 
     // 760px still sits inside (max-width: 860px) drawer viewport, so swipe opens the drawer

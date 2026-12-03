@@ -305,7 +305,7 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui Markdo
 
     assert.ok(htmlZh.includes('所见即所得'))
     assert.ok(htmlZh.includes('源码'))
-    assert.ok(htmlZh.includes('标题级别'))
+    assert.ok(htmlZh.includes('一级标题'))
     assert.ok(htmlZh.includes('插入'))
     assert.ok(htmlZh.includes('SSR Test'))
     assert.equal(htmlZh.includes('notes-wysiwyg-footer'), false)

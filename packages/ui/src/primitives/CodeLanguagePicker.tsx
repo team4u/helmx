@@ -16,7 +16,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
-import type { LocalizedText } from '@helmx/protocol'
+import type { LocalizedText } from '@helmx/protocol/browser'
 import { HelmxIcon } from '../icons.js'
 import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import {

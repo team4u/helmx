@@ -196,9 +196,10 @@ const NON_TEXT_INPUT_TYPES = new Set([
 
 /**
  * Editable text input element check: matches enabled, non-readOnly text-like
- * `<input>` (excluding buttons/checkboxes/radios/files/etc.) and `<textarea>`.
+ * `<input>` (excluding buttons/checkboxes/radios/files/etc.), `<textarea>`, and
+ * editable `contenteditable` surfaces (e.g. Milkdown ProseMirror).
  */
-export function isTextInputElement(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
+export function isTextInputElement(el: Element | null): el is HTMLElement {
   if (el === null) return false
   if (el.tagName === 'TEXTAREA') {
     const textarea = el as HTMLTextAreaElement
@@ -210,7 +211,43 @@ export function isTextInputElement(el: Element | null): el is HTMLInputElement |
     const type = (input.getAttribute('type') ?? input.type ?? 'text').trim().toLowerCase()
     return !NON_TEXT_INPUT_TYPES.has(type)
   }
+  const attr = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : null
+  if (attr !== null) {
+    const normalized = attr.trim().toLowerCase()
+    if (normalized === 'false') return false
+    if (el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-readonly') === 'true') {
+      return false
+    }
+    return true
+  }
+  if ((el as Partial<HTMLElement>).isContentEditable === true) {
+    if (
+      typeof el.getAttribute === 'function' &&
+      (el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-readonly') === 'true')
+    ) {
+      return false
+    }
+    return true
+  }
+  if (typeof el.closest === 'function') {
+    const host = el.closest('[contenteditable]')
+    if (host !== null) {
+      const hostAttr = host.getAttribute('contenteditable')
+      if (hostAttr === null || hostAttr.trim().toLowerCase() === 'false') return false
+      return (
+        host.getAttribute('aria-disabled') !== 'true' &&
+        host.getAttribute('aria-readonly') !== 'true'
+      )
+    }
+  }
   return false
+}
+
+/** Read current text content of an editable element (`<input>`, `<textarea>`, or `contenteditable`). */
+export function readTextInputValue(el: Element): string {
+  if (el.tagName === 'TEXTAREA') return (el as HTMLTextAreaElement).value
+  if (el.tagName === 'INPUT') return (el as HTMLInputElement).value
+  return el.textContent ?? ''
 }
 
 /**
@@ -218,7 +255,9 @@ export function isTextInputElement(el: Element | null): el is HTMLInputElement |
  * state is already tracked authoritatively by `composer-dirty` / `standby-model`.
  */
 export function isComposerManagedInput(el: Element | null): boolean {
-  return el !== null && el.getAttribute('data-composer-draft-managed') === 'true'
+  if (el === null) return false
+  if (el.getAttribute('data-composer-draft-managed') === 'true') return true
+  return typeof el.closest === 'function' && el.closest('[data-composer-draft-managed="true"]') !== null
 }
 
 /** Auto-refresh defer reason (null = not deferred; drives the version-banner copy). */

@@ -27,6 +27,7 @@ const { ConversationPane } = await import('../src/conversation/ConversationPane.
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { HelmxExternalStoreContext, useHelmxStore } = await import('../src/lib/store-context.js')
+const { setComposerEditorMode } = await import('../src/conversation/composer-model.js')
 const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
 const { App: HelmxApp } = await import('../src/App.js')
 const e = React.createElement
@@ -121,6 +122,7 @@ function Harness({ limit }: { limit?: number }) {
 }
 
 async function mount(hash: string, options: { strictMode?: boolean; limit?: number } = {}): Promise<void> {
+  setComposerEditorMode('source')
   window.history.replaceState(null, '', hash)
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -190,6 +192,7 @@ async function openConversation(conversationId: number): Promise<void> {
 }
 
 async function mountRealApp(hash: string): Promise<void> {
+  setComposerEditorMode('source')
   window.history.replaceState(null, '', hash)
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -211,6 +214,7 @@ async function navigateHash(hash: string): Promise<void> {
 }
 
 function reset(): void {
+  setComposerEditorMode('wysiwyg')
   if (root !== undefined) act(() => root?.unmount())
   root = undefined
   host?.remove()

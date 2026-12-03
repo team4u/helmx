@@ -7,7 +7,7 @@ import {
   type LocalizedText,
   type TemplateSlotFormat,
   type TemplateSlotKind,
-} from '@helmx/protocol'
+} from '@helmx/protocol/browser'
 import { MARKDOWN_EDITOR_COPY } from './copy.js'
 
 export type TemplateSlotPresetId =

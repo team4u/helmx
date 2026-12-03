@@ -703,7 +703,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
         'clicking sync must issue zero POST/mutation requests',
       )
 
-      // Verify AgentStandbyPane actually displays the prefilled draft in its composer textarea
+      // Verify AgentStandbyPane actually displays the prefilled draft in its composer
       const standbyMounted = await mountWithStore(
         e(AgentStandbyPane, { profileId: 'assistant' }),
         {
@@ -712,10 +712,13 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
           profiles: [makeAssistantProfile()],
         },
       )
-      const textarea = standbyMounted.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
-      assert.ok(textarea !== null, 'AgentStandbyPane composer textarea must render')
+      await waitForCondition(
+        () => standbyMounted.host.querySelector('[data-composer-draft-managed="true"]') !== null,
+      )
+      const editable = standbyMounted.host.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')
+      assert.ok(editable !== null, 'AgentStandbyPane composer must render')
       assert.equal(
-        textarea.value,
+        editable.textContent,
         '/skill:review-suite 请检查并同步该技能携带的伴生角色、模板与插件依赖',
       )
     } finally {

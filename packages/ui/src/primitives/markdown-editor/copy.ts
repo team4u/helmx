@@ -4,7 +4,7 @@
  *
  * Kept in a pure `.ts` module so `.tsx` files remain Fast Refresh compliant.
  */
-import type { LocalizedText } from '@helmx/protocol'
+import type { LocalizedText } from '@helmx/protocol/browser'
 
 export const MARKDOWN_EDITOR_COPY = {
   modeSwitchLabel: { en: 'Editor mode', 'zh-CN': '编辑器模式' },

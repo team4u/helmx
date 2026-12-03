@@ -1265,7 +1265,7 @@ describe("ask-dock", () => {
     assert.match(toolHead, /Answered/)
   })
 
-  test('auto-focuses primary control on mount from body or empty composer-textarea, without stealing focus from non-empty draft', { timeout: 60_000 }, async () => {
+  test('auto-focuses primary control on mount from body or empty managed composer (Source & WYSIWYG), without stealing focus from non-empty draft', { timeout: 60_000 }, async () => {
     installFetch()
     const qAsk: AskSpec = {
       id: 'ask-autofocus-1',
@@ -1294,9 +1294,10 @@ describe("ask-dock", () => {
     const radios1 = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
     assert.ok(document.activeElement === radios1[0], 'auto-focuses first option when body had focus')
 
-    // 2. Empty composer textarea -> yields focus to AskDock
+    // 2. Empty managed Source composer textarea -> yields focus to AskDock
     const emptyComposer = document.createElement('textarea')
-    emptyComposer.className = 'composer-textarea'
+    emptyComposer.className = 'helmx-md-source-textarea'
+    emptyComposer.setAttribute('data-composer-draft-managed', 'true')
     emptyComposer.value = ''
     document.body.appendChild(emptyComposer)
     emptyComposer.focus()
@@ -1307,12 +1308,13 @@ describe("ask-dock", () => {
       1,
     )
     const radios2 = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
-    assert.ok(document.activeElement === radios2[0], 'auto-focuses when composer textarea is empty')
+    assert.ok(document.activeElement === radios2[0], 'auto-focuses when managed Source composer textarea is empty')
     emptyComposer.remove()
 
-    // 3. Non-empty composer draft -> preserves user's typing focus
+    // 3. Non-empty managed Source composer draft -> preserves user's typing focus
     const draftComposer = document.createElement('textarea')
-    draftComposer.className = 'composer-textarea'
+    draftComposer.className = 'helmx-md-source-textarea'
+    draftComposer.setAttribute('data-composer-draft-managed', 'true')
     draftComposer.value = 'User is typing a message'
     document.body.appendChild(draftComposer)
     draftComposer.focus()
@@ -1322,8 +1324,45 @@ describe("ask-dock", () => {
       makeStore({ pendingAsks: [{ ...qAsk, id: 'ask-autofocus-3' }] }),
       1,
     )
-    assert.ok(document.activeElement === draftComposer, 'must not steal focus from non-empty draft')
+    assert.ok(document.activeElement === draftComposer, 'must not steal focus from non-empty Source draft')
     draftComposer.remove()
+
+    // 4. Empty managed WYSIWYG ProseMirror -> yields focus to AskDock
+    const emptyWysiwyg = document.createElement('div')
+    emptyWysiwyg.className = 'ProseMirror helmx-md-prosemirror'
+    emptyWysiwyg.setAttribute('contenteditable', 'true')
+    emptyWysiwyg.setAttribute('data-composer-draft-managed', 'true')
+    emptyWysiwyg.tabIndex = 0
+    emptyWysiwyg.innerHTML = '<p><br></p>'
+    document.body.appendChild(emptyWysiwyg)
+    emptyWysiwyg.focus()
+    assert.ok(document.activeElement === emptyWysiwyg)
+
+    await renderAskDock(
+      makeStore({ pendingAsks: [{ ...qAsk, id: 'ask-autofocus-4' }] }),
+      1,
+    )
+    const radios4 = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    assert.ok(document.activeElement === radios4[0], 'auto-focuses when managed WYSIWYG composer is empty')
+    emptyWysiwyg.remove()
+
+    // 5. Non-empty managed WYSIWYG ProseMirror draft -> preserves user's typing focus
+    const draftWysiwyg = document.createElement('div')
+    draftWysiwyg.className = 'ProseMirror helmx-md-prosemirror'
+    draftWysiwyg.setAttribute('contenteditable', 'true')
+    draftWysiwyg.setAttribute('data-composer-draft-managed', 'true')
+    draftWysiwyg.tabIndex = 0
+    draftWysiwyg.innerHTML = '<p>User is typing markdown</p>'
+    document.body.appendChild(draftWysiwyg)
+    draftWysiwyg.focus()
+    assert.ok(document.activeElement === draftWysiwyg)
+
+    await renderAskDock(
+      makeStore({ pendingAsks: [{ ...qAsk, id: 'ask-autofocus-5' }] }),
+      1,
+    )
+    assert.ok(document.activeElement === draftWysiwyg, 'must not steal focus from non-empty WYSIWYG draft')
+    draftWysiwyg.remove()
   })
 
   test('window-level keyboard navigation operates AskDock when focus is outside card, and yields when modal or unfocused split is active', { timeout: 60_000 }, async () => {

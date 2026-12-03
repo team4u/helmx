@@ -7,6 +7,7 @@ import type { Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
 import { flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
 import { activeRightStageFrame } from '../src/lib/right-stage-model.js'
 import {
@@ -289,6 +290,7 @@ async function mountReal(
 }
 
 function reset(): void {
+  setComposerEditorMode('wysiwyg')
   if (root !== undefined) act(() => root?.unmount())
   root = undefined
   host?.remove()
@@ -501,10 +503,11 @@ describe('conversation-right-stage-nav', () => {
   })
 
   test('下层帧通过 <Activity> 保活：切换同行标签再切回，草稿输入不丢失', { timeout: 60_000 }, async () => {
+    setComposerEditorMode('source')
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11')
     const textarea11 = document.querySelector<HTMLTextAreaElement>(
-      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea',
+      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea.helmx-md-source-textarea',
     )
     assert.ok(textarea11 !== null, '右舞台 #11 应渲染输入框')
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
@@ -529,12 +532,13 @@ describe('conversation-right-stage-nav', () => {
     })
     await settle()
     const restoredTextarea = document.querySelector<HTMLTextAreaElement>(
-      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea',
+      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea.helmx-md-source-textarea',
     )
     assert.equal(restoredTextarea?.value, '保留草稿内容', '切回同行页签时输入框草稿应经 <Activity> 完整保留')
   })
 
   test('右舞台会话内联表面页签 [Chat | 工作台]、[Move to main] 保留工作台页签、草稿保活与零嵌套按钮', { timeout: 60_000 }, async () => {
+    setComposerEditorMode('source')
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11', rightWorkbenchFixture())
 
@@ -551,7 +555,7 @@ describe('conversation-right-stage-nav', () => {
     assert.ok(surfaceTabs.some((text) => text.includes('专属紧凑面板')))
 
     // 在 Chat 表面输入草稿 -> 原位切换工作台页签 -> 切回 Chat 草稿完整保留
-    const chatTextarea = document.querySelector<HTMLTextAreaElement>('.right-conv-chat-surface textarea')
+    const chatTextarea = document.querySelector<HTMLTextAreaElement>('.right-conv-chat-surface textarea.helmx-md-source-textarea')
     assert.ok(chatTextarea !== null)
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
     await act(async () => {
@@ -583,7 +587,7 @@ describe('conversation-right-stage-nav', () => {
     })
     await settle()
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 11 }])
-    assert.equal(document.querySelector<HTMLTextAreaElement>('.right-conv-chat-surface textarea')?.value, '表面切换草稿保活')
+    assert.equal(document.querySelector<HTMLTextAreaElement>('.right-conv-chat-surface textarea.helmx-md-source-textarea')?.value, '表面切换草稿保活')
 
     // 切到 Artifacts 后点击 [Move to main]：#11 移至主屏，且右舞台继续保留 Artifacts 工作台
     await act(async () => {
@@ -727,7 +731,7 @@ describe('conversation-right-stage-nav', () => {
     await waitForCondition(
       () =>
         host!.querySelector('.helmx-panes.has-right .helmx-right-pane .right-stage-shell.is-inline') !== null &&
-        host!.querySelector('[data-helmx-panel="primary"] textarea.composer-textarea') !== null,
+        host!.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null,
     )
 
     const mainStage = host!.querySelector<HTMLElement>('main.helmx-main-stage')!
