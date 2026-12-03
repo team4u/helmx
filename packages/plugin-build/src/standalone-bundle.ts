@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   HelmxError,
   PREBUILT_CLIENT_DIR_NAME,
@@ -48,6 +49,8 @@ export const STANDALONE_BUNDLE_SIZE_WARNING_BYTES = 512 * 1024;
 const STANDALONE_BACKEND_ENTRY_FILE = 'index.mjs';
 const VIRTUAL_ENTRY_SPEC = '__helmx_standalone_plugin_entry__';
 const MANIFEST_PLUGIN_ID_PATTERN = /^[A-Za-z0-9:_-]+$/;
+/** External plugin ID pattern: starts with alphanumeric, allows `[A-Za-z0-9_-]` up to 128 chars (no `:` or path/scope characters). */
+const EXTERNAL_PLUGIN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const CLIENT_DEP_SPEC_PATTERN = /^(@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9._~-]+)*$/;
 const BINARY_MODULE_EXT_RE = /\.(?:node|wasm|so|dylib|dll)(?:[?#].*)?$/i;
 const COPIED_PREBUILT_FILE_RE = /^[A-Za-z0-9._-]+\.(?:mjs|js)(?:\.gz)?$/i;
@@ -364,6 +367,54 @@ interface ResolvedSourcePlugin {
   manifestClientDist?: string;
 }
 
+function isValidExternalPluginId(id: string): boolean {
+  return EXTERNAL_PLUGIN_ID_PATTERN.test(id) && !isReservedPluginNamespace(id);
+}
+
+function assertValidExternalPluginId(id: unknown, dirAbs: string, sourceLabel: string): string {
+  if (typeof id !== 'string') {
+    throw new HelmxError(
+      'invalid_plugin_definition',
+      `External plugin ${dirAbs} ${sourceLabel} must be a non-empty string`,
+      400,
+      { pluginDir: dirAbs, source: sourceLabel },
+    );
+  }
+  const trimmed = id.trim();
+  if (!isValidExternalPluginId(trimmed)) {
+    throw new HelmxError(
+      'invalid_plugin_definition',
+      `External plugin ${dirAbs} ${sourceLabel} is invalid (must match ${EXTERNAL_PLUGIN_ID_PATTERN}; reserved namespaces, ':', '/', '@', and '.' are forbidden): ${id}`,
+      400,
+      { pluginDir: dirAbs, pluginId: id, source: sourceLabel },
+    );
+  }
+  return trimmed;
+}
+
+function resolveValidatedPluginId(
+  options: BuildPluginStandaloneBundleOptions,
+  dirAbs: string,
+  pluginJson: Record<string, unknown> | undefined,
+  helmxField: Record<string, unknown> | undefined,
+  packageJson: Record<string, unknown> | undefined,
+): string {
+  if (options.pluginId !== undefined) {
+    return assertValidExternalPluginId(options.pluginId, dirAbs, 'pluginId');
+  }
+  if (pluginJson?.['id'] !== undefined) {
+    return assertValidExternalPluginId(pluginJson['id'], dirAbs, 'plugin.json id');
+  }
+  if (helmxField?.['id'] !== undefined) {
+    return assertValidExternalPluginId(helmxField['id'], dirAbs, 'package.json helmx.id');
+  }
+  const pkgName = packageJson?.['name'];
+  if (typeof pkgName === 'string' && isValidExternalPluginId(pkgName.trim())) {
+    return pkgName.trim();
+  }
+  return assertValidExternalPluginId(basename(dirAbs), dirAbs, 'directory name fallback pluginId');
+}
+
 function dedupePreserveOrder(items: ReadonlyArray<string>): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -466,22 +517,7 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     }
   }
 
-  const rawId =
-    (typeof options.pluginId === 'string' && options.pluginId.trim().length > 0 ? options.pluginId.trim() : undefined) ??
-    (typeof pluginJson?.['id'] === 'string' && pluginJson['id'].trim().length > 0 ? pluginJson['id'].trim() : undefined) ??
-    (typeof helmxField?.['id'] === 'string' && helmxField['id'].trim().length > 0 ? helmxField['id'].trim() : undefined) ??
-    (typeof packageJson?.['name'] === 'string' && packageJson['name'].trim().length > 0
-      ? packageJson['name'].trim()
-      : undefined) ??
-    basename(dirAbs);
-  if (rawId.length === 0 || isReservedPluginNamespace(rawId) || rawId.includes(':')) {
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin id is invalid for standalone bundling (reserved namespaces and ':' are forbidden): ${rawId}`,
-      400,
-      { pluginDir: dirAbs, pluginId: rawId },
-    );
-  }
+  const rawId = resolveValidatedPluginId(options, dirAbs, pluginJson, helmxField, packageJson);
 
   const name =
     parseNonEmptyLocalizedText(pluginJson?.['name']) ??
@@ -1062,15 +1098,73 @@ async function bundleBackendEntry(
           };
         }
 
-        // Enforce plugin-directory containment on relative imports originating from plugin source files.
-        const isRelative = args.path.startsWith('./') || args.path.startsWith('../');
+        // Enforce plugin-directory containment on all local/relative/absolute/file-URL imports from plugin source files.
+        const isFileUrl = args.path.startsWith('file:');
+        const isLocalPath =
+          args.path === '.' ||
+          args.path === '..' ||
+          args.path.startsWith('./') ||
+          args.path.startsWith('../') ||
+          args.path.startsWith('.\\') ||
+          args.path.startsWith('..\\') ||
+          isAbsolute(args.path) ||
+          /^[A-Za-z]:[\\/]/.test(args.path);
         const importerReal = args.importer && !args.importer.startsWith('<') ? realpathOrNull(args.importer) : null;
         const fromLocalSource =
           importerReal !== null &&
           isInside(dirCmp, normalizeContainmentPath(importerReal)) &&
           !isInsideNodeModules(relative(dirReal, importerReal));
-        if (isRelative && fromLocalSource) {
-          const resolved = await b.resolve(args.path, {
+        if ((isLocalPath || isFileUrl) && fromLocalSource) {
+          let resolveSpec = args.path;
+          let candidateAbs: string;
+          if (isFileUrl) {
+            try {
+              candidateAbs = resolve(fileURLToPath(args.path));
+            } catch {
+              escapeError = new HelmxError(
+                'plugin_manifest_invalid',
+                `Plugin ${pluginId} file URL import "${args.path}" is invalid`,
+                400,
+                { pluginId, specifier: args.path },
+              );
+              return { errors: [{ text: escapeError.message }] };
+            }
+            if (BINARY_MODULE_EXT_RE.test(candidateAbs)) {
+              const displayBinary = !isOutsideBase(dirReal, candidateAbs)
+                ? relative(dirReal, candidateAbs) || args.path
+                : args.path;
+              unsupportedModules.push(displayBinary);
+              return {
+                errors: [
+                  {
+                    text: `Native binary module "${displayBinary}" cannot be statically bundled; use "reference" mode instead`,
+                  },
+                ],
+              };
+            }
+            resolveSpec = candidateAbs;
+          } else {
+            candidateAbs =
+              isAbsolute(args.path) || /^[A-Za-z]:[\\/]/.test(args.path)
+                ? resolve(args.path)
+                : resolve(args.resolveDir || dirname(importerReal), args.path);
+          }
+
+          const candidateNearest = resolveNearestRealpathSync(candidateAbs);
+          if (
+            candidateNearest.kind !== 'ok' ||
+            isOutsideBase(dirReal, candidateNearest.real)
+          ) {
+            escapeError = new HelmxError(
+              'plugin_manifest_invalid',
+              `Plugin ${pluginId} import "${args.path}" escapes plugin directory (${candidateAbs})`,
+              400,
+              { pluginId, specifier: args.path, target: candidateAbs },
+            );
+            return { errors: [{ text: escapeError.message }] };
+          }
+
+          const resolved = await b.resolve(resolveSpec, {
             importer: args.importer,
             kind: args.kind,
             resolveDir: args.resolveDir,
@@ -1088,15 +1182,14 @@ async function bundleBackendEntry(
               ],
             };
           }
-          const targetReal = realpathOrNull(resolved.path);
+          const targetReal = realpathOrNull(resolved.path) ?? resolve(resolved.path);
           if (
-            targetReal !== null &&
             isOutsideBase(dirReal, targetReal) &&
             !isInsideNodeModules(relative(dirReal, resolved.path))
           ) {
             escapeError = new HelmxError(
               'plugin_manifest_invalid',
-              `Plugin ${pluginId} relative import "${args.path}" escapes plugin directory (${targetReal})`,
+              `Plugin ${pluginId} import "${args.path}" escapes plugin directory (${targetReal})`,
               400,
               { pluginId, specifier: args.path, target: targetReal },
             );
@@ -1206,6 +1299,21 @@ async function bundleBackendEntry(
   }
   if (unexpectedExternals.length > 0) {
     throw buildUnsupportedError(pluginId, unexpectedExternals, 'unbundled external dependency');
+  }
+
+  // Defense-in-depth: confirm no non-node_modules input file outside `dirReal` entered the bundle graph.
+  for (const inputPath of Object.keys(metafile.inputs)) {
+    if (inputPath.startsWith('<') || inputPath.includes(':')) continue;
+    const abs = resolve(dirReal, inputPath);
+    const real = realpathOrNull(abs) ?? abs;
+    if (isOutsideBase(dirReal, real) && !isInsideNodeModules(abs) && !isInsideNodeModules(real)) {
+      throw new HelmxError(
+        'plugin_manifest_invalid',
+        `Plugin ${pluginId} bundled input escapes plugin directory: ${real}`,
+        400,
+        { pluginId, target: real },
+      );
+    }
   }
 
   let code = outputFile.text;

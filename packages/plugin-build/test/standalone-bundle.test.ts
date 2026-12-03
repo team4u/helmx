@@ -471,17 +471,56 @@ test('buildPluginStandaloneBundle: guards against manifest escapes, symlink esca
     (err: unknown) => err instanceof HelmxError && err.code === 'plugin_manifest_invalid',
   )
 
-  // 2. Relative import escaping pluginDir
-  const relEscPlugin = join(workDir, 'rel-esc-plugin')
-  mkdirSync(relEscPlugin, { recursive: true })
-  writeFileSync(join(relEscPlugin, 'plugin.json'), JSON.stringify({ id: 'rel-esc-plugin', main: 'index.ts' }))
-  writeFileSync(join(relEscPlugin, 'index.ts'), 'import x from "../outside.ts"\nexport default x\n')
-  await assert.rejects(
-    buildPluginStandaloneBundle({ pluginDir: relEscPlugin, outDir: join(workDir, 'rel-esc-out') }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_manifest_invalid',
-  )
+  // 2. Backend imports escaping pluginDir via '../', bare '..', absolute path, and file: URL
+  writeFileSync(join(workDir, 'index.ts'), 'export default { id: "parent-escape", definePlugin() {} }\n')
+  const escapeCases: Array<[string, string]> = [
+    ['rel-esc-plugin', 'import x from "../outside.ts"\nexport default x\n'],
+    ['dotdot-esc-plugin', 'import x from ".."\nexport default x\n'],
+    ['abs-esc-plugin', `import x from ${JSON.stringify(outsideFile)}\nexport default x\n`],
+    ['fileurl-esc-plugin', `import x from ${JSON.stringify(pathToFileURL(outsideFile).href)}\nexport default x\n`],
+  ]
+  for (const [name, source] of escapeCases) {
+    const dir = join(workDir, name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: name, main: 'index.ts' }))
+    writeFileSync(join(dir, 'index.ts'), source)
+    await assert.rejects(
+      buildPluginStandaloneBundle({ pluginDir: dir, outDir: join(workDir, `${name}-out`) }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_manifest_invalid' && err.status === 400,
+      `expected 400 plugin_manifest_invalid for escape case ${name}`,
+    )
+  }
 
-  // 3. Non-bundle existing outDir & outDir enclosing pluginDir
+  // 3. Invalid pluginId character sets are rejected at entry; invalid package.json#name falls back to valid dir name
+  const idCheckDir = join(workDir, 'valid-dir-name')
+  mkdirSync(idCheckDir, { recursive: true })
+  writeFileSync(join(idCheckDir, 'index.ts'), 'export default { id: "valid-dir-name", definePlugin() {} }\n')
+
+  for (const badId of ['../../evil', 'a/b', '@scope/pkg', 'a.b', '-leading-dash', 'builtin:foo', 'core:bar', 'has space', '']) {
+    writeFileSync(join(idCheckDir, 'plugin.json'), JSON.stringify({ id: badId, main: 'index.ts' }))
+    await assert.rejects(
+      buildPluginStandaloneBundle({ pluginDir: idCheckDir, outDir: join(workDir, 'bad-id-out') }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition' && err.status === 400,
+      `expected 400 invalid_plugin_definition for plugin.json id=${JSON.stringify(badId)}`,
+    )
+    writeFileSync(join(idCheckDir, 'plugin.json'), JSON.stringify({ id: 'valid-dir-name', main: 'index.ts' }))
+    await assert.rejects(
+      buildPluginStandaloneBundle({ pluginDir: idCheckDir, outDir: join(workDir, 'bad-opt-id-out'), pluginId: badId }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition' && err.status === 400,
+      `expected 400 invalid_plugin_definition for options.pluginId=${JSON.stringify(badId)}`,
+    )
+  }
+
+  // Scoped package.json#name is ignored as a pluginId fallback when plugin.json omits id (matches package-fs.ts:143).
+  writeFileSync(join(idCheckDir, 'plugin.json'), JSON.stringify({ main: 'index.ts' }))
+  writeFileSync(join(idCheckDir, 'package.json'), JSON.stringify({ name: '@scope/pkg', version: '1.0.0' }))
+  const scopedFallbackRes = await buildPluginStandaloneBundle({
+    pluginDir: idCheckDir,
+    outDir: join(workDir, 'scoped-fallback-out'),
+  })
+  assert.equal(scopedFallbackRes.pluginId, 'valid-dir-name')
+
+  // 4. Non-bundle existing outDir & outDir enclosing pluginDir
   const goodPlugin = join(workDir, 'good-plugin')
   mkdirSync(goodPlugin, { recursive: true })
   writeFileSync(join(goodPlugin, 'plugin.json'), JSON.stringify({ id: 'good-plugin', main: 'index.ts' }))
