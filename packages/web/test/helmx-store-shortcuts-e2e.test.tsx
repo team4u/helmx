@@ -228,7 +228,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       dispatchWindowKey(modInit('j'))
       await waitForCondition(() =>
         host.querySelector('[data-helmx-panel="split"]') !== null &&
-        host.querySelector('.right-stage-conv-frame textarea.composer-textarea') !== null,
+        host.querySelector('.right-stage-conv-frame [data-composer-draft-managed="true"]') !== null,
       )
       assert.equal(seenDrawerEvents.length, countBeforeCollapse)
     } finally {
