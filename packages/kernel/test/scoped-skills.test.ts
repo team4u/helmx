@@ -1278,3 +1278,157 @@ test('ScopedSkillService.readForHost: standalone scope supports (nodeId, cwd, pr
     (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
   )
 })
+
+test('load_skill: progressive <skill_files> folding, *.gz filtering, subdirectory prefix expansion (Hub & remote node parity), and 403 whitelist guard', { timeout: 60_000 }, async (t) => {
+  const secretToken = 'sk-dir-secret-999'
+  const ws = mkdtempSync(join(tmpdir(), 'helmx-skill-tree-ws-'))
+  const outside = mkdtempSync(join(tmpdir(), 'helmx-skill-tree-outside-'))
+  t.after(() => {
+    rmSync(ws, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }, { timeout: 60_000 })
+  writeFileSync(join(outside, 'leak.txt'), 'secret outside')
+
+  const env = await makeEnv({
+    redact: (text) => text.split(secretToken).join('[REDACTED]'),
+  })
+  t.after(() => env.close(), { timeout: 60_000 })
+
+  const buildKitFiles = (): Record<string, string> => {
+    const files: Record<string, string> = {
+      'references/guide.md': '# Guide\n',
+      'workflows/audit.js': 'return "audit"\n',
+      'helmx/kit.json': '{"schemaVersion":1}\n',
+      'helmx/profiles/reviewer/profile.json': '{"name":"Reviewer"}\n',
+      'helmx/profiles/reviewer/SYSTEM.md': '# Reviewer\n',
+      'helmx/templates/templates.json': '{"templates":[]}\n',
+      'helmx/plugins/app/plugin.json': '{"id":"app"}\n',
+      'helmx/plugins/app/index.mjs': 'export default {}\n',
+      'helmx/plugins/app/src/helper.ts': 'export const helper = 1\n',
+      'helmx/plugins/app/src/View.tsx': 'export const View = () => null\n',
+      [`helmx/plugins/app/src/${secretToken}.ts`]: 'export const redactedName = true\n',
+      'helmx/plugins/app/dist-client/manifest.json': '{}\n',
+      'helmx/plugins/app/dist-client/client.mjs': 'export {}\n',
+      'helmx/plugins/app/dist-client/client.mjs.gz': 'binary-gz-bytes',
+    }
+    for (let i = 1; i <= 18; i += 1) {
+      files[`helmx/plugins/app/dist-client/chunk-${String(i).padStart(2, '0')}.mjs`] = `export const chunk = ${i}\n`
+    }
+    return files
+  }
+
+  const kitFiles = buildKitFiles()
+  const hubDir = join(env.dataDir, 'skills', 'hub-kit')
+  mkdirSync(hubDir, { recursive: true })
+  writeFileSync(join(hubDir, 'SKILL.md'), SKILL_MD('Hub Kit', 'Kit stored on Hub'))
+  for (const [rel, body] of Object.entries(kitFiles)) {
+    const full = join(hubDir, rel)
+    mkdirSync(dirname(full), { recursive: true })
+    writeFileSync(full, body)
+  }
+  // Seed symlinked subdir and ignored dir to verify neither expands
+  symlinkSync(outside, join(hubDir, 'helmx', 'plugins', 'evil-link'))
+  mkdirSync(join(hubDir, 'node_modules', 'pkg'), { recursive: true })
+  writeFileSync(join(hubDir, 'node_modules', 'pkg', 'index.js'), 'ignored')
+
+  const remoteDir = writeNodeSkill(ws, 'remote-kit', SKILL_MD('Remote Kit', 'Kit stored on remote node'), kitFiles)
+  symlinkSync(outside, join(remoteDir, 'helmx', 'plugins', 'evil-link'))
+  mkdirSync(join(remoteDir, 'node_modules', 'pkg'), { recursive: true })
+  writeFileSync(join(remoteDir, 'node_modules', 'pkg', 'index.js'), 'ignored')
+
+  // Verify node scan skips *.gz and preserves .ts/.tsx/.mjs/.json
+  const nodeScan = await scanNodeSkills(env.scopedSkills.nodeSkillsHost, 'remote-1', ws, { cacheTtlMs: 0 })
+  assert.equal(nodeScan.kind, 'ok')
+  const remoteSummary = (nodeScan as { skills: SkillSummary[] }).skills.find((s) => s.id === 'remote-kit')
+  assert.ok(remoteSummary !== undefined)
+  assert.equal(remoteSummary.references.some((r) => r.endsWith('.gz')), false)
+  assert.ok(remoteSummary.references.includes('helmx/plugins/app/src/helper.ts'))
+  assert.ok(remoteSummary.references.includes('helmx/plugins/app/src/View.tsx'))
+  assert.ok(remoteSummary.references.includes('helmx/plugins/app/dist-client/client.mjs'))
+  assert.ok(remoteSummary.references.includes('helmx/plugins/app/dist-client/manifest.json'))
+
+  env.conversations.set(10, makeConversation(10, { nodeId: 'remote-1', cwd: ws }))
+
+  // 1. Root load_skill folds helmx/plugins/app/ identically for Hub and remote node
+  const hubRoot = await loadSkillOk(env, 10, { skillId: 'hub-kit' })
+  const remoteRoot = await loadSkillOk(env, 10, { skillId: 'remote-kit' })
+  const expectedSkillFilesBlock = [
+    '<skill_files>',
+    'references/guide.md',
+    'workflows/audit.js',
+    'helmx/kit.json',
+    'helmx/profiles/reviewer/SYSTEM.md',
+    'helmx/profiles/reviewer/profile.json',
+    'helmx/templates/templates.json',
+    'helmx/plugins/app/ (25 files: index.mjs, plugin.json, dist-client/... — pass path to load_skill to list)',
+    '</skill_files>',
+  ].join('\n')
+  assert.ok(hubRoot.includes(expectedSkillFilesBlock), `unexpected Hub root <skill_files>:\n${hubRoot}`)
+  assert.ok(remoteRoot.includes(expectedSkillFilesBlock), `unexpected remote root <skill_files>:\n${remoteRoot}`)
+  assert.equal(hubRoot.includes('client.mjs.gz'), false)
+  assert.equal(remoteRoot.includes('client.mjs.gz'), false)
+
+  // 2. Subdirectory expansion (with and without trailing slash) produces identical output on Hub and remote node
+  const expectedAppExpansion = [
+    '<skill_files prefix="helmx/plugins/app/">',
+    'helmx/plugins/app/index.mjs',
+    'helmx/plugins/app/plugin.json',
+    'helmx/plugins/app/dist-client/ (20 files: chunk-01.mjs, chunk-02.mjs, chunk-03.mjs — pass path to load_skill to list)',
+    'helmx/plugins/app/src/ (3 files: View.tsx, helper.ts, [REDACTED].ts)',
+    '</skill_files>',
+  ].join('\n')
+  assert.equal(await loadSkillOk(env, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app' }), expectedAppExpansion)
+  assert.equal(await loadSkillOk(env, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app/' }), expectedAppExpansion)
+  assert.equal(await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app' }), expectedAppExpansion)
+  assert.equal(await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/' }), expectedAppExpansion)
+
+  // 3. Deeper subdirectory expansion lists all files directly, skips *.gz, and redacts secrets
+  const hubDist = await loadSkillOk(env, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app/dist-client' })
+  const remoteDist = await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/dist-client/' })
+  assert.equal(hubDist, remoteDist)
+  assert.ok(hubDist.startsWith('<skill_files prefix="helmx/plugins/app/dist-client/">\n'))
+  assert.ok(hubDist.includes('helmx/plugins/app/dist-client/chunk-18.mjs'))
+  assert.ok(hubDist.includes('helmx/plugins/app/dist-client/client.mjs'))
+  assert.equal(hubDist.includes('client.mjs.gz'), false)
+
+  const hubSrc = await loadSkillOk(env, 10, { skillId: 'hub-kit', path: 'helmx/plugins/app/src' })
+  const remoteSrc = await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/src' })
+  assert.equal(hubSrc, remoteSrc)
+  assert.equal(hubSrc.includes(secretToken), false)
+  assert.ok(hubSrc.includes('helmx/plugins/app/src/[REDACTED].ts'))
+  // Reading a concrete file inside the expanded dir still returns raw file content
+  assert.equal(await loadSkillOk(env, 10, { skillId: 'remote-kit', path: 'helmx/plugins/app/src/View.tsx' }), 'export const View = () => null\n')
+
+  // 4. Symlinked dirs and ignored dirs (node_modules) never expand on either Hub or remote node
+  for (const skillId of ['hub-kit', 'remote-kit']) {
+    for (const blockedPath of ['helmx/plugins/evil-link', 'helmx/plugins/evil-link/', 'node_modules', 'node_modules/']) {
+      const res = await env.loadSkillTool.execute({ skillId, path: blockedPath }, { conversationId: 10 } as never, {} as never)
+      assert.equal(res.isError, true, `expected ${skillId}:${blockedPath} to fail`)
+      assert.ok(res.output && res.output[0])
+      assert.equal((res.output[0] as { text: string }).text.includes('leak.txt'), false)
+    }
+  }
+
+  // 5. Unauthorized Profile passing a subdirectory path still fails with 403 skill_not_available
+  await env.profiles.save({ id: 'locked-down', name: 'Locked Down', skills: [] })
+  env.conversations.set(11, makeConversation(11, { profileId: 'locked-down', nodeId: 'remote-1', cwd: ws }))
+  for (const skillId of ['hub-kit', 'remote-kit']) {
+    for (const dirPath of ['helmx/plugins/app', 'helmx/plugins/app/']) {
+      const err = await loadSkillErr(env, 11, { skillId, path: dirPath })
+      assert.equal(err.code, 'skill_not_available')
+      assert.equal(err.status, 403)
+    }
+  }
+
+  // 6. Managed Hub skill whose plugin is disabled also rejects subdirectory path with 403 skill_not_available
+  const disabledKitDir = join(env.dataDir, 'skills', 'disabled-plugin-kit')
+  mkdirSync(join(disabledKitDir, 'helmx', 'plugins', 'app'), { recursive: true })
+  writeFileSync(
+    join(disabledKitDir, 'SKILL.md'),
+    '---\nname: Disabled Kit\ndescription: managed\nmanagedByPlugin: builtin:disabled-kit-owner\n---\nbody\n',
+  )
+  writeFileSync(join(disabledKitDir, 'helmx', 'plugins', 'app', 'index.mjs'), 'export default {}\n')
+  const disabledErr = await loadSkillErr(env, 10, { skillId: 'disabled-plugin-kit', path: 'helmx/plugins/app' })
+  assert.equal(disabledErr.code, 'skill_not_available')
+  assert.equal(disabledErr.status, 403)
+})

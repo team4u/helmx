@@ -171,3 +171,228 @@ export function parseSkillFrontmatter(text: string): SkillFrontmatter {
     ...(managedRaw !== undefined ? { managedByPlugin: managedRaw } : {}),
   }
 }
+
+const DEFAULT_MAX_FLAT_SKILL_FILES = 20
+const DEFAULT_MAX_SKILL_DIR_FILES = 8
+const MAX_COLLAPSED_DIR_PREVIEW_ITEMS = 3
+
+/** Options controlling progressive directory folding in `formatSkillFilesIndex`. */
+export interface FormatSkillFilesIndexOptions {
+  /** Maximum number of references printed flat when no `helmx/plugins/` path is present (default 20). */
+  readonly maxFlatFiles?: number
+  /** Maximum number of files in a remaining subdirectory before folding into a summary line (default 8). */
+  readonly maxDirFiles?: number
+}
+
+function compareLex(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function normalizeNonNegativeInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.max(0, Math.floor(value))
+}
+
+/**
+ * Format a directory summary line from paths relative to `dirPath` (e.g. `plugin.json`, `dist-client/client.mjs`).
+ * Direct files are ordered ahead of nested subdirectories (both sorted deterministically), showing at most 3 preview items.
+ */
+function formatCollapsedDirSummary(
+  dirPath: string,
+  relativeFiles: readonly string[],
+  includeExpandHint: boolean,
+): string {
+  const directFiles: string[] = []
+  const subDirs = new Set<string>()
+  for (const rel of relativeFiles) {
+    const slash = rel.indexOf('/')
+    if (slash === -1) {
+      directFiles.push(rel)
+    } else {
+      subDirs.add(rel.slice(0, slash))
+    }
+  }
+  directFiles.sort(compareLex)
+  const sortedSubDirs = [...subDirs].sort(compareLex).map((name) => `${name}/...`)
+  const preview = [...directFiles, ...sortedSubDirs].slice(0, MAX_COLLAPSED_DIR_PREVIEW_ITEMS)
+  const count = relativeFiles.length
+  const countLabel = count === 1 ? '1 file' : `${count} files`
+  const hint = includeExpandHint ? ' — pass path to load_skill to list' : ''
+  return `${dirPath}/ (${countLabel}: ${preview.join(', ')}${hint})`
+}
+
+/**
+ * Progressive directory folding for `<skill_files>` prompt blocks (pure, deterministic):
+ * - When `references.length <= maxFlatFiles` (default 20) and no `helmx/plugins/` entry is present,
+ *   prints every path flat one per line in deterministic lexicographical order.
+ * - Otherwise prioritizes top-level files, first-level `references/*`, first-level `workflows/*`,
+ *   `helmx/kit.json`, `helmx/profiles/**`, and `helmx/templates/**` verbatim; collapses every
+ *   `helmx/plugins/<pluginId>/` and any remaining subdirectory with `> maxDirFiles` (default 8) files
+ *   into a single summary line with up to 3 representative preview items.
+ */
+export function formatSkillFilesIndex(
+  references: readonly string[],
+  options?: FormatSkillFilesIndexOptions,
+): string {
+  if (references.length === 0) return ''
+  const maxFlatFiles = normalizeNonNegativeInt(options?.maxFlatFiles, DEFAULT_MAX_FLAT_SKILL_FILES)
+  const maxDirFiles = normalizeNonNegativeInt(options?.maxDirFiles, DEFAULT_MAX_SKILL_DIR_FILES)
+  const sorted = [...references].sort(compareLex)
+  const hasPluginFiles = sorted.some((ref) => ref.startsWith('helmx/plugins/'))
+  if (sorted.length <= maxFlatFiles && !hasPluginFiles) {
+    return sorted.join('\n')
+  }
+
+  const topLevelFiles: string[] = []
+  const firstLevelReferences: string[] = []
+  const firstLevelWorkflows: string[] = []
+  const kitManifestFiles: string[] = []
+  const kitProfileFiles: string[] = []
+  const kitTemplateFiles: string[] = []
+  const pluginGroups = new Map<string, string[]>()
+  const remainingGroups = new Map<string, string[]>()
+
+  for (const ref of sorted) {
+    const segments = ref.split('/')
+    if (segments.length === 1) {
+      topLevelFiles.push(ref)
+      continue
+    }
+    const first = segments[0]!
+    if (first === 'references' && segments.length === 2) {
+      firstLevelReferences.push(ref)
+      continue
+    }
+    if (first === 'workflows' && segments.length === 2) {
+      firstLevelWorkflows.push(ref)
+      continue
+    }
+    if (ref === 'helmx/kit.json') {
+      kitManifestFiles.push(ref)
+      continue
+    }
+    if (first === 'helmx' && segments[1] === 'profiles') {
+      kitProfileFiles.push(ref)
+      continue
+    }
+    if (first === 'helmx' && segments[1] === 'templates') {
+      kitTemplateFiles.push(ref)
+      continue
+    }
+    if (first === 'helmx' && segments[1] === 'plugins' && segments.length >= 4) {
+      const pluginDir = `helmx/plugins/${segments[2]!}`
+      const rel = segments.slice(3).join('/')
+      const bucket = pluginGroups.get(pluginDir)
+      if (bucket !== undefined) bucket.push(rel)
+      else pluginGroups.set(pluginDir, [rel])
+      continue
+    }
+
+    // Group remaining files by their collapsible directory prefix:
+    // - under `references/`, `workflows/`, or `helmx/` (whose top-level items are pinned above),
+    //   collapse at depth 2 when nested (`references/<subDir>`, `workflows/<subDir>`, `helmx/<subDir>`);
+    // - for all other roots (e.g. `assets/**`, `scripts/**`, `templates/**`), collapse at depth 1.
+    const groupDir =
+      (first === 'references' || first === 'workflows' || first === 'helmx') && segments.length >= 3
+        ? `${first}/${segments[1]!}`
+        : first
+    const bucket = remainingGroups.get(groupDir)
+    if (bucket !== undefined) bucket.push(ref)
+    else remainingGroups.set(groupDir, [ref])
+  }
+
+  const uncollapsedRemaining: string[] = []
+  const collapsedEntries: Array<{ readonly dir: string; readonly line: string }> = []
+
+  for (const [pluginDir, relFiles] of pluginGroups.entries()) {
+    collapsedEntries.push({
+      dir: pluginDir,
+      line: formatCollapsedDirSummary(pluginDir, relFiles, true),
+    })
+  }
+
+  for (const [groupDir, fullPaths] of remainingGroups.entries()) {
+    if (fullPaths.length > maxDirFiles) {
+      const prefix = `${groupDir}/`
+      const relFiles = fullPaths.map((p) => p.slice(prefix.length))
+      collapsedEntries.push({
+        dir: groupDir,
+        line: formatCollapsedDirSummary(groupDir, relFiles, true),
+      })
+    } else {
+      for (const p of fullPaths) uncollapsedRemaining.push(p)
+    }
+  }
+
+  uncollapsedRemaining.sort(compareLex)
+  collapsedEntries.sort((a, b) => compareLex(a.dir, b.dir))
+
+  return [
+    ...topLevelFiles,
+    ...firstLevelReferences,
+    ...firstLevelWorkflows,
+    ...kitManifestFiles,
+    ...kitProfileFiles,
+    ...kitTemplateFiles,
+    ...uncollapsedRemaining,
+    ...collapsedEntries.map((entry) => entry.line),
+  ].join('\n')
+}
+
+/**
+ * Expand a skill-relative directory prefix one level deep from a skill's `references` list:
+ * - Normalizes an optional trailing `/` and validates safety via `assertSafeSkillRelativePath`
+ *   (invalid or unsafe paths return `undefined` without matching);
+ * - Matches entries starting with `${dir}/`; returns `undefined` when no entry matches;
+ * - Lists direct files verbatim (sorted deterministically) followed by direct subdirectories
+ *   with file counts (subdirectories exceeding `maxDirFiles`, default 8, include the `load_skill` expand hint).
+ */
+export function expandSkillDirectoryPrefix(
+  references: readonly string[],
+  rawPath: string,
+  options?: { readonly maxDirFiles?: number },
+): { prefix: string; listing: string } | undefined {
+  const trimmed = rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath
+  let dir: string
+  try {
+    dir = assertSafeSkillRelativePath(trimmed)
+  } catch {
+    return undefined
+  }
+  const prefix = `${dir}/`
+  const maxDirFiles = normalizeNonNegativeInt(options?.maxDirFiles, DEFAULT_MAX_SKILL_DIR_FILES)
+  const directFiles: string[] = []
+  const subDirFiles = new Map<string, string[]>()
+
+  for (const ref of references) {
+    if (!ref.startsWith(prefix)) continue
+    const rest = ref.slice(prefix.length)
+    if (rest === '') continue
+    const slash = rest.indexOf('/')
+    if (slash === -1) {
+      directFiles.push(ref)
+    } else {
+      const subName = rest.slice(0, slash)
+      const subRel = rest.slice(slash + 1)
+      const bucket = subDirFiles.get(subName)
+      if (bucket !== undefined) bucket.push(subRel)
+      else subDirFiles.set(subName, [subRel])
+    }
+  }
+
+  if (directFiles.length === 0 && subDirFiles.size === 0) {
+    return undefined
+  }
+
+  directFiles.sort(compareLex)
+  const sortedSubDirNames = [...subDirFiles.keys()].sort(compareLex)
+  const subDirLines = sortedSubDirNames.map((subName) => {
+    const relFiles = subDirFiles.get(subName)!
+    return formatCollapsedDirSummary(`${dir}/${subName}`, relFiles, relFiles.length > maxDirFiles)
+  })
+
+  return {
+    prefix,
+    listing: [...directFiles, ...subDirLines].join('\n'),
+  }
+}

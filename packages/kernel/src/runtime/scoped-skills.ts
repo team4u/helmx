@@ -9,6 +9,7 @@ import {
   HelmxError,
   assertSafeSkillRelativePath,
   assertSkillId,
+  expandSkillDirectoryPrefix,
   isAbsoluteTargetPath,
   isPluginSummaryActive,
   isSkillAvailable,
@@ -26,6 +27,7 @@ import {
 import { FileNotFoundError, type ProfileService, type SkillService } from '../services/index.js'
 import { isSafeRelativePath } from '../http/validate.js'
 import {
+  formatExpandedSkillDirectory,
   invalidateNodeSkillsCache,
   nodeSkillsUnavailableSection,
   readNodeSkillFileWithMeta,
@@ -248,6 +250,38 @@ export class ScopedSkillService {
         : (await this.deps.skills.list()).find((skill) => skill.id === params.skillId)
     if (hubSkill !== undefined) {
       params.authorize?.(hubSkill)
+      if (!isSkillMd && params.path !== undefined) {
+        const expanded = expandSkillDirectoryPrefix(hubSkill.references, params.path)
+        if (expanded !== undefined) {
+          return {
+            text: formatExpandedSkillDirectory(
+              this.deps.redact(expanded.prefix),
+              this.deps.redact(expanded.listing),
+            ),
+          }
+        }
+        if (params.path.endsWith('/')) {
+          const trimmed = params.path.slice(0, -1)
+          const safeSkillId = this.deps.redact(params.skillId)
+          try {
+            assertSafeSkillRelativePath(trimmed)
+          } catch (err) {
+            throw new HelmxError(
+              'validation_error',
+              `Invalid skill-relative path: ${this.deps.redact(err instanceof Error ? err.message : String(err))}`,
+              400,
+              { skillId: safeSkillId, path: this.deps.redact(params.path) },
+            )
+          }
+          const safeTrimmed = this.deps.redact(trimmed)
+          throw new HelmxError(
+            'not_found',
+            `skill directory not found: ${safeSkillId}/${safeTrimmed}`,
+            404,
+            { skillId: safeSkillId, path: safeTrimmed },
+          )
+        }
+      }
       const text = await this.deps.skills.readFile(params.skillId, params.path)
       const refs =
         isSkillMd && params.includeReferences === true && hubSkill.references.length > 0
