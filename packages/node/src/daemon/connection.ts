@@ -421,6 +421,9 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
               installMode: deps.installMode,
               ...(deps.upgradeAttemptId !== undefined ? { upgradeAttemptId: deps.upgradeAttemptId } : {}),
               ...(health !== undefined ? { health } : {}),
+              // Handshake capability: this daemon always mounts the upgrade RPCs (see `hubRpc` below); the Hub must
+              // never infer support from the birpc proxy (every property is callable there).
+              capabilities: { upgrades: true },
             })
             .then((result) => ({ kind: 'ack', result })),
           REGISTER_TIMEOUT_MS,

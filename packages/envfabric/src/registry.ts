@@ -27,6 +27,7 @@ import type { BirpcReturn } from 'birpc'
 import {
   HelmxError,
   type EnvExecOutputEvent,
+  type NodeCapabilities,
   type NodeEnvRpcFunctions,
   type NodeHealthSnapshot,
   type NodeHeartbeatInput,
@@ -137,8 +138,21 @@ export interface NodeMetadata {
   readonly health?: NodeHealthSnapshot
   /** Hub wall-clock timestamp when `health` was last received (used to expire stale samples). */
   readonly healthReceivedAt?: number
-  /** Which upgrade RPCs the connected daemon exposes (older daemons lack them). */
+  /**
+   * Which upgrade RPCs the connected daemon exposes, derived ONLY from the capability the daemon declared at
+   * registration (`NodeRegisterInput.capabilities`). Never inferred from the birpc proxy (every property is callable).
+   */
   readonly upgradeSupport: { readonly check: boolean; readonly upgrade: boolean }
+}
+
+/** Validate declared registration capabilities: `upgrades` must be a strict boolean when the object is present. */
+function isValidCapabilities(value: unknown): value is NodeCapabilities {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as Record<string, unknown>)['upgrades'] === 'boolean'
+  )
 }
 
 /** Deep-freeze a plain-data value (objects / arrays); scalars pass through. */
@@ -165,8 +179,8 @@ export function projectNodeMetadata(conn: NodeConnection): NodeMetadata {
     ...(conn.health !== undefined ? { health: structuredClone(conn.health) } : {}),
     ...(conn.healthReceivedAt !== undefined ? { healthReceivedAt: conn.healthReceivedAt } : {}),
     upgradeSupport: {
-      check: conn.rpc.nodeCheckUpgrade !== undefined,
-      upgrade: conn.rpc.nodeUpgrade !== undefined,
+      check: conn.capabilities?.upgrades === true,
+      upgrade: conn.capabilities?.upgrades === true,
     },
   }
   return deepFreeze(metadata)
@@ -193,6 +207,8 @@ export interface NodeConnection {
   health?: NodeHealthSnapshot
   /** Hub wall-clock timestamp when `health` was last received (used to expire stale samples). */
   healthReceivedAt?: number
+  /** Capabilities declared at registration (absent for daemons that declare nothing = unsupported). */
+  capabilities?: NodeCapabilities
 }
 
 /** Hub-side local functions (one instance per connection, bound to that connection's registered identity). */
@@ -404,7 +420,7 @@ export class NodeRegistry {
     attach: (local: HubConnectionLocal) => BirpcReturn<NodeSideFunctions, HubConnectionLocal>,
   ): Promise<RegisterOutcome> {
     if (this.#closed) return { accepted: false, reason: 'registry closed' }
-    const { nodeId, token, hostname, platform, hubUrl, version, installMode, upgradeAttemptId } = input ?? ({} as NodeRegisterInput)
+    const { nodeId, token, hostname, platform, hubUrl, version, installMode, upgradeAttemptId, capabilities } = input ?? ({} as NodeRegisterInput)
     if (typeof nodeId !== 'string' || nodeId === 'local' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(nodeId)) {
       return { accepted: false, reason: 'invalid nodeId' }
     }
@@ -419,6 +435,10 @@ export class NodeRegistry {
     }
     if (upgradeAttemptId !== undefined && (typeof upgradeAttemptId !== 'string' || upgradeAttemptId === '')) {
       return { accepted: false, reason: 'invalid upgradeAttemptId' }
+    }
+    // Declared capabilities must be well-formed; a malformed declaration is rejected, never coerced or ignored.
+    if (capabilities !== undefined && !isValidCapabilities(capabilities)) {
+      return { accepted: false, reason: 'invalid capabilities' }
     }
     // Snapshot revocation epoch: any removeNode/token rotation/replacement during async auth increments it,
     // preventing late `resolve(true)` from publishing an invalidated connection online.
@@ -474,6 +494,7 @@ export class NodeRegistry {
       ...(upgradeAttemptId !== undefined ? { upgradeAttemptId } : {}),
       ...(typeof hubUrl === 'string' && hubUrl !== '' ? { hubUrl } : {}),
       ...(health !== undefined ? { health, healthReceivedAt: now } : {}),
+      ...(capabilities !== undefined ? { capabilities: { upgrades: capabilities.upgrades } } : {}),
     }
     this.#connections.set(nodeId, conn)
     published = true

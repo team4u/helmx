@@ -168,6 +168,15 @@ test('registry.register: rejects invalid version, installMode, or empty upgradeA
     const badMode = await registerRaw(registry, 'n3', { installMode: 'dev' as unknown as NodeInstallMode })
     assert.equal(badMode.outcome.accepted, false)
     assert.equal(badMode.outcome.reason, 'invalid installMode')
+    // Malformed capability declaration is rejected explicitly (never coerced into "supported").
+    const rawBadCapability = new RegistrySocket()
+    const badCapability = await registry.register(
+      rawBadCapability as unknown as WsLike,
+      { nodeId: 'n4', token: 'n4:secret', hostname: 'h', platform: 'test', capabilities: { upgrades: 'yes' } as never },
+      () => ({ $close() {} }) as never,
+    )
+    assert.equal(badCapability.accepted, false)
+    assert.equal(badCapability.reason, 'invalid capabilities')
 
     const src = await registerRaw(registry, 'n-src', { version: '0.2.0', installMode: 'source' })
     assert.equal(src.outcome.accepted, true)
@@ -537,6 +546,8 @@ async function connectFixtureNode(
     hostname: 'upgrade-fixture',
     platform: process.platform,
     version,
+    // Upgrade-capable fixture: the daemon must declare the capability (proxy presence is never a capability signal).
+    capabilities: { upgrades: true },
     ...(options.installMode !== undefined ? { installMode: options.installMode } : {}),
   })
   if (!registered.ok) throw new Error(`fixture register failed:${registered.reason ?? 'unknown'}`)
@@ -562,6 +573,7 @@ async function connectFixtureNode(
         token: nodeToken,
         hostname: 'upgrade-fixture',
         platform: process.platform,
+        capabilities: { upgrades: true },
         ...(extra.version !== undefined ? { version: extra.version } : {}),
         ...(extra.upgradeAttemptId !== undefined ? { upgradeAttemptId: extra.upgradeAttemptId } : {}),
       })
@@ -655,6 +667,7 @@ async function connectCandidate(
       hostname: 'upgrade-fixture',
       platform: process.platform,
       version,
+      capabilities: { upgrades: true },
       ...(plan.reconnect?.installMode !== undefined ? { installMode: plan.reconnect.installMode } : {}),
       upgradeAttemptId: attemptId,
     })

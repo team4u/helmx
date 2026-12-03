@@ -207,14 +207,18 @@ export interface NodeControlPort {
   hasActiveOutputSinks(nodeId: string): boolean
   /**
    * Narrow upgrade operation 1 — preflight `nodeCheckUpgrade` against an online node (the node queries the npm
-   * registry). Offline node → `409 node_offline`; daemon without the RPC → `501 node_upgrade_not_supported`.
-   * Returns the raw `RpcResult` (or `undefined`) for the kernel's boundary validation; transport errors reject.
+   * registry). Offline node → `409 node_offline`; node that did not declare the `upgrades` capability at
+   * registration → `501 node_upgrade_not_supported` without sending any frame (legacy daemons are rejected here,
+   * never misclassified as a transport failure). A declared node whose RPC answers birpc "method not found"
+   * explicitly is likewise `501`. Returns the raw `RpcResult` (or `undefined`) for the kernel's boundary
+   * validation; other transport errors reject unchanged.
    */
   checkUpgrade(nodeId: string, input: NodeUpgradeCheckInput): Promise<RpcResult<NodeUpgradeCheckResult> | undefined>
   /**
    * Narrow upgrade operation 2 — trigger `nodeUpgrade` on an online node with exactly the upgrade input (attempt id,
-   * target version, registry url, force). Offline → `409 node_offline`; unsupported → `501 node_upgrade_not_supported`.
-   * See `NodeUpgradeCallOutcome` for reply vs preempted-transport; transport errors reject (caller maps them).
+   * target version, registry url, force). Offline → `409 node_offline`; undeclared capability → `501
+   * node_upgrade_not_supported` (no frame sent; caller terminates immediately, never waits for commit).
+   * See `NodeUpgradeCallOutcome` for reply vs preempted-transport; other transport errors reject (caller maps them).
    */
   requestUpgrade(nodeId: string, input: NodeUpgradeRpcInput): Promise<NodeUpgradeCallOutcome>
   /**
@@ -705,13 +709,31 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     }
     return conn
   }
-  const notSupported = (nodeId: string, operation: 'nodeCheckUpgrade' | 'nodeUpgrade'): HelmxError =>
+  const notSupported = (nodeId: string, operation: 'nodeCheckUpgrade' | 'nodeUpgrade', cause?: string): HelmxError =>
     new HelmxError(
       'node_upgrade_not_supported',
       `node ${nodeId} daemon does not expose ${operation} (outdated @helmx/node); upgrade is not supported`,
       501,
-      { nodeId },
+      { nodeId, ...(cause !== undefined ? { cause } : {}) },
     )
+  /**
+   * Resolve the upgrade RPC for an online node. Capability is decided by the daemon's registration declaration
+   * (`capabilities.upgrades`), never by the birpc proxy: its `get` trap answers every property with a callable, so
+   * `rpc.nodeUpgrade !== undefined` is always true and would misclassify legacy daemons.
+   */
+  const requireUpgradeRpc = (
+    nodeId: string,
+    operation: 'nodeCheckUpgrade' | 'nodeUpgrade',
+  ): { conn: NodeConnection; call: (input: never) => Promise<unknown> } => {
+    const conn = requireRpcConnection(nodeId)
+    if (conn.capabilities?.upgrades !== true) throw notSupported(nodeId, operation)
+    // The proxy always yields a callable; this guard only matters for in-process (non-proxy) rpc objects in tests.
+    if (conn.rpc[operation] === undefined) throw notSupported(nodeId, operation)
+    return { conn, call: conn.rpc[operation] as (input: never) => Promise<unknown> }
+  }
+  /** birpc rejects a call to a method the remote does not implement with this exact error text. */
+  const isBirpcMethodNotFound = (error: unknown): error is Error =>
+    error instanceof Error && /^\[birpc\] function "[^"]+" not found$/.test(error.message)
 
   let attached: NodeGatewayHandle | undefined
   const control: NodeControlPort = {
@@ -731,16 +753,27 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     hasActiveTunnels: (nodeId) => registry.hasActiveTunnels(nodeId),
     hasActiveOutputSinks: (nodeId) => registry.hasActiveOutputSinks(nodeId),
     async checkUpgrade(nodeId, input) {
-      const conn = requireRpcConnection(nodeId)
-      if (conn.rpc.nodeCheckUpgrade === undefined) throw notSupported(nodeId, 'nodeCheckUpgrade')
-      return await conn.rpc.nodeCheckUpgrade(input)
+      const { call } = requireUpgradeRpc(nodeId, 'nodeCheckUpgrade')
+      try {
+        return (await call(input as never)) as RpcResult<NodeUpgradeCheckResult> | undefined
+      } catch (error) {
+        // Explicit birpc "method not found" (remote lacks the function) is a capability fact, not a transport
+        // failure; over a JSON wire the error text is lost, and such an undeclared-but-called node then surfaces
+        // as an unknown rejection for the caller to map (never silently downgraded to 501).
+        if (isBirpcMethodNotFound(error)) throw notSupported(nodeId, 'nodeCheckUpgrade', error.message)
+        throw error
+      }
     },
     async requestUpgrade(nodeId, input) {
-      const conn = requireRpcConnection(nodeId)
-      const nodeUpgrade = conn.rpc.nodeUpgrade
-      if (nodeUpgrade === undefined) throw notSupported(nodeId, 'nodeUpgrade')
+      const { conn, call } = requireUpgradeRpc(nodeId, 'nodeUpgrade')
       const transport = conn.rpc as NodeEnvRpcFunctions & { readonly $closed?: boolean }
-      const value = await nodeUpgrade(input)
+      let value: RpcResult<NodeUpgradeResult> | undefined
+      try {
+        value = (await call(input as never)) as RpcResult<NodeUpgradeResult> | undefined
+      } catch (error) {
+        if (isBirpcMethodNotFound(error)) throw notSupported(nodeId, 'nodeUpgrade', error.message)
+        throw error
+      }
       // birpc `$close` rejects in-flight calls and the gateway's onGeneralError swallows that rejection into
       // `undefined`: only a closed transport turns an empty reply into "preempted" (caller waits for commit);
       // any other empty reply stays a reply and fails the caller's boundary validation.

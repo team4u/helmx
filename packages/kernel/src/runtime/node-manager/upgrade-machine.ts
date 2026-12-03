@@ -69,6 +69,7 @@ export async function checkNodeUpgrade(
   input: NodeUpgradeCheckInput = {},
 ): Promise<NodeUpgradeCheckResult> {
   const node = requireUpgradableNode(host, nodeId)
+  // `upgradeSupport` reflects the daemon's registration declaration (`capabilities.upgrades`), never proxy probing.
   if (!node.upgradeSupport.check) {
     throw new HelmxError('node_upgrade_not_supported', `node ${nodeId} does not support upgrades (outdated @helmx/node)`, 501, { nodeId })
   }
@@ -200,6 +201,8 @@ async function settleUpgradeAttempt(
   const { targetVersion, attemptId, input, waiter } = plan
   // The control port reports a preempted transport explicitly (`transportClosed`) instead of exposing the raw
   // birpc handle / `$closed`; it is mapped to the same transport-interrupted error the state machine always used.
+  // A `node_upgrade_not_supported` rejection is a capability fact (node did not declare / expose the RPC): it
+  // terminates the attempt immediately as 501 and never enters the transport-interrupted wait-for-commit path.
   const rpcPromise = nodeControl
     .requestUpgrade(nodeId, {
       targetVersion,
@@ -217,7 +220,10 @@ async function settleUpgradeAttempt(
               ),
             }
           : { kind: 'rpc' as const, value: outcome.value },
-      (error: unknown) => ({ kind: 'rpcError' as const, error }),
+      (error: unknown) => {
+        if (error instanceof HelmxError && error.code === 'node_upgrade_not_supported') throw error
+        return { kind: 'rpcError' as const, error }
+      },
     )
   const commitPromise = waiter.result.then(
     (value) => ({ kind: 'commit' as const, value }),

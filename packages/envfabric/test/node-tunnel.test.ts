@@ -19,9 +19,10 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
+import { createBirpc } from 'birpc'
 import type { WebSocket as WsSocket } from 'ws'
 import { HelmxError } from '@helmx/protocol'
-import { attachNodeTunnelGateway, createEnvFabric, NodeRegistry, type EnvFabric } from '../src/index.js'
+import { attachNodeTunnelGateway, createEnvFabric, NodeRegistry, type EnvFabric, type HubConnectionLocal, type NodeSideFunctions } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
 import { normalizeTunnelHelloFrame } from '../src/ws-tunnel-gateway.js'
 
@@ -384,79 +385,131 @@ test('tunnel gateway: normalizes Buffer[], ArrayBuffer, and binary hello frames 
   }
 })
 
-test('NodeControlPort: get/list expose only frozen metadata (no rpc/socket keys) and the only callable node RPCs are the explicit upgrade operations', { timeout: 60_000 }, async () => {
+/**
+ * Real birpc pair (the same `createBirpc` the gateway and the daemon use). `json` mirrors the production wire
+ * (identity serialize + JSON round trip, which drops Error text); otherwise raw objects pass through in-process so
+ * birpc's exact "method not found" error reaches the caller.
+ */
+function wireBirpcPair(
+  hubLocal: Record<string, unknown>,
+  nodeLocal: Record<string, unknown>,
+  json: boolean,
+): { hubRpc: ReturnType<typeof createBirpc<NodeSideFunctions, HubConnectionLocal>>; sentFrames: () => number } {
+  let toNode: (data: unknown) => void = () => undefined
+  let toHub: (data: unknown) => void = () => undefined
+  let frames = 0
+  const post = (to: (data: unknown) => void) => (data: unknown) => {
+    frames += 1
+    to(json ? JSON.parse(JSON.stringify(data)) : data)
+  }
+  const listen = (set: (fn: (data: unknown) => void) => void) => (cb: (data: unknown) => void) => {
+    set((raw) => cb(json ? JSON.parse(String(raw)) : raw))
+  }
+  const options = (postFn: (data: unknown) => void, onFn: (cb: (data: unknown) => void) => void) =>
+    ({ post: postFn, on: onFn, serialize: (d: unknown) => d, deserialize: (d: unknown) => d as never, timeout: 5_000 }) as never
+  // Hub end: the proxy the registry stores (its remote is the node's method table). Node end: the daemon side.
+  const hubEnd = createBirpc<NodeSideFunctions, HubConnectionLocal>(hubLocal as never, options(post((d) => toNode(d)), listen((fn) => { toHub = fn })))
+  createBirpc(nodeLocal as never, options(post((d) => toHub(d)), listen((fn) => { toNode = fn })))
+  return { hubRpc: hubEnd, sentFrames: () => frames }
+}
+
+test('NodeControlPort: capability comes from the registration declaration, never from the birpc proxy; metadata never leaks rpc/socket', { timeout: 60_000 }, async () => {
   const fabric = createEnvFabric({ authenticate: () => true })
   try {
     const registry = testRegistryOf(fabric)
-    // Daemon WITH upgrade RPCs: only nodeCheckUpgrade / nodeUpgrade exist; any other property is a birpc internal.
+    const health = { collectedAt: Date.now(), uptimeSec: 10, loadAvg: [0.1, 0.2, 0.3] as [number, number, number], memFreeBytes: 1, memTotalBytes: 2 }
+
+    // 1) Upgrade-capable daemon: declares the capability and really mounts both RPCs (real birpc pair).
     const upgradeCalls: unknown[] = []
-    const withUpgrade = new FakeSocket()
-    const outcome = await registry.register(
-      withUpgrade as unknown as WsSocket,
+    const capable = wireBirpcPair(
+      {},
       {
-        nodeId: 'meta-node', token: 'meta-node:secret', hostname: 'meta-host', platform: 'linux', version: '1.2.3', installMode: 'release',
-        health: { collectedAt: Date.now(), uptimeSec: 10, loadAvg: [0.1, 0.2, 0.3], memFreeBytes: 1, memTotalBytes: 2 },
+        nodeCheckUpgrade: async (input: unknown) => {
+          upgradeCalls.push(['check', input])
+          return { ok: true, value: { currentVersion: '1.2.3', latestVersion: '1.3.0', updateAvailable: true } }
+        },
+        nodeUpgrade: async (input: unknown) => {
+          upgradeCalls.push(['upgrade', input])
+          return { ok: true, value: { ok: true, previousVersion: '1.2.3', targetVersion: '1.3.0', upgraded: false } }
+        },
       },
-      () =>
-        ({
-          $close() {},
-          nodeCheckUpgrade: async (input: unknown) => {
-            upgradeCalls.push(['check', input])
-            return { ok: true, value: { currentVersion: '1.2.3', latestVersion: '1.3.0', updateAvailable: true } }
-          },
-          nodeUpgrade: async (input: unknown) => {
-            upgradeCalls.push(['upgrade', input])
-            return { ok: true, value: { ok: true, previousVersion: '1.2.3', targetVersion: '1.3.0', upgraded: false } }
-          },
-        }) as never,
+      false,
     )
-    assert.equal(outcome.accepted, true)
-    // Older daemon WITHOUT upgrade RPCs.
-    const legacy = new FakeSocket()
+    const capableSocket = new FakeSocket()
+    const capableOutcome = await registry.register(
+      capableSocket as unknown as WsSocket,
+      { nodeId: 'meta-node', token: 'meta-node:secret', hostname: 'meta-host', platform: 'linux', version: '1.2.3', installMode: 'release', health, capabilities: { upgrades: true } },
+      () => capable.hubRpc as never,
+    )
+    assert.equal(capableOutcome.accepted, true)
+
+    // 2) Legacy daemon: real birpc proxy with an EMPTY remote method table and no capability declaration.
+    const legacy = wireBirpcPair({}, {}, false)
+    const legacySocket = new FakeSocket()
     await registry.register(
-      legacy as unknown as WsSocket,
+      legacySocket as unknown as WsSocket,
       { nodeId: 'legacy-node', token: 'legacy-node:secret', hostname: 'legacy-host', platform: 'linux' },
+      () => legacy.hubRpc as never,
+    )
+    assert.equal(legacy.hubRpc.nodeUpgrade !== undefined, true, 'birpc proxy answers every property with a callable (presence is never a capability signal)')
+
+    // 3) Declared capable but the remote lacks the methods: in-process birpc surfaces the exact not-found error.
+    const declaredMissing = wireBirpcPair({}, {}, false)
+    const declaredMissingSocket = new FakeSocket()
+    await registry.register(
+      declaredMissingSocket as unknown as WsSocket,
+      { nodeId: 'declared-missing', token: 'declared-missing:secret', hostname: 'h', platform: 'linux', capabilities: { upgrades: true } },
+      () => declaredMissing.hubRpc as never,
+    )
+    // 4) Same contradiction over the production wire shape (JSON drops the Error text).
+    const declaredMissingJson = wireBirpcPair({}, {}, true)
+    await registry.register(
+      new FakeSocket() as unknown as WsSocket,
+      { nodeId: 'declared-missing-json', token: 'declared-missing-json:secret', hostname: 'h', platform: 'linux', capabilities: { upgrades: true } },
+      () => declaredMissingJson.hubRpc as never,
+    )
+    // 5) Malformed capability declaration is rejected explicitly (never coerced / ignored).
+    const badCapability = await registry.register(
+      new FakeSocket() as unknown as WsSocket,
+      { nodeId: 'bad-cap', token: 'bad-cap:secret', hostname: 'h', platform: 'linux', capabilities: { upgrades: 'yes' } as never },
       () => ({ $close() {} }) as never,
     )
+    assert.equal(badCapability.accepted, false)
+    assert.equal(badCapability.reason, 'invalid capabilities')
 
+    // Metadata: frozen projections without transport handles, capability derived from the declaration only.
     const meta = fabric.control.get('meta-node')
-    assert.ok(meta !== undefined, 'online node has metadata')
+    assert.ok(meta !== undefined)
     const keys = Object.keys(meta).sort()
     assert.equal(keys.includes('rpc'), false, `metadata must not carry rpc (keys: ${keys.join(',')})`)
     assert.equal(keys.includes('socket'), false, `metadata must not carry socket (keys: ${keys.join(',')})`)
     assert.equal((meta as unknown as { rpc?: unknown }).rpc, undefined)
     assert.equal((meta as unknown as { socket?: unknown }).socket, undefined)
-    assert.ok(Object.isFrozen(meta), 'metadata is frozen')
-    assert.ok(meta.health !== undefined && Object.isFrozen(meta.health), 'nested health snapshot is frozen (copied, not aliased)')
-    assert.ok(Object.isFrozen(meta.health?.loadAvg), 'nested arrays inside health are frozen too')
-    assert.ok(Object.isFrozen(meta.upgradeSupport), 'upgradeSupport is frozen')
+    assert.ok(Object.isFrozen(meta) && Object.isFrozen(meta.health) && Object.isFrozen(meta.health?.loadAvg) && Object.isFrozen(meta.upgradeSupport))
     assert.deepEqual(meta.upgradeSupport, { check: true, upgrade: true })
     assert.equal(meta.version, '1.2.3')
     assert.equal(meta.installMode, 'release')
-    assert.equal(meta.nodeId, 'meta-node')
-    const listed = fabric.control.list().map((m) => m.nodeId).sort()
-    assert.deepEqual(listed, ['legacy-node', 'meta-node'])
+    const legacyMeta = fabric.control.get('legacy-node')
+    assert.ok(legacyMeta !== undefined)
+    assert.deepEqual(legacyMeta.upgradeSupport, { check: false, upgrade: false }, 'undeclared capability = unsupported (never probed from the proxy)')
+    assert.deepEqual(fabric.control.list().map((m) => m.nodeId).sort(), ['declared-missing', 'declared-missing-json', 'legacy-node', 'meta-node'])
     for (const m of fabric.control.list()) {
       assert.equal(Object.isFrozen(m), true)
       assert.equal('rpc' in m || 'socket' in m, false)
     }
-    const legacyMeta = fabric.control.get('legacy-node')
-    assert.ok(legacyMeta !== undefined)
-    assert.deepEqual(legacyMeta.upgradeSupport, { check: false, upgrade: false })
 
-    // The two explicit upgrade operations are the only callable node RPCs (bounded input/output shapes).
+    // Only the two explicit upgrade operations are callable; inputs are forwarded verbatim.
     const check = await fabric.control.checkUpgrade('meta-node', { registryUrl: 'https://registry.npmjs.org' })
     assert.deepEqual(check, { ok: true, value: { currentVersion: '1.2.3', latestVersion: '1.3.0', updateAvailable: true } })
     const upgrade = await fabric.control.requestUpgrade('meta-node', { targetVersion: '1.3.0', attemptId: 'att-1' })
-    assert.deepEqual(upgrade, {
-      kind: 'reply',
-      value: { ok: true, value: { ok: true, previousVersion: '1.2.3', targetVersion: '1.3.0', upgraded: false } },
-    })
+    assert.deepEqual(upgrade, { kind: 'reply', value: { ok: true, value: { ok: true, previousVersion: '1.2.3', targetVersion: '1.3.0', upgraded: false } } })
     assert.deepEqual(upgradeCalls, [
       ['check', { registryUrl: 'https://registry.npmjs.org' }],
       ['upgrade', { targetVersion: '1.3.0', attemptId: 'att-1' }],
     ])
-    // Unsupported daemon and offline node fail explicitly (never a stale rpc, never a silent fallback).
+
+    // Legacy daemon: stable 501 without a single frame sent (no RPC ever leaves the Hub).
+    const framesBefore = legacy.sentFrames()
     await assert.rejects(
       () => fabric.control.checkUpgrade('legacy-node', {}),
       (error: unknown) => error instanceof HelmxError && error.code === 'node_upgrade_not_supported' && error.status === 501,
@@ -465,15 +518,33 @@ test('NodeControlPort: get/list expose only frozen metadata (no rpc/socket keys)
       () => fabric.control.requestUpgrade('legacy-node', { targetVersion: '1.3.0', attemptId: 'att-2' }),
       (error: unknown) => error instanceof HelmxError && error.code === 'node_upgrade_not_supported' && error.status === 501,
     )
+    assert.equal(legacy.sentFrames(), framesBefore, 'undeclared capability must be rejected before any RPC frame is sent')
+
+    // Declared but missing (in-process): birpc's explicit not-found error is classified as 501 with the cause attached.
     await assert.rejects(
-      () => fabric.control.checkUpgrade('ghost', {}),
+      () => fabric.control.requestUpgrade('declared-missing', { targetVersion: '1.3.0', attemptId: 'att-3' }),
+      (error: unknown) =>
+        error instanceof HelmxError &&
+        error.code === 'node_upgrade_not_supported' &&
+        error.status === 501 &&
+        String((error.details as { cause?: string }).cause).includes('[birpc] function "nodeUpgrade" not found'),
+    )
+    // Declared but missing over the JSON wire: the error text is lost, so it is NOT reclassified as 501 — it surfaces
+    // as an unknown rejection for the kernel to map (honest failure, never a silent capability downgrade).
+    await assert.rejects(
+      () => fabric.control.checkUpgrade('declared-missing-json', {}),
+      (error: unknown) => !(error instanceof HelmxError),
+    )
+
+    // Online node that disconnects: offline 409 / undefined, never a stale rpc.
+    capableSocket.close()
+    await delay(20)
+    assert.equal(fabric.control.get('meta-node'), undefined, 'closed socket evicts the node')
+    await assert.rejects(
+      () => fabric.control.checkUpgrade('meta-node', {}),
       (error: unknown) => error instanceof HelmxError && error.code === 'node_offline' && error.status === 409,
     )
     assert.equal(fabric.control.get('ghost'), undefined)
-    // Preempted transport: a closed birpc with an undefined reply is reported explicitly, not as an empty reply.
-    withUpgrade.close()
-    await delay(20)
-    assert.equal(fabric.control.get('meta-node'), undefined, 'closed socket evicts the node')
   } finally {
     await fabric.dispose()
   }

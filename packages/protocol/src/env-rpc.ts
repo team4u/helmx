@@ -30,6 +30,16 @@ export interface NodeHealthSnapshot {
 /** Runtime install mode of `@helmx/node` (`source` = repo/link checkout, `release` = published npm artifact). */
 export type NodeInstallMode = 'source' | 'release'
 
+/**
+ * Capabilities a node daemon declares at registration (handshake metadata). This is the Hub's only reliable
+ * capability source: the node RPC proxy answers every property with a callable, so "method exists" can never be
+ * inferred from the proxy itself. A daemon that does not declare a capability does not have it (older daemons).
+ */
+export interface NodeCapabilities {
+  /** Daemon mounts both upgrade RPCs (`nodeCheckUpgrade` and `nodeUpgrade`). */
+  upgrades: boolean
+}
+
 /** Hub-side automatic node version-follow state exposed on `NodeInfo` and `node.changed` for observability. */
 export type NodeAutoUpgradePhase =
   | 'pending'
@@ -188,6 +198,8 @@ export interface NodeRegisterInput {
   hubUrl?: string
   /** Initial node health snapshot. */
   health?: NodeHealthSnapshot
+  /** Capabilities declared by the daemon at registration (absent on older daemons = undeclared = unsupported). */
+  capabilities?: NodeCapabilities
 }
 
 /** Upgrade completion heartbeat commit: the candidate new daemon confirms the upgrade result to the Hub via heartbeat. */

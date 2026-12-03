@@ -164,6 +164,8 @@ async function connectFixtureNode(
     hostname: 'upgrade-fixture',
     platform: process.platform,
     version,
+    // Upgrade-capable fixture: the daemon must declare the capability (proxy presence is never a capability signal).
+    capabilities: { upgrades: true },
     ...(options.installMode !== undefined ? { installMode: options.installMode } : {}),
   })
   if (!registered.ok) throw new Error(`fixture register failed:${registered.reason ?? 'unknown'}`)
@@ -259,6 +261,7 @@ async function connectCandidate(
       hostname: 'upgrade-fixture',
       platform: process.platform,
       version,
+      capabilities: { upgrades: true },
       ...(plan.reconnect?.installMode !== undefined ? { installMode: plan.reconnect.installMode } : {}),
       upgradeAttemptId: attemptId,
     })
