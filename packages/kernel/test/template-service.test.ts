@@ -272,8 +272,6 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
 
   it('HTTP /api/templates* and core:templates.* actions enforce four-end parity and host governance scope', { timeout: 60_000 }, async (t) => {
     const dir = await makeTempDir('helmx-templates-runtime-')
-    t.after(() => cleanupDir(dir), { timeout: 60_000 })
-
     const { models } = makeFauxModels()
     const kernel = await KernelRuntime.open({
       dataDir: join(dir, 'data'),
@@ -281,7 +279,17 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
       model: 'faux/faux-1',
       models,
     })
-    t.after(() => kernel.close(), { timeout: 60_000 })
+    // One hook, kernel first: node:test runs after hooks in registration order and skips the rest
+    // once one throws; on Windows an open kernel's sqlite/WAL handles make cleanupDir fail (EBUSY/
+    // EPERM), which would fail the test after its body passed and leave the kernel open — its
+    // ref'ed handles then hang the shard until the suite timeout (no spec summary).
+    t.after(async () => {
+      try {
+        await kernel.close()
+      } finally {
+        await cleanupDir(dir)
+      }
+    }, { timeout: 60_000 })
 
     // HTTP CRUD round-trip
     const initialList = await apiCall(kernel, 'GET', '/api/templates')

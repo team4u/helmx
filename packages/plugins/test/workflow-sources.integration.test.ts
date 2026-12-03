@@ -16,10 +16,11 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it, type TestContext } from 'node:test'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { removeDirSync } from '@helmx/test-kit/node'
 import { HelmxError } from '@helmx/protocol'
 import {
   WORKFLOW_PLUGIN_ID,
@@ -295,32 +296,59 @@ async function registerVirtualRemoteNode(
   }
 }
 
-async function openTestKernel(root: string, options: { dataDir?: string; cwd?: string; faux?: ReturnType<typeof makeFauxProvider> } = {}) {
-  const dataDir = options.dataDir ?? join(root, 'data')
-  const cwd = options.cwd ?? join(root, 'ws')
+/**
+ * Per-test temp root + kernel lifecycle in ONE `t.after` hook. node:test runs after hooks in
+ * registration order and skips the remaining ones once a hook throws, so every tracked
+ * `kernel.close()` must precede the directory removal: Windows cannot delete the sqlite/WAL files an
+ * open kernel holds (EBUSY/EPERM), which would fail the test after its body passed and leave the
+ * kernel open — its ref'ed handles then hang the shard until the suite timeout (no spec summary).
+ */
+async function openTestKernel(t: TestContext, prefix: string, options: { cwdDirName?: string } = {}) {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  const dataDir = join(root, 'data')
+  const cwd = join(root, options.cwdDirName ?? 'ws')
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(cwd, { recursive: true })
-  const faux = options.faux ?? makeFauxProvider()
-  const kernel = await KernelRuntime.open({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    cwd,
-    model: 'faux/faux-1',
-    providers: [faux.provider],
-    autoResume: false,
-  })
+  const live: KernelRuntime[] = []
+  t.after(async () => {
+    try {
+      for (const instance of live) await instance.close()
+    } finally {
+      removeDirSync(root)
+    }
+  }, timeout)
+  const open = (provider: ReturnType<typeof makeFauxProvider>['provider']) =>
+    KernelRuntime.open({
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd,
+      model: 'faux/faux-1',
+      providers: [provider],
+      autoResume: false,
+    })
+  const faux = makeFauxProvider()
+  const kernel = await open(faux.provider)
+  live.push(kernel)
   await kernel.plugins.register(createWorkflowPlugin())
   await kernel.start()
-  return { kernel, faux, dataDir, cwd }
+  return {
+    kernel,
+    faux,
+    root,
+    dataDir,
+    cwd,
+    /** Re-open on the same dataDir/cwd after a graceful `kernel.close()` (restart recovery); tracked for cleanup. */
+    reopen: async (): Promise<KernelRuntime> => {
+      const instance = await open(makeFauxProvider().provider)
+      live.push(instance)
+      return instance
+    },
+  }
 }
 
 describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', timeout, () => {
   it('workflows.save 支持三源互斥（script / 本地与远端 scriptPath / skill）、权限边界与离线 409', timeout, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-wf-sources-save-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }), timeout)
-
-    const { kernel, dataDir, cwd } = await openTestKernel(root)
-    t.after(() => kernel.close(), timeout)
+    const { kernel, dataDir, cwd, root } = await openTestKernel(t, 'helmx-wf-sources-save-')
 
     // 注册不可用插件供 managedByPlugin 403 测试
     await kernel.plugins.register({ id: 'test:disabled-owner', name: 'Disabled Owner', definePlugin() {} })
@@ -496,14 +524,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
   })
 
   it('workflows.run 支持 skill 直连：meta.inputSchema 校验、展示名回退、优先级、Profile.skills 403、断点续跑与重启恢复', timeout, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-wf-sources-skill-run-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }), timeout)
-
-    const { kernel, dataDir, cwd } = await openTestKernel(root)
-    let closedFirst = false
-    t.after(async () => {
-      if (!closedFirst) await kernel.close()
-    }, timeout)
+    const { kernel, dataDir, cwd, reopen } = await openTestKernel(t, 'helmx-wf-sources-skill-run-')
 
     // Hub Skill 带 meta.name + meta.inputSchema
     writeSkillFiles(join(dataDir, 'skills'), 'pr-review', {
@@ -688,19 +709,10 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
 
     // 优雅停机挂起 -> 删除原 Skill 伴生脚本
     await kernel.close()
-    closedFirst = true
     rmSync(join(dataDir, 'skills', 'pr-review', 'workflows', 'restartable.js'))
 
     // 重启并注册立即放行的 test:gate.hold，验证 startup recover 从快照恢复完成并保留 skillSource
-    const reopenedKernel = await KernelRuntime.open({
-      buildProvider: createPluginBuildProvider(),
-      dataDir,
-      cwd,
-      model: 'faux/faux-1',
-      providers: [makeFauxProvider().provider],
-      autoResume: false,
-    })
-    t.after(() => reopenedKernel.close(), timeout)
+    const reopenedKernel = await reopen()
     await reopenedKernel.plugins.register({
       id: 'test:gate',
       name: 'Test Gate',
@@ -734,11 +746,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
   })
 
   it('远端节点 scriptPath 经 EnvFabric 读取、离线 409 不回退本机磁盘，且断点续跑依赖快照', timeout, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-wf-sources-remote-run-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }), timeout)
-
-    const { kernel, cwd } = await openTestKernel(root)
-    t.after(() => kernel.close(), timeout)
+    const { kernel, cwd } = await openTestKernel(t, 'helmx-wf-sources-remote-run-')
 
     const hubTrapPath = join(cwd, 'exists-on-hub.js')
     writeFileSync(hubTrapPath, 'export const meta = { name: "hub-trap" }\nreturn "LEAKED_FROM_HUB"', 'utf8')
@@ -837,11 +845,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
   })
 
   it('SubagentWorkflow 工具支持 skill 直连与远端 scriptPath，并诚实报告权限与互斥错误', timeout, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-wf-sources-tool-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }), timeout)
-
-    const { kernel, faux, dataDir, cwd } = await openTestKernel(root)
-    t.after(() => kernel.close(), timeout)
+    const { kernel, faux, dataDir, cwd } = await openTestKernel(t, 'helmx-wf-sources-tool-')
 
     writeSkillFiles(join(dataDir, 'skills'), 'reviewer', {
       'SKILL.md': skillMd('Reviewer'),
@@ -977,11 +981,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
   })
 
   it('DSL 嵌套 workflow() 支持 { script }、{ skill }（含 inputSchema 与权限）和远端 { scriptPath }（含离线 409）', timeout, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-wf-sources-nested-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }), timeout)
-
-    const { kernel, dataDir, cwd } = await openTestKernel(root)
-    t.after(() => kernel.close(), timeout)
+    const { kernel, dataDir, cwd } = await openTestKernel(t, 'helmx-wf-sources-nested-')
 
     writeSkillFiles(join(dataDir, 'skills'), 'nest-skill', {
       'SKILL.md': skillMd('Nest Skill'),
@@ -1075,10 +1075,9 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
   })
 
   it('Profile.restrictToCwd: true 严守 scriptPath 边界（save / run / SubagentWorkflow / 嵌套 workflow），同时放行 cwd 内脚本、已保存 name 与可见 skill', timeout, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'helmx-wf-sources-restrict-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }), timeout)
-
-    const ws = join(root, 'repo')
+    const { kernel, faux, dataDir, root, cwd: ws } = await openTestKernel(t, 'helmx-wf-sources-restrict-', {
+      cwdDirName: 'repo',
+    })
     const siblingPrefixDir = join(root, 'repo-evil')
     mkdirSync(join(ws, 'workflows'), { recursive: true })
     mkdirSync(siblingPrefixDir, { recursive: true })
@@ -1090,9 +1089,6 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
     const siblingAbs = join(siblingPrefixDir, 'evil.js')
     writeFileSync(outsideAbs, outsideScript, 'utf8')
     writeFileSync(siblingAbs, outsideScript, 'utf8')
-
-    const { kernel, faux, dataDir } = await openTestKernel(root, { cwd: ws })
-    t.after(() => kernel.close(), timeout)
 
     // 准备已保存工作流与可见 Hub Skill（验证 restrictToCwd 不误伤 name 与 skill）
     await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'save', {
