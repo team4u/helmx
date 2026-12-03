@@ -117,13 +117,18 @@ export class ProfileService {
         managedByPlugin: 'core:profiles',
       }
       const before = await snapshotBootstrapTargets(filePath, systemPath)
-      // Final decision point: once past this guard the commit runs to completion or is rolled back entirely.
+      // Decision point: no staging work starts once the host is closed/fatal.
       this.guard.check()
       const stagedProfile = join(dir, `.profile.json.stage-${randomUUID()}`)
       const stagedSystem = join(dir, `.SYSTEM.md.stage-${randomUUID()}`)
+      let primaryError: unknown
+      let cleanupErrors: string[] = []
       try {
         await atomicWriteJson(stagedProfile, profile)
         await atomicWriteFile(stagedSystem, SYSTEM_DEFAULT)
+        // Pre-commit window: both stages are complete (each write awaited); the live guard runs immediately
+        // before the first rename so a host that turned closed/fatal during staging commits nothing.
+        this.guard.check()
         await renameAtomically(stagedProfile, filePath)
         try {
           // Second-file window: a host that turned closed/fatal here must not keep a half-written Profile.
@@ -133,10 +138,16 @@ export class ProfileService {
           await rollbackBootstrap(error, before, filePath, systemPath)
           throw error
         }
+      } catch (error) {
+        primaryError = error
       } finally {
-        await rm(stagedProfile, { force: true }).catch(() => {})
-        await rm(stagedSystem, { force: true }).catch(() => {})
+        const cleanup = await Promise.allSettled([rm(stagedProfile, { force: true }), rm(stagedSystem, { force: true })])
+        cleanupErrors = cleanup.flatMap((result) => (result.status === 'rejected' ? [String(result.reason)] : []))
       }
+      // Stage cleanup failures are never swallowed: reported together with the primary failure when the commit
+      // failed, or on their own when the commit succeeded (explicit, never a silent leftover temp file).
+      if (cleanupErrors.length > 0) throw bootstrapCleanupError(primaryError, cleanupErrors)
+      if (primaryError !== undefined) throw primaryError
       this.cache.delete(profile.id)
       return profile
     })
@@ -337,6 +348,29 @@ async function restoreBootstrapTarget(path: string, snapshot: BootstrapTargetSna
 }
 
 /**
+ * Stage cleanup failure: reported together with the primary failure when the commit failed, or on its own
+ * when the commit succeeded (a leftover temp file is never silently accepted).
+ */
+/** Human-readable primary failure for combined error reports (HelmxError keeps its code, e.g. `runtime_closed: ...`). */
+function describeBootstrapFailure(error: unknown): string | undefined {
+  if (error === undefined) return undefined
+  if (error instanceof HelmxError) return `${error.code}: ${error.message}`
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function bootstrapCleanupError(primaryError: unknown, cleanupErrors: string[]): HelmxError {
+  const primary = describeBootstrapFailure(primaryError)
+  return new HelmxError(
+    'profile_bootstrap_cleanup_failed',
+    primary === undefined
+      ? `default profile bootstrap committed but staging cleanup failed: ${cleanupErrors.join('; ')}`
+      : `default profile bootstrap failed (${primary}) and staging cleanup also failed: ${cleanupErrors.join('; ')}`,
+    500,
+    { ...(primary === undefined ? {} : { cause: primary }), cleanupErrors },
+  )
+}
+
+/**
  * Restore both bootstrap targets to their pre-commit snapshot after a failed commit. A rollback that itself
  * fails is reported explicitly with both errors attached — never silently leaves a partial state behind.
  */
@@ -352,7 +386,7 @@ async function rollbackBootstrap(
   } catch (rollbackError) {
     throw new HelmxError(
       'profile_bootstrap_rollback_failed',
-      `default profile bootstrap failed (${cause instanceof Error ? cause.message : String(cause)}) and the rollback to the pre-commit snapshot failed too: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+      `default profile bootstrap failed (${describeBootstrapFailure(cause)}) and the rollback to the pre-commit snapshot failed too: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
       500,
       { cause: String(cause), rollbackError: String(rollbackError) },
     )

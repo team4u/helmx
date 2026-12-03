@@ -4,7 +4,8 @@
  * change events flow through the host publish port, and the host writability guard gates writes.
  */
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -23,6 +24,7 @@ import {
   type PlatformModelSource,
   type PlatformWriteOptions,
 } from '../src/index.js'
+import { bootstrapCleanupError } from '../src/profile-service.js'
 
 type PlatformChangeEvent = ProfileChangedEvent | TemplatesChangedEvent
 type Platform = ReturnType<typeof createPlatform>
@@ -166,9 +168,9 @@ test('ensureDefault: concurrent bootstrap under the real profile.json lock write
   const [a, b] = await Promise.all([first, second])
   assert.deepEqual(a, b)
   assert.equal(a.id, 'assistant')
-  // Only the writing attempt reaches the in-lock guards (final decision point + second-file window): 2 more
-  // calls in total; the attempt that found the existing profile consulted nothing further and wrote nothing.
-  assert.equal(guardCalls, 4, 'exactly one attempt performs the two in-lock guard checks that bracket the commit')
+  // Only the writing attempt reaches the in-lock guards (decision point, pre-commit window, second-file window):
+  // 3 more calls in total; the attempt that found the existing profile consulted nothing further and wrote nothing.
+  assert.equal(guardCalls, 5, 'exactly one attempt performs the three in-lock guard checks that bracket the commit')
   assert.equal((await readFile(join(dataDir, 'profiles', 'assistant', 'SYSTEM.md'), 'utf8')), SYSTEM_DEFAULT)
   assert.ok((await stat(lockPath)).isFile())
 })
@@ -351,15 +353,42 @@ test('queued-write race on the SYSTEM.md lock (profiles.updateSystem): locking t
   assert.deepEqual(await snapshotFiles(dataDir), before, 'a write queued before the host locked must not land on disk')
 })
 
+test('ensureDefault first-commit window: a host that turns closed while the stages are being written commits nothing and cleans the stages', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-precommit-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window after both
+  // stages are complete (3) -> second-file window (4). Rejecting on #3 pins the window right before the first
+  // rename: at that call both stage files exist and no target has been committed yet (asserted inside the guard,
+  // so a missing pre-commit guard would surface as the second-file window seeing profile.json already renamed).
+  const dir = join(dataDir, 'profiles', 'assistant')
+  let calls = 0
+  const profiles = new ProfileService(dataDir, undefined, {
+    assertWritable: () => {
+      calls += 1
+      if (calls < 3) return
+      const entries = readdirSync(dir)
+      assert.equal(entries.filter((entry) => entry.includes('.stage-')).length, 2, 'both stage files exist at the pre-commit guard')
+      assert.ok(!entries.includes('profile.json'), 'no target has been committed before the pre-commit guard')
+      throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+    },
+  })
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'precondition: nothing exists before the bootstrap')
+  await assert.rejects(() => profiles.ensureDefault(), isRuntimeClosed)
+  assert.equal(calls, 3, 'the rejection must come from the pre-commit guard that follows the staged writes')
+  assert.deepEqual(await snapshotFiles(dataDir), {}, 'no target may be committed and no staged temp may remain')
+  assert.deepEqual(await readdir(join(dataDir, 'profiles', 'assistant')), [], 'the profile directory holds neither targets nor stage files')
+  assert.equal(await profiles.get('assistant'), undefined)
+})
+
 test('ensureDefault second-file window: a host that turns closed between the two commits aborts and rolls back to the pre-call snapshot', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-platform-ensure-default-window-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
-  // Guard sequence for a writing bootstrap: pre-lock (1) -> final decision point (2) -> second-file window (3).
-  const guard = guardRejectingOnCall(3)
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window (3) -> second-file window (4).
+  const guard = guardRejectingOnCall(4)
   const profiles = new ProfileService(dataDir, undefined, guard.options)
   assert.deepEqual(await snapshotFiles(dataDir), {}, 'precondition: nothing exists before the bootstrap')
   await assert.rejects(() => profiles.ensureDefault(), isRuntimeClosed)
-  assert.equal(guard.calls(), 3, 'the rejection must come from the second-file window guard')
+  assert.equal(guard.calls(), 4, 'the rejection must come from the second-file window guard')
   assert.deepEqual(await snapshotFiles(dataDir), {}, 'the committed profile.json must be rolled back and no staged temp may remain')
   assert.equal(await profiles.get('assistant'), undefined)
   // The next attempt (writable again) bootstraps cleanly: the rollback left no residue behind.
@@ -372,12 +401,12 @@ test('ensureDefault second-file window, fatal state: a fatal guard between the t
   const dataDir = await makeTempDir('helmx-platform-ensure-default-window-fatal-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
   const fatal = new HelmxError('storage_failed', 'Fatal storage fault (harness): simulated', 500)
-  // Guard sequence for a writing bootstrap: pre-lock (1) -> final decision point (2) -> second-file window (3).
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window (3) -> second-file window (4).
   let calls = 0
   const profiles = new ProfileService(dataDir, undefined, {
     assertWritable: () => {
       calls += 1
-      if (calls >= 3) throw fatal
+      if (calls >= 4) throw fatal
     },
   })
   const before = await snapshotFiles(dataDir)
@@ -386,7 +415,7 @@ test('ensureDefault second-file window, fatal state: a fatal guard between the t
     (error: unknown) => error,
   )
   assert.equal(await outcome, fatal, 'the fatal error object must propagate unchanged from the second-file window')
-  assert.equal(calls, 3)
+  assert.equal(calls, 4)
   assert.deepEqual(await snapshotFiles(dataDir), before, 'both targets must equal their pre-commit snapshot after the rollback')
   assert.equal(await profiles.get('assistant'), undefined)
 })
@@ -398,11 +427,59 @@ test('ensureDefault rollback restores a pre-existing SYSTEM.md and never leaves 
   const systemPath = join(dataDir, 'profiles', 'assistant', 'SYSTEM.md')
   await mkdir(dirname(systemPath), { recursive: true })
   await writeFile(systemPath, 'prior system prompt that must survive\n')
-  const guard = guardRejectingOnCall(3)
+  const guard = guardRejectingOnCall(4)
   const before = await snapshotFiles(dataDir)
   await assert.rejects(() => new ProfileService(dataDir, undefined, guard.options).ensureDefault(), isRuntimeClosed)
   assert.deepEqual(await snapshotFiles(dataDir), before, 'pre-existing SYSTEM.md restored byte-exact and no profile.json left behind')
   assert.equal(await readFile(systemPath, 'utf8'), 'prior system prompt that must survive\n')
+})
+
+test('ensureDefault stage cleanup failure is reported, never swallowed: a failed commit plus a failed cleanup surfaces both errors', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-cleanup-')
+  const dir = join(dataDir, 'profiles', 'assistant')
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true })
+    await cleanupDir(dataDir)
+  }, { timeout: 60_000 })
+  // At the pre-commit guard (call #3) both stage files exist: replace them with non-empty directories so the
+  // non-recursive cleanup rm fails (ERR_FS_EISDIR, root-independent), then reject the commit.
+  let calls = 0
+  await assert.rejects(
+    () =>
+      new ProfileService(dataDir, undefined, {
+        assertWritable: () => {
+          calls += 1
+          if (calls < 3) return
+          // Synchronous fs surgery on the stage files (both exist at this point), then reject.
+          for (const entry of readdirSync(dir)) {
+            if (!entry.includes('.stage-')) continue
+            rmSync(join(dir, entry), { force: true })
+            mkdirSync(join(dir, entry, 'occupant'), { recursive: true })
+          }
+          throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+        },
+      }).ensureDefault(),
+    (err: unknown) => {
+      if (!(err instanceof HelmxError) || err.code !== 'profile_bootstrap_cleanup_failed') return false
+      const details = err.details as { cause?: string; cleanupErrors?: string[] }
+      return typeof details.cause === 'string' && details.cause.includes('runtime_closed') && details.cleanupErrors?.length === 2
+    },
+  )
+  assert.equal(existsSync(join(dir, 'profile.json')), false, 'a rejected pre-commit window must not commit any target')
+  assert.equal(existsSync(join(dir, 'SYSTEM.md')), false)
+})
+
+test('bootstrapCleanupError reports a cleanup failure after a successful commit on its own (no swallowed cause)', { timeout: 60_000 }, () => {
+  const onlyCleanup = bootstrapCleanupError(undefined, ['EIO: stage-a'])
+  assert.equal(onlyCleanup.code, 'profile_bootstrap_cleanup_failed')
+  assert.match(onlyCleanup.message, /committed but staging cleanup failed: EIO: stage-a/)
+  const onlyDetails = onlyCleanup.details as { cause?: string; cleanupErrors?: string[] }
+  assert.equal(onlyDetails.cause, undefined)
+  const combined = bootstrapCleanupError(new HelmxError('runtime_closed', 'closed', 503), ['EISDIR: stage-a', 'EIO: stage-b'])
+  assert.match(combined.message, /bootstrap failed \(runtime_closed: closed\) and staging cleanup also failed: EISDIR: stage-a; EIO: stage-b/)
+  const details = combined.details as { cause?: string; cleanupErrors?: string[] }
+  assert.equal(details.cause, 'runtime_closed: closed')
+  assert.deepEqual(details.cleanupErrors, ['EISDIR: stage-a', 'EIO: stage-b'])
 })
 
 test('ensureDefault commit failure after the first rename rolls back profile.json so the directory equals its pre-call snapshot', { timeout: 60_000 }, async (t) => {
