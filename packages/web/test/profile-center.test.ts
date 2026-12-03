@@ -434,9 +434,12 @@ test('ProfileDetailDrawer: model binding renders the shared SDK ModelPickerContr
   const trigger = /<button[^>]*id="profile-form-model"[^>]*>[\s\S]*?<\/button>/.exec(html)?.[0] ?? ''
   assert.ok(trigger !== '', 'the shared ModelPickerControl trigger button renders (id=profile-form-model)')
   assert.match(trigger, /claude-3-7-sonnet/)
-  // The private ThinkingLevelControl segmented row is gone (single shared implementation)
-  assert.doesNotMatch(html, /composer-thinking-row/)
-  assert.doesNotMatch(html, /segmented-control-btn/)
+  // The private ThinkingLevelControl segmented row is gone (single shared implementation);
+  // basic fields card has zero segmented-control-btn while MarkdownEditor keeps its mode switch.
+  const basicFieldsHtml = html.split('System prompt (SYSTEM.md)')[0] ?? ''
+  assert.doesNotMatch(basicFieldsHtml, /composer-thinking-row/)
+  assert.doesNotMatch(basicFieldsHtml, /segmented-control-btn/)
+  assert.match(html, /helmx-md-root--field/)
   assert.doesNotMatch(html, EMOJI_REGEX)
 
   // Unbound model form: the trigger falls back to the follow-system-default copy
@@ -453,8 +456,9 @@ test('ProfileDetailDrawer: model binding renders the shared SDK ModelPickerContr
       }),
     ),
   )
+  const unboundBasicHtml = unbound.split('System prompt (SYSTEM.md)')[0] ?? ''
   assert.match(unbound, /Follow system default/)
-  assert.doesNotMatch(unbound, /segmented-control-btn/)
+  assert.doesNotMatch(unboundBasicHtml, /segmented-control-btn/)
 })
 
 test('ProfileDetailDrawer: default node binding renders existing values with an unknown-node fallback', { timeout: 60_000 }, () => {

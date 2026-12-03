@@ -17,8 +17,11 @@ import { createRoot } from 'react-dom/client'
 import { mkdirSync, existsSync, readFileSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { PluginUiContribution } from '@helmx/protocol'
+import type { ConversationLive, PluginUiContribution } from '@helmx/protocol'
+import { MarkdownEditor } from '@helmx/ui'
 import { safeDirName, safeFileName } from '@helmx/plugin-build'
+import { applyTransientLiveFrame } from '../src/lib/live-state.js'
+import { resetPluginClientCache } from '../src/lib/plugin-client.js'
 import { waitForCondition } from './helpers/dom-harness.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals, PLUGIN_CLIENT_CACHE_DIR } from './helpers/plugin-namespace.js'
 import { makeTestStore } from './helpers/store.js'
@@ -283,7 +286,211 @@ test('CodeBlockRenderer 从 store.plugins 读取 clientHashes：命中 O(1) 缓�
 })
 
 // ---------------------------------------------------------------------------
-// 5. 缓存清单验证
+// 5. Embedded chrome + MarkdownEditorHostProvider bridge
+// ---------------------------------------------------------------------------
+
+test('CodeBlockRenderer(chrome="embedded", readOnlyPreview)：省略外框与双头并在 loading/error/ready/unmatched 透传属性', { timeout: 60_000 }, async () => {
+  resetPluginClientCache()
+  const origFetch = globalThis.fetch
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  let root: ReturnType<typeof createRoot> | undefined
+  try {
+    // 1. Unmatched language with chrome="embedded" omits .code-block-wrap / .code-block-header
+    const emptyStore = makeTestStore()
+    await act(async () => {
+      root = createRoot(host)
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: emptyStore },
+          e(CodeBlockRenderer, { language: 'python', code: 'print(1)', chrome: 'embedded', readOnlyPreview: true }),
+        ),
+      )
+    })
+    assert.ok(host.querySelector('.code-block-wrap') === null, 'embedded unmatched fallback must omit .code-block-wrap')
+    assert.ok(host.querySelector('.code-block-header') === null, 'embedded unmatched fallback must omit .code-block-header')
+    assert.match(host.textContent ?? '', /print\(1\)/)
+
+    // 2. Loading & Error states with chrome="embedded" omit outer .code-block-wrap and .code-block-header
+    let resolveFetch!: (res: Response) => void
+    globalThis.fetch = (() =>
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve
+      })) as typeof fetch
+
+    const loadingContribs = [
+      cbContribution('emb:loader', 'emb-block', ['emb-lang'], {
+        client: { module: 'index.tsx', export: 'EmbeddedBlock' },
+      }),
+    ]
+    const loadingStore = makeTestStore({ uiContributions: loadingContribs })
+    await act(async () => {
+      root!.render(
+        e(
+          HostStoreProviders,
+          { value: loadingStore },
+          e(CodeBlockRenderer, { language: 'emb-lang', code: '{"k":1}', chrome: 'embedded', readOnlyPreview: true }),
+        ),
+      )
+    })
+    assert.ok(host.querySelector('.code-block-wrap') === null, 'embedded loading state must omit .code-block-wrap')
+    assert.ok(host.querySelector('.code-block-header') === null, 'embedded loading state must omit .code-block-header')
+    assert.match(host.textContent ?? '', /Loading emb-lang renderer/)
+
+    await act(async () => {
+      resolveFetch(new Response(JSON.stringify({ error: { message: 'missing bundle' } }), { status: 404 }))
+      await Promise.resolve()
+    })
+    await waitForCondition(() => host.querySelector('.callout-error') !== null)
+    assert.ok(host.querySelector('.code-block-wrap') === null, 'embedded error state must omit .code-block-wrap')
+    assert.ok(host.querySelector('.code-block-header') === null, 'embedded error state must omit .code-block-header')
+    assert.match(host.textContent ?? '', /missing bundle/)
+    assert.ok((host.textContent ?? '').includes('{"k":1}'), 'embedded error state retains copyable source')
+
+    // 3. Ready state forwards chrome="embedded" and readOnlyPreview={true} to Component
+    const receivedProps: Array<Record<string, unknown>> = []
+    const ReadyProbe = (props: Record<string, unknown>) => {
+      receivedProps.push(props)
+      return e('div', { className: 'emb-ready-probe' }, `${String(props['chrome'])}:${String(props['readOnlyPreview'])}`)
+    }
+    seedPluginClientModule('emb:ready', 'index.tsx', { ReadyProbe }, 'emb-h1')
+    const readyStore = makeTestStore({
+      uiContributions: [
+        cbContribution('emb:ready', 'ready-block', ['ready-lang'], {
+          client: { module: 'index.tsx', export: 'ReadyProbe' },
+        }),
+      ],
+      plugins: [
+        {
+          id: 'emb:ready',
+          name: 'Ready',
+          enabled: true,
+          status: 'active',
+          hooks: [],
+          actions: [],
+          tools: [],
+          clientHashes: { 'index.tsx': 'emb-h1' },
+        },
+      ],
+    })
+    await act(async () => {
+      root!.render(
+        e(
+          HostStoreProviders,
+          { value: readyStore },
+          e(CodeBlockRenderer, { language: 'ready-lang', code: 'body', conversationId: 9, chrome: 'embedded', readOnlyPreview: true }),
+        ),
+      )
+    })
+    assert.equal(host.querySelector('.emb-ready-probe')?.textContent, 'embedded:true')
+    assert.deepEqual(receivedProps[0], {
+      language: 'ready-lang',
+      code: 'body',
+      conversationId: 9,
+      chrome: 'embedded',
+      readOnlyPreview: true,
+    })
+  } finally {
+    if (root !== undefined) {
+      await act(async () => {
+        root!.unmount()
+      })
+    }
+    host.remove()
+    globalThis.fetch = origFetch
+    resetPluginClientCache()
+  }
+})
+
+test('HostStoreProviders(MarkdownEditorHostBridge) 为 <MarkdownEditor> 注入嵌入式插件预览，并响应贡献停用与隔离流式帧', { timeout: 60_000 }, async () => {
+  resetPluginClientCache()
+  const previewCalls: Array<Record<string, unknown>> = []
+  const DiagramProbe = (props: Record<string, unknown>) => {
+    previewCalls.push(props)
+    return e('div', { className: 'bridge-diagram-preview' }, `PREVIEW:${String(props['code'])}`)
+  }
+  seedPluginClientModule('builtin:bridge-diagram', 'index.tsx', { DiagramProbe }, 'bd-h1')
+
+  const contrib = cbContribution('builtin:bridge-diagram', 'diagram', ['mermaid'], {
+    client: { module: 'index.tsx', export: 'DiagramProbe' },
+  })
+  const store = makeTestStore({
+    uiContributions: [contrib],
+    plugins: [
+      {
+        id: 'builtin:bridge-diagram',
+        name: 'Bridge Diagram',
+        enabled: true,
+        status: 'active',
+        hooks: [],
+        actions: [],
+        tools: [],
+        clientHashes: { 'index.tsx': 'bd-h1' },
+      },
+    ],
+  })
+
+  let editorWrapperRenders = 0
+  const EditorHolder = React.memo(function EditorHolder() {
+    editorWrapperRenders += 1
+    return e(MarkdownEditor, {
+      variant: 'document',
+      value: 'Intro\n\n```mermaid\ngraph TD\n  A --> B\n```',
+      onChange: () => {},
+    })
+  })
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  let root: ReturnType<typeof createRoot> | undefined
+  try {
+    await act(async () => {
+      root = createRoot(host)
+      root.render(e(HostStoreProviders, { value: store }, e(EditorHolder)))
+    })
+    await waitForCondition(() => host.querySelector('.bridge-diagram-preview') !== null)
+
+    const previewEl = host.querySelector('.bridge-diagram-preview')!
+    assert.equal(previewEl.textContent, 'PREVIEW:graph TD\n  A --> B')
+    assert.equal(previewCalls[0]?.['chrome'], 'embedded')
+    assert.equal(previewCalls[0]?.['readOnlyPreview'], true)
+    assert.ok(host.querySelector('.helmx-md-codeblock-header') !== null, 'MarkdownEditor keeps its single unified header')
+    assert.ok(host.querySelector('.code-block-header') === null, 'embedded preview never renders a duplicate .code-block-header')
+
+    // High-frequency streaming token bursts on conversationLives must not re-render MarkdownEditorHostBridge or EditorHolder
+    const rendersBeforeBurst = editorWrapperRenders
+    for (let i = 1; i <= 5; i += 1) {
+      await act(async () => {
+        store.updateLive((prev) =>
+          applyTransientLiveFrame(prev, {
+            live: { conversationId: 1, text: `stream-${i}`, tools: [], updatedAt: 100 + i } as ConversationLive,
+          }),
+        )
+      })
+    }
+    assert.equal(editorWrapperRenders, rendersBeforeBurst, 'streaming live bursts must not cascade through MarkdownEditorHostBridge')
+
+    // Disabling plugin removes uiContributions -> MarkdownEditor refreshes and clears embedded preview slot
+    await act(async () => {
+      store.updateLive((prev) => ({ ...prev, uiContributions: [] }))
+    })
+    await waitForCondition(() => host.querySelector('.bridge-diagram-preview') === null)
+    assert.ok(host.querySelector('.helmx-md-code-preview--hidden') !== null, 'removing contribution hides embedded preview container')
+    assert.ok(host.querySelector('.helmx-md-codeblock-pre--collapsed') === null, 'removing contribution expands code source')
+  } finally {
+    if (root !== undefined) {
+      await act(async () => {
+        root!.unmount()
+      })
+    }
+    host.remove()
+    resetPluginClientCache()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 6. 缓存清单验证
 // ---------------------------------------------------------------------------
 
 test('共享编译缓存写出 deps.json 清单（不删除共享缓存目录）', { timeout: 60_000 }, () => {
