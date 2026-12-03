@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  type MarkdownEditorLoader,
 } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
@@ -37,7 +38,6 @@ import {
   type NoteReadResult,
 } from './models.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
-import type { NoteWysiwygLoader } from './editor-loader.ts'
 import type { PendingDeleteTarget } from './useNotesLibraryModel.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { NOTES_COPY } from './copy.ts'
@@ -69,7 +69,7 @@ export interface NoteReaderPaneProps {
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
   registerEditorCleanup?: (cleanup: (() => void) | null) => void
-  editorLoader?: NoteWysiwygLoader
+  editorLoader?: MarkdownEditorLoader
 }
 
 export function NoteReaderPane({

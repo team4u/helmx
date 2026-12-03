@@ -6,16 +6,9 @@
   flex: 1 1 auto;
   min-width: 0;
 }
-.memory-section-textarea {
-  min-height: 220px;
-  max-height: 520px;
-  padding: 10px 12px;
-  font-size: 12.5px;
+.memory-section-editor .helmx-md-prosemirror {
+  font-size: 13px;
   line-height: 1.6;
-  tab-size: 2;
-  white-space: pre-wrap;
-  word-break: break-word;
-  resize: vertical;
 }
 .memory-dream-meta {
   font-size: 11px;

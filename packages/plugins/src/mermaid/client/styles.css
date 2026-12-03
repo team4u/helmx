@@ -1,5 +1,8 @@
 /* builtin:mermaid plugin-specific diagram & fullscreen preview styles (scoped cleanly, no !important). */
 .mermaid-body { background: transparent; padding: 10px 12px; overflow-x: auto; }
+.mermaid-embedded { position: relative; }
+.mermaid-embedded-actions { position: absolute; top: 4px; right: 4px; z-index: 1; display: inline-flex; align-items: center; }
+.mermaid-embedded .mermaid-body { padding: 4px 30px 4px 4px; }
 .mermaid-body .mermaid-svg-host svg { max-width: 100%; height: auto; overflow: visible; }
 .mermaid-body foreignObject, .mermaid-modal-stage .mermaid-svg-layer foreignObject { overflow: visible; }
 .mermaid-body foreignObject > div, .mermaid-modal-stage .mermaid-svg-layer foreignObject > div {

@@ -474,27 +474,6 @@ importers:
       '@helmx/ui':
         specifier: workspace:*
         version: link:../ui
-      '@milkdown/core':
-        specifier: ^7.23.1
-        version: 7.23.1(supports-color@7.2.0)
-      '@milkdown/plugin-history':
-        specifier: ^7.23.1
-        version: 7.23.1(supports-color@7.2.0)
-      '@milkdown/plugin-listener':
-        specifier: ^7.23.1
-        version: 7.23.1(supports-color@7.2.0)
-      '@milkdown/preset-commonmark':
-        specifier: ^7.23.1
-        version: 7.23.1(supports-color@7.2.0)
-      '@milkdown/preset-gfm':
-        specifier: ^7.23.1
-        version: 7.23.1(supports-color@7.2.0)
-      '@milkdown/prose':
-        specifier: ^7.23.1
-        version: 7.23.1
-      '@milkdown/utils':
-        specifier: ^7.23.1
-        version: 7.23.1(supports-color@7.2.0)
       '@types/react':
         specifier: ^19.0.0
         version: 19.3.0

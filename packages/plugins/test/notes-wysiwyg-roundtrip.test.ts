@@ -1,16 +1,10 @@
 /**
- * Pure Node tests for `builtin:notes` Stage 2 WYSIWYG editor engine:
+ * Pure Node tests for `builtin:notes` editor segments & compiled bundle:
  * - Lossless 3-segment note splitter, joiner, and in-place frontmatter title updater
  *   (`note-segments.ts`) with full parity against `frontmatter.ts`;
- * - Real Headless Milkdown CommonMark + GFM parse -> serialize round-trip fidelity
- *   (`markdown-wysiwyg-runtime.ts`) without any browser/DOM: GitHub Alerts, mermaid fences,
- *   GFM tables, task lists, relative `.md` links, headings, inline marks, code blocks,
- *   blockquotes, lists, and horizontal rules;
- * - Lazy loader deduplication & retry recovery (`editor-loader.ts`);
- * - Build/source-mode `npmDependencies` helper (`editor-npm-deps.ts`) zero-dep prebuilt invariant;
  * - Real `@helmx/plugin-build` esbuild compilation of `NoteWysiwygEditor.tsx` verifying
- *   containment, CSS policy, `scopePluginCss`, async Milkdown chunk splitting, and SSR
- *   `renderToString` safety.
+ *   containment, CSS policy, `scopePluginCss`, shared `@helmx/ui` `<MarkdownEditor />`
+ *   consumption without private `@milkdown/*` chunks, and SSR `renderToString` safety.
  */
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -22,12 +16,8 @@ import {
   CLIENT_SHARED_GLOBALS,
   buildPluginClientBundleDir,
 } from '@helmx/plugin-build'
-import { PLUGIN_CLIENT_CSS_EXPORT, clientNpmRootsOf } from '@helmx/protocol'
+import { PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import {
-  NOTES_EDITOR_NPM_SPECIFIERS,
-  resolveNotesEditorNpmDependencies,
-} from '../src/notes/editor-npm-deps.js'
 import { parseNoteMarkdown } from '../src/notes/frontmatter.js'
 import {
   joinNoteSegments,
@@ -38,29 +28,6 @@ import {
 const TIMEOUT = { timeout: 60_000 } as const
 const here = dirname(fileURLToPath(import.meta.url))
 const notesClientRoot = resolve(here, '../src/notes/client')
-
-interface LoadedRuntimeModule {
-  postProcessSerializedMarkdown: (markdown: string) => string
-  roundTripMarkdownForTest: (markdown: string) => Promise<string>
-}
-
-interface NoteWysiwygRuntime {
-  createWysiwygEditor: (options: unknown) => Promise<unknown>
-}
-
-interface LoadedEditorLoaderModule {
-  createNoteWysiwygLoader: (
-    importer?: () => Promise<NoteWysiwygRuntime>,
-  ) => { load: () => Promise<NoteWysiwygRuntime>; reset: () => void }
-}
-
-const runtimeModPromise = import(
-  pathToFileURL(join(notesClientRoot, 'markdown-wysiwyg-runtime.ts')).href,
-) as Promise<LoadedRuntimeModule>
-
-const loaderModPromise = import(
-  pathToFileURL(join(notesClientRoot, 'editor-loader.ts')).href,
-) as Promise<LoadedEditorLoaderModule>
 
 test('note-segments: lossless split and join across BOM, CRLF/LF, comments, custom fields, multiple ---, unclosed YAML, and raw record', TIMEOUT, () => {
   const fixtures: ReadonlyArray<{ name: string; raw: string; expectedTitle?: string; unclosed?: boolean; hasRaw?: boolean }> = [
@@ -231,160 +198,7 @@ test('note-segments: updateFrontmatterTitle updates top-level title in-place wit
   assert.equal(blockUpdated, '---\ntitle: "Single Line"\ntags: [x]\n---\n\n')
 })
 
-test('milkdown runtime: pure Node round-trip preserves GitHub Alerts, mermaid blocks, GFM tables, task lists, relative .md links, and CommonMark', TIMEOUT, async () => {
-  const { postProcessSerializedMarkdown, roundTripMarkdownForTest } = await runtimeModPromise
-  const markdown = [
-    '# Heading 1',
-    '',
-    '## Heading 2',
-    '',
-    '### Heading 3',
-    '',
-    'Paragraph with **bold**, *italic*, ~~strike~~, `inline code`, [relative](./other.md), [parent](../topics/arch.md#sec), and [中文](./笔记.md).',
-    '',
-    '> [!NOTE]',
-    '> Note alert content.',
-    '',
-    '> [!TIP]',
-    '> Tip alert content.',
-    '',
-    '> [!IMPORTANT]',
-    '> Important alert content.',
-    '',
-    '> [!WARNING]',
-    '> Warning alert with **bold** and `code`.',
-    '',
-    '> [!CAUTION]',
-    '> Caution alert content.',
-    '',
-    '> Regular blockquote line.',
-    '',
-    '```mermaid',
-    'flowchart TD',
-    '  A[Start] --> B[Finish]',
-    '```',
-    '',
-    '```ts',
-    'export const answer: number = 42',
-    '```',
-    '',
-    '```markdown',
-    '> \\[!WARNING]',
-    '```',
-    '',
-    '- Bullet item one',
-    '  - Nested bullet',
-    '- Bullet item two',
-    '',
-    '1. First ordered',
-    '2. Second ordered',
-    '',
-    '- [ ] Unchecked task',
-    '- [x] Checked task',
-    '',
-    '| Column A | Column B | Column C |',
-    '| :--- | :---: | ---: |',
-    '| alpha | beta | 123 |',
-    '',
-    '---',
-  ].join('\n')
-
-  const output = await roundTripMarkdownForTest(markdown)
-
-  // GitHub Alerts MUST NEVER be mangled into `> \[!...]`.
-  for (const kind of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
-    assert.ok(output.includes(`> [!${kind}]`), `expected > [!${kind}] in output`)
-    assert.equal(
-      output.includes(`> \\[!${kind}]`) && !output.includes('```markdown\n> \\[!WARNING]\n```'),
-      false,
-      `unexpected escaped > \\[!${kind}] outside code fence`,
-    )
-  }
-  assert.equal(output.includes('> \\[!NOTE]'), false)
-  assert.equal(output.includes('> \\[!TIP]'), false)
-  assert.equal(output.includes('> \\[!IMPORTANT]'), false)
-  assert.equal(output.includes('> \\[!CAUTION]'), false)
-
-  // Fenced code blocks (mermaid, ts, and escaped alert sample inside markdown fence) stay verbatim.
-  assert.ok(output.includes('```mermaid\nflowchart TD\n  A[Start] --> B[Finish]\n```'))
-  assert.ok(output.includes('```ts\nexport const answer: number = 42\n```'))
-  assert.ok(output.includes('```markdown\n> \\[!WARNING]\n```'))
-
-  // Headings, inline marks, relative .md links, blockquote, lists, tasks, GFM table, and HR.
-  assert.ok(output.includes('# Heading 1'))
-  assert.ok(output.includes('## Heading 2'))
-  assert.ok(output.includes('### Heading 3'))
-  assert.ok(output.includes('**bold**'))
-  assert.ok(output.includes('*italic*'))
-  assert.ok(output.includes('~~strike~~'))
-  assert.ok(output.includes('`inline code`'))
-  assert.ok(output.includes('[relative](./other.md)'))
-  assert.ok(output.includes('[parent](../topics/arch.md#sec)'))
-  assert.ok(output.includes('[中文](./笔记.md)'))
-  assert.ok(output.includes('> Regular blockquote line.'))
-  assert.ok(output.includes('- Bullet item one'))
-  assert.ok(output.includes('1. First ordered'))
-  assert.ok(output.includes('- [ ] Unchecked task'))
-  assert.ok(output.includes('- [x] Checked task'))
-  assert.ok(output.includes('| Column A | Column B | Column C |'))
-  assert.ok(output.includes('---'))
-
-  // Second pass must be completely idempotent.
-  const secondPass = await roundTripMarkdownForTest(output)
-  assert.equal(secondPass, output)
-
-  // Empty document stays empty.
-  assert.equal(await roundTripMarkdownForTest(''), '')
-
-  // Nested alert post-processing check.
-  assert.equal(postProcessSerializedMarkdown('> > \\[!WARNING\\]\n> > inner'), '> > [!WARNING]\n> > inner')
-})
-
-test('editor-loader: deduplicates concurrent loads and recovers cleanly after a transient failure', TIMEOUT, async () => {
-  const { createNoteWysiwygLoader } = await loaderModPromise
-  let calls = 0
-  let shouldFail = true
-  const fakeRuntime: NoteWysiwygRuntime = {
-    createWysiwygEditor: async () => {
-      throw new Error('not invoked in loader unit test')
-    },
-  }
-
-  const loader = createNoteWysiwygLoader(async () => {
-    calls += 1
-    if (shouldFail) {
-      throw new Error('simulated chunk network failure')
-    }
-    return fakeRuntime
-  })
-
-  await assert.rejects(() => loader.load(), /simulated chunk network failure/)
-  assert.equal(calls, 1)
-
-  shouldFail = false
-  const [a, b] = await Promise.all([loader.load(), loader.load()])
-  assert.ok(a === fakeRuntime)
-  assert.ok(b === fakeRuntime)
-  assert.equal(calls, 2)
-
-  loader.reset()
-  const c = await loader.load()
-  assert.ok(c === fakeRuntime)
-  assert.equal(calls, 3)
-})
-
-test('editor-npm-deps: returns empty object in prebuilt mode and full Milkdown root map in source mode', TIMEOUT, () => {
-  assert.deepEqual(resolveNotesEditorNpmDependencies('/fake/prebuilt/dist-client'), {})
-
-  const sourceDeps = resolveNotesEditorNpmDependencies(undefined)
-  assert.ok(sourceDeps.npmDependencies !== undefined)
-  for (const spec of NOTES_EDITOR_NPM_SPECIFIERS) {
-    assert.equal(typeof sourceDeps.npmDependencies[spec], 'string', `missing specifier ${spec}`)
-    assert.ok(sourceDeps.npmDependencies[spec]!.length > 0)
-  }
-})
-
-test('plugin-build & SSR: NoteWysiwygEditor.tsx compiles through containment/CSS policy with async Milkdown chunk and renders cleanly via renderToString', TIMEOUT, async () => {
+test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui MarkdownEditor with zero private chunks and renders cleanly via renderToString', TIMEOUT, async () => {
   const tempRoot = await makeTempDir('helmx-notes-editor-build-')
   const outDir = join(tempRoot, 'dist-client')
 
@@ -396,26 +210,28 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx compiles through containment/CSS
   }
 
   try {
-    const sourceDeps = resolveNotesEditorNpmDependencies(undefined)
     const built = await buildPluginClientBundleDir({
       pluginId: 'builtin:notes',
       clientRoot: notesClientRoot,
       outDir,
       modules: ['NoteWysiwygEditor.tsx'],
-      npmRoots: clientNpmRootsOf(sourceDeps.npmDependencies),
     })
 
     const entry = built.manifest.modules['NoteWysiwygEditor.tsx']
     assert.ok(entry !== undefined, 'manifest must contain NoteWysiwygEditor.tsx')
     assert.ok(entry.exports.includes('NoteWysiwygEditor'), 'bundle must export NoteWysiwygEditor')
     assert.ok(entry.exports.includes(PLUGIN_CLIENT_CSS_EXPORT), 'bundle must export scoped CSS')
-    assert.ok(
-      Array.isArray(entry.chunks) && entry.chunks.length > 0,
-      'dynamic import of Milkdown runtime must produce at least one async chunk',
+    assert.equal(
+      entry.chunks?.length ?? 0,
+      0,
+      'NoteWysiwygEditor must use shared @helmx/ui MarkdownEditor with zero private Milkdown chunks',
     )
 
     const entryPath = join(outDir, entry.entryFile)
     const entrySource = await readFile(entryPath, 'utf8')
+    assert.ok(entrySource.includes('__helmx_shared_ui'), 'bundle must resolve MarkdownEditor from @helmx/ui global')
+    assert.ok(entrySource.includes('MarkdownEditor'), 'bundle must reference MarkdownEditor')
+    assert.equal(entrySource.includes('@milkdown/'), false, 'bundle must not contain @milkdown imports')
     assert.ok(entrySource.includes('@layer plugin-ui'), 'compiled CSS must be wrapped in @layer plugin-ui')
     assert.ok(
       entrySource.includes('[data-plugin-id=\\"builtin:notes\\"]'),

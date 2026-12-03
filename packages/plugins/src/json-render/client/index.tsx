@@ -24,6 +24,7 @@ import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-n
 import { resolveSpecAction } from './spec-action.ts'
 import {
   JSON_RENDER_INVALID_SPEC_TITLE,
+  JSON_RENDER_PREVIEW_READONLY_NOTIFY,
   JSON_RENDER_UNKNOWN_REASON,
   JSON_RENDER_VIEW_LABEL,
   jsonRenderActionFailedNotify,
@@ -54,7 +55,13 @@ function StandardCodeBlock({ language, code }: { language: string; code: string 
   )
 }
 
-export function JsonRenderCodeBlock({ language, code, conversationId }: MarkdownCodeBlockProps): ReactNode {
+export function JsonRenderCodeBlock({
+  language,
+  code,
+  conversationId,
+  chrome = 'standalone',
+  readOnlyPreview = false,
+}: MarkdownCodeBlockProps): ReactNode {
   const t = usePluginTranslator()
   const parsed = useMemo<{ ok: true; spec: Record<string, unknown> } | { ok: false }>(() => {
     try {
@@ -71,17 +78,39 @@ export function JsonRenderCodeBlock({ language, code, conversationId }: Markdown
   if (!parsed.ok) {
     // Streamed, still-incomplete JSON falls back to source display (no fake
     // success); the final valid content renders once the stream settles.
+    if (chrome === 'embedded') {
+      return (
+        <pre className="code-block-pre code-block-pre-flush selectable jr-embedded-fallback-pre">
+          <code>{code}</code>
+        </pre>
+      )
+    }
     return <StandardCodeBlock language={language} code={code} />
   }
 
   return (
     <ViewBoundary label={t(JSON_RENDER_VIEW_LABEL)}>
-      <JsonCardView spec={parsed.spec} conversationId={conversationId} />
+      <JsonCardView
+        spec={parsed.spec}
+        conversationId={conversationId}
+        chrome={chrome}
+        readOnlyPreview={readOnlyPreview}
+      />
     </ViewBoundary>
   )
 }
 
-function JsonCardView({ spec, conversationId }: { spec: Record<string, unknown>; conversationId?: number }): ReactNode {
+function JsonCardView({
+  spec,
+  conversationId,
+  chrome,
+  readOnlyPreview,
+}: {
+  spec: Record<string, unknown>
+  conversationId?: number
+  chrome: 'standalone' | 'embedded'
+  readOnlyPreview: boolean
+}): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -111,6 +140,10 @@ function JsonCardView({ spec, conversationId }: { spec: Record<string, unknown>;
 
   const runAction = useCallback(
     (rawAction: unknown, scope: EvalScope, pendingKey: string) => {
+      if (readOnlyPreview) {
+        ctx.notify(t(JSON_RENDER_PREVIEW_READONLY_NOTIFY), 'info')
+        return
+      }
       if (inflightRef.current.has(pendingKey)) return
       inflightRef.current.add(pendingKey)
       clearSucceedTimer(pendingKey)
@@ -217,7 +250,7 @@ function JsonCardView({ spec, conversationId }: { spec: Record<string, unknown>;
       }
       void run()
     },
-    [ctx, conversationId, locale, clearSucceedTimer],
+    [ctx, conversationId, locale, clearSucceedTimer, readOnlyPreview, t],
   )
 
   const normalized = useMemo(() => normalizeSpec(spec, locale), [spec, locale])
@@ -248,7 +281,7 @@ function JsonCardView({ spec, conversationId }: { spec: Record<string, unknown>;
   }
 
   return (
-    <div className="jr-card-wrap">
+    <div className={chrome === 'embedded' ? 'jr-card-wrap jr-card-wrap--embedded' : 'jr-card-wrap'}>
       <SpecNodeList nodes={[normalized.root]} ctx={renderCtx} />
     </div>
   )

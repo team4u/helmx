@@ -35,6 +35,7 @@ import {
   pruneTabs,
   resolveLocalizedText,
   updateTabMeta,
+  type MarkdownEditorLoader,
   type TabStripItem,
   type TabStripState,
 } from '@helmx/ui'
@@ -80,7 +81,6 @@ import {
   uploadVaultAssetFile,
   type UploadedVaultAsset,
 } from './asset-cache.ts'
-import type { NoteWysiwygLoader } from './editor-loader.ts'
 import {
   NOTES_COPY,
   notesActionFailed,
@@ -92,7 +92,7 @@ import {
 
 export type NotesLibraryScreenProps = Partial<ScreenProps> & {
   inlineDrawer?: boolean
-  editorLoader?: NoteWysiwygLoader
+  editorLoader?: MarkdownEditorLoader
 }
 
 export interface PendingDeleteTarget {

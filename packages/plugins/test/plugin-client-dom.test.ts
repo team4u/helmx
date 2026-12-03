@@ -692,3 +692,76 @@ test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失�
     g.__helmx_import_chunk = prevImportChunk
   }
 })
+
+test('MermaidCodeBlock chrome="embedded" 省略外层代码块壳并渲染紧凑放大触发器', { timeout: 60_000 }, async () => {
+  const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
+  const g = globalThis as Record<string, unknown>
+  const prevImportChunk = g.__helmx_import_chunk
+  let callDeferred = deferred<void>()
+
+  g.__helmx_import_chunk = async () => {
+    queueMicrotask(() => callDeferred.resolve())
+    return {
+      default: {
+        initialize() {},
+        async render() {
+          return { svg: '<svg data-ok="embedded"></svg>' }
+        },
+      },
+    }
+  }
+
+  const embeddedHarness = createComponentHarness({
+    language: 'mermaid',
+    code: 'graph TD;\nE1-->E2;',
+    chrome: 'embedded' as const,
+  })
+  try {
+    const modUrl = `data:text/javascript;base64,${Buffer.from(result.code, 'utf8').toString('base64')}#${Math.random()}`
+    const mod = (await import(modUrl)) as {
+      MermaidCodeBlock: (props: { language: string; code: string; chrome?: 'standalone' | 'embedded' }) => unknown
+    }
+    embeddedHarness.render(mod.MermaidCodeBlock)
+    await callDeferred.promise
+    await waitFor(() => embeddedHarness.getStateUpdates() >= 1)
+
+    const tree = embeddedHarness.render(mod.MermaidCodeBlock)
+    assert.equal(
+      collectNodes(tree, (n) => n.type === 'div' && String(n.props.className ?? '').includes('code-block-wrap')).length,
+      0,
+      'chrome="embedded" 不得渲染外层 .code-block-wrap',
+    )
+    assert.equal(
+      collectNodes(tree, (n) => n.type === 'div' && String(n.props.className ?? '').includes('code-block-header')).length,
+      0,
+      'chrome="embedded" 不得渲染外层 .code-block-header',
+    )
+    assert.equal(
+      collectNodes(tree, (n) => n.type === 'div' && String(n.props.className ?? '').split(/\s+/).includes('mermaid-embedded')).length,
+      1,
+      'chrome="embedded" 应渲染 .mermaid-embedded 容器',
+    )
+    assert.equal(
+      collectNodes(tree, (n) => n.type === 'div' && String(n.props.className ?? '').split(/\s+/).includes('mermaid-body')).length,
+      1,
+      'chrome="embedded" 应渲染 .mermaid-body',
+    )
+    const svgHost = collectNodes(
+      tree,
+      (n) => n.type === 'div' && String(n.props.className ?? '').split(/\s+/).includes('mermaid-svg-host'),
+    )[0]
+    assert.ok(svgHost, 'chrome="embedded" 应渲染 SVG 宿主节点')
+    assert.equal(
+      (svgHost.props.dangerouslySetInnerHTML as { __html?: string })?.__html,
+      '<svg data-ok="embedded"></svg>',
+    )
+    const zoomBtns = collectNodes(
+      tree,
+      (n) => n.type === embeddedHarness.ui.IconButton && n.props.icon === 'maximize',
+    )
+    assert.equal(zoomBtns.length, 1, 'chrome="embedded" 应提供紧凑放大 IconButton')
+  } finally {
+    embeddedHarness.restore()
+    g.__helmx_import_chunk = prevImportChunk
+  }
+})

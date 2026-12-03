@@ -98,10 +98,40 @@ describe("memory-client-interactions", () => {
     }
   }
 
-  function editor(host: HTMLElement): HTMLTextAreaElement {
-    const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Long-term memory"]')
-    assert.ok(textarea, host.textContent ?? '应有记忆编辑器')
+  async function waitForWysiwyg(host: HTMLElement, label = 'Long-term memory'): Promise<HTMLElement> {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const pm = host.querySelector<HTMLElement>(`.helmx-md-prosemirror[aria-label="${label}"]`)
+      if (pm !== null) return pm
+      await new Promise<void>((resolve) => setTimeout(resolve, 15))
+    }
+    assert.fail(host.textContent ?? `Timed out waiting for WYSIWYG editor (${label})`)
+  }
+  async function ensureSourceTextarea(host: HTMLElement, label = 'Long-term memory'): Promise<HTMLTextAreaElement> {
+    const existing = host.querySelector<HTMLTextAreaElement>(`textarea.helmx-md-source-textarea[aria-label="${label}"]`)
+    if (existing !== null) return existing
+    const roots = [...host.querySelectorAll<HTMLElement>('.helmx-md-root')]
+    const targetRoot =
+      roots.find((node) => node.querySelector(`[aria-label="${label}"]`) !== null) ??
+      (roots.length === 1 ? roots[0] : undefined)
+    assert.ok(targetRoot !== undefined, host.textContent ?? `应有记忆编辑器 (${label})`)
+    const modeWrap = targetRoot.querySelector('.helmx-md-toolbar-mode')
+    assert.ok(modeWrap !== null, '应渲染 .helmx-md-toolbar-mode')
+    const sourceBtn = [...modeWrap.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      (b.textContent ?? '').includes('Source'),
+    )
+    assert.ok(sourceBtn !== undefined, '模式切换栏应包含 Source 按钮')
+    await act(async () => {
+      sourceBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      sourceBtn.click()
+    })
+    const textarea = host.querySelector<HTMLTextAreaElement>(`textarea.helmx-md-source-textarea[aria-label="${label}"]`)
+    assert.ok(textarea !== null, `切换至 Source 后应存在 textarea[aria-label="${label}"]`)
     return textarea
+  }
+  async function editorValue(host: HTMLElement, label = 'Long-term memory'): Promise<string> {
+    const textarea = await ensureSourceTextarea(host, label)
+    return textarea.value
   }
   function saveButton(host: HTMLElement): HTMLButtonElement {
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')]
@@ -115,9 +145,9 @@ describe("memory-client-interactions", () => {
     assert.ok(button, host.textContent ?? '应有「立即整理」按钮')
     return button
   }
-  async function typeText(host: HTMLElement, value: string): Promise<void> {
+  async function typeText(host: HTMLElement, value: string, label = 'Long-term memory'): Promise<void> {
+    const textarea = await ensureSourceTextarea(host, label)
     await act(async () => {
-      const textarea = editor(host)
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, value)
       textarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
@@ -147,7 +177,7 @@ describe("memory-client-interactions", () => {
       await ui.render('b')
       await typeText(ui.host, 'B 修改')
       await act(async () => { setA.resolve({ updated: true }) })
-      assert.equal(editor(ui.host).value, 'B 修改')
+      assert.equal(await editorValue(ui.host), 'B 修改')
       assert.ok(ui.host.querySelector('[role="alert"]') === null)
       assert.equal(calls.filter((call) => call.action === 'get' && call.profileId === 'a').length, 1)
       assert.deepEqual(ui.notifications, [], 'stale A save must not emit saved toast after switching to B')
@@ -179,8 +209,9 @@ describe("memory-client-interactions", () => {
       await act(async () => { refreshA.resolve(memory('a', 'A 保存结果')) })
       assert.match(ui.host.textContent!, /Loading memory/, 'A finally 不得清掉 B busy')
       assert.ok(ui.host.querySelector('textarea') === null)
+      assert.ok(ui.host.querySelector('.helmx-md-root') === null)
       await act(async () => { loadB.resolve(memory('b', 'B 结果')) })
-      assert.equal(editor(ui.host).value, 'B 结果')
+      assert.equal(await editorValue(ui.host), 'B 结果')
       assert.equal(ui.host.querySelectorAll('.helmx-card.helmx-card-subtle').length, 2, 'Memory 与 Dream 分区均复用 Card(variant="subtle")')
     } finally { ui.unmount() }
   })
@@ -205,7 +236,7 @@ describe("memory-client-interactions", () => {
       assert.match(ui.host.textContent!, /Loading memory/)
       assert.equal(calls.filter((call) => call.action === 'get' && call.profileId === 'a').length, 1)
       await act(async () => { loadB.resolve(memory('b', 'B 原文')) })
-      assert.equal(editor(ui.host).value, 'B 原文')
+      assert.equal(await editorValue(ui.host), 'B 原文')
       assert.equal(ui.host.querySelector('[role="switch"]')?.getAttribute('aria-checked'), 'true')
     } finally { ui.unmount() }
   })
@@ -241,7 +272,7 @@ describe("memory-client-interactions", () => {
       await act(async () => { ui.host.querySelector<HTMLButtonElement>('[role="switch"]')!.click() })
       await ui.render('b')
       await act(async () => { configureA.reject(new Error('A toggle 晚失败')) })
-      assert.equal(editor(ui.host).value, 'b 原文')
+      assert.equal(await editorValue(ui.host), 'b 原文')
       assert.ok(ui.host.querySelector('[role="alert"]') === null)
       assert.equal(ui.host.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled, false)
     } finally { ui.unmount() }
@@ -277,7 +308,7 @@ describe("memory-client-interactions", () => {
       await typeText(ui.host, '提交文本 + 后续输入')
       await act(async () => { fresh.resolve(memory('a', '提交文本')) })
       assert.equal((submitted[0] as { text: string }).text, '提交文本')
-      assert.equal(editor(ui.host).value, '提交文本 + 后续输入')
+      assert.equal(await editorValue(ui.host), '提交文本 + 后续输入')
       assert.equal(saveButton(ui.host).disabled, false, '续打仍为 dirty，可再次保存')
     } finally { ui.unmount() }
   })
@@ -297,7 +328,7 @@ describe("memory-client-interactions", () => {
         nextCalls.push(name)
         return name === 'get' ? memory('a', '未保存草稿') : {}
       }))
-      assert.equal(editor(ui.host).value, '未保存草稿')
+      assert.equal(await editorValue(ui.host), '未保存草稿')
       assert.deepEqual(firstCalls, ['get', 'dream_status'], 'context 重建不得触发 effect 重载')
       assert.deepEqual(nextCalls, [])
       await save(ui.host)
@@ -352,7 +383,7 @@ describe("memory-client-interactions", () => {
     const ui = await mount(action)
     try {
       await act(async () => { dreamRunButton(ui.host).click() })
-      assert.equal(editor(ui.host).value, '原文\n- 整理新增行', '干净编辑区应刷新为整理后正文')
+      assert.equal(await editorValue(ui.host), '原文\n- 整理新增行', '干净编辑区应刷新为整理后正文')
       assert.ok(ui.host.querySelector('.memory-dream-notice') === null, 'dream result must not render inline notice')
       assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'info' }])
       assert.ok(statusCalls >= 2, '整理后应刷新 dream 状态')
@@ -375,7 +406,7 @@ describe("memory-client-interactions", () => {
       await typeText(ui.host, '我的未保存修改')
       assert.match(ui.host.textContent!, /Unsaved changes/)
       await act(async () => { dreamRunButton(ui.host).click() })
-      assert.equal(editor(ui.host).value, '我的未保存修改', '未保存草稿必须保留，绝不静默覆盖')
+      assert.equal(await editorValue(ui.host), '我的未保存修改', '未保存草稿必须保留，绝不静默覆盖')
       assert.ok(ui.host.querySelector('.memory-dream-notice') === null)
       assert.equal(ui.notifications.length, 1)
       assert.equal(ui.notifications[0]?.tone, 'warning')
@@ -408,7 +439,7 @@ describe("memory-client-interactions", () => {
       await act(async () => { dreamRunButton(ui.host).click() })
       assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'info' }])
       assert.match(ui.host.textContent!, /daily 03:00/, '整理后状态行恢复')
-      assert.equal(editor(ui.host).value, '原文\n- 整理新增行')
+      assert.equal(await editorValue(ui.host), '原文\n- 整理新增行')
     } finally { ui.unmount() }
   })
 
@@ -424,13 +455,13 @@ describe("memory-client-interactions", () => {
     const ui = await mount(action)
     try {
       await ui.render('b')
-      assert.equal(editor(ui.host).value, 'B 原文')
+      assert.equal(await editorValue(ui.host), 'B 原文')
       assert.match(ui.host.textContent!, /paused/, 'B 的暂停调度展示')
       await act(async () => {
         lateGet.resolve(memory('a', '迟到的 A 正文'))
         lateStatus.resolve(dreamStatus('a'))
       })
-      assert.equal(editor(ui.host).value, 'B 原文', '迟到的 A 正文不得改写 B 编辑区')
+      assert.equal(await editorValue(ui.host), 'B 原文', '迟到的 A 正文不得改写 B 编辑区')
       assert.match(ui.host.textContent!, /paused/, '迟到的 A 状态不得回滚 B 的调度行')
       assert.doesNotMatch(ui.host.textContent!, /daily 03:00/, 'A 的调度不得出现在 B 视图')
     } finally { ui.unmount() }
@@ -474,7 +505,7 @@ describe("memory-client-interactions", () => {
     }
     const ui = await mount(action)
     try {
-      assert.equal(editor(ui.host).value, '原文', '记忆编辑区不受畸形状态影响')
+      assert.equal(await editorValue(ui.host), '原文', '记忆编辑区不受畸形状态影响')
       assert.match(ui.host.textContent!, /Dream status response is malformed/, '畸形载荷如实报错')
       assert.match(ui.host.textContent!, /Dream status unavailable; manual organizing still works/)
       assert.equal(dreamRunButton(ui.host).disabled, false, '畸形状态下手动整理按钮仍可用')
@@ -496,13 +527,13 @@ describe("memory-client-interactions", () => {
       await act(async () => { dreamRunButton(ui.host).click() })
       assert.match(ui.host.textContent!, /Organizing…/)
       await typeText(ui.host, '运行期间的新草稿')
-      assert.equal(editor(ui.host).value, '运行期间的新草稿', 'textarea 在整理期间仍可编辑')
+      assert.equal(await editorValue(ui.host), '运行期间的新草稿', '编辑器在整理期间仍可编辑')
       assert.equal(saveButton(ui.host).disabled, true, '整理在途（含写回与刷新窗口）Save 必须锁定')
       const switchNode = ui.host.querySelector<HTMLButtonElement>('[role="switch"]')
       assert.ok(switchNode !== null)
       assert.equal(switchNode.disabled, true, '整理在途 Switch 必须锁定')
       await act(async () => { dreamGate.resolve({ profileId: 'a', ran: true, applied: true, candidateCount: 2, consumed: 2 }) })
-      assert.equal(editor(ui.host).value, '运行期间的新草稿', '脏草稿跨整理保留')
+      assert.equal(await editorValue(ui.host), '运行期间的新草稿', '脏草稿跨整理保留')
       assert.equal(saveButton(ui.host).disabled, false, '整理结束后 Save 解锁（脏草稿可显式保存）')
       assert.equal(switchNode.disabled, false, '整理结束后 Switch 解锁')
     } finally { ui.unmount() }
@@ -543,7 +574,7 @@ describe("memory-client-interactions", () => {
     const ui = await mount(action)
     try {
       await act(async () => { dreamRunButton(ui.host).click() })
-      assert.equal(editor(ui.host).value, '原文', '刷新失败时编辑区不伪造新正文')
+      assert.equal(await editorValue(ui.host), '原文', '刷新失败时编辑区不伪造新正文')
       assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'info' }], '整理本身的成果如实报告')
       const alert = ui.host.querySelector('[role="alert"].memory-dream-refresh-error')
       assert.ok(alert !== null, '刷新失败必须有显式告警')
@@ -551,7 +582,7 @@ describe("memory-client-interactions", () => {
       const retry = [...ui.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Retry')
       assert.ok(retry !== undefined, '刷新失败提供重试入口')
       await act(async () => { retry.click() })
-      assert.equal(editor(ui.host).value, '原文\n- 整理新增行', '重试成功后编辑区追上整理后正文')
+      assert.equal(await editorValue(ui.host), '原文\n- 整理新增行', '重试成功后编辑区追上整理后正文')
       assert.ok(ui.host.querySelector('[role="alert"].memory-dream-refresh-error') === null, '成功后告警消除')
       assert.match(ui.host.textContent!, /\/ 4000 chars/, '编辑区字数上限展示与 4000 硬上限一致')
     } finally { ui.unmount() }
@@ -634,9 +665,11 @@ describe("memory-client-interactions", () => {
 
     const ui = await mount(action)
     try {
-      // 1. 在 MEMORY.md 形成未保存草稿
+      // 1. 验证 WYSIWYG 挂载，并在 MEMORY.md 形成未保存草稿
+      const corePm = await waitForWysiwyg(ui.host, 'Long-term memory')
+      assert.match(corePm.textContent ?? '', /Base/)
       await typeText(ui.host, '# Core\n- Unsaved core draft')
-      assert.equal(editor(ui.host).value, '# Core\n- Unsaved core draft')
+      assert.equal(await editorValue(ui.host), '# Core\n- Unsaved core draft')
 
       // 2. 通过 Radix Select 切换到 memory/ports.md
       const targetBtn = ui.host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Memory target"]')
@@ -646,8 +679,9 @@ describe("memory-client-interactions", () => {
       assert.ok(portsOpt !== undefined, '下拉列表中应有 memory/ports.md')
       await act(async () => { portsOpt.click() })
 
-      const topicTextarea = ui.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Topic memory"]')
-      assert.ok(topicTextarea !== null, '切换后应展示主题编辑器')
+      const topicPm = await waitForWysiwyg(ui.host, 'Topic memory')
+      assert.match(topicPm.textContent ?? '', /Hub 3202/, '切换后应以 WYSIWYG 展示主题正文')
+      const topicTextarea = await ensureSourceTextarea(ui.host, 'Topic memory')
       assert.equal(topicTextarea.value, '# Ports\n- Hub 3202')
       assert.match(ui.host.textContent!, /\/ 8000 chars/, '主题编辑器展示 8000 字数上限')
 
@@ -659,7 +693,7 @@ describe("memory-client-interactions", () => {
       const coreOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('MEMORY.md'))
       assert.ok(coreOpt !== undefined)
       await act(async () => { coreOpt.click() })
-      assert.equal(editor(ui.host).value, '# Core\n- Unsaved core draft', '切回主记忆时保留未保存的主记忆草稿')
+      assert.equal(await editorValue(ui.host), '# Core\n- Unsaved core draft', '切回主记忆时保留未保存的主记忆草稿')
 
       // 3. 新建主题
       const newBtn = [...ui.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('New topic'))
@@ -667,8 +701,8 @@ describe("memory-client-interactions", () => {
       await act(async () => { newBtn.click() })
       const slugInput = ui.host.querySelector<HTMLInputElement>('input[aria-label="Topic slug"]')
       const descInput = ui.host.querySelector<HTMLInputElement>('input[aria-label="Summary (shown in topic index)"]')
-      const newBody = ui.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Topic memory"]')
-      assert.ok(slugInput !== null && descInput !== null && newBody !== null)
+      const newBody = await ensureSourceTextarea(ui.host, 'Topic memory')
+      assert.ok(slugInput !== null && descInput !== null)
       await setInputValue(slugInput, 'ci-rules')
       await setInputValue(descInput, 'CI commands')
       await setInputValue(newBody, '# CI\n- Run pnpm verify')
@@ -676,7 +710,7 @@ describe("memory-client-interactions", () => {
       assert.ok(createBtn !== undefined)
       await act(async () => { createBtn.click() })
       assert.ok(topicsStore.has('ci-rules'), '新建主题已落盘')
-      assert.equal(ui.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Topic memory"]')?.value, '# CI\n- Run pnpm verify')
+      assert.equal(await editorValue(ui.host, 'Topic memory'), '# CI\n- Run pnpm verify')
 
       // 4. 删除主题 via ConfirmDialog
       const deleteBtn = [...ui.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Delete topic'))
@@ -688,7 +722,7 @@ describe("memory-client-interactions", () => {
       assert.ok(confirmDeleteBtn !== undefined)
       await act(async () => { confirmDeleteBtn.click() })
       assert.equal(topicsStore.has('ci-rules'), false, '确认后删除主题')
-      assert.equal(editor(ui.host).value, '# Core\n- Unsaved core draft', '删除当前主题后切回主记忆且仍保留主记忆脏草稿')
+      assert.equal(await editorValue(ui.host), '# Core\n- Unsaved core draft', '删除当前主题后切回主记忆且仍保留主记忆脏草稿')
     } finally { ui.unmount() }
   })
 })
