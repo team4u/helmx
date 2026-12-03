@@ -16,12 +16,21 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
   HELMX_SEARCH_CAPABILITY_ID,
   type OmniboxSearchResponse,
+  type OmniboxSuggestResponse,
   type PluginConfigCatalogEntry,
   type PluginSearchProvider,
+  type PluginSearchQuery,
+  type PluginSearchSuggestQuery,
 } from '@helmx/protocol'
 import { errorToResponse } from '../src/http/http-utils.js'
 import { handleApi } from '../src/http/routes.js'
-import { KernelRuntime, runOmniboxSearch } from '../src/runtime/index.js'
+import {
+  KernelRuntime,
+  OMNIBOX_PRIMARY_PROVIDER_LIMIT,
+  matchProviderSurfaceAffinity,
+  runOmniboxSearch,
+  runOmniboxSuggest,
+} from '../src/runtime/index.js'
 import { makeFauxModels, waitFor } from './helpers.js'
 import { registerClosableTempDir } from '@helmx/test-kit/node'
 
@@ -499,4 +508,457 @@ test('HTTP routes return honest 501 not_supported when listConfigCatalog or cons
   const omniboxRes = await handleApi(new Request('http://hub/api/omnibox/search?q=hello'), minimalStub as never)
   assert.equal(omniboxRes.status, 501)
   assert.equal(((await omniboxRes.json()) as { error: { code: string } }).error.code, 'not_supported')
+
+  const suggestRes = await handleApi(new Request('http://hub/api/omnibox/suggest?surface=models'), minimalStub as never)
+  assert.equal(suggestRes.status, 501)
+  assert.equal(((await suggestRes.json()) as { error: { code: string } }).error.code, 'not_supported')
+})
+
+test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, boosted caps, contextOnly, and current-conversation FTS boost', { timeout: 60_000 }, async () => {
+  // 1. Generic zero-hardcoded affinity rules
+  const pPrimary = {
+    pluginId: 'ext:notes',
+    impl: { meta: { surfaces: ['conversation'] as const }, search: () => [] },
+  }
+  const pDomain = {
+    pluginId: 'ext:memory',
+    impl: { meta: { surfaces: ['screen', 'conversation', 'models'] as const }, search: () => [] },
+  }
+  const pNeutral = {
+    pluginId: 'ext:other',
+    impl: { search: () => [] },
+  }
+
+  assert.equal(matchProviderSurfaceAffinity(pPrimary, { kind: 'screen', pluginId: 'ext:notes' }), 'primary')
+  assert.equal(matchProviderSurfaceAffinity(pPrimary, { kind: 'plugins', pluginId: 'ext:notes' }), 'primary')
+  assert.equal(matchProviderSurfaceAffinity(pPrimary, { kind: 'conversation' }), 'domain')
+  assert.equal(matchProviderSurfaceAffinity(pDomain, { kind: 'screen', pluginId: 'ext:notes' }), 'domain')
+  assert.equal(matchProviderSurfaceAffinity(pDomain, { kind: 'models' }), 'domain')
+  assert.equal(matchProviderSurfaceAffinity(pNeutral, { kind: 'screen', pluginId: 'ext:notes' }), 'none')
+  assert.equal(matchProviderSurfaceAffinity(pPrimary, undefined), 'none')
+
+  // 2. Normal mode: primary gets cap=12, domain & none get cap=8, contextMatch stamped, primary > domain > none sorted ahead of raw score
+  const seenQueries: Array<{ pluginId: string; input: PluginSearchQuery }> = []
+  const providers: Array<{ pluginId: string; impl: PluginSearchProvider }> = [
+    {
+      pluginId: 'ext:neutral',
+      impl: {
+        search(input) {
+          seenQueries.push({ pluginId: 'ext:neutral', input })
+          return Array.from({ length: 15 }, (_, idx) => ({
+            id: `n-${idx}`,
+            title: `Neutral ${idx}`,
+            target: `screen:ext:neutral/item/${idx}`,
+            score: 100 - idx,
+          }))
+        },
+      },
+    },
+    {
+      pluginId: 'ext:domain',
+      impl: {
+        meta: { surfaces: ['screen', 'models'] },
+        search(input) {
+          seenQueries.push({ pluginId: 'ext:domain', input })
+          return Array.from({ length: 15 }, (_, idx) => ({
+            id: `d-${idx}`,
+            title: `Domain ${idx}`,
+            target: `screen:ext:domain/item/${idx}`,
+            score: 70 - idx,
+          }))
+        },
+      },
+    },
+    {
+      pluginId: 'ext:primary',
+      impl: {
+        search(input) {
+          seenQueries.push({ pluginId: 'ext:primary', input })
+          return Array.from({ length: 28 }, (_, idx) => ({
+            id: `p-${idx}`,
+            title: `Primary ${idx}`,
+            target: `screen:ext:primary/item/${idx}`,
+            score: 40 - idx,
+          }))
+        },
+      },
+    },
+  ]
+
+  const ftsCalls: Array<{ query: string; options?: Record<string, unknown> }> = []
+  const deps = {
+    conversations: {
+      async search(query: string, opts?: Record<string, unknown>) {
+        ftsCalls.push({ query, options: opts })
+        if (opts?.conversationId === 42) {
+          return [
+            { conversationId: 42, entryId: 10, title: 'Active Conv', snippet: 'current conv hit 1' },
+            { conversationId: 42, entryId: 11, title: 'Active Conv', snippet: 'current conv hit 2' },
+          ]
+        }
+        return [
+          { conversationId: 99, entryId: 1, title: 'Global Conv', snippet: 'global hit 1' },
+          { conversationId: 42, entryId: 10, title: 'Active Conv', snippet: 'current conv hit 1' }, // duplicate
+          { conversationId: 100, entryId: 2, title: 'Global Conv 2', snippet: 'global hit 2' },
+        ]
+      },
+    },
+    plugins: {
+      consumeCapability<T>() {
+        return providers as unknown as ReadonlyArray<{ pluginId: string; impl: T }>
+      },
+    },
+  }
+
+  const normal = await runOmniboxSearch(deps, {
+    q: 'needle',
+    limit: 20,
+    conversationId: 42,
+    surface: 'screen',
+    pluginId: 'ext:primary',
+    screenId: 'editor',
+    entityId: 'doc-9',
+    surfaceParams: JSON.stringify({ view: 'split' }),
+  })
+
+  // Primary cap 12, domain cap 8, neutral cap 8 -> 28 total
+  assert.equal(normal.pluginItems.filter((i) => i.pluginId === 'ext:primary').length, OMNIBOX_PRIMARY_PROVIDER_LIMIT)
+  assert.equal(normal.pluginItems.filter((i) => i.pluginId === 'ext:domain').length, 8)
+  assert.equal(normal.pluginItems.filter((i) => i.pluginId === 'ext:neutral').length, 8)
+
+  // Tier ordering: primary (12) -> domain (8) -> neutral (8), even though neutral had higher raw score (100 vs 40)
+  assert.equal(normal.pluginItems[0]!.pluginId, 'ext:primary')
+  assert.equal(normal.pluginItems[0]!.contextMatch, 'primary')
+  assert.equal(normal.pluginItems[11]!.pluginId, 'ext:primary')
+  assert.equal(normal.pluginItems[12]!.pluginId, 'ext:domain')
+  assert.equal(normal.pluginItems[12]!.contextMatch, 'domain')
+  assert.equal(normal.pluginItems[20]!.pluginId, 'ext:neutral')
+  assert.equal(normal.pluginItems[20]!.contextMatch, undefined)
+
+  // Verify surface context & per-provider limit forwarded accurately
+  const primaryCall = seenQueries.find((c) => c.pluginId === 'ext:primary')!
+  assert.equal(primaryCall.input.limit, 12)
+  assert.deepEqual(primaryCall.input.surface, {
+    kind: 'screen',
+    conversationId: 42,
+    pluginId: 'ext:primary',
+    screenId: 'editor',
+    entityId: 'doc-9',
+    params: { view: 'split' },
+  })
+  const domainCall = seenQueries.find((c) => c.pluginId === 'ext:domain')!
+  assert.equal(domainCall.input.limit, 8)
+
+  // Current-conversation FTS prioritized first and deduplicated against global FTS
+  assert.deepEqual(
+    normal.messages.map((m) => `${m.conversationId}:${m.entryId}`),
+    ['42:10', '42:11', '99:1', '100:2'],
+  )
+
+  // 3. contextOnly on screen surface: ONLY primary + domain run (neutral skipped), default cap 16 (max 24), global FTS skipped!
+  seenQueries.length = 0
+  ftsCalls.length = 0
+  const ctxOnlyScreen = await runOmniboxSearch(deps, {
+    q: 'needle',
+    surface: 'screen',
+    pluginId: 'ext:primary',
+    contextOnly: true,
+  })
+  assert.equal(ftsCalls.length, 0, 'contextOnly on screen surface must skip FTS')
+  assert.deepEqual(ctxOnlyScreen.messages, [])
+  assert.equal(seenQueries.some((c) => c.pluginId === 'ext:neutral'), false, 'unmatched provider must not run in contextOnly')
+  assert.equal(ctxOnlyScreen.pluginItems.filter((i) => i.pluginId === 'ext:primary').length, 16)
+  assert.equal(ctxOnlyScreen.pluginItems.filter((i) => i.pluginId === 'ext:domain').length, 15)
+
+  // contextOnly with limit=50 caps boosted provider limit at 24
+  const ctxOnlyMax = await runOmniboxSearch(deps, {
+    q: 'needle',
+    limit: 50,
+    surface: 'screen',
+    pluginId: 'ext:primary',
+    contextOnly: true,
+  })
+  assert.equal(ctxOnlyMax.pluginItems.filter((i) => i.pluginId === 'ext:primary').length, 24)
+
+  // 4. contextOnly on conversation surface with conversationId: runs ONLY conversation-scoped FTS
+  ftsCalls.length = 0
+  const ctxOnlyConv = await runOmniboxSearch(deps, {
+    q: 'needle',
+    surface: 'conversation',
+    conversationId: 42,
+    contextOnly: true,
+  })
+  assert.equal(ftsCalls.length, 1)
+  assert.equal(ftsCalls[0]!.options?.conversationId, 42)
+  assert.deepEqual(
+    ctxOnlyConv.messages.map((m) => `${m.conversationId}:${m.entryId}`),
+    ['42:10', '42:11'],
+  )
+
+  // 5. contextOnly on overview/agent surface: still runs global FTS
+  ftsCalls.length = 0
+  await runOmniboxSearch(deps, { q: 'needle', surface: 'overview', contextOnly: true })
+  assert.equal(ftsCalls.length, 1)
+  assert.equal(ftsCalls[0]!.options?.conversationId, undefined)
+
+  ftsCalls.length = 0
+  await runOmniboxSearch(deps, { q: 'needle', surface: 'agent', contextOnly: true })
+  assert.equal(ftsCalls.length, 1)
+  assert.equal(ftsCalls[0]!.options?.conversationId, undefined)
+})
+
+test('GET /api/omnibox/search: guarantees current-conversation FTS recall even when global limit truncates older conversations', { timeout: 60_000 }, async (t) => {
+  const kernel = await openRuntime(t, 'helmx-omnibox-cur-fts-')
+
+  // Create target conversation first, then create 4 newer conversations matching the exact same needle
+  kernel.__faux.setResponses([fauxAssistantMessage('quantum_beacon 量子 alpha baseline')])
+  const targetConv = await kernel.conversations.createConversation({ title: 'Target Quantum' })
+  await kernel.conversations.submitInput(targetConv.id, 'discuss quantum_beacon 量子 alpha')
+  await waitFor(() => kernel.conversations.getConversation(targetConv.id).status !== 'working', { timeoutMs: 10_000 })
+
+  for (let i = 0; i < 4; i += 1) {
+    kernel.__faux.setResponses([fauxAssistantMessage(`quantum_beacon 量子 newer ${i}`)])
+    const other = await kernel.conversations.createConversation({ title: `Other Quantum ${i}` })
+    await kernel.conversations.submitInput(other.id, `quantum_beacon 量子 quantum_beacon newer ${i}`)
+    await waitFor(() => kernel.conversations.getConversation(other.id).status !== 'working', { timeoutMs: 10_000 })
+  }
+
+  // Global search with limit=2 omits targetConv due to global truncation, while conversationId boost recalls it first
+  const boosted = await apiJson<OmniboxSearchResponse>(
+    kernel,
+    'GET',
+    `/api/omnibox/search?q=quantum_beacon&limit=3&conversationId=${targetConv.id}`,
+  )
+  assert.equal(boosted.status, 200)
+  assert.ok(boosted.body.messages.length >= 1)
+  assert.equal(boosted.body.messages[0]!.conversationId, targetConv.id)
+
+  // contextOnly on conversation surface returns ONLY hits from targetConv (both trigram & <3-char short-term paths)
+  const convOnly = await apiJson<OmniboxSearchResponse>(
+    kernel,
+    'GET',
+    `/api/omnibox/search?q=quantum_beacon&surface=conversation&conversationId=${targetConv.id}&contextOnly=true`,
+  )
+  assert.equal(convOnly.status, 200)
+  assert.ok(convOnly.body.messages.length >= 1)
+  assert.ok(convOnly.body.messages.every((m) => m.conversationId === targetConv.id))
+
+  const shortConvOnly = await kernel.conversations.search('量子', { conversationId: targetConv.id, limit: 10 })
+  assert.ok(shortConvOnly.length >= 1)
+  assert.ok(shortConvOnly.every((m) => m.conversationId === targetConv.id))
+
+  for (const badConvId of [0, -1, 1.5, Number.NaN]) {
+    await assert.rejects(
+      () => kernel.conversations.search('quantum_beacon', { conversationId: badConvId }),
+      (err: unknown) => err instanceof Error && err.message.includes('conversationId'),
+    )
+  }
+})
+
+test('runOmniboxSuggest & GET /api/omnibox/suggest: surface affinity filtering, sorting, timeout/error isolation, redaction, disable lifecycle, and strict validation', { timeout: 60_000 }, async (t) => {
+  const SECRET = 'sk-suggest-secret-999'
+  const redact = (text: string): string => text.replaceAll(SECRET, '[REDACTED]')
+  let slowAborted = false
+  let unrelatedCalled = false
+  const receivedSuggestQueries: Array<{ pluginId: string; input: PluginSearchSuggestQuery }> = []
+
+  const providers: Array<{ pluginId: string; impl: PluginSearchProvider }> = [
+    {
+      pluginId: 'p:domain-a',
+      impl: {
+        meta: { surfaces: ['screen', 'models'] },
+        search: () => [],
+        suggest(input) {
+          receivedSuggestQueries.push({ pluginId: 'p:domain-a', input })
+          return [
+            { id: 'd-tie', title: `Domain A ${SECRET}`, target: `screen:p:domain-a/v?s=${SECRET}`, score: 80 },
+            { id: 'd-high', title: 'Domain High', target: 'screen:p:domain-a/high', score: 99 },
+          ]
+        },
+      },
+    },
+    {
+      pluginId: 'p:domain-b',
+      impl: {
+        meta: { surfaces: ['screen'] },
+        search: () => [],
+        suggest(input) {
+          receivedSuggestQueries.push({ pluginId: 'p:domain-b', input })
+          return [{ id: 'd-tie', title: 'Domain B Tie', target: 'screen:p:domain-b/tie', score: 80 }]
+        },
+      },
+    },
+    {
+      // Affinity matched, but does NOT implement suggest() -> must be skipped silently (NOT in failedPlugins)
+      pluginId: 'p:domain-no-suggest',
+      impl: {
+        meta: { surfaces: ['screen'] },
+        search: () => [],
+      },
+    },
+    {
+      pluginId: 'p:primary',
+      impl: {
+        search: () => [],
+        suggest(input) {
+          receivedSuggestQueries.push({ pluginId: 'p:primary', input })
+          return [{ id: 'p-1', title: 'Primary Action', target: 'screen:p:primary/new', score: 30 }]
+        },
+      },
+    },
+    {
+      pluginId: 'p:unrelated',
+      impl: {
+        meta: { surfaces: ['nodes'] },
+        search: () => [],
+        suggest() {
+          unrelatedCalled = true
+          return [{ id: 'u-1', title: 'Unrelated', target: 'screen:p:unrelated/x', score: 100 }]
+        },
+      },
+    },
+    {
+      pluginId: 'p:slow-domain',
+      impl: {
+        meta: { surfaces: ['screen'] },
+        search: () => [],
+        suggest(_input, signal) {
+          return new Promise((resolve) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                slowAborted = true
+                resolve([])
+              },
+              { once: true },
+            )
+          })
+        },
+      },
+    },
+    {
+      pluginId: 'p:throws-domain',
+      impl: {
+        meta: { surfaces: ['screen'] },
+        search: () => [],
+        suggest() {
+          throw new Error('suggest exploded')
+        },
+      },
+    },
+  ]
+
+  const suggestRes = await runOmniboxSuggest(
+    {
+      plugins: {
+        consumeCapability<T>() {
+          return providers as unknown as ReadonlyArray<{ pluginId: string; impl: T }>
+        },
+      },
+    },
+    {
+      surface: 'screen',
+      pluginId: 'p:primary',
+      screenId: 'main',
+      entityId: `ent-${SECRET}`,
+      conversationId: 7,
+      locale: 'en',
+      surfaceParams: JSON.stringify({ token: SECRET, tab: 'all' }),
+    },
+    { redact, providerTimeoutMs: 30 },
+  )
+
+  assert.equal(unrelatedCalled, false, 'unmatched provider suggest() must never be invoked')
+  assert.equal(slowAborted, true, 'slow suggest() provider must be aborted on timeout')
+  assert.deepEqual(suggestRes.failedPlugins, ['p:slow-domain', 'p:throws-domain'])
+
+  // Ordering: primary (score 30) -> domain high (score 99) -> domain-a tie (score 80) -> domain-b tie (score 80, preserving provider order)
+  assert.deepEqual(
+    suggestRes.items.map((i) => `${i.id}:${i.contextMatch}`),
+    [
+      'p:primary/p-1:primary',
+      'p:domain-a/d-high:domain',
+      'p:domain-a/d-tie:domain',
+      'p:domain-b/d-tie:domain',
+    ],
+  )
+
+  // SecretStash redaction applies to both returned items and echoed surface/params
+  assert.equal(suggestRes.surface.entityId, 'ent-[REDACTED]')
+  assert.deepEqual(suggestRes.surface.params, { token: '[REDACTED]', tab: 'all' })
+  assert.ok(!JSON.stringify(suggestRes).includes(SECRET), 'secret must never leak in OmniboxSuggestResponse')
+
+  // HTTP end-to-end suggest + disable lifecycle + strict validation on search & suggest
+  const kernel = await openRuntime(t, 'helmx-omnibox-suggest-http-')
+  kernel.stash.addRedaction(SECRET)
+  await kernel.plugins.register({
+    id: 'demo:tiers',
+    name: 'Demo Tiers',
+    definePlugin(ctx) {
+      ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+        meta: { surfaces: ['models'] },
+        search: () => [],
+        suggest(input) {
+          return [
+            {
+              id: 'tier-fast',
+              kind: 'setting',
+              title: `Fast Tier (${input.surface.params?.mode ?? 'default'})`,
+              target: 'screen:demo:tiers/manager',
+              score: 85,
+            },
+          ]
+        },
+      })
+    },
+  })
+
+  const httpSuggest = await apiJson<OmniboxSuggestResponse>(
+    kernel,
+    'GET',
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ mode: SECRET }))}`,
+  )
+  assert.equal(httpSuggest.status, 200)
+  assert.equal(httpSuggest.body.items.length, 1)
+  assert.equal(httpSuggest.body.items[0]!.contextMatch, 'domain')
+  assert.ok(!JSON.stringify(httpSuggest.body).includes(SECRET))
+
+  await kernel.plugins.disable('demo:tiers')
+  const afterDisable = await apiJson<OmniboxSuggestResponse>(kernel, 'GET', '/api/omnibox/suggest?surface=models')
+  assert.equal(afterDisable.status, 200)
+  assert.deepEqual(afterDisable.body.items, [])
+
+  // Strict validation on /api/omnibox/suggest and surfaceParams/contextOnly on /api/omnibox/search
+  const tooManyKeys = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`k${i}`, 'v']))
+  const badUrls = [
+    '/api/omnibox/suggest',
+    '/api/omnibox/suggest?surface=invalid',
+    '/api/omnibox/suggest?surface=models&limit=0',
+    '/api/omnibox/suggest?surface=models&limit=101',
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent('{bad-json')}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent('[1,2]')}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent('{"__proto__":"x"}')}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent('{"constructor":"x"}')}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent('{"prototype":"x"}')}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify(tooManyKeys))}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ ['k'.repeat(129)]: 'v' }))}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ k: 'v'.repeat(129) }))}`,
+    `/api/omnibox/suggest?surface=models&surfaceParams=${encodeURIComponent(JSON.stringify({ k: 123 }))}`,
+    '/api/omnibox/search?q=ok&surface=invalid',
+    '/api/omnibox/search?q=ok&contextOnly=maybe',
+    `/api/omnibox/search?q=ok&surfaceParams=${encodeURIComponent('{invalid')}`,
+    `/api/omnibox/search?q=ok&surfaceParams=${encodeURIComponent('{"__proto__":"pollute"}')}`,
+  ]
+  for (const url of badUrls) {
+    const res = await apiJson<{ error: { code: string } }>(kernel, 'GET', url)
+    assert.equal(res.status, 400, `expected 400 for ${url}, got ${res.status}`)
+    assert.equal(res.body.error.code, 'validation_error', `expected validation_error for ${url}`)
+  }
+
+  const postSuggest = await apiJson<{ error: { code: string } }>(kernel, 'POST', '/api/omnibox/suggest?surface=models')
+  assert.equal(postSuggest.status, 405)
+  assert.equal(postSuggest.body.error.code, 'method_not_allowed')
+
+  const extraSuggest = await apiJson<{ error: { code: string } }>(kernel, 'GET', '/api/omnibox/suggest/extra')
+  assert.equal(extraSuggest.status, 404)
 })

@@ -149,7 +149,18 @@ const COMPOSITE_FLAG_TYPES: Readonly<Record<string, Readonly<Record<string, Flag
   'plugins config': { input: 'json' },
   'plugins doctor': { path: 'string', id: 'string' },
   search: { profile: 'string', 'owned-by': 'string', 'top-level': 'boolean', limit: 'number', 'max-per-conversation': 'number' },
-  'omnibox search': { limit: 'number', locale: 'string', conversation: 'number' },
+  'omnibox search': {
+    surface: 'string',
+    plugin: 'string',
+    screen: 'string',
+    profile: 'string',
+    entity: 'string',
+    'surface-params': 'string',
+    'context-only': 'boolean',
+    limit: 'number',
+    locale: 'string',
+    conversation: 'number',
+  },
 }
 
 test('composite commands expose the expected flag types and stay optional as the protocol declares', { timeout: 60_000 }, () => {
@@ -164,6 +175,31 @@ test('composite commands expose the expected flag types and stay optional as the
       assert.equal(flag.type, type, `"${path}" --${name} must keep the protocol-derived type`)
       assert.notEqual(flag.required, true, `"${path}" --${name} is optional on the protocol side`)
     }
+  }
+
+  // `omnibox suggest` keeps `--surface` required as declared by `OmniboxSuggestQuerySchema`
+  const suggestCmd = byPath.get('omnibox suggest')
+  assert.ok(suggestCmd !== undefined, 'missing core command "omnibox suggest"')
+  const suggestFlags = new Map((suggestCmd.flags ?? []).map((f) => [f.name, f] as const))
+  const surfaceFlag = suggestFlags.get('surface')
+  assert.ok(surfaceFlag !== undefined, '"omnibox suggest" is missing --surface')
+  assert.equal(surfaceFlag.type, 'string')
+  assert.equal(surfaceFlag.required, true, '"omnibox suggest" --surface must stay required per protocol schema')
+  const expectedSuggestOptional: Readonly<Record<string, FlagType>> = {
+    plugin: 'string',
+    screen: 'string',
+    profile: 'string',
+    entity: 'string',
+    'surface-params': 'string',
+    limit: 'number',
+    locale: 'string',
+    conversation: 'number',
+  }
+  for (const [name, type] of Object.entries(expectedSuggestOptional)) {
+    const flag = suggestFlags.get(name)
+    assert.ok(flag !== undefined, `"omnibox suggest" is missing --${name}`)
+    assert.equal(flag.type, type)
+    assert.notEqual(flag.required, true)
   }
 })
 

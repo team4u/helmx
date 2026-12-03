@@ -1,48 +1,78 @@
 /**
- * Global Omnibox async search aggregation (composition layer above ConversationService + PluginHost).
+ * Global Omnibox async search & empty-state suggestion aggregation
+ * (composition layer above ConversationService + PluginHost).
  *
  * Keeps `ConversationService.search` (`GET /api/search`) completely pure and decoupled from
- * `PluginHost`, while running FTS5 message search and all active `helmx.search` capability
+ * `PluginHost`, while running FTS5 message search and active `helmx.search` capability
  * providers in parallel with strict per-plugin timeout isolation, runtime shape validation,
- * per-plugin result caps, SecretStash redaction, and honest partial-failure diagnostics.
+ * surface-context affinity (zero hardcoded plugin IDs), per-plugin result caps, SecretStash
+ * redaction, and honest partial-failure diagnostics.
  */
 import {
+  FORBIDDEN_JSON_KEY_SET,
   HELMX_SEARCH_CAPABILITY_ID,
+  OMNIBOX_SURFACE_KINDS,
   PLUGIN_SEARCH_ITEM_KINDS,
+  HelmxError,
+  assertNoForbiddenJsonKeys,
   compareCodeUnit,
+  definePlainJsonProperty,
+  isOmniboxSurfaceKind,
   isPlainObject,
   parseNonEmptyLocalizedText,
   type HelmxLocale,
   type LocalizedText,
+  type MaybePromise,
+  type OmniboxContextMatch,
   type OmniboxPluginHit,
   type OmniboxSearchQuery,
   type OmniboxSearchResponse,
+  type OmniboxSuggestQuery,
+  type OmniboxSuggestResponse,
+  type OmniboxSurfaceContext,
+  type PluginSearchItem,
   type PluginSearchItemKind,
   type PluginSearchProvider,
   type PluginSearchQuery,
+  type PluginSearchSuggestQuery,
   type ProvidedCapability,
   type SearchHit,
 } from '@helmx/protocol'
 import type { PluginHost } from '../plugins/index.js'
 import type { ConversationService } from './conversation-service.js'
-import { DEFAULT_SEARCH_LIMIT } from './fts-search.js'
+import { DEFAULT_SEARCH_LIMIT, type SearchOptions } from './fts-search.js'
 
 export const OMNIBOX_DEFAULT_LIMIT = DEFAULT_SEARCH_LIMIT
 export const OMNIBOX_MAX_ITEMS_PER_PLUGIN = 8
+export const OMNIBOX_PRIMARY_PROVIDER_LIMIT = 12
+export const OMNIBOX_CONTEXT_ONLY_DEFAULT_LIMIT = 16
+export const OMNIBOX_CONTEXT_ONLY_MAX_ITEMS_PER_PLUGIN = 24
 export const OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS = 200
 
+const OMNIBOX_CURRENT_CONVERSATION_FTS_LIMIT = 4
+const MAX_SEARCH_PER_CONVERSATION = 20
+const MAX_QUERY_LIMIT = 100
 const MAX_ITEM_ID_LENGTH = 256
 const MAX_TARGET_LENGTH = 512
 const MAX_ICON_LENGTH = 64
 const MAX_FOCUS_ANCHOR_LENGTH = 256
 const MAX_BREADCRUMB_SEGMENTS = 8
 const MAX_RAW_ITEMS_INSPECTED_PER_PROVIDER = 256
+const MAX_SURFACE_ID_LENGTH = 128
+const MAX_SURFACE_ENTITY_ID_LENGTH = 256
+const MAX_SURFACE_PARAM_KEYS = 8
+const MAX_SURFACE_PARAM_KEY_LENGTH = 128
+const MAX_SURFACE_PARAM_VALUE_LENGTH = 128
+const MAX_SURFACE_PARAMS_RAW_LENGTH = 4096
 const SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 const VALID_KINDS: ReadonlySet<string> = new Set(PLUGIN_SEARCH_ITEM_KINDS)
 
-export interface OmniboxSearchDeps {
-  readonly conversations: Pick<ConversationService, 'search'>
+export interface OmniboxSuggestDeps {
   readonly plugins: Pick<PluginHost, 'consumeCapability'>
+}
+
+export interface OmniboxSearchDeps extends OmniboxSuggestDeps {
+  readonly conversations: Pick<ConversationService, 'search'>
 }
 
 export interface OmniboxSearchOptions {
@@ -63,6 +93,239 @@ function parseBoundedSingleLineString(value: unknown, maxLength: number): string
   return trimmed
 }
 
+function parseStrictTrimmedSurfaceField(
+  field: string,
+  value: unknown,
+  maxLength: number,
+): string | undefined {
+  if (value === undefined) return undefined
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > maxLength ||
+    value !== value.trim() ||
+    SINGLE_LINE_CONTROL_RE.test(value)
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `${field} must be a trimmed non-empty single-line string (max ${maxLength} chars)`,
+      400,
+      { field },
+    )
+  }
+  return value
+}
+
+/**
+ * Strictly parse and validate `surfaceParams` JSON string:
+ * plain JSON object of string->string, max 8 keys, max 128 chars per key/value,
+ * rejecting prototype-pollution keys (`__proto__`, `constructor`, `prototype`) and invalid JSON with 400.
+ */
+export function parseSurfaceParams(raw: string): Record<string, string> {
+  if (typeof raw !== 'string' || raw.trim().length === 0 || raw.length > MAX_SURFACE_PARAMS_RAW_LENGTH) {
+    throw new HelmxError(
+      'validation_error',
+      `surfaceParams must be a non-empty JSON object string (max ${MAX_SURFACE_PARAMS_RAW_LENGTH} chars)`,
+      400,
+    )
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new HelmxError('validation_error', 'surfaceParams must be valid JSON', 400)
+  }
+  if (!isPlainObject(parsed)) {
+    throw new HelmxError('validation_error', 'surfaceParams must be a plain JSON object of string values', 400)
+  }
+  assertNoForbiddenJsonKeys(parsed, 'surfaceParams', {
+    makeError: (reason, extra) => new HelmxError('validation_error', `surfaceParams ${reason}`, 400, extra),
+  })
+  const keys = Object.keys(parsed)
+  if (keys.length > MAX_SURFACE_PARAM_KEYS) {
+    throw new HelmxError(
+      'validation_error',
+      `surfaceParams exceeds maximum of ${MAX_SURFACE_PARAM_KEYS} keys`,
+      400,
+      { maxKeys: MAX_SURFACE_PARAM_KEYS, count: keys.length },
+    )
+  }
+  const out: Record<string, string> = {}
+  for (const key of keys) {
+    if (FORBIDDEN_JSON_KEY_SET.has(key)) {
+      throw new HelmxError(
+        'validation_error',
+        `surfaceParams contains forbidden prototype key "${key}"`,
+        400,
+        { key },
+      )
+    }
+    if (key.length === 0 || key.length > MAX_SURFACE_PARAM_KEY_LENGTH || SINGLE_LINE_CONTROL_RE.test(key)) {
+      throw new HelmxError(
+        'validation_error',
+        `surfaceParams key must be a non-empty single-line string (max ${MAX_SURFACE_PARAM_KEY_LENGTH} chars)`,
+        400,
+      )
+    }
+    const val = parsed[key]
+    if (typeof val !== 'string' || val.length > MAX_SURFACE_PARAM_VALUE_LENGTH || SINGLE_LINE_CONTROL_RE.test(val)) {
+      throw new HelmxError(
+        'validation_error',
+        `surfaceParams.${key} must be a single-line string (max ${MAX_SURFACE_PARAM_VALUE_LENGTH} chars)`,
+        400,
+        { key },
+      )
+    }
+    definePlainJsonProperty(out, key, val)
+  }
+  return out
+}
+
+export interface OmniboxSurfaceQueryFields {
+  readonly surface?: unknown
+  readonly conversationId?: unknown
+  readonly pluginId?: unknown
+  readonly screenId?: unknown
+  readonly profileId?: unknown
+  readonly entityId?: unknown
+  readonly surfaceParams?: unknown
+}
+
+export function parseOmniboxSurfaceContext(
+  input: OmniboxSurfaceQueryFields,
+  opts: { required: true },
+): OmniboxSurfaceContext
+export function parseOmniboxSurfaceContext(
+  input: OmniboxSurfaceQueryFields,
+  opts?: { required?: boolean },
+): OmniboxSurfaceContext | undefined
+export function parseOmniboxSurfaceContext(
+  input: OmniboxSurfaceQueryFields,
+  opts?: { required?: boolean },
+): OmniboxSurfaceContext | undefined {
+  // Always validate auxiliary surface fields & surfaceParams even when `surface` is omitted
+  // so malformed payloads never fail silently.
+  let conversationId: number | undefined
+  if (input.conversationId !== undefined) {
+    if (
+      typeof input.conversationId !== 'number' ||
+      !Number.isSafeInteger(input.conversationId) ||
+      input.conversationId < 1
+    ) {
+      throw new HelmxError('validation_error', 'conversationId must be a positive safe integer', 400, {
+        conversationId: input.conversationId,
+      })
+    }
+    conversationId = input.conversationId
+  }
+  const pluginId = parseStrictTrimmedSurfaceField('pluginId', input.pluginId, MAX_SURFACE_ID_LENGTH)
+  const screenId = parseStrictTrimmedSurfaceField('screenId', input.screenId, MAX_SURFACE_ENTITY_ID_LENGTH)
+  const profileId = parseStrictTrimmedSurfaceField('profileId', input.profileId, MAX_SURFACE_ID_LENGTH)
+  const entityId = parseStrictTrimmedSurfaceField('entityId', input.entityId, MAX_SURFACE_ENTITY_ID_LENGTH)
+  const params =
+    input.surfaceParams !== undefined ? parseSurfaceParams(input.surfaceParams as string) : undefined
+
+  if (input.surface === undefined) {
+    if (opts?.required === true) {
+      throw new HelmxError(
+        'validation_error',
+        `surface is required (${OMNIBOX_SURFACE_KINDS.join('|')})`,
+        400,
+      )
+    }
+    return undefined
+  }
+  if (!isOmniboxSurfaceKind(input.surface)) {
+    throw new HelmxError(
+      'validation_error',
+      `surface must be one of ${OMNIBOX_SURFACE_KINDS.join('|')}`,
+      400,
+      { surface: input.surface },
+    )
+  }
+
+  return {
+    kind: input.surface,
+    ...(conversationId !== undefined ? { conversationId } : {}),
+    ...(profileId !== undefined ? { profileId } : {}),
+    ...(pluginId !== undefined ? { pluginId } : {}),
+    ...(screenId !== undefined ? { screenId } : {}),
+    ...(entityId !== undefined ? { entityId } : {}),
+    ...(params !== undefined ? { params } : {}),
+  }
+}
+
+function redactSurfaceContext(
+  surface: OmniboxSurfaceContext,
+  redact: (text: string) => string,
+): OmniboxSurfaceContext {
+  let redactedParams: Record<string, string> | undefined
+  if (surface.params !== undefined) {
+    redactedParams = {}
+    for (const [key, value] of Object.entries(surface.params)) {
+      const safeKey = redact(key)
+      if (FORBIDDEN_JSON_KEY_SET.has(safeKey)) continue
+      definePlainJsonProperty(redactedParams, safeKey, redact(value))
+    }
+  }
+  return {
+    kind: surface.kind,
+    ...(surface.conversationId !== undefined ? { conversationId: surface.conversationId } : {}),
+    ...(surface.profileId !== undefined ? { profileId: redact(surface.profileId) } : {}),
+    ...(surface.pluginId !== undefined ? { pluginId: redact(surface.pluginId) } : {}),
+    ...(surface.screenId !== undefined ? { screenId: redact(surface.screenId) } : {}),
+    ...(surface.entityId !== undefined ? { entityId: redact(surface.entityId) } : {}),
+    ...(redactedParams !== undefined ? { params: redactedParams } : {}),
+  }
+}
+
+function validateOptionalLimit(limit: unknown): number | undefined {
+  if (limit === undefined) return undefined
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_QUERY_LIMIT) {
+    throw new HelmxError('validation_error', `limit must be an integer between 1 and ${MAX_QUERY_LIMIT}`, 400, {
+      limit,
+      min: 1,
+      max: MAX_QUERY_LIMIT,
+    })
+  }
+  return limit
+}
+
+/**
+ * Generic, zero-plugin-ID-hardcoded surface affinity check for active `helmx.search` providers:
+ * - `'primary'` when the active surface is a plugin screen or plugin detail belonging to `entry.pluginId`;
+ * - `'domain'` when the provider explicitly declares `meta.surfaces` containing `surface.kind`;
+ * - `'none'` otherwise.
+ */
+export function matchProviderSurfaceAffinity(
+  entry: ProvidedCapability<PluginSearchProvider>,
+  surface: OmniboxSurfaceContext | undefined,
+): OmniboxContextMatch | 'none' {
+  if (surface === undefined) return 'none'
+  if (
+    (surface.kind === 'screen' || surface.kind === 'plugins') &&
+    surface.pluginId !== undefined &&
+    surface.pluginId === entry.pluginId
+  ) {
+    return 'primary'
+  }
+  if (
+    entry.impl !== null &&
+    typeof entry.impl === 'object' &&
+    Array.isArray(entry.impl.meta?.surfaces) &&
+    entry.impl.meta.surfaces.includes(surface.kind)
+  ) {
+    return 'domain'
+  }
+  return 'none'
+}
+
+function contextMatchRank(match: OmniboxContextMatch | undefined): number {
+  if (match === 'primary') return 2
+  if (match === 'domain') return 1
+  return 0
+}
+
 function redactLocalizedText(value: LocalizedText, redact: (text: string) => string): LocalizedText {
   if (typeof value === 'string') return redact(value)
   const out: Partial<Record<HelmxLocale, string>> = {}
@@ -78,6 +341,7 @@ function validateAndProjectPluginHit(
   pluginId: string,
   raw: unknown,
   redact: (text: string) => string,
+  contextMatch?: OmniboxContextMatch,
 ): OmniboxPluginHit | undefined {
   if (!isPlainObject(raw)) return undefined
 
@@ -153,6 +417,7 @@ function validateAndProjectPluginHit(
     target: redact(target),
     ...(focusAnchor !== undefined ? { focusAnchor: redact(focusAnchor) } : {}),
     ...(score !== undefined ? { score } : {}),
+    ...(contextMatch !== undefined ? { contextMatch } : {}),
   }
 }
 
@@ -168,19 +433,44 @@ function redactMessageHit(hit: SearchHit, redact: (text: string) => string): Sea
   }
 }
 
+function hitDedupKey(hit: SearchHit): string {
+  return hit.entryId !== undefined ? `${hit.conversationId}:${hit.entryId}` : `${hit.conversationId}:title`
+}
+
+function mergeMessageHits(
+  primary: readonly SearchHit[],
+  secondary: readonly SearchHit[],
+  limit: number,
+): SearchHit[] {
+  const seenKeys = new Set<string>()
+  const bodyMatchedConvs = new Set<number>()
+  const out: SearchHit[] = []
+  for (const hit of primary) {
+    const key = hitDedupKey(hit)
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    if (hit.entryId !== undefined) bodyMatchedConvs.add(hit.conversationId)
+    out.push(hit)
+    if (out.length >= limit) return out
+  }
+  for (const hit of secondary) {
+    const key = hitDedupKey(hit)
+    if (seenKeys.has(key)) continue
+    if (hit.entryId === undefined && bodyMatchedConvs.has(hit.conversationId)) continue
+    seenKeys.add(key)
+    if (hit.entryId !== undefined) bodyMatchedConvs.add(hit.conversationId)
+    out.push(hit)
+    if (out.length >= limit) return out
+  }
+  return out
+}
+
 async function invokeProviderWithTimeout(
-  entry: ProvidedCapability<PluginSearchProvider>,
-  searchQuery: PluginSearchQuery,
+  pluginId: string,
+  invoke: (signal: AbortSignal) => MaybePromise<PluginSearchItem[]>,
   parentSignal: AbortSignal | undefined,
   timeoutMs: number,
 ): Promise<{ ok: true; items: unknown[] } | { ok: false }> {
-  if (
-    entry.impl === null ||
-    typeof entry.impl !== 'object' ||
-    typeof entry.impl.search !== 'function'
-  ) {
-    return { ok: false }
-  }
   if (parentSignal?.aborted) {
     return { ok: false }
   }
@@ -194,16 +484,14 @@ async function invokeProviderWithTimeout(
   let timer: ReturnType<typeof setTimeout> | undefined
   let settled = false
   try {
-    const providerPromise = Promise.resolve().then(() =>
-      entry.impl.search(searchQuery, controller.signal),
-    )
+    const providerPromise = Promise.resolve().then(() => invoke(controller.signal))
     // Suppress unhandled rejection if provider rejects after timeout wins the race.
     providerPromise.catch(() => {})
 
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         if (!settled) {
-          controller.abort(new Error(`plugin ${entry.pluginId} search timed out after ${timeoutMs}ms`))
+          controller.abort(new Error(`plugin ${pluginId} search timed out after ${timeoutMs}ms`))
           reject(new Error('timeout'))
         }
       }, timeoutMs)
@@ -225,62 +513,22 @@ async function invokeProviderWithTimeout(
   }
 }
 
-/**
- * Runs conversation FTS5 search and all active `helmx.search` capability providers in parallel.
- * Never crashes the full response when FTS or any individual plugin provider fails or times out;
- * surfaces honest `messagesUnavailable` and `failedPlugins` diagnostics instead.
- */
-export async function runOmniboxSearch(
-  deps: OmniboxSearchDeps,
-  input: OmniboxSearchQuery,
-  options: OmniboxSearchOptions = {},
-): Promise<OmniboxSearchResponse> {
-  const query = input.q.trim()
-  const messagesLimit = input.limit ?? OMNIBOX_DEFAULT_LIMIT
-  const perPluginLimit = Math.min(input.limit ?? OMNIBOX_MAX_ITEMS_PER_PLUGIN, OMNIBOX_MAX_ITEMS_PER_PLUGIN)
-  const timeoutMs = options.providerTimeoutMs ?? OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS
-  const redact = options.redact ?? identityRedact
+interface ProviderInvocationOutcome {
+  readonly pluginId: string
+  readonly affinity: OmniboxContextMatch | 'none'
+  readonly limit: number
+  readonly outcome: { ok: true; items: unknown[] } | { ok: false }
+}
 
-  const providers = deps.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)
-
-  const pluginQuery: PluginSearchQuery = {
-    query,
-    limit: perPluginLimit,
-    ...(input.locale !== undefined ? { locale: input.locale } : {}),
-    ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
-  }
-
-  const messagesPromise = (async (): Promise<{ messages: SearchHit[]; unavailable: boolean }> => {
-    try {
-      const rawHits = await Promise.resolve().then(() =>
-        deps.conversations.search(query, { limit: messagesLimit }),
-      )
-      if (!Array.isArray(rawHits)) {
-        return { messages: [], unavailable: true }
-      }
-      return {
-        messages: rawHits.map((hit) => redactMessageHit(hit, redact)),
-        unavailable: false,
-      }
-    } catch {
-      return { messages: [], unavailable: true }
-    }
-  })()
-
-  const providersPromise = Promise.all(
-    providers.map(async (entry) => ({
-      pluginId: entry.pluginId,
-      outcome: await invokeProviderWithTimeout(entry, pluginQuery, options.signal, timeoutMs),
-    })),
-  )
-
-  const [messagesOutcome, providerOutcomes] = await Promise.all([messagesPromise, providersPromise])
-
+function collectAndSortPluginHits(
+  outcomes: readonly ProviderInvocationOutcome[],
+  redact: (text: string) => string,
+): { items: OmniboxPluginHit[]; failedPlugins: string[] } {
   const failedPluginSet = new Set<string>()
   const acceptedByPlugin = new Map<string, Set<string>>()
-  const pluginItems: OmniboxPluginHit[] = []
+  const items: OmniboxPluginHit[] = []
 
-  for (const { pluginId, outcome } of providerOutcomes) {
+  for (const { pluginId, affinity, limit, outcome } of outcomes) {
     if (!outcome.ok) {
       failedPluginSet.add(pluginId)
       continue
@@ -290,24 +538,241 @@ export async function runOmniboxSearch(
       seenIds = new Set<string>()
       acceptedByPlugin.set(pluginId, seenIds)
     }
+    const contextMatch = affinity === 'none' ? undefined : affinity
     const maxScan = Math.min(outcome.items.length, MAX_RAW_ITEMS_INSPECTED_PER_PROVIDER)
-    for (let i = 0; i < maxScan && seenIds.size < perPluginLimit; i += 1) {
-      const projected = validateAndProjectPluginHit(pluginId, outcome.items[i], redact)
+    for (let i = 0; i < maxScan && seenIds.size < limit; i += 1) {
+      const projected = validateAndProjectPluginHit(pluginId, outcome.items[i], redact, contextMatch)
       if (projected === undefined) continue
       if (seenIds.has(projected.itemId)) continue
       seenIds.add(projected.itemId)
-      pluginItems.push(projected)
+      items.push(projected)
     }
   }
 
-  pluginItems.sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+  items.sort((a, b) => {
+    const tierDiff = contextMatchRank(b.contextMatch) - contextMatchRank(a.contextMatch)
+    if (tierDiff !== 0) return tierDiff
+    return (b.score ?? 0) - (a.score ?? 0)
+  })
 
-  const failedPlugins = [...failedPluginSet].sort(compareCodeUnit)
+  return {
+    items,
+    failedPlugins: [...failedPluginSet].sort(compareCodeUnit),
+  }
+}
+
+/**
+ * Runs conversation FTS5 search and active `helmx.search` capability providers in parallel,
+ * with optional surface-context affinity, boosted caps, current-conversation FTS recall,
+ * and `contextOnly` scoping. Never crashes the full response when FTS or any individual
+ * plugin provider fails or times out; surfaces honest `messagesUnavailable` and `failedPlugins`.
+ */
+export async function runOmniboxSearch(
+  deps: OmniboxSearchDeps,
+  input: OmniboxSearchQuery,
+  options: OmniboxSearchOptions = {},
+): Promise<OmniboxSearchResponse> {
+  const query = input.q.trim()
+  const requestedLimit = validateOptionalLimit(input.limit)
+  const messagesLimit = requestedLimit ?? OMNIBOX_DEFAULT_LIMIT
+  const timeoutMs = options.providerTimeoutMs ?? OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS
+  const redact = options.redact ?? identityRedact
+  const contextOnly = input.contextOnly === true
+
+  const rawSurface = parseOmniboxSurfaceContext(input, { required: false })
+  const surface = rawSurface !== undefined ? redactSurfaceContext(rawSurface, redact) : undefined
+  const activeConversationId = input.conversationId ?? surface?.conversationId
+
+  const providers = deps.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)
+
+  const scheduledProviders: Array<{
+    entry: ProvidedCapability<PluginSearchProvider>
+    affinity: OmniboxContextMatch | 'none'
+    limit: number
+  }> = []
+  for (const entry of providers) {
+    const affinity = matchProviderSurfaceAffinity(entry, surface)
+    if (contextOnly && affinity === 'none') continue
+    const limit = contextOnly
+      ? Math.min(requestedLimit ?? OMNIBOX_CONTEXT_ONLY_DEFAULT_LIMIT, OMNIBOX_CONTEXT_ONLY_MAX_ITEMS_PER_PLUGIN)
+      : affinity === 'primary'
+        ? Math.min(requestedLimit ?? OMNIBOX_PRIMARY_PROVIDER_LIMIT, OMNIBOX_PRIMARY_PROVIDER_LIMIT)
+        : Math.min(requestedLimit ?? OMNIBOX_MAX_ITEMS_PER_PLUGIN, OMNIBOX_MAX_ITEMS_PER_PLUGIN)
+    scheduledProviders.push({ entry, affinity, limit })
+  }
+
+  const runFtsSafe = async (
+    searchOpts: SearchOptions,
+  ): Promise<{ hits: SearchHit[]; unavailable: boolean }> => {
+    try {
+      const rawHits = await Promise.resolve().then(() => deps.conversations.search(query, searchOpts))
+      if (!Array.isArray(rawHits)) {
+        return { hits: [], unavailable: true }
+      }
+      return {
+        hits: rawHits.map((hit) => redactMessageHit(hit, redact)),
+        unavailable: false,
+      }
+    } catch {
+      return { hits: [], unavailable: true }
+    }
+  }
+
+  const messagesPromise: Promise<{ messages: SearchHit[]; unavailable: boolean }> = (() => {
+    if (contextOnly) {
+      if (surface?.kind === 'conversation' && activeConversationId !== undefined) {
+        return runFtsSafe({
+          conversationId: activeConversationId,
+          limit: messagesLimit,
+          maxPerConversation: Math.min(messagesLimit, MAX_SEARCH_PER_CONVERSATION),
+        }).then((res) => ({ messages: res.hits, unavailable: res.unavailable }))
+      }
+      if (
+        surface !== undefined &&
+        (surface.kind === 'conversation' || surface.kind === 'overview' || surface.kind === 'agent')
+      ) {
+        return runFtsSafe({ limit: messagesLimit }).then((res) => ({
+          messages: res.hits,
+          unavailable: res.unavailable,
+        }))
+      }
+      return Promise.resolve({ messages: [], unavailable: false })
+    }
+
+    if (activeConversationId !== undefined) {
+      const currentLimit = Math.min(messagesLimit, OMNIBOX_CURRENT_CONVERSATION_FTS_LIMIT)
+      return Promise.all([
+        runFtsSafe({
+          conversationId: activeConversationId,
+          limit: currentLimit,
+          maxPerConversation: currentLimit,
+        }),
+        runFtsSafe({ limit: messagesLimit }),
+      ]).then(([currentRes, globalRes]) => ({
+        messages: mergeMessageHits(currentRes.hits, globalRes.hits, messagesLimit),
+        unavailable: currentRes.unavailable || globalRes.unavailable,
+      }))
+    }
+
+    return runFtsSafe({ limit: messagesLimit }).then((res) => ({
+      messages: res.hits,
+      unavailable: res.unavailable,
+    }))
+  })()
+
+  const providersPromise = Promise.all(
+    scheduledProviders.map(async ({ entry, affinity, limit }): Promise<ProviderInvocationOutcome> => {
+      if (
+        entry.impl === null ||
+        typeof entry.impl !== 'object' ||
+        typeof entry.impl.search !== 'function'
+      ) {
+        return { pluginId: entry.pluginId, affinity, limit, outcome: { ok: false } }
+      }
+      const pluginQuery: PluginSearchQuery = {
+        query,
+        limit,
+        ...(input.locale !== undefined ? { locale: input.locale } : {}),
+        ...(activeConversationId !== undefined ? { conversationId: activeConversationId } : {}),
+        ...(surface !== undefined ? { surface } : {}),
+      }
+      return {
+        pluginId: entry.pluginId,
+        affinity,
+        limit,
+        outcome: await invokeProviderWithTimeout(
+          entry.pluginId,
+          (signal) => entry.impl.search(pluginQuery, signal),
+          options.signal,
+          timeoutMs,
+        ),
+      }
+    }),
+  )
+
+  const [messagesOutcome, providerOutcomes] = await Promise.all([messagesPromise, providersPromise])
+  const { items: pluginItems, failedPlugins } = collectAndSortPluginHits(providerOutcomes, redact)
+
   return {
     query,
     messages: messagesOutcome.messages,
     pluginItems,
     ...(messagesOutcome.unavailable ? { messagesUnavailable: true } : {}),
+    ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
+  }
+}
+
+/**
+ * Runs empty-state context-aware suggestions against ONLY active `helmx.search` providers
+ * that match the active `surface` (`primary` or `domain`) AND implement `suggest()`.
+ * Enforces the same timeout isolation, shape validation, SecretStash redaction,
+ * `contextMatch` stamping, and `primary > domain` sorting as `runOmniboxSearch`.
+ */
+export async function runOmniboxSuggest(
+  deps: OmniboxSuggestDeps,
+  input: OmniboxSuggestQuery,
+  options: OmniboxSearchOptions = {},
+): Promise<OmniboxSuggestResponse> {
+  const requestedLimit = validateOptionalLimit(input.limit)
+  const totalLimit = requestedLimit ?? OMNIBOX_DEFAULT_LIMIT
+  const timeoutMs = options.providerTimeoutMs ?? OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS
+  const redact = options.redact ?? identityRedact
+
+  const rawSurface = parseOmniboxSurfaceContext(input, { required: true })
+  const surface = redactSurfaceContext(rawSurface, redact)
+
+  const providers = deps.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)
+
+  const scheduledProviders: Array<{
+    entry: ProvidedCapability<PluginSearchProvider>
+    affinity: OmniboxContextMatch
+    limit: number
+  }> = []
+  for (const entry of providers) {
+    const affinity = matchProviderSurfaceAffinity(entry, surface)
+    if (affinity === 'none') continue
+    if (
+      entry.impl === null ||
+      typeof entry.impl !== 'object' ||
+      typeof entry.impl.suggest !== 'function'
+    ) {
+      continue
+    }
+    const limit =
+      affinity === 'primary'
+        ? Math.min(requestedLimit ?? OMNIBOX_PRIMARY_PROVIDER_LIMIT, OMNIBOX_PRIMARY_PROVIDER_LIMIT)
+        : Math.min(requestedLimit ?? OMNIBOX_MAX_ITEMS_PER_PLUGIN, OMNIBOX_MAX_ITEMS_PER_PLUGIN)
+    scheduledProviders.push({ entry, affinity, limit })
+  }
+
+  const providerOutcomes = await Promise.all(
+    scheduledProviders.map(async ({ entry, affinity, limit }): Promise<ProviderInvocationOutcome> => {
+      const suggestQuery: PluginSearchSuggestQuery = {
+        limit,
+        ...(input.locale !== undefined ? { locale: input.locale } : {}),
+        ...(surface.conversationId !== undefined ? { conversationId: surface.conversationId } : {}),
+        surface,
+      }
+      return {
+        pluginId: entry.pluginId,
+        affinity,
+        limit,
+        outcome: await invokeProviderWithTimeout(
+          entry.pluginId,
+          (signal) => entry.impl.suggest!(suggestQuery, signal),
+          options.signal,
+          timeoutMs,
+        ),
+      }
+    }),
+  )
+
+  const { items: sortedItems, failedPlugins } = collectAndSortPluginHits(providerOutcomes, redact)
+  const items = sortedItems.length > totalLimit ? sortedItems.slice(0, totalLimit) : sortedItems
+
+  return {
+    surface,
+    items,
     ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
   }
 }

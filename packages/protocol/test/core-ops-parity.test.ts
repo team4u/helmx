@@ -250,6 +250,8 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
       'Security red line: uninstalls and removes plugin packages from disk; human HTTP/CLI only.',
     'omnibox.search':
       'Web/CLI interactive Mod+K Omnibox aggregate view helper across UI screens/commands/resources; agents search via core:conversations.search and domain actions.',
+    'omnibox.suggest':
+      'Web/CLI interactive Mod+K Omnibox empty-state surface suggestion view helper across active UI providers; agents query domain actions directly.',
   }
 
   const expectedNonActionKeys = new Set(Object.keys(ALLOWED_NON_ACTION_CORE_OPERATIONS))

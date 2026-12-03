@@ -24,7 +24,6 @@ import type {
   ConversationOwnership,
   ConversationPatch,
   ConversationPromoteQueuedResponse,
-  ConversationSearchOptions,
   ConversationSubmissionInfo,
   ConversationSummary,
   ConversationWithdrawResponse,
@@ -43,6 +42,7 @@ import { readWorkspaceFile, type ConversationFileContent } from './workspace-fil
 import type { ConversationTracker } from './conversations.js'
 import type { EventHub } from './events.js'
 import { requireConv } from './conversation-require.js'
+import type { SearchOptions } from './fts-search.js'
 import type { ResolvedModelRef } from './models.js'
 import type { HelmxStore } from './store.js'
 import {
@@ -969,7 +969,7 @@ export class ConversationService {
     return this.tracker.getLastAssistantText(id) ?? ''
   }
 
-  async search(query: string, options?: ConversationSearchOptions): Promise<SearchHit[]> {
+  async search(query: string, options?: SearchOptions): Promise<SearchHit[]> {
     const normalized = normalizeConversationSearchInput(query, options)
     return this.store.search(normalized.query, normalized.options)
   }

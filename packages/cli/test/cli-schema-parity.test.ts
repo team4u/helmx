@@ -202,8 +202,24 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   },
   omniboxSearchQuery: {
     command: ['omnibox', 'search'],
-    aliases: { conversationId: 'conversation' },
+    aliases: {
+      conversationId: 'conversation',
+      pluginId: 'plugin',
+      screenId: 'screen',
+      profileId: 'profile',
+      entityId: 'entity',
+    },
     positionals: { q: '<query>' },
+  },
+  omniboxSuggestQuery: {
+    command: ['omnibox', 'suggest'],
+    aliases: {
+      conversationId: 'conversation',
+      pluginId: 'plugin',
+      screenId: 'screen',
+      profileId: 'profile',
+      entityId: 'entity',
+    },
   },
   conversationListQuery: {
     command: ['conversations', 'list'],
