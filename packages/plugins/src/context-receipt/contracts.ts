@@ -443,7 +443,13 @@ function parseAssistantUsage(rawUsage: unknown): ContextReceiptMeasuredUsage | u
   if (promptTokens <= 0 || !Number.isSafeInteger(promptTokens)) return undefined
 
   const rawRate = Math.min(1, Math.max(0, cacheReadTokens / promptTokens))
-  const cacheHitRate = Math.round(rawRate * 10_000) / 10_000
+  // Preserve strict 0 / 1 bounds so partial hits (e.g. 99.97% or 0.02%) never round into fake 100% or 0%.
+  const cacheHitRate =
+    cacheReadTokens <= 0
+      ? 0
+      : cacheReadTokens >= promptTokens
+        ? 1
+        : Math.min(0.9999, Math.max(0.0001, Math.round(rawRate * 10_000) / 10_000))
   return {
     inputTokens,
     cacheReadTokens,

@@ -270,9 +270,18 @@ export function formatChars(chars: number): string {
 }
 
 export function formatCacheHitPercent(rate: number): string {
-  if (!Number.isFinite(rate)) return '0%'
-  const clamped = Math.min(1, Math.max(0, rate))
-  return `${Math.round(clamped * 100)}%`
+  if (!Number.isFinite(rate) || rate <= 0) return '0%'
+  if (rate >= 1) return '100%'
+  const pct = Math.min(99.9, Math.max(0.1, Math.round(rate * 1000) / 10))
+  return `${pct.toFixed(1)}%`
+}
+
+export function hasObservedCacheActivity(receipts: ReadonlyArray<ContextReceiptRecord>): boolean {
+  return receipts.some(
+    (record) =>
+      record.measuredUsage !== undefined &&
+      (record.measuredUsage.cacheReadTokens > 0 || record.measuredUsage.cacheWriteTokens > 0),
+  )
 }
 
 export function formatSignedTokenDelta(delta: number): string {

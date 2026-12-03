@@ -29,7 +29,7 @@ flowchart LR
 
 - **仅计入真正发给模型的 SDK 工具**：工具字节数与 `toolsSha256` 严格取自收敛后 `finalMessages` 上通过 `getCurrentTools()` 解析出的 `{ name, description, parameters }`，与发送顺序一致，主动排除仅在内核内部校验使用的 `structuredOutputSchema` 与 `presentationMetaSchema`。
 - **与内核估算完全同源**：系统折叠与字符/Token 估算直接复用 `context-usage.ts` 的 `getCurrentSystemMessage`、`estimateMessageChars` 与 `estimateTokens`（图片块按 `4800` 字符折算），不平行维护第二套口径。
-- **实测命中率与未上报保护**：`promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens`、`cacheHitRate = clamp(cacheReadTokens / promptTokens, 0, 1)`；仅当 `outcome === 'ok'` 且 `promptTokens > 0` 时写入 `measuredUsage`，失败尝试（`error`/`aborted`/`deferred`）或未上报 `usage` 的后端永不伪造 `0%`；同基线 `promptTokensDelta` 自动跳过失败尝试，跨模型或边界重置时不跨基线作差。
+- **实测命中率与未上报保护**：`promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens`、`cacheHitRate` 对部分命中保留四位小数并严格钳制在 `(0, 1)` 区间（仅真全命中为 `1`、真零命中为 `0`），前端对应展示一位小数（`0.1% ~ 99.9%`，严禁把 `99.97%` 四舍五入成假 `100%`）；且仅当会话已观测到任意 `cacheRead > 0 || cacheWrite > 0` 时展示命中率行与历史标签，避免不支持缓存的后端刷出无意义 `0%`，而在有缓存会话出现掉缓存 Miss 时照常醒目标记 `0%`。同时仅当 `outcome === 'ok'` 且 `promptTokens > 0` 时写入 `measuredUsage`，失败尝试（`error`/`aborted`/`deferred`）或未上报 `usage` 的后端永不伪造 `0%`；同基线 `promptTokensDelta` 自动跳过失败尝试，跨模型或边界重置时不跨基线作差。
 - **相对顺序感知重排**：插入或删除部分 Prompt 分段不会把未改相对顺序的保留分段误判为 `sections_reordered`；仅当共同分段相对先后顺序真实改变时才标记重排。
 - **零正文与先脱敏后哈希**：事件与回执只保留字符数、Token 估算值、分段/工具名称及 `SHA-256` 摘要，不携带任何提示词正文或 Tool JSON Schema 原文；计算摘要前及提取失败 `errorMessage` 时均经过 `SecretStash.redact`。
 

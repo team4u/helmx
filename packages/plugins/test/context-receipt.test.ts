@@ -28,6 +28,7 @@ import {
   formatContextTokens,
   formatReceiptDurationMs,
   formatSignedTokenDelta,
+  hasObservedCacheActivity,
   parseMeasuredUsage,
   parseReceiptHistoryResult,
   parseReceiptSessionDoc,
@@ -388,6 +389,34 @@ describe('asAssistantEntryFact boundary parser', TIMEOUT, () => {
     assert.equal(simpleUsage?.measuredUsage?.promptTokens, 500)
     assert.equal(simpleUsage?.measuredUsage?.cacheHitRate, 0)
 
+    // Partial hit near 1 or near 0 preserves strict bounds (never fakes 1 or 0)
+    const highPartial = asAssistantEntryFact({
+      ...okPayload,
+      entry: {
+        ...okPayload.entry,
+        model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 1, cacheRead: 40_000, output: 10 } }],
+      },
+    })
+    assert.equal(highPartial?.measuredUsage?.cacheHitRate, 0.9999)
+
+    const tinyPartial = asAssistantEntryFact({
+      ...okPayload,
+      entry: {
+        ...okPayload.entry,
+        model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 99_999, cacheRead: 1, output: 10 } }],
+      },
+    })
+    assert.equal(tinyPartial?.measuredUsage?.cacheHitRate, 0.0001)
+
+    const fullHit = asAssistantEntryFact({
+      ...okPayload,
+      entry: {
+        ...okPayload.entry,
+        model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 0, cacheRead: 40_000, output: 10 } }],
+      },
+    })
+    assert.equal(fullHit?.measuredUsage?.cacheHitRate, 1)
+
     // promptTokens === 0 must NOT synthesize 0% measuredUsage
     const zeroPrompt = asAssistantEntryFact({
       ...okPayload,
@@ -501,7 +530,46 @@ describe('client pure helpers and zero Emoji copy', TIMEOUT, () => {
     assert.equal(formatCompactTokens(14_200), '14.2k')
     assert.equal(formatCompactTokens(125_400), '125k')
     assert.equal(formatChars(2_000), '2k')
-    assert.equal(formatCacheHitPercent(0.924), '92%')
+    assert.equal(formatCacheHitPercent(0), '0%')
+    assert.equal(formatCacheHitPercent(0.0001), '0.1%')
+    assert.equal(formatCacheHitPercent(0.924), '92.4%')
+    assert.equal(formatCacheHitPercent(0.996), '99.6%')
+    assert.equal(formatCacheHitPercent(0.9999), '99.9%')
+    assert.equal(formatCacheHitPercent(1), '100%')
+
+    assert.equal(hasObservedCacheActivity([doc.latest]), false)
+    assert.equal(
+      hasObservedCacheActivity([
+        {
+          ...doc.latest,
+          measuredUsage: {
+            inputTokens: 500,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            promptTokens: 500,
+            outputTokens: 10,
+            cacheHitRate: 0,
+          },
+        },
+      ]),
+      false,
+    )
+    assert.equal(
+      hasObservedCacheActivity([
+        {
+          ...doc.latest,
+          measuredUsage: {
+            inputTokens: 200,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 300,
+            promptTokens: 500,
+            outputTokens: 10,
+            cacheHitRate: 0,
+          },
+        },
+      ]),
+      true,
+    )
     assert.equal(formatSignedTokenDelta(0), '0')
     assert.equal(formatSignedTokenDelta(3_100), '+3.1k')
     assert.equal(formatSignedTokenDelta(-1_200), '\u22121.2k')

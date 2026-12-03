@@ -45,6 +45,7 @@ import {
   formatChars,
   formatCompactTokens,
   formatSignedTokenDelta,
+  hasObservedCacheActivity,
   parseReceiptHistoryResult,
   parseReceiptSessionDoc,
   resolveContextUsageDisplay,
@@ -172,12 +173,16 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
         ? ' helmx-toolbar-pill--warn'
         : ''
 
+  const hasObservedCache = hasObservedCacheActivity(mergedReceipts)
+
   const triggerAria = t(
     contextPillAriaLabel({
       displayText: usageDisplay.text,
       isCompacting: usageDisplay.isCompacting,
       cacheHitPercent:
-        latest?.measuredUsage !== undefined ? formatCacheHitPercent(latest.measuredUsage.cacheHitRate) : undefined,
+        hasObservedCache && latest?.measuredUsage !== undefined
+          ? formatCacheHitPercent(latest.measuredUsage.cacheHitRate)
+          : undefined,
       seq: latest?.seq,
       drifted: !usageDisplay.isCompacting && latest?.prefixChanged === true,
       warnCount: !usageDisplay.isCompacting ? latest?.warnCount : undefined,
@@ -363,23 +368,25 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
                       </span>
                     </span>
                   </div>
-                  <div className="context-receipt-measured-row">
-                    <span className="context-receipt-measured-right mono tabular-nums">
-                      <span className="context-receipt-measured-label">{t(CONTEXT_RECEIPT_COPY.cacheHitLabel)}</span>
-                      <span className="context-receipt-measured-value">
-                        {formatCacheHitPercent(active.measuredUsage.cacheHitRate)}
+                  {hasObservedCache ? (
+                    <div className="context-receipt-measured-row">
+                      <span className="context-receipt-measured-right mono tabular-nums">
+                        <span className="context-receipt-measured-label">{t(CONTEXT_RECEIPT_COPY.cacheHitLabel)}</span>
+                        <span className="context-receipt-measured-value">
+                          {formatCacheHitPercent(active.measuredUsage.cacheHitRate)}
+                        </span>
+                        <span className="context-receipt-measured-meta">
+                          ({t(
+                            measuredBreakdownMeta(
+                              active.measuredUsage.cacheReadTokens,
+                              active.measuredUsage.cacheWriteTokens,
+                              active.measuredUsage.inputTokens,
+                            ),
+                          )})
+                        </span>
                       </span>
-                      <span className="context-receipt-measured-meta">
-                        ({t(
-                          measuredBreakdownMeta(
-                            active.measuredUsage.cacheReadTokens,
-                            active.measuredUsage.cacheWriteTokens,
-                            active.measuredUsage.inputTokens,
-                          ),
-                        )})
-                      </span>
-                    </span>
-                  </div>
+                    </div>
+                  ) : null}
                 </div>
               ) : (
                 <div className="context-receipt-measured">
@@ -549,7 +556,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
               {historyCount > 1 ? (
                 <div className="context-receipt-history" role="group" aria-label={t(CONTEXT_RECEIPT_COPY.historyHeading)}>
                   <span className="context-receipt-history-label">{t(CONTEXT_RECEIPT_COPY.historyHeading)}</span>
-                  {receiptsRow(mergedReceipts, active.seq, t, setSelectedSeq)}
+                  {receiptsRow(mergedReceipts, active.seq, hasObservedCache, t, setSelectedSeq)}
                   {historyLoading ? (
                     <span className="context-receipt-history-label">{t(CONTEXT_RECEIPT_COPY.historyLoading)}</span>
                   ) : null}
@@ -573,6 +580,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
 function receiptsRow(
   receipts: ReadonlyArray<ContextReceiptRecord>,
   activeSeq: number,
+  hasObservedCache: boolean,
   t: ReturnType<typeof usePluginTranslator>,
   onSelect: (seq: number) => void,
 ): ReactNode {
@@ -580,7 +588,7 @@ function receiptsRow(
     const isSelected = item.seq === activeSeq
     const driftMarker = item.prefixChanged ? ' !' : ''
     const itemSuffix =
-      item.measuredUsage !== undefined
+      hasObservedCache && item.measuredUsage !== undefined
         ? ` ${formatCacheHitPercent(item.measuredUsage.cacheHitRate)}${driftMarker}`
         : item.outcome !== 'pending' && item.outcome !== 'ok'
           ? ` · ${t(OUTCOME_COPY[item.outcome])}${driftMarker}`

@@ -417,7 +417,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       assert.match(popText, /old\.rule/)
       assert.match(popText, /notes_save/)
       assert.match(popText, /update_steps/)
-      assert.match(popText, /Cache hit92%|Cache hit\s*92%/)
+      assert.match(popText, /Cache hit92\.3%|Cache hit\s*92\.3%/)
       // 4 buckets show percentage shares rather than conflicting raw tok cards
       assert.match(popover.querySelector('.context-receipt-composition-legend')?.textContent ?? '', /System \d+%/)
       assert.match(popover.querySelector('.context-receipt-composition-legend')?.textContent ?? '', /History \d+%/)
@@ -669,9 +669,29 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       assert.ok(calls.length >= 2, 're-queries history when outcome settles while popover is open')
       assert.equal(pendingPill.textContent, '6.2%/200k')
       assert.match(openPop.textContent ?? '', /2\.4s/)
-      assert.match(openPop.textContent ?? '', /4%/)
+      assert.match(openPop.textContent ?? '', /4\.0%/)
       assert.match(openPop.textContent ?? '', /读 500 \/ 写 1k \/ 新输入 10\.9k/)
       assert.match(openPop.textContent ?? '', /\+2\.4k/)
+
+      // High partial hit (99.6%) renders one decimal instead of fake 100%
+      const highPartial = makeReceipt({
+        seq: 2,
+        outcome: 'ok',
+        warnCount: 0,
+        measuredUsage: {
+          inputTokens: 150,
+          cacheReadTokens: 39_850,
+          cacheWriteTokens: 0,
+          promptTokens: 40_000,
+          outputTokens: 80,
+          cacheHitRate: 0.9963,
+        },
+      })
+      await act(async () => {
+        harness.setDoc(10, { latest: highPartial, historyCount: 1 })
+      })
+      assert.match(openPop.textContent ?? '', /99\.6%/)
+      assert.equal((openPop.textContent ?? '').includes('100%'), false)
 
       // Unreported ok receipt (no measuredUsage) never shows fake 0% cache hit
       const unreported = makeReceipt({ seq: 3, outcome: 'ok', warnCount: 0 })
@@ -697,6 +717,107 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       assert.match(openPop.textContent ?? '', /失败/)
       assert.match(openPop.textContent ?? '', /upstream rate limit exceeded/)
       assert.equal(EMOJI_RE.test(openPop.textContent ?? ''), false)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  test('hides cache hit row & history tags when a session has never reported cache, but surfaces 0% miss after prior cache activity', TIMEOUT, async () => {
+    const noCacheR1 = makeReceipt({
+      seq: 1,
+      outcome: 'ok',
+      warnCount: 0,
+      measuredUsage: {
+        inputTokens: 800,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        promptTokens: 800,
+        outputTokens: 40,
+        cacheHitRate: 0,
+      },
+    })
+    const noCacheR2 = makeReceipt({
+      seq: 2,
+      outcome: 'ok',
+      warnCount: 0,
+      measuredUsage: {
+        inputTokens: 1_200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        promptTokens: 1_200,
+        outputTokens: 60,
+        cacheHitRate: 0,
+      },
+    })
+    const cachedR1 = makeReceipt({
+      seq: 1,
+      outcome: 'ok',
+      warnCount: 0,
+      measuredUsage: {
+        inputTokens: 1_000,
+        cacheReadTokens: 9_000,
+        cacheWriteTokens: 0,
+        promptTokens: 10_000,
+        outputTokens: 100,
+        cacheHitRate: 0.9,
+      },
+    })
+
+    let receiptsForHistory: ContextReceiptRecord[] = [noCacheR2, noCacheR1]
+    const harness = createSessionDocHarness({ latest: noCacheR2, historyCount: 2 })
+    const { ctx } = makeCtx({
+      locale: 'en',
+      onHistory: async () => ({
+        conversationId: 10,
+        receipts: receiptsForHistory,
+        totalStored: receiptsForHistory.length,
+      }),
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            PluginClientHostContext.Provider,
+            { value: harness.hostPort },
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, { conversation: makeConv(10, { tokens: 1_260, contextWindow: 100_000 }) }),
+            ),
+          ),
+        )
+      })
+      const pill = container.querySelector('button.context-receipt-trigger')!
+      await act(async () => {
+        pill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      const popover = document.body.querySelector('.context-receipt-popover')!
+      assert.equal(/Cache hit/.test(popover.textContent ?? ''), false, 'non-caching sessions omit Cache hit row')
+      const histNoCache = [...popover.querySelectorAll('.context-receipt-history button')].map((b) => b.textContent)
+      assert.deepEqual(histNoCache, ['#2', '#1'])
+
+      // Switch session history to a prior cached request + current 0% miss -> 0% MUST appear loudly
+      receiptsForHistory = [noCacheR2, cachedR1]
+      await act(async () => {
+        harness.setDoc(10, { latest: { ...noCacheR2, outcome: 'ok' }, historyCount: 2 })
+      })
+      const closeBtn = popover.querySelector('.context-receipt-popover-header button')!
+      await act(async () => {
+        closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await act(async () => {
+        pill.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      const reopened = document.body.querySelector('.context-receipt-popover')!
+      assert.match(reopened.textContent ?? '', /Cache hit\s*0%|Cache hit0%/)
+      const histWithMiss = [...reopened.querySelectorAll('.context-receipt-history button')].map((b) => b.textContent)
+      assert.deepEqual(histWithMiss, ['#2 0%', '#1 90.0%'])
     } finally {
       await act(async () => {
         root.unmount()
