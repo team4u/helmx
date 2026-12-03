@@ -15,7 +15,7 @@ import {
   type NodeUpgradeResult,
   type RpcResult,
 } from '@helmx/protocol'
-import { HelmxUpgradeBusyError, type EnvFabric } from '../../env/index.js'
+import { HelmxUpgradeBusyError, type EnvFabric } from '@helmx/envfabric'
 import {
   isStrictSemVer,
   normalizeExplicitVersion,

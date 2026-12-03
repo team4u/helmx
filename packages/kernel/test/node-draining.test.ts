@@ -13,11 +13,8 @@ import { EventEmitter } from 'node:events'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { HelmxError, type NodeEnvRpcFunctions } from '@helmx/protocol'
 import type { WebSocket as WsSocket } from 'ws'
-import { createEnvFabric } from '../src/env/fabric.js'
-import { NodeRegistry } from '../src/env/registry.js'
-import { RemoteExecutionEnv, type NodeRpcResolver } from '../src/env/remote-env.js'
 import { NodeRemoteExec } from '../src/runtime/node-manager/remote-exec.js'
-import type { EnvFabric } from '../src/env/index.js'
+import { createEnvFabric, NodeRegistry, RemoteExecutionEnv, type EnvFabric, type NodeRpcResolver } from '@helmx/envfabric'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 
 class FakeSocket extends EventEmitter {

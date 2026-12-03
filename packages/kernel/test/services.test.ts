@@ -59,7 +59,7 @@ import {
 } from '../src/runtime/core-skills/index.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { scanPluginTsxUiHygiene } from '../src/plugins/plugin-ui-hygiene.js'
-import { MANAGED_EXEC_ENV_VARS } from '../src/env/scoped-env.js'
+import { MANAGED_EXEC_ENV_VARS } from '@helmx/envfabric'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import { createProfileFileHost } from './helpers/profile-file-host.js'
 import { assert } from './helpers.js'

@@ -5,7 +5,6 @@
  * `cli`, `web`) so tests never reach across package boundaries into `../../kernel/src/`.
  * Production sources (`packages/<pkg>/src/**`) must never import `@helmx/kernel/testing`.
  */
-export { composeExecutionEnv } from './env/scoped-env.js';
 export { parseProfileBody } from './http/validate.js';
 export { debugBackendTsLoaderState } from './plugins/backend-ts-loader.js';
 export { EventHub } from './runtime/events.js';

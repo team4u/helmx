@@ -13,7 +13,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import type { FileError } from '@earendil-works/pi-durable/env'
 import { HelmxError, targetPathShape } from '@helmx/protocol'
 import { open, realpath } from 'node:fs/promises'
-import type { EnvFabric } from '../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import { MAX_ARTIFACT_BYTES, detectWorkspaceFileMime } from '../services/index.js'
 import { targetPlatformForNode } from './target-platform.js'
 import { artifactOpenFlags, readArtifactBytesFromHandle } from './tools/artifact-tools.js'

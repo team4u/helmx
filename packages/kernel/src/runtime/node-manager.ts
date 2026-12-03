@@ -21,7 +21,7 @@ import {
   type NodeUpgradeCheckResult,
   type NodeUpgradeResult,
 } from '@helmx/protocol'
-import type { EnvFabric, NodeConnection } from '../env/index.js'
+import type { EnvFabric, NodeConnection } from '@helmx/envfabric'
 import { requireHttpUrl } from '../http/validate.js'
 import type { ConfigService, SecretStash } from '../services/index.js'
 import { buildHubAccessInfo, type HubListenInfo } from './hub-access.js'

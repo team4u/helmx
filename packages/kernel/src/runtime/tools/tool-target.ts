@@ -12,7 +12,7 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { isAbsoluteTargetPath, type TargetPlatform } from '@helmx/protocol'
-import { createLocalExecutionEnv } from '../../env/local-host-env.js'
+import { createLocalExecutionEnv } from '@helmx/envfabric'
 import { targetPlatformForNode } from '../target-platform.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'

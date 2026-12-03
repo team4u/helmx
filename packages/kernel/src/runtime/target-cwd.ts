@@ -17,7 +17,7 @@
 
 import { join } from 'node:path'
 import { HelmxError, assertProfileId, isAbsoluteTargetPath, normalizeTargetPath, targetPlatformOf, type TargetPlatform } from '@helmx/protocol'
-import type { EnvFabric } from '../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 
 /**
  * Authoritative node platform provider: returns the raw `platform` string reported by the node (e.g.
@@ -28,7 +28,7 @@ export type TrustedNodePlatformSource = (nodeId: string) => string | undefined
 /**
  * Minimal structural shape for `EnvFabric` platform facts (structural dependency so tests can pass lightweight
  * stubs without constructing a full `NodeRegistry`). Uses `EnvFabric.nodePlatformOf` read-only port when provided
- * (sole fact exit; see `env/fabric.ts`); structural stubs with only `registry` fall back to direct registry lookup
+ * (sole fact exit; see `@helmx/envfabric` `fabric.ts`); structural stubs with only `registry` fall back to direct registry lookup
  * with identical semantics.
  */
 export interface TrustedPlatformHost {

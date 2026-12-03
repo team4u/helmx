@@ -20,7 +20,7 @@ import {
   type NodeDirectoryListing,
   type TargetPlatform,
 } from '@helmx/protocol'
-import type { EnvFabric } from '../../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 
 const DIR_READER_BATCH_SIZE = 256

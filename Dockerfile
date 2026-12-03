@@ -18,6 +18,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/cli/package.json packages/cli/
 COPY packages/env-io/package.json packages/env-io/
+COPY packages/envfabric/package.json packages/envfabric/
 COPY packages/hub/package.json packages/hub/
 COPY packages/hub-http/package.json packages/hub-http/
 COPY packages/kernel/package.json packages/kernel/

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { createEnvFabric } from '../src/env/fabric.js'
+import { createEnvFabric } from '../src/index.js'
 
 test('per-invocation managed identity env vars cannot be overridden by caller case variants', { timeout: 60_000 }, async () => {
   const fabric = createEnvFabric({ envOptions: () => ({ HELMX_TOKEN: 'managed', HELMX_CONVERSATION_ID: '7' }) })

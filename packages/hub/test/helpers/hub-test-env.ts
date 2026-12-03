@@ -21,11 +21,11 @@ import { join } from 'node:path'
 import {
   ConfigService,
   createHubHandler,
-  sha256hex,
   type PluginConfigStore,
   type PluginDocStore,
 } from '@helmx/kernel'
 import { startHub } from '@helmx/hub-http'
+import { sha256hex } from '@helmx/envfabric'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
 
 export {

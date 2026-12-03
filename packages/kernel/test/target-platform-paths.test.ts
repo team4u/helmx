@@ -28,8 +28,7 @@ import { createBirpc } from 'birpc'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { LineScanner, type LineScan } from '@earendil-works/pi-durable/env'
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
-import type { HubConnectionLocal } from '../src/env/registry.js'
-import { attachNodeWsGateway, createEnvFabric, type EnvFabric } from '../src/env/index.js'
+import { attachNodeWsGateway, createEnvFabric, type EnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
 import {
   createReadTool,
   createEditTool,

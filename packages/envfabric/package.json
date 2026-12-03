@@ -1,0 +1,37 @@
+{
+  "name": "@helmx/envfabric",
+  "private": true,
+  "version": "0.8.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node ../../scripts/test-suites.mjs --package envfabric"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@helmx/protocol": "workspace:*",
+    "@helmx/env-io": "workspace:*",
+    "birpc": "^2.9.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@helmx/node": "workspace:*",
+    "@helmx/test-kit": "workspace:*",
+    "@types/ws": "^8.18.0"
+  }
+}

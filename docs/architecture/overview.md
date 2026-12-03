@@ -58,17 +58,22 @@ Monorepo 内所有包遵循严格的有向无环依赖（DAG）。生产源码�
 flowchart LR
   Protocol["@helmx/protocol (通用契约与 Schema)"]
   EnvIO["@helmx/env-io (跨节点环境原语)"]
+  EnvFabric["@helmx/envfabric (EnvFabric 执行环境机制)"]
   Kernel["@helmx/kernel (微内核运行时)"]
   Plugins["@helmx/plugins (18 个内置插件与契约)"]
   UI["@helmx/ui (Quiet Surface 设计原语)"]
   PluginClient["@helmx/plugin-client (插件前端 SDK)"]
   Hub["@helmx/hub (组合根与自升级协调器)"]
+  HubHTTP["@helmx/hub-http (node:http 传输适配与静态托管)"]
   Web["@helmx/web (Web 控制台)"]
   CLI["@helmx/cli (命令行工具)"]
   NodePkg["@helmx/node (远端节点守护进程)"]
   PluginBuild["@helmx/plugin-build (插件构建器)"]
 
   Protocol --> EnvIO
+  Protocol --> EnvFabric
+  EnvIO --> EnvFabric
+  EnvFabric --> Kernel
   Protocol --> Kernel
   EnvIO --> Kernel
   Protocol --> Plugins
@@ -79,8 +84,12 @@ flowchart LR
   Protocol --> NodePkg
   EnvIO --> NodePkg
 
+  Kernel --> HubHTTP
+  EnvFabric --> HubHTTP
+  Protocol --> HubHTTP
   Kernel --> Hub
   Plugins --> Hub
+  HubHTTP --> Hub
   Protocol --> Hub
 
   Protocol --> CLI
@@ -95,9 +104,11 @@ flowchart LR
 | :--- | :--- |
 | `@helmx/protocol` | 全仓跨包 DTO、错误码、`UI_SURFACES`、`HOST_SLOT_CATALOG`、`CORE_CLI_COMMAND_PATHS` 与校验器；保持轻量、零运行时重依赖。 |
 | `@helmx/env-io` | 本地 Hub 与远端 Node 守护进程共用的文件系统读取、路径安全校验、命令执行与流压缩原语。 |
-| `@helmx/kernel` | 微内核引擎与 HTTP/WS 服务；**绝不**导入 `@helmx/plugins`、`@helmx/hub` 或 `@helmx/web`。 |
+| `@helmx/envfabric` | EnvFabric 纯机制：节点连接注册表（`/ws/node` WS+birpc 网关）、本地/远端 `ExecutionEnv`、作用域环境变量组装、TCP 透传隧道、文件修改串行队列与升级等待器；仅依赖 `@helmx/protocol` 与 `@helmx/env-io`，不含 NodeManager/HTTP 路由等策略。 |
+| `@helmx/kernel` | 微内核引擎与 Web 标准 HTTP 处理器 `createHubHandler`（鉴权、CORS、核心与插件路由、JSON gzip）；**绝不**导入 `@helmx/plugins`、`@helmx/hub`、`@helmx/hub-http` 或 `@helmx/web`。 |
+| `@helmx/hub-http` | node:http 监听与 Web Request/Response 适配（`startHub`，默认 3202）、生产静态托管（`createStaticServe`，`webDistDir` 显式校验失败即 `web_dist_invalid`），并在内核暴露 EnvFabric 时挂载 `/ws/node` 与隧道网关（来自 `@helmx/envfabric`）；零业务逻辑，依赖 `@helmx/kernel` 与 `@helmx/envfabric`。 |
 | `@helmx/plugins` | 18 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
-| `@helmx/hub` | 唯一组合根；装配内核实例、挂载默认内置插件列表，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
+| `@helmx/hub` | 唯一组合根；装配内核实例、挂载默认内置插件列表，经 `@helmx/hub-http` 的 `startHub` 监听端口，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
 | `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
 | `@helmx/web` / `@helmx/cli` | 分别承接前端工作台渲染与终端命令交互；其中 `@helmx/web` 通过 `window.__HELMX_SHARED__` 向异步加载的插件包暴露共享模块。 |

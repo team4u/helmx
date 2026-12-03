@@ -19,6 +19,7 @@ export const SUITES = Object.freeze({
   unit: Object.freeze(['protocol', 'env-io', 'test-kit', 'cli', 'web', 'ui', 'plugin-client']),
   integration: Object.freeze([
     'plugin-build',
+    'envfabric',
     'kernel',
     'hub-http',
     'plugins',

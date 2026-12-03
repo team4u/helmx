@@ -12,7 +12,7 @@ import {
 } from '../src/services/index.js'
 import { createWriteTool } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '../src/env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 
 describe('write tool artifact registration behavior', { timeout: 60_000 }, () => {
   let rootDir: string

@@ -7,7 +7,7 @@
  */
 import type { ProcessTokenScope } from '@helmx/protocol'
 import type { ArtifactService } from '../services/artifacts.js'
-import type { EnvFabric } from '../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 
 export interface HelmxToolDeps {
   dataDir: string

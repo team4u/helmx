@@ -1,5 +1,5 @@
 /**
- * upgrade-waiters.ts: node upgrade waiter set (split out of `env/registry.ts`).
+ * upgrade-waiters.ts: node upgrade waiter set (split out of `registry.ts`).
  *
  * Responsibilities: allows at most one in-flight upgrade waiter per node, handles terminal settlement
  * and shutdown cleanup; resolves only via a matching heartbeat commit (upgrade confirmation can only come

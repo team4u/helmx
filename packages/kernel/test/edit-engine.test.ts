@@ -21,7 +21,7 @@ import {
   prepareEditArguments,
 } from '../src/runtime/tools/edit-engine.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '../src/env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import { cleanupDir, makeTempDir } from './helpers.js'
 
 let rootDir: string

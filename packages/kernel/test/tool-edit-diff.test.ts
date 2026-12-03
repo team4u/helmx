@@ -39,7 +39,7 @@ import {
   ensureDataDir,
 } from '../src/services/index.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '../src/env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 
 const identityRedact = (text: string): string => text
 

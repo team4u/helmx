@@ -18,12 +18,12 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import {
   ArtifactService,
-  createEnvFabric,
   PluginHost,
   SecretStash,
   type PluginHostBackend,
   type PluginKvStore,
 } from '@helmx/kernel'
+import { createEnvFabric } from '@helmx/envfabric'
 import { actionToolResult, runNativeSpawn, type NativeSpawnDeps } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { WorktreeAllocator, type ManagedWorktreeRecord } from '../../src/worktree/worktree.js'

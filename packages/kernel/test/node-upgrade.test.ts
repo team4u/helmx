@@ -43,8 +43,7 @@ import type {
   NodeUpgradeRpcInput,
   RpcResult,
 } from '@helmx/protocol'
-import type { HubConnectionLocal } from '../src/env/registry.js'
-import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError } from '../src/env/index.js'
+import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, type HubConnectionLocal } from '@helmx/envfabric'
 import http from 'node:http'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'

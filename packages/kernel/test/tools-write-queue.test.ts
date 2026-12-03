@@ -3,7 +3,7 @@
  *
  * Path contract (aligned with pi): conversation cwd serves only as the base for relative paths;
  * absolute paths and `../` parent traversals are permitted (matching bash privileges, no cwd
- * sandbox). `write`/`edit` still serialize per-file read-modify-write via `env/file-mutation-queue`
+ * sandbox). `write`/`edit` still serialize per-file read-modify-write via `@helmx/envfabric` `file-mutation-queue`
  * keyed by canonical path. If an external process (such as bash) replaces the target with a
  * symlink during the queue wait window, writes follow the symlink to its real target — matching
  * bash semantics by design, since the queue enforces mutual exclusion rather than path policing.
@@ -17,9 +17,9 @@ import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createLocalExecutionEnv } from '../src/env/local-host-env.js'
 import { createEditTool, createReadTool, createWriteTool } from '../src/runtime/tools.js'
-import { localWithFileMutationQueue, onFileMutationEnqueue } from '../src/env/file-mutation-queue.js'
+import { createLocalExecutionEnv, localWithFileMutationQueue } from '@helmx/envfabric'
+import { onFileMutationEnqueue } from '@helmx/envfabric/testing'
 import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 

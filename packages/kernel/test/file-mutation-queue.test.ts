@@ -36,13 +36,8 @@ import {
 import { withProcessFileLock } from '../src/services/file-lock.js'
 import { createWriteTool, createEditTool } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '../src/env/index.js'
-import { createEnvFabric } from '../src/env/index.js'
-import {
-  envWithFileMutationQueue,
-  localWithFileMutationQueue,
-  fileMutationQueueSize,
-} from '../src/env/file-mutation-queue.js'
+import { createEnvFabric, envWithFileMutationQueue, localWithFileMutationQueue, type EnvFabric } from '@helmx/envfabric'
+import { fileMutationQueueSize } from '@helmx/envfabric/testing'
 
 let rootDir: string
 

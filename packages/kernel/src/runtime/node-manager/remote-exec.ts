@@ -2,7 +2,7 @@
  * Cross-node command execution target resolution, active exec tracking, and `runShell` dispatch.
  */
 import { HelmxError, type EnvExecRequest, type EnvExecResponse } from '@helmx/protocol'
-import type { EnvFabric } from '../../env/index.js'
+import type { EnvFabric } from '@helmx/envfabric'
 import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { isAbsoluteTargetPath, runShell } from '../tools.js'

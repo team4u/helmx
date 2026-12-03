@@ -206,7 +206,7 @@ export function testFilesOfPackage(repoRoot, pkgDir) {
  *   0. any test files -> node scripts/check-test-hygiene.mjs --files <files...> (static
  *      hygiene check, incl. CSS :hover gate, before typecheck);
  *   1. any affected package (unless pure `.css`-only edits) -> pnpm typecheck (builds
- *      protocol/env-io/node/plugin-build/kernel/plugins/hub first; a type/runtime prerequisite);
+ *      protocol/env-io/envfabric/node/plugin-build/kernel/hub-http/plugins/hub first; a type/runtime prerequisite);
  *   2. when test files exist and cli/web/payload are affected -> build @helmx/cli (via pnpm)
  *      and/or @helmx/web (invoking build-web.mjs directly to skip pnpm wrapper overhead while
  *      reusing its SHA-256 fingerprint cache);

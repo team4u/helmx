@@ -3,8 +3,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import type { WebSocket } from 'ws'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import { createEnvFabric } from '../src/env/fabric.js'
-import { NodeRegistry, type HubConnectionLocal } from '../src/env/registry.js'
+import { createEnvFabric, NodeRegistry, type HubConnectionLocal } from '../src/index.js'
 
 // Isolated registry state machine tests; actual WS/birpc wiring covered by env-fabric and env-app suites.
 class RegistrySocket extends EventEmitter {

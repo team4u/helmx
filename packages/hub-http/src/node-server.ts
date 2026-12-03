@@ -19,16 +19,13 @@ import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
 import { HelmxError } from '@helmx/protocol'
 import {
-  attachNodeTunnelGateway,
-  attachNodeWsGateway,
   createHubHandler,
   formatUrlHost,
-  type EnvFabric,
   type HubListenInfo,
   type KernelHttpTarget,
-  type NodeWsGateway,
   type ProductRouteHandler,
 } from '@helmx/kernel'
+import { attachNodeTunnelGateway, attachNodeWsGateway, type EnvFabric, type NodeWsGateway } from '@helmx/envfabric'
 import { createStaticServe } from './static.js'
 
 /** Printable error summary: name + message + stack for Error instances, String() otherwise (private to the adapter log). */

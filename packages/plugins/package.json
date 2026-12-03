@@ -158,6 +158,7 @@
     "@milkdown/utils": "^7.23.1",
     "@types/react": "^19.0.0",
     "lucide-react": "^1.66.0",
-    "mermaid": "^12.2.0"
+    "mermaid": "^12.2.0",
+    "@helmx/envfabric": "workspace:*"
   }
 }

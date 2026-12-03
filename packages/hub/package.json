@@ -36,6 +36,7 @@
     "@helmx/test-kit": "workspace:*",
     "@types/ws": "^8.18.0",
     "birpc": "^2.9.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "@helmx/envfabric": "workspace:*"
   }
 }

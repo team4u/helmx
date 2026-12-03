@@ -12,6 +12,7 @@
   ],
   "references": [
     { "path": "../protocol" },
-    { "path": "../env-io" }
+    { "path": "../env-io" },
+    { "path": "../envfabric" }
   ]
 }

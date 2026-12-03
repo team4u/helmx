@@ -1,5 +1,5 @@
 /**
- * Bounded RPC waiting tests for remote file operations (env/remote-env.ts #rpcBounded):
+ * Bounded RPC waiting tests for remote file operations (remote-env.ts #rpcBounded):
  * - When the node disconnects inside a withFileMutationQueue lock window and never reconnects:
  *   throws node_offline after rpcWaitTimeoutMs (releasing the lock in catch/finally) so subsequent
  *   queued operations on the same file are never frozen;
@@ -13,8 +13,8 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { HelmxError } from '@helmx/protocol'
-import { RemoteExecutionEnv, type NodeRpcResolver } from '../src/env/remote-env.js'
-import { envWithFileMutationQueue, fileMutationQueueSize } from '../src/env/file-mutation-queue.js'
+import { RemoteExecutionEnv, type NodeRpcResolver } from '../src/index.js'
+import { envWithFileMutationQueue, fileMutationQueueSize } from '../src/file-mutation-queue.js'
 import type { NodeEnvRpcFunctions } from '@helmx/protocol'
 
 /**

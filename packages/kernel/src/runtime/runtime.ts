@@ -39,8 +39,8 @@ import {
   TemplateService,
 } from '../services/index.js'
 import { PluginHost } from '../plugins/index.js'
-import type { EnvFabric } from '../env/index.js'
-import { NodeForwardService } from '../env/forward.js'
+import type { EnvFabric } from '@helmx/envfabric'
+import { NodeForwardService } from '@helmx/envfabric'
 import type { AskService } from './asks.js'
 import type { EventHub, SessionDocEventHub } from './events.js'
 import type { HelmxDatabase } from './sqlite.js'

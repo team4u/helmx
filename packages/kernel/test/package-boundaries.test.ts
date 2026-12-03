@@ -108,18 +108,19 @@ function imports(file: string, needTypeOnly = false): Array<{ specifier: string;
 }
 
 const forbidden: Record<string, readonly string[]> = {
-  '@helmx/protocol': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io'],
-  '@helmx/env-io': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
+  '@helmx/protocol': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric'],
+  '@helmx/env-io': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/envfabric'],
+  '@helmx/envfabric': ['@helmx/kernel', '@helmx/hub', '@helmx/hub-http', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/cli', '@helmx/payload'],
   '@helmx/kernel': ['@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
   '@helmx/hub-http': ['@helmx/plugins', '@helmx/hub', '@helmx/web', '@helmx/ui', '@helmx/plugin-client'],
-  '@helmx/plugins': ['@helmx/kernel', '@helmx/hub', '@helmx/web'],
-  '@helmx/plugin-build': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/ui', '@helmx/plugin-client', '@helmx/node'],
-  '@helmx/ui': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/plugin-client', '@helmx/node', '@helmx/plugin-build', '@helmx/cli', '@helmx/env-io'],
-  '@helmx/plugin-client': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/node', '@helmx/plugin-build'],
-  '@helmx/node': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
-  '@helmx/web': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/node', '@helmx/plugin-build'],
-  '@helmx/cli': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build'],
-  '@helmx/test-kit': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/cli', '@helmx/env-io'],
+  '@helmx/plugins': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/envfabric'],
+  '@helmx/plugin-build': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/ui', '@helmx/plugin-client', '@helmx/node', '@helmx/envfabric'],
+  '@helmx/ui': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/plugin-client', '@helmx/node', '@helmx/plugin-build', '@helmx/cli', '@helmx/env-io', '@helmx/envfabric'],
+  '@helmx/plugin-client': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/node', '@helmx/plugin-build', '@helmx/envfabric'],
+  '@helmx/node': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/envfabric'],
+  '@helmx/web': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/node', '@helmx/plugin-build', '@helmx/envfabric'],
+  '@helmx/cli': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/envfabric'],
+  '@helmx/test-kit': ['@helmx/kernel', '@helmx/hub', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/cli', '@helmx/env-io', '@helmx/envfabric'],
 }
 
 function packageName(specifier: string): string {
@@ -143,7 +144,7 @@ function hasPublicExport(manifest: PackageManifest, specifier: string): boolean 
 test('production packages maintain one-way dependencies and cross boundaries only via declared public exports', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const names = new Set(packages.map(({ manifest }) => manifest.name))
-  for (const name of ['@helmx/kernel', '@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io']) {
+  for (const name of ['@helmx/kernel', '@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric']) {
     assert.ok(names.has(name), `missing standalone package ${name}`)
   }
   const violations: string[] = []
@@ -189,8 +190,8 @@ test('production packages maintain one-way dependencies and cross boundaries onl
         } else if (target !== manifest.name && !(target in dependencies)) {
           violations.push(`${label} undeclared production dependency`)
         }
-        if (target === '@helmx/kernel' && specifier === '@helmx/kernel/testing') {
-          violations.push(`${label} production source must not import test-only subpath @helmx/kernel/testing`)
+        if (/^@helmx\/[^/]+\/testing$/.test(specifier)) {
+          violations.push(`${label} production source must not import test-only subpath ${specifier}`)
         }
         if (/\/src(?:\/|$)/.test(specifier)) violations.push(`${label} imports private source code`)
         const targetManifest = packages.find(({ manifest: candidate }) => candidate.name === target)?.manifest
@@ -207,6 +208,27 @@ test('kernel contains no builtin-plugin sources and no plugin-only dependencies'
   for (const dependency of ['mermaid', 'cron-parser', 'esbuild', 'react', 'react-dom', 'lucide-react']) {
     assert.ok(!(dependency in (kernel.manifest.dependencies ?? {})), `kernel must not depend on ${dependency}`)
   }
+})
+
+test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', { timeout: 60_000 }, () => {
+  const packages = workspacePackages()
+  const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
+  const envfabric = packages.find(({ manifest }) => manifest.name === '@helmx/envfabric')!
+  assert.ok(envfabric, 'missing standalone package @helmx/envfabric')
+  // The former `packages/kernel/src/env` directory must not reappear: the EnvFabric mechanism (node registry,
+  // remote env, WS gateways, tunnel table, file mutation queue) has exactly one home.
+  assert.ok(!existsSync(join(kernel.root, 'src/env')), 'kernel must not carry env mechanism sources')
+  assert.ok('@helmx/envfabric' in (kernel.manifest.dependencies ?? {}), 'kernel must declare @helmx/envfabric as a production dependency')
+  // Node WS gateways (the only `ws`/`birpc` consumers in the former kernel env directory) moved with the
+  // package; the kernel itself must not grow a second WS transport layer.
+  for (const dependency of ['ws', 'birpc']) {
+    assert.ok(!(dependency in (kernel.manifest.dependencies ?? {})), `kernel must not depend on ${dependency} (node WS gateways belong to @helmx/envfabric)`)
+  }
+  assert.deepEqual(
+    Object.keys(envfabric.manifest.dependencies ?? {}).filter((name) => name.startsWith('@helmx/')).sort(),
+    ['@helmx/env-io', '@helmx/protocol'],
+    '@helmx/envfabric production dependencies must stay limited to the protocol/env-io contracts',
+  )
 })
 
 test('workspace production dependency graph is acyclic', { timeout: 60_000 }, () => {

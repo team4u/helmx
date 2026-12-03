@@ -12,6 +12,7 @@
   ],
   "references": [
     { "path": "../protocol" },
+    { "path": "../envfabric" },
     { "path": "../kernel" }
   ]
 }

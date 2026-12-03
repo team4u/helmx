@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import net from 'node:net'
 import { once } from 'node:events'
-import { createEnvFabric } from '../src/env/fabric.js'
+import { createEnvFabric } from '../src/index.js'
 
 test('local tunnel: dispose closes active and in-flight connections and rejects new tunnels once closed', { timeout: 60_000 }, async (t) => {
   const sockets = new Set<net.Socket>()

@@ -16,10 +16,10 @@ import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { createNodeDaemon } from '@helmx/node'
+import { attachNodeWsGateway } from '@helmx/envfabric'
 import {
   KernelRuntime,
   MAX_ARTIFACT_BYTES,
-  attachNodeWsGateway,
   createHubHandler,
   detectWorkspaceFileMime,
 } from '../src/index.js'
