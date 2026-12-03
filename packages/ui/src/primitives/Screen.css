@@ -71,6 +71,14 @@
   display: contents;
 }
 
+.helmx-screen-sidebar-portal {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
 .screen-toolbar-bar {
   width: 100%;
   flex-shrink: 0;

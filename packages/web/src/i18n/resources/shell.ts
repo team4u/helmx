@@ -406,6 +406,7 @@ export const shellMessages = {
   // Sidebar chrome, spaces, centers, language switcher, theme & quiet notify
   'shell.sidebar.itemLabel': { en: 'Sidebar item {id}', 'zh-CN': '侧栏项 {id}' },
   'shell.sidebar.viewsHeader': { en: 'Views', 'zh-CN': '视图' },
+  'shell.sidebar.allViews': { en: 'All views', 'zh-CN': '返回视图列表' },
   'shell.sidebar.openInRightSplit': { en: 'Open in right split', 'zh-CN': '在右侧分屏打开' },
   'shell.sidebar.mainNavigation': { en: 'Main navigation', 'zh-CN': '主导航' },
   'shell.sidebar.expandNav': { en: 'Expand navigation bar', 'zh-CN': '展开导航栏' },

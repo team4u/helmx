@@ -13,7 +13,7 @@
  *   Fast Refresh rule). `ScreenFrame` is the pane skeleton shared with the web
  *   `ScreenHost` (host-only, not part of plugin-facing `UI_SHARED_EXPORTS`).
  */
-import { Children, Fragment, isValidElement, useId, useState, type AriaRole, type HTMLAttributes, type ReactElement, type ReactNode } from 'react'
+import { Children, Fragment, isValidElement, useEffect, useId, useState, type AriaRole, type HTMLAttributes, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useUiTranslator } from './ui-locale-context.js'
 import { HelmxIcon } from './icons.js'
@@ -195,6 +195,17 @@ export interface ScreenProps {
   toolbar?: ReactNode
   /** Optional diagnostics / notice banner rendered above the main body content. */
   banner?: ReactNode
+  /**
+   * Optional navigation tree / sidebar content portalled into the host's left
+   * `.sidebar-context` when hosted on the primary screen (`!isSplit`).
+   * Ignored in split-pane, standalone, or SSR mounts where no `sidebarSlot` exists.
+   */
+  sidebar?: ReactNode
+  /**
+   * Optional label shown in the host sidebar header while taken over by `sidebar`
+   * (defaults to `title` when `title` is a string).
+   */
+  sidebarTitle?: string
   /** Optional overlays (DetailDrawer, Dialog, ConfirmDialog) rendered outside the scroll body. */
   overlays?: ReactNode
   /** Optional `data-view` attribute stamped on the outer root element. */
@@ -232,6 +243,8 @@ export function Screen(props: ScreenProps): ReactNode {
     topbarEnd,
     toolbar,
     banner,
+    sidebar,
+    sidebarTitle,
     overlays,
     dataView,
     bodyId,
@@ -239,11 +252,30 @@ export function Screen(props: ScreenProps): ReactNode {
     children,
   } = props
   const pluginScopeId = useUiScopeId()
-  const { hosted, headerActionsSlot, toolbarSlot } = useScreenHost()
+  const {
+    hosted,
+    headerActionsSlot,
+    toolbarSlot,
+    sidebarSlot,
+    sidebarPluginId,
+    onSidebarClaimChange,
+  } = useScreenHost()
   const hasToolbar = hasRenderable(toolbar)
   const hasBanner = hasRenderable(banner)
+  const hasSidebar = hasRenderable(sidebar)
   const hasOverlays = hasRenderable(overlays)
   const topbarMode = topbar !== undefined && topbar !== false
+  const sidebarInHostSlot = !topbarMode && hosted && sidebarSlot != null && hasSidebar
+  const resolvedSidebarLabel =
+    sidebarTitle ?? (typeof title === 'string' ? title : undefined)
+
+  useEffect(() => {
+    if (topbarMode || !hosted || onSidebarClaimChange === undefined) return
+    onSidebarClaimChange(hasSidebar, hasSidebar ? resolvedSidebarLabel : undefined)
+    return () => {
+      onSidebarClaimChange(false)
+    }
+  }, [topbarMode, hosted, onSidebarClaimChange, hasSidebar, resolvedSidebarLabel])
   // Hosted with a toolbar slot: the bar portals above the host `.screen-host-body`;
   // without a slot (standalone / SSR) it falls back to the sticky inline bar.
   const toolbarInHostSlot = hosted && toolbarSlot != null && hasToolbar
@@ -322,6 +354,17 @@ export function Screen(props: ScreenProps): ReactNode {
         ))}
       {actionsInHostTopbar && headerActionsSlot ? createPortal(actionsCluster, headerActionsSlot) : null}
       {toolbarInHostSlot && toolbarSlot ? createPortal(toolbarBar, toolbarSlot) : toolbarBar}
+      {sidebarInHostSlot && sidebarSlot
+        ? createPortal(
+            <div
+              className="helmx-screen-sidebar-portal"
+              data-plugin-id={sidebarPluginId ?? pluginScopeId}
+            >
+              {sidebar}
+            </div>,
+            sidebarSlot,
+          )
+        : null}
       {hasBanner && <div className="screen-banner">{banner}</div>}
       {children}
       {hasOverlays ? overlays : null}

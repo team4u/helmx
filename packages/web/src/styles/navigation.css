@@ -32,6 +32,18 @@
   gap: 12px;
 }
 
+.sidebar-plugin-slot {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sidebar-plugin-slot[hidden] {
+  display: none;
+}
+
 .sidebar-group {
   display: flex;
   flex-direction: column;
@@ -626,6 +638,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sidebar-back-to-views-btn {
+  flex-shrink: 0;
+  margin-left: -4px;
 }
 
 /* --------------------------------------------------------------------------

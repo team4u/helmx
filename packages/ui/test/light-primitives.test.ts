@@ -1553,6 +1553,109 @@ test('Screen DOM: hosted toolbarSlot portals sticky hairline toolbar bar above s
   }
 })
 
+test('Screen DOM: sidebar prop portals into sidebarSlot with data-plugin-id, notifies claim lifecycle, and exposes useScreenSidebarHosted', { timeout: 60_000 }, async () => {
+  const { Screen } = await import('../src/primitives.js')
+  const { ScreenHostContext, useScreenSidebarHosted } = await import('../src/screen-host.js')
+  const sidebarSlot = document.createElement('div')
+  document.body.appendChild(sidebarSlot)
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const claims: Array<{ claimed: boolean; label?: string }> = []
+  let closeCalls = 0
+  const closeMobileSidebar = () => {
+    closeCalls += 1
+  }
+  const onSidebarClaimChange = (claimed: boolean, label?: string) => {
+    claims.push({ claimed, label })
+  }
+  let latestHosted: { hosted: boolean; closeMobileSidebar?: () => void } = { hosted: false }
+  function Probe() {
+    latestHosted = useScreenSidebarHosted()
+    return e('div', { 'data-hosted': String(latestHosted.hosted) }, 'Stage')
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          ScreenHostContext.Provider,
+          {
+            value: {
+              hosted: true,
+              sidebarSlot,
+              sidebarPluginId: 'builtin:notes',
+              onSidebarClaimChange,
+              closeMobileSidebar,
+            },
+          },
+          e(
+            Screen,
+            {
+              title: 'Notes',
+              sidebarTitle: 'Notes Library',
+              sidebar: e('nav', { 'data-tree': 'yes' }, 'Folder A'),
+            },
+            e(Probe),
+          ),
+        ),
+      )
+    })
+
+    const portalWrap = sidebarSlot.querySelector<HTMLElement>('.helmx-screen-sidebar-portal')
+    assert.ok(portalWrap !== null, 'sidebar renders inside .helmx-screen-sidebar-portal')
+    assert.equal(portalWrap.getAttribute('data-plugin-id'), 'builtin:notes')
+    assert.equal(portalWrap.querySelector('[data-tree="yes"]')?.textContent, 'Folder A')
+    assert.ok(container.querySelector('[data-tree="yes"]') === null, 'sidebar is not duplicated inline')
+    assert.equal(latestHosted.hosted, true)
+    latestHosted.closeMobileSidebar?.()
+    assert.equal(closeCalls, 1)
+    assert.deepEqual(claims, [{ claimed: true, label: 'Notes Library' }])
+
+    // Clearing sidebar releases claim and removes portal
+    await act(async () => {
+      root.render(
+        e(
+          ScreenHostContext.Provider,
+          {
+            value: {
+              hosted: true,
+              sidebarSlot,
+              sidebarPluginId: 'builtin:notes',
+              onSidebarClaimChange,
+              closeMobileSidebar,
+            },
+          },
+          e(Screen, { title: 'Notes', sidebar: null }, e(Probe)),
+        ),
+      )
+    })
+    assert.equal(sidebarSlot.children.length, 0)
+    assert.equal(claims[claims.length - 1]?.claimed, false)
+
+    // Split-pane (sidebarSlot: null) never portals and reports hosted=false
+    await act(async () => {
+      root.render(
+        e(
+          ScreenHostContext.Provider,
+          { value: { hosted: true, sidebarSlot: null } },
+          e(Screen, { title: 'Notes', sidebar: e('nav', { 'data-tree': 'split' }, 'Split Tree') }, e(Probe)),
+        ),
+      )
+    })
+    assert.equal(sidebarSlot.children.length, 0)
+    assert.ok(container.querySelector('[data-tree="split"]') === null)
+    assert.equal(latestHosted.hosted, false)
+    assert.equal(latestHosted.closeMobileSidebar, undefined)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+    sidebarSlot.remove()
+  }
+})
+
 test('ListRow DOM: surface and trigger clicks invoke onSelect once; sibling trailing/actions clicks and disabled rows never invoke onSelect', { timeout: 60_000 }, async () => {
   const { List, ListRow } = await import('../src/primitives/List.js')
   const container = document.createElement('div')
