@@ -143,25 +143,21 @@ test('ConversationOverview renders the card grid with honest facts and directly 
     await act(async () => {
       menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
-    const peekItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes('Peek in drawer'),
-    )
-    assert.ok(peekItem !== undefined, 'the menu offers the drawer peek action')
     const splitItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes('Open in right split'),
+      el.textContent?.includes('Open in right panel'),
     )
-    assert.ok(splitItem !== undefined, 'the menu offers the right-split action')
+    assert.ok(splitItem !== undefined, 'the menu offers the unified open-in-right-panel action')
     assert.ok(
       [...document.querySelectorAll('[role="separator"]')].length > 0,
-      'the prepend view actions are separated from the host archive action',
+      'the prepend view action is separated from the host archive action',
     )
     await act(async () => {
-      peekItem.click()
+      splitItem.click()
     })
     assert.deepEqual(
       store.getRightStage().tabs,
       [{ kind: 'conversation', conversationId: 11 }],
-      'drawer peek opens the existing conversation frame on the right stage',
+      'open in right panel opens the existing conversation frame on the right stage',
     )
 
     // 冲刷 Radix DropdownMenu 关闭态的 macrotask 清理，再重新展开菜单
@@ -173,7 +169,7 @@ test('ConversationOverview renders the card grid with honest facts and directly 
       menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     const splitItemAgain = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes('Open in right split'),
+      el.textContent?.includes('Open in right panel'),
     )
     assert.ok(splitItemAgain !== undefined, 'reopening the card menu still offers the right-split action')
     await act(async () => {

@@ -27,8 +27,9 @@ import {
   standbyDirtyDraftKeys,
   standbyDraftKey,
 } from '../src/conversation/standby-model.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { applySnapshot, emptyLiveState, mergeConversationDetail } from '../src/lib/live-state.js'
-import { resetHappyDom } from './helpers/dom-harness.js'
+import { resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { readHostStyles } from './helpers/host-styles.js'
 import { makeTestStore } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -58,6 +59,7 @@ function mountComposerCss(withThemeVars = false): () => void {
 }
 
 afterEach(() => {
+  setComposerEditorMode('wysiwyg')
   resetHappyDom()
 }, { timeout: 60_000 })
 
@@ -333,15 +335,25 @@ test('Composer localizes input aria, upload button and placeholder in zh-CN', { 
     await act(async () => {
       root.render(e(HostStoreProviders, { value: storeZh }, e(Composer, { conversation, prefill: null })))
     })
-    assert.ok(host.querySelector('textarea[aria-label="输入消息"]') !== null)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror[aria-label="输入消息"]') !== null)
     assert.ok(host.querySelector('button[aria-label="更多操作与附件"]') !== null)
+
+    const modeBtn = host.querySelector<HTMLButtonElement>('button.composer-mode-toggle')
+    assert.ok(modeBtn !== null)
+    await act(async () => { modeBtn.click() })
+    assert.ok(host.querySelector('textarea.helmx-md-source-textarea[aria-label="输入消息"]') !== null)
 
     await act(async () => {
       storeZh.setLocale('en')
       root.render(e(HostStoreProviders, { value: storeZh }, e(Composer, { conversation, prefill: null })))
     })
-    assert.ok(host.querySelector('textarea[aria-label="Type a message"]') !== null)
+    assert.ok(host.querySelector('textarea.helmx-md-source-textarea[aria-label="Type a message"]') !== null)
     assert.ok(host.querySelector('button[aria-label="More actions and attachments"]') !== null)
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button.composer-mode-toggle')!.click()
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror[aria-label="Type a message"]') !== null)
   } finally {
     localStorage.removeItem('helmx:locale')
     act(() => root.unmount())
@@ -751,6 +763,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     ],
   })
 
+  setComposerEditorMode('source')
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -767,7 +780,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     })
 
     // Seed draft text ending with @agent to verify non-slot plugin command preserves draft text.
-    const textarea = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
       setter?.call(textarea, 'hello @helper')
@@ -895,7 +908,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     )
     assert.deepEqual(standbyDirtyDraftKeys(), [], 'standby menu slot setDraftMeta must not mark empty draft dirty')
 
-    const standbyTextarea = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const standbyTextarea = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
       setter?.call(standbyTextarea, 'standby @helper')
@@ -1020,6 +1033,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
   const subagentConv: ConversationSummary = { ...conv(undefined), id: 2, parentConversationId: 1 }
   const helmxConv: ConversationSummary = { ...conv(undefined), id: 3, ownedBy: 'helmx' }
 
+  setComposerEditorMode('source')
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1040,7 +1054,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
         ),
       )
     })
-    const input = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const input = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     await act(async () => { typeInto(input, 'prefix /pl') })
     const popover = document.querySelector<HTMLElement>('.composer-popover')
     assert.ok(popover !== null && (popover.textContent ?? '').includes('/plan'), 'root human conversation shows /plan')
@@ -1081,7 +1095,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
         ),
       )
     })
-    const subInput = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const subInput = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     await act(async () => { typeInto(subInput, '/') })
     const subPopover = document.querySelector<HTMLElement>('.composer-popover')
     assert.ok(subPopover !== null)
@@ -1103,7 +1117,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
         ),
       )
     })
-    const helmxInput = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const helmxInput = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     await act(async () => { typeInto(helmxInput, '/') })
     const helmxPopover = document.querySelector<HTMLElement>('.composer-popover')
     assert.ok(helmxPopover !== null)
@@ -1197,6 +1211,7 @@ test('ComposerInputShell + menu: Escape returns focus to .composer-plus-trigger;
     ],
   })
 
+  setComposerEditorMode('source')
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1208,7 +1223,7 @@ test('ComposerInputShell + menu: Escape returns focus to .composer-plus-trigger;
     })
     const trigger = host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')
     assert.ok(trigger !== null, 'expected .composer-plus-trigger')
-    const textarea = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
     assert.ok(textarea !== null)
 
     const openMenu = async (): Promise<HTMLElement> => {

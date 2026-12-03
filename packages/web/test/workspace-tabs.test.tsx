@@ -3,11 +3,11 @@
  * - Canonical stable tab keys & per-tab `sp.*` / draft-env / center-drawer memory (`screen:<pluginId>/<screenId>`);
  * - VS Code-style preview vs pinned rules (anti-tab-explosion, double-click/menu pin, `working`/`blocked` auto-pin,
  *   `completionSeq`/`updatedAt` advancement auto-pin, standby-to-conversation atomic replacement);
- * - Live conversation status dots (`warn` on blocked/pendingAsk, pulsing `ok` on working, inactive `accent` on unread);
+ * - Live conversation status dots (`err` on error, `warn` on blocked/pendingAsk, pulsing `accent` on working, inactive `ok` on unread);
  * - `localStorage` persistence under `helmx:workspace-tabs:v1` (pinned existing tabs only, strict schema validation,
  *   corrupt JSON & storage-throw resilience, zero URL-hash leakage of background tabs);
  * - Automatic pruning on conversation deletion (after catalog load) and plugin disable;
- * - Placement inside `.helmx-primary-pane` directly above primary pane content (independent of right-stage),
+ * - Placement directly inside `main.helmx-main-stage` above `.helmx-panes` (spanning primary & right stage),
  *   SSR `renderToString` safety, close neighbor navigation without deleting conversations, and `en` / `zh-CN` i18n.
  */
 import './helpers/register-happy-dom.js'
@@ -16,6 +16,7 @@ import { afterEach, describe, test } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
+import { buildRightStageTabStripItems } from '../src/conversation/right-stage-view-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
@@ -290,7 +291,12 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(state.strip.activeKey, 'c/99')
   })
 
-  test('live conversation status dots: warn on blocked/ask, pulsing ok on working, accent on inactive unread only', { timeout: 60_000 }, () => {
+  test('live conversation status dots: err on error, warn on blocked/ask, pulsing accent on working, ok on inactive unread only', { timeout: 60_000 }, () => {
+    assert.deepEqual(
+      resolveConversationTabStatus(makeConv(1, { status: 'error', pendingAskCount: 2, unread: true }), true),
+      { statusTone: 'err' },
+      'error takes precedence over pendingAskCount/blocked/working/unread',
+    )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'blocked', pendingAskCount: 0 }), true),
       { statusTone: 'warn' },
@@ -302,16 +308,16 @@ describe('workspace-tabs-model (pure controller)', () => {
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'working', pendingAskCount: 0 }), false),
-      { statusTone: 'ok', statusPulse: true },
+      { statusTone: 'accent', statusPulse: true },
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'done', unread: true }), false),
-      { statusTone: 'accent' },
+      { statusTone: 'ok' },
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'done', unread: true }), true),
       {},
-      'active tab suppresses unread accent dot immediately',
+      'active tab suppresses unread ok dot immediately',
     )
 
     // Verify status dot clears cleanly when transitioning from working -> done/read.
@@ -325,14 +331,37 @@ describe('workspace-tabs-model (pure controller)', () => {
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 1 }, workingCatalog)
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 2 }, workingCatalog)
     state = pinWorkspaceTab(state, 'c/2')
-    // Active is c/2: c/1 is working (ok + pulse), c/2 is active so unread dot is hidden.
-    assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusTone, 'ok')
+    // Active is c/2: c/1 is working (accent + pulse), c/2 is active so unread dot is hidden.
+    assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusTone, 'accent')
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusPulse, true)
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, undefined)
 
-    // Activate c/1 while c/2 is still unread -> c/2 lights up accent dot!
+    // Activate c/1 while c/2 is still unread -> c/2 lights up ok (green) dot!
     state = activateWorkspaceTab(state, 'c/1', workingCatalog)
-    assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, 'accent')
+    assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, 'ok')
+
+    // Right-stage conversation tabs mirror the exact same status semantics
+    const rightItems = buildRightStageTabStripItems({
+      rightStage: {
+        tabs: [
+          { kind: 'conversation', conversationId: 1 },
+          { kind: 'conversation', conversationId: 2 },
+        ],
+        activeKey: 'c:2',
+        mru: ['c:2', 'c:1'],
+      },
+      conversations: [
+        makeConv(1, { status: 'working' }),
+        makeConv(2, { status: 'done', unread: true }),
+      ],
+      primaryConversationId: 99,
+      groupedUi: groupUiContributions([]),
+      locale: 'en',
+      t: createWebTranslator('en'),
+    })
+    assert.equal(rightItems.find((i) => i.key === 'c:1')?.statusTone, 'accent')
+    assert.equal(rightItems.find((i) => i.key === 'c:1')?.statusPulse, true)
+    assert.equal(rightItems.find((i) => i.key === 'c:2')?.statusTone, undefined)
 
     // Now c/1 finishes working (idle/done, read) -> statusTone and statusPulse clear completely.
     const settledCatalog = makeCatalog({
@@ -788,7 +817,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.equal(formattedHash, '#/views/builtin:notes/library?sp.folder=work&sp.note=two.md')
       assert.equal(formattedHash.includes('c/1'), false)
 
-      // 4. Open conv2 (unread) as preview -> switch back to c/1 -> conv2 shows accent dot; Notes click restores sp.*!
+      // 4. Open conv2 (unread) as preview -> switch back to c/1 -> conv2 shows ok (green) dot; Notes click restores sp.*!
       await act(async () => {
         store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
       })
@@ -798,8 +827,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
       assert.ok(
-        host.querySelector('[data-tab-key="c/2"] .helmx-tab-strip-status-accent') !== null,
-        'inactive unread conversation tab renders accent status dot',
+        host.querySelector('[data-tab-key="c/2"] .helmx-tab-strip-status-ok') !== null,
+        'inactive unread conversation tab renders ok (green) status dot',
       )
 
       await act(async () => {
@@ -834,7 +863,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       await flushMicrotasks()
       const menuText = document.body.textContent ?? ''
-      assert.ok(menuText.includes('在右侧分屏打开'), 'zh-CN context menu renders 在右侧分屏打开')
+      assert.ok(menuText.includes('在右侧打开'), 'zh-CN context menu renders 在右侧打开')
       assert.ok(menuText.includes('固定标签页'), 'zh-CN context menu renders 固定标签页')
       assert.ok(menuText.includes('关闭其他标签页'), 'zh-CN context menu renders 关闭其他标签页')
       assert.ok(menuText.includes('关闭右侧标签页'), 'zh-CN context menu renders 关闭右侧标签页')
@@ -867,7 +896,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const committedEl = host.querySelector<HTMLElement>('[data-tab-key="c/99"]')
       assert.ok(committedEl !== null, 'committed conversation tab c/99 mounted')
       assert.equal(committedEl.getAttribute('data-preview'), null, 'committed conversation tab is pinned')
-      assert.ok(committedEl.querySelector('.helmx-tab-strip-status-ok.is-pulsing') !== null)
+      assert.ok(committedEl.querySelector('.helmx-tab-strip-status-accent.is-pulsing') !== null)
 
       // 7. Closing active tab c/99 navigates to neighbor and NEVER deletes conversation 99!
       const closeBtn99 = committedEl.querySelector<HTMLButtonElement>('.helmx-tab-strip-close')!
@@ -933,7 +962,25 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         )
       })
 
-      // 1. Sole conversation tab renders close button; clicking close lands on active profile standby #/a/coder with fixed: true (no close button).
+      // 1. Sole conversation tab renders active-tab menu & close button; "Open in right panel" splits conversation; clicking close lands on active profile standby #/a/coder with fixed: true (no close/split menu).
+      const convMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')
+      assert.ok(convMenuBtn !== null, 'active conversation tab exposes tab menu button')
+      await act(async () => {
+        convMenuBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      })
+      const convOpenRightItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Open in right panel',
+      )
+      assert.ok(convOpenRightItem !== undefined, 'conversation tab menu includes Open in right panel')
+      await act(async () => {
+        convOpenRightItem!.click()
+      })
+      assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 1 }])
+      await act(async () => {
+        store.actions.closeRightStage()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
       const soleConvClose = host.querySelector<HTMLButtonElement>('[data-tab-key="c/1"] .helmx-tab-strip-close')
       assert.ok(soleConvClose !== null, 'sole conversation tab exposes close button')
       await act(async () => {
@@ -949,27 +996,16 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         standbyTab.querySelector('.helmx-tab-strip-close') === null,
         'sole standby tab omits close button',
       )
-
-      // 2. Context menu "Split right" on sole standby tab via active-tab `...` menu calls openTarget(target, { split: true }).
-      const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')
-      assert.ok(stripMenuBtn !== null, 'active-tab menu button stays openable on sole standby tab')
-      await act(async () => {
-        stripMenuBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-      })
-      const splitRightItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-        (el) => el.textContent?.trim() === 'Split right',
+      assert.ok(
+        host.querySelector('.helmx-tab-strip-menu-btn') === null,
+        'sole fixed standby tab offers no close or open-in-right menu actions',
       )
-      assert.ok(splitRightItem !== undefined, 'active-tab menu includes Split right')
-      await act(async () => {
-        splitRightItem!.click()
-      })
-      assert.deepEqual(store.getRightStage().tabs, [{ kind: 'agent', profileId: 'coder' }])
 
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
 
-      // 3. Open Notes Library with sp.* params and pin it -> right-click "Split right" splits exact target with params!
+      // 3. Open Notes Library with sp.* params and pin it -> right-click "Open in right panel" splits exact target with params!
       await act(async () => {
         store.actions.openTarget({
           kind: 'screen',
@@ -985,14 +1021,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       await flushMicrotasks()
       const ctxSplitRight = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-        (el) => el.textContent?.trim() === 'Split right',
+        (el) => el.textContent?.trim() === 'Open in right panel',
       )
       assert.ok(ctxSplitRight !== undefined)
       await act(async () => {
         ctxSplitRight!.click()
       })
       assert.deepEqual(store.getRightStage().tabs, [
-        { kind: 'agent', profileId: 'coder' },
         {
           kind: 'screen',
           pluginId: 'builtin:notes',
@@ -1182,7 +1217,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       await waitForCondition(
         () =>
-          host.querySelector('.helmx-primary-pane > .workspace-tab-bar') !== null &&
+          host.querySelector('main.helmx-main-stage > .workspace-tab-bar') !== null &&
           host.querySelector('.helmx-panes.has-right > .helmx-right-pane') !== null,
       )
 
@@ -1190,14 +1225,14 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const panes = mainStage.querySelector<HTMLElement>(':scope > .helmx-panes.has-right')!
       const primaryPane = panes.querySelector<HTMLElement>(':scope > .helmx-primary-pane')!
       const rightPane = panes.querySelector<HTMLElement>(':scope > .helmx-right-pane')!
-      const tabBar = primaryPane.querySelector<HTMLElement>(':scope > .workspace-tab-bar')!
+      const tabBar = mainStage.querySelector<HTMLElement>(':scope > .workspace-tab-bar')!
 
-      assert.ok(tabBar !== null, 'WorkspaceTabBar mounts as first child inside .helmx-primary-pane')
-      assert.ok(primaryPane.firstElementChild === tabBar, 'WorkspaceTabBar is the first element child of .helmx-primary-pane')
-      assert.ok(mainStage.querySelector(':scope > .workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount directly under main.helmx-main-stage')
+      assert.ok(tabBar !== null, 'WorkspaceTabBar mounts directly inside main.helmx-main-stage')
+      assert.ok(tabBar.nextElementSibling === panes, 'WorkspaceTabBar sits immediately above .helmx-panes spanning both columns')
+      assert.ok(primaryPane.querySelector('.workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount inside .helmx-primary-pane')
       assert.ok(rightPane.querySelector('.workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount inside .helmx-right-pane')
       assert.ok(primaryPane.querySelector('.pane-topbar') !== null, 'primary pane retains its 46px .pane-topbar')
-      assert.ok(rightPane.querySelector('[data-right-stage-tabstrip] .right-stage-tab-bar') !== null, 'right pane renders aligned right-stage tab bar header')
+      assert.ok(rightPane.querySelector('[data-right-stage-tabstrip] .right-stage-tab-bar.helmx-tab-strip-panel') !== null, 'right pane renders aligned panel-variant right-stage tab bar header')
     } finally {
       window.matchMedia = origMatchMedia
       window.history.replaceState(null, '', '#/')

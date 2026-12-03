@@ -10,7 +10,11 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { useActiveModal, useLocationTargets } from '../../lib/store-context.js'
 import { isInlineRightStageViewport } from '../../lib/types.js'
-import { useFocusComposerShortcut } from '../composer-controller.js'
+import {
+  isComposerInputElementDisabled,
+  subscribeComposerInputMount,
+  useFocusComposerShortcut,
+} from '../composer-controller.js'
 import { useIsMobile } from '../composer-model.js'
 import {
   clearStandbyFocusRequest,
@@ -76,7 +80,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const tryFocusTextarea = useCallback(
     (explicitReq: StandbyFocusRequest | null): boolean => {
       const el = textareaRef.current
-      if (el === null || !el.isConnected) return false
+      if (el === null || !el.isConnected || isComposerInputElementDisabled(el)) return false
       const ctx = autoFocusContextRef.current
       if (ctx.sending) return false
       const isExplicit = explicitReq !== null && explicitReq.explicit
@@ -97,7 +101,8 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
         return false
       }
       el.focus({ preventScroll: true })
-      const focused = typeof document === 'undefined' || document.activeElement === el
+      const active = typeof document === 'undefined' ? null : document.activeElement
+      const focused = typeof document === 'undefined' || active === el || (active !== null && el.contains(active))
       if (!focused) return false
       autoFocusedKeyRef.current = standbyIdentity
       if (explicitReq !== null) {
@@ -149,12 +154,18 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       if (liveReq === null && autoFocusedKeyRef.current === standbyIdentity) return
       tryFocusTextarea(liveReq)
     }
+    const unsubMount = subscribeComposerInputMount(textareaRef, focusFromEffect)
     if (typeof requestAnimationFrame !== 'function') {
       focusFromEffect()
-      return
+      return () => {
+        unsubMount()
+      }
     }
     const rafId = requestAnimationFrame(focusFromEffect)
-    return () => cancelAnimationFrame(rafId)
+    return () => {
+      unsubMount()
+      cancelAnimationFrame(rafId)
+    }
   }, [
     standbyIdentity,
     standbyReady,
@@ -163,6 +174,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     matchingFocusSeq,
     panel,
     profileId,
+    textareaRef,
     tryFocusTextarea,
   ])
 }

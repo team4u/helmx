@@ -108,7 +108,7 @@ describe("screen-host-shell", () => {
       '缺失视图外壳骨架：顶栏 → 滚动舞台（无工具栏槽）',
     )
     assert.ok(missingPane.querySelector('.pane-topbar .pane-title-group svg') !== null, '缺失视图顶栏带告警图标')
-    assert.ok(missingPane.querySelector('.pane-topbar .pane-actions .split-toggle-btn') !== null, '分屏按钮仍位于顶栏动作区')
+    assert.ok(missingPane.querySelector('.pane-topbar .pane-actions .split-toggle-btn') === null, '缺失视图顶栏不再重复渲染分屏开关')
     assert.ok(missingPane.querySelector('.pane-actions-slot') === null, '缺失视图不渲染动作槽')
     assert.ok(warnBox.parentElement === missingPane.querySelector('.screen-host-body'), 'warn 原语直接位于滚动舞台内')
     assert.ok(host?.querySelector('.timeline-scroll') === null, 'ScreenHost 不再借穿会话专用 .timeline-scroll')
@@ -193,7 +193,7 @@ describe("screen-host-shell", () => {
     const topbarActions = topbar?.querySelector('.pane-actions')
     assert.ok(topbarActions?.querySelector('.pane-actions-slot .stack-row button'), 'Screen actions 应落入宿主顶栏 .pane-actions 动作槽')
     assert.ok(stage.querySelector('button') === null, '动作按钮不再在舞台 .screen-header 内重复渲染')
-    assert.ok(topbarActions?.querySelector('.split-toggle-btn'), '分屏按钮仍位于动作槽之后')
+    assert.ok(topbarActions?.querySelector('.split-toggle-btn') === null, '顶栏不再重复渲染分屏开关')
     assert.ok(stage.querySelector('[data-nested-scope="yes"]'), '嵌套子组件经 useScreenParams 读到宿主建立的屏内 scope')
     const primaryScope = receivedScopes[receivedScopes.length - 1]!
     assert.equal(primaryScope.hasScope, true)
@@ -322,7 +322,7 @@ describe("screen-host-shell", () => {
     assert.ok(actionsOnlyStage.querySelector('.screen-header') === null, '仅传 actions 时 hosted Screen 不渲染空 .screen-header 行')
     assert.ok(actionsOnlyStage.querySelector('button') === null, '舞台内零动作按钮')
     assert.equal(host?.querySelector('.pane-topbar .pane-actions-slot .stack-row button')?.textContent, '新建映射')
-    assert.ok(host?.querySelector('.pane-topbar .pane-actions-slot')?.nextElementSibling?.classList.contains('split-toggle-btn') === true, '动作槽紧邻分屏按钮之前')
+    assert.ok(host?.querySelector('.pane-topbar .pane-actions .split-toggle-btn') === null, '顶栏动作槽不再附带重复分屏按钮')
     assert.equal(actionsOnlyStage.querySelector('[data-testid="actions-only-body"]')?.textContent, '正文')
     assert.equal(host?.querySelector('.screen-host-toolbar-slot')?.childElementCount, 0, '无 toolbar 时工具栏槽为空不占位')
 
@@ -373,7 +373,7 @@ describe("screen-host-shell", () => {
             <ScreenHost pluginId="ext-demo" screenId="with-toolbar" />
           </div>
           <div data-pane="split">
-            <ScreenHost pluginId="ext-demo" screenId="with-toolbar" isSplit onCloseSplit={() => {}} />
+            <ScreenHost pluginId="ext-demo" screenId="with-toolbar" isSplit />
           </div>
         </div>
       </HostStoreProviders>,
@@ -389,10 +389,6 @@ describe("screen-host-shell", () => {
         [...screenPane.children].map((el) => el.className),
         ['pane-topbar', 'screen-host-toolbar-slot', 'screen-host-body'],
         `${side} 外壳骨架：顶栏 → 工具栏槽 → 滚动舞台`,
-      )
-      assert.ok(
-        screenPane.querySelector(`.pane-topbar .pane-actions > ${side === 'split' ? '.split-close-btn' : '.split-toggle-btn'}`) !== null,
-        `${side} 分屏控制位于动作槽之后的顶栏右侧`,
       )
       const slot: HTMLElement | null = screenPane.querySelector<HTMLElement>('.screen-host-toolbar-slot')
       const body: HTMLElement | null = screenPane.querySelector<HTMLElement>('.screen-host-body[data-screen-host="true"]')

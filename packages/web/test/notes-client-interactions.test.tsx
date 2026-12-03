@@ -39,7 +39,16 @@ import type {
   ScreenProps,
 } from '@helmx/protocol/browser'
 import type { MarkdownViewProps, PluginClientHostPort } from '@helmx/plugin-client'
-import { ScreenHostContext, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import {
+  ScreenHostContext,
+  preloadMarkdownEditorRuntime,
+  resolveLocalizedText,
+  type HelmxLocale,
+  type MarkdownEditorActiveState,
+  type MarkdownEditorLoader,
+  type MarkdownWysiwygEditorInstance,
+  type MarkdownWysiwygEditorOptions,
+} from '@helmx/ui'
 import {
   PluginClientContext,
   PluginClientHostContext,
@@ -60,43 +69,9 @@ const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 const TABS_STORAGE_KEY = 'helmx:notes-tabs:v1'
 
-interface TestWysiwygActiveState {
-  headingLevel: 0 | 1 | 2 | 3 | 4 | 5 | 6
-  bold: boolean
-  italic: boolean
-  strike: boolean
-  inlineCode: boolean
-  codeBlock: boolean
-  bulletList: boolean
-  orderedList: boolean
-  taskList: boolean
-  blockquote: boolean
-  linkHref: string | null
-}
-
-interface TestWysiwygOptions {
-  container: HTMLElement
-  initialMarkdown: string
-  editable?: boolean
-  signal?: AbortSignal
-  onUserMarkdownChange: (markdown: string) => void
-  onSelectionChange?: (state: TestWysiwygActiveState) => void
-  onSave?: () => void
-  onLinkClick?: (href: string, event: MouseEvent) => void
-  resolveImageSrc?: (
-    src: string,
-    signal: AbortSignal,
-  ) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
-}
-
-interface TestEditorLoader {
-  load: () => Promise<{ createWysiwygEditor: (opts: TestWysiwygOptions) => Promise<unknown> }>
-  reset: () => void
-}
-
 interface NotesClientComponents {
   NotesLibraryScreen: (
-    p: Partial<ScreenProps> & { inlineDrawer?: boolean; editorLoader?: TestEditorLoader },
+    p: Partial<ScreenProps> & { inlineDrawer?: boolean; editorLoader?: MarkdownEditorLoader },
   ) => React.ReactElement
 }
 
@@ -107,14 +82,15 @@ let components: NotesClientComponents
  * background DOM polling intervals while exercising full lifecycle, toolbar commands,
  * undo/redo stack, `insertImage`/`insertLink`, `resolveImageSrc`, link clicks, and `Mod+S`).
  */
-function createDomWysiwygLoader(counters?: { mounts: number; destroys: number }): TestEditorLoader {
-  const emptyState: TestWysiwygActiveState = {
+function createDomWysiwygLoader(counters?: { mounts: number; destroys: number }): MarkdownEditorLoader {
+  const emptyState: MarkdownEditorActiveState = {
     headingLevel: 0,
     bold: false,
     italic: false,
     strike: false,
     inlineCode: false,
     codeBlock: false,
+    codeBlockLanguage: '',
     bulletList: false,
     orderedList: false,
     taskList: false,
@@ -125,18 +101,19 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
   return {
     reset: () => {},
     load: async () => ({
-      createWysiwygEditor: async (opts: TestWysiwygOptions) => {
+      createMarkdownWysiwygEditor: async (opts: MarkdownWysiwygEditorOptions): Promise<MarkdownWysiwygEditorInstance> => {
         if (counters) counters.mounts += 1
         let destroyed = false
         let currentMd = opts.initialMarkdown
         const undoStack: string[] = []
         const redoStack: string[] = []
-        let currentState: TestWysiwygActiveState = { ...emptyState }
+        let currentState: MarkdownEditorActiveState = { ...emptyState }
         const imgDisposers: Array<() => void> = []
 
         const pm = document.createElement('div')
-        pm.className = 'ProseMirror notes-wysiwyg-prosemirror'
+        pm.className = 'ProseMirror helmx-md-prosemirror'
         pm.setAttribute('contenteditable', String(opts.editable !== false))
+        if (opts.ariaLabel !== undefined) pm.setAttribute('aria-label', opts.ariaLabel)
 
         const clearImgDisposers = (): void => {
           while (imgDisposers.length > 0) {
@@ -161,7 +138,7 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
             const target = match[3]!
             if (isImg) {
               const span = document.createElement('span')
-              span.className = 'notes-wysiwyg-image-wrap'
+              span.className = 'helmx-md-image-wrap'
               span.textContent = label || target
               p.appendChild(span)
               if (opts.resolveImageSrc !== undefined) {
@@ -174,7 +151,7 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
                   }
                   if (resolved.dispose) imgDisposers.push(resolved.dispose)
                   const img = document.createElement('img')
-                  img.className = 'notes-wysiwyg-image'
+                  img.className = 'helmx-md-image'
                   img.src = resolved.url
                   img.alt = label
                   img.setAttribute('data-raw-src', target)
@@ -228,7 +205,7 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
 
         const mutate = (
           nextMd: string,
-          patchState?: Partial<TestWysiwygActiveState>,
+          patchState?: Partial<MarkdownEditorActiveState>,
           recordUndo = true,
         ): void => {
           if (destroyed) return
@@ -259,6 +236,7 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
           toggleStrike: noop,
           toggleInlineCode: noop,
           insertCodeBlock: noop,
+          setCodeBlockLanguage: noop,
           toggleBulletList: noop,
           toggleOrderedList: noop,
           toggleTaskList: noop,
@@ -292,6 +270,28 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
           },
           setEditable: (nextEditable: boolean) => {
             pm.setAttribute('contenteditable', String(nextEditable))
+          },
+          setPlaceholder: noop,
+          setHighlightTemplateSlots: noop,
+          setCodeBlockLabels: noop,
+          refreshCodeBlockPreviews: noop,
+          setControlAttributes: (attrs) => {
+            if (attrs.ariaLabel !== undefined) pm.setAttribute('aria-label', attrs.ariaLabel)
+          },
+          setMarkdown: (nextMd: string) => {
+            if (destroyed || nextMd === currentMd) return
+            currentMd = nextMd
+            renderDomFromMarkdown(currentMd)
+          },
+          getCursorContext: () => ({
+            textBeforeCursor: currentMd,
+            isAtDocStart: currentMd.length === 0,
+            isAtDocEnd: true,
+            inStructuredBlock: false,
+          }),
+          replaceBeforeCursor: noop,
+          insertText: (fragment: string) => {
+            mutate(`${currentMd}${fragment}`)
           },
           focus: () => pm.focus(),
           getActiveState: () => currentState,
@@ -399,7 +399,7 @@ async function clickMenuItemByText(scope: ParentNode, text: string): Promise<voi
 async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
   const deadline = Date.now() + 5_000
   while (Date.now() < deadline) {
-    const pm = host.querySelector('.notes-wysiwyg-host .ProseMirror') as HTMLElement | null
+    const pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
     if (pm !== null) return pm
     await flushMacrotask()
     await act(async () => {})
@@ -408,8 +408,8 @@ async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
 }
 
 async function switchEditorMode(host: ParentNode, modeLabel: string): Promise<void> {
-  const modeWrap = host.querySelector('.notes-wysiwyg-toolbar-mode')
-  assert.ok(modeWrap !== null, 'expected .notes-wysiwyg-toolbar-mode')
+  const modeWrap = host.querySelector('.helmx-md-toolbar-mode')
+  assert.ok(modeWrap !== null, 'expected .helmx-md-toolbar-mode')
   const btn = buttonByText(modeWrap, modeLabel)
   await act(async () => {
     btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
@@ -694,7 +694,7 @@ describe('notes-client-interactions', () => {
     hostedSidebar?: boolean
     strictMode?: boolean
     conversations?: ConversationSummary[]
-    editorLoader?: TestEditorLoader
+    editorLoader?: MarkdownEditorLoader
     onAction: (actionId: string, input: Record<string, unknown>) => unknown
     onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
   }) {
@@ -1718,7 +1718,7 @@ describe('notes-client-interactions', () => {
       await switchEditorMode(stageHost, 'Source')
       assert.equal(buttonByText(stageHost, 'Save').disabled, true, 'zero-edit mode switch must keep isDirty false')
 
-      const editor = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      const editor = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       await act(async () => {
         setTextareaValue(editor, '# Updated Architecture Idea\n\nEdited body.')
       })
@@ -1954,11 +1954,11 @@ describe('notes-client-interactions', () => {
         archFetchesBeforeEdit,
         'WYSIWYG reuses cached blob URL without redundant fetch',
       )
-      const wysiwygImg = stageHost.querySelector('.notes-wysiwyg-host img.notes-wysiwyg-image') as HTMLImageElement | null
+      const wysiwygImg = stageHost.querySelector('.helmx-md-host img.helmx-md-image') as HTMLImageElement | null
       assert.ok(wysiwygImg !== null && wysiwygImg.getAttribute('src') === 'blob:notes-test-1')
 
       // 5. Upload trigger #1: Toolbar paperclip <IconButton> -> hidden <input type="file"> -> uploads PNG & inserts relative link!
-      const fileInput = stageHost.querySelector('input.notes-wysiwyg-file-input') as HTMLInputElement | null
+      const fileInput = stageHost.querySelector('input.helmx-md-file-input') as HTMLInputElement | null
       assert.ok(fileInput !== null, 'editor must render hidden file input')
       const paperclipBtn = stageHost.querySelector('button[aria-label="Upload attachment"]') as HTMLButtonElement | null
       assert.ok(paperclipBtn !== null, 'toolbar must render paperclip Upload attachment button')
@@ -2012,7 +2012,7 @@ describe('notes-client-interactions', () => {
 
       // Switch to Source mode to inspect serialized Markdown: all 3 uploaded relative links present, ZERO `blob:` URLs!
       await switchEditorMode(stageHost, 'Source')
-      const sourceTextarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       assert.ok(sourceTextarea.value.includes('![diagram.png](../../assets/2026-12/20261203-120001-diagram.png)'))
       assert.ok(sourceTextarea.value.includes('![pasted.png](../../assets/2026-12/20261203-120002-pasted.png)'))
       assert.ok(sourceTextarea.value.includes('[manual.pdf](../../assets/2026-12/20261203-120003-manual.pdf)'))
@@ -2158,7 +2158,7 @@ describe('notes-client-interactions', () => {
       })
       await waitForProseMirror(stageHost)
       await switchEditorMode(stageHost, 'Source')
-      const editor = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      const editor = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       const readCountBeforeCleanEditRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
       serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'
       setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] })
@@ -2387,10 +2387,14 @@ describe('notes-client-interactions', () => {
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'editing mode must hide read-only doc header to avoid double titles')
       assert.ok(stageHost.querySelector('.notes-wysiwyg-footer') === null, 'permanent shortcut footer must be removed')
 
-      // Heading dropdown and `+` Insert dropdown work seamlessly in WYSIWYG toolbar
-      const headingTrigger = stageHost.querySelector('button[aria-label="Heading"]') as HTMLButtonElement | null
-      const insertTrigger = stageHost.querySelector('button[aria-label="Insert"]') as HTMLButtonElement | null
-      assert.ok(headingTrigger !== null && insertTrigger !== null, 'toolbar must render Heading and + Insert dropdowns')
+      // Unified MarkdownEditor toolbar buttons work seamlessly in WYSIWYG mode
+      assert.ok(stageHost.querySelector('button[aria-label="Heading 1"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Heading 2"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Heading 3"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Blockquote"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Code block"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Insert table"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Horizontal rule"]') !== null)
 
       // `### 原始记录` rendered ONCE inside NoteWysiwygEditor
       assert.equal(stageHost.querySelectorAll('.notes-raw-record-toggle').length, 0)
@@ -2403,7 +2407,7 @@ describe('notes-client-interactions', () => {
       // Switching WYSIWYG -> Source -> WYSIWYG before edits keeps isDirty false & hides inline title input in Source mode
       await switchEditorMode(stageHost, 'Source')
       assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null, 'Source mode must hide WYSIWYG title input')
-      const sourceTextarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       assert.equal(sourceTextarea.value, richContent)
       assert.equal(buttonByText(stageHost, 'Save').disabled, true)
 
@@ -2412,7 +2416,7 @@ describe('notes-client-interactions', () => {
         setTextareaValue(sourceTextarea, '---\ntitle: "Broken YAML\n\nBody text')
       })
       await switchEditorMode(stageHost, 'WYSIWYG')
-      assert.ok(stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') !== null)
+      assert.ok(stageHost.querySelector('textarea.helmx-md-source-textarea') !== null)
       assert.ok((stageHost.textContent ?? '').includes('Unclosed YAML frontmatter'))
 
       // Restoring valid content clears warning and allows WYSIWYG again
@@ -2423,31 +2427,20 @@ describe('notes-client-interactions', () => {
       await switchEditorMode(stageHost, 'WYSIWYG')
       const pmRestored = await waitForProseMirror(stageHost)
 
-      // Bold toolbar button + Heading dropdown + frameless title Input + Mod+S single-fire save
+      // Bold toolbar button + Heading button + frameless title Input + Mod+S single-fire save
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
       await act(async () => {
         boldBtn.click()
       })
-      const activeHeadingTrigger = stageHost.querySelector('button[aria-label="Heading"]') as HTMLButtonElement
-      await openDropdownMenu(activeHeadingTrigger)
-      await clickMenuItemByText(stageHost, 'Heading 2')
-      assert.ok(
-        (stageHost.querySelector('button[aria-label="Heading"]')?.textContent ?? '').includes('H2'),
-        'selecting Heading 2 from Heading dropdown updates active heading state',
+      const h2Btn = stageHost.querySelector('button[aria-label="Heading 2"]') as HTMLButtonElement
+      await act(async () => {
+        h2Btn.click()
+      })
+      assert.equal(
+        stageHost.querySelector('button[aria-label="Heading 2"]')?.getAttribute('aria-pressed'),
+        'true',
+        'clicking Heading 2 button updates active heading state',
       )
-      await openDropdownMenu(activeHeadingTrigger)
-      await clickMenuItemByText(stageHost, 'Paragraph')
-
-      const activeInsertTrigger = stageHost.querySelector('button[aria-label="Insert"]') as HTMLButtonElement
-      await openDropdownMenu(activeInsertTrigger)
-      const insertMenuText = [...stageHost.querySelectorAll('[role="menuitem"]')]
-        .map((el) => el.textContent ?? '')
-        .join(' | ')
-      assert.ok(insertMenuText.includes('Blockquote'))
-      assert.ok(insertMenuText.includes('Code block'))
-      assert.ok(insertMenuText.includes('Insert table'))
-      assert.ok(insertMenuText.includes('Horizontal rule'))
-      await clickMenuItemByText(stageHost, 'Blockquote')
 
       const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
       await act(async () => {
@@ -2606,7 +2599,7 @@ describe('notes-client-interactions', () => {
 
       // 2. Make draft dirty, then Mod+Click -> opens linked note in a new tab WITHOUT losing dirty overview draft!
       await switchEditorMode(stageHost, 'Source')
-      const textarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      const textarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       await act(async () => {
         setTextareaValue(textarea, '# Vault Overview\n\nModified draft with [Linked Guide](./linked.md).')
       })
@@ -2639,7 +2632,7 @@ describe('notes-client-interactions', () => {
 
   test('WYSIWYG graceful fallback: loader failure displays warning Callout and falls back to working Source Textarea', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
-    const failingLoader: TestEditorLoader = {
+    const failingLoader: MarkdownEditorLoader = {
       load: async () => {
         throw new Error('Milkdown chunk load failed')
       },
@@ -2675,7 +2668,7 @@ describe('notes-client-interactions', () => {
       assert.ok((stageHost.textContent ?? '').includes('Switched to Source mode'))
       assert.ok((stageHost.textContent ?? '').includes('Milkdown chunk load failed'))
 
-      const fallbackTextarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
+      const fallbackTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       assert.equal(fallbackTextarea.value, SAMPLE_NOTES['topics/overview.md']!.content)
 
       await act(async () => {
@@ -2695,21 +2688,8 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Real Headless Milkdown createWysiwygEditor in happy-dom: image NodeView renders resolved blob URL while keeping pure relative Markdown src, insertImage/insertLink work, and survives StrictMode abort race', TIMEOUT, async () => {
-    const runtimeMod = (await importBuiltinClientModule(
-      'builtin:notes',
-      'markdown-wysiwyg-runtime.ts',
-    )) as {
-      createWysiwygEditor: (opts: TestWysiwygOptions) => Promise<{
-        toggleHeading: (level: 1 | 2 | 3) => void
-        toggleBold: () => void
-        insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
-        insertLink: (attrs: { href: string; text: string }) => void
-        getActiveState: () => TestWysiwygActiveState
-        getMarkdown: () => string
-        destroy: () => void
-      }>
-    }
+  test('Real Headless Milkdown createMarkdownWysiwygEditor in happy-dom: image NodeView renders resolved blob URL while keeping pure relative Markdown src, insertImage/insertLink work, and survives StrictMode abort race', TIMEOUT, async () => {
+    const runtimeMod = await preloadMarkdownEditorRuntime()
 
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -2717,11 +2697,11 @@ describe('notes-client-interactions', () => {
     try {
       const userChanges1: string[] = []
       const userChanges2: string[] = []
-      const selectionStates2: TestWysiwygActiveState[] = []
+      const selectionStates2: MarkdownEditorActiveState[] = []
       const abort1 = new AbortController()
       const abort2 = new AbortController()
 
-      const p1 = runtimeMod.createWysiwygEditor({
+      const p1 = runtimeMod.createMarkdownWysiwygEditor({
         container,
         initialMarkdown: '# First Aborted\n\nStale body.',
         signal: abort1.signal,
@@ -2729,7 +2709,7 @@ describe('notes-client-interactions', () => {
       })
       abort1.abort()
 
-      const p2 = runtimeMod.createWysiwygEditor({
+      const p2 = runtimeMod.createMarkdownWysiwygEditor({
         container,
         initialMarkdown: '# Vault Overview\n\n![Arch](../../assets/2026-12/arch.png)',
         signal: abort2.signal,
@@ -2761,7 +2741,7 @@ describe('notes-client-interactions', () => {
       const [inst1, inst2] = await Promise.all([p1, p2])
       try {
         await flushMacrotask()
-        assert.equal(container.querySelectorAll('.notes-wysiwyg-mount').length, 1)
+        assert.equal(container.querySelectorAll('.helmx-md-mount').length, 1)
         const pm = container.querySelector('.ProseMirror') as HTMLElement | null
         assert.ok(pm !== null)
         assert.equal(userChanges1.length, 0)
@@ -2769,7 +2749,7 @@ describe('notes-client-interactions', () => {
         assert.ok(selectionStates2.length >= 1)
 
         // Rendered DOM <img> displays blob: URL while serialized Markdown keeps pure relative path!
-        const domImg = pm.querySelector('img.notes-wysiwyg-image') as HTMLImageElement | null
+        const domImg = pm.querySelector('img.helmx-md-image') as HTMLImageElement | null
         assert.ok(domImg !== null, 'image NodeView must render resolved <img>')
         assert.equal(domImg.getAttribute('src'), 'blob:milkdown-resolved-arch')
         assert.equal(domImg.getAttribute('data-raw-src'), '../../assets/2026-12/arch.png')
@@ -2790,7 +2770,7 @@ describe('notes-client-interactions', () => {
       }
 
       assert.ok(disposedImages >= 1, 'destroying Milkdown must dispose image NodeView blob handles')
-      assert.equal(container.querySelectorAll('.notes-wysiwyg-mount').length, 0)
+      assert.equal(container.querySelectorAll('.helmx-md-mount').length, 0)
     } finally {
       container.remove()
     }
@@ -2875,7 +2855,7 @@ describe('notes-client-interactions', () => {
         await flushMacrotask()
         await act(async () => {})
 
-        const wysiwygImg = stageHost.querySelector('img.notes-wysiwyg-image') as HTMLImageElement | null
+        const wysiwygImg = stageHost.querySelector('img.helmx-md-image') as HTMLImageElement | null
         assert.ok(wysiwygImg !== null, 'StrictMode WYSIWYG must render resolved <img>')
         assert.equal(wysiwygImg.getAttribute('src'), activeBlobUrl)
       } finally {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { PROFILE_STARTERS_MAX_ITEMS } from '@helmx/protocol/browser'
-import { Badge, Button, Card, Checkbox, ErrorText, HelperText, HelmxIcon, IconButton, Input, Textarea } from '@helmx/ui'
+import { Badge, Button, Card, Checkbox, ErrorText, HelperText, HelmxIcon, IconButton, Input, MarkdownEditor } from '@helmx/ui'
 import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
@@ -116,14 +116,19 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                       aria-label={t('profiles.drawer.starters.labelAria', { index: index + 1 })}
                       onChange={(e) => patchStarter(starter.key, { label: e.target.value })}
                     />
-                    <Textarea
+                    <MarkdownEditor
+                      variant="field"
+                      promptSafe
+                      highlightTemplateSlots
+                      enableTemplateSlotInserter
+                      minRows={3}
                       className="profile-starter-prompt"
-                      rows={2}
                       placeholder={t('profiles.drawer.starters.promptPlaceholder')}
                       value={starter.prompt}
                       invalid={issue !== null}
+                      disabled={disabled}
                       aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
-                      onChange={(e) => patchStarter(starter.key, { prompt: e.target.value })}
+                      onChange={(prompt) => patchStarter(starter.key, { prompt })}
                     />
                     <div className="profile-starter-options">
                       <Checkbox

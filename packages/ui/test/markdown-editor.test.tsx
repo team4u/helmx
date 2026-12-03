@@ -1,0 +1,939 @@
+/**
+ * Comprehensive unit, pure-Node Milkdown round-trip, SSR `renderToString`, and
+ * `happy-dom` interaction tests for `@helmx/ui` `<MarkdownEditor />`:
+ * - All 4 Markdown serialization & editing traps (GitHub Alerts, lossless `{{...}}`
+ *   template slots across all 5 syntaxes + URLs/emails, `promptSafe` editable XML
+ *   tags & unescaped `[label]`, trailing newline fidelity & `hardBreakStyle: 'newline'`);
+ * - Loader deduplication, `preloadMarkdownEditorRuntime`, and retry recovery;
+ * - SSR `renderToString` across `document`, `field`, and `composer` variants (`en` + `zh-CN`);
+ * - `<Field>` context wiring, controlled `value` reset (`setMarkdown`), mode switching,
+ *   `onEditorKeyDown` pre-Enter interception, multi-line paste, and `MarkdownEditorHandle`
+ *   cursor/trigger replacement (`getCursorContext`, `replaceBeforeCursor`, `insertText`);
+ * - `highlightTemplateSlots` `.helmx-md-slot-pill` decorations & `enableTemplateSlotInserter`
+ *   (`{{` quick-pick + toolbar builder in both WYSIWYG and Source modes);
+ * - Unified `code_block` NodeView (`StandardCodeBlock` header, wrap, copy, searchable
+ *   `CodeLanguagePicker`, custom language identifier, live `highlight.js` `.helmx-md-hljs-*`
+ *   decorations);
+ * - `MarkdownEditorHostProvider` 2-state embedded code-block preview (`mermaid` Preview <->
+ *   Edit toggle + selection auto-expand) and GitHub Alert `.helmx-md-alert--*` decorations.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterEach, describe, test } from 'node:test'
+import * as React from 'react'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
+import {
+  Field,
+  MarkdownEditor,
+  MarkdownEditorHostProvider,
+  UiLocaleProvider,
+  createMarkdownEditorLoader,
+  preloadMarkdownEditorRuntime,
+  type MarkdownEditorHandle,
+  type MarkdownEditorKeyContext,
+  type MarkdownEditorRuntime,
+} from '../src/index.js'
+import {
+  extractCodeHighlightSpans,
+  inspectRoundTripMarkdownForTest,
+  postProcessSerializedMarkdown,
+  roundTripMarkdownForTest,
+} from '../src/primitives/markdown-editor/runtime.js'
+import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/presets.js'
+import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+
+const TIMEOUT = { timeout: 60_000 } as const
+
+ensureHappyDom()
+
+const mountedRoots: Array<{ root: Root; host: HTMLElement }> = []
+
+function mount(node: React.ReactNode): { host: HTMLElement; root: Root } {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  act(() => {
+    root.render(node)
+  })
+  const entry = { root, host }
+  mountedRoots.push(entry)
+  return entry
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  label = 'condition',
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    let ok = false
+    await act(async () => {
+      await Promise.resolve()
+      ok = predicate()
+    })
+    if (ok) return
+    await new Promise<void>((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
+
+afterEach(() => {
+  while (mountedRoots.length > 0) {
+    const entry = mountedRoots.pop()!
+    act(() => {
+      entry.root.unmount()
+    })
+    entry.host.remove()
+  }
+  resetHappyDom()
+}, TIMEOUT)
+
+describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
+  test('preserves CommonMark, GFM tables, task lists, relative links, mermaid fences, and GitHub Alerts', TIMEOUT, async () => {
+    const sample = [
+      '# Heading 1',
+      '',
+      '## Heading 2',
+      '',
+      'Paragraph with **bold**, *italic*, ~~strike~~, `inline code`, and [arch](./arch.md#sec).',
+      '',
+      '> [!NOTE]',
+      '> Note alert content.',
+      '',
+      '> [!TIP]',
+      '> Tip alert content.',
+      '',
+      '> [!IMPORTANT]',
+      '> Important alert content.',
+      '',
+      '> [!WARNING]',
+      '> Warning alert with **bold**.',
+      '',
+      '> [!CAUTION]',
+      '> Caution alert content.',
+      '',
+      '```mermaid',
+      'flowchart TD',
+      '  A[Start] --> B[Done]',
+      '```',
+      '',
+      '```markdown',
+      '> \\[!WARNING]',
+      '```',
+      '',
+      '- [ ] Pending item',
+      '- [x] Completed item',
+      '',
+      '| Name | Count |',
+      '| :--- | ---: |',
+      '| alpha | 42 |',
+      '',
+      '---',
+    ].join('\n')
+
+    const out = await roundTripMarkdownForTest(sample)
+    for (const kind of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
+      assert.ok(out.includes(`> [!${kind}]`), `missing > [!${kind}]`)
+    }
+    assert.equal(out.includes('> \\[!NOTE]'), false)
+    assert.equal(out.includes('> \\[!TIP]'), false)
+    assert.equal(out.includes('> \\[!IMPORTANT]'), false)
+    assert.equal(out.includes('> \\[!CAUTION]'), false)
+    assert.ok(out.includes('```markdown\n> \\[!WARNING]\n```'), 'escaped alert inside code fence stays untouched')
+    assert.ok(out.includes('```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```'))
+    assert.ok(out.includes('- [ ] Pending item'))
+    assert.ok(out.includes('- [x] Completed item'))
+    assert.match(out, /\|\s*Name\s*\|\s*Count\s*\|/)
+
+    const secondPass = await roundTripMarkdownForTest(out)
+    assert.equal(secondPass, out)
+
+    assert.equal(postProcessSerializedMarkdown('> > \\[!TIP\\]\n> > nested'), '> > [!TIP]\n> > nested')
+  })
+
+  test('round-trips all 5 {{...}} template slot syntaxes verbatim without backslash or autolink corruption', TIMEOUT, async () => {
+    const templateSample = [
+      'Inspect {{target}} in {{dir@directory?}} and {{entry@file}}',
+      'Run on {{host@node}} with {{agent@profile=coder}} and {{reviewer@model=tier/reviewer}}',
+      'Mode {{mode:fast|thorough|audit}} with {{notes?}} and {{var_name=a*b}}',
+      'Links {{url=https://example.com/a_b?x=1}} and {{mail=user@example.com}}',
+      'Keep inline code `{{dir\\@directory?}}` untouched.',
+    ].join('\n\n')
+
+    const res = await inspectRoundTripMarkdownForTest(templateSample)
+    assert.equal(res.markdown, templateSample)
+  })
+
+  test('promptSafe mode keeps XML-like tags as editable text (zero html atom nodes) and keeps standalone [label] unescaped', TIMEOUT, async () => {
+    const listPrompt = '<instructions>\n1. X\n</instructions>'
+    const listRes = await inspectRoundTripMarkdownForTest(listPrompt, { promptSafe: true })
+    assert.equal(listRes.nodeTypes.includes('html'), false, 'must not create atom:true html ProseMirror nodes')
+    assert.ok(listRes.nodeTypes.includes('ordered_list'))
+    assert.equal(listRes.markdown.includes('\\<'), false, 'must not escape <instructions> with backslash')
+    assert.ok(listRes.markdown.startsWith('<instructions>\n'))
+    assert.ok(listRes.markdown.endsWith('\n</instructions>'))
+    assert.equal(await roundTripMarkdownForTest(listRes.markdown, { promptSafe: true }), listRes.markdown)
+
+    const inlinePrompt = [
+      '<role>',
+      'You are an architectural reviewer.',
+      '</role>',
+      '',
+      'Check <USER_REQUEST> and <context id="main"> carefully.',
+      'Tag [PRIORITY] and item[0] stay unescaped, while [docs](./README.md) stays a real link.',
+      '',
+      '```xml',
+      '<raw_code_block>[keep]</raw_code_block>',
+      '```',
+    ].join('\n')
+
+    const inlineRes = await inspectRoundTripMarkdownForTest(inlinePrompt, { promptSafe: true })
+    assert.equal(inlineRes.nodeTypes.includes('html'), false)
+    assert.equal(inlineRes.markdown, inlinePrompt)
+  })
+
+  test('preserves trailing newline state and supports clean single-line breaks in newline hardBreakStyle', TIMEOUT, async () => {
+    assert.equal(await roundTripMarkdownForTest(''), '')
+    assert.equal(await roundTripMarkdownForTest('hello **world**'), 'hello **world**')
+    assert.equal(await roundTripMarkdownForTest('hello **world**\n'), 'hello **world**\n')
+
+    const logSnippet = 'ERROR: connection refused\n  at connect (net.ts:12:4)\n  at main (index.ts:3:1)'
+    const logOut = await roundTripMarkdownForTest(logSnippet, {
+      hardBreakStyle: 'newline',
+      promptSafe: true,
+    })
+    assert.equal(logOut, logSnippet)
+    assert.equal(logOut.includes('\\'), false)
+    assert.equal(logOut.includes('&#x20;'), false)
+
+    // Trailing &#x20; / &#x09; decoding outside fenced/inline code when promptSafe || hardBreakStyle === 'newline'.
+    assert.equal(
+      postProcessSerializedMarkdown('Ask @alice&#x20;', { hardBreakStyle: 'newline', preserveTrailingNewline: false }),
+      'Ask @alice ',
+    )
+    assert.equal(
+      postProcessSerializedMarkdown('Ask @alice &#x20;&#x09;', { promptSafe: true, preserveTrailingNewline: false }),
+      'Ask @alice  \t',
+    )
+    assert.equal(
+      postProcessSerializedMarkdown('Keep inline `@alice&#x20;` and literal \\&#x20;', {
+        promptSafe: true,
+        hardBreakStyle: 'newline',
+        preserveTrailingNewline: false,
+      }),
+      'Keep inline `@alice&#x20;` and literal \\&#x20;',
+    )
+    assert.equal(
+      postProcessSerializedMarkdown('```txt\nAsk @alice&#x20;\n```', {
+        promptSafe: true,
+        hardBreakStyle: 'newline',
+        preserveTrailingNewline: false,
+      }),
+      '```txt\nAsk @alice&#x20;\n```',
+    )
+  })
+
+  test('deduplicates concurrent runtime loads, preloads runtime, and extracts highlight.js spans cleanly', TIMEOUT, async () => {
+    let calls = 0
+    let failFirst = true
+    const realRuntime = await preloadMarkdownEditorRuntime()
+    assert.equal(typeof realRuntime.createMarkdownWysiwygEditor, 'function')
+
+    const customLoader = createMarkdownEditorLoader(async () => {
+      calls += 1
+      if (failFirst) throw new Error('chunk load error')
+      return realRuntime as MarkdownEditorRuntime
+    })
+
+    await assert.rejects(() => customLoader.load(), /chunk load error/)
+    assert.equal(calls, 1)
+
+    failFirst = false
+    const [r1, r2] = await Promise.all([customLoader.load(), customLoader.load()])
+    assert.ok(r1 === r2)
+    assert.equal(calls, 2)
+
+    const tsSpans = extractCodeHighlightSpans(
+      'export const count: number = 42 // comment\nconst label = "a & b <c>"',
+      'typescript',
+    )
+    assert.ok(tsSpans.some((s) => s.token === 'keyword' && s.className === 'helmx-md-hljs-keyword'))
+    assert.ok(tsSpans.some((s) => s.token === 'number' && s.className === 'helmx-md-hljs-number'))
+    assert.ok(tsSpans.some((s) => s.token === 'comment' && s.className === 'helmx-md-hljs-comment'))
+    assert.ok(tsSpans.some((s) => s.token === 'string' && s.className === 'helmx-md-hljs-string'))
+
+    // Graceful skip for mermaid, empty, and unknown languages
+    assert.deepEqual(extractCodeHighlightSpans('graph TD; A-->B', 'mermaid'), [])
+    assert.deepEqual(extractCodeHighlightSpans('plain text', ''), [])
+    assert.deepEqual(extractCodeHighlightSpans('custom', 'nonexistent-lang-xyz'), [])
+  })
+})
+
+describe('MarkdownEditor SSR & DOM interactions', () => {
+  test('renders document, field, and composer variants safely via SSR renderToString in en and zh-CN', TIMEOUT, () => {
+    const htmlDocEn = renderToString(
+      <MarkdownEditor
+        variant="document"
+        value="# Doc"
+        onChange={() => {}}
+        enableTemplateSlotInserter
+        footerSlot={<span>Footer hint</span>}
+      />,
+    )
+    assert.ok(htmlDocEn.includes('helmx-md-root--document'))
+    assert.ok(htmlDocEn.includes('WYSIWYG'))
+    assert.ok(htmlDocEn.includes('Source'))
+    assert.ok(htmlDocEn.includes('Insert variable'))
+    assert.ok(htmlDocEn.includes('Footer hint'))
+    assert.equal(htmlDocEn.includes('<select'), false)
+    assert.equal(htmlDocEn.includes('type="search"'), false)
+
+    const htmlFieldZh = renderToString(
+      <UiLocaleProvider locale="zh-CN">
+        <Field label="系统提示词" error="必填项" required>
+          <MarkdownEditor
+            variant="field"
+            defaultMode="source"
+            value="你好 {{目标}}"
+            onChange={() => {}}
+            enableTemplateSlotInserter
+          />
+        </Field>
+      </UiLocaleProvider>,
+    )
+    assert.ok(htmlFieldZh.includes('helmx-md-root--field'))
+    assert.ok(htmlFieldZh.includes('所见即所得'))
+    assert.ok(htmlFieldZh.includes('源码'))
+    assert.ok(htmlFieldZh.includes('插入变量'))
+    assert.ok(htmlFieldZh.includes('aria-invalid="true"'))
+    assert.equal(htmlFieldZh.includes('<select'), false)
+
+    const htmlComposer = renderToString(
+      <MarkdownEditor variant="composer" value="" placeholder="Ask anything..." onChange={() => {}} />,
+    )
+    assert.ok(htmlComposer.includes('helmx-md-root--composer'))
+    assert.equal(htmlComposer.includes('helmx-md-toolbar'), false, 'composer hides toolbar by default')
+  })
+
+  test('wires FieldContext in field variant, syncs controlled value resets without false onChange, and switches modes', TIMEOUT, async () => {
+    const emitted: string[] = []
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function Harness({ val }: { val: string }) {
+      return (
+        <Field label="Prompt template" hint="Supports slots" error="Missing required text" required>
+          <MarkdownEditor
+            ref={editorRef}
+            variant="field"
+            value={val}
+            placeholder="Write prompt..."
+            promptSafe
+            highlightTemplateSlots
+            onChange={(next) => emitted.push(next)}
+          />
+        </Field>
+      )
+    }
+
+    const { host, root } = mount(<Harness val="Hello {{dir@directory?}} and {{env:dev|prod}}" />)
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-prosemirror') !== null,
+      'ProseMirror mount',
+    )
+
+    // Zero false-dirty emissions on mount/hydration.
+    assert.deepEqual(emitted, [])
+
+    const pm = host.querySelector('.helmx-md-prosemirror')!
+    const label = host.querySelector('label')!
+    assert.ok(label.htmlFor !== '')
+    assert.equal(pm.getAttribute('id'), label.htmlFor)
+    assert.equal(pm.getAttribute('aria-invalid'), 'true')
+    assert.equal(pm.getAttribute('aria-required'), 'true')
+    assert.ok((pm.getAttribute('aria-describedby') ?? '').length > 0)
+
+    // Inline template slot pill decorations rendered without custom atom nodes.
+    const pills = host.querySelectorAll('.helmx-md-slot-pill')
+    assert.equal(pills.length, 2)
+    assert.equal(pills[0]?.textContent, '{{dir@directory?}}')
+    assert.equal(pills[1]?.textContent, '{{env:dev|prod}}')
+
+    // External controlled value reset (e.g. Composer send -> "") updates ProseMirror without firing onChange.
+    await act(async () => {
+      root.render(<Harness val="" />)
+    })
+    assert.deepEqual(emitted, [])
+    assert.equal(editorRef.current?.getMarkdown(), '')
+    assert.equal(pm.getAttribute('data-empty'), 'true')
+
+    // External prefill updates ProseMirror in-place.
+    await act(async () => {
+      root.render(<Harness val="Recalled history line" />)
+    })
+    assert.deepEqual(emitted, [])
+    assert.equal(editorRef.current?.getMarkdown(), 'Recalled history line')
+
+    // Regression: user edit -> "" clear -> rollback/recall to exact same text `X` must re-sync ProseMirror!
+    act(() => {
+      editorRef.current?.setMode('wysiwyg')
+    })
+    act(() => {
+      root.render(<Harness val="" />)
+    })
+    act(() => {
+      editorRef.current?.insertText('Draft X')
+    })
+    assert.equal(emitted[emitted.length - 1], 'Draft X')
+    const emittedBeforeClear = emitted.length
+    await act(async () => {
+      root.render(<Harness val="Draft X" />)
+    })
+    await act(async () => {
+      root.render(<Harness val="" />)
+    })
+    assert.equal(editorRef.current?.getMarkdown(), '')
+    assert.equal(pm.textContent?.trim(), '')
+    await act(async () => {
+      root.render(<Harness val="Draft X" />)
+    })
+    assert.equal(emitted.length, emittedBeforeClear, 'rollback/recall must not emit false user onChange')
+    assert.equal(editorRef.current?.getMarkdown(), 'Draft X')
+    assert.ok(pm.textContent?.includes('Draft X'), 'ProseMirror DOM must restore rolled-back text Draft X')
+
+    // Mode switch to Source and back preserves content.
+    act(() => {
+      editorRef.current?.setMode('source')
+    })
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+    assert.ok(ta !== null)
+    assert.equal(ta.value, 'Draft X')
+    assert.equal(ta.getAttribute('id'), label.htmlFor)
+  })
+
+  test('composer variant intercepts plain Enter outside structured blocks, allows Enter inside lists, and Shift+Enter inserts clean newline', TIMEOUT, async () => {
+    const state = { draft: '' }
+    const readDraft = (): string => state.draft
+    let submitCount = 0
+    const seenContexts: MarkdownEditorKeyContext[] = []
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function ComposerHarness() {
+      const [val, setVal] = React.useState('')
+      state.draft = val
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="composer"
+          value={val}
+          onChange={setVal}
+          promptSafe
+          onEditorKeyDown={(event, ctx) => {
+            seenContexts.push(ctx)
+            if (event.key === 'Enter' && !event.shiftKey && !ctx.inStructuredBlock) {
+              event.preventDefault()
+              submitCount += 1
+              return true
+            }
+            return false
+          }}
+        />
+      )
+    }
+
+    const { host } = mount(<ComposerHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'composer mount')
+
+    act(() => {
+      editorRef.current?.insertText('First line')
+    })
+    assert.equal(readDraft(), 'First line')
+
+    const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+
+    // Plain Enter in normal paragraph triggers submit and does NOT insert newline.
+    act(() => {
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.equal(submitCount, 1)
+    assert.equal(readDraft(), 'First line')
+
+    // Shift+Enter inserts a clean `\n` hard break without trailing `\` pollution!
+    act(() => {
+      pm.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+      )
+    })
+    act(() => {
+      editorRef.current?.insertText('Second line')
+    })
+    assert.equal(readDraft(), 'First line\nSecond line')
+    assert.equal(readDraft().includes('\\'), false)
+
+    // ReplaceBeforeCursor for `/slash` or `@mention` triggers:
+    act(() => {
+      editorRef.current?.insertText(' /plan')
+    })
+    assert.equal(readDraft(), 'First line\nSecond line /plan')
+    assert.equal(editorRef.current?.getCursorContext().textBeforeCursor, 'First line\nSecond line /plan')
+
+    act(() => {
+      editorRef.current?.replaceBeforeCursor(5, 'expanded-command')
+    })
+    assert.equal(readDraft(), 'First line\nSecond line expanded-command')
+
+    // Regression: completion replacement ending with a trailing space (`@alice `) must NOT leak `&#x20;`.
+    act(() => {
+      editorRef.current?.insertText(' @al')
+    })
+    act(() => {
+      editorRef.current?.replaceBeforeCursor(3, '@alice ')
+    })
+    assert.equal(readDraft(), 'First line\nSecond line expanded-command @alice ')
+    assert.equal(readDraft().includes('&#x20;'), false)
+
+    // Multi-line plain-text paste in composer mode preserves single-line breaks without `\n\n` splitting.
+    act(() => {
+      const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
+        clipboardData: {
+          files: File[]
+          items: DataTransferItem[]
+          getData: (mime: string) => string
+        }
+      }
+      Object.defineProperty(pasteEvent, 'clipboardData', {
+        value: {
+          files: [],
+          items: [],
+          getData: (mime: string) =>
+            mime === 'text/plain' ? '\nlog line A\n  log line B' : '',
+        },
+      })
+      pm.dispatchEvent(pasteEvent)
+    })
+    assert.equal(
+      readDraft(),
+      'First line\nSecond line expanded-command @alice \nlog line A\n  log line B',
+    )
+
+    // Inside a bullet list (`inStructuredBlock === true`), plain Enter is NOT intercepted as submit.
+    const { host: listHost } = mount(
+      <MarkdownEditor
+        ref={editorRef}
+        variant="composer"
+        value={'- item one'}
+        onChange={(next) => {
+          state.draft = next
+        }}
+        onEditorKeyDown={(event, ctx) => {
+          if (event.key === 'Enter' && !event.shiftKey && !ctx.inStructuredBlock) {
+            event.preventDefault()
+            submitCount += 1
+            return true
+          }
+          return false
+        }}
+      />,
+    )
+    await waitForCondition(() => listHost.querySelector('.helmx-md-prosemirror') !== null, 'list composer mount')
+    act(() => {
+      editorRef.current?.focus('end')
+    })
+    assert.equal(editorRef.current?.getCursorContext().inStructuredBlock, true)
+    const listPm = listHost.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+    act(() => {
+      listPm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.equal(submitCount, 1, 'Enter inside bullet list must not trigger composer submit')
+  })
+
+  test('enableTemplateSlotInserter supports {{ quick-pick and toolbar builder in both WYSIWYG and Source modes', TIMEOUT, async () => {
+    let currentValue = ''
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function SlotHarness() {
+      const [val, setVal] = React.useState('')
+      currentValue = val
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="field"
+          value={val}
+          onChange={setVal}
+          enableTemplateSlotInserter
+          highlightTemplateSlots
+        />
+      )
+    }
+
+    const { host } = mount(<SlotHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'slot editor mount')
+
+    // 1. Typing `{{` in WYSIWYG mode opens quick-pick; ArrowDown + Enter inserts preset token.
+    act(() => {
+      editorRef.current?.insertText('Deploy {{')
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-quickpick') !== null, 'quickpick open in WYSIWYG')
+
+    const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+    // Index 0 = Required {{input}}, ArrowDown x4 -> Directory {{dir@directory}}
+    for (let i = 0; i < 4; i += 1) {
+      act(() => {
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      })
+    }
+    act(() => {
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+
+    assert.equal(currentValue, 'Deploy {{dir@directory}}')
+    assert.ok(host.querySelector('.helmx-md-quickpick') === null, 'quickpick closes after selection')
+
+    // 2. Switch to Source mode: toolbar "Insert variable" builder + `{{` quick-pick work identically!
+    act(() => {
+      editorRef.current?.setMode('source')
+    })
+    const triggerBtn = host.querySelector<HTMLButtonElement>('.helmx-md-slot-trigger')
+    assert.ok(triggerBtn !== null, 'Insert variable button rendered in Source mode toolbar')
+
+    act(() => {
+      triggerBtn.click()
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-slot-popover') !== null, 'slot builder popover open')
+
+    const nameInput = host.querySelector<HTMLInputElement>('.helmx-md-slot-popover input')
+    assert.ok(nameInput !== null)
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(nameInput, 'branch_name')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-slot-preview')?.textContent === '{{branch_name}}',
+      'slot live preview update',
+    )
+
+    act(() => {
+      nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => currentValue.includes('{{branch_name}}'), 'builder inserts token in Source mode')
+  })
+
+  test('code_block NodeView renders StandardCodeBlock header (language picker, wrap, copy) and live highlight.js decorations', TIMEOUT, async () => {
+    let latestMd = '```ts\nexport const answer: number = 42\n```'
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function CodeHarness() {
+      const [val, setVal] = React.useState(latestMd)
+      latestMd = val
+      return <MarkdownEditor ref={editorRef} variant="document" value={val} onChange={setVal} />
+    }
+
+    const { host } = mount(<CodeHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-codeblock') !== null, 'code_block NodeView mount')
+
+    const langBtn = host.querySelector<HTMLButtonElement>('.helmx-md-codeblock-lang-btn')!
+    const wrapBtn = host.querySelector<HTMLButtonElement>('.helmx-md-codeblock-wrap-btn')!
+    const copyBtn = host.querySelector<HTMLButtonElement>('.helmx-md-codeblock-copy-btn')!
+    const preEl = host.querySelector<HTMLElement>('.helmx-md-codeblock-pre')!
+
+    assert.equal(langBtn.textContent, 'ts')
+    assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false')
+
+    // Live syntax highlight decorations present inside ProseMirror codeDOM
+    assert.ok(host.querySelector('.helmx-md-hljs-keyword') !== null, 'expected keyword highlight span')
+    assert.ok(host.querySelector('.helmx-md-hljs-number') !== null, 'expected number highlight span')
+
+    // Toggle line wrap
+    act(() => {
+      wrapBtn.click()
+    })
+    assert.equal(wrapBtn.getAttribute('aria-pressed'), 'true')
+    assert.ok(preEl.classList.contains('helmx-md-codeblock-pre--wrap'))
+
+    // Click copy button
+    await act(async () => {
+      copyBtn.click()
+      await Promise.resolve()
+    })
+    await waitForCondition(() => copyBtn.getAttribute('data-copied') === 'true', 'copy confirmation')
+
+    // Open searchable CodeLanguagePicker popover and select custom or built-in language
+    act(() => {
+      langBtn.click()
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-lang-popover') !== null, 'language picker open')
+
+    const searchInput = host.querySelector<HTMLInputElement>('.helmx-md-lang-popover input')!
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(searchInput, 'python')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+
+    await waitForCondition(() => langBtn.textContent === 'python', 'language label updated to python')
+    assert.equal(latestMd, '```python\nexport const answer: number = 42\n```')
+    assert.equal(editorRef.current?.getActiveState().codeBlock, true)
+    assert.equal(editorRef.current?.getActiveState().codeBlockLanguage, 'python')
+
+    // Custom language identifier via setCodeBlockLanguage (`dockerfile`)
+    act(() => {
+      editorRef.current?.setCodeBlockLanguage(undefined, 'dockerfile')
+    })
+    assert.equal(langBtn.textContent, 'dockerfile')
+    assert.equal(latestMd, '```dockerfile\nexport const answer: number = 42\n```')
+  })
+
+  test('MarkdownEditorHostProvider renders 2-state embedded preview for mermaid blocks and decorates GitHub Alerts', TIMEOUT, async () => {
+    const initialDoc = [
+      'Intro paragraph.',
+      '',
+      '> [!WARNING]',
+      '> Watch out for cycles.',
+      '',
+      '```mermaid',
+      'graph TD',
+      '  A --> B',
+      '```',
+    ].join('\n')
+
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function HostPreviewHarness() {
+      const [val, setVal] = React.useState(initialDoc)
+      return (
+        <MarkdownEditorHostProvider
+          hasCodeBlockPreview={(lang) => lang === 'mermaid'}
+          renderCodeBlockPreview={({ language, code }) => (
+            <div className="test-mermaid-diagram" data-lang={language}>
+              {`DIAGRAM:${code}`}
+            </div>
+          )}
+        >
+          <MarkdownEditor ref={editorRef} variant="document" value={val} onChange={setVal} />
+        </MarkdownEditorHostProvider>
+      )
+    }
+
+    const { host } = mount(<HostPreviewHarness />)
+    await waitForCondition(
+      () => host.querySelector('.test-mermaid-diagram') !== null,
+      'portalled mermaid preview mount',
+    )
+
+    // 1. GitHub Alert blockquote receives node decoration classes.
+    const alertBlockquote = host.querySelector('blockquote.helmx-md-alert--warning')
+    assert.ok(alertBlockquote !== null, 'expected blockquote.helmx-md-alert--warning')
+    assert.equal(alertBlockquote.getAttribute('data-alert-type'), 'warning')
+
+    // 2. Non-empty mermaid block starts in Preview state (pre visually collapsed, NOT unmounted or display:none).
+    const preEl = host.querySelector<HTMLElement>('.helmx-md-codeblock-pre')!
+    const codeEl = host.querySelector<HTMLElement>('.helmx-md-codeblock-code')!
+    const modeBtn = host.querySelector<HTMLButtonElement>('.helmx-md-codeblock-mode-btn')!
+    const diagram = host.querySelector<HTMLElement>('.test-mermaid-diagram')!
+
+    assert.ok(codeEl.isConnected, 'contentDOM <code> must remain mounted in Preview state')
+    assert.ok(preEl.classList.contains('helmx-md-codeblock-pre--collapsed'))
+    assert.equal(modeBtn.textContent, 'Code')
+    assert.equal(diagram.textContent, 'DIAGRAM:graph TD\n  A --> B')
+
+    // 3. Clicking `Code` expands into stacked Edit + live Preview state.
+    act(() => {
+      modeBtn.click()
+    })
+    assert.equal(preEl.classList.contains('helmx-md-codeblock-pre--collapsed'), false)
+    assert.equal(modeBtn.textContent, 'Preview')
+    assert.ok(host.querySelector('.helmx-md-code-preview--split') !== null)
+
+    // 4. Clicking `Preview` moves selection outside the block and collapses back to Preview state.
+    act(() => {
+      modeBtn.click()
+    })
+    assert.ok(preEl.classList.contains('helmx-md-codeblock-pre--collapsed'))
+    assert.equal(modeBtn.textContent, 'Code')
+
+    // 5. Moving ProseMirror selection to the end (inside the trailing mermaid block) auto-expands to Edit state!
+    act(() => {
+      editorRef.current?.focus('end')
+    })
+    await waitForCondition(
+      () => !preEl.classList.contains('helmx-md-codeblock-pre--collapsed'),
+      'auto-expand on selection entering mermaid block',
+    )
+    assert.equal(modeBtn.textContent, 'Preview')
+  })
+
+  test('destroys mount cleanly on <Activity mode="hidden"> / post-mount abort and flushes deferred focus after loading clears', { timeout: 60_000 }, async () => {
+    const styleEl = document.createElement('style')
+    styleEl.textContent = '.helmx-md-host--hidden { display: none; }'
+    document.head.appendChild(styleEl)
+
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let setVisibleFn!: (visible: boolean) => void
+
+    function ActivityHarness() {
+      const [visible, setVisible] = React.useState(true)
+      const [val, setVal] = React.useState('Activity test')
+      setVisibleFn = setVisible
+      return (
+        <React.Activity mode={visible ? 'visible' : 'hidden'}>
+          <MarkdownEditor ref={editorRef} variant="composer" value={val} onChange={setVal} />
+        </React.Activity>
+      )
+    }
+
+    try {
+      const { host } = mount(<ActivityHarness />)
+      // Request focus immediately while async Milkdown chunk is still mounting & .helmx-md-host--hidden is display:none.
+      editorRef.current?.focus('end')
+
+      await waitForCondition(
+        () =>
+          host.querySelector('.helmx-md-prosemirror') !== null &&
+          host.querySelector('.helmx-md-host--hidden') === null,
+        'initial mount and loading clear',
+      )
+      await waitForCondition(
+        () => document.activeElement === host.querySelector('.helmx-md-prosemirror'),
+        'deferred focus lands after .helmx-md-host--hidden clears',
+      )
+      assert.equal(host.querySelectorAll('.helmx-md-mount').length, 1)
+
+      // Hide under <Activity mode="hidden"> -> teardown removes .helmx-md-mount cleanly (no zombie DOM leak).
+      act(() => {
+        setVisibleFn(false)
+      })
+      await waitForCondition(
+        () => host.querySelectorAll('.helmx-md-mount').length === 0,
+        '<Activity mode="hidden"> cleans up mount element',
+      )
+
+      // Wake back to visible -> request deferred focus again -> exactly 1 mount and focus lands cleanly!
+      act(() => {
+        setVisibleFn(true)
+      })
+      editorRef.current?.focus('end')
+      await waitForCondition(
+        () =>
+          host.querySelectorAll('.helmx-md-mount').length === 1 &&
+          document.activeElement === host.querySelector('.helmx-md-prosemirror'),
+        'wake from <Activity> creates single mount and applies deferred focus',
+      )
+      assert.equal(host.querySelectorAll('.helmx-md-mount').length, 1)
+    } finally {
+      styleEl.remove()
+    }
+  })
+
+  test('pins Insert variable trigger outside scrollable toolbar controls and prevents QuickPick modifier hijack or mid-slot open', TIMEOUT, async () => {
+    // 1. Pure trigger helper distinguishes unclosed `{{` from closed `{{...}}` slots.
+    assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', ''), true)
+    assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', '\nnext'), true)
+    assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', ' and {{other}}'), true)
+    assert.equal(hasTrailingDoubleBraceTrigger('Mode {{', 'mode:fast|deep}}'), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('Mode {{', 'mode:fast|deep}} and {{other}}'), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('Mode {{', '}}'), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('${{', ''), false)
+    assert.equal(hasTrailingDoubleBraceTrigger('{{{', ''), false)
+
+    let currentValue = 'Mode {{mode:fast|deep}}'
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    const forwardedModifierKeys: string[] = []
+
+    function RegressionHarness() {
+      const [val, setVal] = React.useState(currentValue)
+      currentValue = val
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="field"
+          value={val}
+          onChange={setVal}
+          enableTemplateSlotInserter
+          highlightTemplateSlots
+          onEditorKeyDown={(e) => {
+            if (e.ctrlKey || e.metaKey || e.shiftKey) {
+              forwardedModifierKeys.push(`${e.ctrlKey ? 'Ctrl+' : ''}${e.metaKey ? 'Meta+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`)
+            }
+          }}
+        />
+      )
+    }
+
+    const { host } = mount(<RegressionHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'regression editor mount')
+
+    // 2. Insert variable trigger lives in `.helmx-md-toolbar-actions`, outside `.helmx-md-toolbar-controls`
+    // and directly before `.helmx-md-toolbar-mode` in WYSIWYG mode.
+    const toolbar = host.querySelector('.helmx-md-toolbar')
+    const controls = host.querySelector('.helmx-md-toolbar-controls')
+    const actions = host.querySelector('.helmx-md-toolbar-actions')
+    const modeWrap = host.querySelector('.helmx-md-toolbar-mode')
+    const slotTrigger = host.querySelector<HTMLButtonElement>('.helmx-md-slot-trigger')
+    assert.ok(toolbar !== null && controls !== null && actions !== null && modeWrap !== null && slotTrigger !== null)
+    assert.ok(controls.contains(slotTrigger) === false, 'slot trigger must not sit inside horizontal-scrolling controls')
+    assert.ok(actions.contains(slotTrigger), 'slot trigger must live in pinned .helmx-md-toolbar-actions')
+    assert.ok(actions.nextElementSibling === modeWrap, 'actions slot precedes .helmx-md-toolbar-mode')
+
+    // 3. In Source mode: toolbar keeps pinned `.helmx-md-toolbar-actions`; clicking mid-slot inside
+    // `{{mode:fast|deep}}` or at an existing unclosed `{{` does NOT open QuickPick.
+    act(() => {
+      editorRef.current?.setMode('source')
+    })
+    const ta = host.querySelector<HTMLTextAreaElement>('.helmx-md-source-textarea')!
+    const sourceActions = host.querySelector('.helmx-md-toolbar-actions')
+    const sourceTrigger = host.querySelector<HTMLButtonElement>('.helmx-md-slot-trigger')
+    assert.ok(sourceActions !== null && sourceTrigger !== null && sourceActions.contains(sourceTrigger))
+
+    act(() => {
+      ta.focus()
+      ta.setSelectionRange(7, 7) // Right after `{{` inside `Mode {{mode:fast|deep}}`
+      ta.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      ta.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+    assert.ok(host.querySelector('.helmx-md-quickpick') === null, 'clicking inside closed slot must not open QuickPick')
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+      setter?.call(ta, 'Saved {{')
+      ta.setSelectionRange(8, 8)
+      ta.dispatchEvent(new Event('click', { bubbles: true }))
+      ta.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+    assert.ok(host.querySelector('.helmx-md-quickpick') === null, 'clicking after unclosed {{ without typing must not open QuickPick')
+
+    // 4. Typing `{{` opens QuickPick, while Ctrl+End / Meta+Enter / Shift+ArrowDown pass through unhijacked.
+    act(() => {
+      editorRef.current?.setMode('wysiwyg')
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 're-mount wysiwyg')
+
+    act(() => {
+      editorRef.current?.focus('end')
+      editorRef.current?.insertText(' {{')
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-quickpick') !== null, 'typing {{ opens QuickPick')
+
+    const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+    act(() => {
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', ctrlKey: true, bubbles: true, cancelable: true }))
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(forwardedModifierKeys, ['Ctrl+End', 'Meta+Enter', 'Shift+ArrowDown'])
+    assert.ok(host.querySelector('.helmx-md-slot-popover') === null, 'Ctrl+End + Enter must not hijack into custom slot builder')
+    assert.ok(currentValue.endsWith(' {{'), 'modifier shortcuts must not strip trailing {{')
+
+    // Plain Enter still confirms active item (Required {{input}}) when QuickPick is open.
+    act(() => {
+      pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.equal(currentValue, 'Mode {{mode:fast|deep}} {{input}}')
+    assert.ok(host.querySelector('.helmx-md-quickpick') === null)
+  })
+})

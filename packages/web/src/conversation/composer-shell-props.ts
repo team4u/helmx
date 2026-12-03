@@ -6,6 +6,7 @@
  * Exports only functions / TS types (no components), honoring the .ts Fast Refresh rule.
  */
 import type * as React from 'react'
+import type { MarkdownEditorKeyContext } from '@helmx/ui'
 import type {
   ComposerCompletionGroupProps,
   ComposerDndGroupProps,
@@ -33,29 +34,49 @@ export interface ComposerDraftGroupOptions {
   value: string
   placeholder: string
   readOnly?: boolean
+  highlightTemplateSlots?: boolean
   /** Persist the new draft text; the two inputs write to different draft stores. */
   onDraftTextChange: (nextValue: string) => void
-  onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
+  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
+  onEditorKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorKeyContext) => boolean | void
   completions: UseComposerCompletionsResult
   fileHandlers: Pick<UseComposerAttachmentsResult, 'onPaste'>
 }
 
-/** Textarea group: text changes persist first and then re-detect trigger popovers; keyup / click feed the completion hook. */
+const NOOP_TEXTAREA_KEY_DOWN = (): void => {}
+
+/** Textarea / MarkdownEditor group: text changes persist first and then re-detect trigger popovers; cursor context updates feed the completion hook. */
 export function buildComposerDraftGroup(options: ComposerDraftGroupOptions): ComposerDraftGroupProps {
-  const { textareaRef, ariaLabel, value, placeholder, readOnly, onDraftTextChange, onKeyDown, completions, fileHandlers } = options
+  const {
+    textareaRef,
+    ariaLabel,
+    value,
+    placeholder,
+    readOnly,
+    highlightTemplateSlots,
+    onDraftTextChange,
+    onKeyDown,
+    onEditorKeyDown,
+    completions,
+    fileHandlers,
+  } = options
   return {
     textareaRef,
     ariaLabel,
     value,
     ...(readOnly !== undefined ? { readOnly } : {}),
+    ...(highlightTemplateSlots !== undefined ? { highlightTemplateSlots } : {}),
     placeholder,
     onTextChange: (nextValue, caret) => {
       onDraftTextChange(nextValue)
       completions.detectPopover(nextValue, caret)
     },
+    onMarkdownChange: onDraftTextChange,
+    onCursorContextChange: completions.handleCursorContextChange,
     onKeyUp: completions.handleTextareaKeyUp,
     onClick: completions.handleTextareaClick,
-    onKeyDown,
+    onKeyDown: onKeyDown ?? NOOP_TEXTAREA_KEY_DOWN,
+    ...(onEditorKeyDown !== undefined ? { onEditorKeyDown } : {}),
     onPaste: fileHandlers.onPaste,
   }
 }

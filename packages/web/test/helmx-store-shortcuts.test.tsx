@@ -29,6 +29,7 @@ import {
   persistSidebarCollapsed,
   type HelmxShortcutDetail,
 } from '../src/shell/shortcuts-model.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { resetStandbyDrafts } from '../src/conversation/standby-model.js'
 import type { ActiveModal, HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 
@@ -311,6 +312,7 @@ describe("helmx-store-shortcuts", () => {
     abortCalls = []
     artifactRequests = []
     resetStandbyDrafts()
+    setComposerEditorMode('wysiwyg')
     window.localStorage.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
   }, { timeout: 60_000 })
 
@@ -706,26 +708,42 @@ describe("helmx-store-shortcuts", () => {
     dispatchWindowKey(modInit('k'))
     assert.equal(capturedStore?.activeModal, null)
 
-    // Mod+J: toggle the WorkbenchDrawer
+    // Mod+J: open workbench, then losslessly collapse/expand without wiping tabs
+    assert.equal(capturedStore?.rightOpen, false)
     assert.equal(capturedStore?.workbenchOpen, false)
     dispatchWindowKey(modInit('j'))
+    assert.equal(capturedStore?.rightOpen, true)
+    assert.equal(capturedStore?.rightCollapsed, false)
     assert.equal(capturedStore?.workbenchOpen, true)
+    assert.equal(capturedStore?.rightStage.tabs.length, 1)
     dispatchWindowKey(modInit('j'))
+    assert.equal(capturedStore?.rightOpen, false)
+    assert.equal(capturedStore?.rightCollapsed, true)
     assert.equal(capturedStore?.workbenchOpen, false)
+    assert.equal(capturedStore?.rightStage.tabs.length, 1, 'Mod+J 再次按下无损收起，保留后台标签组')
+    dispatchWindowKey(modInit('j'))
+    assert.equal(capturedStore?.rightOpen, true)
+    assert.equal(capturedStore?.rightCollapsed, false)
+    assert.equal(capturedStore?.workbenchOpen, true)
+    await act(async () => {
+      capturedStore?.closeRightStage()
+    })
+    await flushMicrotasks()
 
-    // Mod+J with a right conversation open: switches inline surface tab between Chat and Workbench
+    // Mod+J with a right conversation open: losslessly collapses/expands without mutating tabs
     await act(async () => {
       capturedStore?.openRightConversation(2)
     })
     await flushMicrotasks()
     assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
+    assert.equal(capturedStore?.rightOpen, true)
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.workbenchOpen, true, '右舞台会话打开时 Mod+J 切换为工作台表面页签')
-    assert.deepEqual(capturedStore?.rightStage.tabs, [
-      { kind: 'conversation', conversationId: 2, tab: 'artifacts' },
-    ])
+    assert.equal(capturedStore?.rightOpen, false, '右舞台会话打开时 Mod+J 应无损收起右侧舞台')
+    assert.equal(capturedStore?.rightCollapsed, true)
+    assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.workbenchOpen, false)
+    assert.equal(capturedStore?.rightOpen, true, '再次按 Mod+J 应展开并恢复 c:2')
+    assert.equal(capturedStore?.rightCollapsed, false)
     assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     await act(async () => {
       capturedStore?.closeRightStage()
@@ -856,6 +874,7 @@ describe("helmx-store-shortcuts", () => {
       '#/c/1?right=wb/artifacts',
       () =>
         host?.querySelector('[data-helmx-panel="split"]') !== null &&
+        host?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null &&
         document.querySelector('.helmx-workbench-view') !== null &&
         artifactRequests.includes(1),
     )
@@ -890,8 +909,8 @@ describe("helmx-store-shortcuts", () => {
     assert.ok(workbenchInitial, 'with right=wb/artifacts the .helmx-workbench-view must be open')
     assert.match(workbenchInitial.textContent ?? '', /primary-artifact\.md/)
 
-    // Navigating right stage to conversation #2 with inline Artifacts surface displays #2's artifacts
-    window.history.replaceState(null, '', '#/c/1?right=c/2@artifacts')
+    // Navigating right stage to conversation #2's Artifacts panel displays #2's artifacts
+    window.history.replaceState(null, '', '#/c/1?right=wb%402%2Fartifacts')
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
@@ -1133,9 +1152,14 @@ describe("helmx-store-shortcuts", () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
     assert.ok(document.querySelector('.shortcuts-modal') === null, 'Mod+/ closes ShortcutsModal')
 
-    // Type an unsent draft in the standby textarea, blur it, then press Mod+Shift+O -> focuses textarea without wiping draft
-    const textarea = host!.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
-    assert.ok(textarea !== null, 'standby composer textarea must exist')
+    // Switch standby composer to Source mode to type an unsent draft, blur it, then press Mod+Shift+O -> focuses textarea without wiping draft
+    const modeToggleBtn = host!.querySelector<HTMLButtonElement>('button.composer-mode-toggle')
+    assert.ok(modeToggleBtn !== null, 'composer mode toggle button must exist')
+    await act(async () => {
+      modeToggleBtn.click()
+    })
+    const textarea = host!.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+    assert.ok(textarea !== null, 'standby composer source textarea must exist')
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
       const tracker = (textarea as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
@@ -1184,6 +1208,7 @@ describe("helmx-store-shortcuts", () => {
       '#/c/1?right=wb/artifacts',
       () =>
         host?.querySelector('[data-helmx-panel="split"]') !== null &&
+        host?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null &&
         document.querySelector('.helmx-workbench-view') !== null &&
         artifactRequests.includes(1),
     )
@@ -1213,8 +1238,8 @@ describe("helmx-store-shortcuts", () => {
     await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
 
     // Focus primary pane and verify Ctrl+; still dispatches toggle-plus-menu while right workbench has [role="listbox"]
-    const primaryTextarea = primaryPane.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
-    assert.ok(primaryTextarea, 'primary composer textarea must exist')
+    const primaryTextarea = primaryPane.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')
+    assert.ok(primaryTextarea, 'primary composer editable must exist')
     await act(async () => {
       primaryTextarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
     })
@@ -1236,8 +1261,8 @@ describe("helmx-store-shortcuts", () => {
       assert.equal(closeSemiWithVisibleListbox.defaultPrevented, true, 're-pressing Ctrl+; toggles plus menu closed')
       await waitForCondition(() => document.querySelector('.composer-plus-menu') === null)
 
-      // Switch right stage tab so the workbench frame moves into React <Activity mode="hidden"> ([hidden])
-      window.history.replaceState(null, '', '#/c/1?right=c/2@artifacts')
+      // Switch right stage tab so the primary-scoped workbench frame moves into React <Activity mode="hidden"> ([hidden])
+      window.history.replaceState(null, '', '#/c/1?right=wb%402%2Fartifacts')
       await act(async () => {
         window.dispatchEvent(new HashChangeEvent('hashchange'))
       })
@@ -1274,6 +1299,7 @@ describe("helmx-store-shortcuts", () => {
       '#/c/1?right=wb/artifacts',
       () =>
         host?.querySelector('[data-helmx-panel="split"]') !== null &&
+        host?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null &&
         document.querySelector('.helmx-workbench-view') !== null &&
         artifactRequests.includes(1),
     )
@@ -1281,7 +1307,7 @@ describe("helmx-store-shortcuts", () => {
     const panesEl = host!.querySelector<HTMLElement>('.helmx-panes')
     const primaryPane = host!.querySelector<HTMLElement>('[data-helmx-panel="primary"]')
     const rightPane = host!.querySelector<HTMLElement>('[data-helmx-panel="split"]')
-    const primaryTextarea = primaryPane?.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
+    const primaryTextarea = primaryPane?.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')
     const wbView = rightPane?.querySelector<HTMLElement>('.helmx-workbench-view')
     assert.ok(panesEl && primaryPane && rightPane && primaryTextarea && wbView)
 
@@ -1295,7 +1321,7 @@ describe("helmx-store-shortcuts", () => {
     // Mod+I from split-focused workbench focuses primary composer
     const modIEv = dispatchWindowKey(modInit('i'))
     assert.equal(modIEv.defaultPrevented, true, 'Mod+I must route to primary composer when right workbench is focused')
-    assert.ok(document.activeElement === primaryTextarea, 'Mod+I must focus primary textarea')
+    assert.ok(document.activeElement === primaryTextarea, 'Mod+I must focus primary composer')
 
     // Re-focus right workbench pane so focusedPanel === 'split' again, then press Ctrl+;
     primaryTextarea.blur()

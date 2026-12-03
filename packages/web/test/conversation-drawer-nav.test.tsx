@@ -7,6 +7,7 @@ import type { Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
 import { flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
 import { activeRightStageFrame } from '../src/lib/right-stage-model.js'
 import {
@@ -289,6 +290,7 @@ async function mountReal(
 }
 
 function reset(): void {
+  setComposerEditorMode('wysiwyg')
   if (root !== undefined) act(() => root?.unmount())
   root = undefined
   host?.remove()
@@ -332,32 +334,24 @@ function rightWorkbenchFixture(): FetchFixture {
   }
 }
 
-function visibleRightSurfaceTabTexts(): string[] {
-  return [
-    ...document.querySelectorAll(
-      '.right-stage-frame[data-right-frame-visible="true"] .tabs-bar .tab-btn',
-    ),
-  ].map((el) => el.textContent ?? '')
-}
-
 describe('conversation-right-stage-nav', () => {
   afterEach(() => {
     reset()
     window.matchMedia = originalMatchMedia
   }, { timeout: 60_000 })
 
-  test('窄屏覆盖右舞台标签组：TabStrip 打开、激活、关闭单项、[×] 一键关闭全部与桌面斜体预览', { timeout: 60_000 }, async () => {
+  test('窄屏覆盖右舞台标签组：TabStrip 打开、激活、关闭单项、[收起] 无损折叠与桌面斜体预览', { timeout: 60_000 }, async () => {
     mockViewportWidth(false)
     await mount('#/c/1?right=wb/artifacts')
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
     const overlayDialog = document.querySelector<HTMLElement>('.right-stage-overlay-dialog')
-    const overlayCloseBtn = overlayDialog?.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-close-btn') ?? null
+    const overlayCollapseBtn = overlayDialog?.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-collapse-btn') ?? null
     assert.ok(overlayDialog !== null, '< 1024px 应以单模态 Dialog 渲染')
     assert.ok(overlayDialog.querySelector('[data-right-stage-tabstrip]') !== null, '顶部应挂载 <RightStageTabBar>')
-    assert.ok(overlayCloseBtn !== null, '右舞台关闭按钮应位于标签栏尾部')
+    assert.ok(overlayCollapseBtn !== null, '右舞台收起按钮应位于标签栏尾部')
     assert.ok(document.activeElement === overlayDialog, '打开窄屏右舞台工作台时应聚焦 Dialog 容器本身')
-    assert.ok(document.activeElement !== overlayCloseBtn, '不得自动聚焦右上角关闭按钮')
-    assert.ok(document.querySelector('.helmx-tooltip-content') === null, '打开工作台时不得默认弹出关闭按钮 Tooltip 浮层')
+    assert.ok(document.activeElement !== overlayCollapseBtn, '不得自动聚焦右上角收起按钮')
+    assert.ok(document.querySelector('.helmx-tooltip-content') === null, '打开工作台时不得默认弹出收起按钮 Tooltip 浮层')
 
     // 工作台 -> 子会话 #11：同行平级追加页签而不替换已有工作台
     await act(async () => {
@@ -422,20 +416,32 @@ describe('conversation-right-stage-nav', () => {
     await settle()
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
 
-    // 点击尾部 [×] 一键关闭全部右舞台页签
+    // 点击尾部 [⇥ 收起] 无损折叠右舞台（保留内部标签组），再展开/关闭全部清理
     await act(async () => {
       storeHandle!.openRightConversation(11)
     })
     await settle()
-    const closeAllBtn = document.querySelector<HTMLButtonElement>(
-      '.right-stage-overlay-dialog .right-stage-tab-trailing .right-stage-close-btn',
+    const collapseBtn = document.querySelector<HTMLButtonElement>(
+      '.right-stage-overlay-dialog .right-stage-tab-trailing .right-stage-collapse-btn',
     )
-    assert.ok(closeAllBtn !== null)
+    assert.ok(collapseBtn !== null)
     await act(async () => {
-      closeAllBtn!.click()
+      collapseBtn!.click()
     })
     await settle()
-    assert.deepEqual(observed?.rightStage.tabs, [], '[×] 应一次性收起整个右舞台标签组')
+    assert.equal(storeHandle!.rightOpen, false, '收起应隐藏右舞台')
+    assert.equal(storeHandle!.rightCollapsed, true)
+    assert.equal(observed?.rightStage.tabs.length, 2, '无损收起必须保留内部标签组')
+    await act(async () => {
+      storeHandle!.expandRightStage()
+    })
+    await settle()
+    assert.equal(storeHandle!.rightOpen, true, 'expandRightStage 应原样重新展开保存的标签组')
+    await act(async () => {
+      storeHandle!.closeRightStage()
+    })
+    await settle()
+    assert.deepEqual(observed?.rightStage.tabs, [], 'closeRightStage 应彻底清空右舞台标签组')
 
     // 桌面端斜体预览标签（openFilePreview / openArtifactPreview）复用预览槽与 pinRightTab 固定，窄屏退回 modal
     mockViewportWidth(true)
@@ -501,10 +507,11 @@ describe('conversation-right-stage-nav', () => {
   })
 
   test('下层帧通过 <Activity> 保活：切换同行标签再切回，草稿输入不丢失', { timeout: 60_000 }, async () => {
+    setComposerEditorMode('source')
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11')
     const textarea11 = document.querySelector<HTMLTextAreaElement>(
-      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea',
+      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea.helmx-md-source-textarea',
     )
     assert.ok(textarea11 !== null, '右舞台 #11 应渲染输入框')
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
@@ -529,68 +536,68 @@ describe('conversation-right-stage-nav', () => {
     })
     await settle()
     const restoredTextarea = document.querySelector<HTMLTextAreaElement>(
-      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea',
+      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea.helmx-md-source-textarea',
     )
     assert.equal(restoredTextarea?.value, '保留草稿内容', '切回同行页签时输入框草稿应经 <Activity> 完整保留')
   })
 
-  test('右舞台会话内联表面页签 [Chat | 工作台]、[Move to main] 保留工作台页签、草稿保活与零嵌套按钮', { timeout: 60_000 }, async () => {
+  test('右舞台平级标签（c:11 与 #11 · 工作台）、草稿保活、零嵌套条与 [Move to main]', { timeout: 60_000 }, async () => {
+    setComposerEditorMode('source')
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11', rightWorkbenchFixture())
 
     const convFrame = document.querySelector('.right-stage-conv-frame')
     assert.ok(convFrame !== null)
-    // 右舞台会话顶栏不渲染嵌套的 Workbench 弹出按钮，而是直接提供 36px 内联表面切换条
     assert.ok(
       convFrame.querySelector('.pane-actions button[aria-label^="Workbench"]') === null,
       '右舞台内不再渲染嵌套工作台按钮',
     )
-    const surfaceTabs = visibleRightSurfaceTabTexts()
-    assert.ok(surfaceTabs.some((text) => text.includes('Chat')), `应包含 Chat 表面: ${JSON.stringify(surfaceTabs)}`)
-    assert.ok(surfaceTabs.some((text) => text.includes('Artifacts')))
-    assert.ok(surfaceTabs.some((text) => text.includes('专属紧凑面板')))
+    assert.ok(
+      document.querySelector('.right-conv-surface-bar') === null,
+      '右舞台会话不再渲染内联二级表面页签条',
+    )
 
-    // 在 Chat 表面输入草稿 -> 原位切换工作台页签 -> 切回 Chat 草稿完整保留
-    const chatTextarea = document.querySelector<HTMLTextAreaElement>('.right-conv-chat-surface textarea')
+    // 在右侧会话输入草稿 -> 通过面板选择器/动作打开同会话工作台页签 -> 切回 c:11 草稿完整保留
+    const chatTextarea = convFrame.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
     assert.ok(chatTextarea !== null)
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
     await act(async () => {
-      nativeSetter?.call(chatTextarea, '表面切换草稿保活')
+      nativeSetter?.call(chatTextarea, '平级标签切换草稿保活')
       chatTextarea!.dispatchEvent(new Event('input', { bubbles: true }))
     })
 
-    const panelBtn = [...document.querySelectorAll<HTMLButtonElement>('.right-conv-surface-bar .tab-btn')].find((b) =>
-      (b.textContent ?? '').includes('专属紧凑面板'),
-    )
-    assert.ok(panelBtn !== undefined)
+    const pickerBtn = document.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')
+    assert.ok(pickerBtn !== null, '右舞台标签栏尾部应提供面板选择器')
     await act(async () => {
-      panelBtn!.click()
+      storeHandle!.openRightWorkbench({ tab: 'plugin:sample/drawer-only', conversationId: 11 })
     })
     await settle()
     assert.deepEqual(observed?.rightStage.tabs, [
-      { kind: 'conversation', conversationId: 11, tab: 'plugin:sample/drawer-only' },
+      { kind: 'conversation', conversationId: 11 },
+      { kind: 'workbench', conversationId: 11, tab: 'plugin:sample/drawer-only' },
     ])
     assert.equal(observed?.workbenchOpen, true)
-    assert.ok(document.querySelector('.right-conv-wb-surface.helmx-workbench-view') !== null)
-    assert.match(window.location.hash, /right=c%2F11%40plugin%3Asample%2Fdrawer-only/)
+    assert.match(window.location.hash, /right=wb%4011%2Fplugin%3Asample%2Fdrawer-only/)
+    const wbTabLabel = [...document.querySelectorAll<HTMLElement>('[data-right-stage-tabstrip] [role="tab"]')]
+      .find((el) => el.textContent?.includes('专属紧凑面板'))
+      ?.textContent
+    assert.ok(wbTabLabel?.includes('#11 · 专属紧凑面板'), `非主会话工作台标签应带 #11 上下文前缀，实际: ${wbTabLabel}`)
 
-    const chatBtn = [...document.querySelectorAll<HTMLButtonElement>('.right-conv-surface-bar .tab-btn')].find((b) =>
-      (b.textContent ?? '').includes('Chat'),
+    // 切回 c:11：草稿完整保留
+    const convTabBtn = [...document.querySelectorAll<HTMLElement>('[data-right-stage-tabstrip] [role="tab"]')]
+      .find((el) => el.getAttribute('data-tab-key') === 'c:11' || el.textContent?.includes('#11'))
+    assert.ok(convTabBtn !== undefined)
+    await act(async () => {
+      convTabBtn!.click()
+    })
+    await settle()
+    assert.equal(observed?.rightStage.activeKey, 'c:11')
+    assert.equal(
+      document.querySelector<HTMLTextAreaElement>('.right-stage-conv-frame textarea.helmx-md-source-textarea')?.value,
+      '平级标签切换草稿保活',
     )
-    assert.ok(chatBtn !== undefined)
-    await act(async () => {
-      chatBtn!.click()
-    })
-    await settle()
-    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 11 }])
-    assert.equal(document.querySelector<HTMLTextAreaElement>('.right-conv-chat-surface textarea')?.value, '表面切换草稿保活')
 
-    // 切到 Artifacts 后点击 [Move to main]：#11 移至主屏，且右舞台继续保留 Artifacts 工作台
-    await act(async () => {
-      storeHandle!.openRightWorkbench({ tab: 'artifacts', conversationId: 11 })
-    })
-    await settle()
-    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 11, tab: 'artifacts' }])
+    // 点击 [Move to main] 将 #11 移至主屏；剩余右侧标签保存在原主会话 #1 的记忆中，切回 #1 可见
     const promoteBtn = document.querySelector<HTMLButtonElement>('.right-stage-promote-btn')
     assert.ok(promoteBtn !== null, '右舞台会话顶栏应提供 Move to main 按钮')
     await act(async () => {
@@ -598,22 +605,15 @@ describe('conversation-right-stage-nav', () => {
     })
     await settle()
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 11 })
-    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }], '移至主屏时应保留正在看的工作台页签')
-
-    // 若右舞台停留在 Chat 表面，点击 [Move to main] 后右舞台收起（无记忆工作台时）
-    await act(async () => {
-      storeHandle!.closeRightStage()
-      storeHandle!.openRightConversation(999)
-    })
-    await settle()
-    const promote999 = document.querySelector<HTMLButtonElement>('.right-stage-promote-btn')
-    assert.ok(promote999 !== null)
-    await act(async () => {
-      promote999!.click()
-    })
-    await settle()
-    assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 999 })
     assert.deepEqual(observed?.rightStage.tabs, [])
+
+    await act(async () => {
+      storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 })
+    })
+    await settle()
+    assert.deepEqual(observed?.rightStage.tabs, [
+      { kind: 'workbench', conversationId: 11, tab: 'plugin:sample/drawer-only' },
+    ])
   })
 
   test('顶层预览弹窗（文件预览）与右舞台正交：打开与关闭预览不破坏右舞台标签组', { timeout: 60_000 }, async () => {
@@ -688,7 +688,7 @@ describe('conversation-right-stage-nav', () => {
     )
   })
 
-  test('伴随式右舞台随主屏切换切换记忆；独立右舞台（非伴随）不收起', { timeout: 60_000 }, async () => {
+  test('每会话独立记忆右侧标签组与折叠状态，主屏往返切换无损恢复', { timeout: 60_000 }, async () => {
     mockViewportWidth(true)
     await mount('#/c/1?right=wb/artifacts')
     await act(async () => {
@@ -697,25 +697,48 @@ describe('conversation-right-stage-nav', () => {
     await settle()
     assert.equal(observed?.rightStage.tabs.length, 2)
 
-    // 切换主屏到干净Root会话 #999：伴随式工作台+子会话收起
+    // 切换主屏到干净 Root 会话 #999：右侧切换为 #999 的独立记忆（空）
     await act(async () => {
       storeHandle!.openTarget({ kind: 'conversation', conversationId: 999 })
     })
     await settle()
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 999 })
-    assert.deepEqual(observed?.rightStage.tabs, [], '离开 #1 切换到干净 #999 时伴随右舞台应收起')
+    assert.deepEqual(observed?.rightStage.tabs, [], '离开 #1 切换到无记忆的 #999 时右舞台应为空')
 
-    // 若右侧打开独立 root 会话（split 行为），主屏导航不关闭它
+    // 在 #999 下对照打开 #1 后无损收起，切回 #1 恢复 #1 的工作台+c:11，再切回 #999 恢复已折叠的 c:1
     await act(async () => {
       storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 }, { split: true })
     })
     await settle()
     await act(async () => {
-      storeHandle!.openTarget({ kind: 'conversation', conversationId: 2 }, { history: 'push' })
+      storeHandle!.collapseRightStage()
     })
     await settle()
-    assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 2 })
-    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 1 }], '独立 root 对照右舞台应在切换主屏时保持打开')
+    assert.equal(storeHandle!.rightOpen, false)
+    assert.equal(storeHandle!.rightCollapsed, true)
+
+    await act(async () => {
+      storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 }, { history: 'push' })
+    })
+    await settle()
+    assert.equal(storeHandle!.rightOpen, true)
+    assert.equal(storeHandle!.rightCollapsed, false)
+    assert.deepEqual(
+      observed?.rightStage.tabs,
+      [
+        { kind: 'workbench', tab: 'artifacts' },
+        { kind: 'conversation', conversationId: 11 },
+      ],
+      '切回 #1 应恢复 #1 原先展开的工作台与 c:11 标签',
+    )
+
+    await act(async () => {
+      storeHandle!.openTarget({ kind: 'conversation', conversationId: 999 }, { history: 'push' })
+    })
+    await settle()
+    assert.equal(storeHandle!.rightOpen, false, '切回 #999 应保留其收起态')
+    assert.equal(storeHandle!.rightCollapsed, true)
+    assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 1 }], '且后台 c:1 标签仍在')
   })
 
   test('桌面端 (>= 1024px) 流内双栏：智能宽度 (0.58/0.5 不缩窄、手动比例优先)、[Maximize/Restore]+Esc、双向 Dock 互斥与单新话题入口', { timeout: 60_000 }, async () => {
@@ -727,7 +750,7 @@ describe('conversation-right-stage-nav', () => {
     await waitForCondition(
       () =>
         host!.querySelector('.helmx-panes.has-right .helmx-right-pane .right-stage-shell.is-inline') !== null &&
-        host!.querySelector('[data-helmx-panel="primary"] textarea.composer-textarea') !== null,
+        host!.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null,
     )
 
     const mainStage = host!.querySelector<HTMLElement>('main.helmx-main-stage')!
@@ -754,17 +777,28 @@ describe('conversation-right-stage-nav', () => {
     await settle()
     assert.equal(panesEl.style.getPropertyValue('--helmx-split-ratio'), '0.5', '回切紧凑工作台时不应突兀缩窄')
 
-    // 最大化右侧舞台与 Esc 还原
+    // 最大化右侧舞台：显式渲染 [← 退出放大] 并支持点击或 Esc 还原
     const maxBtn = rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')
     assert.ok(maxBtn !== null, '桌面流内右舞台应提供最大化按钮')
     assert.equal(maxBtn!.getAttribute('aria-pressed'), 'false')
+    assert.ok(rightPane.querySelector('.right-stage-exit-maximize-btn') === null)
     await act(async () => {
       maxBtn!.click()
     })
     await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
     assert.equal(primaryPane.hasAttribute('inert'), true, '最大化右舞台后主屏应 inert')
     assert.equal(maxBtn!.getAttribute('aria-pressed'), 'true')
+    const exitMaxBtn = rightPane.querySelector<HTMLButtonElement>('.right-stage-exit-maximize-btn')
+    assert.ok(exitMaxBtn !== null, '最大化时应在标签条左侧显式展示退出放大按钮')
+    await act(async () => {
+      exitMaxBtn!.click()
+    })
+    await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
 
+    await act(async () => {
+      maxBtn!.click()
+    })
+    await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
@@ -993,13 +1027,15 @@ describe('conversation-right-stage-nav', () => {
       await settle()
       assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }], '已删除的子会话 #11 应从 #1 记忆中裁剪')
 
-      // 7. URL 外链真源：hashchange 跳转到无 right 的 #/c/1 时关闭并清空 #1 记忆
+      // 7. URL 外链真源：在同主会话 #1 下 hashchange 跳转到无 right 的 #/c/1 时无损收起并保留记忆（可随时按展开找回）
       window.history.replaceState(null, '', '#/c/1')
       await act(async () => {
         window.dispatchEvent(new HashChangeEvent('hashchange'))
       })
       await settle()
-      assert.deepEqual(observed?.rightStage.tabs, [])
+      assert.equal(storeHandle!.rightOpen, false)
+      assert.equal(storeHandle!.rightCollapsed, true)
+      assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
       await act(async () => {
         storeHandle!.openTarget({ kind: 'conversation', conversationId: 999 })
       })
@@ -1008,7 +1044,9 @@ describe('conversation-right-stage-nav', () => {
         storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 })
       })
       await settle()
-      assert.deepEqual(observed?.rightStage.tabs, [], '外部无 right 导航后 #1 记忆应已清空')
+      assert.equal(storeHandle!.rightOpen, false, '外部无 right 导航收起后 #1 记忆保留收起态')
+      assert.equal(storeHandle!.rightCollapsed, true)
+      assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
 
       // 8. 窄屏守卫（< 1024px）：覆盖弹窗下切走再切回保持收起，不自动弹出
       mockViewportWidth(false)
@@ -1152,10 +1190,10 @@ describe('conversation-right-stage-nav', () => {
       )
       const tabStrip = host!.querySelector<HTMLElement>('[data-right-stage-tabstrip]')!
       assert.ok(tabStrip !== null, '右舞台应挂载 TabStrip')
-      assert.ok(host!.querySelector('.helmx-primary-pane > .workspace-tab-bar') !== null, '主栏应挂载 WorkspaceTabBar')
+      assert.ok(host!.querySelector('main.helmx-main-stage > .workspace-tab-bar') !== null, '顶层工作区标签栏应跨越整个主舞台')
       assert.ok(
-        host!.querySelector('.helmx-right-pane [data-preview-surface="file"] header.pane-topbar.preview-surface-topbar') !== null,
-        '右侧文件表面应渲染 46px .pane-topbar',
+        host!.querySelector('.helmx-right-pane [data-preview-surface="file"] .preview-surface-toolbar') !== null,
+        '右侧文件表面应渲染紧凑 .preview-surface-toolbar',
       )
       const firstTabItem = tabStrip.querySelector<HTMLElement>('[data-tab-key="file:1:src/first.ts"]')
       assert.ok(firstTabItem !== null && firstTabItem.getAttribute('data-preview') === 'true', '首次点击文件应为斜体预览标签')
@@ -1238,9 +1276,9 @@ describe('conversation-right-stage-nav', () => {
       )
 
       // 6. 窄屏 (< 1024px) 下点击文件/产物打开 activeModal；?modal=file 与 ?modal=artifact 深链仍渲染弹窗
-      const closeAllRight = host!.querySelector<HTMLButtonElement>('.right-stage-close-btn')!
+      const collapseAllRight = host!.querySelector<HTMLButtonElement>('.right-stage-collapse-btn')!
       await act(async () => {
-        closeAllRight.click()
+        collapseAllRight.click()
       })
       await waitForCondition(() => host!.querySelector('.helmx-right-pane') === null)
 

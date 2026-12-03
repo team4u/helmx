@@ -64,5 +64,5 @@ pnpm verify                    # 一键全量验收（build + typecheck:only + l
 
 - **总览 / CLI / 发布**：`docs/README.md` · `docs/getting-started/` · `docs/cli/reference.md` · `docs/releasing.md`
 - **架构与编排**：`docs/architecture/{overview,extension-points,envfabric,pi-durable}.md` · `docs/workflows/{dsl-guide,worktree-and-gate,journaling-recovery}.md`
-- **插件生态**：`docs/plugins/overview.md` · `docs/plugins/plugin-development.md` · `docs/plugins/<plugin>.md`（18 插件同名文档）
+- **插件生态**：`docs/plugins/overview.md` · `docs/plugins/plugin-development.md` · `docs/plugins/<plugin>.md`（19 个插件同名文档）
 - **Web 与排障技能**：`.helmx/skills/helmx-ui/SKILL.md`（+ `docs/conventions/web-{frontend,navigation}.md`）· `.helmx/skills/helmx-troubleshooting/SKILL.md`

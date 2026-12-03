@@ -81,8 +81,8 @@ export interface PreviewSurfaceShellProps {
 
 /**
  * Shared modal-free right-stage preview shell for `WorkspaceFileSurface` and
- * `ArtifactPreviewSurface`: `46px` `.pane-topbar` header, size/status badges,
- * `size="sm"` toolbar controls, and scrollable `.preview-modal-body` stage.
+ * `ArtifactPreviewSurface`: compact `34px` `.preview-surface-toolbar`, path/size/status
+ * badges, `size="sm"` toolbar controls, and scrollable `.preview-modal-body` stage.
  */
 export function PreviewSurfaceShell({
   surfaceKind,
@@ -106,12 +106,13 @@ export function PreviewSurfaceShell({
 
   return (
     <div className="helmx-pane preview-surface-pane" data-preview-surface={surfaceKind}>
-      <header className="pane-topbar preview-surface-topbar">
-        <div className="pane-title-group preview-surface-title-group">
-          <HelmxIcon name="file-text" size={14} className="preview-surface-icon" />
-          <span className="preview-surface-title" title={title}>
-            {title}
-          </span>
+      <div className="preview-surface-toolbar" role="toolbar" aria-label={title}>
+        <div className="preview-surface-meta">
+          {surfaceKind === 'file' ? (
+            <span className="preview-surface-path mono" title={title}>
+              {title}
+            </span>
+          ) : null}
           {displaySize !== undefined ? (
             <Badge tone="neutral" mono className="tabular-nums">
               {formatBytes(displaySize)}
@@ -140,7 +141,7 @@ export function PreviewSurfaceShell({
             <span className="pane-action-label">{t('common.download')}</span>
           </Button>
         </div>
-      </header>
+      </div>
       <div className="preview-modal-body preview-surface-body" ref={modalBodyRef}>
         {state.phase === 'loading' ? (
           <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" />

@@ -174,7 +174,6 @@ function TestShellStage({
                 pluginId="ext:notes"
                 screenId="library"
                 isSplit
-                onCloseSplit={() => {}}
               />
             </div>
           ) : null}

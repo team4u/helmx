@@ -77,8 +77,8 @@ test('catalog uniqueness: no key is declared by two domain tables', { timeout: 6
 test('translator: locale resolution, memoized identity, interpolation, missing-key echo', { timeout: 60_000 }, () => {
   const en = createWebTranslator('en')
   const zh = createWebTranslator('zh-CN')
-  assert.equal(en('ui.split.sideBySide'), 'Side-by-side split')
-  assert.equal(zh('ui.split.sideBySide'), '并排分屏')
+  assert.equal(en('ui.split.maximizeRight'), 'Expand right panel')
+  assert.equal(zh('ui.split.maximizeRight'), '最大化右侧面板')
   assert.equal(createWebTranslator('en'), en, 'translators are memoized per locale (stable identity)')
 
   assert.equal(formatMessage('Conversation #{id} failed: {reason}', { id: 7, reason: 'gone' }), 'Conversation #7 failed: gone')
@@ -90,7 +90,7 @@ test('translator: locale resolution, memoized identity, interpolation, missing-k
 })
 
 test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale', { timeout: 60_000 }, async () => {
-  const { SplitToggleButton } = await import('../src/ui/SplitControls.js')
+  const { MaximizeRightStageButton } = await import('../src/ui/SplitControls.js')
 
   // 真实 store.setLocale 驱动 prefs 领域订阅：useWebLocale 消费方原位切换（与生产同链路）。
   const store = makeTestStore({ locale: 'en' })
@@ -98,7 +98,7 @@ test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale'
     return React.createElement(
       HelmxExternalStoreContext.Provider,
       { value: store },
-      React.createElement(SplitToggleButton, { isSplitActive: false, onToggleSplit: () => {} }),
+      React.createElement(MaximizeRightStageButton, { maximized: false, onToggle: () => {} }),
     )
   }
 
@@ -107,30 +107,30 @@ test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale'
   const root: Root = createRoot(host)
   try {
     await act(async () => { root.render(React.createElement(Harness)) })
-    const toggle = host.querySelector<HTMLButtonElement>('.split-toggle-btn')
-    assert.ok(toggle !== null, 'split toggle renders')
-    assert.equal(toggle.getAttribute('aria-label'), 'Side-by-side split', 'renders the en catalog copy by default')
+    const toggle = host.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')
+    assert.ok(toggle !== null, 'maximize button renders')
+    assert.equal(toggle.getAttribute('aria-label'), 'Expand right panel', 'renders the en catalog copy by default')
     assert.equal(toggle.getAttribute('title'), null, 'Radix Tooltip trigger omits duplicate native title')
     await act(async () => { toggle.focus() })
     assert.equal(
       document.body.querySelector('.helmx-tooltip-content')?.textContent,
-      'Open / close the split view on the right',
+      'Expand right panel',
     )
 
     await act(async () => { store.setLocale('zh-CN') })
     assert.equal(store.getPrefsSlice().locale, 'zh-CN')
-    const toggleZh = host.querySelector<HTMLButtonElement>('.split-toggle-btn')
+    const toggleZh = host.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')
     assert.ok(toggleZh !== null)
     const toggleZhBtn: HTMLButtonElement = toggleZh
-    assert.equal(toggleZhBtn.getAttribute('aria-label'), '并排分屏', 'locale switch re-renders consumers in place')
+    assert.equal(toggleZhBtn.getAttribute('aria-label'), '最大化右侧面板', 'locale switch re-renders consumers in place')
     assert.equal(
       document.body.querySelector('.helmx-tooltip-content')?.textContent,
-      '在右屏并排打开 / 关闭分屏',
+      '最大化右侧面板',
     )
 
     await act(async () => { store.setLocale('en') })
     assert.equal(store.getPrefsSlice().locale, 'en')
-    assert.equal(host.querySelector('.split-toggle-btn')!.getAttribute('aria-label'), 'Side-by-side split', 'switching back to en restores English immediately')
+    assert.equal(host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label'), 'Expand right panel', 'switching back to en restores English immediately')
   } finally {
     localStorage.removeItem('helmx:locale')
     await act(async () => { root.unmount() })

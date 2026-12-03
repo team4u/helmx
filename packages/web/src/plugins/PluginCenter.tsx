@@ -26,7 +26,6 @@ import {
   useStoreActions,
 } from '../lib/store-context.js'
 import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { CoreCapabilityCard } from './CoreCapabilityCard.js'
 import { CoreCapabilityDetailDrawer } from './CoreCapabilityDetailDrawer.js'
@@ -71,7 +70,6 @@ function coreTarget(coreOwner?: string, coreAction?: string): PluginsTarget {
 
 export interface PluginCenterProps {
   isSplit?: boolean
-  onCloseSplit?: () => void
   /** 显式指定详情抽屉与弹窗是否内联渲染（便于测试与 SSR 统一断言） */
   inlineDrawer?: boolean
 }
@@ -81,7 +79,6 @@ export interface PluginCenterProps {
  */
 export function PluginCenter({
   isSplit = false,
-  onCloseSplit,
   inlineDrawer = false,
 }: PluginCenterProps): React.JSX.Element {
   const plugins = usePlugins() ?? []
@@ -139,11 +136,10 @@ export function PluginCenter({
     [plugins, query, statusFilter, locale, groupedUi],
   )
 
-  // One drawer selection per tab; both address the same pane, so the pane split toggle is shared.
+  // One drawer selection per tab; both address the same pane.
   const pluginNav = useCenterDrawerNavigation({
     kind: 'plugins',
     isSplit,
-    onCloseSplit,
     items: plugins,
     readSelectedId: (target) => (pluginsCenterTab(target) === 'plugins' ? target.pluginId : undefined),
     buildTarget: (pluginId) => (pluginId !== undefined ? { kind: 'plugins', pluginId } : { kind: 'plugins' }),
@@ -420,13 +416,6 @@ export function PluginCenter({
           >
             <span className="pane-action-label">{t('common.refresh')}</span>
           </Button>
-        )
-      }
-      topbarEnd={
-        isSplit ? (
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
-        ) : (
-          <SplitToggleButton isSplitActive={pluginNav.isSplitActive} onToggleSplit={pluginNav.toggleSplit} />
         )
       }
       toolbar={

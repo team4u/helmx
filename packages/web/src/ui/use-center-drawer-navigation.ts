@@ -1,26 +1,21 @@
 /**
  * Shared drawer navigation for the five System Centers: the one mechanism
- * behind "list target -> selected item -> detail drawer" plus the pane split
- * toggle. A center brings its own target shape (`kind`, `buildTarget`,
- * `readSelectedId`) and keeps its tabs, scopes and filters to itself; nothing
- * here knows about providers, skills or tabs.
+ * behind "list target -> selected item -> detail drawer". A center brings its
+ * own target shape (`kind`, `buildTarget`, `readSelectedId`) and keeps its tabs,
+ * scopes and filters to itself; nothing here knows about providers, skills or tabs.
  *
  * - `target` is the center's target in the pane it is rendered in (the split
  *   pane under `isSplit`), `null` when that pane shows another kind;
  * - `selectedId` / `selectedItem` resolve the target against the current list;
  *   `createId` is the reserved path segment that opens the create drawer;
  * - `select` / `openCreate` / `close` / `navigate` always address this pane, so
- *   the split option is applied in exactly one place;
- * - the split toggle mirrors the current target into the right pane (so tabs and
- *   sub-details survive the split), falling back to the bare list target when
- *   the pane shows no center target.
+ *   the split option is applied in exactly one place.
  *
  * Pure `.ts` hook module (Fast Refresh friendly).
  */
 import { useCallback, useMemo } from 'react'
 import { useLocationTargets, useStoreActions } from '../lib/store-context.js'
 import type { CENTER_TARGETS, ResolvedTarget } from '../lib/types.js'
-import { usePaneSplitToggle } from './use-pane-split-toggle.js'
 
 export type CenterTargetKind = (typeof CENTER_TARGETS)[number]
 
@@ -36,7 +31,6 @@ export function useCenterTarget<K extends CenterTargetKind>(kind: K, isSplit: bo
 export interface UseCenterDrawerNavigationOptions<K extends CenterTargetKind, T extends { id: string }> {
   kind: K
   isSplit: boolean
-  onCloseSplit?: () => void
   /** List the selected id resolves against. */
   items: ReadonlyArray<T>
   /** Reads the selected item id out of the center target (`undefined` = nothing selected). */
@@ -63,14 +57,11 @@ export interface CenterDrawerNavigation<K extends CenterTargetKind, T> {
   close: () => void
   /** Navigates this center's pane (e.g. tab or scope switches, cross-center jumps). */
   navigate: (target: ResolvedTarget, opts?: CenterNavigateOptions) => void
-  isSplitActive: boolean
-  toggleSplit: () => void
 }
 
 export function useCenterDrawerNavigation<K extends CenterTargetKind, T extends { id: string }>({
   kind,
   isSplit,
-  onCloseSplit,
   items,
   readSelectedId,
   buildTarget,
@@ -104,12 +95,6 @@ export function useCenterDrawerNavigation<K extends CenterTargetKind, T extends 
     navigate(buildTarget())
   }
 
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => target ?? buildTarget(),
-  })
-
   return {
     target,
     selectedId,
@@ -120,7 +105,5 @@ export function useCenterDrawerNavigation<K extends CenterTargetKind, T extends 
     openCreate,
     close,
     navigate,
-    isSplitActive,
-    toggleSplit,
   }
 }

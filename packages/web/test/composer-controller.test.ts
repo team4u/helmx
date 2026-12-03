@@ -34,7 +34,7 @@ import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { usePluginContext } from '@helmx/plugin-client'
 import { groupUiContributions } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { busyEnterMode } from '../src/conversation/composer-model.js'
+import { busyEnterMode, setComposerEditorMode } from '../src/conversation/composer-model.js'
 import {
   buildSlashMenuItems,
   commandActionPluginId,
@@ -365,7 +365,9 @@ const { Composer } = await import('../src/conversation/Composer.js')
 function mountComposer(
   conversation: ConversationSummary,
   ui: PluginUiContribution[],
+  editorMode: 'wysiwyg' | 'source' = 'source',
 ): { host: HTMLElement; store: ReturnType<typeof makeStore>; unmount: () => void } {
+  setComposerEditorMode(editorMode)
   const store = makeStore(conversation, ui)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -386,12 +388,13 @@ function mountComposer(
     unmount: () => {
       act(() => root?.unmount())
       host.remove()
+      setComposerEditorMode('wysiwyg')
     },
   }
 }
 
 const textareaOf = (host: HTMLElement): HTMLTextAreaElement => {
-  const el = host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
+  const el = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
   assert.ok(el !== null, 'the input must render')
   return el
 }

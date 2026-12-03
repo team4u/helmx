@@ -86,6 +86,7 @@ function packageNameFromId(id: string): string | null {
 
 const REACT_PKGS = new Set(['react', 'react-dom', 'scheduler'])
 const MARKDOWN_PKGS = new Set([
+  'highlight.js',
   'react-markdown',
   'remark-gfm',
   'remark-parse',
@@ -131,6 +132,9 @@ export default defineConfig({
           if (pkg === null) return undefined
           if (REACT_PKGS.has(pkg)) return 'vendor-react'
           if (pkg.startsWith('@radix-ui/')) return 'vendor-radix'
+          if (pkg.startsWith('@milkdown/') || pkg.startsWith('prosemirror-')) {
+            return 'vendor-milkdown'
+          }
           if (MARKDOWN_PKGS.has(pkg) || pkg.startsWith('mdast-') || pkg.startsWith('hast-') || pkg.startsWith('micromark') || pkg.startsWith('unist-')) {
             return 'vendor-markdown'
           }

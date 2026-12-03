@@ -24,6 +24,7 @@ import {
 } from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
 import { COMPACT_WORKBENCH_SPLIT_RATIO, DEFAULT_SPLIT_RATIO } from '../shell/split-ratio-model.js'
+import { resolveConversationTabStatus } from '../shell/workspace-tabs-model.js'
 
 export interface ResolvedWorkbenchPanelMeta {
   layout: WorkbenchPanelLayout
@@ -90,8 +91,7 @@ export function shouldAutoWidenRightStage(
     return resolveRightWorkbenchTabMeta(active.tab, groupedUi).preferredWidth === 'wide'
   }
   if (active.kind === 'conversation') {
-    if (active.tab === undefined) return true
-    return resolveRightWorkbenchTabMeta(active.tab, groupedUi).preferredWidth === 'wide'
+    return true
   }
   return true
 }
@@ -151,12 +151,13 @@ export function resolveRightFrameLabel(input: {
   frame: RightStageFrame
   conversations: ReadonlyArray<ConversationSummary>
   activeConversationDetailTitle?: string
+  primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
   locale: HelmxLocale
   t: WebMessageTranslator
 }): string {
-  const { frame, conversations, activeConversationDetailTitle, artifactNames, groupedUi, locale, t } = input
+  const { frame, conversations, activeConversationDetailTitle, primaryConversationId, artifactNames, groupedUi, locale, t } = input
   switch (frame.kind) {
     case 'conversation': {
       const conv = conversations.find((c) => c.id === frame.conversationId)
@@ -168,13 +169,19 @@ export function resolveRightFrameLabel(input: {
     case 'workbench': {
       const normalized = normalizeWorkbenchTab(frame.tab)
       const meta = resolveRightWorkbenchTabMeta(normalized, groupedUi)
-      if (meta.spec !== undefined) {
-        return resolveLocalizedText(meta.spec.label, locale)
+      const baseLabel =
+        meta.spec !== undefined
+          ? resolveLocalizedText(meta.spec.label, locale)
+          : normalized === DEFAULT_WORKBENCH_TAB
+            ? t('conv.workbench.artifactsTab')
+            : t('conv.rightStage.workbenchLabel')
+      if (
+        frame.conversationId !== undefined &&
+        frame.conversationId !== primaryConversationId
+      ) {
+        return `#${frame.conversationId} · ${baseLabel}`
       }
-      if (normalized === DEFAULT_WORKBENCH_TAB) {
-        return t('conv.workbench.artifactsTab')
-      }
-      return t('conv.rightStage.workbenchLabel')
+      return baseLabel
     }
     case 'file': {
       const cleanPath = frame.path.trim()
@@ -229,12 +236,22 @@ export function buildRightStageTabStripItems(input: {
   rightStage: RightStageState
   conversations: ReadonlyArray<ConversationSummary>
   activeConversationDetailTitle?: string
+  primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
   locale: HelmxLocale
   t: WebMessageTranslator
 }): TabStripItem[] {
-  const { rightStage, conversations, activeConversationDetailTitle, artifactNames, groupedUi, locale, t } = input
+  const {
+    rightStage,
+    conversations,
+    activeConversationDetailTitle,
+    primaryConversationId,
+    artifactNames,
+    groupedUi,
+    locale,
+    t,
+  } = input
   return rightStage.tabs.map((frame) => {
     const key = rightStageFrameKey(frame)
     const isActive = key === rightStage.activeKey
@@ -242,17 +259,27 @@ export function buildRightStageTabStripItems(input: {
       frame,
       conversations,
       activeConversationDetailTitle: isActive ? activeConversationDetailTitle : undefined,
+      primaryConversationId,
       artifactNames,
       groupedUi,
       locale,
       t,
     })
+    const status =
+      frame.kind === 'conversation'
+        ? resolveConversationTabStatus(
+            conversations.find((c) => c.id === frame.conversationId),
+            isActive,
+          )
+        : undefined
     return {
       key,
       label,
       icon: resolveRightFrameIcon(frame),
       preview: rightStage.previewKey === key,
       title: resolveRightFrameTitle({ frame, label }),
+      ...(status?.statusTone !== undefined ? { statusTone: status.statusTone } : {}),
+      ...(status?.statusPulse !== undefined ? { statusPulse: status.statusPulse } : {}),
     }
   })
 }

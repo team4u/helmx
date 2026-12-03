@@ -9,9 +9,9 @@ import {
   Field,
   HelperText,
   Input,
+  MarkdownEditor,
   MonoId,
   Stack,
-  Textarea,
 } from '@helmx/ui'
 import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
@@ -152,6 +152,7 @@ export function TemplateDetailDrawer({
   useEffect(() => {
     if (!open || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isImeComposing(event)) {
         if (disabled || (isNew && !templateIdValid(form.id.trim()))) return
         event.preventDefault()
@@ -326,14 +327,32 @@ export function TemplateDetailDrawer({
       </Card>
 
       <Card variant="subtle" title={t('profiles.templates.drawer.field.prompt')}>
-        <Textarea
+        <MarkdownEditor
           id="template-form-prompt"
-          rows={6}
+          variant="field"
+          promptSafe
+          highlightTemplateSlots
+          enableTemplateSlotInserter
+          minRows={6}
+          maxHeight={480}
           placeholder={t('profiles.templates.drawer.field.promptPlaceholder')}
           value={form.prompt}
           disabled={disabled}
           aria-label={t('profiles.templates.drawer.field.prompt')}
-          onChange={(e) => setForm((prev) => ({ ...prev, prompt: e.target.value }))}
+          onChange={(prompt) => setForm((prev) => ({ ...prev, prompt }))}
+          onSave={() => {
+            if (!saveDisabled) void handleSave()
+          }}
+          onEditorKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isImeComposing(event)) {
+              if (saveDisabled) return false
+              event.preventDefault()
+              event.stopPropagation()
+              void handleSave()
+              return true
+            }
+            return false
+          }}
         />
         <HelperText className="profile-starters-syntax-hint">
           {t('profiles.templates.drawer.syntaxHint')}

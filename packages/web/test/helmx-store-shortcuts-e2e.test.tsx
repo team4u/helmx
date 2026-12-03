@@ -12,6 +12,7 @@ import {
   modInit,
 } from './helpers/shortcuts-harness.js'
 import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
+import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { isApplePlatform, type HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -27,10 +28,11 @@ describe('helmx-store-shortcuts-e2e', () => {
   }, { timeout: 60_000 })
 
   test('App end-to-end: Mod+Shift+O on multi-profile standby toggles profile picker, navigates with arrows/Enter, migrates draft, and replaces history', { timeout: 60_000 }, async () => {
+    setComposerEditorMode('source')
     await harness.mountApp(
       '#/a/assistant',
       () =>
-        harness.getHost()?.querySelector('[data-helmx-panel="primary"] .agent-standby-pane[data-agent="assistant"] textarea.composer-textarea') !== null &&
+        harness.getHost()?.querySelector('[data-helmx-panel="primary"] .agent-standby-pane[data-agent="assistant"] textarea.helmx-md-source-textarea') !== null &&
         harness.getHost()?.querySelector('button.agent-standby-profile-trigger') !== null,
       {
         profiles: [
@@ -43,7 +45,7 @@ describe('helmx-store-shortcuts-e2e', () => {
 
     const host = harness.getHost()!
     const primaryPane = host.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
-    const textarea = primaryPane.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const textarea = primaryPane.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
     assert.ok(textarea !== null)
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
@@ -79,14 +81,14 @@ describe('helmx-store-shortcuts-e2e', () => {
       (document.activeElement ?? popover).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => {
-      const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')
+      const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.helmx-md-source-textarea')
       return document.querySelector('.agent-standby-profile-popover') === null && window.location.hash === '#/a/coder' && ta !== null && document.activeElement === ta
     })
 
     assert.ok(document.querySelector('.agent-standby-profile-popover') === null)
     assert.equal(window.location.hash, '#/a/coder')
     assert.equal(window.history.length, historyLenBefore, 'switching standby profile replaces history instead of pushing')
-    const coderTa = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')!
+    const coderTa = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.helmx-md-source-textarea')!
     assert.ok(coderTa !== null)
     assert.equal(coderTa.value, 'keep draft across picker', 'draft migrates to coder standby')
     assert.ok(document.activeElement === coderTa, 'focus lands in coder standby textarea')
@@ -109,8 +111,8 @@ describe('helmx-store-shortcuts-e2e', () => {
     await harness.mountApp(
       '#/c/1?right=c/2',
       () =>
-        harness.getHost()?.querySelector('[data-helmx-panel="primary"] textarea.composer-textarea') !== null &&
-        harness.getHost()?.querySelector('[data-helmx-panel="split"] textarea.composer-textarea') !== null,
+        harness.getHost()?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null &&
+        harness.getHost()?.querySelector('[data-helmx-panel="split"] [data-composer-draft-managed="true"]') !== null,
       {
         profiles: [
           { id: 'assistant', name: 'Assistant' },
@@ -128,8 +130,8 @@ describe('helmx-store-shortcuts-e2e', () => {
     const host = harness.getHost()!
     const primaryPane = host.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
     const splitPane = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
-    const primaryTa = primaryPane.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
-    const splitTa = splitPane.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const primaryTa = primaryPane.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
+    const splitTa = splitPane.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
     const primaryPlusTrigger = primaryPane.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
     assert.ok(primaryTa !== null && splitTa !== null && primaryPlusTrigger !== null)
     assert.ok(primaryPlusTrigger.title.includes('Ctrl+;'), 'plus trigger title advertises Ctrl+;')
@@ -184,11 +186,11 @@ describe('helmx-store-shortcuts-e2e', () => {
     })
     await waitForCondition(() => {
       const pane3 = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')
-      return pane3?.textContent?.includes('Drawer conv') === true && pane3.querySelector('textarea.composer-textarea') !== null
+      return pane3?.textContent?.includes('Drawer conv') === true && pane3.querySelector('[data-composer-draft-managed="true"]') !== null
     })
     const rightPane3 = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
     const rightFrame3 = rightPane3.querySelector<HTMLElement>('.right-stage-frame[data-right-frame-visible="true"]')!
-    const drawerTa = rightFrame3.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+    const drawerTa = rightFrame3.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
     const drawerTrigger = rightFrame3.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
     await act(async () => {
       rightPane3.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
@@ -219,15 +221,16 @@ describe('helmx-store-shortcuts-e2e', () => {
       dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
       await waitPlusMenuClosed(drawerTa)
 
-      // Mod+J switches #3 in-place to inline workbench surface -> Ctrl+; is suppressed
+      // Mod+J losslessly collapses the right stage without wiping #3, and re-pressing expands it back
       dispatchWindowKey(modInit('j'))
-      await waitForCondition(() => rightPane3.querySelector('.right-conv-wb-surface:not([hidden])') !== null)
-      const countBeforeWb = seenDrawerEvents.length
-      const evBlockedByWb = dispatchWindowKey({ key: ';', ctrlKey: true })
-      assert.equal(evBlockedByWb.defaultPrevented, false)
-      assert.equal(seenDrawerEvents.length, countBeforeWb)
+      await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]') === null)
+      const countBeforeCollapse = seenDrawerEvents.length
       dispatchWindowKey(modInit('j'))
-      await waitForCondition(() => rightPane3.querySelector('.right-conv-wb-surface:not([hidden])') === null)
+      await waitForCondition(() =>
+        host.querySelector('[data-helmx-panel="split"]') !== null &&
+        host.querySelector('.right-stage-conv-frame [data-composer-draft-managed="true"]') !== null,
+      )
+      assert.equal(seenDrawerEvents.length, countBeforeCollapse)
     } finally {
       window.removeEventListener('helmx:shortcut', onDrawerShortcut)
     }
@@ -239,10 +242,10 @@ describe('helmx-store-shortcuts-e2e', () => {
     })
     await waitForCondition(() =>
       host.querySelector('[data-helmx-panel="split"]') === null &&
-      [...primaryPane.querySelectorAll<HTMLTextAreaElement>('textarea.composer-textarea')]
+      [...primaryPane.querySelectorAll<HTMLElement>('[data-composer-draft-managed="true"]')]
         .some((ta) => ta !== primaryTa && ta.closest('.helmx-pane')?.getAttribute('style')?.includes('none') !== true),
     )
-    const conv2Ta = [...primaryPane.querySelectorAll<HTMLTextAreaElement>('textarea.composer-textarea')]
+    const conv2Ta = [...primaryPane.querySelectorAll<HTMLElement>('[data-composer-draft-managed="true"]')]
       .find((ta) => ta.closest('.helmx-pane')?.getAttribute('style')?.includes('none') !== true)!
     conv2Ta.blur()
     dispatchWindowKey(modInit('i'))
@@ -272,10 +275,10 @@ describe('helmx-store-shortcuts-e2e', () => {
     const evNewTopic = dispatchWindowKey({ ...modInit('O'), shiftKey: true }, conv2Ta)
     assert.equal(evNewTopic.defaultPrevented, true)
     await waitForCondition(() => {
-      const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane textarea.composer-textarea')
+      const ta = primaryPane.querySelector<HTMLElement>('.agent-standby-pane [data-composer-draft-managed="true"]')
       return ta !== null && document.activeElement === ta
     })
-    const standbyTa = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane textarea.composer-textarea')!
+    const standbyTa = primaryPane.querySelector<HTMLElement>('.agent-standby-pane [data-composer-draft-managed="true"]')!
     const standbyTrigger = primaryPane.querySelector<HTMLButtonElement>('.agent-standby-pane button.composer-plus-trigger')!
     const evStandbyOpen = dispatchWindowKey({ key: ';', ctrlKey: true }, standbyTa)
     assert.equal(evStandbyOpen.defaultPrevented, true)
@@ -335,7 +338,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Coder'))!.click()
     })
     await waitForCondition(() => {
-      const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')
+      const ta = primaryPane.querySelector<HTMLElement>('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]')
       return ta !== null && document.activeElement === ta
     })
 
@@ -353,7 +356,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Assistant'))!.click()
     })
     await waitForCondition(() => {
-      const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="assistant"] textarea.composer-textarea')
+      const ta = primaryPane.querySelector<HTMLElement>('.agent-standby-pane[data-agent="assistant"] [data-composer-draft-managed="true"]')
       return ta !== null && document.activeElement === ta
     })
 
@@ -383,7 +386,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       modal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => {
-      const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.composer-textarea')
+      const ta = primaryPane.querySelector<HTMLElement>('.agent-standby-pane[data-agent="coder"] [data-composer-draft-managed="true"]')
       return ta !== null && document.activeElement === ta
     })
   })
@@ -393,7 +396,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       '#/c/2',
       () =>
         harness.getHost()?.querySelectorAll('.sidebar-overview-sections .nav-open').length === 3 &&
-        harness.getHost()?.querySelector('[data-helmx-panel="primary"] textarea.composer-textarea') !== null,
+        harness.getHost()?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null,
       {
         conversations: [
           makeShortcutConversation(1, { title: 'First topic', updatedAt: 1 }),
@@ -406,13 +409,13 @@ describe('helmx-store-shortcuts-e2e', () => {
     const host = harness.getHost()!
     // Conversation panes are kept alive per conversation (<Activity>), so the hidden previous composer stays in the
     // DOM: always address the visible composer of the primary panel (or the one that currently owns focus).
-    const visibleComposer = (): HTMLTextAreaElement | null =>
-      Array.from(host.querySelectorAll<HTMLTextAreaElement>('[data-helmx-panel="primary"] textarea.composer-textarea')).find(
+    const visibleComposer = (): HTMLElement | null =>
+      Array.from(host.querySelectorAll<HTMLElement>('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]')).find(
         (el) => isElementVisibleInDocument(el),
       ) ?? null
-    const activeComposer = (): HTMLTextAreaElement => {
+    const activeComposer = (): HTMLElement => {
       const el = document.activeElement
-      assert.ok(el instanceof HTMLTextAreaElement && el.classList.contains('composer-textarea'), `focus must sit in a visible composer (got ${el?.className})`)
+      assert.ok(el instanceof HTMLElement && el.getAttribute('data-composer-draft-managed') === 'true', `focus must sit in a visible composer (got ${el?.className})`)
       return el
     }
     const rows = (): HTMLButtonElement[] => Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-overview-sections .nav-open'))

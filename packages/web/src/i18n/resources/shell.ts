@@ -33,7 +33,7 @@ export const shellMessages = {
   'shell.tabs.tabActions': { en: 'Tab actions', 'zh-CN': '标签页操作' },
   'shell.tabs.newTopic': { en: 'New topic', 'zh-CN': '新建话题' },
   'shell.tabs.newTopicWithProfile': { en: 'New topic · {profile}', 'zh-CN': '新话题 · {profile}' },
-  'shell.tabs.splitRight': { en: 'Split right', 'zh-CN': '在右侧分屏打开' },
+  'shell.tabs.splitRight': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',
@@ -307,7 +307,6 @@ export const shellMessages = {
     en: 'Toggle selection for this conversation tree',
     'zh-CN': '切换选择此会话树',
   },
-  'shell.overview.drawerPeek': { en: 'Peek in drawer', 'zh-CN': '抽屉速览' },
   'shell.overview.batchProtected': {
     en: 'Managed or protected conversations are excluded from bulk management',
     'zh-CN': '托管或受保护会话不参与批量管理',
@@ -420,7 +419,7 @@ export const shellMessages = {
   'shell.sidebar.itemLabel': { en: 'Sidebar item {id}', 'zh-CN': '侧栏项 {id}' },
   'shell.sidebar.viewsHeader': { en: 'Views', 'zh-CN': '视图' },
   'shell.sidebar.allViews': { en: 'All views', 'zh-CN': '返回视图列表' },
-  'shell.sidebar.openInRightSplit': { en: 'Open in right split', 'zh-CN': '在右侧分屏打开' },
+  'shell.sidebar.openInRightSplit': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
   'shell.sidebar.mainNavigation': { en: 'Main navigation', 'zh-CN': '主导航' },
   'shell.sidebar.expandNav': { en: 'Expand navigation bar', 'zh-CN': '展开导航栏' },
   'shell.sidebar.expandNavWithShortcut': {

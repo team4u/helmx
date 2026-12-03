@@ -76,7 +76,6 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   const fileFrame: RightStageFrame = { kind: 'file', conversationId: 1, path: 'src/demo.ts' }
   const artifactFrame: RightStageFrame = { kind: 'artifact', artifactId: 'a1', conversationId: 1 }
   const splitConvChat: RightStageFrame = { kind: 'conversation', conversationId: 2 }
-  const splitConvWb: RightStageFrame = { kind: 'conversation', conversationId: 2, tab: 'artifacts' }
   const splitAgent: RightStageFrame = { kind: 'agent', profileId: 'coder' }
   const splitScreen: RightStageFrame = { kind: 'screen', pluginId: 'plugin:x', screenId: 'view' }
 
@@ -173,18 +172,6 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
       activeRight: splitAgent,
     }),
     'split',
-  )
-  assert.equal(
-    resolveComposerShortcutPanel({
-      panel: 'split',
-      primaryTarget: primary,
-      rightOpen: true,
-      overlayRightOpen: false,
-      rightMaximized: false,
-      activeRight: splitConvWb,
-    }),
-    null,
-    'right conversation inline workbench tab suppresses composer shortcut',
   )
   assert.equal(
     resolveComposerShortcutPanel({

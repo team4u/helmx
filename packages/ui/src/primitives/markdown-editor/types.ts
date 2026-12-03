@@ -1,0 +1,174 @@
+/**
+ * Pure TypeScript contracts for `<MarkdownEditor />`, its lazy loader, and
+ * its Headless Milkdown runtime (zero `@milkdown/*`, `highlight.js`, or DOM runtime imports).
+ */
+
+export type MarkdownHardBreakStyle = 'backslash' | 'newline'
+
+export type GitHubAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
+
+export type HljsTokenKind =
+  | 'comment'
+  | 'keyword'
+  | 'title'
+  | 'type'
+  | 'string'
+  | 'variable'
+  | 'number'
+  | 'muted'
+  | 'addition'
+  | 'deletion'
+
+export interface CodeHighlightSpan {
+  readonly from: number
+  readonly to: number
+  readonly token: HljsTokenKind
+  readonly className: string
+}
+
+export interface MarkdownEditorActiveState {
+  headingLevel: 0 | 1 | 2 | 3
+  bold: boolean
+  italic: boolean
+  strike: boolean
+  inlineCode: boolean
+  codeBlock: boolean
+  codeBlockLanguage: string
+  bulletList: boolean
+  orderedList: boolean
+  taskList: boolean
+  blockquote: boolean
+  linkHref: string | null
+}
+
+export interface MarkdownEditorCursorContext {
+  textBeforeCursor: string
+  textAfterCursor?: string
+  hasSelection?: boolean
+  isAtDocStart: boolean
+  isAtDocEnd: boolean
+  inStructuredBlock: boolean
+}
+
+export interface MarkdownEditorResolvedImage {
+  url: string
+  mime?: string
+  dispose?: () => void
+}
+
+export interface CodeLanguagePickerRequest {
+  anchorEl: HTMLElement
+  pos: number | undefined
+  language: string
+}
+
+export interface CodeBlockLabels {
+  enableWrap: string
+  disableWrap: string
+  copy: string
+  copied: string
+  editCode: string
+  collapseCode: string
+  selectLanguage: string
+}
+
+export interface CodeBlockPreviewSlot {
+  readonly id: string
+  readonly container: HTMLElement
+  readonly language: string
+  readonly code: string
+}
+
+export interface MarkdownSerializationOptions {
+  promptSafe?: boolean
+  hardBreakStyle?: MarkdownHardBreakStyle
+  preserveTrailingNewline?: boolean
+}
+
+export interface MarkdownControlAttributes {
+  controlId?: string
+  ariaLabel?: string
+  ariaDescribedBy?: string
+  ariaInvalid?: boolean
+  ariaRequired?: boolean
+}
+
+export interface MarkdownWysiwygEditorOptions {
+  container: HTMLElement
+  initialMarkdown: string
+  editable?: boolean
+  placeholder?: string
+  promptSafe?: boolean
+  hardBreakStyle?: MarkdownHardBreakStyle
+  highlightTemplateSlots?: boolean
+  controlId?: string
+  ariaLabel?: string
+  ariaDescribedBy?: string
+  ariaInvalid?: boolean
+  ariaRequired?: boolean
+  codeBlockLabels?: CodeBlockLabels
+  hasCodeBlockPreview?: (language: string) => boolean
+  onCodeBlockPreviewSlotsChange?: (slots: ReadonlyArray<CodeBlockPreviewSlot>) => void
+  signal?: AbortSignal
+  onUserMarkdownChange: (markdown: string) => void
+  onSelectionChange?: (state: MarkdownEditorActiveState) => void
+  onCursorContextChange?: (ctx: MarkdownEditorCursorContext) => void
+  onKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorCursorContext) => boolean | void
+  onRequestCodeLanguagePicker?: (req: CodeLanguagePickerRequest) => void
+  onSave?: () => void
+  onLinkClick?: (href: string, event: MouseEvent) => void
+  resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
+}
+
+export interface MarkdownWysiwygEditorInstance {
+  toggleHeading: (level: 1 | 2 | 3) => void
+  toggleBold: () => void
+  toggleItalic: () => void
+  toggleStrike: () => void
+  toggleInlineCode: () => void
+  insertCodeBlock: (language?: string) => void
+  setCodeBlockLanguage: (pos: number | undefined, language: string) => void
+  toggleBulletList: () => void
+  toggleOrderedList: () => void
+  toggleTaskList: () => void
+  toggleBlockquote: () => void
+  insertHr: () => void
+  setLink: (href: string) => void
+  insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
+  insertLink: (attrs: { href: string; text: string }) => void
+  insertTable: (rows?: number, cols?: number) => void
+  undo: () => void
+  redo: () => void
+  setEditable: (editable: boolean) => void
+  setPlaceholder: (placeholder: string | undefined) => void
+  setHighlightTemplateSlots: (enabled: boolean) => void
+  setCodeBlockLabels: (labels: CodeBlockLabels) => void
+  refreshCodeBlockPreviews: () => void
+  setControlAttributes: (attrs: MarkdownControlAttributes) => void
+  setMarkdown: (next: string) => void
+  getCursorContext: () => MarkdownEditorCursorContext
+  replaceBeforeCursor: (deleteChars: number, insertText: string) => void
+  insertText: (fragment: string) => void
+  focus: (pos?: 'start' | 'end') => void
+  getActiveState: () => MarkdownEditorActiveState
+  getMarkdown: () => string
+  destroy: () => void
+}
+
+export interface MarkdownEditorRuntime {
+  createMarkdownWysiwygEditor: (
+    options: MarkdownWysiwygEditorOptions,
+  ) => Promise<MarkdownWysiwygEditorInstance>
+}
+
+export type MarkdownEditorImporter = () => Promise<MarkdownEditorRuntime>
+
+export interface MarkdownEditorLoader {
+  load: () => Promise<MarkdownEditorRuntime>
+  reset: () => void
+}
+
+export interface RoundTripTestResult {
+  markdown: string
+  nodeTypes: string[]
+}

@@ -62,27 +62,10 @@
 }
 
 /* Profile 详情抽屉：系统提示词编辑器、空白会话引导词编辑区块与技能描述摘要 */
-.profile-editor-textarea {
-  min-height: 280px;
-  max-height: 600px;
-  padding: 10px 12px;
-  font-family: var(--font-mono);
+.profile-system-editor .helmx-md-prosemirror,
+.profile-system-editor .helmx-md-source-textarea {
   font-size: 12.5px;
   line-height: 1.6;
-  tab-size: 2;
-  white-space: pre-wrap;
-  word-break: break-word;
-  resize: vertical;
-  background: var(--bg-inset);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.profile-editor-textarea:focus {
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--focus-ring-soft);
-  background: var(--bg-elevated);
 }
 
 .profile-editor-meta {
@@ -142,7 +125,30 @@
 }
 .profile-starter-fields { display: flex; flex-direction: column; gap: 6px; }
 .profile-starter-label { font-size: 13px; }
-.profile-starter-prompt { font-size: 13px; line-height: 1.5; resize: vertical; min-height: 44px; }
+.profile-starter-prompt .helmx-md-toolbar {
+  min-height: 28px;
+  padding: 2px 6px;
+}
+.profile-starter-prompt .helmx-md-surface {
+  min-height: calc(var(--helmx-md-min-rows) * 1.5em + 12px);
+  max-height: 280px;
+}
+.profile-starter-prompt .helmx-md-host {
+  min-height: calc(var(--helmx-md-min-rows) * 1.5em + 12px);
+  padding: 6px 8px;
+}
+.profile-starter-prompt .helmx-md-prosemirror {
+  font-size: var(--control-font-md);
+  line-height: 1.5;
+  min-height: calc(var(--helmx-md-min-rows) * 1.5em);
+}
+.profile-starter-prompt .helmx-md-source-textarea {
+  min-height: calc(var(--helmx-md-min-rows) * 1.5em + 12px);
+  max-height: 280px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
 .profile-starter-options {
   display: flex;
   align-items: center;
@@ -624,5 +630,4 @@
 
 @media (max-width: 680px) {
   .profile-starter-item { padding: 6px; }
-  .profile-starter-prompt { font-size: 13px; }
 }

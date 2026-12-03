@@ -15,15 +15,32 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PluginClientLoader } from '../ui/PluginClientLoader.js'
 import { matchMarkdownCodeBlock } from './codeblock-registry-model.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
+import { SyntaxCode } from './SyntaxCode.js'
 
-function CodeBlockError({ language, code, message, onRetry }: { language: string; code: string; message: string; onRetry: () => void }): ReactNode {
+export interface CodeBlockRendererProps {
+  language: string
+  code: string
+  conversationId?: number
+  chrome?: 'standalone' | 'embedded'
+  readOnlyPreview?: boolean
+}
+
+function CodeBlockError({
+  language,
+  code,
+  message,
+  onRetry,
+  chrome,
+}: {
+  language: string
+  code: string
+  message: string
+  onRetry: () => void
+  chrome?: 'standalone' | 'embedded'
+}): ReactNode {
   const { t } = useWebLocale()
-  return (
-    <div className="code-block-wrap">
-      <div className="code-block-header">
-        <span>{language}</span>
-        <CopyButton text={code} />
-      </div>
+  const body = (
+    <>
       <div className="callout callout-error" role="alert">
         <HelmxIcon name="alert-triangle" size={13} />
         <div>
@@ -35,16 +52,37 @@ function CodeBlockError({ language, code, message, onRetry }: { language: string
       <pre className="code-block-pre code-block-pre-flush selectable">
         <code>{code}</code>
       </pre>
+    </>
+  )
+  if (chrome === 'embedded') {
+    return body
+  }
+  return (
+    <div className="code-block-wrap">
+      <div className="code-block-header">
+        <span>{language}</span>
+        <CopyButton text={code} />
+      </div>
+      {body}
     </div>
   )
 }
 
-export function CodeBlockRenderer({ language, code, conversationId }: { language: string; code: string; conversationId?: number }): ReactNode {
+export function CodeBlockRenderer({
+  language,
+  code,
+  conversationId,
+  chrome,
+  readOnlyPreview,
+}: CodeBlockRendererProps): ReactNode {
   const { t } = useWebLocale()
   const { uiContributions, plugins } = usePluginsUi()
   const match = matchMarkdownCodeBlock(uiContributions, language)
 
   if (match === null || match.spec.client === undefined) {
+    if (chrome === 'embedded') {
+      return <SyntaxCode code={code} language={language} />
+    }
     return <StandardCodeBlock language={language} code={code} />
   }
   const plugin = plugins.find((p) => p.id === match.pluginId)
@@ -59,18 +97,40 @@ export function CodeBlockRenderer({ language, code, conversationId }: { language
       expectedHash={expectedHash}
       conversationId={conversationId}
       label={t('conv.codeblock.viewBoundary', { language })}
-      loading={() => (
-        <div className="code-block-wrap">
-          <div className="code-block-header">
-            <span>{language}</span>
-          </div>
+      loading={() => {
+        const indicator = (
           <LoadingState label={t('conv.codeblock.loadingRenderer', { language })} iconSize={13} className="callout code-block-loading" />
-        </div>
-      )}
+        )
+        if (chrome === 'embedded') {
+          return indicator
+        }
+        return (
+          <div className="code-block-wrap">
+            <div className="code-block-header">
+              <span>{language}</span>
+            </div>
+            {indicator}
+          </div>
+        )
+      }}
       error={(message, retry) => (
-        <CodeBlockError language={language} code={code} message={message} onRetry={retry} />
+        <CodeBlockError
+          language={language}
+          code={code}
+          message={message}
+          onRetry={retry}
+          chrome={chrome}
+        />
       )}
-      ready={(Component) => <Component language={language} code={code} conversationId={conversationId} />}
+      ready={(Component) => (
+        <Component
+          language={language}
+          code={code}
+          conversationId={conversationId}
+          chrome={chrome}
+          readOnlyPreview={readOnlyPreview}
+        />
+      )}
     />
   )
 }

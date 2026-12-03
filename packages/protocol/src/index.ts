@@ -45,6 +45,7 @@ export * from './meta.js'
 export * from './utils.js'
 export * from './tool-presentation.js'
 export * from './presentation-meta.js'
+export * from './template-slots.js'
 export {
   NODE_ID_PATTERN,
   NODE_ID_REGEX,

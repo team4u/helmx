@@ -111,7 +111,6 @@ interface SidebarWorkingSetTreeItemProps {
   batchMode: boolean
   selected: boolean
   onOpenConversation: (conversationId: number) => void
-  onDrawerPeek: (conversationId: number) => void
   onOpenSplit: (conversationId: number) => void
   onToggleExpanded: (rootConversationId: number) => void
   onToggleSelect: (conversationId: number) => void
@@ -140,7 +139,6 @@ const SidebarWorkingSetTreeItem = memo(
     batchMode,
     selected,
     onOpenConversation,
-    onDrawerPeek,
     onOpenSplit,
     onToggleExpanded,
     onToggleSelect,
@@ -302,7 +300,6 @@ const SidebarWorkingSetTreeItem = memo(
                   <ConversationViewActionsMenu
                     conversation={card.root}
                     targetConversationId={card.targetConversationId}
-                    onDrawerPeek={onDrawerPeek}
                     onOpenSplit={onOpenSplit}
                     triggerTabIndex={-1}
                   />
@@ -394,7 +391,6 @@ const SidebarWorkingSetTreeItem = memo(
     prev.batchMode === next.batchMode &&
     prev.selected === next.selected &&
     prev.onOpenConversation === next.onOpenConversation &&
-    prev.onDrawerPeek === next.onDrawerPeek &&
     prev.onOpenSplit === next.onOpenSplit &&
     prev.onToggleExpanded === next.onToggleExpanded &&
     prev.onToggleSelect === next.onToggleSelect,
@@ -705,10 +701,10 @@ export function SidebarConversationList({
 
   const openSplit = useCallback(
     (conversationId: number) => {
-      store.openTarget({ kind: 'conversation', conversationId }, { split: true })
+      openRightConversation(conversationId)
       onNavigate?.()
     },
-    [store, onNavigate],
+    [openRightConversation, onNavigate],
   )
 
   const openOverview = useCallback(
@@ -977,7 +973,6 @@ export function SidebarConversationList({
                           batchMode={batch.batchMode}
                           selected={batch.selectedIds.has(card.root.id)}
                           onOpenConversation={openConversation}
-                          onDrawerPeek={openRightConversation}
                           onOpenSplit={openSplit}
                           onToggleExpanded={toggleCardExpanded}
                           onToggleSelect={batch.toggleSelect}

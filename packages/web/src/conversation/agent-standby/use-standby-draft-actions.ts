@@ -4,8 +4,8 @@
  */
 import { useCallback, type RefObject } from 'react'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import { removeTokenBeforeCaret } from '../../lib/commands-model.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
+import { focusComposerInput, hasDraftOutsideTriggerToken } from '../composer-controller.js'
 import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import {
   admitStandbyFiles,
@@ -83,7 +83,9 @@ export function useStandbyDraftActions(input: {
         return
       }
       updateStandbyDraft(draftKey, { text: prompt, templateSession: undefined, ...presetPatch })
-      requestAnimationFrame(() => textareaRef.current?.focus())
+      requestAnimationFrame(() => {
+        focusComposerInput(textareaRef, 'end')
+      })
     },
     [draftKey, textareaRef],
   )
@@ -106,10 +108,8 @@ export function useStandbyDraftActions(input: {
   const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset): void => {
     const record = getStandbyDraft(draftKey)
     if (record.sending) return
-    const caret = textareaRef.current?.selectionStart ?? record.text.length
-    const { next: remaining } = removeTokenBeforeCaret(record.text, caret)
     if (
-      remaining.trim() !== '' ||
+      hasDraftOutsideTriggerToken(textareaRef, record.text) ||
       record.templateSession !== undefined ||
       record.localFiles.length > 0 ||
       record.uploaded.length > 0

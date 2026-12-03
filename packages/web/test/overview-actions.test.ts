@@ -425,17 +425,16 @@ test('ConversationOverview protected card keeps the view-only menu actions (peek
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter((el) =>
       el.closest('.helmx-dropdown-content') !== null,
     )
-    assert.ok(items.length === 2, 'the active automated card menu carries exactly the two read-only view actions')
-    assert.ok(items[0]!.textContent?.includes('Peek in drawer'), 'drawer peek survives on automated cards')
-    assert.ok(items[1]!.textContent?.includes('Open in right split'), 'right split survives on automated cards')
-    assert.ok(document.querySelectorAll('[role="separator"]').length === 0, 'nothing follows the prepend actions: no separator, no host archive')
+    assert.ok(items.length === 1, 'the active automated card menu carries the single read-only view action')
+    assert.ok(items[0]!.textContent?.includes('Open in right panel'), 'open in right panel survives on automated cards')
+    assert.ok(document.querySelectorAll('[role="separator"]').length === 0, 'nothing follows the prepend action: no separator, no host archive')
     await act(async () => {
       items[0]!.click()
     })
     assert.deepEqual(
       store.getRightStage().tabs,
       [{ kind: 'conversation', conversationId: 7 }],
-      'drawer peek works on automated cards',
+      'open in right panel works on automated cards',
     )
 
     await act(async () => {
@@ -555,14 +554,14 @@ test('ConversationOverview archived tab & unified card menu: archived tab appear
     await act(async () => {
       menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
-    const peekItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes('Peek in drawer'),
+    const openRightItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      el.textContent?.includes('Open in right panel'),
     )
-    assert.ok(peekItem !== undefined, 'drawer peek lives inside the unified menu')
+    assert.ok(openRightItem !== undefined, 'open in right panel lives inside the unified menu')
     await act(async () => {
-      peekItem.click()
+      openRightItem.click()
     })
-    assert.equal(noArchivedStore.getPrimaryTarget().kind, 'overview', 'drawer peek keeps user on overview')
+    assert.equal(noArchivedStore.getPrimaryTarget().kind, 'overview', 'open in right panel keeps user on overview')
     assert.deepEqual(noArchivedStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 1 }])
 
     await act(async () => {

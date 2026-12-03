@@ -70,6 +70,7 @@ import {
   isComposerManagedInput,
   isTextInputElement,
   probeAllowed,
+  readTextInputValue,
   probeLatestIndexEntry,
   resolveVersionDeferReason,
   shouldReloadNow,
@@ -173,11 +174,12 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     if (composingRef.current) return true
     const baselines = focusBaselineRef.current
     if (!baselines.has(active)) {
-      baselines.set(active, active.value)
+      baselines.set(active, readTextInputValue(active))
       return false
     }
     const baseline = baselines.get(active)!
-    return active.value !== baseline && (active.value.trim() !== '' || baseline.trim() !== '')
+    const currentText = readTextInputValue(active)
+    return currentText !== baseline && (currentText.trim() !== '' || baseline.trim() !== '')
   }, [])
   const [focusedInputDirty, setFocusedInputDirty] = useState<boolean>(false)
   const focusedInputDirtyRef = useRef(focusedInputDirty)
@@ -405,7 +407,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     const onFocusIn = (event: FocusEvent): void => {
       const target = event.target
       if (target instanceof Element && isTextInputElement(target) && !focusBaselineRef.current.has(target)) {
-        focusBaselineRef.current.set(target, target.value)
+        focusBaselineRef.current.set(target, readTextInputValue(target))
       }
       composingRef.current = false
       syncFocusedInputDirty()

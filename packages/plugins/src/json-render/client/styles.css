@@ -254,6 +254,14 @@
   width: 100%;
 }
 
+.jr-card-wrap--embedded {
+  margin: 0;
+}
+
+.jr-embedded-fallback-pre {
+  border-radius: var(--radius-xs);
+}
+
 .jr-card-wrap > .helmx-card {
   margin: 0;
   width: 100%;

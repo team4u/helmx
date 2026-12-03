@@ -13,13 +13,7 @@
 
 import { isSameResolvedTarget, type ResolvedTarget } from './types.js'
 
-export interface CompanionConversationRef {
-  readonly id: number
-  readonly parentConversationId?: number | undefined
-}
-
 export const DEFAULT_WORKBENCH_TAB = 'artifacts'
-export const CHAT_SURFACE_TAB = 'chat'
 export const MAX_RIGHT_STAGE_TABS = 12
 export const MAX_RIGHT_STAGE_KEEPALIVE_FRAMES = 3
 export const MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES = 30
@@ -27,7 +21,7 @@ export const MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES = 30
 export type RightStageTabMode = 'pinned' | 'preview'
 
 export type RightStageFrame =
-  | { kind: 'conversation'; conversationId: number; tab?: string }
+  | { kind: 'conversation'; conversationId: number }
   | { kind: 'workbench'; conversationId?: number; tab: string }
   | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
   | { kind: 'artifact'; artifactId: string; conversationId?: number }
@@ -55,17 +49,8 @@ export function isValidRightTabToken(raw: string): boolean {
 export function normalizeWorkbenchTab(tab: string | undefined): string {
   if (tab === undefined) return DEFAULT_WORKBENCH_TAB
   const trimmed = tab.trim()
-  if (trimmed === '' || trimmed === CHAT_SURFACE_TAB || !isValidRightTabToken(trimmed)) {
+  if (trimmed === '' || !isValidRightTabToken(trimmed)) {
     return DEFAULT_WORKBENCH_TAB
-  }
-  return trimmed
-}
-
-export function normalizeConversationSurfaceTab(tab: string | undefined): string | undefined {
-  if (tab === undefined) return undefined
-  const trimmed = tab.trim()
-  if (trimmed === '' || trimmed === CHAT_SURFACE_TAB || !isValidRightTabToken(trimmed)) {
-    return undefined
   }
   return trimmed
 }
@@ -76,10 +61,7 @@ function normalizePositiveInt(value: number | undefined): number | undefined {
 
 export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFrame {
   if (frame.kind === 'conversation') {
-    const tab = normalizeConversationSurfaceTab(frame.tab)
-    return tab !== undefined
-      ? { kind: 'conversation', conversationId: frame.conversationId, tab }
-      : { kind: 'conversation', conversationId: frame.conversationId }
+    return { kind: 'conversation', conversationId: frame.conversationId }
   }
   if (frame.kind === 'workbench') {
     const tab = normalizeWorkbenchTab(frame.tab)
@@ -148,7 +130,7 @@ export function isSameRightStageFrame(a: RightStageFrame, b: RightStageFrame): b
   const na = normalizeRightStageFrame(a)
   const nb = normalizeRightStageFrame(b)
   if (na.kind === 'conversation' && nb.kind === 'conversation') {
-    return na.tab === nb.tab
+    return true
   }
   if (na.kind === 'workbench' && nb.kind === 'workbench') {
     return na.conversationId === nb.conversationId && na.tab === nb.tab
@@ -217,17 +199,23 @@ function reconcileActiveKey(
   prevTabs: readonly RightStageFrame[],
   nextTabs: readonly RightStageFrame[],
   prevActiveKey: string,
+  prevMru: readonly string[],
 ): string {
   if (nextTabs.length === 0) return ''
   const surviving = new Set(nextTabs.map(rightStageFrameKey))
   if (surviving.has(prevActiveKey)) return prevActiveKey
+  for (const mruKey of prevMru) {
+    if (mruKey !== prevActiveKey && surviving.has(mruKey)) {
+      return mruKey
+    }
+  }
   const prevIdx = prevTabs.findIndex((t) => rightStageFrameKey(t) === prevActiveKey)
   if (prevIdx !== -1) {
-    for (let i = prevIdx + 1; i < prevTabs.length; i += 1) {
+    for (let i = prevIdx - 1; i >= 0; i -= 1) {
       const candidate = rightStageFrameKey(prevTabs[i]!)
       if (surviving.has(candidate)) return candidate
     }
-    for (let i = prevIdx - 1; i >= 0; i -= 1) {
+    for (let i = prevIdx + 1; i < prevTabs.length; i += 1) {
       const candidate = rightStageFrameKey(prevTabs[i]!)
       if (surviving.has(candidate)) return candidate
     }
@@ -409,7 +397,7 @@ export function closeRightStageTab(stage: RightStageState, key: string): RightSt
   const nextTabs = [...stage.tabs.slice(0, idx), ...stage.tabs.slice(idx + 1)]
   if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
 
-  const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey)
+  const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey, stage.mru)
   const nextPreviewKey = stage.previewKey === key ? undefined : stage.previewKey
   const promoteKey = nextActiveKey !== stage.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
   return {
@@ -452,28 +440,6 @@ export function closeRightStageTabsToRight(stage: RightStageState, pivotKey: str
 
 export function closeAllRightStageTabs(): RightStageState {
   return EMPTY_RIGHT_STAGE
-}
-
-export function updateActiveRightConversationTab(
-  stage: RightStageState,
-  tab: string,
-): RightStageState {
-  const active = activeRightStageFrame(stage)
-  if (active === undefined || active.kind !== 'conversation') return stage
-  const normalizedTab = normalizeConversationSurfaceTab(tab)
-  if (normalizeConversationSurfaceTab(active.tab) === normalizedTab) return stage
-  const idx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === stage.activeKey)
-  if (idx === -1) return stage
-  const nextFrame: RightStageFrame =
-    normalizedTab !== undefined
-      ? { kind: 'conversation', conversationId: active.conversationId, tab: normalizedTab }
-      : { kind: 'conversation', conversationId: active.conversationId }
-  const nextTabs = stage.tabs.slice()
-  nextTabs[idx] = nextFrame
-  return {
-    ...stage,
-    tabs: nextTabs,
-  }
 }
 
 export function replaceActiveRightWorkbenchTab(
@@ -542,7 +508,7 @@ export function removeConversationFromRightStage(
   })
   if (nextTabs.length === stage.tabs.length) return stage
   if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
-  const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey)
+  const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey, stage.mru)
   const surviving = new Set(nextTabs.map(rightStageFrameKey))
   const nextPreviewKey =
     stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
@@ -590,20 +556,12 @@ export function rightStageActiveAsResolvedTarget(stage: RightStageState): Resolv
 
 export function activeRightWorkbenchTab(stage: RightStageState): string | undefined {
   const active = activeRightStageFrame(stage)
-  if (active === undefined) return undefined
-  if (active.kind === 'workbench') return normalizeWorkbenchTab(active.tab)
-  if (active.kind === 'conversation') return normalizeConversationSurfaceTab(active.tab)
+  if (active?.kind === 'workbench') return normalizeWorkbenchTab(active.tab)
   return undefined
 }
 
 export function isActiveRightWorkbench(stage: RightStageState): boolean {
-  const active = activeRightStageFrame(stage)
-  if (active === undefined) return false
-  if (active.kind === 'workbench') return true
-  if (active.kind === 'conversation') {
-    return normalizeConversationSurfaceTab(active.tab) !== undefined
-  }
-  return false
+  return activeRightStageFrame(stage)?.kind === 'workbench'
 }
 
 export function resolveRightWorkbenchConversationId(
@@ -717,49 +675,9 @@ export function shouldPushRightStageFrameHistory(
   return false
 }
 
-function isCompanionFrame(
-  frame: RightStageFrame,
-  primaryConversationId: number | undefined,
-  conversations: ReadonlyArray<CompanionConversationRef>,
-): boolean {
-  if (frame.kind === 'workbench') {
-    return frame.conversationId === undefined || frame.conversationId === primaryConversationId
-  }
-  if (frame.kind === 'conversation') {
-    const conv = conversations.find((c) => c.id === frame.conversationId)
-    return conv !== undefined && conv.parentConversationId !== undefined
-  }
-  if (frame.kind === 'file') {
-    if (primaryConversationId !== undefined && frame.conversationId === primaryConversationId) {
-      return true
-    }
-    const conv = conversations.find((c) => c.id === frame.conversationId)
-    return conv !== undefined && conv.parentConversationId !== undefined
-  }
-  if (frame.kind === 'artifact') {
-    if (frame.conversationId === undefined) return true
-    if (primaryConversationId !== undefined && frame.conversationId === primaryConversationId) {
-      return true
-    }
-    const conv = conversations.find((c) => c.id === frame.conversationId)
-    return conv !== undefined && conv.parentConversationId !== undefined
-  }
-  return false
-}
-
-/**
- * Whether every tab in `stage` is a companion view belonging to `primaryConversationId`
- * (scoped workbench, file/artifact previews, or child conversations with a parent chain),
- * as opposed to an independent right-stage view (root conversation split, screen,
- * overview, agent standby, or system center) that stays open across primary switches.
- */
-export function isCompanionRightStage(
-  stage: RightStageState,
-  primaryConversationId: number | undefined,
-  conversations: ReadonlyArray<CompanionConversationRef>,
-): boolean {
-  if (stage.tabs.length === 0) return false
-  return stage.tabs.every((frame) => isCompanionFrame(frame, primaryConversationId, conversations))
+export interface RememberedConversationRightStage {
+  readonly stage: RightStageState
+  readonly collapsed: boolean
 }
 
 function cloneRightStageState(stage: RightStageState): RightStageState {
@@ -773,13 +691,14 @@ function cloneRightStageState(stage: RightStageState): RightStageState {
 }
 
 /**
- * Remember a primary conversation's companion right-stage tab group in a bounded LRU map.
+ * Remember a primary conversation's right-stage tab group and collapsed state in a bounded LRU map.
  * Empty stages delete the entry so closed stages stay closed on return.
  */
 export function setRememberedConversationRightStage(
-  memory: Map<number, RightStageState>,
+  memory: Map<number, RememberedConversationRightStage>,
   conversationId: number,
   stage: RightStageState,
+  collapsed = false,
   maxEntries = MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES,
 ): void {
   const normalized = cloneRightStageState(stage)
@@ -788,7 +707,7 @@ export function setRememberedConversationRightStage(
     return
   }
   memory.delete(conversationId)
-  memory.set(conversationId, normalized)
+  memory.set(conversationId, { stage: normalized, collapsed })
   while (memory.size > maxEntries) {
     const oldest = memory.keys().next()
     if (oldest.done) break
@@ -797,27 +716,30 @@ export function setRememberedConversationRightStage(
 }
 
 export function getRememberedConversationRightStage(
-  memory: Map<number, RightStageState>,
+  memory: Map<number, RememberedConversationRightStage>,
   conversationId: number,
-): RightStageState | undefined {
+): RememberedConversationRightStage | undefined {
   const existing = memory.get(conversationId)
   if (existing === undefined) return undefined
   memory.delete(conversationId)
   memory.set(conversationId, existing)
-  return cloneRightStageState(existing)
+  return {
+    stage: cloneRightStageState(existing.stage),
+    collapsed: existing.collapsed,
+  }
 }
 
 export function pruneConversationFromRightStageMemory(
-  memory: Map<number, RightStageState>,
+  memory: Map<number, RememberedConversationRightStage>,
   deletedConversationId: number,
 ): void {
   memory.delete(deletedConversationId)
-  for (const [key, stage] of Array.from(memory.entries())) {
-    const pruned = removeConversationFromRightStage(stage, deletedConversationId)
+  for (const [key, entry] of Array.from(memory.entries())) {
+    const pruned = removeConversationFromRightStage(entry.stage, deletedConversationId)
     if (pruned.tabs.length === 0) {
       memory.delete(key)
-    } else if (!isSameRightStageState(pruned, stage)) {
-      memory.set(key, pruned)
+    } else if (!isSameRightStageState(pruned, entry.stage)) {
+      memory.set(key, { stage: pruned, collapsed: entry.collapsed })
     }
   }
 }

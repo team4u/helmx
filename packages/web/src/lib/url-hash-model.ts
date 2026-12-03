@@ -1,11 +1,9 @@
 import { pathRulesForShape } from '@helmx/protocol/browser'
 import {
-  CHAT_SURFACE_TAB,
   isOpeningCenterDrawer,
   isSameRightStageFrame,
   isSkillsScopeChanged,
   isValidRightTabToken,
-  normalizeConversationSurfaceTab,
   normalizeRightStageFrame,
   normalizeWorkbenchTab,
   shouldPushRightStageFrameHistory,
@@ -444,8 +442,7 @@ function formatRightTargetValue(target: Exclude<ResolvedTarget, { kind: 'convers
 
 export function formatRightFrameToken(frame: RightStageFrame): string {
   if (frame.kind === 'conversation') {
-    const tab = normalizeConversationSurfaceTab(frame.tab)
-    return tab !== undefined ? `c/${frame.conversationId}@${tab}` : `c/${frame.conversationId}`
+    return `c/${frame.conversationId}`
   }
   if (frame.kind === 'workbench') {
     const tab = normalizeWorkbenchTab(frame.tab)
@@ -475,20 +472,8 @@ export function formatRightFrameToken(frame: RightStageFrame): string {
 
 export function parseRightFrameToken(raw: string): RightStageFrame | null {
   if (raw.startsWith('c/')) {
-    const rest = raw.slice(2)
-    const atIdx = rest.indexOf('@')
-    if (atIdx === -1) {
-      const conversationId = parsePositiveInt(rest)
-      return conversationId !== null ? { kind: 'conversation', conversationId } : null
-    }
-    const idPart = rest.slice(0, atIdx)
-    const tabPart = rest.slice(atIdx + 1)
-    const conversationId = parsePositiveInt(idPart)
-    if (conversationId === null || !isValidRightTabToken(tabPart) || tabPart === CHAT_SURFACE_TAB) {
-      return null
-    }
-    const tab = normalizeConversationSurfaceTab(tabPart)
-    return tab !== undefined ? { kind: 'conversation', conversationId, tab } : null
+    const conversationId = parsePositiveInt(raw.slice(2))
+    return conversationId !== null ? { kind: 'conversation', conversationId } : null
   }
   if (raw.startsWith('wb@')) {
     const rest = raw.slice(3)
@@ -496,12 +481,12 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
     if (slash <= 0) return null
     const conversationId = parsePositiveInt(rest.slice(0, slash))
     const tab = rest.slice(slash + 1)
-    if (conversationId === null || !isValidRightTabToken(tab) || tab === CHAT_SURFACE_TAB) return null
+    if (conversationId === null || !isValidRightTabToken(tab)) return null
     return { kind: 'workbench', conversationId, tab: normalizeWorkbenchTab(tab) }
   }
   if (raw.startsWith('wb/')) {
     const tab = raw.slice(3)
-    if (!isValidRightTabToken(tab) || tab === CHAT_SURFACE_TAB) return null
+    if (!isValidRightTabToken(tab)) return null
     return { kind: 'workbench', tab: normalizeWorkbenchTab(tab) }
   }
   if (raw.startsWith('file@')) {

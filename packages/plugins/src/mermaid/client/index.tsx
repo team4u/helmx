@@ -1,6 +1,6 @@
 /** builtin:mermaid client component: on-demand ```mermaid code-block rendering with lazy fullscreen modal. */
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { Button, Callout, CopyButton, LoadingState } from '@helmx/ui'
+import { Button, Callout, CopyButton, IconButton, LoadingState } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { renderMermaidSvg } from './mermaid-loader.ts'
@@ -61,7 +61,7 @@ function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: st
   return <LoadingState label={t(C.rendering)} />
 }
 
-export function MermaidCodeBlock({ code }: MarkdownCodeBlockProps): ReactNode {
+export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBlockProps): ReactNode {
   const { theme } = usePluginContext()
   const t = usePluginTranslator()
   const [svg, setSvg] = useState<string | null>(() => svgCache.get(`${theme}:${code}`) ?? null)
@@ -113,6 +113,49 @@ export function MermaidCodeBlock({ code }: MarkdownCodeBlockProps): ReactNode {
     }
   }, [code, theme, retryCount])
 
+  const diagramBody = (
+    <div className="mermaid-body selectable" data-swipe-ignore="">
+      {svg !== null ? (
+        <div className="mermaid-svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
+      ) : error !== null ? (
+        <Callout tone="err" title={t(C.renderFailed)}>
+          <div className="mermaid-error-body">
+            <span className="selectable">{error}</span>
+            <div className="mermaid-error-actions">
+              <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => { setError(null); setSvg(null); setRetryCount((n) => n + 1) }}>
+                {t(C.retry)}
+              </Button>
+            </div>
+            <pre className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
+          </div>
+        </Callout>
+      ) : (
+        <div className="mermaid-placeholder">
+          <LoadingState label={t(C.rendering)} />
+          <pre className="code-block-pre code-block-pre-flush selectable mermaid-source-dim"><code>{code}</code></pre>
+        </div>
+      )}
+    </div>
+  )
+
+  if (chrome === 'embedded') {
+    return (
+      <div className="mermaid-embedded">
+        <div className="mermaid-embedded-actions">
+          <IconButton
+            variant="secondary"
+            size="xs"
+            icon="maximize"
+            label={t(C.zoomIn)}
+            onClick={() => setZoomOpen(true)}
+          />
+        </div>
+        {diagramBody}
+        {zoomOpen && <LazyMermaidPreviewModal code={code} svg={svg} onClose={() => setZoomOpen(false)} />}
+      </div>
+    )
+  }
+
   return (
     <div className="code-block-wrap">
       <div className="code-block-header">
@@ -124,28 +167,7 @@ export function MermaidCodeBlock({ code }: MarkdownCodeBlockProps): ReactNode {
           <CopyButton text={code} label={t(C.copySource)} />
         </span>
       </div>
-      <div className="mermaid-body selectable" data-swipe-ignore="">
-        {svg !== null ? (
-          <div className="mermaid-svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
-        ) : error !== null ? (
-          <Callout tone="err" title={t(C.renderFailed)}>
-            <div className="mermaid-error-body">
-              <span className="selectable">{error}</span>
-              <div className="mermaid-error-actions">
-                <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => { setError(null); setSvg(null); setRetryCount((n) => n + 1) }}>
-                  {t(C.retry)}
-                </Button>
-              </div>
-              <pre className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
-            </div>
-          </Callout>
-        ) : (
-          <div className="mermaid-placeholder">
-            <LoadingState label={t(C.rendering)} />
-            <pre className="code-block-pre code-block-pre-flush selectable mermaid-source-dim"><code>{code}</code></pre>
-          </div>
-        )}
-      </div>
+      {diagramBody}
       {zoomOpen && <LazyMermaidPreviewModal code={code} svg={svg} onClose={() => setZoomOpen(false)} />}
     </div>
   )

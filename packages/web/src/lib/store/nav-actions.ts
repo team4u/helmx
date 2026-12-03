@@ -10,20 +10,19 @@ import {
 } from '../../shell/shortcuts-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import { conversationsApi } from '../api.js'
+import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-model.js'
 import {
   activateRightStageTab,
   activeRightConversationId,
   activeRightStageFrame,
   activeRightWorkbenchTab,
-  CHAT_SURFACE_TAB,
   closeOtherRightStageTabs,
   closeRightStageTab,
   closeRightStageTabsToRight,
   EMPTY_RIGHT_STAGE,
   getRememberedConversationRightStage,
   isActiveRightWorkbench,
-  isCompanionRightStage,
   isSameRightStageState,
   normalizeWorkbenchTab,
   openRightStageTab,
@@ -35,7 +34,7 @@ import {
   rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
   setRememberedConversationRightStage,
-  updateActiveRightConversationTab,
+  type RememberedConversationRightStage,
   type RightStageFrame,
   type RightStageState,
   type RightStageTabMode,
@@ -90,7 +89,7 @@ export interface StoreNavHost {
 export interface StoreNavActions {
   rememberSpaceTarget: (target: ResolvedTarget) => void
   resetSpaceMemory: (initial?: Partial<Record<SidebarSpace, ResolvedTarget>>) => void
-  rememberConversationRightStage: (conversationId: number, stage: RightStageState) => void
+  rememberConversationRightStage: (conversationId: number, stage: RightStageState, collapsed?: boolean) => void
   resetConversationRightMemory: () => void
   clearEscTimer: () => void
   reconcileEscAbort: (plan: NotifyPlan) => void
@@ -100,7 +99,8 @@ export interface StoreNavActions {
   toggleSidebarCollapsed: () => void
   openRightConversation: (conversationId: number) => void
   openRightWorkbench: (options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }) => void
-  setRightConversationTab: (tab: string) => void
+  collapseRightStage: () => void
+  expandRightStage: () => void
   activateRightTab: (key: string) => void
   pinRightTab: (key: string) => void
   closeRightTab: (key: string) => void
@@ -149,7 +149,7 @@ export function createStoreNavActions(
   options: { escAbortWindowMs: number },
 ): StoreNavActions {
   let spaceMemory: Partial<Record<SidebarSpace, ResolvedTarget>> = {}
-  const conversationRightMemory = new Map<number, RightStageState>()
+  const conversationRightMemory = new Map<number, RememberedConversationRightStage>()
   let escAbortTimer: ReturnType<typeof setTimeout> | null = null
   let searchFocusSeq = 0
 
@@ -172,31 +172,35 @@ export function createStoreNavActions(
     spaceMemory = { ...initial }
   }
 
-  const rememberConversationRightStage = (conversationId: number, stage: RightStageState): void => {
-    setRememberedConversationRightStage(conversationRightMemory, conversationId, stage)
+  const rememberConversationRightStage = (
+    conversationId: number,
+    stage: RightStageState,
+    collapsed = false,
+  ): void => {
+    setRememberedConversationRightStage(conversationRightMemory, conversationId, stage, collapsed)
   }
 
   const resetConversationRightMemory = (): void => {
     conversationRightMemory.clear()
   }
 
-  const syncCurrentConversationRightStage = (nav: NavSlice, nextStage: RightStageState): void => {
+  const syncCurrentConversationRightStage = (
+    nav: NavSlice,
+    nextStage: RightStageState,
+    nextCollapsed: boolean,
+  ): void => {
     if (nav.primaryTarget.kind !== 'conversation') return
-    const conversations = host.getLiveState().conversations
     if (nextStage.tabs.length === 0) {
-      if (
-        nav.rightStage.tabs.length === 0 ||
-        isCompanionRightStage(nav.rightStage, nav.primaryTarget.conversationId, conversations)
-      ) {
-        conversationRightMemory.delete(nav.primaryTarget.conversationId)
-      }
+      conversationRightMemory.delete(nav.primaryTarget.conversationId)
       return
     }
-    if (
-      isInlineRightStageViewport() &&
-      isCompanionRightStage(nextStage, nav.primaryTarget.conversationId, conversations)
-    ) {
-      setRememberedConversationRightStage(conversationRightMemory, nav.primaryTarget.conversationId, nextStage)
+    if (isInlineRightStageViewport()) {
+      setRememberedConversationRightStage(
+        conversationRightMemory,
+        nav.primaryTarget.conversationId,
+        nextStage,
+        nextCollapsed,
+      )
     }
   }
 
@@ -205,10 +209,12 @@ export function createStoreNavActions(
     const focused = resolveFocusedPanel(nav.focusedPanel, nav.rightOpen)
     const activeTarget = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, focused, nav.rightOpen)
     if (activeTarget.kind === 'conversation') return activeTarget.conversationId
-    const activeRightConvId = activeRightConversationId(nav.rightStage)
-    if (activeRightConvId !== undefined) return activeRightConvId
-    const fallbackTarget = focused === 'split' ? nav.primaryTarget : nav.rightTarget
-    if (fallbackTarget?.kind === 'conversation') return fallbackTarget.conversationId
+    if (nav.rightOpen) {
+      const activeRightConvId = activeRightConversationId(nav.rightStage)
+      if (activeRightConvId !== undefined) return activeRightConvId
+      const fallbackTarget = focused === 'split' ? nav.primaryTarget : nav.rightTarget
+      if (fallbackTarget?.kind === 'conversation') return fallbackTarget.conversationId
+    }
     return undefined
   }
 
@@ -256,40 +262,32 @@ export function createStoreNavActions(
     const existing = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key)
     const frame: RightStageFrame = existing ?? { kind: 'conversation', conversationId }
     const nextStage = openRightStageTab(nav.rightStage, frame, { mode: 'pinned' })
-    syncCurrentConversationRightStage(nav, nextStage)
-    host.patchNav({ rightStage: nextStage, focusedPanel: 'split' })
+    syncCurrentConversationRightStage(nav, nextStage, false)
+    host.patchNav({ rightStage: nextStage, rightCollapsed: false, focusedPanel: 'split' })
   }
 
   const openRightWorkbench = (opts?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void => {
     const nav = host.getNavSlice()
     const active = activeRightStageFrame(nav.rightStage)
     const tab = normalizeWorkbenchTab(opts?.tab ?? activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab)
-    let nextStage: RightStageState
-    if (
-      active?.kind === 'conversation' &&
-      (opts?.conversationId === undefined || opts.conversationId === active.conversationId)
-    ) {
-      nextStage = updateActiveRightConversationTab(nav.rightStage, tab)
-    } else {
-      const stageConvId = resolveActiveStageConversationId()
-      const underlyingConvId = activeRightConversationId(nav.rightStage)
-      let frameConversationId: number | undefined
-      if (opts?.conversationId !== undefined) {
-        frameConversationId =
-          underlyingConvId === undefined && opts.conversationId === stageConvId
-            ? undefined
-            : opts.conversationId
-      } else if (underlyingConvId !== undefined) {
-        frameConversationId = underlyingConvId
-      } else if (active?.kind === 'workbench' && active.conversationId !== undefined) {
-        frameConversationId = active.conversationId
-      }
-      const nextFrame: RightStageFrame =
-        frameConversationId !== undefined
-          ? { kind: 'workbench', conversationId: frameConversationId, tab }
-          : { kind: 'workbench', tab }
-      nextStage = openRightStageTab(nav.rightStage, nextFrame, { mode: 'pinned' })
+    const stageConvId = resolveActiveStageConversationId()
+    const underlyingConvId = nav.rightOpen ? activeRightConversationId(nav.rightStage) : undefined
+    let frameConversationId: number | undefined
+    if (opts?.conversationId !== undefined) {
+      frameConversationId =
+        underlyingConvId === undefined && opts.conversationId === stageConvId
+          ? undefined
+          : opts.conversationId
+    } else if (underlyingConvId !== undefined) {
+      frameConversationId = underlyingConvId
+    } else if (active?.kind === 'workbench' && active.conversationId !== undefined) {
+      frameConversationId = active.conversationId
     }
+    const nextFrame: RightStageFrame =
+      frameConversationId !== undefined
+        ? { kind: 'workbench', conversationId: frameConversationId, tab }
+        : { kind: 'workbench', tab }
+    const nextStage = openRightStageTab(nav.rightStage, nextFrame, { mode: 'pinned' })
     const nextParams =
       opts?.params !== undefined
         ? {
@@ -298,31 +296,28 @@ export function createStoreNavActions(
             params: Object.freeze({ ...opts.params }),
           }
         : null
-    syncCurrentConversationRightStage(nav, nextStage)
-    host.patchNav({ rightStage: nextStage, workbenchTab: tab, workbenchParams: nextParams })
-  }
-
-  const setRightConversationTab = (tab: string): void => {
-    const nav = host.getNavSlice()
-    const active = activeRightStageFrame(nav.rightStage)
-    if (active?.kind !== 'conversation') return
-    const nextStage = updateActiveRightConversationTab(nav.rightStage, tab)
-    if (nextStage !== nav.rightStage) {
-      syncCurrentConversationRightStage(nav, nextStage)
-    }
+    syncCurrentConversationRightStage(nav, nextStage, false)
     host.patchNav({
       rightStage: nextStage,
-      ...(tab !== CHAT_SURFACE_TAB ? { workbenchTab: normalizeWorkbenchTab(tab) } : {}),
+      rightCollapsed: false,
+      workbenchTab: tab,
+      workbenchParams: nextParams,
     })
   }
 
-  const applyRightStageUpdate = (nav: NavSlice, nextStage: RightStageState): void => {
-    if (nextStage === nav.rightStage) return
-    syncCurrentConversationRightStage(nav, nextStage)
+  const applyRightStageUpdate = (
+    nav: NavSlice,
+    nextStage: RightStageState,
+    nextCollapsed = nav.rightCollapsed,
+  ): void => {
+    const effectiveCollapsed = nextStage.tabs.length === 0 ? false : nextCollapsed
+    if (nextStage === nav.rightStage && effectiveCollapsed === nav.rightCollapsed) return
+    syncCurrentConversationRightStage(nav, nextStage, effectiveCollapsed)
     const activeWbTab = activeRightWorkbenchTab(nextStage)
     const keepParams = nav.workbenchParams !== null && activeWbTab === nav.workbenchParams.tab
     host.patchNav({
       rightStage: nextStage,
+      rightCollapsed: effectiveCollapsed,
       ...(activeWbTab !== undefined ? { workbenchTab: activeWbTab } : {}),
       ...(!keepParams && nav.workbenchParams !== null ? { workbenchParams: null } : {}),
     })
@@ -330,14 +325,14 @@ export function createStoreNavActions(
 
   const activateRightTab = (key: string): void => {
     const nav = host.getNavSlice()
-    applyRightStageUpdate(nav, activateRightStageTab(nav.rightStage, key))
+    applyRightStageUpdate(nav, activateRightStageTab(nav.rightStage, key), false)
   }
 
   const pinRightTab = (key: string): void => {
     const nav = host.getNavSlice()
     const nextStage = pinRightStageTab(nav.rightStage, key)
     if (nextStage === nav.rightStage) return
-    syncCurrentConversationRightStage(nav, nextStage)
+    syncCurrentConversationRightStage(nav, nextStage, nav.rightCollapsed)
     host.patchNav({ rightStage: nextStage })
   }
 
@@ -366,72 +361,100 @@ export function createStoreNavActions(
     const nextPrimary = rightStageFrameAsResolvedTarget(frame)
     if (nextPrimary === null) return
 
-    const conversations = host.getLiveState().conversations
     const frameKey = rightStageFrameKey(frame)
     const inlineDesktop = isInlineRightStageViewport()
     const outgoingPrimaryId =
       nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
     const sameTarget = isSameResolvedTarget(nav.primaryTarget, nextPrimary)
-    const wasCompanion =
-      outgoingPrimaryId !== undefined &&
-      !sameTarget &&
-      isCompanionRightStage(nav.rightStage, outgoingPrimaryId, conversations)
+    const withoutPromoted = closeRightStageTab(nav.rightStage, frameKey)
 
-    if (wasCompanion && inlineDesktop && outgoingPrimaryId !== undefined) {
-      setRememberedConversationRightStage(conversationRightMemory, outgoingPrimaryId, nav.rightStage)
+    if (inlineDesktop && outgoingPrimaryId !== undefined && !sameTarget) {
+      if (withoutPromoted.tabs.length > 0) {
+        setRememberedConversationRightStage(
+          conversationRightMemory,
+          outgoingPrimaryId,
+          withoutPromoted,
+          false,
+        )
+      } else {
+        conversationRightMemory.delete(outgoingPrimaryId)
+      }
     }
 
     rememberSpaceTarget(nextPrimary)
 
-    let nextRightStage: RightStageState
-    const preservedWbTab = frame.kind === 'conversation' ? frame.tab : undefined
-    const withoutPromoted = closeRightStageTab(nav.rightStage, frameKey)
-    if (preservedWbTab !== undefined) {
-      const base = wasCompanion ? EMPTY_RIGHT_STAGE : withoutPromoted
-      nextRightStage = openRightStageTab(
-        base,
-        { kind: 'workbench', tab: preservedWbTab },
-        { mode: 'pinned' },
-      )
-    } else if (wasCompanion || withoutPromoted.tabs.length === 0) {
-      if (inlineDesktop && nextPrimary.kind === 'conversation') {
-        const remembered =
-          getRememberedConversationRightStage(conversationRightMemory, nextPrimary.conversationId) ??
-          EMPTY_RIGHT_STAGE
-        nextRightStage = removeConversationFromRightStage(remembered, nextPrimary.conversationId)
-      } else {
-        nextRightStage = EMPTY_RIGHT_STAGE
-      }
-    } else {
+    let nextRightStage = EMPTY_RIGHT_STAGE
+    let nextRightCollapsed = false
+    if (sameTarget) {
       nextRightStage = withoutPromoted
-    }
-
-    if (inlineDesktop && nextPrimary.kind === 'conversation') {
-      if (preservedWbTab !== undefined) {
-        setRememberedConversationRightStage(
-          conversationRightMemory,
+      nextRightCollapsed = withoutPromoted.tabs.length > 0 ? nav.rightCollapsed : false
+    } else if (inlineDesktop && nextPrimary.kind === 'conversation') {
+      const remembered = getRememberedConversationRightStage(
+        conversationRightMemory,
+        nextPrimary.conversationId,
+      )
+      if (remembered !== undefined) {
+        nextRightStage = removeConversationFromRightStage(
+          remembered.stage,
           nextPrimary.conversationId,
-          nextRightStage,
         )
-      } else if (nextRightStage.tabs.length === 0) {
-        conversationRightMemory.delete(nextPrimary.conversationId)
+        nextRightCollapsed = nextRightStage.tabs.length > 0 ? remembered.collapsed : false
       }
+    } else if (nextPrimary.kind !== 'conversation') {
+      nextRightStage = withoutPromoted
     }
 
     host.patchNav({
       primaryTarget: nextPrimary,
       rightStage: nextRightStage,
+      rightCollapsed: nextRightCollapsed,
       rightMaximized: false,
       focusedPanel: 'primary',
       workbenchParams: null,
     })
   }
 
+  const collapseRightStage = (): void => {
+    const nav = host.getNavSlice()
+    if (nav.rightStage.tabs.length === 0 || nav.rightCollapsed) return
+    syncCurrentConversationRightStage(nav, nav.rightStage, true)
+    host.patchNav({
+      rightCollapsed: true,
+      rightMaximized: false,
+      focusedPanel: 'primary',
+      workbenchParams: null,
+    })
+  }
+
+  const expandRightStage = (): void => {
+    const nav = host.getNavSlice()
+    if (nav.rightStage.tabs.length === 0) {
+      openRightWorkbench()
+      return
+    }
+    if (!nav.rightCollapsed) return
+    syncCurrentConversationRightStage(nav, nav.rightStage, false)
+    host.patchNav({ rightCollapsed: false })
+  }
+
   const closeRightStage = (): void => {
     const nav = host.getNavSlice()
-    if (nav.rightStage.tabs.length === 0 && !nav.rightMaximized && nav.workbenchParams === null) return
-    syncCurrentConversationRightStage(nav, EMPTY_RIGHT_STAGE)
-    host.patchNav({ rightStage: EMPTY_RIGHT_STAGE, rightMaximized: false, focusedPanel: 'primary', workbenchParams: null })
+    if (
+      nav.rightStage.tabs.length === 0 &&
+      !nav.rightCollapsed &&
+      !nav.rightMaximized &&
+      nav.workbenchParams === null
+    ) {
+      return
+    }
+    syncCurrentConversationRightStage(nav, EMPTY_RIGHT_STAGE, false)
+    host.patchNav({
+      rightStage: EMPTY_RIGHT_STAGE,
+      rightCollapsed: false,
+      rightMaximized: false,
+      focusedPanel: 'primary',
+      workbenchParams: null,
+    })
   }
 
   const openFilePreview = (opts: {
@@ -460,8 +483,8 @@ export function createStoreNavActions(
       ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
     }
     const nextStage = openRightStageTab(nav.rightStage, frame, { mode: opts.mode ?? 'preview' })
-    syncCurrentConversationRightStage(nav, nextStage)
-    host.patchNav({ rightStage: nextStage })
+    syncCurrentConversationRightStage(nav, nextStage, false)
+    host.patchNav({ rightStage: nextStage, rightCollapsed: false })
   }
 
   const openArtifactPreview = (opts: {
@@ -484,8 +507,8 @@ export function createStoreNavActions(
       ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
     }
     const nextStage = openRightStageTab(nav.rightStage, frame, { mode: opts.mode ?? 'preview' })
-    syncCurrentConversationRightStage(nav, nextStage)
-    host.patchNav({ rightStage: nextStage })
+    syncCurrentConversationRightStage(nav, nextStage, false)
+    host.patchNav({ rightStage: nextStage, rightCollapsed: false })
   }
 
   const setRightMaximized = (maximized: boolean): void => {
@@ -507,36 +530,26 @@ export function createStoreNavActions(
     const nav = host.getNavSlice()
     const nextStage = removeConversationFromRightStage(nav.rightStage, conversationId)
     if (nextStage !== nav.rightStage) {
-      syncCurrentConversationRightStage(nav, nextStage)
-      host.patchNav({ rightStage: nextStage })
+      const nextCollapsed = nextStage.tabs.length === 0 ? false : nav.rightCollapsed
+      syncCurrentConversationRightStage(nav, nextStage, nextCollapsed)
+      host.patchNav({ rightStage: nextStage, rightCollapsed: nextCollapsed })
     }
   }
 
   const setWorkbenchOpen = (update: StoreUpdater<boolean>): void => {
     const nav = host.getNavSlice()
-    const currentlyOpen = isActiveRightWorkbench(nav.rightStage)
+    const currentlyOpen = nav.rightOpen && isActiveRightWorkbench(nav.rightStage)
     const next = applyUpdater(currentlyOpen, update)
     if (next === currentlyOpen) return
-    if (next) {
-      openRightWorkbench()
+    if (!next) {
+      collapseRightStage()
       return
     }
-    const active = activeRightStageFrame(nav.rightStage)
-    if (active?.kind === 'conversation' && active.tab !== undefined) {
-      setRightConversationTab(CHAT_SURFACE_TAB)
+    if (nav.rightStage.tabs.length > 0 && nav.rightCollapsed) {
+      expandRightStage()
       return
     }
-    let nextStage = nav.rightStage
-    for (const frame of nav.rightStage.tabs) {
-      if (frame.kind === 'workbench') {
-        nextStage = closeRightStageTab(nextStage, rightStageFrameKey(frame))
-      }
-    }
-    if (nextStage !== nav.rightStage) {
-      applyRightStageUpdate(nav, nextStage)
-    } else if (nav.workbenchParams !== null) {
-      host.patchNav({ workbenchParams: null })
-    }
+    openRightWorkbench()
   }
 
   const setWorkbenchTab = (update: StoreUpdater<string>): void => {
@@ -545,13 +558,11 @@ export function createStoreNavActions(
     const nextTab = normalizeWorkbenchTab(applyUpdater(currentTab, update))
     const active = activeRightStageFrame(nav.rightStage)
     let nextStage = nav.rightStage
-    if (active?.kind === 'conversation') {
-      nextStage = updateActiveRightConversationTab(nav.rightStage, nextTab)
-    } else if (active?.kind === 'workbench') {
+    if (active?.kind === 'workbench') {
       nextStage = replaceActiveRightWorkbenchTab(nav.rightStage, nextTab)
     }
     if (nextStage !== nav.rightStage) {
-      syncCurrentConversationRightStage(nav, nextStage)
+      syncCurrentConversationRightStage(nav, nextStage, nav.rightCollapsed)
     }
     const keepParams = nav.workbenchParams !== null && nextTab === nav.workbenchParams.tab
     host.patchNav({
@@ -609,40 +620,54 @@ export function createStoreNavActions(
         existingConv?.kind === 'conversation' ? existingConv : resolved
       const nextStage = openRightStageTab(nav.rightStage, frame, { mode: 'pinned' })
       patch.rightStage = nextStage
-      if (
-        nav.primaryTarget.kind === 'conversation' &&
-        isInlineRightStageViewport() &&
-        isCompanionRightStage(nextStage, nav.primaryTarget.conversationId, conversations)
-      ) {
-        setRememberedConversationRightStage(conversationRightMemory, nav.primaryTarget.conversationId, nextStage)
-      }
+      patch.rightCollapsed = false
+      syncCurrentConversationRightStage(nav, nextStage, false)
     } else {
       const primaryChanged = !isSameResolvedTarget(nav.primaryTarget, resolved)
+      const primarySlotChanged =
+        targetToWorkspaceTabKey(nav.primaryTarget) !== targetToWorkspaceTabKey(resolved)
       if (primaryChanged) {
         patch.workbenchParams = null
         patch.rightMaximized = false
       }
       rememberSpaceTarget(resolved)
       patch.primaryTarget = resolved
-      if (primaryChanged) {
+      if (primarySlotChanged) {
         const inlineDesktop = isInlineRightStageViewport()
-        const outgoingPrimaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
-        const currentIsCompanion =
-          nav.rightStage.tabs.length > 0 && isCompanionRightStage(nav.rightStage, outgoingPrimaryId, conversations)
-        if (currentIsCompanion && inlineDesktop && outgoingPrimaryId !== undefined) {
-          setRememberedConversationRightStage(conversationRightMemory, outgoingPrimaryId, nav.rightStage)
-        }
-        if (nav.rightStage.tabs.length === 0 || currentIsCompanion) {
-          const nextRightStage =
-            inlineDesktop && resolved.kind === 'conversation'
-              ? removeConversationFromRightStage(
-                  getRememberedConversationRightStage(conversationRightMemory, resolved.conversationId) ?? EMPTY_RIGHT_STAGE,
-                  resolved.conversationId,
-                )
-              : EMPTY_RIGHT_STAGE
-          if (!isSameRightStageState(nav.rightStage, nextRightStage)) {
-            patch.rightStage = nextRightStage
+        const outgoingPrimaryId =
+          nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
+        if (inlineDesktop && outgoingPrimaryId !== undefined) {
+          if (nav.rightStage.tabs.length > 0) {
+            setRememberedConversationRightStage(
+              conversationRightMemory,
+              outgoingPrimaryId,
+              nav.rightStage,
+              nav.rightCollapsed,
+            )
+          } else {
+            conversationRightMemory.delete(outgoingPrimaryId)
           }
+        }
+        let nextRightStage = EMPTY_RIGHT_STAGE
+        let nextRightCollapsed = false
+        if (inlineDesktop && resolved.kind === 'conversation') {
+          const remembered = getRememberedConversationRightStage(
+            conversationRightMemory,
+            resolved.conversationId,
+          )
+          if (remembered !== undefined) {
+            nextRightStage = removeConversationFromRightStage(
+              remembered.stage,
+              resolved.conversationId,
+            )
+            nextRightCollapsed = nextRightStage.tabs.length > 0 ? remembered.collapsed : false
+          }
+        }
+        if (!isSameRightStageState(nav.rightStage, nextRightStage)) {
+          patch.rightStage = nextRightStage
+        }
+        if (nav.rightCollapsed !== nextRightCollapsed) {
+          patch.rightCollapsed = nextRightCollapsed
         }
       }
     }
@@ -716,45 +741,72 @@ export function createStoreNavActions(
     host.setLastSyncedLocation(parsed)
     rememberSpaceTarget(parsed.primaryTarget)
     const nav = host.getNavSlice()
-    const conversations = host.getLiveState().conversations
     const inlineDesktop = isInlineRightStageViewport()
-    const samePrimary = isSameResolvedTarget(nav.primaryTarget, parsed.primaryTarget)
-    if (!samePrimary && nav.primaryTarget.kind === 'conversation' && inlineDesktop) {
-      if (isCompanionRightStage(nav.rightStage, nav.primaryTarget.conversationId, conversations)) {
-        setRememberedConversationRightStage(conversationRightMemory, nav.primaryTarget.conversationId, nav.rightStage)
+    const samePrimarySlot =
+      targetToWorkspaceTabKey(nav.primaryTarget) === targetToWorkspaceTabKey(parsed.primaryTarget)
+    if (!samePrimarySlot && nav.primaryTarget.kind === 'conversation' && inlineDesktop) {
+      if (nav.rightStage.tabs.length > 0) {
+        setRememberedConversationRightStage(
+          conversationRightMemory,
+          nav.primaryTarget.conversationId,
+          nav.rightStage,
+          nav.rightCollapsed,
+        )
+      } else {
+        conversationRightMemory.delete(nav.primaryTarget.conversationId)
       }
     }
 
     let nextRightStage: RightStageState
+    let nextRightCollapsed = false
     if (parsed.rightFrame === null) {
-      nextRightStage = EMPTY_RIGHT_STAGE
-      if (parsed.primaryTarget.kind === 'conversation' && inlineDesktop) {
-        conversationRightMemory.delete(parsed.primaryTarget.conversationId)
+      if (samePrimarySlot && nav.rightStage.tabs.length > 0) {
+        nextRightStage = nav.rightStage
+        nextRightCollapsed = true
+        if (parsed.primaryTarget.kind === 'conversation' && inlineDesktop) {
+          setRememberedConversationRightStage(
+            conversationRightMemory,
+            parsed.primaryTarget.conversationId,
+            nextRightStage,
+            true,
+          )
+        }
+      } else {
+        nextRightStage = EMPTY_RIGHT_STAGE
+        nextRightCollapsed = false
+        if (parsed.primaryTarget.kind === 'conversation' && inlineDesktop) {
+          conversationRightMemory.delete(parsed.primaryTarget.conversationId)
+        }
       }
     } else {
       let baseStage: RightStageState
-      if (samePrimary) {
+      if (samePrimarySlot) {
         baseStage = nav.rightStage
       } else if (parsed.primaryTarget.kind === 'conversation' && inlineDesktop) {
-        const remembered =
-          getRememberedConversationRightStage(conversationRightMemory, parsed.primaryTarget.conversationId) ??
-          EMPTY_RIGHT_STAGE
-        baseStage = removeConversationFromRightStage(remembered, parsed.primaryTarget.conversationId)
+        const remembered = getRememberedConversationRightStage(
+          conversationRightMemory,
+          parsed.primaryTarget.conversationId,
+        )
+        baseStage =
+          remembered !== undefined
+            ? removeConversationFromRightStage(
+                remembered.stage,
+                parsed.primaryTarget.conversationId,
+              )
+            : EMPTY_RIGHT_STAGE
       } else {
         baseStage = EMPTY_RIGHT_STAGE
       }
       const key = rightStageFrameKey(parsed.rightFrame)
       const mode: RightStageTabMode = baseStage.previewKey === key ? 'preview' : 'pinned'
       nextRightStage = openRightStageTab(baseStage, parsed.rightFrame, { mode })
-      if (
-        parsed.primaryTarget.kind === 'conversation' &&
-        inlineDesktop &&
-        isCompanionRightStage(nextRightStage, parsed.primaryTarget.conversationId, conversations)
-      ) {
+      nextRightCollapsed = false
+      if (parsed.primaryTarget.kind === 'conversation' && inlineDesktop) {
         setRememberedConversationRightStage(
           conversationRightMemory,
           parsed.primaryTarget.conversationId,
           nextRightStage,
+          false,
         )
       }
     }
@@ -763,6 +815,7 @@ export function createStoreNavActions(
     host.patchNav({
       primaryTarget: parsed.primaryTarget,
       rightStage: nextRightStage,
+      rightCollapsed: nextRightCollapsed,
       rightMaximized: false,
       ...(activeWbTab !== undefined ? { workbenchTab: activeWbTab } : {}),
       activeModal: parsed.activeModal,
@@ -878,7 +931,8 @@ export function createStoreNavActions(
     toggleSidebarCollapsed,
     openRightConversation,
     openRightWorkbench,
-    setRightConversationTab,
+    collapseRightStage,
+    expandRightStage,
     activateRightTab,
     pinRightTab,
     closeRightTab,

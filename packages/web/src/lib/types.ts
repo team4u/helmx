@@ -534,8 +534,10 @@ export interface HelmxStoreValue {
   rightStage: import('./right-stage-model.js').RightStageState
   /** Active frame projected as a ResolvedTarget (null when empty or when active frame is workbench/file/artifact). */
   rightTarget: ResolvedTarget | null
-  /** Whether any frame is currently open in the unified right stage. */
+  /** Whether any frame is currently visible in the unified right stage (`rightStage.tabs.length > 0 && !rightCollapsed`). */
   rightOpen: boolean
+  /** Whether the right stage is losslessly collapsed while preserving its open tabs (memory only, not in the URL). */
+  rightCollapsed: boolean
   /** Desktop inline right-stage maximized state (memory only, not in the URL). */
   rightMaximized: boolean
   /** Currently focused panel (memory only, not in the URL; reset to 'primary' when the right stage closes). */
@@ -613,10 +615,12 @@ export interface HelmxStoreValue {
   setWorkbenchTab(tab: string): void
   /** Open (or focus) a conversation tab in the unified right stage. */
   openRightConversation(conversationId: number): void
-  /** Open a flattened workbench panel tab in the right stage (or switch inline `@tab` on an active right conversation). */
+  /** Open a flattened workbench panel tab in the right stage. */
   openRightWorkbench(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
-  /** Switch inline surface tab ('chat' or workbench panel id) on an active right-stage conversation tab. */
-  setRightConversationTab(tab: string): void
+  /** Losslessly collapse the right stage while preserving open tabs. */
+  collapseRightStage(): void
+  /** Re-open a collapsed right stage (or open the default workbench when empty). */
+  expandRightStage(): void
   /** Activate a specific tab in the right stage by key. */
   activateRightTab(key: string): void
   /** Pin a preview tab in the right stage (removing its preview status). */

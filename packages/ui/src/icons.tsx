@@ -70,6 +70,7 @@ import MoreHorizontal from 'lucide-react/icons/more-horizontal'
 import Network from 'lucide-react/icons/network'
 import NotebookPen from 'lucide-react/icons/notebook-pen'
 import PanelRight from 'lucide-react/icons/panel-right'
+import PanelRightClose from 'lucide-react/icons/panel-right-close'
 import PanelsTopLeft from 'lucide-react/icons/panels-top-left'
 import Paperclip from 'lucide-react/icons/paperclip'
 import Play from 'lucide-react/icons/play'
@@ -161,6 +162,7 @@ export type HelmxIconName =
   | 'chevrons-up-down'
   | 'columns'
   | 'panel-right'
+  | 'panel-right-close'
   | 'copy'
   | 'edit'
   | 'edit-3'
@@ -273,6 +275,7 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   'chevrons-up-down': ChevronsUpDown,
   columns: Columns2,
   'panel-right': PanelRight,
+  'panel-right-close': PanelRightClose,
   copy: Copy,
   edit: Edit3,
   'edit-3': Edit3,

@@ -20,7 +20,6 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
 import { useCenterDrawerNavigation, useCenterTarget } from '../ui/use-center-drawer-navigation.js'
 import { SkillCard } from './SkillCard.js'
 import { SkillDetailDrawer } from './SkillDetailDrawer.js'
@@ -45,7 +44,6 @@ import { useSkillKits } from './use-skill-kits.js'
 
 export interface SkillCenterProps {
   isSplit?: boolean
-  onCloseSplit?: () => void
   /** Render the detail drawer inline explicitly (for tests and unified SSR assertions). */
   inlineDrawer?: boolean
   /** Injectable kits transport (defaults to GET /api/skills/kits; mainly for tests). */
@@ -59,7 +57,6 @@ const CATEGORY_TABS: SkillCategoryTab[] = ['all', 'core', 'builtin', 'plugins', 
  */
 export function SkillCenter({
   isSplit = false,
-  onCloseSplit,
   inlineDrawer = false,
   kitsTransport,
 }: SkillCenterProps): React.JSX.Element {
@@ -106,7 +103,6 @@ export function SkillCenter({
   const nav = useCenterDrawerNavigation({
     kind: 'skills',
     isSplit,
-    onCloseSplit,
     items: skills,
     readSelectedId: (target) => target.skillId,
     buildTarget: (skillId) => skillCenterTarget(nodeId, { skillId }),
@@ -195,13 +191,6 @@ export function SkillCenter({
         >
           <span className="pane-action-label">{t('common.refresh')}</span>
         </Button>
-      }
-      topbarEnd={
-        isSplit ? (
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
-        ) : (
-          <SplitToggleButton isSplitActive={nav.isSplitActive} onToggleSplit={nav.toggleSplit} />
-        )
       }
       toolbar={
         <ScreenToolbar

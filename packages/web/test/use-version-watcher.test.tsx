@@ -169,7 +169,6 @@ function mountWatcher(initialHtml = builtIndexHtml(CURRENT_ENTRY), nav: { locati
         for (const frame of rightStage.tabs) {
           if (frame.kind === 'conversation') {
             store.actions.openRightConversation(frame.conversationId)
-            if (frame.tab !== undefined) store.actions.setRightConversationTab(frame.tab)
           } else if (frame.kind === 'workbench') {
             store.actions.openRightWorkbench({ tab: frame.tab, conversationId: frame.conversationId })
           } else if (frame.kind === 'file') {
@@ -648,6 +647,58 @@ describe("use-version-watcher", () => {
     assert.equal(h.view().deferReason, null)
     assert.equal(h.reloads(), 1, 'IME 结束且草稿为空后自动补刷')
     textarea.remove()
+  })
+
+  test('非受管 contenteditable（如 Notes/Profile WYSIWYG）输入改动时保护，受管 WYSIWYG 空框聚焦不误拦', { timeout: 60_000 }, async () => {
+    entryCleanup = installProductionEntry(CURRENT_ENTRY)
+    harness = mountWatcher()
+    const h = harness
+    const managedCe = document.createElement('div')
+    managedCe.setAttribute('contenteditable', 'true')
+    managedCe.setAttribute('data-composer-draft-managed', 'true')
+    managedCe.tabIndex = 0
+    const unmanagedCe = document.createElement('div')
+    unmanagedCe.setAttribute('contenteditable', 'true')
+    unmanagedCe.tabIndex = 0
+    unmanagedCe.textContent = 'initial'
+    document.body.appendChild(managedCe)
+    document.body.appendChild(unmanagedCe)
+
+    h.renderStore('boot-1')
+    await flush()
+    h.respond(() => htmlOf(NEW_ENTRY))
+
+    act(() => {
+      managedCe.focus()
+    })
+    await flush()
+    assert.equal(h.view().deferReason, null, '受管 WYSIWYG 空框聚焦不阻塞刷新')
+
+    act(() => {
+      unmanagedCe.focus()
+    })
+    await flush()
+    assert.equal(h.view().deferReason, null, '非受管 contenteditable 聚焦但未修改时不阻塞')
+
+    act(() => {
+      unmanagedCe.textContent = 'initial edited'
+      unmanagedCe.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await flush()
+    assert.equal(h.view().deferReason, 'draft', '非受管 contenteditable 编辑改动期间挂起自动刷新')
+
+    h.renderStore('boot-2')
+    await flush()
+    assert.equal(h.reloads(), 0)
+
+    act(() => {
+      unmanagedCe.blur()
+    })
+    await flush()
+    assert.equal(h.view().deferReason, null)
+    assert.equal(h.reloads(), 1)
+    managedCe.remove()
+    unmanagedCe.remove()
   })
 
   test('分屏与抽屉内的会话草稿计为当前可见，其余隐藏会话计为后台草稿', { timeout: 60_000 }, async () => {

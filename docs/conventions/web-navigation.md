@@ -37,9 +37,9 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 ### 2.2 统一右侧舞台参数（`right=`）与 `sp.*` / `ssp.*` 命名空间隔离
 
-1. **统一右侧舞台激活帧（`?right=`）**：主视图右侧的所有内容统一建模为平级标签页组 `rightStage: RightStageState`（`tabs` 上限 `MAX_RIGHT_STAGE_TABS = 12`，支持斜体 `previewKey` 单槽预览复用与 `mru` 保活）。URL 参数 `?right=` 仅序列化当前激活的单一右侧标签令牌（历史回退/外部导航更新当前激活项时保留同主视图下的背景右侧标签页），支持五类帧令牌：
-   - **会话帧（`c/<id>[@<tab>]`）**：右侧展示会话（如子代理或对照会话），可选携带 `@<tab>` 表示当前内联切换的工作台页签（默认对话正文），不额外弹嵌套抽屉；
-   - **工作台面板帧（`wb[@<convId>]/<tab>`）**：扁平化为独立标签页 `wb:<convId|primary>:<tab>` 直接渲染工作台面板正文，不再套嵌套页签条；
+1. **统一右侧舞台激活帧（`?right=`）**：主视图右侧的所有内容统一建模为平级标签页组 `rightStage: RightStageState`（`tabs` 上限 `MAX_RIGHT_STAGE_TABS = 12`，支持斜体 `previewKey` 单槽预览复用、`mru` 保活与关闭标签时优先按 MRU 回退至来源标签）。URL 参数 `?right=` 仅在右侧舞台展开（`rightOpen`）时序列化当前激活的单一右侧标签令牌；收起右侧舞台时保持内部标签组无损并仅从 URL 清除 `?right=`，支持五类帧令牌：
+   - **会话帧（`c/<id>`）**：右侧直接展示对应会话正文与时间线（如子代理或对照会话），不再额外挂载二级表面页签条或嵌套抽屉；
+   - **工作台面板帧（`wb[@<convId>]/<tab>`）**：扁平化为独立标签页 `wb:<convId|primary>:<tab>` 直接渲染工作台面板正文；非主会话作用域的工作台标签自动前缀 `#<id> ·` 以便区分上下文；
    - **工作区文件预览帧（`file@<convId>?path=<path>[&line=<start>[-<end>]]`）**：桌面端行/附件/工具卡片文件点击以斜体预览标签页进入右侧舞台，支持固定与单预览槽替换（窄屏 `< 1024px` 自动降级为 `?modal=file` 深链弹窗）；
    - **产物预览帧（`artifact/<artifactId>[?conv=<convId>]`）**：桌面端产物点击以斜体预览标签页进入右侧舞台（窄屏 `< 1024px` 降级为 `?modal=artifact` 深链弹窗）；
    - **目标视图帧（`<target>`）**：在右侧打开任意主视图路由目标（如 `overview`、`views/<pluginId>/<screenId>`、`a/<profileId>`、`settings/...`；若携带草稿 env 参数则内嵌编码在 `right=` 令牌内）。
@@ -91,18 +91,21 @@ flowchart LR
 
 ---
 
-## 5. 统一右侧舞台（`RightStageShell`）、空间动作与伴随记忆
+## 5. 统一右侧舞台（`RightStageShell`）、无损收起与单层标签架构
 
-[App.tsx](../../packages/web/src/App.tsx)、[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 与 [RightStageShell.tsx](../../packages/web/src/conversation/RightStageShell.tsx) 统一承载所有右侧内容，彻底消除分屏套抽屉的嵌套层次：
+[App.tsx](../../packages/web/src/App.tsx)、[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 与 [RightStageShell.tsx](../../packages/web/src/conversation/RightStageShell.tsx) 统一承载所有右侧内容，彻底消除分屏套抽屉、多层页签与重复关闭按钮的嵌套层次：
 
-1. **单一响应式视口切换（`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`）**：
+1. **全宽顶层工作区标签栏 & 双栏齐平顶栏**：
+   - 桌面端顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tabstrip-host`）均以 `46px` 单层顶栏齐平对齐。
+2. **单一响应式视口切换（`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`）**：
    - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%）；并与 `ModalDockStageSlot` 保持双向互斥；
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
-2. **平级标签条（`<RightStageTabBar>`）、扁平工作台 & 宿主空间动作**：
-   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 32px `<TabStrip variant="workspace">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、右键/溢出菜单关闭当前/其他/右侧/全部标签，尾部提供 **`[+]` 工作台面板选择器**、**放大/还原（`rightMaximized`，占满 `.helmx-main-stage` 且支持 `Esc` 优先还原）** 与 **`[×]` 关闭右侧舞台**；
-   - 当激活标签为 `conversation` 帧（`c/<id>`）时，保留内联 `.right-conv-surface-bar`（`[对话 | ...工作台页签]`）与头部 **移到主屏（`promoteRightTargetToPrimary`）** 动作（支持将可晋升的会话/中心/页面/待命标签晋升至主视图；若原会话标签正切在 `@<tab>`，则保留该工作台标签在右侧）；
-   - 当激活标签为 `workbench` 帧（`wb:<convId|primary>:<tab>`）时，直接在 `.helmx-workbench-view` 中扁平渲染 `WorkbenchSurfaceBody`，消除重复的二级横栏或下划线页签条。
-3. **伴随式右侧记忆（Companion Memory）**：导航控制器为每个主会话在有界 LRU 映射中单独记忆完整的**伴随型**右侧标签页组 `RightStageState`（当且仅当组内全部标签均为当前主会话的工作台、文件/产物预览或子代理树会话时视为伴随态），在多个主会话间切换时自动保存并恢复整组伴随标签；而含独立对照根会话、`screen`、`overview`、`settings` 的混合或独立右侧标签组不受主会话切换影响。
+3. **平级标签条（`<RightStageTabBar>`）、无损收起与清晰动作分区**：
+   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 `<TabStrip variant="panel">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、右键/溢出菜单关闭当前/其他/右侧/全部标签；右侧会话标签同时复用主工作区状态灯规范（`error > blocked > working > unread`）；
+   - 尾部显式区分三组职责：**`[面板 ▾]` 工作台面板选择器**（展示各面板实时计数与当前已打开勾选 `checked`）、**放大/还原（`rightMaximized`，放大时左侧显式显示 `[← 退出放大]` 按钮，且支持 `Esc` 优先还原）** 与 **`[⇥ 收起]`（`collapseRightStage` / `Mod+J` / `[工作台]`）**——收起仅设置 `rightCollapsed: true`（`rightOpen = false`），完整保留后台标签组，彻底区分于标签级 `×` 与菜单「全部关闭」；
+   - `WorkspaceFileSurface` 与 `ArtifactPreviewSurface` 采用紧凑 `34px` `.preview-surface-toolbar` 次级工具栏，不再额外重复渲染第二个 `46px` `.pane-topbar`；
+   - 右侧会话/视图不再内置 `.right-conv-surface-bar` 或顶栏 `SplitToggleButton` / `CloseSplitButton`，右侧打开入口收敛为侧栏、总览卡片单条「在右侧打开」菜单与工作区标签右键操作；激活的右侧会话/视图通过标签右键或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图。
+4. **按主会话独立的右侧记忆（`{ stage, collapsed }`）**：在桌面端内联模式下，导航控制器为每个主会话在有界 LRU 映射（`MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES = 30`）中分别记忆完整右侧标签组与展开/收起状态（`{ stage, collapsed }`），在多个主会话间往返切换时自动保存与恢复各自的右舞台及折叠状态。
 
 ---
 

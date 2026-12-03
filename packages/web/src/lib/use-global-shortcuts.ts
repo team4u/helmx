@@ -32,9 +32,7 @@ import {
   resolveFocusedPanel,
 } from './panel-focus.js'
 import {
-  activeRightConversationId,
   activeRightStageFrame,
-  CHAT_SURFACE_TAB,
 } from './right-stage-model.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import type { HelmxExternalStore } from './helmx-store.js'
@@ -129,18 +127,13 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           store.actions.setRightMaximized(false)
           return
         }
-        const activeRight = activeRightStageFrame(rightStage)
+        const activeRight = rightOpen ? activeRightStageFrame(rightStage) : undefined
         const activeRightIsPreview =
+          rightOpen &&
           activeRight !== undefined &&
           rightStage.previewKey !== undefined &&
           rightStage.previewKey === rightStage.activeKey
         if (panel === 'split') {
-          if (activeRight?.kind === 'conversation' && activeRight.tab !== undefined) {
-            event.preventDefault()
-            store.navActions.clearEscAbortPrompt()
-            store.actions.setRightConversationTab(CHAT_SURFACE_TAB)
-            return
-          }
           if (activeRight !== undefined && (activeRight.kind === 'workbench' || activeRightIsPreview)) {
             event.preventDefault()
             store.navActions.clearEscAbortPrompt()
@@ -171,15 +164,24 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isMod && keyLower === 'j') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
-        const workbenchOpen = store.getWorkbenchSlice().workbenchOpen
-        const activeRight = activeRightStageFrame(rightStage)
-        const rightConvId = activeRightConversationId(rightStage)
-        if (!workbenchOpen && activeTarget.kind !== 'conversation' && rightConvId === undefined && activeRight?.kind !== 'conversation') {
+        if (rightOpen) {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+          store.actions.collapseRightStage()
+          return
+        }
+        if (rightStage.tabs.length > 0) {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+          store.actions.expandRightStage()
+          return
+        }
+        if (activeTarget.kind !== 'conversation') {
           return
         }
         event.preventDefault()
         store.navActions.clearEscAbortPrompt()
-        store.navActions.setWorkbenchOpen((open) => !open)
+        store.actions.openRightWorkbench()
         return
       }
 

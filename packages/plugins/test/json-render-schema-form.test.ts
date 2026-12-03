@@ -603,3 +603,124 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission via helmx:action and
   })
   assert.deepEqual(inputsLog, [{ conversationId: 19, text: 'Inspect branch main' }])
 })
+
+test('JsonRenderCodeBlock: chrome="embedded" omits outer fallback shell and readOnlyPreview blocks mutations', { timeout: 60_000 }, async (t) => {
+  const compiledEntry = await compilePluginClientModule(
+    'builtin:json-render',
+    resolve(here, '../src/json-render/client'),
+    'index.tsx',
+    cacheDir,
+  )
+  const entryPath = join(cacheDir, 'index-embedded.mjs')
+  writeFileSync(entryPath, compiledEntry.code, 'utf8')
+  const { JsonRenderCodeBlock } = (await import(pathToFileURL(entryPath).href)) as {
+    JsonRenderCodeBlock: React.ComponentType<{
+      language: string
+      code: string
+      conversationId?: number
+      chrome?: 'standalone' | 'embedded'
+      readOnlyPreview?: boolean
+    }>
+  }
+
+  const actionsLog: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> = []
+  const inputsLog: Array<{ conversationId: number; text: string }> = []
+  const noticesLog: Array<{ message: string; tone: string }> = []
+
+  const port = {
+    getAuthenticated: () => true,
+    subscribeAuthenticated: () => () => {},
+    getTheme: () => 'dark' as const,
+    getLocale: () => 'en' as const,
+    subscribePrefs: () => () => {},
+    invokePluginAction: async (pluginId: string, actionId: string, input: unknown, conversationId?: number) => {
+      actionsLog.push({ pluginId, actionId, input, conversationId })
+      return { ok: true }
+    },
+    submitConversationInput: async (conversationId: number, input: { text: string }) => {
+      inputsLog.push({ conversationId, text: input.text })
+    },
+    notify: (message: string, tone: string) => {
+      noticesLog.push({ message, tone })
+    },
+  } as unknown as PluginClientHostPort
+  const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 23)
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  t.after(async () => {
+    React.act(() => root.unmount())
+    container.remove()
+  }, { timeout: 60_000 })
+
+  // 1) Invalid/incomplete JSON in embedded mode omits outer .code-block-wrap / .code-block-header.
+  await React.act(async () => {
+    root.render(
+      React.createElement(
+        HelmxPluginClient.PluginClientHostContext.Provider,
+        { value: port },
+        React.createElement(
+          HelmxPluginClient.PluginClientContext.Provider,
+          { value: pluginCtx },
+          React.createElement(JsonRenderCodeBlock, {
+            language: 'ui',
+            code: '{ not valid json',
+            conversationId: 23,
+            chrome: 'embedded',
+            readOnlyPreview: true,
+          }),
+        ),
+      ),
+    )
+  })
+  assert.ok(container.querySelector('.code-block-wrap') === null, 'embedded fallback must omit .code-block-wrap')
+  assert.ok(container.querySelector('.code-block-header') === null, 'embedded fallback must omit .code-block-header')
+  assert.ok(container.querySelector('.jr-embedded-fallback-pre') !== null, 'embedded fallback must render .jr-embedded-fallback-pre')
+
+  // 2) Valid UI spec with readOnlyPreview=true blocks action/send mutations and emits preview notice.
+  const previewSpec = JSON.stringify({
+    component: 'SchemaForm',
+    title: 'Preview Form',
+    schema: {
+      type: 'object',
+      properties: {
+        branch: { type: 'string', default: 'main' },
+      },
+    },
+    action: {
+      type: 'helmx:action',
+      pluginId: 'builtin:workflow',
+      actionId: 'run',
+      input: { branch: '{$form.branch}' },
+    },
+  })
+  await React.act(async () => {
+    root.render(
+      React.createElement(
+        HelmxPluginClient.PluginClientHostContext.Provider,
+        { value: port },
+        React.createElement(
+          HelmxPluginClient.PluginClientContext.Provider,
+          { value: pluginCtx },
+          React.createElement(JsonRenderCodeBlock, {
+            language: 'ui',
+            code: previewSpec,
+            conversationId: 23,
+            chrome: 'embedded',
+            readOnlyPreview: true,
+          }),
+        ),
+      ),
+    )
+  })
+  assert.ok(container.querySelector('.jr-card-wrap--embedded') !== null, 'embedded card should use .jr-card-wrap--embedded')
+  const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement | null
+  assert.ok(submitBtn !== null, 'SchemaForm submit button must still render in readOnlyPreview')
+  await React.act(async () => {
+    submitBtn.click()
+  })
+  assert.equal(actionsLog.length, 0, 'readOnlyPreview must block real invokePluginAction calls')
+  assert.equal(inputsLog.length, 0, 'readOnlyPreview must block real submitConversationInput calls')
+  assert.ok(noticesLog.length > 0, 'readOnlyPreview click should notify user that preview is read-only')
+})
