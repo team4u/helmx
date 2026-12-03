@@ -26,7 +26,11 @@ import {
   resolveShortcutKeyLower,
   type HelmxShortcutDetail,
 } from '../shell/shortcuts-model.js'
-import { activeTargetForPanel, resolveFocusedPanel } from './panel-focus.js'
+import {
+  activeTargetForPanel,
+  resolveComposerShortcutPanel,
+  resolveFocusedPanel,
+} from './panel-focus.js'
 import {
   activeRightConversationId,
   activeRightStageFrame,
@@ -181,27 +185,14 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isMod && keyLower === 'i') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
-        const activeRight = activeRightStageFrame(rightStage)
-        let targetPanel: FocusedPanel | null = null
-        if (panel === 'split' && activeRight?.kind === 'conversation' && activeRight.tab === undefined) {
-          targetPanel = 'split'
-        } else if (panel === 'split' && activeRight?.kind === 'agent') {
-          targetPanel = 'split'
-        } else if (overlayRightOpen && activeRight?.kind === 'conversation' && activeRight.tab === undefined) {
-          targetPanel = 'split'
-        } else if (
-          isInlineRight &&
-          !rightMaximized &&
-          (panel === 'primary' ||
-            activeRight?.kind === 'workbench' ||
-            activeRight?.kind === 'file' ||
-            activeRight?.kind === 'artifact') &&
-          (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')
-        ) {
-          targetPanel = 'primary'
-        } else if (!rightOpen && (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')) {
-          targetPanel = 'primary'
-        }
+        const targetPanel = resolveComposerShortcutPanel({
+          panel,
+          primaryTarget,
+          rightOpen,
+          overlayRightOpen,
+          rightMaximized,
+          activeRight: activeRightStageFrame(rightStage),
+        })
         if (targetPanel === null) return
         event.preventDefault()
         store.navActions.clearEscAbortPrompt()
@@ -219,23 +210,15 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isCtrlOnly && isSemicolonShortcutKey(event)) {
         if (activeModal !== null || hasNonPlusMenuOverlayOpen() || hasNonWorkbenchDialogOpen()) return
-        const activeRight = activeRightStageFrame(rightStage)
-        const targetPanel: FocusedPanel | null =
-          overlayRightOpen && activeRight?.kind === 'conversation' && activeRight.tab === undefined
-            ? 'split'
-            : activeTarget.kind === 'conversation' || activeTarget.kind === 'agent'
-              ? panel
-              : (activeRight?.kind === 'workbench' ||
-                    activeRight?.kind === 'file' ||
-                    activeRight?.kind === 'artifact') &&
-                  isInlineRight &&
-                  !rightMaximized &&
-                  (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')
-                ? 'primary'
-                : null
+        const targetPanel = resolveComposerShortcutPanel({
+          panel,
+          primaryTarget,
+          rightOpen,
+          overlayRightOpen,
+          rightMaximized,
+          activeRight: activeRightStageFrame(rightStage),
+        })
         if (targetPanel === null) return
-        if (targetPanel === 'primary' && (overlayRightOpen || rightMaximized)) return
-        if (targetPanel === 'split' && activeRight?.kind === 'conversation' && activeRight.tab !== undefined) return
         event.preventDefault()
         store.navActions.clearEscAbortPrompt()
         const detail: HelmxShortcutDetail = { action: 'toggle-plus-menu', panel: targetPanel }

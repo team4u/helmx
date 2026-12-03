@@ -4,8 +4,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol'
-import { activeTargetForPanel, resolveFocusedPanel } from '../src/lib/panel-focus.js'
-import type { ResolvedTarget } from '../src/lib/types.js'
+import {
+  activeTargetForPanel,
+  resolveComposerShortcutPanel,
+  resolveFocusedPanel,
+} from '../src/lib/panel-focus.js'
+import type { ResolvedTarget, RightStageFrame } from '../src/lib/types.js'
 import {
   buildShortcutCatalog,
   ESC_ABORT_WINDOW_MS,
@@ -65,6 +69,156 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.deepEqual(activeTargetForPanel(primary, split, 'split', true), split)
   assert.deepEqual(activeTargetForPanel(primary, null, 'split', true), primary)
   assert.deepEqual(activeTargetForPanel(primary, split, 'primary', true), primary)
+
+  const agentPrimary: ResolvedTarget = { kind: 'agent', profileId: 'assistant' }
+  const screenPrimary: ResolvedTarget = { kind: 'screen', pluginId: 'plugin:x', screenId: 'view' }
+  const wbFrame: RightStageFrame = { kind: 'workbench', conversationId: 1, tab: 'artifacts' }
+  const fileFrame: RightStageFrame = { kind: 'file', conversationId: 1, path: 'src/demo.ts' }
+  const artifactFrame: RightStageFrame = { kind: 'artifact', artifactId: 'a1', conversationId: 1 }
+  const splitConvChat: RightStageFrame = { kind: 'conversation', conversationId: 2 }
+  const splitConvWb: RightStageFrame = { kind: 'conversation', conversationId: 2, tab: 'artifacts' }
+  const splitAgent: RightStageFrame = { kind: 'agent', profileId: 'coder' }
+  const splitScreen: RightStageFrame = { kind: 'screen', pluginId: 'plugin:x', screenId: 'view' }
+
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'primary',
+      primaryTarget: primary,
+      rightOpen: false,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: undefined,
+    }),
+    'primary',
+  )
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'primary',
+      primaryTarget: screenPrimary,
+      rightOpen: false,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: undefined,
+    }),
+    null,
+  )
+  for (const frame of [wbFrame, fileFrame, artifactFrame]) {
+    assert.equal(
+      resolveComposerShortcutPanel({
+        panel: 'split',
+        primaryTarget: primary,
+        rightOpen: true,
+        overlayRightOpen: false,
+        rightMaximized: false,
+        activeRight: frame,
+      }),
+      'primary',
+      `split-focused ${frame.kind} must fall back to primary composer`,
+    )
+    assert.equal(
+      resolveComposerShortcutPanel({
+        panel: 'split',
+        primaryTarget: agentPrimary,
+        rightOpen: true,
+        overlayRightOpen: false,
+        rightMaximized: false,
+        activeRight: frame,
+      }),
+      'primary',
+      `split-focused ${frame.kind} must fall back to primary agent standby composer`,
+    )
+    assert.equal(
+      resolveComposerShortcutPanel({
+        panel: 'split',
+        primaryTarget: primary,
+        rightOpen: true,
+        overlayRightOpen: false,
+        rightMaximized: true,
+        activeRight: frame,
+      }),
+      null,
+      `maximized ${frame.kind} must not target inert primary composer`,
+    )
+    assert.equal(
+      resolveComposerShortcutPanel({
+        panel: 'split',
+        primaryTarget: primary,
+        rightOpen: true,
+        overlayRightOpen: true,
+        rightMaximized: false,
+        activeRight: frame,
+      }),
+      null,
+      `narrow overlay ${frame.kind} must not target inert primary composer`,
+    )
+  }
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'split',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: splitConvChat,
+    }),
+    'split',
+  )
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'split',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: splitAgent,
+    }),
+    'split',
+  )
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'split',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: splitConvWb,
+    }),
+    null,
+    'right conversation inline workbench tab suppresses composer shortcut',
+  )
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'split',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: splitScreen,
+    }),
+    null,
+  )
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'primary',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: true,
+      rightMaximized: false,
+      activeRight: splitConvChat,
+    }),
+    'split',
+  )
+  assert.equal(
+    resolveComposerShortcutPanel({
+      panel: 'primary',
+      primaryTarget: screenPrimary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: wbFrame,
+    }),
+    null,
+  )
 
   assert.equal(isConversationAbortable(undefined), false)
   assert.equal(isConversationAbortable(makeConversation(1, { status: 'idle' })), false)

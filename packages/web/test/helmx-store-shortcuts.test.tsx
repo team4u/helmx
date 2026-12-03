@@ -1268,4 +1268,74 @@ describe("helmx-store-shortcuts", () => {
       window.removeEventListener('helmx:shortcut', onShortcut)
     }
   })
+
+  test('Ctrl+; and Mod+I route to primary composer when right pane workbench is focused', { timeout: 60_000 }, async () => {
+    await mountApp(
+      '#/c/1?right=wb/artifacts',
+      () =>
+        host?.querySelector('[data-helmx-panel="split"]') !== null &&
+        document.querySelector('.helmx-workbench-view') !== null &&
+        artifactRequests.includes(1),
+    )
+
+    const panesEl = host!.querySelector<HTMLElement>('.helmx-panes')
+    const primaryPane = host!.querySelector<HTMLElement>('[data-helmx-panel="primary"]')
+    const rightPane = host!.querySelector<HTMLElement>('[data-helmx-panel="split"]')
+    const primaryTextarea = primaryPane?.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')
+    const wbView = rightPane?.querySelector<HTMLElement>('.helmx-workbench-view')
+    assert.ok(panesEl && primaryPane && rightPane && primaryTextarea && wbView)
+
+    // Focus the right workbench pane so store.focusedPanel === 'split'
+    primaryTextarea.blur()
+    await act(async () => {
+      wbView.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+    assert.ok(document.activeElement !== primaryTextarea)
+
+    // Mod+I from split-focused workbench focuses primary composer
+    const modIEv = dispatchWindowKey(modInit('i'))
+    assert.equal(modIEv.defaultPrevented, true, 'Mod+I must route to primary composer when right workbench is focused')
+    assert.ok(document.activeElement === primaryTextarea, 'Mod+I must focus primary textarea')
+
+    // Re-focus right workbench pane so focusedPanel === 'split' again, then press Ctrl+;
+    primaryTextarea.blur()
+    await act(async () => {
+      wbView.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+
+    const fired: HelmxShortcutDetail[] = []
+    const onShortcut = (ev: Event) => {
+      fired.push((ev as CustomEvent<HelmxShortcutDetail>).detail)
+    }
+    window.addEventListener('helmx:shortcut', onShortcut)
+
+    try {
+      const semiEv = dispatchWindowKey({ key: ';', ctrlKey: true })
+      assert.equal(semiEv.defaultPrevented, true, 'Ctrl+; must dispatch even when split-focused on right workbench')
+      assert.deepEqual(fired, [{ action: 'toggle-plus-menu', panel: 'primary' }])
+      await waitForCondition(() => document.querySelector('.composer-plus-menu') !== null)
+
+      const closeSemiEv = dispatchWindowKey({ key: ';', ctrlKey: true })
+      assert.equal(closeSemiEv.defaultPrevented, true)
+      await waitForCondition(() => document.querySelector('.composer-plus-menu') === null)
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      // Maximizing right workbench makes primary inert -> Ctrl+; is suppressed instead of misfiring on split
+      const maxBtn = rightPane.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')
+      assert.ok(maxBtn)
+      await act(async () => {
+        maxBtn.click()
+      })
+      await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
+
+      const countBeforeMax = fired.length
+      const semiWhileMaxEv = dispatchWindowKey({ key: ';', ctrlKey: true })
+      assert.equal(semiWhileMaxEv.defaultPrevented, false, 'Ctrl+; must suppress when right workbench is maximized and primary is inert')
+      assert.equal(fired.length, countBeforeMax)
+    } finally {
+      window.removeEventListener('helmx:shortcut', onShortcut)
+    }
+  })
 })
