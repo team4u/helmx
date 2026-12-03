@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError, isJsonObject, isValidTemplateId, validatePromptTemplate } from '@helmx/protocol'
 import type { PromptTemplate, TemplatesChangedEvent } from '@helmx/protocol'
 import { atomicWriteJson, readJsonFileOptional } from '@helmx/env-io'
+import type { PlatformWriteOptions } from './providers.js'
 
 export type { PromptTemplate }
 
@@ -76,7 +77,7 @@ export class TemplateService {
   constructor(
     dataDir: string,
     private readonly events?: TemplateServiceEvents,
-    private readonly options?: { assertWritable?: () => void },
+    private readonly options?: PlatformWriteOptions,
   ) {
     this.path = join(dataDir, 'templates.json')
   }

@@ -79,12 +79,20 @@ function normalize(raw: unknown): ProviderConfig[] {
   return list.map((item) => validateProviderConfig(item))
 }
 
+/** Constructor options shared by the platform stores: the host (kernel) writability guard gates every write. */
+export interface PlatformWriteOptions {
+  /** Rejects writes while the host is closing or in fatal storage state (injected by the kernel factory binding). */
+  assertWritable?: () => void
+}
+
 export class ProviderService {
   private readonly path: string
   private queue: Promise<unknown> = Promise.resolve()
+  private readonly options: PlatformWriteOptions
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options: PlatformWriteOptions = {}) {
     this.path = join(dataDir, 'providers.json')
+    this.options = options
   }
 
   async list(): Promise<ProviderConfig[]> {
@@ -98,6 +106,7 @@ export class ProviderService {
 
   /** Full save (matches HTTP PUT save(array) semantics: validate every item before writing atomically). */
   async save(providers: ProviderConfig[]): Promise<ProviderConfig[]> {
+    this.options.assertWritable?.()
     if (!Array.isArray(providers)) throw new Error('providers must be an array')
     const validated = providers.map((p) => validateProviderConfig(p))
     const ids = new Set<string>()
@@ -113,6 +122,7 @@ export class ProviderService {
 
   /** Delete a single provider; throws if not found (never succeeds silently). */
   async delete(id: string): Promise<void> {
+    this.options.assertWritable?.()
     assertProviderId(id)
     await this.enqueue(async () => {
       const current = normalize(await readJsonFileOptional(this.path))

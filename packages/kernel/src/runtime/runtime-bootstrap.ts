@@ -182,10 +182,20 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
 
     // Platform services are assembled after the data directory exists and before the model catalog:
     // the catalog is built from the gateway manifest and the credential store. Change events published by
-    // platform services are forwarded to the kernel EventHub, which is created later during runtime
-    // assembly; a publish before that binding is an ordering bug and fails loudly instead of being dropped.
+    // platform services are forwarded to the kernel EventHub, and writes to the runtime writability guard —
+    // both created later during runtime assembly. A publish or write before that binding is an ordering bug
+    // and fails loudly instead of being dropped or silently permitted (no pre-bind writes exist by design:
+    // boot only reads the model source and the default Profile bootstrap runs after binding).
     const publishSlot: { current: PlatformPublish | undefined } = { current: undefined }
-    const assertWritableSlot: { current: () => void } = { current: () => {} }
+    const assertWritableSlot: { current: () => void } = {
+      current: () => {
+        throw new HelmxError(
+          'internal_error',
+          'platform write attempted before the kernel writability guard was bound',
+          500,
+        )
+      },
+    }
     const platform: PlatformServices = options.platform({
       dataDir,
       publish: (type: PlatformChangeEvent['type'], payload: PlatformChangeEvent) => {

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { DEFAULT_PROFILE_ID, HelmxError, assertProfileId, isJsonObject, validateProfileInput } from '@helmx/protocol'
 import type { Profile, ProfileChangedEvent, ProfileStarterPrompt } from '@helmx/protocol'
 import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, withFileLock } from '@helmx/env-io'
+import type { PlatformWriteOptions } from './providers.js'
 
 export type { Profile }
 
@@ -70,7 +71,7 @@ export class ProfileService {
   constructor(
     private readonly dataDir: string,
     private readonly events?: ProfileServiceEvents,
-    private readonly options?: { assertWritable?: () => void },
+    private readonly options?: PlatformWriteOptions,
   ) {}
 
   get mutationEpoch(): number {
@@ -86,6 +87,7 @@ export class ProfileService {
 
   /** Bootstrap the default assistant profile on first startup (returns existing profile unchanged without overwriting user edits). */
   async ensureDefault(): Promise<Profile> {
+    this.options?.assertWritable?.()
     const existing = await this.get(DEFAULT_PROFILE_ID)
     if (existing !== undefined) return existing
     const profile: Profile = {

@@ -15,6 +15,7 @@ export {
   TemplateService,
   type PlatformHost,
   type PlatformModelSource,
+  type PlatformWriteOptions,
   type ProfileServiceEvents,
   type ProviderConfig,
   type TemplateSaveHooks,

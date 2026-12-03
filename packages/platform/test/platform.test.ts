@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type TemplatesChangedEvent } from '@helmx/protocol'
+import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type ProviderConfig, type TemplatesChangedEvent } from '@helmx/protocol'
 import { FileNotFoundError, isPrivateMode } from '@helmx/env-io'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import {
@@ -99,6 +99,43 @@ test('catalog mutations publish change events through the host port and honor th
   await assert.rejects(() => h.platform.profiles.save({ id: 'late', name: 'Late' }), (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed')
   await assert.rejects(() => h.platform.templates.delete('t1'), (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed')
   assert.equal(h.published.length, 2, 'rejected writes never publish')
+})
+
+test('every default platform write entry honors the host writability guard before touching disk', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-guard-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const h = harness(dataDir)
+  const isClosed = (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed'
+  const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
+
+  // Seed through the guarded stores while writable, then lock the host: every write entry must reject.
+  await h.platform.gateways.save([gateway])
+  await h.platform.providerKeys.set('gw', 'sk-gw')
+  await h.platform.pluginSecrets.setPluginSecret('test:plugin', 'token', 's3cret')
+  h.writable = false
+  const rejectsClosed = (fn: () => Promise<unknown>) => assert.rejects(fn, isClosed)
+  await rejectsClosed(() => h.platform.gateways.save([{ ...gateway, label: 'renamed' }]))
+  await rejectsClosed(() => h.platform.gateways.delete('gw'))
+  await rejectsClosed(() => h.platform.providerKeys.set('other', 'sk-other'))
+  await rejectsClosed(() => h.platform.providerKeys.delete('gw'))
+  await rejectsClosed(() => h.platform.pluginSecrets.setPluginSecret('test:plugin', 'other', 'x'))
+  await rejectsClosed(() => h.platform.pluginSecrets.deletePluginSecret('test:plugin', 'token'))
+  await rejectsClosed(() => h.platform.pluginSecrets.deletePluginSecrets('test:plugin'))
+  // Default Profile bootstrap is a write too: on a fresh directory it must not materialize while locked.
+  await rejectsClosed(() => h.platform.profiles.ensureDefault())
+  assert.equal(await h.platform.profiles.get('assistant'), undefined, 'locked host must not bootstrap the default Profile')
+
+  // Nothing changed on disk: the seeded state is byte-identical to what the guarded writes produced.
+  assert.deepEqual(await h.platform.gateways.list(), [gateway])
+  assert.deepEqual(await h.platform.providerKeys.listAll(), { gw: 'sk-gw' })
+  assert.deepEqual(await h.platform.pluginSecrets.listPluginSecrets(), { 'test:plugin': { token: 's3cret' } })
+  // Reads stay available while locked (only mutations are gated).
+  assert.deepEqual(await h.platform.modelSource.listApiKeys(), { gw: 'sk-gw' })
+
+  // Unlocking restores writes (the guard is evaluated per call, never latched).
+  h.writable = true
+  await h.platform.profiles.ensureDefault()
+  assert.ok(await h.platform.profiles.get('assistant'))
 })
 
 test('guarded Profile and Template operations keep their honest failure modes behind the ports', { timeout: 60_000 }, async (t) => {

@@ -325,6 +325,8 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     await assert.rejects(() => kernel.models.reloadModels(), isClosedErr)
     await assert.rejects(() => kernel.profiles.save({ id: 'closed-role', name: 'closed' }), isClosedErr)
     await assert.rejects(() => kernel.profiles.delete('closed-role'), isClosedErr)
+    await assert.rejects(() => kernel.providers.save([{ id: 'closed-gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m'], enabled: true }]), isClosedErr)
+    await assert.rejects(() => kernel.credentials.set('closed-provider', 'sk-closed'), isClosedErr)
     await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isClosedErr)
     await assert.rejects(() => kernel.artifacts.deleteConversation(1), isClosedErr)
   })
@@ -399,6 +401,10 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
       await assert.rejects(() => kernel.models.setDefaultModel('faux/m'), isFatalErr)
       await assert.rejects(() => kernel.models.setDisabledModels('faux', ['m']), isFatalErr)
       await assert.rejects(() => kernel.profiles.save({ id: 'fatal-role', name: 'fatal' }), isFatalErr)
+      // Platform catalog/gateway/credential/plugin-secret/default-bootstrap writes share the same fatal guard.
+      await assert.rejects(() => kernel.providers.save([{ id: 'fatal-gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m'], enabled: true }]), isFatalErr)
+      await assert.rejects(() => kernel.credentials.set('fatal-provider', 'sk-fatal'), isFatalErr)
+      await assert.rejects(() => kernel.profiles.ensureDefault(), isFatalErr)
       await assert.rejects(() => kernel.artifacts.ensureConversationDir(1), isFatalErr)
     } finally {
       await kernel.close()

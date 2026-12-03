@@ -18,6 +18,7 @@ import {
   withProcessFileLock,
 } from '@helmx/env-io'
 import { isJsonObject } from '@helmx/protocol'
+import type { PlatformWriteOptions } from './providers.js'
 
 interface StoredCredential {
   /** Value after SecretStash redaction or raw secret (model API keys are stored directly without stashing). */
@@ -120,9 +121,11 @@ function normalizeStore(raw: unknown, path: string): CredentialStore {
 
 export class CredentialService {
   private readonly path: string
+  private readonly options: PlatformWriteOptions
 
-  constructor(private readonly dataDir: string) {
+  constructor(private readonly dataDir: string, options: PlatformWriteOptions = {}) {
     this.path = join(dataDir, 'credentials.json')
+    this.options = options
   }
 
   /** List configured `providerId`s (IDs only, never secret values). */
@@ -153,6 +156,7 @@ export class CredentialService {
 
   /** Set a provider API key (atomic write with mode 0600; never returns plaintext value). */
   async set(providerId: string, value: string): Promise<void> {
+    this.options.assertWritable?.()
     assertId('providerId', providerId)
     if (typeof value !== 'string' || value === '') {
       throw new Error('credential value cannot be empty')
@@ -171,6 +175,7 @@ export class CredentialService {
   }
 
   async delete(providerId: string): Promise<void> {
+    this.options.assertWritable?.()
     assertId('providerId', providerId)
     await this.enqueue(async () => {
       const store = await this.readStore()
@@ -192,6 +197,7 @@ export class CredentialService {
 
   /** Write a plugin secret (`secret: true` fields in configSchema route here automatically). */
   async setPluginSecret(pluginId: string, key: string, value: string): Promise<void> {
+    this.options.assertWritable?.()
     assertId('pluginId', pluginId)
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     if (typeof value !== 'string' || value === '') throw new Error('secret value cannot be empty')
@@ -205,6 +211,7 @@ export class CredentialService {
   }
 
   async deletePluginSecrets(pluginId: string): Promise<void> {
+    this.options.assertWritable?.()
     assertId('pluginId', pluginId)
     await this.enqueue(async () => {
       const store = await this.readStore()
@@ -218,6 +225,7 @@ export class CredentialService {
    * Remaining keys and other plugins' secrets are unaffected.
    */
   async deletePluginSecret(pluginId: string, key: string): Promise<void> {
+    this.options.assertWritable?.()
     assertId('pluginId', pluginId)
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     await this.enqueue(async () => {
@@ -235,6 +243,7 @@ export class CredentialService {
     const raw = await readJsonFileOptional(this.path)
     const store = normalizeStore(raw, this.path)
     // Enforce 0600 on read too: repair overly permissive existing files immediately rather than waiting for next write.
+    // Reads (and this permission repair) stay allowed after close/fatal — only catalog mutations are guarded.
     // Throw explicitly if repair fails rather than returning insecurely.
     if (raw !== undefined && !(await isPrivateMode(this.path))) {
       await chmod(this.path, 0o600)

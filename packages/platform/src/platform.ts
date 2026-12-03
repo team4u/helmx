@@ -9,6 +9,7 @@
  * the dependency direction is `@helmx/protocol` + `@helmx/env-io` <- `@helmx/platform`.
  */
 import type { ProfileChangedEvent, ProviderConfig, TemplatesChangedEvent } from '@helmx/protocol'
+import type { PlatformWriteOptions } from './providers.js'
 import { CredentialService } from './credentials.js'
 import { ProfileService } from './profile-service.js'
 import { ProviderService } from './providers.js'
@@ -25,7 +26,7 @@ export {
   type ProfileMutationHooks,
   type ProfileServiceEvents,
 } from './profile-service.js'
-export { ProviderService, type ProviderConfig } from './providers.js'
+export { ProviderService, type PlatformWriteOptions, type ProviderConfig } from './providers.js'
 export {
   TemplateService,
   type TemplateSaveHooks,
@@ -48,9 +49,11 @@ export interface PlatformModelSource {
 
 /** Assemble the default platform services bound to the kernel-owned data directory and host ports. */
 export function createPlatform(host: PlatformHost) {
-  const writable = { assertWritable: () => host.assertWritable() }
-  const providers = new ProviderService(host.dataDir)
-  const credentials = new CredentialService(host.dataDir)
+  // Every default platform write (catalog saves/deletes, provider keys, plugin secrets, default Profile
+  // bootstrap) passes through the same kernel writability guard before touching disk.
+  const writable: PlatformWriteOptions = { assertWritable: () => host.assertWritable() }
+  const providers = new ProviderService(host.dataDir, writable)
+  const credentials = new CredentialService(host.dataDir, writable)
   const modelSource: PlatformModelSource = {
     listProviderConfigs: () => providers.list(),
     getProviderConfig: (id) => providers.get(id),

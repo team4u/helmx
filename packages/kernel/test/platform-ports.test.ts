@@ -14,6 +14,7 @@ import { createPlatform } from '@helmx/platform'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import type { PlatformHostPorts, PlatformServices } from '../src/platform-ports.js'
+import { bootstrapKernelRuntime } from '../src/runtime/runtime-bootstrap.js'
 import { makeTempDir, cleanupDir } from './helpers.js'
 
 const GATEWAY: ProviderConfig = { id: 'gw-fixture', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
@@ -84,18 +85,46 @@ describe('platform ports', { timeout: 60_000 }, () => {
       assert.ok(kernel.processTokens instanceof ProcessTokenAuthority)
       assert.match(kernel.processToken ?? '', /^[0-9a-f]{64}$/)
 
-      // Platform writes share the kernel writability guard: closing the kernel rejects catalog writes.
+      // Every platform write entry shares the kernel writability guard: closing the kernel rejects
+      // catalog, gateway, provider key, plugin secret, and default-bootstrap writes alike.
       await kernel.close()
-      await assert.rejects(
-        () => kernel.profiles.save({ id: 'late-role', name: 'Late' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed',
-      )
-      await assert.rejects(
-        () => kernel.templates.save('late', { label: 'Late', prompt: 'p' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed',
-      )
+      const rejectsClosed = (fn: () => Promise<unknown>) =>
+        assert.rejects(fn, (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed')
+      await rejectsClosed(() => kernel.profiles.save({ id: 'late-role', name: 'Late' }))
+      await rejectsClosed(() => kernel.templates.save('late', { label: 'Late', prompt: 'p' }))
+      await rejectsClosed(() => kernel.providers.save([{ ...GATEWAY, label: 'late' }]))
+      await rejectsClosed(() => kernel.providers.delete(GATEWAY.id))
+      await rejectsClosed(() => kernel.credentials.set('late-provider', 'sk-late'))
+      await rejectsClosed(() => kernel.credentials.delete(GATEWAY.id))
+      await rejectsClosed(() => built[0]!.pluginSecrets.setPluginSecret('test:plugin', 'k', 'v'))
+      await rejectsClosed(() => built[0]!.pluginSecrets.deletePluginSecrets('test:plugin'))
+      await rejectsClosed(() => kernel.profiles.ensureDefault())
+      // The rejected writes never reached disk.
+      assert.deepEqual(await kernel.credentials.listAll(), { [GATEWAY.id]: 'sk-gw-fixture' })
     } finally {
       await kernel.close()
+      await cleanupDir(root)
+    }
+  })
+
+  it('a platform write attempted before the kernel binds its writability guard fails loudly instead of being permitted', { timeout: 60_000 }, async () => {
+    const root = await makeTempDir('helmx-platform-prebind-')
+    const dataDir = join(root, 'data')
+    try {
+      // A misbehaving factory that writes during assembly (before the runtime binds the guard) must not succeed silently.
+      await assert.rejects(
+        () =>
+          bootstrapKernelRuntime({
+            platform: (host) => {
+              host.assertWritable()
+              return createPlatform(host)
+            },
+            dataDir,
+            cwd: root,
+          }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'internal_error' && /writability guard was bound/.test(err.message),
+      )
+    } finally {
       await cleanupDir(root)
     }
   })
