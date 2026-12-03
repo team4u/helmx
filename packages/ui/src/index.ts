@@ -274,6 +274,47 @@ export { Stack } from './primitives/Stack.js'
 export type { StackAlign, StackDirection, StackGap, StackJustify, StackProps } from './primitives/Stack.js'
 export { Input, Textarea } from './primitives/Input.js'
 export type { InputProps, InputSize, TextareaProps } from './primitives/Input.js'
+export { MarkdownEditor } from './primitives/MarkdownEditor.js'
+export type {
+  MarkdownEditorHandle,
+  MarkdownEditorKeyContext,
+  MarkdownEditorMode,
+  MarkdownEditorProps,
+  MarkdownEditorVariant,
+} from './primitives/MarkdownEditor.js'
+export {
+  createMarkdownEditorLoader,
+  preloadMarkdownEditorRuntime,
+} from './primitives/markdown-editor/loader.js'
+export {
+  MarkdownEditorHostContext,
+  useMarkdownEditorHost,
+} from './primitives/markdown-editor/host-context.js'
+export type {
+  MarkdownEditorCodeBlockPreviewProps,
+  MarkdownEditorHostContextValue,
+} from './primitives/markdown-editor/host-context.js'
+export { MarkdownEditorHostProvider } from './primitives/MarkdownEditorHostProvider.js'
+export type { MarkdownEditorHostProviderProps } from './primitives/MarkdownEditorHostProvider.js'
+export type {
+  CodeBlockLabels,
+  CodeBlockPreviewSlot,
+  CodeHighlightSpan,
+  CodeLanguagePickerRequest,
+  GitHubAlertKind,
+  HljsTokenKind,
+  MarkdownControlAttributes,
+  MarkdownEditorActiveState,
+  MarkdownEditorCursorContext,
+  MarkdownEditorImporter,
+  MarkdownEditorLoader,
+  MarkdownEditorResolvedImage,
+  MarkdownEditorRuntime,
+  MarkdownHardBreakStyle,
+  MarkdownSerializationOptions,
+  MarkdownWysiwygEditorInstance,
+  MarkdownWysiwygEditorOptions,
+} from './primitives/markdown-editor/loader.js'
 export { Field, HelperText, ErrorText } from './primitives/Field.js'
 export type { ErrorTextProps, FieldLayout, FieldProps, HelperTextProps } from './primitives/Field.js'
 export { Card, SelectCard, CardGrid } from './primitives/Card.js'
