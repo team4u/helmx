@@ -176,29 +176,17 @@ export function parseGuardedStateSeqBody(body: Record<string, unknown>): { expec
 
 export function resolveHttpCreateForkOwnership(
   body: Record<string, unknown>,
-  authKind: 'user' | 'process',
-): { rest: Record<string, unknown>; ownedBy?: 'helmx' } {
-  if (authKind !== 'process') {
+): { rest: Record<string, unknown>; ownedBy?: 'human' | 'helmx' } {
+  if (!Object.hasOwn(body, 'ownedBy')) {
     return { rest: body }
   }
-  if (Object.hasOwn(body, 'ownedBy')) {
-    const raw = body.ownedBy
-    if (raw === 'human') {
-      throw new HelmxError(
-        'ownership_violation',
-        'process token cannot create or fork human-owned conversations',
-        403,
-        { ownedBy: raw },
-      )
-    }
-    if (raw !== 'helmx') {
-      throw new ValidationError("ownedBy must be 'helmx' when invoked with a process token")
-    }
-    const rest = { ...body }
-    delete rest.ownedBy
-    return { rest, ownedBy: 'helmx' }
+  const raw = body.ownedBy
+  if (raw !== 'human' && raw !== 'helmx') {
+    throw new ValidationError("ownedBy must be 'human' or 'helmx'")
   }
-  return { rest: body, ownedBy: 'helmx' }
+  const rest = { ...body }
+  delete rest.ownedBy
+  return { rest, ownedBy: raw }
 }
 
 export function parseConversationPatchWithGuard(body: Record<string, unknown>): {

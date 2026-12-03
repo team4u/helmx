@@ -175,7 +175,7 @@ export async function handleNodeDomain(
 
   // Foreground port forwarding: POST /:id/forward and NDJSON event stream GET /forward/:id/events
   if (second !== undefined && third === 'forward' && fourth === undefined && method === 'POST') {
-    await assertProcessRequestAuth(ctx, 'local-human-governance', {
+    await assertProcessRequestAuth(ctx, 'allow', {
       pluginId: 'core:nodes',
       actionId: 'forward',
       idempotent: false,
@@ -252,7 +252,7 @@ export async function handleEnvExecDomain(
   if (ctx.segments[1] !== 'exec' || ctx.method !== 'POST' || ctx.segments[2] !== undefined) {
     return errorResponse(redactor, 404, 'not_found', 'route not found')
   }
-  await assertProcessRequestAuth(ctx, 'local-human-governance', {
+  await assertProcessRequestAuth(ctx, 'allow', {
     pluginId: 'core:env',
     actionId: 'exec',
     idempotent: false,

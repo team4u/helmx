@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import { errorResponse, jsonOk, readJsonBody, type ProductRouteContext, type ProductRouteHandler } from '@helmx/kernel';
-import { BodyError, isHubActivityBusy, type HubActivityCounts } from '@helmx/protocol';
+import { BodyError, HelmxError, isHubActivityBusy, type HubActivityCounts } from '@helmx/protocol';
 import { isBlockedVersionActive, isStrictSemver, readBlockedRelease, resolveBlockedCooldownMs } from '@helmx/env-io';
 import { readUpdateReady, type UpdateReadyRecord } from '@helmx/env-io/hub-payload';
 import type { HubUpdaterHandle } from './updater.js';
@@ -86,7 +86,6 @@ export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHa
   let applyInFlight = false;
   return async (request: Request, context?: ProductRouteContext): Promise<Response | undefined> => {
     const redactor = context?.redactor;
-    const authKind = context?.authKind ?? 'user';
     const url = new URL(request.url);
     const normalized = url.pathname.replace(/\/+$/, '');
     if (normalized !== '/api/hub-update/status' && normalized !== '/api/hub-update/apply' && normalized !== '/api/hub-update/changelog') {
@@ -133,13 +132,19 @@ export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHa
     if (request.method !== 'POST') {
       return errorResponse(redactor, 405, 'method_not_allowed', 'use GET for status and POST for apply');
     }
-    if (authKind === 'process') {
-      return errorResponse(
-        redactor,
-        403,
-        'forbidden',
-        'Hub update apply requires user credentials (process tokens are not permitted)',
-      );
+    if (context?.assertProcessAuth !== undefined) {
+      try {
+        await context.assertProcessAuth('allow', {
+          pluginId: 'core:hub-update',
+          actionId: 'apply',
+          idempotent: false,
+        });
+      } catch (error) {
+        if (error instanceof HelmxError) {
+          return errorResponse(redactor, error.status, error.code, error.message, error.details);
+        }
+        throw error;
+      }
     }
     if (deps.root === null || deps.updater === null) {
       return errorResponse(redactor, 409, 'hub_update_unmanaged', 'this Hub is not running from a payload-managed install root; update it the way it was deployed (e.g. rebuild the image, or helmx update from the host)');

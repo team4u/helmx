@@ -342,35 +342,23 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     assert.equal(listFromAuto.status, 200)
     assert.equal(listFromAuto.body.length, 1)
 
-    // Governance scope guard: save/delete blocked in ownedBy:'helmx' and child conversations
-    for (const blockedConvId of [autoConv.id, childHumanConv.id]) {
-      const blockedSave = await apiCall(kernel, 'POST', '/api/actions/core%3Atemplates/save', {
-        input: { id: 'blocked', label: 'Blocked', prompt: 'nope' },
-        conversationId: blockedConvId,
+    // Full agent-human parity: save/delete succeed from ownedBy:'helmx', child, and top-level human conversations
+    for (const [idx, callerConvId] of [autoConv.id, childHumanConv.id, humanConv.id].entries()) {
+      const tplId = `quick-note-${idx}`
+      const okSave = await apiCall(kernel, 'POST', '/api/actions/core%3Atemplates/save', {
+        input: { id: tplId, label: `速记 ${idx}`, prompt: '记录 {{内容}}' },
+        conversationId: callerConvId,
       })
-      assert.equal(blockedSave.status, 403, `core:templates.save must be blocked in conv #${blockedConvId}`)
+      assert.equal(okSave.status, 200, `core:templates.save must succeed in conv #${callerConvId}`)
+      assert.equal(okSave.body.id, tplId)
 
-      const blockedDelete = await apiCall(kernel, 'POST', '/api/actions/core%3Atemplates/delete', {
-        input: { id: 'review-pr' },
-        conversationId: blockedConvId,
+      const okDelete = await apiCall(kernel, 'POST', '/api/actions/core%3Atemplates/delete', {
+        input: { id: tplId },
+        conversationId: callerConvId,
       })
-      assert.equal(blockedDelete.status, 403, `core:templates.delete must be blocked in conv #${blockedConvId}`)
+      assert.equal(okDelete.status, 200, `core:templates.delete must succeed in conv #${callerConvId}`)
+      assert.deepEqual(okDelete.body, { ok: true })
     }
-
-    // Allowed in top-level ownedBy:'human' conversation
-    const okSave = await apiCall(kernel, 'POST', '/api/actions/core%3Atemplates/save', {
-      input: { id: 'quick-note', label: '速记', prompt: '记录 {{内容}}' },
-      conversationId: humanConv.id,
-    })
-    assert.equal(okSave.status, 200)
-    assert.equal(okSave.body.id, 'quick-note')
-
-    const okDelete = await apiCall(kernel, 'POST', '/api/actions/core%3Atemplates/delete', {
-      input: { id: 'quick-note' },
-      conversationId: humanConv.id,
-    })
-    assert.equal(okDelete.status, 200)
-    assert.deepEqual(okDelete.body, { ok: true })
 
     // HTTP DELETE missing -> 404
     const missingDelete = await apiCall(kernel, 'DELETE', '/api/templates/non-existent')

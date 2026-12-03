@@ -403,9 +403,11 @@ export class ConversationLifecycleService {
     id: number,
     target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
     guard?: GuardedMutationExpectation,
+    assertBeforeCommit?: () => void,
   ): Promise<ConversationSummary> {
     this.host.assertNotDeleting(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     if (target === null) {
       const meta = requireConv(this.host.store, id)
       const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
@@ -428,6 +430,7 @@ export class ConversationLifecycleService {
       )
       this.host.assertNotDeleting(id)
       if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+      assertBeforeCommit?.()
       await conversation.configure(
         {
           model: ref ?? null,
@@ -509,6 +512,7 @@ export class ConversationLifecycleService {
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
     this.host.assertNotDeleting(id)
     if (guard !== undefined) this.host.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
     if (this.host.store.countAsksByConversation(id, 'pending') > 0) {
       throw new HelmxError(
         'ask_pending',
@@ -542,6 +546,7 @@ export class ConversationLifecycleService {
     id: number,
     mode: 'guarded' | 'unguarded',
     guarded?: { guard: GuardedMutationExpectation; allowActive: boolean },
+    assertBeforeCommit?: () => void,
   ): Promise<number[]> {
     for (;;) {
       this.host.assertNotDeleting(id)
@@ -559,6 +564,7 @@ export class ConversationLifecycleService {
           this.host.assertNotDeleting(nodeId)
         }
         this.assertSubtreeUnmanaged(current, id)
+        assertBeforeCommit?.()
         if (guarded !== undefined) {
           const { guard, allowActive } = guarded
           this.host.assertMutationGuard(id, guard)
@@ -606,10 +612,12 @@ export class ConversationLifecycleService {
     }
   }
 
-  async deleteConversation(id: number): Promise<void> {
-    const subtree = await this.reserveDeletionSubtree(id, 'unguarded')
+  async deleteConversation(id: number, assertBeforeCommit?: () => void): Promise<void> {
+    const subtree = await this.reserveDeletionSubtree(id, 'unguarded', undefined, assertBeforeCommit)
     try {
-      for (const target of subtree) await this.deleteOneConversation(target)
+      for (const target of subtree) {
+        await this.deleteOneConversation(target, target === id ? assertBeforeCommit : undefined)
+      }
     } finally {
       this.host.unmarkDeleting(subtree)
     }

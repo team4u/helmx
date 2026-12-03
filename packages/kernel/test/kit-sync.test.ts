@@ -1094,8 +1094,8 @@ describe('KitSyncService exportKit sanitization, 3 plugin modes, secret gates, a
   })
 })
 
-describe('KernelRuntime HTTP + core:skills.kits_* integration & local-human-governance auth', { timeout: 60_000 }, () => {
-  it('exposes /api/skills/kits*, core:skills.kits_*, bootstraps skill-kits, and enforces processAuth', { timeout: 60_000 }, async () => {
+describe('KernelRuntime HTTP + core:skills.kits_* integration & processAuth parity', { timeout: 60_000 }, () => {
+  it('exposes /api/skills/kits*, core:skills.kits_*, bootstraps skill-kits, and allows process tokens across conversations', { timeout: 60_000 }, async () => {
     const dir = join(root, 'runtime-e2e')
     const extRoot = join(root, 'runtime-e2e-agents')
     await writeSkillBundle(extRoot, 'demo-kit', {
@@ -1131,21 +1131,20 @@ describe('KernelRuntime HTTP + core:skills.kits_* integration & local-human-gove
       assert.equal(statusBody.kits[0]?.skillId, 'demo-kit')
       assert.equal(statusBody.kits[0]?.status, 'uninstalled')
 
-      // 3. Process token for a child/helmx-owned conversation is rejected (403 forbidden) by local-human-governance
+      // 3. Process tokens from both child/helmx-owned and top-level human conversations are permitted
       const child = await runtime.conversations.createConversation({
         title: 'child',
         parentConversationId: 1,
         ownedBy: 'helmx',
       })
-      const blockedChildRes = await handleApi(
+      const okChildProcessRes = await handleApi(
         new Request('http://hub/api/skills/kits'),
         runtime as never,
         undefined,
         { authKind: 'process', processScope: { nodeId: 'local', conversationId: child.id } },
-      ).catch((err) => err)
-      assert.ok(blockedChildRes instanceof HelmxError && blockedChildRes.status === 403 && blockedChildRes.code === 'forbidden')
+      )
+      assert.equal(okChildProcessRes.status, 200)
 
-      // Top-level local human conversation #1 process token IS permitted
       const okProcessRes = await handleApi(
         new Request('http://hub/api/skills/kits'),
         runtime as never,

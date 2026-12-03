@@ -1009,7 +1009,7 @@ test('createConversation validates parentConversationId (400 invalid, 404 missin
   }
 })
 
-test('A1-Path 4: HTTP process token enforces helmx ownership, blocks human mutations/asks.answer/non-idempotent governance, and locks send origin to agent', { timeout: 60_000 }, async () => {
+test('A1-Path 4: HTTP process token has full human/helmx parity, locks send origin to agent, enforces CAS, and blocks self-mutation/self-approval', { timeout: 60_000 }, async () => {
   const dir = join(root, 't-http-process-token-guard')
   const kernel = await openRuntime(dir)
   const proc = kernel.auth.createProcessToken()
@@ -1036,84 +1036,120 @@ test('A1-Path 4: HTTP process token enforces helmx ownership, blocks human mutat
       return { status: response.status, body: text ? JSON.parse(text) : null }
     }
 
-    // 1. Human-owned conversation #1 rejects all process-token mutations and asks.answer.
-    assert.equal(kernel.ownership.getOwnership(1), 'human')
-    for (const [method, path, body] of [
-      ['POST', '/api/conversations/1/input', { text: 'hijack' }],
-      ['POST', '/api/conversations/1/abort'],
-      ['POST', '/api/conversations/1/continue'],
-      ['POST', '/api/conversations/1/withdraw', { submissionId: 1 }],
-      ['POST', '/api/conversations/1/reset', {}],
-      ['POST', '/api/conversations/1/compact', {}],
-      ['PATCH', '/api/conversations/1', { title: 'hijacked' }],
-      ['DELETE', '/api/conversations/1'],
-    ] as const) {
-      const res = await req(proc.token, method, path, body)
-      assert.equal(res.status, 409, `${method} ${path} must reject human target for process token`)
-      assert.equal(res.body.error.code, 'ownership_conflict')
-    }
+    // 1. Process token creates conversations defaulting to 'human' and honoring explicit 'helmx'.
+    const createdDefault = await req(proc.token, 'POST', '/api/conversations', { title: 'proc-default-human' })
+    assert.equal(createdDefault.status, 201)
+    assert.equal(createdDefault.body.ownedBy, 'human')
+    const humanTargetId = Number(createdDefault.body.id)
 
-    const bulkHuman = await req(proc.token, 'POST', '/api/conversations/bulk-delete', { ids: [1] })
-    assert.equal(bulkHuman.status, 200)
-    assert.deepEqual(bulkHuman.body.deleted, [])
-    assert.equal(bulkHuman.body.failures[0]?.code, 'ownership_conflict')
-
-    const askRoute = await req(proc.token, 'POST', '/api/asks/ask-missing/answer', { answers: {} })
-    assert.equal(askRoute.status, 403)
-    const askAction = await req(proc.token, 'POST', '/api/actions/core:asks/answer', { input: { askId: 'a', answers: {} } })
-    assert.equal(askAction.status, 403)
-    const disablePlugin = await req(proc.token, 'POST', '/api/actions/core:plugins/disable', { input: { pluginId: 'builtin:mentions' } })
-    assert.equal(disablePlugin.status, 403)
-    const sendActionHuman = await req(proc.token, 'POST', '/api/actions/core:conversations/send', {
-      input: { conversationId: 1, text: 'bypass' },
+    const createdHelmx = await req(proc.token, 'POST', '/api/conversations', {
+      title: 'proc-explicit-helmx',
+      ownedBy: 'helmx',
     })
-    assert.ok(sendActionHuman.status === 403 || sendActionHuman.status === 409)
-
-    // Process token cannot create/fork a human conversation, and omits ownedBy -> 'helmx'.
-    const forbidHumanCreate = await req(proc.token, 'POST', '/api/conversations', { title: 'bad', ownedBy: 'human' })
-    assert.equal(forbidHumanCreate.status, 403)
-
-    const createdHelmx = await req(proc.token, 'POST', '/api/conversations', { title: 'proc-owned' })
     assert.equal(createdHelmx.status, 201)
     assert.equal(createdHelmx.body.ownedBy, 'helmx')
     const helmxId = Number(createdHelmx.body.id)
 
-    // 2. Process token operates cleanly on helmx-owned conversations with CAS & forced origin:'agent'.
-    kernel.__faux.setResponses([fauxAssistantMessage('proc seed reply'), fauxAssistantMessage('action send reply')])
-    const sent = await req(proc.token, 'POST', `/api/conversations/${helmxId}/input`, { text: 'run task', origin: 'human' })
-    assert.equal(sent.status, 202)
-    await kernel.conversations.waitForIdle(helmxId)
-    const detail = await kernel.conversations.getConversationDetail(helmxId, { limit: 20 })
+    // 2. Process token mutates human-owned conversations cleanly with forced origin:'agent' and optional CAS.
+    assert.equal(kernel.ownership.getOwnership(humanTargetId), 'human')
+    kernel.__faux.setResponses([
+      fauxAssistantMessage('proc seed reply'),
+      fauxAssistantMessage('action send reply'),
+    ])
+    const sentHuman = await req(proc.token, 'POST', `/api/conversations/${humanTargetId}/input`, {
+      text: 'run on human target',
+      origin: 'human',
+    })
+    assert.equal(sentHuman.status, 202)
+    await kernel.conversations.waitForIdle(humanTargetId)
+    const detail = await kernel.conversations.getConversationDetail(humanTargetId, { limit: 20 })
     const inputEntry = detail.entries.find((e) => e.kind === 'helmx.input')
     assert.equal((inputEntry?.data as { origin?: string } | undefined)?.origin, 'agent')
 
-    const curSeq = kernel.conversations.getConversation(helmxId).stateChangeSeq
-    const stalePatch = await req(proc.token, 'PATCH', `/api/conversations/${helmxId}`, {
+    // Forking a human conversation via process token inherits ownedBy:'human', stays peer-level, and sets forkedFrom.
+    const forkedHuman = await req(proc.token, 'POST', `/api/conversations/${humanTargetId}/fork`, {
+      title: 'proc-fork-of-human',
+    })
+    assert.equal(forkedHuman.status, 201)
+    assert.equal(forkedHuman.body.ownedBy, 'human')
+    assert.equal(forkedHuman.body.parentConversationId, undefined)
+    assert.equal(forkedHuman.body.forkedFrom?.conversationId, humanTargetId)
+    const forkedId = Number(forkedHuman.body.id)
+
+    // Optional expectedStateSeq CAS is honored for both human and helmx targets.
+    const curSeq = kernel.conversations.getConversation(humanTargetId).stateChangeSeq
+    const stalePatch = await req(proc.token, 'PATCH', `/api/conversations/${humanTargetId}`, {
       title: 'stale',
       expectedStateSeq: curSeq + 99,
     })
     assert.equal(stalePatch.status, 409)
     assert.equal(stalePatch.body.error.code, 'state_seq_conflict')
 
-    const okPatch = await req(proc.token, 'PATCH', `/api/conversations/${helmxId}`, {
-      title: 'proc-updated',
+    const okPatch = await req(proc.token, 'PATCH', `/api/conversations/${humanTargetId}`, {
+      title: 'proc-updated-human',
       expectedStateSeq: curSeq,
     })
     assert.equal(okPatch.status, 200)
-    assert.equal(okPatch.body.title, 'proc-updated')
+    assert.equal(okPatch.body.title, 'proc-updated-human')
 
-    assert.equal((await req(proc.token, 'POST', `/api/conversations/${helmxId}/reset`, {})).status, 200)
+    assert.equal((await req(proc.token, 'POST', `/api/conversations/${humanTargetId}/reset`, {})).status, 200)
     assert.equal((await req(proc.token, 'POST', '/api/actions/core:plugins/list', { input: {} })).status, 200)
-    const sendActionHelmx = await req(proc.token, 'POST', '/api/actions/core:conversations/send', {
-      input: { conversationId: helmxId, text: 'followup via action' },
+    const sendActionHuman = await req(proc.token, 'POST', '/api/actions/core:conversations/send', {
+      input: { conversationId: humanTargetId, text: 'followup via action on human' },
     })
-    assert.equal(sendActionHelmx.status, 200)
-    await kernel.conversations.waitForIdle(helmxId)
+    assert.equal(sendActionHuman.status, 200)
+    await kernel.conversations.waitForIdle(humanTargetId)
 
-    const delHelmx = await req(proc.token, 'DELETE', `/api/conversations/${helmxId}`)
-    assert.equal(delHelmx.status, 200)
+    // 3. Scoped process token blocks destructive self-mutations and self-approval with 409 self_mutation_forbidden.
+    const selfScoped = proc.tokenForScope({ nodeId: 'local', conversationId: humanTargetId })
+    const otherScoped = proc.tokenForScope({ nodeId: 'local', conversationId: helmxId })
 
-    // 3. User token continues mutating human-owned conversations normally.
+    for (const [method, path, body] of [
+      ['POST', `/api/conversations/${humanTargetId}/continue`],
+      ['POST', `/api/conversations/${humanTargetId}/abort`],
+      ['POST', `/api/conversations/${humanTargetId}/reset`, {}],
+      ['DELETE', `/api/conversations/${humanTargetId}`],
+    ] as const) {
+      const selfRes = await req(selfScoped, method, path, body)
+      assert.equal(selfRes.status, 409, `${method} ${path} must reject self-mutation`)
+      assert.equal(selfRes.body.error.code, 'self_mutation_forbidden')
+    }
+
+    const selfBulk = await req(selfScoped, 'POST', '/api/conversations/bulk-delete', {
+      ids: [forkedId, humanTargetId],
+    })
+    assert.equal(selfBulk.status, 409)
+    assert.equal(selfBulk.body.error.code, 'self_mutation_forbidden')
+    assert.ok(kernel.conversations.getConversation(forkedId), 'self bulk-delete abort must not delete earlier ids')
+
+    // Self-approval blocked for own conversation, cross-conversation approval allowed.
+    const pendingAsk = kernel.asks.createAsk({
+      id: 'ask-http-proc-self',
+      conversationId: humanTargetId,
+      title: 'Approve?',
+      fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+    })
+    const selfAnswer = await req(selfScoped, 'POST', '/api/asks/ask-http-proc-self/answer', {
+      answers: { ok: 'true' },
+    })
+    assert.equal(selfAnswer.status, 409)
+    assert.equal(selfAnswer.body.error.code, 'self_mutation_forbidden')
+
+    const crossAnswer = await req(otherScoped, 'POST', '/api/asks/ask-http-proc-self/answer', {
+      answers: { ok: 'true' },
+    })
+    assert.equal(crossAnswer.status, 200)
+    assert.equal((await pendingAsk).status, 'answered')
+
+    // Non-self deletion of both human & helmx conversations succeeds via process token.
+    const bulkOk = await req(otherScoped, 'POST', '/api/conversations/bulk-delete', {
+      ids: [forkedId, humanTargetId],
+    })
+    assert.equal(bulkOk.status, 200)
+    assert.deepEqual(bulkOk.body.deleted, [forkedId, humanTargetId])
+    assert.equal((await req(proc.token, 'DELETE', `/api/conversations/${helmxId}`)).status, 200)
+
+    // 4. User token continues mutating human-owned conversations normally.
     const userPatch = await req(userToken, 'PATCH', '/api/conversations/1', { title: 'Human Renamed' })
     assert.equal(userPatch.status, 200)
     assert.equal(userPatch.body.title, 'Human Renamed')

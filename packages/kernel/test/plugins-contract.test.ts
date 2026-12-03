@@ -724,13 +724,19 @@ test('stale-epoch ctx rejects host lifecycle acquisitions on disable', { timeout
   throwsCode(() => stolenHost!.onEvent('workflow.settled', () => {}), 'plugin_context_expired');
 });
 
-test('ctx.host wrapper forwards updateConversation / markConversationOwnership / createAsk for builtin:* and enforces ownership boundaries for external plugins', { timeout: 60_000 }, async () => {
+test('ctx.host wrapper forwards updateConversation / markConversationOwnership / createAsk for both builtin:* and external plugins', { timeout: 60_000 }, async () => {
   const host = makeHost();
   const marked: Array<{ id: number; owner: string }> = [];
+  const updatedCalls: Array<{ id: number; patch: unknown }> = [];
   const origMark = backend.markConversationOwnership.bind(backend);
+  const origUpdate = backend.updateConversation.bind(backend);
   backend.markConversationOwnership = (id: number, owner: 'helmx' | 'human') => {
     marked.push({ id, owner });
     origMark(id, owner);
+  };
+  backend.updateConversation = (id: number, patch?: unknown) => {
+    updatedCalls.push({ id, patch });
+    return origUpdate(id);
   };
   await host.register({
     id: 'builtin:fwd',
@@ -752,10 +758,17 @@ test('ctx.host wrapper forwards updateConversation / markConversationOwnership /
     },
   });
   assert.ok(extHost);
-  throwsCode(() => extHost!.markConversationOwnership(5, 'helmx'), 'forbidden');
-  await assertRejectsCode(() => extHost!.updateConversation(1, { title: 'blocked' }), 'ownership_conflict');
+  extHost!.markConversationOwnership(5, 'human');
+  await extHost!.updateConversation(1, { title: 'ext-renamed' });
   assert.equal(host.list().length, 2);
-  assert.deepEqual(marked, [{ id: 5, owner: 'helmx' }]);
+  assert.deepEqual(updatedCalls, [
+    { id: 1, patch: { title: 'renamed' } },
+    { id: 1, patch: { title: 'ext-renamed' } },
+  ]);
+  assert.deepEqual(marked, [
+    { id: 5, owner: 'helmx' },
+    { id: 5, owner: 'human' },
+  ]);
 });
 
 // ---------------------------------------------------------------------------

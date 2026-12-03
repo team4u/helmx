@@ -60,7 +60,6 @@ export function isStepsEligibleConversation(
 ): conversation is Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> {
   if (conversation === undefined) return false
   if (conversation.parentConversationId !== undefined) return false
-  if ((conversation.ownedBy ?? 'human') !== 'human') return false
   return true
 }
 

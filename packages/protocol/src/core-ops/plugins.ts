@@ -6,7 +6,6 @@ import { REQUEST_SCHEMAS, REQUEST_SCHEMA_PATTERNS } from '../request-schemas.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
-  CORE_HOST_GOVERNANCE_SCOPE,
   CORE_ID_SCHEMA,
   CORE_OBJECT_OUTPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
@@ -195,7 +194,6 @@ export const PLUGIN_CORE_OPERATIONS = [
       method: 'POST',
       path: '/api/plugins/doctor',
       bodyMode: 'required',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'doctor'],
@@ -223,7 +221,6 @@ export const PLUGIN_CORE_OPERATIONS = [
       bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginConfigPut),
       methodNotAllowed: true,
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'config'],
@@ -232,7 +229,6 @@ export const PLUGIN_CORE_OPERATIONS = [
       sharedCommand: true,
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -254,14 +250,12 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'id' },
       bodyMode: 'none',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'enable'],
       positional: [{ field: 'id', required: true, label: 'id' }],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -280,14 +274,12 @@ export const PLUGIN_CORE_OPERATIONS = [
       queryParams: ['force'],
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginDisable),
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'disable'],
       positional: [{ field: 'id', required: true, label: 'id' }],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -309,14 +301,12 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'id' },
       bodyMode: 'none',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'reload'],
       positional: [{ field: 'id', required: true, label: 'id' }],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -331,13 +321,11 @@ export const PLUGIN_CORE_OPERATIONS = [
       method: 'POST',
       path: '/api/plugins/rescan',
       bodyMode: 'none',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'rescan'],
     },
     action: {
-      scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
   },
@@ -352,7 +340,6 @@ export const PLUGIN_CORE_OPERATIONS = [
       method: 'POST',
       path: '/api/plugins/install',
       bodyMode: 'required',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'install'],
@@ -374,7 +361,6 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathValidators: { id: 'id' },
       bodyMode: 'optional',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginUpdate),
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'update'],
@@ -401,7 +387,6 @@ export const PLUGIN_CORE_OPERATIONS = [
       pathParams: { id: 'id' },
       pathValidators: { id: 'id' },
       bodyMode: 'none',
-      processAuth: 'local-human-governance',
     },
     cli: {
       command: ['plugins', 'remove'],

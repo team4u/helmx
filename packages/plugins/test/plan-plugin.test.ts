@@ -507,7 +507,7 @@ test('contracts: eligibility, slash parser, deleted event guard, and PLAN_TOOL_M
   assert.equal(isPlanConversationEligible({ parentConversationId: undefined, ownedBy: undefined }), true)
   assert.equal(isPlanConversationEligible({ parentConversationId: undefined, ownedBy: 'human' }), true)
   assert.equal(isPlanConversationEligible({ parentConversationId: 1, ownedBy: 'human' }), false)
-  assert.equal(isPlanConversationEligible({ parentConversationId: undefined, ownedBy: 'helmx' }), false)
+  assert.equal(isPlanConversationEligible({ parentConversationId: undefined, ownedBy: 'helmx' }), true)
 
   assert.deepEqual(parsePlanSlashInput('/plan'), { matched: true, remainder: '' })
   assert.deepEqual(parsePlanSlashInput('  /plan   \n  '), { matched: true, remainder: '' })
@@ -584,7 +584,7 @@ test('registration: registers valid UI specs, model configSchema, bilingual labe
     assert.equal(cmd['shortcut'], 'Ctrl+.')
     assert.equal(cmd['actionId'], 'toggle')
     assert.equal(cmd['icon'], 'list-tree')
-    assert.deepEqual(cmd['scope'], { topLevelOnly: true, ownedBy: 'human' })
+    assert.deepEqual(cmd['scope'], { topLevelOnly: true })
 
     const menuSlot = ui.find((u) => u.surface === 'plugin.slot' && (u.spec as { id?: string }).id === 'plan-menu-item')?.spec as Record<string, unknown>
     assert.equal(menuSlot['target'], COMPOSER_MENU_SLOT)
@@ -604,7 +604,7 @@ test('registration: registers valid UI specs, model configSchema, bilingual labe
     const panel = ui.find((u) => u.surface === 'workbench.panel')?.spec as Record<string, unknown>
     assert.equal(panel['id'], PLAN_PANEL_ID)
     assert.equal(panel['icon'], 'list-tree')
-    assert.deepEqual(panel['scope'], { topLevelOnly: true, ownedBy: 'human' })
+    assert.deepEqual(panel['scope'], { topLevelOnly: true })
     assert.deepEqual(panel['badge'], { doc: PLAN_BADGES_DOC, byConversationField: 'byConversation' })
     assert.deepEqual(panel['client'], { module: 'index.tsx', export: 'PlanWorkbenchPanel' })
 
@@ -673,15 +673,24 @@ test('actions: toggle, set_mode, get enforce scope guard, flush KV, update proje
       'validation_error',
     )
 
-    // Child and helmx-owned conversations -> 400 plan_unsupported_conversation for toggle/set_mode; default view for get
+    // Child/subagent conversations -> 400 plan_unsupported_conversation for toggle/set_mode; default view for get;
+    // top-level helmx-owned conversations are eligible (scope: { topLevelOnly: true }).
     await assertRejectsCode(
       () => harness.host.invokeAction(PLAN_PLUGIN_ID, 'toggle', { conversationId: 2 }),
       'plan_unsupported_conversation',
     )
     await assertRejectsCode(
-      () => harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 3, mode: 'planning' }),
+      () => harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 2, mode: 'planning' }),
       'plan_unsupported_conversation',
     )
+    assert.deepEqual(await harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 3, mode: 'planning' }), {
+      mode: 'planning',
+      awaitingApproval: false,
+    })
+    assert.deepEqual(await harness.host.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: 3, mode: 'normal' }), {
+      mode: 'normal',
+      awaitingApproval: false,
+    })
     assert.deepEqual(await harness.host.invokeAction(PLAN_PLUGIN_ID, 'get', { conversationId: 2 }), {
       mode: 'normal',
       awaitingApproval: false,
@@ -786,7 +795,7 @@ test('hooks: onInput handles bare /plan and transforms /plan <task>, while ignor
     assert.equal(otherSlash.action, 'transform')
     if (otherSlash.action === 'transform') assert.deepEqual(otherSlash.value, otherPayload)
 
-    // Child / helmx conversations -> pass through unchanged
+    // Child conversations -> pass through unchanged; top-level helmx conversations transform `/plan <task>` cleanly.
     const childPayload = {
       conversationId: 2,
       input: { id: 'i3', text: '/plan', origin: 'human' as const, createdAt: 3 },
@@ -800,7 +809,10 @@ test('hooks: onInput handles bare /plan and transforms /plan <task>, while ignor
     }
     const helmxSlash = await harness.host.runHook('input', helmxPayload)
     assert.equal(helmxSlash.action, 'transform')
-    if (helmxSlash.action === 'transform') assert.deepEqual(helmxSlash.value, helmxPayload)
+    if (helmxSlash.action === 'transform') {
+      assert.equal(helmxSlash.value.input.text, 'task')
+    }
+    assert.equal(harness.readSessionDoc(3).mode, 'planning')
 
     // Bare /plan -> handled + mode becomes planning
     const flushesBefore = harness.kvStore.flushCount
@@ -905,7 +917,7 @@ test('hooks: onInput recognizes input.meta["builtin:plan"] planning intent on el
     ],
   })
   try {
-    // Subagent and helmx-owned conversations ignore input.meta planning activation
+    // Subagent conversations ignore input.meta planning activation; top-level helmx conversations enter planning.
     const subOutcome = await harness.host.runHook('input', {
       conversationId: 2,
       input: {
@@ -930,7 +942,7 @@ test('hooks: onInput recognizes input.meta["builtin:plan"] planning intent on el
       },
     })
     assert.equal(helmxOutcome.action, 'transform')
-    assert.deepEqual(harness.readSessionDoc(3), { mode: 'normal', awaitingApproval: false })
+    assert.deepEqual(harness.readSessionDoc(3), { mode: 'planning', awaitingApproval: false })
 
     // Eligible top-level human conversation enters planning while keeping original text untouched
     const humanOutcome = await harness.host.runHook('input', {
@@ -1783,7 +1795,7 @@ test('update_draft: updates draft with redaction, enforces expectedVersion CAS 4
   const harness = await openPlanHarness({
     seedConversations: [
       makeConversationSummary({ id: 1, stateChangeSeq: 4 }),
-      makeConversationSummary({ id: 2, ownedBy: 'helmx' }),
+      makeConversationSummary({ id: 2, parentConversationId: 1 }),
     ],
   })
   try {

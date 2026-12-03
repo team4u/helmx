@@ -91,6 +91,7 @@ export class TrackerSummary {
       pendingAskSince,
       effectiveModelRef: this.core.effectiveModelRefOf?.(conversationId),
       runtimeModelOverride: this.core.hasRuntimeModelOverride?.(conversationId),
+      forkedFrom: this.core.forkSourceOf?.(conversationId),
     })
     const usage = this.usage.cachedOrSchedule(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }

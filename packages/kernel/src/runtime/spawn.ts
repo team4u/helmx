@@ -26,6 +26,7 @@ import type { AgentChange, Conversation, Extension, Submission } from '@earendil
 import type {
   AgentSpawnRequest,
   ConversationAttachmentRef,
+  ConversationForkSource,
   ConversationInput,
   ConversationPatch,
   ConversationSummary,
@@ -128,6 +129,7 @@ export interface RegisterChildConversationOptions {
   readonly nodeId?: string
   readonly thinkingLevelOverride?: string
   readonly title?: string
+  readonly forkedFrom?: ConversationForkSource
 }
 
 /**
@@ -793,6 +795,7 @@ async function createChildConversation(options: CreateChildConversationOptions):
     ...(extensionsChange !== undefined ? { extensions: extensionsChange } : {}),
   }
   let conv: Conversation
+  let forkedFrom: ConversationForkSource | undefined
   if (request.fork === true) {
     const parentConv = await getSdkConversation(deps.harness, request.parentConversationId, bg)
     if (!parentConv) {
@@ -803,6 +806,10 @@ async function createChildConversation(options: CreateChildConversationOptions):
     const anchorEntryId = await (deps.resolveForkAnchor
       ? deps.resolveForkAnchor(request.parentConversationId)
       : resolveCleanForkAnchor(deps.harness, request.parentConversationId))
+    forkedFrom = {
+      conversationId: request.parentConversationId,
+      ...(Number.isSafeInteger(anchorEntryId) && anchorEntryId > 0 ? { entryId: anchorEntryId } : {}),
+    }
     if (extension) deps.installChildExtension(extension)
     conv = await parentConv.fork(
       asEntryId(anchorEntryId),
@@ -832,6 +839,7 @@ async function createChildConversation(options: CreateChildConversationOptions):
     nodeId: target.nodeId,
     ...(thinkingLevelOverride !== undefined ? { thinkingLevelOverride } : {}),
     title: resolvedTitle,
+    ...(forkedFrom !== undefined ? { forkedFrom } : {}),
   })
   request.onResolved?.({
     nodeId: target.nodeId,

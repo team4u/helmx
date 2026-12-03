@@ -11,22 +11,19 @@
  *   `run_action({ discover: true })` and `helmx actions list`, while never dynamically mounted by `@helmx/cli`),
  *   discoverable on demand via `run_action({ discover: true, pluginId: "core:" })`;
  * - `core:*` never appears in `PluginHost.list()` / `GET /api/plugins` / Plugin Center;
- * - Watchdog Ownership Red Line (`AGENTS.md` §3): a `helmx`-owned session cannot mutate a `human`-owned
- *   conversation via `core:conversations.{update,send,withdraw,abort,reset,compact,delete}` (`403 ownership_violation`),
- *   and all 7 automated conversation mutations always execute through the kernel guarded APIs
- *   (`updateConversationGuarded`, `submitInputGuarded`, `withdrawQueuedInputGuarded`,
- *   `abortConversationGuarded`, `resetConversationGuarded`, `compactConversationGuarded`,
- *   `deleteConversationGuarded`) carrying `{ expectedOwnership: 'helmx', expectedStateSeq? }`;
- * - Automated `create` / `fork` ownership invariant: `helmx`-owned sessions always produce `'helmx'`-owned
- *   conversations (rejecting explicit `ownedBy: 'human'` with `403 ownership_violation`), and derived `create`
- *   (under a `helmx` parent) / `fork` (from a `helmx` source) inherit `'helmx'` ownership by default;
- * - Self-Mutation Guard: a session cannot `abort`, `reset`, or `delete` itself (`409 self_mutation_forbidden`);
- * - Honest `origin`: `core:conversations.send` always forces `origin: 'agent'` inside any conversation context;
- * - Host-governance mutations require top-level `human`-owned sessions (`scope: { topLevelOnly: true, ownedBy: 'human' }`);
- * - `core:asks.answer` and `core:skills.{list,read}` are blocked from all conversation contexts (`scope: { conversationIds: [] }`);
- * - `core:plugins.config_get` masks `secret: true` fields identically to `GET /api/plugins/:id/config`,
- *   `core:models.providers` exposes only sanitized summaries, and credential writes / `providers.set` /
- *   `nodes.issue` / `env.exec` are intentionally never exposed as `core:*` actions.
+ * - Full Agent-Human Capability Parity: both `human` and `helmx` conversations (as well as `process`
+ *   tokens) can invoke all actionable `core:*` operations across `human` and `helmx` conversations,
+ *   honoring optional CAS `expectedStateSeq`;
+ * - `create` / `fork` ownership defaults: `create` defaults to `'human'` (or inherits parent ownership)
+ *   and `fork` inherits source ownership by default; explicit `ownedBy: 'human' | 'helmx'` is honored;
+ * - Self-Mutation Guard: a session cannot `continue`, `abort`, `reset`, `delete`, or `bulk_delete` itself,
+ *   nor self-approve an AskDoc owned by its own conversation (`409 self_mutation_forbidden`);
+ * - Honest `origin`: `core:conversations.send` always forces `origin: 'agent'` inside any conversation
+ *   or `process`-token context;
+ * - Secret & sensitive boundaries: `core:plugins.config_get` masks `secret: true` fields identically to
+ *   `GET /api/plugins/:id/config`, `core:models.providers` exposes only sanitized summaries, and
+ *   credential writes / `providers.set` / `nodes.issue` / `auth.*` / `plugins.{install,update,remove}` /
+ *   `env.exec` stay `action: false` (never exposed in LLM tool context).
  *
  * Layout: one module per domain under `./core-actions/` (`conversation` / `profile` / `model` / `node` /
  * `plugin` / `ask` / `skill`), shared schema fragments and the strict-JSON registrar in `./shared.ts`;

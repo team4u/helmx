@@ -75,6 +75,14 @@ const CONVERSATION_CONTEXT_USAGE_SCHEMA = Type.Object(
   { additionalProperties: false },
 )
 
+const ConversationForkSourceSchema = Type.Object(
+  {
+    conversationId: SafePositiveInt,
+    entryId: Type.Optional(SafePositiveInt),
+  },
+  { additionalProperties: false },
+)
+
 const ConversationSummarySchema = Type.Object({
   id: SafePositiveInt,
   title: Type.String(),
@@ -82,6 +90,7 @@ const ConversationSummarySchema = Type.Object({
   tags: Type.Array(Type.String()),
   parentConversationId: Type.Optional(SafePositiveInt),
   parentToolCallId: Type.Optional(Type.String()),
+  forkedFrom: Type.Optional(ConversationForkSourceSchema),
   ownedBy: Type.Optional(CONVERSATION_OWNERSHIP_SCHEMA),
   nodeId: Type.Optional(Type.String()),
   cwd: NonEmptyString,

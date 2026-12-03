@@ -328,7 +328,7 @@ export function createPlanStateManager(deps: {
     if (!isPlanConversationEligible(conv)) {
       throw new HelmxError(
         'plan_unsupported_conversation',
-        `Plan mode is only supported on top-level human conversations (conversation ${conv.id} is not eligible)`,
+        `Plan mode is only supported on top-level conversations (conversation ${conv.id} is not eligible)`,
         400,
         { conversationId: conv.id },
       )

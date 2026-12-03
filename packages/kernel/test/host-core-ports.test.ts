@@ -798,10 +798,12 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         `model transcript carried the attachment manifest (timeline: ${timelineText.slice(0, 2000)})`,
       )
 
-      // Fork-source lineage authorization: peer fork can read source's artifact without parentConversationId,
-      // while source cannot read artifacts created on the peer fork.
+      // Fork-source lineage authorization: peer fork inherits source ownership ('human'), exposes forkedFrom,
+      // and can read source's artifact without parentConversationId, while source cannot read peer fork artifacts.
       const childConv = await realHost!.forkConversation(conv.id, { title: 'child reader' })
       assert.equal(childConv.parentConversationId, undefined)
+      assert.equal(childConv.ownedBy, 'human')
+      assert.equal(childConv.forkedFrom?.conversationId, conv.id)
       const childRead = await realHost!.readArtifact(childConv.id, imageMeta.id)
       assert.deepEqual([...childRead.bytes], [...pngBytes])
       const peerOwnMeta = await realHost!.createArtifact(childConv.id, {
@@ -852,12 +854,10 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
       assert.equal(humanCompact.conversation.ownedBy, 'human')
       assert.equal(humanCompact.conversation.stateChangeSeq, seqBeforeHumanReset + 2)
 
-      // 2) ownedBy: 'helmx' (defaulted by non-builtin forkConversation) -> guarded reset/compact succeed with CAS and reject stale expectedStateSeq.
+      // 2) Full plugin parity on markConversationOwnership + guarded reset/compact CAS on ownedBy: 'helmx'.
+      assert.equal(realHost!.getConversationOwnership(childConv.id), 'human')
+      realHost!.markConversationOwnership(childConv.id, 'helmx')
       assert.equal(realHost!.getConversationOwnership(childConv.id), 'helmx')
-      assert.throws(
-        () => realHost!.markConversationOwnership(childConv.id, 'human'),
-        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'forbidden',
-      )
       const childSeq = realHost!.getConversation(childConv.id).stateChangeSeq
       await assert.rejects(
         () => realHost!.resetConversationGuarded(childConv.id, undefined, { expectedStateSeq: childSeq + 10 }),
@@ -884,7 +884,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
         (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
       )
 
-      // Durable submission lookup & builtin-only deliverAgentReport boundary enforcement.
+      // Durable submission lookup & deliverAgentReport parity across builtin and external plugins (with strict payload validation).
       let builtinHost: HelmxHostApi | undefined
       await runtime.plugins.register({
         id: 'builtin:attach-report',
@@ -894,14 +894,17 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
       }, { enabled: true })
       assert.ok(builtinHost)
 
-      await assert.rejects(
-        () =>
-          realHost!.deliverAgentReport(conv.id, 'non-builtin blocked', {
-            requestId: 'host-core-ports:non-builtin',
-            meta: { renderer: 'test:probe' },
-          }),
-        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'forbidden',
-      )
+      faux.setResponses([
+        () => fauxAssistantMessage('ext report ack'),
+        () => fauxAssistantMessage('SUBMISSION_PROBE_DONE'),
+      ])
+      await realHost!.deliverAgentReport(conv.id, 'external plugin report', {
+        requestId: 'host-core-ports:non-builtin',
+        meta: { renderer: 'test:probe' },
+      })
+      await runtime.conversations.waitForIdle(conv.id)
+      const extSub = await realHost!.getConversationSubmission(conv.id, 'host-core-ports:non-builtin')
+      assert.ok(extSub !== undefined && extSub.status === 'done')
 
       for (const badCall of [
         () => builtinHost!.deliverAgentReport(conv.id, 'x', { requestId: '   ', meta: { renderer: 'test:probe' } }),

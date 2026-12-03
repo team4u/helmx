@@ -3,10 +3,10 @@
  * - Every domain (`core:conversations`, `core:profiles`, `core:models`, `core:nodes`, `core:plugins`, `core:asks`, `core:skills`)
  *   exercised through real `KernelRuntime.open` + `POST /api/actions/core%3A<domain>/<action>` + `run_action` tool;
  * - Plugin isolation: `GET /api/plugins` & `PluginHost.list()` exclude `core:*`, `before_turn` omits `core:*` from `<available_actions>`;
- * - Security invariants: Watchdog Ownership Red Line (`403 ownership_violation`), self-mutation guard (`409 self_mutation_forbidden`),
- *   honest `origin: 'agent'` forcing on `core:conversations.send`, `scope: { conversationIds: [] }` blocking `core:asks.answer` and
- *   `core:skills.{list,read}`, `scope: { topLevelOnly: true, ownedBy: 'human' }` guarding host-governance mutations, secret masking
- *   on `core:plugins.config_get`, sanitized `core:models.providers`, and non-exposure of credentials/providers.set/nodes.issue/env.exec;
+ * - Security invariants: full agent-human parity across `human` and `helmx` targets, self-mutation & self-approval guard
+ *   (`409 self_mutation_forbidden`), honest `origin: 'agent'` forcing on `core:conversations.send`, optional `expectedStateSeq`
+ *   CAS (`409 state_seq_conflict` / `409 ask_state_conflict`), secret masking on `core:plugins.config_get`, sanitized
+ *   `core:models.providers`, and non-exposure of credentials/providers.set/nodes.issue/env.exec in LLM actions;
  * - Discovery: `run_action({ discover: true, pluginId: 'core:' })` & `describe: true`;
  * - `GET /api/search?maxPerConversation=...` validation (`1..20`) and real FTS per-conversation hit bounding.
  */
@@ -197,8 +197,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         false,
       )
 
-      // run_action({ discover: true, pluginId: 'core:' }) discovers reachable actions in top-level human session #1,
-      // returns compact summaries without redundant cli/pluginId fields, and omits `core:asks.answer` and `core:skills.{list,catalog,read}`.
+      // run_action({ discover: true, pluginId: 'core:' }) discovers all actionable core:* actions with full agent-human parity
+      // and returns compact summaries without redundant cli/pluginId fields.
       const listed = await invokeRunActionTool(kernel, { discover: true, pluginId: 'core:' }, 1)
       assert.equal(listed.isError, undefined)
       const items = JSON.parse(listed.text) as Array<{ actionId: string; idempotent?: boolean; parameterSummary: string }>
@@ -208,21 +208,21 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.ok(listedIds.has('core:models.default_get'), 'core:models.default_get should be discoverable and idempotent')
       assert.ok(listedIds.has('core:plugins.config_get'))
       assert.ok(listedIds.has('core:nodes.endpoints'), 'core:nodes.endpoints should be discoverable and idempotent')
-      assert.ok(listedIds.has('core:nodes.remove'), 'top-level human session should see host-governance mutations')
+      assert.ok(listedIds.has('core:nodes.remove'), 'session should see core:nodes.remove')
       const defaultGetMeta = items.find((i) => i.actionId === 'core:models.default_get')!
       assert.equal(defaultGetMeta.idempotent, true)
       assert.equal(Object.hasOwn(defaultGetMeta, 'cli'), false)
       const endpointsMeta = items.find((i) => i.actionId === 'core:nodes.endpoints')!
       assert.equal(endpointsMeta.idempotent, true)
-      assert.equal(listedIds.has('core:asks.answer'), false, 'core:asks.answer must be hidden in any session')
-      assert.equal(listedIds.has('core:skills.list'), false, 'core:skills.list must be hidden in any session')
-      assert.equal(listedIds.has('core:skills.catalog'), false, 'core:skills.catalog must be hidden in any session')
-      assert.equal(listedIds.has('core:skills.read'), false, 'core:skills.read must be hidden in any session')
-      assert.ok(listedIds.has('core:skills.save'), 'top-level human session should see host-governance core:skills.save')
-      assert.ok(listedIds.has('core:skills.delete'), 'top-level human session should see host-governance core:skills.delete')
-      assert.ok(listedIds.has('core:skills.kits_status'), 'top-level human session should see host-governance core:skills.kits_status')
-      assert.ok(listedIds.has('core:skills.kits_record'), 'top-level human session should see host-governance core:skills.kits_record')
-      assert.ok(listedIds.has('core:skills.kits_export'), 'top-level human session should see host-governance core:skills.kits_export')
+      assert.ok(listedIds.has('core:asks.answer'), 'core:asks.answer should be discoverable for cross-conversation approval')
+      assert.ok(listedIds.has('core:skills.list'), 'core:skills.list should be discoverable in session')
+      assert.ok(listedIds.has('core:skills.catalog'), 'core:skills.catalog should be discoverable in session')
+      assert.ok(listedIds.has('core:skills.read'), 'core:skills.read should be discoverable in session')
+      assert.ok(listedIds.has('core:skills.save'), 'session should see core:skills.save')
+      assert.ok(listedIds.has('core:skills.delete'), 'session should see core:skills.delete')
+      assert.ok(listedIds.has('core:skills.kits_status'), 'session should see core:skills.kits_status')
+      assert.ok(listedIds.has('core:skills.kits_record'), 'session should see core:skills.kits_record')
+      assert.ok(listedIds.has('core:skills.kits_export'), 'session should see core:skills.kits_export')
       assert.equal(items.find((i) => i.actionId === 'core:skills.kits_status')?.idempotent, true)
       assert.equal(items.find((i) => i.actionId === 'core:skills.kits_export')?.idempotent, true)
       assert.ok(listedIds.has('core:conversations.runtime_model'), 'core:conversations.runtime_model should be discoverable')
@@ -236,7 +236,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const queriedItems = JSON.parse(queried.text) as Array<{ actionId: string }>
       assert.deepEqual(queriedItems.map((i) => i.actionId), ['core:nodes.endpoints'])
 
-      // run_action describe returns full schema + cli metadata for in-scope core action, and rejects out-of-scope core:skills.read.
+      // run_action describe returns full schema + cli metadata for core actions including core:skills.read.
       const descOk = await invokeRunActionTool(
         kernel,
         { describe: true, actionId: 'core:conversations.search' },
@@ -249,15 +249,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.deepEqual(manifest.cli?.command, ['search'])
       assert.ok((manifest.inputSchema.properties as Record<string, unknown>)['maxPerConversation'])
 
-      const descBlocked = await invokeRunActionTool(
+      const descSkillsRead = await invokeRunActionTool(
         kernel,
         { describe: true, actionId: 'core:skills.read' },
         1,
       )
-      assert.equal(descBlocked.isError, true)
-      assert.match(descBlocked.text, /outside allowed scope/i)
+      assert.equal(descSkillsRead.isError, undefined)
 
-      // Subagent (child) and helmx-owned sessions must NOT see host-governance mutations in discover: true.
+      // Subagent (child) and helmx-owned sessions have full discovery parity across core:* actions.
       const child = await kernel.conversations.createConversation({
         title: 'child-subagent',
         parentConversationId: 1,
@@ -269,14 +268,17 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         (JSON.parse(childListed.text) as Array<{ actionId: string }>).map((i) => i.actionId),
       )
       assert.ok(childIds.has('core:conversations.search'))
-      assert.equal(childIds.has('core:nodes.remove'), false)
-      assert.equal(childIds.has('core:plugins.enable'), false)
-      assert.equal(childIds.has('core:asks.cancel'), false)
-      assert.equal(childIds.has('core:skills.save'), false)
-      assert.equal(childIds.has('core:skills.delete'), false)
-      assert.equal(childIds.has('core:skills.kits_status'), false)
-      assert.equal(childIds.has('core:skills.kits_record'), false)
-      assert.equal(childIds.has('core:skills.kits_export'), false)
+      assert.ok(childIds.has('core:nodes.remove'))
+      assert.ok(childIds.has('core:plugins.enable'))
+      assert.ok(childIds.has('core:asks.answer'))
+      assert.ok(childIds.has('core:asks.cancel'))
+      assert.ok(childIds.has('core:skills.list'))
+      assert.ok(childIds.has('core:skills.read'))
+      assert.ok(childIds.has('core:skills.save'))
+      assert.ok(childIds.has('core:skills.delete'))
+      assert.ok(childIds.has('core:skills.kits_status'))
+      assert.ok(childIds.has('core:skills.kits_record'))
+      assert.ok(childIds.has('core:skills.kits_export'))
 
       // Zero prompt bloat: outgoing LLM <available_actions> section includes exposeToPrompt:true plugin actions
       // while completely excluding every core:* action (exposeToPrompt: false).
@@ -637,7 +639,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('enforces Watchdog ownership red line (403), self-mutation guard (409), and honest origin="agent" on core:conversations', { timeout: 60_000 }, async () => {
+  it('allows helmx sessions to mutate human targets while enforcing self-mutation guard (409) and honest origin="agent" on core:conversations', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 'conv-security'))
     try {
       const humanTarget = await kernel.conversations.createConversation({
@@ -662,36 +664,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         ownedBy: 'human',
       })
 
-      // 1. Watchdog Ownership Red Line: helmx-owned caller MUST get 403 ownership_violation for all guarded mutations on human target.
-      const mutationPayloads: Array<[string, Record<string, unknown>]> = [
-        ['update', { conversationId: humanTarget.id, title: 'hijack' }],
-        ['send', { conversationId: humanTarget.id, text: 'inject' }],
-        ['continue', { conversationId: humanTarget.id }],
-        ['withdraw', { conversationId: humanTarget.id, submissionId: 1 }],
-        ['promote', { conversationId: humanTarget.id, submissionId: 1 }],
-        ['abort', { conversationId: humanTarget.id }],
-        ['reset', { conversationId: humanTarget.id }],
-        ['compact', { conversationId: humanTarget.id }],
-        ['delete', { conversationId: humanTarget.id }],
-      ]
-      for (const [actionId, payload] of mutationPayloads) {
-        const res = await postCoreAction(kernel, 'conversations', actionId, payload, helmxCaller.id)
-        assert.equal(res.status, 403, `helmx -> human core:conversations.${actionId} must return 403`)
-        assert.equal(res.code, 'ownership_violation', `helmx -> human core:conversations.${actionId} must return ownership_violation`)
-      }
-
-      // Cascading delete through a helmx parent that has a human-owned descendant must also fail with 403 ownership_violation.
-      const cascadeBlocked = await postCoreAction(
-        kernel,
-        'conversations',
-        'delete',
-        { conversationId: helmxParentWithHumanChild.id },
-        helmxCaller.id,
-      )
-      assert.equal(cascadeBlocked.status, 403)
-      assert.equal(cascadeBlocked.code, 'ownership_violation')
-
-      // Read-only actions from helmx caller against human target MUST still succeed.
+      // 1. Full agent-human parity: helmx-owned caller can read and mutate human-owned targets cleanly.
       const readHuman = await postCoreAction(
         kernel,
         'conversations',
@@ -701,7 +674,76 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       )
       assert.equal(readHuman.status, 200)
 
-      // helmx caller mutating another helmx target MUST succeed.
+      const updateHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'update',
+        { conversationId: humanTarget.id, title: 'Human Updated By Helmx' },
+        helmxCaller.id,
+      )
+      assert.equal(updateHuman.status, 200)
+      assert.equal(updateHuman.body.title, 'Human Updated By Helmx')
+
+      kernel.__faux.setResponses([fauxAssistantMessage('human target reply')])
+      const sendHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'send',
+        { conversationId: humanTarget.id, text: 'hello from helmx agent', origin: 'human', wait: true },
+        helmxCaller.id,
+      )
+      assert.equal(sendHuman.status, 200)
+      const humanDetail = await kernel.conversations.getConversationDetail(humanTarget.id, { limit: 20 })
+      const lastInput = humanDetail.entries.find((e) => e.kind === 'helmx.input')
+      assert.equal((lastInput?.data as { origin?: string } | undefined)?.origin, 'agent')
+
+      const abortHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'abort',
+        { conversationId: humanTarget.id },
+        helmxCaller.id,
+      )
+      assert.equal(abortHuman.status, 200)
+
+      const resetHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'reset',
+        { conversationId: humanTarget.id, handoff: 'reset by helmx' },
+        helmxCaller.id,
+      )
+      assert.equal(resetHuman.status, 200)
+
+      const compactHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'compact',
+        { conversationId: humanTarget.id },
+        helmxCaller.id,
+      )
+      assert.equal(compactHuman.status, 200)
+
+      const deleteHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'delete',
+        { conversationId: humanTarget.id },
+        helmxCaller.id,
+      )
+      assert.equal(deleteHuman.status, 200)
+
+      // Cascading delete of a helmx parent with a human-owned descendant also succeeds.
+      const cascadeOk = await postCoreAction(
+        kernel,
+        'conversations',
+        'delete',
+        { conversationId: helmxParentWithHumanChild.id },
+        helmxCaller.id,
+      )
+      assert.equal(cascadeOk.status, 200)
+
+      // helmx caller mutating another helmx target succeeds as well.
       const mutateHelmx = await postCoreAction(
         kernel,
         'conversations',
@@ -917,15 +959,16 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(upgradeCheckLocal.status, 400)
       assert.equal(upgradeCheckLocal.code, 'cannot_upgrade_local')
 
-      for (const blockedConvId of [subagentConv.id, helmxConv.id]) {
+      // Subagent & helmx sessions have parity on core:nodes.* (no conversation_scope_violation; missing target returns 404/domain error).
+      for (const callerConvId of [subagentConv.id, helmxConv.id]) {
         for (const [actionId, payload] of [
           ['remove', { id: 'node-1' }],
           ['upgrade', { id: 'node-1' }],
           ['forward_stop', { id: 'fwd-11111111-2222-3333-4444-555555555555' }],
         ] as const) {
-          const res = await postCoreAction(kernel, 'nodes', actionId, payload, blockedConvId)
-          assert.equal(res.status, 403, `core:nodes.${actionId} must be rejected for conv #${blockedConvId}`)
-          assert.equal(res.code, 'conversation_scope_violation')
+          const res = await postCoreAction(kernel, 'nodes', actionId, payload, callerConvId)
+          assert.notEqual(res.status, 403, `core:nodes.${actionId} must not be scope-blocked for conv #${callerConvId}`)
+          assert.notEqual(res.code, 'conversation_scope_violation')
         }
       }
 
@@ -979,40 +1022,28 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(doctorBadPath.status, 400)
       assert.equal(doctorBadPath.code, 'validation_error')
 
-      // Host-governance plugin mutations blocked from subagent & helmx sessions, allowed from top-level human #1.
-      for (const blockedConvId of [subagentConv.id, helmxConv.id]) {
-        for (const [actionId, payload] of [
-          ['config_set', { id: 'test:secret-cfg', values: { mode: 'x' } }],
-          ['disable', { id: 'test:secret-cfg' }],
-          ['enable', { id: 'test:secret-cfg' }],
-          ['reload', { id: 'test:secret-cfg' }],
-          ['rescan', {}],
-        ] as const) {
-          const res = await postCoreAction(kernel, 'plugins', actionId, payload, blockedConvId)
-          assert.equal(res.status, 403, `core:plugins.${actionId} must be rejected for conv #${blockedConvId}`)
-          assert.equal(res.code, 'conversation_scope_violation')
-        }
+      // Plugin mutations succeed from subagent, helmx, and top-level human #1 sessions alike.
+      for (const callerConvId of [subagentConv.id, helmxConv.id, 1]) {
+        const cfgSetOk = await postCoreAction(
+          kernel,
+          'plugins',
+          'config_set',
+          { id: 'test:secret-cfg', values: { mode: `turbo-${callerConvId}` } },
+          callerConvId,
+        )
+        assert.equal(cfgSetOk.status, 200, `core:plugins.config_set must succeed for conv #${callerConvId}`)
+        assert.equal(kernel.plugins.getConfig('test:secret-cfg').mode, `turbo-${callerConvId}`)
       }
 
-      const cfgSetOk = await postCoreAction(
-        kernel,
-        'plugins',
-        'config_set',
-        { id: 'test:secret-cfg', values: { mode: 'turbo' } },
-        1,
-      )
-      assert.equal(cfgSetOk.status, 200)
-      assert.equal(kernel.plugins.getConfig('test:secret-cfg').mode, 'turbo')
-
-      const disableOk = await postCoreAction(kernel, 'plugins', 'disable', { id: 'test:secret-cfg' }, 1)
+      const disableOk = await postCoreAction(kernel, 'plugins', 'disable', { id: 'test:secret-cfg' }, helmxConv.id)
       assert.equal(disableOk.status, 200)
       assert.equal(kernel.plugins.get('test:secret-cfg')?.enabled, false)
 
-      const enableOk = await postCoreAction(kernel, 'plugins', 'enable', { id: 'test:secret-cfg' }, 1)
+      const enableOk = await postCoreAction(kernel, 'plugins', 'enable', { id: 'test:secret-cfg' }, subagentConv.id)
       assert.equal(enableOk.status, 200)
       assert.equal(kernel.plugins.get('test:secret-cfg')?.enabled, true)
 
-      const rescanOk = await postCoreAction(kernel, 'plugins', 'rescan', {}, 1)
+      const rescanOk = await postCoreAction(kernel, 'plugins', 'rescan', {}, helmxConv.id)
       assert.equal(rescanOk.status, 200)
       assert.ok(Array.isArray(rescanOk.body.registered))
 
@@ -1045,47 +1076,54 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(httpOtherConv.status, 200)
       assert.deepEqual(httpOtherConv.body, [])
 
-      // core:asks.answer MUST be rejected from ANY conversation context (even top-level human #1!).
-      const answerFromSession = await postCoreAction(
+      // Self-approval guard: conversation #1 MUST NOT answer its own pending ask (409 self_mutation_forbidden).
+      const selfAnswerAction = await postCoreAction(
         kernel,
         'asks',
         'answer',
         { id: 'ask-answer-test', answers: { ok: 'yes' } },
         1,
       )
-      assert.equal(answerFromSession.status, 403)
-      assert.equal(answerFromSession.code, 'conversation_scope_violation')
+      assert.equal(selfAnswerAction.status, 409)
+      assert.equal(selfAnswerAction.code, 'self_mutation_forbidden')
 
-      const answerFromTool = await invokeRunActionTool(
+      const selfAnswerFromTool = await invokeRunActionTool(
         kernel,
         { actionId: 'core:asks.answer', input: { id: 'ask-answer-test', answers: { ok: 'yes' } } },
         1,
       )
-      assert.equal(answerFromTool.isError, true)
+      assert.equal(selfAnswerFromTool.isError, true)
+      assert.match(selfAnswerFromTool.text, /cannot invoke core:asks\.answer on itself/i)
 
-      // Direct HTTP without conversationId succeeds.
-      const answerDirect = await postCoreAction(kernel, 'asks', 'answer', {
-        id: 'ask-answer-test',
-        answers: { ok: 'true' },
-      })
-      assert.equal(answerDirect.status, 200)
+      // Cross-conversation approval from another session (helmxConv) honors expectedStateSeq CAS and succeeds!
+      const staleCrossAnswer = await postCoreAction(
+        kernel,
+        'asks',
+        'answer',
+        { id: 'ask-answer-test', answers: { ok: 'true' }, expectedStateSeq: 999_999 },
+        helmxConv.id,
+      )
+      assert.equal(staleCrossAnswer.status, 409)
+      assert.equal(staleCrossAnswer.code, 'ask_state_conflict')
+
+      const crossAnswerOk = await postCoreAction(
+        kernel,
+        'asks',
+        'answer',
+        {
+          id: 'ask-answer-test',
+          answers: { ok: 'true' },
+          expectedStateSeq: kernel.conversations.getConversation(1).stateChangeSeq,
+        },
+        helmxConv.id,
+      )
+      assert.equal(crossAnswerOk.status, 200)
       const ask1Result = await askPromise1
       assert.equal(ask1Result.status, 'answered')
       assert.equal(ask1Result.answers.ok, 'true')
 
-      // core:asks.cancel blocked from subagent/helmx sessions, allowed from top-level human #1.
-      for (const blockedConvId of [subagentConv.id, helmxConv.id]) {
-        const cancelBlocked = await postCoreAction(
-          kernel,
-          'asks',
-          'cancel',
-          { id: 'ask-cancel-test' },
-          blockedConvId,
-        )
-        assert.equal(cancelBlocked.status, 403)
-        assert.equal(cancelBlocked.code, 'conversation_scope_violation')
-      }
-      const cancelOk = await postCoreAction(kernel, 'asks', 'cancel', { id: 'ask-cancel-test' }, 1)
+      // core:asks.cancel succeeds from helmx / subagent / human sessions alike.
+      const cancelOk = await postCoreAction(kernel, 'asks', 'cancel', { id: 'ask-cancel-test' }, helmxConv.id)
       assert.equal(cancelOk.status, 200)
       const ask2Result = await askPromise2
       assert.equal(ask2Result.status, 'cancelled')
@@ -1111,15 +1149,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         '---\nname: demo-skill\ndescription: Demo skill\n---\n# Demo\nHello skill.',
       )
 
-      // Blocked from ANY conversation context (even top-level human #1).
-      for (const [actionId, payload] of [
-        ['list', {}],
-        ['catalog', { nodeId: 'local' }],
-        ['read', { id: 'demo-skill' }],
-      ] as const) {
-        const blocked = await postCoreAction(kernel, 'skills', actionId, payload, 1)
-        assert.equal(blocked.status, 403, `core:skills.${actionId} must be rejected in session context`)
-        assert.equal(blocked.code, 'conversation_scope_violation')
+      // Allowed from conversation context (both human #1 and helmx/subagent sessions).
+      for (const callerConvId of [1, helmxConv.id]) {
+        const listInSession = await postCoreAction(kernel, 'skills', 'list', {}, callerConvId)
+        assert.equal(listInSession.status, 200)
+        assert.ok((listInSession.body as Array<{ id: string }>).some((s) => s.id === 'demo-skill'))
+
+        const catalogInSession = await postCoreAction(kernel, 'skills', 'catalog', { nodeId: 'local' }, callerConvId)
+        assert.equal(catalogInSession.status, 200)
+        assert.ok((catalogInSession.body.skills as Array<{ id: string }>).some((s) => s.id === 'demo-skill'))
+
+        const readInSession = await postCoreAction(kernel, 'skills', 'read', { id: 'demo-skill' }, callerConvId)
+        assert.equal(readInSession.status, 200)
+        assert.match(readInSession.body.text, /Hello skill/)
       }
 
       // Allowed from direct HTTP (no conversationId); path traversal and missing nodeId checks rejected.
@@ -1159,7 +1201,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('enforces guarded CAS APIs (expectedOwnership + expectedStateSeq) on automated core:conversations.send/abort and closes ownership flip TOCTOU races', { timeout: 60_000 }, async () => {
+  it('enforces optional expectedStateSeq CAS on core:conversations.send/abort and closes mid-await state_seq TOCTOU races', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 'conv-guarded-cas'))
     try {
       const helmxCaller = await kernel.conversations.createConversation({
@@ -1168,20 +1210,20 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       })
       const sendRaceTarget = await kernel.conversations.createConversation({
         title: 'Send Race Target',
-        ownedBy: 'helmx',
+        ownedBy: 'human',
       })
       const abortRaceTarget = await kernel.conversations.createConversation({
         title: 'Abort Race Target',
-        ownedBy: 'helmx',
+        ownedBy: 'human',
       })
       const casTarget = await kernel.conversations.createConversation({
         title: 'CAS Watermark Target',
-        ownedBy: 'helmx',
+        ownedBy: 'human',
       })
 
       // 1. Deterministic TOCTOU race on core:conversations.send:
-      // Pause inside onInput hook, flip target ownership to 'human', release -> submitInputGuarded
-      // must atomically reject with 409 ownership_conflict without delivering the message.
+      // Pause inside onInput hook, advance target stateChangeSeq via updateConversation, release ->
+      // assertBeforeCommit must atomically reject with 409 state_seq_conflict without delivering the message.
       let enteredHook!: () => void
       const hookEntered = new Promise<void>((resolve) => {
         enteredHook = resolve
@@ -1202,30 +1244,31 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         },
       })
 
+      const sendSeqBefore = kernel.conversations.getConversation(sendRaceTarget.id).stateChangeSeq
       const sendRacePromise = postCoreAction(
         kernel,
         'conversations',
         'send',
-        { conversationId: sendRaceTarget.id, text: 'race payload' },
+        { conversationId: sendRaceTarget.id, text: 'race payload', expectedStateSeq: sendSeqBefore },
         helmxCaller.id,
       )
       await hookEntered
-      kernel.ownership.markOwnership(sendRaceTarget.id, 'human')
+      await kernel.conversations.updateConversation(sendRaceTarget.id, { title: 'Advanced Mid-Send' })
       releaseHook()
 
       const sendRaceRes = await sendRacePromise
       assert.equal(sendRaceRes.status, 409)
-      assert.equal(sendRaceRes.code, 'ownership_conflict')
+      assert.equal(sendRaceRes.code, 'state_seq_conflict')
       const sendDetail = await kernel.conversations.getConversationDetail(sendRaceTarget.id)
       assert.equal(
         sendDetail.entries.some((e) => JSON.stringify(e).includes('race payload')),
         false,
-        'rejected guarded send must not persist message',
+        'rejected CAS send must not persist message',
       )
 
       // 2. Deterministic TOCTOU race on core:conversations.abort:
-      // Pause at harness.conversation await point, flip target ownership to 'human', release ->
-      // abortConversationGuarded must atomically reject with 409 ownership_conflict.
+      // Pause at harness.conversation await point, advance stateChangeSeq, release ->
+      // assertBeforeCommit must atomically reject with 409 state_seq_conflict.
       type ConversationFn = (id: never, ctx: unknown) => Promise<unknown>
       const harness = (kernel as unknown as { harness: { conversation: ConversationFn } }).harness
       const realConversation = harness.conversation.bind(harness) as ConversationFn
@@ -1248,24 +1291,24 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         return conv
       }
 
+      const abortSeqBefore = kernel.conversations.getConversation(abortRaceTarget.id).stateChangeSeq
       const abortRacePromise = postCoreAction(
         kernel,
         'conversations',
         'abort',
-        { conversationId: abortRaceTarget.id },
+        { conversationId: abortRaceTarget.id, expectedStateSeq: abortSeqBefore },
         helmxCaller.id,
       )
       await abortLookupPromise
-      kernel.ownership.markOwnership(abortRaceTarget.id, 'human')
+      await kernel.conversations.updateConversation(abortRaceTarget.id, { title: 'Advanced Mid-Abort' })
       releaseAbortLookup()
       harness.conversation = realConversation
 
       const abortRaceRes = await abortRacePromise
       assert.equal(abortRaceRes.status, 409)
-      assert.equal(abortRaceRes.code, 'ownership_conflict')
+      assert.equal(abortRaceRes.code, 'state_seq_conflict')
 
-      // 3. Stale expectedStateSeq rejects with 409 state_seq_conflict; exact expectedStateSeq succeeds;
-      // automated send rejects history rewrite (replaceFromEntryId).
+      // 3. Stale expectedStateSeq rejects with 409 state_seq_conflict; exact expectedStateSeq succeeds on human target.
       const currentSeq = kernel.conversations.getConversation(casTarget.id).stateChangeSeq
       const staleSend = await postCoreAction(
         kernel,
@@ -1286,16 +1329,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       )
       assert.equal(staleAbort.status, 409)
       assert.equal(staleAbort.code, 'state_seq_conflict')
-
-      const rewriteBlocked = await postCoreAction(
-        kernel,
-        'conversations',
-        'send',
-        { conversationId: casTarget.id, text: 'rewrite attempt', replaceFromEntryId: 1 },
-        helmxCaller.id,
-      )
-      assert.equal(rewriteBlocked.status, 400)
-      assert.equal(rewriteBlocked.code, 'validation_error')
 
       kernel.__faux.setResponses([fauxAssistantMessage('cas accepted')])
       const okSend = await postCoreAction(
@@ -1332,7 +1365,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('enforces automation ownership on core:conversations.create and core:conversations.fork (never defaulting automated sessions to human)', { timeout: 60_000 }, async () => {
+  it('honors create defaults, fork source ownership inheritance, explicit ownedBy overrides, and forkedFrom lineage across all callers', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 'conv-create-fork-ownership'))
     try {
       const helmxCaller = await kernel.conversations.createConversation({
@@ -1357,30 +1390,39 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       await kernel.conversations.submitInput(helmxSource.id, 'seed helmx')
       await kernel.conversations.waitForIdle(helmxSource.id)
 
-      // 1. helmx-owned caller creating a conversation MUST default to ownedBy: 'helmx' (never 'human'),
-      // and explicitly requesting ownedBy: 'human' MUST fail with 403 ownership_violation.
-      const autoCreated = await postCoreAction(
+      // 1. Any caller creating a top-level conversation defaults to ownedBy:'human' and honors explicit 'human' or 'helmx'.
+      const autoCreatedDefault = await postCoreAction(
         kernel,
         'conversations',
         'create',
-        { title: 'Auto Created' },
+        { title: 'Auto Created Default' },
         helmxCaller.id,
       )
-      assert.equal(autoCreated.status, 200)
-      assert.equal(autoCreated.body.ownedBy, 'helmx')
-      assert.equal(kernel.ownership.getOwnership(autoCreated.body.id), 'helmx')
+      assert.equal(autoCreatedDefault.status, 200)
+      assert.equal(autoCreatedDefault.body.ownedBy, 'human')
+      assert.equal(kernel.ownership.getOwnership(autoCreatedDefault.body.id), 'human')
 
-      const autoCreateHumanSpoof = await postCoreAction(
+      const autoCreatedHuman = await postCoreAction(
         kernel,
         'conversations',
         'create',
-        { title: 'Spoof Human', ownedBy: 'human' },
+        { title: 'Explicit Human', ownedBy: 'human' },
         helmxCaller.id,
       )
-      assert.equal(autoCreateHumanSpoof.status, 403)
-      assert.equal(autoCreateHumanSpoof.code, 'ownership_violation')
+      assert.equal(autoCreatedHuman.status, 200)
+      assert.equal(autoCreatedHuman.body.ownedBy, 'human')
 
-      // Creating a child under a helmx parent inherits 'helmx' even from direct HTTP.
+      const autoCreatedHelmx = await postCoreAction(
+        kernel,
+        'conversations',
+        'create',
+        { title: 'Explicit Helmx', ownedBy: 'helmx' },
+        helmxCaller.id,
+      )
+      assert.equal(autoCreatedHelmx.status, 200)
+      assert.equal(autoCreatedHelmx.body.ownedBy, 'helmx')
+
+      // Creating a child under a helmx parent inherits 'helmx' when ownedBy is omitted; explicit 'human' overrides.
       const underHelmxParent = await postCoreAction(kernel, 'conversations', 'create', {
         title: 'Child Under Helmx',
         parentConversationId: helmxSource.id,
@@ -1389,54 +1431,51 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(underHelmxParent.body.ownedBy, 'helmx')
       assert.equal(kernel.ownership.getOwnership(underHelmxParent.body.id), 'helmx')
 
-      // Direct HTTP explicit ownedBy: 'helmx' succeeds.
-      const explicitHelmxCreate = await postCoreAction(kernel, 'conversations', 'create', {
-        title: 'Explicit Helmx',
-        ownedBy: 'helmx',
+      const explicitHumanUnderHelmx = await postCoreAction(kernel, 'conversations', 'create', {
+        title: 'Explicit Human Under Helmx',
+        parentConversationId: helmxSource.id,
+        ownedBy: 'human',
       })
-      assert.equal(explicitHelmxCreate.status, 200)
-      assert.equal(explicitHelmxCreate.body.ownedBy, 'helmx')
-      assert.equal(kernel.ownership.getOwnership(explicitHelmxCreate.body.id), 'helmx')
+      assert.equal(explicitHumanUnderHelmx.status, 200)
+      assert.equal(explicitHumanUnderHelmx.body.ownedBy, 'human')
 
-      // 2. helmx-owned caller forking a human-owned or helmx-owned source MUST produce ownedBy: 'helmx',
-      // and explicitly requesting ownedBy: 'human' MUST fail with 403 ownership_violation.
+      // 2. Forking inherits source ownership (human -> human peer-level with forkedFrom, helmx -> helmx with forkedFrom)
+      // and honors explicit ownedBy override from both helmx callers and direct HTTP.
       const autoForkFromHuman = await postCoreAction(
         kernel,
         'conversations',
         'fork',
-        { conversationId: humanSource.id, title: 'Auto Fork From Human' },
+        { conversationId: humanSource.id, title: 'Fork From Human' },
         helmxCaller.id,
       )
       assert.equal(autoForkFromHuman.status, 200)
-      assert.equal(autoForkFromHuman.body.ownedBy, 'helmx')
-      assert.equal(kernel.ownership.getOwnership(autoForkFromHuman.body.id), 'helmx')
+      assert.equal(autoForkFromHuman.body.ownedBy, 'human')
+      assert.equal(autoForkFromHuman.body.parentConversationId, undefined)
+      assert.equal(autoForkFromHuman.body.forkedFrom?.conversationId, humanSource.id)
+      assert.equal(kernel.ownership.getOwnership(autoForkFromHuman.body.id), 'human')
 
-      const autoForkSpoofHuman = await postCoreAction(
+      const autoForkFromHelmx = await postCoreAction(
         kernel,
         'conversations',
         'fork',
-        { conversationId: humanSource.id, title: 'Spoof Fork', ownedBy: 'human' },
+        { conversationId: helmxSource.id, title: 'Fork From Helmx' },
         helmxCaller.id,
       )
-      assert.equal(autoForkSpoofHuman.status, 403)
-      assert.equal(autoForkSpoofHuman.code, 'ownership_violation')
+      assert.equal(autoForkFromHelmx.status, 200)
+      assert.equal(autoForkFromHelmx.body.ownedBy, 'helmx')
+      assert.equal(autoForkFromHelmx.body.parentConversationId, undefined)
+      assert.equal(autoForkFromHelmx.body.forkedFrom?.conversationId, helmxSource.id)
 
-      // Direct HTTP fork inherits source ownership: helmx -> helmx, human -> human (overridable to helmx).
-      const inheritedHelmxFork = await postCoreAction(kernel, 'conversations', 'fork', {
-        conversationId: helmxSource.id,
-        title: 'Inherited Helmx Fork',
-      })
-      assert.equal(inheritedHelmxFork.status, 200)
-      assert.equal(inheritedHelmxFork.body.ownedBy, 'helmx')
-      assert.equal(kernel.ownership.getOwnership(inheritedHelmxFork.body.id), 'helmx')
-
-      const inheritedHumanFork = await postCoreAction(kernel, 'conversations', 'fork', {
-        conversationId: humanSource.id,
-        title: 'Inherited Human Fork',
-      })
-      assert.equal(inheritedHumanFork.status, 200)
-      assert.equal(inheritedHumanFork.body.ownedBy, 'human')
-      assert.equal(kernel.ownership.getOwnership(inheritedHumanFork.body.id), 'human')
+      const autoForkPromotedHuman = await postCoreAction(
+        kernel,
+        'conversations',
+        'fork',
+        { conversationId: helmxSource.id, title: 'Promoted Fork', ownedBy: 'human' },
+        helmxCaller.id,
+      )
+      assert.equal(autoForkPromotedHuman.status, 200)
+      assert.equal(autoForkPromotedHuman.body.ownedBy, 'human')
+      assert.equal(autoForkPromotedHuman.body.forkedFrom?.conversationId, helmxSource.id)
 
       const explicitHelmxFork = await postCoreAction(kernel, 'conversations', 'fork', {
         conversationId: humanSource.id,
@@ -1445,13 +1484,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       })
       assert.equal(explicitHelmxFork.status, 200)
       assert.equal(explicitHelmxFork.body.ownedBy, 'helmx')
-      assert.equal(kernel.ownership.getOwnership(explicitHelmxFork.body.id), 'helmx')
+      assert.equal(explicitHelmxFork.body.forkedFrom?.conversationId, humanSource.id)
     } finally {
       await kernel.close()
     }
   })
 
-  it('closes human-ownership races across all automated core:conversations mutations and enforces create/fork ownership', { timeout: 60_000 }, async () => {
+  it('closes mid-await expectedStateSeq CAS races across all core:conversations mutations', { timeout: 60_000 }, async () => {
     const dir = join(root, 'conv-guarded-races')
     const kernel = await openRuntime(dir)
     const harness = (kernel as unknown as {
@@ -1463,16 +1502,21 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     const realConversation = harness.conversation.bind(harness)
     const realSubmission = harness.submission.bind(harness)
     let pendingRelease: (() => void) | undefined
-    const pauseNextConversationLookup = (): { release: () => void } => {
+    const pauseNextConversationLookup = (targetId: number): { entered: Promise<void>; release: () => void } => {
       let release!: () => void
       const gate = new Promise<void>((resolve) => {
         release = resolve
       })
+      let markEntered!: () => void
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve
+      })
       pendingRelease = release
       let armed = true
       harness.conversation = (id: never, ctx: unknown) => {
-        if (!armed) return realConversation(id, ctx)
+        if (!armed || Number(id) !== targetId) return realConversation(id, ctx)
         armed = false
+        markEntered()
         return new Promise((resolve, reject) => {
           void gate.then(() => {
             void realConversation(id, ctx).then(resolve, reject)
@@ -1480,242 +1524,149 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         })
       }
       return {
+        entered,
         release: () => {
           harness.conversation = realConversation
           release()
         },
       }
     }
-    const flushTick = () => new Promise((resolve) => setImmediate(resolve))
 
     try {
       const helmxCaller = await kernel.conversations.createConversation({
         title: 'Helmx Automation Caller',
         ownedBy: 'helmx',
       })
-
-      // 1. Create / fork ownership enforcement for automated helmx callers vs human/direct callers.
-      const autoCreated = await postCoreAction(
-        kernel,
-        'conversations',
-        'create',
-        { title: 'Auto Created Scratch' },
-        helmxCaller.id,
-      )
-      assert.equal(autoCreated.status, 200)
-      assert.equal(autoCreated.body.ownedBy, 'helmx', 'helmx caller create must default to ownedBy=helmx, never human')
-      assert.equal(kernel.ownership.getOwnership(autoCreated.body.id), 'helmx')
-
-      // Automated caller can immediately mutate the conversation it created.
-      const autoUpdateSelfCreated = await postCoreAction(
-        kernel,
-        'conversations',
-        'update',
-        { conversationId: autoCreated.body.id, title: 'Auto Created Renamed' },
-        helmxCaller.id,
-      )
-      assert.equal(autoUpdateSelfCreated.status, 200)
-      assert.equal(autoUpdateSelfCreated.body.title, 'Auto Created Renamed')
-      assert.equal(autoUpdateSelfCreated.body.ownedBy, 'helmx')
-
-      // Automated caller attempting explicit ownedBy='human' on create -> 403 ownership_violation.
-      const autoCreateHumanForbidden = await postCoreAction(
-        kernel,
-        'conversations',
-        'create',
-        { title: 'Spoofed Human', ownedBy: 'human' },
-        helmxCaller.id,
-      )
-      assert.equal(autoCreateHumanForbidden.status, 403)
-      assert.equal(autoCreateHumanForbidden.code, 'ownership_violation')
-
-      // Direct HTTP create under helmx parent inherits 'helmx'; explicit 'human' overrides.
-      const directChildInherited = await postCoreAction(kernel, 'conversations', 'create', {
-        title: 'Child Inherited',
-        parentConversationId: helmxCaller.id,
-      })
-      assert.equal(directChildInherited.status, 200)
-      assert.equal(directChildInherited.body.ownedBy, 'helmx')
-
-      const directChildExplicitHuman = await postCoreAction(kernel, 'conversations', 'create', {
-        title: 'Child Explicit Human',
-        parentConversationId: helmxCaller.id,
+      const targetConv = await kernel.conversations.createConversation({
+        title: 'CAS Check Target',
         ownedBy: 'human',
       })
-      assert.equal(directChildExplicitHuman.status, 200)
-      assert.equal(directChildExplicitHuman.body.ownedBy, 'human')
 
-      // Seed a human-owned conversation with a completed turn so it can be forked.
-      const humanSeed = await kernel.conversations.createConversation({
-        title: 'Human Source',
-        ownedBy: 'human',
-      })
-      kernel.__faux.setResponses([fauxAssistantMessage('human seed reply')])
-      await kernel.conversations.submitInput(humanSeed.id, 'seed question')
-      await kernel.conversations.waitForIdle(humanSeed.id)
-
-      // Automated caller forking a human conversation always produces ownedBy='helmx' and rejects explicit 'human'.
-      const autoForkOfHuman = await postCoreAction(
-        kernel,
-        'conversations',
-        'fork',
-        { conversationId: humanSeed.id, title: 'Auto Experiment Fork' },
-        helmxCaller.id,
-      )
-      assert.equal(autoForkOfHuman.status, 200)
-      assert.equal(autoForkOfHuman.body.ownedBy, 'helmx', 'helmx caller fork must produce ownedBy=helmx')
-      assert.equal(kernel.ownership.getOwnership(autoForkOfHuman.body.id), 'helmx')
-
-      const autoForkHumanForbidden = await postCoreAction(
-        kernel,
-        'conversations',
-        'fork',
-        { conversationId: humanSeed.id, ownedBy: 'human' },
-        helmxCaller.id,
-      )
-      assert.equal(autoForkHumanForbidden.status, 403)
-      assert.equal(autoForkHumanForbidden.code, 'ownership_violation')
-
-      // Direct HTTP fork inherits source ownership ('helmx' vs 'human') and honors explicit ownedBy override.
-      const directForkOfHelmx = await postCoreAction(kernel, 'conversations', 'fork', {
-        conversationId: autoForkOfHuman.body.id,
-        title: 'Inherited Helmx Fork',
-      })
-      assert.equal(directForkOfHelmx.status, 200)
-      assert.equal(directForkOfHelmx.body.ownedBy, 'helmx')
-
-      const directForkPromoted = await postCoreAction(kernel, 'conversations', 'fork', {
-        conversationId: autoForkOfHuman.body.id,
-        title: 'Promoted Human Fork',
-        ownedBy: 'human',
-      })
-      assert.equal(directForkPromoted.status, 200)
-      assert.equal(directForkPromoted.body.ownedBy, 'human')
-
-      // 2. Automated caller send rejects replaceFromEntryId via submitInputGuarded (400 validation_error).
-      const autoRewriteBlocked = await postCoreAction(
-        kernel,
-        'conversations',
-        'send',
-        { conversationId: autoCreated.body.id, text: 'rewrite', replaceFromEntryId: 1 },
-        helmxCaller.id,
-      )
-      assert.equal(autoRewriteBlocked.status, 400)
-      assert.equal(autoRewriteBlocked.code, 'validation_error')
-
-      // 3. Stale expectedStateSeq rejects with 409 state_seq_conflict on automated mutations.
-      const seqNow = kernel.conversations.getConversation(autoCreated.body.id).stateChangeSeq
+      // 1. Stale expectedStateSeq rejects with 409 state_seq_conflict across all core:conversations mutations.
+      const seqNow = kernel.conversations.getConversation(targetConv.id).stateChangeSeq
       for (const [actionId, payload] of [
-        ['update', { conversationId: autoCreated.body.id, title: 'stale', expectedStateSeq: seqNow + 50 }],
-        ['send', { conversationId: autoCreated.body.id, text: 'stale', expectedStateSeq: seqNow + 50 }],
-        ['continue', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
-        ['abort', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
-        ['reset', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
-        ['compact', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
-        ['delete', { conversationId: autoCreated.body.id, expectedStateSeq: seqNow + 50 }],
+        ['update', { conversationId: targetConv.id, title: 'stale', expectedStateSeq: seqNow + 50 }],
+        ['runtime_model', { conversationId: targetConv.id, model: 'faux/faux-1', expectedStateSeq: seqNow + 50 }],
+        ['send', { conversationId: targetConv.id, text: 'stale', expectedStateSeq: seqNow + 50 }],
+        ['continue', { conversationId: targetConv.id, expectedStateSeq: seqNow + 50 }],
+        ['abort', { conversationId: targetConv.id, expectedStateSeq: seqNow + 50 }],
+        ['reset', { conversationId: targetConv.id, expectedStateSeq: seqNow + 50 }],
+        ['compact', { conversationId: targetConv.id, expectedStateSeq: seqNow + 50 }],
+        ['delete', { conversationId: targetConv.id, expectedStateSeq: seqNow + 50 }],
       ] as const) {
         const staleRes = await postCoreAction(kernel, 'conversations', actionId, payload, helmxCaller.id)
         assert.equal(staleRes.status, 409, `stale expectedStateSeq on core:conversations.${actionId} must return 409`)
         assert.equal(staleRes.code, 'state_seq_conflict')
       }
 
-      // 4. Deterministic mid-await human-ownership takeover race tests across send/continue/abort/update/reset/compact/delete/withdraw.
+      // 2. Deterministic mid-await stateChangeSeq bump race tests across send/continue/abort/update/reset/compact/delete.
       const raceOps: Array<{
         name: string
         actionId: string
-        buildPayload: (convId: number) => Record<string, unknown>
-        verifyUntouched: (convId: number, seqBefore: number) => Promise<void> | void
+        buildPayload: (convId: number, seq: number) => Record<string, unknown>
+        verifyUntouched: (convId: number, seqAfterBump: number) => Promise<void> | void
       }> = [
         {
           name: 'send',
           actionId: 'send',
-          buildPayload: (convId) => ({ conversationId: convId, text: 'race inject' }),
+          buildPayload: (convId, seq) => ({ conversationId: convId, text: 'race inject', expectedStateSeq: seq }),
           verifyUntouched: async (convId) => {
             const detail = await kernel.conversations.getConversationDetail(convId, { limit: 20 })
             assert.equal(detail.entries.filter((e) => e.kind === 'helmx.input').length, 0)
-            assert.equal(kernel.conversations.getConversation(convId).title, '')
           },
         },
         {
           name: 'continue',
           actionId: 'continue',
-          buildPayload: (convId) => ({ conversationId: convId }),
-          verifyUntouched: (convId, seqBefore) => {
-            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqBefore)
+          buildPayload: (convId, seq) => ({ conversationId: convId, expectedStateSeq: seq }),
+          verifyUntouched: (convId, seqAfterBump) => {
+            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqAfterBump)
           },
         },
         {
           name: 'update',
           actionId: 'update',
-          buildPayload: (convId) => ({ conversationId: convId, title: 'race hijack' }),
-          verifyUntouched: (convId, seqBefore) => {
+          buildPayload: (convId, seq) => ({ conversationId: convId, title: 'race overwrite', expectedStateSeq: seq }),
+          verifyUntouched: (convId, seqAfterBump) => {
             assert.equal(kernel.conversations.getConversation(convId).title, '')
-            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqBefore)
+            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqAfterBump)
           },
         },
         {
           name: 'abort',
           actionId: 'abort',
-          buildPayload: (convId) => ({ conversationId: convId }),
-          verifyUntouched: (convId, seqBefore) => {
-            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqBefore)
+          buildPayload: (convId, seq) => ({ conversationId: convId, expectedStateSeq: seq }),
+          verifyUntouched: (convId, seqAfterBump) => {
+            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqAfterBump)
           },
         },
         {
           name: 'reset',
           actionId: 'reset',
-          buildPayload: (convId) => ({ conversationId: convId, handoff: 'race wipe' }),
-          verifyUntouched: (convId, seqBefore) => {
-            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqBefore)
+          buildPayload: (convId, seq) => ({ conversationId: convId, handoff: 'race wipe', expectedStateSeq: seq }),
+          verifyUntouched: (convId, seqAfterBump) => {
+            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqAfterBump)
           },
         },
         {
           name: 'compact',
           actionId: 'compact',
-          buildPayload: (convId) => ({ conversationId: convId, instructions: 'race compact' }),
-          verifyUntouched: (convId, seqBefore) => {
-            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqBefore)
+          buildPayload: (convId, seq) => ({ conversationId: convId, instructions: 'race compact', expectedStateSeq: seq }),
+          verifyUntouched: (convId, seqAfterBump) => {
+            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqAfterBump)
           },
         },
         {
           name: 'delete',
           actionId: 'delete',
-          buildPayload: (convId) => ({ conversationId: convId }),
-          verifyUntouched: (convId) => {
-            assert.equal(kernel.conversations.getConversation(convId).ownedBy, 'human')
+          buildPayload: (convId, seq) => ({ conversationId: convId, expectedStateSeq: seq }),
+          verifyUntouched: (convId, seqAfterBump) => {
+            assert.equal(kernel.conversations.getConversation(convId).stateChangeSeq, seqAfterBump)
           },
         },
       ]
 
       for (const op of raceOps) {
-        const target = await kernel.conversations.createConversation({ ownedBy: 'helmx' })
+        const target = await kernel.conversations.createConversation({ ownedBy: 'human' })
         const seqBefore = target.stateChangeSeq
-        const barrier = pauseNextConversationLookup()
+        const barrier = pauseNextConversationLookup(target.id)
         const promise = postCoreAction(
           kernel,
           'conversations',
           op.actionId,
-          op.buildPayload(target.id),
+          op.buildPayload(target.id, seqBefore),
           helmxCaller.id,
         )
-        await flushTick()
-        kernel.ownership.markOwnership(target.id, 'human')
+        await barrier.entered
+        // Advance stateChangeSeq via pending AskDoc creation (no conversation-change lock contention).
+        const raceAskId = `race-bump-${op.name}-${target.id}`
+        const raceAsk = kernel.asks.createAsk({
+          id: raceAskId,
+          conversationId: target.id,
+          title: 'Concurrent seq bump',
+          fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+        })
+        raceAsk.catch(() => {})
+        await waitFor(() => kernel.conversations.getConversation(target.id).stateChangeSeq > seqBefore)
+        const seqAfterBump = kernel.conversations.getConversation(target.id).stateChangeSeq
+        assert.ok(seqAfterBump > seqBefore, 'concurrent AskDoc creation must advance stateChangeSeq')
         barrier.release()
 
         const res = await promise
-        assert.equal(res.status, 409, `mid-await human takeover during core:conversations.${op.name} must return 409`)
-        assert.equal(res.code, 'ownership_conflict', `core:conversations.${op.name} must fail with ownership_conflict`)
-        await op.verifyUntouched(target.id, seqBefore)
+        assert.equal(res.status, 409, `mid-await stateChangeSeq bump during core:conversations.${op.name} must return 409`)
+        assert.equal(res.code, 'state_seq_conflict', `core:conversations.${op.name} must fail with state_seq_conflict`)
+        await op.verifyUntouched(target.id, seqAfterBump)
+        await kernel.asks.cancelAsk(raceAskId, 'cancelled')
       }
 
-      // Deterministic race test for core:conversations.withdraw via harness.submission barrier.
+      // 3. Deterministic CAS race test for core:conversations.withdraw via harness.submission barrier.
       let releaseTurn!: () => void
       const turnGate = new Promise<void>((resolve) => {
         releaseTurn = resolve
       })
       const withdrawTarget = await kernel.conversations.createConversation({
         title: 'Withdraw Race Target',
-        ownedBy: 'helmx',
+        ownedBy: 'human',
       })
       kernel.__faux.setResponses([
         (async () => {
@@ -1729,14 +1680,20 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       const queued = await kernel.conversations.submitInput(withdrawTarget.id, 'queued item', {
         whenBusy: 'followUp',
       })
+      const seqBeforeWithdraw = kernel.conversations.getConversation(withdrawTarget.id).stateChangeSeq
       let releaseSub!: () => void
       const subGate = new Promise<void>((resolve) => {
         releaseSub = resolve
+      })
+      let markSubEntered!: () => void
+      const subEntered = new Promise<void>((resolve) => {
+        markSubEntered = resolve
       })
       let subArmed = true
       harness.submission = (id: never, ctx: unknown) => {
         if (!subArmed) return realSubmission(id, ctx)
         subArmed = false
+        markSubEntered()
         return new Promise((resolve, reject) => {
           void subGate.then(() => {
             void realSubmission(id, ctx).then(resolve, reject)
@@ -1748,17 +1705,21 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
           kernel,
           'conversations',
           'withdraw',
-          { conversationId: withdrawTarget.id, submissionId: Number(queued.submissionId) },
+          {
+            conversationId: withdrawTarget.id,
+            submissionId: Number(queued.submissionId),
+            expectedStateSeq: seqBeforeWithdraw,
+          },
           helmxCaller.id,
         )
-        await flushTick()
-        kernel.ownership.markOwnership(withdrawTarget.id, 'human')
+        await subEntered
+        await kernel.conversations.updateConversation(withdrawTarget.id, { title: 'Withdraw Bumped' })
         harness.submission = realSubmission
         releaseSub()
 
         const withdrawRes = await withdrawAttempt
         assert.equal(withdrawRes.status, 409)
-        assert.equal(withdrawRes.code, 'ownership_conflict')
+        assert.equal(withdrawRes.code, 'state_seq_conflict')
       } finally {
         harness.submission = realSubmission
         releaseSub()
@@ -2156,20 +2117,15 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         'kits_record',
         'kits_export',
       ])
-      const governanceSkillActions = new Set(['save', 'delete', 'kits_status', 'kits_record', 'kits_export'])
       for (const action of skillActions) {
-        if (governanceSkillActions.has(action.id)) {
-          assert.deepEqual(action.scope, { topLevelOnly: true, ownedBy: 'human' })
-        } else {
-          assert.deepEqual(action.scope, { conversationIds: [] })
-        }
+        assert.equal(action.scope, undefined)
       }
     } finally {
       await kernel.close()
     }
   })
 
-  it('conversations.runtime_model & conversations.bulk_delete enforce ownership, self-delete, ask_pending, and guarded processAuth invariants', { timeout: 60_000 }, async () => {
+  it('conversations.runtime_model & conversations.bulk_delete enforce parity, self-delete, ask_pending, and CAS invariants', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 'runtime-model-and-bulk-delete'))
     try {
       const humanTarget = await kernel.conversations.createConversation({ title: 'human-target', ownedBy: 'human' })
@@ -2227,7 +2183,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       await kernel.asks.cancelAsk('ask-rt-model-1', 'cancelled')
       await askPromise
 
-      // 3. Watchdog ownership red line & process token guarded auth on runtime_model
+      // 3. Full parity on runtime_model (helmx caller & process token succeed on humanTarget) + optional expectedStateSeq CAS
       const helmxToHuman = await postCoreAction(
         kernel,
         'conversations',
@@ -2235,20 +2191,20 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         { conversationId: humanTarget.id, model: 'faux/faux-1' },
         helmxCaller.id,
       )
-      assert.equal(helmxToHuman.status, 403)
-      assert.equal(helmxToHuman.code, 'ownership_violation')
+      assert.equal(helmxToHuman.status, 200)
+      assert.equal(helmxToHuman.body.runtimeModelOverride, true)
 
       const procToHumanRes = await handleApi(
         new Request(`http://hub/api/conversations/${humanTarget.id}/runtime-model`, {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model: 'faux/faux-1' }),
+          body: JSON.stringify({ clear: true }),
         }),
         kernel as never,
         undefined,
         { authKind: 'process', processScope: { nodeId: 'local', conversationId: helmxCaller.id } },
-      ).catch((err) => err)
-      assert.ok(procToHumanRes instanceof HelmxError && procToHumanRes.status === 409 && procToHumanRes.code === 'ownership_conflict')
+      )
+      assert.equal(procToHumanRes.status, 200)
 
       const helmxToHelmx = await postCoreAction(
         kernel,
@@ -2278,7 +2234,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(staleSeq.status, 409)
       assert.equal(staleSeq.code, 'state_seq_conflict')
 
-      // 4. core:conversations.bulk_delete: self-delete guard & ownership red line abort BEFORE deleting any item
+      // 4. core:conversations.bulk_delete: self-delete guard aborts BEFORE deleting any item
       const selfBulk = await postCoreAction(
         kernel,
         'conversations',
@@ -2301,39 +2257,21 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(helmxSelfBulk.code, 'self_mutation_forbidden')
       assert.ok(kernel.conversations.getConversation(helmxTargetA.id))
 
-      const helmxHitsHuman = await postCoreAction(
-        kernel,
-        'conversations',
-        'bulk_delete',
-        { ids: [helmxTargetA.id, humanTarget.id] },
-        helmxCaller.id,
-      )
-      assert.equal(helmxHitsHuman.status, 403)
-      assert.equal(helmxHitsHuman.code, 'ownership_violation')
-      assert.ok(kernel.conversations.getConversation(helmxTargetA.id), 'ownership violation must block entire batch')
-      assert.ok(kernel.conversations.getConversation(humanTarget.id))
-
-      const helmxHitsHumanDescendant = await postCoreAction(
-        kernel,
-        'conversations',
-        'bulk_delete',
-        { ids: [helmxTargetA.id, helmxParentWithHumanChild.id] },
-        helmxCaller.id,
-      )
-      assert.equal(helmxHitsHumanDescendant.status, 403)
-      assert.equal(helmxHitsHumanDescendant.code, 'ownership_violation')
-      assert.ok(kernel.conversations.getConversation(helmxTargetA.id))
-
-      // 5. helmx caller deleting helmx targets (+ a missing id reported per-item in failures) succeeds
+      // 5. helmx caller bulk-deleting human targets, helmx targets, parent-with-human-child, and missing id succeeds
       const helmxBulkOk = await postCoreAction(
         kernel,
         'conversations',
         'bulk_delete',
-        { ids: [helmxTargetA.id, helmxTargetB.id, 999999] },
+        { ids: [helmxTargetA.id, humanTarget.id, helmxParentWithHumanChild.id, helmxTargetB.id, 999999] },
         helmxCaller.id,
       )
       assert.equal(helmxBulkOk.status, 200)
-      assert.deepEqual(helmxBulkOk.body.deleted, [helmxTargetA.id, helmxTargetB.id])
+      assert.deepEqual(helmxBulkOk.body.deleted, [
+        helmxTargetA.id,
+        humanTarget.id,
+        helmxParentWithHumanChild.id,
+        helmxTargetB.id,
+      ])
       assert.equal(helmxBulkOk.body.failures.length, 1)
       assert.equal(helmxBulkOk.body.failures[0].id, 999999)
       assert.equal(helmxBulkOk.body.failures[0].code, 'not_found')
@@ -2342,7 +2280,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
-  it('skills.save & skills.delete enforce local-human-governance auth, top-level human scope, and managed/external protections', { timeout: 60_000 }, async () => {
+  it('skills.save & skills.delete work across all sessions and process tokens while preserving managed/external protections', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 'skills-crud-governance'))
     try {
       const childConv = await kernel.conversations.createConversation({
@@ -2361,14 +2299,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         references: { 'references/check.md': '# Check\n' },
       }
 
-      // 1. Subagent & helmx sessions are blocked by scope: { topLevelOnly: true, ownedBy: 'human' }
-      for (const blockedConvId of [childConv.id, helmxConv.id]) {
-        const saveBlocked = await postCoreAction(kernel, 'skills', 'save', skillPayload, blockedConvId)
-        assert.equal(saveBlocked.status, 403)
-        assert.equal(saveBlocked.code, 'conversation_scope_violation')
-        const delBlocked = await postCoreAction(kernel, 'skills', 'delete', { id: 'ops-playbook' }, blockedConvId)
-        assert.equal(delBlocked.status, 403)
-        assert.equal(delBlocked.code, 'conversation_scope_violation')
+      // 1. Subagent & helmx sessions can save & delete user skills via core:skills actions.
+      for (const callerConvId of [childConv.id, helmxConv.id]) {
+        const saveOk = await postCoreAction(kernel, 'skills', 'save', skillPayload, callerConvId)
+        assert.equal(saveOk.status, 200)
+        const delOk = await postCoreAction(kernel, 'skills', 'delete', { id: 'ops-playbook' }, callerConvId)
+        assert.equal(delOk.status, 200)
       }
 
       // 2. Top-level human conversation #1 succeeds via run_action (core:skills.save)
@@ -2383,7 +2319,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(savedSummary.name, 'Ops Playbook')
       assert.deepEqual(savedSummary.references, ['references/check.md'])
 
-      // 3. Managed skills & managedByPlugin spoofing are rejected on HTTP & Action
+      // 3. Managed skills & managedByPlugin spoofing remain rejected on HTTP & Action
       const spoofRes = await apiCall(kernel, 'PUT', '/api/skills/spoofed', {
         skillMd: '---\nname: spoofed\nmanagedByPlugin: core:host\n---\nhi\n',
       })
@@ -2400,34 +2336,27 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(deleteManaged.status, 403)
       assert.equal(deleteManaged.code, 'managed_skill_readonly')
 
-      // 4. HTTP processAuth: 'local-human-governance' allows local top-level human process token, rejects helmx/child/remote
-      for (const badScope of [
+      // 4. HTTP process tokens from any conversation scope succeed on PUT /api/skills/:id
+      for (const scope of [
         { nodeId: 'local', conversationId: childConv.id },
         { nodeId: 'local', conversationId: helmxConv.id },
         { nodeId: 'remote-1', conversationId: 1 },
+        { nodeId: 'local', conversationId: 1 },
       ]) {
-        const rejected = await handleApi(
-          new Request('http://hub/api/skills/ops-playbook', { method: 'DELETE' }),
+        const okProcUpdate = await handleApi(
+          new Request('http://hub/api/skills/ops-playbook', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              skillMd: `---\nname: Ops Playbook ${scope.nodeId}-${scope.conversationId}\ndescription: Updated via process token\n---\n# v2\n`,
+            }),
+          }),
           kernel as never,
           undefined,
-          { authKind: 'process', processScope: badScope },
-        ).catch((err) => err)
-        assert.ok(rejected instanceof HelmxError && rejected.status === 403 && rejected.code === 'forbidden')
+          { authKind: 'process', processScope: scope },
+        )
+        assert.equal(okProcUpdate.status, 200)
       }
-
-      const okProcUpdate = await handleApi(
-        new Request('http://hub/api/skills/ops-playbook', {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            skillMd: '---\nname: Ops Playbook v2\ndescription: Updated via local human process token\n---\n# v2\n',
-          }),
-        }),
-        kernel as never,
-        undefined,
-        { authKind: 'process', processScope: { nodeId: 'local', conversationId: 1 } },
-      )
-      assert.equal(okProcUpdate.status, 200)
 
       // 5. Delete via core:skills.delete from top-level human session #1 succeeds
       const delOk = await postCoreAction(kernel, 'skills', 'delete', { id: 'ops-playbook' }, 1)

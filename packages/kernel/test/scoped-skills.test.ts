@@ -630,14 +630,10 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
   assert.equal(manifests.length, 8)
   for (const manifest of manifests) {
     assert.equal(manifest.exposeToPrompt, false)
+    assert.equal(manifest.scope, undefined)
     if (manifest.id === 'save' || manifest.id === 'delete' || manifest.id === 'kits_record') {
-      assert.deepEqual(manifest.scope, { topLevelOnly: true, ownedBy: 'human' })
       assert.notEqual(manifest.idempotent, true)
-    } else if (manifest.id === 'kits_status' || manifest.id === 'kits_export') {
-      assert.deepEqual(manifest.scope, { topLevelOnly: true, ownedBy: 'human' })
-      assert.equal(manifest.idempotent, true)
     } else {
-      assert.deepEqual(manifest.scope, { conversationIds: [] })
       assert.equal(manifest.idempotent, true)
     }
   }
@@ -657,15 +653,22 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
   writeHubSkill(env.dataDir, 'shared-name', SKILL_MD('Hub Variant', 'hub wins'))
   env.conversations.set(1, makeConversation(1, { cwd: wsA }))
 
-  // Session context blocked (403)
-  for (const input of [{ nodeId: 'local' }, { nodeId: 'local', cwd: wsA }]) {
-    const err = await actionErr(env, 'catalog', input, { conversationId: 1 })
-    assert.equal(err.code, 'conversation_scope_violation')
-    assert.equal(err.status, 403)
-  }
-  const readBlocked = await actionErr(env, 'read', { id: 'node-only', nodeId: 'local', cwd: wsA }, { conversationId: 1 })
-  assert.equal(readBlocked.code, 'conversation_scope_violation')
-  assert.equal(readBlocked.status, 403)
+  // Session context allowed (full agent-human parity)
+  const sessionCatalog = (await env.host.invokeAction(
+    'core:skills',
+    'catalog',
+    { nodeId: 'local', cwd: wsA },
+    { conversationId: 1 },
+  )) as { skills: SkillSummary[] }
+  assert.ok(sessionCatalog.skills.some((s) => s.id === 'node-only'))
+  const sessionRead = (await env.host.invokeAction(
+    'core:skills',
+    'read',
+    { id: 'node-only', nodeId: 'local', cwd: wsA },
+    { conversationId: 1 },
+  )) as { text: string }
+  assert.match(sessionRead.text, /node body/)
+  env.envCalls.length = 0
 
   // Validation errors
   for (const input of [{}, { cwd: wsA }, { nodeId: '  ' }]) {
