@@ -29,6 +29,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
 
@@ -95,6 +96,7 @@ async function openEnv(options: { model?: string } = {}): Promise<Env> {
   models.setProvider(captureProvider(fauxA.provider, capturedA))
   models.setProvider(captureProvider(fauxB.provider, capturedB))
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: join(rootDir, `d-${Math.random().toString(36).slice(2)}`),
     cwd: rootDir,
@@ -280,6 +282,7 @@ describe('completeConversationText (generic kernel model port)', () => {
     const fauxB = fauxProvider({ provider: 'faux-b', models: [{ id: 'other' }] })
     models.setProvider(fauxB.provider)
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: join(rootDir, `bare-${Math.random().toString(36).slice(2)}`),
       cwd: rootDir,

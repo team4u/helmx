@@ -15,6 +15,7 @@
  * for mirrors (matching spawn-ask). envFabric uses a structural stub only to supply registry platform
  * facts (per TrustedPlatformHost in target-cwd), never mocking normalization itself.
  */
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
@@ -30,7 +31,6 @@ import { RuntimeAgentSpawn } from '../src/runtime/runtime-agent-spawn.js'
 import { resolveSpawnTargetChain, resolveSpawnTargetNodeId } from '../src/runtime/spawn-target.js'
 import type { TrustedPlatformHost } from '../src/runtime/target-cwd.js'
 import { ArtifactService, SecretStash } from '../src/services/index.js'
-import type { EnvFabric } from '@helmx/envfabric'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -46,18 +46,17 @@ interface SpawnEnv {
   close(): Promise<void>
 }
 
-/** Builds an envFabric stub: remote comes from registry; local can inject Hub platform fact and optional envFor probe. */
+/** Builds a platform-fact stub: remote platform comes from the port's `nodePlatformOf`; local can inject the Hub platform fact and an optional envFor probe. */
 function platformHostOf(
   platforms: Record<string, string>,
   hubPlatform?: string,
   envFor?: (nodeId: string, cwd: string) => unknown,
-): TrustedPlatformHost & { envFor?: (nodeId: string, cwd: string) => unknown } {
+): TrustedPlatformHost & { envFor?: (nodeId: string, cwd: string) => unknown; isOnline(nodeId: string): boolean } {
   return {
-    registry: {
-      get: (nodeId: string): { platform: string } | undefined =>
-        platforms[nodeId] !== undefined ? { platform: platforms[nodeId] } : undefined,
-    },
+    nodePlatformOf: (nodeId: string): string | undefined => platforms[nodeId],
     hubPlatform: () => hubPlatform,
+    // Online facts: local always online; remote only when the test models a reachable node (explicit envFor/remote dirs).
+    isOnline: (nodeId: string) => nodeId === 'local' || (envFor !== undefined && nodeId !== 'unreachable'),
     ...(envFor !== undefined ? { envFor } : {}),
   }
 }
@@ -87,19 +86,23 @@ async function openSpawnEnv(options: {
   const defaultCwd = join(dataDir, 'default-cwd')
   mkdirSync(defaultCwd, { recursive: true })
 
+  // The execution port is always injected (production contract): local verification runs on the real in-process
+  // env; remote directories come from the explicit stub, and a remote target without any substrate is offline
+  // (explicit `node_offline`, never a local `fs.stat` fallback).
   const envFor =
     options.envFor ??
-    (options.remoteDirs !== undefined
-      ? (nodeId: string, cwd: string) =>
-          nodeId === 'local'
-            ? new NodeExecutionEnv({ cwd })
-            : {
-                fileInfo: async (path: string) =>
-                  options.remoteDirs!.has(path)
-                    ? { ok: true as const, value: { kind: 'directory' } }
-                    : { ok: false as const, error: { code: 'not_found', message: `ENOENT: ${path}` } },
-              }
-      : undefined)
+    ((nodeId: string, cwd: string) => {
+      if (nodeId === 'local') return new NodeExecutionEnv({ cwd })
+      if (options.remoteDirs !== undefined) {
+        return {
+          fileInfo: async (path: string) =>
+            options.remoteDirs!.has(path)
+              ? { ok: true as const, value: { kind: 'directory' } }
+              : { ok: false as const, error: { code: 'not_found', message: `ENOENT: ${path}` } },
+        }
+      }
+      throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot verify spawn target directory`, 409, { nodeId })
+    })
 
   const deps: NativeSpawnDeps = {
     dataDir,
@@ -108,7 +111,7 @@ async function openSpawnEnv(options: {
     redact: (t) => stash.redact(t),
     artifacts: new ArtifactService(dataDir, { get: () => undefined, list: () => [], put: () => {}, deleteByConversation: () => {} } as never),
     // Construct platform fact stub (remote registry; local injects Hub platform explicitly).
-    envFabric: platformHostOf(options.platforms ?? {}, options.hubPlatform, envFor) as unknown as EnvFabric,
+    envFabric: platformHostOf(options.platforms ?? {}, options.hubPlatform, envFor) as unknown as ExecutionTargetPort,
     harness,
     getLastAssistantText: (id) => lastTexts.get(id),
     resolveModel: () => ({ provider: 'faux', modelId: 'faux-1' }),
@@ -362,7 +365,7 @@ function spawnTargetResolver(options: {
     tracker: {} as never,
     conversations: conversations as never,
     events: {} as never,
-    envFabric: platformHostOf(options.platforms, options.hubPlatform) as unknown as EnvFabric,
+    envFabric: platformHostOf(options.platforms, options.hubPlatform) as unknown as ExecutionTargetPort,
     models: {} as never,
     hookBridge: {} as never,
     stashService: {} as never,
@@ -815,7 +818,7 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd aga
 })
 
 test('runNativeSpawn: validates target (nodeId, cwd) directory existence before child creation (missing/file/symlink/remote/permission)', { timeout: 60_000 }, async () => {
-  // 1) Local path without envFabric.envFor: uses node:fs/promises stat (missing/file -> 400 cwd_not_found + Hub/Docker hint; symlink-to-dir passes).
+  // 1) Local path through the execution port (real in-process env): missing/file -> 400 cwd_not_found + Hub/Docker hint; symlink-to-dir passes.
   const localEnv = await openSpawnEnv({ hubPlatform: 'linux' })
   try {
     const realDir = join(localEnv.dataDir, 'real-ws')

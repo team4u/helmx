@@ -18,7 +18,7 @@ import { rm } from 'node:fs/promises'
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEditTool, createReadTool, createWriteTool } from '../src/runtime/tools.js'
-import { createLocalExecutionEnv, localWithFileMutationQueue } from '@helmx/envfabric'
+import { createLocalExecutionEnv, localWithFileMutationQueue, createEnvFabric } from '@helmx/envfabric'
 import { onFileMutationEnqueue } from '@helmx/envfabric/testing'
 import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
@@ -59,6 +59,7 @@ async function makeRealDeps(dir: string): Promise<HelmxToolDeps> {
   const stash = new SecretStash()
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
   return {
+    envFabric: createEnvFabric({}).execution,
     dataDir: dir,
     defaultCwd: dir,
     hubUrl: 'http://127.0.0.1:3202',

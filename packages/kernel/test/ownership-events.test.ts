@@ -7,6 +7,7 @@ import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import type { ConversationTracker } from '../src/runtime/conversations.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 // Holds the real tracker emission callback to deterministically simulate an async summary arriving after deletion.
 function summaryCallback(kernel: KernelRuntime): (summary: ConversationSummary) => void {
@@ -16,7 +17,7 @@ function summaryCallback(kernel: KernelRuntime): (summary: ConversationSummary) 
 
 test('late tracker summary after deletion never publishes upsert or resurrects conversation', { timeout: 60_000 }, async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-ownership-events-'))
-  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
+  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
   try {
     const conversation = await kernel.conversations.createConversation({ title: 'background conversation to delete' })
     kernel.ownership.markOwnership(conversation.id, 'helmx')

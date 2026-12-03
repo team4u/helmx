@@ -46,7 +46,7 @@ import { registerWorkflowTools } from '../src/workflow/tools.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
-
+import { createEnvFabric } from '@helmx/envfabric'
 let rootDir: string
 
 before(() => {
@@ -112,7 +112,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
   it('声明含全部新入参；agentType/cwd/model/effort 原样进入 agent_spawn hook；输出独立回报 conversationId', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'sa1')
     const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(),
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -230,7 +230,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
   it('resume 续接：以首调返回的 conversationId 续接原会话，不新建；钩子载荷与 structuredOutput.execution 均可见', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'sa2')
     const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(),
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -289,7 +289,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
   it("不合法 isolation（'docker'）被显式拒绝：钩子绝不触发，不静默丢字段降级执行", { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'sa3')
     const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(),
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -346,7 +346,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
   it('agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/worktree，工具独立回报不混入业务 result', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'sa4')
     const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(),
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -412,6 +412,7 @@ describe('subagent 工具完整入参与执行元数据', { timeout: 60_000 }, (
     const dir = join(rootDir, 'sa-nodeid')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: dir,
@@ -789,6 +790,7 @@ describe('buildManagedEnv 环境构造', { timeout: 60_000 }, () => {
   it('buildManagedEnv：无受管 token provider 时不透传任何 HELMX_TOKEN', { timeout: 60_000 }, () => {
     const stash = new SecretStash()
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/d',
       defaultCwd: '/base',
       hubUrl: 'http://127.0.0.1:3202',
@@ -809,7 +811,7 @@ describe('buildManagedEnv 环境构造', { timeout: 60_000 }, () => {
 describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
   it('真实 Gate 子进程读自定义 env；HELMX 固定值与受管 token 不被注入覆盖；无 provider 时剥除注入的旧 token', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'gate1')
-    const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(),
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
       cwd: dir,
       hubUrl: 'http://127.0.0.1:3999',
@@ -843,6 +845,7 @@ describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
     mkdirSync(dir, { recursive: true })
     const stash = new SecretStash()
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -860,7 +863,7 @@ describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
 
   it('process.env 同名键被 options.env 覆盖（基底 < 注入 < 受管变量三级合并）', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'gate3')
-    const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(),
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
       dataDir: dir,
       cwd: dir,
       model: 'faux/faux-1',
@@ -884,7 +887,7 @@ describe('runGate/runShell options.env 注入', { timeout: 60_000 }, () => {
 test('外部子代理执行元数据的工具正文与持久结果统一脱敏', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-spawn-metadata-')
   const faux = makeFauxProvider()
-  const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, providers: [faux.provider], model: 'faux/faux-1' })
+  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, providers: [faux.provider], model: 'faux/faux-1' })
   try {
     const secret = 'private-metadata-folder'
     kernel.stash.addRedaction(secret)
@@ -1168,6 +1171,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     const dataDir = useTempDir(t, 'helmx-subagent-tier-guard-')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
@@ -1589,6 +1593,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', {
     const dir = join(rootDir, 'sa-runid-e2e')
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: dir,

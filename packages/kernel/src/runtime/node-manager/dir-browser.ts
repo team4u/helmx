@@ -20,7 +20,7 @@ import {
   type NodeDirectoryListing,
   type TargetPlatform,
 } from '@helmx/protocol'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '../execution-ports.js'
 import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 
 const DIR_READER_BATCH_SIZE = 256
@@ -30,7 +30,7 @@ const MAX_SYMLINK_PROBES = 64
 const SYMLINK_PROBE_CONCURRENCY = 8
 
 export interface NodeDirBrowserDeps {
-  readonly envFabric: EnvFabric
+  readonly envFabric: ExecutionTargetPort
   readonly defaultCwd: string
   readonly hasNode: (nodeId: string) => boolean
 }

@@ -24,6 +24,7 @@ import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
@@ -39,6 +40,7 @@ async function openRuntime(dir: string): Promise<{
 }> {
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,

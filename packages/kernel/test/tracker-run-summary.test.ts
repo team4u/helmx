@@ -30,6 +30,7 @@ import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
@@ -54,6 +55,7 @@ after(async () => {
 async function openRuntime(name: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: join(root, name),
     cwd: join(root, name),

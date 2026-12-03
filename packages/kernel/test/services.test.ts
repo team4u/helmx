@@ -60,7 +60,7 @@ import {
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { scanPluginTsxUiHygiene } from '@helmx/plugin-build'
-import { MANAGED_EXEC_ENV_VARS } from '@helmx/envfabric'
+import { MANAGED_EXEC_ENV_VARS, createEnvFabric } from '@helmx/envfabric'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import { createProfileFileHost } from './helpers/profile-file-host.js'
 import { assert } from './helpers.js'
@@ -1345,6 +1345,7 @@ test('runtime: startup bootstraps core:* skills, retires active zero-skill built
   await seedSkill(dataDir, 'user-custom')
 
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,

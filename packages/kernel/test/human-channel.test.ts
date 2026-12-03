@@ -33,6 +33,7 @@ import {
   useTempDir,
   waitFor,
 } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 function isHelmxErr(code: string, status?: number) {
   return (err: unknown): boolean =>
@@ -42,6 +43,7 @@ function isHelmxErr(code: string, status?: number) {
 async function openRuntime(dir: string) {
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,

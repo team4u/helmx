@@ -25,6 +25,7 @@ import { NodeManager } from '../src/runtime/node-manager.js'
 import { ConfigService, SecretStash } from '../src/services/index.js'
 import { startHub } from '@helmx/hub-http'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep as delay } from './helpers.js'
+import { testRegistryOf } from '@helmx/envfabric/testing'
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -197,6 +198,7 @@ async function openHubApp(dir: string): Promise<{
 }> {
   const { models } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,
@@ -620,10 +622,12 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
   })
   nodes = new NodeManager({
     dataDir: dir,
-    envFabric,
+    envFabric: envFabric.execution,
+    nodeControl: envFabric.control,
     configSvc,
     stash,
     toolDeps: {
+      envFabric: envFabric.execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -668,9 +672,9 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
     const issued = await nodes.issueNodeToken('rotate-target')
     const originalDigest = nodes.nodeDigestOf('rotate-target')
     assert.ok(originalDigest !== undefined)
-    const reg = await registerFake(envFabric.registry, 'rotate-target', validHealth())
+    const reg = await registerFake(testRegistryOf(envFabric), 'rotate-target', validHealth())
     assert.equal(reg.accepted, true)
-    assert.equal(envFabric.isOnline('rotate-target'), true)
+    assert.equal(envFabric.execution.isOnline('rotate-target'), true)
     published.length = 0
     connTransitions.length = 0
 
@@ -678,7 +682,7 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
     await assert.rejects(() => nodes.issueNodeToken('rotate-target'), /disk full on rotate/)
     assert.equal(nodes.nodeDigestOf('rotate-target'), originalDigest, 'failed rotation must keep previous token digest')
     assert.equal(stash.redact(`leak ${issued.token}`), 'leak [REDACTED]', 'failed rotation must keep previous redaction')
-    assert.equal(envFabric.isOnline('rotate-target'), true, 'failed rotation must not disconnect active node')
+    assert.equal(envFabric.execution.isOnline('rotate-target'), true, 'failed rotation must not disconnect active node')
     assert.equal(published.length, 0, 'failed rotation must not publish node.changed')
     assert.equal(connTransitions.length, 0, 'failed rotation must not fire connection listeners')
 
@@ -688,14 +692,14 @@ test('NodeManager: configSvc.update failure rolls back nothing because issueNode
     assert.equal(nodes.hasNode('rotate-target'), true, 'failed removeNode must retain node in memory')
     assert.equal(nodes.nodeDigestOf('rotate-target'), originalDigest)
     assert.equal(removedIds.length, 0, 'failed removeNode must not notify nodeRemovedListeners')
-    assert.equal(envFabric.isOnline('rotate-target'), true, 'failed removeNode must not sever active connection')
+    assert.equal(envFabric.execution.isOnline('rotate-target'), true, 'failed removeNode must not sever active connection')
     assert.equal(published.length, 0, 'failed removeNode must not publish removal event')
 
     // Retry removeNode after persistence recovers -> finds node (no 404) and completes cleanly.
     await nodes.removeNode('rotate-target')
     assert.equal(nodes.hasNode('rotate-target'), false)
     assert.deepEqual(removedIds, ['rotate-target'])
-    assert.equal(envFabric.isOnline('rotate-target'), false)
+    assert.equal(envFabric.execution.isOnline('rotate-target'), false)
     assert.equal(published.length, 1)
     assert.equal((published[0]!.payload as { removed?: boolean }).removed, true)
     const persistedAfterRemove = (await configSvc.get())['nodes'] as Record<string, string>
@@ -751,10 +755,12 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
   })
   const nodes = new NodeManager({
     dataDir: dir,
-    envFabric,
+    envFabric: envFabric.execution,
+    nodeControl: envFabric.control,
     configSvc,
     stash,
     toolDeps: {
+      envFabric: envFabric.execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -776,21 +782,21 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
   try {
     await nodes.issueNodeToken('health-ev')
     const initialHealth: NodeHealthSnapshot = { ...validHealth(), uptimeSec: 100 }
-    const reg = await registerFake(envFabric.registry, 'health-ev', initialHealth)
+    const reg = await registerFake(testRegistryOf(envFabric), 'health-ev', initialHealth)
     assert.equal(reg.accepted, true)
     assert.equal(connTransitions.length, 1)
     published.length = 0
     connTransitions.length = 0
 
     // Same health -> silent, no extra events.
-    envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
+    testRegistryOf(envFabric).noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
       health: initialHealth,
     })
     assert.equal(published.length, 0)
     assert.equal(connTransitions.length, 0)
 
     // Updated health -> emits node.changed with new snapshot, zero connection transitions.
-    envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
+    testRegistryOf(envFabric).noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket, {
       health: { ...initialHealth, uptimeSec: 250 },
     })
     assert.equal(connTransitions.length, 0)
@@ -801,18 +807,18 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
     // Wait past heartbeatTimeoutMs with a mid-window payloadless keep-alive so the connection stays online while stale health expires to undefined.
     await delay(180)
     assert.equal(
-      envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket),
+      testRegistryOf(envFabric).noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket),
       true,
       'payloadless heartbeat must keep connection alive before heartbeatTimeoutMs',
     )
     await delay(180)
     assert.equal(
-      envFabric.registry.noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket),
+      testRegistryOf(envFabric).noteHeartbeat('health-ev', reg.socket as unknown as import('ws').WebSocket),
       true,
       'connection must remain alive after health snapshot TTL expires',
     )
     assert.equal(connTransitions.length, 0, 'payloadless heartbeats must prevent connection eviction')
-    const liveConn = envFabric.registry.get('health-ev')
+    const liveConn = envFabric.control.get('health-ev')
     assert.ok(liveConn !== undefined, 'node connection must still exist in registry')
     assert.equal(liveConn.health, undefined, 'expired health snapshot must be omitted even on payloadless heartbeat')
   } finally {

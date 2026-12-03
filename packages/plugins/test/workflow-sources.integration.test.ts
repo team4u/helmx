@@ -31,6 +31,11 @@ import {
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
 import { makeFauxProvider } from './helpers/plugin-test-env.js'
+import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
+import { testRegistryOf } from '@helmx/envfabric/testing'
+
+/** The one fabric the kernel under test created through its factory (fake nodes register on its registry; test-only hook). */
+let createdFabric: EnvFabric | undefined
 
 const timeout = { timeout: 60_000 } as const
 
@@ -157,7 +162,8 @@ async function registerVirtualRemoteNode(
   const readers = new Map<string, { path: string; bytes: Buffer }>()
 
   const issued = await kernel.nodes.issueNodeToken(nodeId)
-  const reg = await kernel.envFabric.registry.register(
+  if (createdFabric === undefined) throw new Error('kernel did not create its EnvFabric')
+  const reg = await testRegistryOf(createdFabric).register(
     fakeSocket as never,
     {
       nodeId,
@@ -320,6 +326,11 @@ async function openTestKernel(t: TestContext, prefix: string, options: { cwdDirN
   }, timeout)
   const open = (provider: ReturnType<typeof makeFauxProvider>['provider']) =>
     KernelRuntime.open({
+      execution: (ports) => {
+        const fabric = createEnvFabric(ports)
+        createdFabric = fabric
+        return fabric
+      },
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,

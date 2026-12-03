@@ -395,7 +395,7 @@ test('cwd 收口（create）：相对路径拒绝不入库；本机归一；远�
   assert.equal(localConv.cwd, '/tmp/helmx/a/c')
   assert.equal(env.kernel.conversations.getConversation(localConv.id).cwd, '/tmp/helmx/a/c')
 
-  const conn: NodeConnection | undefined = env.kernel.envFabric.registry.get('win-build')
+  const conn: NodeConnection | undefined = env.kernel.nodeControl.get('win-build')
   assert.equal(conn?.platform, 'win32')
   const wsl = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/mnt/c/work/helmx' })
   assert.equal(wsl.cwd, 'C:\\work\\helmx')

@@ -11,6 +11,7 @@ import { PluginHost } from '../src/plugins/index.js'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 function makeHost(dataDir: string): PluginHost {
   return new PluginHost({
@@ -229,6 +230,7 @@ test('KernelRuntime ModelRegistry consumes helmx.model-tiers via capability regi
     ],
   })
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,

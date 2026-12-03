@@ -12,6 +12,7 @@ import { HelmxError, deriveConversationTitle } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let savedModel: string | undefined
 before(() => {
@@ -92,6 +93,7 @@ async function openFixture(t: TestContext) {
   const dataDir = await makeTempDir('helmx-inline-skill-')
   const { models, core } = buildFauxCatalog()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,

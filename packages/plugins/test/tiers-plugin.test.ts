@@ -43,6 +43,7 @@ import {
 } from './helpers/plugin-test-env.js'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
+import { createEnvFabric } from '@helmx/envfabric'
 
 function makeMultiModelFaux(): FauxProviderHandle {
   return makeFauxProvider({
@@ -91,6 +92,7 @@ async function openColdRestartTiersKernel(
   options: { autoStart?: boolean } = {},
 ): Promise<KernelRuntime> {
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
@@ -661,6 +663,7 @@ test('integration: KernelRuntime.start() aligns initial & recovered tier convers
   let kernel: KernelRuntime | undefined
   try {
     kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir,
       cwd: dataDir,

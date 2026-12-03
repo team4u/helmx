@@ -34,6 +34,7 @@ import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { attachNodeWsGateway, createEnvFabric, type HubConnectionLocal } from '../src/index.js'
 import { createNodeDaemon, type NodeDaemon, type NodeIdentity } from '@helmx/node'
+import { testRegistryOf } from '../src/testing.js'
 
 let rootDir: string
 
@@ -67,7 +68,7 @@ async function startHub() {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')
-  const gateway = attachNodeWsGateway(server, { registry: fabric.registry })
+  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     fabric,
@@ -118,14 +119,14 @@ test('real daemon: envPathUsage scans on the node side via WS RPC', { timeout: 6
       if (process.platform !== 'linux') {
         // Non-Linux: node-side scan reports unsupported explicitly rather than failing the whole suite.
         await assert.rejects(
-          () => hub.fabric.inspectPathUsage('node-b', target),
+          () => hub.fabric.execution.inspectPathUsage('node-b', target),
           (err: unknown) => assertNotSupportedOnNonLinux(err),
         )
         return
       }
       const holder = holdProcess(target)
       try {
-        const usage = await hub.fabric.inspectPathUsage('node-b', target)
+        const usage = await hub.fabric.execution.inspectPathUsage('node-b', target)
         assert.equal(usage.path, target, 'snapshot should echo the target path')
         const hit = usage.processes.find((p) => p.pid === holder.pid)
         assert.ok(hit, `should detect busy process ${holder.pid} via real RPC: ${JSON.stringify(usage.processes)}`)
@@ -138,12 +139,12 @@ test('real daemon: envPathUsage scans on the node side via WS RPC', { timeout: 6
           assert.ok(usage.diagnostics.length > 0, 'complete=false must carry incompleteness diagnostics')
         }
         // Trailing slash: after normalizing argument, snapshot still echoes matching path (same dir).
-        const normalizedEcho = await hub.fabric.inspectPathUsage('node-b', `${target}/`)
+        const normalizedEcho = await hub.fabric.execution.inspectPathUsage('node-b', `${target}/`)
         assert.equal(normalizedEcho.path, target.replace(/\/+$/, '') || target)
       } finally {
         await holder.stop()
       }
-      const after = await hub.fabric.inspectPathUsage('node-b', target)
+      const after = await hub.fabric.execution.inspectPathUsage('node-b', target)
       assert.equal(after.processes.some((p) => p.pid === holder.pid), false, 'exited process leaves no stale entry')
     } finally {
       await daemon.close()
@@ -227,7 +228,7 @@ async function startHubWithFakeNode(
     res.end()
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const gateway = attachNodeWsGateway(server, { registry: fabric.registry })
+  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
   const node = await startFakeNode(fabric, server, envPathUsage, options)
   const outcome = await node.register()
   assert.equal(outcome.ok, true, `fake node registration should succeed: ${JSON.stringify(outcome)}`)
@@ -249,7 +250,7 @@ async function expectSnapshotRejected(
 ): Promise<HelmxError> {
   let caught: unknown
   await assert.rejects(
-    () => fabric.inspectPathUsage('node-old', path),
+    () => fabric.execution.inspectPathUsage('node-old', path),
     (err: unknown) => {
       caught = err
       assert.ok(err instanceof HelmxError, `expected explicit HelmxError (got ${String(err)})`)
@@ -265,7 +266,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
     const hub = await startHubWithFakeNode(undefined)
     try {
       await assert.rejects(
-        () => hub.fabric.inspectPathUsage('node-old', '/wt'),
+        () => hub.fabric.execution.inspectPathUsage('node-old', '/wt'),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'path_usage_not_supported', 'legacy daemon without envPathUsage must fail explicitly and never fall back locally')
@@ -282,7 +283,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
     const fabric = createEnvFabric({})
     try {
       await assert.rejects(
-        () => fabric.inspectPathUsage('node-gone', '/wt'),
+        () => fabric.execution.inspectPathUsage('node-gone', '/wt'),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'node_offline')
@@ -307,7 +308,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
       try {
         for (const bad of ['relative/x', '/a\u0000b', '/a/../b']) {
           await assert.rejects(
-            () => hub.fabric.inspectPathUsage('node-old', bad),
+            () => hub.fabric.execution.inspectPathUsage('node-old', bad),
             (err: unknown) => {
               assert.ok(err instanceof HelmxError)
               // Input validation precedes the capability check on every platform (no 501 masking of malformed input).
@@ -328,7 +329,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
     const fabric = createEnvFabric({ hubPlatform: () => 'win32' })
     try {
       await assert.rejects(
-        () => fabric.inspectPathUsage('local', 'relative/x'),
+        () => fabric.execution.inspectPathUsage('local', 'relative/x'),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'validation_error')
@@ -338,7 +339,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
       )
       for (const supported of ['/wt', 'C:\\workspace\\wt']) {
         await assert.rejects(
-          () => fabric.inspectPathUsage('local', supported),
+          () => fabric.execution.inspectPathUsage('local', supported),
           (err: unknown) => {
             assert.ok(err instanceof HelmxError)
             assert.equal(err.code, 'path_usage_not_supported', `${supported} on a win32 Hub must be explicitly unsupported`)
@@ -404,7 +405,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
       value: { path: input.path, processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] },
     }))
     try {
-      const usage = await hub.fabric.inspectPathUsage('node-old', '/wt')
+      const usage = await hub.fabric.execution.inspectPathUsage('node-old', '/wt')
       assert.equal(usage.unobservable, 0, 'missing field defaults to 0')
       assert.equal(usage.complete, true)
     } finally {
@@ -424,7 +425,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
       },
     }))
     try {
-      const usage = await hub2.fabric.inspectPathUsage('node-old', '/wt')
+      const usage = await hub2.fabric.execution.inspectPathUsage('node-old', '/wt')
       assert.equal(usage.unobservable, 7, 'valid blind-spot counter passes through')
       assert.equal(usage.complete, true)
       assert.ok(usage.diagnostics.some((d) => d.includes('unobservable')))
@@ -491,7 +492,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }))
     try {
       await assert.rejects(
-        () => hub.fabric.inspectPathUsage('node-old', '/wt'),
+        () => hub.fabric.execution.inspectPathUsage('node-old', '/wt'),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'node_path_usage_failed')
@@ -515,7 +516,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     )
     try {
       await assert.rejects(
-        () => hub.fabric.inspectPathUsage('node-old', '/wt'),
+        () => hub.fabric.execution.inspectPathUsage('node-old', '/wt'),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'path_usage_not_supported')
@@ -539,7 +540,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     )
     try {
       await assert.rejects(
-        () => hub.fabric.inspectPathUsage('node-old', 'D:\\Users\\demo\\wt'),
+        () => hub.fabric.execution.inspectPathUsage('node-old', 'D:\\Users\\demo\\wt'),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'path_usage_not_supported')
@@ -548,7 +549,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
         },
       )
       await assert.rejects(
-        () => hub.fabric.inspectPathUsage('node-old', 'relative/x'),
+        () => hub.fabric.execution.inspectPathUsage('node-old', 'relative/x'),
         (err: unknown) => {
           assert.ok(err instanceof HelmxError)
           assert.equal(err.code, 'validation_error')

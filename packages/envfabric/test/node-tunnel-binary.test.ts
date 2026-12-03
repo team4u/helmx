@@ -20,6 +20,7 @@ import {
   createEnvFabric,
 } from '../src/index.js'
 import { createNodeDaemon } from '@helmx/node'
+import { testRegistryOf } from '../src/testing.js'
 
 let rootDir: string
 
@@ -45,8 +46,8 @@ async function startHub(
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')
-  const gateway = attachNodeWsGateway(server, { registry: fabric.registry })
-  const tunnelGateway = attachNodeTunnelGateway(server, { registry: fabric.registry })
+  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
+  const tunnelGateway = attachNodeTunnelGateway(server, { registry: testRegistryOf(fabric) })
   const nodeData = mkdtempSync(join(rootDir, `node-${nodeId}-`))
   const daemon = await createNodeDaemon({
     hubUrl: `http://127.0.0.1:${address.port}`,
@@ -91,7 +92,7 @@ test('arbitrary TCP: host pass-through + large binary payload round-trips byte-f
   try {
     assert.equal(hub.ready, true)
     // Explicit host=localhost: target host is resolved and connected on the node side.
-    const duplex = await hub.fabric.openTunnel('bin-node', { host: 'localhost', port: echo.port })
+    const duplex = await hub.fabric.execution.openTunnel('bin-node', { host: 'localhost', port: echo.port })
     const payload = Buffer.alloc(4 * 1024 * 1024)
     for (let i = 0; i < payload.length; i++) payload[i] = i % 251 // non-UTF-8-friendly bytes
     const chunks: Buffer[] = []
@@ -137,7 +138,7 @@ test('arbitrary TCP: request-response-shutdown flushes completely without trunca
   const hub = await startHub((id, token) => id === 'halfclose-node' && token === 'halfclose-node:secret', 'halfclose-node')
   try {
     assert.equal(hub.ready, true)
-    const duplex = await hub.fabric.openTunnel('halfclose-node', { port })
+    const duplex = await hub.fabric.execution.openTunnel('halfclose-node', { port })
     duplex.on('error', () => undefined) // shutdown errors converge on close
     const chunks: Buffer[] = []
     const got = new Promise<Buffer>((resolve) => {
@@ -165,19 +166,19 @@ test('arbitrary TCP: abort during connection setup fails explicitly and cleans u
     const controller = new AbortController()
     controller.abort()
     await assert.rejects(
-      hub.fabric.openTunnel('abort-node', { port: echo.port }, controller.signal),
+      hub.fabric.execution.openTunnel('abort-node', { port: echo.port }, controller.signal),
       (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'aborted',
     )
     // Target validation: invalid port or host fails explicitly with validation_error.
     await assert.rejects(
-      hub.fabric.openTunnel('abort-node', { port: 0 }),
+      hub.fabric.execution.openTunnel('abort-node', { port: 0 }),
       (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'validation_error',
     )
     await assert.rejects(
-      hub.fabric.openTunnel('abort-node', { host: 'bad host', port: 80 }),
+      hub.fabric.execution.openTunnel('abort-node', { host: 'bad host', port: 80 }),
       (error: unknown) => error instanceof Error && (error as { code?: string }).code === 'validation_error',
     )
-    assert.deepEqual(hub.fabric.registry.debugTunnelCounts(), { pending: 0, active: 0 }, 'no leaked registry entries')
+    assert.deepEqual(testRegistryOf(hub.fabric).debugTunnelCounts(), { pending: 0, active: 0 }, 'no leaked registry entries')
   } finally {
     await hub.close()
     await echo.close()
@@ -189,7 +190,7 @@ test('arbitrary TCP: duplex destroys when daemon disconnects so consumers observ
   const hub = await startHub((id, token) => id === 'disc-node' && token === 'disc-node:secret', 'disc-node')
   try {
     assert.equal(hub.ready, true)
-    const duplex = await hub.fabric.openTunnel('disc-node', { port: echo.port })
+    const duplex = await hub.fabric.execution.openTunnel('disc-node', { port: echo.port })
     // Teardown emits a node_offline error on destroy: attach error listener to avoid unhandled errors.
     duplex.on('error', () => undefined)
     const closed = new Promise<void>((resolve) => duplex.once('close', resolve))

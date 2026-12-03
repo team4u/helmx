@@ -10,6 +10,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { assertRejectsCode, cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 type Runtime = KernelRuntime & { faux: ReturnType<typeof makeFauxModels>['faux'] }
 type ThinkingSummary = ConversationSummary & { thinkingLevelOverride?: string }
@@ -26,6 +27,7 @@ after(() => {
 async function open(dir: string): Promise<Runtime> {
   const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
   return Object.assign(await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir, cwd: dir, models,
   }), { faux })

@@ -41,6 +41,7 @@ import {
 } from '../src/services/index.js'
 import { ProfileService, TemplateService } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 async function writeText(filePath: string, content: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true })
@@ -1110,6 +1111,7 @@ describe('KernelRuntime HTTP + core:skills.kits_* integration & processAuth pari
 
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,

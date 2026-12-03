@@ -18,6 +18,7 @@ import { KernelRuntime } from '../src/runtime/index.js'
 import { startHub } from '@helmx/hub-http'
 import { createPlatform } from '@helmx/platform'
 import { makeFauxModels, useTempDir, waitFor } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 /** Matches HelmxModelSourceMeta / PiMagpieModel: unknown-window marker passes through via model objects. */
 type WindowedModel = Model<string> & { helmxContextWindowKnown?: boolean }
@@ -56,7 +57,7 @@ test('catalog contextWindow projection and models.changed backfill: unknown -> k
   let hub: Awaited<ReturnType<typeof startHub>> | undefined
   let kernel: KernelRuntime | undefined
   try {
-    kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
+    kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
     const upserts: ConversationSummary[] = []
     kernel.events.subscribe((frame) => {
       const event = frame.event as { type?: string; conversation?: ConversationSummary }

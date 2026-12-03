@@ -37,7 +37,8 @@ import {
   targetPathShape,
 } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { composeExecutionEnv, createLocalExecutionEnv, type EnvFabric } from '@helmx/envfabric'
+import { composeExecutionEnv, createEnvFabric, createLocalExecutionEnv } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import type { DirScanIo, ShellProbeIo } from '@helmx/env-io'
 
 /** Recording ExecutionEnv: captures exact paths and Context passed in, never faking results. */
@@ -140,10 +141,9 @@ function makeRecordingEnv(options: {
   }
 }
 
-/** Minimal EnvFabric stub: envFor returns the recording env; isOnline is always true. */
-function makeStubFabric(env: ReturnType<typeof makeRecordingEnv>['env']): EnvFabric {
+/** Minimal execution-port stub: envFor returns the recording env; isOnline is always true; no registry surface. */
+function makeStubFabric(env: ReturnType<typeof makeRecordingEnv>['env']): ExecutionTargetPort {
   return {
-    registry: {} as never,
     envFor: () => env as never,
     envForTarget: () => {
       throw new Error('test does not use envForTarget')
@@ -151,17 +151,22 @@ function makeStubFabric(env: ReturnType<typeof makeRecordingEnv>['env']): EnvFab
     isOnline: () => true,
     waitForOnline: () => Promise.resolve(true),
     getNodeHubUrl: () => 'http://10.0.0.5:3202',
-    evictConversation: () => undefined,
-    debugBaseCount: () => 0,
-    debugBases: () => [],
-    getNodeHostEnv: () => {
-      throw new Error('test does not use getNodeHostEnv')
+    hubPlatform: () => process.platform,
+    nodePlatformOf: () => undefined,
+    openTunnel: () => {
+      throw new Error('test does not use openTunnel')
     },
-    dispose: () => Promise.resolve(),
+    inspectPathUsage: () => {
+      throw new Error('test does not use inspectPathUsage')
+    },
+    evictConversation: () => undefined,
   } as never
 }
 
-async function makeDeps(dir: string, options: { envFabric?: EnvFabric; nodeIdOf?: (id: number) => string } = {}): Promise<HelmxToolDeps> {
+/** Shared local-only fabric: remote nodes are simply offline (never a local fallback). */
+const localExecution = createEnvFabric({}).execution
+
+async function makeDeps(dir: string, options: { envFabric?: ExecutionTargetPort; nodeIdOf?: (id: number) => string } = {}): Promise<HelmxToolDeps> {
   await ensureDataDir(dir)
   const stash = new SecretStash()
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
@@ -171,7 +176,7 @@ async function makeDeps(dir: string, options: { envFabric?: EnvFabric; nodeIdOf?
     hubUrl: 'http://127.0.0.1:3202',
     redact: (t) => stash.redact(t),
     artifacts,
-    ...(options.envFabric !== undefined ? { envFabric: options.envFabric } : {}),
+    envFabric: options.envFabric ?? localExecution,
     ...(options.nodeIdOf !== undefined ? { nodeIdOf: options.nodeIdOf } : {}),
   }
 }
@@ -392,9 +397,10 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     assert.equal(seen!.context.abortSignal, controller.signal, 'tool Context abortSignal must propagate to remote env calls')
   })
 
-  it('missing envFabric: remote node fails explicitly with env_fabric_missing without falling back to local disk', { timeout: 60_000 }, async () => {
+  it('offline remote node (no connection registered): write/read fail explicitly with node_offline without falling back to local disk', { timeout: 60_000 }, async () => {
+    // The execution port is always injected; a remote node with no registered connection is offline and every
+    // remote operation must fail explicitly (node_offline) instead of touching local Hub disk.
     const deps = await makeDeps(join(rootDir, 'm1'), { nodeIdOf: () => 'remote-x' })
-    // With deps.envFabric unset, remote operations fail explicitly instead of touching local Hub disk.
     const localSentinel = join(rootDir, 'm1', 'sentinel.txt')
     const write = await createWriteTool(deps).execute(
       { path: 'sentinel.txt', content: 'must-not-exist' },
@@ -403,8 +409,8 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
     )
     assert.equal(write.isError, true)
     assert.ok(
-      ((write.output as Array<{ text: string }>)[0]!.text).includes('env_fabric_missing'),
-      'missing envFabric must fail explicitly',
+      ((write.output as Array<{ text: string }>)[0]!.text).includes('node_offline'),
+      'offline remote node must fail explicitly',
     )
     const read = await createReadTool(deps).execute(
       { path: 'sentinel.txt' },
@@ -412,19 +418,14 @@ describe('remote file tools cross-platform path semantics (recording ExecutionEn
       BACKGROUND_CONTEXT,
     )
     assert.equal(read.isError, true)
-    assert.ok(((read.output as Array<{ text: string }>)[0]!.text).includes('env_fabric_missing'))
+    assert.ok(((read.output as Array<{ text: string }>)[0]!.text).includes('node_offline'))
     assert.equal(
       existsSync(localSentinel),
       false,
-      'missing envFabric must never fall back to writing files locally',
+      'offline remote node must never fall back to writing files locally',
     )
   })
-})
 
-// ---------------------------------------------------------------------------
-// 3. POSIX root base: real local file I/O and parent traversals
-// ---------------------------------------------------------------------------
-describe('POSIX target real file behavior (root dir and regular dirs)', { timeout: 60_000 }, () => {
   it('local read/write/edit succeed in temp directory (including nested directory creation)', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'local1')
     mkdirSync(join(dir, 'sub'), { recursive: true })

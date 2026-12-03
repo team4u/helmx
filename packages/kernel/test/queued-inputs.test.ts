@@ -23,6 +23,7 @@ import { HelmxStore, type ConvMeta } from '../src/runtime/store.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 /** Returns the live state view for the target conversation from snapshot (`queuedInputs` truth source). */
 function findLive(kernel: KernelRuntime, conversationId: number): ConversationLive | undefined {
@@ -319,6 +320,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     const held = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => { answer = resolve })
     faux.setResponses([async () => { entered(); return held }])
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -377,6 +379,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     const held = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => { answer = resolve })
     faux.setResponses([async () => { entered(); return held }])
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -441,6 +444,7 @@ describe('KernelRuntime snapshot conversationLives', { timeout: 60_000 }, () => 
     const { models, faux } = makeFauxModels()
     faux.setResponses([fauxAssistantMessage('single turn')])
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -494,6 +498,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       },
     ])
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -660,6 +665,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       },
     ])
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -722,6 +728,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
       },
     ])
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -776,6 +783,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     const step1Gate = new Promise<void>((resolve) => { releaseStep1 = resolve })
 
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -880,6 +888,7 @@ describe('onAbort: keep preservation across abortConversation', { timeout: 60_00
     })
 
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,

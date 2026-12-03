@@ -42,10 +42,13 @@ import {
 } from '@helmx/env-io'
 import net from 'node:net'
 import type { Duplex } from 'node:stream'
-import { NodeRegistry, normalizeTunnelTarget } from './registry.js'
+import type { Server as HttpServer } from 'node:http'
+import { NodeRegistry, normalizeTunnelTarget, type NodeConnection, type UpgradeWaiterHandle } from './registry.js'
 import { RemoteExecutionEnv } from './remote-env.js'
 import { createScopedExecutionEnv, type EnvTarget, type ScopedExecutionEnv } from './scoped-env.js'
 import type { EnvOptionsComposer } from './env-types.js'
+import { attachNodeTunnelGateway } from './ws-tunnel-gateway.js'
+import { attachNodeWsGateway } from './ws-gateway.js'
 
 interface EnvFabricOptions {
   /**
@@ -79,10 +82,12 @@ interface EnvTargetSnapshot {
   conversationId?: number
 }
 
-/** Minimal surface exposed to the runtime. */
-export interface EnvFabric {
-  /** Internal connection registry (used to wire WS gateway: `attachNodeWsGateway(server, { registry })`). */
-  readonly registry: NodeRegistry
+/**
+ * Runtime execution port: the narrow surface the session runtime consumes (targets, online facts, tunnels,
+ * path-usage scans, conversation eviction). Satisfied structurally by `EnvFabric.execution`; the kernel types
+ * its consumer side as `ExecutionTargetPort` and never sees the connection registry.
+ */
+export interface ExecutionPort {
   /**
    * Unscoped execution environment (gates / unscoped HTTP exec):
    * **short-lived instance**—created fresh on every call and discarded after use, never cached.
@@ -107,10 +112,10 @@ export interface EnvFabric {
   /** Hub URL reported by a node at registration (kept current for remote spawned processes connecting back). */
   getNodeHubUrl(nodeId: string): string | undefined
   /**
-   * Minimal read-only port for Hub host platform: defaults to `process.platform` and is injectable in tests.
-   * Target-platform normalization uses this only for local (or test-configured Hub) facts; never fabricated in production.
+   * Hub host platform fact (`process.platform` format): injectable by tests / controlled hosts; production never
+   * fabricates the local platform, and remote platforms always use values reported at node registration.
    */
-  readonly hubPlatform?: () => string | undefined
+  hubPlatform(): string
   /**
    * Minimal read-only port for a node's platform (`process.platform` format): `local` always returns Hub host;
    * remote returns the value reported at registration (undefined if unreported or offline). Callers use this for
@@ -120,7 +125,7 @@ export interface EnvFabric {
   /**
    * First-class TCP passthrough tunnel primitive: opens a raw Duplex to TCP `host:port` on the target node.
    * - `local`: direct in-process `net.connect`;
-   * - remote: reuses `registry.openTunnel` (served by the dedicated WS tunnel gateway without a second transport);
+   * - remote: reuses the registry tunnel table (served by the dedicated WS tunnel gateway without a second transport);
    * - unknown/offline node: throws `HelmxError('node_offline', ..., 409)` explicitly, never falling back to local;
    * - abort/timeout/error: throws explicitly and guarantees resource cleanup (no leaked Duplex).
    */
@@ -145,12 +150,83 @@ export interface EnvFabric {
    * Called on conversation deletion or `nodeId`/`cwd` updates.
    */
   evictConversation(conversationId: number): void
+}
+
+/** Handle for the node gateways attached to an HTTP listener by `NodeControlPort.attach`. */
+export interface NodeGatewayHandle {
+  /** Stop accepting node connections and close the tunnel gateway before the `/ws/node` gateway. */
+  close(): Promise<void>
+}
+
+/**
+ * Node control port: the controlled subset of the connection registry consumed by the node control plane
+ * (`NodeManager`: tokens, health projection, upgrade state machine, busy facts) and by the Hub HTTP listener
+ * (`attach`). The `NodeRegistry` itself is an implementation detail of the fabric and is never exposed.
+ */
+export interface NodeControlPort {
+  /** Live connection metadata for an online node (health projected against the heartbeat timeout), or `undefined` if offline. */
+  get(nodeId: string): NodeConnection | undefined
+  /** All currently online node connections (health projected against the heartbeat timeout). */
+  list(): NodeConnection[]
+  /** Sever a node connection (revocation / removal); offline listeners fire unless the node is no longer registered. */
+  disconnect(nodeId: string): void
+  /** Node online/offline change subscription; returns an unsubscribe function. */
+  onNodeChanged(listener: (nodeId: string, online: boolean) => void): () => void
+  /** Node health snapshot update subscription (publishes `node.changed` without firing connection-changed listeners). */
+  onNodeHealthUpdated(listener: (nodeId: string) => void): () => void
+  /** Heartbeat offline timeout (ms) used for health projection (`NodeInfo.health.ttlMs`). */
+  readonly heartbeatTimeoutMs: number
+  /** Whether a node currently has an in-flight upgrade confirmation waiter. */
+  hasUpgradeWaiter(nodeId: string): boolean
+  /**
+   * Arm the upgrade commit waiter for a node (raced against the `nodeUpgrade` RPC by the upgrade state machine).
+   * Concurrent waiters on the same node reject explicitly.
+   */
+  beginUpgrade(
+    nodeId: string,
+    params: { attemptId: string; targetVersion: string; previousVersion: string; timeoutMs: number },
+  ): UpgradeWaiterHandle
+  /** Whether the node currently has pending or active passthrough tunnels. */
+  hasActiveTunnels(nodeId: string): boolean
+  /** Whether the node currently has active streaming exec output sinks (Hub-initiated remote execs in flight). */
+  hasActiveOutputSinks(nodeId: string): boolean
+  /**
+   * Attach the node gateways to the Hub HTTP listener: `/ws/node` registration + heartbeat (WS+birpc) and the
+   * `/ws/node-tunnel` passthrough gateway, both bound to this fabric's connection registry (so `authenticate`,
+   * tunnels and upgrade waiters share exactly one registry with the kernel). Callable once per fabric.
+   */
+  attach(server: HttpServer): NodeGatewayHandle
+}
+
+/**
+ * EnvFabric: exactly two structural ports split by consumer — `execution` for the session runtime and
+ * `control` for the node control plane / HTTP listener — plus diagnostics and lifecycle. No registry access.
+ */
+export interface EnvFabric {
+  /** Runtime execution port (kernel `ExecutionTargetPort`). */
+  readonly execution: ExecutionPort
+  /** Node control port (NodeManager + Hub HTTP node gateways). */
+  readonly control: NodeControlPort
   /** Current number of cached target entries (diagnostics/tests only; never affects business logic). */
   debugBaseCount(): number
   /** Read-only snapshot of cached target entries (tests/observability only; never affects business logic). */
   debugBases(): EnvTargetSnapshot[]
   /** Shut down: clean up remote envs and close registry; idempotent; logs individual failures rather than swallowing them. */
   dispose(): Promise<void>
+}
+
+/**
+ * Internal registry lookup for the test-only subpath (`@helmx/envfabric/testing`): tests that need to register
+ * fake nodes or attach gateways with custom options reach the registry through here instead of the public
+ * `EnvFabric` surface. Production sources must never import this.
+ */
+const internalRegistries = new WeakMap<EnvFabric, NodeRegistry>()
+
+/** @internal test-only hook (re-exported from `./testing.ts`); never import from production code. */
+export function internalRegistryOf(fabric: EnvFabric): NodeRegistry {
+  const registry = internalRegistries.get(fabric)
+  if (registry === undefined) throw new Error('envfabric: internal registry lookup failed (fabric not created by createEnvFabric)')
+  return registry
 }
 
 /**
@@ -356,9 +432,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot establish IPC channel`, 409, { nodeId })
   }
 
-  return {
-    registry,
-    hubPlatform,
+  const execution: ExecutionPort = {
     envFor(nodeId: string, cwd: string): ExecutionEnv {
       // Unscoped short-lived object: never cached (repeated calls for the same cwd never accumulate instances).
       return freshBase(nodeId, cwd)
@@ -590,6 +664,51 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       }
     },
 
+    hubPlatform,
+  }
+
+  let attached: NodeGatewayHandle | undefined
+  const control: NodeControlPort = {
+    get: (nodeId) => registry.get(nodeId),
+    list: () => registry.list(),
+    disconnect: (nodeId) => registry.disconnect(nodeId),
+    onNodeChanged: (listener) => registry.onNodeChanged(listener),
+    onNodeHealthUpdated: (listener) => registry.onNodeHealthUpdated(listener),
+    get heartbeatTimeoutMs(): number {
+      return registry.heartbeatTimeoutMs
+    },
+    hasUpgradeWaiter: (nodeId) => registry.hasUpgradeWaiter(nodeId),
+    beginUpgrade: (nodeId, params) => registry.beginUpgrade(nodeId, params),
+    hasActiveTunnels: (nodeId) => registry.hasActiveTunnels(nodeId),
+    hasActiveOutputSinks: (nodeId) => registry.hasActiveOutputSinks(nodeId),
+    attach(server: HttpServer): NodeGatewayHandle {
+      if (attached !== undefined) {
+        throw new HelmxError('internal_error', 'env fabric node gateways are already attached to a listener', 500)
+      }
+      if (closing.signal.aborted) {
+        throw new HelmxError('node_offline', 'node gateways cannot attach: env fabric is disposed', 409)
+      }
+      // Tunnel gateway first so `/ws/node-tunnel` upgrades are routed before the generic `/ws/node` upgrade listener.
+      const tunnelGateway = attachNodeTunnelGateway(server, { registry })
+      const nodeGateway = attachNodeWsGateway(server, { registry })
+      attached = {
+        async close(): Promise<void> {
+          // Stop accepting node connections (tunnel gateway, then `/ws/node`) before the listener tears down.
+          try {
+            await tunnelGateway.close()
+          } finally {
+            await nodeGateway.close()
+          }
+        },
+      }
+      return attached
+    },
+  }
+
+  const fabric: EnvFabric = {
+    execution,
+    control,
+
     debugBaseCount(): number {
       return bases.size
     },
@@ -627,5 +746,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       // `registry.close()` already ran upfront and converges idempotently; no need to call it a second time.
     },
   }
+  internalRegistries.set(fabric, registry)
+  return fabric
 }
 

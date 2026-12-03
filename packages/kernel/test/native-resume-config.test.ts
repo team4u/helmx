@@ -31,6 +31,7 @@ import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 /** Captures per-request model parameters observed in faux factory args 2 and 4. */
 interface RequestRecord {
@@ -60,6 +61,7 @@ async function openEnv(dataDir: string): Promise<TestEnv> {
   })
   const requests: RequestRecord[] = []
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,

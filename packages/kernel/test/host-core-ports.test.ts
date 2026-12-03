@@ -42,6 +42,7 @@ import { MemoryDocStore, makeConversationSummary, makeFauxModels, useTempDir } f
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
+import { createEnvFabric } from '@helmx/envfabric'
 
 // ---------------------------------------------------------------------------
 // Fixture setup
@@ -551,6 +552,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     const { models, faux } = makeFauxModels()
     faux.setResponses([fauxAssistantMessage('recorded passcode ALPHA-99')])
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: rtDir,
@@ -653,6 +655,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
       () => fauxAssistantMessage('SUBMISSION_PROBE_DONE'),
     ])
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: rtDir,
@@ -1023,6 +1026,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     const rtDir = useTempDir(sub, 'helmx-host-env-rt-')
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: rtDir,
@@ -1071,6 +1075,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     const rtDir = useTempDir(sub, 'helmx-host-nodes-rt-')
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: rtDir,

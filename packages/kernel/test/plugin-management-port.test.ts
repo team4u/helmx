@@ -28,6 +28,7 @@ import { createPlatform } from '@helmx/platform'
 import { ConfigService } from '../src/services/config.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { MemoryDocStore, assertRejectsCode, cleanupDir, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let workDir: string
 
@@ -126,6 +127,7 @@ test('KernelRuntime: unwired pluginManagementProvider rejects HTTP doctor/reload
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,
@@ -177,6 +179,7 @@ test('KernelRuntime: wired pluginManagementProvider warms records on boot (rejec
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
 
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: workDir,
@@ -204,6 +207,7 @@ test('KernelRuntime: wired pluginManagementProvider warms records on boot (rejec
   writeFileSync(join(corruptDir, 'config.json'), JSON.stringify({ pluginPackages: 'corrupt' }))
   await assert.rejects(
     KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: corruptDir,
       cwd: corruptDir,

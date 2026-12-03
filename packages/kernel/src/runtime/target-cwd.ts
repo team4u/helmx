@@ -17,7 +17,7 @@
 
 import { join } from 'node:path'
 import { HelmxError, assertProfileId, isAbsoluteTargetPath, normalizeTargetPath, targetPlatformOf, type TargetPlatform } from '@helmx/protocol'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 
 /**
  * Authoritative node platform provider: returns the raw `platform` string reported by the node (e.g.
@@ -26,34 +26,30 @@ import type { EnvFabric } from '@helmx/envfabric'
 export type TrustedNodePlatformSource = (nodeId: string) => string | undefined
 
 /**
- * Minimal structural shape for `EnvFabric` platform facts (structural dependency so tests can pass lightweight
- * stubs without constructing a full `NodeRegistry`). Uses `EnvFabric.nodePlatformOf` read-only port when provided
- * (sole fact exit; see `@helmx/envfabric` `fabric.ts`); structural stubs with only `registry` fall back to direct registry lookup
- * with identical semantics.
+ * Minimal structural shape of the execution port's platform facts (structural dependency so tests can pass
+ * lightweight stubs without constructing a fabric). The production `ExecutionTargetPort` satisfies it; the
+ * node connection registry is never consulted directly (no `registry` fallback).
  */
 export interface TrustedPlatformHost {
-  registry: { get(nodeId: string): { platform: string } | undefined }
-  /** Optional Hub platform fact port (injectable in tests; defaults to `process.platform` in production). */
+  /** Hub platform fact port (injectable in tests; defaults to `process.platform` in production). */
   hubPlatform?(): string | undefined
-  /** Optional minimal read-only platform port (`EnvFabric.nodePlatformOf`); preferred for remote platforms. */
+  /** Minimal read-only platform port (`ExecutionTargetPort.nodePlatformOf`); the only remote platform exit. */
   nodePlatformOf?(nodeId: string): string | undefined
 }
 
 /**
- * Authoritative production source: `local` prefers `EnvFabric.hubPlatform` (test-injected) and defaults to
- * `process.platform`; remote prefers the read-only `EnvFabric.nodePlatformOf` port (`platform` reported at
- * `NodeRegistry` registration, `undefined` if unregistered/unreported); structural stubs with only `registry`
- * fall back to direct registry lookup (same semantics).
+ * Authoritative production source: `local` prefers the port's `hubPlatform` (test-injected) and defaults to
+ * `process.platform`; remote uses only the read-only `nodePlatformOf` port (`platform` reported at node
+ * registration, `undefined` if unregistered/unreported — callers treat unknown as unknown, never guess).
  */
 export function trustedPlatformFromEnvFabric(
-  envFabric: EnvFabric | TrustedPlatformHost | undefined,
+  envFabric: ExecutionTargetPort | TrustedPlatformHost | undefined,
 ): TrustedNodePlatformSource {
   return (nodeId) => {
     if (nodeId === 'local') {
       return envFabric?.hubPlatform?.() || envFabric?.nodePlatformOf?.('local') || process.platform
     }
-    if (envFabric?.nodePlatformOf !== undefined) return envFabric.nodePlatformOf(nodeId)
-    return envFabric?.registry.get(nodeId)?.platform || undefined
+    return envFabric?.nodePlatformOf?.(nodeId) || undefined
   }
 }
 

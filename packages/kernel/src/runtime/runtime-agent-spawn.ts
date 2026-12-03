@@ -19,7 +19,7 @@ import type {
 } from '@helmx/protocol'
 import { HelmxError, isValidNodeId, NODE_ID_PATTERN, parseModelTierRef } from '@helmx/protocol'
 import type { Harness, Registry } from '@earendil-works/pi-durable'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 import { assertSchemaCompilable } from '../plugins/schema.js'
 import type { ConversationService } from './conversation-service.js'
 import type { ConversationTracker } from './conversations.js'
@@ -77,7 +77,7 @@ interface RuntimeAgentSpawnDeps {
   readonly tracker: ConversationTracker
   readonly conversations: ConversationService
   readonly events: EventHub
-  readonly envFabric: EnvFabric
+  readonly envFabric: ExecutionTargetPort
   readonly models: ModelRegistry
   readonly hookBridge: HookBridge
   readonly stashService: SecretStash
@@ -385,10 +385,9 @@ export class RuntimeAgentSpawn {
     resolvedAttachments: ReadonlyArray<ResolvedAttachmentItem> | undefined,
     resolvedAnchor: number | undefined,
   ): NativeSpawnDeps {
-    const resolvedEnvFabric = this.deps.toolDeps.envFabric ?? this.deps.envFabric
+    // `toolDeps` already carries the required execution port (same fabric instance as `deps.envFabric`).
     return {
       ...this.deps.toolDeps,
-      ...(resolvedEnvFabric !== undefined ? { envFabric: resolvedEnvFabric } : {}),
       harness: this.deps.harness,
       getLastAssistantText: (id) => this.deps.tracker.getLastAssistantText(id),
       tracker: this.deps.tracker,

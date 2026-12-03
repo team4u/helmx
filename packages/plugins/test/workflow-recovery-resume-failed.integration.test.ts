@@ -36,6 +36,7 @@ import {
 } from '../src/workflow/runs/index.js'
 import { openWorkflowHubRuntime, runCli } from './helpers/workflow-recovery-harness.js'
 import { makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次调用幂等 0 新拉起）与真 CLI helmx workflows resume-failed 端到端', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-t5-batch-')
@@ -397,6 +398,7 @@ test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_REC
   })
   const fauxCfg = makeFauxProvider()
   kCfg = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir: cfgDir,

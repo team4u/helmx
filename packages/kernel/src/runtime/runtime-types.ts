@@ -10,7 +10,8 @@ import type {
   PluginSummary,
   ProcessTokenScope,
 } from '@helmx/protocol'
-import type { EnvFabric, NodeForwardService } from '@helmx/envfabric'
+import type { NodeForwardService } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 import type { PluginHost } from '../plugins/index.js'
 import type {
   ProfileCatalogPort,
@@ -75,7 +76,7 @@ export interface RuntimeHostBackendSource {
   readonly skills: Pick<SkillReader, 'list'>
   readonly scopedSkills: ScopedSkillService
   readonly stash: SecretStash
-  readonly envFabric: EnvFabric
+  readonly envFabric: ExecutionTargetPort
   readonly nodes: NodeManager
   readonly triggers: RuntimeTriggerDispatcher
   readonly conversations: ConversationService

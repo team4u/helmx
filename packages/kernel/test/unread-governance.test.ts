@@ -21,12 +21,13 @@ import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
-  const runtime = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/faux-1', models })
+  const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/faux-1', models })
   return Object.assign(runtime, { __faux: faux })
 }
 

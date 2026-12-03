@@ -22,6 +22,7 @@ import type { RunDetail, RunHeader } from '../../src/workflow/runs/index.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
 import { makeFauxProvider, sanitizedHostEnv } from './plugin-test-env.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 const require = createRequire(import.meta.url)
 // fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
@@ -50,6 +51,9 @@ export const KERNEL_URL = SEEDER_USE_DIST
 export const PLATFORM_URL = SEEDER_USE_DIST
   ? pathToFileURL(join(REPO_ROOT, 'packages/platform/dist/index.js')).href
   : import.meta.resolve('@helmx/platform')
+export const ENVFABRIC_URL = SEEDER_USE_DIST
+  ? pathToFileURL(join(REPO_ROOT, 'packages/envfabric/dist/index.js')).href
+  : import.meta.resolve('@helmx/envfabric')
 export const WORKFLOW_URL = pathToFileURL(
   SEEDER_USE_DIST
     ? join(REPO_ROOT, 'packages/plugins/dist/workflow.js')
@@ -172,6 +176,7 @@ export async function openWorkflowHubRuntime(dataDir: string, faux: ReturnType<t
   close(): Promise<void>
 }> {
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,

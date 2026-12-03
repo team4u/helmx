@@ -18,6 +18,7 @@ import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { ProfileService, TemplateService } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 async function apiCall(
   kernel: KernelRuntime,
@@ -244,6 +245,7 @@ describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 },
     const dir = await makeTempDir('helmx-templates-runtime-')
     const { models } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: join(dir, 'data'),
       cwd: dir,

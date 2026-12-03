@@ -15,6 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor, withTimeout } from '@helmx/test-kit'
 import { attachNodeWsGateway, attachNodeTunnelGateway, createEnvFabric, NodeForwardService } from '@helmx/envfabric'
 import { createNodeDaemon } from '@helmx/node'
+import { testRegistryOf } from '@helmx/envfabric/testing'
 
 let rootDir: string
 
@@ -32,12 +33,12 @@ async function startStack(leaseTimeoutMs?: number) {
     heartbeatIntervalMs: 60_000,
     heartbeatTimeoutMs: 60_000,
   })
-  const forward = new NodeForwardService(fabric, leaseTimeoutMs)
+  const forward = new NodeForwardService(fabric.execution, leaseTimeoutMs)
   const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const hubPort = (server.address() as net.AddressInfo).port
-  const gateway = attachNodeWsGateway(server, { registry: fabric.registry })
-  const tunnelGateway = attachNodeTunnelGateway(server, { registry: fabric.registry })
+  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
+  const tunnelGateway = attachNodeTunnelGateway(server, { registry: testRegistryOf(fabric) })
   const nodeData = mkdtempSync(join(rootDir, 'node-'))
   const daemon = await createNodeDaemon({
     hubUrl: `http://127.0.0.1:${hubPort}`,
@@ -195,7 +196,7 @@ test('port forwarding: client disconnect mid-handshake cancels tunnel establishm
     // Deterministically wait until the connection is observed and TunnelTable has zero pending/active entries.
     await waitFor(
       () => {
-        const counts = stack.fabric.registry.debugTunnelCounts()
+        const counts = testRegistryOf(stack.fabric).debugTunnelCounts()
         return (stack.forward.get(session.forwardId)?.totalConnections ?? 0) >= 1 && counts.pending === 0 && counts.active === 0
       },
       { timeoutMs: 5_000, intervalMs: 10 },

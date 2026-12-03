@@ -43,6 +43,7 @@ import {
   type BoardViewDoc,
   type CollabGroupRecord,
 } from '../src/swarm.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
@@ -1094,6 +1095,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, t
     const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
     faux2.setResponses([])
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: env1.dataDir,

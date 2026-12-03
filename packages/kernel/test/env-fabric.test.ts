@@ -46,6 +46,7 @@ import {
 } from '@helmx/node'
 import { withTimeout } from '@helmx/test-kit'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir, sleep as delay, waitFor } from './helpers.js'
+import { testRegistryOf } from '@helmx/envfabric/testing'
 
 const bg = BACKGROUND_CONTEXT
 
@@ -72,8 +73,8 @@ async function startFabricHub(
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')
-  const gateway = attachNodeWsGateway(server, { registry: fabric.registry, ...(registerTimeoutMs !== undefined ? { registerTimeoutMs } : {}) })
-  const tunnelGateway = attachNodeTunnelGateway(server, { registry: fabric.registry })
+  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric), ...(registerTimeoutMs !== undefined ? { registerTimeoutMs } : {}) })
+  const tunnelGateway = attachNodeTunnelGateway(server, { registry: testRegistryOf(fabric) })
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     fabric,
@@ -127,12 +128,12 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     try {
       const good = await startNode({ url: hub.baseUrl, nodeId: 'node-a', token: TOKEN, dataDir: dir })
       assert.ok(await good.waitUntilRegistered(), 'valid token should register')
-      assert.equal(hub.fabric.isOnline('node-a'), true)
+      assert.equal(hub.fabric.execution.isOnline('node-a'), true)
       await good.close()
 
       const bad = await startNode({ url: hub.baseUrl, nodeId: 'node-a', token: 'node-a:WRONG', dataDir: dir })
       assert.equal(await bad.waitUntilRegistered(500), false, 'wrong token must not register')
-      assert.equal(hub.fabric.registry.get('node-a'), undefined)
+      assert.equal(hub.fabric.control.get('node-a'), undefined)
       await bad.close()
     } finally {
       await hub.close()
@@ -144,7 +145,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     try {
       const daemon = await startNode({ url: hub2.baseUrl, nodeId: 'x', token: 'x:t', dataDir: dir2 })
       assert.equal(await daemon.waitUntilRegistered(500), false, 'missing authenticate callback rejects all registrations')
-      assert.equal(hub2.fabric.registry.get('x'), undefined)
+      assert.equal(hub2.fabric.control.get('x'), undefined)
       await daemon.close()
     } finally {
       await hub2.close()
@@ -172,7 +173,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     try {
       const daemon = await startNode({ url: hub.baseUrl, nodeId: 'node-rw', token: TOKEN, dataDir: nodeData })
       assert.ok(await daemon.waitUntilRegistered())
-      const env = hub.fabric.envFor('node-rw', workDir)
+      const env = hub.fabric.execution.envFor('node-rw', workDir)
       assert.ok(env instanceof RemoteExecutionEnv)
 
       // Write + flush (real RPC forwarding) + read back.
@@ -224,7 +225,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     try {
       const daemon = await startNode({ url: hub.baseUrl, nodeId: 'node-disc', token: TOKEN, dataDir: nodeData })
       assert.ok(await daemon.waitUntilRegistered())
-      const env = hub.fabric.envFor('node-disc', workDir)
+      const env = hub.fabric.execution.envFor('node-disc', workDir)
       const localMarker = join(rootDir, 'disc-local-marker.txt')
       const started = deferred<void>()
       const longRun = env.exec(
@@ -252,8 +253,8 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     try {
       const daemon = await startNode({ url: hub.baseUrl, nodeId: 'node-scope', token: TOKEN, dataDir: nodeData })
       assert.ok(await daemon.waitUntilRegistered())
-      const s1 = hub.fabric.envForTarget({ conversationId: 101, nodeId: 'node-scope', cwd: workDir })
-      const s2 = hub.fabric.envForTarget({ conversationId: 202, nodeId: 'node-scope', cwd: workDir })
+      const s1 = hub.fabric.execution.envForTarget({ conversationId: 101, nodeId: 'node-scope', cwd: workDir })
+      const s2 = hub.fabric.execution.envForTarget({ conversationId: 202, nodeId: 'node-scope', cwd: workDir })
       // Env stays isolated per conversation even when sharing a node/cwd.
       await s1.exec('echo "$HELMX_CONVERSATION_ID" > who.txt', undefined, bg)
       assert.equal((await readFile(join(workDir, 'who.txt'), 'utf8')).trim(), '101')
@@ -321,14 +322,14 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
       })
       // Deterministic barrier: wait until auth is genuinely in flight, then revoke/disconnect and release auth=true.
       await withTimeout(authEntered.promise, 5_000, 'auth callback did not start')
-      hub.fabric.registry.disconnect('node-rev')
+      hub.fabric.control.disconnect('node-rev')
       allowAuth.resolve(true)
       // Delayed auth resolves true afterwards: registration must be rejected (superseded), never marking node online.
       const outcome = await registerPromise
       assert.equal(outcome.ok, false, `delayed auth resolving true must not publish: ${JSON.stringify(outcome)}`)
       assert.match(outcome.reason ?? '', /superseded/)
-      assert.equal(hub.fabric.registry.get('node-rev'), undefined, 'registry remains offline')
-      assert.equal(hub.fabric.isOnline('node-rev'), false)
+      assert.equal(hub.fabric.control.get('node-rev'), undefined, 'registry remains offline')
+      assert.equal(hub.fabric.execution.isOnline('node-rev'), false)
       // Fresh registration after revocation completes succeeds cleanly (epoch bumped without stuck in-flight auth).
       gateAuth = false
       const daemon2 = await startNode({
@@ -365,7 +366,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
     try {
       const daemon = await startNode({ url: hub.baseUrl, nodeId: 'node-reader', token: TOKEN, dataDir: nodeData })
       assert.ok(await daemon.waitUntilRegistered())
-      const env = hub.fabric.envFor('node-reader', workDir)
+      const env = hub.fabric.execution.envFor('node-reader', workDir)
 
       // Generation 1: open a.txt (readerId r1).
       const opened = await env.openTextLineReader('a.txt', bg)
@@ -378,7 +379,7 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
       await daemon.close()
       const daemon2 = await startNode({ url: hub.baseUrl, nodeId: 'node-reader', token: TOKEN, dataDir: nodeData })
       assert.ok(await daemon2.waitUntilRegistered())
-      const env2 = hub.fabric.envFor('node-reader', workDir)
+      const env2 = hub.fabric.execution.envFor('node-reader', workDir)
       const openedB = await env2.openTextLineReader('b.txt', bg)
       assert.ok(openedB.ok)
 
@@ -407,14 +408,14 @@ describe('EnvFabric node connectivity and remote execution', { timeout: 60_000 }
       const daemon = await startNode({ url: hub.baseUrl, nodeId: 'node-sink', token: TOKEN, dataDir: nodeData })
       assert.ok(await daemon.waitUntilRegistered())
       const received: Array<{ execId: string; text: string }> = []
-      hub.fabric.registry.addOutputSink('node-sink', (event) => received.push({ execId: event.execId, text: event.text }))
-      const env = hub.fabric.envFor('node-sink', workDir)
+      testRegistryOf(hub.fabric).addOutputSink('node-sink', (event) => received.push({ execId: event.execId, text: event.text }))
+      const env = hub.fabric.execution.envFor('node-sink', workDir)
       const r1 = await env.exec('echo old-gen', undefined, bg)
       assert.ok(r1.ok)
       await waitFor(() => received.some((e) => e.text.includes('old-gen')), 5_000, 10)
       assert.ok(received.some((e) => e.text.includes('old-gen')), 'output routes normally while online')
       await daemon.close()
-      await waitFor(() => !hub.fabric.isOnline('node-sink'), 5_000, 10)
+      await waitFor(() => !hub.fabric.execution.isOnline('node-sink'), 5_000, 10)
       const countAfterDisconnect = received.length
       // Replacement connection continues routing to registered sink.
       const daemon2 = await startNode({ url: hub.baseUrl, nodeId: 'node-sink', token: TOKEN, dataDir: nodeData })
@@ -475,6 +476,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
   async function openApp(dir: string): Promise<TestApp> {
     const { models } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -729,6 +731,7 @@ describe('node management and env/exec HTTP routes', { timeout: 60_000 }, () => 
     const workDir = await mkdtemp(join(rootDir, 'conv-work-'))
     const { models, faux } = makeFauxModels()
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: hubDir,
       cwd: hubDir,

@@ -34,9 +34,16 @@ after(async () => {
   await cleanupDir(root)
 }, { timeout: 60_000 })
 
-async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
+async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle; __fabric: EnvFabric }> {
   const { models, faux } = makeFauxModels()
+  // Capture the one fabric the kernel creates (diagnostics such as debugBaseCount live on the fabric).
+  let createdFabric: EnvFabric | undefined
   const runtime = await KernelRuntime.open({
+    execution: (ports) => {
+      const fabric = createEnvFabric(ports)
+      createdFabric = fabric
+      return fabric
+    },
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,
@@ -44,7 +51,8 @@ async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxH
     models,
     autoResume: false,
   })
-  return Object.assign(runtime, { __faux: faux })
+  if (createdFabric === undefined) throw new Error('openRuntime: kernel did not create its EnvFabric')
+  return Object.assign(runtime, { __faux: faux, __fabric: createdFabric })
 }
 
 describe('diagnostics.collect external aggregation (replaces watchdogTick transform expansion)', { timeout: 60_000 }, () => {
@@ -97,15 +105,15 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
       envOptions: () => ({ HELMX_CONVERSATION_ID: '42' }),
     })
     try {
-      const a = fabric.envForTarget({ conversationId: 42, nodeId: 'local', cwd: root })
-      fabric.evictConversation(42)
-      const b = fabric.envForTarget({ conversationId: 42, nodeId: 'local', cwd: root })
+      const a = fabric.execution.envForTarget({ conversationId: 42, nodeId: 'local', cwd: root })
+      fabric.execution.evictConversation(42)
+      const b = fabric.execution.envForTarget({ conversationId: 42, nodeId: 'local', cwd: root })
       // Rebuilt after eviction: underlying base differs (old base was evicted from cache).
       assert.notEqual((a as unknown as { id: string }).id === (b as unknown as { id: string }).id, false)
       // Other conversation targets stay intact (43 was not evicted).
-      const c1 = fabric.envForTarget({ conversationId: 43, nodeId: 'local', cwd: root })
-      fabric.evictConversation(42)
-      const c2 = fabric.envForTarget({ conversationId: 43, nodeId: 'local', cwd: root })
+      const c1 = fabric.execution.envForTarget({ conversationId: 43, nodeId: 'local', cwd: root })
+      fabric.execution.evictConversation(42)
+      const c2 = fabric.execution.envForTarget({ conversationId: 43, nodeId: 'local', cwd: root })
       assert.equal(
         (c1 as unknown as { id: string }).id,
         (c2 as unknown as { id: string }).id,
@@ -120,26 +128,26 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
     const fabric = createEnvFabric({})
     try {
       assert.equal(fabric.debugBaseCount(), 0)
-      fabric.envForTarget({ conversationId: 7, nodeId: 'offline-node', cwd: '/srv' })
-      fabric.envForTarget({ conversationId: 7, nodeId: 'offline-node', cwd: '/other' })
-      fabric.envForTarget({ conversationId: 8, nodeId: 'offline-node', cwd: '/srv' })
+      fabric.execution.envForTarget({ conversationId: 7, nodeId: 'offline-node', cwd: '/srv' })
+      fabric.execution.envForTarget({ conversationId: 7, nodeId: 'offline-node', cwd: '/other' })
+      fabric.execution.envForTarget({ conversationId: 8, nodeId: 'offline-node', cwd: '/srv' })
       assert.equal(fabric.debugBaseCount(), 3)
       // Un-scoped targets (envFor / envForTarget without conversationId) are short-lived:
       // every call yields a new uncached instance so repeated calls never accumulate bases.
-      fabric.envFor('offline-node', '/srv')
-      fabric.envFor('offline-node', '/srv')
-      fabric.envForTarget({ nodeId: 'offline-node', cwd: '/srv' })
-      fabric.envForTarget({ nodeId: 'local', cwd: root })
+      fabric.execution.envFor('offline-node', '/srv')
+      fabric.execution.envFor('offline-node', '/srv')
+      fabric.execution.envForTarget({ nodeId: 'offline-node', cwd: '/srv' })
+      fabric.execution.envForTarget({ nodeId: 'local', cwd: root })
       assert.equal(fabric.debugBaseCount(), 3, 'targets without conversationId never enter cache')
       // Evicting conversation 7 drops only its two targets while keeping conversation 8.
-      fabric.evictConversation(7)
+      fabric.execution.evictConversation(7)
       assert.equal(fabric.debugBaseCount(), 1, 'both targets of conversation 7 are cleared')
-      fabric.evictConversation(7)
+      fabric.execution.evictConversation(7)
       assert.equal(fabric.debugBaseCount(), 1, 'idempotent: repeated eviction has no extra effect')
-      fabric.evictConversation(8)
+      fabric.execution.evictConversation(8)
       assert.equal(fabric.debugBaseCount(), 0)
       // debugBases shares source of truth with debugBaseCount.
-      fabric.envForTarget({ conversationId: 9, nodeId: 'n', cwd: '/x' })
+      fabric.execution.envForTarget({ conversationId: 9, nodeId: 'n', cwd: '/x' })
       const bases = fabric.debugBases()
       assert.equal(bases.length, 1)
       assert.equal(bases[0]!.conversationId, 9)
@@ -153,8 +161,8 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
   it('eviction does not kill in-flight commands: exec on evicted instance still finishes normally', timeout, async () => {
     const fabric = createEnvFabric({})
     try {
-      const scoped = fabric.envForTarget({ conversationId: 50, nodeId: 'local', cwd: root })
-      fabric.evictConversation(50)
+      const scoped = fabric.execution.envForTarget({ conversationId: 50, nodeId: 'local', cwd: root })
+      fabric.execution.evictConversation(50)
       // Held reference remains valid: real exec finishes normally (eviction only un-caches, never kills processes).
       const result = await scoped.exec('echo alive', undefined, { abortSignal: undefined } as never)
       assert.equal(result.ok, true)
@@ -189,7 +197,7 @@ describe('EnvFabric.evictConversation', { timeout: 60_000 }, () => {
     try {
       const conv = await kernel.conversations.createConversation({})
       const other = await kernel.conversations.createConversation({})
-      const fabric = kernel.envFabric as EnvFabric
+      const fabric = kernel.__fabric
       const before = fabric.debugBaseCount()
       // Two executions create cached targets for both conversations.
       await kernel.nodes.execEnv({ command: 'echo one', conversationId: conv.id })
@@ -310,6 +318,7 @@ describe('KernelRuntime bootstrap & open failure cleanup (B4)', { timeout: 60_00
 
       await assert.rejects(() =>
         KernelRuntime.open({
+          execution: createEnvFabric,
           platform: createPlatform,
           dataDir: dir,
           cwd: dir,
@@ -336,6 +345,7 @@ describe('KernelRuntime bootstrap & open failure cleanup (B4)', { timeout: 60_00
       await assert.rejects(
         () =>
           KernelRuntime.open({
+            execution: createEnvFabric,
             platform: createPlatform,
             dataDir: dir,
             cwd: dir,

@@ -17,7 +17,8 @@ import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { createNodeDaemon } from '@helmx/node'
-import { attachNodeWsGateway } from '@helmx/envfabric'
+import { attachNodeWsGateway, createEnvFabric, type EnvFabric } from '@helmx/envfabric'
+import { testRegistryOf } from '@helmx/envfabric/testing'
 import {
   KernelRuntime,
   MAX_ARTIFACT_BYTES,
@@ -137,6 +138,8 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
   let workspaceDir: string
   let outsideDir: string
   let kernel: KernelRuntime
+  /** The fabric the kernel created through its factory (gateway binds to its registry via the test-only hook). */
+  let createdFabric: EnvFabric | undefined
   let handler: (req: Request) => Promise<Response>
   let token: string
   let convId: number
@@ -152,6 +155,12 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
 
     const { models } = makeFauxModels()
     kernel = await KernelRuntime.open({
+      // Capture the one fabric the kernel creates so the gateway can bind to its registry (test-only hook).
+      execution: (ports) => {
+        const fabric = createEnvFabric(ports)
+        createdFabric = fabric
+        return fabric
+      },
       platform: createPlatform,
       dataDir,
       cwd: workspaceDir,
@@ -399,7 +408,8 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const addr = server.address()
     assert.ok(addr !== null && typeof addr === 'object')
-    const gateway = attachNodeWsGateway(server, { registry: kernel.envFabric.registry })
+    if (createdFabric === undefined) throw new Error('kernel did not create its EnvFabric')
+    const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(createdFabric) })
 
     const issued = await kernel.nodes.issueNodeToken('remote-ws-node')
     const daemon = await createNodeDaemon({

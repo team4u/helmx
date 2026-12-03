@@ -24,6 +24,7 @@ import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
@@ -40,6 +41,7 @@ async function makeEnv(prefix: string): Promise<Env> {
   const dataDir = await makeTempDir(prefix)
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,
@@ -122,7 +124,7 @@ test('failed terminal state: lastError passes through to getConversation and con
 test('failure durability: lastError stays visible across process restart (authoritative state in pi.live)', { timeout: 60_000 }, async () => {
   const dataDir = await makeTempDir('helmx-last-error-restart-')
   const { models, faux } = makeFauxModels()
-  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
+  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
   try {
     // Use a non-retryable terminal provider error so a single faux response settles directly into runFailure
     // without triggering pi-ai's transient retry loop (which exhausts the 1-item faux queue on retry).
@@ -139,7 +141,7 @@ test('failure durability: lastError stays visible across process restart (author
 
   // Restart: rely on pi.live.runFailure to restore error status and diagnostic summary.
   const { models: models2 } = makeFauxModels()
-  const kernel2 = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models: models2 })
+  const kernel2 = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models: models2 })
   try {
     const summary = kernel2.conversations.getConversation(1)
     assert.equal(summary.status, 'error', 'error status should remain after restart')

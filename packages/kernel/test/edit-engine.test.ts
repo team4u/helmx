@@ -21,8 +21,9 @@ import {
   prepareEditArguments,
 } from '../src/runtime/tools/edit-engine.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import { cleanupDir, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
 
@@ -45,6 +46,7 @@ async function makeDepsWithArtifacts(
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
   return {
     deps: {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -394,6 +396,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
     const file = join(dir, 'untouched.txt')
     writeFileSync(file, 'keep-me\n', 'utf8')
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -482,8 +485,7 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
         return { ok: true as const, value: void 0 }
       },
     }
-    const stubFabric: EnvFabric = {
-      registry: {} as never,
+    const stubFabric: ExecutionTargetPort = {
       envFor: () => stubEnv as never,
       envForTarget: () => {
         throw new Error('not used')
@@ -491,10 +493,9 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
       isOnline: () => true,
       waitForOnline: () => Promise.resolve(true),
       getNodeHubUrl: () => 'http://10.0.0.5:3202',
+      hubPlatform: () => process.platform,
+      nodePlatformOf: () => undefined,
       evictConversation: () => undefined,
-      debugBaseCount: () => 0,
-      debugBases: () => [],
-      dispose: () => Promise.resolve(),
     } as never
 
     const deps: HelmxToolDeps = {
@@ -718,11 +719,13 @@ describe('createEditTool: artifact registration, error boundaries, remote node, 
       ...deps,
       nodeIdOf: () => 'strict-node',
       envFabric: {
-        registry: { get: () => ({ id: 'strict-node', platform: 'linux', status: 'online' }) },
+        // Remote platform fact comes from the port itself (nodePlatformOf), never from a registry lookup.
+        nodePlatformOf: () => 'linux',
+        hubPlatform: () => process.platform,
         isOnline: () => true,
         envFor: () => remoteEnv,
         envForTarget: () => remoteEnv,
-      } as unknown as EnvFabric,
+      } as unknown as ExecutionTargetPort,
     }
     const remoteRes = await createEditTool(remoteDeps).execute(
       { path: 'corrupt.bin', oldText: 'hi', newText: 'bye' },

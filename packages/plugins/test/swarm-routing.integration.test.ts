@@ -56,6 +56,7 @@ import {
   type BoardViewDoc,
   type CollabGroupRecord,
 } from '../src/swarm.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 // 跨多个真实模型回合的链式等待（dispatch → 回合 → 续催/主控唤醒）：CI 在 4 vCPU 上并发 ~28 分片，
 // 链路可超过 waitFor 默认 5s；与 workflow/subagent 测试的链式等待惯例一致。
@@ -1951,6 +1952,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
       ],
     })
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,

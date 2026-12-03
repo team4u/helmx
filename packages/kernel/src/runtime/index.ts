@@ -3,6 +3,10 @@
  */
 
 export { KernelRuntime, type KernelRuntimeOptions } from './runtime.js'
+// Consumer-side execution contract: the kernel only ever holds the narrow `ExecutionTargetPort` and creates the
+// fabric through the required `KernelRuntimeOptions.execution` factory (Hub injects `@helmx/envfabric` `createEnvFabric`).
+export type { ExecutionTargetPort } from './execution-ports.js'
+export type { EnvFabricFactory, EnvFabricFactoryPorts } from './runtime-bootstrap.js'
 // Hub listen endpoint discovery: the transport layer reports the real socket binding back through `HubListenInfo`
 // (`KernelRuntime.setHubListenInfo`) and formats listener URLs with the same host rule as `buildHubAccessInfo`.
 export { formatUrlHost, type HubListenInfo } from './hub-access.js'

@@ -12,7 +12,6 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { isAbsoluteTargetPath, type TargetPlatform } from '@helmx/protocol'
-import { createLocalExecutionEnv } from '@helmx/envfabric'
 import { targetPlatformForNode } from '../target-platform.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
@@ -81,8 +80,8 @@ export async function checkCwdScope(
 /**
  * Acquire a unified `ExecutionEnv` for `read`/`write`/`edit`/`register_artifact`:
  * - Remote (`nodeId !== 'local'`): enforces `requireRemoteEnv` (`env_fabric_missing`/`node_offline`), never falls back locally;
- * - Local (`nodeId === 'local'`): prefers injected `api.env`, then `envFabric.envFor('local', base)`, else an ephemeral
- *   `LocalHostExecutionEnv` disposed by the returned `dispose()`.
+ * - Local (`nodeId === 'local'`): prefers injected `api.env`, then the execution port's `envFor('local', base)`
+ *   (the substrate is always injected; no ephemeral fallback).
  */
 export function acquireNodeFileEnv(
   deps: HelmxToolDeps,
@@ -105,17 +104,8 @@ export function acquireNodeFileEnv(
       dispose: async () => undefined,
     }
   }
-  if (deps.envFabric !== undefined) {
-    return {
-      env: deps.envFabric.envFor('local', base),
-      dispose: async () => undefined,
-    }
-  }
-  const ephemeral = createLocalExecutionEnv({ cwd: base })
   return {
-    env: ephemeral,
-    dispose: async () => {
-      await ephemeral.cleanup(BACKGROUND_CONTEXT).catch(() => undefined)
-    },
+    env: deps.envFabric.envFor('local', base),
+    dispose: async () => undefined,
   }
 }

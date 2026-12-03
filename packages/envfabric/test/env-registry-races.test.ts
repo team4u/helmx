@@ -18,7 +18,7 @@ test('local ScopedEnv never inherits host or per-call forged HELMX_TOKEN', { tim
   process.env.HELMX_TOKEN = 'host-private-credential'
   const fabric = createEnvFabric({ envOptions: () => ({ HELMX_CONVERSATION_ID: '8' }) })
   try {
-    const env = fabric.envForTarget({ nodeId: 'local', cwd: process.cwd(), conversationId: 8 })
+    const env = fabric.execution.envForTarget({ nodeId: 'local', cwd: process.cwd(), conversationId: 8 })
     let text = ''
     const result = await env.exec([process.execPath, '-e', 'process.stdout.write(process.env.HELMX_TOKEN ?? "absent")'], {
       env: { HELMX_TOKEN: 'spoofed-credential' }, onOutput: (chunk) => { text += chunk },
@@ -62,7 +62,7 @@ test('local ScopedEnv without composer strips all host-managed HELMX_* variables
   const fabric = createEnvFabric({})
   try {
     // Without envOptions (no conversation scope): inherited host env must carry zero managed HELMX_* keys.
-    const env = fabric.envForTarget({ nodeId: 'local', cwd: process.cwd() })
+    const env = fabric.execution.envForTarget({ nodeId: 'local', cwd: process.cwd() })
     let text = ''
     const result = await env.exec(
       [process.execPath, '-e', 'process.stdout.write(JSON.stringify(Object.keys(process.env).filter((k) => /^helmx_/i.test(k))))'],
@@ -89,7 +89,7 @@ test('composer-supplied managed variables still take effect (bound keys unaffect
     }),
   })
   try {
-    const env = fabric.envForTarget({ conversationId: 5, nodeId: 'local', cwd: process.cwd() })
+    const env = fabric.execution.envForTarget({ conversationId: 5, nodeId: 'local', cwd: process.cwd() })
     let text = ''
     const result = await env.exec(
       [process.execPath, '-e', 'process.stdout.write(process.env.HELMX_CONVERSATION_ID + "|" + process.env.HELMX_ENV)'],

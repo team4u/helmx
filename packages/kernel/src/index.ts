@@ -1,6 +1,9 @@
 export {
   KernelRuntime,
   hubVersion,
+  type EnvFabricFactory,
+  type EnvFabricFactoryPorts,
+  type ExecutionTargetPort,
   type KernelDiagnosticInput,
   type KernelRuntimeOptions,
 } from './runtime/index.js';

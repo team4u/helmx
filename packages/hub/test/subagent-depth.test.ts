@@ -43,6 +43,7 @@ import assert from 'node:assert/strict'
 import { createHelmx } from '../src/app.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { makeFauxProvider, type FauxProviderHandle } from './helpers/hub-test-env.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
 
@@ -150,6 +151,7 @@ async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 10
 /** Opens minimal 1-plugin runtime (`workflow`) for corrupt-KV persistence tests. */
 async function openMinimalDepthRuntime(dataDir: string, provider: ReturnType<typeof makeFauxProvider>['provider']): Promise<KernelRuntime> {
   const runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,

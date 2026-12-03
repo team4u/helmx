@@ -43,6 +43,7 @@ import { KernelRuntime } from '@helmx/kernel'
 import { isForcedKillExit, sanitizedHostEnv } from '@helmx/test-kit/node'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
 import { createPlatform } from '@helmx/platform'
+import { createEnvFabric } from '@helmx/envfabric'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
@@ -71,6 +72,9 @@ const KERNEL_URL = SEEDER_USE_DIST
 const PLATFORM_URL = SEEDER_USE_DIST
   ? pathToFileURL(join(REPO_ROOT, 'packages/platform/dist/index.js')).href
   : import.meta.resolve('@helmx/platform')
+const ENVFABRIC_URL = SEEDER_USE_DIST
+  ? pathToFileURL(join(REPO_ROOT, 'packages/envfabric/dist/index.js')).href
+  : import.meta.resolve('@helmx/envfabric')
 const PLUGIN_BUILD_URL = SEEDER_USE_DIST
   ? pathToFileURL(join(REPO_ROOT, 'packages/plugin-build/dist/index.js')).href
   : import.meta.resolve('@helmx/plugin-build')
@@ -195,16 +199,17 @@ test('恢复顺序: prepareRecovery 先收集子会话落标记，init 才 abort
 // ---------------------------------------------------------------------------
 
 /** 子进程 seeder 源码（真实 SDK 持久任务；dist 存在时写 .mjs 由 plain node 直跑，否则回落 tsx loader）。 */
-function seederSource(kernelSrc: string, piAiFauxSrc: string, platformSrc: string): string {
+function seederSource(kernelSrc: string, piAiFauxSrc: string, platformSrc: string, envfabricSrc: string): string {
   return `import { setTimeout as delay } from 'node:timers/promises'
 import { fauxAssistantMessage, fauxProvider } from '${piAiFauxSrc}'
+import { createEnvFabric } from '${envfabricSrc}'
 import { KernelRuntime } from '${kernelSrc}'
 import { createPlatform } from '${platformSrc}'
 
 const dataDir = process.env.HELMX_SEED_DIR
 const faux = fauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
 faux.setResponses([fauxAssistantMessage('这是一段被慢速流式输出的长文本用于确保 SIGKILL 时模型回合仍在流式中')])
-const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
 // 真实原生 spawn：创建子会话并提交输入（submission 内部 resume 调度器，回合真实运行）
 let childId = 0
 void kernel.agentSpawn.spawnAgent({
@@ -261,7 +266,7 @@ async function getSharedSigkillSeed(): Promise<{ dataDir: string; childId: numbe
     const scriptDir = mkdtempSync(join(tmpdir(), 'helmx-bg-seed-'))
     let child: ReturnType<typeof spawn> | undefined
     try {
-      child = spawnSeederProcess(scriptDir, 'seed', seederSource(KERNEL_URL, PI_AI_FAUX_URL, PLATFORM_URL), {
+      child = spawnSeederProcess(scriptDir, 'seed', seederSource(KERNEL_URL, PI_AI_FAUX_URL, PLATFORM_URL, ENVFABRIC_URL), {
         HELMX_SEED_DIR: templateDataDir,
         HELMX_DATA_DIR: templateDataDir,
       })
@@ -335,7 +340,7 @@ test('真实恢复: SIGKILL 遗留子会话仍 paused 时 prepareRecovery 只落
   {
     // ---- 2) 重启进程：KernelRuntime(autoResume:false) + builtin:workflow 插件（app 同款顺序）----
     const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
     t.after(async () => {
       await kernel.close().catch(() => {})
       rmSync(dataDir, { recursive: true, force: true })
@@ -453,7 +458,7 @@ test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 r
   {
     // 重启（不注册任何插件、autoResume:false：调度器保持 paused，恢复屏障窗口）。
     const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
     t.after(async () => {
       await kernel.close().catch(() => {})
       rmSync(dataDir, { recursive: true, force: true })
@@ -501,6 +506,7 @@ test('同步工作流全覆盖收敛：SIGKILL 与 graceful close() 均回收遗
     const syncScript = `import { setTimeout as delay } from 'node:timers/promises'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
+import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_URL)}
 import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
 import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
 import { createWorkflowPlugin } from ${JSON.stringify(WORKFLOW_URL)}
@@ -509,7 +515,7 @@ import { createWorktreePlugin } from ${JSON.stringify(WORKTREE_URL)}
 const dataDir = process.env.HELMX_SEED_DIR
 const faux = fauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
 faux.setResponses([fauxAssistantMessage('这是一段慢速同步工作流输出确保在进程被强杀前子会话仍处于工作状态')])
-const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
 await kernel.plugins.register(createWorkflowPlugin())
 await kernel.plugins.register(createWorktreePlugin())
 await kernel.start()
@@ -575,6 +581,7 @@ process.kill(process.pid, 'SIGKILL')
 
       const faux = makeFauxProvider()
       const kernel = await KernelRuntime.open({
+        execution: createEnvFabric,
         platform: createPlatform,
         buildProvider: createPluginBuildProvider(),
         dataDir: sigkillDir,
@@ -616,6 +623,7 @@ process.kill(process.pid, 'SIGKILL')
     const fauxC1 = makeFauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
     fauxC1.setResponses([fauxAssistantMessage('优雅关停期缓慢输出的同步子会话长回复内容确保仍在执行中')])
     const k1 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: closeDir,
@@ -658,6 +666,7 @@ process.kill(process.pid, 'SIGKILL')
 
     const fauxC2 = makeFauxProvider()
     k2 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir: closeDir,
@@ -705,6 +714,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
+import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_URL)}
 import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
 import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
 import { createWorkflowPlugin } from ${JSON.stringify(WORKFLOW_URL)}
@@ -714,7 +724,7 @@ const dataDir = process.env.HELMX_SEED_DIR
 const repoDir = process.env.HELMX_REPO_DIR
 const faux = fauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
 faux.setResponses([fauxAssistantMessage('这是一段慢速工作树隔离子代理流式文本确保进程崩溃时原生租约仍在运行中')])
-const kernel = await KernelRuntime.open({ platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: repoDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
+const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: repoDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
 await kernel.plugins.register(createWorkflowPlugin())
 await kernel.plugins.register(createWorktreePlugin())
 await kernel.start()
@@ -823,6 +833,7 @@ process.kill(process.pid, 'SIGKILL')
 
     const faux = makeFauxProvider()
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,

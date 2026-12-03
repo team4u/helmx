@@ -25,14 +25,12 @@ import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
 import { ENV_EXEC_MAX_TIMEOUT_MS } from '@helmx/protocol'
-import { createLocalExecutionEnv } from '@helmx/envfabric'
 import { redactJsonValue } from '../../redact.js'
 import { MAX_ARTIFACT_BYTES, formatArtifactSpillMarker } from '../../services/artifacts.js'
 import { SecretStash } from '../../services/secret-stash.js'
 import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
-import { remoteShellGuardText, shellEnvFabricMissingText } from './guards.js'
-import { buildToolEnv } from './managed-env.js'
+import { remoteShellGuardText } from './guards.js'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 /** Maximum `timeoutMs` (30 minutes, single-sourced from `ENV_EXEC_MAX_TIMEOUT_MS`). */
@@ -88,8 +86,6 @@ interface ResolvedShellTarget {
   cwd: string
   shell: ExecutionEnv
   shellEnv: Record<string, string> | undefined
-  shellInheritEnv: boolean | undefined
-  ephemeralEnv: ExecutionEnv | undefined
 }
 
 function buildRedactAll(deps: HelmxToolDeps): (text: string) => string {
@@ -160,37 +156,20 @@ function prepareShellTarget(
     }
   }
 
-  let shell: ExecutionEnv
-  let shellEnv: Record<string, string> | undefined = options.env
-  let shellInheritEnv: boolean | undefined
-  let ephemeralEnv: ExecutionEnv | undefined
-
-  if (apiEnv !== undefined && apiEnv.cwd === cwd) {
-    shell = apiEnv
-  } else if (deps.envFabric !== undefined) {
-    shell = deps.envFabric.envForTarget({
-      nodeId,
-      cwd,
-      ...(conversationId === undefined ? {} : { conversationId }),
-    })
-  } else if (nodeId === 'local') {
-    ephemeralEnv = createLocalExecutionEnv({ cwd })
-    shell = ephemeralEnv
-    shellEnv = buildToolEnv(deps, cwd, conversationId, options.env, nodeId)
-    shellInheritEnv = false
-  } else {
-    return {
-      ok: false,
-      kind: 'remote_guard',
-      message: shellEnvFabricMissingText(nodeId),
-      nodeId,
-      cwd,
-    }
-  }
+  // The execution substrate is always injected: the conversation-scoped target composes managed env options
+  // (managed token / conversation id / secrets) inside the fabric, so no local-only fallback exists.
+  const shell: ExecutionEnv =
+    apiEnv !== undefined && apiEnv.cwd === cwd
+      ? apiEnv
+      : deps.envFabric.envForTarget({
+          nodeId,
+          cwd,
+          ...(conversationId === undefined ? {} : { conversationId }),
+        })
 
   return {
     ok: true,
-    target: { nodeId, cwd, shell, shellEnv, shellInheritEnv, ephemeralEnv },
+    target: { nodeId, cwd, shell, shellEnv: options.env },
   }
 }
 
@@ -469,7 +448,7 @@ export async function runShell(
       ...(prepared.kind === 'remote_guard' ? { nodeId: prepared.nodeId, cwd: prepared.cwd } : {}),
     }
   }
-  const { cwd, shell, shellEnv, shellInheritEnv, ephemeralEnv } = prepared.target
+  const { cwd, shell, shellEnv } = prepared.target
   // Echo execution facts (`nodeId` + normalized starting `cwd`) into shell output; internal only,
   // excluded from the HTTP `EnvExecResponse` protocol payload.
   const withTarget = (r: ShellRunResult): ShellRunResult => ({ ...r, nodeId, cwd })
@@ -481,96 +460,89 @@ export async function runShell(
   let combined = ''
   let outputBytes = 0
   let exceeded = false
-  try {
-    const result = await shell.exec(
-      command,
-      {
-        cwd,
-        ...(shellEnv === undefined ? {} : { env: shellEnv }),
-        ...(shellInheritEnv === undefined ? {} : { inheritEnv: shellInheritEnv }),
-        timeout: timeoutMs / 1000,
-        onOutput: (text, _ctx, info) => {
-          // Streaming chunk delivery runs unaffected by hub-side terminal diagnostic aggregation overflow.
-          if (options.onOutputChunk !== undefined) {
-            try {
-              options.onOutputChunk({ stream: info.stream, text })
-            } catch {
-              // Streaming callback errors do not halt aggregation.
-            }
+  const result = await shell.exec(
+    command,
+    {
+      cwd,
+      ...(shellEnv === undefined ? {} : { env: shellEnv }),
+      timeout: timeoutMs / 1000,
+      onOutput: (text, _ctx, info) => {
+        // Streaming chunk delivery runs unaffected by hub-side terminal diagnostic aggregation overflow.
+        if (options.onOutputChunk !== undefined) {
+          try {
+            options.onOutputChunk({ stream: info.stream, text })
+          } catch {
+            // Streaming callback errors do not halt aggregation.
           }
-          if (exceeded) return
-          outputBytes += Buffer.byteLength(text, 'utf8')
-          if (outputBytes > aggregateLimit) {
-            exceeded = true
-            combined = ''
-            return
-          }
-          combined += text
-        },
+        }
+        if (exceeded) return
+        outputBytes += Buffer.byteLength(text, 'utf8')
+        if (outputBytes > aggregateLimit) {
+          exceeded = true
+          combined = ''
+          return
+        }
+        combined += text
       },
-      contextWithSignal(options.signal),
-    )
-    const errorCode: string | undefined = !result.ok ? (result.error.code as string) : undefined
-    const timedOut = !result.ok && errorCode === 'timeout'
-    const aborted = !result.ok && errorCode === 'aborted'
-    const exitCode = result.ok ? result.value.exitCode : null
-    const rawSignal = result.ok
-      ? (result.value as { signal?: string | null }).signal
-      : (result.error as { signal?: string | null }).signal
-    const signal = typeof rawSignal === 'string' && rawSignal !== '' ? rawSignal : null
-    const statusTag = !result.ok
-      ? aborted
-        ? 'aborted'
-        : timedOut
-          ? `timeout after ${timeoutMs}ms`
-          : errorCode!
-      : undefined
+    },
+    contextWithSignal(options.signal),
+  )
+  const errorCode: string | undefined = !result.ok ? (result.error.code as string) : undefined
+  const timedOut = !result.ok && errorCode === 'timeout'
+  const aborted = !result.ok && errorCode === 'aborted'
+  const exitCode = result.ok ? result.value.exitCode : null
+  const rawSignal = result.ok
+    ? (result.value as { signal?: string | null }).signal
+    : (result.error as { signal?: string | null }).signal
+  const signal = typeof rawSignal === 'string' && rawSignal !== '' ? rawSignal : null
+  const statusTag = !result.ok
+    ? aborted
+      ? 'aborted'
+      : timedOut
+        ? `timeout after ${timeoutMs}ms`
+        : errorCode!
+    : undefined
 
-    if (exceeded) {
-      const limit = options.onOutputChunk !== undefined ? aggregateLimit : maxOutputBytes
-      const streamNote =
-        options.onOutputChunk !== undefined
-          ? ' (streaming mode: all chunks were already pushed; only terminal diagnostic aggregation exceeded the cap)'
-          : ''
-      const overflowMsg =
-        `output_limit_exceeded: output exceeded ${limit}-byte aggregation cap and aggregation was aborted.${streamNote} ` +
-        'Redirect output to a file and read it paginated with read_artifact/read, or narrow the command output.'
-      const statusSuffix =
-        !result.ok && statusTag !== undefined ? `\n[shell ${statusTag}: ${result.error.message}]` : ''
-      return withTarget({
-        ok: false,
-        exitCode,
-        output: redactAll(`${overflowMsg}${statusSuffix}`),
-        timedOut,
-        signal,
-        ...(errorCode !== undefined ? { errorCode } : {}),
-      })
-    }
-    if (!result.ok) {
-      // Preserve explicit errorCode & unknown disconnect semantics without discarding aggregated partial output.
-      return withTarget({
-        ok: false,
-        exitCode: null,
-        output: redactAll(
-          combined + (combined === '' ? '' : '\n') + `[shell ${statusTag}: ${result.error.message}]`,
-        ),
-        timedOut,
-        signal,
-        ...(errorCode !== undefined ? { errorCode } : {}),
-      })
-    }
+  if (exceeded) {
+    const limit = options.onOutputChunk !== undefined ? aggregateLimit : maxOutputBytes
+    const streamNote =
+      options.onOutputChunk !== undefined
+        ? ' (streaming mode: all chunks were already pushed; only terminal diagnostic aggregation exceeded the cap)'
+        : ''
+    const overflowMsg =
+      `output_limit_exceeded: output exceeded ${limit}-byte aggregation cap and aggregation was aborted.${streamNote} ` +
+      'Redirect output to a file and read it paginated with read_artifact/read, or narrow the command output.'
+    const statusSuffix =
+      !result.ok && statusTag !== undefined ? `\n[shell ${statusTag}: ${result.error.message}]` : ''
     return withTarget({
-      ok: result.value.exitCode === 0,
-      exitCode: result.value.exitCode,
-      output: redactAll(combined),
-      timedOut: false,
+      ok: false,
+      exitCode,
+      output: redactAll(`${overflowMsg}${statusSuffix}`),
+      timedOut,
       signal,
+      ...(errorCode !== undefined ? { errorCode } : {}),
     })
-  } finally {
-    if (ephemeralEnv !== undefined) {
-      await ephemeralEnv.cleanup(BACKGROUND_CONTEXT).catch(() => undefined)
-    }
   }
+  if (!result.ok) {
+    // Preserve explicit errorCode & unknown disconnect semantics without discarding aggregated partial output.
+    return withTarget({
+      ok: false,
+      exitCode: null,
+      output: redactAll(
+        combined + (combined === '' ? '' : '\n') + `[shell ${statusTag}: ${result.error.message}]`,
+      ),
+      timedOut,
+      signal,
+      ...(errorCode !== undefined ? { errorCode } : {}),
+    })
+  }
+  return withTarget({
+    ok: result.value.exitCode === 0,
+    exitCode: result.value.exitCode,
+    output: redactAll(combined),
+    timedOut: false,
+    signal,
+  })
 }
 
 /**
@@ -694,7 +666,7 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
         }
       }
 
-      const { cwd, shell, shellEnv, shellInheritEnv, ephemeralEnv } = prepared.target
+      const { cwd, shell, shellEnv } = prepared.target
       const redactor = createCombinedStreamingRedactor(deps, redactAll)
       const tail = new RollingTailBuffer(BASH_TAIL_MAX_LINES, BASH_TAIL_MAX_BYTES)
       const pushLive = (safeDelta: string): void => {
@@ -713,7 +685,6 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
           {
             cwd,
             ...(shellEnv === undefined ? {} : { env: shellEnv }),
-            ...(shellInheritEnv === undefined ? {} : { inheritEnv: shellInheritEnv }),
             timeout: timeoutMs / 1000,
             spill: { afterBytes: BASH_TAIL_MAX_BYTES, afterLines: BASH_TAIL_MAX_LINES },
             onOutput: (text) => {
@@ -800,9 +771,6 @@ export function createBashTool(deps: HelmxToolDeps): ToolRegistration<typeof bas
       } finally {
         if (spillPath !== undefined) {
           await shell.remove(spillPath, undefined, BACKGROUND_CONTEXT).catch(() => undefined)
-        }
-        if (ephemeralEnv !== undefined) {
-          await ephemeralEnv.cleanup(BACKGROUND_CONTEXT).catch(() => undefined)
         }
       }
     },

@@ -16,7 +16,8 @@ import { test } from 'node:test'
 import type { DirReader, ExecutionEnv, FileInfo, Result } from '@earendil-works/pi-durable/env'
 import { FileError, err, ok } from '@earendil-works/pi-durable/env'
 import { HelmxError } from '@helmx/protocol'
-import { createEnvFabric, createLocalExecutionEnv, type EnvFabric } from '@helmx/envfabric'
+import { createEnvFabric, createLocalExecutionEnv } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import { handleApi, type CoreRoutesTarget } from '../src/http/routes.js'
 import { listNodeDirectories } from '../src/runtime/node-manager/dir-browser.js'
 
@@ -30,7 +31,8 @@ function makeStubEnvFabric(opts: {
   platform?: string
   env?: Partial<ExecutionEnv>
   onEnvFor?: (nodeId: string, cwd: string) => void
-}): EnvFabric {
+}): ExecutionTargetPort {
+  // Execution-port stub (no registry surface): online + platform facts and a recording envFor.
   return {
     isOnline: (nodeId: string) => (nodeId === 'local' ? true : opts.online === true),
     nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : opts.platform),
@@ -38,7 +40,7 @@ function makeStubEnvFabric(opts: {
       opts.onEnvFor?.(nodeId, cwd)
       return opts.env as ExecutionEnv
     },
-  } as unknown as EnvFabric
+  } as unknown as ExecutionTargetPort
 }
 
 test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, filters files/broken symlinks, sorts naturally', { timeout: 60_000 }, async (t) => {
@@ -62,7 +64,7 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
 
   const fabric = createEnvFabric({})
   const listing = await listNodeDirectories(
-    { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+    { envFabric: fabric.execution, defaultCwd: root, hasNode: () => false },
     'local',
     { path: work },
   )
@@ -86,7 +88,7 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
 
   // Default path resolves home directory without throwing
   const defaultListing = await listNodeDirectories(
-    { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+    { envFabric: fabric.execution, defaultCwd: root, hasNode: () => false },
     'local',
   )
   assert.equal(defaultListing.path, defaultListing.home)
@@ -96,7 +98,7 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
   // failing the whole listing (the regression test below pins that contract on every platform).
   const rootPath = parse(root).root
   const rootListing = await listNodeDirectories(
-    { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+    { envFabric: fabric.execution, defaultCwd: root, hasNode: () => false },
     'local',
     { path: rootPath },
   )
@@ -107,7 +109,7 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
   await assert.rejects(
     () =>
       listNodeDirectories(
-        { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+        { envFabric: fabric.execution, defaultCwd: root, hasNode: () => false },
         'local',
         { path: join(root, 'missing-dir') },
       ),
@@ -118,7 +120,7 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
   await assert.rejects(
     () =>
       listNodeDirectories(
-        { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+        { envFabric: fabric.execution, defaultCwd: root, hasNode: () => false },
         'local',
         { path: regularFile },
       ),
@@ -130,7 +132,7 @@ test('listNodeDirectories (local): lists subdirectories, follows dir symlinks, f
     await assert.rejects(
       () =>
         listNodeDirectories(
-          { envFabric: fabric, defaultCwd: root, hasNode: () => false },
+          { envFabric: fabric.execution, defaultCwd: root, hasNode: () => false },
           'local',
           { path: badPath },
         ),

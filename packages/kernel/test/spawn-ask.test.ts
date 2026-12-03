@@ -29,6 +29,7 @@ import { HelmxStore } from '../src/runtime/store.js'
 import { openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
 import { ArtifactService, SecretStash } from '../src/services/index.js'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
@@ -66,6 +67,7 @@ async function openSpawnHarness(options: { profiles?: Record<string, { model?: s
   >()
 
   const deps: NativeSpawnDeps = {
+    envFabric: createEnvFabric({}).execution,
     dataDir: '/tmp/helmx-spawn-test',
     defaultCwd: process.cwd(),
     hubUrl: 'http://127.0.0.1:3200',

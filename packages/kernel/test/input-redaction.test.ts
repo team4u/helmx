@@ -25,6 +25,7 @@ import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 
 import assert from 'node:assert/strict'
+import { createEnvFabric } from '@helmx/envfabric'
 
 /** Initial conversation id (held by SDK slot #1; ordinary conversation semantics with no special privileges). */
 const ROOT_CONVERSATION_ID = 1 as const
@@ -41,7 +42,7 @@ interface Env {
 async function makeEnv(prefix: string): Promise<Env> {
   const dataDir = await makeTempDir(prefix)
   const { models, faux } = makeFauxModels()
-  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
+  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
   const toolDeps = (kernel as unknown as {
     toolDeps: { processToken(scope?: { nodeId: string; conversationId?: number }): string | undefined }
   }).toolDeps

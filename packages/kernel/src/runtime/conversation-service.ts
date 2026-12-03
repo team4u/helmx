@@ -36,7 +36,7 @@ import type {
 } from '@helmx/protocol'
 import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
 import { createKeyedMutex } from '../shared/keyed-mutex.js'
 import type { ProfileReader } from '../platform-ports.js'
@@ -126,14 +126,15 @@ interface ConversationServiceOptions {
   /** Disabled-model preflight check (ModelRegistry.assertModelEnabled; rejects selection and submission of disabled models). */
   readonly assertModelEnabled: (provider: string, modelId: string) => void
   /**
-   * Trusted node platform source (reported by EnvFabric.registry; defaults to local-only resolution).
+   * Trusted node platform source (reported through the execution port; defaults to local-only resolution).
    * Used to normalize create/update cwd against the target node platform (see runtime/target-cwd.ts).
    */
   readonly trustedPlatformOf?: TrustedNodePlatformSource
   /** Writability guard (throws fatal storage error or runtime_closed when kernel cannot accept mutations). */
   readonly assertWritable?: () => void
   /** Cross-node execution/file fabric (required for remote readConversationFile). */
-  readonly envFabric?: EnvFabric
+  /** Execution port (required): workspace file reads on the conversation's bound node. */
+  readonly envFabric: ExecutionTargetPort
   /** Disabled-model check (optional for standalone tests; defaults to false). */
   readonly isModelDisabled?: (providerId: string, modelId: string) => boolean
   /** Optional fork cwd resolver (maps ephemeral managed worktree paths back to durable base directories). */
@@ -1022,9 +1023,6 @@ export class ConversationService {
     path: string,
     signal?: AbortSignal,
   ): Promise<ConversationFileContent> {
-    if (!this.o.envFabric) {
-      throw new HelmxError('internal_error', 'EnvFabric is not configured on ConversationService', 500)
-    }
     const summary = this.getConversation(id)
     return readWorkspaceFile({
       nodeId: summary.nodeId ?? 'local',

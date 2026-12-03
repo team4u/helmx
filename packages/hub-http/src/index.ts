@@ -3,7 +3,8 @@
  *
  * - `startHub(options)`: node:http listener (defaults to 3202 / 127.0.0.1; tests should pass `port: 0`)
  *   wrapping the kernel's Web Standard `createHubHandler`; attaches the `/ws/node` and node tunnel
- *   gateways (`@helmx/envfabric`) when the kernel exposes an EnvFabric, and hosts `webDistDir` static
+ *   gateways through the kernel's EnvFabric `control` port (`nodeControl.attach`) when the kernel exposes one,
+ *   and hosts `webDistDir` static
  *   assets when configured.
  * - `createStaticServe(dir)`: path-contained static file server (SPA fallback + on-demand cached gzip).
  *

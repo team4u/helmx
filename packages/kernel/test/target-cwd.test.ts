@@ -3,7 +3,7 @@
  * - resolveTargetPlatform: local defaults to process.platform, optional trusted source can inject Hub
  *   platform; remote uses only TrustedNodePlatformSource reporting;
  * - trustedPlatformFromEnvFabric: local defaults to process.platform (supports Hub override); remote
- *   reads registry record (unregistered / empty platform -> undefined);
+ *   reads the port's `nodePlatformOf` (unregistered / empty platform -> undefined; no registry access);
  * - normalizeCwdForPlatform / normalizeSessionCwd: rejects relative paths (including drive-relative),
  *   passes through unknown platforms untouched, deterministically converts win32 targets
  *   (/mnt/<drive>, /<drive>, //srv), and explicitly fails unmappable POSIX paths (never leaks broken
@@ -48,12 +48,10 @@ describe('resolveTargetPlatform: target platform resolution (trusted source)', (
 })
 
 describe('trustedPlatformFromEnvFabric: EnvFabric registry adapter', () => {
-  it('local defaults to process.platform; supports Hub platform injection; remote reads registry.get(nodeId).platform', { timeout: 60_000 }, () => {
+  it('local defaults to process.platform; supports Hub platform injection; remote reads nodePlatformOf(nodeId) (never a registry lookup)', { timeout: 60_000 }, () => {
     const host = {
-      registry: {
-        get: (nodeId: string): { platform: string } | undefined =>
-          nodeId === 'win-node' ? { platform: 'win32' } : nodeId === 'empty' ? { platform: '' } : undefined,
-      },
+      nodePlatformOf: (nodeId: string): string | undefined =>
+        nodeId === 'win-node' ? 'win32' : nodeId === 'empty' ? '' : undefined,
     }
     const source = trustedPlatformFromEnvFabric(host as never)
     assert.equal(source('local'), process.platform)

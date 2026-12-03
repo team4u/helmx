@@ -50,7 +50,8 @@ import type {
   TemplateStorePort,
 } from '../platform-ports.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
-import { createEnvFabric, tokenAuthenticator, type EnvFabric } from '@helmx/envfabric'
+import { tokenAuthenticator, type NodeControlPort } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 import { AskService } from './asks.js'
 import { ConversationTracker } from './conversations.js'
 import { projectDetailEntry } from './entry-projection.js'
@@ -76,11 +77,13 @@ import { RuntimeOwnershipManager } from './runtime-ownership.js'
 import { ScopedSkillService } from './scoped-skills.js'
 import { TurnContextAssembler } from './turn-context.js'
 import type { RuntimeServicesHost } from './runtime-types.js'
-import type { BootstrappedKernelContext } from './runtime-bootstrap.js'
+import type { BootstrappedKernelContext, EnvFabricFactory } from './runtime-bootstrap.js'
 
 export interface RuntimeServicesInit extends BootstrappedKernelContext {
   /** Injected Hub platform fact (for tests; defaults to `process.platform`). */
   hubPlatform?: () => string | undefined
+  /** EnvFabric factory (`KernelBootOptions.execution` passthrough; called exactly once at assembly). */
+  execution: EnvFabricFactory
   defaultModel?: string
   cwd: string
   hubUrl?: string
@@ -123,7 +126,12 @@ export interface AssembledRuntimeServices {
   artifactsSvc: SvcArtifactService
   authSvc: SvcAuthService
   models: ModelRegistry
-  envFabric: EnvFabric
+  /** Narrow runtime execution port (`EnvFabric.execution`); the connection registry never leaves the fabric. */
+  envFabric: ExecutionTargetPort
+  /** Node control port (`EnvFabric.control`) for the node control plane and the Hub HTTP node gateways. */
+  nodeControl: NodeControlPort
+  /** Release the fabric (registry close + backend cleanup); owned by the assembler, awaited at teardown. */
+  disposeEnvFabric: () => Promise<void>
   toolDeps: HelmxToolDeps
   nodes: NodeManager
   ownership: RuntimeOwnershipManager
@@ -269,14 +277,21 @@ export function assembleRuntimeServices(
   )
   Object.assign(models.apiKeyCache, init.seedKeyCache)
 
-  // ---- Cross-platform node substrate (EnvFabric) ----
-  const envFabric = createEnvFabric({
-    hubPlatform: init.hubPlatform,
+  // ---- Cross-platform node substrate (EnvFabric via the injected factory) ----
+  // Exactly one fabric per kernel, created by the Hub-injected factory with kernel-owned ports: node token
+  // authentication reads the kernel's token digest table (fail-closed), managed env options are composed from
+  // the kernel's tool deps / SecretStash, and the CLI wrapper dir comes from the node control plane. The kernel
+  // keeps only the `execution` / `control` ports; the Hub HTTP listener attaches its node gateways to the same
+  // `control` port, so authentication, tunnels and upgrade waiters share one registry.
+  const fabric = init.execution({
+    hubPlatform: () => init.hubPlatform?.(),
     authenticate: tokenAuthenticator((nodeId) => late.nodes.get().nodeDigestOf(nodeId)),
     cliBinDir: () => late.nodes.get().cliBinDir,
     envOptions: ({ conversationId, cwd, nodeId }) =>
       buildManagedEnv(late.toolDeps.get(), cwd, conversationId, nodeId),
   })
+  const envFabric = fabric.execution
+  const nodeControl = fabric.control
 
   const scopedSkillsSvc = new ScopedSkillService({
     skills: skillsSvc,
@@ -336,6 +351,7 @@ export function assembleRuntimeServices(
     new NodeManager({
       dataDir: init.dataDir,
       envFabric,
+      nodeControl,
       configSvc,
       stash: options.stashService,
       toolDeps,
@@ -695,6 +711,8 @@ export function assembleRuntimeServices(
     authSvc,
     models,
     envFabric,
+    nodeControl,
+    disposeEnvFabric: () => fabric.dispose(),
     toolDeps,
     nodes,
     ownership,

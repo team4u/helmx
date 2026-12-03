@@ -18,6 +18,7 @@ import { createPlatform } from '@helmx/platform'
 import { createHelmx } from '../../hub/src/app.js'
 import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index.js'
 import { makeFauxProvider } from './helpers/plugin-test-env.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 const timeout = { timeout: 60_000 } as const
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
@@ -37,6 +38,7 @@ describe('workflow real-SDK integration (faux provider)', () => {
     const faux = makeFauxProvider()
 
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,
@@ -159,6 +161,7 @@ describe('workflow real-SDK integration (faux provider)', () => {
     const faux = makeFauxProvider()
 
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,

@@ -838,7 +838,7 @@ describe('allocate 批量 Git 预检与非常规布局诚实拒绝', { timeout: 
         gitCalls.push([...args])
         return basePorts.exec(nodeId, cwd, args, options)
       },
-      inspectPathUsage: (nodeId, path, signal) => bareFabricOf().inspectPathUsage(nodeId, path, signal),
+      inspectPathUsage: (nodeId, path, signal) => bareFabricOf().execution.inspectPathUsage(nodeId, path, signal),
       kv: createMemoryWorktreeKv(docs),
     })
     try {

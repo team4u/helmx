@@ -12,6 +12,7 @@ import { createPlatform } from '@helmx/platform'
 import type { ConversationSummary } from '@helmx/protocol'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir } from './helpers.js'
 import { openRuntime, writeProfile } from './helpers/runtime-fixture.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
 
@@ -277,7 +278,7 @@ describe('model resolution chain and mirrors: explicit override > profile.model 
     const dir = join(root, 'm2')
     // No global model passed and assistant profile defines no model.
     const { models } = makeFauxModels()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, models })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, models })
     try {
       const conv = await kernel.conversations.createConversation({})
       assert.equal(conv.model, '')

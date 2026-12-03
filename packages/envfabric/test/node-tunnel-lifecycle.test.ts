@@ -19,15 +19,15 @@ test('local tunnel: dispose closes active and in-flight connections and rejects 
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }, { timeout: 60_000 })
   const fabric = createEnvFabric({})
-  const duplex = await fabric.openTunnel('local', { port })
+  const duplex = await fabric.execution.openTunnel('local', { port })
   const closed = once(duplex, 'close')
   await fabric.dispose()
   await closed
   assert.equal(duplex.destroyed, true)
-  await assert.rejects(fabric.openTunnel('local', { port }), { code: 'node_offline' })
+  await assert.rejects(fabric.execution.openTunnel('local', { port }), { code: 'node_offline' })
 
   const openingFabric = createEnvFabric({})
-  const opening = openingFabric.openTunnel('local', { port })
+  const opening = openingFabric.execution.openTunnel('local', { port })
   const rejected = assert.rejects(opening, { code: 'aborted' })
   await openingFabric.dispose()
   await rejected

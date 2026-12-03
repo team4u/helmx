@@ -37,6 +37,7 @@ import { withProcessFileLock } from '@helmx/env-io'
 import { createWriteTool, createEditTool } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { createEnvFabric, envWithFileMutationQueue, localWithFileMutationQueue, type EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import { fileMutationQueueSize } from '@helmx/envfabric/testing'
 
 let rootDir: string
@@ -113,22 +114,23 @@ function makeRecordingEnv(files: Map<string, string>, delays: Map<string, number
   }
 }
 
-function makeStubFabric(env: ReturnType<typeof makeRecordingEnv>['env']): EnvFabric {
+function makeStubFabric(env: ReturnType<typeof makeRecordingEnv>['env']): ExecutionTargetPort {
   return {
-    registry: {} as never,
     envFor: () => env as never,
     envForTarget: () => env as never,
     isOnline: () => true,
     waitForOnline: () => Promise.resolve(true),
     getNodeHubUrl: () => 'http://10.0.0.5:3202',
+    hubPlatform: () => process.platform,
+    nodePlatformOf: () => undefined,
     evictConversation: () => undefined,
-    debugBaseCount: () => 0,
-    debugBases: () => [],
-    dispose: () => Promise.resolve(),
   } as never
 }
 
-async function makeDeps(dir: string, options: { envFabric?: EnvFabric; nodeIdOf?: (id: number) => string } = {}): Promise<HelmxToolDeps> {
+/** Shared local-only fabric: remote nodes are simply offline (never a local fallback). */
+const localExecution = createEnvFabric({}).execution
+
+async function makeDeps(dir: string, options: { envFabric?: ExecutionTargetPort; nodeIdOf?: (id: number) => string } = {}): Promise<HelmxToolDeps> {
   await ensureDataDir(dir)
   const stash = new SecretStash()
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
@@ -138,7 +140,7 @@ async function makeDeps(dir: string, options: { envFabric?: EnvFabric; nodeIdOf?
     hubUrl: 'http://127.0.0.1:3202',
     redact: (t) => stash.redact(t),
     artifacts,
-    ...(options.envFabric !== undefined ? { envFabric: options.envFabric } : {}),
+    envFabric: options.envFabric ?? localExecution,
     ...(options.nodeIdOf !== undefined ? { nodeIdOf: options.nodeIdOf } : {}),
   }
 }

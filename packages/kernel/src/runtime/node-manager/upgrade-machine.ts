@@ -15,7 +15,8 @@ import {
   type NodeUpgradeResult,
   type RpcResult,
 } from '@helmx/protocol'
-import { HelmxUpgradeBusyError, type EnvFabric } from '@helmx/envfabric'
+import { HelmxUpgradeBusyError, type NodeControlPort } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '../execution-ports.js'
 import {
   isStrictSemVer,
   normalizeExplicitVersion,
@@ -32,7 +33,10 @@ import {
 type UpgradeRpcCheck = RpcResult<NodeUpgradeCheckResult>
 
 export interface NodeUpgradeHost {
-  readonly envFabric: EnvFabric
+  /** Narrow execution port (online facts / node platform). */
+  readonly envFabric: ExecutionTargetPort
+  /** Node control port (connection lookup + upgrade commit waiter). */
+  readonly nodeControl: NodeControlPort
   readonly hasNode: (nodeId: string) => boolean
   readonly nodeUpgradeTimeoutMs: number
   readonly assertWritable: () => void
@@ -49,7 +53,7 @@ function requireUpgradableConnection(
   if (!host.hasNode(nodeId)) {
     throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
   }
-  const conn = host.envFabric.registry.get(nodeId)
+  const conn = host.nodeControl.get(nodeId)
   if (conn === undefined) {
     throw new HelmxError('node_offline', `node offline: ${nodeId}`, 409, { nodeId })
   }
@@ -117,9 +121,9 @@ export async function upgradeNode(
   }
   const { targetVersion, previousVersion } = await resolveUpgradeVersions(host, nodeId, conn.version, input)
   const attemptId = randomBytes(16).toString('hex')
-  let waiter: ReturnType<EnvFabric['registry']['beginUpgrade']>
+  let waiter: ReturnType<NodeControlPort['beginUpgrade']>
   try {
-    waiter = host.envFabric.registry.beginUpgrade(nodeId, {
+    waiter = host.nodeControl.beginUpgrade(nodeId, {
       attemptId,
       targetVersion,
       previousVersion,

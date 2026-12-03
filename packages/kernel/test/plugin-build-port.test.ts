@@ -28,6 +28,7 @@ import { PluginHost } from '../src/plugins/plugin-host.js'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
 import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import { MemoryDocStore, cleanupDir, doctorPluginDir, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let dataDir: string
 
@@ -179,7 +180,7 @@ test('KernelRuntime: registering client-referenced plugin without buildProvider 
   const { createModels } = await import('@earendil-works/pi-ai/models')
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
-  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
+  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
   try {
     const clientRoot = join(dataDir, 'client-src')
     mkdirSync(clientRoot, { recursive: true })

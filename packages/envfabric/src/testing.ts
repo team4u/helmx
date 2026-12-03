@@ -7,4 +7,9 @@
  */
 
 export { TunnelTable } from './tunnel-table.js'
+/**
+ * Connection registry of a fabric created by `createEnvFabric` (tests register fake nodes / attach gateways
+ * with custom options through this; the public `EnvFabric` surface never exposes the registry).
+ */
+export { internalRegistryOf as testRegistryOf } from './fabric.js'
 export { fileMutationQueueSize, onFileMutationEnqueue } from './file-mutation-queue.js'

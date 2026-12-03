@@ -2,13 +2,13 @@
  * Cross-node command execution target resolution, active exec tracking, and `runShell` dispatch.
  */
 import { HelmxError, type EnvExecRequest, type EnvExecResponse } from '@helmx/protocol'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '../execution-ports.js'
 import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { isAbsoluteTargetPath, runShell } from '../tools.js'
 
 export interface NodeRemoteExecDeps {
-  readonly envFabric: EnvFabric
+  readonly envFabric: ExecutionTargetPort
   readonly toolDeps: HelmxToolDeps
   readonly convOf: (conversationId: number) => { nodeId?: string; cwd: string }
 }
@@ -16,7 +16,7 @@ export interface NodeRemoteExecDeps {
 export class NodeRemoteExec {
   /** In-flight `execEnv` counts per nodeId (backs busy checks for standalone remote execs). */
   private readonly activeExecCounts = new Map<string, number>()
-  private readonly envFabric: EnvFabric
+  private readonly envFabric: ExecutionTargetPort
   private readonly toolDeps: HelmxToolDeps
   private readonly convOf: (conversationId: number) => { nodeId?: string; cwd: string }
 

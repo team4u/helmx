@@ -29,6 +29,7 @@ import { createFauxCore, fauxAssistantMessage } from '@earendil-works/pi-ai/prov
 import type { ConversationSummary } from '@helmx/protocol'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { resolveInheritedModelAndThinking } from '../src/runtime/spawn-fork.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 type ThinkingSummary = ConversationSummary & { thinkingLevelOverride?: string }
 
@@ -117,7 +118,7 @@ async function open(dir: string): Promise<Fixture> {
   models.setProvider(capA.provider)
   models.setProvider(capB.provider)
   models.setProvider(legacyFaux.provider)
-  const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, models: models as never })
+  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, models: models as never })
   return { kernel, models, capA, capB, legacyFaux, dir }
 }
 

@@ -7,7 +7,7 @@
  */
 import type { ProcessTokenScope } from '@helmx/protocol'
 import type { ArtifactService } from '../services/artifacts.js'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 
 export interface HelmxToolDeps {
   dataDir: string
@@ -23,8 +23,8 @@ export interface HelmxToolDeps {
   /** Artifact service (matches `services.ArtifactService`: async `get`/`readContent`/`readBuffer`). */
   artifacts: Pick<ArtifactService, 'spill' | 'get' | 'readContent' | 'readBuffer'> &
     Partial<Pick<ArtifactService, 'writeUploaded' | 'readSlice' | 'writeSpillArtifact'>>
-  /** Cross-platform node execution substrate (targets remote `(nodeId, cwd)`; defaults to local only). */
-  envFabric?: EnvFabric
+  /** Cross-platform execution substrate (narrow `ExecutionTargetPort`); remote targets fail explicitly when offline, never fall back to local. */
+  envFabric: ExecutionTargetPort
   /** `conversationId ->` bound compute node ID (defaults to `'local'`; backed by authoritative store snapshot). */
   nodeIdOf?: (conversationId: number) => string
   /**

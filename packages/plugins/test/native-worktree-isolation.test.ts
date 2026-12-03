@@ -1410,7 +1410,7 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 2, ti
             return { ok: r.value.exitCode === 0, exitCode: r.value.exitCode, output, timedOut: false }
           },
           executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }),
-          inspectNodePathUsage: (input) => bareFabricOf().inspectPathUsage(input.nodeId, input.path, input.signal),
+          inspectNodePathUsage: (input) => bareFabricOf().execution.inspectPathUsage(input.nodeId, input.path, input.signal),
           listActiveSpawnExecutions: () => [],
           redact: (text) => text,
           getConversation: () => ({ cwd: repo, nodeId: 'local', status: 'idle', profileId: 'assistant' }),

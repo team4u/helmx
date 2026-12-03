@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { buildToolEnv } from '../src/runtime/tools.js'
 import type { ConversationSummary, HelmxEventFrame, HelmxTransientLiveFrame } from '@helmx/protocol'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 import { assertThrowsSync, openRuntime } from './helpers/runtime-fixture.js'
 
 let root: string
@@ -87,6 +88,7 @@ describe('managed process token', { timeout: 60_000 }, () => {
       stashEnvFor: () => ({}),
       redact: (t: string) => t,
       artifacts: {} as never,
+      envFabric: createEnvFabric({}).execution,
     }
     const env = buildToolEnv(deps, '/tmp')
     assert.equal(env['HELMX_TOKEN'], undefined)

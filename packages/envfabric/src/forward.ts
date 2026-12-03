@@ -19,7 +19,7 @@ import { EventEmitter } from 'node:events'
 import { randomUUID as cryptoRandomUUID } from 'node:crypto'
 import { HelmxError, type NodeForwardEvent, type NodeForwardInput, type NodeForwardSession } from '@helmx/protocol'
 import type { Duplex } from 'node:stream'
-import type { EnvFabric } from './fabric.js'
+import type { ExecutionPort } from './fabric.js'
 
 export type { NodeForwardEvent, NodeForwardInput, NodeForwardSession } from '@helmx/protocol'
 
@@ -46,12 +46,13 @@ interface ActiveForward {
 }
 
 export class NodeForwardService {
-  readonly #fabric: EnvFabric
+  /** Narrow execution port: the forwarder only needs the tunnel primitive. */
+  readonly #fabric: Pick<ExecutionPort, 'openTunnel'>
   readonly #forwards = new Map<string, ActiveForward>()
   #closed = false
 
   constructor(
-    fabric: EnvFabric,
+    fabric: Pick<ExecutionPort, 'openTunnel'>,
     private readonly leaseTimeoutMs: number = NODE_FORWARD_LEASE_TIMEOUT_MS,
     private readonly options?: { assertWritable?: () => void },
   ) {

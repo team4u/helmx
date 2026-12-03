@@ -49,6 +49,7 @@ import {
 } from '../src/runtime/turn-context.js'
 import { HookBridge, prepareToolResultWith } from '../src/runtime/hook-bridge.js'
 import { RuntimeToolRegistry } from '../src/runtime/tool-registry.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 const makeConversation = (id: number, over: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversationSummary({ id, ...over })
@@ -724,6 +725,7 @@ test('TurnContextAssembler + HookBridge: restrictToCwd, missing SYSTEM.md warnin
   const toolRegistry = new RuntimeToolRegistry({
     registry: { install() {} },
     toolDeps: {
+      envFabric: createEnvFabric({}).execution,
       dataDir: env.dataDir,
       defaultCwd: workspace,
       hubUrl: 'http://127.0.0.1:3202',

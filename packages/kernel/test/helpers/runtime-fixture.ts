@@ -8,6 +8,7 @@ import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime } from '../../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { makeFauxModels } from '../helpers.js'
+import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 
 export type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
@@ -23,9 +24,16 @@ export interface OpenRuntimeOpts {
 export async function openRuntime(
   dir: string,
   opts: OpenRuntimeOpts = {},
-): Promise<KernelRuntime & { __faux: FauxHandle }> {
+): Promise<KernelRuntime & { __faux: FauxHandle; __fabric: EnvFabric }> {
   const { models, faux } = makeFauxModels()
+  // Capture the one fabric the kernel creates (tests that need diagnostics / registry reach it through here).
+  let createdFabric: EnvFabric | undefined
   const runtime = await KernelRuntime.open({
+    execution: (ports) => {
+      const fabric = createEnvFabric(ports)
+      createdFabric = fabric
+      return fabric
+    },
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,
@@ -33,7 +41,8 @@ export async function openRuntime(
     ...(opts.watchdogIntervalMs !== undefined ? { watchdogIntervalMs: opts.watchdogIntervalMs } : {}),
     models,
   })
-  return Object.assign(runtime, { __faux: faux })
+  if (createdFabric === undefined) throw new Error('openRuntime: kernel did not create its EnvFabric')
+  return Object.assign(runtime, { __faux: faux, __fabric: createdFabric })
 }
 
 /** Writes a profile (profile.json) under dataDir. */

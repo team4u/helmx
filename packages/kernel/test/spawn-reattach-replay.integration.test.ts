@@ -28,6 +28,7 @@ import { HelmxError, type AgentExecutionInfo, type AgentGateResult } from '@helm
 import { isForcedKillExit, sanitizedHostEnv, registerClosableTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
+import { createEnvFabric } from '@helmx/envfabric'
 
 const require = createRequire(import.meta.url)
 // fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
@@ -44,6 +45,9 @@ const KERNEL_RUNTIME_SRC = pathToFileURL(
 ).href
 const PLATFORM_SRC = pathToFileURL(
   join(KERNEL_DIR, '..', 'platform', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts'),
+).href
+const ENVFABRIC_SRC = pathToFileURL(
+  join(KERNEL_DIR, '..', 'envfabric', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts'),
 ).href
 const PI_AI_MODELS_URL = pathToFileURL(join(PI_AI_DIR, 'dist/models.js')).href
 const PI_AI_FAUX_URL = pathToFileURL(join(PI_AI_DIR, 'dist/providers/faux.js')).href
@@ -162,6 +166,7 @@ test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid 
 
   const { models, faux } = createFaux()
   const runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,
@@ -374,6 +379,7 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
 
   const { models: m1, faux: f1 } = createFaux()
   const r1 = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: closeDir,
     cwd: closeDir,
@@ -424,6 +430,7 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
     },
   ])
   const r2 = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: closeDir,
     cwd: closeDir,
@@ -474,6 +481,7 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
     `
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_SRC)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_RUNTIME_SRC)}
 import { createPlatform } from ${JSON.stringify(PLATFORM_SRC)}
 import { createModels } from ${JSON.stringify(PI_AI_MODELS_URL)}
@@ -491,7 +499,7 @@ faux.setResponses([
     { stopReason: 'toolUse' },
   ),
 ])
-const runtime = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
+const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
 await runtime.plugins.register({
   id: 'test:replay-sigkill',
   name: 'SIGKILL plugin replay check',
@@ -547,6 +555,7 @@ await new Promise(() => {})
     },
   ])
   const recovered = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: killDir,
     cwd: killDir,
@@ -630,6 +639,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   })
   const { models: m1a, faux: f1a } = createFaux()
   const r1a = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir1,
     cwd: dir1,
@@ -691,6 +701,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     fauxAssistantMessage('structured submission completed'),
   ])
   const r1b = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir1,
     cwd: dir1,
@@ -750,6 +761,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
 
   const { models: m2a, faux: f2a } = createFaux()
   const r2a = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir2,
     cwd: dir2,
@@ -806,6 +818,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   const { models: m2b, faux: f2b } = createFaux()
   f2b.setResponses([fauxAssistantMessage('closing plain text without re-calling register_structured_output')])
   const r2b = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir2,
     cwd: dir2,
@@ -852,6 +865,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
 
   const { models: m3a, faux: f3a } = createFaux()
   const r3a = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir3,
     cwd: dir3,
@@ -910,6 +924,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     fauxAssistantMessage('done after heal'),
   ])
   const r3b = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir3,
     cwd: dir3,
@@ -947,6 +962,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   writeFileSync(join(dir4, 'plain-gate.txt'), 'pass\n', 'utf8')
   const { models: m4a, faux: f4a } = createFaux()
   const r4a = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir4,
     cwd: dir4,
@@ -973,6 +989,7 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
 
   const { models: m4b, faux: f4b } = createFaux()
   const r4b = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir4,
     cwd: dir4,
@@ -1031,6 +1048,7 @@ test('spawnAgent(requestId + reattach.conversationId) recovers in-place across S
     `
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_SRC)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_RUNTIME_SRC)}
 import { createPlatform } from ${JSON.stringify(PLATFORM_SRC)}
 import { createModels } from ${JSON.stringify(PI_AI_MODELS_URL)}
@@ -1061,7 +1079,7 @@ faux.setResponses(Array.from({ length: 16 }, () => (ctx) => {
     { stopReason: 'toolUse' },
   )
 }))
-const runtime = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
+const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
 await runtime.start()
 void runtime.agentSpawn.spawnAgent({
   parentConversationId: 1,
@@ -1136,6 +1154,7 @@ await new Promise(() => {})
       return fauxAssistantMessage('completed structured tool call after SIGKILL')
     }))
   const recovered = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,

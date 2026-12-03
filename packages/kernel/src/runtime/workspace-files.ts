@@ -13,7 +13,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import type { FileError } from '@earendil-works/pi-durable/env'
 import { HelmxError, targetPathShape } from '@helmx/protocol'
 import { open, realpath } from 'node:fs/promises'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 import { MAX_ARTIFACT_BYTES, detectWorkspaceFileMime } from '../services/index.js'
 import { targetPlatformForNode } from './target-platform.js'
 import { artifactOpenFlags, readArtifactBytesFromHandle } from './tools/artifact-tools.js'
@@ -31,7 +31,8 @@ interface ReadWorkspaceFileDeps {
   nodeId: string
   cwd: string
   rawPath: string
-  envFabric?: EnvFabric
+  /** Execution port (required): remote reads go over the node env, local reads stay in-process. */
+  envFabric: ExecutionTargetPort
   redact?: (text: string) => string
   signal?: AbortSignal
 }
@@ -176,18 +177,10 @@ async function readLocalWorkspaceFile(target: WorkspaceReadTarget): Promise<Work
 }
 
 async function readRemoteWorkspaceFile(
-  envFabric: EnvFabric | undefined,
+  envFabric: ExecutionTargetPort,
   target: WorkspaceReadTarget,
 ): Promise<WorkspaceFileBytes> {
   const { nodeId, cwd, rawPath, cwdNorm, lexicalAbs, lexicalShape, signal } = target
-  if (envFabric === undefined) {
-    throw new HelmxError(
-      'env_fabric_missing',
-      `node ${nodeId} is remote but EnvFabric is not configured`,
-      503,
-      { nodeId },
-    )
-  }
   if (!envFabric.isOnline(nodeId)) {
     throw new HelmxError(
       'node_offline',

@@ -27,6 +27,7 @@ import {
   makeTempDir,
 } from './helpers.js'
 import { changedPayloadsOf, createPluginHostFixture, fullPlugin, makeHostApi as createPluginHostApi, makeInput, throwsCode } from './helpers/plugins-fixture.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let dataDir: string
 let docs: MemoryDocStore
@@ -817,6 +818,7 @@ test('rollbackIsolatedPlugin reports isolated enable + teardown failure via reda
   const runtimeDir = join(dataDir, 'rt-rollback-diag');
   const runtimeDiagnostics: KernelDiagnosticEvent[] = [];
   const runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: runtimeDir,
     cwd: runtimeDir,

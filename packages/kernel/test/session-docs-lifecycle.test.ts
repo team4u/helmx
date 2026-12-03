@@ -21,6 +21,7 @@ import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { startHub } from '@helmx/hub-http'
 import type { PluginSessionDocHandle } from '@helmx/protocol'
 import type { KernelRuntime as KernelRuntimeType } from '../src/runtime/runtime.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 interface App {
   kernel: KernelRuntimeType
@@ -34,6 +35,7 @@ async function openApp(): Promise<App> {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-sd-lifecycle-'))
   const models = createModels()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,

@@ -29,6 +29,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { LineScanner, type LineScan } from '@earendil-works/pi-durable/env'
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
 import { attachNodeWsGateway, createEnvFabric, type EnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import {
   createReadTool,
   createEditTool,
@@ -44,6 +45,7 @@ import { NodeManager } from '../src/runtime/node-manager.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
 import { HelmxError } from '@helmx/protocol'
+import { testRegistryOf } from '@helmx/envfabric/testing'
 
 let rootDir: string
 
@@ -171,25 +173,30 @@ function makePlatformFabric(options: {
   hubPlatform?: string
   online?: boolean
   env?: unknown
-}): EnvFabric {
+}): ExecutionTargetPort {
   const online = options.online ?? true
   return {
-    registry: {} as never,
-    hubPlatform: () => options.hubPlatform,
+    hubPlatform: () => options.hubPlatform ?? process.platform,
     envFor: () => options.env as never,
     envForTarget: () => options.env as never,
     isOnline: () => online,
     waitForOnline: () => Promise.resolve(online),
     getNodeHubUrl: () => undefined,
     nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : options.platform),
+    openTunnel: () => {
+      throw new Error('test does not use openTunnel')
+    },
+    inspectPathUsage: () => {
+      throw new Error('test does not use inspectPathUsage')
+    },
     evictConversation: () => undefined,
-    debugBaseCount: () => 0,
-    debugBases: () => [],
-    dispose: () => Promise.resolve(),
   } as never
 }
 
-async function makeDeps(dir: string, envFabric?: EnvFabric, nodeIdOf?: (id: number) => string): Promise<HelmxToolDeps> {
+/** Shared local-only fabric: remote nodes are simply offline (never a local fallback). */
+const localExecution = createEnvFabric({}).execution
+
+async function makeDeps(dir: string, envFabric: ExecutionTargetPort = localExecution, nodeIdOf?: (id: number) => string): Promise<HelmxToolDeps> {
   await ensureDataDir(dir)
   const stash = new SecretStash()
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
@@ -199,7 +206,7 @@ async function makeDeps(dir: string, envFabric?: EnvFabric, nodeIdOf?: (id: numb
     hubUrl: 'http://127.0.0.1:3202',
     redact: (t) => stash.redact(t),
     artifacts,
-    ...(envFabric !== undefined ? { envFabric } : {}),
+    envFabric,
     ...(nodeIdOf !== undefined ? { nodeIdOf } : {}),
   }
 }
@@ -567,10 +574,12 @@ describe('resolveTargetPath: platform=win32 branch', { timeout: 60_000 }, () => 
 // 5. NodeManager.resolveExecTarget: POST /api/env/exec target resolution
 // ---------------------------------------------------------------------------
 describe('resolveExecTarget: platform-aware cwd normalization (HTTP exec target)', { timeout: 60_000 }, () => {
-  function makeManager(fabric: EnvFabric, convOf: () => { cwd: string; nodeId?: string } = () => ({ cwd: '/conv/cwd' })): NodeManager {
+  function makeManager(fabric: ExecutionTargetPort, convOf: () => { cwd: string; nodeId?: string } = () => ({ cwd: '/conv/cwd' })): NodeManager {
     return new NodeManager({
       dataDir: join(rootDir, 'nm'),
       envFabric: fabric,
+      // resolveExecTarget only consults online/platform facts; no node control operations run here.
+      nodeControl: {} as never,
       configSvc: {} as never,
       stash: {} as never,
       toolDeps: { defaultCwd: '/hub/cwd' } as never,
@@ -666,7 +675,7 @@ describe('EnvFabric.nodePlatformOf: minimal read-only port for registered platfo
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
     assert.ok(address !== null && typeof address === 'object')
-    const gateway = attachNodeWsGateway(server, { registry: fabric.registry })
+    const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
     return {
       fabric,
       baseUrl: `http://127.0.0.1:${address.port}`,
@@ -731,15 +740,15 @@ describe('EnvFabric.nodePlatformOf: minimal read-only port for registered platfo
         platform: 'linux',
       })
       try {
-        assert.equal(hub.fabric.nodePlatformOf('fake-win'), 'win32')
-        assert.equal(hub.fabric.nodePlatformOf('fake-posix'), 'linux')
-        assert.equal(hub.fabric.nodePlatformOf('local'), process.platform)
+        assert.equal(hub.fabric.execution.nodePlatformOf('fake-win'), 'win32')
+        assert.equal(hub.fabric.execution.nodePlatformOf('fake-posix'), 'linux')
+        assert.equal(hub.fabric.execution.nodePlatformOf('local'), process.platform)
         // Unregistered node: undefined (no guessing).
-        assert.equal(hub.fabric.nodePlatformOf('never-registered'), undefined)
+        assert.equal(hub.fabric.execution.nodePlatformOf('never-registered'), undefined)
         // Platform selection primitive consumes the same port: win32 -> win32, linux -> posix.
-        const win = targetPlatformForNode(hub.fabric, 'fake-win')
+        const win = targetPlatformForNode(hub.fabric.execution, 'fake-win')
         assert.ok(win.known && win.platform === 'win32')
-        const posix = targetPlatformForNode(hub.fabric, 'fake-posix')
+        const posix = targetPlatformForNode(hub.fabric.execution, 'fake-posix')
         assert.ok(posix.known && posix.platform === 'posix', 'remote POSIX node is never misclassified as Windows')
       } finally {
         winWs.close()
@@ -747,9 +756,9 @@ describe('EnvFabric.nodePlatformOf: minimal read-only port for registered platfo
       }
       // After disconnect (await registry eviction): platform becomes unknown again with no stale cache.
       await new Promise((resolve) => setTimeout(resolve, 200))
-      assert.equal(hub.fabric.isOnline('fake-win'), false)
-      assert.equal(hub.fabric.nodePlatformOf('fake-win'), undefined)
-      const gone = targetPlatformForNode(hub.fabric, 'fake-win')
+      assert.equal(hub.fabric.execution.isOnline('fake-win'), false)
+      assert.equal(hub.fabric.execution.nodePlatformOf('fake-win'), undefined)
+      const gone = targetPlatformForNode(hub.fabric.execution, 'fake-win')
       assert.ok(!gone.known, 'platform becomes unknown after disconnect without guessing')
     } finally {
       await hub.close()

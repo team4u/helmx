@@ -44,7 +44,7 @@ import type {
   NodeUpgradeRpcInput,
   RpcResult,
 } from '@helmx/protocol'
-import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, type HubConnectionLocal } from '@helmx/envfabric'
+import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, createEnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
 import http from 'node:http'
 import { KernelRuntime } from '../src/runtime/runtime.js'
 import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'
@@ -712,6 +712,7 @@ async function openHubApp(
   const faux = options.faux ?? fauxProvider()
   models.setProvider(faux.provider)
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,
@@ -1221,7 +1222,7 @@ test('upgrade: RPC never returns and no candidate arrives -- fails within short 
     assert.equal(body.error.code, 'node_upgrade_unconfirmed')
     assert.ok(elapsed < 30_000, `upgrade waiter must be bounded (actual ${elapsed}ms, never hang birpc 30min)`)
     // Waiter cleaned up: node can start a new upgrade (never permanently busy).
-    assert.equal(app.kernel['envFabric'].registry.hasUpgradeWaiter('up-hang'), false)
+    assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-hang'), false)
     node.close()
   } finally {
     await app.close().catch(() => undefined)
@@ -1243,7 +1244,7 @@ test('upgrade: waiter cleans up after invalid RpcResult/payload -- same node can
       body: JSON.stringify({ targetVersion: '1.1.0' }),
     })
     assert.equal(first.status, 502, 'malformed result payload must fail explicitly')
-    assert.equal(app.kernel['envFabric'].registry.hasUpgradeWaiter('up-busy'), false, 'waiter must be cleaned up after failure')
+    assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-busy'), false, 'waiter must be cleaned up after failure')
     // Second attempt: structured rejection also allows re-entry.
     node.setPlan({ rpcResult: { ok: false, error: { code: 'not_supported', message: 'injected rejection' } } })
     const second = await fetch(`${app.hub.url}/api/nodes/up-busy/upgrade`, {
@@ -1252,7 +1253,7 @@ test('upgrade: waiter cleans up after invalid RpcResult/payload -- same node can
       body: JSON.stringify({ targetVersion: '1.2.0' }),
     })
     assert.equal(second.status, 501)
-    assert.equal(app.kernel['envFabric'].registry.hasUpgradeWaiter('up-busy'), false)
+    assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-busy'), false)
     assert.equal(node.upgradeCalls.length, 2, 'both calls should reach the node without being blocked as busy')
     node.close()
   } finally {

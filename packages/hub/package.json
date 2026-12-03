@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@helmx/env-io": "workspace:*",
+    "@helmx/envfabric": "workspace:*",
     "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/platform": "workspace:*",
@@ -37,7 +38,6 @@
     "@helmx/test-kit": "workspace:*",
     "@types/ws": "^8.18.0",
     "birpc": "^2.9.0",
-    "ws": "^8.18.0",
-    "@helmx/envfabric": "workspace:*"
+    "ws": "^8.18.0"
   }
 }

@@ -12,6 +12,7 @@ import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
 
@@ -287,6 +288,7 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
       ],
     })
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,

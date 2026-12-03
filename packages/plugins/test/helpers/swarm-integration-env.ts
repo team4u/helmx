@@ -33,6 +33,8 @@ import {
   type FauxProviderHandle,
   type GitTemplate,
 } from './plugin-test-env.js'
+import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
+import type { EnvFabricFactory } from '@helmx/kernel'
 
 export const WORKFLOW_ID = 'builtin:workflow'
 export const WORKTREE_ID = 'builtin:worktree'
@@ -74,6 +76,7 @@ function resolveSeederModuleUrl(relDist: string, relSrc: string): string {
 export const PI_AI_FAUX_URL = import.meta.resolve('@earendil-works/pi-ai/providers/faux')
 export const KERNEL_URL = resolveSeederModuleUrl('packages/kernel/dist/index.js', 'packages/kernel/src/index.ts')
 export const PLATFORM_URL = resolveSeederModuleUrl('packages/platform/dist/index.js', 'packages/platform/src/index.ts')
+export const ENVFABRIC_URL = resolveSeederModuleUrl('packages/envfabric/dist/index.js', 'packages/envfabric/src/index.ts')
 export const PLUGIN_BUILD_URL = SEEDER_USE_DIST
   ? pathToFileURL(join(REPO_ROOT, 'packages/plugin-build/dist/index.js')).href
   : import.meta.resolve('@helmx/plugin-build')
@@ -101,6 +104,7 @@ function tsxDirectArgs(): readonly string[] {
 export function buildSwarmSeederOpenSnippet(): string {
   return `
 import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
+import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_URL)}
 import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
 import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
 import { createMentionsPlugin } from ${JSON.stringify(MENTIONS_PLUGIN_URL)}
@@ -110,6 +114,7 @@ import { createSwarmPlugin } from ${JSON.stringify(SWARM_PLUGIN_URL)}
 
 async function openSwarmApp({ dataDir, cwd, model, providers }) {
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
@@ -195,6 +200,8 @@ export async function spawnSigkillSeeder(
 
 export interface SwarmRuntimeApp {
   kernel: KernelRuntime
+  /** The single EnvFabric the kernel created through the injected factory (tests reach its registry via `testRegistryOf`). */
+  fabric: EnvFabric
   close(): Promise<void>
 }
 
@@ -214,6 +221,17 @@ export interface OpenSwarmRuntimeOptions {
 
 export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promise<SwarmRuntimeApp> {
   const { dataDir, cwd, faux, autoStart = true, hubPlatform, fullHub = false } = options
+  // Capture the one fabric the kernel creates (same instance backs the execution port and the node gateways).
+  let createdFabric: EnvFabric | undefined
+  const execution: EnvFabricFactory = (ports) => {
+    const fabric = createEnvFabric(ports)
+    createdFabric = fabric
+    return fabric
+  }
+  const fabricOf = (): EnvFabric => {
+    if (createdFabric === undefined) throw new Error('swarm test env: kernel did not create its EnvFabric')
+    return createdFabric
+  }
   const installFastLocalPathUsage = (kernel: KernelRuntime): void => {
     if (hubPlatform !== undefined || process.platform !== 'linux') return
     const origInspect = kernel.envFabric.inspectPathUsage.bind(kernel.envFabric)
@@ -235,6 +253,7 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
   }
   if (fullHub) {
     const app = await createHelmx({
+      execution,
       buildProvider: createPluginBuildProvider(),
       dataDir,
       cwd,
@@ -247,9 +266,10 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
     if (app.kernel.plugins.get('builtin:title')?.enabled) {
       await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
     }
-    return app
+    return { kernel: app.kernel, fabric: fabricOf(), close: () => app.close() }
   }
   const kernel = await KernelRuntime.open({
+    execution,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
@@ -268,6 +288,7 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
     if (autoStart) await kernel.start()
     return {
       kernel,
+      fabric: fabricOf(),
       close: () => kernel.close(),
     }
   } catch (err) {

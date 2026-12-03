@@ -34,6 +34,7 @@ import {
 import { createPlatform } from '@helmx/platform'
 import { makeFauxModels, waitFor } from './helpers.js'
 import { registerClosableTempDir } from '@helmx/test-kit/node'
+import { createEnvFabric } from '@helmx/envfabric'
 
 /**
  * Open a runtime under a temp dir whose single after hook closes the runtime BEFORE removing the dir:
@@ -48,6 +49,7 @@ async function openRuntime(t: TestContext, prefix: string) {
   })
   const dataDir = join(dir, 'data')
   runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,

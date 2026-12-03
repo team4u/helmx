@@ -43,8 +43,9 @@ import {
   SkillService,
 } from '../services/index.js'
 import { PluginHost } from '../plugins/index.js'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { NodeControlPort } from '@helmx/envfabric'
 import { NodeForwardService } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 import type { AskService } from './asks.js'
 import type { EventHub, SessionDocEventHub } from './events.js'
 import type { HelmxDatabase } from './sqlite.js'
@@ -101,7 +102,10 @@ export class KernelRuntime {
   private readonly hostEventListeners = new Map<string, Set<(payload: unknown) => MaybePromise<void>>>()
   private readonly startedListeners = new Set<() => void>()
   private readonly closeListeners = new Set<() => void>()
-  readonly envFabric: EnvFabric
+  /** Narrow runtime execution port (`EnvFabric.execution`); never exposes the node connection registry. */
+  readonly envFabric: ExecutionTargetPort
+  /** Node control port (`EnvFabric.control`): controlled registry subset for the node control plane and the Hub HTTP node gateways. */
+  readonly nodeControl: NodeControlPort
   /** Hub-side foreground port forwarding (listeners live only during commands; cleaned up on close). */
   readonly nodeForward: NodeForwardService
   private processTokenHandle:
@@ -158,6 +162,7 @@ export class KernelRuntime {
       runtime = new KernelRuntime({
         ...boot,
         hubPlatform: options.hubPlatform,
+        execution: options.execution,
         defaultModel: options.model || process.env['HELMX_MODEL'] || undefined,
         cwd: options.cwd ?? process.cwd(),
         hubUrl: options.hubUrl,
@@ -226,6 +231,7 @@ export class KernelRuntime {
 
     this.models = this.svc.models
     this.envFabric = this.svc.envFabric
+    this.nodeControl = this.svc.nodeControl
     this.nodeForward = new NodeForwardService(this.svc.envFabric, undefined, {
       assertWritable: this.assertWritable,
     })
@@ -602,7 +608,7 @@ export class KernelRuntime {
           nodeIds: needed,
           timeoutMs: graceMs,
           isOnline: (nodeId) => this.envFabric.isOnline(nodeId),
-          onNodeChanged: (listener) => this.envFabric.registry.onNodeChanged(listener),
+          onNodeChanged: (listener) => this.nodeControl.onNodeChanged(listener),
         })
         this.nodeJoinGraceDone = true
       }
@@ -694,13 +700,13 @@ export class KernelRuntime {
     if (busyConvs > 0) {
       return `active conversation(s) bound to node (${busyConvs})`
     }
-    if (this.envFabric.registry.hasActiveTunnels(nodeId)) {
+    if (this.nodeControl.hasActiveTunnels(nodeId)) {
       return 'active passthrough tunnel(s) on node'
     }
     if (this.nodeForward?.list().some((forward) => forward.nodeId === nodeId)) {
       return 'active port-forwarding session(s) on node'
     }
-    if (this.envFabric.registry.hasActiveOutputSinks(nodeId) || this.nodes.activeExecCount(nodeId) > 0) {
+    if (this.nodeControl.hasActiveOutputSinks(nodeId) || this.nodes.activeExecCount(nodeId) > 0) {
       return 'in-flight remote exec(s) on node'
     }
     return undefined
@@ -889,7 +895,7 @@ export class KernelRuntime {
         tracker: this.svc.tracker,
         pluginHost: this.pluginHost,
         nodeForward: this.nodeForward,
-        envFabric: this.envFabric,
+        envFabric: { dispose: () => this.svc.disposeEnvFabric() },
         processTokenHandle: this.processTokenHandle,
         database: this.database,
         events: this.events,

@@ -51,6 +51,7 @@ import {
   useTempDir,
   type CleanupRegistrar,
 } from '@helmx/test-kit/node'
+import { createEnvFabric } from '@helmx/envfabric'
 
 export {
   assertRejectsCode,
@@ -377,6 +378,7 @@ export async function openMinimalRuntime(
   const dataDir = options.dataDir ?? await makeTempDir(options.prefix ?? 'helmx-min-rt-')
   const faux = fauxProvider(options.fauxOptions)
   const runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,

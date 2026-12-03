@@ -25,7 +25,7 @@ import {
   validateOrThrow,
   type EditToolResult,
 } from '@helmx/protocol'
-import { createLocalExecutionEnv } from '@helmx/envfabric'
+import { createLocalExecutionEnv, createEnvFabric } from '@helmx/envfabric'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import {
@@ -57,6 +57,7 @@ type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 async function openRuntime(dir: string) {
   const { models, faux } = makeFauxModels()
   const runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: dir,
     cwd: dir,
@@ -67,17 +68,26 @@ async function openRuntime(dir: string) {
 }
 
 /** real service dependency: real ArtifactService(Promise signature)+ real SecretStash. */
-async function makeRealDeps(dir: string, stash = new SecretStash()): Promise<HelmxToolDeps> {
+async function makeRealDeps(dir: string, stash = new SecretStash(), overrides: Partial<HelmxToolDeps> = {}): Promise<HelmxToolDeps> {
   await ensureDataDir(dir)
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-  return {
+  // Mirror the kernel wiring (runtime-services.ts): the fabric composes managed env through `buildManagedEnv`
+  // from the very deps object the tools receive, so `processToken` / secret injection behave as in production.
+  const deps: HelmxToolDeps = {
+    envFabric: undefined as never, // bound below before any exec can run the composer
     dataDir: dir,
     defaultCwd: dir,
     hubUrl: 'http://127.0.0.1:3202',
     redact: (t) => stash.redact(t),
     createStreamingRedactor: () => stash.createStreamingRedactor(),
     artifacts,
+    ...overrides,
   }
+  const fabric = createEnvFabric({
+    envOptions: ({ cwd, conversationId, nodeId }) => buildManagedEnv(deps, cwd, conversationId, nodeId),
+  })
+  deps.envFabric = fabric.execution
+  return deps
 }
 
 let rootDir: string
@@ -235,6 +245,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
 
   it('buildToolEnv: populates host variables and HELMX_DATA_DIR from deps', { timeout: 60_000 }, () => {
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/d',
       defaultCwd: '/base',
       hubUrl: 'http://127.0.0.1:3202',
@@ -253,6 +264,7 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
 
   it('buildToolEnv: strips inherited HELMX_TOKEN without provider and injects managed token with provider', { timeout: 60_000 }, () => {
     const base: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/d',
       defaultCwd: '/base',
       hubUrl: 'http://127.0.0.1:3202',
@@ -274,10 +286,10 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
       return { stash, release: stash.addRedaction(managed.token) }
     })()
     const depsManaged = await makeRealDeps(join(rootDir, 'rs11'), releaseRedaction.stash)
-    const depsWithToken: HelmxToolDeps = {
-      ...depsManaged,
+    // Same deps object flows into the fabric composer (managed token injected exactly as the kernel does).
+    const depsWithToken: HelmxToolDeps = await makeRealDeps(join(rootDir, 'rs11'), releaseRedaction.stash, {
       processToken: () => managed.token,
-    }
+    })
     const echo = await runShell(depsWithToken, 'printf %s "$HELMX_TOKEN" | dd bs=1 2>/dev/null', { conversationId: 1 })
     assert.equal(echo.ok, true)
     assert.ok(!echo.output.includes(managed.token), 'managed token plaintext must not appear in output')
@@ -301,10 +313,10 @@ describe('runShell real process behavior', { timeout: 60_000 }, () => {
     assert.ok(absent.output.includes('UNSET'), 'without provider when child process must not inherit HELMX_TOKEN')
 
     // scoped processToken: buildManagedEnv forwards (nodeId, conversationId) and produces hxp~... whose tokenId segment is still redacted by SecretStash
-    const depsScoped: HelmxToolDeps = {
-      ...depsManaged,
+    // Same deps object flows into the fabric composer so the scoped token reaches the child exactly as in the kernel.
+    const depsScoped: HelmxToolDeps = await makeRealDeps(join(rootDir, 'rs11'), releaseRedaction.stash, {
       processToken: (scope) => (scope ? managed.tokenForScope(scope) : managed.token),
-    }
+    })
     const localScopedEnv = buildToolEnv(depsScoped, '/work', 9)
     assert.match(localScopedEnv['HELMX_TOKEN'] ?? '', /^hxp~local~9~[0-9a-f]{64}~[0-9a-f]{64}$/)
     const scopedEnv = buildManagedEnv(depsScoped, '/work', 9, 'remote-9')
@@ -614,6 +626,7 @@ describe('read_artifact real ArtifactService behavior', { timeout: 60_000 }, () 
     const real = new ArtifactService(dir, new InMemoryArtifactRepository(), new SecretStash())
     const storageBug = new Error('sqlite: disk I/O error')
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -1726,6 +1739,7 @@ describe('read anti-rewrite, runShell overflow fidelity, bash finalResult retent
     await ensureDataDir(dir)
     const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',

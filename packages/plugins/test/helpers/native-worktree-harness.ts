@@ -54,7 +54,7 @@ export { createPluginHostBackendFixture as createWorktreeHostBackendFixture }
  */
 export function fastInspectPathUsage(
   fallback: (nodeId: string, targetPath: string, signal?: AbortSignal) => Promise<NodePathUsage> = (nodeId, path, signal) =>
-    bareFabricOf().inspectPathUsage(nodeId, path, signal),
+    bareFabricOf().execution.inspectPathUsage(nodeId, path, signal),
 ): (nodeId: string, targetPath: string, signal?: AbortSignal) => Promise<NodePathUsage> {
   return async (nodeId, targetPath, signal) => {
     if (nodeId === 'local' && process.platform === 'linux') {
@@ -151,7 +151,7 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
   const kvStore = new MemoryKvStore()
   const worktreeKv = createMemoryWorktreeKv(kvStore)
   const working = new Set<number>()
-  const inspectPathUsage = fastInspectPathUsage((nodeId, path, signal) => envFabric.inspectPathUsage(nodeId, path, signal))
+  const inspectPathUsage = fastInspectPathUsage((nodeId, path, signal) => envFabric.execution.inspectPathUsage(nodeId, path, signal))
   const allocator = new WorktreeAllocator({
     ...localNodePorts(),
     inspectPathUsage,
@@ -210,7 +210,7 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
     hubUrl: 'http://127.0.0.1:3200',
     redact: (t) => stash.redact(t),
     artifacts: new ArtifactService(dataDir, { get: () => undefined, list: () => [], put: () => {}, deleteByConversation: () => {} } as never),
-    envFabric,
+    envFabric: envFabric.execution,
     harness,
     getLastAssistantText: (id) => lastTexts.get(id),
     resolveModel: () => ({ provider: 'faux', modelId: 'faux-1' }),

@@ -107,6 +107,7 @@ function makeManager(dataDir: string): NodeManager {
   return new NodeManager({
     dataDir,
     envFabric: {} as never,
+    nodeControl: {} as never,
     configSvc: {} as never,
     stash: {} as never,
     toolDeps: {} as never,

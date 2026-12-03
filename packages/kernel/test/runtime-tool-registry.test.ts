@@ -33,6 +33,7 @@ import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
 import type { CapabilityDescriptor, PluginHost } from '../src/plugins/index.js'
 import { CapabilityRegistry } from '../src/plugins/capability-registry.js'
 import { PluginTaskTracker } from '../src/plugins/tracking.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000 }, () => {
   it('wrapToolExecute: passes through to underlying tool execute when not aborted', { timeout: 60_000 }, async () => {
@@ -58,6 +59,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     }
 
     const fakeToolDeps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/tmp/test',
       defaultCwd: '/tmp/test',
       hubUrl: 'http://127.0.0.1:3202',
@@ -205,6 +207,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
   it('run_action discover: true discovers public in-scope actions (including exposeToPrompt: false) and validates mutually exclusive flags', { timeout: 60_000 }, async () => {
     const installed: Extension[] = []
     const fakeToolDeps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/tmp/test',
       defaultCwd: '/tmp/test',
       hubUrl: 'http://127.0.0.1:3202',
@@ -541,6 +544,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     }
 
     const fakeToolDeps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/tmp/test',
       defaultCwd: '/tmp/test',
       hubUrl: 'http://127.0.0.1:3202',
@@ -674,6 +678,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
   it('installKernelTools: only read-only tools read and read_artifact declare replay: "safe"; others remain non-safe by default', { timeout: 60_000 }, () => {
     const installed: Extension[] = []
     const fakeToolDeps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/tmp/test',
       defaultCwd: '/tmp/test',
       hubUrl: 'http://127.0.0.1:3202',
@@ -761,6 +766,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     const derived = cap.listTools(['demo'])
     const installed: Extension[] = []
     const fakeToolDeps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/tmp/test',
       defaultCwd: '/tmp/test',
       hubUrl: 'http://127.0.0.1:3202',
@@ -1018,6 +1024,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     const installed: Extension[] = []
     const redact = (t: string) => t.replaceAll('SEC"RET\nLINE', '[REDACTED]')
     const fakeToolDeps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/tmp/test',
       defaultCwd: '/tmp/test',
       hubUrl: 'http://127.0.0.1:3202',
@@ -1895,6 +1902,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
       readBuffer: async () => new Uint8Array(),
     }
     const fakeToolDeps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: '/tmp/test',
       defaultCwd: '/tmp/test',
       hubUrl: 'http://127.0.0.1:3202',
@@ -2113,6 +2121,7 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', { timeout: 60_000
     const registryModule = new RuntimeToolRegistry({
       registry: { install(ext) { installed.push(ext) } },
       toolDeps: {
+        envFabric: createEnvFabric({}).execution,
         dataDir: '/mem/test',
         defaultCwd: '/mem/test',
         hubUrl: 'http://127.0.0.1:3202',

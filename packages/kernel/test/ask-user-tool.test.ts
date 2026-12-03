@@ -18,6 +18,7 @@ import { createPlatform } from '@helmx/platform'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { ASK_USER_OWNER_ID, ASK_USER_PROMPT_SNIPPET, ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { cleanupDir, makeConversationSummary, makeFauxModels, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -44,6 +45,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     const dir = join(rootDir, 'full-flow')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -191,6 +193,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     const dir = join(rootDir, 'scope-check')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -259,6 +262,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     const dir = join(rootDir, 'human-supersede')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -345,6 +349,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     const dir = join(rootDir, 'when-pending-ask-reject')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -463,6 +468,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     const dir = join(rootDir, 'cas-false-supersede')
     const { models, faux } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -584,6 +590,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
     const dir = join(rootDir, 'abort-and-restart')
     const { models: m1, faux: f1 } = makeFauxModels()
     const r1 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -626,6 +633,7 @@ describe('ask_user kernel tool lifecycle and scoping', { timeout: 60_000 }, () =
 
     const { models: m2 } = makeFauxModels()
     const r2 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,

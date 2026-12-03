@@ -22,6 +22,13 @@
 
 上述机制（`EnvFabric`、`NodeRegistry`、`LocalHostExecutionEnv` / `RemoteExecutionEnv`、`/ws/node` 网关、`tunnel-table.ts`、`file-mutation-queue.ts`）独立成包 **`@helmx/envfabric`**（`packages/envfabric`），仅依赖 `@helmx/protocol` 与 `@helmx/env-io`；`@helmx/kernel` 以普通依赖消费它（NodeManager 升级控制面、`bash`/`read`/`write`/`edit` 工具、`ctx.host.executionEnv` / `openTunnel`），不内嵌任何实现。
 
+### 1.1 注入边界：一份 fabric、两个结构端口
+
+- **唯一创建点**：`KernelRuntimeOptions.execution`（必填 `EnvFabricFactory`）由 Hub `createHelmx` 注入默认 `createEnvFabric`；kernel 在 `runtime-services.ts` 恰调用一次 factory，并把 kernel 自有的四个端口作为入参**显式**传入（`authenticate` 读取节点 token 摘要表并 fail-closed、`cliBinDir`、`envOptions` 以 `buildManagedEnv` 组装托管 token / `HELMX_CONVERSATION_ID` / SecretStash 秘密、`hubPlatform`）。kernel **不 import 也不调用** `createEnvFabric`；缺失 factory 在创建任何存储前显式失败 `501 env_fabric_unavailable`（`package-boundaries.test.ts` 锁定）。
+- **两个端口按消费者拆分**：`fabric.execution`（结构满足 kernel 消费侧 `ExecutionTargetPort`：`envFor` / `envForTarget` / `isOnline` / `waitForOnline` / `getNodeHubUrl` / `hubPlatform` / `nodePlatformOf` / `openTunnel` / `inspectPathUsage` / `evictConversation`）交给会话运行时、工具、spawn、workspace 读取与插件 `ctx.host.nodeIpc`；`fabric.control`（`NodeControlPort`：`get` / `list` / `disconnect` / `onNodeChanged` / `onNodeHealthUpdated` / `heartbeatTimeoutMs` / `hasUpgradeWaiter` / `beginUpgrade` / `hasActiveTunnels` / `hasActiveOutputSinks` / `attach(server)`）交给 `NodeManager` 与 Hub 监听器。`registry` 为实现内部，`@helmx/hub-http` 的 `startHub` 只调 `kernel.nodeControl.attach(server)` 挂载 `/ws/node` 与 `/ws/node-tunnel`，与内核共用同一鉴权表 / 隧道表 / 升级等待器。
+- **无回退**：`toolDeps.envFabric`、`ConversationService`、`spawn`、workspace 读取均要求端口存在；远端离线一律 `node_offline`（不再有 `env_fabric_missing` 文案与本地 `fs.stat` 回退）。测试需要直连 registry 时只能经 `@helmx/envfabric/testing` 的 `testRegistryOf(fabric)`（配合捕获 factory 创建的 fabric）。
+- **暂留 kernel（下一阶段）**：`NodeTokenRegistry`（节点 token 摘要表）与 `cli-bin-installer`（经 factory 的 `cliBinDir` 端口提供 PATH 目录）尚未外移。
+
 ---
 
 ## 2. 节点工具分工与离线可用性

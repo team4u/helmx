@@ -231,7 +231,7 @@ test('GET events acts as lease holder: acquires on attach and releases on abort/
 
 test('real NodeForwardService preserves private #forwards receiver across GET /:forwardId and GET /:forwardId/events', { timeout: 60_000 }, async () => {
   const fabric = createEnvFabric({ authenticate: () => false })
-  const nodeForward = new NodeForwardService(fabric)
+  const nodeForward = new NodeForwardService(fabric.execution)
   const kernel = {
     nodes: {
       listNodes: async () => [],

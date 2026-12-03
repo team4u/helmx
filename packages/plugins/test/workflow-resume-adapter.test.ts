@@ -37,6 +37,7 @@ import { createPlatform } from '@helmx/platform'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import { makeFauxProvider, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 const timeout = { timeout: 60_000 } as const
 
@@ -244,6 +245,7 @@ interface RealEnv {
 async function openRealEnv(dataDir: string): Promise<RealEnv> {
   const faux = makeFauxProvider()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,

@@ -8,7 +8,7 @@
  */
 
 export { createEnvFabric } from './fabric.js'
-export type { EnvFabric } from './fabric.js'
+export type { EnvFabric, ExecutionPort, NodeControlPort, NodeGatewayHandle } from './fabric.js'
 export type { EnvOptionsComposer } from './env-types.js'
 export { createScopedExecutionEnv, composeExecutionEnv, MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
 export type { EnvTarget, ScopedExecutionEnv } from './scoped-env.js'

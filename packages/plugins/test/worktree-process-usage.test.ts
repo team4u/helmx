@@ -87,7 +87,7 @@ function localPorts() {
 function makeAllocator(fabric: ReturnType<typeof createEnvFabric>, kvStore: MemoryKvStore): WorktreeAllocator {
   return new WorktreeAllocator({
     ...localPorts(),
-    inspectPathUsage: (nodeId, path, signal) => fabric.inspectPathUsage(nodeId, path, signal),
+    inspectPathUsage: (nodeId, path, signal) => fabric.execution.inspectPathUsage(nodeId, path, signal),
     kv: createMemoryWorktreeKv(kvStore),
   })
 }
@@ -360,7 +360,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     const allocator = makeAllocator(fabric, kvStore)
     const record = await allocator.allocate({ nodeId: 'local', sourceCwd: sharedRepo, parentConversationId: 1 })
     await assert.rejects(
-      () => fabric.inspectPathUsage('local', record.path),
+      () => fabric.execution.inspectPathUsage('local', record.path),
       (err: unknown) => {
         assert.ok(err instanceof HelmxError)
         assert.equal(err.code, 'path_usage_not_supported')
@@ -382,7 +382,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     )
     assert.ok(existsSync(record.path), '拒绝时目录不得被移除')
     await assert.rejects(
-      () => fabric.inspectPathUsage('local', 'C:\\workspace\\repo'),
+      () => fabric.execution.inspectPathUsage('local', 'C:\\workspace\\repo'),
       (err: unknown) => {
         assert.ok(err instanceof HelmxError)
         assert.equal(err.code, 'path_usage_not_supported', '合法 Windows 路径应明确报告平台不支持')
@@ -434,7 +434,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
   it('注入瞬时拒读：最多复查两次，取得完整零占用快照后才清理', { timeout: 60_000 }, async () => {
     const { record, allocator, fabric } = await allocateCleanWorktree('recheck-cleared')
     let calls = 0
-    fabric.inspectPathUsage = async (_nodeId, path) => {
+    fabric.execution.inspectPathUsage = async (_nodeId, path) => {
       calls += 1
       return {
         path,
@@ -455,7 +455,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
   it('注入持续权限盲区：复查有上限，force 仍拒绝并保留工作树', { timeout: 60_000 }, async () => {
     const { record, allocator, fabric } = await allocateCleanWorktree('recheck-denied')
     let calls = 0
-    fabric.inspectPathUsage = async (_nodeId, path) => {
+    fabric.execution.inspectPathUsage = async (_nodeId, path) => {
       calls += 1
       return {
         path,
@@ -478,7 +478,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
   it('注入占用事实：即使快照不完整也立即拒绝，不用复查掩盖占用', { timeout: 60_000 }, async () => {
     const { record, allocator, fabric } = await allocateCleanWorktree('recheck-occupied')
     let calls = 0
-    fabric.inspectPathUsage = async (_nodeId, path) => {
+    fabric.execution.inspectPathUsage = async (_nodeId, path) => {
       calls += 1
       return {
         path,
@@ -537,7 +537,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
   it('fabric 入参校验：相对路径 / NUL 拒绝（validation_error）先于平台能力判定；远程未知节点离线显式 node_offline', { timeout: 60_000 }, async () => {
     const fabric = createEnvFabric({})
     await assert.rejects(
-      () => fabric.inspectPathUsage('local', 'relative/x'),
+      () => fabric.execution.inspectPathUsage('local', 'relative/x'),
       (err: unknown) => {
         assert.ok(err instanceof HelmxError)
         assert.equal(err.code, 'validation_error')
@@ -545,7 +545,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
       },
     )
     await assert.rejects(
-      () => fabric.inspectPathUsage('local', '/a\u0000b'),
+      () => fabric.execution.inspectPathUsage('local', '/a\u0000b'),
       (err: unknown) => {
         assert.ok(err instanceof HelmxError)
         assert.equal(err.code, 'validation_error')
@@ -553,7 +553,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
       },
     )
     await assert.rejects(
-      () => fabric.inspectPathUsage('node-nope', '/wt'),
+      () => fabric.execution.inspectPathUsage('node-nope', '/wt'),
       (err: unknown) => {
         assert.ok(err instanceof HelmxError)
         assert.equal(err.code, 'node_offline', '未知/离线节点显式失败，绝不回退本机')
@@ -566,7 +566,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
     try {
       for (const bad of ['relative/x', '/a\u0000b', 'C:relative\\x']) {
         await assert.rejects(
-          () => win32Fabric.inspectPathUsage('local', bad),
+          () => win32Fabric.execution.inspectPathUsage('local', bad),
           (err: unknown) => {
             assert.ok(err instanceof HelmxError, `${JSON.stringify(bad)} 应抛 HelmxError`)
             assert.equal(err.code, 'validation_error', `${JSON.stringify(bad)} 在非 Linux 平台仍必须是 validation_error（实得 ${err.code}）`)
@@ -575,7 +575,7 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
         )
       }
       await assert.rejects(
-        () => win32Fabric.inspectPathUsage('node-nope', 'relative/x'),
+        () => win32Fabric.execution.inspectPathUsage('node-nope', 'relative/x'),
         (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
       )
     } finally {
@@ -593,8 +593,8 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', { t
       label: 'swarm group #7 @verifier',
     })
     let procScans = 0
-    const origInspect = fabric.inspectPathUsage.bind(fabric)
-    fabric.inspectPathUsage = async (nodeId, path, signal) => {
+    const origInspect = fabric.execution.inspectPathUsage.bind(fabric)
+    fabric.execution.inspectPathUsage = async (nodeId, path, signal) => {
       procScans += 1
       return origInspect(nodeId, path, signal)
     }

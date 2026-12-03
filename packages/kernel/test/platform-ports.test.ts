@@ -33,6 +33,7 @@ import { makeTempDir, cleanupDir } from './helpers.js'
 import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
 import { withFileLock } from '@helmx/env-io'
+import { createEnvFabric } from '@helmx/envfabric'
 
 const GATEWAY: ProviderConfig = { id: 'gw-fixture', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
 
@@ -86,7 +87,29 @@ describe('platform ports', { timeout: 60_000 }, () => {
       const openWithoutPlatform = KernelRuntime.open as unknown as (
         options: Omit<Parameters<typeof KernelRuntime.open>[0], 'platform'>,
       ) => Promise<KernelRuntime>
-      await assert.rejects(() => openWithoutPlatform({ dataDir, cwd: root, autoResume: false }), isHelmx('platform_unavailable', 501))
+      await assert.rejects(
+        () => openWithoutPlatform({ execution: createEnvFabric, dataDir, cwd: root, autoResume: false }),
+        isHelmx('platform_unavailable', 501),
+      )
+      assert.equal(existsSync(dataDir), false, 'the missing-factory rejection must happen before any storage is created')
+    } finally {
+      await cleanupDir(root)
+    }
+  })
+
+  it('open() without an EnvFabric factory fails explicitly with env_fabric_unavailable and touches no storage', { timeout: 60_000 }, async () => {
+    // Same discipline as the platform factory: the kernel never constructs an EnvFabric itself (no local-only
+    // default), so a missing `execution` factory is a composition error reported before any storage is created.
+    const root = await makeTempDir('helmx-envfabric-missing-')
+    const dataDir = join(root, 'data')
+    try {
+      const openWithoutExecution = KernelRuntime.open as unknown as (
+        options: Omit<Parameters<typeof KernelRuntime.open>[0], 'execution'>,
+      ) => Promise<KernelRuntime>
+      await assert.rejects(
+        () => openWithoutExecution({ platform: createPlatform, dataDir, cwd: root, autoResume: false }),
+        isHelmx('env_fabric_unavailable', 501),
+      )
       assert.equal(existsSync(dataDir), false, 'the missing-factory rejection must happen before any storage is created')
     } finally {
       await cleanupDir(root)
@@ -104,7 +127,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
       built.push(services)
       return services
     }
-    const kernel = await KernelRuntime.open({ platform: factory, dataDir, cwd: root, autoResume: false })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: factory, dataDir, cwd: root, autoResume: false })
     try {
       assert.equal(hosts.length, 1, 'the factory is invoked exactly once per boot')
       assert.equal(hosts[0]!.dataDir, dataDir, 'the kernel hands its resolved data directory to the platform factory')
@@ -164,6 +187,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
       entries: Array<{ entry: string; error: unknown; before: Record<string, string>; after: Record<string, string> }>
     } = { directGuardError: undefined, entries: [] }
     const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: async (host) => {
         const services = createPlatform(host)
         try {
@@ -212,7 +236,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
   it('closed race: a write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after close()', { timeout: 60_000 }, async () => {
     const root = await makeTempDir('helmx-platform-close-race-')
     const dataDir = join(root, 'data')
-    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: root, autoResume: false })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: root, autoResume: false })
     try {
       // Hold the credentials.json in-process lock from the test: the queued write cannot reach disk until released.
       const lockHeld = deferred<void>()
@@ -240,7 +264,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
   it('closed race on instance queues (providers/templates): writes that passed the pre-check reject on their queue turn once close() flipped the state, and nothing lands', { timeout: 60_000 }, async () => {
     const root = await makeTempDir('helmx-platform-close-race-queue-')
     const dataDir = join(root, 'data')
-    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir, cwd: root, autoResume: false })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: root, autoResume: false })
     try {
       // Pre-checks pass synchronously while open; both callbacks run on their queue turn afterwards.
       const pending = [
@@ -271,7 +295,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
   it('the bound host guard is consulted exactly once by every default store write entry before anything lands on disk', { timeout: 60_000 }, async () => {
     const root = await makeTempDir('helmx-platform-bootstrap-')
     const dataDir = join(root, 'data')
-    const boot = await bootstrapKernelRuntime({ platform: createPlatform, dataDir, cwd: root })
+    const boot = await bootstrapKernelRuntime({ platform: createPlatform, execution: createEnvFabric, dataDir, cwd: root })
     try {
       const services = boot.platform
       let guardCalls = 0

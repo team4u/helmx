@@ -259,6 +259,9 @@ importers:
       '@helmx/env-io':
         specifier: workspace:*
         version: link:../env-io
+      '@helmx/envfabric':
+        specifier: workspace:*
+        version: link:../envfabric
       '@helmx/hub-http':
         specifier: workspace:*
         version: link:../hub-http
@@ -287,9 +290,6 @@ importers:
       '@earendil-works/pi-durable':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.5)(esbuild@0.28.2)(google-auth-library@10.9.1(supports-color@7.2.0))(react@19.3.1)(supports-color@7.2.0)(undici@7.30.2)(ws@8.22.1)
-      '@helmx/envfabric':
-        specifier: workspace:*
-        version: link:../envfabric
       '@helmx/node':
         specifier: workspace:*
         version: link:../node

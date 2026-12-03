@@ -14,8 +14,10 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { HelmxError, type NodeEnvRpcFunctions } from '@helmx/protocol'
 import type { WebSocket as WsSocket } from 'ws'
 import { NodeRemoteExec } from '../src/runtime/node-manager/remote-exec.js'
-import { createEnvFabric, NodeRegistry, RemoteExecutionEnv, type EnvFabric, type NodeRpcResolver } from '@helmx/envfabric'
+import { createEnvFabric, NodeRegistry, RemoteExecutionEnv, type NodeRpcResolver } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
+import { testRegistryOf } from '@helmx/envfabric/testing'
 
 class FakeSocket extends EventEmitter {
   OPEN = 1
@@ -39,7 +41,7 @@ async function registerFakeNode(registry: NodeRegistry, nodeId: string, rpc: Rec
 test('fabric.openTunnel (TCP): draining rejection throws HelmxError node_draining (503)', { timeout: 60_000 }, async () => {
   const fabric = createEnvFabric({ authenticate: () => true })
   try {
-    const socket = await registerFakeNode(fabric.registry, 'drain-node', {
+    const socket = await registerFakeNode(testRegistryOf(fabric), 'drain-node', {
       nodeTunnelOpen: async () => ({
         ok: false,
         error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress), rejecting new tunnels' },
@@ -47,7 +49,7 @@ test('fabric.openTunnel (TCP): draining rejection throws HelmxError node_drainin
       nodeTunnelAbort: async () => undefined,
     })
     await assert.rejects(
-      fabric.openTunnel('drain-node', { host: '127.0.0.1', port: 8080 }),
+      fabric.execution.openTunnel('drain-node', { host: '127.0.0.1', port: 8080 }),
       (error: unknown) =>
         error instanceof HelmxError && error.code === 'node_draining' && error.status === 503 && /draining/.test(error.message),
     )
@@ -114,11 +116,13 @@ test('NodeRemoteExec.execEnv throws 503 HelmxError node_draining when remote nod
     envAbortExec: async () => undefined,
   } as unknown as NodeEnvRpcFunctions
   const remoteEnv = new RemoteExecutionEnv({ getNodeEnvRpc: () => drainingRpc }, { nodeId: 'drain-exec-node', cwd: '/w' })
+  // Execution-port stub: remote platform fact comes from `nodePlatformOf` (never a registry lookup).
   const envFabric = {
-    registry: { get: () => ({ id: 'drain-exec-node', platform: 'linux', status: 'online' }) },
+    nodePlatformOf: () => 'linux',
+    hubPlatform: () => process.platform,
     isOnline: () => true,
     envForTarget: () => remoteEnv,
-  } as unknown as EnvFabric
+  } as unknown as ExecutionTargetPort
   const toolDeps = {
     dataDir: '/tmp/unused',
     defaultCwd: '/w',

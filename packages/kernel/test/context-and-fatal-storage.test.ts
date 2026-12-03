@@ -46,7 +46,7 @@ import {
   ensureDataDir,
 } from '../src/services/index.js'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
-
+import { createEnvFabric } from '@helmx/envfabric'
 let root: string
 
 before(async () => {
@@ -95,6 +95,7 @@ async function openTestRuntime(
   const { models, faux } = makeFauxModels()
   platformServices = undefined
   const runtime = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: (host) => {
       platformServices = createPlatform(host)
       return platformServices
@@ -115,6 +116,7 @@ async function makeToolDeps(dir: string): Promise<HelmxToolDeps> {
   const stash = new SecretStash()
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
   return {
+    envFabric: createEnvFabric({}).execution,
     dataDir: dir,
     defaultCwd: dir,
     hubUrl: 'http://127.0.0.1:3202',

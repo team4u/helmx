@@ -16,6 +16,7 @@ import { createPlatform } from '@helmx/platform'
 import { getSdkConversation } from '../src/runtime/sdk-ids.js'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
 import { registerClosableTempDir } from '@helmx/test-kit/node'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let savedModel: string | undefined
 before(() => {
@@ -104,6 +105,7 @@ async function openFixture(t: TestContext, dir?: string) {
   const dataDir = dir ?? (await makeTempDir('helmx-runtime-override-'))
   const { models, core } = buildFauxCatalog()
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir,
     cwd: dataDir,
@@ -481,6 +483,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     })
     const first = buildFauxCatalog()
     const kernel1 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -500,6 +503,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
 
     const second = buildFauxCatalog()
     const kernel2 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -522,7 +526,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
   it('freezes tier/<id> on explicit conversation/child/helmx/fork writes while propagating Profile effectiveModelRef', { timeout: 60_000 }, async (t) => {
     const dir = await makeTempDir('helmx-effective-ref-')
     const { models, core } = buildFauxCatalog()
-    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/base', models: models as never })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/base', models: models as never })
     t.after(async () => {
       await kernel.close()
       await cleanupDir(dir)
@@ -662,7 +666,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     }
 
     const first = buildFauxCatalog()
-    const kernel1 = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/base', models: first.models as never })
+    const kernel1 = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, model: 'faux/base', models: first.models as never })
     await registerTiers(kernel1)
     await kernel1.services.profiles.save({ id: 'boot-prof', name: 'Boot Profile', model: 'tier/plain' })
     const direct = await kernel1.conversations.createConversation({ title: 'direct-plain', model: 'tier/plain' })
@@ -673,6 +677,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
 
     const second = buildFauxCatalog()
     const kernel2 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -854,6 +859,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     }
 
     const kernel1 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,
@@ -903,6 +909,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
 
     // Two-phase Hub boot: open(autoResume: false) runs recovery BEFORE plugins register, then plugins mount in start().
     const kernel2 = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,

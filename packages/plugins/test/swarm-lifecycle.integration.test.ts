@@ -27,6 +27,7 @@ import { waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import { createGitTemplate } from '@helmx/test-kit/git'
 import { actionToolResult } from '@helmx/kernel/testing'
+import { testRegistryOf } from '@helmx/envfabric/testing'
 import {
   WORKFLOW_ID,
   WORKTREE_ID,
@@ -816,10 +817,10 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
     }
 
     try {
-      const { kernel } = env.app
+      const { kernel, fabric } = env.app
       const issued = await kernel.nodes.issueNodeToken('remote-box')
       const notFoundRpc = async () => ({ ok: false as const, error: { code: 'not_found' as const, message: 'ENOENT' } })
-      const reg = await kernel.envFabric.registry.register(
+      const reg = await testRegistryOf(fabric).register(
         fakeSocket as never,
         {
           nodeId: 'remote-box',

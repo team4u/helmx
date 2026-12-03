@@ -25,7 +25,7 @@ import {
   type KernelHttpTarget,
   type ProductRouteHandler,
 } from '@helmx/kernel'
-import { attachNodeTunnelGateway, attachNodeWsGateway, type EnvFabric, type NodeWsGateway } from '@helmx/envfabric'
+import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
 import { createStaticServe } from './static.js'
 
 /** Printable error summary: name + message + stack for Error instances, String() otherwise (private to the adapter log). */
@@ -37,7 +37,12 @@ function describeError(error: unknown): string {
 }
 
 export type NodeServerKernelTarget = KernelHttpTarget & {
-  readonly envFabric?: Pick<EnvFabric, 'registry'>
+  /**
+   * Node control port of the kernel's EnvFabric (`KernelRuntime.nodeControl`). When present, `startHub` attaches the
+   * `/ws/node` registration + heartbeat gateway and the `/ws/node-tunnel` passthrough gateway to the same registry
+   * the kernel authenticates against (one fabric per Hub). Embedded API-only targets may omit it.
+   */
+  readonly nodeControl?: NodeControlPort
   setHubUrl?(url: string): void
   setHubListenInfo?(info: HubListenInfo): void
 }
@@ -229,13 +234,9 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     })()
   })
 
-  // Attach `/ws/node` gateway when cross-platform node fabric is available (node WS + birpc registration/heartbeat/events).
-  const envFabric = kernel.envFabric
-  const nodeGateway: NodeWsGateway | undefined = envFabric
-    ? attachNodeWsGateway(server, { registry: envFabric.registry })
-    : undefined
-  // Separate gateway for node passthrough tunnels (`/ws/node-tunnel`, sharing the upgrade event by path routing with `/ws/node`).
-  const tunnelGateway = envFabric ? attachNodeTunnelGateway(server, { registry: envFabric.registry }) : undefined
+  // Attach the node gateways (`/ws/node` registration + heartbeat, `/ws/node-tunnel` passthrough) through the fabric's
+  // control port when the kernel exposes one: the listener never touches the connection registry itself.
+  const nodeGateways: NodeGatewayHandle | undefined = kernel.nodeControl?.attach(server)
 
   // Long-lived connection keep-alive: disable requestTimeout explicitly for SSE
   server.requestTimeout = 0
@@ -270,9 +271,8 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     },
     server,
     async close() {
-      // 0) Close tunnel gateway first, then `/ws/node` gateway (stop accepting new node connections before tearing down adapter).
-      await tunnelGateway?.close().catch(() => undefined)
-      await nodeGateway?.close().catch(() => undefined)
+      // 0) Stop accepting node connections (tunnel gateway, then `/ws/node`) before tearing down the adapter.
+      await nodeGateways?.close().catch(() => undefined)
       // 1) Actively abort all in-flight requests (aborts SSE stream signals -> cancels subscriptions)
       for (const controller of inflight) controller.abort()
       inflight.clear()

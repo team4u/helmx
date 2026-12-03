@@ -31,7 +31,8 @@ import {
   InMemoryArtifactRepository,
   SecretStash,
 } from '@helmx/kernel'
-import { composeExecutionEnv, type EnvFabric } from '@helmx/envfabric'
+import { composeExecutionEnv, createEnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
 import {
   buildManagedEnv,
   createBashTool,
@@ -60,14 +61,18 @@ async function makeDeps(dir: string, extra: Partial<HelmxToolDeps> = {}): Promis
   await ensureDataDir(dir)
   const stash = new SecretStash()
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
-  return {
+  const deps: HelmxToolDeps = {
     dataDir: dir,
     defaultCwd: dir,
     hubUrl: 'http://127.0.0.1:3202',
     redact: (t) => stash.redact(t),
     artifacts,
+    envFabric: localExecution,
     ...extra,
   }
+  // The composer reads the deps object the tools actually receive (single source, like the kernel's `late.toolDeps`).
+  managedEnvDeps = deps
+  return deps
 }
 
 function makeApi(cwd: string, conversationId = 1) {
@@ -229,29 +234,40 @@ function makeRemoteFileEnv(options: {
 }
 
 /** 平台可控 EnvFabric 替身（bash 远端 exec / register_artifact 远端读取共用）。 */
+/** 执行端口桩：envFor/envForTarget 返回给定 env；不含 registry 表面。 */
 function makeFabric(options: {
   platform?: string
   online?: boolean
   env?: unknown
-}): EnvFabric {
+}): ExecutionTargetPort {
   return {
-    registry: {} as never,
-    hubPlatform: () => undefined,
+    hubPlatform: () => process.platform,
     envFor: () => options.env as never,
     envForTarget: () => options.env as never,
     isOnline: () => options.online ?? true,
     waitForOnline: () => Promise.resolve(true),
     getNodeHubUrl: () => undefined,
     nodePlatformOf: (nodeId: string) => (nodeId === 'local' ? process.platform : options.platform),
-    evictConversation: () => undefined,
-    debugBaseCount: () => 0,
-    debugBases: () => [],
-    getNodeHostEnv: () => {
-      throw new Error('测试不使用')
+    openTunnel: () => {
+      throw new Error('测试不使用 openTunnel')
     },
-    dispose: () => Promise.resolve(),
+    inspectPathUsage: () => {
+      throw new Error('测试不使用 inspectPathUsage')
+    },
+    evictConversation: () => undefined,
   } as never
 }
+
+/**
+ * Shared local fabric (remote nodes are simply offline, never a local fallback). Its `envOptions` composer mirrors the
+ * kernel wiring (`buildManagedEnv` over the very deps the tools receive) so managed env (HELMX_EXECUTION_SCOPE /
+ * HELMX_TOKEN / HELMX_CONVERSATION_ID) behaves as in production.
+ */
+let managedEnvDeps: HelmxToolDeps | undefined
+const localExecution = createEnvFabric({
+  envOptions: ({ cwd, conversationId, nodeId }) =>
+    buildManagedEnv(managedEnvDeps ?? {} as never, cwd, conversationId, nodeId),
+}).execution
 
 /** 二进制样本：含非法 UTF-8 序列与 NUL，任何文本重编码都会破坏字节保真。 */
 const BINARY_SAMPLE = Buffer.from([
@@ -526,7 +542,7 @@ describe('register_artifact：remote 节点真实字节与显式拒绝', { timeo
     assert.deepEqual([...stored], [...BINARY_SAMPLE], '远端字节原样保真')
   })
 
-  it('节点离线显式 node_offline；EnvFabric 缺失显式 env_fabric_missing；均绝不读取本机同路径', { timeout: 60_000 }, async () => {
+  it('节点离线显式 node_offline（执行端口恒注入，离线即显式拒绝）；绝不读取本机同路径', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 'ra-remote-2')
     // 本机放置同名文件：若工具回退 local 就会误读它（防御性断言）。
     mkdirSync(join(dir, 'proj'), { recursive: true })
@@ -540,15 +556,16 @@ describe('register_artifact：remote 节点真实字节与显式拒绝', { timeo
     const offline = await tool.execute({ path: 'leak.bin' }, makeApi(join(dir, 'proj')), BACKGROUND_CONTEXT)
     assert.equal(offline.isError, true)
     assert.ok((offline.output as Array<{ text: string }>)[0]!.text.includes('node_offline'))
-    const noFabricDeps = await makeDeps(join(rootDir, 'ra-remote-2b'), { nodeIdOf: () => 'n1' })
-    const noFabric = await createRegisterArtifactTool(noFabricDeps).execute(
+    // 默认（未注册任何远端连接）的执行端口同样把 n1 视为离线：显式拒绝而非读取本机同路径。
+    const defaultPortDeps = await makeDeps(join(rootDir, 'ra-remote-2b'), { nodeIdOf: () => 'n1' })
+    const defaultPort = await createRegisterArtifactTool(defaultPortDeps).execute(
       { path: 'leak.bin' },
       makeApi(join(dir, 'proj')),
       BACKGROUND_CONTEXT,
     )
-    assert.equal(noFabric.isError, true)
-    assert.ok((noFabric.output as Array<{ text: string }>)[0]!.text.includes('env_fabric_missing'))
-    assert.equal(calls.length, 0, '离线/缺 fabric 不得发起任何远端读取')
+    assert.equal(defaultPort.isError, true)
+    assert.ok((defaultPort.output as Array<{ text: string }>)[0]!.text.includes('node_offline'))
+    assert.equal(calls.length, 0, '离线不得发起任何远端读取')
   })
 
   it('读前 fileInfo 超限拒绝（不打开 reader）；预检小文件但读取增长超限同样实证拒绝且关闭句柄', { timeout: 60_000 }, async () => {

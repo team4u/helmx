@@ -230,6 +230,34 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
     ['@helmx/env-io', '@helmx/protocol'],
     '@helmx/envfabric production dependencies must stay limited to the protocol/env-io contracts',
   )
+  // Injection boundary: the kernel never constructs the fabric itself (the Hub injects `createEnvFabric` through
+  // the required `KernelRuntimeOptions.execution` factory) and never touches the connection registry — it holds only
+  // the narrow `ExecutionTargetPort` / `NodeControlPort` and consumes envfabric for mechanism types/helpers.
+  // Code only (comments may describe the mechanism's internals without creating a dependency).
+  // Code only: comments and string literals (e.g. diagnostics naming the factory) never create a dependency.
+  const stripComments = (text: string): string =>
+    text
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:])\/\/.*$/gm, '$1')
+      .replace(/'(?:\\.|[^'\\])*'/g, "''")
+      .replace(/"(?:\\.|[^"\\])*"/g, '""')
+      .replace(/`(?:\\.|[^`\\])*`/g, '``')
+  const kernelSources = sourceFiles(join(kernel.root, 'src'))
+  for (const file of kernelSources) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    assert.ok(!/\bcreateEnvFabric\b/.test(code), `${relative(packagesDir, file)} must not import or call createEnvFabric (inject it through KernelRuntimeOptions.execution)`)
+    assert.ok(!/\bNodeRegistry\b/.test(code), `${relative(packagesDir, file)} must not reference the envfabric NodeRegistry (consume the control port instead)`)
+  }
+  // The Hub is the single factory owner (one fabric per Hub backs both the kernel and the HTTP node gateways).
+  const hub = packages.find(({ manifest }) => manifest.name === '@helmx/hub')!
+  assert.ok('@helmx/envfabric' in (hub.manifest.dependencies ?? {}), '@helmx/hub must declare @helmx/envfabric as a production dependency (it injects createEnvFabric)')
+  // The listener attaches node gateways only through the control port: no registry access, no direct gateway imports.
+  const hubHttp = packages.find(({ manifest }) => manifest.name === '@helmx/hub-http')!
+  for (const file of sourceFiles(join(hubHttp.root, 'src'))) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    assert.ok(!/attachNodeWsGateway|attachNodeTunnelGateway/.test(code), `${relative(packagesDir, file)} must attach node gateways via NodeControlPort.attach`)
+    assert.ok(!/\.registry\b/.test(code), `${relative(packagesDir, file)} must not reach into the envfabric registry`)
+  }
 })
 
 test('workspace production dependency graph is acyclic', { timeout: 60_000 }, () => {

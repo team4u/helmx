@@ -39,7 +39,8 @@ import {
   ensureDataDir,
 } from '../src/services/index.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
+import { createEnvFabric } from '@helmx/envfabric'
 
 const identityRedact = (text: string): string => text
 
@@ -512,6 +513,7 @@ async function makeRealDeps(dir: string, stash = new SecretStash()): Promise<Hel
   await ensureDataDir(dir)
   const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
   return {
+    envFabric: createEnvFabric({}).execution,
     dataDir: dir,
     defaultCwd: dir,
     hubUrl: 'http://127.0.0.1:3202',
@@ -560,15 +562,16 @@ function makeRemoteEnv(files: Map<string, string>) {
   }
 }
 
-function makeStubFabric(env: ReturnType<typeof makeRemoteEnv>): EnvFabric {
+function makeStubFabric(env: ReturnType<typeof makeRemoteEnv>): ExecutionTargetPort {
   return {
     envFor: () => env as never,
     envForTarget: () => env as never,
     isOnline: () => true,
     waitForOnline: () => Promise.resolve(true),
     getNodeHubUrl: () => 'http://10.0.0.5:3202',
+    hubPlatform: () => process.platform,
+    nodePlatformOf: () => undefined,
     evictConversation: () => undefined,
-    dispose: () => Promise.resolve(),
   } as never
 }
 

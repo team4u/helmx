@@ -27,6 +27,7 @@ import {
 } from '@helmx/plugin-build'
 import { HelmxError, PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
 import { cleanupDir } from './helpers/hub-test-env.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 function listFilesRecursive(root: string, prefix = ''): string[] {
   const out: string[] = []
@@ -206,6 +207,7 @@ test('standalone bundle E2E: build -> 4-stage doctor -> PluginPackageManager.ins
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
   const kernel = await KernelRuntime.open({
+    execution: createEnvFabric,
     platform: createPlatform,
     dataDir: hubDataDir,
     cwd: hubDataDir,

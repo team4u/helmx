@@ -21,7 +21,8 @@ import {
   type NodeUpgradeCheckResult,
   type NodeUpgradeResult,
 } from '@helmx/protocol'
-import type { EnvFabric, NodeConnection } from '@helmx/envfabric'
+import type { NodeConnection, NodeControlPort } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from './execution-ports.js'
 import { requireHttpUrl } from '../http/validate.js'
 import type { ConfigService, SecretStash } from '../services/index.js'
 import { buildHubAccessInfo, type HubListenInfo } from './hub-access.js'
@@ -46,7 +47,10 @@ const RUNTIME_DIR = dirname(fileURLToPath(import.meta.url))
 
 interface NodeManagerOptions {
   readonly dataDir: string
-  readonly envFabric: EnvFabric
+  /** Narrow execution port (online facts / platform / env lookups). */
+  readonly envFabric: ExecutionTargetPort
+  /** Node control port: the controlled connection-registry subset (never the registry itself). */
+  readonly nodeControl: NodeControlPort
   readonly configSvc: ConfigService
   readonly stash: SecretStash
   readonly toolDeps: HelmxToolDeps
@@ -61,7 +65,8 @@ interface NodeManagerOptions {
 
 export class NodeManager {
   private readonly dataDir: string
-  readonly envFabric: EnvFabric
+  readonly envFabric: ExecutionTargetPort
+  private readonly nodeControl: NodeControlPort
   private readonly toolDeps: HelmxToolDeps
   private readonly hubListenInfo?: () => HubListenInfo | undefined
   private readonly publicUrl?: string
@@ -74,7 +79,7 @@ export class NodeManager {
   private readonly upgradeHost: NodeUpgradeHost
   /** helmx CLI wrapper script directory (populated after ensureCliBinDir completes). */
   private cliBinDirValue: string | undefined = undefined
-  /** Whether `bindEvents()` has wired `envFabric.registry.onNodeChanged` to `node.changed` publishing. */
+  /** Whether `bindEvents()` has wired `nodeControl.onNodeChanged` to `node.changed` publishing. */
   private eventsBound = false
   /** Optional external status projection provider for `NodeInfo.autoUpgrade` (`undefined` on bare kernel). */
   private autoUpgradeStatusProvider: ((nodeId: string) => NodeAutoUpgradeStatus | undefined) | undefined
@@ -88,6 +93,7 @@ export class NodeManager {
   constructor(options: NodeManagerOptions & { convOf: (conversationId: number) => { nodeId?: string; cwd: string } }) {
     this.dataDir = options.dataDir
     this.envFabric = options.envFabric
+    this.nodeControl = options.nodeControl
     this.toolDeps = options.toolDeps
     this.hubListenInfo = options.hubListenInfo
     this.publicUrl = options.publicUrl
@@ -107,6 +113,7 @@ export class NodeManager {
     })
     this.upgradeHost = {
       envFabric: options.envFabric,
+      nodeControl: options.nodeControl,
       hasNode: (nodeId) => this.tokens.has(nodeId),
       nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs,
       assertWritable: this.assertWritable,
@@ -150,23 +157,23 @@ export class NodeManager {
 
   /** Return live connection metadata for an online node, or `undefined` if offline. */
   getOnlineNode(nodeId: string): NodeConnection | undefined {
-    return this.envFabric.registry.get(nodeId)
+    return this.nodeControl.get(nodeId)
   }
 
   /** List node IDs of all currently online BYOM nodes. */
   listOnlineNodeIds(): string[] {
-    return this.envFabric.registry.list().map((conn) => conn.nodeId)
+    return this.nodeControl.list().map((conn) => conn.nodeId)
   }
 
   /** Whether a node currently has an active upgrade confirmation waiter in flight. */
   hasUpgradeInFlight(nodeId: string): boolean {
-    return this.envFabric.registry.hasUpgradeWaiter(nodeId)
+    return this.nodeControl.hasUpgradeWaiter(nodeId)
   }
 
   /** Publish a `node.changed` event for a registered BYOM node (no-op if unregistered). */
   publishNodeChanged(nodeId: string): void {
     if (!this.hasNode(nodeId)) return
-    const conn = this.envFabric.registry.get(nodeId)
+    const conn = this.nodeControl.get(nodeId)
     this.events.publish('node.changed', {
       type: 'node.changed',
       node: this.byomNodeInfo(nodeId, conn),
@@ -233,7 +240,7 @@ export class NodeManager {
       // Revoke any active connection authenticated with the previous token and bump the revocation epoch
       // so in-flight registrations using the old token are rejected as superseded.
       const wasOnline = this.envFabric.isOnline(nodeId)
-      this.envFabric.registry.disconnect(nodeId)
+      this.nodeControl.disconnect(nodeId)
       // When an online connection was evicted and bindEvents() is attached, onNodeChanged(nodeId, false)
       // already published the offline node.changed event; publish explicitly otherwise so newly created
       // or previously offline nodes emit exactly one node.changed event with complete NodeInfo.
@@ -271,7 +278,7 @@ export class NodeManager {
       afterRelease: () => {
         // Sever any in-flight connection first (may fire onNodeChanged offline callback, which skips because
         // nodeTokenIndex no longer has the entry), then emit the unified removal event with removed: true.
-        this.envFabric.registry.disconnect(nodeId)
+        this.nodeControl.disconnect(nodeId)
         this.events.publish('node.changed', {
           type: 'node.changed',
           node: { id: nodeId, kind: 'byom', online: false },
@@ -307,12 +314,12 @@ export class NodeManager {
   }
 
   byomNodeInfo(nodeId: string, conn: ByomConnectionSnapshot | undefined): NodeInfo {
-    const ttlMs = (this.envFabric.registry as { heartbeatTimeoutMs?: number }).heartbeatTimeoutMs
+    const healthTtlMs = this.nodeControl.heartbeatTimeoutMs
     return projectByomNodeInfo(
       nodeId,
       conn,
       this.autoUpgradeStatusProvider?.(nodeId),
-      ttlMs !== undefined ? { healthTtlMs: ttlMs } : undefined,
+      { healthTtlMs },
     )
   }
 
@@ -330,7 +337,7 @@ export class NodeManager {
   listNodesSync(): NodeInfo[] {
     const out: NodeInfo[] = [this.localNodeInfo()]
     for (const nodeId of this.tokens.nodeIds()) {
-      out.push(this.byomNodeInfo(nodeId, this.envFabric.registry.get(nodeId)))
+      out.push(this.byomNodeInfo(nodeId, this.nodeControl.get(nodeId)))
     }
     return out
   }
@@ -400,7 +407,7 @@ export class NodeManager {
    */
   bindEvents(): void {
     this.eventsBound = true
-    this.envFabric.registry.onNodeChanged((nodeId, online) => {
+    this.nodeControl.onNodeChanged((nodeId, online) => {
       if (!online && !this.hasNode(nodeId)) return
       if (!online) {
         for (const listener of [...this.connectionChangedListeners]) {
@@ -411,7 +418,7 @@ export class NodeManager {
           }
         }
       }
-      const conn = online ? this.envFabric.registry.get(nodeId) : undefined
+      const conn = online ? this.nodeControl.get(nodeId) : undefined
       this.events.publish('node.changed', {
         type: 'node.changed',
         node: this.byomNodeInfo(nodeId, conn),
@@ -426,11 +433,9 @@ export class NodeManager {
         }
       }
     })
-    ;(this.envFabric.registry as { onNodeHealthUpdated?: (listener: (nodeId: string) => void) => () => void }).onNodeHealthUpdated?.(
-      (nodeId) => {
-        this.publishNodeChanged(nodeId)
-      },
-    )
+    this.nodeControl.onNodeHealthUpdated((nodeId) => {
+      this.publishNodeChanged(nodeId)
+    })
   }
 
   /**

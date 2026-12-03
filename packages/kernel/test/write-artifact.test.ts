@@ -12,7 +12,8 @@ import {
 } from '../src/services/index.js'
 import { createWriteTool } from '../src/runtime/tools.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import type { EnvFabric } from '@helmx/envfabric'
+import type { ExecutionTargetPort } from '@helmx/kernel'
+import { createEnvFabric } from '@helmx/envfabric'
 
 describe('write tool artifact registration behavior', { timeout: 60_000 }, () => {
   let rootDir: string
@@ -41,6 +42,7 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
     const stash = new SecretStash()
     const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -76,6 +78,7 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
     const stash = new SecretStash()
     const artifacts = new ArtifactService(dir, new InMemoryArtifactRepository(), stash)
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -121,6 +124,7 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
       writeUploaded: undefined,
     }
     const deps: HelmxToolDeps = {
+      envFabric: createEnvFabric({}).execution,
       dataDir: dir,
       defaultCwd: dir,
       hubUrl: 'http://127.0.0.1:3202',
@@ -163,17 +167,15 @@ describe('write tool artifact registration behavior', { timeout: 60_000 }, () =>
         return { ok: true as const, value: void 0 }
       },
     }
-    const stubFabric: EnvFabric = {
-      registry: {} as never,
+    const stubFabric: ExecutionTargetPort = {
       envFor: () => stubEnv as never,
       envForTarget: () => { throw new Error('not used') },
       isOnline: () => true,
       waitForOnline: () => Promise.resolve(true),
       getNodeHubUrl: () => 'http://10.0.0.5:3202',
+      hubPlatform: () => process.platform,
+      nodePlatformOf: () => undefined,
       evictConversation: () => undefined,
-      debugBaseCount: () => 0,
-      debugBases: () => [],
-      dispose: () => Promise.resolve(),
     } as never
 
     const deps: HelmxToolDeps = {

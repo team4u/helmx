@@ -198,23 +198,23 @@ test('openTunnel target validation and local direct TCP pass-through', { timeout
     fabric = createEnvFabric({ authenticate: () => true })
     // openTunnel target validation: invalid port or host fails explicitly with 400 validation_error.
     await assert.rejects(
-      fabric.openTunnel('node-e', { port: 0 }),
+      fabric.execution.openTunnel('node-e', { port: 0 }),
       (error: unknown) => error instanceof HelmxError && error.code === 'validation_error' && error.status === 400,
     )
     await assert.rejects(
-      fabric.openTunnel('node-e', { port: 70000 }),
+      fabric.execution.openTunnel('node-e', { port: 70000 }),
       (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
     )
     await assert.rejects(
-      fabric.openTunnel('node-e', { host: 'bad host\n', port: 80 }),
+      fabric.execution.openTunnel('node-e', { host: 'bad host\n', port: 80 }),
       (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
     )
     await assert.rejects(
-      fabric.openTunnel('node-e', { host: '', port: 80 }),
+      fabric.execution.openTunnel('node-e', { host: '', port: 80 }),
       (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
     )
     await assert.rejects(
-      fabric.openTunnel('node-e', { host: 'a'.repeat(256), port: 80 }),
+      fabric.execution.openTunnel('node-e', { host: 'a'.repeat(256), port: 80 }),
       (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
     )
     // Local openTunnel: connects directly in-process (echo server round-trips data).
@@ -224,7 +224,7 @@ test('openTunnel target validation and local direct TCP pass-through', { timeout
     await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve))
     const echoPort = (echo.address() as net.AddressInfo).port
     try {
-      const duplex = await fabric.openTunnel('local', { host: '127.0.0.1', port: echoPort })
+      const duplex = await fabric.execution.openTunnel('local', { host: '127.0.0.1', port: echoPort })
       const echoed = await new Promise<string>((resolve, reject) => {
         const chunks: Buffer[] = []
         duplex.on('data', (c: Buffer) => chunks.push(c))
@@ -240,14 +240,14 @@ test('openTunnel target validation and local direct TCP pass-through', { timeout
       duplex.destroy()
       // Local openTunnel: closed port fails explicitly (never silently fakes success).
       await assert.rejects(
-        fabric.openTunnel('local', { port: 1 }),
+        fabric.execution.openTunnel('local', { port: 1 }),
         (error: unknown) => error instanceof HelmxError && error.code === 'node_tunnel_connect_failed',
       )
       // Local openTunnel: abort yields explicit 499.
       const controller = new AbortController()
       controller.abort()
       await assert.rejects(
-        fabric.openTunnel('local', { port: echoPort }, controller.signal),
+        fabric.execution.openTunnel('local', { port: echoPort }, controller.signal),
         (error: unknown) => error instanceof HelmxError && error.code === 'aborted',
       )
     } finally {

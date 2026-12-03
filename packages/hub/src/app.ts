@@ -1,6 +1,7 @@
-import { hubVersion, KernelRuntime } from '@helmx/kernel';
+import { hubVersion, KernelRuntime, type EnvFabricFactory } from '@helmx/kernel';
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build';
 import { createPlatform } from '@helmx/platform';
+import { createEnvFabric } from '@helmx/envfabric';
 import { HelmxError, type PluginManagementProvider } from '@helmx/protocol';
 import { createMentionsPlugin } from '@helmx/plugins/mentions';
 import { createWorkflowPlugin } from '@helmx/plugins/workflow';
@@ -28,11 +29,15 @@ import {
 
 // `platform` is required on the kernel (it never fabricates platform services), but the composition root
 // supplies the product default (`createPlatform`), so callers of `createHelmx` only see an optional override.
-// The external plugin management provider is likewise optional on the kernel; the product default
-// (`createPluginManagement`) is chosen here and only here, so both capabilities have exactly one explicit assembly point.
-export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform'> & {
+// The external plugin management provider and the EnvFabric factory are likewise chosen here and only here
+// (both are required on the kernel, so neither can be defaulted inside it), giving every capability exactly one
+// explicit assembly point. The single fabric created through `execution` backs both the kernel's execution port
+// and the `/ws/node` + `/ws/node-tunnel` gateways that `main.ts` attaches to the listener.
+export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
   /** Platform service factory override (profiles / templates / model gateways / credentials); defaults to `createPlatform`. */
   platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
+  /** EnvFabric factory override (cross-platform execution substrate); defaults to `createEnvFabric`. Exactly one fabric per Hub. */
+  execution?: EnvFabricFactory;
   /** External plugin management provider override (installed-plugin scan / doctor / reload / install / update / remove); defaults to `createPluginManagement`. */
   pluginManagementProvider?: PluginManagementProvider;
   /**
@@ -70,6 +75,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
   const kernel = await KernelRuntime.open({
     ...kernelOptions,
     platform: options.platform ?? createPlatform,
+    execution: options.execution ?? createEnvFabric,
     buildProvider: options.buildProvider ?? createPluginBuildProvider(),
     pluginManagementProvider: options.pluginManagementProvider ?? createPluginManagement,
     autoResume: false,

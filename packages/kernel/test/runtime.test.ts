@@ -22,6 +22,7 @@ import {
   waitFor,
 } from './helpers.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
+import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
 
@@ -265,7 +266,7 @@ describe('SSE snapshot + seq race', { timeout: 60_000 }, () => {
 describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () => {
   it('start() clears single-flight promise on failure so retries start a fresh attempt rather than rethrowing stale error', { timeout: 60_000 }, async () => {
     const dir = join(root, 'start-retry')
-    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
     try {
       let startCalls = 0
       // PluginHost.start holds its own single-flight state; wrap method to inject first failure while letting retry start cleanly.
@@ -287,7 +288,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
 
   it('close() awaits in-flight start() convergence: services stop only after start finishes, preventing teardown races', { timeout: 60_000 }, async () => {
     const dir = join(root, 'close-waits-start')
-    const kernel = await KernelRuntime.open({ platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
+    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
     try {
       const order: string[] = []
       const startEntered = deferred()
@@ -595,6 +596,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     const dir = await makeTempDir('helmx-rt-reconcile-retry-')
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
+      execution: createEnvFabric,
       platform: createPlatform,
       dataDir: dir,
       cwd: dir,

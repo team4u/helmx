@@ -1,23 +1,21 @@
 /**
- * Pre-flight guards for remote execution (unified helpers): `env_fabric_missing` and `node_offline` were
- * duplicated across 6 sites in `runShell` and `read`/`write`/`edit`/`register_artifact`. Consolidated here into
- * two message families + guard helpers so explicit failures (never falling back silently to local) share one source.
+ * Pre-flight guards for remote execution (unified helpers): `node_offline` was duplicated across 6 sites in
+ * `runShell` and `read`/`write`/`edit`/`register_artifact`. Consolidated here into message families + guard
+ * helpers so explicit failures (never falling back silently to local) share one source.
+ *
+ * The execution substrate is a required `ExecutionTargetPort` on the tool deps (the kernel injects the fabric's
+ * `execution` port), so "missing fabric" is not a runtime state; the only remote pre-guard is node reachability.
  *
  * Both message families differ intentionally:
  * - Shell family (`runShell` / `bash` / `runGate`): command execution wording;
  * - File family (`read`/`write`/`edit`/`register_artifact`): action-parameterized (`read`/`write`/`edit`)
  *   preserving exact character-for-character legacy phrasing expectations.
  */
-import type { EnvFabric } from '@helmx/envfabric'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
+import type { ExecutionTargetPort } from '../execution-ports.js'
 
 /** File tool action verb (used in guard messages for consistency across file tools). */
 export type FileOpAction = 'read' | 'write' | 'edit'
-
-/** Shell family: `EnvFabric` missing (cannot establish remote execution). */
-export function shellEnvFabricMissingText(nodeId: string): string {
-  return `env_fabric_missing: node '${nodeId}' is remote but EnvFabric is not configured (cannot establish remote execution; refusing to fall back to local)`
-}
 
 /** Shell family: node offline or unreachable. */
 function shellNodeOfflineText(nodeId: string): string {
@@ -25,22 +23,16 @@ function shellNodeOfflineText(nodeId: string): string {
 }
 
 /**
- * Remote pre-guard for `runShell`: returns an explicit error message if `EnvFabric` is missing or the node is
- * known offline at invocation time; returns `undefined` to proceed.
+ * Remote pre-guard for `runShell`: returns an explicit error message if the node is known offline at invocation
+ * time; returns `undefined` to proceed.
  *
  * `isOnline` fails fast only when the node is already known offline; post-check in-flight connection drops during
  * RPC are governed by `RemoteExecutionEnv` (awaits reconnection while honoring context cancellation — see
  * `@helmx/envfabric` `remote-env.ts` offline resilience semantics). These two paths intentionally differ.
  */
-export function remoteShellGuardText(envFabric: EnvFabric | undefined, nodeId: string): string | undefined {
-  if (envFabric === undefined) return shellEnvFabricMissingText(nodeId)
+export function remoteShellGuardText(envFabric: ExecutionTargetPort, nodeId: string): string | undefined {
   if (!envFabric.isOnline(nodeId)) return shellNodeOfflineText(nodeId)
   return undefined
-}
-
-/** File family: `EnvFabric` missing (parameterized by action verb). */
-function envFabricMissingFileText(nodeId: string, action: FileOpAction): string {
-  return `env_fabric_missing: node '${nodeId}' is remote but EnvFabric is not configured (cannot ${action} remote file; refusing to fall back to local)`
 }
 
 /** File family: node offline (parameterized by action verb). */
@@ -49,31 +41,30 @@ function nodeOfflineFileText(nodeId: string, action: FileOpAction): string {
 }
 
 /**
- * Remote pre-guard for file tools: returns an explicit error message when `EnvFabric` is missing or the node is
- * offline; returns `undefined` to proceed. Never silently falls back to Hub's local disk.
+ * Remote pre-guard for file tools: returns an explicit error message when the node is offline; returns
+ * `undefined` to proceed. Never silently falls back to Hub's local disk.
  */
 function remoteFileGuardText(
-  envFabric: EnvFabric | undefined,
+  envFabric: ExecutionTargetPort,
   nodeId: string,
   action: FileOpAction,
 ): string | undefined {
-  if (envFabric === undefined) return envFabricMissingFileText(nodeId, action)
   if (!envFabric.isOnline(nodeId)) return nodeOfflineFileText(nodeId, action)
   return undefined
 }
 
 /**
  * Combined remote guard + substrate lookup (shared by `read`/`write`/`edit`/`register_artifact`):
- * returns explicit error text if `EnvFabric` is missing or the node is offline, else returns the `(nodeId, base)`
- * `ExecutionEnv`. Never silently falls back to local.
+ * returns explicit error text if the node is offline, else returns the `(nodeId, base)` `ExecutionEnv`.
+ * Never silently falls back to local.
  */
 export function requireRemoteEnv(
-  envFabric: EnvFabric | undefined,
+  envFabric: ExecutionTargetPort,
   nodeId: string,
   base: string,
   action: FileOpAction,
 ): { error: string } | { env: ExecutionEnv } {
   const guard = remoteFileGuardText(envFabric, nodeId, action)
   if (guard !== undefined) return { error: guard }
-  return { env: envFabric!.envFor(nodeId, base) }
+  return { env: envFabric.envFor(nodeId, base) }
 }

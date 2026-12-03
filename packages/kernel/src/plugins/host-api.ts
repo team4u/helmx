@@ -415,7 +415,7 @@ export function wrapHostApi(
       artifactId,
     })),
 
-    // Env: nodeIpc (read-only node reachability/metadata; `nodePlatform` is reported by NodeRegistry or undefined when offline/unreported).
+    // Env: nodeIpc (read-only node reachability/metadata; `nodePlatform` comes from the execution port and is undefined when offline/unreported).
     // An unwired port keeps only `isOnline`, which rejects with its own 501 code.
     nodeIpc: backend.nodeIpc === undefined
       ? {

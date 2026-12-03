@@ -20,6 +20,7 @@ import {
   type PluginBuildProvider,
   type PluginManagementProvider,
 } from '@helmx/protocol'
+import type { EnvFabric, EnvOptionsComposer } from '@helmx/envfabric'
 import type { PlatformChangeEvent, PlatformFactory, PlatformServices } from '../platform-ports.js'
 import { ensureDataDir, resolveDataDir } from '../services/index.js'
 import {
@@ -37,6 +38,28 @@ import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesS
 import { HelmxStore } from './store.js'
 import type { ConversationTracker } from './conversations.js'
 
+/**
+ * Kernel-owned ports handed to the EnvFabric factory (all required — no optional fallback, no late binding).
+ * The closures keep the kernel's caller / cwd / secret semantics (`buildManagedEnv`, node token digests, CLI
+ * wrapper dir) inside the kernel; the fabric itself never holds secrets or token tables.
+ */
+export interface EnvFabricFactoryPorts {
+  /** Node token authenticator: fail-closed, reads the kernel's node token digest table (sha256 per node). */
+  authenticate: (nodeId: string, token: string) => boolean | Promise<boolean>
+  /** Directory prepended to `PATH` for local exec (helmx CLI wrapper dir; `undefined` until installed). */
+  cliBinDir: () => string | undefined
+  /** Per-command env option composer (managed `HELMX_TOKEN` / `HELMX_CONVERSATION_ID` / SecretStash secrets). */
+  envOptions: EnvOptionsComposer
+  /** Hub host platform fact (`process.platform` format); `undefined` lets the mechanism default to the real host platform. */
+  hubPlatform: () => string | undefined
+}
+
+/**
+ * EnvFabric factory: creates exactly one fabric per kernel. The Hub composition root injects the default
+ * `@helmx/envfabric` `createEnvFabric`; the kernel never imports or calls the concrete implementation.
+ */
+export type EnvFabricFactory = (ports: EnvFabricFactoryPorts) => EnvFabric
+
 export interface KernelBootOptions {
   /**
    * Platform service factory (profiles, templates, model gateways, credentials). The kernel never
@@ -44,6 +67,13 @@ export interface KernelBootOptions {
    * (`@helmx/platform` `createPlatform`) and tests inject the same real implementation. Required.
    */
   platform: PlatformFactory
+  /**
+   * EnvFabric factory (cross-platform execution substrate). The kernel calls it exactly once with kernel-owned
+   * ports (`authenticate` / `cliBinDir` / `envOptions` / `hubPlatform`) and keeps only the resulting
+   * `execution` / `control` ports; the Hub injects the default implementation (`@helmx/envfabric`
+   * `createEnvFabric`) and the same fabric's `control` port backs the HTTP node gateways. Required.
+   */
+  execution: EnvFabricFactory
   /** Injected Hub platform fact (for tests; defaults to `process.platform`). */
   hubPlatform?: () => string | undefined
   dataDir?: string
@@ -130,6 +160,15 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     throw new HelmxError(
       'platform_unavailable',
       'KernelRuntime requires a platform factory (KernelRuntimeOptions.platform); inject the default implementation from @helmx/platform (createPlatform)',
+      501,
+    )
+  }
+  // Same discipline for the execution substrate: the kernel never constructs an EnvFabric itself, so a missing
+  // factory is a composition error reported before any storage is created (never a local-only default).
+  if (typeof options.execution !== 'function') {
+    throw new HelmxError(
+      'env_fabric_unavailable',
+      'KernelRuntime requires an EnvFabric factory (KernelRuntimeOptions.execution); inject the default implementation from @helmx/envfabric (createEnvFabric)',
       501,
     )
   }
