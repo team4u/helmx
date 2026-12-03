@@ -1,5 +1,5 @@
 /**
- * Pure bilingual extraction and text helpers shared across Omnibox catalog sources.
+ * Pure bilingual extraction and text helpers shared across Omnibox domain modules.
  */
 import { HELMX_LOCALES, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/protocol/browser'
 

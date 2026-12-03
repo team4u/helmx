@@ -1,12 +1,21 @@
 /**
- * Assembles all 0ms synchronous sources + 200ms async search sources into the
- * ranked Omnibox view and executes typed `OmniboxIntent` actions cleanly.
+ * Assembles all 0ms synchronous domain contributor modules + async search/suggest
+ * results into the ranked context-aware Omnibox view and executes typed `OmniboxIntent`
+ * actions cleanly.
  *
  * Subscribes strictly to narrow domain store hooks (never `useHelmxStore()`) so
  * high-frequency `conversation.live` updates cause zero re-renders of the modal.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { resolveLocalizedText, type OmniboxPluginHit } from '@helmx/protocol/browser'
+import {
+  resolveLocalizedText,
+  type OmniboxPluginHit,
+  type OmniboxSurfaceContext,
+} from '@helmx/protocol/browser'
+import {
+  buildAsyncMessageItems,
+  type OmniboxMessageHit,
+} from '../conversation/omnibox-contributor.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
@@ -38,19 +47,12 @@ import {
 } from '../lib/store-context.js'
 import type { LocalePreference } from '../lib/types.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
+import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
+import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
+import { buildAsyncPluginResourceItems } from './plugin-resources.js'
 import { buildOmniboxView } from './ranker.js'
-import { buildContextCommandItems, buildUtilityAndPluginCommandItems } from './sources/commands.js'
-import {
-  buildAsyncMessageItems,
-  buildLocalConversationItems,
-  buildRecentConversationItems,
-  type OmniboxMessageHit,
-} from './sources/conversations.js'
-import { buildNavigationItems } from './sources/navigation.js'
-import { buildAsyncPluginResourceItems } from './sources/plugin-resources.js'
-import { buildSettingsItems } from './sources/settings.js'
-import { buildWorkbenchItems } from './sources/workbench.js'
+import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import {
   resolveIntentNavigation,
   type OmniboxItem,
@@ -65,8 +67,10 @@ export interface UseOmniboxCatalogOptions {
   onClose: () => void
   query: string
   scope: OmniboxScope
+  contextOnly: boolean
   asyncMessages: ReadonlyArray<OmniboxMessageHit>
   asyncPluginHits: ReadonlyArray<OmniboxPluginHit>
+  asyncSuggestHits: ReadonlyArray<OmniboxPluginHit>
 }
 
 export interface ExecuteOmniboxItemOptions {
@@ -77,12 +81,15 @@ export interface ExecuteOmniboxItemOptions {
 export interface OmniboxCatalog {
   close: () => void
   activePanel: ReturnType<typeof resolveFocusedPanel>
+  activeSurface: OmniboxSurfaceContext
+  activeSurfaceSpec: OmniboxActiveSurfaceSpec
   background: ReturnType<typeof useConversationBackgroundSlice>['snapshot']['byConversation']
   activeConversation: ReturnType<typeof useConversations>[number] | undefined
   scopedPluginCommands: QualifiedCommand[]
   invokePluginCommand: (cmd: QualifiedCommand) => void
   parsed: ParsedOmniboxQuery
   effectiveScope: OmniboxScope
+  effectiveContextOnly: boolean
   sections: OmniboxSection[]
   rows: OmniboxItem[]
   scopeCounts: OmniboxScopeCounts
@@ -97,8 +104,10 @@ export function useOmniboxCatalog({
   onClose,
   query,
   scope,
+  contextOnly,
   asyncMessages,
   asyncPluginHits,
+  asyncSuggestHits,
 }: UseOmniboxCatalogOptions): OmniboxCatalog {
   const conversations = useConversations()
   const { authenticated } = useAuthConnection()
@@ -146,6 +155,11 @@ export function useOmniboxCatalog({
     return conversations.find((c) => c.id === activeTarget.conversationId)
   }, [activeTarget, conversations])
 
+  const activeSurface = useMemo(
+    () => resolveOmniboxSurfaceContext(activeTarget, activeConversation),
+    [activeTarget, activeConversation],
+  )
+
   const openShortcutsModal = useCallback(() => {
     skipCloseAutoFocusRef.current = true
     actions.setActiveModal({ kind: 'shortcuts' })
@@ -182,111 +196,6 @@ export function useOmniboxCatalog({
     [groupedUi.commands, activeConversation],
   )
 
-  const contextItems = useMemo(
-    () =>
-      buildContextCommandItems({
-        activeTarget,
-        activePanel,
-        workbenchOpen,
-        conversations,
-        profiles,
-        plugins,
-        sidebarItems: groupedUi.sidebarItems,
-        locale,
-        rightOpen,
-        setWorkbenchOpen: actions.setWorkbenchOpen,
-        closeRightStage: actions.closeRightStage,
-        t,
-      }),
-    [
-      activePanel,
-      activeTarget,
-      actions.closeRightStage,
-      actions.setWorkbenchOpen,
-      conversations,
-      groupedUi.sidebarItems,
-      locale,
-      plugins,
-      profiles,
-      rightOpen,
-      t,
-      workbenchOpen,
-    ],
-  )
-
-  const recentConversationItems = useMemo(
-    () => buildRecentConversationItems(conversations, activeConversation?.id, background, t),
-    [conversations, activeConversation?.id, background, t],
-  )
-
-  const localConversationItems = useMemo(
-    () => buildLocalConversationItems(conversations, t),
-    [conversations, t],
-  )
-
-  const navigationItems = useMemo(
-    () =>
-      buildNavigationItems({
-        profiles,
-        enabledPluginIds,
-        screens: groupedUi.screens,
-        plugins,
-        providers,
-        credentials,
-        models,
-        skills,
-        nodes,
-        actions: catalogActions,
-        templates,
-        locale,
-        t,
-      }),
-    [
-      profiles,
-      enabledPluginIds,
-      groupedUi.screens,
-      plugins,
-      providers,
-      credentials,
-      models,
-      skills,
-      nodes,
-      catalogActions,
-      templates,
-      locale,
-      t,
-    ],
-  )
-
-  const settingsItems = useMemo(
-    () =>
-      buildSettingsItems({
-        settingsPanels: groupedUi.settingsPanels,
-        pluginConfigCatalog,
-        plugins,
-        locale,
-        t,
-      }),
-    [groupedUi.settingsPanels, pluginConfigCatalog, plugins, locale, t],
-  )
-
-  const pageItems = useMemo(
-    () => [...navigationItems, ...settingsItems],
-    [navigationItems, settingsItems],
-  )
-
-  const workbenchItems = useMemo(
-    () =>
-      buildWorkbenchItems({
-        activeConversation,
-        workbenchPanels: groupedUi.workbenchPanels,
-        plugins,
-        locale,
-        t,
-      }),
-    [activeConversation, groupedUi.workbenchPanels, plugins, locale, t],
-  )
-
   const localePref: LocalePreference = storeLocalePref ?? 'auto'
 
   const openTargetRaw = useCallback(
@@ -296,16 +205,38 @@ export function useOmniboxCatalog({
     [actions.openTarget],
   )
 
-  const utilityAndPluginCommands = useMemo(
+  const domainCatalog = useMemo(
     () =>
-      buildUtilityAndPluginCommandItems({
-        scopedPluginCommands,
-        conversations,
-        locale,
+      collectOmniboxDomainCatalog({
+        activeTarget,
+        activePanel,
+        activeSurface,
+        activeConversation,
+        workbenchOpen,
+        rightOpen,
         sidebarCollapsed,
         themePreference,
         localePref,
         quietNotifyEnabled,
+        conversations,
+        background,
+        profiles,
+        templates,
+        providers,
+        credentials,
+        models,
+        skills,
+        nodes,
+        plugins,
+        enabledPluginIds,
+        actions: catalogActions,
+        pluginConfigCatalog,
+        groupedUi,
+        scopedPluginCommands,
+        locale,
+        t,
+        setWorkbenchOpen: actions.setWorkbenchOpen,
+        closeRightStage: actions.closeRightStage,
         onInvokePluginCommand: invokePluginCommand,
         openTargetRaw,
         openShortcuts: openShortcutsModal,
@@ -314,16 +245,37 @@ export function useOmniboxCatalog({
         setLocalePreference: actions.setLocalePreference,
         setLocale: actions.setLocale,
         setQuietNotify: actions.setQuietNotify,
-        t,
       }),
     [
-      scopedPluginCommands,
-      conversations,
-      locale,
+      activeTarget,
+      activePanel,
+      activeSurface,
+      activeConversation,
+      workbenchOpen,
+      rightOpen,
       sidebarCollapsed,
       themePreference,
       localePref,
       quietNotifyEnabled,
+      conversations,
+      background,
+      profiles,
+      templates,
+      providers,
+      credentials,
+      models,
+      skills,
+      nodes,
+      plugins,
+      enabledPluginIds,
+      catalogActions,
+      pluginConfigCatalog,
+      groupedUi,
+      scopedPluginCommands,
+      locale,
+      t,
+      actions.setWorkbenchOpen,
+      actions.closeRightStage,
       invokePluginCommand,
       openTargetRaw,
       openShortcutsModal,
@@ -332,23 +284,22 @@ export function useOmniboxCatalog({
       actions.setLocalePreference,
       actions.setLocale,
       actions.setQuietNotify,
-      t,
     ],
   )
 
-  const commandItems = useMemo(
-    () => [...workbenchItems, ...utilityAndPluginCommands],
-    [workbenchItems, utilityAndPluginCommands],
-  )
-
   const asyncMessageItems = useMemo(
-    () => buildAsyncMessageItems(asyncMessages, conversations, t),
-    [asyncMessages, conversations, t],
+    () => buildAsyncMessageItems(asyncMessages, conversations, t, activeConversation?.id),
+    [asyncMessages, conversations, t, activeConversation?.id],
   )
 
   const asyncPluginItems = useMemo(
     () => buildAsyncPluginResourceItems(asyncPluginHits, conversations, plugins, locale),
     [asyncPluginHits, conversations, plugins, locale],
+  )
+
+  const asyncSuggestItems = useMemo(
+    () => buildAsyncPluginResourceItems(asyncSuggestHits, conversations, plugins, locale),
+    [asyncSuggestHits, conversations, plugins, locale],
   )
 
   const formatMatchedModelSubtitle = useCallback(
@@ -359,33 +310,50 @@ export function useOmniboxCatalog({
     [t],
   )
 
+  const formatSurfaceSectionTitle = useCallback(
+    (label: string) => t('modals.omnibox.surfaceSectionTitle', { label }),
+    [t],
+  )
+
+  const formatFilterToSurfaceLabel = useCallback(
+    (label: string) => t('modals.omnibox.filterToSurface', { label }),
+    [t],
+  )
+
   const view = useMemo(
     () =>
       buildOmniboxView({
         query,
         scope,
-        contextItems,
-        recentConversationItems,
-        pageItems,
-        commandItems,
-        conversationItems: localConversationItems,
+        contextOnly,
+        activeSurface,
+        activeSurfaceSpec: domainCatalog.activeSurfaceSpec,
+        contextItems: domainCatalog.contextItems,
+        recentConversationItems: domainCatalog.recentConversationItems,
+        pageItems: domainCatalog.pageItems,
+        commandItems: domainCatalog.commandItems,
+        conversationItems: domainCatalog.conversationItems,
         asyncPluginItems,
         asyncMessageItems,
+        asyncSuggestItems,
         frecencyEntries,
         formatMatchedModelSubtitle,
+        formatSurfaceSectionTitle,
+        formatFilterToSurfaceLabel,
       }),
     [
       query,
       scope,
-      contextItems,
-      recentConversationItems,
-      pageItems,
-      commandItems,
-      localConversationItems,
+      contextOnly,
+      activeSurface,
+      domainCatalog,
       asyncPluginItems,
       asyncMessageItems,
+      asyncSuggestItems,
       frecencyEntries,
       formatMatchedModelSubtitle,
+      formatSurfaceSectionTitle,
+      formatFilterToSurfaceLabel,
     ],
   )
 
@@ -469,12 +437,15 @@ export function useOmniboxCatalog({
   return {
     close,
     activePanel,
+    activeSurface,
+    activeSurfaceSpec: domainCatalog.activeSurfaceSpec,
     background,
     activeConversation,
     scopedPluginCommands,
     invokePluginCommand,
     parsed: view.parsed,
     effectiveScope: view.effectiveScope,
+    effectiveContextOnly: view.effectiveContextOnly,
     sections: view.sections,
     rows: view.rows,
     scopeCounts: view.scopeCounts,

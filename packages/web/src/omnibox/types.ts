@@ -1,10 +1,15 @@
 /**
  * Unified data contract for the clean-slate Helmx Omnibox (zero React / DOM deps).
  * Replaces the legacy PaletteCommandRow | PaletteSearchHitRow split with a single
- * OmniboxItem model carrying weighted search terms, typed intents, optional secondary
- * actions, and sync/async zone metadata.
+ * OmniboxItem model carrying weighted search terms, context affinity metadata,
+ * typed intents, optional secondary actions, and sync/async zone metadata.
  */
-import type { CommandSpec, ConversationSummary } from '@helmx/protocol/browser'
+import type {
+  CommandSpec,
+  ConversationSummary,
+  OmniboxContextMatch,
+  OmniboxSurfaceKind,
+} from '@helmx/protocol/browser'
 import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
 
 export const OMNIBOX_SCOPES = ['all', 'pages', 'commands', 'conversations'] as const
@@ -20,10 +25,18 @@ export type OmniboxKind =
   | 'resource'
 
 export type OmniboxGroupKey =
+  | 'top-hit'
+  | 'surface-context'
   | 'context'
   | 'recent'
   | 'quick'
-  | 'top-hit'
+  | 'pages'
+  | 'commands'
+  | 'conversations'
+  | 'resources'
+  | 'messages'
+
+export type OmniboxSectionOrderKey =
   | 'pages'
   | 'commands'
   | 'conversations'
@@ -37,6 +50,16 @@ export type OmniboxBadgeTone = 'neutral' | 'ok' | 'warn' | 'accent'
 export interface OmniboxStatusBadge {
   label: string
   tone?: OmniboxBadgeTone
+}
+
+export interface OmniboxItemAffinity {
+  surfaces?: ReadonlyArray<OmniboxSurfaceKind>
+  pluginId?: string
+  screenId?: string
+  screenIds?: ReadonlyArray<string>
+  conversationId?: number
+  profileId?: string
+  entityId?: string
 }
 
 export type OmniboxIntent =
@@ -133,10 +156,14 @@ export interface OmniboxItem {
   snippetHighlights?: ReadonlyArray<SearchHighlightSpan>
   /** Computed UTF-16 highlight spans on `title` for the current query. */
   titleHighlights?: ReadonlyArray<SearchHighlightSpan>
-  /** True for 200ms async backend hits (placed strictly below sync items). */
+  /** True for asynchronous backend hits (search or suggest). */
   isAsync?: boolean
   /** Backend provider relevance score (0..100). */
   providerScore?: number
+  /** Declarative surface/entity affinity used by the unified matcher & ranker (zero plugin-ID hardcoding). */
+  affinity?: OmniboxItemAffinity
+  /** Explicit context match tier stamped by backend `/api/omnibox/search` or `/api/omnibox/suggest`. */
+  contextMatch?: OmniboxContextMatch
   /** Whether this item appears in the curated empty-state view for `all` scope. */
   emptyStateVisible?: boolean
   /** Whether selecting this item records it for empty-state Recent recall. */
@@ -155,6 +182,12 @@ export interface OmniboxSection {
   totalCount: number
   /** Dedicated scope tab to jump to when truncated (renders "View all N · Tab"). */
   viewAllScope?: DedicatedOmniboxScope
+  /** Optional custom section header title (e.g. derived from `activeSurface.label` for `surface-context`). */
+  title?: string
+  /** Optional inline toggle button on the `surface-context` section header to activate Context Pill filtering. */
+  filterToSurfaceAction?: {
+    label: string
+  }
 }
 
 export type OmniboxScopeCounts = Record<OmniboxScope, number>
@@ -188,6 +221,7 @@ export type OmniboxEscapeAction =
   | 'ignore-ime'
   | 'close-preview'
   | 'clear-query'
+  | 'clear-context-only'
   | 'reset-scope'
   | 'close-modal'
 
