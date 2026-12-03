@@ -35,13 +35,13 @@ import {
 } from '@helmx/protocol'
 import {
   ArtifactService as SvcArtifactService,
-  AuthService as SvcAuthService,
   defaultExternalSkillRoots,
   KitSyncService,
   SecretStash,
   SkillService,
 } from '../services/index.js'
 import type {
+  AccountPort,
   ConfigStorePort,
   ModelSource,
   NodeCredentialPort,
@@ -80,13 +80,15 @@ import { RuntimeOwnershipManager } from './runtime-ownership.js'
 import { ScopedSkillService } from './scoped-skills.js'
 import { TurnContextAssembler } from './turn-context.js'
 import type { RuntimeServicesHost } from './runtime-types.js'
-import type { BootstrappedKernelContext, EnvFabricFactory } from './runtime-bootstrap.js'
+import type { BootstrappedKernelContext, CliBinDirectoryPort, EnvFabricFactory } from './runtime-bootstrap.js'
 
 export interface RuntimeServicesInit extends BootstrappedKernelContext {
   /** Injected Hub platform fact (for tests; defaults to `process.platform`). */
   hubPlatform?: () => string | undefined
   /** EnvFabric factory (`KernelBootOptions.execution` passthrough; called exactly once at assembly). */
   execution: EnvFabricFactory
+  /** `helmx` CLI wrapper directory installer (`KernelBootOptions.cliBin` passthrough; Hub injects, called once by `NodeManager.initialize`). */
+  cliBin?: CliBinDirectoryPort
   defaultModel?: string
   cwd: string
   hubUrl?: string
@@ -123,14 +125,15 @@ export interface AssembledRuntimeServices {
   providersSvc: ProviderCatalogPort
   providerKeysSvc: ProviderKeyStore
   pluginSecrets: PluginSecretStore
+  /** Platform single-user account policy (`auth.*` routes + HTTP bearer gate; persisted account tokens only). */
+  accounts: AccountPort
   modelSource: ModelSource
   /** Platform node join-token credentials (digest table + fail-closed authenticator source) for the node control plane. */
   nodeCredentials: NodeCredentialPort
-  /** Kernel-owned in-process token authority (shared with the account service for verification). */
+  /** Kernel-owned in-process token authority (managed process tokens; never aggregated into the account port). */
   processTokens: ProcessTokenAuthority
   pluginConfig: HelmxPluginConfigStore
   artifactsSvc: SvcArtifactService
-  authSvc: SvcAuthService
   models: ModelRegistry
   /** Narrow runtime execution port (`EnvFabric.execution`); the connection registry never leaves the fabric. */
   envFabric: ExecutionTargetPort
@@ -187,8 +190,8 @@ export function assembleRuntimeServices(
   // decides the file location and hands the narrow `ConfigStorePort` to its consumers (model defaults, plugin
   // config mirror, plugin management context, asset reloader).
   const configSvc: ConfigStorePort = new JsonConfigFile(join(init.dataDir, 'config.json'))
-  // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the account
-  // service shares the instance so the HTTP bearer gate recognizes them before any account setup.
+  // Kernel-owned process token authority: issued tokens gate the kernel's own child processes; the HTTP bearer
+  // gate verifies them itself and never routes them through the platform account port.
   const processTokens = new ProcessTokenAuthority(init.dataDir)
   // Platform capabilities come exclusively from the injected factory; the kernel consumes them through
   // narrow ports and never instantiates a platform service.
@@ -197,7 +200,12 @@ export function assembleRuntimeServices(
   const providersSvc: ProviderCatalogPort = init.platform.gateways
   const providerKeysSvc: ProviderKeyStore = init.platform.providerKeys
   const pluginSecrets: PluginSecretStore = init.platform.pluginSecrets
+  const accounts: AccountPort = init.platform.accounts
   const modelSource: ModelSource = init.platform.modelSource
+  // `config.json` is shared: the account policy owns the `auth` key while the kernel's writers own the plugin
+  // config mirror / model defaults, and the asset reloader reports external edits through the same mechanism.
+  // Every write or invalidation advances the mechanism's process-wide write generation, which is what the
+  // account snapshot validates against — no per-runtime listener is needed (nothing to leak or release).
   const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, secrets: pluginSecrets })
 
   const artifactRepo = {
@@ -209,8 +217,6 @@ export function assembleRuntimeServices(
   const artifactsSvc = new SvcArtifactService(init.dataDir, artifactRepo, options.stashService, {
     assertWritable: options.assertWritable,
   })
-  const authSvc = new SvcAuthService(init.dataDir, processTokens)
-
   options.store.ftsRedact = (t) => options.stashService.redact(t)
 
   const sessionDocStreams = new SessionDocEventHub()
@@ -379,6 +385,7 @@ export function assembleRuntimeServices(
       nodeControl,
       nodeCredentials,
       toolDeps,
+      cliBin: init.cliBin,
       hubListenInfo: () => runtime.hubListenInfo,
       ...(init.publicUrl !== undefined ? { publicUrl: init.publicUrl } : {}),
       events,
@@ -674,7 +681,8 @@ export function assembleRuntimeServices(
     reloadModels: () => models.reloadModels(),
     invalidateProfiles: () => profilesSvc.invalidateCache(),
     reloadPluginConfig: async () => {
-      // Invalidate in-memory snapshots (e.g. AuthService) when `config.json` is edited/cleared externally, then reload plugin config mirror.
+      // Invalidate in-memory derived snapshots when `config.json` is edited/cleared externally (the advanced
+      // write generation also drops the platform account snapshot), then reload the plugin config mirror.
       await configSvc.invalidateCache()
       await pluginConfig.load()
     },
@@ -729,11 +737,11 @@ export function assembleRuntimeServices(
     providersSvc,
     providerKeysSvc,
     pluginSecrets,
+    accounts,
     modelSource,
     processTokens,
     pluginConfig,
     artifactsSvc,
-    authSvc,
     models,
     envFabric,
     nodeControl,

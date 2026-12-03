@@ -60,6 +60,22 @@ export interface EnvFabricFactoryPorts {
  */
 export type EnvFabricFactory = (ports: EnvFabricFactoryPorts) => EnvFabric
 
+/** Kernel-owned facts handed to the `helmx` CLI wrapper installer (the installer itself is Hub product policy). */
+export interface CliBinDirectoryHost {
+  /** Resolved kernel data directory (the `<dataDir>/bin` wrapper layout is the Hub's choice, not the kernel's). */
+  readonly dataDir: string
+  /** Wrapper generation failure must not block kernel startup, but is always reported explicitly (never swallowed). */
+  onWarning(title: string, body: string): void
+}
+
+/**
+ * `helmx` CLI wrapper directory installer: returns the absolute directory the kernel prepends to `PATH` for
+ * local exec, or `undefined` when no wrapper could be installed (reported through `onWarning`; the kernel then
+ * leaves `PATH` untouched). Entrypoint resolution, shim formats, permissions and platform differences are Hub
+ * product policy — the kernel carries no installer implementation and only consumes the directory fact.
+ */
+export type CliBinDirectoryPort = (host: CliBinDirectoryHost) => Promise<string | undefined>
+
 export interface KernelBootOptions {
   /**
    * Platform service factory (profiles, templates, model gateways, credentials, node join-token credentials). The kernel never
@@ -74,6 +90,14 @@ export interface KernelBootOptions {
    * `createEnvFabric`) and the same fabric's `control` port backs the HTTP node gateways. Required.
    */
   execution: EnvFabricFactory
+  /**
+   * `helmx` CLI wrapper directory installer (`CliBinDirectoryPort`): the Hub composition root injects its
+   * product policy (`<dataDir>/bin` shims + entrypoint resolution) in `createHelmx`; the kernel calls it once at
+   * startup (`NodeManager.initialize`) and keeps only the resulting directory for its managed `PATH` (the
+   * EnvFabric factory's `cliBinDir` port and `toolDeps.cliBinDir`). A bare kernel composition that has no
+   * `helmx` CLI to wrap omits it: nothing is installed and no directory is prepended (no fabricated installer).
+   */
+  cliBin?: CliBinDirectoryPort
   /** Injected Hub platform fact (for tests; defaults to `process.platform`). */
   hubPlatform?: () => string | undefined
   dataDir?: string

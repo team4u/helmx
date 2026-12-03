@@ -1,8 +1,9 @@
-import { hubVersion, KernelRuntime, type EnvFabricFactory } from '@helmx/kernel';
+import { hubVersion, KernelRuntime, type CliBinDirectoryPort, type EnvFabricFactory } from '@helmx/kernel';
 import { createPluginBuildProvider, createPluginManagement } from '@helmx/plugin-build';
 import { createPlatform } from '@helmx/platform';
 import { createEnvFabric } from '@helmx/envfabric';
 import { HelmxError, type PluginManagementProvider } from '@helmx/protocol';
+import { installCliBinDir } from './cli-bin-installer.js';
 import { createMentionsPlugin } from '@helmx/plugins/mentions';
 import { createWorkflowPlugin } from '@helmx/plugins/workflow';
 import { createWorktreePlugin } from '@helmx/plugins/worktree';
@@ -32,12 +33,16 @@ import {
 // The external plugin management provider and the EnvFabric factory are likewise chosen here and only here
 // (both are required on the kernel, so neither can be defaulted inside it), giving every capability exactly one
 // explicit assembly point. The single fabric created through `execution` backs both the kernel's execution port
-// and the `/ws/node` + `/ws/node-tunnel` gateways that `main.ts` attaches to the listener.
+// and the `/ws/node` + `/ws/node-tunnel` gateways that `main.ts` attaches to the listener. The `helmx` CLI
+// wrapper directory installer (`<dataDir>/bin`) is Hub product policy too: the kernel only keeps the narrow
+// `CliBinDirectoryPort` and consumes the resulting directory, never an installer implementation.
 export type HelmxOptions = Omit<NonNullable<Parameters<typeof KernelRuntime.open>[0]>, 'autoResume' | 'platform' | 'execution'> & {
   /** Platform service factory override (profiles / templates / model gateways / credentials / node credentials); defaults to `createPlatform`. */
   platform?: NonNullable<Parameters<typeof KernelRuntime.open>[0]>['platform'];
   /** EnvFabric factory override (cross-platform execution substrate); defaults to `createEnvFabric`. Exactly one fabric per Hub. */
   execution?: EnvFabricFactory;
+  /** `helmx` CLI wrapper directory installer override (`CliBinDirectoryPort`); defaults to the Hub's `installCliBinDir` (`<dataDir>/bin` shims). */
+  cliBin?: CliBinDirectoryPort;
   /** External plugin management provider override (installed-plugin scan / doctor / reload / install / update / remove); defaults to `createPluginManagement`. */
   pluginManagementProvider?: PluginManagementProvider;
   /**
@@ -69,13 +74,15 @@ export async function createHelmx(options: HelmxOptions = {}) {
     nodeAutoUpgradePolicy,
     ...kernelOptions
   } = options;
-  // Platform services (profiles, prompt templates, model gateways, credentials, node join-token credentials) default to
-  // the product's real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
-  // explicitly refuses to boot without a factory (`platform_unavailable`).
+  // Platform services (profiles, prompt templates, model gateways, credentials, node join-token credentials) default
+  // to the product's real implementation (`@helmx/platform`); the kernel only consumes them through protocol ports and
+  // explicitly refuses to boot without a factory (`platform_unavailable`). The `helmx` CLI wrapper installer
+  // is this package's own product policy (`<dataDir>/bin` shims); the kernel only holds the narrow port.
   const kernel = await KernelRuntime.open({
     ...kernelOptions,
     platform: options.platform ?? createPlatform,
     execution: options.execution ?? createEnvFabric,
+    cliBin: options.cliBin ?? installCliBinDir,
     buildProvider: options.buildProvider ?? createPluginBuildProvider(),
     pluginManagementProvider: options.pluginManagementProvider ?? createPluginManagement,
     autoResume: false,

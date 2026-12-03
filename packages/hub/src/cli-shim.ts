@@ -1,5 +1,5 @@
 /**
- * helmx CLI wrapper script generation (pure functions consumed by NodeManager.ensureCliBinDir and tested directly).
+ * helmx CLI wrapper script generation (pure functions consumed by `./cli-bin-installer.ts` and tested directly).
  *
  * Mechanism (zero IO, zero policy; host platform injected by caller):
  * - POSIX host: `helmx` = `#!/bin/sh` exec shim (byte-for-byte identical to existing output);

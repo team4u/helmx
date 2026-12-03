@@ -7,12 +7,12 @@ import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { SecretStash, AuthService } from '../src/services/index.js'
+import { SecretStash } from '../src/services/index.js'
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { KernelRuntime, createDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/index.js'
-import { createPlatform } from '@helmx/platform'
+import { AccountService, createPlatform } from '@helmx/platform'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, type PluginConfigStore, type PluginHostBackend } from '../src/plugins/index.js'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
@@ -603,9 +603,10 @@ test('stop and event publish both fail: preserves stop diagnostics (adds eventEr
 });
 
 test('real HTTP bridge:stop failed disable error message seal can serialization can redaction (500 plugin_service_stop_failed),UI event still reach', { timeout: 60_000 }, async () => {
-  // real AuthService + SecretStash + createHubHandler: verify error message seal truly out obtain remove
+  // real platform AccountService + SecretStash + createHubHandler: verify error message seal truly out obtain remove
   // (redactJsonValue strictly reject Error- - if diagnose not in produce where archive one, this in will change 500 invalid_json_value)
-  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir));
+  const auth = new AccountService(dataDir);
+  const processTokens = new ProcessTokenAuthority(dataDir);
   const stash = new SecretStash();
   const secretValue = 'sk-stopfail-supersecret';
   stash.addRedaction(secretValue);
@@ -615,6 +616,7 @@ test('real HTTP bridge:stop failed disable error message seal can serialization 
   const kernel = {
     dataDir,
     auth,
+    processTokens,
     events: { response: () => new Response(null, { status: 500 }) },
     plugins: httpHost,
     stash,
@@ -657,7 +659,8 @@ test('real HTTP bridge:stop failed disable error message seal can serialization 
 });
 
 test('real HTTP bridge: double failed (stop + event publish) message seal same can serialization and keep double diagnose', { timeout: 60_000 }, async () => {
-  const auth = new AuthService(dataDir, new ProcessTokenAuthority(dataDir));
+  const auth = new AccountService(dataDir);
+  const processTokens = new ProcessTokenAuthority(dataDir);
   const backend = makeHostApi(events);
   // event pipeline crash:emitEvent in plugin.changed when throws, and stop failed stack add
   const originalEmit = backend.emitEvent;
@@ -673,6 +676,7 @@ test('real HTTP bridge: double failed (stop + event publish) message seal same c
   const kernel = {
     dataDir,
     auth,
+    processTokens,
     events: { response: () => new Response(null, { status: 500 }) },
     plugins: httpHost,
   } as unknown as KernelHttpTarget;

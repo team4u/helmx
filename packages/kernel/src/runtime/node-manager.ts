@@ -1,10 +1,8 @@
 /**
- * Node management facade: delegates token/redaction atomicity to the platform node credential port, CLI bin shim
- * installation, local telemetry + NodeInfo projection, upgrade state machine, and cross-node exec to focused
- * submodules under `./node-manager/`.
+ * Node management facade: delegates token/redaction atomicity to the platform node credential port, the
+ * Hub-installed CLI bin directory fact, local telemetry + NodeInfo projection, upgrade state machine, and
+ * cross-node exec to focused submodules under `./node-manager/`.
  */
-import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import {
   HelmxError,
   buildNodeConnectGuide,
@@ -27,7 +25,7 @@ import { requireHttpUrl } from '../shared/request-validation.js'
 import type { NodeCredentialPort } from '../platform-ports.js'
 import { buildHubAccessInfo, type HubListenInfo } from './hub-access.js'
 import type { HelmxToolDeps } from './tool-deps.js'
-import { installCliBinDir } from './node-manager/cli-bin-installer.js'
+import type { CliBinDirectoryPort } from './runtime-bootstrap.js'
 import {
   LocalNodeTelemetry,
   projectByomNodeInfo,
@@ -41,8 +39,6 @@ import {
   upgradeNode as runUpgradeNode,
   type NodeUpgradeHost,
 } from './node-manager/upgrade-machine.js'
-
-const RUNTIME_DIR = dirname(fileURLToPath(import.meta.url))
 
 interface NodeManagerOptions {
   readonly dataDir: string
@@ -58,6 +54,11 @@ interface NodeManagerOptions {
   readonly events: { publish(type: 'notification', payload: unknown): void; publish(type: 'node.changed', payload: unknown): void }
   /** Node upgrade confirmation timeout in milliseconds (default 120000). */
   readonly nodeUpgradeTimeoutMs: number
+  /**
+   * Hub-injected `helmx` CLI wrapper installer (`KernelRuntimeOptions.cliBin`); `undefined` on a bare kernel
+   * (no wrapper is installed and `cliBinDir` stays `undefined`). Called once in `initialize()`.
+   */
+  readonly cliBin?: CliBinDirectoryPort
   /** Writability guard (optional in standalone tests). */
   readonly assertWritable?: () => void
 }
@@ -73,10 +74,11 @@ export class NodeManager {
   readonly NODE_UPGRADE_TIMEOUT_MS: number
   private readonly assertWritable: () => void
   private readonly nodeCredentials: NodeCredentialPort
+  private readonly cliBin: CliBinDirectoryPort | undefined
   private readonly telemetry: LocalNodeTelemetry
   private readonly remoteExec: NodeRemoteExec
   private readonly upgradeHost: NodeUpgradeHost
-  /** helmx CLI wrapper script directory (populated after ensureCliBinDir completes). */
+  /** helmx CLI wrapper script directory (populated by `initialize()` once the Hub installer succeeds). */
   private cliBinDirValue: string | undefined = undefined
   /** Whether `bindEvents()` has wired `nodeControl.onNodeChanged` to `node.changed` publishing. */
   private eventsBound = false
@@ -100,6 +102,7 @@ export class NodeManager {
     this.NODE_UPGRADE_TIMEOUT_MS = options.nodeUpgradeTimeoutMs
     this.assertWritable = options.assertWritable ?? (() => {})
     this.nodeCredentials = options.nodeCredentials
+    this.cliBin = options.cliBin
     this.telemetry = new LocalNodeTelemetry(options.dataDir)
     this.remoteExec = new NodeRemoteExec({
       envFabric: options.envFabric,
@@ -181,10 +184,6 @@ export class NodeManager {
   /** Publish a global notification event via EventHub. */
   publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }): void {
     this.events.publish('notification', payload)
-  }
-
-  get cliBinDir(): string | undefined {
-    return this.cliBinDirValue
   }
 
   // ------------------------------------------------------------------
@@ -287,17 +286,22 @@ export class NodeManager {
   }
 
   // ------------------------------------------------------------------
-  // CLI bin wrapper scripts & telemetry / NodeInfo projection
+  // CLI bin directory fact & telemetry / NodeInfo projection
   // ------------------------------------------------------------------
 
-  async ensureCliBinDir(
-    override: { platform?: NodeJS.Platform; execPath?: string } = {},
-  ): Promise<void> {
-    const installed = await installCliBinDir({
+  /** Directory prepended to `PATH` for local exec (`undefined` until the Hub installer succeeds). */
+  get cliBinDir(): string | undefined {
+    return this.cliBinDirValue
+  }
+
+  /**
+   * Run the Hub-injected installer once and record the resulting directory; a `undefined` result (reported
+   * failure) keeps `cliBinDir` as is so managed `PATH` is simply left untouched.
+   */
+  private async installCliBinDirectory(): Promise<void> {
+    if (this.cliBin === undefined) return
+    const installed = await this.cliBin({
       dataDir: this.dataDir,
-      runtimeDir: RUNTIME_DIR,
-      platform: override.platform,
-      execPath: override.execPath,
       onWarning: (title, body) => {
         this.events.publish('notification', { level: 'warning', title, body })
       },
@@ -439,12 +443,12 @@ export class NodeManager {
   /**
    * Initialize node substrate prerequisites:
    * 1. Load the persisted node credential table;
-   * 2. Generate helmx CLI wrapper script;
+   * 2. Install the `helmx` CLI wrapper directory (Hub-injected installer; no-op on a bare kernel);
    * 3. Warm up local disk stats cache.
    */
   async initialize(): Promise<void> {
     await this.loadNodeTokens()
-    await this.ensureCliBinDir()
+    await this.installCliBinDirectory()
     await Promise.all([this.ensureLocalDiskStats(), this.telemetry.refreshHostFqdn()])
   }
 

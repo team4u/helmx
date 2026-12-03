@@ -1,6 +1,8 @@
 export {
   KernelRuntime,
   hubVersion,
+  type CliBinDirectoryHost,
+  type CliBinDirectoryPort,
   type EnvFabricFactory,
   type EnvFabricFactoryPorts,
   type ExecutionTargetPort,
@@ -39,6 +41,7 @@ export {
 export * from './plugins/index.js';
 export * from './services/index.js';
 export type {
+  AccountPort,
   ConfigStorePort,
   EnsureSkillOptions,
   ManagedSkillStore,

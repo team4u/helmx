@@ -66,6 +66,14 @@ export interface AtomicWriteOptions {
   followSymlinks?: boolean
   /** Optional cancellation signal checked before opening and before the final atomic rename. */
   signal?: AbortSignal
+  /**
+   * Final-commit guard: synchronous, invoked immediately before every rename attempt that would flip the temp
+   * file into the target (including each transient-lock retry), i.e. after all write/fsync/chmod awaits. Throwing
+   * aborts the write: the target stays untouched and the temp file is removed. This is the only checkpoint at
+   * which a caller can still veto the irreversible commit — a host that turned non-writable while the write
+   * awaited can never land bytes.
+   */
+  beforeRename?: () => void
   /** Optional backoff overrides for transient target-rename lock retries. */
   retry?: RenameRetryOptions
 }
@@ -90,12 +98,15 @@ function annotateRetryExhaustion(err: unknown, retries: number, startedAt: numbe
 /**
  * Atomic rename replacement with bounded exponential backoff (5 -> 50ms, ~1.5s total) for transient
  * target locks, preserving the original `ErrnoException` (`code` intact) when exhausted.
+ * `beforeRename` runs synchronously right before every attempt (see `AtomicWriteOptions.beforeRename`);
+ * its error propagates as-is (never retried, never treated as a rename failure).
  * Exported for sibling-primitive consumers (e.g. kernel `copyFilePrivate`).
  */
 export async function renameAtomically(
   tmp: string,
   targetPath: string,
   retry?: RenameRetryOptions,
+  beforeRename?: () => void,
 ): Promise<void> {
   const totalMs = Math.max(0, retry?.totalMs ?? RENAME_BUSY_TOTAL_MS)
   const initialPollMs = Math.max(1, retry?.initialPollMs ?? RENAME_BUSY_INITIAL_POLL_MS)
@@ -104,6 +115,7 @@ export async function renameAtomically(
   const deadline = startedAt + totalMs
   let retries = 0
   for (;;) {
+    beforeRename?.()
     try {
       await fsp.rename(tmp, targetPath)
       return
@@ -129,7 +141,7 @@ function sleepSyncMs(ms: number): void {
 }
 
 /** Sync twin of `renameAtomically` for callers that cannot await (compiler hot path). */
-function renameAtomicallySync(tmp: string, targetPath: string, retry?: RenameRetryOptions): void {
+function renameAtomicallySync(tmp: string, targetPath: string, retry?: RenameRetryOptions, beforeRename?: () => void): void {
   const totalMs = Math.max(0, retry?.totalMs ?? RENAME_BUSY_TOTAL_MS)
   const initialPollMs = Math.max(1, retry?.initialPollMs ?? RENAME_BUSY_INITIAL_POLL_MS)
   const maxPollMs = Math.max(initialPollMs, retry?.maxPollMs ?? RENAME_BUSY_MAX_POLL_MS)
@@ -137,6 +149,7 @@ function renameAtomicallySync(tmp: string, targetPath: string, retry?: RenameRet
   const deadline = startedAt + totalMs
   let retries = 0
   for (;;) {
+    beforeRename?.()
     try {
       fs.renameSync(tmp, targetPath)
       return
@@ -310,7 +323,7 @@ export async function atomicWriteFile(
       handleClosed = true
     }
     if (opts?.signal?.aborted) throw makeAbortError()
-    await renameAtomically(tmp, resolvedTarget, opts?.retry)
+    await renameAtomically(tmp, resolvedTarget, opts?.retry, opts?.beforeRename)
   } catch (err) {
     if (!handleClosed) await handle.close().catch(() => {})
     await fsp.rm(tmp, { force: true }).catch(() => {})
@@ -340,7 +353,7 @@ export function atomicWriteFileSync(
     if (forceChmod && process.platform !== 'win32') fs.fchmodSync(fd, openMode)
     fs.closeSync(fd)
     fd = undefined
-    renameAtomicallySync(tmp, resolvedTarget, opts?.retry)
+    renameAtomicallySync(tmp, resolvedTarget, opts?.retry, opts?.beforeRename)
   } catch (err) {
     if (fd !== undefined) {
       try {

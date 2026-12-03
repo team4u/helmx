@@ -218,8 +218,11 @@ test('HTTP /api/env/exec 参数边界校验与本机受管 Shell helmx 包装器
     assert.equal((await response.json() as { error: { code: string } }).error.code, 'validation_error')
   }
 
+  // The Hub composition root owns the CLI wrapper installer: `createHelmx` injects `installCliBinDir` and the
+  // kernel only keeps the resulting directory fact (prepended to managed PATH), never the installer itself.
   const wrapper = await readFile(join(env.hubDir, 'bin', 'helmx'), 'utf8')
   assert.match(wrapper, /packages[\\/]cli[\\/]src[\\/]index\.ts/)
+  assert.equal(env.hubEnv.kernel.nodes.cliBinDir, join(env.hubDir, 'bin'))
   const response = await env.request('/api/env/exec', {
     nodeId: 'local',
     cwd: env.hubDir,
