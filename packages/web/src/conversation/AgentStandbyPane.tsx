@@ -15,8 +15,6 @@ import {
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useLoadError, useModelDefaults, useStoreActions } from '../lib/store-context.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
 import {
   getStandbyDraft,
   inheritedEnvOf,
@@ -43,10 +41,9 @@ export interface AgentStandbyPaneProps {
   nodeId?: string
   cwd?: string
   isSplit?: boolean
-  onCloseSplit?: () => void
 }
 
-export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit, onCloseSplit }: AgentStandbyPaneProps) {
+export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStandbyPaneProps) {
   const hostModels = useHostModels()
   const modelDefaults = useModelDefaults()
   const profilesLoadError = useLoadError('assets:profiles')
@@ -127,12 +124,6 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit, onCloseSplit
     t,
   })
 
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => ({ kind: 'agent', profileId }),
-  })
-
   const envError = standbyEnvError(draft, t)
   const hasUsableModel = useMemo(() => {
     if (hostModels === undefined) return true
@@ -150,13 +141,6 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit, onCloseSplit
           <span className="pane-cwd-subtitle">
             <span className="env-subtitle-full">{t('composer.standby.newTopic')}</span>
           </span>
-        </div>
-        <div className="pane-actions">
-          {isSplit && onCloseSplit !== undefined ? (
-            <CloseSplitButton onCloseSplit={onCloseSplit} />
-          ) : (
-            <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
-          )}
         </div>
       </header>
 

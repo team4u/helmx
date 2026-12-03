@@ -76,8 +76,6 @@ import {
   ConversationStatusLight,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
 import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
@@ -113,7 +111,6 @@ import {
 
 export interface ConversationOverviewProps {
   isSplit?: boolean
-  onCloseSplit?: () => void
 }
 
 type BucketFilterValue = OverviewBucketFilter
@@ -128,7 +125,6 @@ type SourceFilterValue = OverviewSourceFilter
 const OverviewCardView = memo(function OverviewCardView({
   card,
   onOpenConversation,
-  onDrawerPeek,
   onOpenSplit,
   viewedConversationIds,
   batchMode = false,
@@ -140,7 +136,6 @@ const OverviewCardView = memo(function OverviewCardView({
 }: {
   card: OverviewCard
   onOpenConversation: (conversationId: number) => void
-  onDrawerPeek: (conversationId: number) => void
   onOpenSplit: (conversationId: number) => void
   viewedConversationIds: ReadonlySet<number>
   batchMode?: boolean
@@ -301,7 +296,6 @@ const OverviewCardView = memo(function OverviewCardView({
               <ConversationViewActionsMenu
                 conversation={card.root}
                 targetConversationId={card.targetConversationId}
-                onDrawerPeek={onDrawerPeek}
                 onOpenSplit={onOpenSplit}
               />
             )
@@ -402,7 +396,7 @@ const OverviewCardView = memo(function OverviewCardView({
   )
 })
 
-export function ConversationOverview({ isSplit = false, onCloseSplit }: ConversationOverviewProps): ReactNode {
+export function ConversationOverview({ isSplit = false }: ConversationOverviewProps): ReactNode {
   const { locale, t } = useWebLocale()
   const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
   const { background, viewedConversationIds } = useGlobalAttention()
@@ -414,11 +408,6 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
   const { sseConnected } = useAuthConnection()
   const [expandedCardIds, setExpandedCardIds] = useState<Set<number>>(new Set())
   const sectionIdPrefix = useId()
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => ({ kind: 'overview' }),
-  })
 
   // 筛选与分组状态接入唯一 URL Hash 导航模型：总览目标在 sp. / ssp. 命名
   // 空间携带 bucket/profile/node/source/q/group 路由参数（主屏 sp.、分屏 ssp.），
@@ -622,18 +611,11 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
     [openTarget, isSplit],
   )
 
-  const drawerPeek = useCallback(
+  const openSplit = useCallback(
     (conversationId: number): void => {
       openRightConversation(conversationId)
     },
     [openRightConversation],
-  )
-
-  const openSplit = useCallback(
-    (conversationId: number): void => {
-      openTarget({ kind: 'conversation', conversationId }, { split: true })
-    },
-    [openTarget],
   )
 
   // 卡片网格方向键漫游：↑↓←→ 在卡片主按钮间移动焦点（Tab 顺序保持不变）。
@@ -692,16 +674,6 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
           candidates={newTopicCandidates}
           onSelectProfile={openNewTopic}
         />
-      }
-      topbarEnd={
-        isSplit ? (
-          <CloseSplitButton onCloseSplit={onCloseSplit} />
-        ) : (
-          <SplitToggleButton
-            isSplitActive={isSplitActive}
-            onToggleSplit={toggleSplit}
-          />
-        )
       }
       toolbar={
         <ScreenToolbar
@@ -923,7 +895,6 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
                       key={card.root.id}
                       card={card}
                       onOpenConversation={openConversation}
-                      onDrawerPeek={drawerPeek}
                       onOpenSplit={openSplit}
                       viewedConversationIds={viewedConversationIds}
                       batchMode={batch.batchMode}
@@ -945,7 +916,6 @@ export function ConversationOverview({ isSplit = false, onCloseSplit }: Conversa
               key={card.root.id}
               card={card}
               onOpenConversation={openConversation}
-              onDrawerPeek={drawerPeek}
               onOpenSplit={openSplit}
               viewedConversationIds={viewedConversationIds}
               batchMode={batch.batchMode}

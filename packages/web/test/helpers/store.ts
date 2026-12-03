@@ -88,7 +88,8 @@ export type TestStoreOverrides = Omit<
   | 'setWorkbenchTab'
   | 'openRightConversation'
   | 'openRightWorkbench'
-  | 'setRightConversationTab'
+  | 'collapseRightStage'
+  | 'expandRightStage'
   | 'activateRightTab'
   | 'pinRightTab'
   | 'closeRightTab'
@@ -140,7 +141,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     plugins, uiContributions, pluginDocs, nodes, nodesLoaded,
     conversationArtifacts, loadErrors,
     profiles, profilesLoaded, assetsLoaded, models, modelDefaults, providers, credentials, skills, actions, pluginConfigCatalog, templates,
-    primaryTarget, rightStage, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
+    primaryTarget, rightStage, rightCollapsed, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
     workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
     notices,
   } = overrides
@@ -194,6 +195,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
   })
   hydrate.patchNav({
     ...(initialRightStage !== undefined ? { rightStage: initialRightStage } : {}),
+    ...(rightCollapsed !== undefined ? { rightCollapsed } : {}),
     focusedPanel: focusedPanel ?? 'primary',
     sidebarCollapsed: sidebarCollapsed ?? false,
     pendingEscAbortConversationId: pendingEscAbortConversationId ?? null,

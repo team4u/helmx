@@ -591,18 +591,14 @@ test('HIG 尺码对齐：人类消息复制按钮、失败回合行与 Conversat
           e(ConversationPaneError, {
             conversationId: 1,
             detailError: 'network timeout',
-            isSplit: true,
-            onCloseSplit: () => {},
             onRetry: () => {},
           }),
         ),
       )
     })
-    const splitErrBtns = [...host.querySelectorAll<HTMLButtonElement>('.pane-error-actions button')]
-    assert.equal(splitErrBtns.length, 2, '分屏加载失败态包含重试与关闭分屏按钮')
-    for (const btn of splitErrBtns) {
-      assert.equal(btn.classList.contains('btn-sm'), true, 'ConversationPaneError 重试与分屏关闭按钮均使用 btn-sm 对齐 28px')
-    }
+    const errBtns = [...host.querySelectorAll<HTMLButtonElement>('.pane-error-actions button')]
+    assert.equal(errBtns.length, 1, '加载失败态包含重试按钮')
+    assert.equal(errBtns[0]!.classList.contains('btn-sm'), true, 'ConversationPaneError 重试按钮使用 btn-sm 对齐 28px')
   } finally {
     act(() => root.unmount())
     host.remove()

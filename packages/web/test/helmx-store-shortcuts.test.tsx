@@ -708,26 +708,42 @@ describe("helmx-store-shortcuts", () => {
     dispatchWindowKey(modInit('k'))
     assert.equal(capturedStore?.activeModal, null)
 
-    // Mod+J: toggle the WorkbenchDrawer
+    // Mod+J: open workbench, then losslessly collapse/expand without wiping tabs
+    assert.equal(capturedStore?.rightOpen, false)
     assert.equal(capturedStore?.workbenchOpen, false)
     dispatchWindowKey(modInit('j'))
+    assert.equal(capturedStore?.rightOpen, true)
+    assert.equal(capturedStore?.rightCollapsed, false)
     assert.equal(capturedStore?.workbenchOpen, true)
+    assert.equal(capturedStore?.rightStage.tabs.length, 1)
     dispatchWindowKey(modInit('j'))
+    assert.equal(capturedStore?.rightOpen, false)
+    assert.equal(capturedStore?.rightCollapsed, true)
     assert.equal(capturedStore?.workbenchOpen, false)
+    assert.equal(capturedStore?.rightStage.tabs.length, 1, 'Mod+J 再次按下无损收起，保留后台标签组')
+    dispatchWindowKey(modInit('j'))
+    assert.equal(capturedStore?.rightOpen, true)
+    assert.equal(capturedStore?.rightCollapsed, false)
+    assert.equal(capturedStore?.workbenchOpen, true)
+    await act(async () => {
+      capturedStore?.closeRightStage()
+    })
+    await flushMicrotasks()
 
-    // Mod+J with a right conversation open: switches inline surface tab between Chat and Workbench
+    // Mod+J with a right conversation open: losslessly collapses/expands without mutating tabs
     await act(async () => {
       capturedStore?.openRightConversation(2)
     })
     await flushMicrotasks()
     assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
+    assert.equal(capturedStore?.rightOpen, true)
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.workbenchOpen, true, '右舞台会话打开时 Mod+J 切换为工作台表面页签')
-    assert.deepEqual(capturedStore?.rightStage.tabs, [
-      { kind: 'conversation', conversationId: 2, tab: 'artifacts' },
-    ])
+    assert.equal(capturedStore?.rightOpen, false, '右舞台会话打开时 Mod+J 应无损收起右侧舞台')
+    assert.equal(capturedStore?.rightCollapsed, true)
+    assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     dispatchWindowKey(modInit('j'))
-    assert.equal(capturedStore?.workbenchOpen, false)
+    assert.equal(capturedStore?.rightOpen, true, '再次按 Mod+J 应展开并恢复 c:2')
+    assert.equal(capturedStore?.rightCollapsed, false)
     assert.deepEqual(capturedStore?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
     await act(async () => {
       capturedStore?.closeRightStage()
@@ -893,8 +909,8 @@ describe("helmx-store-shortcuts", () => {
     assert.ok(workbenchInitial, 'with right=wb/artifacts the .helmx-workbench-view must be open')
     assert.match(workbenchInitial.textContent ?? '', /primary-artifact\.md/)
 
-    // Navigating right stage to conversation #2 with inline Artifacts surface displays #2's artifacts
-    window.history.replaceState(null, '', '#/c/1?right=c/2@artifacts')
+    // Navigating right stage to conversation #2's Artifacts panel displays #2's artifacts
+    window.history.replaceState(null, '', '#/c/1?right=wb%402%2Fartifacts')
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
@@ -1245,8 +1261,8 @@ describe("helmx-store-shortcuts", () => {
       assert.equal(closeSemiWithVisibleListbox.defaultPrevented, true, 're-pressing Ctrl+; toggles plus menu closed')
       await waitForCondition(() => document.querySelector('.composer-plus-menu') === null)
 
-      // Switch right stage tab so the workbench frame moves into React <Activity mode="hidden"> ([hidden])
-      window.history.replaceState(null, '', '#/c/1?right=c/2@artifacts')
+      // Switch right stage tab so the primary-scoped workbench frame moves into React <Activity mode="hidden"> ([hidden])
+      window.history.replaceState(null, '', '#/c/1?right=wb%402%2Fartifacts')
       await act(async () => {
         window.dispatchEvent(new HashChangeEvent('hashchange'))
       })

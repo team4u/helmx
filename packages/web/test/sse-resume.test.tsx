@@ -2241,7 +2241,7 @@ describe("sse-resume", () => {
       await act(async () => {
         h.store().openRightConversation(4)
         h.store().openRightConversation(3)
-        h.store().setRightConversationTab('artifacts')
+        h.store().openRightWorkbench({ conversationId: 3, tab: 'artifacts' })
         h.store().openRightConversation(2)
       })
       await h.waitFor(() => h.store().conversationDetails[1] !== undefined && h.store().conversationDetails[2] !== undefined)

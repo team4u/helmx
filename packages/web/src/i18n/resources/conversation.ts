@@ -220,8 +220,8 @@ export const conversationMessages = {
   'conv.pane.workbenchWithCount': { en: 'Workbench ({count})', 'zh-CN': '工作台（{count}）' },
   'conv.pane.workbench': { en: 'Workbench', 'zh-CN': '工作台' },
   'conv.pane.workbenchTitle': {
-    en: 'Expand the right workbench (plugin panels and artifacts) ({shortcut})',
-    'zh-CN': '展开右侧工作台（插件面板与产物）({shortcut})',
+    en: 'Toggle workbench ({shortcut})',
+    'zh-CN': '展开 / 收起右侧工作台 ({shortcut})',
   },
   'conv.pane.fullscreen': { en: 'Fullscreen', 'zh-CN': '全屏' },
   'conv.pane.openFullscreen': { en: 'Open this conversation fullscreen', 'zh-CN': '全屏打开此会话' },
@@ -252,9 +252,7 @@ export const conversationMessages = {
   'conv.pane.conversationDeletedBody': { en: 'Conversation #{id} deleted', 'zh-CN': '会话 #{id} 已删除' },
   'conv.pane.deleteFailed': { en: 'Failed to delete conversation', 'zh-CN': '删除会话失败' },
 
-  // --- Unified right stage & inline conversation multi-surface tabs -----------------------
-  'conv.rightStage.chatTab': { en: 'Chat', 'zh-CN': '对话' },
-  'conv.rightStage.surfaceBarAria': { en: 'Panel views', 'zh-CN': '右侧面板视图' },
+  // --- Unified right stage & flattened tabs --------------------------------------------
   'conv.rightStage.moveToPrimary': { en: 'Move to main', 'zh-CN': '移至主屏' },
   'conv.rightStage.moveToPrimaryTitle': {
     en: 'Promote this conversation to the main pane',
@@ -263,7 +261,13 @@ export const conversationMessages = {
   'conv.rightStage.stageAria': { en: 'Right panel', 'zh-CN': '右侧面板' },
   'conv.rightStage.tabStripAria': { en: 'Right panel tabs', 'zh-CN': '右侧面板标签页' },
   'conv.rightStage.openWorkbenchPanel': { en: 'Open workbench panel', 'zh-CN': '打开工作台面板' },
-  'conv.rightStage.close': { en: 'Close right panel', 'zh-CN': '关闭右侧面板' },
+  'conv.rightStage.panelsMenu': { en: 'Panels', 'zh-CN': '面板' },
+  'conv.rightStage.collapse': { en: 'Collapse right panel', 'zh-CN': '收起右侧面板' },
+  'conv.rightStage.collapseTitle': {
+    en: 'Collapse right panel ({shortcut})',
+    'zh-CN': '收起右侧面板 ({shortcut})',
+  },
+  'conv.rightStage.exitMaximize': { en: 'Exit full width', 'zh-CN': '退出放大' },
   'conv.rightStage.workbenchLabel': { en: 'Workbench', 'zh-CN': '工作台' },
   'conv.rightStage.workbenchAria': { en: 'Workbench panel', 'zh-CN': '工作台面板' },
   'conv.rightStage.fileAria': { en: 'File {path}', 'zh-CN': '文件 {path}' },

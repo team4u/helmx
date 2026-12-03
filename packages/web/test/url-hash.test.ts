@@ -51,12 +51,8 @@ test('parse: 插件全屏视图（#/views/<pluginId>/<screenId>，pluginId 含�
 test('parse: 统一右舞台参数 right（会话/内联工作台页签/文件预览/产物预览/插件视图/编码形式；旧 split/drawer 静默忽略）', { timeout: 60_000 }, () => {
   const convRight = parseLocationHash('#/c/1?right=c/42')
   assert.deepEqual(convRight.rightFrame, { kind: 'conversation', conversationId: 42 })
-  const convWithTab = parseLocationHash('#/c/1?right=c%2F42%40plugin%3Abuiltin%3Achanges%2Fchanges')
-  assert.deepEqual(convWithTab.rightFrame, {
-    kind: 'conversation',
-    conversationId: 42,
-    tab: 'plugin:builtin:changes/changes',
-  })
+  const convWithLegacyTab = parseLocationHash('#/c/1?right=c%2F42%40plugin%3Abuiltin%3Achanges%2Fchanges')
+  assert.equal(convWithLegacyTab.rightFrame, null)
   const screenRight = parseLocationHash('#/c/1?right=views/builtin:herdr/overview')
   assert.deepEqual(screenRight.rightFrame, { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' })
   const encodedRight = parseLocationHash('#/c/1?right=views%2Fbuiltin%3Aherdr%2Foverview')
@@ -151,7 +147,7 @@ test('format: 模型中心路径段序列化与往返无损；providers 缺省 T
   assert.equal(shouldPushLocationHistory(defaultsState, providersState), false)
 })
 
-test('parse: 统一右舞台激活帧 right（工作台、绑定会话工作台、会话@页签、多 right 令牌取最后合法项与非法丢弃）', { timeout: 60_000 }, () => {
+test('parse: 统一右舞台激活帧 right（工作台、绑定会话工作台、多 right 令牌取最后合法项与非法/@tab 丢弃）', { timeout: 60_000 }, () => {
   const wbOnly = parseLocationHash('#/c/1?right=wb/artifacts')
   assert.deepEqual(wbOnly.rightFrame, { kind: 'workbench', tab: 'artifacts' })
 
@@ -160,17 +156,17 @@ test('parse: 统一右舞台激活帧 right（工作台、绑定会话工作台�
 
   // 多个 right= 时取最后一条合法激活帧（兼容多令牌书签），非法尾项回退前一合法项
   const multi = parseLocationHash(
-    '#/c/10?right=wb%2Fplugin%3Abuiltin%3Aswarm%2Fgroups&right=c%2F67%40plugin%3Abuiltin%3Achanges%2Fchanges&right=bad',
+    '#/c/10?right=wb%2Fplugin%3Abuiltin%3Aswarm%2Fgroups&right=c%2F67&right=bad',
   )
   assert.deepEqual(multi.rightFrame, {
     kind: 'conversation',
     conversationId: 67,
-    tab: 'plugin:builtin:changes/changes',
   })
 
   const boundWb = parseLocationHash('#/c/1?right=wb%4067%2Fartifacts')
   assert.deepEqual(boundWb.rightFrame, { kind: 'workbench', conversationId: 67, tab: 'artifacts' })
   assert.equal(parseLocationHash('#/c/1?right=wb/&right=c/0&right=c/10@chat').rightFrame, null)
+  assert.equal(parseLocationHash('#/c/1?right=c/10@changes').rightFrame, null)
 })
 
 test('parse: 现役弹窗还原子项 ID，旧列表与旧 drawer modal key 静默忽略为 null', { timeout: 60_000 }, () => {
@@ -209,12 +205,12 @@ test('format: command-palette 与 shortcuts 是瞬态弹窗，不序列化进 UR
 test('format: 组合状态（视图主屏 + 统一右舞台激活帧 + 弹窗子项，URLSearchParams 规范编码）', { timeout: 60_000 }, () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
-    rightFrame: { kind: 'conversation', conversationId: 11, tab: 'changes' },
+    rightFrame: { kind: 'conversation', conversationId: 11 },
     activeModal: { kind: 'artifact-preview', artifactId: 'art-1', conversationId: 42 },
   }
   const hash = formatLocationHash(state)
   const query = new URLSearchParams(hash.slice(hash.indexOf('?') + 1))
-  assert.deepEqual(query.getAll('right'), ['c/11@changes'])
+  assert.deepEqual(query.getAll('right'), ['c/11'])
   assert.equal(query.get('modal'), 'artifact')
   assert.equal(query.get('id'), 'art-1')
   assert.equal(query.get('conv'), '42')
@@ -231,7 +227,7 @@ test('roundtrip: 全部位置形态双向往返无损', { timeout: 60_000 }, () 
       activeModal: null,
     },
     { ...conversation(1), rightFrame: { kind: 'conversation', conversationId: 42 } },
-    { ...conversation(1), rightFrame: { kind: 'conversation', conversationId: 42, tab: 'plugin:builtin:changes/changes' } },
+    { ...conversation(1), rightFrame: { kind: 'workbench', conversationId: 42, tab: 'plugin:builtin:changes/changes' } },
     { ...conversation(1), rightFrame: { kind: 'plugins', pluginId: 'builtin:herdr' } },
     { ...conversation(1), primaryTarget: { kind: 'profiles', profileId: 'watchdog' } },
     { ...conversation(1), primaryTarget: { kind: 'models', providerId: 'anthropic', tab: 'defaults' } },
@@ -371,7 +367,7 @@ test('isSameLocationState: 三字段逐一比较；command-palette 等价于 nul
   assert.equal(
     isSameLocationState(
       { ...base, rightFrame: { kind: 'conversation', conversationId: 2 } },
-      { ...base, rightFrame: { kind: 'conversation', conversationId: 2, tab: 'changes' } },
+      { ...base, rightFrame: { kind: 'workbench', conversationId: 2, tab: 'changes' } },
     ),
     false,
   )
@@ -423,7 +419,7 @@ test('shouldPushLocationHistory: 主屏/右舞台打开或切标签/弹窗开关
   )
 })
 
-test('shouldPushLocationHistory: 扁平工作台切面板走 push；会话内切表面 Tab 与同文件跳行均走 replace', { timeout: 60_000 }, () => {
+test('shouldPushLocationHistory: 扁平工作台切面板走 push；同文件跳行与重复导航均走 replace', { timeout: 60_000 }, () => {
   const base = conversation(1)
   assert.equal(
     shouldPushLocationHistory(
@@ -431,13 +427,6 @@ test('shouldPushLocationHistory: 扁平工作台切面板走 push；会话内切
       { ...base, rightFrame: { kind: 'workbench', tab: 'plugin:builtin:herdr/panel-x' } },
     ),
     true,
-  )
-  assert.equal(
-    shouldPushLocationHistory(
-      { ...base, rightFrame: { kind: 'conversation', conversationId: 2 } },
-      { ...base, rightFrame: { kind: 'conversation', conversationId: 2, tab: 'changes' } },
-    ),
-    false,
   )
   assert.equal(
     shouldPushLocationHistory(

@@ -618,14 +618,13 @@ test('ModelCenter SSR: empty state and split mode', { timeout: 60_000 }, () => {
       e(ModelCenter, {
         providers: [],
         isSplit: true,
-        onCloseSplit: () => {},
         inlineDrawer: true,
       }),
     ),
   )
 
   assert.match(htmlEmpty, /No matching providers/)
-  assert.match(htmlEmpty, /aria-label="Close split view"/)
+  assert.match(htmlEmpty, /is-split/)
   assert.equal(EMOJI_REGEX.test(htmlEmpty), false)
 })
 

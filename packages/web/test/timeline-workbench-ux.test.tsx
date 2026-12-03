@@ -332,7 +332,7 @@ describe("timeline-workbench-ux", () => {
     })
 
     const ui = mountNode()
-    // 1) 主屏无分屏态：有 .pane-action-label、.pane-split-btn、标题点击打开详情 Popover，工作台在仅有 spill 时仍可点击；
+    // 1) 主屏无分屏态：有 .pane-action-label、标题点击打开详情 Popover，工作台在仅有 spill 时仍可点击；
     //    且 ownedBy='helmx' 会话只要所属角色人类可选，顶栏同样开放「新话题」按钮
     await ui.render(baseStore, e(ConversationPane, { conversationId: 42 }))
 
@@ -343,10 +343,7 @@ describe("timeline-workbench-ux", () => {
     assert.ok(workbenchBtn)
     assert.ok(workbenchBtn.querySelector('.pane-action-label'), '工作台文字须包裹 .pane-action-label')
     assert.equal(workbenchBtn.querySelector('.pane-action-label')?.textContent, 'Workbench')
-
-    const splitWrapper = ui.host.querySelector('.pane-split-btn')
-    assert.ok(splitWrapper, '非分屏态应由 .pane-split-btn 包裹分屏触发按钮')
-    assert.ok(splitWrapper.querySelector('button[aria-label*="split"]'))
+    assert.ok(ui.host.querySelector('.pane-split-btn') === null, '主对话顶栏不再渲染冗余分屏切换按钮')
 
     const titleBtn = ui.host.querySelector('.pane-title-btn') as HTMLButtonElement | null
     assert.ok(titleBtn, '顶栏标题应可点击展开元信息 Popover')
@@ -360,38 +357,36 @@ describe("timeline-workbench-ux", () => {
     assert.match(popover.textContent ?? '', /\/srv\/app\/repo/)
     assert.match(popover.textContent ?? '', /helmx/)
 
-    // 2) 分屏激活态：分屏关闭按钮不被 .pane-split-btn 隐藏
+    // 2) 主屏 [Workbench] 按钮支持无损展开/收起右侧舞台
     await act(async () => {
-      baseStore.actions.openTarget({ kind: 'conversation', conversationId: 99 }, { split: true })
+      workbenchBtn.click()
     })
-    await ui.render(
-      baseStore,
-      e(ConversationPane, { conversationId: 42 }),
-    )
-    assert.ok(ui.host.querySelector('.pane-split-btn') === null, '已激活分屏时关闭分屏按钮不受 .pane-split-btn 隐藏')
+    assert.equal(baseStore.getRightOpen(), true)
+    await act(async () => {
+      workbenchBtn.click()
+    })
+    assert.equal(baseStore.getRightOpen(), false)
+    assert.equal(baseStore.getLocationTargetsSlice().rightCollapsed, true)
+    assert.ok(baseStore.getRightStage().tabs.length > 0, '工作台收起应无损保留后台标签页')
 
-    // 3) 统一右舞台会话态：展示内联表面页签条，且 [Move to main] -> 更多菜单 -> [×] 关闭按钮严格依次排列，无嵌套工作台按钮
+    // 3) 统一右舞台会话态：零嵌套内联表面条、无冗余 [×]/工作台按钮，仅保留 [Move to main] 与更多菜单
     await ui.render(
       baseStore,
       e(ConversationPane, {
         conversationId: 42,
         isSplit: true,
-        activeSurfaceTab: 'chat',
-        onSurfaceTabChange: () => {},
         onPromoteToPrimary: () => {},
-        onCloseSplit: () => {},
       }),
     )
-    const surfaceBar = ui.host.querySelector('.right-conv-surface-bar')
-    assert.ok(surfaceBar, '右舞台多表面模式必须渲染内联表面页签条')
+    assert.ok(ui.host.querySelector('.right-conv-surface-bar') === null, '右舞台不再渲染内联表面页签条')
+    assert.ok(ui.host.querySelector('.split-close-btn') === null, '右舞台会话顶栏不再重复渲染 [×] 关闭按钮')
 
     const actionsContainer = ui.host.querySelector('.pane-actions')
     assert.ok(actionsContainer)
     const children = [...actionsContainer.children]
     const promoteIdx = children.findIndex((el) => el.classList.contains('right-stage-promote-btn') || el.querySelector('.right-stage-promote-btn') !== null)
     const moreIdx = children.findIndex((el) => el.classList.contains('pane-more-menu'))
-    const closeIdx = children.findIndex((el) => el.classList.contains('split-close-btn') || el.querySelector('.split-close-btn') !== null)
-    assert.ok(promoteIdx >= 0 && moreIdx > promoteIdx && closeIdx === children.length - 1, '右舞台会话 [×] 必须严格固定在最右侧')
+    assert.ok(promoteIdx >= 0 && moreIdx > promoteIdx)
     assert.ok(
       [...actionsContainer.querySelectorAll('button[aria-label]')].every((btn) => btn.getAttribute('aria-label') !== 'Workbench'),
       '右舞台会话顶栏不得重复渲染嵌套工作台按钮',
@@ -556,7 +551,7 @@ describe("timeline-workbench-ux", () => {
       e(
         RightStageContext.Provider,
         { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
-        e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} }),
+        e(ConversationPane, { conversationId: 42, isSplit: true }),
       ),
     )
     assert.ok(ui.host.querySelector('.pane-fork-link') === null, '右内联分屏与左主屏匹配源会话时应隐藏顶栏分叉芯片')
@@ -583,7 +578,7 @@ describe("timeline-workbench-ux", () => {
       e(
         RightStageContext.Provider,
         { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
-        e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} }),
+        e(ConversationPane, { conversationId: 42, isSplit: true }),
       ),
     )
     const splitDiffForkBtn = ui.host.querySelector<HTMLButtonElement>('button.pane-fork-link')
@@ -608,7 +603,6 @@ describe("timeline-workbench-ux", () => {
         e(ConversationPane, {
           conversationId: 42,
           isSplit: true,
-          onCloseSplit: () => { closeSplitCount += 1 },
         }),
       ),
     )
@@ -697,11 +691,12 @@ describe("timeline-workbench-ux", () => {
     assert.ok(tabTexts.some((txt) => txt?.includes('Artifacts')), `预期右侧标签栏展示 Artifacts，实际: ${JSON.stringify(tabTexts)}`)
     assert.ok(!tabTexts.some((t) => /MEMORY/i.test(t ?? '')), '不添加 MEMORY.md 标签页')
 
-    // 关闭按钮统一归属右舞台标签栏尾部，工作台不再重复渲染关闭按钮
-    const closeBtn = ui.host.querySelector('.right-stage-tab-trailing .right-stage-close-btn')
-    assert.ok(closeBtn, '关闭按钮 [×] 应位于右侧标签栏尾部')
+    // 收起按钮统一归属右舞台标签栏尾部，工作台不再重复渲染关闭按钮
+    const collapseBtn = ui.host.querySelector('.right-stage-tab-trailing .right-stage-collapse-btn')
+    assert.ok(collapseBtn, '收起按钮应位于右侧标签栏尾部')
     const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-wb-picker-btn')
-    assert.ok(pickerBtn !== null, '尾部应包含 [+] 工作台面板选择器')
+    assert.ok(pickerBtn !== null, '尾部应包含 [面板 ▾] 工作台面板选择器')
+    assert.equal(pickerBtn!.querySelector('.right-stage-wb-picker-label')?.textContent, 'Panels')
     assert.ok(ui.host.querySelector('.workbench-tabs-scroll .workbench-close-btn') === null)
     await act(async () => {
       pickerBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
@@ -709,9 +704,10 @@ describe("timeline-workbench-ux", () => {
     await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
     const pickerItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
     const artifactsPickerItem = pickerItems.find((el) => el.textContent?.includes('Artifacts'))
-    assert.ok(artifactsPickerItem !== undefined, '[+] 选择器应列出 Artifacts 面板')
-    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-icon') !== null, '[+] 选择器菜单项应使用 DropdownMenuItem icon 槽')
-    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-trailing .badge') !== null, '[+] 选择器计数角标应放入 trailing 槽')
+    assert.ok(artifactsPickerItem !== undefined, '[面板 ▾] 选择器应列出 Artifacts 面板')
+    assert.equal(artifactsPickerItem.getAttribute('data-checked'), 'true', '已打开的面板项应带勾选标记')
+    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-icon') !== null, '[面板 ▾] 选择器菜单项应使用 DropdownMenuItem icon 槽')
+    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-trailing .badge') !== null, '[面板 ▾] 选择器计数角标应放入 trailing 槽')
     await act(async () => {
       artifactsPickerItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
@@ -837,7 +833,7 @@ describe("timeline-workbench-ux", () => {
     await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     await waitForCondition(() => ui.host.querySelector('[data-right-stage-tabstrip]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="工作台面板"]') !== null)
-    assert.ok(ui.host.querySelector('[aria-label="关闭右侧面板"]') !== null)
+    assert.ok(ui.host.querySelector('[aria-label="收起右侧面板"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="正式产物"]') !== null)
     assert.ok(
       [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].some((el) => el.textContent?.includes('产物')),
@@ -851,7 +847,7 @@ describe("timeline-workbench-ux", () => {
     })
     await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null)
-    assert.ok(ui.host.querySelector('[aria-label="Close right panel"]') !== null)
+    assert.ok(ui.host.querySelector('[aria-label="Collapse right panel"]') !== null)
     assert.ok(
       [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].some((el) => el.textContent?.includes('Artifacts')),
     )
@@ -859,27 +855,26 @@ describe("timeline-workbench-ux", () => {
     localStorage.removeItem('helmx:locale')
   })
 
-  test('ConversationPane 加载失败分屏分支：错误 + 重试 + 关闭分屏入口共存', { timeout: 60_000 }, () => {
+  test('ConversationPane 加载失败分屏分支：显示错误与重试按钮，不重复渲染关闭分屏入口', { timeout: 60_000 }, () => {
     const store = makeTestStore({
       loadErrors: { 'conversation:42': '500 内部错误' },
     })
     const html = renderToString(
-      e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} })),
+      e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 42, isSplit: true })),
     )
     assert.ok(html.includes('failed to load'), '分屏加载失败应显示错误')
     assert.ok(html.includes('500 内部错误'))
     assert.ok(html.includes('Retry'))
-    assert.ok(html.includes('split-close-btn'), '加载失败分屏分支必须有显式关闭入口')
-    assert.ok(html.includes('Close split view'))
+    assert.ok(!html.includes('split-close-btn'), '分屏收起/关闭统一归属右舞台标签栏')
   })
 
-  test('ConversationPane 加载中分屏分支：仍有显式关闭分屏入口', { timeout: 60_000 }, () => {
+  test('ConversationPane 加载中分屏分支：直接展示加载态，不重复渲染关闭分屏入口', { timeout: 60_000 }, () => {
     const store = makeTestStore({})
     const html = renderToString(
-      e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 42, isSplit: true, onCloseSplit: () => {} })),
+      e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 42, isSplit: true })),
     )
     assert.ok(html.includes('Loading conversation'), '应显示加载中态')
-    assert.ok(html.includes('split-close-btn'), '加载中分屏分支必须有显式关闭入口')
+    assert.ok(!html.includes('split-close-btn'))
   })
 
   test('ConversationPane 非分屏分支：早退不渲染分屏关闭按钮', { timeout: 60_000 }, () => {

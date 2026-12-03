@@ -99,7 +99,7 @@ function HighlightedEntryWatcher({ store }: { store: HelmxExternalStore }) {
 
 function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: StoreBootLocation }) {
   const authenticated = useAuthenticated()
-  const { primaryTarget } = useLocationTargets()
+  const { primaryTarget, rightOpen } = useLocationTargets()
   const rightStage = useRightStage()
   const activeModal = useActiveModal()
   const locationState = useLocationState()
@@ -131,16 +131,19 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
   useEffect(() => {
     const nextVisible = new Set<number>()
     if (primaryTarget.kind === 'conversation') nextVisible.add(primaryTarget.conversationId)
-    for (const id of collectRightStageConversationIds(rightStage)) nextVisible.add(id)
+    if (rightOpen) {
+      for (const id of collectRightStageConversationIds(rightStage)) nextVisible.add(id)
+    }
     const modalConvId = modalConversationId(activeModal)
     if (modalConvId !== undefined) nextVisible.add(modalConvId)
     store.requests.syncVisibleConversations(nextVisible)
-  }, [primaryTarget, rightStage, activeModal, store])
+  }, [primaryTarget, rightOpen, rightStage, activeModal, store])
 
   const unreadSync = useUnreadSync({
     store,
     authenticated,
     primaryTarget,
+    rightOpen,
     rightStage,
     activeModal,
   })

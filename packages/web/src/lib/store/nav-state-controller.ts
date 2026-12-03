@@ -87,6 +87,7 @@ export class StoreNavStateController {
       rightStage: initialRightStage,
       rightTarget: initialRightTarget,
       rightOpen: initialRightOpen,
+      rightCollapsed: false,
       rightMaximized: false,
       focusedPanel: 'primary',
       sidebarCollapsed: getStoredSidebarCollapsed(),
@@ -102,6 +103,7 @@ export class StoreNavStateController {
       primaryTarget: this.navState.primaryTarget,
       rightTarget: this.navState.rightTarget,
       rightOpen: this.navState.rightOpen,
+      rightCollapsed: this.navState.rightCollapsed,
       rightMaximized: this.navState.rightMaximized,
       focusedPanel: this.navState.focusedPanel,
     }
@@ -161,17 +163,20 @@ export class StoreNavStateController {
     const next: NavSlice = { ...prev, ...patch }
     const rightStageChanged = !isSameRightStageState(prev.rightStage, next.rightStage)
     if (!rightStageChanged) next.rightStage = prev.rightStage
-    next.rightOpen = next.rightStage.tabs.length > 0
+    if (next.rightStage.tabs.length === 0) {
+      next.rightCollapsed = false
+    }
+    next.rightOpen = next.rightStage.tabs.length > 0 && !next.rightCollapsed
     if (!next.rightOpen) {
       if (next.focusedPanel !== 'primary') next.focusedPanel = 'primary'
       if (next.rightMaximized) next.rightMaximized = false
     } else if (next.rightMaximized && next.focusedPanel !== 'split') {
       next.focusedPanel = 'split'
     }
-    const derivedRightTarget = rightStageActiveAsResolvedTarget(next.rightStage)
+    const derivedRightTarget = next.rightOpen ? rightStageActiveAsResolvedTarget(next.rightStage) : null
     const rightTargetChanged = !isSameResolvedTarget(prev.rightTarget, derivedRightTarget)
     next.rightTarget = rightTargetChanged ? derivedRightTarget : prev.rightTarget
-    const activeWbTab = activeRightWorkbenchTab(next.rightStage)
+    const activeWbTab = next.rightOpen ? activeRightWorkbenchTab(next.rightStage) : undefined
     next.workbenchOpen = activeWbTab !== undefined
     if (activeWbTab !== undefined) {
       next.workbenchTab = activeWbTab
@@ -181,6 +186,7 @@ export class StoreNavStateController {
     }
     const primaryChanged = next.primaryTarget !== prev.primaryTarget
     const rightOpenChanged = next.rightOpen !== prev.rightOpen
+    const rightCollapsedChanged = next.rightCollapsed !== prev.rightCollapsed
     const rightMaximizedChanged = next.rightMaximized !== prev.rightMaximized
     const focusedChanged = next.focusedPanel !== prev.focusedPanel
     const collapsedChanged = next.sidebarCollapsed !== prev.sidebarCollapsed
@@ -198,6 +204,7 @@ export class StoreNavStateController {
       !rightStageChanged &&
       !rightTargetChanged &&
       !rightOpenChanged &&
+      !rightCollapsedChanged &&
       !rightMaximizedChanged &&
       !focusedChanged &&
       !collapsedChanged &&
@@ -224,11 +231,19 @@ export class StoreNavStateController {
     if (rightTargetChanged) plan.domains.add('rightTarget')
     if (rightMaximizedChanged) plan.domains.add('rightMaximized')
     if (focusedChanged) plan.domains.add('focusedPanel')
-    if (primaryChanged || rightTargetChanged || rightOpenChanged || rightMaximizedChanged || focusedChanged) {
+    if (
+      primaryChanged ||
+      rightTargetChanged ||
+      rightOpenChanged ||
+      rightCollapsedChanged ||
+      rightMaximizedChanged ||
+      focusedChanged
+    ) {
       this.locationTargetsSlice = {
         primaryTarget: next.primaryTarget,
         rightTarget: next.rightTarget,
         rightOpen: next.rightOpen,
+        rightCollapsed: next.rightCollapsed,
         rightMaximized: next.rightMaximized,
         focusedPanel: next.focusedPanel,
       }
@@ -236,7 +251,7 @@ export class StoreNavStateController {
     }
     if (collapsedChanged) plan.domains.add('sidebarCollapsed')
     if (escChanged) plan.domains.add('pendingEscAbort')
-    if (rightStageChanged) plan.domains.add('rightStage')
+    if (rightStageChanged || rightCollapsedChanged) plan.domains.add('rightStage')
     if (wbChanged) {
       this.workbenchSlice = {
         workbenchOpen: next.workbenchOpen,
@@ -247,7 +262,7 @@ export class StoreNavStateController {
     }
     if (modalChanged) plan.domains.add('activeModal')
     const prevRightFrame = this.locationStateCache.rightFrame
-    const nextRightFrame = activeRightStageFrame(next.rightStage) ?? null
+    const nextRightFrame = next.rightOpen ? (activeRightStageFrame(next.rightStage) ?? null) : null
     const rightFrameChanged =
       (prevRightFrame === null) !== (nextRightFrame === null) ||
       (prevRightFrame !== null &&
@@ -288,6 +303,7 @@ export class StoreNavStateController {
       {
         activeModal: null,
         rightStage: EMPTY_RIGHT_STAGE,
+        rightCollapsed: false,
         rightMaximized: false,
         focusedPanel: 'primary',
         primaryTarget: { kind: 'profiles' },

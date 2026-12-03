@@ -17,6 +17,7 @@ export interface UseUnreadSyncOptions {
   store: HelmxExternalStore
   authenticated: boolean
   primaryTarget: ResolvedTarget
+  rightOpen: boolean
   rightStage: RightStageState
   activeModal: ActiveModal
 }
@@ -33,6 +34,7 @@ export function useUnreadSync({
   store,
   authenticated,
   primaryTarget,
+  rightOpen,
   rightStage,
   activeModal,
 }: UseUnreadSyncOptions): UseUnreadSyncResult {
@@ -43,9 +45,11 @@ export function useUnreadSync({
     const ids = new Set<number>()
     const primary = store.getPrimaryTarget()
     if (primary.kind === 'conversation') ids.add(primary.conversationId)
-    const activeRight = activeRightStageFrame(store.getRightStage())
-    if (activeRight?.kind === 'conversation') {
-      ids.add(activeRight.conversationId)
+    if (store.getRightOpen()) {
+      const activeRight = activeRightStageFrame(store.getRightStage())
+      if (activeRight?.kind === 'conversation') {
+        ids.add(activeRight.conversationId)
+      }
     }
     const modalConvId = modalConversationId(store.getActiveModal())
     if (modalConvId !== undefined) ids.add(modalConvId)
@@ -131,19 +135,34 @@ export function useUnreadSync({
 
   useEffect(() => {
     if (!authenticated) return
-    for (const id of visibleConversationIds()) {
-      void store.actions.loadConversationDetail(id)
+    const ensureArtifactsFresh = (id: number): void => {
       const cachedArtifacts = store.getConversationArtifactsMap()[id]
       const summary = store.getConversationSummary(id)
       const wm = store.requests.artifactsWatermarks.get(id)
       if (!isArtifactsWatermarkCurrent(cachedArtifacts, summary, wm)) {
         void store.actions.loadConversationArtifacts(id)
       }
+    }
+    const visible = visibleConversationIds()
+    for (const id of visible) {
+      void store.actions.loadConversationDetail(id)
+      ensureArtifactsFresh(id)
       clearVisibleConversationUnread(id)
+    }
+    if (rightOpen) {
+      const activeRight = activeRightStageFrame(rightStage)
+      if (
+        activeRight?.kind === 'workbench' &&
+        activeRight.conversationId !== undefined &&
+        !visible.includes(activeRight.conversationId)
+      ) {
+        ensureArtifactsFresh(activeRight.conversationId)
+      }
     }
   }, [
     authenticated,
     primaryTarget,
+    rightOpen,
     rightStage,
     activeModal,
     store,

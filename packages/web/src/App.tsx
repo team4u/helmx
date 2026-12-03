@@ -237,10 +237,10 @@ const SkillPreviewModal = lazyWithRetry(
 
 function renderPaneTarget(
   target: ResolvedTarget,
-  options: { panel: 'primary' | 'split'; onCloseSplit?: () => void },
+  options: { panel: 'primary' | 'split' },
 ): ReactNode {
-  const { panel, onCloseSplit } = options
-  const splitProps = panel === 'split' ? { isSplit: true as const, onCloseSplit } : {}
+  const { panel } = options
+  const splitProps = panel === 'split' ? { isSplit: true as const } : {}
 
   switch (target.kind) {
     case 'conversation':
@@ -429,7 +429,7 @@ function HelmxShellInner({
   const rightStage = useRightStage()
   const groupedUi = useGroupedUi()
   const activeModal = useActiveModal()
-  const { setActiveModal, setFocusedPanel, checkAuth, closeRightStage } = useStoreActions()
+  const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage } = useStoreActions()
   const { t } = useWebLocale()
   const [modalWindowRegistry] = useState(
     () => new ModalWindowRegistry({ initialDockRatio: loadModalDockRatio() }),
@@ -463,9 +463,9 @@ function HelmxShellInner({
   rightOpenRef.current = rightOpen
   const handleModalDockActivate = useCallback(() => {
     if (rightOpenRef.current) {
-      closeRightStage()
+      collapseRightStage()
     }
-  }, [closeRightStage])
+  }, [collapseRightStage])
   const prevShowInlineRightStageRef = useRef(showInlineRightStage)
   useEffect(() => {
     const wasInline = prevShowInlineRightStageRef.current
@@ -521,10 +521,9 @@ function HelmxShellInner({
   const renderRightTargetPane = useCallback(
     (
       target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
-      opts: { onCloseSplit: () => void },
     ) => (
       <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-        {renderPaneTarget(target, { panel: 'split', onCloseSplit: opts.onCloseSplit })}
+        {renderPaneTarget(target, { panel: 'split' })}
       </Suspense>
     ),
     [t],
@@ -750,6 +749,7 @@ function HelmxShellInner({
           <VersionBannerSlot />
           <HubUpgradedNotice />
           <HubUpdateCard />
+          <WorkspaceTabBar />
           <div
             ref={panesRef}
             className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
@@ -768,7 +768,6 @@ function HelmxShellInner({
               onPointerDownCapture={focusPrimary}
               onFocusCapture={focusPrimary}
             >
-              <WorkspaceTabBar />
               <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
                 {homeLandingPending ? (
                   <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>

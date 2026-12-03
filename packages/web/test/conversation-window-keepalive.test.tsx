@@ -115,7 +115,6 @@ function Harness({ limit }: { limit?: number }) {
             key: `split-conv-${store.rightTarget.conversationId}`,
             conversationId: store.rightTarget.conversationId,
             isSplit: true,
-            onCloseSplit: store.closeRightStage,
           }))
       : null,
   )
@@ -594,18 +593,15 @@ describe("conversation-window-keepalive", () => {
     assert.equal(storeRef!.getConversationArtifacts(1), undefined, '被窗口池 LRU 淘汰的会话 artifacts 应同步回收')
     assert.ok(storeRef!.getConversationDetail(2) !== undefined && storeRef!.getConversationDetail(3) !== undefined)
 
-    // Reopen #1 in split before switching primary #3 -> #4 so #2 is evicted from primary pool while #1 stays split-protected;
-    // then switch #4 -> #2 -> #3 so #1 drops from primary pool while remaining open in split.
-    await openConversation(1)
+    // Keep #1 absent from primary window pool (pool holds #2 and #3), then open #1 in right split
+    // so only right-stage protection retains its detail & artifacts until closeRightStage().
     assert.ok(navigateTo)
     await act(async () => {
       navigateTo!({ kind: 'conversation', conversationId: 1 }, { split: true })
     })
     await settle()
-    await openConversation(2)
-    await openConversation(3)
-    assert.equal(windowCount(), 2, 'primary 窗口池已淘汰 #1')
-    assert.ok(storeRef!.getConversationDetail(1) !== undefined, '分屏中的 #1 即使离开 primary 窗口池也必须受保护保留')
+    assert.equal(windowCount(), 2, 'primary 窗口池仍只保留 #2 与 #3，不含 #1')
+    assert.ok(storeRef!.getConversationDetail(1) !== undefined, '分屏中的 #1 即使不在 primary 窗口池也必须受保护保留')
     assert.ok(storeRef!.getConversationArtifacts(1) !== undefined)
 
     await act(async () => {

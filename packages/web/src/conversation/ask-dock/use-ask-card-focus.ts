@@ -66,15 +66,14 @@ export function useAskCardFocus({
     if (rightOpen && !isInlineRightStageViewport()) {
       return (
         activeRight?.kind === 'conversation' &&
-        activeRight.tab === undefined &&
         shortcutPanel === 'split' &&
         activeRight.conversationId === hostConversationId
       )
     }
     if (shortcutPanel === 'split') {
       return (
+        rightOpen &&
         activeRight?.kind === 'conversation' &&
-        activeRight.tab === undefined &&
         activeRight.conversationId === hostConversationId &&
         resolveFocusedPanel(externalStore.getFocusedPanel(), rightOpen) === 'split'
       )

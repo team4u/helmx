@@ -1,6 +1,6 @@
 /**
  * Unified right-stage host container (`RightStageShell`):
- * - Always mounts a peer `<RightStageTabBar>` (`TabStrip variant="workspace"`) at `y = 0`
+ * - Always mounts a peer `<RightStageTabBar>` (`TabStrip variant="panel"`) at `y = 0`
  *   in both inline desktop (`>= 1024px`) and narrow modal overlay (`< 1024px`) modes.
  * - Keeps up to `MAX_RIGHT_STAGE_KEEPALIVE_FRAMES` MRU frames mounted under React 19 `<Activity>`.
  * - Hosts conversation frames (`c:<id>`), flattened per-panel workbenches (`wb:<conv|primary>:<tab>`),
@@ -9,6 +9,7 @@
 import { Activity, useCallback, useMemo, type ReactNode } from 'react'
 import {
   Badge,
+  Button,
   Dialog,
   DialogContent,
   DialogOverlay,
@@ -28,10 +29,10 @@ import {
   type TabStripLabels,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { formatModShortcut } from '../shell/shortcuts-model.js'
 import {
   activeRightStageFrame,
   canPromoteRightFrame,
-  CHAT_SURFACE_TAB,
   computeRightStageKeptAliveKeys,
   resolveRightWorkbenchConversationId,
   rightStageFrameKey,
@@ -44,6 +45,7 @@ import {
   useConversations,
   useConversationSummary,
   useGroupedUi,
+  useLocationTargets,
   useRightMaximized,
   useRightStage,
   useStoreActions,
@@ -69,7 +71,6 @@ export interface RightStageShellProps {
   activeConversationId: number | undefined
   renderTargetPane: (
     target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
-    opts: { onCloseSplit: () => void },
   ) => ReactNode
   /** Skip Radix portal in happy-dom / inline DOM tests when overlay mode is active. */
   disablePortal?: boolean
@@ -80,6 +81,7 @@ function RightStageTabBar({
   tabItems,
   inline,
   rightMaximized,
+  activeConversationId,
   workbenchScopeConvId,
   onActivate,
   onPin,
@@ -87,6 +89,7 @@ function RightStageTabBar({
   onCloseOthers,
   onCloseToRight,
   onCloseAll,
+  onCollapse,
   onOpenWorkbenchTab,
   onPromoteToPrimary,
   onToggleMaximize,
@@ -95,6 +98,7 @@ function RightStageTabBar({
   tabItems: ReadonlyArray<TabStripItem>
   inline: boolean
   rightMaximized: boolean
+  activeConversationId: number | undefined
   workbenchScopeConvId: number | undefined
   onActivate: (key: string) => void
   onPin: (key: string) => void
@@ -102,6 +106,7 @@ function RightStageTabBar({
   onCloseOthers: (keepKey: string) => void
   onCloseToRight: (pivotKey: string) => void
   onCloseAll: () => void
+  onCollapse: () => void
   onOpenWorkbenchTab: (tab: string) => void
   onPromoteToPrimary: (key: string) => void
   onToggleMaximize: () => void
@@ -111,6 +116,19 @@ function RightStageTabBar({
   const scopedDetail = useConversationDetail(workbenchScopeConvId)
   const scopedConversation = scopedSummary ?? scopedDetail
   const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedConversation)
+
+  const openWorkbenchTabIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (workbenchScopeConvId === undefined) return ids
+    for (const frame of rightStage.tabs) {
+      if (frame.kind !== 'workbench') continue
+      const frameConvId = frame.conversationId ?? activeConversationId
+      if (frameConvId === workbenchScopeConvId) {
+        ids.add(frame.tab)
+      }
+    }
+    return ids
+  }, [rightStage.tabs, workbenchScopeConvId, activeConversationId])
 
   const labels = useMemo<TabStripLabels>(
     () => ({
@@ -133,13 +151,16 @@ function RightStageTabBar({
         <DropdownMenu>
           <Tooltip content={t('conv.rightStage.openWorkbenchPanel')} side="bottom">
             <DropdownMenuTrigger asChild>
-              <IconButton
+              <Button
                 variant="ghost"
                 size="sm"
                 className="right-stage-wb-picker-btn"
-                icon={<HelmxIcon name="plus" size={13} />}
+                icon={<HelmxIcon name="layers" size={13} />}
                 aria-label={t('conv.rightStage.openWorkbenchPanel')}
-              />
+              >
+                <span className="right-stage-wb-picker-label">{t('conv.rightStage.panelsMenu')}</span>
+                <HelmxIcon name="chevron-down" size={11} />
+              </Button>
             </DropdownMenuTrigger>
           </Tooltip>
           <DropdownMenuPortal>
@@ -149,6 +170,7 @@ function RightStageTabBar({
                 <DropdownMenuItem
                   key={panel.id}
                   icon={resolveRightWorkbenchPanelIcon(panel.id)}
+                  checked={openWorkbenchTabIds.has(panel.id)}
                   trailing={panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined}
                   onSelect={() => onOpenWorkbenchTab(panel.id)}
                 >
@@ -162,14 +184,14 @@ function RightStageTabBar({
       {inline ? (
         <MaximizeRightStageButton maximized={rightMaximized} onToggle={onToggleMaximize} />
       ) : null}
-      <Tooltip content={t('conv.rightStage.close')} side="bottom">
+      <Tooltip content={t('conv.rightStage.collapseTitle', { shortcut: formatModShortcut('J') })} side="bottom">
         <IconButton
           variant="ghost"
           size="sm"
-          className="right-stage-close-btn"
-          icon={<HelmxIcon name="x" size={13} />}
-          aria-label={t('conv.rightStage.close')}
-          onClick={onCloseAll}
+          className="right-stage-collapse-btn"
+          icon={<HelmxIcon name="panel-right-close" size={14} />}
+          aria-label={t('conv.rightStage.collapse')}
+          onClick={onCollapse}
         />
       </Tooltip>
     </div>
@@ -204,8 +226,19 @@ function RightStageTabBar({
 
   return (
     <div className="right-stage-tabstrip-host" data-right-stage-tabstrip="">
+      {inline && rightMaximized ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          icon={<HelmxIcon name="arrow-left" size={13} />}
+          className="right-stage-exit-maximize-btn"
+          onClick={onToggleMaximize}
+        >
+          {t('conv.rightStage.exitMaximize')}
+        </Button>
+      ) : null}
       <TabStrip
-        variant="workspace"
+        variant="panel"
         className="right-stage-tab-bar"
         items={tabItems}
         activeKey={rightStage.activeKey}
@@ -266,6 +299,7 @@ export function RightStageShell({
   disablePortal = false,
 }: RightStageShellProps): ReactNode {
   const rightStage = useRightStage()
+  const { rightOpen } = useLocationTargets()
   const rightMaximized = useRightMaximized()
   const conversations = useConversations()
   const groupedUi = useGroupedUi()
@@ -277,9 +311,9 @@ export function RightStageShell({
     closeOtherRightTabs,
     closeRightTabsToRight,
     closeRightStage,
+    collapseRightStage,
     openRightWorkbench,
     setWorkbenchTab,
-    setRightConversationTab,
     promoteRightTargetToPrimary,
     toggleRightMaximized,
   } = useStoreActions()
@@ -317,12 +351,13 @@ export function RightStageShell({
         rightStage,
         conversations,
         activeConversationDetailTitle: activeConvDetail?.title,
+        primaryConversationId: activeConversationId,
         artifactNames,
         groupedUi,
         locale,
         t,
       }),
-    [rightStage, conversations, activeConvDetail, artifactNames, groupedUi, locale, t],
+    [rightStage, conversations, activeConvDetail, activeConversationId, artifactNames, groupedUi, locale, t],
   )
 
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage), [rightStage])
@@ -349,12 +384,12 @@ export function RightStageShell({
       maximized: inline && rightMaximized,
       tabCount: rightStage.tabs.length,
       onToggleMaximize: inline ? toggleRightMaximized : undefined,
-      onClose: closeRightStage,
+      onClose: collapseRightStage,
     }),
-    [inline, rightMaximized, rightStage.tabs.length, toggleRightMaximized, closeRightStage],
+    [inline, rightMaximized, rightStage.tabs.length, toggleRightMaximized, collapseRightStage],
   )
 
-  if (rightStage.tabs.length === 0 || activeFrame === undefined) return null
+  if (!rightOpen || rightStage.tabs.length === 0 || activeFrame === undefined) return null
 
   const framesBody = (
     <div className="right-stage-body">
@@ -375,10 +410,7 @@ export function RightStageShell({
                   <ConversationPane
                     conversationId={frame.conversationId}
                     isSplit
-                    activeSurfaceTab={frame.tab}
-                    onSurfaceTabChange={setRightConversationTab}
                     onPromoteToPrimary={() => promoteRightTargetToPrimary(key)}
-                    onCloseSplit={() => closeRightTab(key)}
                     staged={isActive}
                   />
                 </div>
@@ -421,7 +453,7 @@ export function RightStageShell({
                 </div>
               ) : (
                 <div className="right-stage-target-frame">
-                  {renderTargetPane(frame, { onCloseSplit: () => closeRightTab(key) })}
+                  {renderTargetPane(frame)}
                 </div>
               )}
             </div>
@@ -438,6 +470,7 @@ export function RightStageShell({
         tabItems={tabItems}
         inline={inline}
         rightMaximized={rightMaximized}
+        activeConversationId={activeConversationId}
         workbenchScopeConvId={workbenchScopeConvId}
         onActivate={activateRightTab}
         onPin={pinRightTab}
@@ -445,6 +478,7 @@ export function RightStageShell({
         onCloseOthers={closeOtherRightTabs}
         onCloseToRight={closeRightTabsToRight}
         onCloseAll={closeRightStage}
+        onCollapse={collapseRightStage}
         onOpenWorkbenchTab={(tab) =>
           openRightWorkbench({ tab, conversationId: workbenchScopeConvId })
         }
@@ -476,11 +510,11 @@ export function RightStageShell({
       modal
       inline={disablePortal}
       onOpenChange={(open) => {
-        if (!open) closeRightStage()
+        if (!open) collapseRightStage()
       }}
     >
       <DialogPortal inline={disablePortal}>
-        <DialogOverlay className="right-stage-overlay-backdrop" aria-label={t('conv.rightStage.close')} />
+        <DialogOverlay className="right-stage-overlay-backdrop" aria-label={t('conv.rightStage.collapse')} />
         <DialogContent
           className="right-stage-overlay-dialog"
           data-helmx-panel="split"
@@ -488,13 +522,9 @@ export function RightStageShell({
           data-right-tab-count={rightStage.tabs.length}
           aria-label={activeAriaLabel}
           aria-describedby={undefined}
-          /* Relies on DialogContent's container auto-focus so opening never focuses the top-right close button or triggers its Tooltip. */
+          /* Relies on DialogContent's container auto-focus so opening never focuses the top-right collapse button or triggers its Tooltip. */
           onEscapeKeyDown={(event) => {
             event.preventDefault()
-            if (activeFrame.kind === 'conversation' && activeFrame.tab !== undefined) {
-              setRightConversationTab(CHAT_SURFACE_TAB)
-              return
-            }
             if (
               rightStage.tabs.length > 1 &&
               rightStage.previewKey === rightStage.activeKey
@@ -502,7 +532,7 @@ export function RightStageShell({
               closeRightTab(rightStage.activeKey)
               return
             }
-            closeRightStage()
+            collapseRightStage()
           }}
         >
           <DialogTitle className="sr-only">{activeAriaLabel}</DialogTitle>

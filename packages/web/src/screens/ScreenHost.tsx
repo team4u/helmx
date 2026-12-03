@@ -15,17 +15,14 @@ import { useGroupedUi, useLocationTargets, useStoreActions } from '../lib/store-
 import type { ResolvedTarget } from '../lib/types.js'
 import { useScreenSidebarSlot } from '../shell/screen-sidebar-slot-context.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { CloseSplitButton, SplitToggleButton } from '../ui/SplitControls.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
 
 export interface ScreenHostProps {
   pluginId: string
   screenId: string
   isSplit?: boolean
-  onCloseSplit?: () => void
 }
 
-export function ScreenHost({ pluginId, screenId, isSplit, onCloseSplit }: ScreenHostProps): React.JSX.Element {
+export function ScreenHost({ pluginId, screenId, isSplit }: ScreenHostProps): React.JSX.Element {
   const groupedUi = useGroupedUi()
   // 顶栏 `.pane-actions` 内的动作槽与顶栏下方通栏工具栏槽：宿主只提供 DOM 落点，
   // 插件 `<Screen actions>` 与 `<Screen toolbar>` 经 ScreenHostContext portal 进来
@@ -128,29 +125,11 @@ export function ScreenHost({ pluginId, screenId, isSplit, onCloseSplit }: Screen
     [pluginId, screenId, screenScope],
   )
 
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => ({
-      kind: 'screen',
-      pluginId,
-      screenId,
-      params: target !== null && target.kind === 'screen' ? target.params : undefined,
-    }),
-  })
-
-  const splitControls = isSplit ? (
-    <CloseSplitButton onCloseSplit={onCloseSplit} />
-  ) : (
-    <SplitToggleButton isSplitActive={isSplitActive} onToggleSplit={toggleSplit} />
-  )
-
   if (matched === undefined) {
     return (
       <ScreenFrame
         icon="alert-triangle"
         title={t('shell.screen.notFoundTitle', { pluginId, screenId })}
-        topbarEnd={splitControls}
       >
         <div className="callout callout-warn">
           <HelmxIcon name="alert-triangle" size={13} />
@@ -170,7 +149,6 @@ export function ScreenHost({ pluginId, screenId, isSplit, onCloseSplit }: Screen
       icon={spec.icon}
       title={resolveLocalizedText(spec.label, locale) || `${pluginId}/${screenId}`}
       actions={<div ref={setHeaderActionsSlot} className="pane-actions-slot" />}
-      topbarEnd={splitControls}
       toolbar={<div ref={setToolbarSlot} className="screen-host-toolbar-slot" />}
     >
       <ScreenHostContext.Provider value={screenHostState}>

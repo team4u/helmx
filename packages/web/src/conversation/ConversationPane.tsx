@@ -3,13 +3,11 @@
  * and the destructive confirmations. Data normalization lives in the `conversation-pane/`
  * hooks; the top-bar pieces and dialogs are the sibling components under the same directory.
  */
-import { Activity, useCallback, useEffect, useRef, useState } from 'react'
-import { HelmxIcon, StatusLight, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { isConversationArchived } from './archive-model.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
-import { CHAT_SURFACE_TAB } from '../lib/right-stage-model.js'
 import {
   useConversationArtifacts,
   useConversationDetail,
@@ -18,13 +16,13 @@ import {
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
+  useRightStage,
   useStoreActions,
   useWorkbenchState,
 } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useRightStageContext } from '../ui/right-stage-context.js'
-import { usePaneSplitToggle } from '../ui/use-pane-split-toggle.js'
 import { Composer } from './Composer.js'
 import { openStandbyWithFocus } from './standby-focus.js'
 import { sendingPendingVisible } from './composer-model.js'
@@ -32,7 +30,6 @@ import { ConversationTimeline } from './ConversationTimeline.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { resolveActiveWorkbenchTab, summarizeWorkbenchBadge } from './workbench-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
-import { WorkbenchSurfaceBody } from './WorkbenchView.js'
 import type { EditRequestTarget } from './timeline-model.js'
 import { ConversationPaneActions } from './conversation-pane/ConversationPaneActions.js'
 import {
@@ -64,10 +61,6 @@ interface PanePrefill {
 export interface ConversationPaneProps {
   conversationId: number
   isSplit?: boolean
-  onCloseSplit?: () => void
-  /** Right-stage inline surface tab (`'chat'` / undefined = chat, otherwise workbench panel id). */
-  activeSurfaceTab?: string
-  onSurfaceTabChange?: (tab: string) => void
   onPromoteToPrimary?: () => void
   /**
    * Keep-alive staging flag (window pool / right-stage stack): false while the pane lives
@@ -77,13 +70,10 @@ export interface ConversationPaneProps {
   staged?: boolean
 }
 
-/** 会话顶栏 + 右舞台多表面页签（可选） + 时间线 + AskDock(Composer 内) + Composer 微操舱。 */
+/** 会话顶栏 + 时间线 + AskDock(Composer 内) + Composer 微操舱。 */
 export function ConversationPane({
   conversationId,
   isSplit,
-  onCloseSplit,
-  activeSurfaceTab,
-  onSurfaceTabChange,
   onPromoteToPrimary,
   staged = true,
 }: ConversationPaneProps) {
@@ -95,12 +85,19 @@ export function ConversationPane({
   const forkSourceSummary = useConversationSummary(forkedFrom?.conversationId)
   const convArtifacts = useConversationArtifacts(conversationId)
   const detailError = useLoadError(`conversation:${conversationId}`)
-  const { primaryTarget } = useLocationTargets()
+  const { primaryTarget, rightOpen } = useLocationTargets()
+  const rightStageState = useRightStage()
   const rightStage = useRightStageContext()
   const { profiles } = useProfilesSlice()
   const plugins = usePlugins()
-  const { workbenchOpen, workbenchTab, workbenchParams } = useWorkbenchState()
-  const { loadConversationDetail, openTarget, openRightWorkbench } = useStoreActions()
+  const { workbenchTab } = useWorkbenchState()
+  const {
+    loadConversationDetail,
+    openTarget,
+    openRightWorkbench,
+    collapseRightStage,
+    expandRightStage,
+  } = useStoreActions()
   const { t } = useWebLocale()
   const conversation = summary ?? detail
   const isWorking = conversation?.status === 'working'
@@ -123,11 +120,6 @@ export function ConversationPane({
   const [confirmAction, setConfirmAction] = useState<ConversationConfirmAction | null>(null)
   const prefillTickRef = useRef(0)
   const prevConversationIdRef = useRef(conversationId)
-  const { isSplitActive, toggleSplit } = usePaneSplitToggle({
-    isSplit,
-    onCloseSplit,
-    getSplitTarget: () => ({ kind: 'conversation', conversationId }),
-  })
 
   useEffect(() => {
     if (detail === undefined) {
@@ -206,40 +198,19 @@ export function ConversationPane({
   const workbenchBadge = summarizeWorkbenchBadge(workbenchTabs)
   const hasWorkbenchPanel = workbenchTabs.some((tab) => tab.id !== 'artifacts')
   const hasAnyArtifacts = Array.isArray(convArtifacts) && convArtifacts.length > 0
-  const showInlineSurfaceTabs = isSplit === true && onSurfaceTabChange !== undefined
-  const rawSurfaceTab = activeSurfaceTab ?? CHAT_SURFACE_TAB
-  const resolvedSurfaceTab =
-    !showInlineSurfaceTabs || rawSurfaceTab === CHAT_SURFACE_TAB
-      ? CHAT_SURFACE_TAB
-      : resolveActiveWorkbenchTab(rawSurfaceTab, workbenchTabs)
-  const isChatSurface = resolvedSurfaceTab === CHAT_SURFACE_TAB
-  const [visitedWorkbenchConvId, setVisitedWorkbenchConvId] = useState<number | null>(() =>
-    showInlineSurfaceTabs && !isChatSurface ? conversationId : null,
-  )
-  if (showInlineSurfaceTabs && !isChatSurface && visitedWorkbenchConvId !== conversationId) {
-    setVisitedWorkbenchConvId(conversationId)
-  }
 
   if (detailError) {
     return (
       <ConversationPaneError
         conversationId={conversationId}
         detailError={detailError}
-        isSplit={isSplit}
-        onCloseSplit={onCloseSplit}
         onRetry={() => void loadConversationDetail(conversationId, true)}
       />
     )
   }
 
   if (conversation === undefined) {
-    return (
-      <ConversationPaneLoading
-        conversationId={conversationId}
-        isSplit={isSplit}
-        onCloseSplit={onCloseSplit}
-      />
-    )
+    return <ConversationPaneLoading conversationId={conversationId} />
   }
 
   const compactPending = actions.actionPending === 'compact' || isCompacting
@@ -273,7 +244,7 @@ export function ConversationPane({
       primaryTarget.kind === 'conversation' &&
       forkedFrom.conversationId === primaryTarget.conversationId
     if (matchesPrimaryInSplit) {
-      if (onCloseSplit !== undefined) onCloseSplit()
+      if (rightStage?.onClose !== undefined) rightStage.onClose()
       else openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId })
       return
     }
@@ -295,11 +266,16 @@ export function ConversationPane({
     void actions.saveTitle(titleDraft)
   }
   const openWorkbench = (): void => {
-    // 打开首个可用页签；已打开时保持当前有效页签，并显式绑定当前会话。
-    const target = resolveActiveWorkbenchTab(
-      workbenchOpen && !isSplit ? workbenchTab : undefined,
-      workbenchTabs,
-    )
+    if (isSplit) return
+    if (rightOpen) {
+      collapseRightStage()
+      return
+    }
+    if (rightStageState.tabs.length > 0) {
+      expandRightStage()
+      return
+    }
+    const target = resolveActiveWorkbenchTab(workbenchTab, workbenchTabs)
     openRightWorkbench({ tab: target, conversationId })
   }
 
@@ -328,7 +304,7 @@ export function ConversationPane({
         onSendingChange={setSendingInFlight}
         onNewThread={startNewThread}
         isSplit={isSplit}
-        staged={staged && (!showInlineSurfaceTabs || isChatSurface)}
+        staged={staged}
       />
     </>
   )
@@ -363,16 +339,15 @@ export function ConversationPane({
           archived={archived}
           canManageArchive={canManageArchive}
           outline={outline}
-          showOutline={!showInlineSurfaceTabs || isChatSurface}
           timelineHasItems={timelineItems.length > 0}
           workbench={{
             tabs: workbenchTabs,
             badge: workbenchBadge,
             hasPanel: hasWorkbenchPanel,
-            active: !isSplit && workbenchOpen,
+            active: !isSplit && rightOpen,
             hasAnyArtifacts,
+            hasRightTabs: rightStageState.tabs.length > 0,
           }}
-          split={{ isSplitActive, toggleSplit }}
           moreOpen={moreOpen}
           onMoreOpenChange={setMoreOpen}
           runAction={actions.runAction}
@@ -385,64 +360,9 @@ export function ConversationPane({
           onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
           onRequestReset={() => setConfirmAction('reset')}
           onRequestDelete={() => setConfirmAction('delete')}
-          onCloseSplit={onCloseSplit}
         />
       </header>
-      {showInlineSurfaceTabs ? (
-        <>
-          <div className="right-conv-surface-bar">
-            <Tabs
-              value={resolvedSurfaceTab}
-              onValueChange={onSurfaceTabChange}
-              variant="underline"
-              size="sm"
-              className="right-conv-surface-tabs"
-            >
-              <TabsList scrollable aria-label={t('conv.rightStage.surfaceBarAria')}>
-                <TabsTrigger value={CHAT_SURFACE_TAB}>
-                  <HelmxIcon name="message-square" size={12} />
-                  <span>{t('conv.rightStage.chatTab')}</span>
-                </TabsTrigger>
-                {workbenchTabs.map((tab) => (
-                  <TabsTrigger key={tab.id} value={tab.id}>
-                    <span>{tab.label}</span>
-                    {tab.count > 0 ? <TabCount>{tab.count}</TabCount> : null}
-                    {tab.count > 0 && tab.tone !== 'neutral' ? (
-                      <StatusLight
-                        tone={tab.tone === 'warn' ? 'blocked' : 'working'}
-                        aria-label={tab.label}
-                        className="workbench-tab-status"
-                      />
-                    ) : null}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          </div>
-          <Activity mode={staged && isChatSurface ? 'visible' : 'hidden'}>
-            <div className="right-conv-surface right-conv-chat-surface" hidden={!isChatSurface}>
-              {timelineAndComposer}
-            </div>
-          </Activity>
-          {visitedWorkbenchConvId === conversationId ? (
-            <Activity mode={staged && !isChatSurface ? 'visible' : 'hidden'}>
-              <div className="right-conv-surface right-conv-wb-surface helmx-workbench-view" hidden={isChatSurface}>
-                <WorkbenchSurfaceBody
-                  conversationId={conversationId}
-                  conversation={conversation}
-                  activeTab={isChatSurface ? workbenchTab : resolvedSurfaceTab}
-                  tabs={workbenchTabs}
-                  params={workbenchParams}
-                  active={staged && !isChatSurface}
-                  onResetInvalidTab={onSurfaceTabChange}
-                />
-              </div>
-            </Activity>
-          ) : null}
-        </>
-      ) : (
-        timelineAndComposer
-      )}
+      {timelineAndComposer}
 
       <ConversationConfirmDialogs
         conversationId={conversationId}

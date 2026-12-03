@@ -114,7 +114,6 @@ function App(): React.ReactNode {
           key,
           conversationId: target.conversationId,
           ...props,
-          ...(props.isSplit ? { onCloseSplit: store.closeRightStage } : {}),
         })
       : null
   return e(React.Fragment, null,
