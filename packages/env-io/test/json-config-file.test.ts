@@ -9,6 +9,7 @@ import {
   JsonConfigFile,
   getJsonConfigGeneration,
   onJsonConfigInvalidated,
+  type JsonConfigData,
 } from '../src/index.js'
 
 const isPosix = process.platform !== 'win32'
@@ -109,6 +110,62 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
       assert.ok(canonical !== undefined)
       assert.equal(getJsonConfigGeneration(canonical), 1, 'a failed write must not bump the generation')
       await assertNoTmpLeftovers(dir)
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('updateBy rejects a mutate result that is not a non-null, non-array object before writing: file untouched, generation not advanced, listeners not notified', { timeout: 60_000 }, async () => {
+    const dir = makeTempDir('helmx-json-config-root-')
+    try {
+      const file = configFile(dir)
+      await file.update({ keep: 1 })
+      const before = await fsp.readFile(file.path, 'utf8')
+      const canonical = await file.getCanonicalPath()
+      assert.ok(canonical !== undefined)
+      const events: string[] = []
+      const dispose = onJsonConfigInvalidated((path) => events.push(path))
+      try {
+        const invalidRoots: Array<[string, unknown]> = [
+          ['undefined', undefined],
+          ['null', null],
+          ['array', []],
+          ['array', [{ nested: 1 }]],
+          ['string', 'text'],
+          ['number', 42],
+        ]
+        for (const [label, root] of invalidRoots) {
+          await assert.rejects(
+            file.updateBy(() => root as JsonConfigData),
+            (err: unknown) =>
+              err instanceof Error &&
+              !(err instanceof FileParseError) &&
+              err.message.includes(`got ${label}`) &&
+              err.message.includes(file.path),
+            `${label} root must be rejected with an explicit error naming the received shape and the path`,
+          )
+        }
+        // The function form of `update` delegates to `updateBy` and gets the same guard.
+        await assert.rejects(file.update(() => undefined as unknown as JsonConfigData), /got undefined/)
+        assert.equal(await fsp.readFile(file.path, 'utf8'), before, 'rejected roots must never reach the disk')
+        assert.equal(getJsonConfigGeneration(canonical), 1, 'rejected roots must not advance the generation')
+        assert.deepEqual(events, [], 'rejected roots must not notify invalidation listeners')
+        assert.deepEqual(await file.get(), { keep: 1 })
+
+        // Valid roots: an empty object is an explicit clear; a prototype-less object serializes like a plain one.
+        assert.deepEqual(await file.updateBy(() => ({})), {})
+        assert.deepEqual(JSON.parse(await fsp.readFile(file.path, 'utf8')), {})
+        const prototypeLess = Object.create(null) as JsonConfigData
+        prototypeLess['ok'] = true
+        const returned = await file.updateBy(() => prototypeLess)
+        assert.equal(returned['ok'], true, 'the returned value is the callback result itself')
+        assert.deepEqual(JSON.parse(await fsp.readFile(file.path, 'utf8')), { ok: true })
+        assert.equal(getJsonConfigGeneration(canonical), 3)
+        assert.deepEqual(events, [canonical, canonical], 'valid roots notify listeners once per write')
+        await assertNoTmpLeftovers(dir)
+      } finally {
+        dispose()
+      }
     } finally {
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }

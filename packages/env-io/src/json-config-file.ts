@@ -8,8 +8,10 @@
  *   real path, so separate instances never interleave a stale read with another instance's atomic rename
  *   and a stale snapshot can never overwrite a concurrent update;
  * - Writes go through `atomicWriteJson` (sibling temp + fsync + `0600` + bounded rename retry);
- * - The root must be a JSON object: a missing file reads as `{}`, corrupt JSON throws `FileParseError`
- *   and a non-object root throws explicitly (never silently reset to `{}`);
+ * - The root must be a JSON object on both sides of the write: a missing file reads as `{}`, corrupt JSON
+ *   throws `FileParseError` and a non-object root on disk throws explicitly (never silently reset to `{}`);
+ *   a `mutate` callback returning anything but a non-null, non-array object is rejected before any byte
+ *   reaches the disk (file untouched, generation not advanced, listeners not notified);
  * - Every successful write or explicit invalidation bumps a process-wide write generation for the
  *   canonical path and notifies `onJsonConfigInvalidated` listeners, so derived in-memory caches
  *   (e.g. auth snapshots) can validate themselves with zero syscalls and match generations inside the lock
@@ -60,6 +62,17 @@ export function onJsonConfigInvalidated(listener: JsonConfigInvalidationListener
   }
 }
 
+/** Root-object contract shared by disk reads and mutate results (plain, class-less and prototype-less objects all qualify). */
+function isConfigRoot(value: unknown): value is JsonConfigData {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function describeRoot(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'array'
+  return typeof value
+}
+
 function bumpGeneration(canonicalPath: string): number {
   const next = (generations.get(canonicalPath) ?? 0) + 1
   generations.set(canonicalPath, next)
@@ -94,10 +107,10 @@ export class JsonConfigFile {
   private async readUnlocked(): Promise<JsonConfigData> {
     const value = await readJsonFileOptional(this.path)
     if (value === undefined) return {}
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      throw new FileParseError(this.path, 'invalid config file structure (expected object)')
+    if (!isConfigRoot(value)) {
+      throw new FileParseError(this.path, `invalid config file structure (expected object, got ${describeRoot(value)})`)
     }
-    return value as JsonConfigData
+    return value
   }
 
   /** Read current content (returns `{}` if missing; corrupt JSON throws explicitly rather than resetting silently). */
@@ -142,11 +155,18 @@ export class JsonConfigFile {
    * Callback-style read-modify-write: `mutate` runs synchronously inside the lock against the freshest disk
    * state with zero gap between read and write, so callers never observe a stale `current`. `mutate` must be
    * synchronous and return the next value directly (async side effects are not covered by the lock).
+   * The returned root is validated before the write: anything but a non-null, non-array object rejects
+   * explicitly (file untouched, generation not advanced) instead of persisting a broken config file.
    */
   updateBy(mutate: (current: JsonConfigData) => JsonConfigData): Promise<JsonConfigData> {
     return withFileLock(this.path, async () => {
       const current = await this.readUnlocked()
       const next = mutate(current)
+      if (!isConfigRoot(next)) {
+        throw new Error(
+          `mutate callback returned an invalid config file root (expected a non-null, non-array object, got ${describeRoot(next)}): ${this.path}`,
+        )
+      }
       await atomicWriteJson(this.path, next)
       const key = await this.getCanonicalPath()
       if (key !== undefined) bumpGeneration(key)
