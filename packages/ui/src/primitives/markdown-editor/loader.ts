@@ -1,11 +1,15 @@
 /**
- * On-demand lazy loader for `@helmx/ui`'s Headless Milkdown WYSIWYG runtime (`./runtime.js`).
+ * On-demand lazy loader for `@helmx/ui`'s Headless Milkdown WYSIWYG runtime.
  *
- * - Deduplicates concurrent dynamic `import('./runtime.js')` requests;
+ * - Deduplicates concurrent dynamic imports via `runtime-bridge.mjs`;
  * - Clears cached promise on load failure so subsequent retries recover cleanly;
  * - Exposes `preloadMarkdownEditorRuntime()` for eager hover/idle preloading and
  *   `createMarkdownEditorLoader()` for isolated unit test overrides.
+ *
+ * Imports pure contracts from `./types.js` and the typed bridge `./runtime-bridge.mjs`
+ * so `NodeNext` typecheck roots (e.g. `tsconfig.check.json`) never traverse `@milkdown/*`.
  */
+import { loadMarkdownEditorRuntime } from './runtime-bridge.mjs'
 import type {
   CodeBlockLabels,
   CodeBlockPreviewSlot,
@@ -16,12 +20,15 @@ import type {
   MarkdownControlAttributes,
   MarkdownEditorActiveState,
   MarkdownEditorCursorContext,
+  MarkdownEditorImporter,
+  MarkdownEditorLoader,
   MarkdownEditorResolvedImage,
+  MarkdownEditorRuntime,
   MarkdownHardBreakStyle,
   MarkdownSerializationOptions,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
-} from './runtime.js'
+} from './types.js'
 
 export type {
   CodeBlockLabels,
@@ -33,30 +40,18 @@ export type {
   MarkdownControlAttributes,
   MarkdownEditorActiveState,
   MarkdownEditorCursorContext,
+  MarkdownEditorImporter,
+  MarkdownEditorLoader,
   MarkdownEditorResolvedImage,
+  MarkdownEditorRuntime,
   MarkdownHardBreakStyle,
   MarkdownSerializationOptions,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
 }
 
-export interface MarkdownEditorRuntime {
-  createMarkdownWysiwygEditor: (
-    options: MarkdownWysiwygEditorOptions,
-  ) => Promise<MarkdownWysiwygEditorInstance>
-}
-
-export type MarkdownEditorImporter = () => Promise<MarkdownEditorRuntime>
-
-export interface MarkdownEditorLoader {
-  load: () => Promise<MarkdownEditorRuntime>
-  reset: () => void
-}
-
-const importDefaultRuntime: MarkdownEditorImporter = () => import('./runtime.js')
-
 export function createMarkdownEditorLoader(
-  importer: MarkdownEditorImporter = importDefaultRuntime,
+  importer: MarkdownEditorImporter = loadMarkdownEditorRuntime,
 ): MarkdownEditorLoader {
   let currentAttempt: Promise<MarkdownEditorRuntime> | null = null
 
@@ -84,11 +79,7 @@ export function createMarkdownEditorLoader(
   }
 }
 
-export const defaultMarkdownEditorLoader: MarkdownEditorLoader = createMarkdownWysiwygLoaderAlias()
-
-function createMarkdownWysiwygLoaderAlias(): MarkdownEditorLoader {
-  return createMarkdownEditorLoader()
-}
+export const defaultMarkdownEditorLoader: MarkdownEditorLoader = createMarkdownEditorLoader()
 
 /** Preloads the async Milkdown WYSIWYG chunk on demand (concurrent-deduped). */
 export function preloadMarkdownEditorRuntime(): Promise<MarkdownEditorRuntime> {
