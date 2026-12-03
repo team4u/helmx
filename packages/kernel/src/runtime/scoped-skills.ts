@@ -26,7 +26,7 @@ import {
 } from '@helmx/protocol'
 import type { ProfileReader, SkillReader } from '../platform-ports.js'
 import { FileNotFoundError } from '@helmx/env-io'
-import { isSafeRelativePath } from '../http/validate.js'
+import { isSafeRelativePath } from '../shared/request-validation.js'
 import {
   formatExpandedSkillDirectory,
   invalidateNodeSkillsCache,

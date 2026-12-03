@@ -19,13 +19,8 @@ import { HelmxError } from '@helmx/protocol'
 import { createNodeDaemon } from '@helmx/node'
 import { attachNodeWsGateway, createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { testRegistryOf } from '@helmx/envfabric/testing'
-import {
-  KernelRuntime,
-  MAX_ARTIFACT_BYTES,
-  createHubHandler,
-  detectWorkspaceFileMime,
-} from '../src/index.js'
-import type { KernelHttpTarget } from '../src/http/index.js'
+import { KernelRuntime, MAX_ARTIFACT_BYTES, detectWorkspaceFileMime } from '../src/index.js'
+import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
 describe('detectWorkspaceFileMime', { timeout: 60_000 }, () => {

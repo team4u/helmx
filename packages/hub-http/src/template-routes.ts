@@ -3,8 +3,7 @@
  * via `createCoreOperationRouter`.
  */
 import { HelmxError, TEMPLATE_CORE_OPERATIONS } from '@helmx/protocol'
-import type { TemplateStorePort } from '../platform-ports.js'
-import type { ModelRegistry } from '../runtime/model-registry.js'
+import { type TemplateStorePort, type ModelRegistry } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'

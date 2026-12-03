@@ -15,15 +15,15 @@ import {
   type OmniboxSuggestQuery,
   type OmniboxSurfaceKind,
 } from '@helmx/protocol'
-import type { PluginHost } from '../plugins/index.js'
-import type { ConversationService } from '../runtime/conversation-service.js'
-import { parseSearchTerms } from '../runtime/fts-search.js'
 import {
+  parseSearchTerms,
   parseSurfaceParams,
   runOmniboxSearch,
   runOmniboxSuggest,
-} from '../runtime/omnibox-search.js'
-import type { SecretStash } from '../services/index.js'
+  type PluginHost,
+  type ConversationService,
+  type SecretStash,
+} from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'

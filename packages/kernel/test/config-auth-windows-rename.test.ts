@@ -16,9 +16,8 @@ import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { atomicWriteFile, atomicWriteJson, copyFilePrivate } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
-import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/http/index.js'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/index.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
 import {
   AuthService,
   ConfigService,
@@ -26,7 +25,7 @@ import {
 import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
-import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
 
 function errnoError(code: string, message = `simulated system error (${code})`): NodeJS.ErrnoException {
   return Object.assign(new Error(message), { code, errno: -4048, syscall: 'rename' })

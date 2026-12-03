@@ -5,7 +5,8 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createHubHandler, SecretStash } from '@helmx/kernel'
+import { SecretStash } from '@helmx/kernel'
+import { createHubHandler } from '@helmx/hub-http'
 import { CredentialService } from '@helmx/platform'
 import { createHubTestApp, useTempDir } from './helpers/hub-test-env.js'
 

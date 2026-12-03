@@ -29,7 +29,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { createHelmx } from '../../hub/src/app.js'
 import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'
 import { PluginHost } from '@helmx/kernel'
-import { PluginHostBackendFixtureBase } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, MemoryKvStore, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 

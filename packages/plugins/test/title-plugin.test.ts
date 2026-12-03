@@ -27,7 +27,7 @@ import {
 } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   TITLE_ACTION_GENERATE,
   TITLE_COMMAND_SLASH,

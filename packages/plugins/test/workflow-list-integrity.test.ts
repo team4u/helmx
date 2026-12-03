@@ -28,20 +28,11 @@ import {
   type WorkflowKvStore,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
-import {
-  AuthService,
-  createHubHandler,
-  PluginHost,
-  type HttpEventHub,
-  type KernelHttpTarget,
-  type PluginHostBackend,
-  type PluginSessionDocStore,
-} from '@helmx/kernel'
-import { ProcessTokenAuthority } from '@helmx/kernel'
-import { startHub } from '@helmx/hub-http'
+import { AuthService, PluginHost, type PluginHostBackend, type PluginSessionDocStore, ProcessTokenAuthority } from '@helmx/kernel'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget, startHub } from '@helmx/hub-http'
 import { createHelmx } from '../../hub/src/app.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { deferred, makeFauxProvider, MemoryKvStore } from './helpers/plugin-test-env.js'
 

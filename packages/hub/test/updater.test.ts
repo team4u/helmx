@@ -13,7 +13,7 @@ import { readUpdateReady, writeUpdateReady, clearUpdateReady, updateReadyPath, t
 import { isBlockedVersionActive, resolveUpdaterConfig, startHubUpdater } from '../src/updater.js';
 import { createHubUpdateRoutes } from '../src/updater-routes.js';
 import { hubControlRecordPath } from '../src/control.js';
-import { makeJsonRedactor } from '@helmx/kernel';
+import { makeJsonRedactor } from '@helmx/hub-http';
 import { HelmxError } from '@helmx/protocol';
 
 function fakeCore(spec: { latest: string; fail?: Error }): HubUpdateCore {

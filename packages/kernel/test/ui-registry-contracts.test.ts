@@ -30,9 +30,8 @@ import {
 } from '@helmx/protocol';
 import { UiRegistry } from '../src/plugins/ui-registry.js';
 import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js';
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
-import { MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js';
+import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
 
 const isHelmxError = (code: string) => (err: unknown): boolean => err instanceof HelmxError && err.code === code;
 

@@ -2,8 +2,9 @@
  * Single source of truth for server-side HTTP request TypeBox schemas and shared validation regexes.
  *
  * Exported ONLY from `@helmx/protocol` (never from `@helmx/protocol/browser`) so browser bundles
- * do not pull in server-side TypeBox schema builders. Consumed by `packages/kernel/src/http/validate.ts`
- * and HTTP domain route handlers via `assertBodySchema` / `parseBodyWithSchema`.
+ * do not pull in server-side TypeBox schema builders. Consumed by the kernel's transport-agnostic
+ * `packages/kernel/src/shared/request-validation.ts` (`assertBodySchema` / `parseBodyWithSchema`), which both
+ * `core:*` actions and the `@helmx/hub-http` domain routes share.
  */
 import { Type, type Static } from 'typebox'
 import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'

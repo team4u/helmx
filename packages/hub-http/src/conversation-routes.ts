@@ -16,18 +16,11 @@ import {
   type ConversationOwnership,
   type ConversationSearchOptions,
 } from '@helmx/protocol'
-import type { ArtifactService } from '../services/index.js'
-import type { AskService } from '../runtime/asks.js'
-import type { ConversationService } from '../runtime/conversation-service.js'
 import {
   assertConversationExpectedStateSeq,
   assertNotSelfConversationId,
   normalizeConversationListFilter,
   normalizeConversationSearchInput,
-} from '../runtime/guards/conversation-guards.js'
-import { coreOperationResponse, createCoreOperationRouter, type CoreOperationHttpHandlerContext } from './core-operation-router.js'
-import { buildContentDisposition, errorResponse, type JsonRedactor } from './http-utils.js'
-import {
   parseAskAnswerBody,
   parseConversationCompactBody,
   parseConversationForkBody,
@@ -42,7 +35,12 @@ import {
   parseInputBody,
   resolveHttpCreateForkOwnership,
   ValidationError,
-} from './validate.js'
+  type ArtifactService,
+  type AskService,
+  type ConversationService,
+} from '@helmx/kernel'
+import { coreOperationResponse, createCoreOperationRouter, type CoreOperationHttpHandlerContext } from './core-operation-router.js'
+import { buildContentDisposition, errorResponse, type JsonRedactor } from './http-utils.js'
 import { methodNotAllowed, parseOptionalBooleanFlag, type RouteContext } from './route-context.js'
 import { postConversationArtifact } from './asset-routes.js'
 

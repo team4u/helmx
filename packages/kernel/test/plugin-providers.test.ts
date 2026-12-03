@@ -15,9 +15,8 @@ import {
   type PluginHostBackend,
   type PluginProviderPort,
 } from '../src/plugins/index.js';
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
-import { MemoryDocStore, cleanupDir, deferred, makeConversationSummary, makeTempDir } from './helpers.js';
+import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, deferred, makeConversationSummary, makeTempDir } from './helpers.js'
 
 // ---------------------------------------------------------------------------
 // Fake test fixtures

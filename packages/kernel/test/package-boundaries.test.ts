@@ -113,7 +113,7 @@ const forbidden: Record<string, readonly string[]> = {
   '@helmx/envfabric': ['@helmx/kernel', '@helmx/hub', '@helmx/hub-http', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/cli', '@helmx/payload', '@helmx/platform'],
   '@helmx/platform': ['@helmx/kernel', '@helmx/hub', '@helmx/hub-http', '@helmx/plugins', '@helmx/web', '@helmx/node', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/envfabric'],
   '@helmx/kernel': ['@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/platform'],
-  '@helmx/hub-http': ['@helmx/plugins', '@helmx/hub', '@helmx/web', '@helmx/ui', '@helmx/plugin-client'],
+  '@helmx/hub-http': ['@helmx/plugins', '@helmx/hub', '@helmx/web', '@helmx/ui', '@helmx/plugin-client', '@helmx/platform', '@helmx/node', '@helmx/plugin-build', '@helmx/cli'],
   '@helmx/plugins': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/envfabric'],
   '@helmx/plugin-build': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/ui', '@helmx/plugin-client', '@helmx/node', '@helmx/envfabric'],
   '@helmx/ui': ['@helmx/kernel', '@helmx/hub', '@helmx/web', '@helmx/plugins', '@helmx/plugin-client', '@helmx/node', '@helmx/plugin-build', '@helmx/cli', '@helmx/env-io', '@helmx/envfabric'],
@@ -211,6 +211,16 @@ test('kernel contains no builtin-plugin sources and no plugin-only dependencies'
   }
 })
 
+/** Code only: strip comments and string literals so neither creates a dependency signal. */
+function stripComments(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/`(?:\\.|[^`\\])*`/g, '``')
+}
+
 test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', { timeout: 60_000 }, () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
@@ -233,15 +243,7 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
   // Injection boundary: the kernel never constructs the fabric itself (the Hub injects `createEnvFabric` through
   // the required `KernelRuntimeOptions.execution` factory) and never touches the connection registry — it holds only
   // the narrow `ExecutionTargetPort` / `NodeControlPort` and consumes envfabric for mechanism types/helpers.
-  // Code only (comments may describe the mechanism's internals without creating a dependency).
   // Code only: comments and string literals (e.g. diagnostics naming the factory) never create a dependency.
-  const stripComments = (text: string): string =>
-    text
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/(^|[^:])\/\/.*$/gm, '$1')
-      .replace(/'(?:\\.|[^'\\])*'/g, "''")
-      .replace(/"(?:\\.|[^"\\])*"/g, '""')
-      .replace(/`(?:\\.|[^`\\])*`/g, '``')
   const kernelSources = sourceFiles(join(kernel.root, 'src'))
   for (const file of kernelSources) {
     const code = stripComments(readFileSync(file, 'utf8'))
@@ -268,6 +270,29 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
     assert.ok(!/attachNodeWsGateway|attachNodeTunnelGateway/.test(code), `${relative(packagesDir, file)} must attach node gateways via NodeControlPort.attach`)
     assert.ok(!/\.registry\b/.test(code), `${relative(packagesDir, file)} must not reach into the envfabric registry`)
   }
+})
+
+test('HTTP transport lives only in @helmx/hub-http and the kernel exposes no Web request handler', { timeout: 60_000 }, () => {
+  const packages = workspacePackages()
+  const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
+  const hubHttp = packages.find(({ manifest }) => manifest.name === '@helmx/hub-http')!
+  assert.ok(hubHttp, 'missing standalone package @helmx/hub-http')
+  // The former `packages/kernel/src/http` directory must not reappear: routing, CORS, auth gate, gzip and the
+  // Web Standard handler have exactly one home. The kernel keeps event bus state and request validation only.
+  assert.ok(!existsSync(join(kernel.root, 'src/http')), 'kernel must not carry HTTP transport sources')
+  assert.ok(!('@helmx/hub-http' in (kernel.manifest.dependencies ?? {})), 'kernel must never depend on @helmx/hub-http in production (hub-http depends on the kernel)')
+  assert.deepEqual(
+    Object.keys(hubHttp.manifest.dependencies ?? {}).filter((name) => name.startsWith('@helmx/')).sort(),
+    ['@helmx/env-io', '@helmx/envfabric', '@helmx/kernel', '@helmx/protocol'],
+    '@helmx/hub-http production dependencies must stay limited to the kernel/envfabric/protocol/env-io contracts',
+  )
+  for (const file of sourceFiles(join(kernel.root, 'src'))) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    assert.ok(!/\bcreateHubHandler\b|\bhandleApi\b|\bnode:http\b/.test(code), `${relative(packagesDir, file)} must not define HTTP routing or a node:http listener (lives in @helmx/hub-http)`)
+  }
+  // The composition root consumes the listener through the public entry only.
+  const hub = packages.find(({ manifest }) => manifest.name === '@helmx/hub')!
+  assert.ok('@helmx/hub-http' in (hub.manifest.dependencies ?? {}), '@helmx/hub must declare @helmx/hub-http as a production dependency (it starts the listener)')
 })
 
 test('workspace production dependency graph is acyclic', { timeout: 60_000 }, () => {

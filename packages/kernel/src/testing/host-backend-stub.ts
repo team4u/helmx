@@ -8,7 +8,7 @@
  * Usage: `hostBackendStub()` provides the baseline; `completeBackend(partial)` merges domain
  * overrides (`Object.assign`, so domain members explicitly override stub defaults).
  */
-import type { PluginHostBackend } from '../../src/plugins/index.js'
+import type { PluginHostBackend } from '../plugins/index.js'
 import { createPluginHostBackendFixture } from './plugin-host-backend.js'
 
 /** Returns the standard PluginHostBackend stub with safe empty defaults for mechanism-only ports. */

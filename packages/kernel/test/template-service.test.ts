@@ -12,7 +12,7 @@ import {
   PROFILE_STARTERS_MAX_ITEMS,
   type HelmxEvent,
 } from '@helmx/protocol'
-import { handleApi } from '../src/http/routes.js'
+import { handleApi } from '@helmx/hub-http'
 import { assembleHelmxEvent } from '../src/runtime/event-validation.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'

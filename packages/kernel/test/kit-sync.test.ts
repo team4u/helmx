@@ -28,7 +28,7 @@ import {
   type PluginSummary,
   type SkillSummary,
 } from '@helmx/protocol'
-import { handleApi } from '../src/http/routes.js'
+import { handleApi } from '@helmx/hub-http'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import {

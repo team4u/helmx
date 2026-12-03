@@ -2,15 +2,17 @@
  * Profile domain routes: /api/profiles CRUD driven by `PROFILE_CORE_OPERATIONS` via `createCoreOperationRouter`
  * (thin HTTP adapter delegating to the single-source `ProfileCatalogPort` operations; `core:profiles.*` shares them).
  */
-import { PROFILE_CORE_OPERATIONS } from '@helmx/protocol'
-import type { Profile } from '@helmx/protocol'
-import type { ProfileCatalogPort, ProfileMutationHooks } from '../platform-ports.js'
-import type { ConversationService } from '../runtime/conversation-service.js'
-import type { ModelRegistry } from '../runtime/model-registry.js'
+import { PROFILE_CORE_OPERATIONS, type Profile } from '@helmx/protocol'
+import {
+  parseProfileBody,
+  type ProfileCatalogPort,
+  type ProfileMutationHooks,
+  type ConversationService,
+  type ModelRegistry,
+} from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import type { RouteContext } from './route-context.js'
-import { parseProfileBody } from './validate.js'
 
 export interface ProfileRoutesTarget {
   readonly profiles: ProfileCatalogPort

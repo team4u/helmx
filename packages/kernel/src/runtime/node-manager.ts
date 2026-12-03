@@ -23,7 +23,7 @@ import {
 } from '@helmx/protocol'
 import type { NodeControlPort, NodeMetadata } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
-import { requireHttpUrl } from '../http/validate.js'
+import { requireHttpUrl } from '../shared/request-validation.js'
 import type { ConfigService, SecretStash } from '../services/index.js'
 import { buildHubAccessInfo, type HubListenInfo } from './hub-access.js'
 import type { HelmxToolDeps } from './tool-deps.js'

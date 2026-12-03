@@ -15,15 +15,21 @@ import assert from 'node:assert/strict'
 import { test, before, after } from 'node:test'
 import { join } from 'node:path'
 import { stat, writeFile } from 'node:fs/promises'
-import { HelmxError, type PluginSummary, type HelmxPluginContext } from '@helmx/protocol'
-import type { ConversationSummary, NodeForwardEvent, NodeForwardSession } from '@helmx/protocol'
-import { ArtifactService, InMemoryArtifactRepository } from '../src/services/index.js'
+import {
+  HelmxError,
+  type PluginSummary,
+  type HelmxPluginContext,
+  type ConversationSummary,
+  type NodeForwardEvent,
+  type NodeForwardSession,
+} from '@helmx/protocol'
+import { ArtifactService, InMemoryArtifactRepository, PluginHost } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
-import { PluginHost } from '../src/plugins/index.js'
-import { hostBackendStub } from './helpers/host-backend-stub.js'
-import { handleApi, type CoreRoutesTarget } from '../src/http/routes.js'
+import { handleApi, type CoreRoutesTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, cleanupDir, makeConversationSummary, makeTempDir, sleep as delay } from './helpers.js'
+import { hostBackendStub, MemoryDocStore } from '@helmx/kernel/testing'
+import { makeConversationSummary, sleep as delay } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 
 let dataDir: string
 let host: PluginHost

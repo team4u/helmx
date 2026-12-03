@@ -3,7 +3,7 @@
  *
  * Policy:
  * - Only compress application/json responses (SSE text/event-stream, NDJSON streams, binary artifacts,
- *   and static assets are excluded here; static assets are compressed on demand by `@helmx/hub-http`);
+ *   and static assets are excluded here; static assets are compressed on demand by `static.ts`);
  * - Compress only when the client Accept-Encoding includes gzip (q>0); HEAD requests, bodyless responses,
  *   and responses that already carry content-encoding are returned verbatim;
  * - Skip compression at or below GZIP_MIN_BYTES or when compressed output is not smaller than raw bytes;

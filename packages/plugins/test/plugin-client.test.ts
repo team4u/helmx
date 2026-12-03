@@ -16,32 +16,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
-import {
-  AuthService,
-  createHubHandler,
-  createPluginDoctorHost,
-  PluginHost,
-  SkillService,
-  type HttpEventHub,
-  type KernelHttpTarget,
-  type PluginHostBackend,
-} from '@helmx/kernel'
-import { ProcessTokenAuthority } from '@helmx/kernel'
+import { AuthService, createPluginDoctorHost, PluginHost, SkillService, type PluginHostBackend, ProcessTokenAuthority } from '@helmx/kernel'
+import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 
 import { CredentialService, ProfileService, ProviderService } from '@helmx/platform'
-import { doctorPluginDir, scanExternalPlugins } from '@helmx/plugin-build'
+import { doctorPluginDir, scanExternalPlugins, buildPluginClientBundleDir, clearClientCompilerMemoryCache, compilePluginClientModule, createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir, safeDirName, safeFileName } from '@helmx/plugin-build'
 import { createMermaidPlugin } from '../src/mermaid.js'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
-import {
-  buildPluginClientBundleDir,
-  clearClientCompilerMemoryCache,
-  compilePluginClientModule,
-  createPluginBuildProvider,
-  installNodeChunkBridge,
-  resolveDefaultBuiltinClientCacheDir,
-  safeDirName,
-  safeFileName,
-} from '@helmx/plugin-build'
+import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   HelmxError,
   PREBUILT_CLIENT_DIR_NAME,

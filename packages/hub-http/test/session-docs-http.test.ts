@@ -13,15 +13,18 @@ import {
   type PublicPluginSessionDoc,
   type SessionDocMultiplexFrame,
 } from '@helmx/protocol'
-import { PluginHost, type PluginHostBackend } from '../src/plugins/index.js'
-import { createPluginHostBackendFixture } from './helpers/plugin-host-backend.js'
-import { SessionDocEventHub } from '../src/runtime/events.js'
-import { AuthService } from '../src/services/index.js'
-import { startHub } from '@helmx/hub-http'
-import { createHubHandler, type KernelHttpTarget } from '../src/http/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+import {
+  PluginHost,
+  SessionDocEventHub,
+  AuthService,
+  ProcessTokenAuthority,
+  type PluginHostBackend,
+} from '@helmx/kernel'
+import { startHub, createHubHandler, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, cleanupDir, makeConversationSummary, makeTempDir, waitFor } from './helpers.js'
+import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { makeConversationSummary } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
 
 function makeConversation(id: number) {
   return makeConversationSummary({ id, profileId: 'default' })

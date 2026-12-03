@@ -10,7 +10,7 @@ import {
   stripSemverVPrefix,
   type PluginActionSpec,
 } from '@helmx/protocol'
-import { ValidationError } from '../../http/validate.js'
+import { ValidationError } from '../../shared/request-validation.js'
 import { stripUndefinedProperties } from '../../shared/json.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 

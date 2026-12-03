@@ -24,7 +24,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 
 import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope } from '@helmx/protocol'
 import { createHelmx } from '../../hub/src/app.js'
-import { createHubHandler } from '@helmx/kernel'
+import { createHubHandler } from '@helmx/hub-http'
 import { createDeliveryDispatch } from '../src/triggers/delivery.js'
 import { createTriggersPlugin } from '../src/triggers.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'

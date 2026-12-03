@@ -78,7 +78,7 @@ flowchart LR
 | `ctx.humanChannel(spec)` | 声明人类交互渠道并获取受控句柄 | 每插件至多声明一次；停用态仍在 `PluginSummary.humanChannel` / `PluginManifestProjection.humanChannel` 可见；启用期返回受 `epoch` 与 `ownedBy: 'human'` 约束的 `HumanChannelHandle`；停用立即失效（`409 plugin_context_expired`） |
 | `ctx.host` | 宿主运行时能力 | 8 个领域切片组合而成的 `HelmxHostApi`（见下文） |
 
-`ctx.route` 响应脱敏细则（`packages/kernel/src/http/plugin-routes.ts`）：当 `SecretStash` 启用时，未压缩的 `text/*`（含 `text/event-stream`）与 `application/x-ndjson` 直接经流式转换脱敏；`application/json` 与 `*+json` 在 **4 MiB** 以内做 JSON 感知逐值脱敏（`redactJsonValue`），超限无缝降级为流式脱敏；对预压缩的 `gzip` / `x-gzip` / `deflate` / `br` 文本/JSON 响应在 **16 MiB** 解压上限内先解压脱敏再返回（未知 `content-encoding` 显式报 `502 unsupported_plugin_response_encoding`）；二进制与非文本流零缓冲透传。
+`ctx.route` 响应脱敏细则（`packages/hub-http/src/plugin-routes.ts`）：当 `SecretStash` 启用时，未压缩的 `text/*`（含 `text/event-stream`）与 `application/x-ndjson` 直接经流式转换脱敏；`application/json` 与 `*+json` 在 **4 MiB** 以内做 JSON 感知逐值脱敏（`redactJsonValue`），超限无缝降级为流式脱敏；对预压缩的 `gzip` / `x-gzip` / `deflate` / `br` 文本/JSON 响应在 **16 MiB** 解压上限内先解压脱敏再返回（未知 `content-encoding` 显式报 `502 unsupported_plugin_response_encoding`）；二进制与非文本流零缓冲透传。
 
 ### 全局启动屏障与受控停止窗口
 
@@ -197,7 +197,7 @@ sequenceDiagram
 | 内置插件实现与导出 | `packages/plugins/src/index.ts` 与各 `<name>.ts` / `<name>/` |
 | 编排与协作共享契约 | `packages/plugins/src/contracts.ts`、`packages/plugins/src/contracts-types.ts` |
 | 插件宿主、依赖、KV、doctor 与渠道实现 | `packages/kernel/src/plugins/` |
-| 路由与响应脱敏实现 | `packages/kernel/src/http/plugin-routes.ts` |
+| 路由与响应脱敏实现 | `packages/hub-http/src/plugin-routes.ts` |
 | 宿主能力切片、Hook 与 UI 契约 | `packages/protocol/src/plugin.ts`、`plugin-dto.ts`、`ui.ts`、`core-ops/plugins.ts` |
 | 产品组合根与默认注册列表 | `packages/hub/src/app.ts` |
 | 宿主与契约测试 | `packages/kernel/test/plugins-contract.test.ts`、`packages/kernel/test/plugins.test.ts`、`packages/kernel/test/plugin-*.test.ts`、`packages/plugins/test/contracts.test.ts` |

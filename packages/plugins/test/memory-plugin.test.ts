@@ -41,7 +41,7 @@ import {
 import { MemoryStore } from '../src/memory/store.js'
 import { createMentionsPlugin } from '../src/mentions.js'
 import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
-import { createPluginHostBackendFixture } from '../../kernel/test/helpers/plugin-host-backend.js'
+import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, makeConversationSummary, makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
 

@@ -8,20 +8,24 @@
  * always return 404 rather than letting routes like `/auth/status/foo` fall through); segments use
  * strict percent-decoding (invalid encoding returns 400 via `PathDecodeError` caught in `hub.ts`).
  * Auth runs upfront in `hub.ts`, so this module only sees authenticated requests (except the three
- * public auth endpoints).
+ * public auth endpoints). `CoreRoutesTarget` is a structural port satisfied by `@helmx/kernel`'s
+ * `KernelRuntime`; domain handlers only call through it and the kernel's public validation/guard helpers.
  *
  * Outbound JSON is redacted when `kernel.stash` is present; plugin action results are returned
  * verbatim (`null` stays `null`, while `undefined` violates the output contract and returns 500).
  */
 import { HelmxError, type ProcessTokenScope } from '@helmx/protocol'
-import type { EventHub } from '../runtime/events.js'
+import {
+  AuthAlreadyConfiguredError,
+  InvalidCredentialsError,
+  WeakPasswordError,
+  type EventHub,
+} from '@helmx/kernel'
 import { errorResponse, type JsonRedactor } from './http-utils.js'
 import { assertProcessAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import type { RouteContext } from './route-context.js'
 import { FileNotFoundError } from '@helmx/env-io'
-import { AuthAlreadyConfiguredError, InvalidCredentialsError, WeakPasswordError } from '../services/index.js'
-
 import { handleAuthDomain, type AuthRoutesTarget } from './auth-routes.js'
 import {
   handleAsksDomain,

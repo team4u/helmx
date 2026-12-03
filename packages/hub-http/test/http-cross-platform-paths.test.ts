@@ -25,7 +25,7 @@ import {
   parseConversationPatch,
   parseProfileBody,
   ValidationError,
-} from '../src/http/validate.js'
+} from '@helmx/kernel'
 
 const timeout = { timeout: 60_000 } as const
 

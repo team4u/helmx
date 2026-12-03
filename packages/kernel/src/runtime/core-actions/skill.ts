@@ -4,7 +4,7 @@ import {
   type SkillKitExportInput,
   type SkillKitRecordInput,
 } from '@helmx/protocol'
-import { parseSkillSaveBody } from '../../http/validate.js'
+import { parseSkillSaveBody } from '../../shared/request-validation.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { readSkillForOperation } from '../scoped-skills.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'

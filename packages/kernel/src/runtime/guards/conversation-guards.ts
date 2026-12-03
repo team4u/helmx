@@ -1,7 +1,7 @@
 /**
  * Conversation domain guards and query normalizers:
  *
- * Single source of truth shared by HTTP routes (`http/conversation-routes.ts`),
+ * Single source of truth shared by HTTP routes (`@helmx/hub-http` `conversation-routes.ts`),
  * kernel `ConversationService` (`runtime/conversation-service.ts`), and `core:conversations.*`
  * actions (`runtime/core-actions.ts`):
  * - Optional CAS `expectedStateSeq` verification shared across human and agent callers;

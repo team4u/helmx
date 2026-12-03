@@ -1,6 +1,6 @@
 /**
- * Product routes for the Hub update surface (`/api/hub-update/*`), mounted through the kernel's
- * `productRoutes` mechanism (authenticated ahead of core dispatch). The busy gate uses the
+ * Product routes for the Hub update surface (`/api/hub-update/*`), mounted through the
+ * `@helmx/hub-http` `productRoutes` mechanism (authenticated ahead of core dispatch). The busy gate uses the
  * kernel's own activity snapshot — an in-flight conversation, tool run, compaction, or queued
  * input defers the switch instead of killing work; `force` bypasses it explicitly.
  */
@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
-import { errorResponse, jsonOk, readJsonBody, type ProductRouteContext, type ProductRouteHandler } from '@helmx/kernel';
+import { errorResponse, jsonOk, readJsonBody, type ProductRouteContext, type ProductRouteHandler } from '@helmx/hub-http';
 import { BodyError, HelmxError, isHubActivityBusy, type HubActivityCounts } from '@helmx/protocol';
 import { isBlockedVersionActive, isStrictSemver, readBlockedRelease, resolveBlockedCooldownMs } from '@helmx/env-io';
 import { readUpdateReady, type UpdateReadyRecord } from '@helmx/env-io/hub-payload';
