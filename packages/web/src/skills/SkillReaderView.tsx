@@ -27,8 +27,10 @@ import { skillsApi } from './skill-center-model.js'
 import {
   buildSkillFileList,
   isSkillMarkdownFile,
+  shouldUseGroupedSkillFilePicker,
   skillFileLanguage,
 } from './skill-reader-model.js'
+import { SkillFilePicker } from './SkillFilePicker.js'
 
 /** Reading mode for Markdown files: rich rendering or monospace source. */
 type SkillViewMode = 'rich' | 'source'
@@ -159,11 +161,14 @@ export function SkillReaderView({
     return <EmptyState compact title={t('skills.drawer.noSkillSelected')} />
   }
 
-  const fileOptions: Array<SelectOption<string>> = files.map((f) => ({
-    value: f.path,
-    label: f.fileName,
-    meta: f.meta,
-  }))
+  const useGroupedPicker = shouldUseGroupedSkillFilePicker(files)
+  const fileOptions: Array<SelectOption<string>> = useGroupedPicker
+    ? []
+    : files.map((f) => ({
+        value: f.path,
+        label: f.fileName,
+        meta: f.meta,
+      }))
 
   const frontmatter = richText && content !== '' ? extractMarkdownFrontmatter(content) : null
   const richBodyText = frontmatter !== null ? frontmatter.body : content
@@ -175,16 +180,27 @@ export function SkillReaderView({
       <div className="skill-reader-toolbar" role="group" aria-label={t('skills.drawer.toolbarLabel')}>
         <div className="skill-reader-file">
           {files.length > 1 ? (
-            <Select
-              className="skill-file-select"
-              size="sm"
-              inline={inline}
-              value={activePath}
-              options={fileOptions}
-              onChange={(ev) => setActivePath(ev.target.value)}
-              aria-label={t('skills.drawer.chooseFile')}
-              prefixIcon="file-text"
-            />
+            useGroupedPicker ? (
+              <SkillFilePicker
+                skillId={skill.id}
+                files={files}
+                activePath={activePath}
+                activeFile={activeFile}
+                inline={inline}
+                onSelectPath={setActivePath}
+              />
+            ) : (
+              <Select
+                className="skill-file-select"
+                size="sm"
+                inline={inline}
+                value={activePath}
+                options={fileOptions}
+                onChange={(ev) => setActivePath(ev.target.value)}
+                aria-label={t('skills.drawer.chooseFile')}
+                prefixIcon="file-text"
+              />
+            )
           ) : (
             <span className="skill-reader-file-label mono" title={activeDisplayPath}>
               <HelmxIcon name={isMarkdown ? 'file-text' : 'file-code'} size={13} />

@@ -32,6 +32,7 @@ import {
   type SkillCategoryTab,
 } from './skill-center-model.js'
 import { readScopedSkillFile } from './skill-scope-api.js'
+import type { SkillKitsTransport } from './skill-kits-api.js'
 import {
   HUB_SKILL_NODE_ID,
   buildSkillNodeOptions,
@@ -40,12 +41,15 @@ import {
   skillCenterTarget,
 } from './skill-scope-model.js'
 import { useScopedSkillCatalog } from './use-scoped-skills.js'
+import { useSkillKits } from './use-skill-kits.js'
 
 export interface SkillCenterProps {
   isSplit?: boolean
   onCloseSplit?: () => void
   /** Render the detail drawer inline explicitly (for tests and unified SSR assertions). */
   inlineDrawer?: boolean
+  /** Injectable kits transport (defaults to GET /api/skills/kits; mainly for tests). */
+  kitsTransport?: SkillKitsTransport
 }
 
 const CATEGORY_TABS: SkillCategoryTab[] = ['all', 'core', 'builtin', 'plugins', 'agents', 'node', 'workspace']
@@ -57,6 +61,7 @@ export function SkillCenter({
   isSplit = false,
   onCloseSplit,
   inlineDrawer = false,
+  kitsTransport,
 }: SkillCenterProps): React.JSX.Element {
   const hubSkills = useSkills() ?? []
   const nodes = useNodes()
@@ -65,6 +70,7 @@ export function SkillCenter({
   const [query, setQuery] = useState('')
   const [activeTab, setActiveTab] = useState<SkillCategoryTab>('all')
   const [reloadSeq, setReloadSeq] = useState(0)
+  const [kitsReloadSeq, setKitsReloadSeq] = useState(0)
   const panelId = useId()
 
   // The node scope is part of the location and decides which catalog loads,
@@ -74,6 +80,7 @@ export function SkillCenter({
   const scope = useMemo(() => (nodeId === undefined ? undefined : { nodeId }), [nodeId])
 
   const scopedCatalog = useScopedSkillCatalog(scope, t, reloadSeq)
+  const skillKits = useSkillKits(scope, t, reloadSeq + kitsReloadSeq, kitsTransport)
 
   const skills = useMemo(
     () => (scope === undefined ? hubSkills : scopedCatalog.catalog?.skills ?? []),
@@ -126,11 +133,10 @@ export function SkillCenter({
   }
 
   const handleRefresh = () => {
-    if (scope !== undefined) {
-      setReloadSeq((seq) => seq + 1)
-      return
+    setReloadSeq((seq) => seq + 1)
+    if (scope === undefined) {
+      void refreshAssets?.()
     }
-    void refreshAssets?.()
   }
 
   const drawerReader = useMemo(() => {
@@ -159,13 +165,16 @@ export function SkillCenter({
     selectedNodeRecord !== undefined &&
     !selectedNodeRecord.online
 
-  const hasDiagnostics =
+  const hasScopeDiagnostics =
     scope !== undefined &&
     (scopeLoadError !== null ||
       nodeUnavailable !== undefined ||
       disconnectedNotice ||
       shadowedNodeSkillIds.length > 0 ||
       scopeLoading)
+  const kitsError = skillKits.error
+  const hasKitsDiagnostics = kitsError !== null
+  const hasDiagnostics = hasScopeDiagnostics || hasKitsDiagnostics
 
   return (
     <Screen
@@ -240,44 +249,62 @@ export function SkillCenter({
       }
       banner={
         hasDiagnostics ? (
-          <div className="skill-scope-diagnostics">
-            {scopeLoadError !== null && (
-              <Callout tone="err">
-                <Stack direction="horizontal" gap="sm" align="center" wrap>
-                  <span className="callout-text" role="alert">
-                    {t('skills.scope.loadFailed', { error: scopeLoadError })}
-                  </span>
-                  <Button size="sm" icon="rotate-ccw" onClick={() => setReloadSeq((seq) => seq + 1)}>
-                    {t('skills.scope.retry')}
-                  </Button>
-                </Stack>
-              </Callout>
+          <>
+            {hasScopeDiagnostics && (
+              <div className="skill-scope-diagnostics">
+                {scopeLoadError !== null && (
+                  <Callout tone="err">
+                    <Stack direction="horizontal" gap="sm" align="center" wrap>
+                      <span className="callout-text" role="alert">
+                        {t('skills.scope.loadFailed', { error: scopeLoadError })}
+                      </span>
+                      <Button size="sm" icon="rotate-ccw" onClick={() => setReloadSeq((seq) => seq + 1)}>
+                        {t('skills.scope.retry')}
+                      </Button>
+                    </Stack>
+                  </Callout>
+                )}
+                {scopeLoadError === null && nodeUnavailable !== undefined && (
+                  <Callout tone="warn">
+                    <span className="callout-text" role="alert">
+                      {t('skills.scope.nodeUnavailable', { reason: nodeUnavailable })}
+                    </span>
+                  </Callout>
+                )}
+                {disconnectedNotice && (
+                  <Callout tone="warn">
+                    <span className="callout-text" role="alert">
+                      {t('skills.scope.nodeOfflineWarning', { node: selectedNodeRecord.id })}
+                    </span>
+                  </Callout>
+                )}
+                {scopeLoadError === null && shadowedNodeSkillIds.length > 0 && (
+                  <Callout tone="info">
+                    <span className="callout-text" role="status">
+                      {t('skills.scope.shadowed', { ids: shadowedNodeSkillIds.join(', ') })}
+                    </span>
+                  </Callout>
+                )}
+                {scopeLoading && scopeLoadError === null && (
+                  <LoadingState className="skill-scope-loading" label={t('skills.scope.loading')} />
+                )}
+              </div>
             )}
-            {scopeLoadError === null && nodeUnavailable !== undefined && (
-              <Callout tone="warn">
-                <span className="callout-text" role="alert">
-                  {t('skills.scope.nodeUnavailable', { reason: nodeUnavailable })}
-                </span>
-              </Callout>
+            {hasKitsDiagnostics && (
+              <div className="skill-kits-diagnostics">
+                <Callout tone="warn">
+                  <Stack direction="horizontal" gap="sm" align="center" wrap>
+                    <span className="callout-text" role="status">
+                      {t('skills.kit.loadFailed', { error: kitsError })}
+                    </span>
+                    <Button size="sm" icon="rotate-ccw" onClick={() => setKitsReloadSeq((seq) => seq + 1)}>
+                      {t('skills.scope.retry')}
+                    </Button>
+                  </Stack>
+                </Callout>
+              </div>
             )}
-            {disconnectedNotice && (
-              <Callout tone="warn">
-                <span className="callout-text" role="alert">
-                  {t('skills.scope.nodeOfflineWarning', { node: selectedNodeRecord.id })}
-                </span>
-              </Callout>
-            )}
-            {scopeLoadError === null && shadowedNodeSkillIds.length > 0 && (
-              <Callout tone="info">
-                <span className="callout-text" role="status">
-                  {t('skills.scope.shadowed', { ids: shadowedNodeSkillIds.join(', ') })}
-                </span>
-              </Callout>
-            )}
-            {scopeLoading && scopeLoadError === null && (
-              <LoadingState className="skill-scope-loading" label={t('skills.scope.loading')} />
-            )}
-          </div>
+          </>
         ) : undefined
       }
       overlays={
@@ -287,6 +314,7 @@ export function SkillCenter({
           onClose={nav.close}
           isSplit={isSplit}
           onOpenOwner={handleOpenOwner}
+          kitStatus={nav.selectedItem ? skillKits.kitsBySkillId.get(nav.selectedItem.id) : undefined}
           inline={inlineDrawer}
           readSkill={drawerReader}
           nodeScope={scope}
@@ -299,6 +327,7 @@ export function SkillCenter({
             <SkillCard
               key={skill.id}
               skill={skill}
+              kitStatus={skillKits.kitsBySkillId.get(skill.id)}
               selected={selectedSkillId === skill.id}
               onSelect={() => nav.select(skill.id)}
             />
