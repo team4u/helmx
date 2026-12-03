@@ -1,18 +1,97 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { waitFor } from '@helmx/test-kit'
 import {
   FileParseError,
   JsonConfigFile,
   getJsonConfigGeneration,
   onJsonConfigInvalidated,
+  withProcessFileLock,
   type JsonConfigData,
 } from '../src/index.js'
 
 const isPosix = process.platform !== 'win32'
+
+// Cross-process racer body: always through this repo's tsx so the child runs the same source as the parent.
+const require = createRequire(import.meta.url)
+const ENV_IO_DIR = fileURLToPath(new URL('../', import.meta.url))
+const CHILD_SCRIPT = join(ENV_IO_DIR, 'test', 'helpers', 'json-config-child.ts')
+const ENV_IO_MODULE_URL = pathToFileURL(join(ENV_IO_DIR, 'src', 'index.ts')).href
+const TSX_LOADER_ARGS = ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href]
+
+interface RacerOutcome {
+  ok: boolean
+  pid: number
+  keys?: number
+  message?: string
+}
+
+function collectRacer(
+  child: ChildProcess & { stdout: NonNullable<ChildProcess['stdout']>; stderr: NonNullable<ChildProcess['stderr']> },
+): Promise<RacerOutcome> {
+  return new Promise((resolve, reject) => {
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk
+    })
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    child.on('error', reject)
+    child.on('close', (code) => {
+      const lastLine = stdout.trim().split('\n').pop()
+      if (code !== 0 || lastLine === undefined) {
+        reject(new Error(`json-config child exited with code ${code}; stderr: ${stderr}`))
+        return
+      }
+      try {
+        resolve(JSON.parse(lastLine) as RacerOutcome)
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
+}
+
+/** Release `count` children together through a barrier directory and collect one outcome per child. */
+async function raceConfigChildren(
+  t: { after: (fn: () => Promise<void>, options: { timeout: number }) => void },
+  targets: string[],
+  updates: number,
+): Promise<RacerOutcome[]> {
+  const barrierDir = makeTempDir('helmx-json-config-barrier-')
+  // `stdio: ['ignore', 'pipe', 'pipe']` pins stdout/stderr to streams; the spawn return type carries the narrowing.
+  const children = targets.map(
+    (target, i) =>
+      spawn(process.execPath, [...TSX_LOADER_ARGS, CHILD_SCRIPT, target, barrierDir, `racer-${i}`, String(updates), ENV_IO_MODULE_URL], {
+        cwd: ENV_IO_DIR,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+  )
+  try {
+    await waitFor(
+      () => fs.readdirSync(barrierDir).filter((name) => name.endsWith('.ready')).length === targets.length,
+      { timeoutMs: 30_000, message: 'every json-config racer must reach the barrier' },
+    )
+    await fsp.writeFile(join(barrierDir, 'go'), '', 'utf8')
+    return await Promise.all(children.map(collectRacer))
+  } finally {
+    for (const child of children) {
+      if (child.exitCode === null) child.kill()
+    }
+    t.after(() => fsp.rm(barrierDir, { recursive: true, force: true }).catch(() => {}), { timeout: 60_000 })
+  }
+}
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(join(tmpdir(), prefix))
@@ -343,6 +422,80 @@ describe('env-io json-config-file: locked JSON config file mechanism (read / ato
       assert.equal(getJsonConfigGeneration(canonical2), 1)
       assert.deepEqual(await file.get(), { where: 'real-2' })
     } finally {
+      await fsp.rm(root, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+  it('cross-process read-modify-write: independent OS processes (real path and symlinked directory alias) racing updateBy keep every key and release the canonical lock', { timeout: 60_000 }, async (t) => {
+    const root = makeTempDir('helmx-json-config-xprocess-')
+    try {
+      const dataDir = join(root, 'data')
+      await fsp.mkdir(dataDir)
+      const linkDir = join(root, 'link-dir')
+      await fsp.symlink(await fsp.realpath(dataDir), linkDir)
+      const realFile = join(dataDir, 'config.json')
+      const linkFile = join(linkDir, 'config.json')
+      const racers = 4
+      const updates = 8
+      // Without the cross-process lock every racer would read a stale root and overwrite the others' keys (lost updates);
+      // in-process queues cannot help here because each racer is its own OS process.
+      const targets = [realFile, linkFile, realFile, linkFile]
+      const outcomes = await raceConfigChildren(t, targets, updates)
+      for (const outcome of outcomes) {
+        assert.equal(outcome.ok, true, `every racer must complete: ${JSON.stringify(outcome)}`)
+        assert.ok(outcome.keys !== undefined && outcome.keys >= updates && outcome.keys <= racers * updates, `a racer observes between its own keys and the full race: ${outcome.keys}`)
+      }
+      const final = await new JsonConfigFile(realFile).get()
+      const keys = Object.keys(final)
+      assert.equal(keys.length, racers * updates, `all ${racers * updates} keys must survive the race: ${keys.join(',')}`)
+      for (let r = 0; r < racers; r += 1) {
+        for (let u = 0; u < updates; u += 1) assert.equal(final[`racer-${r}-${u}`], u)
+      }
+      assert.equal(getJsonConfigGeneration(join(await fsp.realpath(dataDir), 'config.json')), 0, 'other processes never advance this process\'s generation')
+      const lockFile = `${join(await fsp.realpath(dataDir), 'config.json')}.lock`
+      assert.equal(fs.existsSync(lockFile), false, 'the canonical lock file is released after the race')
+      assert.deepEqual((await fsp.readdir(dataDir)).filter((name) => name.includes('.lock')), [], 'no lock residue anywhere in the data directory')
+      await assertNoTmpLeftovers(dataDir)
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('withProcessFileLock keys the lock file by canonical path: a live holder on the real directory blocks a caller through a symlinked alias', { timeout: 60_000 }, async () => {
+    const root = makeTempDir('helmx-json-config-lock-alias-')
+    let child: ChildProcess | undefined
+    try {
+      const dataDir = join(root, 'data')
+      await fsp.mkdir(dataDir)
+      const linkDir = join(root, 'link-dir')
+      await fsp.symlink(await fsp.realpath(dataDir), linkDir)
+      const canonicalLock = `${join(await fsp.realpath(dataDir), 'config.json')}.lock`
+      const holderMarker = join(root, 'holder-entered')
+      const releasedMarker = join(root, 'holder-released')
+      // A foreign process holds the canonical lock file for a while (live PID, so no stale recovery applies) and
+      // records the moment it releases it.
+      child = spawn(process.execPath, [
+        '-e',
+        `const fs = require('node:fs');
+         fs.writeFileSync(${JSON.stringify(canonicalLock)}, process.pid + ' holder' + String.fromCharCode(10), { flag: 'wx', mode: 0o600 });
+         fs.writeFileSync(${JSON.stringify(holderMarker)}, '');
+         setTimeout(() => { fs.unlinkSync(${JSON.stringify(canonicalLock)}); fs.writeFileSync(${JSON.stringify(releasedMarker)}, ''); process.exit(0) }, 300)`,
+      ])
+      const childExit = new Promise<number | null>((resolve) => child?.on('close', (code) => resolve(code)))
+      await waitFor(() => fs.existsSync(holderMarker), { timeoutMs: 10_000 })
+      let releasedBeforeEntry = false
+      const startedAt = Date.now()
+      const result = await withProcessFileLock(join(linkDir, 'config.json'), async () => {
+        releasedBeforeEntry = fs.existsSync(releasedMarker)
+        return 'after-holder'
+      })
+      assert.equal(result, 'after-holder')
+      assert.equal(releasedBeforeEntry, true, 'the alias caller must wait for the canonical lock holder to release')
+      assert.ok(Date.now() - startedAt >= 200, 'the caller queued for the holder\'s residual hold time')
+      assert.equal(await childExit, 0)
+      assert.equal(fs.existsSync(canonicalLock), false)
+      assert.equal(fs.existsSync(join(root, 'link-dir', 'config.json.lock')), false, 'no lock file is created next to the alias path')
+    } finally {
+      if (child !== undefined && child.exitCode === null) child.kill()
       await fsp.rm(root, { recursive: true, force: true }).catch(() => {})
     }
   })

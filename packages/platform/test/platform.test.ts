@@ -324,12 +324,14 @@ test('final-write guard: every persist path re-checks the live guard after its a
   // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
   await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
   await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
-  // Account setup/login: pre-check (1) -> auth-lock entry (2) -> WriteGuard.run final check (3) after the scrypt awaits.
+  // Account setup/login: pre-check (1) -> final check at the tail of the config read-modify-write (2), after the
+  // scrypt awaits and inside the config lock; `JsonConfigFile.updateBy` starts the atomic write in the same
+  // synchronous turn, so rejecting on #2 pins the final write.
   const accountDir = join(dataDir, 'accounts')
   await mkdir(accountDir)
-  await expectFinalGuardRejection(dataDir, 'accounts.setup', 3, (o) => new AccountService(accountDir, o).setup('seed-account-pw'))
+  await expectFinalGuardRejection(dataDir, 'accounts.setup', 2, (o) => new AccountService(accountDir, o).setup('seed-account-pw'))
   await new AccountService(accountDir).setup('seed-account-pw')
-  await expectFinalGuardRejection(dataDir, 'accounts.login', 3, (o) => new AccountService(accountDir, o).login('seed-account-pw'))
+  await expectFinalGuardRejection(dataDir, 'accounts.login', 2, (o) => new AccountService(accountDir, o).login('seed-account-pw'))
   // The seeded state is intact: no entry reached its write.
   assert.deepEqual(await new ProviderService(dataDir).list(), [gateway])
   assert.deepEqual(await new CredentialService(dataDir).listAll(), { gw: 'sk-gw' })

@@ -51,7 +51,7 @@ import type {
   TemplateStorePort,
 } from '../platform-ports.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
-import { JsonConfigFile, onJsonConfigInvalidated } from '@helmx/env-io'
+import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator, type NodeControlPort } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { AskService } from './asks.js'
@@ -145,8 +145,6 @@ export interface AssembledRuntimeServices {
   events: EventHub
   sessionDocStreams: SessionDocEventHub
   sessionDocLifecycleRelease: () => void
-  /** Unsubscribe the `config.json` -> account snapshot invalidation bridge (teardown). */
-  accountSnapshotRelease: () => void
   asks: AskService
   tracker: ConversationTracker
   conversations: ConversationService
@@ -191,21 +189,11 @@ export function assembleRuntimeServices(
   const pluginSecrets: PluginSecretStore = init.platform.pluginSecrets
   const accounts: AccountPort = init.platform.accounts
   const modelSource: ModelSource = init.platform.modelSource
-  const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, secrets: pluginSecrets })
   // `config.json` is shared: the account policy owns the `auth` key while the kernel's writers own the plugin
   // config mirror / model defaults, and the asset reloader reports external edits through the same mechanism.
-  // Every write or invalidation therefore drops the platform account snapshot (same synchronous turn, so a
-  // bearer check right after the write never serves a stale token table).
-  const accountSnapshotRelease = onJsonConfigInvalidated(() => {
-    accounts.invalidateCache().catch((error: unknown) => {
-      init.emitDiagnostic({
-        level: 'warn',
-        source: 'platform.accounts',
-        message: 'Failed to invalidate the account snapshot after a config.json change',
-        error,
-      })
-    })
-  })
+  // Every write or invalidation advances the mechanism's process-wide write generation, which is what the
+  // account snapshot validates against — no per-runtime listener is needed (nothing to leak or release).
+  const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, secrets: pluginSecrets })
 
   const artifactRepo = {
     get: (id: string) => options.store.getArtifact(id),
@@ -675,8 +663,8 @@ export function assembleRuntimeServices(
     reloadModels: () => models.reloadModels(),
     invalidateProfiles: () => profilesSvc.invalidateCache(),
     reloadPluginConfig: async () => {
-      // Invalidate in-memory derived snapshots when `config.json` is edited/cleared externally (the config
-      // invalidation bridge drops the platform account snapshot), then reload plugin config mirror.
+      // Invalidate in-memory derived snapshots when `config.json` is edited/cleared externally (the advanced
+      // write generation also drops the platform account snapshot), then reload the plugin config mirror.
       await configSvc.invalidateCache()
       await pluginConfig.load()
     },
@@ -746,7 +734,6 @@ export function assembleRuntimeServices(
     events,
     sessionDocStreams,
     sessionDocLifecycleRelease,
-    accountSnapshotRelease,
     asks,
     tracker,
     conversations,

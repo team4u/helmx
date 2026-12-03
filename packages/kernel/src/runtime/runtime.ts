@@ -909,7 +909,6 @@ export class KernelRuntime {
       })
     } finally {
       clearRegistryToolAbortFallbacks(this.registry)
-      this.svc.accountSnapshotRelease()
       this.processTokenHandle = undefined
     }
   }

@@ -4,10 +4,13 @@
  * in the file nor who consumes them (model defaults, plugin config, node tokens, auth all share one file).
  *
  * Semantics (shared by every instance for the same file, Hub host and CLI alike):
- * - Every read and read-modify-write runs under the process-wide `withFileLock` keyed by the canonical
- *   real path, so separate instances never interleave a stale read with another instance's atomic rename
- *   and a stale snapshot can never overwrite a concurrent update;
- * - Writes go through `atomicWriteJson` (sibling temp + fsync + `0600` + bounded rename retry);
+ * - Reads run under the process-wide `withFileLock` keyed by the canonical real path, so separate in-process
+ *   instances never interleave a stale read with another instance's atomic rename;
+ * - Every read-modify-write (`updateBy`) holds the in-process lock first and then the cross-process
+ *   `withProcessFileLock` for the same canonical path (lock order is always in-process -> cross-process, never
+ *   reversed or re-entered), reads the latest on-disk root inside both, lets `mutate` validate and merge against
+ *   it, and commits through `atomicWriteJson` (sibling temp + fsync + `0600` + bounded rename retry): several Hub
+ *   processes racing a setup or a login therefore serialize on one lock file and never overwrite each other;
  * - The root must be a JSON object on both sides of the write: a missing file reads as `{}`, corrupt JSON
  *   throws `FileParseError` and a non-object root on disk throws explicitly (never silently reset to `{}`);
  *   a `mutate` callback returning anything but a non-null, non-array object is rejected before any byte
@@ -21,10 +24,10 @@
  *   (only non-recoverable verifiers such as password hashes belong here); they belong in a credential store.
  */
 import { realpath } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { atomicWriteJson } from './atomic-write.js'
 import { FileParseError, readJsonFileOptional } from './file-io.js'
-import { withFileLock } from './file-lock.js'
+import { withFileLock, withProcessFileLock } from './file-lock.js'
 
 export type JsonConfigData = Record<string, unknown>
 
@@ -45,6 +48,14 @@ export interface JsonConfigSnapshot {
  */
 const generations = new Map<string, number>()
 const invalidationListeners = new Set<JsonConfigInvalidationListener>()
+
+/**
+ * Canonical real path per resolved input path, shared by every instance for the same file: the asset reloader's
+ * kernel instance and a sibling consumer (platform account service, test helper) then see one answer, and one
+ * instance's `invalidateCache()` refreshes it for all of them after a symlinked directory alias is retargeted.
+ * `undefined` (parent directory absent) is never cached — the next call re-resolves once the directory exists.
+ */
+const canonicalPaths = new Map<string, string>()
 
 /** Latest known write generation of a canonical config path (zero syscalls; `0` when never written). */
 export function getJsonConfigGeneration(canonicalPath: string): number {
@@ -88,20 +99,31 @@ function bumpGeneration(canonicalPath: string): number {
 
 export class JsonConfigFile {
   readonly path: string
-  /** Canonical path cached after first resolution so hot paths don't open Windows directory handles on every `realpath`. */
-  private canonicalPathCache: string | undefined
 
   constructor(path: string) {
     this.path = path
   }
 
-  /** Resolve the real path of the file; returns undefined if its parent directory does not exist yet. */
+  /**
+   * Canonical real path of the file (the real path of the file itself when it exists, otherwise of its parent
+   * directory plus the file name — the same key the file locks use); `undefined` while the parent directory
+   * does not exist yet. Cached process-wide after the first successful resolution so derived caches can key
+   * themselves with zero syscalls; `invalidateCache()` drops the cached answer for sibling instances too.
+   */
   async getCanonicalPath(): Promise<string | undefined> {
-    if (this.canonicalPathCache !== undefined) return this.canonicalPathCache
+    const key = resolve(this.path)
+    const cached = canonicalPaths.get(key)
+    if (cached !== undefined) return cached
+    const realFile = await realpath(this.path).catch(() => undefined)
+    if (realFile !== undefined) {
+      canonicalPaths.set(key, realFile)
+      return realFile
+    }
     const realDir = await realpath(dirname(this.path)).catch(() => undefined)
     if (realDir === undefined) return undefined
-    this.canonicalPathCache = join(realDir, basename(this.path))
-    return this.canonicalPathCache
+    const canonical = join(realDir, basename(this.path))
+    canonicalPaths.set(key, canonical)
+    return canonical
   }
 
   private async readUnlocked(): Promise<JsonConfigData> {
@@ -131,8 +153,9 @@ export class JsonConfigFile {
   /** Invalidate derived caches after external edits/deletes of the file (enters the same file lock to serialize with reads). */
   invalidateCache(): Promise<void> {
     return withFileLock(this.path, async () => {
-      const prev = this.canonicalPathCache
-      this.canonicalPathCache = undefined
+      const key = resolve(this.path)
+      const prev = canonicalPaths.get(key)
+      canonicalPaths.delete(key)
       const current = await this.getCanonicalPath()
       if (prev !== undefined && prev !== current) bumpGeneration(prev)
       if (current !== undefined) bumpGeneration(current)
@@ -152,25 +175,31 @@ export class JsonConfigFile {
   }
 
   /**
-   * Callback-style read-modify-write: `mutate` runs synchronously inside the lock against the freshest disk
-   * state with zero gap between read and write, so callers never observe a stale `current`. `mutate` must be
-   * synchronous and return the next value directly (async side effects are not covered by the lock).
-   * The returned root is validated before the write: anything but a non-null, non-array object rejects
-   * explicitly (file untouched, generation not advanced) instead of persisting a broken config file.
+   * Cross-process read-modify-write: the in-process lock is taken first, then the cross-process lock for the
+   * same canonical path, and `mutate` runs synchronously inside both against the freshest disk state with zero
+   * gap between read and write, so callers never observe a stale `current` and no other process can land a write
+   * in between. `mutate` must be synchronous and return the next value directly (async side effects are not
+   * covered by the lock); throwing rejects the update with the file untouched. The returned root is validated
+   * before the write: anything but a non-null, non-array object rejects explicitly (file untouched, generation
+   * not advanced) instead of persisting a broken config file. `mutate` returning and the start of
+   * `atomicWriteJson` happen in one synchronous turn, so a policy checkpoint at the end of `mutate` is a valid
+   * final write guard for callers that cannot wrap the write themselves.
    */
   updateBy(mutate: (current: JsonConfigData) => JsonConfigData): Promise<JsonConfigData> {
-    return withFileLock(this.path, async () => {
-      const current = await this.readUnlocked()
-      const next = mutate(current)
-      if (!isConfigRoot(next)) {
-        throw new Error(
-          `mutate callback returned an invalid config file root (expected a non-null, non-array object, got ${describeRoot(next)}): ${this.path}`,
-        )
-      }
-      await atomicWriteJson(this.path, next)
-      const key = await this.getCanonicalPath()
-      if (key !== undefined) bumpGeneration(key)
-      return next
-    })
+    return withFileLock(this.path, () =>
+      withProcessFileLock(this.path, async () => {
+        const current = await this.readUnlocked()
+        const next = mutate(current)
+        if (!isConfigRoot(next)) {
+          throw new Error(
+            `mutate callback returned an invalid config file root (expected a non-null, non-array object, got ${describeRoot(next)}): ${this.path}`,
+          )
+        }
+        await atomicWriteJson(this.path, next)
+        const key = await this.getCanonicalPath()
+        if (key !== undefined) bumpGeneration(key)
+        return next
+      }),
+    )
   }
 }

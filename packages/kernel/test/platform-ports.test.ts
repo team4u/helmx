@@ -173,7 +173,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
 
       // The single-user account policy is the platform service (never a kernel-constructed one), reached through
       // the HTTP bearer gate and the public auth routes as a narrow port; `config.json` is shared with the kernel's
-      // JsonConfigFile writers, whose writes drop the account snapshot through the runtime-wired invalidation bridge.
+      // JsonConfigFile writers through one mechanism (same locks, same write generation).
       assert.equal(kernel.auth, built[0]!.accounts)
       const { token: userToken } = await kernel.auth.setup('ports-account-pw')
       assert.deepEqual(await verifyBearerToken(kernel, userToken), { kind: 'user' })
@@ -181,8 +181,8 @@ describe('platform ports', { timeout: 60_000 }, () => {
       assert.deepEqual(await verifyBearerToken(kernel, kernel.processToken ?? ''), { kind: 'process' })
 
       // A foreign `JsonConfigFile` write of the shared `auth` key (CLI / test helper path) is observed on the very
-      // next bearer check without any explicit port call: the runtime subscribes the platform account snapshot to
-      // config invalidation, and the bridge is released on close (no listener leak across kernels).
+      // next bearer check without any explicit port call or runtime listener: the write advances the shared
+      // generation the account snapshot validates against.
       assert.deepEqual(await kernel.auth.status(), { configured: true })
       const fastToken = randomBytes(32).toString('hex')
       const config = new JsonConfigFile(join(dataDir, 'config.json'))
@@ -191,7 +191,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
       await config.update({
         auth: { ...auth, tokens: { ...auth.tokens, 't-fast': { digest: createHash('sha256').update(fastToken, 'utf8').digest('hex'), createdAt: new Date().toISOString() } } },
       })
-      assert.equal(await kernel.auth.verifyToken(fastToken), true, 'a token written through JsonConfigFile is recognized immediately (snapshot dropped by the bridge)')
+      assert.equal(await kernel.auth.verifyToken(fastToken), true, 'a token written through JsonConfigFile is recognized immediately (snapshot stale by generation)')
       assert.deepEqual(await verifyBearerToken(kernel, fastToken), { kind: 'user' })
     } finally {
       await kernel.close()

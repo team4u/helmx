@@ -88,7 +88,9 @@ export interface ModelSource {
 /**
  * Single-user account policy (`config.json.auth`: scrypt password + SHA-256 token digests) behind the public
  * `auth.status` / `auth.setup` / `auth.login` routes and the HTTP bearer gate. Persisted account tokens only;
- * never mixed with managed process tokens (`ProcessTokenAuthority`, kernel-owned).
+ * never mixed with managed process tokens (`ProcessTokenAuthority`, kernel-owned). The implementation shares the
+ * kernel's `config.json` through the `@helmx/env-io` `JsonConfigFile` mechanism (same locks, same write
+ * generation), so the kernel needs no invalidation bridge for it.
  */
 export interface AccountPort {
   /** Whether initial setup has been completed. */
@@ -99,8 +101,6 @@ export interface AccountPort {
   login(password: string): Promise<{ token: string }>
   /** Verify a persisted account token by constant-time digest comparison (`false` when invalid or unconfigured). */
   verifyToken(token: string): Promise<boolean>
-  /** Drop the in-process account snapshot after `config.json` was written or edited by another writer. */
-  invalidateCache(): Promise<void>
 }
 
 /** `config.json` model defaults (model / thinking level / compaction / per-model thinking / disabled models). */
