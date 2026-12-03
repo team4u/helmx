@@ -5,7 +5,8 @@
  */
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
-import { existsSync } from 'node:fs'
+import fs, { existsSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -122,8 +123,9 @@ test('skills: ensureSkill managed overrides — bootstrap, restore source on res
   assert.ok((await skills.readFile('demo-asset', 'references/guide.md')).includes('guide'))
   assert.ok((await skills.readFile('demo-asset', 'references/extra.md')).includes('additional'))
 
+  // Managed skills reject both custom write entries (no other write path exists on the service).
   await assert.rejects(
-    () => skills.writeFile('demo-asset', 'SKILL.md', 'tamper'),
+    () => skills.saveCustomSkill('demo-asset', { skillMd: '---\nname: tamper\n---\ntamper\n' }),
     (err: unknown) => {
       assert.ok(err instanceof HelmxError)
       assert.equal(err.code, 'managed_skill_readonly')
@@ -132,7 +134,15 @@ test('skills: ensureSkill managed overrides — bootstrap, restore source on res
     },
   )
   await assert.rejects(
-    () => skills.writeFile('demo-asset', 'references/other.md', 'tamper'),
+    () => skills.saveCustomSkill('demo-asset', { skillMd: '---\nname: x\n---\nx\n', references: { 'references/other.md': 'tamper' } }),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'managed_skill_readonly')
+      return true
+    },
+  )
+  await assert.rejects(
+    () => skills.deleteCustomSkill('demo-asset'),
     (err: unknown) => {
       assert.ok(err instanceof HelmxError)
       assert.equal(err.code, 'managed_skill_readonly')
@@ -211,7 +221,7 @@ test('skills: readFile rejects skill files exceeding MAX_SKILL_FILE_BYTES with 4
   )
 })
 
-test('skills: user-authored skills are unaffected by managed overrides (ensureSkill untouched, writeFile permitted)', { timeout: 60_000 }, async () => {
+test('skills: user-authored skills are unaffected by managed overrides (ensureSkill untouched, saveCustomSkill permitted)', { timeout: 60_000 }, async () => {
   const dataDir = await freshDataDir()
   await mkdir(join(dataDir, 'skills'), { recursive: true })
   const skills = new SkillService(dataDir)
@@ -226,9 +236,11 @@ test('skills: user-authored skills are unaffected by managed overrides (ensureSk
   assert.equal(await readTextFile(join(dataDir, 'skills', 'user-skill', 'SKILL.md')), before)
   assert.ok(!(await skills.list()).some((s) => s.id === 'user-skill' && s.managedByPlugin), 'user skill carries no managed marker')
 
-  await skills.writeFile('user-skill', 'SKILL.md', '---\nname: user-skill\ndescription: user skill\n---\nuser can write\n')
+  await skills.saveCustomSkill('user-skill', {
+    skillMd: '---\nname: user-skill\ndescription: user skill\n---\nuser can write\n',
+    references: { 'references/guide.md': '# guide\n', 'references/extra.md': '# user appended\n' },
+  })
   assert.ok((await skills.readFile('user-skill')).includes('user can write'))
-  await skills.writeFile('user-skill', 'references/extra.md', '# user appended\n')
   assert.ok((await skills.readFile('user-skill', 'references/extra.md')).includes('user appended'))
 })
 
@@ -527,4 +539,126 @@ test('skills: ensureSkill reconciles to the declared asset — prunes retired re
     /managedByPlugin value is empty/,
   )
   assert.ok(!existsSync(join(dataDir, 'skills', 'bad-frontmatter')), 'malformed frontmatter must not leave partial dir')
+})
+
+test('skills: saveCustomSkill refuses to write through a symlinked references directory (references -> outside): 403 skill_path_escape, outside untouched, bundle byte-identical', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  await seedSkill(dataDir, 'demo')
+  const before = await readFile(join(dataDir, 'skills', 'demo', 'SKILL.md'), 'utf8')
+  const escapedMd = '---\nname: demo\ndescription: escaped\n---\nbody\n'
+
+  // `references -> outside`: the atomic primitive would follow the intermediate symlinked directory, so every
+  // segment between the skills root and the target is verified before the commit.
+  const outsideRefs = await freshDataDir()
+  await rm(join(dataDir, 'skills', 'demo', 'references'), { recursive: true })
+  await symlink(outsideRefs, join(dataDir, 'skills', 'demo', 'references'))
+  await assert.rejects(
+    () => skills.saveCustomSkill('demo', { skillMd: escapedMd, references: { 'references/escaped.md': 'escaped' } }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_path_escape' && err.status === 403,
+  )
+  assert.deepEqual(await readdir(outsideRefs), [], 'nothing may land in the symlink target')
+  assert.equal(await readFile(join(dataDir, 'skills', 'demo', 'SKILL.md'), 'utf8'), before, 'a rejected bundle leaves SKILL.md untouched')
+
+  // `references` is a real directory but the nested `references/db -> outside` is a symlink.
+  await rm(join(dataDir, 'skills', 'demo', 'references'))
+  await mkdir(join(dataDir, 'skills', 'demo', 'references'), { recursive: true })
+  const outsideDb = await freshDataDir()
+  await symlink(outsideDb, join(dataDir, 'skills', 'demo', 'references', 'db'))
+  await assert.rejects(
+    () => skills.saveCustomSkill('demo', { skillMd: escapedMd, references: { 'references/db/migrate.md': '# migrate\n' } }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_path_escape' && err.status === 403,
+  )
+  assert.deepEqual(await readdir(outsideDb), [], 'nothing may land in the nested symlink target')
+  assert.equal(await readFile(join(dataDir, 'skills', 'demo', 'SKILL.md'), 'utf8'), before)
+  assert.deepEqual(await readdir(join(dataDir, 'skills', 'demo')), ['SKILL.md', 'references'], 'no temp file or partial bundle is left behind')
+
+  // Managed bootstrap applies the same per-segment check before its synchronous commit.
+  const outsideManaged = await freshDataDir()
+  await mkdir(join(dataDir, 'skills', 'managed-demo'), { recursive: true })
+  await symlink(outsideManaged, join(dataDir, 'skills', 'managed-demo', 'references'))
+  await assert.rejects(
+    () => skills.ensureSkill({ id: 'managed-demo', skillMd: '---\nname: managed-demo\n---\nbody\n', references: { 'guide.md': '# guide\n' } }),
+    /symlink/,
+  )
+  assert.deepEqual(await readdir(outsideManaged), [], 'nothing may land in the managed symlink target')
+  assert.deepEqual(await readdir(join(dataDir, 'skills', 'managed-demo')), ['references'])
+})
+
+test('skills: ensureSkill enforces the per-file byte budget before touching disk (413 skill_file_too_large, nothing written)', { timeout: 60_000 }, async () => {
+  const dataDir = await freshDataDir()
+  const skills = new SkillService(dataDir)
+  const asset = {
+    id: 'budget-asset',
+    skillMd: '---\nname: budget-asset\ndescription: budgeted\n---\nbody\n',
+    references: { 'guide.md': '# guide\n' },
+  }
+
+  // Oversized SKILL.md on a fresh dataDir: rejected before even the skills root is created.
+  await assert.rejects(
+    () => skills.ensureSkill({ ...asset, skillMd: 'x'.repeat(MAX_SKILL_FILE_BYTES + 1) }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_file_too_large' && err.status === 413,
+  )
+  assert.equal(existsSync(join(dataDir, 'skills')), false, 'an oversized SKILL.md must not create the skills root')
+
+  // Oversized reference on a fresh dataDir: same rejection, still nothing on disk.
+  await assert.rejects(
+    () => skills.ensureSkill({ ...asset, references: { 'guide.md': 'x'.repeat(MAX_SKILL_FILE_BYTES + 1) } }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_file_too_large' && err.status === 413,
+  )
+  assert.equal(existsSync(join(dataDir, 'skills')), false, 'an oversized reference must not create the skills root')
+
+  // A valid asset lands exactly at the budget boundary; a later oversized declaration leaves it byte-identical.
+  await skills.ensureSkill({ ...asset, references: { 'guide.md': 'x'.repeat(MAX_SKILL_FILE_BYTES) } })
+  assert.equal((await readFile(join(dataDir, 'skills', 'budget-asset', 'references', 'guide.md'))).length, MAX_SKILL_FILE_BYTES)
+  await assert.rejects(
+    () => skills.ensureSkill({ ...asset, references: { 'guide.md': 'x'.repeat(MAX_SKILL_FILE_BYTES + 1), 'late.md': '# late\n' } }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'skill_file_too_large' && err.status === 413,
+  )
+  assert.deepEqual(await readdir(join(dataDir, 'skills', 'budget-asset', 'references')), ['guide.md'], 'the rejected declaration neither rewrites nor adds a reference')
+  assert.equal((await readFile(join(dataDir, 'skills', 'budget-asset', 'references', 'guide.md'))).length, MAX_SKILL_FILE_BYTES)
+})
+
+test('skills: saveCustomSkill commits the whole bundle in one synchronous turn — a host close scheduled at the lock-turn checkpoint never overlaps an atomic rename', { timeout: 60_000 }, async (t) => {
+  const dataDir = await freshDataDir()
+  await mkdir(join(dataDir, 'skills'), { recursive: true })
+  let writable = true
+  let guardCalls = 0
+  const skills = new SkillService(dataDir, [], {
+    assertWritable: () => {
+      guardCalls += 1
+      // The lock-turn checkpoint is the last guard before the commit: a close scheduled from here fires during the
+      // first await of an awaited multi-file commit (the former async window) and must never interleave with the commit.
+      if (guardCalls === 3) setImmediate(() => { writable = false })
+      if (!writable) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+    },
+  })
+  const renamesWhileClosed: string[] = []
+  const realRenameSync = fs.renameSync.bind(fs)
+  const realRename = fsp.rename.bind(fsp)
+  const stubSync = t.mock.method(fs, 'renameSync', (...args: Parameters<typeof fs.renameSync>) => {
+    if (!writable) renamesWhileClosed.push(String(args[1]))
+    return realRenameSync(...args)
+  })
+  const stubAsync = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    if (!writable) renamesWhileClosed.push(String(args[1]))
+    return realRename(...args)
+  })
+  try {
+    const saved = await skills.saveCustomSkill('demo', {
+      skillMd: '---\nname: demo\ndescription: d\n---\nbody\n',
+      references: { 'references/a.md': '# a\n', 'references/b.md': '# b\n' },
+    })
+    assert.deepEqual(saved.references, ['references/a.md', 'references/b.md'])
+    // Let the scheduled close fire: it lands after the commit, never inside it.
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(writable, false)
+    assert.deepEqual(renamesWhileClosed, [], 'no atomic rename of the bundle may happen while the host is closed')
+    // Guard sequence: entry (1) -> skills root runSync (2) -> lock-turn checkpoint (3) -> the single commit runSync (4);
+    // no second guarded mutation follows the commit.
+    assert.equal(guardCalls, 4)
+  } finally {
+    stubSync.mock.restore()
+    stubAsync.mock.restore()
+  }
 })

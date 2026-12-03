@@ -7,9 +7,15 @@
  * Storage contract:
  * - Reads are strict at the dataDir root (broken frontmatter throws) and skip malformed third-party entries in
  *   external shared roots, which are never written to (read-only source);
- * - Every write entry (custom save/delete, managed bootstrap, owner reconcile, programmatic file write) passes
- *   the host writability guard at entry and funnels its final atomic write / removal through `WriteGuard`
- *   (`run()` / `runSync()`), so a closing or fatal host never lands bytes on disk;
+ * - Every write entry (custom save/delete, managed bootstrap, owner reconcile) passes the host writability guard at
+ *   entry, re-checks it after its await (file lock) and commits through one `WriteGuard.runSync()` block of
+ *   synchronous `fs` primitives: the live check and every final mutation (atomic temp+fsync+rename, prune, removal)
+ *   share one JS turn with no `await` in between, so a closing or fatal host never lands bytes on disk and a
+ *   multi-file bundle is never left half-written;
+ * - Path and byte validation (id, in-bundle path, frontmatter, per-file byte budget, every directory segment
+ *   between the skills root and each target being a real directory) completes before the commit block; the atomic
+ *   primitives would otherwise follow an intermediate symlinked directory, so the verified chain and the write
+ *   must stay in the same synchronous turn;
  * - Skill id / in-bundle path / frontmatter validity rules and the size limits are the cross-package contract
  *   in `@helmx/protocol` skill-contract.ts (single source of truth, shared with the kernel's node skills and
  *   `@helmx/plugins`).
@@ -39,7 +45,7 @@ import {
   type SkillBundleAsset,
   type SkillSummary,
 } from '@helmx/protocol'
-import { FileNotFoundError, atomicWriteFile, atomicWriteFileSync, withFileLock } from '@helmx/env-io'
+import { FileNotFoundError, atomicWriteFileSync, withFileLock } from '@helmx/env-io'
 import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { CustomSkillSaveInput, EnsureSkillOptions, SkillBundleAsset, SkillSummary }
@@ -117,7 +123,8 @@ function collectFiles(root: string, rel = '', subDirs?: CachedDirStamp[]): strin
 
 /**
  * Machine-level shared skills root (pi ecosystem skill library, `~/.agents/skills`): the skill store scans and loads
- * it read-only as an external source and never writes to it via writeFile/ensureSkill.
+ * it read-only as an external source: every write entry (custom save/delete, managed bootstrap, owner reconcile)
+ * touches `<dataDir>/skills` only.
  * This is not a filesystem permission or tool sandbox; bash/read/write/edit still follow OS permissions.
  * Independent of HELMX_DATA_DIR; a Hub-level product policy handed to `createPlatform` by the composition root
  * (`KernelRuntimeOptions.externalSkillRoots`), so the kernel and the store stay test-isolated by default.
@@ -323,22 +330,12 @@ export class SkillService {
       throw new Error(`target escapes skill directory (realpath outside skillDir): ${rel}`)
     }
     if (finalStat.size > MAX_SKILL_FILE_BYTES) {
-      throw new HelmxError(
-        'skill_file_too_large',
-        `skill file '${skillId}/${rel}' is ${finalStat.size} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
-        413,
-        { skillId, path: rel, size: finalStat.size, maxBytes: MAX_SKILL_FILE_BYTES },
-      )
+      throw skillFileTooLarge(skillId, rel, finalStat.size)
     }
     try {
       const buf = readFileSync(target)
       if (buf.byteLength > MAX_SKILL_FILE_BYTES) {
-        throw new HelmxError(
-          'skill_file_too_large',
-          `skill file '${skillId}/${rel}' is ${buf.byteLength} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
-          413,
-          { skillId, path: rel, size: buf.byteLength, maxBytes: MAX_SKILL_FILE_BYTES },
-        )
+        throw skillFileTooLarge(skillId, rel, buf.byteLength)
       }
       return buf.toString('utf8')
     } catch (err) {
@@ -365,42 +362,6 @@ export class SkillService {
     return roots
   }
 
-  /** Create or overwrite a skill file (programmatic write entry, enforcing the same security checks).
-   * Managed skills (built-in system assets registered by ensureSkill) are uniformly rejected at the service boundary.
-   * Only writes to dataDir: calling writeFile for a skill name from an external shared root writes a dataDir copy
-   * that shadows the external entry as a local override. This is not a filesystem write permission boundary;
-   * generic tools such as bash/write/edit can still write arbitrary paths per OS permissions. */
-  async writeFile(skillId: string, path: string, content: string): Promise<void> {
-    this.guard.check()
-    assertSkillId(skillId)
-    this.assertSkillMutable(skillId)
-    const rel = assertSafeSkillRelativePath(path)
-    const skillsRoot = this.requireSkillsRoot()
-    const root = join(skillsRoot, skillId)
-    let rootReal: string | undefined
-    try {
-      rootReal = realpathSync(root)
-    } catch {
-      rootReal = undefined
-    }
-    if (rootReal !== undefined && !isWithin(rootReal, skillsRoot)) {
-      throw new Error(`skill directory out of bounds (symlink points outside skills root): ${skillId}`)
-    }
-    const target = join(root, rel)
-    let existing: Stats | undefined
-    try {
-      existing = lstatSync(target)
-    } catch {
-      existing = undefined
-    }
-    if (existing !== undefined && existing.isSymbolicLink()) {
-      throw new Error(`refusing to overwrite symlink: ${rel}`)
-    }
-    // Final write through the guard after the symlink checks.
-    await this.guard.run(() => atomicWriteFile(target, content))
-    this.summaryCache.delete(join(skillsRoot, skillId))
-  }
-
   /**
    * Create or update a user-authored custom skill bundle in `<dataDir>/skills/<id>/`:
    * - Validates `skillId`, `SKILL.md` frontmatter (forbidding `managedByPlugin` spoofing),
@@ -408,9 +369,10 @@ export class SkillService {
    * - Rejects overwriting any managed skill (both in-memory active `managedSkillIds` and
    *   disabled plugins' on-disk `managedByPlugin` directories) with `403 managed_skill_readonly`;
    * - Enforces lstat/realpath symlink escape protection on every directory and target file;
-   * - Writes `SKILL.md` and declared reference files atomically under a per-skill lock as one guarded
-   *   transaction; when `references` is omitted, existing reference files are preserved; when provided
-   *   (including `{}`), undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
+   * - Commits `SKILL.md` and declared reference files atomically under a per-skill lock as one guarded
+   *   synchronous transaction (no `await` between the live guard check and the last rename/unlink); when
+   *   `references` is omitted, existing reference files are preserved; when provided (including `{}`),
+   *   undeclared non-`SKILL.md` files in the bundle are pruned cleanly.
    */
   async saveCustomSkill(skillId: string, input: CustomSkillSaveInput): Promise<SkillSummary> {
     this.guard.check()
@@ -424,12 +386,7 @@ export class SkillService {
     }
     const skillMdBytes = Buffer.byteLength(skillMd, 'utf8')
     if (skillMdBytes > MAX_SKILL_FILE_BYTES) {
-      throw new HelmxError(
-        'skill_file_too_large',
-        `SKILL.md for '${skillId}' is ${skillMdBytes} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
-        413,
-        { skillId, path: 'SKILL.md', size: skillMdBytes, maxBytes: MAX_SKILL_FILE_BYTES },
-      )
+      throw skillFileTooLarge(skillId, 'SKILL.md', skillMdBytes)
     }
     let parsedFrontmatter: ReturnType<typeof parseSkillFrontmatter>
     try {
@@ -483,12 +440,7 @@ export class SkillService {
         seenPaths.add(rel)
         const refBytes = Buffer.byteLength(content, 'utf8')
         if (refBytes > MAX_SKILL_FILE_BYTES) {
-          throw new HelmxError(
-            'skill_file_too_large',
-            `skill reference '${skillId}/${rel}' is ${refBytes} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
-            413,
-            { skillId, path: rel, size: refBytes, maxBytes: MAX_SKILL_FILE_BYTES },
-          )
+          throw skillFileTooLarge(skillId, rel, refBytes)
         }
         validatedRefs.push({ rel, content })
       }
@@ -513,19 +465,20 @@ export class SkillService {
     const dir = join(rootReal, skillId)
 
     return withFileLock(dir, async () => {
-      // Re-check inside per-skill lock to close concurrent bootstrap/rename races, then commit the whole bundle
-      // (directory creation, atomic file writes, pruning) as one guarded transaction.
+      // Lock-turn checkpoint: a host that turned closed/fatal while waiting for the lock writes nothing.
       this.guard.check()
       this.assertSkillMutable(skillId)
 
+      // Path validation after the lock and before the commit: every directory segment between the skills root and
+      // each target must be a real directory (never a symlink) and every existing target a regular file. The atomic
+      // primitive would follow an intermediate symlinked directory, so these checks are only meaningful because the
+      // commit below is one synchronous turn: nothing can swap a verified directory for a symlink in between.
       assertRealDirsAsHelmxError(rootReal, dir, skillId)
       if (validatedRefs !== undefined) {
         for (const { rel } of validatedRefs) {
           assertRealDirsAsHelmxError(rootReal, dirname(join(dir, rel)), skillId)
         }
       }
-
-      // Check existing targets before mutating anything on disk (no partial writes on symlink/dir conflict).
       assertTargetWritableRegularFileOrMissing(join(dir, 'SKILL.md'), skillId, 'SKILL.md')
       if (validatedRefs !== undefined) {
         for (const { rel } of validatedRefs) {
@@ -533,7 +486,11 @@ export class SkillService {
         }
       }
 
-      return this.guard.run(async () => {
+      // One guarded transaction of synchronous primitives: directory creation, every atomic write (temp + fsync +
+      // rename) and the prune share this JS turn with the live check, so a host that closes or turns fatal after
+      // the check can no longer interleave — no file of the bundle lands after the close, and a closed host
+      // before the check lands none (an existing bundle stays byte-identical).
+      this.guard.runSync(() => {
         mkdirSync(dir, { recursive: true })
         if (validatedRefs !== undefined) {
           for (const { rel } of validatedRefs) {
@@ -541,26 +498,27 @@ export class SkillService {
           }
         }
 
-        await atomicWriteFile(join(dir, 'SKILL.md'), skillMd)
+        atomicWriteFileSync(join(dir, 'SKILL.md'), skillMd)
         if (validatedRefs !== undefined) {
           for (const { rel, content } of validatedRefs) {
-            await atomicWriteFile(join(dir, rel), content)
+            atomicWriteFileSync(join(dir, rel), content)
           }
           pruneUndeclaredCustomSkillFiles(dir, new Set(validatedRefs.map((entry) => entry.rel)))
         }
 
         this.summaryCache.delete(dir)
-        const summary = this.summarizeInRoot(rootReal, skillId)
-        if (summary === undefined) {
-          throw new HelmxError(
-            'skill_save_failed',
-            `failed to read saved custom skill '${skillId}' after write`,
-            500,
-            { skillId },
-          )
-        }
-        return summary
       })
+
+      const summary = this.summarizeInRoot(rootReal, skillId)
+      if (summary === undefined) {
+        throw new HelmxError(
+          'skill_save_failed',
+          `failed to read saved custom skill '${skillId}' after write`,
+          500,
+          { skillId },
+        )
+      }
+      return summary
     })
   }
 
@@ -656,23 +614,33 @@ export class SkillService {
    * declare zero skills are reconciled explicitly via `reconcileManagedOwners(activeOwners)`; disabled plugins are
    * excluded from `activeOwners` so their on-disk skill directories remain intact while hidden from the active catalog.
    *
-   * Security boundary unchanged: validate skill ID, frontmatter, and all reference paths up front (invalid assets
-   * write nothing); verify every directory segment along skills/<id>, references, and nested reference dirs is not a
-   * symlink, resolving the skills root via realpath just like readFile; existing targets must be regular files
-   * (rejecting symlinks/directories); errors other than ENOENT are rethrown. Deletions walk with lstat semantics only
-   * (symlinks are unlinked, never followed) and are confined to the verified skill dir / skills root by construction.
-   * The whole mutation block runs under one live guard checkpoint; once added to managedSkillIds, normal write
-   * endpoints reject with 403.
+   * Security boundary unchanged: validate skill ID, frontmatter, all reference paths and the per-file byte budget
+   * (`MAX_SKILL_FILE_BYTES`, 413 `skill_file_too_large`) up front — an invalid or oversized asset writes nothing,
+   * not even the skills root; verify every directory segment along skills/<id>, references, and nested reference dirs
+   * is not a symlink, resolving the skills root via realpath just like readFile; existing targets must be regular
+   * files (rejecting symlinks/directories); errors other than ENOENT are rethrown. Deletions walk with lstat semantics
+   * only (symlinks are unlinked, never followed) and are confined to the verified skill dir / skills root by
+   * construction. The whole mutation block (directory creation, atomic writes, prune, owner sweep) runs in one live
+   * `runSync` turn, so nothing lands after a close; once added to managedSkillIds, normal write endpoints reject
+   * with 403.
    */
   async ensureSkill(asset: SkillBundleAsset, options?: EnsureSkillOptions): Promise<void> {
     this.guard.check()
     assertSkillId(asset.id)
-    // Validate frontmatter and references up front before creating directories or writing files.
+    // Validate frontmatter, reference paths and byte budgets up front, before creating directories or writing files.
     const owner = parseSkillFrontmatter(asset.skillMd).managedByPlugin
-    const references = Object.entries(asset.references).map(([name, content]) => ({
-      rel: assertSafeSkillRelativePath(`references/${name}`),
-      content,
-    }))
+    const skillMdBytes = Buffer.byteLength(asset.skillMd, 'utf8')
+    if (skillMdBytes > MAX_SKILL_FILE_BYTES) {
+      throw skillFileTooLarge(asset.id, 'SKILL.md', skillMdBytes)
+    }
+    const references = Object.entries(asset.references).map(([name, content]) => {
+      const rel = assertSafeSkillRelativePath(`references/${name}`)
+      const size = Buffer.byteLength(content, 'utf8')
+      if (size > MAX_SKILL_FILE_BYTES) {
+        throw skillFileTooLarge(asset.id, rel, size)
+      }
+      return { rel, content }
+    })
     this.guard.runSync(() => {
       const skillsRoot = join(this.dataDir, 'skills')
       // Create skills root if missing (initial bootstrap); if it is a dangling symlink, realpath throws ENOENT
@@ -686,8 +654,9 @@ export class SkillService {
         rootReal = realpathSync(skillsRoot)
       }
       const dir = join(rootReal, asset.id)
-      // Verify before mkdir that skills/<id>, references, and nested subdirectories contain no symlinks (prevents writing
-      // outside skills root); a missing segment implies nothing exists underneath it yet.
+      // Verify before mkdir that skills/<id>, references, and nested subdirectories contain no symlinks (prevents
+      // writing outside skills root; the atomic primitive would follow an intermediate symlinked directory). The
+      // check and the writes below share this synchronous turn, so the verified chain cannot be swapped meanwhile.
       assertRealDirs(rootReal, join(dir, 'references'))
       for (const { rel } of references) {
         assertRealDirs(rootReal, dirname(join(dir, rel)))
@@ -838,19 +807,6 @@ export class SkillService {
     }
   }
 
-  /** Resolve the real path of the skills root (throws if missing; never lenient). */
-  private requireSkillsRoot(): string {
-    const skillsRoot = join(this.dataDir, 'skills')
-    try {
-      return realpathSync(skillsRoot)
-    } catch (err) {
-      if ((err as { code?: string }).code === 'ENOENT') {
-        throw new FileNotFoundError(skillsRoot)
-      }
-      throw err
-    }
-  }
-
   private isSummaryCacheValid(dir: string, cached: CachedSkillSummary): boolean {
     try {
       const dirStat = lstatSync(dir, { bigint: true })
@@ -971,6 +927,16 @@ function customSkillNotFound(skillId: string): HelmxError {
     `custom skill not found in Hub data directory: ${skillId}`,
     404,
     { skillId },
+  )
+}
+
+/** Shared 413 for any skill file (read or declared write) above the protocol `MAX_SKILL_FILE_BYTES` budget. */
+function skillFileTooLarge(skillId: string, rel: string, size: number): HelmxError {
+  return new HelmxError(
+    'skill_file_too_large',
+    `skill file '${skillId}/${rel}' is ${size} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`,
+    413,
+    { skillId, path: rel, size, maxBytes: MAX_SKILL_FILE_BYTES },
   )
 }
 

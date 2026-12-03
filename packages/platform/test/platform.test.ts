@@ -126,7 +126,6 @@ function writeEntries(platform: Platform): Array<[string, () => Promise<unknown>
         references: { 'guide.md': '# guide\n' },
       })],
     ['skills.reconcileManagedOwners', () => platform.skills.reconcileManagedOwners(['test:plugin'])],
-    ['skills.writeFile', () => platform.skills.writeFile('late-skill', 'SKILL.md', '---\nname: late\n---\nbody\n')],
   ]
 }
 
@@ -279,6 +278,58 @@ test('queued-write race on file locks (provider keys, plugin secrets, default Pr
   assert.deepEqual(await snapshotFiles(dataDir), before, 'no write queued before the host locked may land on disk')
 })
 
+test('queued-write race on the per-skill lock (skills.saveCustomSkill / deleteCustomSkill): locking the host while the write waits for the lock rejects under the lock, changes nothing and never starts a second guarded commit', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-skill-lock-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Seed an existing bundle through a permissive store so the race proves the bundle stays byte-identical.
+  await new SkillService(dataDir).saveCustomSkill('racy-skill', {
+    skillMd: '---\nname: racy\ndescription: before\n---\nbefore\n',
+    references: { 'references/keep.md': '# keep\n' },
+  })
+  const before = await snapshotFiles(dataDir)
+  const lockHeld = deferred<void>()
+  const release = deferred<void>()
+  // Hold the per-skill file lock (keyed by the skill directory's real path) from the test.
+  const holding = withFileLock(join(dataDir, 'skills', 'racy-skill'), async () => {
+    lockHeld.resolve()
+    await release.promise
+  })
+  await lockHeld.promise
+  let writable = true
+  let guardCalls = 0
+  const guarded = new SkillService(dataDir, [], {
+    assertWritable: () => {
+      guardCalls += 1
+      if (!writable) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+    },
+  })
+  const outcomes = [
+    guarded.saveCustomSkill('racy-skill', {
+      skillMd: '---\nname: racy\ndescription: after-close\n---\nafter-close\n',
+      references: { 'references/late.md': '# late\n' },
+    }),
+    guarded.deleteCustomSkill('racy-skill'),
+  ].map((write, index) =>
+    write.then(
+      () => new Error(`write #${index} landed after the host locked`),
+      (error: unknown) => error,
+    ),
+  )
+  // Both attempts passed the entry check while writable (the save also passed its skills-root guard) and are now
+  // queued behind the held lock. Lock the host, then release the lock.
+  writable = false
+  release.resolve()
+  await holding
+  for (const [index, outcome] of outcomes.entries()) {
+    assert.ok(isRuntimeClosed(await outcome), `write #${index}: the under-lock re-check must reject the queued write`)
+  }
+  // Guard sequence: save entry (1) + skills-root runSync (2) + delete entry (3), all while writable; then the two
+  // lock-turn checkpoints (4, 5) reject. Nothing follows them: no commit block is ever entered for a closed host.
+  assert.equal(guardCalls, 5, 'the rejection comes from the lock-turn checkpoints with no guarded commit afterwards')
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'no queued skill write may land after the host locked')
+  assert.deepEqual((await readdir(join(dataDir, 'skills', 'racy-skill'))).sort(), ['SKILL.md', 'references'], 'no temp file or partial bundle is left behind')
+})
+
 /**
  * Final-write guard: every persist path consults the live guard again after its awaits (queue turn, lock
  * acquisition, store read) and immediately before the atomic write/removal. A guard that starts rejecting on
@@ -337,12 +388,30 @@ test('final-write guard: every persist path re-checks the live guard after its a
   // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
   await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
   await expectFinalGuardRejection(dataDir, 'profiles.delete', 2, (o) => new ProfileService(dataDir, undefined, o).delete('seeded'))
+  // Skill store: every entry commits through one synchronous `runSync` block, so the guard sequence is
+  // entry check -> (skills root runSync for a custom save) -> (lock-turn check) -> the single commit runSync that
+  // performs every rename/unlink of the operation; rejecting on that last call proves nothing of the bundle lands.
+  await new SkillService(dataDir).saveCustomSkill('seeded-skill', { skillMd: '---\nname: seeded\n---\nbody\n' })
+  await expectFinalGuardRejection(dataDir, 'skills.saveCustomSkill', 4, (o) =>
+    new SkillService(dataDir, [], o).saveCustomSkill('late-skill', {
+      skillMd: '---\nname: late\n---\nbody\n',
+      references: { 'references/late.md': '# late\n' },
+    }),
+  )
+  await expectFinalGuardRejection(dataDir, 'skills.deleteCustomSkill', 3, (o) => new SkillService(dataDir, [], o).deleteCustomSkill('seeded-skill'))
+  await expectFinalGuardRejection(dataDir, 'skills.ensureSkill', 2, (o) =>
+    new SkillService(dataDir, [], o).ensureSkill({ id: 'late-managed', skillMd: '---\nname: late-managed\n---\nbody\n', references: {} }),
+  )
+  await expectFinalGuardRejection(dataDir, 'skills.reconcileManagedOwners', 2, (o) => new SkillService(dataDir, [], o).reconcileManagedOwners(['test:plugin']))
   // The seeded state is intact: no entry reached its write.
   assert.deepEqual(await new ProviderService(dataDir).list(), [gateway])
   assert.deepEqual(await new CredentialService(dataDir).listAll(), { gw: 'sk-gw' })
   assert.deepEqual(await new TemplateService(dataDir).list(), [(await new TemplateService(dataDir).list())[0]])
   assert.ok(await new ProfileService(dataDir).get('seeded'))
   assert.equal(await new ProfileService(dataDir).get('late'), undefined)
+  assert.ok(existsSync(join(dataDir, 'skills', 'seeded-skill', 'SKILL.md')), 'the custom skill stopped at its final guard is still there')
+  assert.equal(existsSync(join(dataDir, 'skills', 'late-skill')), false, 'no custom skill bundle is left behind')
+  assert.equal(existsSync(join(dataDir, 'skills', 'late-managed')), false, 'no managed skill bundle is left behind')
 })
 
 test('queued-write race on the SYSTEM.md lock (profiles.updateSystem): locking the host while the write waits for the lock rejects under the lock and writes nothing', { timeout: 60_000 }, async (t) => {

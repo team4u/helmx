@@ -313,7 +313,7 @@ test('collectFiles: skips *.gz binary derivatives while preserving helmx/plugins
   ])
 })
 
-test('SkillService excludes external roots by default (deterministic isolation), and writeFile writes dataDir override', { timeout: 60_000 }, async () => {
+test('SkillService excludes external roots by default (deterministic isolation), and saveCustomSkill writes a dataDir override', { timeout: 60_000 }, async () => {
   const dataDir = await freshDir('default-data')
   const ext = await freshDir('default-ext')
   await seedSkill(ext, 'ext-skill')
@@ -325,10 +325,9 @@ test('SkillService excludes external roots by default (deterministic isolation),
     return true
   })
 
-  // Writing a dataDir copy via writeFile intentionally shadows the external duplicate
+  // Saving a dataDir copy intentionally shadows the external duplicate
   const skills = new SkillService(dataDir, [ext])
-  await mkdir(join(dataDir, 'skills'), { recursive: true })
-  await skills.writeFile('ext-skill', 'SKILL.md', '---\nname: local override\ndescription: override external\n---\nlocal body text\n')
+  await skills.saveCustomSkill('ext-skill', { skillMd: '---\nname: local override\ndescription: override external\n---\nlocal body text\n' })
   const summary = (await skills.list()).find((s) => s.id === 'ext-skill')!
   assert.equal(summary.name, 'local override')
   assert.equal(summary.source, undefined)
