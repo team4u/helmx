@@ -9,7 +9,6 @@ import {
   Badge,
   Button,
   Callout,
-  Card,
   EmptyState,
   HelmxIcon,
   KvGrid,
@@ -17,13 +16,16 @@ import {
   Stack,
 } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { NoteWysiwygLoader } from './editor-loader.ts'
-import type { NoteReadResult } from './models.ts'
+import { stripLeadingDuplicateH1, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
-import { NOTES_COPY } from './copy.ts'
+import { NOTES_COPY, notesPropertiesToggleLabel } from './copy.ts'
 
 export interface NoteBodySurfaceProps {
+  locale: HelmxLocale
+  notePath: string
   note: NoteReadResult | undefined
   loading: boolean
   error: string | undefined
@@ -33,6 +35,7 @@ export interface NoteBodySurfaceProps {
   saving: boolean
   saveConflict: boolean
   saveError: string | undefined
+  portalContainer?: HTMLElement | null
   onDraftChange: (value: string) => void
   onSave: () => void
   onRetryRead: () => void
@@ -46,6 +49,8 @@ export interface NoteBodySurfaceProps {
 }
 
 export function NoteBodySurface({
+  locale,
+  notePath,
   note,
   loading,
   error,
@@ -55,6 +60,7 @@ export function NoteBodySurface({
   saving,
   saveConflict,
   saveError,
+  portalContainer,
   onDraftChange,
   onSave,
   onRetryRead,
@@ -67,15 +73,22 @@ export function NoteBodySurface({
   editorLoader,
 }: NoteBodySurfaceProps): ReactNode {
   const t = usePluginTranslator()
+  const [propsOpen, setPropsOpen] = useState(false)
   const [rawOpen, setRawOpen] = useState(false)
   const [downloadingAssetPath, setDownloadingAssetPath] = useState<string | null>(null)
 
   useEffect(() => {
+    setPropsOpen(false)
     setRawOpen(false)
   }, [note?.path])
 
   const attachmentLinks = useMemo(
     () => (note !== undefined ? extractNoteAssetLinks(note.path, note.body) : []),
+    [note],
+  )
+
+  const displayBody = useMemo(
+    () => (note !== undefined ? stripLeadingDuplicateH1(note.body, note.title) : ''),
     [note],
   )
 
@@ -136,10 +149,13 @@ export function NoteBodySurface({
         ) : null}
         <NoteWysiwygEditor
           key={note.path}
+          notePath={notePath}
+          noteTitle={note.title}
           originalContent={note.content}
           draftContent={draftContent}
           saving={saving}
           isDirty={isDirty}
+          portalContainer={portalContainer}
           onDraftChange={onDraftChange}
           onSave={onSave}
           onLinkClick={onLinkClick}
@@ -152,49 +168,64 @@ export function NoteBodySurface({
     )
   }
 
+  const hasExtraFields = note.extraFields !== undefined && note.extraFields.length > 0
+
   return (
     <div className="notes-reader-wrap">
-      {note.extraFields !== undefined && note.extraFields.length > 0 ? (
-        <Card variant="subtle" className="notes-extra-meta-card">
-          <KvGrid
-            className="notes-extra-meta-grid"
-            items={note.extraFields.map((field) => ({
-              key: <span className="notes-extra-meta-key mono">{field.key}</span>,
-              value:
-                field.items !== undefined ? (
-                  field.items.length > 0 ? (
-                    <div className="notes-extra-meta-tags">
-                      {field.items.map((item, idx) => (
-                        <Badge key={`${field.key}:${idx}:${item}`} tone="neutral">
-                          {item}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="notes-extra-meta-empty">--</span>
-                  )
-                ) : field.value !== undefined && field.value.includes('\n') ? (
-                  <pre className="notes-extra-meta-block mono selectable">{field.value}</pre>
-                ) : field.value !== undefined && field.value !== '' ? (
-                  <span className="notes-extra-meta-scalar selectable">{field.value}</span>
-                ) : (
-                  <span className="notes-extra-meta-empty">--</span>
-                ),
-            }))}
-          />
-        </Card>
-      ) : null}
-
-      {note.body !== '' ? (
+      {note.body.trim() === '' ? (
+        <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
+      ) : displayBody !== '' ? (
         <MarkdownView
-          text={note.body}
+          text={displayBody}
           className="notes-markdown-body"
           onLinkClick={onLinkClick}
           resolveImage={resolveImage}
         />
-      ) : (
-        <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
-      )}
+      ) : null}
+
+      {hasExtraFields ? (
+        <div className="notes-extra-meta">
+          <button
+            type="button"
+            className="notes-extra-meta-toggle"
+            aria-expanded={propsOpen}
+            onClick={() => setPropsOpen((open) => !open)}
+          >
+            <HelmxIcon name={propsOpen ? 'chevron-down' : 'chevron-right'} size={13} />
+            <span>{notesPropertiesToggleLabel(note.extraFields!.length, locale)}</span>
+          </button>
+          {propsOpen ? (
+            <div className="notes-extra-meta-panel">
+              <KvGrid
+                className="notes-extra-meta-grid"
+                items={note.extraFields!.map((field) => ({
+                  key: <span className="notes-extra-meta-key mono">{field.key}</span>,
+                  value:
+                    field.items !== undefined ? (
+                      field.items.length > 0 ? (
+                        <div className="notes-extra-meta-tags">
+                          {field.items.map((item, idx) => (
+                            <Badge key={`${field.key}:${idx}:${item}`} tone="neutral">
+                              {item}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="notes-extra-meta-empty">--</span>
+                      )
+                    ) : field.value !== undefined && field.value.includes('\n') ? (
+                      <pre className="notes-extra-meta-block mono selectable">{field.value}</pre>
+                    ) : field.value !== undefined && field.value !== '' ? (
+                      <span className="notes-extra-meta-scalar selectable">{field.value}</span>
+                    ) : (
+                      <span className="notes-extra-meta-empty">--</span>
+                    ),
+                }))}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {note.rawRecord !== undefined && note.rawRecord !== '' ? (
         <div className="notes-raw-record">

@@ -462,7 +462,9 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx compiles through containment/CSS
     assert.ok(htmlEn.includes('WYSIWYG'))
     assert.ok(htmlEn.includes('Source'))
     assert.ok(htmlEn.includes('SSR Test'))
-    assert.ok(htmlEn.includes('Cmd/Ctrl+S'))
+    assert.ok(htmlEn.includes('Heading'))
+    assert.ok(htmlEn.includes('Insert'))
+    assert.equal(htmlEn.includes('notes-wysiwyg-footer'), false)
     assert.equal(htmlEn.includes('<select'), false)
     assert.equal(htmlEn.includes('type="search"'), false)
 
@@ -487,9 +489,10 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx compiles through containment/CSS
 
     assert.ok(htmlZh.includes('所见即所得'))
     assert.ok(htmlZh.includes('源码'))
-    assert.ok(htmlZh.includes('有未保存修改'))
+    assert.ok(htmlZh.includes('标题级别'))
+    assert.ok(htmlZh.includes('插入'))
     assert.ok(htmlZh.includes('SSR Test'))
-    assert.ok(htmlZh.includes('Cmd/Ctrl+S'))
+    assert.equal(htmlZh.includes('notes-wysiwyg-footer'), false)
     assert.equal(htmlZh.includes('<select'), false)
     assert.equal(htmlZh.includes('type="search"'), false)
 

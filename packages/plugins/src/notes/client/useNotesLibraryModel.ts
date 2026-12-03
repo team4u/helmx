@@ -29,9 +29,11 @@ import {
   closeTab,
   closeTabsToRight,
   computeKeptAliveKeys,
+  copyToClipboard,
   openTab,
   pinTab,
   pruneTabs,
+  resolveLocalizedText,
   updateTabMeta,
   type TabStripItem,
   type TabStripState,
@@ -56,6 +58,7 @@ import {
   filterNotesByFolder,
   filterScopedNotes,
   getNoteBasenameTitle,
+  getParentFolder,
   isConflictError,
   isNoteInFolder,
   loadPersistedPinnedNoteTabs,
@@ -86,7 +89,6 @@ import {
   notesDeletedNotice,
   notesSavedNotice,
 } from './copy.ts'
-import { resolveLocalizedText } from '@helmx/ui'
 
 export type NotesLibraryScreenProps = Partial<ScreenProps> & {
   inlineDrawer?: boolean
@@ -216,12 +218,13 @@ export interface NotesLibraryModel {
   filteredNotes: NoteSummary[]
   globalSearchMatchCount: number
   filteredTree: NoteTreeNode[]
-  collapsedDirs: ReadonlySet<string>
+  expandedDirs: ReadonlySet<string>
   savingPath: string | null
   deleting: boolean
   pendingDelete: PendingDeleteTarget | null
   pendingClose: PendingTabCloseRequest | null
   setTagFilter: (tag: string) => void
+  selectTagFromNote: (tag: string) => void
   setQuery: (query: string) => void
   resetFilters: () => void
   rescueSearchInAllNotes: () => void
@@ -245,6 +248,7 @@ export interface NotesLibraryModel {
   setDraftContent: (notePath: string, value: string) => void
   saveEdit: (notePath: string) => Promise<void>
   reloadNote: (notePath: string) => void
+  copyNotePath: (notePath: string) => Promise<void>
   requestDelete: (target: PendingDeleteTarget | null) => void
   confirmDelete: () => void
   handleMarkdownLinkClick: (
@@ -299,7 +303,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     folder !== '' ? folder : resolveLocalizedText(NOTES_COPY.allNotes, locale)
 
   const [query, setQueryState] = useState('')
-  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set())
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => {
+    const initial = new Set<string>()
+    for (const dir of collectAncestorDirPaths(folder)) initial.add(dir)
+    for (const dir of collectAncestorDirPaths(getParentFolder(selectedPath))) initial.add(dir)
+    return initial
+  })
 
   const [index, setIndex] = useState<NotesIndexResult | undefined>(undefined)
   const [initialLoading, setInitialLoading] = useState(true)
@@ -650,6 +659,22 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     void fetchIndex()
   }, [fetchIndex])
 
+  const expandDirAndAncestors = useCallback((dirPath: string): void => {
+    const ancestors = collectAncestorDirPaths(dirPath)
+    if (ancestors.length === 0) return
+    setExpandedDirs((prev) => {
+      let changed = false
+      const next = new Set(prev)
+      for (const ancestor of ancestors) {
+        if (!next.has(ancestor)) {
+          next.add(ancestor)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
   // Sync external URL `path` changes (initial mount deep link, browser Back/Forward, Mod+K).
   useEffect(() => {
     if (selectedPath === lastSyncedPathRef.current) {
@@ -669,6 +694,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       return
     }
 
+    expandDirAndAncestors(getParentFolder(selectedPath))
     setTabState((prev) => {
       if (prev.tabs.some((t) => t.key === selectedPath)) {
         return activateTab(prev, selectedPath)
@@ -689,7 +715,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     if (existing === undefined || (existing.note === undefined && !existing.loading)) {
       void fetchNote(selectedPath)
     }
-  }, [selectedPath, fetchNote, resolveNoteLabel])
+  }, [selectedPath, fetchNote, resolveNoteLabel, expandDirAndAncestors])
 
   // Ensure the active note tab has loaded content (e.g. restored pinned tab from localStorage).
   useEffect(() => {
@@ -759,16 +785,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   )
 
   // Auto-expand filtered tree directories while searching so matches are immediately visible.
-  const effectiveCollapsedDirs = useMemo<ReadonlySet<string>>(() => {
-    if (query.trim() !== '') return new Set()
-    return collapsedDirs
-  }, [collapsedDirs, query])
+  const effectiveExpandedDirs = useMemo<ReadonlySet<string>>(() => {
+    if (query.trim() !== '') return new Set(collectAllDirPaths(index?.tree ?? []))
+    return expandedDirs
+  }, [expandedDirs, index, query])
 
-  // Prune stale collapsed directory keys when tree changes.
+  // Prune stale expanded directory keys when tree changes.
   useEffect(() => {
     if (index === undefined) return
     const valid = new Set(collectAllDirPaths(index.tree))
-    setCollapsedDirs((prev) => {
+    setExpandedDirs((prev) => {
       let changed = false
       const next = new Set<string>()
       for (const dir of prev) {
@@ -778,19 +804,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       return changed ? next : prev
     })
   }, [index])
-
-  const expandDirAndAncestors = useCallback((dirPath: string): void => {
-    const ancestors = collectAncestorDirPaths(dirPath)
-    if (ancestors.length === 0) return
-    setCollapsedDirs((prev) => {
-      let changed = false
-      const next = new Set(prev)
-      for (const ancestor of ancestors) {
-        if (next.delete(ancestor)) changed = true
-      }
-      return changed ? next : prev
-    })
-  }, [])
 
   const applyTabStateAndSyncUrl = useCallback(
     (next: TabStripState, options?: { push?: boolean }): void => {
@@ -807,6 +820,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const openNoteInternal = useCallback(
     (notePath: string, mode: 'preview' | 'pinned', options?: { push?: boolean }): void => {
       if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      expandDirAndAncestors(getParentFolder(notePath))
       const prev = tabStateRef.current
       const shouldPush = options?.push ?? prev.activeKey === NOTES_LIST_TAB_KEY
       const next = openTab(
@@ -825,7 +839,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         void fetchNote(notePath)
       }
     },
-    [applyTabStateAndSyncUrl, fetchNote, resolveNoteLabel],
+    [applyTabStateAndSyncUrl, expandDirAndAncestors, fetchNote, resolveNoteLabel],
   )
 
   const selectNote = useCallback(
@@ -982,6 +996,27 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [updateParams],
   )
 
+  const selectTagFromNote = useCallback(
+    (tag: string): void => {
+      const nextTag = tag.trim()
+      const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+      tabStateRef.current = nextTabs
+      setTabState(nextTabs)
+      lastSyncedPathRef.current = ''
+      const keepFolder =
+        folder === '' ||
+        nextTag === '' ||
+        allNotes.length === 0 ||
+        allNotes.some((n) => isNoteInFolder(n, folder) && n.tags.includes(nextTag))
+      updateParams({
+        ...(keepFolder ? {} : { folder: undefined }),
+        tag: nextTag === '' ? undefined : nextTag,
+        path: undefined,
+      })
+    },
+    [allNotes, folder, updateParams],
+  )
+
   const setQuery = useCallback(
     (nextQuery: string): void => {
       setQueryState(nextQuery)
@@ -1015,7 +1050,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [tagFilter, globalMatchesKeepingTag, updateParams])
 
   const toggleDir = useCallback((dirPath: string): void => {
-    setCollapsedDirs((prev) => {
+    setExpandedDirs((prev) => {
       const next = new Set(prev)
       if (next.has(dirPath)) next.delete(dirPath)
       else next.add(dirPath)
@@ -1170,6 +1205,18 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       void fetchNote(notePath, { forceResetDraft: true })
     },
     [fetchNote],
+  )
+
+  const copyNotePath = useCallback(
+    async (notePath: string): Promise<void> => {
+      const ok = await copyToClipboard(notePath)
+      if (ok) {
+        ctx.notify(resolveLocalizedText(NOTES_COPY.pathCopied, locale), 'info')
+      } else {
+        ctx.notify(resolveLocalizedText(NOTES_COPY.copyPathFailed, locale), 'error')
+      }
+    },
+    [ctx, locale],
   )
 
   const saveEdit = useCallback(
@@ -1382,12 +1429,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     filteredNotes,
     globalSearchMatchCount,
     filteredTree,
-    collapsedDirs: effectiveCollapsedDirs,
+    expandedDirs: effectiveExpandedDirs,
     savingPath,
     deleting: mutationActions.pending && mutationActions.pendingKey === 'delete',
     pendingDelete,
     pendingClose,
     setTagFilter,
+    selectTagFromNote,
     setQuery,
     resetFilters,
     rescueSearchInAllNotes,
@@ -1411,6 +1459,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     setDraftContent,
     saveEdit,
     reloadNote,
+    copyNotePath,
     requestDelete: setPendingDelete,
     confirmDelete,
     handleMarkdownLinkClick,

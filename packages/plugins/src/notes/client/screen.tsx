@@ -18,6 +18,7 @@ import {
   Button,
   Callout,
   ConfirmDialog,
+  IconButton,
   LoadingState,
   Popover,
   PopoverContent,
@@ -44,6 +45,7 @@ import {
   notesConfirmDeleteBody,
   notesDiscardCloseTabsBody,
   notesOpenTabsCountLabel,
+  notesSaveShortcutTitle,
 } from './copy.ts'
 
 export type { NotesLibraryScreenProps }
@@ -76,7 +78,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     folder: model.folder,
     selectedPath: model.selectedPath,
     query: model.query,
-    collapsedDirs: model.collapsedDirs,
+    expandedDirs: model.expandedDirs,
     onQueryChange: model.setQuery,
     onSelectAllNotes: model.selectAllNotes,
     onToggleDir: model.toggleDir,
@@ -88,10 +90,40 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const sidebarContent = <NotesSidebar {...sidebarProps} />
 
+  const showTabStrip = model.tabItems.length > 1
   const activeNotePath = model.selectedPath
   const activeSession = model.activeSession
   const activeNote = activeSession?.note
   const savingActive = activeNotePath !== '' && model.savingPath === activeNotePath
+
+  const foldersPopover = !sidebarHosted ? (
+    <Popover open={foldersPopoverOpen} onOpenChange={setFoldersPopoverOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="list-tree"
+          className="notes-folders-popover-trigger"
+          aria-label={t(NOTES_COPY.toggleSidebar)}
+        >
+          {t(NOTES_COPY.sectionFolders)}
+        </Button>
+      </PopoverTrigger>
+      <PopoverPortal container={portalContainer}>
+        <PopoverContent
+          portalled={false}
+          align="start"
+          sideOffset={6}
+          className="notes-folders-popover"
+        >
+          <NotesSidebar
+            {...sidebarProps}
+            onNavigate={() => setFoldersPopoverOpen(false)}
+          />
+        </PopoverContent>
+      </PopoverPortal>
+    </Popover>
+  ) : null
 
   const tabStripTrailing =
     activeNotePath !== '' && activeNote !== undefined ? (
@@ -110,6 +142,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               variant="primary"
               size="sm"
               icon="save"
+              title={notesSaveShortcutTitle(model.locale)}
               disabled={!model.activeIsDirty || savingActive}
               pending={savingActive}
               onClick={() => void model.saveEdit(activeNotePath)}
@@ -118,28 +151,14 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             </Button>
           </>
         ) : (
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="edit"
-              onClick={() => model.startEdit(activeNotePath)}
-            >
-              {t(NOTES_COPY.edit)}
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              icon="trash-2"
-              disabled={model.deleting}
-              pending={model.deleting}
-              onClick={() =>
-                model.requestDelete({ path: activeNote.path, title: activeNote.title })
-              }
-            >
-              {t(NOTES_COPY.delete)}
-            </Button>
-          </>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="edit"
+            onClick={() => model.startEdit(activeNotePath)}
+          >
+            {t(NOTES_COPY.edit)}
+          </Button>
         )}
       </div>
     ) : null
@@ -172,6 +191,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           tagFilter={model.tagFilter}
           query={model.query}
           globalSearchMatchCount={model.globalSearchMatchCount}
+          portalContainer={portalContainer}
+          foldersTrigger={!showTabStrip ? foldersPopover : undefined}
           onSelectTag={model.setTagFilter}
           onSelectFolder={model.selectFolder}
           onSelectAllNotes={model.selectAllNotes}
@@ -198,12 +219,17 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               noteLoading={session?.loading ?? false}
               noteError={session?.error}
               editing={session?.editing ?? false}
+              deleting={model.deleting}
               draftContent={session?.draftContent ?? ''}
               isDirty={dirty}
               saving={model.savingPath === notePath}
               saveConflict={session?.saveConflict ?? false}
               saveError={session?.saveError}
+              portalContainer={portalContainer}
               onSelectFolder={model.selectFolder}
+              onSelectTag={model.selectTagFromNote}
+              onCopyPath={(p) => void model.copyNotePath(p)}
+              onRequestDelete={model.requestDelete}
               onDraftChange={(value) => model.setDraftContent(notePath, value)}
               onSaveEdit={() => void model.saveEdit(notePath)}
               onRetryRead={() => model.reloadNote(notePath)}
@@ -232,23 +258,20 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       sidebarTitle={t(NOTES_COPY.screenTitle)}
       actions={
         <>
-          <Button
-            variant="secondary"
+          <IconButton
+            variant="ghost"
             size="sm"
             icon="refresh-cw"
+            label={t(NOTES_COPY.refresh)}
             pending={model.refreshing}
-            title={t(NOTES_COPY.refresh)}
-            aria-label={t(NOTES_COPY.refresh)}
             onClick={model.refresh}
-          >
-            <span className="pane-action-label">{t(NOTES_COPY.refresh)}</span>
-          </Button>
+          />
           <Button
             variant="primary"
             size="sm"
             icon="notebook-pen"
-            title={t(NOTES_COPY.openAssistant)}
-            aria-label={t(NOTES_COPY.openAssistant)}
+            title={t(NOTES_COPY.openAssistantTitle)}
+            aria-label={t(NOTES_COPY.openAssistantTitle)}
             onClick={model.openAssistant}
           >
             <span className="pane-action-label">{t(NOTES_COPY.openAssistant)}</span>
@@ -257,54 +280,29 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       }
     >
       <div ref={setPortalContainer} className="notes-workspace">
-        <div className="notes-tabstrip-row">
-          {!sidebarHosted ? (
-            <div className="notes-folders-popover-slot">
-              <Popover open={foldersPopoverOpen} onOpenChange={setFoldersPopoverOpen}>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon="list-tree"
-                    className="notes-folders-popover-trigger"
-                    aria-label={t(NOTES_COPY.toggleSidebar)}
-                  >
-                    {t(NOTES_COPY.sectionFolders)}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverPortal container={portalContainer}>
-                  <PopoverContent
-                    portalled={false}
-                    align="start"
-                    sideOffset={6}
-                    className="notes-folders-popover"
-                  >
-                    <NotesSidebar
-                      {...sidebarProps}
-                      onNavigate={() => setFoldersPopoverOpen(false)}
-                    />
-                  </PopoverContent>
-                </PopoverPortal>
-              </Popover>
-            </div>
-          ) : null}
+        {showTabStrip ? (
+          <div className="notes-tabstrip-row">
+            {foldersPopover !== null ? (
+              <div className="notes-folders-popover-slot">{foldersPopover}</div>
+            ) : null}
 
-          <TabStrip
-            variant="panel"
-            className="notes-tabstrip"
-            ariaLabel={t(NOTES_COPY.tabStripLabel)}
-            items={model.tabItems}
-            activeKey={model.activeTabKey}
-            onActivate={model.activateTabByKey}
-            onPin={model.pinTabByKey}
-            onClose={model.requestCloseTab}
-            onCloseOthers={model.requestCloseOtherTabs}
-            onCloseToRight={model.requestCloseTabsToRight}
-            onCloseAll={model.requestCloseAllTabs}
-            labels={tabStripLabels}
-            trailing={tabStripTrailing}
-          />
-        </div>
+            <TabStrip
+              variant="panel"
+              className="notes-tabstrip"
+              ariaLabel={t(NOTES_COPY.tabStripLabel)}
+              items={model.tabItems}
+              activeKey={model.activeTabKey}
+              onActivate={model.activateTabByKey}
+              onPin={model.pinTabByKey}
+              onClose={model.requestCloseTab}
+              onCloseOthers={model.requestCloseOtherTabs}
+              onCloseToRight={model.requestCloseTabsToRight}
+              onCloseAll={model.requestCloseAllTabs}
+              labels={tabStripLabels}
+              trailing={tabStripTrailing}
+            />
+          </div>
+        ) : null}
 
         {model.indexError !== undefined && model.index !== undefined ? (
           <div className="notes-inline-banner">

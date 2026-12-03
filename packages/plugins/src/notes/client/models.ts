@@ -339,6 +339,66 @@ export function formatCapturedTimestamp(
   return Number.isFinite(parsed) ? formatEpochMs(parsed, locale) : ''
 }
 
+export function formatNoteShortTimestamp(ms: number, nowMs: number = Date.now()): string {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  const date = new Date(ms)
+  const ref = new Date(Number.isFinite(nowMs) ? nowMs : Date.now())
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const y = date.getFullYear()
+  const m = pad(date.getMonth() + 1)
+  const d = pad(date.getDate())
+  if (y === ref.getFullYear()) {
+    return `${m}-${d} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  }
+  return `${y}-${m}-${d}`
+}
+
+export function isDifferentCalendarDay(msA: number, msB: number): boolean {
+  if (!Number.isFinite(msA) || msA <= 0 || !Number.isFinite(msB) || msB <= 0) return false
+  const a = new Date(msA)
+  const b = new Date(msB)
+  return (
+    a.getFullYear() !== b.getFullYear() ||
+    a.getMonth() !== b.getMonth() ||
+    a.getDate() !== b.getDate()
+  )
+}
+
+const LEADING_H1_LINE_RE = /^[ ]{0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/
+const ANY_H1_LINE_RE = /^[ ]{0,3}#[ \t]+\S/
+
+export function stripLeadingDuplicateH1(body: string, title: string): string {
+  const cleanTitle = title.trim()
+  if (body === '' || cleanTitle === '') return body
+  const lines = body.split('\n')
+  const firstNonEmptyIdx = lines.findIndex((line) => line.trim() !== '')
+  if (firstNonEmptyIdx === -1) return body
+  const firstLine = lines[firstNonEmptyIdx]!.replace(/\r$/, '')
+  const match = LEADING_H1_LINE_RE.exec(firstLine)
+  if (match === null || match[1]!.trim() !== cleanTitle) return body
+  return lines
+    .slice(firstNonEmptyIdx + 1)
+    .join('\n')
+    .replace(/^\n+/, '')
+}
+
+export function startsWithMarkdownH1(body: string): boolean {
+  if (body === '') return false
+  const lines = body.split('\n')
+  const firstNonEmpty = lines.find((line) => line.trim() !== '')
+  if (firstNonEmpty === undefined) return false
+  return ANY_H1_LINE_RE.test(firstNonEmpty.replace(/\r$/, ''))
+}
+
+export function formatRelativeFolderLabel(noteFolder: string, activeFolder: string): string {
+  if (activeFolder === '') return noteFolder
+  if (noteFolder === activeFolder) return ''
+  if (noteFolder.startsWith(`${activeFolder}/`)) {
+    return noteFolder.slice(activeFolder.length + 1)
+  }
+  return noteFolder
+}
+
 export function isConflictError(err: unknown): boolean {
   if (err === null || typeof err !== 'object') return false
   const rec = err as { code?: unknown; status?: unknown; message?: unknown }

@@ -8,7 +8,8 @@ import { resolveLocalizedText } from '@helmx/ui'
 export const NOTES_COPY = {
   screenTitle: { en: 'Notes Library', 'zh-CN': '笔记库' },
   refresh: { en: 'Refresh', 'zh-CN': '刷新' },
-  openAssistant: { en: 'Open Notes Assistant', 'zh-CN': '唤出笔记助手' },
+  openAssistant: { en: 'Assistant', 'zh-CN': '笔记助手' },
+  openAssistantTitle: { en: 'Open Notes Assistant', 'zh-CN': '唤出笔记助手' },
   allNotes: { en: 'All Notes', 'zh-CN': '全部笔记' },
   sectionFolders: { en: 'Folders', 'zh-CN': '目录' },
   toggleSidebar: { en: 'Toggle folders', 'zh-CN': '切换目录导航' },
@@ -20,10 +21,14 @@ export const NOTES_COPY = {
   retry: { en: 'Retry', 'zh-CN': '重试' },
   allTags: { en: 'All', 'zh-CN': '全部' },
   tagFilterLabel: { en: 'Filter notes by tag', 'zh-CN': '按标签筛选笔记' },
+  tagFilterButton: { en: 'Tags', 'zh-CN': '标签' },
+  tagSearchPlaceholder: { en: 'Filter tags...', 'zh-CN': '筛选标签...' },
+  clearTagFilter: { en: 'Clear tag filter', 'zh-CN': '清除标签筛选' },
+  noMatchingTags: { en: 'No matching tags', 'zh-CN': '没有匹配的标签' },
   emptyVaultTitle: { en: 'No notes yet', 'zh-CN': '还没有笔记' },
   emptyVaultHint: {
     en: 'Open Notes Assistant to jot down thoughts, clippings, or documents into your Vault.',
-    'zh-CN': '点击右上角「唤出笔记助手」随手记录想法、剪藏或整理文档，内容会自动保存在本地 Vault。',
+    'zh-CN': '点击右上角「笔记助手」随手记录想法、剪藏或整理文档，内容会自动保存在本地 Vault。',
   },
   emptyFilterTitle: { en: 'No matching notes', 'zh-CN': '没有匹配的笔记' },
   emptyFilterHint: {
@@ -78,6 +83,11 @@ export const NOTES_COPY = {
   tabActions: { en: 'Tab actions', 'zh-CN': '标签页操作' },
   attachmentsHeading: { en: 'Attachments', 'zh-CN': '附件' },
   downloadAttachment: { en: 'Download', 'zh-CN': '下载' },
+  noteActions: { en: 'Note actions', 'zh-CN': '笔记操作' },
+  copyPath: { en: 'Copy path', 'zh-CN': '复制路径' },
+  pathCopied: { en: 'Copied path', 'zh-CN': '已复制路径' },
+  copyPathFailed: { en: 'Failed to copy path', 'zh-CN': '复制路径失败' },
+  reloadNote: { en: 'Reload from disk', 'zh-CN': '重新加载' },
 } as const satisfies Record<string, LocalizedText>
 
 export function notesConfirmDeleteBody(title: string, notePath: string, locale: HelmxLocale): string {
@@ -194,6 +204,26 @@ export function notesAssetDownloadFailed(err: unknown, locale: HelmxLocale): str
     {
       en: `Failed to download attachment: ${detail}`,
       'zh-CN': `附件下载失败：${detail}`,
+    },
+    locale,
+  )
+}
+
+export function notesPropertiesToggleLabel(count: number, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Properties (${count})`,
+      'zh-CN': `属性 (${count})`,
+    },
+    locale,
+  )
+}
+
+export function notesSaveShortcutTitle(locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: 'Save (Cmd/Ctrl+S)',
+      'zh-CN': '保存 (Cmd/Ctrl+S)',
     },
     locale,
   )

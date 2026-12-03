@@ -362,6 +362,40 @@ function formatExpectedLocalMinute(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+function formatExpectedShortDate(ms: number): string {
+  const d = new Date(ms)
+  const now = new Date()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const m = pad(d.getMonth() + 1)
+  const day = pad(d.getDate())
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${m}-${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  }
+  return `${d.getFullYear()}-${m}-${day}`
+}
+
+async function openDropdownMenu(trigger: HTMLElement): Promise<void> {
+  await act(async () => {
+    trigger.dispatchEvent(
+      new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }),
+    )
+  })
+  await act(async () => {})
+}
+
+async function clickMenuItemByText(scope: ParentNode, text: string): Promise<void> {
+  const items = [...scope.querySelectorAll('[role="menuitem"]')] as HTMLElement[]
+  const found = items.find((el) => (el.textContent ?? '').includes(text))
+  assert.ok(
+    found !== undefined,
+    `Expected menuitem containing "${text}", got: ${items.map((el) => el.textContent).join(' | ')}`,
+  )
+  await act(async () => {
+    found.click()
+  })
+  await act(async () => {})
+}
+
 async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
   const deadline = Date.now() + 5_000
   while (Date.now() < deadline) {
@@ -886,7 +920,7 @@ describe('notes-client-interactions', () => {
     return { logs, port, ctx, mount }
   }
 
-  test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, mixed inbox+topics sorted by modifiedAt, sibling folder badge drill-down, scoped tag pills', TIMEOUT, async () => {
+  test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, on-demand TabStrip, compact dates, relative folder hide, and Tags Popover', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const harness = createHarness({
       locale: 'en',
@@ -909,10 +943,15 @@ describe('notes-client-interactions', () => {
       assert.equal(host.querySelectorAll('.helmx-master-detail').length, 0, 'must not render nested <MasterDetail>')
       assert.ok(sidebarSlot !== null && sidebarSlot.querySelector('.notes-sidebar-inner') !== null, 'primary screen must portal NotesSidebar into host sidebarSlot')
       assert.ok(stageHost.querySelector('.notes-folders-popover-trigger') === null, 'hosted primary screen must not render split Folders popover trigger')
+      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'pure list view must hide TabStrip until a note tab opens')
+      assert.ok(stageHost.querySelector('.notes-tag-bar') === null, 'legacy multi-row .notes-tag-bar must be removed')
+      assert.ok(host.querySelector('button[aria-label="Refresh"]') !== null, 'Refresh must be an IconButton')
 
       // Topbar CTA opens agent:notes in split pane when no notes conversation exists yet
+      const assistantBtn = buttonByText(host, 'Assistant')
+      assert.equal(assistantBtn.getAttribute('aria-label'), 'Open Notes Assistant')
       await act(async () => {
-        buttonByText(host, 'Open Notes Assistant').click()
+        assistantBtn.click()
       })
       assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
 
@@ -925,14 +964,16 @@ describe('notes-client-interactions', () => {
         'Reading Clipping',
       ])
 
-      // Card timestamp displays modifiedAt (NOT older capturedAt)
+      // Card timestamp displays compact modifiedAt (NOT older capturedAt), with full timestamp in title
       const ideaCard = [...stageHost.querySelectorAll('.notes-card')].find((el) =>
         (el.textContent ?? '').includes('Quick Architecture Idea'),
       )
       assert.ok(ideaCard !== undefined)
-      const ideaCardTime = ideaCard.querySelector('.notes-card-time')?.textContent ?? ''
-      assert.equal(ideaCardTime, formatExpectedLocalMinute(MODIFIED_IDEA_MS))
-      assert.notEqual(ideaCardTime, formatExpectedLocalMinute(Date.parse(CAPTURED_IDEA_ISO)))
+      const ideaCardTimeEl = ideaCard.querySelector('.notes-card-time') as HTMLElement | null
+      assert.ok(ideaCardTimeEl !== null)
+      assert.equal(ideaCardTimeEl.textContent ?? '', formatExpectedShortDate(MODIFIED_IDEA_MS))
+      assert.equal(ideaCardTimeEl.getAttribute('title'), formatExpectedLocalMinute(MODIFIED_IDEA_MS))
+      assert.notEqual(ideaCardTimeEl.textContent ?? '', formatExpectedShortDate(Date.parse(CAPTURED_IDEA_ISO)))
 
       // Sibling folder badge click drills into inbox/2026-04 (replace, no push: true)
       const folderBadge = ideaCard.querySelector('.notes-card-folder') as HTMLButtonElement | null
@@ -945,34 +986,61 @@ describe('notes-client-interactions', () => {
       assert.equal(mounted.getParams()['folder'], 'inbox/2026-04')
       assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'folder update must use replace')
 
-      // Fixed first TabStrip tab reflects active folder scope (`inbox/2026-04`)
-      const fixedListTab = stageHost.querySelector('.helmx-tab-strip-item.is-fixed')
-      assert.ok(fixedListTab !== null && (fixedListTab.textContent ?? '').includes('inbox/2026-04'))
+      // Inside inbox/2026-04, redundant folder badges on cards are hidden & TabStrip stays hidden
+      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null)
+      assert.equal(stageHost.querySelectorAll('.notes-card-folder').length, 0, 'cards inside active folder must omit redundant folder badge')
 
-      // Tag pills are dynamically scoped to inbox/2026-04 (arch, helmx, reading; NO guide!)
-      const tagBar = stageHost.querySelector('.notes-tag-bar')
-      assert.ok(tagBar !== null)
-      const tagTabLabels = [...tagBar.querySelectorAll('[role="tab"]')].map((el) => el.textContent ?? '')
-      assert.ok(tagTabLabels.some((label) => label.includes('arch')))
-      assert.ok(tagTabLabels.some((label) => label.includes('reading')))
+      // Tag filter Popover is dynamically scoped to inbox/2026-04 (arch, helmx, reading; NO guide!)
+      const tagTrigger = stageHost.querySelector('.notes-tag-popover-trigger') as HTMLButtonElement | null
+      assert.ok(tagTrigger !== null, 'single-row stream header must render Tags filter trigger')
+      await act(async () => {
+        tagTrigger.click()
+      })
+      await act(async () => {})
+      const tagPopover = stageHost.querySelector('.notes-tag-popover')
+      assert.ok(tagPopover !== null, 'clicking Tags opens .notes-tag-popover')
+      const tagPopoverLabels = [...tagPopover.querySelectorAll('.popover-item')].map((el) => el.textContent ?? '')
+      assert.ok(tagPopoverLabels.some((label) => label.includes('#arch')))
+      assert.ok(tagPopoverLabels.some((label) => label.includes('#reading')))
       assert.equal(
-        tagTabLabels.some((label) => label.includes('guide')),
+        tagPopoverLabels.some((label) => label.includes('#guide')),
         false,
-        'tag pills must be scoped to active folder only',
+        'tag popover items must be scoped to active folder only',
       )
 
-      // Clicking a tag pill updates URL `tag` via replace and filters cards
-      const readingTab = [...tagBar.querySelectorAll('[role="tab"]')].find((el) =>
-        (el.textContent ?? '').includes('reading'),
-      ) as HTMLElement | undefined
-      assert.ok(readingTab !== undefined)
+      // Selecting #reading from Popover updates URL `tag` via replace, shows active tag chip, and filters cards
+      const readingItem = [...tagPopover.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('#reading'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(readingItem !== undefined)
       await act(async () => {
-        readingTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-        readingTab.click()
+        readingItem.click()
       })
       await act(async () => {})
       assert.equal(mounted.getParams()['tag'], 'reading')
       assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'tag update must use replace')
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
+      assert.ok((stageHost.querySelector('.notes-active-tag-chip')?.textContent ?? '').includes('#reading'))
+
+      // Clearing tag chip resets tag filter; clicking card #tag applies tag filter directly
+      const clearChipBtn = stageHost.querySelector('button[aria-label="Clear tag filter"]') as HTMLButtonElement | null
+      assert.ok(clearChipBtn !== null)
+      await act(async () => {
+        clearChipBtn.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['tag'], undefined)
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 2)
+
+      const archCardTag = [...stageHost.querySelectorAll('.notes-card-tag')].find((el) =>
+        (el.textContent ?? '').includes('#arch'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(archCardTag !== undefined)
+      await act(async () => {
+        archCardTag.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['tag'], 'arch')
       assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
 
       // Clicking All Notes in stream subfolder breadcrumb resets folder
@@ -988,7 +1056,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Screen sidebar Portal takeover: data-sidebar-nav-close mobile gating, 10px/level indent, chevron never closes mobile drawer, roving arrow nav, and split-pane Folders Popover fallback', TIMEOUT, async () => {
+  test('Screen sidebar Portal takeover: collapsed-by-default tree, iconless file rows, data-sidebar-nav-close mobile gating, roving arrow nav, and split-pane Folders Popover fallback', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const primaryHarness = createHarness({
       locale: 'zh-CN',
@@ -1027,14 +1095,25 @@ describe('notes-client-interactions', () => {
       assert.equal(topicsChevron.getAttribute('data-sidebar-nav-close'), null, 'folder chevron MUST NEVER carry data-sidebar-nav-close')
       assert.equal(topicsLabelBtn.getAttribute('data-sidebar-nav-close'), 'true')
 
-      // Clicking chevron collapses topics WITHOUT triggering mobile close or changing folder
+      // Folders start collapsed by default!
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'false', 'folders must start collapsed by default')
+      assert.equal(sidebarSlot.querySelectorAll('.notes-tree-file').length, 0, 'collapsed tree hides file leaves initially')
+
+      // Clicking chevron expands topics WITHOUT triggering mobile close or changing folder
       const closesBeforeChevron = primaryHarness.logs.mobileCloses
       await act(async () => {
         topicsChevron.click()
       })
-      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'false')
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'true')
       assert.equal(primaryHarness.logs.mobileCloses, closesBeforeChevron, 'chevron toggle must NOT close mobile drawer')
       assert.equal(mountedPrimary.getParams()['folder'], undefined)
+
+      // Clicking chevron again collapses topics WITHOUT triggering mobile close
+      await act(async () => {
+        topicsChevron.click()
+      })
+      assert.equal(topicsChevron.getAttribute('aria-expanded'), 'false')
+      assert.equal(primaryHarness.logs.mobileCloses, closesBeforeChevron)
 
       // Clicking collapsed folder label selects + auto-expands AND fires mobile close
       await act(async () => {
@@ -1045,10 +1124,11 @@ describe('notes-client-interactions', () => {
       assert.equal(topicsChevron.getAttribute('aria-expanded'), 'true')
       assert.equal(primaryHarness.logs.mobileCloses, closesBeforeChevron + 1, 'folder selection closes mobile drawer')
 
-      // File rows also carry data-sidebar-nav-close="true" and compact 10px/level indentation
+      // File rows carry data-sidebar-nav-close="true" and omit file icons for clean titles
       const fileBtn = sidebarSlot.querySelector('.notes-tree-file') as HTMLButtonElement | null
       assert.ok(fileBtn !== null)
       assert.equal(fileBtn.getAttribute('data-sidebar-nav-close'), 'true')
+      assert.ok(fileBtn.querySelector('svg') === null, 'sidebar file row must omit icon to preserve title width')
 
       // Keyboard ArrowDown / ArrowUp roves focus across visible nav items
       const navItems = [...sidebarSlot.querySelectorAll('.notes-nav-item')] as HTMLElement[]
@@ -1067,7 +1147,7 @@ describe('notes-client-interactions', () => {
     }
     assert.equal(primaryHarness.logs.sidebarClaims.at(-1)?.claimed, false, 'unmount releases host sidebar claim')
 
-    // Split-pane fallback (`isSplit: true`, `hostedSidebar: false`): Folders Popover button in top strip!
+    // Split-pane fallback (`isSplit: true`, `hostedSidebar: false`): Folders Popover inside stream header when TabStrip is hidden!
     const splitHarness = createHarness({
       locale: 'zh-CN',
       isSplit: true,
@@ -1081,8 +1161,9 @@ describe('notes-client-interactions', () => {
     const mountedSplit = await splitHarness.mount({})
     try {
       const { stageHost } = mountedSplit
-      const foldersBtn = stageHost.querySelector('.notes-folders-popover-trigger') as HTMLButtonElement | null
-      assert.ok(foldersBtn !== null, 'split-pane must render compact Folders Popover trigger')
+      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'split list mode without open note tabs hides TabStrip')
+      const foldersBtn = stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') as HTMLButtonElement | null
+      assert.ok(foldersBtn !== null, 'split-pane list mode must render Folders Popover trigger inside stream header')
       assert.ok(stageHost.querySelector('.notes-sidebar-inner') === null, 'popover starts closed')
 
       await act(async () => {
@@ -1116,7 +1197,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Multi-Note TabStrip + Activity keep-alive: preview vs pinned, switching preserves dirty draft & Milkdown Undo/Redo without dialog, dirty close prompts ConfirmDialog, localStorage primary-only & pruning', TIMEOUT, async () => {
+  test('Multi-Note TabStrip + Activity keep-alive: on-demand TabStrip, preview vs pinned, switching preserves dirty draft & Undo/Redo, dirty close ConfirmDialog, localStorage primary-only & pruning', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const editorCounters = { mounts: 0, destroys: 0 }
     let indexData = structuredClone(SAMPLE_INDEX)
@@ -1135,8 +1216,9 @@ describe('notes-client-interactions', () => {
     try {
       const { stageHost, sidebarSlot } = mounted
       assert.ok(sidebarSlot !== null)
+      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'TabStrip is hidden before any note opens')
 
-      // 1. Single-click note A opens italic preview tab; single-click note B replaces preview tab in-place
+      // 1. Single-click note A opens italic preview tab AND auto-expands its ancestor folder in sidebar
       const overviewCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Vault Overview'),
       ) as HTMLButtonElement
@@ -1151,7 +1233,7 @@ describe('notes-client-interactions', () => {
       assert.ok(tabItems[1]!.classList.contains('is-preview'), 'single-click opens preview tab')
       assert.equal(mounted.getParams()['path'], 'topics/overview.md')
 
-      // Single-click Linked Guide from sidebar replaces clean preview tab in-place
+      // Single-click Linked Guide from auto-expanded sidebar replaces clean preview tab in-place
       const linkedSidebarBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
         (el.textContent ?? '').includes('Linked Guide'),
       ) as HTMLButtonElement
@@ -1281,7 +1363,7 @@ describe('notes-client-interactions', () => {
         buttonByText(stageHost, 'Discard changes').click()
       })
       await act(async () => {})
-      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 1, 'confirmed close returns to fixed list tab')
+      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'closing last note tab hides TabStrip and returns to list view')
       assert.equal(mounted.getParams()['path'], undefined)
       assert.equal(editorCounters.destroys, 1, 'closing dirty tab destroys its Milkdown instance cleanly')
     } finally {
@@ -1303,9 +1385,8 @@ describe('notes-client-interactions', () => {
     })
     const mountedSplit = await splitHarness.mount({})
     try {
-      assert.equal(
-        mountedSplit.stageHost.querySelectorAll('.helmx-tab-strip-item').length,
-        1,
+      assert.ok(
+        mountedSplit.stageHost.querySelector('.notes-tabstrip-row') === null,
         'split pane must NOT restore primary localStorage tabs',
       )
       assert.deepEqual(
@@ -1441,7 +1522,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Reader & Editor: TabStrip trailing actions, scrolling paper header, relative .md push nav, collapsible raw record, CAS save, 409 conflict & delete', TIMEOUT, async () => {
+  test('Reader & Editor: minimal paper header, duplicate H1 dedup, clickable reader tags, ... note menu (copy path/reload/delete), collapsible raw record, CAS save & 409 conflict', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let failConflictOnce = true
     const noteStore = structuredClone(SAMPLE_NOTES)
@@ -1502,16 +1583,62 @@ describe('notes-client-interactions', () => {
       assert.equal(mounted.getParams()['path'], 'topics/overview.md')
       assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'opening note from stream must push history')
 
-      // Separate sticky .notes-reader-head is removed; Edit/Delete live inside TabStrip trailing
+      // TabStrip trailing renders ONLY Edit in reading mode (Delete lives in document header `...` menu); no <MonoId>
       assert.ok(stageHost.querySelector('.notes-reader-head') === null, 'sticky .notes-reader-head must be removed')
+      assert.ok(stageHost.querySelector('.helmx-mono-id') === null, 'document header must omit <MonoId>')
       const tabStripTrailing = stageHost.querySelector('.helmx-tab-strip-trailing')
       assert.ok(tabStripTrailing !== null)
       assert.ok((tabStripTrailing.textContent ?? '').includes('Edit'))
-      assert.ok((tabStripTrailing.textContent ?? '').includes('Delete'))
+      assert.equal((tabStripTrailing.textContent ?? '').includes('Delete'), false, 'Delete must not appear permanently in TabStrip trailing')
       assert.ok(stageHost.querySelector('h1.notes-doc-title')?.textContent?.includes('Vault Overview'))
 
-      // Double-clicking on reading body must NOT enter edit mode
+      // Leading H1 matching note title is stripped in reading body, while preserved in Source mode!
       const mdBody = stageHost.querySelector('.notes-markdown-body') as HTMLElement
+      assert.equal(
+        (mdBody.textContent ?? '').includes('# Vault Overview'),
+        false,
+        'leading duplicate # H1 must be hidden in reading view',
+      )
+      assert.ok((mdBody.textContent ?? '').includes('See Linked Guide'))
+
+      // Document header `...` menu exposes Copy path, Reload from disk, and Delete
+      const copiedValues: string[] = []
+      const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copiedValues.push(text)
+          },
+        },
+      })
+      try {
+        const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
+        assert.ok(docMenuTrigger !== null)
+        await openDropdownMenu(docMenuTrigger)
+        const menuText = [...stageHost.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '').join(' | ')
+        assert.ok(menuText.includes('Copy path'))
+        assert.ok(menuText.includes('Reload from disk'))
+        assert.ok(menuText.includes('Delete'))
+        await clickMenuItemByText(stageHost, 'Copy path')
+        await flushMacrotask()
+        await act(async () => {})
+        assert.deepEqual(copiedValues, ['topics/overview.md'])
+        assert.ok(harness.logs.notices.some((n) => n.tone === 'info' && n.message.includes('Copied path')))
+
+        await openDropdownMenu(docMenuTrigger)
+        await clickMenuItemByText(stageHost, 'Reload from disk')
+        await flushMacrotask()
+        await act(async () => {})
+      } finally {
+        if (origClipboardDesc !== undefined) {
+          Object.defineProperty(navigator, 'clipboard', origClipboardDesc)
+        } else {
+          delete (navigator as unknown as { clipboard?: unknown }).clipboard
+        }
+      }
+
+      // Double-clicking on reading body must NOT enter edit mode
       await act(async () => {
         mdBody.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       })
@@ -1536,7 +1663,7 @@ describe('notes-client-interactions', () => {
       await act(async () => {})
       assert.equal(mounted.getParams()['path'], undefined)
 
-      // Open inbox idea note to check separate modifiedAt + capturedAt + collapsible raw record + CAS save + delete
+      // Open inbox idea note to check compact modifiedAt + cross-day capturedAt + clickable tag + collapsible raw record
       const ideaCardMain = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Quick Architecture Idea'),
       ) as HTMLButtonElement
@@ -1547,9 +1674,35 @@ describe('notes-client-interactions', () => {
       await act(async () => {})
 
       const readerMetaText = stageHost.querySelector('.notes-reader-meta')?.textContent ?? ''
-      assert.ok(readerMetaText.includes(formatExpectedLocalMinute(MODIFIED_IDEA_MS)), 'reader shows modifiedAt')
-      assert.ok(readerMetaText.includes(formatExpectedLocalMinute(Date.parse(CAPTURED_IDEA_ISO))), 'reader shows capturedAt separately')
+      assert.ok(readerMetaText.includes(formatExpectedShortDate(MODIFIED_IDEA_MS)), 'reader shows compact modifiedAt')
+      assert.ok(
+        readerMetaText.includes(formatExpectedShortDate(Date.parse(CAPTURED_IDEA_ISO))),
+        'reader shows cross-day capturedAt separately',
+      )
+      const readerTimeEl = stageHost.querySelector('.notes-reader-time') as HTMLElement | null
+      assert.ok((readerTimeEl?.getAttribute('title') ?? '').includes(formatExpectedLocalMinute(MODIFIED_IDEA_MS)))
       assert.equal((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'), false, 'raw record starts collapsed')
+
+      // Clicking `#arch` tag inside reader jumps back to stream filtered by `arch`
+      const readerArchTag = [...stageHost.querySelectorAll('.notes-reader-tag')].find((el) =>
+        (el.textContent ?? '').includes('#arch'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(readerArchTag !== undefined)
+      await act(async () => {
+        readerArchTag.click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], undefined)
+      assert.equal(mounted.getParams()['tag'], 'arch')
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
+
+      // Re-open Quick Architecture Idea to test raw record + CAS save + 409 conflict + Delete via `...` menu
+      const filteredIdeaCard = stageHost.querySelector('.notes-card-main') as HTMLButtonElement
+      await act(async () => {
+        filteredIdeaCard.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
 
       await act(async () => {
         buttonByText(stageHost, 'Original record').click()
@@ -1585,14 +1738,14 @@ describe('notes-client-interactions', () => {
       assert.equal(saveCalls.length, 2)
       assert.equal(saveCalls[1]!.input['expectedSha256'], 'sha-idea-1')
 
-      // Delete triggers ConfirmDialog danger -> confirming deletes note, closes tab, returns to list
-      await act(async () => {
-        buttonByText(stageHost, 'Delete').click()
-      })
-      await act(async () => {})
+      // After Save returns to reading mode, Delete inside `...` menu triggers ConfirmDialog danger
+      const ideaDocMenu = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
+      assert.ok(ideaDocMenu !== null)
+      await openDropdownMenu(ideaDocMenu)
+      await clickMenuItemByText(stageHost, 'Delete')
       assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
       const confirmButtons = [...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete')
-      assert.ok(confirmButtons.length >= 2)
+      assert.ok(confirmButtons.length >= 1)
       await act(async () => {
         confirmButtons[confirmButtons.length - 1]!.click()
       })
@@ -1986,7 +2139,7 @@ describe('notes-client-interactions', () => {
 
       // Split CTA routes to existing top-level human notes conversation via openScreen
       await act(async () => {
-        buttonByText(stageHost, 'Open Notes Assistant').click()
+        buttonByText(stageHost, 'Assistant').click()
       })
       assert.deepEqual(harness.logs.screens, ['conversation:profile:notes'])
       assert.equal(harness.logs.splitScreens.length, 0)
@@ -2012,8 +2165,10 @@ describe('notes-client-interactions', () => {
       await mounted.rerender()
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read').length, readCountBeforeCleanEditRev)
 
+      const refreshBtn = stageHost.querySelector('button[aria-label="Refresh"]') as HTMLButtonElement | null
+      assert.ok(refreshBtn !== null)
       await act(async () => {
-        buttonByText(stageHost, 'Refresh').click()
+        refreshBtn.click()
       })
       await flushMacrotask()
       await act(async () => {})
@@ -2065,7 +2220,7 @@ describe('notes-client-interactions', () => {
     const mounted = await harness.mount({})
     try {
       await act(async () => {
-        buttonByText(mounted.stageHost, 'Open Notes Assistant').click()
+        buttonByText(mounted.stageHost, 'Assistant').click()
       })
       assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
     } finally {
@@ -2073,7 +2228,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('NoteBodySurface renders custom extraFields inside KvGrid card with Badge pills', TIMEOUT, async () => {
+  test('NoteBodySurface collapses custom extraFields behind Properties toggle and expands KvGrid on click', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
     const extraNote = {
       path: 'topics/clipping.md',
@@ -2117,12 +2272,23 @@ describe('notes-client-interactions', () => {
 
     const mounted = await harness.mount({ path: 'topics/clipping.md' })
     try {
-      const card = mounted.stageHost.querySelector('.notes-extra-meta-card')
-      assert.ok(card !== null, 'extraFields must render notes-extra-meta-card')
-      assert.ok(card.querySelector('.kv-grid') !== null)
-      assert.ok(card.textContent?.includes('source'))
-      assert.ok(card.textContent?.includes('https://example.com'))
-      const badges = Array.from(card.querySelectorAll('.badge')).map((el) => el.textContent)
+      assert.ok(mounted.stageHost.querySelector('.notes-extra-meta-card') === null)
+      const toggle = mounted.stageHost.querySelector('.notes-extra-meta-toggle') as HTMLButtonElement | null
+      assert.ok(toggle !== null, 'extraFields must render collapsible Properties toggle')
+      assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+      assert.ok((toggle.textContent ?? '').includes('Properties (2)'))
+      assert.ok(mounted.stageHost.querySelector('.notes-extra-meta-panel') === null, 'Properties panel starts collapsed')
+
+      await act(async () => {
+        toggle.click()
+      })
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+      const panel = mounted.stageHost.querySelector('.notes-extra-meta-panel')
+      assert.ok(panel !== null, 'clicking Properties expands .notes-extra-meta-panel')
+      assert.ok(panel.querySelector('.kv-grid') !== null)
+      assert.ok(panel.textContent?.includes('source'))
+      assert.ok(panel.textContent?.includes('https://example.com'))
+      const badges = Array.from(panel.querySelectorAll('.badge')).map((el) => el.textContent)
       assert.deepEqual(badges, ['alice', 'bob'])
     } finally {
       mounted.unmount()
@@ -2154,7 +2320,8 @@ describe('notes-client-interactions', () => {
       ),
     )
     assert.ok(html.includes('笔记库'))
-    assert.ok(html.includes('全部笔记'))
+    assert.ok(html.includes('笔记助手'))
+    assert.ok(html.includes('正在加载笔记库...'))
     assert.equal(EMOJI_RE.test(html), false)
   })
 
@@ -2217,6 +2384,13 @@ describe('notes-client-interactions', () => {
       const pm = await waitForProseMirror(stageHost)
       assert.equal(EMOJI_RE.test(stageHost.textContent ?? ''), false, 'WYSIWYG editor must render zero Emoji')
       assert.equal(buttonByText(stageHost, 'Save').disabled, true, 'initial WYSIWYG mount must not be dirty')
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'editing mode must hide read-only doc header to avoid double titles')
+      assert.ok(stageHost.querySelector('.notes-wysiwyg-footer') === null, 'permanent shortcut footer must be removed')
+
+      // Heading dropdown and `+` Insert dropdown work seamlessly in WYSIWYG toolbar
+      const headingTrigger = stageHost.querySelector('button[aria-label="Heading"]') as HTMLButtonElement | null
+      const insertTrigger = stageHost.querySelector('button[aria-label="Insert"]') as HTMLButtonElement | null
+      assert.ok(headingTrigger !== null && insertTrigger !== null, 'toolbar must render Heading and + Insert dropdowns')
 
       // `### 原始记录` rendered ONCE inside NoteWysiwygEditor
       assert.equal(stageHost.querySelectorAll('.notes-raw-record-toggle').length, 0)
@@ -2226,8 +2400,9 @@ describe('notes-client-interactions', () => {
       })
       assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      // Switching WYSIWYG -> Source -> WYSIWYG before edits keeps isDirty false
+      // Switching WYSIWYG -> Source -> WYSIWYG before edits keeps isDirty false & hides inline title input in Source mode
       await switchEditorMode(stageHost, 'Source')
+      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null, 'Source mode must hide WYSIWYG title input')
       const sourceTextarea = stageHost.querySelector('textarea.notes-wysiwyg-source-textarea') as HTMLTextAreaElement
       assert.equal(sourceTextarea.value, richContent)
       assert.equal(buttonByText(stageHost, 'Save').disabled, true)
@@ -2248,11 +2423,32 @@ describe('notes-client-interactions', () => {
       await switchEditorMode(stageHost, 'WYSIWYG')
       const pmRestored = await waitForProseMirror(stageHost)
 
-      // Bold toolbar button + inline title Input + Mod+S single-fire save
+      // Bold toolbar button + Heading dropdown + frameless title Input + Mod+S single-fire save
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
       await act(async () => {
         boldBtn.click()
       })
+      const activeHeadingTrigger = stageHost.querySelector('button[aria-label="Heading"]') as HTMLButtonElement
+      await openDropdownMenu(activeHeadingTrigger)
+      await clickMenuItemByText(stageHost, 'Heading 2')
+      assert.ok(
+        (stageHost.querySelector('button[aria-label="Heading"]')?.textContent ?? '').includes('H2'),
+        'selecting Heading 2 from Heading dropdown updates active heading state',
+      )
+      await openDropdownMenu(activeHeadingTrigger)
+      await clickMenuItemByText(stageHost, 'Paragraph')
+
+      const activeInsertTrigger = stageHost.querySelector('button[aria-label="Insert"]') as HTMLButtonElement
+      await openDropdownMenu(activeInsertTrigger)
+      const insertMenuText = [...stageHost.querySelectorAll('[role="menuitem"]')]
+        .map((el) => el.textContent ?? '')
+        .join(' | ')
+      assert.ok(insertMenuText.includes('Blockquote'))
+      assert.ok(insertMenuText.includes('Code block'))
+      assert.ok(insertMenuText.includes('Insert table'))
+      assert.ok(insertMenuText.includes('Horizontal rule'))
+      await clickMenuItemByText(stageHost, 'Blockquote')
+
       const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
       await act(async () => {
         setInputValue(titleInput, 'Refined Architecture Idea')
@@ -2274,6 +2470,109 @@ describe('notes-client-interactions', () => {
       assert.ok(pm !== null)
     } finally {
       mounted.unmount()
+    }
+  })
+
+  test('Lossless edit boundary for notes without frontmatter title', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const plainContent = 'Just a raw plain note without frontmatter or H1.'
+    const customNotes: Record<string, typeof SAMPLE_NOTES[string]> = {
+      ...structuredClone(SAMPLE_NOTES),
+      'topics/plain.md': {
+        path: 'topics/plain.md',
+        title: 'plain',
+        content: plainContent,
+        body: plainContent,
+        tags: [],
+        modifiedAt: MODIFIED_OVERVIEW_MS,
+        size: plainContent.length,
+        sha256: 'sha-plain-1',
+      },
+    }
+    const customIndex = {
+      ...structuredClone(SAMPLE_INDEX),
+      notes: [
+        ...structuredClone(SAMPLE_INDEX.notes),
+        {
+          path: 'topics/plain.md',
+          title: 'plain',
+          excerpt: plainContent,
+          tags: [],
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+          size: plainContent.length,
+          folder: 'topics',
+        },
+      ],
+    }
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(customIndex)
+        if (actionId === 'read') return structuredClone(customNotes[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          customNotes[p] = { ...customNotes[p]!, content, body: content, sha256: 'sha-saved-no-fm' }
+          return { path: p, sha256: 'sha-saved-no-fm', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    // 1. Note starting with `# Linked Guide` (no frontmatter): omits both title input & fallback title; saves without injecting YAML!
+    const mountedH1 = await harness.mount({ path: 'topics/linked.md' })
+    try {
+      const { stageHost } = mountedH1
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null)
+      assert.ok(stageHost.querySelector('.notes-wysiwyg-fallback-title') === null)
+
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const savedH1 = String(harness.logs.actions.find((a) => a.actionId === 'save')!.input['content'] ?? '')
+      assert.equal(savedH1.startsWith('---'), false, 'must NOT inject YAML frontmatter when editing non-frontmatter note')
+    } finally {
+      mountedH1.unmount()
+    }
+
+    // 2. Plain note without frontmatter and without `# H1`: renders quiet read-only fallback title without injecting YAML!
+    const mountedPlain = await harness.mount({ path: 'topics/plain.md' })
+    try {
+      const { stageHost } = mountedPlain
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null)
+      const fallbackTitle = stageHost.querySelector('.notes-wysiwyg-fallback-title')
+      assert.ok(fallbackTitle !== null && (fallbackTitle.textContent ?? '').includes('plain'))
+
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      const savedPlain = String(saveCalls[1]!.input['content'] ?? '')
+      assert.equal(savedPlain.startsWith('---'), false, 'must NOT inject YAML frontmatter into plain note')
+    } finally {
+      mountedPlain.unmount()
     }
   })
 

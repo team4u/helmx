@@ -28,10 +28,14 @@ import {
 import {
   Button,
   Callout,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
   Input,
-  Kbd,
   LoadingState,
   Popover,
   PopoverContent,
@@ -51,6 +55,7 @@ import {
   type WysiwygResolvedImage,
 } from './editor-loader.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
+import { startsWithMarkdownH1 } from './models.ts'
 import {
   joinNoteSegments,
   splitNoteSegments,
@@ -60,10 +65,13 @@ import {
 export type NoteEditorMode = 'wysiwyg' | 'source'
 
 export interface NoteWysiwygEditorProps {
+  notePath?: string
+  noteTitle?: string
   originalContent: string
   draftContent: string
   saving: boolean
   isDirty: boolean
+  portalContainer?: HTMLElement | null
   onDraftChange: (nextFullContent: string) => void
   onSave: () => void
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
@@ -149,10 +157,13 @@ function TableGlyph(): ReactNode {
 }
 
 export function NoteWysiwygEditor({
+  notePath,
+  noteTitle,
   originalContent,
   draftContent,
   saving,
   isDirty,
+  portalContainer: portalContainerProp,
   onDraftChange,
   onSave,
   onLinkClick,
@@ -166,7 +177,6 @@ export function NoteWysiwygEditor({
     (entry: (typeof NOTES_EDITOR_COPY)[keyof typeof NOTES_EDITOR_COPY]) => resolveLocalizedText(entry, locale),
     [locale],
   )
-  const titleInputId = useId()
   const linkInputId = useId()
 
   const segments = useMemo(() => splitNoteSegments(draftContent), [draftContent])
@@ -184,7 +194,8 @@ export function NoteWysiwygEditor({
   const [linkOpen, setLinkOpen] = useState<boolean>(false)
   const [linkDraft, setLinkDraft] = useState<string>('')
   const [mountKey, setMountKey] = useState<number>(0)
-  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
+  const [localPortalContainer, setLocalPortalContainer] = useState<HTMLDivElement | null>(null)
+  const effectivePortalContainer = portalContainerProp ?? localPortalContainer
   const [uploadingCount, setUploadingCount] = useState<number>(0)
   const [isDragOver, setIsDragOver] = useState<boolean>(false)
 
@@ -676,6 +687,12 @@ export function NoteWysiwygEditor({
 
   const toolbarDisabled = saving || editorLoading
   const uploading = uploadingCount > 0
+  const fallbackReadOnlyTitle = noteTitle ?? notePath ?? ''
+  const showFallbackReadOnlyTitle =
+    mode === 'wysiwyg' &&
+    !segments.hasFrontmatterTitle &&
+    !startsWithMarkdownH1(segments.body) &&
+    fallbackReadOnlyTitle !== ''
 
   const modeItems = useMemo(
     () => [
@@ -687,7 +704,7 @@ export function NoteWysiwygEditor({
 
   return (
     <div
-      ref={setPortalContainer}
+      ref={setLocalPortalContainer}
       className={`notes-wysiwyg-root${isDragOver ? ' is-drag-over' : ''}`}
       onKeyDown={handleRootKeyDown}
       onPaste={handlePaste}
@@ -712,36 +729,63 @@ export function NoteWysiwygEditor({
           {mode === 'wysiwyg' ? (
             <>
               <div className="notes-wysiwyg-toolbar-group">
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  label={t(NOTES_EDITOR_COPY.heading1)}
-                  active={activeState.headingLevel === 1}
-                  disabled={toolbarDisabled}
-                  icon={<span className="notes-wysiwyg-glyph">H1</span>}
-                  onMouseDown={preventFocusLoss}
-                  onClick={() => editorRef.current?.toggleHeading(1)}
-                />
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  label={t(NOTES_EDITOR_COPY.heading2)}
-                  active={activeState.headingLevel === 2}
-                  disabled={toolbarDisabled}
-                  icon={<span className="notes-wysiwyg-glyph">H2</span>}
-                  onMouseDown={preventFocusLoss}
-                  onClick={() => editorRef.current?.toggleHeading(2)}
-                />
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  label={t(NOTES_EDITOR_COPY.heading3)}
-                  active={activeState.headingLevel === 3}
-                  disabled={toolbarDisabled}
-                  icon={<span className="notes-wysiwyg-glyph">H3</span>}
-                  onMouseDown={preventFocusLoss}
-                  onClick={() => editorRef.current?.toggleHeading(3)}
-                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={toolbarDisabled}
+                      aria-label={t(NOTES_EDITOR_COPY.headingMenu)}
+                      className={`notes-wysiwyg-heading-trigger${activeState.headingLevel > 0 ? ' is-active' : ''}`}
+                      onMouseDown={preventFocusLoss}
+                    >
+                      <span className="notes-wysiwyg-glyph">
+                        {activeState.headingLevel > 0 ? `H${activeState.headingLevel}` : 'H'}
+                      </span>
+                      <HelmxIcon name="chevron-down" size={11} />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuPortal container={effectivePortalContainer ?? undefined}>
+                    <DropdownMenuContent
+                      portalled={false}
+                      align="start"
+                      sideOffset={4}
+                      onCloseAutoFocus={(ev) => {
+                        ev.preventDefault()
+                        editorRef.current?.focus()
+                      }}
+                    >
+                      <DropdownMenuItem
+                        checked={activeState.headingLevel === 0}
+                        onSelect={() => {
+                          if (activeState.headingLevel > 0) {
+                            editorRef.current?.toggleHeading(activeState.headingLevel as 1 | 2 | 3)
+                          }
+                        }}
+                      >
+                        {t(NOTES_EDITOR_COPY.paragraph)}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        checked={activeState.headingLevel === 1}
+                        onSelect={() => editorRef.current?.toggleHeading(1)}
+                      >
+                        {t(NOTES_EDITOR_COPY.heading1)}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        checked={activeState.headingLevel === 2}
+                        onSelect={() => editorRef.current?.toggleHeading(2)}
+                      >
+                        {t(NOTES_EDITOR_COPY.heading2)}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        checked={activeState.headingLevel === 3}
+                        onSelect={() => editorRef.current?.toggleHeading(3)}
+                      >
+                        {t(NOTES_EDITOR_COPY.heading3)}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenuPortal>
+                </DropdownMenu>
               </div>
 
               <span className="notes-wysiwyg-toolbar-sep" aria-hidden="true" />
@@ -787,16 +831,49 @@ export function NoteWysiwygEditor({
                   onMouseDown={preventFocusLoss}
                   onClick={() => editorRef.current?.toggleInlineCode()}
                 />
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  label={t(NOTES_EDITOR_COPY.codeBlock)}
-                  active={activeState.codeBlock}
-                  disabled={toolbarDisabled}
-                  icon="file-code"
-                  onMouseDown={preventFocusLoss}
-                  onClick={() => editorRef.current?.insertCodeBlock()}
-                />
+                <Popover open={linkOpen} onOpenChange={handleLinkOpenChange}>
+                  <PopoverTrigger asChild>
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={t(NOTES_EDITOR_COPY.link)}
+                      active={activeState.linkHref !== null}
+                      disabled={toolbarDisabled}
+                      icon={<LinkGlyph />}
+                    />
+                  </PopoverTrigger>
+                  <PopoverPortal container={effectivePortalContainer ?? undefined}>
+                    <PopoverContent
+                      portalled={false}
+                      align="start"
+                      sideOffset={6}
+                      className="notes-wysiwyg-link-popover"
+                    >
+                      <label className="notes-wysiwyg-link-popover-label" htmlFor={linkInputId}>
+                        {t(NOTES_EDITOR_COPY.linkUrlLabel)}
+                      </label>
+                      <Input
+                        id={linkInputId}
+                        size="sm"
+                        mono
+                        value={linkDraft}
+                        placeholder={t(NOTES_EDITOR_COPY.linkUrlPlaceholder)}
+                        onChange={(e) => setLinkDraft(e.target.value)}
+                        onKeyDown={handleLinkKeyDown}
+                      />
+                      <div className="notes-wysiwyg-link-popover-actions">
+                        {activeState.linkHref !== null ? (
+                          <Button variant="ghost" size="xs" onClick={removeLink}>
+                            {t(NOTES_EDITOR_COPY.linkRemove)}
+                          </Button>
+                        ) : null}
+                        <Button variant="primary" size="xs" onClick={applyLink}>
+                          {t(NOTES_EDITOR_COPY.linkApply)}
+                        </Button>
+                      </div>
+                    </PopoverContent>
+                  </PopoverPortal>
+                </Popover>
               </div>
 
               <span className="notes-wysiwyg-toolbar-sep" aria-hidden="true" />
@@ -832,77 +909,62 @@ export function NoteWysiwygEditor({
                   onMouseDown={preventFocusLoss}
                   onClick={() => editorRef.current?.toggleTaskList()}
                 />
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  label={t(NOTES_EDITOR_COPY.blockquote)}
-                  active={activeState.blockquote}
-                  disabled={toolbarDisabled}
-                  icon={<BlockquoteGlyph />}
-                  onMouseDown={preventFocusLoss}
-                  onClick={() => editorRef.current?.toggleBlockquote()}
-                />
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  label={t(NOTES_EDITOR_COPY.horizontalRule)}
-                  disabled={toolbarDisabled}
-                  icon="minus"
-                  onMouseDown={preventFocusLoss}
-                  onClick={() => editorRef.current?.insertHr()}
-                />
-                <Popover open={linkOpen} onOpenChange={handleLinkOpenChange}>
-                  <PopoverTrigger asChild>
+              </div>
+
+              <span className="notes-wysiwyg-toolbar-sep" aria-hidden="true" />
+
+              <div className="notes-wysiwyg-toolbar-group">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
                     <IconButton
                       variant="ghost"
                       size="xs"
-                      label={t(NOTES_EDITOR_COPY.link)}
-                      active={activeState.linkHref !== null}
+                      icon="plus"
+                      label={t(NOTES_EDITOR_COPY.insertMenu)}
                       disabled={toolbarDisabled}
-                      icon={<LinkGlyph />}
+                      onMouseDown={preventFocusLoss}
                     />
-                  </PopoverTrigger>
-                  <PopoverPortal container={portalContainer}>
-                    <PopoverContent
+                  </DropdownMenuTrigger>
+                  <DropdownMenuPortal container={effectivePortalContainer ?? undefined}>
+                    <DropdownMenuContent
                       portalled={false}
                       align="start"
-                      sideOffset={6}
-                      className="notes-wysiwyg-link-popover"
+                      sideOffset={4}
+                      onCloseAutoFocus={(ev) => {
+                        ev.preventDefault()
+                        editorRef.current?.focus()
+                      }}
                     >
-                      <label className="notes-wysiwyg-link-popover-label" htmlFor={linkInputId}>
-                        {t(NOTES_EDITOR_COPY.linkUrlLabel)}
-                      </label>
-                      <Input
-                        id={linkInputId}
-                        size="sm"
-                        mono
-                        value={linkDraft}
-                        placeholder={t(NOTES_EDITOR_COPY.linkUrlPlaceholder)}
-                        onChange={(e) => setLinkDraft(e.target.value)}
-                        onKeyDown={handleLinkKeyDown}
-                      />
-                      <div className="notes-wysiwyg-link-popover-actions">
-                        {activeState.linkHref !== null ? (
-                          <Button variant="ghost" size="xs" onClick={removeLink}>
-                            {t(NOTES_EDITOR_COPY.linkRemove)}
-                          </Button>
-                        ) : null}
-                        <Button variant="primary" size="xs" onClick={applyLink}>
-                          {t(NOTES_EDITOR_COPY.linkApply)}
-                        </Button>
-                      </div>
-                    </PopoverContent>
-                  </PopoverPortal>
-                </Popover>
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  label={t(NOTES_EDITOR_COPY.table)}
-                  disabled={toolbarDisabled}
-                  icon={<TableGlyph />}
-                  onMouseDown={preventFocusLoss}
-                  onClick={() => editorRef.current?.insertTable()}
-                />
+                      <DropdownMenuItem
+                        icon={<BlockquoteGlyph />}
+                        checked={activeState.blockquote}
+                        onSelect={() => editorRef.current?.toggleBlockquote()}
+                      >
+                        {t(NOTES_EDITOR_COPY.blockquote)}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        icon="file-code"
+                        checked={activeState.codeBlock}
+                        onSelect={() => editorRef.current?.insertCodeBlock()}
+                      >
+                        {t(NOTES_EDITOR_COPY.codeBlock)}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        icon={<TableGlyph />}
+                        onSelect={() => editorRef.current?.insertTable()}
+                      >
+                        {t(NOTES_EDITOR_COPY.table)}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        icon="minus"
+                        onSelect={() => editorRef.current?.insertHr()}
+                      >
+                        {t(NOTES_EDITOR_COPY.horizontalRule)}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenuPortal>
+                </DropdownMenu>
+
                 {onUploadAsset !== undefined ? (
                   <IconButton
                     variant="ghost"
@@ -987,12 +1049,8 @@ export function NoteWysiwygEditor({
         <>
           {segments.hasFrontmatterTitle ? (
             <div className="notes-wysiwyg-title-row">
-              <label className="notes-wysiwyg-title-label" htmlFor={titleInputId}>
-                {t(NOTES_EDITOR_COPY.titleLabel)}
-              </label>
-              <Input
-                id={titleInputId}
-                size="sm"
+              <input
+                type="text"
                 className="notes-wysiwyg-title-input"
                 value={segments.frontmatterTitle ?? ''}
                 disabled={saving}
@@ -1000,6 +1058,10 @@ export function NoteWysiwygEditor({
                 aria-label={t(NOTES_EDITOR_COPY.titleLabel)}
                 onChange={handleTitleChange}
               />
+            </div>
+          ) : showFallbackReadOnlyTitle ? (
+            <div className="notes-wysiwyg-fallback-title" title={fallbackReadOnlyTitle}>
+              {fallbackReadOnlyTitle}
             </div>
           ) : null}
 
@@ -1054,21 +1116,15 @@ export function NoteWysiwygEditor({
         />
       )}
 
-      <div className="notes-wysiwyg-footer">
-        <Kbd size="sm">Cmd/Ctrl+S</Kbd>
-        <span>{t(NOTES_EDITOR_COPY.shortcutSaveHint)}</span>
-        {mode === 'wysiwyg' ? (
-          <span className="notes-wysiwyg-link-hint">{t(NOTES_EDITOR_COPY.modClickLinkHint)}</span>
-        ) : null}
-        {uploading ? (
-          <span className="notes-wysiwyg-uploading">{t(NOTES_EDITOR_COPY.uploadingAttachment)}</span>
-        ) : isDragOver ? (
-          <span className="notes-wysiwyg-uploading">{t(NOTES_EDITOR_COPY.dropFilesHint)}</span>
-        ) : null}
-        {isDirty ? (
-          <span className="notes-wysiwyg-dirty">{t(NOTES_EDITOR_COPY.unsavedChanges)}</span>
-        ) : null}
-      </div>
+      {uploading || isDragOver ? (
+        <div className="notes-wysiwyg-status">
+          <span className="notes-wysiwyg-uploading">
+            {uploading
+              ? t(NOTES_EDITOR_COPY.uploadingAttachment)
+              : t(NOTES_EDITOR_COPY.dropFilesHint)}
+          </span>
+        </div>
+      ) : null}
     </div>
   )
 }

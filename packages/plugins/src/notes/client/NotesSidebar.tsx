@@ -9,7 +9,9 @@
  *   `data-sidebar-nav-close="true"` so mobile drawers stay open when expanding folders —
  *   plus directory label select+auto-expand button marked `data-sidebar-nav-close="true"`).
  * - File rows support single-click preview (`onSelectNote`) and double-click pin
- *   (`onOpenNotePinned`), marked `data-sidebar-nav-close="true"`;
+ *   (`onOpenNotePinned`), marked `data-sidebar-nav-close="true"`, omitting file icons
+ *   so note titles get full horizontal breathing room;
+ * - Folders start collapsed by default (only active/selected ancestor chains expand);
  * - Roving `ArrowUp`/`ArrowDown`/`Home`/`End` navigation via `@helmx/ui` `useArrowItemNavigation`,
  *   plus `ArrowLeft`/`ArrowRight` collapse/expand on directory rows.
  * Fast Refresh compliant: exports only React components and TS types.
@@ -28,7 +30,7 @@ export interface NotesSidebarProps {
   folder: string
   selectedPath: string
   query: string
-  collapsedDirs: ReadonlySet<string>
+  expandedDirs: ReadonlySet<string>
   onQueryChange: (query: string) => void
   onSelectAllNotes: () => void
   onToggleDir: (dirPath: string) => void
@@ -44,7 +46,7 @@ function renderTreeNodes(
   nodes: readonly NoteTreeNode[],
   depth: number,
   locale: HelmxLocale,
-  collapsedDirs: ReadonlySet<string>,
+  expandedDirs: ReadonlySet<string>,
   activeFolder: string,
   selectedPath: string,
   onToggleDir: (dirPath: string) => void,
@@ -56,7 +58,7 @@ function renderTreeNodes(
   return nodes.map((node) => {
     const indentPx = 2 + depth * 10
     if (node.kind === 'dir') {
-      const expanded = !collapsedDirs.has(node.path)
+      const expanded = expandedDirs.has(node.path)
       const dirSelected = activeFolder === node.path && selectedPath === ''
       const handleDirKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
         if (e.altKey || e.ctrlKey || e.metaKey) return
@@ -102,12 +104,13 @@ function renderTreeNodes(
               ) : null}
             </button>
           </div>
-          {expanded && node.children !== undefined
-            ? renderTreeNodes(
+          {expanded && node.children !== undefined ? (
+            <div className="notes-tree-children">
+              {renderTreeNodes(
                 node.children,
                 depth + 1,
                 locale,
-                collapsedDirs,
+                expandedDirs,
                 activeFolder,
                 selectedPath,
                 onToggleDir,
@@ -115,8 +118,9 @@ function renderTreeNodes(
                 onSelectNote,
                 onOpenNotePinned,
                 onNavigate,
-              )
-            : null}
+              )}
+            </div>
+          ) : null}
         </div>
       )
     }
@@ -140,7 +144,6 @@ function renderTreeNodes(
           onNavigate?.()
         }}
       >
-        <HelmxIcon name="file-text" size={13} />
         <span className="notes-tree-label">{node.title ?? node.name}</span>
       </button>
     )
@@ -154,7 +157,7 @@ export function NotesSidebar({
   folder,
   selectedPath,
   query,
-  collapsedDirs,
+  expandedDirs,
   onQueryChange,
   onSelectAllNotes,
   onToggleDir,
@@ -237,7 +240,7 @@ export function NotesSidebar({
               tree,
               0,
               locale,
-              collapsedDirs,
+              expandedDirs,
               folder,
               selectedPath,
               onToggleDir,
