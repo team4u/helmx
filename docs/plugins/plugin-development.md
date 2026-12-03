@@ -717,7 +717,7 @@ helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
 
 ## 相关文档
 
-- [插件系统设计与契约](overview.md)：17 个内置插件分组总览、`definePlugin(ctx)` 全契约、8 大 `ctx.host` 切片与两段式停用守卫
+- [插件系统设计与契约](overview.md)：18 个内置插件分组总览、`definePlugin(ctx)` 全契约、8 大 `ctx.host` 切片与两段式停用守卫
 - [生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)：4 个后端 Hook 与 10 个前端 extension surface
 - [Web 前端设计系统](../conventions/web-frontend.md)：Quiet Surface 设计体系、视图形态与组件规范
 - [Web 导航与状态管理](../conventions/web-navigation.md)：Hash 路由、待命页与 `DetailDrawer` 导航约定

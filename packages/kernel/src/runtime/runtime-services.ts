@@ -465,6 +465,20 @@ export function assembleRuntimeServices(
         attempt: tracker.generationAttemptOf(conversationId),
       })
     },
+    generationAttemptOf: (id) => tracker.generationAttemptOf(id),
+    onTurnContext: (event) => {
+      try {
+        events.dispatchTransientTurnContext(event)
+      } catch (error) {
+        init.emitDiagnostic({
+          level: 'warn',
+          source: 'hook_bridge.turn_context',
+          message: 'Failed while dispatching transient conversation.turn_context event',
+          error,
+          conversationId: event.conversationId,
+        })
+      }
+    },
     turnContext: turnContextAssembler,
     onHookDiagnostic: ({ source, message, error }) => {
       init.emitDiagnostic({ level: 'warn', source, message, error })

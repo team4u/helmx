@@ -186,6 +186,43 @@ export type ConversationStreamEvent =
       at: number
     }
 
+/** Single system prompt section metadata carried by `conversation.turn_context` (content-free). */
+export interface ConversationTurnContextSection {
+  readonly id: string
+  readonly chars: number
+  readonly sha256: string
+  readonly tone?: 'warn'
+}
+
+/**
+ * Content-free in-process turn context receipt fact emitted to
+ * `ctx.host.onEvent('conversation.turn_context', ...)` after `HookBridge.transformBeforeTurn`
+ * converges the final model request. Never enters durable `HelmxEvent`, `EventHub.publish`,
+ * SQLite, or SSE streams.
+ */
+export interface ConversationTurnContextEvent {
+  readonly type: 'conversation.turn_context'
+  readonly conversationId: number
+  readonly taskId: number
+  readonly attempt: number
+  readonly model: string
+  readonly at: number
+  readonly baseSystemChars: number
+  readonly baseSystemSha256: string
+  readonly sections: ReadonlyArray<ConversationTurnContextSection>
+  readonly sectionsChars: number
+  readonly sectionsSha256: string
+  readonly toolCount: number
+  readonly toolNames: ReadonlyArray<string>
+  readonly toolsChars: number
+  readonly toolsSha256: string
+  readonly prefixSha256: string
+  readonly historyMessageCount: number
+  readonly historyChars: number
+  readonly historyEstimatedTokens: number
+  readonly totalEstimatedTokens: number
+}
+
 export interface AskUpsertEvent {
   type: 'ask.upsert'
   ask: AskSpec
@@ -307,7 +344,7 @@ export type HelmxEvent =
 /**
  * Typed map of built-in host event names to the envelope payloads delivered to
  * `ctx.host.onEvent` listeners (every durable `HelmxEventType` variant plus transient
- * `conversation.live` and in-process `conversation.stream`).
+ * `conversation.live`, in-process `conversation.stream`, and in-process `conversation.turn_context`).
  */
 export interface HostEventMap {
   'conversation.upsert': ConversationUpsertEvent
@@ -315,6 +352,7 @@ export interface HostEventMap {
   'conversation.entry': ConversationEntryEvent
   'conversation.live': ConversationLiveEvent
   'conversation.stream': ConversationStreamEvent
+  'conversation.turn_context': ConversationTurnContextEvent
   'ask.upsert': AskUpsertEvent
   'ask.resolved': AskResolvedEvent
   'plugin.changed': PluginChangedEvent

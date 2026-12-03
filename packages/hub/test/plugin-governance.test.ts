@@ -434,12 +434,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   await rejectsCode(store.set('ext:req', { token: 42 }, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
+test('createHelmx 全部 18 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const initial = kernel.plugins.listManifests()
-    assert.equal(initial.length, 17)
+    assert.equal(initial.length, 18)
     assert.ok(initial.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
 
     const wfManifest = kernel.plugins.getManifest('builtin:workflow')
@@ -537,6 +537,24 @@ test('createHelmx 全部 17 个内置插件的只读契约投影完整暴露 pre
         .filter((u) => u.surface === 'commandPalette')
         .map((u) => u.spec.id),
       ['open-assistant', 'open-library', 'view-captures', 'view-docs'],
+    )
+
+    const receiptManifest = kernel.plugins.getManifest('builtin:context-receipt')
+    assert.equal(receiptManifest.tools.length, 0)
+    assert.equal(receiptManifest.docs.find((d) => d.name === 'receipt')?.durable, false)
+    assert.equal(receiptManifest.docs.find((d) => d.name === 'receipt')?.public, true)
+    assert.deepEqual(
+      receiptManifest.actions.map((a) => a.id).sort(),
+      ['get', 'history'],
+    )
+    assert.ok(
+      receiptManifest.actions.every(
+        (a) => a.visibility === 'public' && a.exposeToPrompt === false && a.idempotent === true,
+      ),
+    )
+    assert.equal(
+      receiptManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target,
+      'builtin:composer/status',
     )
   } finally {
     await app.close()

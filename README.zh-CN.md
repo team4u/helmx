@@ -77,7 +77,7 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 
 ## 交互卡片、全栈微应用、触发器与聊天渠道
 
-- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 17 个模块化内置插件与外部插件包。
+- **对话卡片与全栈微应用**：助手可在回复中输出 ` ```ui ` 安全声明式交互卡片（21 种原语）与 `Mermaid` 图表；结合自包含的 `plugin-dev` 技能，可开发带后端路由、工作台或独立页面的全栈微应用，并在「扩展插件中心」统一管理 18 个模块化内置插件与外部插件包。
 - **定时任务与 Webhook**：支持按 Cron 计划或防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`）在隔离或专属自动化会话中触发执行。
 - **外部聊天渠道（`ctx.humanChannel`）**：可将微信、飞书、Telegram、Discord 等插件接入为「人类交互渠道」，消息以人类身份进入会话并标出来源，直接在聊天软件里使用 `/new`、`/clear`、`/compact`、`/retry`、`/stop`、`/fork` 与问答回复。
 

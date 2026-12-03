@@ -13,6 +13,7 @@ import {
   pruneUndefined,
   validateAndRedactConversationLive,
   validateConversationStreamEvent,
+  validateConversationTurnContextEvent,
 } from '../src/runtime/event-validation.js'
 import { assertHookPayload } from '../src/plugins/hooks.js'
 
@@ -50,6 +51,36 @@ describe('assembleHelmxEvent', { timeout: 60_000 }, () => {
         assembleHelmxEvent(
           'conversation.stream',
           { type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: 1 },
+          identity,
+        ),
+      /transient/,
+    )
+    assert.throws(
+      () =>
+        assembleHelmxEvent(
+          'conversation.turn_context',
+          {
+            type: 'conversation.turn_context',
+            conversationId: 1,
+            taskId: 1,
+            attempt: 1,
+            model: 'faux/faux-1',
+            at: 1,
+            baseSystemChars: 10,
+            baseSystemSha256: 'a'.repeat(64),
+            sections: [],
+            sectionsChars: 0,
+            sectionsSha256: 'b'.repeat(64),
+            toolCount: 0,
+            toolNames: [],
+            toolsChars: 0,
+            toolsSha256: 'c'.repeat(64),
+            prefixSha256: 'd'.repeat(64),
+            historyMessageCount: 1,
+            historyChars: 8,
+            historyEstimatedTokens: 2,
+            totalEstimatedTokens: 5,
+          },
           identity,
         ),
       /transient/,
@@ -468,6 +499,58 @@ describe('validateConversationStreamEvent', { timeout: 60_000 }, () => {
       { type: 'conversation.stream', kind: 'response_end', conversationId: 1, taskId: 1, attempt: 1, stopReason: '', at: 1 },
     ]) {
       assert.throws(() => validateConversationStreamEvent(bad), HelmxError)
+    }
+  })
+})
+
+describe('validateConversationTurnContextEvent', { timeout: 60_000 }, () => {
+  const validTurnContext = {
+    type: 'conversation.turn_context' as const,
+    conversationId: 1,
+    taskId: 2,
+    attempt: 1,
+    model: 'faux/faux-1',
+    at: 100,
+    baseSystemChars: 120,
+    baseSystemSha256: '0'.repeat(64),
+    sections: [
+      { id: 'profile.system', chars: 80, sha256: '1'.repeat(64), tone: undefined },
+      { id: 'profile.assets-missing', chars: 20, sha256: '2'.repeat(64), tone: 'warn' as const },
+    ],
+    sectionsChars: 100,
+    sectionsSha256: '3'.repeat(64),
+    toolCount: 1,
+    toolNames: ['bash'],
+    toolsChars: 64,
+    toolsSha256: '4'.repeat(64),
+    prefixSha256: '5'.repeat(64),
+    historyMessageCount: 2,
+    historyChars: 40,
+    historyEstimatedTokens: 10,
+    totalEstimatedTokens: 81,
+  }
+
+  it('accepts valid content-free turn_context payloads and prunes undefined section tone', { timeout: 60_000 }, () => {
+    const validated = validateConversationTurnContextEvent(validTurnContext)
+    assert.equal(validated.conversationId, 1)
+    assert.equal('tone' in validated.sections[0]!, false)
+    assert.equal(validated.sections[1]!.tone, 'warn')
+  })
+
+  it('rejects malformed hashes, mismatched counts/char sums, extra keys, and non-finite bounds', { timeout: 60_000 }, () => {
+    for (const bad of [
+      null,
+      {},
+      { ...validTurnContext, extra: 'leak' },
+      { ...validTurnContext, conversationId: 0 },
+      { ...validTurnContext, model: '' },
+      { ...validTurnContext, at: Number.NaN },
+      { ...validTurnContext, prefixSha256: 'not-sha256' },
+      { ...validTurnContext, toolCount: 2 },
+      { ...validTurnContext, sectionsChars: 99 },
+      { ...validTurnContext, sections: [{ id: 'a', chars: 10, sha256: '1'.repeat(64), tone: 'err' }] },
+    ]) {
+      assert.throws(() => validateConversationTurnContextEvent(bad), HelmxError)
     }
   })
 })

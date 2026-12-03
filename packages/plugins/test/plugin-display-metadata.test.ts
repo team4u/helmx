@@ -7,7 +7,7 @@
  *   promptGuidelines、cli.description 与 input/outputSchema 内全部
  *   description 机器描述）固定英文：类型为纯 string（不得变 LocalizedText）
  *   且不含中文字符；
- * - 采集方式：对 17 个内置插件工厂以全透传录制 ctx 执行 definePlugin，
+ * - 采集方式：对 18 个内置插件工厂以全透传录制 ctx 执行 definePlugin，
  *   只读登记事实，不 mock 行为（getConfig 返回空对象触发缺省路径）。
  */
 import { test } from 'node:test'
@@ -25,6 +25,7 @@ import { createMermaidPlugin } from '../src/mermaid.js'
 import { createTriggersPlugin } from '../src/triggers.js'
 import { createMagpiePlugin } from '../src/magpie.js'
 import { createTokenSpeedPlugin } from '../src/token-speed.js'
+import { createContextReceiptPlugin } from '../src/context-receipt.js'
 import { createTiersPlugin } from '../src/tiers.js'
 import { createTitlePlugin } from '../src/title.js'
 import { createPlanPlugin } from '../src/plan.js'
@@ -47,6 +48,7 @@ const FACTORIES: ReadonlyArray<() => PluginDefinition> = [
   createTriggersPlugin,
   createMagpiePlugin,
   createTokenSpeedPlugin,
+  createContextReceiptPlugin,
   createTiersPlugin,
   createTitlePlugin,
   createPlanPlugin,
@@ -164,7 +166,7 @@ function assertEnglishSchemaDescriptions(where: string, node: unknown): void {
 
 test('显示元数据：全部内置插件 name/description 与 UI/configSchema 文案为 en+zh-CN 双语资源', timeout, () => {
   const registrations = recordAllPlugins()
-  assert.equal(registrations.length, 17, '内置插件工厂数量')
+  assert.equal(registrations.length, 18, '内置插件工厂数量')
   for (const { definition, ui, configSchema } of registrations) {
     assertFullyLocalized(`${definition.id} definition.name`, definition.name)
     assertFullyLocalized(`${definition.id} definition.description`, definition.description)

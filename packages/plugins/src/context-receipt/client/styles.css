@@ -1,0 +1,256 @@
+/* builtin:context-receipt composer status pill & popover details.
+ * Pill trigger reuses host .helmx-toolbar-pill geometry/hover/open styling directly;
+ * interactive history/toggle buttons reuse @helmx/ui <Button> and <IconButton>. */
+
+.context-receipt-trigger {
+  max-width: 240px;
+  text-overflow: ellipsis;
+}
+
+.context-receipt-trigger-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-receipt-trigger-tag {
+  font-size: 10.5px;
+  opacity: 0.92;
+}
+
+.context-receipt-popover {
+  width: min(392px, calc(100vw - 24px));
+  max-height: min(460px, 68dvh);
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.context-receipt-popover-header {
+  padding: 0 0 8px;
+}
+
+.context-receipt-popover-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.context-receipt-popover-subtitle {
+  display: block;
+  font-size: 11px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-receipt-history {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.context-receipt-history-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+  margin-right: 2px;
+}
+
+.context-receipt-status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: var(--radius-xs, 5px);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.context-receipt-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.context-receipt-status-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.context-receipt-prefix-hash {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.context-receipt-note {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  line-height: 1.4;
+}
+
+.context-receipt-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.context-receipt-diff-line {
+  font-size: 11px;
+  color: var(--fg-muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.context-receipt-buckets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.context-receipt-bucket {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs, 5px);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.context-receipt-bucket-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.context-receipt-bucket-value {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.context-receipt-bucket-meta {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+
+.context-receipt-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs, 5px);
+  background: var(--bg-muted);
+  font-size: 11.5px;
+}
+
+.context-receipt-summary-label {
+  color: var(--fg-muted);
+}
+
+.context-receipt-summary-value {
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.context-receipt-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.context-receipt-section-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.context-receipt-section-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.context-receipt-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs, 5px);
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+}
+
+.context-receipt-section-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.context-receipt-section-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.context-receipt-section-stats {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.context-receipt-tools-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.context-receipt-tool-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.context-receipt-tool-chip {
+  padding: 1px 6px;
+  border-radius: var(--radius-xs, 5px);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  color: var(--fg);
+}
+
+.context-receipt-error {
+  padding: 6px 8px;
+  border-radius: var(--radius-xs, 5px);
+  background: var(--err-bg, rgba(197, 48, 48, 0.1));
+  color: var(--err);
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .context-receipt-popover {
+    width: calc(100vw - 24px);
+  }
+}

@@ -11,6 +11,7 @@ import { createMermaidPlugin } from '@helmx/plugins/mermaid';
 import { createTriggersPlugin } from '@helmx/plugins/triggers';
 import { createMagpiePlugin } from '@helmx/plugins/magpie';
 import { createTokenSpeedPlugin } from '@helmx/plugins/token-speed';
+import { createContextReceiptPlugin } from '@helmx/plugins/context-receipt';
 import { createTiersPlugin } from '@helmx/plugins/tiers';
 import { createTitlePlugin } from '@helmx/plugins/title';
 import { createPlanPlugin } from '@helmx/plugins/plan';
@@ -109,7 +110,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
   };
   offClose = kernel.onClose(disposeAutoUpgrade);
   try {
-    // Default-enabled (17): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, tiers, title, plan, steps, port-forward, notes.
+    // Default-enabled (18): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, context-receipt, tiers, title, plan, steps, port-forward, notes.
     // Post-startup recovery ordering (workflow child-session convergence before worktree crashed-lease
     // reclamation) is enforced by PluginHost.reconcile() topological order via service.reconcileAfter,
     // independent of plugin registration order here.
@@ -124,6 +125,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
     await kernel.plugins.register(createTriggersPlugin());
     await kernel.plugins.register(createMagpiePlugin());
     await kernel.plugins.register(createTokenSpeedPlugin());
+    await kernel.plugins.register(createContextReceiptPlugin());
     await kernel.plugins.register(createTiersPlugin());
     await kernel.plugins.register(createTitlePlugin());
     await kernel.plugins.register(createPlanPlugin());

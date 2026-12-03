@@ -24,7 +24,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，建议按「快速上手�
 
 ## 3. 内置插件手册
 
-Helmx 默认启用 17 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
+Helmx 默认启用 18 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
 
 ### 协同与编排（6 个）
 
@@ -37,7 +37,7 @@ Helmx 默认启用 17 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:changes` | [改动检视](plugins/changes.md) | 工作台只读「改动」面板与分屏 diff 检视（支持主工作区与受管工作树切换） |
 | `builtin:steps` | [步骤清单](plugins/steps.md) | 输入框上方实时步骤清单，全部完成后自动收起，含失败项则保留 |
 
-### 智能体与模型（7 个）
+### 智能体与模型（8 个）
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
@@ -48,6 +48,7 @@ Helmx 默认启用 17 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
 | `builtin:title` | [会话标题](plugins/title.md) | 首轮对话后静默自动命名与 `/title` 按需重命名 |
 | `builtin:token-speed` | [Token 速率](plugins/token-speed.md) | 基于模型原始流计量的实时解码速率与首字延迟显示（失败或中止回合自动清零） |
+| `builtin:context-receipt` | [上下文回执](plugins/context-receipt.md) | 每次模型请求的四桶上下文结构拆解、Prompt Cache 前缀漂移诊断与历史比对 |
 
 ### 卡片渲染、自动化与运维（4 个）
 
@@ -60,7 +61,7 @@ Helmx 默认启用 17 个模块化内置插件，全部支持在「扩展插件�
 
 ### 插件系统与开发指南
 
-- [插件系统总览与契约](plugins/overview.md)：17 个内置插件全景、`definePlugin(ctx)` 五端动作映射、`ctx.host` 权限域与双阶段停用防护。
+- [插件系统总览与契约](plugins/overview.md)：18 个内置插件全景、`definePlugin(ctx)` 五端动作映射、`ctx.host` 权限域与双阶段停用防护。
 - [插件与微应用开发实战](plugins/plugin-development.md)：使用 `plugin-dev` 自包含技能与 `helmx plugins init` 构建插件、微应用及 `ctx.humanChannel` 外部聊天渠道。
 
 ## 4. 工作流、CLI 与架构开发

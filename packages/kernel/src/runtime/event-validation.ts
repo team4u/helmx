@@ -22,6 +22,7 @@ import type {
   ConversationLive,
   ConversationStreamEvent,
   ConversationSummary,
+  ConversationTurnContextEvent,
   CustomHelmxEvent,
   HelmxEvent,
   HelmxSnapshot,
@@ -191,6 +192,46 @@ const CONVERSATION_STREAM_CHECKER = Compile(
       { additionalProperties: false },
     ),
   ]),
+)
+
+const Sha256Hex = Type.String({ pattern: '^[0-9a-f]{64}$' })
+
+const TURN_CONTEXT_SECTION_SCHEMA = Type.Object(
+  {
+    id: NonEmptyString,
+    chars: SafeNonNegativeInt,
+    sha256: Sha256Hex,
+    tone: Type.Optional(Type.Literal('warn')),
+  },
+  { additionalProperties: false },
+)
+
+const CONVERSATION_TURN_CONTEXT_CHECKER = Compile(
+  Type.Object(
+    {
+      type: Type.Literal('conversation.turn_context'),
+      conversationId: SafePositiveInt,
+      taskId: SafePositiveInt,
+      attempt: SafePositiveInt,
+      model: NonEmptyString,
+      at: STREAM_NON_NEGATIVE_TIME_SCHEMA,
+      baseSystemChars: SafeNonNegativeInt,
+      baseSystemSha256: Sha256Hex,
+      sections: Type.Array(TURN_CONTEXT_SECTION_SCHEMA),
+      sectionsChars: SafeNonNegativeInt,
+      sectionsSha256: Sha256Hex,
+      toolCount: SafeNonNegativeInt,
+      toolNames: Type.Array(NonEmptyString),
+      toolsChars: SafeNonNegativeInt,
+      toolsSha256: Sha256Hex,
+      prefixSha256: Sha256Hex,
+      historyMessageCount: SafeNonNegativeInt,
+      historyChars: SafeNonNegativeInt,
+      historyEstimatedTokens: SafeNonNegativeInt,
+      totalEstimatedTokens: SafeNonNegativeInt,
+    },
+    { additionalProperties: false },
+  ),
 )
 
 const LOCALIZED_TEXT_SCHEMA = Type.Union([
@@ -528,6 +569,14 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
       500,
     )
   },
+  'conversation.turn_context': () => {
+    // In-process turn context facts bypass EventHub.publish / seq / replay ring / SSE; callers must use dispatchTransientTurnContext().
+    throw new HelmxError(
+      'invalid_event',
+      'conversation.turn_context is transient and cannot enter the durable EventHub.publish stream (use dispatchTransientTurnContext)',
+      500,
+    )
+  },
   'ask.upsert': (source) => ({
     type: 'ask.upsert',
     ask: assertAskSpecShape(source?.['ask'] ?? source),
@@ -720,6 +769,35 @@ export function validateConversationStreamEvent(payload: unknown): ConversationS
   }
   if (parsed.kind === 'delta' && parsed.cjkChars > parsed.chars) {
     throw new HelmxError('invalid_event', 'conversation.stream delta requires chars >= cjkChars >= 0', 500)
+  }
+  return parsed
+}
+
+/**
+ * In-process `conversation.turn_context` boundary validation (used by
+ * `EventHub.dispatchTransientTurnContext`). Validates content-free metrics,
+ * SHA-256 hex digests, `toolNames.length === toolCount`, and `sum(sections.chars) === sectionsChars`.
+ */
+export function validateConversationTurnContextEvent(payload: unknown): ConversationTurnContextEvent {
+  const clean = pruneUndefined(payload, new WeakSet())
+  const parsed = parseEventShape(
+    CONVERSATION_TURN_CONTEXT_CHECKER,
+    clean,
+    'conversation.turn_context requires a valid content-free ConversationTurnContextEvent payload',
+  ) as ConversationTurnContextEvent
+  if (!Number.isFinite(parsed.at)) {
+    throw new HelmxError('invalid_event', 'conversation.turn_context requires finite non-negative at', 500)
+  }
+  if (parsed.toolNames.length !== parsed.toolCount) {
+    throw new HelmxError('invalid_event', 'conversation.turn_context requires toolNames.length === toolCount', 500)
+  }
+  const sectionsCharSum = parsed.sections.reduce((sum, s) => sum + s.chars, 0)
+  if (sectionsCharSum !== parsed.sectionsChars) {
+    throw new HelmxError(
+      'invalid_event',
+      'conversation.turn_context requires sectionsChars to equal sum of section chars',
+      500,
+    )
   }
   return parsed
 }

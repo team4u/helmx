@@ -33,6 +33,10 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
     'Web @ composer completer / CLI query; agents receive <available_profiles> via before_turn',
   'builtin:title.generate':
     '/title slash command and auto-title hook; agents update titles directly via core:conversations.update',
+  'builtin:context-receipt.get':
+    'Web Composer receipt popover / CLI diagnostic query; agents inspect context receipts only on explicit diagnostic demand via run_action({ discover: true })',
+  'builtin:context-receipt.history':
+    'Web Composer receipt popover / CLI diagnostic history query; agents inspect context receipts only on explicit diagnostic demand via run_action({ discover: true })',
 }
 
 /** Core domains intentionally covered by `core:host` (`helmx-cli`) rather than separate domain skills. */

@@ -18,6 +18,7 @@ import {
 import type {
   BeforeTurnHookPayload,
   ConversationSummary,
+  ConversationTurnContextEvent,
   HookName,
   HookPayloadMap,
   HookResult,
@@ -57,6 +58,7 @@ import {
   consumeRegistryToolAbortFallback,
   lookupRegistryToolSchemas,
 } from './tool-registry.js'
+import { buildTurnContextEvent } from './turn-context-receipt.js'
 
 const REGISTER_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = {
   type: 'object',
@@ -99,6 +101,12 @@ interface HookBridgeOptions {
     readonly conversationId: number
     readonly taskId: number
   }) => void
+  /** Optional content-free turn context receipt sink invoked right after `transformBeforeTurn` converges. */
+  readonly onTurnContext?: (event: ConversationTurnContextEvent) => void
+  /** Optional current generation attempt resolver (defaults to 1). */
+  readonly generationAttemptOf?: (conversationId: number) => number
+  /** Optional clock override for testing. */
+  readonly now?: () => number
   /** Optional kernel turn context assembler (injects profile.system / profile.agents / profile.workspace-boundary / profile.skills). */
   readonly turnContext?: Pick<TurnContextAssembler, 'prepare' | 'applyPreSections' | 'applyPostSections'>
   /** Optional diagnostic sink for non-fatal hook bridge boundary errors. */
@@ -198,7 +206,7 @@ export class HookBridge {
               })
               const summary = this.options.safeSummary(conversationId)
               if (!summary) return undefined
-              return this.transformBeforeTurn(request, summary, conversationId)
+              return this.transformBeforeTurn(request, summary, conversationId, api.taskId)
             },
             afterResponse: (message, api) => {
               const hasToolCalls =
@@ -227,6 +235,7 @@ export class HookBridge {
     request: { readonly messages: readonly Message[] },
     summary: ConversationSummary,
     conversationId: number,
+    taskId: number,
   ): Promise<{ readonly messages: readonly Message[] } | undefined> {
     const host = this.options.pluginHost()
     const runtimeTools = getCurrentTools(request.messages)
@@ -335,6 +344,26 @@ export class HookBridge {
     const declared = new Set(value.tools.map((tool) => tool.name))
     if (declared.size !== initialNames.size || [...declared].some((name) => !initialNames.has(name))) {
       messages = withToolDeclarations(messages, declared, runtimeTools)
+    }
+    if (this.options.onTurnContext !== undefined) {
+      try {
+        const turnContextEvent = buildTurnContextEvent({
+          conversationId,
+          taskId,
+          attempt: Math.max(1, this.options.generationAttemptOf?.(conversationId) ?? 1),
+          model: summary.model,
+          at: (this.options.now ?? Date.now)(),
+          finalMessages: messages as unknown as readonly Message[],
+          redact: this.options.redact,
+        })
+        this.options.onTurnContext(turnContextEvent)
+      } catch (error) {
+        this.options.onHookDiagnostic?.({
+          source: 'hook_bridge.turn_context',
+          message: `failed to emit transient conversation.turn_context event (conversation ${conversationId})`,
+          error,
+        })
+      }
     }
     if (messages === original) return undefined
     return { messages: messages as unknown as readonly Message[] }

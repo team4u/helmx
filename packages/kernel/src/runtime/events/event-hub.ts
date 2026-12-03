@@ -35,6 +35,7 @@ import type {
   ConversationLive,
   ConversationStreamEvent,
   ConversationSummary,
+  ConversationTurnContextEvent,
   HelmxEvent,
   HelmxEventFrame,
   HelmxResumedFrame,
@@ -50,6 +51,7 @@ import {
   pruneUndefined,
   validateAndRedactConversationLive,
   validateConversationStreamEvent,
+  validateConversationTurnContextEvent,
 } from '../event-validation.js'
 import { encodeSseChunk, SseStreamController } from '../sse-stream.js'
 import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, MAX_PENDING_EVENTS } from './constants.js'
@@ -83,11 +85,12 @@ interface RingEntry {
   chunk: Uint8Array
 }
 
-/** Event dispatched internally to plugin host listeners (`HelmxEvent` plus transient `conversation.live` and `conversation.stream`). */
+/** Event dispatched internally to plugin host listeners (`HelmxEvent` plus transient `conversation.live`, `conversation.stream`, and `conversation.turn_context`). */
 export type HostDispatchedEvent =
   | HelmxEvent
   | { type: 'conversation.live'; live: ConversationLive }
   | ConversationStreamEvent
+  | ConversationTurnContextEvent
 
 /** Internal host event dispatcher installed by `KernelRuntime`. */
 type HostEventDispatcher = (event: HostDispatchedEvent) => MaybePromise<void>
@@ -277,6 +280,16 @@ export class EventHub {
    */
   dispatchTransientStream(event: ConversationStreamEvent): MaybePromise<void> | undefined {
     const validated = validateConversationStreamEvent(event)
+    return this.hostDispatcher?.(validated)
+  }
+
+  /**
+   * Dispatch an in-process content-free `conversation.turn_context` event exclusively to
+   * `ctx.host.onEvent` listeners without advancing `seq`, persisting, entering the replay
+   * ring, or broadcasting to any SSE stream.
+   */
+  dispatchTransientTurnContext(event: ConversationTurnContextEvent): MaybePromise<void> | undefined {
+    const validated = validateConversationTurnContextEvent(event)
     return this.hostDispatcher?.(validated)
   }
 

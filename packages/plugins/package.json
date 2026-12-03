@@ -70,6 +70,14 @@
       "types": "./dist/token-speed/contracts.d.ts",
       "import": "./dist/token-speed/contracts.js"
     },
+    "./context-receipt": {
+      "types": "./dist/context-receipt.d.ts",
+      "import": "./dist/context-receipt.js"
+    },
+    "./context-receipt/contracts": {
+      "types": "./dist/context-receipt/contracts.d.ts",
+      "import": "./dist/context-receipt/contracts.js"
+    },
     "./tiers": {
       "types": "./dist/tiers.d.ts",
       "import": "./dist/tiers.js"

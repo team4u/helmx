@@ -1,5 +1,5 @@
 /**
- * @helmx/plugins 聚合出口：十七个内置插件的生产者侧工厂与公开契约。
+ * @helmx/plugins 聚合出口：十八个内置插件的生产者侧工厂与公开契约。
  *
  * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol 与外部 SDK，绝不依赖
  * @helmx/kernel 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
@@ -24,6 +24,22 @@ export { createMagpiePlugin, MAGPIE_PLUGIN_ID } from './magpie.js';
 export { MAGPIE_PROVIDER_ID, type MagpiePluginConfig, type MagpieStatusDoc } from './magpie/contracts.js';
 export { createTokenSpeedPlugin, TOKEN_SPEED_PLUGIN_ID } from './token-speed.js';
 export { TOKEN_SPEED_DOC, type TokenSpeedStatus } from './token-speed/contracts.js';
+export {
+  createContextReceiptPlugin,
+  CONTEXT_RECEIPT_PLUGIN_ID,
+  CONTEXT_RECEIPT_DOC,
+  CONTEXT_RECEIPT_MAX_HISTORY,
+  type ContextReceiptBaselineStatus,
+  type ContextReceiptChangeReason,
+  type ContextReceiptGetResult,
+  type ContextReceiptHistoryResult,
+  type ContextReceiptPluginOptions,
+  type ContextReceiptRecord,
+  type ContextReceiptResetReason,
+  type ContextReceiptSection,
+  type ContextReceiptSectionDiff,
+  type ContextReceiptSessionDoc,
+} from './context-receipt.js';
 export {
   createTiersPlugin,
   TIERS_PLUGIN_ID,

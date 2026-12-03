@@ -46,7 +46,7 @@ const ESTIMATED_IMAGE_CHARS = 4800
 
 /** Matches `estimateTextAndImageContentChars` from pi-agent compaction.js:
  * string by length; block arrays sum text block lengths (skipping empty) and fixed cost per image. */
-function textAndImageContentChars(content: unknown): number {
+export function textAndImageContentChars(content: unknown): number {
   if (typeof content === 'string') return content.length
   if (!Array.isArray(content)) return 0
   let chars = 0
@@ -63,13 +63,10 @@ function textAndImageContentChars(content: unknown): number {
 }
 
 /**
- * Conservative message token estimate (chars/4), matching pi-agent compaction.js `estimateTokens`;
- * covers all four Message roles in Helmx context (system / user / assistant / toolResult), returning 0 for unknown roles:
- * - system: content + section values + JSON-serialized toolsAdded char lengths;
- * - user / toolResult: text and image char lengths (images count as 4800);
- * - assistant: text / thinking block char lengths + toolCall name and JSON arguments char lengths.
+ * Character length equivalent for one Message, matching pi-agent compaction.js `estimateTokens`
+ * (images count as 4800 chars; assistant sums text / thinking / toolCall name + JSON arguments).
  */
-export function estimateTokens(message: Message): number {
+export function estimateMessageChars(message: Message): number {
   let chars = 0
   switch (message.role) {
     case 'system': {
@@ -80,11 +77,10 @@ export function estimateTokens(message: Message): number {
         }
       }
       if (message.toolsAdded !== undefined) chars += JSON.stringify(message.toolsAdded).length
-      return Math.ceil(chars / 4)
+      return chars
     }
-    case 'user': {
-      return Math.ceil(textAndImageContentChars(message.content) / 4)
-    }
+    case 'user':
+      return textAndImageContentChars(message.content)
     case 'assistant': {
       for (const block of message.content) {
         if (block.type === 'text') {
@@ -95,13 +91,23 @@ export function estimateTokens(message: Message): number {
           chars += block.name.length + JSON.stringify(block.arguments).length
         }
       }
-      return Math.ceil(chars / 4)
+      return chars
     }
-    case 'toolResult': {
-      return Math.ceil(textAndImageContentChars(message.content) / 4)
-    }
+    case 'toolResult':
+      return textAndImageContentChars(message.content)
   }
   return 0
+}
+
+/**
+ * Conservative message token estimate (chars/4), matching pi-agent compaction.js `estimateTokens`;
+ * covers all four Message roles in Helmx context (system / user / assistant / toolResult), returning 0 for unknown roles:
+ * - system: content + section values + JSON-serialized toolsAdded char lengths;
+ * - user / toolResult: text and image char lengths (images count as 4800);
+ * - assistant: text / thinking block char lengths + toolCall name and JSON arguments char lengths.
+ */
+export function estimateTokens(message: Message): number {
+  return Math.ceil(estimateMessageChars(message) / 4)
 }
 
 /** Aligned with pi-agent compaction.js `getAssistantUsage`: role is assistant, stopReason not aborted/error,
