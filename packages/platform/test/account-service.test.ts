@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
-import { JsonConfigFile, readJsonFileOptional } from '@helmx/env-io'
+import { JsonConfigFile, readJsonFileOptional, withFileLock } from '@helmx/env-io'
 import { HelmxError } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, sanitizedHostEnv, snapshotFiles } from '@helmx/test-kit/node'
@@ -531,4 +531,92 @@ test('final-write guard: setup and login re-check the live guard through beforeR
   assert.equal(hostClosed, true, 'the write reached its last pre-rename await')
   assert.deepEqual(await snapshotFiles(root), seeded, 'a login vetoed at the rename commits nothing and leaves no residue')
   assert.deepEqual(Object.keys((await readAuth(dataDir)).auth.tokens), ['t1'])
+})
+
+function errnoError(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`simulated system error (${code})`), { code, errno: -4048, syscall: 'rename' })
+}
+
+/** Guard that stays permissive until the test flips `closed`; every consultation after that rejects with 503. */
+function guardUntilHostCloses(): { options: PlatformWriteOptions; close(): void; closed(): boolean; checks(): number } {
+  let closed = false
+  let checks = 0
+  return {
+    options: {
+      assertWritable: () => {
+        checks += 1
+        if (closed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
+      },
+    },
+    close: () => {
+      closed = true
+    },
+    closed: () => closed,
+    checks: () => checks,
+  }
+}
+
+test('waiting on the config lock: the host closing while login queues behind another config.json holder is vetoed at the rename, never committed', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-account-lock-wait-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const seeded = await new AccountService(dataDir).setup('lock-wait-pw-12345678')
+  const seededSnapshot = await snapshotFiles(dataDir)
+  const guard = guardUntilHostCloses()
+  const realRename = fsp.rename.bind(fsp)
+  let configRenameAttempts = 0
+  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    if (String(args[1]).endsWith(join(dataDir, 'config.json'))) configRenameAttempts += 1
+    return realRename(...args)
+  })
+  try {
+    // Another config.json writer (kernel plugin config mirror / model defaults) holds the in-process lock first;
+    // while the login waits for it, the host turns non-writable.
+    let releaseHolder: (() => void) | undefined
+    const holderEntered = new Promise<void>((resolve) => {
+      void withFileLock(join(dataDir, 'config.json'), async () => {
+        resolve()
+        await new Promise<void>((release) => {
+          releaseHolder = release
+        })
+      })
+    })
+    await holderEntered
+    const login = new AccountService(dataDir, guard.options).login('lock-wait-pw-12345678')
+    guard.close()
+    assert.equal(guard.checks(), 1, 'only the entry check ran before the lock wait')
+    releaseHolder?.()
+    await assert.rejects(() => login, isHelmx('runtime_closed', 503))
+    assert.equal(guard.checks(), 2, 'the final check is the beforeRename consultation after the lock wait and temp write')
+    assert.equal(configRenameAttempts, 0, 'the veto happened before any rename attempt: the temp file never became the target')
+    assert.deepEqual(await snapshotFiles(dataDir), seededSnapshot, 'the committed file is byte-identical and no temp/lock residue remains')
+    assert.equal(await new AccountService(dataDir).verifyToken(seeded.token), true)
+  } finally {
+    renameStub.mock.restore()
+  }
+})
+
+test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-account-rename-retry-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  await new AccountService(dataDir).setup('rename-retry-pw-123456')
+  const seededSnapshot = await snapshotFiles(dataDir)
+  const guard = guardUntilHostCloses()
+  const realRename = fsp.rename.bind(fsp)
+  let configRenameAttempts = 0
+  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    if (String(args[1]).endsWith(join(dataDir, 'config.json'))) {
+      configRenameAttempts += 1
+      // First attempt: transient target lock (Windows handle contention) — the host closes during the backoff.
+      guard.close()
+      throw errnoError('EPERM')
+    }
+    return realRename(...args)
+  })
+  try {
+    await assert.rejects(() => new AccountService(dataDir, guard.options).login('rename-retry-pw-123456'), isHelmx('runtime_closed', 503))
+    assert.equal(configRenameAttempts, 1, 'the retried attempt was vetoed before reaching fsp.rename')
+    assert.deepEqual(await snapshotFiles(dataDir), seededSnapshot, 'the original file survives the veto and no temp file is left behind')
+  } finally {
+    renameStub.mock.restore()
+  }
 })

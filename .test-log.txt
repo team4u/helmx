@@ -1,0 +1,22 @@
+✔ account policy: single setup, weak/duplicate/login rejections carry stable codes and messages, digests persist without plaintext (224.135289ms)
+✔ separate AccountService instances in one process permit exactly one concurrent setup and preserve interleaved foreign config.json keys (132.36428ms)
+✔ cross-process race: independent OS processes racing setup see exactly one success and the winner keeps its token (581.602809ms)
+✔ cross-process race: concurrent logins from independent processes and a foreign JsonConfigFile writer keep every token and key (594.812652ms)
+✔ sparse token tables never overwrite an existing key: t1 + t3 continues at t2 then t4, sibling digests untouched (139.808141ms)
+✔ login never issues against unverified credentials: an external reset landing between verification and the write rejects as auth_state_conflict (62.788058ms)
+✔ lock failure is an explicit failure, never success: an aged corrupt config.json.lock rejects setup/login and leaves the file untouched (124.355211ms)
+✔ snapshot cache: steady-state zero readFile across instances and symlinked dataDir; kernel-instance writes and external-edit invalidation drop it; corrupt auth is never cached (70.893227ms)
+✔ cold read racing a concurrent setup never backfills a stale unconfigured snapshot (ABA guard) (31.544416ms)
+✔ a dataDir that does not exist yet reads uncached and reports unconfigured (no fabricated files) (39.49761ms)
+✔ final-write guard: setup and login re-check the live guard through beforeRename, after every write await and right before the committing rename (125.544257ms)
+✔ waiting on the config lock: the host closing while login queues behind another config.json holder is vetoed at the rename, never committed (70.391278ms)
+✔ rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename (67.640319ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2831.921238
+[run-tests] suite finished in 3.0s, exit code 0
