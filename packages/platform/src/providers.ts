@@ -7,9 +7,10 @@
  */
 import { isJsonObject, MODEL_TIER_PREFIX, type ProviderConfig } from '@helmx/protocol'
 
-export type { ProviderConfig }
+export type { PlatformWriteOptions, ProviderConfig }
 import { join } from 'node:path'
 import { atomicWriteJson, readJsonFileOptional } from '@helmx/env-io'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 
@@ -79,20 +80,14 @@ function normalize(raw: unknown): ProviderConfig[] {
   return list.map((item) => validateProviderConfig(item))
 }
 
-/** Constructor options shared by the platform stores: the host (kernel) writability guard gates every write. */
-export interface PlatformWriteOptions {
-  /** Rejects writes while the host is closing or in fatal storage state (injected by the kernel factory binding). */
-  assertWritable?: () => void
-}
-
 export class ProviderService {
   private readonly path: string
   private queue: Promise<unknown> = Promise.resolve()
-  private readonly options: PlatformWriteOptions
+  private readonly guard: WriteGuard
 
   constructor(dataDir: string, options: PlatformWriteOptions = {}) {
     this.path = join(dataDir, 'providers.json')
-    this.options = options
+    this.guard = new WriteGuard(options)
   }
 
   async list(): Promise<ProviderConfig[]> {
@@ -106,7 +101,7 @@ export class ProviderService {
 
   /** Full save (matches HTTP PUT save(array) semantics: validate every item before writing atomically). */
   async save(providers: ProviderConfig[]): Promise<ProviderConfig[]> {
-    this.options.assertWritable?.()
+    this.guard.check()
     if (!Array.isArray(providers)) throw new Error('providers must be an array')
     const validated = providers.map((p) => validateProviderConfig(p))
     const ids = new Set<string>()
@@ -115,30 +110,26 @@ export class ProviderService {
       ids.add(p.id)
     }
     await this.enqueue(async () => {
-      // Entry re-check: the host may have turned closed/fatal while this write waited its turn.
-      this.options.assertWritable?.()
-      // Final re-check immediately before the atomic write.
-      this.options.assertWritable?.()
-      await atomicWriteJson(this.path, { providers: validated })
+      // Queue-turn checkpoint, then the final write through the guard (nothing awaits in between).
+      this.guard.check()
+      await this.guard.run(() => atomicWriteJson(this.path, { providers: validated }))
     })
     return validated
   }
 
   /** Delete a single provider; throws if not found (never succeeds silently). */
   async delete(id: string): Promise<void> {
-    this.options.assertWritable?.()
+    this.guard.check()
     assertProviderId(id)
     await this.enqueue(async () => {
-      // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
-      this.options.assertWritable?.()
+      this.guard.check()
       const current = normalize(await readJsonFileOptional(this.path))
       const next = current.filter((p) => p.id !== id)
       if (next.length === current.length) {
         throw new Error(`provider not found: ${id}`)
       }
-      // Final re-check after the read, immediately before the atomic write.
-      this.options.assertWritable?.()
-      await atomicWriteJson(this.path, { providers: next })
+      // Final write through the guard after the read.
+      await this.guard.run(() => atomicWriteJson(this.path, { providers: next }))
     })
   }
 

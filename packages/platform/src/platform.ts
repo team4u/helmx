@@ -9,7 +9,7 @@
  * the dependency direction is `@helmx/protocol` + `@helmx/env-io` <- `@helmx/platform`.
  */
 import type { ProfileChangedEvent, ProviderConfig, TemplatesChangedEvent } from '@helmx/protocol'
-import type { PlatformWriteOptions } from './providers.js'
+import type { PlatformWriteOptions } from './write-guard.js'
 import { CredentialService } from './credentials.js'
 import { ProfileService } from './profile-service.js'
 import { ProviderService } from './providers.js'
@@ -26,7 +26,8 @@ export {
   type ProfileMutationHooks,
   type ProfileServiceEvents,
 } from './profile-service.js'
-export { ProviderService, type PlatformWriteOptions, type ProviderConfig } from './providers.js'
+export { ProviderService, type ProviderConfig } from './providers.js'
+export { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 export {
   TemplateService,
   type TemplateSaveHooks,

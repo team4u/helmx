@@ -13,6 +13,7 @@ export {
   type ProfileDeleteDeps,
   type ProfileMutationHooks,
   TemplateService,
+  WriteGuard,
   type PlatformHost,
   type PlatformModelSource,
   type PlatformWriteOptions,

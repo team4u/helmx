@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type ProviderConfig, type TemplatesChangedEvent } from '@helmx/protocol'
 import { FileNotFoundError, isPrivateMode, withFileLock } from '@helmx/env-io'
@@ -366,6 +366,43 @@ test('ensureDefault second-file window: a host that turns closed between the two
   const fresh = new ProfileService(dataDir)
   assert.equal((await fresh.ensureDefault()).id, 'assistant')
   assert.equal(await fresh.getSystem('assistant'), SYSTEM_DEFAULT)
+})
+
+test('ensureDefault second-file window, fatal state: a fatal guard between the two commits rolls back and propagates the fatal error with the directory byte-identical', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-window-fatal-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const fatal = new HelmxError('storage_failed', 'Fatal storage fault (harness): simulated', 500)
+  // Guard sequence for a writing bootstrap: pre-lock (1) -> final decision point (2) -> second-file window (3).
+  let calls = 0
+  const profiles = new ProfileService(dataDir, undefined, {
+    assertWritable: () => {
+      calls += 1
+      if (calls >= 3) throw fatal
+    },
+  })
+  const before = await snapshotFiles(dataDir)
+  const outcome = profiles.ensureDefault().then(
+    () => new Error('bootstrap landed after the fatal fault'),
+    (error: unknown) => error,
+  )
+  assert.equal(await outcome, fatal, 'the fatal error object must propagate unchanged from the second-file window')
+  assert.equal(calls, 3)
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'both targets must equal their pre-commit snapshot after the rollback')
+  assert.equal(await profiles.get('assistant'), undefined)
+})
+
+test('ensureDefault rollback restores a pre-existing SYSTEM.md and never leaves profile.json behind', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-ensure-default-prior-system-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // A leftover SYSTEM.md without profile.json is the pre-call snapshot that must survive a rejected commit.
+  const systemPath = join(dataDir, 'profiles', 'assistant', 'SYSTEM.md')
+  await mkdir(dirname(systemPath), { recursive: true })
+  await writeFile(systemPath, 'prior system prompt that must survive\n')
+  const guard = guardRejectingOnCall(3)
+  const before = await snapshotFiles(dataDir)
+  await assert.rejects(() => new ProfileService(dataDir, undefined, guard.options).ensureDefault(), isRuntimeClosed)
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'pre-existing SYSTEM.md restored byte-exact and no profile.json left behind')
+  assert.equal(await readFile(systemPath, 'utf8'), 'prior system prompt that must survive\n')
 })
 
 test('ensureDefault commit failure after the first rename rolls back profile.json so the directory equals its pre-call snapshot', { timeout: 60_000 }, async (t) => {

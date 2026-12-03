@@ -18,7 +18,7 @@ import {
   withProcessFileLock,
 } from '@helmx/env-io'
 import { isJsonObject } from '@helmx/protocol'
-import type { PlatformWriteOptions } from './providers.js'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 interface StoredCredential {
   /** Value after SecretStash redaction or raw secret (model API keys are stored directly without stashing). */
@@ -121,11 +121,11 @@ function normalizeStore(raw: unknown, path: string): CredentialStore {
 
 export class CredentialService {
   private readonly path: string
-  private readonly options: PlatformWriteOptions
+  private readonly guard: WriteGuard
 
   constructor(private readonly dataDir: string, options: PlatformWriteOptions = {}) {
     this.path = join(dataDir, 'credentials.json')
-    this.options = options
+    this.guard = new WriteGuard(options)
   }
 
   /** List configured `providerId`s (IDs only, never secret values). */
@@ -156,7 +156,7 @@ export class CredentialService {
 
   /** Set a provider API key (atomic write with mode 0600; never returns plaintext value). */
   async set(providerId: string, value: string): Promise<void> {
-    this.options.assertWritable?.()
+    this.guard.check()
     assertId('providerId', providerId)
     if (typeof value !== 'string' || value === '') {
       throw new Error('credential value cannot be empty')
@@ -164,7 +164,7 @@ export class CredentialService {
     await this.enqueue(async () => {
       // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
       // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.options.assertWritable?.()
+      this.guard.check()
       const store = await this.readStore()
       const existing = store.providers[providerId]
       const now = new Date().toISOString()
@@ -178,12 +178,12 @@ export class CredentialService {
   }
 
   async delete(providerId: string): Promise<void> {
-    this.options.assertWritable?.()
+    this.guard.check()
     assertId('providerId', providerId)
     await this.enqueue(async () => {
       // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
       // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.options.assertWritable?.()
+      this.guard.check()
       const store = await this.readStore()
       if (store.providers[providerId] === undefined) {
         throw new FileNotFoundError(providerId)
@@ -203,14 +203,14 @@ export class CredentialService {
 
   /** Write a plugin secret (`secret: true` fields in configSchema route here automatically). */
   async setPluginSecret(pluginId: string, key: string, value: string): Promise<void> {
-    this.options.assertWritable?.()
+    this.guard.check()
     assertId('pluginId', pluginId)
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     if (typeof value !== 'string' || value === '') throw new Error('secret value cannot be empty')
     await this.enqueue(async () => {
       // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
       // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.options.assertWritable?.()
+      this.guard.check()
       const store = await this.readStore()
       const bucket = store.pluginSecrets[pluginId] ?? {}
       bucket[key] = value
@@ -220,12 +220,12 @@ export class CredentialService {
   }
 
   async deletePluginSecrets(pluginId: string): Promise<void> {
-    this.options.assertWritable?.()
+    this.guard.check()
     assertId('pluginId', pluginId)
     await this.enqueue(async () => {
       // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
       // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.options.assertWritable?.()
+      this.guard.check()
       const store = await this.readStore()
       delete store.pluginSecrets[pluginId]
       await this.persist(store)
@@ -237,13 +237,13 @@ export class CredentialService {
    * Remaining keys and other plugins' secrets are unaffected.
    */
   async deletePluginSecret(pluginId: string, key: string): Promise<void> {
-    this.options.assertWritable?.()
+    this.guard.check()
     assertId('pluginId', pluginId)
     if (typeof key !== 'string' || key === '') throw new Error('secret key name cannot be empty')
     await this.enqueue(async () => {
       // Re-check under the lock: the host may have turned closed/fatal while this write waited for the queue,
       // the in-process file lock, or the cross-process lock. Nothing is read-modified-written before it.
-      this.options.assertWritable?.()
+      this.guard.check()
       const store = await this.readStore()
       const bucket = store.pluginSecrets[pluginId]
       if (bucket === undefined || bucket[key] === undefined) return
@@ -280,11 +280,9 @@ export class CredentialService {
   }
 
   private async persist(store: CredentialStore): Promise<void> {
-    // Final guard right before the atomic write: the host may have turned closed/fatal while the
-    // read-modify-write was awaiting the store read inside the lock.
-    this.options.assertWritable?.()
-    // Always 0600: hard permission invariant for secret files.
-    await atomicWriteJson(this.path, store, { mode: 0o600 })
+    // Every mutation funnels its final write through here: the live guard runs after the in-lock store read
+    // and the atomic write starts in the same synchronous turn. Always 0600: hard permission invariant.
+    await this.guard.run(() => atomicWriteJson(this.path, store, { mode: 0o600 }))
   }
 
   /** Two-layer serialization keyed by real path: in-process queue + cross-process file lock (shared with CLI). */

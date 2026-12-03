@@ -11,8 +11,9 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { DEFAULT_PROFILE_ID, HelmxError, assertProfileId, isJsonObject, validateProfileInput } from '@helmx/protocol'
 import type { Profile, ProfileChangedEvent, ProfileStarterPrompt } from '@helmx/protocol'
+import { readFile } from 'node:fs/promises'
 import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, renameAtomically, withFileLock } from '@helmx/env-io'
-import type { PlatformWriteOptions } from './providers.js'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { Profile }
 
@@ -68,12 +69,15 @@ export interface ProfileMutationHooks {
 export class ProfileService {
   private readonly cache = new Map<string, { mtimeMs: number; size: number; profile: Profile }>()
   private mutationEpochValue = 0
+  private readonly guard: WriteGuard
 
   constructor(
     private readonly dataDir: string,
     private readonly events?: ProfileServiceEvents,
-    private readonly options?: PlatformWriteOptions,
-  ) {}
+    options: PlatformWriteOptions = {},
+  ) {
+    this.guard = new WriteGuard(options)
+  }
 
   get mutationEpoch(): number {
     return this.mutationEpochValue
@@ -89,13 +93,17 @@ export class ProfileService {
   /**
    * Bootstrap the default assistant profile on first startup (returns existing profile unchanged without
    * overwriting user edits). Runs under the `profile.json` write lock so concurrent bootstrap attempts never
-   * race into duplicate writes. Both files are fully staged (fsynced temp files) before any target is
-   * committed, and the host guard is consulted at the final decision point and again between the two
-   * commits: a host that turns closed/fatal in that window aborts the commit and rolls the first target
-   * back, so the directory always equals its pre-call snapshot on rejection (never a half-written Profile).
+   * race into duplicate writes.
+   *
+   * Two-file commit: both targets are snapshotted, their new contents are fully staged (fsynced temp files),
+   * the live host guard is consulted at the final decision point, and the two renames are the commit (the
+   * guard is consulted again between them). If the second guard rejects or any step after the first rename
+   * fails, both targets are restored to the pre-commit snapshot; a rollback that itself fails is reported
+   * explicitly (`profile_bootstrap_rollback_failed`) instead of being swallowed. A rejected or failed
+   * bootstrap therefore never leaves a half-written Profile behind.
    */
   async ensureDefault(): Promise<Profile> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     const dir = profileDir(this.dataDir, DEFAULT_PROFILE_ID)
     const filePath = join(dir, 'profile.json')
     const systemPath = join(dir, 'SYSTEM.md')
@@ -108,8 +116,9 @@ export class ProfileService {
         tags: [DEFAULT_PROFILE_ID],
         managedByPlugin: 'core:profiles',
       }
-      // Final decision point: once past this guard the commit runs to completion or rolls back entirely.
-      this.options?.assertWritable?.()
+      const before = await snapshotBootstrapTargets(filePath, systemPath)
+      // Final decision point: once past this guard the commit runs to completion or is rolled back entirely.
+      this.guard.check()
       const stagedProfile = join(dir, `.profile.json.stage-${randomUUID()}`)
       const stagedSystem = join(dir, `.SYSTEM.md.stage-${randomUUID()}`)
       try {
@@ -118,10 +127,10 @@ export class ProfileService {
         await renameAtomically(stagedProfile, filePath)
         try {
           // Second-file window: a host that turned closed/fatal here must not keep a half-written Profile.
-          this.options?.assertWritable?.()
+          this.guard.check()
           await renameAtomically(stagedSystem, systemPath)
         } catch (error) {
-          await rm(filePath, { force: true })
+          await rollbackBootstrap(error, before, filePath, systemPath)
           throw error
         }
       } finally {
@@ -180,7 +189,7 @@ export class ProfileService {
 
   /** Create or replace a profile (if system is provided, atomically syncs to SYSTEM.md without writing it into profile.json). */
   async save(input: unknown): Promise<Profile> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     if (!isJsonObject(input)) throw new Error('profile must be an object')
     const rawSystem = input['system']
     if (rawSystem !== undefined && typeof rawSystem !== 'string') {
@@ -189,16 +198,14 @@ export class ProfileService {
     const profile = validateProfileInput(input)
     const dir = profileDir(this.dataDir, profile.id)
     const existing = await this.get(profile.id)
-    // Re-check right before the write: the host may have turned closed/fatal during the existence read.
-    this.options?.assertWritable?.()
-    await atomicWriteJson(join(dir, 'profile.json'), profile)
+    // Final write through the guard after the existence read.
+    await this.guard.run(() => atomicWriteJson(join(dir, 'profile.json'), profile))
     this.invalidateCache(profile.id)
     if (rawSystem !== undefined) {
       await this.updateSystem(profile.id, rawSystem)
     } else if (existing === undefined) {
-      // Final re-check immediately before the second file of a new Profile lands.
-      this.options?.assertWritable?.()
-      await atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT)
+      // Second file of a new Profile: its own final write through the guard.
+      await this.guard.run(() => atomicWriteFile(join(dir, 'SYSTEM.md'), SYSTEM_DEFAULT))
     }
     // Emit only after all writes succeed: validateProfileInput already strips `system` (detail endpoints attach it on demand).
     this.events?.publish('profile.changed', { type: 'profile.changed', profile } satisfies ProfileChangedEvent)
@@ -212,7 +219,7 @@ export class ProfileService {
    * when omitted, only the default profile protection applies (caller is responsible for checking bindings).
    */
   async delete(id: string, deps?: ProfileDeleteDeps): Promise<void> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     assertProfileId(id)
     if (id === DEFAULT_PROFILE_ID) {
       throw new HelmxError(
@@ -228,9 +235,8 @@ export class ProfileService {
       })
     }
     const existing = await this.get(id)
-    // Re-check right before the removal: the host may have turned closed/fatal during the existence read.
-    this.options?.assertWritable?.()
-    await rm(profileDir(this.dataDir, id), { recursive: true, force: true })
+    // Final removal through the guard after the in-use/existence reads.
+    await this.guard.run(() => rm(profileDir(this.dataDir, id), { recursive: true, force: true }))
     this.invalidateCache(id)
     // Notify only for a profile that actually existed (delete on a missing id is an idempotent no-op and must not fabricate a removal event).
     if (existing !== undefined) {
@@ -248,15 +254,17 @@ export class ProfileService {
   }
 
   async updateSystem(id: string, text: string): Promise<string> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     assertProfileId(id)
     if (typeof text !== 'string') throw new Error('system text must be a string')
     const path = join(profileDir(this.dataDir, id), 'SYSTEM.md')
     return withFileLock(path, async () => {
-      // Re-check under the lock: the host may have turned closed/fatal while this write waited its turn.
-      this.options?.assertWritable?.()
-      await atomicWriteFile(path, text)
-      return text
+      // Lock-turn checkpoint, then the final write through the guard.
+      this.guard.check()
+      return this.guard.run(async () => {
+        await atomicWriteFile(path, text)
+        return text
+      })
     })
   }
 
@@ -298,6 +306,56 @@ export class ProfileService {
     hooks?: Pick<ProfileMutationHooks, 'isProfileInUse'>,
   ): Promise<void> {
     return deleteManagedGuardedProfile(this, profileId, hooks)
+  }
+}
+
+/** Byte snapshot of the two bootstrap targets: `null` = absent, `'directory'` = a directory occupies the path. */
+type BootstrapTargetSnapshot = string | null | 'directory'
+
+async function snapshotBootstrapTarget(path: string): Promise<BootstrapTargetSnapshot> {
+  try {
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return null
+    if (code === 'EISDIR' || code === 'ENOTDIR') return 'directory'
+    throw error
+  }
+}
+
+async function snapshotBootstrapTargets(
+  filePath: string,
+  systemPath: string,
+): Promise<{ profile: BootstrapTargetSnapshot; system: BootstrapTargetSnapshot }> {
+  return { profile: await snapshotBootstrapTarget(filePath), system: await snapshotBootstrapTarget(systemPath) }
+}
+
+async function restoreBootstrapTarget(path: string, snapshot: BootstrapTargetSnapshot): Promise<void> {
+  if (snapshot === 'directory') return // Never replaced (the rename onto a directory fails); nothing to restore.
+  if (snapshot === null) await rm(path, { force: true })
+  else await atomicWriteFile(path, snapshot)
+}
+
+/**
+ * Restore both bootstrap targets to their pre-commit snapshot after a failed commit. A rollback that itself
+ * fails is reported explicitly with both errors attached — never silently leaves a partial state behind.
+ */
+async function rollbackBootstrap(
+  cause: unknown,
+  before: { profile: BootstrapTargetSnapshot; system: BootstrapTargetSnapshot },
+  filePath: string,
+  systemPath: string,
+): Promise<void> {
+  try {
+    await restoreBootstrapTarget(filePath, before.profile)
+    await restoreBootstrapTarget(systemPath, before.system)
+  } catch (rollbackError) {
+    throw new HelmxError(
+      'profile_bootstrap_rollback_failed',
+      `default profile bootstrap failed (${cause instanceof Error ? cause.message : String(cause)}) and the rollback to the pre-commit snapshot failed too: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+      500,
+      { cause: String(cause), rollbackError: String(rollbackError) },
+    )
   }
 }
 

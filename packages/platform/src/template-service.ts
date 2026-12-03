@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError, isJsonObject, isValidTemplateId, validatePromptTemplate } from '@helmx/protocol'
 import type { PromptTemplate, TemplatesChangedEvent } from '@helmx/protocol'
 import { atomicWriteJson, readJsonFileOptional } from '@helmx/env-io'
-import type { PlatformWriteOptions } from './providers.js'
+import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { PromptTemplate }
 
@@ -73,13 +73,13 @@ function normalizeTemplatesFile(raw: unknown): PromptTemplate[] {
 export class TemplateService {
   private readonly path: string
   private queue: Promise<unknown> = Promise.resolve()
+  private readonly guard: WriteGuard
+  private readonly events?: TemplateServiceEvents
 
-  constructor(
-    dataDir: string,
-    private readonly events?: TemplateServiceEvents,
-    private readonly options?: PlatformWriteOptions,
-  ) {
+  constructor(dataDir: string, events?: TemplateServiceEvents, options: PlatformWriteOptions = {}) {
     this.path = join(dataDir, 'templates.json')
+    this.guard = new WriteGuard(options)
+    this.events = events
   }
 
   async list(): Promise<PromptTemplate[]> {
@@ -99,7 +99,7 @@ export class TemplateService {
     input: unknown,
     hooks?: TemplateSaveHooks,
   ): Promise<PromptTemplate> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     if (!isValidTemplateId(id)) {
       throwValidation(`illegal template id: ${id} (must match /^[a-z0-9][a-z0-9_-]{0,63}$/)`)
     }
@@ -115,7 +115,7 @@ export class TemplateService {
 
     const saved = await this.enqueue(async () => {
       // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
-      this.options?.assertWritable?.()
+      this.guard.check()
       const current = normalizeTemplatesFile(await readJsonFileOptional(this.path))
       const idx = current.findIndex((item) => item.id === id)
       let next: PromptTemplate[]
@@ -129,9 +129,8 @@ export class TemplateService {
         }
         next = [...current, template]
       }
-      // Final re-check after the read/compute, immediately before the atomic write.
-      this.options?.assertWritable?.()
-      await atomicWriteJson(this.path, { templates: next })
+      // Final write through the guard after the read/compute.
+      await this.guard.run(() => atomicWriteJson(this.path, { templates: next }))
       return template
     })
 
@@ -144,22 +143,21 @@ export class TemplateService {
 
   /** Delete a global prompt template by ID (`404 not_found` when absent). */
   async delete(id: string): Promise<void> {
-    this.options?.assertWritable?.()
+    this.guard.check()
     if (!isValidTemplateId(id)) {
       throwValidation(`illegal template id: ${id} (must match /^[a-z0-9][a-z0-9_-]{0,63}$/)`)
     }
     const removed = await this.enqueue(async () => {
       // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
-      this.options?.assertWritable?.()
+      this.guard.check()
       const current = normalizeTemplatesFile(await readJsonFileOptional(this.path))
       const existing = current.find((item) => item.id === id)
       if (existing === undefined) {
         throw new HelmxError('not_found', `template not found: ${id}`, 404, { templateId: id })
       }
       const next = current.filter((item) => item.id !== id)
-      // Final re-check after the read/compute, immediately before the atomic write.
-      this.options?.assertWritable?.()
-      await atomicWriteJson(this.path, { templates: next })
+      // Final write through the guard after the read/compute.
+      await this.guard.run(() => atomicWriteJson(this.path, { templates: next }))
       return existing
     })
 
