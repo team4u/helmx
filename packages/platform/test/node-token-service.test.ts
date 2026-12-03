@@ -161,7 +161,7 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
   const dataDir = await makeTempDir('helmx-node-token-atomic-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
   const file = new JsonConfigFile(join(dataDir, 'config.json'))
-  const config: NodeTokenConfigPort = { get: () => file.get(), update: (patch) => file.update(patch) }
+  const config: NodeTokenConfigPort = { get: () => file.get(), updateBy: (mutate) => file.updateBy(mutate) }
   const live = new Set<string>()
   const tokens = new NodeTokenService(config, {
     addRedaction: (secret) => {
@@ -174,8 +174,8 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
   const issued = await tokens.issueToken('rotate-target', (x) => x)
   const before = await snapshotFiles(dataDir)
 
-  const origUpdate = config.update
-  config.update = async () => {
+  const origUpdate = config.updateBy
+  config.updateBy = async () => {
     throw new Error('disk full')
   }
   try {
@@ -192,7 +192,7 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
       /disk full/,
     )
   } finally {
-    config.update = origUpdate
+    config.updateBy = origUpdate
   }
   assert.equal(tokens.has('brand-new'), false, 'a failed issue registers nothing')
   assert.equal(tokens.digestOf('rotate-target'), sha256(issued.token), 'a failed rotation keeps the previous digest')
@@ -203,13 +203,13 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
   const firstWriteEntered = deferred<void>()
   const releaseFirstWrite = deferred<void>()
   let writes = 0
-  config.update = async (patch) => {
+  config.updateBy = async (mutate) => {
     writes += 1
     if (writes === 1) {
       firstWriteEntered.resolve()
       await releaseFirstWrite.promise
     }
-    return origUpdate(patch)
+    return origUpdate(mutate)
   }
   const pA = tokens.issueToken('conc-a', () => undefined)
   await firstWriteEntered.promise
@@ -225,4 +225,85 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
   assert.equal(live.size, 6)
   await tokens.dispose()
   assert.equal(live.size, 0, 'dispose drains the queue and releases every redaction')
+})
+
+const nodesOf = async (dataDir: string): Promise<Record<string, string>> =>
+  (await new JsonConfigFile(join(dataDir, 'config.json')).get())['nodes'] as Record<string, string>
+
+test('in-lock node-level mutation: two independently loaded instances interleave issue/remove without losing the other node digests or any root field', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-node-token-two-instances-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  // Another config.json consumer owns root keys, and a previously registered node is already on disk.
+  const root = { model: 'faux/faux-1', auth: { setup: true, tokens: { t1: 'digest-1' } } }
+  await new JsonConfigFile(join(dataDir, 'config.json')).update({ ...root, nodes: { 'seed-node': sha256('seed-node:old') } })
+  const a = harness(dataDir)
+  const b = harness(dataDir)
+  await a.tokens.load()
+  await b.tokens.load()
+  assert.deepEqual([...a.tokens.nodeIds()], ['seed-node'])
+  assert.deepEqual([...b.tokens.nodeIds()], ['seed-node'])
+
+  // Each instance only knows its own commits (no live cross-instance mirror sync), but every write is applied
+  // to the latest on-disk table under the lock, so the other instance's entries survive.
+  const issuedA = await a.tokens.issueToken('a-node', (x) => x)
+  assert.deepEqual(await nodesOf(dataDir), { 'seed-node': sha256('seed-node:old'), 'a-node': sha256(issuedA.token) })
+  assert.equal(b.tokens.has('a-node'), false, 'instance B does not mirror entries it did not commit')
+  const issuedB = await b.tokens.issueToken('b-node', (x) => x)
+  assert.deepEqual(
+    await nodesOf(dataDir),
+    { 'seed-node': sha256('seed-node:old'), 'a-node': sha256(issuedA.token), 'b-node': sha256(issuedB.token) },
+    "B's issue must not drop A's node (no whole-table replacement from a stale local snapshot)",
+  )
+
+  // A removes a node both instances know; B's later removal of the same node is decided against the locked disk
+  // table (404, nothing written, no hook) rather than against B's stale mirror.
+  await a.tokens.removeToken('seed-node', { beforeRelease: () => undefined, afterRelease: () => undefined })
+  assert.deepEqual(await nodesOf(dataDir), { 'a-node': sha256(issuedA.token), 'b-node': sha256(issuedB.token) })
+  const before = await snapshotFiles(dataDir)
+  const hooksRun: string[] = []
+  await assert.rejects(
+    () =>
+      b.tokens.removeToken('seed-node', {
+        beforeRelease: () => hooksRun.push('beforeRelease'),
+        afterRelease: () => hooksRun.push('afterRelease'),
+      }),
+    isHelmx('not_found', 404),
+  )
+  assert.deepEqual(hooksRun, [], 'a removal rejected under the lock runs no hook')
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'a rejected removal writes nothing')
+  await assert.rejects(() => b.tokens.removeToken('a-node', { beforeRelease: () => undefined, afterRelease: () => undefined }), isHelmx('not_found', 404))
+
+  // Rotation rewrites only the rotated node's digest; B's node survives.
+  const rotatedA = await a.tokens.issueToken('a-node', (x) => x)
+  assert.deepEqual(await nodesOf(dataDir), { 'a-node': sha256(rotatedA.token), 'b-node': sha256(issuedB.token) })
+  await b.tokens.removeToken('b-node', { beforeRelease: () => undefined, afterRelease: () => undefined })
+  assert.deepEqual(await nodesOf(dataDir), { 'a-node': sha256(rotatedA.token) })
+
+  // Every root field owned by other writers is preserved byte-for-byte through all node mutations.
+  const finalRoot = await new JsonConfigFile(join(dataDir, 'config.json')).get()
+  assert.deepEqual({ model: finalRoot['model'], auth: finalRoot['auth'] }, root)
+  // A fresh instance (restart) loads exactly the on-disk truth.
+  const restarted = harness(dataDir)
+  await restarted.tokens.load()
+  assert.equal(restarted.tokens.digestOf('a-node'), sha256(rotatedA.token))
+  assert.equal(restarted.tokens.has('b-node'), false)
+})
+
+test('in-lock node-level mutation: a table corrupted by another writer after load fails explicitly and commits nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-node-token-corrupt-on-write-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const { tokens, live } = harness(dataDir)
+  const issued = await tokens.issueToken('seed-node', (x) => x)
+  // An external writer corrupts the shared table after this instance loaded it.
+  await new JsonConfigFile(join(dataDir, 'config.json')).update({ nodes: { 'seed-node': '', other: 42 } })
+
+  await assert.rejects(() => tokens.issueToken('late-node', () => new Error('commit hook must not run')), isHelmx('config_corrupt', 500))
+  await assert.rejects(
+    () => tokens.removeToken('seed-node', { beforeRelease: () => new Error('must not run'), afterRelease: () => new Error('must not run') }),
+    isHelmx('config_corrupt', 500),
+  )
+  assert.equal(tokens.has('late-node'), false, 'nothing is committed on a corrupt table')
+  assert.equal(tokens.digestOf('seed-node'), sha256(issued.token), 'the local mirror keeps the last committed digest')
+  assert.equal(live.size, 2, 'redactions are untouched')
+  assert.deepEqual(await nodesOf(dataDir), { 'seed-node': '', other: 42 }, 'the corrupt file is left as found (never reset)')
 })

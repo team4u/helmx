@@ -4,25 +4,31 @@
  * and answers the EnvFabric fail-closed authenticator with those digests. Satisfies the kernel's
  * `NodeCredentialPort` structurally (the port lives on the kernel consumer side).
  *
- * Persistence invariant: every mutation serializes through one promise chain and persists the candidate table
- * BEFORE committing memory, swapping redactions, or running the caller's commit hooks, so a failed write leaves
- * memory, listeners, redactions and active connections untouched. The plaintext token exists only inside
- * `issueToken`: it is returned once to the caller (connect guide) and registered for outbound redaction through
- * the host port until rotation / removal / disposal; it is never written to disk.
+ * Persistence invariant: every mutation serializes through one promise chain and applies a node-level change
+ * (add / rotate / remove of ONE nodeId) to the latest on-disk table inside the config file lock BEFORE
+ * committing memory, swapping redactions, or running the caller's commit hooks, so a failed write leaves
+ * memory, listeners, redactions and active connections untouched — and a concurrent writer (another instance,
+ * the CLI, an external edit) never has its `nodes` entries or root keys overwritten by a stale local snapshot.
+ * The in-memory index is a boot-time mirror of the table plus this instance's own committed changes; it is
+ * deliberately not synchronized live across instances (one Hub owns a data directory).
  *
- * Account tokens (`config.json.auth`) are a different credential domain and never touch this table.
+ * The plaintext token exists only inside `issueToken`: it is returned once to the caller (connect guide) and
+ * registered for outbound redaction through the host port until rotation / removal / disposal; it is never
+ * written to disk. Account tokens (`config.json.auth`) are a different credential domain and never touch this table.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { HelmxError, isValidNodeId } from '@helmx/protocol'
 import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 /**
- * Minimal `config.json` access the node token table needs. `@helmx/env-io` `JsonConfigFile` bound to
- * `<dataDir>/config.json` satisfies it (locked read + shallow-merge atomic write that keeps every other key).
+ * Minimal `config.json` access the node token table needs: `get()` for the boot-time load and `updateBy` for an
+ * in-lock read-modify-write. `@helmx/env-io` `JsonConfigFile` bound to `<dataDir>/config.json` satisfies it:
+ * the mutate callback runs synchronously against the freshest on-disk state under the file lock, and a callback
+ * that throws (corrupt table, unknown node) rejects without writing or advancing the generation.
  */
 export interface NodeTokenConfigPort {
   get(): Promise<Record<string, unknown>>
-  update(patch: Record<string, unknown>): Promise<Record<string, unknown>>
+  updateBy(mutate: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Record<string, unknown>>
 }
 
 export interface NodeTokenServiceOptions {
@@ -34,8 +40,29 @@ function sha256hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
+/**
+ * Validate and read `config.nodes` (nodeId -> sha256(token)); `undefined` when the key is absent. Every read
+ * path (boot load and in-lock mutations) shares this check so a corrupted table always fails explicitly.
+ */
+function readNodesTable(config: Record<string, unknown>): Record<string, string> | undefined {
+  const nodes = config['nodes']
+  if (nodes === undefined) return undefined
+  if (typeof nodes !== 'object' || nodes === null || Array.isArray(nodes)) {
+    throw new HelmxError('config_corrupt', 'config.json.nodes must be an object (nodeId -> sha256(token))', 500)
+  }
+  // Prototype-less so a hand-written `__proto__` key stays an own entry (never silently dropped by the setter).
+  const table: Record<string, string> = Object.create(null)
+  for (const [nodeId, digest] of Object.entries(nodes as Record<string, unknown>)) {
+    if (typeof digest !== 'string' || digest === '') {
+      throw new HelmxError('config_corrupt', `config.json.nodes['${nodeId}'] must be a non-empty digest string`, 500)
+    }
+    table[nodeId] = digest
+  }
+  return table
+}
+
 export class NodeTokenService {
-  /** Node token index registered in config.json (nodeId -> sha256(token)). */
+  /** Node token index registered in config.json (nodeId -> sha256(token)); boot-time mirror plus own commits. */
   private readonly nodeTokenIndex = new Map<string, string>()
   /** Serializes token-table mutations so concurrent issue/remove calls never clobber disk snapshots. */
   private tokenMutationQueue: Promise<void> = Promise.resolve()
@@ -60,11 +87,22 @@ export class NodeTokenService {
     return next
   }
 
-  /** Persist a candidate token table snapshot to config.json.nodes (final live guard + atomic write in one turn). */
-  private async persistNodeTokens(table: ReadonlyMap<string, string>): Promise<void> {
-    const nodes: Record<string, string> = {}
-    for (const [nodeId, digest] of table) nodes[nodeId] = digest
-    await this.guard.run(() => this.config.update({ nodes }))
+  /**
+   * Apply one node-level change to the latest on-disk table inside the config file lock. The live guard is
+   * consulted when the mutation starts (`run`) and again on the lock turn, synchronously right before the atomic
+   * write, so a host that turned closed/fatal while the mutation waited for the file lock never lands it.
+   * Only `nodes[nodeId]` is touched: every other node digest and every other config root key are preserved as
+   * read under the lock, never recomputed from the local mirror.
+   */
+  private mutateNodeEntry(
+    apply: (nodes: Record<string, string> | undefined) => Record<string, string>,
+  ): Promise<void> {
+    return this.guard.run(async () => {
+      await this.config.updateBy((current) => {
+        this.guard.check()
+        return { ...current, nodes: apply(readNodesTable(current)) }
+      })
+    })
   }
 
   private releaseTokenRedactions(nodeId: string): void {
@@ -78,18 +116,10 @@ export class NodeTokenService {
   async load(): Promise<void> {
     return this.runTokenMutation(async () => {
       const config = await this.config.get()
-      const nodes = config['nodes']
+      const table = readNodesTable(config)
       this.nodeTokenIndex.clear()
-      if (nodes === undefined) return
-      if (typeof nodes !== 'object' || nodes === null || Array.isArray(nodes)) {
-        throw new HelmxError('config_corrupt', 'config.json.nodes must be an object (nodeId -> sha256(token))', 500)
-      }
-      for (const [nodeId, digest] of Object.entries(nodes as Record<string, unknown>)) {
-        if (typeof digest !== 'string' || digest === '') {
-          throw new HelmxError('config_corrupt', `config.json.nodes['${nodeId}'] must be a non-empty digest string`, 500)
-        }
-        this.nodeTokenIndex.set(nodeId, digest)
-      }
+      if (table === undefined) return
+      for (const [nodeId, digest] of Object.entries(table)) this.nodeTokenIndex.set(nodeId, digest)
     })
   }
 
@@ -124,7 +154,7 @@ export class NodeTokenService {
   }
 
   /**
-   * Issue or rotate a node token atomically: persists candidate snapshot first, then commits
+   * Issue or rotate a node token atomically: persists the new digest for this one node first, then commits
    * memory digest + redaction disposers, then invokes `afterCommit` within the serialized lock.
    */
   async issueToken<T>(
@@ -137,9 +167,7 @@ export class NodeTokenService {
       const secret = randomBytes(24).toString('base64url')
       const token = `${nodeId}:${secret}`
       const digest = sha256hex(token)
-      const candidate = new Map(this.nodeTokenIndex)
-      candidate.set(nodeId, digest)
-      await this.persistNodeTokens(candidate)
+      await this.mutateNodeEntry((nodes) => ({ ...(nodes ?? {}), [nodeId]: digest }))
       this.nodeTokenIndex.set(nodeId, digest)
       this.releaseTokenRedactions(nodeId)
       // Outbound secret redaction for plaintext token (never written to disk, injected into model context, or logged).
@@ -154,6 +182,8 @@ export class NodeTokenService {
   /**
    * Remove a node token atomically: persists removal before mutating memory, invoking removal
    * listeners (`beforeRelease`), releasing redactions, and severing active connections (`afterRelease`).
+   * The removal is decided against the latest on-disk table under the lock: a node another writer already
+   * removed is `404 not_found` with nothing written and no hook run.
    */
   async removeToken(
     nodeId: string,
@@ -171,9 +201,14 @@ export class NodeTokenService {
       if (!this.nodeTokenIndex.has(nodeId)) {
         throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
       }
-      const candidate = new Map(this.nodeTokenIndex)
-      candidate.delete(nodeId)
-      await this.persistNodeTokens(candidate)
+      await this.mutateNodeEntry((nodes) => {
+        if (nodes === undefined || !Object.hasOwn(nodes, nodeId)) {
+          throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
+        }
+        const next = { ...nodes }
+        delete next[nodeId]
+        return next
+      })
       this.nodeTokenIndex.delete(nodeId)
       hooks.beforeRelease()
       this.releaseTokenRedactions(nodeId)

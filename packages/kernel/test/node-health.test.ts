@@ -612,14 +612,14 @@ async function connectNodeWithToken(
 // 5. NodeManager token persistence atomicity & serialization (B2)
 // ---------------------------------------------------------------------------
 
-test('NodeManager: a failed config.json.nodes write rolls back nothing because issueNodeToken/removeNode persist before mutating memory, listeners, redactions, or active connections', { timeout: 60_000 }, async () => {
+test('NodeManager: a failed config.json.nodes write rolls back nothing because issueNodeToken/removeNode persist the node-level change before mutating memory, listeners, redactions, or active connections', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'token-atomic-'))
   const configFile = new JsonConfigFile(join(dir, 'config.json'))
   // Narrow config port consumed by the platform node credential service (the real locked/atomic mechanism stays
   // env-io's JsonConfigFile); individual writes are failed from the test to prove persist-before-commit ordering.
   const configPort: NodeTokenConfigPort = {
     get: () => configFile.get(),
-    update: (patch) => configFile.update(patch),
+    updateBy: (mutate) => configFile.updateBy(mutate),
   }
   const stash = new SecretStash()
   const nodeCredentials = new NodeTokenService(configPort, { addRedaction: (secret) => stash.addRedaction(secret) })
@@ -656,15 +656,15 @@ test('NodeManager: a failed config.json.nodes write rolls back nothing because i
   nodes.onNodeRemoved((id) => removedIds.push(id))
   nodes.onNodeConnectionChanged((nodeId, online) => connTransitions.push({ nodeId, online }))
 
-  const origUpdate = configPort.update
+  const origUpdate = configPort.updateBy
   let failNextUpdate: Error | undefined
-  configPort.update = async (patch) => {
+  configPort.updateBy = async (mutate) => {
     if (failNextUpdate !== undefined) {
       const err = failNextUpdate
       failNextUpdate = undefined
       throw err
     }
-    return origUpdate(patch)
+    return origUpdate(mutate)
   }
 
   try {
@@ -722,13 +722,13 @@ test('NodeManager: a failed config.json.nodes write rolls back nothing because i
     const firstWriteEntered = deferred<void>()
     const releaseFirstWrite = deferred<void>()
     let writeCount = 0
-    configPort.update = async (patch) => {
+    configPort.updateBy = async (mutate) => {
       writeCount += 1
       if (writeCount === 1) {
         firstWriteEntered.resolve()
         await releaseFirstWrite.promise
       }
-      return origUpdate(patch)
+      return origUpdate(mutate)
     }
 
     const pA = nodes.issueNodeToken('conc-a')
@@ -744,7 +744,7 @@ test('NodeManager: a failed config.json.nodes write rolls back nothing because i
     assert.equal(persistedConcurrent['conc-a'], nodes.nodeDigestOf('conc-a'))
     assert.equal(persistedConcurrent['conc-b'], nodes.nodeDigestOf('conc-b'))
   } finally {
-    configPort.update = origUpdate
+    configPort.updateBy = origUpdate
     await nodes.dispose()
     await envFabric.dispose()
     await cleanupDir(dir).catch(() => undefined)

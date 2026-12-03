@@ -4,6 +4,7 @@
  * change events flow through the host publish port, and the host writability guard gates writes.
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
@@ -122,6 +123,8 @@ function writeEntries(platform: Platform): Array<[string, () => Promise<unknown>
 
 const isRuntimeClosed = (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed' && err.status === 503
 
+const sha256hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
+
 test('every default platform write entry consults the host guard exactly once and rejects before touching disk (per-entry snapshot)', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-platform-guard-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
@@ -226,6 +229,59 @@ test('queued-write race on instance queues (providers/templates): locking the ho
     assert.deepEqual(await snapshotFiles(dataDir), before, `${entry}: a queued write must not land after the host locked`)
   }
   assert.deepEqual(await snapshotFiles(dataDir), {}, 'no queued write may land after the host locked')
+})
+
+test('queued-write race on the config.json file lock (node tokens): locking the host while the mutation waits for the lock rejects on the lock turn right before the write and writes nothing', { timeout: 60_000 }, async (t) => {
+  const dataDir = await makeTempDir('helmx-platform-node-token-lock-race-')
+  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  const guard = flipGuard()
+  const file = new JsonConfigFile(join(dataDir, 'config.json'))
+  // Observable: once `updateBy` is entered the entry / queue-turn / WriteGuard.run checks have all passed while the
+  // host was writable, and only the lock-turn check (inside the mutate callback, right before the atomic write) remains.
+  const updateByEntered = deferred<void>()
+  const config: NodeTokenConfigPort = {
+    get: () => file.get(),
+    updateBy: (mutate) => {
+      updateByEntered.resolve()
+      return file.updateBy(mutate)
+    },
+  }
+  const live = new Set<string>()
+  const tokens = new NodeTokenService(
+    config,
+    {
+      addRedaction: (secret) => {
+        live.add(secret)
+        return () => {
+          live.delete(secret)
+        }
+      },
+    },
+    guard.options,
+  )
+  const seeded = await tokens.issueToken('seeded-node', (x) => x)
+  // Hold config.json from the test so the queued mutation parks on the in-process file lock.
+  const lockHeld = deferred<void>()
+  const release = deferred<void>()
+  const holding = withFileLock(join(dataDir, 'config.json'), async () => {
+    lockHeld.resolve()
+    await release.promise
+  })
+  await lockHeld.promise
+  const pending = tokens.issueToken('late-node', () => new Error('late-node commit hook must not run')).then(
+    () => new Error('node token issue landed after the host locked'),
+    (error: unknown) => error,
+  )
+  await updateByEntered.promise
+  guard.lock()
+  const before = await snapshotFiles(dataDir)
+  release.resolve()
+  await holding
+  assert.ok(isRuntimeClosed(await pending), 'the lock-turn re-check must reject the mutation that waited for the file lock')
+  assert.deepEqual(await snapshotFiles(dataDir), before, 'a node token mutation queued before the host locked must not land')
+  assert.equal(tokens.has('late-node'), false, 'a rejected issue registers nothing')
+  assert.equal(tokens.digestOf('seeded-node'), sha256hex(seeded.token), 'the registered digest is untouched')
+  assert.equal(live.size, 2, 'the seeded redactions stay registered')
 })
 
 test('queued-write race on the node token mutation queue: locking the host after the pre-check rejects on the queue turn and changes nothing', { timeout: 60_000 }, async (t) => {
@@ -374,10 +430,11 @@ test('final-write guard: every persist path re-checks the live guard after its a
   await expectFinalGuardRejection(dataDir, 'profiles.save', 2, (o) => new ProfileService(dataDir, undefined, o).save({ id: 'late', name: 'Late' }))
   // updateSystem: pre-check (1) -> lock-turn check (2) -> WriteGuard.run final check (3); rejecting on #3 pins the final write.
   await expectFinalGuardRejection(dataDir, 'profiles.updateSystem', 3, (o) => new ProfileService(dataDir, undefined, o).updateSystem('seeded', 'late system'))
-  // Node tokens: pre-check (1) -> queue-turn check (2) -> WriteGuard.run final check (3) around the config.json update.
+  // Node tokens: pre-check (1) -> queue-turn check (2) -> WriteGuard.run check (3) -> lock-turn check inside the
+  // JsonConfigFile mutate callback (4), synchronously right before the atomic write; rejecting on #4 pins the final check.
   const nodeTokens = (o: PlatformWriteOptions) => new NodeTokenService(new JsonConfigFile(join(dataDir, 'config.json')), { addRedaction: () => () => {} }, o)
-  await expectFinalGuardRejection(dataDir, 'nodeCredentials.issueToken', 3, (o) => nodeTokens(o).issueToken('late-node', () => undefined))
-  await expectFinalGuardRejection(dataDir, 'nodeCredentials.removeToken', 3, async (o) => {
+  await expectFinalGuardRejection(dataDir, 'nodeCredentials.issueToken', 4, (o) => nodeTokens(o).issueToken('late-node', () => undefined))
+  await expectFinalGuardRejection(dataDir, 'nodeCredentials.removeToken', 4, async (o) => {
     const tokens = nodeTokens(o)
     await tokens.load()
     return tokens.removeToken('seeded-node', { beforeRelease: () => undefined, afterRelease: () => undefined })
