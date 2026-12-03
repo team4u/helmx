@@ -184,6 +184,7 @@ flowchart TB
 
 - **核心操作与 CLI 双向锁定**：内核HTTP路由、CLI命令组（`packages/cli/src/commands/`）与 `@helmx/protocol` 中的 `CORE_CLI_COMMAND_PATHS` 及内核内置 `helmx-cli` 技能文档保持一致性校验，CLI 所有核心查询与变更命令均提供 `--json` 机器可读输出与 `--current` 当前会话推断。
 - **插件业务能力发现**：模型侧通过 `run_action` 配合 `discover: true` 检索当前已激活插件的公开动作，通过 `describe: true` 查看完整 JSON Schema，再发起受权调用；受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 约束时（如处于 `builtin:plan` 只读规划态），非幂等动作调用将被拦截。
+- **委托核心身份**：`CoreOperationSpec.delegate` 让插件成为某个既有 `core:*` 操作的唯一实现而公开契约（动作 id、HTTP 路径、schema、鉴权、静态 CLI 命令）保持不变；内核注册该身份但不写 handler，`CapabilityRegistry` 以 `delegate` 通道转发到插件的 `internal` 动作，并按委托插件的启停门控目录可发现性与调用（停用 → 全部目录消失 + `409 plugin_disabled`）。
 
 ---
 

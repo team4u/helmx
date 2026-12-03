@@ -16,6 +16,10 @@ import type { CoreOperationSpec } from './types.js'
 export type {
   CoreActionOperationKey,
   CoreActionOperations,
+  CoreDelegatedOperationKey,
+  CoreDelegatedOperations,
+  CoreHandlerOperationKey,
+  CoreHandlerOperations,
   CoreOperationActionSpec,
   CoreOperationBodyMode,
   CoreOperationCliSpec,
@@ -82,17 +86,12 @@ export {
 } from './omnibox.js'
 export {
   SKILL_CORE_OPERATIONS,
+  SKILL_KITS_EXPORT_OPERATION,
+  SKILL_KITS_RECORD_OPERATION,
+  SKILL_KITS_STATUS_OPERATION,
   type SkillCoreOperation,
   type SkillCoreOperationKey,
 } from './skills.js'
-export {
-  SKILL_KITS_EXPORT_OPERATION,
-  SKILL_KITS_OPERATIONS,
-  SKILL_KITS_RECORD_OPERATION,
-  SKILL_KITS_STATUS_OPERATION,
-  type SkillKitsOperation,
-  type SkillKitsOperationKey,
-} from './skill-kits.js'
 export {
   TEMPLATE_CORE_OPERATIONS,
   type TemplateCoreOperation,

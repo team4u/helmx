@@ -6,19 +6,14 @@
  * Artifact content reads delegate to `ArtifactService.readBufferForMetadata` (metadata shape gate +
  * three-layer realpath symlink-escape guard + truthful 404 on ENOENT + isolated Uint8Array copy).
  *
- * Companion Skill Kit routes (`/api/skills/kits*`) keep their original paths / methods / schemas (declared in
- * protocol `SKILL_KITS_OPERATIONS`) but carry no policy here: each handler forwards the route-validated input
- * to the `builtin:skill-kits` plugin action named by `spec.delegate` through the generic action invoker, so a
- * disabled plugin rejects explicitly with `409 plugin_disabled` and nothing is duplicated or faked.
+ * Companion Skill Kit routes (`/api/skills/kits*`, `skills.kits_*` in `SKILL_CORE_OPERATIONS`) carry no policy
+ * here: like the other core operations they are served by their `core:skills.*` action through the generic action
+ * invoker. The kernel delegates those actions to the `builtin:skill-kits` plugin (protocol `delegate`), so a
+ * disabled plugin rejects explicitly with `409 plugin_disabled`; this adapter knows nothing about the plugin.
  */
 import {
   HelmxError,
   SKILL_CORE_OPERATIONS,
-  SKILL_KITS_EXPORT_OPERATION,
-  SKILL_KITS_OPERATIONS,
-  SKILL_KITS_RECORD_OPERATION,
-  SKILL_KITS_STATUS_OPERATION,
-  type CoreOperationSpec,
   type SkillKitExportInput,
   type SkillKitRecordInput,
   type SkillKitsStatusResponse,
@@ -34,7 +29,7 @@ import {
   type ConversationService,
   type ScopedSkillService,
 } from '@helmx/kernel'
-import { createCoreOperationRouter, type CoreOperationHttpHandlerContext } from './core-operation-router.js'
+import { createCoreOperationRouter } from './core-operation-router.js'
 import { buildContentDisposition, errorResponse, jsonOk, readBinaryBodyWithLimit, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
@@ -46,7 +41,7 @@ export interface AssetRoutesTarget {
   readonly skills: Pick<SkillStorePort, 'list' | 'readFile'> &
     Partial<Pick<SkillStorePort, 'saveCustomSkill' | 'deleteCustomSkill'>>
   readonly scopedSkills?: Pick<ScopedSkillService, 'listCatalog' | 'readScoped'>
-  /** Generic plugin action invoker backing the delegated `skills.kits_*` operations (`builtin:skill-kits`); unwired -> explicit 501. */
+  /** Generic plugin action invoker for operations served by their `core:*` action (`skills.kits_*`); unwired -> explicit 501. */
   readonly plugins?: Pick<PluginRoutesHost, 'invokeAction'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
 }
@@ -207,46 +202,35 @@ export async function postConversationArtifact(
 // /api/skills
 // ---------------------------------------------------------------------------
 
-/** Static HTTP contract of the skills domain: core skill CRUD plus the plugin-delegated companion kit operations. */
-const SKILLS_HTTP_OPERATIONS = [...SKILL_CORE_OPERATIONS, ...SKILL_KITS_OPERATIONS] as const
-
 /**
- * Forward a delegated operation to its owning plugin action. The router already validated the HTTP input against
- * the same `inputSchema` the action declares, process tokens passed the route's `processAuth` policy, and no
- * conversation context is attached (these routes never triggered the Plan Mode guard before either). A disabled
- * plugin therefore surfaces `409 plugin_disabled` verbatim; the action output is returned for JSON redaction.
+ * Serve a core operation through its `core:<domain>.<id>` action (generic action invocation, same path as
+ * `POST /api/actions/core:<domain>/<id>`). Used for operations whose implementation the kernel delegates to a
+ * plugin; the route already validated the input and applied the `processAuth` policy, and no conversation
+ * context is attached (these routes never triggered the Plan Mode guard), so caller semantics match the
+ * original handlers.
  */
-function invokeDelegatedKitOperation(
+function invokeCoreOperation(
   kernel: Pick<AssetRoutesTarget, 'plugins'>,
-  spec: CoreOperationSpec,
+  domain: string,
+  actionId: string,
   input: unknown,
-  ctx: CoreOperationHttpHandlerContext,
 ): Promise<unknown> {
-  const delegate = spec.delegate
-  if (delegate === undefined) {
-    throw new HelmxError('internal_error', `operation ${spec.key} declares no plugin delegate`, 500, {
-      operation: spec.key,
-    })
-  }
   const invoker = kernel.plugins
   if (invoker === undefined) {
     throw new HelmxError(
       'not_supported',
-      `current runtime has no plugin action invoker; companion skill kit operation ${spec.key} is unavailable`,
+      `current runtime has no plugin action invoker; core action ${domain}.${actionId} is unavailable`,
       501,
-      { operation: spec.key, pluginId: delegate.pluginId },
+      { pluginId: `core:${domain}`, actionId },
     )
   }
-  return invoker.invokeAction(delegate.pluginId, delegate.actionId, input, undefined, {
-    surface: 'http',
-    ...(ctx.route.authKind !== undefined ? { authKind: ctx.route.authKind } : {}),
-  })
+  return invoker.invokeAction(`core:${domain}`, actionId, input, undefined, { surface: 'http' })
 }
 
 function dispatchSkillJsonRoutes(
   kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>,
 ): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(SKILLS_HTTP_OPERATIONS, {
+  return createCoreOperationRouter(SKILL_CORE_OPERATIONS, {
     'skills.list': () => kernel.skills.list(),
 
     'skills.catalog': (input) => {
@@ -283,19 +267,19 @@ function dispatchSkillJsonRoutes(
       return { ok: true }
     },
 
-    // Companion kit operations are thin adapters over the `builtin:skill-kits` plugin actions (see
-    // `invokeDelegatedKitOperation`); the typed casts only mirror the route-validated shapes the actions declare.
-    'skills.kits_status': (input, ctx) =>
-      invokeDelegatedKitOperation(kernel, SKILL_KITS_STATUS_OPERATION, {
+    // Companion kit operations are served by their original `core:skills.kits_*` actions (kernel-delegated to
+    // the plugin); the typed casts only mirror the route-validated shapes those actions declare.
+    'skills.kits_status': (input) =>
+      invokeCoreOperation(kernel, 'skills', 'kits_status', {
         ...(input.nodeId !== undefined ? { nodeId: input.nodeId as string } : {}),
         ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
-      }, ctx) as Promise<SkillKitsStatusResponse>,
+      }) as Promise<SkillKitsStatusResponse>,
 
-    'skills.kits_record': (input, ctx) =>
-      invokeDelegatedKitOperation(kernel, SKILL_KITS_RECORD_OPERATION, input as unknown as SkillKitRecordInput, ctx),
+    'skills.kits_record': (input) =>
+      invokeCoreOperation(kernel, 'skills', 'kits_record', input as unknown as SkillKitRecordInput),
 
-    'skills.kits_export': (input, ctx) =>
-      invokeDelegatedKitOperation(kernel, SKILL_KITS_EXPORT_OPERATION, input as unknown as SkillKitExportInput, ctx),
+    'skills.kits_export': (input) =>
+      invokeCoreOperation(kernel, 'skills', 'kits_export', input as unknown as SkillKitExportInput),
   })
 }
 

@@ -40,9 +40,10 @@ export const SKILL_KITS_PLUGIN_ID = 'builtin:skill-kits' as const
 export const SKILL_KITS_SKILL_ID = 'skill-kits' as const
 
 /**
- * Action IDs exposed by `builtin:skill-kits` (`run_action`, `POST /api/actions/:pluginId/:actionId`, and the
- * delegation target of the static `/api/skills/kits*` routes + `helmx skills kits*` commands declared in
- * `SKILL_KITS_OPERATIONS`; the actions carry `cli.hidden` so no duplicate dynamic command is derived).
+ * Action IDs of the `builtin:skill-kits` implementation actions. They are `visibility: 'internal'` (never listed
+ * or directly invocable over HTTP / `run_action` / Workflow / CLI); the public identity stays the original
+ * `core:skills.kits_status | kits_record | kits_export` actions, whose `delegate` points here, and the static
+ * `/api/skills/kits*` routes + `helmx skills kits*` commands are served through those core actions.
  */
 export const SKILL_KITS_ACTION_STATUS = 'status' as const
 export const SKILL_KITS_ACTION_RECORD = 'record' as const

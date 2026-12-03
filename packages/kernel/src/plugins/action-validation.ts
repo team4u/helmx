@@ -43,6 +43,11 @@ export interface NormalizedExposeAsTool {
  * Resolves the effective dynamic CLI command path for a plugin action, or `undefined` if hidden,
  * non-public, or kernel-owned.
  */
+/** Registrable action spec: a handler-backed `ctx.action`, or a handler-less delegation registration (core identity executed by a plugin action). */
+export type RegistrableActionSpec<TIn = unknown, TOut = unknown> =
+  | PluginActionSpec<TIn, TOut>
+  | (Omit<PluginActionSpec<TIn, TOut>, 'handler'> & { readonly handler?: undefined });
+
 export function resolveActionCliCommand(
   pluginId: string,
   actionId: string,
@@ -106,7 +111,11 @@ export function cloneScope(scope: ConversationScope): ConversationScope {
   };
 }
 
-export function validateActionBasics<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
+export function validateActionBasics<TIn, TOut>(
+  pluginId: string,
+  spec: RegistrableActionSpec<TIn, TOut>,
+  delegate?: { readonly pluginId: string; readonly actionId: string },
+): void {
   assertValidId('action', spec.id);
   if (spec.id.includes('.')) {
     throw new HelmxError(
@@ -125,14 +134,25 @@ export function validateActionBasics<TIn, TOut>(pluginId: string, spec: PluginAc
       400,
     );
   }
-  if (typeof spec.handler !== 'function') {
+  if (delegate === undefined && typeof spec.handler !== 'function') {
     throw new HelmxError('invalid_action_spec', `Plugin ${pluginId} action ${spec.id} is missing handler`, 400);
+  }
+  if (delegate !== undefined) {
+    assertValidId('action', delegate.actionId);
+    if (typeof delegate.pluginId !== 'string' || delegate.pluginId.trim().length === 0 || isCoreNamespace(delegate.pluginId)) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Core action ${pluginId}.${spec.id} delegate.pluginId must be a non-core plugin id (got ${String(delegate.pluginId)})`,
+        400,
+        { pluginId, actionId: spec.id, delegatePluginId: delegate.pluginId },
+      );
+    }
   }
 }
 
 function requireCliProperties<TIn, TOut>(
   pluginId: string,
-  spec: PluginActionSpec<TIn, TOut>,
+  spec: RegistrableActionSpec<TIn, TOut>,
   feature: string,
 ): Record<string, unknown> {
   const properties =
@@ -187,7 +207,7 @@ function assertSafeCliFieldRef(
   return field;
 }
 
-export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>): void {
+export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>): void {
   if (
     spec.cli?.command !== undefined &&
     (!Array.isArray(spec.cli.command) ||
@@ -450,7 +470,7 @@ function validateCliPositionals(
 
 export function parseExposeAsToolSpec<TIn, TOut>(
   pluginId: string,
-  spec: PluginActionSpec<TIn, TOut>,
+  spec: RegistrableActionSpec<TIn, TOut>,
 ): NormalizedExposeAsTool {
   if (spec.exposeAsTool === undefined || spec.exposeAsTool === false) {
     return { enabled: false };
@@ -520,7 +540,7 @@ export function parseExposeAsToolSpec<TIn, TOut>(
 
 export function validateActionVisibilityAndMeta<TIn, TOut>(
   pluginId: string,
-  spec: PluginActionSpec<TIn, TOut>,
+  spec: RegistrableActionSpec<TIn, TOut>,
   exposeAsToolEnabled: boolean,
 ): { visibility: PluginActionVisibility; prompt: { promptSnippet?: string; promptGuidelines?: string[] } } {
   assertConversationScope(pluginId, `Plugin ${pluginId} action ${spec.id}`, spec.scope);
@@ -608,7 +628,7 @@ export function validateActionVisibilityAndMeta<TIn, TOut>(
 
 export function validateCoreNamespaceAction<TIn, TOut>(
   pluginId: string,
-  spec: PluginActionSpec<TIn, TOut>,
+  spec: RegistrableActionSpec<TIn, TOut>,
   visibility: PluginActionVisibility,
   exposeAsToolEnabled: boolean,
 ): void {

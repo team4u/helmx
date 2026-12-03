@@ -166,7 +166,7 @@ helmx skills read deploy-check --node gpu-worker-1 --cwd /workspace/train-repo -
 
 #### 一键脱敏导出（三种插件模式 + 两级密钥门禁）
 
-在本地终端使用 `helmx skills export-kit <outDir>`（或对话中让助手调用 `builtin:skill-kits.export`）打包导出标准 Skill 目录。该能力由 `builtin:skill-kits` 插件提供（命令与路径不变），插件停用时显式报 `plugin_disabled`：
+在本地终端使用 `helmx skills export-kit <outDir>`（或对话中让助手调用 `core:skills.kits_export`）打包导出标准 Skill 目录。该能力由 `builtin:skill-kits` 插件实现（动作 id、命令与路径不变），插件停用时显式报 `plugin_disabled`：
 
 ```bash
 # 将角色、模板与插件按各自模式打包到 ./my-review-kit/

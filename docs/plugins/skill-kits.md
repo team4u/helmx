@@ -1,12 +1,12 @@
 # 伴生技能套件（`builtin:skill-kits`）
 
-`builtin:skill-kits` 负责伴生技能套件（Skill 目录内的 `helmx/kit.json`，打包便携角色 `helmx/profiles/<id>/`、全局提示词模板 `helmx/templates/templates.json` 与外部插件依赖 `helmx/plugins/<id>/` 或远端 `source`）的全生命周期策略：发现与清单校验、`<dataDir>/kits-state.json` 基线对账、以及带两级密钥门禁的脱敏导出。三个 `ctx.action`（`status` / `record` / `export`）是唯一实现：既有 HTTP 路由 `/api/skills/kits*` 与静态 CLI 命令 `helmx skills kits | kits-record | export-kit` 的路径、方法、schema、状态码与 flags 全部保持不变（protocol `SKILL_KITS_OPERATIONS`，`delegate` 指向这些动作），经通用动作调用转发；停用插件后每个入口显式 `409 plugin_disabled`，受管技能 `skill-kits` 同步消失，内核不再持有任何伴生套件策略。
+`builtin:skill-kits` 负责伴生技能套件（Skill 目录内的 `helmx/kit.json`，打包便携角色 `helmx/profiles/<id>/`、全局提示词模板 `helmx/templates/templates.json` 与外部插件依赖 `helmx/plugins/<id>/` 或远端 `source`）的全生命周期策略：发现与清单校验、`<dataDir>/kits-state.json` 基线对账、以及带两级密钥门禁的脱敏导出。三个 `internal` 动作（`status` / `record` / `export`）是唯一实现；对外公开的身份仍是原有的 `core:skills.kits_status | kits_record | kits_export`（`run_action`、Workflow、`/api/skills/kits*` 路由、`helmx skills kits*` 静态命令全部不变），protocol `SKILL_CORE_OPERATIONS` 以 `delegate` 把这些身份委托到插件动作，内核不写任何套件策略；停用插件后身份从所有目录消失、每个入口显式 `409 plugin_disabled`，受管技能 `skill-kits` 同步消失。
 
 ## 为什么好用 / 适用场景
 
 - **团队分发角色 / 模板 / 插件依赖只需一个 Skill 目录**：`npx skills add/update` 拉取的技能自带 `helmx/kit.json`，接收方在会话里 `/skill:<id>` 即可让助手按确定性差异同步依赖，不覆盖本机路径、具体模型与 `MEMORY.md`。
 - **导出即净身**：本机 `nodeId`、`cwd`、具体 `provider/model`、`MEMORY.md` 永不进入导出包；已登记的 `SecretStash` 凭据命中即拒绝（不可绕过）。
-- **机制与策略分离**：内核只经 `ctx.host.kitSync` 暴露坐标与既有服务的窄代理，伴生套件规则（清单校验、五态对账、账本格式、脱敏导出）全部属于插件，可整体停用；外部契约（HTTP 路径 / CLI 命令）不因实现归属变化而改变。
+- **机制与策略分离**：内核只经 `ctx.host.kitSync` 暴露坐标与既有服务的窄代理，伴生套件规则（清单校验、五态对账、账本格式、脱敏导出）全部属于插件，可整体停用；`CoreOperationSpec.delegate` 让实现迁入插件而外部契约（动作 id、HTTP 路径、CLI 命令）零变化，内核零插件 ID 特判。
 
 ## 快速上手
 
@@ -37,7 +37,7 @@ helmx skills export-kit ./my-review-kit \
   --with-skills
 ```
 
-这些命令由 protocol `SKILL_KITS_OPERATIONS` 的 `cli` 元数据生成，解析与本地原子落盘仍由 CLI 负责，请求发往原有 `/api/skills/kits*` 路径；Hub 侧由 `delegate` 转发到本插件动作，插件停用时 Hub 显式返回 `409 plugin_disabled`，CLI 原样呈现（不伪造成功，也不留可用的幽灵入口）。插件的三个动作声明 `cli.hidden`，因此不会再派生第二套动态命令。
+三条命令来自 `SKILL_CORE_OPERATIONS` 的 `cli` 元数据，路径、flags（`--current`、重复选择器、默认 `skill-id`）、输出与离线帮助与原来完全一致；解析与本地原子落盘仍由 CLI 负责，请求发往原有 `/api/skills/kits*` 路径。插件停用时 Hub 对实际请求显式返回 `409 plugin_disabled`，CLI 原样呈现（不伪造成功，也不留可用的幽灵入口）。静态帮助按 CLI 设计不做网络查询；运行入口的可使用性由 Hub 侧动作目录按插件启停门控。
 
 ## 核心能力与工作机制
 
@@ -73,15 +73,17 @@ helmx skills export-kit ./my-review-kit \
 
 ## 动作、HTTP 与 CLI 速查
 
-本插件不注册模型工具，共暴露 3 个 `ctx.action`（均设 `exposeToPrompt: false`、`cli.hidden`，Agent 回合内按 `skill-kits` 技能指引经 `run_action` 调用）。每个动作同时是既有 HTTP 路由与静态 CLI 命令的实现（protocol `SKILL_KITS_OPERATIONS`，`delegate` 指向动作）：
+本插件不注册模型工具，共声明 3 个 `internal` 动作（唯一实现，不出现在 `/api/actions`、`run_action`、Workflow 或任何 CLI 入口）。对外公开的身份是原有 `core:skills.kits_*` 动作：内核以 protocol `SKILL_CORE_OPERATIONS` 的 schema / 鉴权 / CLI 元数据注册它们，并经 `delegate` 通道把执行转发到这里。
 
-| 动作 | 原 HTTP 路由（经 `delegate` 转发） | 原 CLI 命令 | 说明 |
+| 实现动作（internal） | 公开身份（原 `core:*` 动作） | 原 HTTP 路由 | 原 CLI 命令 |
 | :--- | :--- | :--- | :--- |
-| `status` | `GET /api/skills/kits[?nodeId&cwd]` | `helmx skills kits [--current \| --node <id> [--cwd <dir>]]` | 扫描可见技能的 `helmx/kit.json`，返回五态差异、插件状态与三方文本（`idempotent: true`；Web「技能中心」套件徽标同源） |
-| `record` | `POST /api/skills/kits/:id/record`（body 可选） | `helmx skills kits-record <id> [--remove] [--profile/--template/--plugin <id>] [--current \| --node/--cwd]` | 校验磁盘状态并把已同步上游快照写入 `kits-state.json`，或清除跟踪 |
-| `export` | `POST /api/skills/kits/export` | `helmx skills export-kit <outDir> [--skill-id <id>] [--profile/--template <id>] [--plugin <id[:mode][=source]>] [--with-skills] [--allow-suspected-secrets]` | 脱敏导出 UTF-8 文件映射（<= 4 MiB）；CLI 在调用方机器原子落盘，`<outDir>` 永不发送到 Hub |
+| `status` | `core:skills.kits_status`（`idempotent: true`，`exposeToPrompt: false`） | `GET /api/skills/kits[?nodeId&cwd]` | `helmx skills kits [--current \| --node <id> [--cwd <dir>]]` |
+| `record` | `core:skills.kits_record`（非幂等） | `POST /api/skills/kits/:id/record`（body 可选） | `helmx skills kits-record <id> [--remove] [--profile/--template/--plugin <id>] [--current \| --node/--cwd]` |
+| `export` | `core:skills.kits_export`（`idempotent: true`） | `POST /api/skills/kits/export` | `helmx skills export-kit <outDir> [--skill-id <id>] [--profile/--template <id>] [--plugin <id[:mode][=source]>] [--with-skills] [--allow-suspected-secrets]` |
 
-三条路由的 process token 策略仍为 `allow`、不附带会话上下文（不触发 Plan Mode 守卫），入参在路由层按同一 `inputSchema` 校验（`400 validation_error`），错误码（`404 not_found`、`409 kit_asset_owned_by_other`、`413 kit_export_too_large`、`422 kit_export_secret_detected` 等）原样透出。`POST /api/actions/builtin:skill-kits/{status\|record\|export}` 也可直接调用同一实现。
+- HTTP 路由与 `POST /api/actions/core:skills/kits_*` 走同一条核心动作链路：路由层 process token 策略仍为 `allow`、入参按同一 `inputSchema` 校验（`400 validation_error`），错误码（`404 not_found`、`409 kit_asset_owned_by_other`、`413 kit_export_too_large`、`422 kit_export_secret_detected` 等）原样透出；Plan Mode 守卫与进程令牌语义只在核心身份处判定一次（与原行为一致）。
+- `run_action` / Workflow：`run_action({ actionId: "core:skills.kits_status" })`、`action('core:skills.kits_export', input)`、`ctx.host.prepareAction('core:skills', 'kits_record', ...)` 全部按原 id 解析；`builtin:skill-kits.*` 不可被这些入口直接调用或发现。
+- 委托调用在插件侧计入在途任务（`tracker`），导出进行中停用插件会被 `409 plugin_has_live_tasks` 阻断。
 
 ### 受管技能
 
@@ -89,4 +91,4 @@ helmx skills export-kit ./my-review-kit \
 
 ## 停用行为
 
-停用 `builtin:skill-kits` 后：三个动作从 `/api/actions` 消失；`/api/skills/kits*` 路由与 `helmx skills kits*` 命令一律显式拒绝（`409 plugin_disabled`，CLI 原样呈现，不会伪造成功或留下可用入口）；受管技能 `skill-kits` 不可加载（`skill_not_available`）；「技能中心」不再发起套件请求、不显示套件徽标与诊断。`<dataDir>/kits-state.json` 与技能目录内的 `helmx/` 资产原样保留，重新启用后立即恢复对账。
+停用 `builtin:skill-kits` 后：`core:skills.kits_*` 三个身份从 `/api/actions`、`run_action({ discover: true })` 与 Workflow 的 `listActions` / `prepareAction` 中即时消失（委托目标未启用）；`/api/skills/kits*` 路由、`POST /api/actions/core:skills/kits_*` 与 `helmx skills kits*` 命令一律显式拒绝（`409 plugin_disabled`，CLI 原样呈现，不会伪造成功或留下可用入口）；受管技能 `skill-kits` 不可加载（`skill_not_available`）；「技能中心」不再发起套件请求、不显示套件徽标与诊断。`<dataDir>/kits-state.json` 与技能目录内的 `helmx/` 资产原样保留，重新启用后立即恢复对账。

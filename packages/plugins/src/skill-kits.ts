@@ -5,10 +5,11 @@
  *
  * Mechanism vs policy: the kernel only exposes `ctx.host.kitSync` (paths, skill directories, catalogs,
  * plugin management / build ports, tiers, `SecretStash` probe, writability guard); every rule about kits
- * lives in `KitSyncEngine` here. The three `ctx.action`s are the single implementation; the external
- * HTTP (`/api/skills/kits*`) and static CLI (`helmx skills kits*`) contracts stay declared in protocol
- * `SKILL_KITS_OPERATIONS` and forward to these actions, so disabling the plugin rejects every entry
- * (`409 plugin_disabled`) without ghost routes or commands, and the managed `skill-kits` SOP vanishes with it.
+ * lives in `KitSyncEngine` here. The three `internal` actions are the sole implementation behind the original
+ * `core:skills.kits_*` identities (HTTP `/api/skills/kits*`, `helmx skills kits*`, `run_action`, Workflow):
+ * the kernel registers those identities with `delegate` and the action catalog gates them on this plugin's
+ * lifecycle, so disabling the plugin removes every entry (`409 plugin_disabled` on invocation) while the
+ * managed `skill-kits` SOP vanishes with it.
  */
 import type { PluginDefinition, KitSyncScope } from '@helmx/protocol'
 import {
@@ -67,39 +68,37 @@ export function createSkillKitsPlugin(): PluginDefinition {
         stop() {},
       })
 
-      // The three actions are the single implementation of companion kit policy. Their schemas are the protocol
-      // `SKILL_KITS_OPERATIONS` specs, whose `delegate` points back here: the original `/api/skills/kits*`
-      // routes and static `helmx skills kits*` commands stay the HTTP/CLI contract and forward to these actions.
-      // `cli.hidden` keeps the CLI from deriving a second (dynamic) command for the same capability.
+      // The three actions are the single implementation of companion kit policy. They are `internal`: the
+      // public identity stays the original `core:skills.kits_status | kits_record | kits_export` actions (same
+      // schemas, declared in protocol `SKILL_CORE_OPERATIONS` with `delegate` pointing here), which the kernel
+      // executes through these actions and gates on this plugin's lifecycle; no HTTP / run_action / Workflow /
+      // CLI entry exposes the `builtin:` ids directly.
       ctx.action<KitSyncScope, SkillKitsStatusResponse>({
         id: SKILL_KITS_STATUS_OPERATION.delegate.actionId,
         description: SKILL_KITS_STATUS_OPERATION.description,
-        exposeToPrompt: SKILL_KITS_STATUS_OPERATION.action.exposeToPrompt,
+        visibility: 'internal',
         idempotent: SKILL_KITS_STATUS_OPERATION.action.idempotent,
         inputSchema: SKILL_KITS_STATUS_OPERATION.inputSchema,
         outputSchema: SKILL_KITS_STATUS_OPERATION.outputSchema,
-        cli: { hidden: true },
         handler: (input) => engine.listStatus(input),
       })
 
       ctx.action<SkillKitRecordInput, SkillKitRecordResult>({
         id: SKILL_KITS_RECORD_OPERATION.delegate.actionId,
         description: SKILL_KITS_RECORD_OPERATION.description,
-        exposeToPrompt: SKILL_KITS_RECORD_OPERATION.action.exposeToPrompt,
+        visibility: 'internal',
         inputSchema: SKILL_KITS_RECORD_OPERATION.inputSchema,
         outputSchema: SKILL_KITS_RECORD_OPERATION.outputSchema,
-        cli: { hidden: true },
         handler: (input) => engine.recordKit(input),
       })
 
       ctx.action<SkillKitExportInput, SkillKitExportResult>({
         id: SKILL_KITS_EXPORT_OPERATION.delegate.actionId,
         description: SKILL_KITS_EXPORT_OPERATION.description,
-        exposeToPrompt: SKILL_KITS_EXPORT_OPERATION.action.exposeToPrompt,
+        visibility: 'internal',
         idempotent: SKILL_KITS_EXPORT_OPERATION.action.idempotent,
         inputSchema: SKILL_KITS_EXPORT_OPERATION.inputSchema,
         outputSchema: SKILL_KITS_EXPORT_OPERATION.outputSchema,
-        cli: { hidden: true },
         handler: (input) => engine.exportKit(input),
       })
     },

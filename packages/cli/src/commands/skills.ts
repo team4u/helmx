@@ -13,9 +13,10 @@
  * and GET /api/skills/:id?nodeId=...&cwd=...); responses are boundary-validated here
  * (external input) and failures surface verbatim.
  *
- * `skills kits` / `skills kits-record` / `skills export-kit` keep their original paths, flags and output; their
- * implementation is the `builtin:skill-kits` plugin (protocol `SKILL_KITS_OPERATIONS` delegate), so the Hub
- * rejects them with `409 plugin_disabled` while that plugin is disabled (reported verbatim, never faked).
+ * `skills kits` / `skills kits-record` / `skills export-kit` are static commands like the rest of the table;
+ * their Hub-side implementation is the `builtin:skill-kits` plugin behind the `core:skills.kits_*` actions, so
+ * while that plugin is disabled the Hub rejects them with `409 plugin_disabled` (reported verbatim, never faked).
+ * Static help stays offline by design; availability is enforced at invocation by the Hub's action catalog.
  */
 import { lstatSync, mkdirSync, realpathSync, type Stats } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -27,7 +28,6 @@ import {
   isPlainObject,
   SKILL_CORE_OPERATIONS,
   SKILL_KIT_PLUGIN_MODES,
-  SKILL_KITS_OPERATIONS,
   type SkillKitExportPluginInput,
   type SkillKitExportResult,
   type SkillKitPluginExportMode,
@@ -668,7 +668,7 @@ async function runSkillsExportKit(ctx: CommandContext): Promise<void> {
 }
 
 export function skillsCommands(): CommandSpec[] {
-  return commandsFromOperations([...SKILL_CORE_OPERATIONS, ...SKILL_KITS_OPERATIONS], {
+  return commandsFromOperations(SKILL_CORE_OPERATIONS, {
     customHandlers: {
       'skills list': {
         description:

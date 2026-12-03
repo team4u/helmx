@@ -53,7 +53,7 @@ flowchart LR
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
-| 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出（`status` / `record` / `export` 动作是唯一实现，既有 `/api/skills/kits*` 路由与 `helmx skills kits*` 静态命令经 protocol `SKILL_KITS_OPERATIONS.delegate` 转发到这些动作），经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力；内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
+| 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出：三个 `internal` 动作是唯一实现，原 `core:skills.kits_*` 身份（`run_action` / Workflow / `/api/skills/kits*` / `helmx skills kits*`）经 protocol `CoreOperationSpec.delegate` 委托到这些动作，并由动作目录按插件启停门控；经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力，内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
 
 ## `definePlugin(ctx)` 完整契约与启动屏障
 
@@ -108,7 +108,7 @@ sequenceDiagram
 | 消费端 | 映射形态 | 边界与补充说明 |
 | :--- | :--- | :--- |
 | HTTP | `POST /api/actions/:pluginId/:actionId` | `pluginId` 含 `:` 时 URL 编码；入参出参均经 Schema 校验，出参经 `SecretStash` 脱敏 |
-| CLI | `helmx <plugin> <action>` | 自动剥离 `builtin:` 前缀，`cli.command` 可整体覆写路径；支持 `cli.positional`（含 `readFileInto` 本地文件读取）与 `cli.timeoutMs`（`0` 表示无超时）；停用插件后对应动态命令即时消失。需要保留既有核心路径 / 静态命令的插件能力（如伴生技能套件）改由 protocol `CoreOperationSpec.delegate` 声明：HTTP 路由与静态 CLI 命令契约不变，经通用动作调用转发到插件动作，不注册 `core:*`，插件停用时显式 `409 plugin_disabled` |
+| CLI | `helmx <plugin> <action>` | 自动剥离 `builtin:` 前缀，`cli.command` 可整体覆写路径；支持 `cli.positional`（含 `readFileInto` 本地文件读取）与 `cli.timeoutMs`（`0` 表示无超时）；停用插件后对应动态命令即时消失 |
 | Agent Tool | 直投模型工具或 `run_action` 元工具 | `exposeAsTool: true \| { name?, description?, replay?, formatOutput? }` 直接注入工具列表；缺省经 `run_action({ actionId, input })` 调用、`run_action({ discover: true, query?, pluginId? })` 检索目录、`run_action({ actionId, describe: true })` 查看完整 Schema |
 | Workflow | 编排脚本 `action('pluginId.actionId', input, options)` | 在第一个 `.` 拆分 `pluginId` 与 `actionId` |
 | Web UI | `usePluginContext().callAction` / `usePluginAction` 或声明式 `helmx:action` Spec | 受 `visibility` 与运行时鉴权约束 |
@@ -118,6 +118,8 @@ sequenceDiagram
 - **`'public'`**：五端全可达。未设 `exposeAsTool` 且 `exposeToPrompt !== false` 的公开动作，只要匹配当前会话 `scope`，会自动投射进系统提示词 `<available_actions>` 目录，随插件启停即时增删。
 - **`'ui'`**：保留 HTTP、`Web callAction`（含 `GET /api/actions` 清单供前端校验）与 `ctx.host.invokeAction`；从 CLI 动态命令与 `<available_actions>` 目录隐藏，并拒绝 `run_action`（执行与自省）、Workflow DSL 与 `exposeAsTool`。
 - **`'internal'`**：仅限插件间通过 `ctx.host.invokeAction` 调用（内核在 `PluginActionContext` 上盖章写入不可伪造的 `callerPluginId`，忽略调用方自填值）；从 `GET /api/actions` 省略，拒绝 HTTP、`run_action`、Workflow DSL、`exposeAsTool` 与 `composer.completer` 绑定。
+
+**委托核心身份（`CoreOperationSpec.delegate`）**：插件拥有的策略需要保留既有 `core:*` 动作身份、HTTP 路径与静态 CLI 契约时（如 `core:skills.kits_*` → `builtin:skill-kits`），内核按原 schema / 鉴权 / CLI 元数据注册该 `core:*` 动作但不写业务 handler，执行经内核 `delegate` 通道转发到插件的 `internal` 实现动作（调用方印章为 `core:<domain>`，任务计入插件在途任务）；动作目录按 `delegate.pluginId` 的启停门控——插件停用后该身份从 `run_action` 发现、`/api/actions`、Workflow 校验中即时消失，调用显式 `409 plugin_disabled`，未注册则 `404 unknown_plugin`，零插件 ID 特判、零业务双实现。
 
 幂等承诺（`idempotent: true`）：工作流引擎在运行前通过 `prepareAction` 读取定义端 `idempotent`。`idempotent: true` 的动作在成功后进入前缀缓存复用，并在中断恢复（`resume`）时允许安全重跑；缺省 `false` 的动作一旦处于已发起未结算状态，账本会标记 `workflow_action_uncertain` 并阻止自动重跑副作用。
 

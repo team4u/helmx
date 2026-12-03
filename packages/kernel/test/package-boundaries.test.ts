@@ -243,8 +243,12 @@ test('companion skill kit policy lives only in @helmx/plugins (builtin:skill-kit
   assert.ok(existsSync(join(plugins.root, 'src/skill-kits/engine.ts')), 'companion kit engine must live in @helmx/plugins')
   const skillMd = readFileSync(join(plugins.root, 'src/skill-kits/skill/SKILL.md'), 'utf8')
   assert.ok(skillMd.includes('managedByPlugin: builtin:skill-kits'), 'skill-kits SOP must be managed by builtin:skill-kits')
-  assert.ok(skillMd.includes('builtin:skill-kits.status') && skillMd.includes('builtin:skill-kits.record') && skillMd.includes('builtin:skill-kits.export'))
-  assert.equal(skillMd.includes('core:skills.kits_'), false, 'SOP must not reference retired core:skills.kits_* actions')
+  // The public identities stay `core:skills.kits_*` (kernel-declared, plugin-delegated); the plugin's own
+  // implementation actions are internal and must never be advertised in managed skills.
+  for (const token of ['core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export']) {
+    assert.ok(skillMd.includes(token), `SOP must document the public identity ${token}`)
+  }
+  assert.equal(/builtin:skill-kits\./.test(skillMd), false, 'SOP must not reference the internal implementation action ids')
 })
 
 test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', { timeout: 60_000 }, () => {

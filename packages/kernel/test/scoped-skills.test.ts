@@ -624,13 +624,47 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
   const manifests = (await (async () => {
     const env = await makeEnv()
     t.after(() => env.close(), { timeout: 60_000 })
-    return env.host.listActions().filter((m) => m.pluginId === 'core:skills')
+    // `skills.kits_*` are delegated to `builtin:skill-kits`: without that plugin registered the identities are
+    // gated out of the catalog and reject explicitly (never a kernel fallback); once it is registered and active
+    // they appear with their original metadata and delegate to the plugin's internal actions.
+    const withoutPlugin = env.host.listActions().filter((m) => m.pluginId === 'core:skills')
+    assert.equal(withoutPlugin.length, 5)
+    assert.throws(
+      () => env.host.prepareAction('core:skills', 'kits_status', {}, {}),
+      (err: unknown) => err instanceof HelmxError && err.code === 'unknown_plugin' && err.status === 404,
+    )
+    await env.host.register(
+      {
+        id: 'builtin:skill-kits',
+        definePlugin(ctx) {
+          for (const id of ['status', 'record', 'export']) {
+            ctx.action({
+              id,
+              description: `impl ${id}`,
+              visibility: 'internal',
+              inputSchema: { type: 'object' },
+              outputSchema: { type: 'object' },
+              handler: () => ({ by: 'plugin' }),
+            })
+          }
+        },
+      },
+      { enabled: true },
+    )
+    const withPlugin = env.host.listActions().filter((m) => m.pluginId === 'core:skills')
+    assert.equal(withPlugin.length, 8)
+    assert.equal(
+      env.host.listActions().some((m) => m.pluginId === 'builtin:skill-kits' && m.visibility !== 'internal'),
+      false,
+      'implementation actions stay internal',
+    )
+    assert.deepEqual(await env.host.invokeAction('core:skills', 'kits_status', {}, {}, { surface: 'http' }), { by: 'plugin' })
+    return withPlugin
   })())
-  assert.equal(manifests.length, 5)
   for (const manifest of manifests) {
     assert.equal(manifest.exposeToPrompt, false)
     assert.equal(manifest.scope, undefined)
-    if (manifest.id === 'save' || manifest.id === 'delete') {
+    if (manifest.id === 'save' || manifest.id === 'delete' || manifest.id === 'kits_record') {
       assert.notEqual(manifest.idempotent, true)
     } else {
       assert.equal(manifest.idempotent, true)

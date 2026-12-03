@@ -313,6 +313,9 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     'skills.read',
     'skills.save',
     'skills.delete',
+    'skills.kits_status',
+    'skills.kits_record',
+    'skills.kits_export',
     'templates.save',
     'templates.delete',
   ]) {
@@ -322,10 +325,16 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
     assert.equal(op.http.processAuth, undefined, `${key} must default processAuth to 'allow'`)
   }
 
-  // Companion kit sync / export moved to the `builtin:skill-kits` plugin: no core operation may shadow it.
-  for (const retired of ['skills.kits_status', 'skills.kits_record', 'skills.kits_export']) {
-    assert.equal(byKey.has(retired), false, `${retired} must not be registered as a core operation (plugin policy)`)
+  // Companion kit operations keep their core:* identity (run_action / Workflow callers unchanged) while the
+  // execution is delegated to the `builtin:skill-kits` plugin; only plugin-owned operations carry `delegate`.
+  for (const key of ['skills.kits_status', 'skills.kits_record', 'skills.kits_export']) {
+    const op = byKey.get(key)
+    assert.ok(op, `missing delegated companion kit operation ${key}`)
+    assert.equal(op.delegate?.pluginId, 'builtin:skill-kits', `${key} must delegate to builtin:skill-kits`)
+    assert.ok(op.delegate?.actionId, `${key} must name its delegate action`)
   }
+  const delegated = (CORE_OPERATIONS as readonly CoreOperationSpec[]).filter((op) => op.delegate !== undefined)
+  assert.deepEqual(delegated.map((op) => op.key), ['skills.kits_status', 'skills.kits_record', 'skills.kits_export'])
 
   for (const key of ['credentials.set', 'credentials.delete']) {
     const op = byKey.get(key)

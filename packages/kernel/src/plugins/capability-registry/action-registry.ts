@@ -23,26 +23,39 @@ import { jsonClone } from '../shared.js';
 import {
   assertNoIntraPluginActionConflicts,
   cloneScope,
-  type NormalizedExposeAsTool,
   parseExposeAsToolSpec,
   resolveActionCliCommand,
   validateActionBasics,
   validateActionCliConfig,
   validateActionVisibilityAndMeta,
   validateCoreNamespaceAction,
+  type NormalizedExposeAsTool,
+  type RegistrableActionSpec,
 } from '../action-validation.js';
 import { PluginEntryRegistry } from './plugin-entry-registry.js';
 
-/** Trusted invocation surface for action visibility enforcement. */
-export type ActionInvocationSurface = 'http' | 'run_action' | 'tool' | 'plugin';
+/**
+ * Trusted invocation surface for action visibility enforcement. `delegate` is the kernel's own hop from a
+ * delegated `core:*` action to its plugin implementation (stamped with the core owner as `callerPluginId`):
+ * it is a plugin-channel call for visibility purposes but never re-runs the Plan Mode guard, because the
+ * delegating core action already enforced it with the caller's true surface.
+ */
+export type ActionInvocationSurface = 'http' | 'run_action' | 'tool' | 'plugin' | 'delegate';
+export type { RegistrableActionSpec } from '../action-validation.js';
 
 /** Host-trusted caller identity (never read from user-supplied `PluginActionContext`). */
 export interface ActionCallerIdentity {
   readonly surface: ActionInvocationSurface;
-  /** Host-stamped calling plugin ID; ONLY honored when `surface === 'plugin'`. */
+  /** Host-stamped calling plugin ID; ONLY honored when `surface === 'plugin' | 'delegate'`. */
   readonly callerPluginId?: string;
   /** Host-stamped HTTP credential kind; ONLY honored when forwarded by HTTP router. */
   readonly authKind?: 'user' | 'process';
+}
+
+/** Execution delegate of a kernel-declared core action identity (the plugin action is the sole implementation). */
+export interface ActionDelegate {
+  readonly pluginId: string;
+  readonly actionId: string;
 }
 
 export interface ActionEntry {
@@ -66,7 +79,10 @@ export interface ActionEntry {
   promptGuidelines?: string[];
   toolAlias: string;
   scope?: ConversationScope;
-  handler: (input: never, context: PluginActionContext) => unknown;
+  /** Kernel handler; absent for delegated entries (mutually exclusive with `delegate`). */
+  handler?: (input: never, context: PluginActionContext) => unknown;
+  /** Plugin action executing this (core) identity; catalog availability follows the delegate plugin's lifecycle. */
+  delegate?: ActionDelegate;
 }
 
 /**
@@ -101,7 +117,7 @@ function assertVisibilityAllows(entry: ActionEntry, caller: ActionCallerIdentity
   const { visibility } = entry;
   if (visibility === 'public') return;
   if (visibility === 'ui') {
-    if (caller.surface === 'http' || caller.surface === 'plugin') return;
+    if (caller.surface === 'http' || caller.surface === 'plugin' || caller.surface === 'delegate') return;
     throw new HelmxError(
       'action_visibility_forbidden',
       `Action ${entry.pluginId}.${entry.id} has visibility 'ui' and cannot be invoked from ${caller.surface}`,
@@ -110,7 +126,7 @@ function assertVisibilityAllows(entry: ActionEntry, caller: ActionCallerIdentity
     );
   }
   if (
-    caller.surface === 'plugin' &&
+    (caller.surface === 'plugin' || caller.surface === 'delegate') &&
     typeof caller.callerPluginId === 'string' &&
     caller.callerPluginId.trim().length > 0
   ) {
@@ -118,7 +134,7 @@ function assertVisibilityAllows(entry: ActionEntry, caller: ActionCallerIdentity
   }
   throw new HelmxError(
     'action_visibility_forbidden',
-    `Action ${entry.pluginId}.${entry.id} has visibility 'internal' and can only be invoked via ctx.host.invokeAction by a plugin`,
+    `Action ${entry.pluginId}.${entry.id} has visibility 'internal' and can only be invoked via ctx.host.invokeAction by a plugin (or a delegating core action)`,
     403,
     { pluginId: entry.pluginId, actionId: entry.id, visibility, surface: caller.surface },
   );
@@ -157,7 +173,12 @@ interface ValidatedActionSpec {
 }
 
 /** Snapshot of the spec plus its validated facts; `cli` is cloned so later caller mutations cannot alter it. */
-function toActionEntry<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, TOut>, validated: ValidatedActionSpec): ActionEntry {
+function toActionEntry<TIn, TOut>(
+  pluginId: string,
+  spec: RegistrableActionSpec<TIn, TOut>,
+  validated: ValidatedActionSpec,
+  delegate: ActionDelegate | undefined,
+): ActionEntry {
   const { visibility, prompt, tool, toolName } = validated;
   return {
     pluginId,
@@ -186,7 +207,9 @@ function toActionEntry<TIn, TOut>(pluginId: string, spec: PluginActionSpec<TIn, 
     ...(prompt.promptGuidelines !== undefined ? { promptGuidelines: prompt.promptGuidelines } : {}),
     toolAlias: toolName,
     ...(spec.scope !== undefined ? { scope: spec.scope } : {}),
-    handler: spec.handler as (input: never, context: PluginActionContext) => unknown,
+    ...(spec.handler !== undefined
+      ? { handler: spec.handler as (input: never, context: PluginActionContext) => unknown }
+      : { delegate: delegate as ActionDelegate }),
   };
 }
 
@@ -197,10 +220,19 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
    */
   register<TIn, TOut>(
     pluginId: string,
-    spec: PluginActionSpec<TIn, TOut>,
+    spec: RegistrableActionSpec<TIn, TOut>,
     siblingTools: ReadonlyMap<string, unknown>,
+    delegate?: ActionDelegate,
   ): void {
-    validateActionBasics(pluginId, spec);
+    validateActionBasics(pluginId, spec, delegate);
+    if (delegate !== undefined && spec.handler !== undefined) {
+      throw new HelmxError(
+        'invalid_action_spec',
+        `Action ${pluginId}.${spec.id} cannot declare both a handler and a delegate`,
+        400,
+        { pluginId, actionId: spec.id },
+      );
+    }
     validateActionCliConfig(pluginId, spec);
     const tool = parseExposeAsToolSpec(pluginId, spec);
     const { visibility, prompt } = validateActionVisibilityAndMeta(pluginId, spec, tool.enabled);
@@ -228,7 +260,7 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
       assertSchemaCompilable(spec.presentationMetaSchema);
     }
 
-    this.setEntry(pluginId, spec.id, toActionEntry(pluginId, spec, { visibility, prompt, tool, toolName }));
+    this.setEntry(pluginId, spec.id, toActionEntry(pluginId, spec, { visibility, prompt, tool, toolName }, delegate));
   }
 
   get(pluginId: string, actionId: string): ActionEntry | undefined {
@@ -260,10 +292,17 @@ export class ActionRegistry extends PluginEntryRegistry<ActionEntry> {
     return entry ? { idempotent: entry.idempotent === true, visibility: entry.visibility } : undefined;
   }
 
+  /**
+   * Manifests of the active plugins / core owners. A delegated core entry is listed only while its delegate
+   * plugin is active too: disabling the plugin removes the core identity from every catalog at once, exactly
+   * like the plugin's own actions (no ghost entry, no kernel special-casing).
+   */
   listManifests(activePluginIds: Iterable<string>): ActionManifest[] {
     const out: ActionManifest[] = [];
-    for (const pluginId of activePluginIds) {
+    const active = activePluginIds instanceof Set ? activePluginIds : new Set(activePluginIds);
+    for (const pluginId of active) {
       for (const entry of this.entriesOf(pluginId).values()) {
+        if (entry.delegate !== undefined && !active.has(entry.delegate.pluginId)) continue;
         out.push(toManifest(entry));
       }
     }

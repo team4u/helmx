@@ -725,16 +725,13 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
   assert.equal(CONVERSATIONS_SKILL_OWNER, 'core:conversations')
   assert.equal(PROFILES_SKILL_OWNER, 'core:profiles')
   assert.equal(NODES_SKILL_OWNER, 'core:nodes')
-  // The companion kit SOP is a `builtin:skill-kits` plugin managed skill (not core-owned), and the
-  // `helmx-cli` manual must not advertise the retired `core:skills.kits_*` actions.
+  // The companion kit SOP is a `builtin:skill-kits` plugin managed skill (not core-owned); the `core:skills.kits_*`
+  // identities stay kernel-declared (plugin-delegated), so `helmx-cli` (owner `core:host`) keeps documenting them.
   assert.equal(CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'skill-kits'), false)
-  for (const coreSkill of CORE_MANAGED_SKILLS) {
-    assert.equal(
-      coreSkill.asset.skillMd.includes('core:skills.kits_'),
-      false,
-      `${coreSkill.asset.id} must not reference retired core:skills.kits_* actions`,
-    )
+  for (const marker of ['core:skills.kits_status', 'core:skills.kits_record', 'core:skills.kits_export', 'helmx skills export-kit']) {
+    assert.ok(HELMX_CLI_SKILL_MD.includes(marker), `helmx-cli SKILL.md must document "${marker}"`)
   }
+  assert.equal(HELMX_CLI_SKILL_MD.includes('builtin:skill-kits.'), false, 'helmx-cli must not reference the internal implementation actions')
   assert.ok(
     !CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'profile' || entry.asset.id === 'app-builder'),
     'legacy profile and app-builder skill ids must be retired in favor of plugin-dev and conversations + profiles',
