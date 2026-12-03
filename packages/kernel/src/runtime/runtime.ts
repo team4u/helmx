@@ -31,6 +31,7 @@ import {
   ArtifactService as SvcArtifactService,
   AuthService as SvcAuthService,
   CredentialService,
+  KitSyncService,
   ProfileService,
   ProviderService,
   SecretStash,
@@ -774,6 +775,7 @@ export class KernelRuntime {
   get templates(): TemplateService { return this.svc.templatesSvc }
   get skills(): SkillService { return this.svc.skillsSvc }
   get scopedSkills(): ScopedSkillService { return this.svc.scopedSkillsSvc }
+  get kitSync(): KitSyncService { return this.svc.kitSyncSvc }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
   get auth(): SvcAuthService { return this.svc.authSvc }
   get credentials(): CredentialService { return this.svc.credentialsSvc }

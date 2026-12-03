@@ -10,6 +10,7 @@ import {
   type PluginDoctorReport,
   type PluginInstallResult,
   type PluginPackageManagerPort,
+  type PluginPackageRecord,
   type PluginReloadResult,
   type PluginRemoveResult,
   type PluginRescanResult,
@@ -92,6 +93,11 @@ export class PluginHost extends PluginHostCore {
     if (this.packageManager !== undefined) {
       await this.packageManager.load();
     }
+  }
+
+  getManagedPluginRecord(pluginId: string): PluginPackageRecord | undefined {
+    this.assertNotDisposed();
+    return this.packageManager?.getRecord(pluginId);
   }
 
   asPackageManagerHost(): PackageManagerHost {

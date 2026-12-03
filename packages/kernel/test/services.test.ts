@@ -50,6 +50,10 @@ import {
   PROFILES_SKILL_ID,
   PROFILES_SKILL_MD,
   PROFILES_SKILL_OWNER,
+  SKILL_KITS_SKILL_ASSET,
+  SKILL_KITS_SKILL_ID,
+  SKILL_KITS_SKILL_MD,
+  SKILL_KITS_SKILL_OWNER,
   bootstrapCoreSkills,
   renderSkillTemplate,
 } from '../src/runtime/core-skills/index.js'
@@ -715,6 +719,7 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
       [CONVERSATIONS_SKILL_ID, CONVERSATIONS_SKILL_OWNER],
       [PROFILES_SKILL_ID, PROFILES_SKILL_OWNER],
       [NODES_SKILL_ID, NODES_SKILL_OWNER],
+      [SKILL_KITS_SKILL_ID, SKILL_KITS_SKILL_OWNER],
     ],
   )
   assert.equal(HELMX_CLI_SKILL_OWNER, 'core:host')
@@ -722,6 +727,24 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
   assert.equal(CONVERSATIONS_SKILL_OWNER, 'core:conversations')
   assert.equal(PROFILES_SKILL_OWNER, 'core:profiles')
   assert.equal(NODES_SKILL_OWNER, 'core:nodes')
+  assert.equal(SKILL_KITS_SKILL_OWNER, 'core:skills')
+  assert.equal(SKILL_KITS_SKILL_ASSET.skillMd, SKILL_KITS_SKILL_MD)
+  for (const marker of [
+    'core:skills.kits_status',
+    'core:skills.kits_record',
+    'core:skills.kits_export',
+    'npx skills update',
+    'ask_user',
+    'bundle',
+    'source',
+    'reference',
+    'helmx skills export-kit',
+  ]) {
+    assert.ok(
+      SKILL_KITS_SKILL_MD.includes(marker),
+      `skill-kits SKILL.md must document "${marker}"`,
+    )
+  }
   assert.ok(
     !CORE_MANAGED_SKILLS.some((entry) => entry.asset.id === 'profile' || entry.asset.id === 'app-builder'),
     'legacy profile and app-builder skill ids must be retired in favor of plugin-dev and conversations + profiles',

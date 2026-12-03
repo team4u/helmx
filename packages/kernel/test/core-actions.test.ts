@@ -220,6 +220,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(listedIds.has('core:skills.read'), false, 'core:skills.read must be hidden in any session')
       assert.ok(listedIds.has('core:skills.save'), 'top-level human session should see host-governance core:skills.save')
       assert.ok(listedIds.has('core:skills.delete'), 'top-level human session should see host-governance core:skills.delete')
+      assert.ok(listedIds.has('core:skills.kits_status'), 'top-level human session should see host-governance core:skills.kits_status')
+      assert.ok(listedIds.has('core:skills.kits_record'), 'top-level human session should see host-governance core:skills.kits_record')
+      assert.ok(listedIds.has('core:skills.kits_export'), 'top-level human session should see host-governance core:skills.kits_export')
+      assert.equal(items.find((i) => i.actionId === 'core:skills.kits_status')?.idempotent, true)
+      assert.equal(items.find((i) => i.actionId === 'core:skills.kits_export')?.idempotent, true)
       assert.ok(listedIds.has('core:conversations.runtime_model'), 'core:conversations.runtime_model should be discoverable')
       assert.ok(listedIds.has('core:conversations.bulk_delete'), 'core:conversations.bulk_delete should be discoverable')
 
@@ -269,6 +274,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(childIds.has('core:asks.cancel'), false)
       assert.equal(childIds.has('core:skills.save'), false)
       assert.equal(childIds.has('core:skills.delete'), false)
+      assert.equal(childIds.has('core:skills.kits_status'), false)
+      assert.equal(childIds.has('core:skills.kits_record'), false)
+      assert.equal(childIds.has('core:skills.kits_export'), false)
 
       // Zero prompt bloat: outgoing LLM <available_actions> section includes exposeToPrompt:true plugin actions
       // while completely excluding every core:* action (exposeToPrompt: false).
@@ -2138,9 +2146,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.equal(manifestOp.inputSchema.required, undefined)
 
       const skillActions = kernel.plugins.listActions().filter((m) => m.pluginId === 'core:skills')
-      assert.deepEqual(skillActions.map((m) => m.id), ['list', 'catalog', 'read', 'save', 'delete'])
+      assert.deepEqual(skillActions.map((m) => m.id), [
+        'list',
+        'catalog',
+        'read',
+        'save',
+        'delete',
+        'kits_status',
+        'kits_record',
+        'kits_export',
+      ])
+      const governanceSkillActions = new Set(['save', 'delete', 'kits_status', 'kits_record', 'kits_export'])
       for (const action of skillActions) {
-        if (action.id === 'save' || action.id === 'delete') {
+        if (governanceSkillActions.has(action.id)) {
           assert.deepEqual(action.scope, { topLevelOnly: true, ownedBy: 'human' })
         } else {
           assert.deepEqual(action.scope, { conversationIds: [] })

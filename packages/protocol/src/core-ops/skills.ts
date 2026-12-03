@@ -9,6 +9,7 @@ import {
   CORE_EMPTY_INPUT_SCHEMA,
   CORE_HOST_GOVERNANCE_SCOPE,
   CORE_ID_SCHEMA,
+  CORE_NODE_ID_SCHEMA,
   CORE_NO_CONVERSATION_SCOPE,
   CORE_OK_OUTPUT_SCHEMA,
   CORE_SKILL_ID_SCHEMA,
@@ -199,6 +200,129 @@ export const SKILL_CORE_OPERATIONS = [
       positional: [{ field: 'id', required: true, label: 'id' }],
     },
     action: {
+      scope: CORE_HOST_GOVERNANCE_SCOPE,
+      exposeToPrompt: false,
+    },
+  },
+  {
+    key: 'skills.kits_status',
+    domain: 'skills',
+    id: 'kits_status',
+    description:
+      'Scan visible skills for helmx/kit.json companion kits and return baseline reconciliation diffs, plugin status, and 3-way conflict payloads',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: CORE_NODE_ID_SCHEMA,
+        cwd: { type: 'string', minLength: 1 },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        kits: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['kits'],
+      additionalProperties: false,
+    },
+    http: {
+      method: 'GET',
+      path: '/api/skills/kits',
+      queryParams: ['nodeId', 'cwd'],
+      bodyMode: 'none',
+      methodNotAllowed: true,
+      processAuth: 'local-human-governance',
+    },
+    cli: {
+      command: ['skills', 'kits'],
+      description:
+        'List discovered companion skill kits (helmx/kit.json) and their profile/template/plugin sync status (GET /api/skills/kits)',
+    },
+    action: {
+      idempotent: true,
+      scope: CORE_HOST_GOVERNANCE_SCOPE,
+      exposeToPrompt: false,
+    },
+  },
+  {
+    key: 'skills.kits_record',
+    domain: 'skills',
+    id: 'kits_record',
+    description:
+      'Verify on-disk assets and record synchronized upstream companion kit baselines into kits-state.json (or pass remove: true to untrack)',
+    inputSchema: extendCoreObjectSchema(
+      REQUEST_SCHEMAS.skillKitRecord,
+      { id: CORE_SKILL_ID_SCHEMA },
+      ['id'],
+    ),
+    outputSchema: {
+      type: 'object',
+      properties: {
+        ok: { type: 'boolean' },
+        skillId: { type: 'string' },
+        removed: { type: 'boolean' },
+        state: { type: 'object' },
+      },
+      required: ['ok', 'skillId'],
+      additionalProperties: false,
+    },
+    http: {
+      method: 'POST',
+      path: '/api/skills/kits/:id/record',
+      pathParams: { id: 'id' },
+      pathValidators: { id: 'id' },
+      bodyMode: 'optional',
+      bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitRecord),
+      methodNotAllowed: true,
+      processAuth: 'local-human-governance',
+    },
+    cli: {
+      command: ['skills', 'kits-record'],
+      description:
+        'Record synchronized companion skill kit baseline into kits-state.json (POST /api/skills/kits/:id/record; pass --remove to clear)',
+      positional: [{ field: 'id', required: true, label: 'id' }],
+    },
+    action: {
+      scope: CORE_HOST_GOVERNANCE_SCOPE,
+      exposeToPrompt: false,
+    },
+  },
+  {
+    key: 'skills.kits_export',
+    domain: 'skills',
+    id: 'kits_export',
+    description:
+      'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files',
+    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitExport),
+    outputSchema: {
+      type: 'object',
+      properties: {
+        files: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+        },
+        totalBytes: { type: 'integer' },
+        warnings: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['files', 'totalBytes', 'warnings'],
+      additionalProperties: false,
+    },
+    http: {
+      method: 'POST',
+      path: '/api/skills/kits/export',
+      bodyMode: 'required',
+      bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitExport),
+      methodNotAllowed: true,
+      processAuth: 'local-human-governance',
+    },
+    cli: {
+      command: ['skills', 'export-kit'],
+      description:
+        'Export sanitized local profiles, templates, and plugins into a local Skill kit directory (POST /api/skills/kits/export)',
+    },
+    action: {
+      idempotent: true,
       scope: CORE_HOST_GOVERNANCE_SCOPE,
       exposeToPrompt: false,
     },
