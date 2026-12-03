@@ -262,9 +262,11 @@ export async function runVerify(options = {}) {
 
     if (plan.testsCommand) {
       const testStart = Date.now();
+      // The build already consumed the clean flag; tests must be able to exercise warm caches.
+      const { HELMX_CLEAN_DIST: _cleanDist, ...testEnv } = env;
       const testRes = await runManagedCommandDetailed(plan.testsCommand, {
         cwd: repoRoot,
-        env,
+        env: testEnv,
         capture: false,
         signal: controller.signal,
         handleSignals: false,
