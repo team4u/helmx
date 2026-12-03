@@ -1,21 +1,20 @@
 /**
  * BYOM node upgrade check and single-race upgrade state machine.
  *
- * Races the remote `nodeUpgrade` RPC against the `EnvFabric` registry commit waiter exactly once,
- * preserving bounded timeout, transport-preemption wait-for-commit semantics, strict version validation,
- * and guaranteed waiter cleanup on every non-commit exit path.
+ * Races the control port's narrow `requestUpgrade` operation against the fabric's upgrade commit waiter exactly
+ * once, preserving bounded timeout, transport-preemption wait-for-commit semantics, strict version validation,
+ * and guaranteed waiter cleanup on every non-commit exit path. The state machine only ever sees frozen node
+ * metadata and the two explicit upgrade operations (`checkUpgrade` / `requestUpgrade`) — never a raw rpc handle.
  */
 import { randomBytes } from 'node:crypto'
 import {
   HelmxError,
-  type NodeEnvRpcFunctions,
-  type NodeInstallMode,
   type NodeUpgradeCheckInput,
   type NodeUpgradeCheckResult,
   type NodeUpgradeResult,
   type RpcResult,
 } from '@helmx/protocol'
-import { HelmxUpgradeBusyError, type NodeControlPort } from '@helmx/envfabric'
+import { HelmxUpgradeBusyError, type NodeControlPort, type NodeMetadata } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '../execution-ports.js'
 import {
   isStrictSemVer,
@@ -27,37 +26,35 @@ import {
 } from '../semver.js'
 
 /**
- * Raw node RpcResult shapes (type reference for conn.rpc.nodeCheckUpgrade returns).
- * Validated uniformly via unwrap* helpers in semver.ts (invalid shapes yield 502, never passing through dirty data).
+ * Raw node RpcResult shapes (type reference for `nodeControl.checkUpgrade` returns; `undefined` when the daemon
+ * replied nothing usable). Validated uniformly via unwrap* helpers in semver.ts (invalid shapes yield 502, never
+ * passing through dirty data).
  */
-type UpgradeRpcCheck = RpcResult<NodeUpgradeCheckResult>
+type UpgradeRpcCheck = RpcResult<NodeUpgradeCheckResult> | undefined
 
 export interface NodeUpgradeHost {
   /** Narrow execution port (online facts / node platform). */
   readonly envFabric: ExecutionTargetPort
-  /** Node control port (connection lookup + upgrade commit waiter). */
+  /** Node control port (frozen metadata lookup, explicit upgrade operations, upgrade commit waiter). */
   readonly nodeControl: NodeControlPort
   readonly hasNode: (nodeId: string) => boolean
   readonly nodeUpgradeTimeoutMs: number
   readonly assertWritable: () => void
 }
 
-/** Upgrade preflight: reject local, 404 unknown, 409 offline; returns current online connection. */
-function requireUpgradableConnection(
-  host: NodeUpgradeHost,
-  nodeId: string,
-): { version?: string; installMode?: NodeInstallMode; rpc: NodeEnvRpcFunctions } {
+/** Upgrade preflight: reject local, 404 unknown, 409 offline; returns the node's frozen metadata (no transport handles). */
+function requireUpgradableNode(host: NodeUpgradeHost, nodeId: string): NodeMetadata {
   if (nodeId === 'local') {
     throw new HelmxError('cannot_upgrade_local', 'local runs in-process with Hub; upgrade Hub to upgrade local', 400, { nodeId })
   }
   if (!host.hasNode(nodeId)) {
     throw new HelmxError('not_found', `node not found: ${nodeId}`, 404, { nodeId })
   }
-  const conn = host.nodeControl.get(nodeId)
-  if (conn === undefined) {
+  const node = host.nodeControl.get(nodeId)
+  if (node === undefined) {
     throw new HelmxError('node_offline', `node offline: ${nodeId}`, 409, { nodeId })
   }
-  return conn
+  return node
 }
 
 /**
@@ -71,14 +68,17 @@ export async function checkNodeUpgrade(
   nodeId: string,
   input: NodeUpgradeCheckInput = {},
 ): Promise<NodeUpgradeCheckResult> {
-  const conn = requireUpgradableConnection(host, nodeId)
-  if (conn.rpc.nodeCheckUpgrade === undefined) {
+  const node = requireUpgradableNode(host, nodeId)
+  if (!node.upgradeSupport.check) {
     throw new HelmxError('node_upgrade_not_supported', `node ${nodeId} does not support upgrades (outdated @helmx/node)`, 501, { nodeId })
   }
   let result: UpgradeRpcCheck
   try {
-    result = await conn.rpc.nodeCheckUpgrade(input)
+    // Narrow control-port operation (the only preflight RPC the control plane may issue); offline / unsupported
+    // throw explicit HelmxErrors that pass through untouched.
+    result = await host.nodeControl.checkUpgrade(nodeId, input)
   } catch (error) {
+    if (error instanceof HelmxError) throw error
     throw new HelmxError(
       'node_upgrade_unavailable',
       `node ${nodeId} upgrade check call failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -95,7 +95,7 @@ export async function checkNodeUpgrade(
  *   `node_upgrade_source_mode`), while still allowing legacy daemons that omit `installMode`
  *   so operators can explicitly bootstrap older release daemons.
  * 1. Resolve exact targetVersion and previousVersion (never fabricates 'unknown');
- * 2. Arm the registry upgrade waiter first, then invoke conn.rpc.nodeUpgrade and race once;
+ * 2. Arm the fabric upgrade waiter first, then invoke the control port's `requestUpgrade` and race once;
  * 3. Valid no-op return (ok/upgraded:false) -> cancel waiter and return verbatim;
  * 4. RPC failure / invalid result -> cancel waiter and fail; underlying socket disconnect -> keep waiting for
  *    commit confirmation rather than faking success; timeout without confirmation -> 502 unconfirmed error;
@@ -107,8 +107,8 @@ export async function upgradeNode(
   input: { targetVersion?: string; registryUrl?: string; force?: boolean } = {},
 ): Promise<NodeUpgradeResult> {
   host.assertWritable()
-  const conn = requireUpgradableConnection(host, nodeId)
-  if (conn.installMode === 'source') {
+  const node = requireUpgradableNode(host, nodeId)
+  if (node.installMode === 'source') {
     throw new HelmxError(
       'node_upgrade_source_mode',
       `node ${nodeId} is running in source/link mode (source_mode); npm self-upgrade is not supported — update the source repository and restart helmx-node manually`,
@@ -116,10 +116,10 @@ export async function upgradeNode(
       { nodeId, installMode: 'source', reason: 'source_mode' },
     )
   }
-  if (conn.rpc.nodeUpgrade === undefined) {
+  if (!node.upgradeSupport.upgrade) {
     throw new HelmxError('node_upgrade_not_supported', `node ${nodeId} does not support upgrades (outdated @helmx/node)`, 501, { nodeId })
   }
-  const { targetVersion, previousVersion } = await resolveUpgradeVersions(host, nodeId, conn.version, input)
+  const { targetVersion, previousVersion } = await resolveUpgradeVersions(host, nodeId, node.version, input)
   const attemptId = randomBytes(16).toString('hex')
   let waiter: ReturnType<NodeControlPort['beginUpgrade']>
   try {
@@ -140,7 +140,7 @@ export async function upgradeNode(
     waiter.cancel(new HelmxError('node_upgrade_cancelled', `upgrade waiter for node ${nodeId} terminated`, 502))
   }
   try {
-    return await settleUpgradeAttempt(nodeId, conn, {
+    return await settleUpgradeAttempt(nodeId, host.nodeControl, {
       targetVersion,
       attemptId,
       input,
@@ -189,7 +189,7 @@ async function resolveUpgradeVersions(
  */
 async function settleUpgradeAttempt(
   nodeId: string,
-  conn: { version?: string; rpc: NodeEnvRpcFunctions },
+  nodeControl: Pick<NodeControlPort, 'requestUpgrade'>,
   plan: {
     targetVersion: string
     attemptId: string
@@ -198,29 +198,27 @@ async function settleUpgradeAttempt(
   },
 ): Promise<NodeUpgradeResult> {
   const { targetVersion, attemptId, input, waiter } = plan
-  const rpcTransport = conn.rpc as NodeEnvRpcFunctions & { readonly $closed?: boolean }
-  const nodeUpgradeCall = rpcTransport.nodeUpgrade!
-  const rpcPromise = Promise.resolve(
-    nodeUpgradeCall({
+  // The control port reports a preempted transport explicitly (`transportClosed`) instead of exposing the raw
+  // birpc handle / `$closed`; it is mapped to the same transport-interrupted error the state machine always used.
+  const rpcPromise = nodeControl
+    .requestUpgrade(nodeId, {
       targetVersion,
       ...(input.registryUrl !== undefined ? { registryUrl: input.registryUrl } : {}),
       ...(input.force !== undefined ? { force: input.force } : {}),
       attemptId,
-    }),
-  ).then(
-    (value) => {
-      if ((value as unknown) === undefined && rpcTransport.$closed === true) {
-        return {
-          kind: 'rpcError' as const,
-          error: new Error(
-            'in-flight nodeUpgrade call closed because the old socket was preempted (birpc $close rejection was swallowed into undefined by onGeneralError)',
-          ),
-        }
-      }
-      return { kind: 'rpc' as const, value }
-    },
-    (error: unknown) => ({ kind: 'rpcError' as const, error }),
-  )
+    })
+    .then(
+      (outcome) =>
+        outcome.kind === 'transportClosed'
+          ? {
+              kind: 'rpcError' as const,
+              error: new Error(
+                'in-flight nodeUpgrade call closed because the old socket was preempted (birpc $close rejection was swallowed into undefined by onGeneralError)',
+              ),
+            }
+          : { kind: 'rpc' as const, value: outcome.value },
+      (error: unknown) => ({ kind: 'rpcError' as const, error }),
+    )
   const commitPromise = waiter.result.then(
     (value) => ({ kind: 'commit' as const, value }),
     (error: unknown) => ({ kind: 'waiterError' as const, error }),

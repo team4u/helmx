@@ -33,6 +33,10 @@ import {
   type NodePathUsage,
   type NodePathUsageProcess,
   type NodeTunnelTarget,
+  type NodeUpgradeCheckInput,
+  type NodeUpgradeCheckResult,
+  type NodeUpgradeResult,
+  type NodeUpgradeRpcInput,
   type RpcResult,
 } from '@helmx/protocol'
 import {
@@ -43,7 +47,7 @@ import {
 import net from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { Server as HttpServer } from 'node:http'
-import { NodeRegistry, normalizeTunnelTarget, type NodeConnection, type UpgradeWaiterHandle } from './registry.js'
+import { NodeRegistry, normalizeTunnelTarget, projectNodeMetadata, type NodeConnection, type NodeMetadata, type UpgradeWaiterHandle } from './registry.js'
 import { RemoteExecutionEnv } from './remote-env.js'
 import { createScopedExecutionEnv, type EnvTarget, type ScopedExecutionEnv } from './scoped-env.js'
 import type { EnvOptionsComposer } from './env-types.js'
@@ -159,15 +163,26 @@ export interface NodeGatewayHandle {
 }
 
 /**
+ * Outcome of the narrow `requestUpgrade` operation: a structured node reply (`RpcResult`, or `undefined` when the
+ * daemon returned nothing usable), or `transportClosed` when the in-flight call was swallowed because the node's
+ * socket was preempted/closed (the upgrade state machine then waits for the commit waiter instead of failing).
+ */
+export type NodeUpgradeCallOutcome =
+  | { readonly kind: 'reply'; readonly value: RpcResult<NodeUpgradeResult> | undefined }
+  | { readonly kind: 'transportClosed' }
+
+/**
  * Node control port: the controlled subset of the connection registry consumed by the node control plane
  * (`NodeManager`: tokens, health projection, upgrade state machine, busy facts) and by the Hub HTTP listener
- * (`attach`). The `NodeRegistry` itself is an implementation detail of the fabric and is never exposed.
+ * (`attach`). It exposes frozen `NodeMetadata` projections only — never `NodeConnection`, `rpc` or `socket` — and
+ * the only node RPCs it may issue are the two explicit upgrade operations below. The `NodeRegistry` itself is an
+ * implementation detail of the fabric and is never exposed.
  */
 export interface NodeControlPort {
-  /** Live connection metadata for an online node (health projected against the heartbeat timeout), or `undefined` if offline. */
-  get(nodeId: string): NodeConnection | undefined
-  /** All currently online node connections (health projected against the heartbeat timeout). */
-  list(): NodeConnection[]
+  /** Frozen metadata of an online node (health projected against the heartbeat timeout), or `undefined` if offline. No transport handles. */
+  get(nodeId: string): NodeMetadata | undefined
+  /** Frozen metadata of all currently online nodes (health projected against the heartbeat timeout). No transport handles. */
+  list(): NodeMetadata[]
   /** Sever a node connection (revocation / removal); offline listeners fire unless the node is no longer registered. */
   disconnect(nodeId: string): void
   /** Node online/offline change subscription; returns an unsubscribe function. */
@@ -190,6 +205,18 @@ export interface NodeControlPort {
   hasActiveTunnels(nodeId: string): boolean
   /** Whether the node currently has active streaming exec output sinks (Hub-initiated remote execs in flight). */
   hasActiveOutputSinks(nodeId: string): boolean
+  /**
+   * Narrow upgrade operation 1 — preflight `nodeCheckUpgrade` against an online node (the node queries the npm
+   * registry). Offline node → `409 node_offline`; daemon without the RPC → `501 node_upgrade_not_supported`.
+   * Returns the raw `RpcResult` (or `undefined`) for the kernel's boundary validation; transport errors reject.
+   */
+  checkUpgrade(nodeId: string, input: NodeUpgradeCheckInput): Promise<RpcResult<NodeUpgradeCheckResult> | undefined>
+  /**
+   * Narrow upgrade operation 2 — trigger `nodeUpgrade` on an online node with exactly the upgrade input (attempt id,
+   * target version, registry url, force). Offline → `409 node_offline`; unsupported → `501 node_upgrade_not_supported`.
+   * See `NodeUpgradeCallOutcome` for reply vs preempted-transport; transport errors reject (caller maps them).
+   */
+  requestUpgrade(nodeId: string, input: NodeUpgradeRpcInput): Promise<NodeUpgradeCallOutcome>
   /**
    * Attach the node gateways to the Hub HTTP listener: `/ws/node` registration + heartbeat (WS+birpc) and the
    * `/ws/node-tunnel` passthrough gateway, both bound to this fabric's connection registry (so `authenticate`,
@@ -667,10 +694,32 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     hubPlatform,
   }
 
+  /** Online connection carrying the node RPC, or an explicit offline error (checked at call time, never a stale rpc). */
+  const requireRpcConnection = (nodeId: string): NodeConnection => {
+    if (nodeId === 'local') {
+      throw new HelmxError('cannot_upgrade_local', 'local runs in-process with Hub; upgrade Hub to upgrade local', 400, { nodeId })
+    }
+    const conn = registry.get(nodeId)
+    if (conn === undefined) {
+      throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot issue node upgrade operation`, 409, { nodeId })
+    }
+    return conn
+  }
+  const notSupported = (nodeId: string, operation: 'nodeCheckUpgrade' | 'nodeUpgrade'): HelmxError =>
+    new HelmxError(
+      'node_upgrade_not_supported',
+      `node ${nodeId} daemon does not expose ${operation} (outdated @helmx/node); upgrade is not supported`,
+      501,
+      { nodeId },
+    )
+
   let attached: NodeGatewayHandle | undefined
   const control: NodeControlPort = {
-    get: (nodeId) => registry.get(nodeId),
-    list: () => registry.list(),
+    get: (nodeId) => {
+      const conn = registry.get(nodeId)
+      return conn === undefined ? undefined : projectNodeMetadata(conn)
+    },
+    list: () => registry.list().map(projectNodeMetadata),
     disconnect: (nodeId) => registry.disconnect(nodeId),
     onNodeChanged: (listener) => registry.onNodeChanged(listener),
     onNodeHealthUpdated: (listener) => registry.onNodeHealthUpdated(listener),
@@ -681,6 +730,23 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     beginUpgrade: (nodeId, params) => registry.beginUpgrade(nodeId, params),
     hasActiveTunnels: (nodeId) => registry.hasActiveTunnels(nodeId),
     hasActiveOutputSinks: (nodeId) => registry.hasActiveOutputSinks(nodeId),
+    async checkUpgrade(nodeId, input) {
+      const conn = requireRpcConnection(nodeId)
+      if (conn.rpc.nodeCheckUpgrade === undefined) throw notSupported(nodeId, 'nodeCheckUpgrade')
+      return await conn.rpc.nodeCheckUpgrade(input)
+    },
+    async requestUpgrade(nodeId, input) {
+      const conn = requireRpcConnection(nodeId)
+      const nodeUpgrade = conn.rpc.nodeUpgrade
+      if (nodeUpgrade === undefined) throw notSupported(nodeId, 'nodeUpgrade')
+      const transport = conn.rpc as NodeEnvRpcFunctions & { readonly $closed?: boolean }
+      const value = await nodeUpgrade(input)
+      // birpc `$close` rejects in-flight calls and the gateway's onGeneralError swallows that rejection into
+      // `undefined`: only a closed transport turns an empty reply into "preempted" (caller waits for commit);
+      // any other empty reply stays a reply and fails the caller's boundary validation.
+      if ((value as unknown) === undefined && transport.$closed === true) return { kind: 'transportClosed' }
+      return { kind: 'reply', value }
+    },
     attach(server: HttpServer): NodeGatewayHandle {
       if (attached !== undefined) {
         throw new HelmxError('internal_error', 'env fabric node gateways are already attached to a listener', 500)

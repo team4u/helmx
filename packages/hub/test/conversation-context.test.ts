@@ -19,7 +19,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import WebSocket from 'ws'
 import { FileNotFoundError } from '@helmx/env-io'
-import type { HubConnectionLocal, NodeConnection } from '@helmx/envfabric'
+import type { HubConnectionLocal, NodeMetadata } from '@helmx/envfabric'
 import {
   messageTextsOf,
   openHubHttpEnv,
@@ -395,8 +395,11 @@ test('cwd 收口（create）：相对路径拒绝不入库；本机归一；远�
   assert.equal(localConv.cwd, '/tmp/helmx/a/c')
   assert.equal(env.kernel.conversations.getConversation(localConv.id).cwd, '/tmp/helmx/a/c')
 
-  const conn: NodeConnection | undefined = env.kernel.nodeControl.get('win-build')
-  assert.equal(conn?.platform, 'win32')
+  const meta: NodeMetadata | undefined = env.kernel.nodeControl.get('win-build')
+  assert.equal(meta?.platform, 'win32')
+  // Control-port metadata is a frozen projection: no transport handles reach the Hub.
+  assert.equal('rpc' in (meta ?? {}) || 'socket' in (meta ?? {}), false)
+  assert.equal(Object.isFrozen(meta), true)
   const wsl = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/mnt/c/work/helmx' })
   assert.equal(wsl.cwd, 'C:\\work\\helmx')
   const drive = await env.kernel.conversations.createConversation({ nodeId: 'win-build', cwd: '/e/git/repo' })

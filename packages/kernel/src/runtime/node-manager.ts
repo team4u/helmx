@@ -21,7 +21,7 @@ import {
   type NodeUpgradeCheckResult,
   type NodeUpgradeResult,
 } from '@helmx/protocol'
-import type { NodeConnection, NodeControlPort } from '@helmx/envfabric'
+import type { NodeControlPort, NodeMetadata } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { requireHttpUrl } from '../http/validate.js'
 import type { ConfigService, SecretStash } from '../services/index.js'
@@ -155,8 +155,11 @@ export class NodeManager {
     }
   }
 
-  /** Return live connection metadata for an online node, or `undefined` if offline. */
-  getOnlineNode(nodeId: string): NodeConnection | undefined {
+  /**
+   * Frozen metadata of an online node, or `undefined` if offline. Metadata only: the control port never carries
+   * `rpc` / `socket`, so Hub consumers (auto-upgrade) cannot issue node RPCs through this surface.
+   */
+  getOnlineNode(nodeId: string): NodeMetadata | undefined {
     return this.nodeControl.get(nodeId)
   }
 

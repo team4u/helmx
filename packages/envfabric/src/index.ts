@@ -8,14 +8,14 @@
  */
 
 export { createEnvFabric } from './fabric.js'
-export type { EnvFabric, ExecutionPort, NodeControlPort, NodeGatewayHandle } from './fabric.js'
+export type { EnvFabric, ExecutionPort, NodeControlPort, NodeGatewayHandle, NodeUpgradeCallOutcome } from './fabric.js'
 export type { EnvOptionsComposer } from './env-types.js'
 export { createScopedExecutionEnv, composeExecutionEnv, MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
 export type { EnvTarget, ScopedExecutionEnv } from './scoped-env.js'
 export { createLocalExecutionEnv } from './local-host-env.js'
 export { envWithFileMutationQueue, localWithFileMutationQueue } from './file-mutation-queue.js'
 export { NodeRegistry, tokenAuthenticator, sha256hex, sanitizeNodeHealth, normalizeTunnelTarget, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, HelmxUpgradeCancelledError } from './registry.js'
-export type { NodeRegistryOptions, NodeConnection, RegisterOutcome, HubConnectionLocal, NodeSideFunctions, NormalizedTunnelTarget, UpgradeWaiterHandle } from './registry.js'
+export type { NodeRegistryOptions, NodeConnection, NodeMetadata, RegisterOutcome, HubConnectionLocal, NodeSideFunctions, NormalizedTunnelTarget, UpgradeWaiterHandle } from './registry.js'
 export { RemoteExecutionEnv } from './remote-env.js'
 export type { NodeRpcResolver, RemoteExecutionEnvOptions } from './remote-env.js'
 export { ExecOutputHub } from './exec-output.js'

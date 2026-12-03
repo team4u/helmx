@@ -114,6 +114,64 @@ function nodeHealthEquals(a: NodeHealthSnapshot | undefined, b: NodeHealthSnapsh
   )
 }
 
+/**
+ * Safe, frozen projection of an online node connection for the node control plane: metadata only — never the
+ * transport handles (`rpc` / `socket` stay inside the registry). The only node RPCs the control plane may issue
+ * are the explicit upgrade operations on `NodeControlPort` (`checkUpgrade` / `requestUpgrade`).
+ */
+export interface NodeMetadata {
+  readonly nodeId: string
+  readonly hostname: string
+  readonly platform: string
+  /** Software version reported by the node (omitted if invalid or unprovided). */
+  readonly version?: string
+  /** Runtime install mode reported by the node (`source` | `release`); omitted for older daemons. */
+  readonly installMode?: NodeInstallMode
+  /** Upgrade attempt ID carried by the candidate (heartbeat commit reconciles against it). */
+  readonly upgradeAttemptId?: string
+  /** Hub URL configured on the node (for remote managed child processes connecting back). */
+  readonly hubUrl?: string
+  readonly connectedAt: number
+  readonly lastSeenAt: number
+  /** Most recent health snapshot from registration or heartbeat (trusted after boundary validation). */
+  readonly health?: NodeHealthSnapshot
+  /** Hub wall-clock timestamp when `health` was last received (used to expire stale samples). */
+  readonly healthReceivedAt?: number
+  /** Which upgrade RPCs the connected daemon exposes (older daemons lack them). */
+  readonly upgradeSupport: { readonly check: boolean; readonly upgrade: boolean }
+}
+
+/** Deep-freeze a plain-data value (objects / arrays); scalars pass through. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child)
+    Object.freeze(value)
+  }
+  return value
+}
+
+/** Project a connection into its frozen metadata view (copies nested health data so later registry mutation cannot alias). */
+export function projectNodeMetadata(conn: NodeConnection): NodeMetadata {
+  const metadata: NodeMetadata = {
+    nodeId: conn.nodeId,
+    hostname: conn.hostname,
+    platform: conn.platform,
+    ...(conn.version !== undefined ? { version: conn.version } : {}),
+    ...(conn.installMode !== undefined ? { installMode: conn.installMode } : {}),
+    ...(conn.upgradeAttemptId !== undefined ? { upgradeAttemptId: conn.upgradeAttemptId } : {}),
+    ...(conn.hubUrl !== undefined ? { hubUrl: conn.hubUrl } : {}),
+    connectedAt: conn.connectedAt,
+    lastSeenAt: conn.lastSeenAt,
+    ...(conn.health !== undefined ? { health: structuredClone(conn.health) } : {}),
+    ...(conn.healthReceivedAt !== undefined ? { healthReceivedAt: conn.healthReceivedAt } : {}),
+    upgradeSupport: {
+      check: conn.rpc.nodeCheckUpgrade !== undefined,
+      upgrade: conn.rpc.nodeUpgrade !== undefined,
+    },
+  }
+  return deepFreeze(metadata)
+}
+
 export interface NodeConnection {
   nodeId: string
   /** Proxy for invoking node-side functions (env RPC + register/heartbeat). */

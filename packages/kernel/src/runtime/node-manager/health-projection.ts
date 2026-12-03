@@ -8,25 +8,16 @@ import type {
   NodeAutoUpgradeStatus,
   NodeHealthSnapshot,
   NodeInfo,
-  NodeInstallMode,
 } from '@helmx/protocol'
+import type { NodeMetadata } from '@helmx/envfabric'
 import { resolveHostFqdn } from '../hub-access.js'
 import { hubVersion } from '../semver.js'
 
 /** Background refresh interval for local disk stats (unref timer, never blocks process exit). */
 const LOCAL_DISK_REFRESH_MS = 30_000
 
-export interface ByomConnectionSnapshot {
-  hostname?: string
-  platform?: string
-  version?: string
-  installMode?: NodeInstallMode
-  hubUrl?: string
-  connectedAt?: number
-  lastSeenAt?: number
-  health?: NodeHealthSnapshot
-  healthReceivedAt?: number
-}
+/** BYOM node facts used by the NodeInfo projection: the control port's frozen metadata (never a transport handle). */
+export type ByomConnectionSnapshot = NodeMetadata
 
 export class LocalNodeTelemetry {
   private readonly dataDir: string

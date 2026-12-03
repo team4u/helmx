@@ -22,6 +22,7 @@ import { WebSocket } from 'ws'
 import type { WebSocket as WsSocket } from 'ws'
 import { HelmxError } from '@helmx/protocol'
 import { attachNodeTunnelGateway, createEnvFabric, NodeRegistry, type EnvFabric } from '../src/index.js'
+import { testRegistryOf } from '../src/testing.js'
 import { normalizeTunnelHelloFrame } from '../src/ws-tunnel-gateway.js'
 
 class FakeSocket extends EventEmitter {
@@ -380,5 +381,100 @@ test('tunnel gateway: normalizes Buffer[], ArrayBuffer, and binary hello frames 
     await gateway.close()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await registry.close()
+  }
+})
+
+test('NodeControlPort: get/list expose only frozen metadata (no rpc/socket keys) and the only callable node RPCs are the explicit upgrade operations', { timeout: 60_000 }, async () => {
+  const fabric = createEnvFabric({ authenticate: () => true })
+  try {
+    const registry = testRegistryOf(fabric)
+    // Daemon WITH upgrade RPCs: only nodeCheckUpgrade / nodeUpgrade exist; any other property is a birpc internal.
+    const upgradeCalls: unknown[] = []
+    const withUpgrade = new FakeSocket()
+    const outcome = await registry.register(
+      withUpgrade as unknown as WsSocket,
+      {
+        nodeId: 'meta-node', token: 'meta-node:secret', hostname: 'meta-host', platform: 'linux', version: '1.2.3', installMode: 'release',
+        health: { collectedAt: Date.now(), uptimeSec: 10, loadAvg: [0.1, 0.2, 0.3], memFreeBytes: 1, memTotalBytes: 2 },
+      },
+      () =>
+        ({
+          $close() {},
+          nodeCheckUpgrade: async (input: unknown) => {
+            upgradeCalls.push(['check', input])
+            return { ok: true, value: { currentVersion: '1.2.3', latestVersion: '1.3.0', updateAvailable: true } }
+          },
+          nodeUpgrade: async (input: unknown) => {
+            upgradeCalls.push(['upgrade', input])
+            return { ok: true, value: { ok: true, previousVersion: '1.2.3', targetVersion: '1.3.0', upgraded: false } }
+          },
+        }) as never,
+    )
+    assert.equal(outcome.accepted, true)
+    // Older daemon WITHOUT upgrade RPCs.
+    const legacy = new FakeSocket()
+    await registry.register(
+      legacy as unknown as WsSocket,
+      { nodeId: 'legacy-node', token: 'legacy-node:secret', hostname: 'legacy-host', platform: 'linux' },
+      () => ({ $close() {} }) as never,
+    )
+
+    const meta = fabric.control.get('meta-node')
+    assert.ok(meta !== undefined, 'online node has metadata')
+    const keys = Object.keys(meta).sort()
+    assert.equal(keys.includes('rpc'), false, `metadata must not carry rpc (keys: ${keys.join(',')})`)
+    assert.equal(keys.includes('socket'), false, `metadata must not carry socket (keys: ${keys.join(',')})`)
+    assert.equal((meta as unknown as { rpc?: unknown }).rpc, undefined)
+    assert.equal((meta as unknown as { socket?: unknown }).socket, undefined)
+    assert.ok(Object.isFrozen(meta), 'metadata is frozen')
+    assert.ok(meta.health !== undefined && Object.isFrozen(meta.health), 'nested health snapshot is frozen (copied, not aliased)')
+    assert.ok(Object.isFrozen(meta.health?.loadAvg), 'nested arrays inside health are frozen too')
+    assert.ok(Object.isFrozen(meta.upgradeSupport), 'upgradeSupport is frozen')
+    assert.deepEqual(meta.upgradeSupport, { check: true, upgrade: true })
+    assert.equal(meta.version, '1.2.3')
+    assert.equal(meta.installMode, 'release')
+    assert.equal(meta.nodeId, 'meta-node')
+    const listed = fabric.control.list().map((m) => m.nodeId).sort()
+    assert.deepEqual(listed, ['legacy-node', 'meta-node'])
+    for (const m of fabric.control.list()) {
+      assert.equal(Object.isFrozen(m), true)
+      assert.equal('rpc' in m || 'socket' in m, false)
+    }
+    const legacyMeta = fabric.control.get('legacy-node')
+    assert.ok(legacyMeta !== undefined)
+    assert.deepEqual(legacyMeta.upgradeSupport, { check: false, upgrade: false })
+
+    // The two explicit upgrade operations are the only callable node RPCs (bounded input/output shapes).
+    const check = await fabric.control.checkUpgrade('meta-node', { registryUrl: 'https://registry.npmjs.org' })
+    assert.deepEqual(check, { ok: true, value: { currentVersion: '1.2.3', latestVersion: '1.3.0', updateAvailable: true } })
+    const upgrade = await fabric.control.requestUpgrade('meta-node', { targetVersion: '1.3.0', attemptId: 'att-1' })
+    assert.deepEqual(upgrade, {
+      kind: 'reply',
+      value: { ok: true, value: { ok: true, previousVersion: '1.2.3', targetVersion: '1.3.0', upgraded: false } },
+    })
+    assert.deepEqual(upgradeCalls, [
+      ['check', { registryUrl: 'https://registry.npmjs.org' }],
+      ['upgrade', { targetVersion: '1.3.0', attemptId: 'att-1' }],
+    ])
+    // Unsupported daemon and offline node fail explicitly (never a stale rpc, never a silent fallback).
+    await assert.rejects(
+      () => fabric.control.checkUpgrade('legacy-node', {}),
+      (error: unknown) => error instanceof HelmxError && error.code === 'node_upgrade_not_supported' && error.status === 501,
+    )
+    await assert.rejects(
+      () => fabric.control.requestUpgrade('legacy-node', { targetVersion: '1.3.0', attemptId: 'att-2' }),
+      (error: unknown) => error instanceof HelmxError && error.code === 'node_upgrade_not_supported' && error.status === 501,
+    )
+    await assert.rejects(
+      () => fabric.control.checkUpgrade('ghost', {}),
+      (error: unknown) => error instanceof HelmxError && error.code === 'node_offline' && error.status === 409,
+    )
+    assert.equal(fabric.control.get('ghost'), undefined)
+    // Preempted transport: a closed birpc with an undefined reply is reported explicitly, not as an empty reply.
+    withUpgrade.close()
+    await delay(20)
+    assert.equal(fabric.control.get('meta-node'), undefined, 'closed socket evicts the node')
+  } finally {
+    await fabric.dispose()
   }
 })

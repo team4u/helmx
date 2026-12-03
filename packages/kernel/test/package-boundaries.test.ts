@@ -248,6 +248,16 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
     assert.ok(!/\bcreateEnvFabric\b/.test(code), `${relative(packagesDir, file)} must not import or call createEnvFabric (inject it through KernelRuntimeOptions.execution)`)
     assert.ok(!/\bNodeRegistry\b/.test(code), `${relative(packagesDir, file)} must not reference the envfabric NodeRegistry (consume the control port instead)`)
   }
+  // Transport handles stay inside envfabric: kernel / hub / plugins production code never reference the raw
+  // `NodeConnection` type — the control plane consumes frozen `NodeMetadata` and the two explicit upgrade operations.
+  for (const name of ['@helmx/kernel', '@helmx/hub', '@helmx/plugins']) {
+    const pkg = packages.find(({ manifest }) => manifest.name === name)!
+    assert.ok(pkg, `missing standalone package ${name}`)
+    for (const file of sourceFiles(join(pkg.root, 'src'))) {
+      const code = stripComments(readFileSync(file, 'utf8'))
+      assert.ok(!/\bNodeConnection\b/.test(code), `${relative(packagesDir, file)} must not reference the raw envfabric NodeConnection (consume NodeMetadata via the control port)`)
+    }
+  }
   // The Hub is the single factory owner (one fabric per Hub backs both the kernel and the HTTP node gateways).
   const hub = packages.find(({ manifest }) => manifest.name === '@helmx/hub')!
   assert.ok('@helmx/envfabric' in (hub.manifest.dependencies ?? {}), '@helmx/hub must declare @helmx/envfabric as a production dependency (it injects createEnvFabric)')
