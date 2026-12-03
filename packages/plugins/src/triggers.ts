@@ -16,7 +16,12 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { compactOneLine, rankSearchCandidates } from './search-utils.js'
+import {
+  compactOneLine,
+  descendingSuggestScore,
+  normalizeSearchLimit,
+  rankSearchCandidates,
+} from './search-utils.js'
 import {
   DEFAULT_TRIGGER_KEEP_LAST,
   TRIGGERS_PLUGIN_ID,
@@ -117,28 +122,99 @@ export function createTriggersPlugin(): PluginDefinition {
         | { kind: 'cron'; job: CronJob; description?: string; text?: string }
         | { kind: 'webhook'; hook: WebhookMeta; description?: string; endpointPath: string }
 
+      const collectTriggerCandidates = (signal: AbortSignal): TriggerSearchCandidate[] => {
+        if (signal.aborted) return []
+        const candidates: TriggerSearchCandidate[] = []
+        for (const job of crons.listJobs()) {
+          if (signal.aborted) return []
+          const description =
+            job.description !== undefined ? compactOneLine(ctx.host.redact(job.description)) : undefined
+          const text = compactOneLine(ctx.host.redact(job.text))
+          candidates.push({ kind: 'cron', job, description, text })
+        }
+        for (const hook of webhooks.listWebhooks().webhooks) {
+          if (signal.aborted) return []
+          const description =
+            hook.description !== undefined ? compactOneLine(ctx.host.redact(hook.description)) : undefined
+          candidates.push({
+            kind: 'webhook',
+            hook,
+            description,
+            endpointPath: `/webhook/${hook.id}`,
+          })
+        }
+        return candidates
+      }
+
+      const triggerCandidateKey = (entry: TriggerSearchCandidate): string =>
+        `${entry.kind}:${entry.kind === 'cron' ? entry.job.id : entry.hook.id}`
+
+      const triggerSuggestPriority = (entry: TriggerSearchCandidate): number => {
+        if (entry.kind === 'cron') {
+          const hasError = typeof entry.job.lastError === 'string' && entry.job.lastError.trim().length > 0
+          if (hasError) return entry.job.enabled ? 0 : 1
+          return entry.job.enabled ? 2 : 4
+        }
+        // Registered webhooks are always active inbound endpoints.
+        return 3
+      }
+
+      const toTriggerSearchItem = (entry: TriggerSearchCandidate, score: number): PluginSearchItem => {
+        if (entry.kind === 'cron') {
+          const { job, description, text } = entry
+          const summary = description ?? text
+          const subtitle = summary !== undefined ? compactOneLine(`${job.schedule} · ${summary}`) : job.schedule
+          const hasError = typeof job.lastError === 'string' && job.lastError.trim().length > 0
+          const badge = hasError
+            ? { en: 'Error', 'zh-CN': '异常' }
+            : job.enabled
+              ? { en: 'Enabled', 'zh-CN': '启用' }
+              : { en: 'Disabled', 'zh-CN': '停用' }
+          return {
+            id: `cron:${job.id}`,
+            kind: 'resource',
+            title: job.id,
+            ...(subtitle !== undefined ? { subtitle } : {}),
+            breadcrumb: [
+              { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
+              { en: 'Cron jobs', 'zh-CN': 'Cron 定时任务' },
+            ],
+            icon: 'clock',
+            badge,
+            target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=cron&trigger=${encodeURIComponent(`cron:${job.id}`)}`,
+            score,
+          }
+        }
+        const { hook, description, endpointPath } = entry
+        const subtitle =
+          description !== undefined
+            ? compactOneLine(`${description} · ${endpointPath}`)
+            : `POST ${endpointPath}`
+        return {
+          id: `webhook:${hook.id}`,
+          kind: 'resource',
+          title: hook.id,
+          ...(subtitle !== undefined ? { subtitle } : {}),
+          breadcrumb: [
+            { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
+            { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点' },
+          ],
+          icon: 'webhook',
+          badge: { en: 'Webhook', 'zh-CN': 'Webhook' },
+          target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=webhook&trigger=${encodeURIComponent(`webhook:${hook.id}`)}`,
+          score,
+        }
+      }
+
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+        meta: {
+          label: { en: 'Triggers', 'zh-CN': '触发器' },
+          icon: 'clock',
+        },
         search(input, signal) {
           if (signal.aborted) return []
-          const candidates: TriggerSearchCandidate[] = []
-          for (const job of crons.listJobs()) {
-            if (signal.aborted) return []
-            const description =
-              job.description !== undefined ? compactOneLine(ctx.host.redact(job.description)) : undefined
-            const text = compactOneLine(ctx.host.redact(job.text))
-            candidates.push({ kind: 'cron', job, description, text })
-          }
-          for (const hook of webhooks.listWebhooks().webhooks) {
-            if (signal.aborted) return []
-            const description =
-              hook.description !== undefined ? compactOneLine(ctx.host.redact(hook.description)) : undefined
-            candidates.push({
-              kind: 'webhook',
-              hook,
-              description,
-              endpointPath: `/webhook/${hook.id}`,
-            })
-          }
+          const candidates = collectTriggerCandidates(signal)
+          if (signal.aborted) return []
           return rankSearchCandidates<TriggerSearchCandidate, PluginSearchItem>({
             query: input.query,
             limit: input.limit,
@@ -167,50 +243,27 @@ export function createTriggersPlugin(): PluginDefinition {
                     ],
                     keywords: ['webhook', 'webhooks', 'hook', 'trigger', 'inbound', '触发器', '端点'],
                   },
-            tieBreaker: (entry) => `${entry.kind}:${entry.kind === 'cron' ? entry.job.id : entry.hook.id}`,
-            toResult: (entry, score) => {
-              if (entry.kind === 'cron') {
-                const { job, description, text } = entry
-                const summary = description ?? text
-                const subtitle = summary !== undefined ? compactOneLine(`${job.schedule} · ${summary}`) : job.schedule
-                return {
-                  id: `cron:${job.id}`,
-                  kind: 'resource',
-                  title: job.id,
-                  ...(subtitle !== undefined ? { subtitle } : {}),
-                  breadcrumb: [
-                    { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
-                    { en: 'Cron jobs', 'zh-CN': 'Cron 定时任务' },
-                  ],
-                  icon: 'clock',
-                  badge: job.enabled
-                    ? { en: 'Enabled', 'zh-CN': '启用' }
-                    : { en: 'Disabled', 'zh-CN': '停用' },
-                  target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=cron&trigger=${encodeURIComponent(`cron:${job.id}`)}`,
-                  score,
-                }
-              }
-              const { hook, description, endpointPath } = entry
-              const subtitle =
-                description !== undefined
-                  ? compactOneLine(`${description} · ${endpointPath}`)
-                  : `POST ${endpointPath}`
-              return {
-                id: `webhook:${hook.id}`,
-                kind: 'resource',
-                title: hook.id,
-                ...(subtitle !== undefined ? { subtitle } : {}),
-                breadcrumb: [
-                  { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
-                  { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点' },
-                ],
-                icon: 'webhook',
-                badge: { en: 'Webhook', 'zh-CN': 'Webhook' },
-                target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=webhook&trigger=${encodeURIComponent(`webhook:${hook.id}`)}`,
-                score,
-              }
-            },
+            tieBreaker: triggerCandidateKey,
+            toResult: toTriggerSearchItem,
           })
+        },
+        suggest(input, signal) {
+          if (signal.aborted) return []
+          const maxResults = normalizeSearchLimit(input.limit)
+          if (maxResults === 0) return []
+          const candidates = collectTriggerCandidates(signal)
+          if (signal.aborted) return []
+          const ordered = [...candidates].sort(
+            (a, b) =>
+              triggerSuggestPriority(a) - triggerSuggestPriority(b) ||
+              triggerCandidateKey(a).localeCompare(triggerCandidateKey(b)),
+          )
+          const results: PluginSearchItem[] = []
+          for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
+            if (signal.aborted) return []
+            results.push(toTriggerSearchItem(ordered[i]!, descendingSuggestScore(results.length)))
+          }
+          return results
         },
       })
 

@@ -12,7 +12,12 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import { compactOneLine, rankSearchCandidates } from './search-utils.js'
+import {
+  compactOneLine,
+  descendingSuggestScore,
+  normalizeSearchLimit,
+  rankSearchCandidates,
+} from './search-utils.js'
 import { readTiersSkillAsset } from './tiers/assets.js'
 import {
   MAX_TIERS_COUNT,
@@ -451,9 +456,62 @@ export function createTiersPlugin(): PluginDefinition {
 
       type TierSearchCandidate =
         | { kind: 'tier'; id: string; spec: ModelTierSpec; description?: string }
-        | { kind: 'template'; template: TierTemplate; active: boolean; description?: string }
+        | { kind: 'template'; template: TierTemplate; name: string; active: boolean; description?: string }
+
+      const toTierSearchItem = (entry: TierSearchCandidate, score: number): PluginSearchItem => {
+        if (entry.kind === 'tier') {
+          const { id, spec, description } = entry
+          const model = ctx.host.redact(spec.model)
+          const subtitle =
+            description !== undefined ? compactOneLine(`${model} · ${description}`) : model
+          return {
+            id: `tier:${id}`,
+            kind: 'resource',
+            title: `tier/${id}`,
+            ...(subtitle !== undefined ? { subtitle } : {}),
+            breadcrumb: [{ en: 'Model Tiers', 'zh-CN': '模型档位' }],
+            icon: 'layers',
+            target: `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}?edit=${encodeURIComponent(id)}`,
+            score,
+          }
+        }
+        const { template, name, active, description } = entry
+        const tierRefs = Object.keys(template.tiers)
+          .map((tid) => `tier/${tid}`)
+          .join(', ')
+        const detail = description ?? (tierRefs !== '' ? tierRefs : undefined)
+        const subtitle = detail !== undefined ? compactOneLine(`${template.id} · ${detail}`) : template.id
+        return {
+          id: `template:${template.id}`,
+          kind: 'resource',
+          title: name,
+          ...(subtitle !== undefined ? { subtitle } : {}),
+          breadcrumb: [
+            { en: 'Model Tiers', 'zh-CN': '模型档位' },
+            { en: 'Templates', 'zh-CN': '模板' },
+          ],
+          icon: 'layers',
+          badge: active ? { en: 'Active', 'zh-CN': '当前生效' } : { en: 'Template', 'zh-CN': '模板' },
+          target: `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}?tab=templates`,
+          score,
+        }
+      }
+
+      const buildTemplateCandidate = (template: TierTemplate, active: boolean): TierSearchCandidate => ({
+        kind: 'template',
+        template,
+        name: compactOneLine(ctx.host.redact(template.name)) ?? template.id,
+        active,
+        description:
+          template.description !== undefined ? compactOneLine(ctx.host.redact(template.description)) : undefined,
+      })
 
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+        meta: {
+          label: { en: 'Model Tiers', 'zh-CN': '模型档位' },
+          icon: 'layers',
+          surfaces: ['models'],
+        },
         search(input, signal) {
           if (signal.aborted) return []
           const state = readState()
@@ -466,14 +524,7 @@ export function createTiersPlugin(): PluginDefinition {
           }
           for (const template of sortTemplates(state.templates)) {
             if (signal.aborted) return []
-            const description =
-              template.description !== undefined ? compactOneLine(ctx.host.redact(template.description)) : undefined
-            candidates.push({
-              kind: 'template',
-              template,
-              active: state.activeTemplate === template.id,
-              description,
-            })
+            candidates.push(buildTemplateCandidate(template, state.activeTemplate === template.id))
           }
           return rankSearchCandidates<TierSearchCandidate, PluginSearchItem>({
             query: input.query,
@@ -484,14 +535,14 @@ export function createTiersPlugin(): PluginDefinition {
               if (entry.kind === 'tier') {
                 return {
                   primary: [`tier/${entry.id}`, entry.id],
-                  secondary: [entry.spec.model, entry.description, entry.spec.thinkingLevel],
+                  secondary: [ctx.host.redact(entry.spec.model), entry.description, entry.spec.thinkingLevel],
                   keywords: ['tier', 'tiers', 'model', 'routing', 'fallback', '档位', '模型档位', '模型分级'],
                 }
               }
               const tierIds = Object.keys(entry.template.tiers)
-              const modelRefs = Object.values(entry.template.tiers).map((spec) => spec.model)
+              const modelRefs = Object.values(entry.template.tiers).map((spec) => ctx.host.redact(spec.model))
               return {
-                primary: [entry.template.name, entry.template.id],
+                primary: [entry.name, entry.template.id],
                 secondary: [
                   entry.description,
                   ...tierIds,
@@ -502,44 +553,32 @@ export function createTiersPlugin(): PluginDefinition {
               }
             },
             tieBreaker: (entry) => `${entry.kind}:${entry.kind === 'tier' ? entry.id : entry.template.id}`,
-            toResult: (entry, score) => {
-              if (entry.kind === 'tier') {
-                const { id, spec, description } = entry
-                const subtitle =
-                  description !== undefined ? compactOneLine(`${spec.model} · ${description}`) : spec.model
-                return {
-                  id: `tier:${id}`,
-                  kind: 'resource',
-                  title: `tier/${id}`,
-                  ...(subtitle !== undefined ? { subtitle } : {}),
-                  breadcrumb: [{ en: 'Model Tiers', 'zh-CN': '模型档位' }],
-                  icon: 'layers',
-                  target: `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}?edit=${encodeURIComponent(id)}`,
-                  score,
-                }
-              }
-              const { template, active, description } = entry
-              const tierRefs = Object.keys(template.tiers)
-                .map((tid) => `tier/${tid}`)
-                .join(', ')
-              const detail = description ?? (tierRefs !== '' ? tierRefs : undefined)
-              const subtitle = detail !== undefined ? compactOneLine(`${template.id} · ${detail}`) : template.id
-              return {
-                id: `template:${template.id}`,
-                kind: 'resource',
-                title: template.name,
-                ...(subtitle !== undefined ? { subtitle } : {}),
-                breadcrumb: [
-                  { en: 'Model Tiers', 'zh-CN': '模型档位' },
-                  { en: 'Templates', 'zh-CN': '模板' },
-                ],
-                icon: 'layers',
-                badge: active ? { en: 'Active', 'zh-CN': '当前生效' } : { en: 'Template', 'zh-CN': '模板' },
-                target: `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}?tab=templates`,
-                score,
-              }
-            },
+            toResult: toTierSearchItem,
           })
+        },
+        suggest(input, signal) {
+          if (signal.aborted) return []
+          const maxResults = normalizeSearchLimit(input.limit)
+          if (maxResults === 0) return []
+          const state = readState()
+          const ordered: TierSearchCandidate[] = []
+          if (state.activeTemplate !== undefined && Object.hasOwn(state.templates, state.activeTemplate)) {
+            const activeTpl = state.templates[state.activeTemplate]!
+            ordered.push(buildTemplateCandidate(activeTpl, true))
+          }
+          const sortedTiers = Object.entries(state.tiers).sort(([a], [b]) => a.localeCompare(b))
+          for (const [id, spec] of sortedTiers) {
+            if (signal.aborted) return []
+            const description =
+              spec.description !== undefined ? compactOneLine(ctx.host.redact(spec.description)) : undefined
+            ordered.push({ kind: 'tier', id, spec, description })
+          }
+          const results: PluginSearchItem[] = []
+          for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
+            if (signal.aborted) return []
+            results.push(toTierSearchItem(ordered[i]!, descendingSuggestScore(results.length)))
+          }
+          return results
         },
       })
 

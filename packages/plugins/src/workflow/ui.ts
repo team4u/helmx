@@ -11,6 +11,8 @@ import { BACKGROUND_REPORT_RENDERER } from './background.js'
 import { SUBAGENT_STEER_RENDERER } from './steer.js'
 import { SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from './tools.js'
 
+const WORKFLOW_LIBRARY_SCREEN_ID = 'library' as const
+
 export function registerWorkflowUi(ctx: HelmxPluginContext): void {
   ctx.ui.timelineRenderer({
     id: 'background-report',
@@ -54,11 +56,11 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     id: 'workflow-library',
     label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
     icon: 'workflow',
-    target: `screen:${WORKFLOW_PLUGIN_ID}/library`,
+    target: `screen:${WORKFLOW_PLUGIN_ID}/${WORKFLOW_LIBRARY_SCREEN_ID}`,
     order: 16,
   })
   ctx.ui.screen({
-    id: 'library',
+    id: WORKFLOW_LIBRARY_SCREEN_ID,
     label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
     description: {
       en: 'Browse saved multi-agent workflow definitions, inspect scripts, and launch runs.',
@@ -67,5 +69,29 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     keywords: ['workflow', 'workflows', 'library', 'template', 'subagent', 'orchestration', '工作流', '工作流库', '模板'],
     icon: 'workflow',
     client: { module: 'library.tsx', export: 'WorkflowLibraryScreen' },
+  })
+  ctx.ui.command({
+    id: 'view-definitions',
+    title: { en: 'Show Workflow Definitions', 'zh-CN': '切换到工作流定义' },
+    description: {
+      en: 'Switch the Workflow Library view to saved workflow definitions.',
+      'zh-CN': '将工作流库切换到已保存的工作流定义列表。',
+    },
+    icon: 'workflow',
+    target: `screen:${WORKFLOW_PLUGIN_ID}/${WORKFLOW_LIBRARY_SCREEN_ID}`,
+    keywords: ['workflow', 'workflows', 'definitions', 'library', '工作流', '工作流定义', '工作流库'],
+    screenIds: [WORKFLOW_LIBRARY_SCREEN_ID],
+  })
+  ctx.ui.command({
+    id: 'view-runs',
+    title: { en: 'Show Workflow Runs', 'zh-CN': '切换到工作流运行记录' },
+    description: {
+      en: 'Switch the Workflow Library view to workflow execution history and active runs.',
+      'zh-CN': '将工作流库切换到工作流运行历史与活跃任务列表。',
+    },
+    icon: 'git-branch',
+    target: `screen:${WORKFLOW_PLUGIN_ID}/${WORKFLOW_LIBRARY_SCREEN_ID}?tab=runs`,
+    keywords: ['workflow', 'workflows', 'runs', 'history', 'tasks', '工作流', '运行记录', '历史'],
+    screenIds: [WORKFLOW_LIBRARY_SCREEN_ID],
   })
 }

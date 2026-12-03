@@ -13,7 +13,12 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { compactOneLine, rankSearchCandidates } from './search-utils.js'
+import {
+  compactOneLine,
+  descendingSuggestScore,
+  normalizeSearchLimit,
+  rankSearchCandidates,
+} from './search-utils.js'
 import {
   DELETE_OUTPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
@@ -587,10 +592,47 @@ export function createPortForwardPlugin(): PluginDefinition {
       const formatEndpoint = (host: string, port: number): string =>
         host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
 
+      const listenerStatePriority = (state: PortForwardListenerState): number => {
+        if (state === 'error') return 0
+        if (state === 'listening') return 1
+        return 2
+      }
+
+      const toPortForwardSearchItem = (rule: PortForwardRule, score: number): PluginSearchItem => {
+        const listenAddr = formatEndpoint(rule.listenHost, rule.listenPort)
+        const targetAddr = formatEndpoint(rule.targetHost, rule.targetPort)
+        const runtime = manager.getRuntimeEntry(rule.id)
+        const badge =
+          runtime.listenerState === 'listening'
+            ? { en: 'Listening', 'zh-CN': '监听中' }
+            : runtime.listenerState === 'error'
+              ? { en: 'Error', 'zh-CN': '异常' }
+              : { en: 'Stopped', 'zh-CN': '已停止' }
+        const title = compactOneLine(ctx.host.redact(rule.name)) ?? listenAddr
+        const subtitle = ctx.host.redact(`${listenAddr} -> ${rule.nodeId} (${targetAddr})`)
+        return {
+          id: `rule:${rule.id}`,
+          kind: 'resource',
+          title,
+          subtitle,
+          breadcrumb: [{ en: 'Port Forwarding', 'zh-CN': '端口映射' }],
+          icon: 'network',
+          badge,
+          target: `screen:${PORT_FORWARD_PLUGIN_ID}/${PORT_FORWARD_SCREEN_ID}?edit=${encodeURIComponent(rule.id)}`,
+          score,
+        }
+      }
+
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
+        meta: {
+          label: { en: 'Port Forwarding', 'zh-CN': '端口映射' },
+          icon: 'network',
+          surfaces: ['nodes'],
+        },
         search(input, signal) {
           if (signal.aborted) return []
           const rules = readRules()
+          const activeNodeId = input.surface?.kind === 'nodes' ? input.surface.entityId : undefined
           return rankSearchCandidates<PortForwardRule, PluginSearchItem>({
             query: input.query,
             limit: input.limit,
@@ -615,30 +657,36 @@ export function createPortForwardPlugin(): PluginDefinition {
               }
             },
             tieBreaker: (rule) => `${rule.name}:${rule.id}`,
-            toResult: (rule, score) => {
-              const listenAddr = formatEndpoint(rule.listenHost, rule.listenPort)
-              const targetAddr = formatEndpoint(rule.targetHost, rule.targetPort)
-              const runtime = manager.getRuntimeEntry(rule.id)
-              const badge =
-                runtime.listenerState === 'listening'
-                  ? { en: 'Listening', 'zh-CN': '监听中' }
-                  : runtime.listenerState === 'error'
-                    ? { en: 'Error', 'zh-CN': '异常' }
-                    : { en: 'Stopped', 'zh-CN': '已停止' }
-              const title = compactOneLine(ctx.host.redact(rule.name)) ?? listenAddr
-              return {
-                id: `rule:${rule.id}`,
-                kind: 'resource',
-                title,
-                subtitle: `${listenAddr} -> ${rule.nodeId} (${targetAddr})`,
-                breadcrumb: [{ en: 'Port Forwarding', 'zh-CN': '端口映射' }],
-                icon: 'network',
-                badge,
-                target: `screen:${PORT_FORWARD_PLUGIN_ID}/${PORT_FORWARD_SCREEN_ID}?edit=${encodeURIComponent(rule.id)}`,
-                score,
-              }
-            },
+            scoreBoost: (rule) => (activeNodeId !== undefined && rule.nodeId === activeNodeId ? 6 : 0),
+            toResult: toPortForwardSearchItem,
           })
+        },
+        suggest(input, signal) {
+          if (signal.aborted) return []
+          const maxResults = normalizeSearchLimit(input.limit)
+          if (maxResults === 0) return []
+          const activeNodeId = input.surface.kind === 'nodes' ? input.surface.entityId : undefined
+          const ordered = readRules()
+            .map((rule) => ({
+              rule,
+              state: manager.getRuntimeEntry(rule.id).listenerState,
+            }))
+            .sort((a, b) => {
+              if (activeNodeId !== undefined) {
+                const aMatch = a.rule.nodeId === activeNodeId ? 0 : 1
+                const bMatch = b.rule.nodeId === activeNodeId ? 0 : 1
+                if (aMatch !== bMatch) return aMatch - bMatch
+              }
+              const stateDiff = listenerStatePriority(a.state) - listenerStatePriority(b.state)
+              if (stateDiff !== 0) return stateDiff
+              return a.rule.name.localeCompare(b.rule.name) || a.rule.id.localeCompare(b.rule.id)
+            })
+          const results: PluginSearchItem[] = []
+          for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
+            if (signal.aborted) return []
+            results.push(toPortForwardSearchItem(ordered[i]!.rule, descendingSuggestScore(results.length)))
+          }
+          return results
         },
       })
 
