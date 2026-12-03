@@ -8,6 +8,7 @@ import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile 
 import { hangingEventStream, type SseFrameSender } from './sse-stream.js'
 import { waitForCondition } from './dom-harness.js'
 import { isApplePlatform, SIDEBAR_COLLAPSED_STORAGE_KEY } from '../../src/shell/shortcuts-model.js'
+import { WORKSPACE_TABS_STORAGE_KEY } from '../../src/shell/workspace-tabs-model.js'
 import { resetStandbyDrafts } from '../../src/conversation/standby-model.js'
 import type { HelmxStoreValue } from '../../src/lib/types.js'
 
@@ -237,6 +238,7 @@ export function createShortcutsAppHarness(
     artifactRequests = []
     resetStandbyDrafts()
     window.localStorage.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
+    window.localStorage.removeItem(WORKSPACE_TABS_STORAGE_KEY)
   }
 
   return {

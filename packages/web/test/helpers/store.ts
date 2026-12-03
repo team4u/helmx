@@ -14,6 +14,7 @@ import { HelmxExternalStore, type AuthSlice, type CatalogSlice, type NavSlice, t
 import { emptyLiveState, resetSseClientTimings } from '../../src/lib/live-state.js'
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
 import { resetVersionWatchTimings } from '../../src/shell/version-watch-model.js'
+import { resetStandbyTabCommit } from '../../src/shell/workspace-tabs-model.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
 import { resetSymmetricBackFallbackMs } from '../../src/lib/url-hash-model.js'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
@@ -30,6 +31,7 @@ export function resetWebTestTimings(): void {
   resetSseClientTimings()
   resetSessionDocTimings()
   resetVersionWatchTimings()
+  resetStandbyTabCommit()
   resetCompletionQueryDebounceMs()
   resetSymmetricBackFallbackMs()
   resetOverviewSearchDebounceMs()
