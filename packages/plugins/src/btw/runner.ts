@@ -1,10 +1,12 @@
 /**
  * Stateful lifecycle & runner orchestration for `builtin:btw`:
- * - Probes active read-only action guards (e.g. `builtin:plan`) on the parent conversation;
- * - Forks a temporary `ownedBy: 'helmx'` conversation with `inheritPromptPrefix: true` (falling
- *   back cleanly on `fork_empty_history` or model override);
- * - Streams live tool progress into non-durable `ctx.sessionDoc('btw')`;
- * - Snapshots the redacted answer on settle/abort/timeout and immediately reaps `#btw` + KV.
+ * - Resolves `#btw` targets back to their original parent conversation to prevent nested `#btw -> #btw` chains;
+ * - Replaces any prior managed `#btw` on the parent before forking from the parent's latest clean anchor;
+ * - Probes active read-only action guards (e.g. `builtin:plan`) on the parent conversation and inherits them across all turns;
+ * - Submits clean user question text (zero XML wrapper) into `#btw`;
+ * - Supports `keepOpen: false` (default CLI one-shot settle-and-reap) and `keepOpen: true` (native multi-turn side thread
+ *   with lightweight `btwDoc` pointer, idle TTL auto-reap, in-place `keep` promotion, and explicit `dismiss`);
+ * - Guards all turns of managed `#btw` against nested `agent_spawn`, side-effect tools, and Plan Mode write violations.
  */
 import { randomUUID } from 'node:crypto'
 import {
@@ -33,13 +35,17 @@ import {
   BTW_READ_ONLY_TOOLS,
   BTW_TAG,
   formatBtwTempTitle,
+  normalizeBtwIdleTtlMs,
   normalizeBtwModel,
   normalizeBtwTimeoutMs,
+  resolvePromotedBtwTitle,
   type BtwAskInput,
+  type BtwAskResult,
   type BtwDismissOutput,
+  type BtwKeepOutput,
   type BtwKvRecord,
   type BtwPluginConfig,
-  type BtwSessionSnapshot,
+  type BtwSessionState,
   type BtwStopOutput,
   type BtwToolCallSummary,
 } from './contracts.js'
@@ -47,7 +53,6 @@ import {
   BTW_DISALLOWED_SIDE_EFFECT_TOOLS,
   BTW_PLAN_MODE_SECTION,
   BTW_PLAN_MODE_SECTION_ID,
-  buildBtwPrompt,
   extractBtwTurnSnapshot,
   extractEntryToolUpdates,
   mergeToolCalls,
@@ -59,31 +64,44 @@ const MAX_DETAIL_BACKFILL_PAGES = 5
 
 interface ActiveBtwRun {
   readonly runId: string
-  readonly parentConversationId: number
-  readonly btwConversationId: number
-  readonly question: string
-  readonly effectiveModel: string | undefined
-  readonly prefixInherited: boolean
-  readonly sourceReadOnly: boolean
   readonly startedAt: number
   baselineEntryId: string | undefined
-  releaseManage: (() => void) | undefined
   timer: ReturnType<typeof setTimeout> | undefined
   toolCalls: BtwToolCallSummary[]
   forcedOutcome: 'aborted' | 'timeout' | undefined
-  superseded: boolean
   settled: boolean
-  finalizePromise: Promise<BtwSessionSnapshot> | undefined
-  readonly settlePromise: Promise<BtwSessionSnapshot>
-  resolveSettle: (snapshot: BtwSessionSnapshot) => void
+  finalizePromise: Promise<BtwAskResult> | undefined
+  readonly settlePromise: Promise<BtwAskResult>
+  resolveSettle: (result: BtwAskResult) => void
+}
+
+interface ManagedBtwSession {
+  readonly runId: string
+  readonly parentConversationId: number
+  readonly btwConversationId: number
+  readonly question: string
+  readonly readOnly: boolean
+  readonly keepOpen: boolean
+  readonly effectiveModel: string | undefined
+  readonly prefixInherited: boolean
+  readonly startedAt: number
+  readonly initialTempTitle: string
+  lastActivityAt: number
+  idleTimer: ReturnType<typeof setTimeout> | undefined
+  releaseManage: (() => void) | undefined
+  inFlightTurn: boolean
+  activeRun: ActiveBtwRun | undefined
 }
 
 export interface BtwRunnerDeps {
   readonly ctx: HelmxPluginContext
   readonly kv: PluginKvHandle<BtwKvRecord>
-  readonly btwDoc: PluginSessionDocHandle<BtwSessionSnapshot | null>
+  readonly btwDoc: PluginSessionDocHandle<BtwSessionState | null>
   readonly getConfig: () => BtwPluginConfig
   readonly now: () => number
+  readonly idleTtlMs?: number
+  readonly scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  readonly clearScheduledTimer?: (handle: ReturnType<typeof setTimeout>) => void
 }
 
 function isSourceReadOnlyGuarded(ctx: HelmxPluginContext, parentConversationId: number): boolean {
@@ -104,26 +122,41 @@ function isSourceReadOnlyGuarded(ctx: HelmxPluginContext, parentConversationId: 
       if (err instanceof HelmxError && err.code === 'action_read_only_violation') {
         return true
       }
+      if (isConversationNotFoundError(err)) {
+        return false
+      }
       throw err
     }
   }
   return false
 }
 
-function buildSnapshot(
+function asConversationUpsertSummary(payload: unknown): ConversationSummary | undefined {
+  if (payload === null || typeof payload !== 'object') return undefined
+  const conv = (payload as { conversation?: unknown }).conversation
+  if (conv === null || typeof conv !== 'object') return undefined
+  const candidate = conv as Partial<ConversationSummary>
+  if (typeof candidate.id !== 'number' || typeof candidate.status !== 'string') return undefined
+  return candidate as ConversationSummary
+}
+
+function buildAskResult(
+  session: ManagedBtwSession,
   run: ActiveBtwRun,
-  fields: Partial<BtwSessionSnapshot> & { status: BtwSessionSnapshot['status'] },
-): BtwSessionSnapshot {
+  fields: Partial<BtwAskResult> & { status: BtwAskResult['status']; includeBtwConversationId: boolean },
+): BtwAskResult {
   return {
     id: run.runId,
-    parentConversationId: run.parentConversationId,
-    question: run.question,
+    parentConversationId: session.parentConversationId,
+    ...(fields.includeBtwConversationId ? { btwConversationId: session.btwConversationId } : {}),
+    question: session.question,
     status: fields.status,
-    ...(fields.status === 'working' ? { btwConversationId: run.btwConversationId } : {}),
+    keepOpen: session.keepOpen,
+    readOnly: session.readOnly,
     answer: fields.answer ?? '',
     toolCalls: fields.toolCalls ?? run.toolCalls.map((t) => ({ ...t })),
-    ...(run.effectiveModel !== undefined ? { model: run.effectiveModel } : {}),
-    prefixInherited: run.prefixInherited,
+    ...(session.effectiveModel !== undefined ? { model: session.effectiveModel } : {}),
+    prefixInherited: session.prefixInherited,
     startedAt: run.startedAt,
     ...(fields.settledAt !== undefined ? { settledAt: fields.settledAt } : {}),
     ...(fields.durationMs !== undefined ? { durationMs: fields.durationMs } : {}),
@@ -132,11 +165,34 @@ function buildSnapshot(
   }
 }
 
+function toSessionState(session: ManagedBtwSession): BtwSessionState {
+  return {
+    id: session.runId,
+    parentConversationId: session.parentConversationId,
+    btwConversationId: session.btwConversationId,
+    question: session.question,
+    readOnly: session.readOnly,
+    startedAt: session.startedAt,
+  }
+}
+
+function toKvRecord(session: ManagedBtwSession): BtwKvRecord {
+  return {
+    runId: session.runId,
+    parentConversationId: session.parentConversationId,
+    btwConversationId: session.btwConversationId,
+    readOnly: session.readOnly,
+    keepOpen: session.keepOpen,
+    startedAt: session.startedAt,
+    lastActivityAt: session.lastActivityAt,
+    initialTempTitle: session.initialTempTitle,
+  }
+}
+
 export class BtwRunner {
   private readonly deps: BtwRunnerDeps
-  private readonly activeByParent = new Map<number, ActiveBtwRun>()
-  private readonly activeByChild = new Map<number, ActiveBtwRun>()
-  private readonly readOnlyBtwIds = new Set<number>()
+  private readonly managedByParent = new Map<number, ManagedBtwSession>()
+  private readonly managedByChild = new Map<number, ManagedBtwSession>()
   private readonly parentQueue = createKeyedQueue<number>()
   private stopping = false
 
@@ -144,30 +200,197 @@ export class BtwRunner {
     this.deps = deps
   }
 
+  private scheduleTimer(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
+    if (this.deps.scheduleTimer !== undefined) {
+      return this.deps.scheduleTimer(fn, ms)
+    }
+    const handle = setTimeout(fn, ms)
+    ;(handle as { unref?: () => void }).unref?.()
+    return handle
+  }
+
+  private clearTimer(handle: ReturnType<typeof setTimeout> | undefined): void {
+    if (handle === undefined) return
+    if (this.deps.clearScheduledTimer !== undefined) {
+      this.deps.clearScheduledTimer(handle)
+      return
+    }
+    clearTimeout(handle)
+  }
+
+  private effectiveIdleTtlMs(): number {
+    if (typeof this.deps.idleTtlMs === 'number' && Number.isFinite(this.deps.idleTtlMs) && this.deps.idleTtlMs > 0) {
+      return Math.trunc(this.deps.idleTtlMs)
+    }
+    return normalizeBtwIdleTtlMs(this.deps.getConfig().idleTtlMs)
+  }
+
   setStopping(stopping: boolean): void {
     this.stopping = stopping
   }
 
-  isReadOnlyBtwConversation(conversationId: number): boolean {
-    return this.readOnlyBtwIds.has(conversationId)
+  isManagedBtwConversation(conversationId: number): boolean {
+    return this.managedByChild.has(conversationId)
   }
 
-  isActiveBtwConversation(conversationId: number): boolean {
-    return this.activeByChild.has(conversationId)
+  isReadOnlyBtwConversation(conversationId: number): boolean {
+    const session = this.managedByChild.get(conversationId)
+    if (session === undefined) return false
+    return session.readOnly || isSourceReadOnlyGuarded(this.deps.ctx, session.parentConversationId)
+  }
+
+  assertAgentSpawnAllowed(parentConversationId: number): void {
+    if (!this.managedByChild.has(parentConversationId)) return
+    throw new HelmxError(
+      'btw_spawn_forbidden',
+      `Cannot spawn subagents or workflows from temporary /btw conversation #${parentConversationId}`,
+      409,
+      { conversationId: parentConversationId },
+    )
   }
 
   liveTaskLabels(): string[] {
-    return Array.from(
-      this.activeByParent.values(),
-      (run) => `btw:${run.parentConversationId}->${run.btwConversationId}`,
-    )
+    const labels: string[] = []
+    for (const session of this.managedByChild.values()) {
+      if (session.inFlightTurn || session.activeRun !== undefined) {
+        labels.push(`btw:${session.parentConversationId}->${session.btwConversationId}`)
+      }
+    }
+    return labels
+  }
+
+  private resolveParentId(targetId: number): number {
+    return this.managedByChild.get(targetId)?.parentConversationId ?? targetId
+  }
+
+  private findManagedByTarget(targetId: number): ManagedBtwSession | undefined {
+    return this.managedByChild.get(targetId) ?? this.managedByParent.get(targetId)
+  }
+
+  private acquireManageLock(session: ManagedBtwSession): void {
+    if (session.releaseManage !== undefined) return
+    session.releaseManage = this.deps.ctx.host.manageConversation(session.btwConversationId)
+  }
+
+  private releaseManageLock(session: ManagedBtwSession): void {
+    const release = session.releaseManage
+    session.releaseManage = undefined
+    if (release === undefined) return
+    try {
+      release()
+    } catch {
+      // Guard may already have been released.
+    }
+  }
+
+  private clearIdleTimer(session: ManagedBtwSession): void {
+    if (session.idleTimer !== undefined) {
+      this.clearTimer(session.idleTimer)
+      session.idleTimer = undefined
+    }
+  }
+
+  private armIdleTimer(session: ManagedBtwSession): void {
+    this.clearIdleTimer(session)
+    if (!session.keepOpen || this.stopping || session.inFlightTurn || session.activeRun !== undefined) {
+      return
+    }
+    if (this.managedByChild.get(session.btwConversationId) !== session) return
+    const ttlMs = this.effectiveIdleTtlMs()
+    session.idleTimer = this.scheduleTimer(() => {
+      session.idleTimer = undefined
+      void this.handleIdleTimeout(session).catch(() => undefined)
+    }, ttlMs)
+  }
+
+  private touchSessionActivity(session: ManagedBtwSession): void {
+    if (this.managedByChild.get(session.btwConversationId) !== session) return
+    session.lastActivityAt = this.deps.now()
+    if (session.keepOpen) {
+      try {
+        this.deps.kv.set(String(session.btwConversationId), toKvRecord(session))
+        void this.deps.kv.flush().catch(() => undefined)
+      } catch {
+        // KV handle may be inactive during shutdown.
+      }
+      if (!session.inFlightTurn && session.activeRun === undefined) {
+        this.armIdleTimer(session)
+      }
+    }
+  }
+
+  private setBtwDocPointer(session: ManagedBtwSession): void {
+    const state = toSessionState(session)
+    try {
+      this.deps.btwDoc.set(session.parentConversationId, state)
+    } catch {
+      // Parent conversation may have been deleted concurrently.
+    }
+    try {
+      this.deps.btwDoc.set(session.btwConversationId, state)
+    } catch {
+      // Child conversation may have been deleted concurrently.
+    }
+  }
+
+  private clearBtwDocPointer(parentId: number, btwId: number): void {
+    for (const cid of [parentId, btwId]) {
+      try {
+        const cur = this.deps.btwDoc.get(cid)
+        if (cur !== null && cur.btwConversationId === btwId) {
+          this.deps.btwDoc.delete(cid)
+        }
+      } catch {
+        // Conversation may already be deleted or plugin stopping.
+      }
+    }
+  }
+
+  private detachSessionMaps(session: ManagedBtwSession): void {
+    this.clearIdleTimer(session)
+    if (this.managedByParent.get(session.parentConversationId) === session) {
+      this.managedByParent.delete(session.parentConversationId)
+    }
+    if (this.managedByChild.get(session.btwConversationId) === session) {
+      this.managedByChild.delete(session.btwConversationId)
+    }
+  }
+
+  private async deleteKvRecordSafe(btwId: number): Promise<void> {
+    try {
+      this.deps.kv.delete(String(btwId))
+      await this.deps.kv.flush()
+    } catch {
+      // KV handle may be torn down during shutdown.
+    }
+  }
+
+  private async deleteBtwRecordAndSession(btwId: number, session?: ManagedBtwSession): Promise<void> {
+    if (session !== undefined) {
+      this.releaseManageLock(session)
+    }
+    try {
+      await this.deps.ctx.host.deleteConversationGuarded(
+        btwId,
+        { expectedOwnership: 'helmx' },
+        { allowActive: true },
+      )
+    } catch (err: unknown) {
+      if (!isConversationNotFoundError(err)) {
+        if (err instanceof HelmxError && err.code === 'ownership_conflict') {
+          await this.deleteKvRecordSafe(btwId)
+        }
+        return
+      }
+    }
+    await this.deleteKvRecordSafe(btwId)
   }
 
   private async fetchTurnEntries(btwId: number, baselineEntryId: string | undefined): Promise<ConversationEntry[]> {
     try {
       const firstPage = await this.deps.ctx.host.getConversationDetail(btwId, { limit: 200 })
       const chunks: ConversationEntry[][] = [firstPage.entries]
-      let firstSlice = sliceEntriesAfterBaseline(firstPage.entries, baselineEntryId)
+      const firstSlice = sliceEntriesAfterBaseline(firstPage.entries, baselineEntryId)
       if (firstSlice.found) return firstSlice.entries
 
       let cursor = firstPage.nextCursor
@@ -189,53 +412,24 @@ export class BtwRunner {
     }
   }
 
-  private async deleteBtwRecordAndSession(btwId: number, releaseManage?: () => void): Promise<void> {
-    if (releaseManage !== undefined) {
-      try {
-        releaseManage()
-      } catch {
-        // Guard may already have been released.
-      }
-    }
-    this.readOnlyBtwIds.delete(btwId)
-    try {
-      await this.deps.ctx.host.deleteConversationGuarded(
-        btwId,
-        { expectedOwnership: 'helmx' },
-        { allowActive: true },
-      )
-    } catch (err: unknown) {
-      if (!isConversationNotFoundError(err)) {
-        if (err instanceof HelmxError && err.code === 'ownership_conflict') {
-          this.deps.kv.delete(String(btwId))
-          await this.deps.kv.flush()
-        }
-        return
-      }
-    }
-    this.deps.kv.delete(String(btwId))
-    await this.deps.kv.flush()
-  }
-
-  private async finalizeRun(
+  private async finalizeActiveRun(
+    session: ManagedBtwSession,
     run: ActiveBtwRun,
     outcome: TurnOutcome,
     turnError?: string,
     assistantText?: string,
-  ): Promise<BtwSessionSnapshot> {
+  ): Promise<BtwAskResult> {
     if (run.finalizePromise !== undefined) return run.finalizePromise
     run.finalizePromise = (async () => {
       if (run.timer !== undefined) {
-        clearTimeout(run.timer)
+        this.clearTimer(run.timer)
         run.timer = undefined
       }
       run.settled = true
-      if (this.activeByParent.get(run.parentConversationId) === run) {
-        this.activeByParent.delete(run.parentConversationId)
+      if (session.activeRun === run) {
+        session.activeRun = undefined
       }
-      if (this.activeByChild.get(run.btwConversationId) === run) {
-        this.activeByChild.delete(run.btwConversationId)
-      }
+      session.inFlightTurn = false
 
       const settledAt = this.deps.now()
       const durationMs = Math.max(0, settledAt - run.startedAt)
@@ -243,17 +437,24 @@ export class BtwRunner {
 
       let extracted: ReturnType<typeof extractBtwTurnSnapshot> = { answer: '', toolCalls: [] }
       try {
-        const turnEntries = await this.fetchTurnEntries(run.btwConversationId, run.baselineEntryId)
+        const turnEntries = await this.fetchTurnEntries(session.btwConversationId, run.baselineEntryId)
         extracted = extractBtwTurnSnapshot(turnEntries, redact)
       } catch {
         // Keep fallback empty answer/tools if detail read raced deletion.
       } finally {
-        const release = run.releaseManage
-        run.releaseManage = undefined
-        await this.deleteBtwRecordAndSession(run.btwConversationId, release)
+        this.releaseManageLock(session)
+        if (!session.keepOpen) {
+          this.detachSessionMaps(session)
+          await this.deleteBtwRecordAndSession(session.btwConversationId, session)
+        }
       }
 
-      const finalStatus: BtwSessionSnapshot['status'] =
+      const stillManaged = session.keepOpen && this.managedByChild.get(session.btwConversationId) === session
+      if (stillManaged) {
+        this.touchSessionActivity(session)
+      }
+
+      const finalStatus: BtwAskResult['status'] =
         run.forcedOutcome === 'timeout'
           ? 'timeout'
           : run.forcedOutcome === 'aborted' || outcome === 'aborted'
@@ -262,14 +463,17 @@ export class BtwRunner {
               ? 'error'
               : 'completed'
 
-      const fallbackAnswer = assistantText !== undefined && assistantText.trim() !== '' ? redact(assistantText.trim()) : ''
+      const fallbackAnswer =
+        assistantText !== undefined && assistantText.trim() !== '' ? redact(assistantText.trim()) : ''
       const answer = extracted.answer !== '' ? extracted.answer : fallbackAnswer
       const toolCalls = mergeToolCalls(run.toolCalls, extracted.toolCalls)
       const rawError = turnError?.trim() || extracted.error
-      const safeError = rawError !== undefined && rawError !== '' ? redact(rawError).slice(0, BTW_MAX_ERROR_CHARS) : undefined
+      const safeError =
+        rawError !== undefined && rawError !== '' ? redact(rawError).slice(0, BTW_MAX_ERROR_CHARS) : undefined
 
-      const snapshot = buildSnapshot(run, {
+      const result = buildAskResult(session, run, {
         status: finalStatus,
+        includeBtwConversationId: stillManaged,
         answer,
         toolCalls,
         settledAt,
@@ -278,28 +482,22 @@ export class BtwRunner {
         ...(finalStatus !== 'completed' && safeError !== undefined ? { error: safeError } : {}),
       })
 
-      if (!run.superseded) {
-        await this.deps.btwDoc.set(run.parentConversationId, snapshot)
-      }
-      run.resolveSettle(snapshot)
-      return snapshot
+      run.resolveSettle(result)
+      return result
     })()
     return run.finalizePromise
   }
 
-  private async cancelAndReapRun(
+  private async cancelActiveRun(
+    session: ManagedBtwSession,
     run: ActiveBtwRun,
     reason: 'aborted' | 'timeout',
-    opts: { supersede?: boolean } = {},
-  ): Promise<BtwSessionSnapshot> {
-    if (opts.supersede === true) {
-      run.superseded = true
-    }
+  ): Promise<BtwAskResult> {
     if (run.forcedOutcome === undefined) {
       run.forcedOutcome = reason
     }
     if (run.timer !== undefined) {
-      clearTimeout(run.timer)
+      this.clearTimer(run.timer)
       run.timer = undefined
     }
     if (run.finalizePromise !== undefined) {
@@ -307,15 +505,13 @@ export class BtwRunner {
     }
 
     try {
-      await this.deps.ctx.host.abortConversationGuarded(run.btwConversationId, { expectedOwnership: 'helmx' })
+      await this.deps.ctx.host.abortConversationGuarded(session.btwConversationId, { expectedOwnership: 'helmx' })
     } catch (err: unknown) {
       if (!isConversationNotFoundError(err)) {
         // Conversation may already be idle/settled; settle wait / forced finalize handles cleanup.
       }
     }
 
-    // Wait briefly for `onTurnSettled` to run naturally so final partial/assistant text is captured,
-    // then force finalize+reap if no turn was running or settlement timed out.
     let graceTimer: ReturnType<typeof setTimeout> | undefined
     const settled = await Promise.race([
       run.settlePromise,
@@ -326,10 +522,86 @@ export class BtwRunner {
     if (graceTimer !== undefined) clearTimeout(graceTimer)
     if (settled !== null) return settled
 
-    return this.finalizeRun(run, reason === 'timeout' ? 'failed' : 'aborted')
+    return this.finalizeActiveRun(session, run, reason === 'timeout' ? 'failed' : 'aborted')
   }
 
-  async ask(parentConversationId: number, input: BtwAskInput): Promise<BtwSessionSnapshot> {
+  private async destroyManagedSession(session: ManagedBtwSession): Promise<void> {
+    const run = session.activeRun
+    if (run !== undefined && run.timer !== undefined) {
+      this.clearTimer(run.timer)
+      run.timer = undefined
+    }
+    const wasInFlight = session.inFlightTurn || run !== undefined
+    session.activeRun = undefined
+    session.inFlightTurn = false
+    this.detachSessionMaps(session)
+
+    if (wasInFlight) {
+      try {
+        await this.deps.ctx.host.abortConversationGuarded(session.btwConversationId, { expectedOwnership: 'helmx' })
+      } catch {
+        // Ignore already-idle or missing sessions during destroy.
+      }
+    }
+
+    await this.deleteBtwRecordAndSession(session.btwConversationId, session)
+    this.clearBtwDocPointer(session.parentConversationId, session.btwConversationId)
+
+    if (run !== undefined && !run.settled) {
+      run.settled = true
+      const settledAt = this.deps.now()
+      run.resolveSettle(
+        buildAskResult(session, run, {
+          status: run.forcedOutcome ?? 'aborted',
+          includeBtwConversationId: false,
+          settledAt,
+          durationMs: Math.max(0, settledAt - run.startedAt),
+        }),
+      )
+    }
+  }
+
+  private async handleIdleTimeout(session: ManagedBtwSession): Promise<void> {
+    if (this.stopping) return
+    if (this.managedByChild.get(session.btwConversationId) !== session) return
+    if (session.inFlightTurn || session.activeRun !== undefined) return
+
+    await this.parentQueue.enqueue(session.parentConversationId, async () => {
+      if (this.stopping) return
+      if (this.managedByChild.get(session.btwConversationId) !== session) return
+      if (session.inFlightTurn || session.activeRun !== undefined) return
+
+      let conv: ConversationSummary
+      try {
+        conv = this.deps.ctx.host.getConversation(session.btwConversationId)
+      } catch (err: unknown) {
+        if (isConversationNotFoundError(err)) {
+          this.detachSessionMaps(session)
+          this.releaseManageLock(session)
+          await this.deleteKvRecordSafe(session.btwConversationId)
+          this.clearBtwDocPointer(session.parentConversationId, session.btwConversationId)
+          return
+        }
+        return
+      }
+
+      if (conv.ownedBy !== 'helmx') {
+        this.detachSessionMaps(session)
+        this.releaseManageLock(session)
+        await this.deleteKvRecordSafe(session.btwConversationId)
+        this.clearBtwDocPointer(session.parentConversationId, session.btwConversationId)
+        return
+      }
+
+      if (conv.status === 'working' || conv.status === 'blocked') {
+        return
+      }
+
+      await this.destroyManagedSession(session)
+    })
+  }
+
+  async ask(targetConversationId: number, input: BtwAskInput): Promise<BtwAskResult> {
     if (this.stopping) {
       throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 503)
     }
@@ -342,218 +614,412 @@ export class BtwRunner {
       )
     }
 
-    const run = await this.parentQueue.enqueue(parentConversationId, async (): Promise<ActiveBtwRun> => {
-      if (this.stopping) {
-        throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 503)
-      }
-      const parent = this.deps.ctx.host.getConversation(parentConversationId)
-      const config = this.deps.getConfig()
-      const configuredModel = normalizeBtwModel(config.model)
-      const requestedModel = normalizeBtwModel(input.model)
-      const effectiveModel = requestedModel ?? configuredModel
-      const defaultTimeoutMs = normalizeBtwTimeoutMs(config.timeoutMs)
-      const timeoutMs = normalizeBtwTimeoutMs(input.timeoutMs, defaultTimeoutMs)
+    const keepOpen = input.keepOpen === true
+    const parentConversationId = this.resolveParentId(targetConversationId)
 
-      const existing = this.activeByParent.get(parentConversationId)
-      if (existing !== undefined) {
-        await this.cancelAndReapRun(existing, 'aborted', { supersede: true })
-      }
-
-      const sourceReadOnly = isSourceReadOnlyGuarded(this.deps.ctx, parentConversationId)
-      const modelMatchesParent = effectiveModel === undefined || effectiveModel === parent.model
-      const requestInheritPrefix = !sourceReadOnly && modelMatchesParent
-
-      const tempTitle = formatBtwTempTitle(rawQuestion)
-      let btwSummary: ConversationSummary
-      let forkedFromHistory = false
-      try {
-        btwSummary = await this.deps.ctx.host.forkConversation(parentConversationId, {
-          ownedBy: 'helmx',
-          title: tempTitle,
-          inheritPromptPrefix: requestInheritPrefix,
-        })
-        forkedFromHistory = true
-      } catch (err: unknown) {
-        if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') {
-          throw err
+    const { session, run } = await this.parentQueue.enqueue(
+      parentConversationId,
+      async (): Promise<{ session: ManagedBtwSession; run: ActiveBtwRun }> => {
+        if (this.stopping) {
+          throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 503)
         }
-        btwSummary = await this.deps.ctx.host.createConversation({
-          profileId: parent.profileId,
-          cwd: parent.cwd,
-          nodeId: parent.nodeId,
-          model: effectiveModel ?? parent.model,
-          ...(parent.thinkingLevel !== undefined ? { thinkingLevel: parent.thinkingLevel } : {}),
-          title: tempTitle,
-          ownedBy: 'helmx',
+        const parent = this.deps.ctx.host.getConversation(parentConversationId)
+        const config = this.deps.getConfig()
+        const configuredModel = normalizeBtwModel(config.model)
+        const requestedModel = normalizeBtwModel(input.model)
+        const effectiveModel = requestedModel ?? configuredModel
+        const defaultTimeoutMs = normalizeBtwTimeoutMs(config.timeoutMs)
+        const timeoutMs = normalizeBtwTimeoutMs(input.timeoutMs, defaultTimeoutMs)
+
+        // Replace any prior managed #btw on this parent before forking cleanly from parent's latest anchor.
+        const existing = this.managedByParent.get(parentConversationId)
+        if (existing !== undefined) {
+          await this.destroyManagedSession(existing)
+        }
+
+        const readOnly = isSourceReadOnlyGuarded(this.deps.ctx, parentConversationId)
+        const modelMatchesParent = effectiveModel === undefined || effectiveModel === parent.model
+        const requestInheritPrefix = !readOnly && modelMatchesParent
+
+        const tempTitle = formatBtwTempTitle(rawQuestion)
+        let btwSummary: ConversationSummary
+        let forkedFromHistory = false
+        try {
+          btwSummary = await this.deps.ctx.host.forkConversation(parentConversationId, {
+            ownedBy: 'helmx',
+            title: tempTitle,
+            inheritPromptPrefix: requestInheritPrefix,
+          })
+          forkedFromHistory = true
+        } catch (err: unknown) {
+          if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') {
+            throw err
+          }
+          btwSummary = await this.deps.ctx.host.createConversation({
+            profileId: parent.profileId,
+            cwd: parent.cwd,
+            nodeId: parent.nodeId,
+            model: effectiveModel ?? parent.model,
+            ...(parent.thinkingLevel !== undefined ? { thinkingLevel: parent.thinkingLevel } : {}),
+            title: tempTitle,
+            ownedBy: 'helmx',
+          })
+        }
+
+        const btwId = btwSummary.id
+        const prefixInherited = forkedFromHistory && requestInheritPrefix
+        let resolveSettle!: (result: BtwAskResult) => void
+        const settlePromise = new Promise<BtwAskResult>((resolve) => {
+          resolveSettle = resolve
         })
-      }
-
-      const btwId = btwSummary.id
-      const prefixInherited = forkedFromHistory && requestInheritPrefix
-      let resolveSettle!: (snapshot: BtwSessionSnapshot) => void
-      const settlePromise = new Promise<BtwSessionSnapshot>((resolve) => {
-        resolveSettle = resolve
-      })
-      const startedAt = this.deps.now()
-      const runRecord: ActiveBtwRun = {
-        runId: randomUUID(),
-        parentConversationId,
-        btwConversationId: btwId,
-        question: this.deps.ctx.host.redact(rawQuestion),
-        effectiveModel: effectiveModel ?? parent.model,
-        prefixInherited,
-        sourceReadOnly,
-        startedAt,
-        baselineEntryId: undefined,
-        releaseManage: undefined,
-        timer: undefined,
-        toolCalls: [],
-        forcedOutcome: undefined,
-        superseded: false,
-        settled: false,
-        finalizePromise: undefined,
-        settlePromise,
-        resolveSettle,
-      }
-
-      if (sourceReadOnly) {
-        this.readOnlyBtwIds.add(btwId)
-      }
-
-      try {
-        runRecord.releaseManage = this.deps.ctx.host.manageConversation(btwId)
-        this.deps.kv.set(String(btwId), {
-          runId: runRecord.runId,
+        const startedAt = this.deps.now()
+        const runId = randomUUID()
+        const runRecord: ActiveBtwRun = {
+          runId,
+          startedAt,
+          baselineEntryId: undefined,
+          timer: undefined,
+          toolCalls: [],
+          forcedOutcome: undefined,
+          settled: false,
+          finalizePromise: undefined,
+          settlePromise,
+          resolveSettle,
+        }
+        const sessionRecord: ManagedBtwSession = {
+          runId,
           parentConversationId,
           btwConversationId: btwId,
+          question: this.deps.ctx.host.redact(rawQuestion),
+          readOnly,
+          keepOpen,
+          effectiveModel: effectiveModel ?? parent.model,
+          prefixInherited,
           startedAt,
-        })
-        await this.deps.kv.flush()
+          initialTempTitle: tempTitle,
+          lastActivityAt: startedAt,
+          idleTimer: undefined,
+          releaseManage: undefined,
+          inFlightTurn: true,
+          activeRun: runRecord,
+        }
 
-        const needsTag = !btwSummary.tags.includes(BTW_TAG)
-        const needsModel = effectiveModel !== undefined && btwSummary.model !== effectiveModel
-        if (needsTag || needsModel) {
-          const updated = await this.deps.ctx.host.updateConversationGuarded(
+        this.managedByParent.set(parentConversationId, sessionRecord)
+        this.managedByChild.set(btwId, sessionRecord)
+
+        try {
+          this.acquireManageLock(sessionRecord)
+          this.deps.kv.set(String(btwId), toKvRecord(sessionRecord))
+          await this.deps.kv.flush()
+
+          const needsTag = !btwSummary.tags.includes(BTW_TAG)
+          const needsModel = effectiveModel !== undefined && btwSummary.model !== effectiveModel
+          if (needsTag || needsModel) {
+            await this.deps.ctx.host.updateConversationGuarded(
+              btwId,
+              {
+                ...(needsTag ? { tags: [...btwSummary.tags, BTW_TAG] } : {}),
+                ...(needsModel ? { model: effectiveModel } : {}),
+              },
+              { expectedOwnership: 'helmx' },
+            )
+          }
+
+          const baseline = await this.deps.ctx.host.getConversationDetail(btwId, { limit: 1 })
+          runRecord.baselineEntryId = baseline.entries[baseline.entries.length - 1]?.id
+
+          if (keepOpen) {
+            this.setBtwDocPointer(sessionRecord)
+          }
+
+          runRecord.timer = this.scheduleTimer(() => {
+            runRecord.timer = undefined
+            void this.cancelActiveRun(sessionRecord, runRecord, 'timeout').catch(() => undefined)
+          }, timeoutMs)
+
+          await this.deps.ctx.host.submitInputGuarded(
             btwId,
+            rawQuestion,
             {
-              ...(needsTag ? { tags: [...btwSummary.tags, BTW_TAG] } : {}),
-              ...(needsModel ? { model: effectiveModel } : {}),
+              origin: 'agent',
+              whenBusy: 'reject',
+              requestId: `btw:${runId}`,
             },
             { expectedOwnership: 'helmx' },
           )
-          void updated
+          return { session: sessionRecord, run: runRecord }
+        } catch (err: unknown) {
+          if (runRecord.timer !== undefined) {
+            this.clearTimer(runRecord.timer)
+            runRecord.timer = undefined
+          }
+          sessionRecord.activeRun = undefined
+          sessionRecord.inFlightTurn = false
+          this.detachSessionMaps(sessionRecord)
+          await this.deleteBtwRecordAndSession(btwId, sessionRecord)
+          if (keepOpen) {
+            this.clearBtwDocPointer(parentConversationId, btwId)
+          }
+          const errMsg = this.deps.ctx.host.redact(errorMessageOf(err)).slice(0, BTW_MAX_ERROR_CHARS)
+          const failedResult = buildAskResult(sessionRecord, runRecord, {
+            status: 'error',
+            includeBtwConversationId: false,
+            settledAt: this.deps.now(),
+            durationMs: Math.max(0, this.deps.now() - startedAt),
+            error: errMsg,
+          })
+          runRecord.settled = true
+          runRecord.resolveSettle(failedResult)
+          throw err
         }
-
-        const baseline = await this.deps.ctx.host.getConversationDetail(btwId, { limit: 1 })
-        runRecord.baselineEntryId = baseline.entries[baseline.entries.length - 1]?.id
-
-        this.activeByParent.set(parentConversationId, runRecord)
-        this.activeByChild.set(btwId, runRecord)
-
-        runRecord.timer = setTimeout(() => {
-          void this.cancelAndReapRun(runRecord, 'timeout').catch(() => undefined)
-        }, timeoutMs)
-
-        await this.deps.btwDoc.set(parentConversationId, buildSnapshot(runRecord, { status: 'working' }))
-
-        await this.deps.ctx.host.submitInputGuarded(
-          btwId,
-          buildBtwPrompt(rawQuestion),
-          {
-            origin: 'agent',
-            whenBusy: 'reject',
-            requestId: `btw:${runRecord.runId}`,
-          },
-          { expectedOwnership: 'helmx' },
-        )
-        return runRecord
-      } catch (err: unknown) {
-        if (runRecord.timer !== undefined) {
-          clearTimeout(runRecord.timer)
-          runRecord.timer = undefined
-        }
-        if (this.activeByParent.get(parentConversationId) === runRecord) {
-          this.activeByParent.delete(parentConversationId)
-        }
-        if (this.activeByChild.get(btwId) === runRecord) {
-          this.activeByChild.delete(btwId)
-        }
-        const release = runRecord.releaseManage
-        runRecord.releaseManage = undefined
-        await this.deleteBtwRecordAndSession(btwId, release)
-        const errMsg = this.deps.ctx.host.redact(errorMessageOf(err)).slice(0, BTW_MAX_ERROR_CHARS)
-        const failedSnapshot = buildSnapshot(runRecord, {
-          status: 'error',
-          settledAt: this.deps.now(),
-          durationMs: Math.max(0, this.deps.now() - startedAt),
-          error: errMsg,
-        })
-        await this.deps.btwDoc.set(parentConversationId, failedSnapshot)
-        runRecord.resolveSettle(failedSnapshot)
-        throw err
-      }
-    })
+      },
+    )
 
     if (input.wait === false) {
-      return buildSnapshot(run, { status: 'working' })
+      return buildAskResult(session, run, { status: 'working', includeBtwConversationId: true })
     }
     return run.settlePromise
   }
 
-  async stop(parentConversationId: number): Promise<BtwStopOutput> {
-    const active = this.activeByParent.get(parentConversationId)
-    if (active === undefined) {
+  async stop(targetConversationId: number): Promise<BtwStopOutput> {
+    const session = this.findManagedByTarget(targetConversationId)
+    if (session === undefined) {
+      return { stopped: false, keptOpen: false }
+    }
+    if (session.activeRun !== undefined) {
+      const result = await this.cancelActiveRun(session, session.activeRun, 'aborted')
+      const stillOpen = session.keepOpen && this.managedByChild.get(session.btwConversationId) === session
       return {
-        stopped: false,
-        snapshot: this.deps.btwDoc.get(parentConversationId) ?? null,
+        stopped: true,
+        ...(stillOpen ? { btwConversationId: session.btwConversationId } : {}),
+        keptOpen: stillOpen,
+        result,
       }
     }
-    const snapshot = await this.cancelAndReapRun(active, 'aborted')
-    return { stopped: true, snapshot }
+
+    let isLiveBusy = session.inFlightTurn
+    if (!isLiveBusy) {
+      try {
+        const conv = this.deps.ctx.host.getConversation(session.btwConversationId)
+        isLiveBusy = conv.status === 'working' || conv.status === 'blocked'
+      } catch (err: unknown) {
+        if (isConversationNotFoundError(err)) {
+          this.detachSessionMaps(session)
+          this.releaseManageLock(session)
+          await this.deleteKvRecordSafe(session.btwConversationId)
+          this.clearBtwDocPointer(session.parentConversationId, session.btwConversationId)
+          return { stopped: false, keptOpen: false }
+        }
+      }
+    }
+    if (!isLiveBusy) {
+      return {
+        stopped: false,
+        ...(session.keepOpen ? { btwConversationId: session.btwConversationId } : {}),
+        keptOpen: session.keepOpen,
+      }
+    }
+
+    try {
+      await this.deps.ctx.host.abortConversationGuarded(session.btwConversationId, { expectedOwnership: 'helmx' })
+    } catch (err: unknown) {
+      if (!isConversationNotFoundError(err)) {
+        throw err
+      }
+    }
+    return {
+      stopped: true,
+      btwConversationId: session.btwConversationId,
+      keptOpen: true,
+    }
   }
 
-  async dismiss(parentConversationId: number): Promise<BtwDismissOutput> {
-    if (this.activeByParent.has(parentConversationId)) {
-      return { dismissed: false }
+  async dismiss(targetConversationId: number): Promise<BtwDismissOutput> {
+    const session = this.findManagedByTarget(targetConversationId)
+    if (session === undefined) {
+      let hadDoc = false
+      try {
+        const existingDoc = this.deps.btwDoc.get(targetConversationId)
+        if (existingDoc !== null) {
+          hadDoc = true
+          this.deps.btwDoc.delete(targetConversationId)
+        }
+      } catch {
+        // Ignore if conversation doesn't exist.
+      }
+      return { dismissed: hadDoc }
     }
-    const current = this.deps.btwDoc.get(parentConversationId)
-    await this.deps.btwDoc.delete(parentConversationId)
-    return { dismissed: current !== null && current !== undefined }
+
+    return this.parentQueue.enqueue(session.parentConversationId, async (): Promise<BtwDismissOutput> => {
+      if (this.managedByChild.get(session.btwConversationId) !== session) {
+        return { dismissed: false }
+      }
+      const btwId = session.btwConversationId
+      await this.destroyManagedSession(session)
+      return { dismissed: true, btwConversationId: btwId }
+    })
+  }
+
+  async keep(targetConversationId: number): Promise<BtwKeepOutput> {
+    const session = this.findManagedByTarget(targetConversationId)
+    if (session === undefined) {
+      return { kept: false }
+    }
+
+    return this.parentQueue.enqueue(session.parentConversationId, async (): Promise<BtwKeepOutput> => {
+      if (this.managedByChild.get(session.btwConversationId) !== session) {
+        return { kept: false }
+      }
+      const btwId = session.btwConversationId
+      const parentId = session.parentConversationId
+      const run = session.activeRun
+      if (run !== undefined && run.timer !== undefined) {
+        this.clearTimer(run.timer)
+        run.timer = undefined
+      }
+
+      let conv: ConversationSummary
+      try {
+        conv = this.deps.ctx.host.getConversation(btwId)
+      } catch (err: unknown) {
+        if (isConversationNotFoundError(err)) {
+          this.detachSessionMaps(session)
+          this.releaseManageLock(session)
+          await this.deleteKvRecordSafe(btwId)
+          this.clearBtwDocPointer(parentId, btwId)
+          return { kept: false }
+        }
+        throw err
+      }
+
+      // Detach from plugin management before promoting so hooks/guards cease immediately.
+      session.activeRun = undefined
+      session.inFlightTurn = false
+      this.detachSessionMaps(session)
+      this.releaseManageLock(session)
+      this.clearBtwDocPointer(parentId, btwId)
+      await this.deleteKvRecordSafe(btwId)
+
+      const nextTags = conv.tags.filter((tag) => tag !== BTW_TAG)
+      const nextTitle = resolvePromotedBtwTitle(conv.title, session.initialTempTitle)
+      const tagsChanged = nextTags.length !== conv.tags.length
+      const titleChanged = nextTitle !== conv.title
+      if (tagsChanged || titleChanged) {
+        await this.deps.ctx.host.updateConversation(btwId, {
+          ...(tagsChanged ? { tags: nextTags } : {}),
+          ...(titleChanged ? { title: nextTitle } : {}),
+        })
+      }
+      this.deps.ctx.host.markConversationOwnership(btwId, 'human')
+
+      if (run !== undefined && !run.settled) {
+        run.settled = true
+        run.resolveSettle(
+          buildAskResult(session, run, {
+            status: 'completed',
+            includeBtwConversationId: true,
+            settledAt: this.deps.now(),
+            durationMs: Math.max(0, this.deps.now() - run.startedAt),
+          }),
+        )
+      }
+
+      return {
+        kept: true,
+        conversationId: btwId,
+        title: nextTitle,
+      }
+    })
   }
 
   handleTurnSettled(conversationId: number, outcome: TurnOutcome, error?: string, assistantText?: string): void {
     if (this.stopping) return
-    const run = this.activeByChild.get(conversationId)
-    if (run === undefined) return
-    void this.finalizeRun(run, outcome, error, assistantText).catch(() => undefined)
+    const session = this.managedByChild.get(conversationId)
+    if (session === undefined) return
+    if (session.activeRun !== undefined) {
+      void this.finalizeActiveRun(session, session.activeRun, outcome, error, assistantText).catch(() => undefined)
+      return
+    }
+    session.inFlightTurn = false
+    this.releaseManageLock(session)
+    this.touchSessionActivity(session)
+  }
+
+  handleConversationUpsert(payload: unknown): void {
+    if (this.stopping) return
+    const conv = asConversationUpsertSummary(payload)
+    if (conv === undefined) return
+    const session = this.managedByChild.get(conv.id)
+    if (session === undefined) return
+
+    // If ownership was flipped externally to human, stop managing without deleting.
+    if (conv.ownedBy !== 'helmx') {
+      session.inFlightTurn = false
+      this.detachSessionMaps(session)
+      this.releaseManageLock(session)
+      this.clearBtwDocPointer(session.parentConversationId, session.btwConversationId)
+      void this.deleteKvRecordSafe(session.btwConversationId)
+      return
+    }
+
+    if (conv.status === 'working' || conv.status === 'blocked') {
+      session.inFlightTurn = true
+      this.acquireManageLock(session)
+      this.clearIdleTimer(session)
+      return
+    }
+
+    if (session.activeRun === undefined) {
+      const wasInFlight = session.inFlightTurn
+      session.inFlightTurn = false
+      this.releaseManageLock(session)
+      if (wasInFlight) {
+        this.touchSessionActivity(session)
+      }
+    }
   }
 
   handleConversationEntry(payload: unknown): void {
     if (this.stopping) return
     const meta = asConversationEntryEvent(payload)
     if (meta === undefined) return
-    const run = this.activeByChild.get(meta.conversationId)
-    if (run === undefined || run.settled) return
-    const rawEntry = (payload as { entry: ConversationEntry }).entry
-    if (rawEntry.id === run.baselineEntryId) return
-    const deltas = extractEntryToolUpdates(rawEntry, (text) => this.deps.ctx.host.redact(text))
-    if (deltas.length === 0) return
-    run.toolCalls = mergeToolCalls(run.toolCalls, deltas)
-    this.deps.btwDoc.set(run.parentConversationId, buildSnapshot(run, { status: 'working' }))
+    const session = this.managedByChild.get(meta.conversationId)
+    if (session === undefined) return
+
+    if (session.activeRun !== undefined && !session.activeRun.settled) {
+      const rawEntry = (payload as { entry: ConversationEntry }).entry
+      if (rawEntry.id !== session.activeRun.baselineEntryId) {
+        const deltas = extractEntryToolUpdates(rawEntry, (text) => this.deps.ctx.host.redact(text))
+        if (deltas.length > 0) {
+          session.activeRun.toolCalls = mergeToolCalls(session.activeRun.toolCalls, deltas)
+        }
+      }
+    }
+    this.touchSessionActivity(session)
   }
 
   async handleConversationDeleted(payload: unknown): Promise<void> {
     if (this.stopping) return
     const conversationId = asDeletedConversationId(payload)
     if (conversationId === undefined) return
-    const childRun = this.activeByChild.get(conversationId)
-    if (childRun !== undefined && childRun.finalizePromise === undefined) {
-      await this.finalizeRun(childRun, 'aborted')
+
+    const childSession = this.managedByChild.get(conversationId)
+    if (childSession !== undefined) {
+      const run = childSession.activeRun
+      this.detachSessionMaps(childSession)
+      childSession.inFlightTurn = false
+      this.releaseManageLock(childSession)
+      await this.deleteKvRecordSafe(childSession.btwConversationId)
+      this.clearBtwDocPointer(childSession.parentConversationId, childSession.btwConversationId)
+      if (run !== undefined && run.finalizePromise === undefined) {
+        await this.finalizeActiveRun(childSession, run, 'aborted')
+      }
       return
     }
-    const parentRun = this.activeByParent.get(conversationId)
-    if (parentRun !== undefined) {
-      await this.cancelAndReapRun(parentRun, 'aborted', { supersede: true })
+
+    const parentSession = this.managedByParent.get(conversationId)
+    if (parentSession !== undefined) {
+      await this.destroyManagedSession(parentSession)
     }
   }
 
@@ -568,9 +1034,11 @@ export class BtwRunner {
       }
     | undefined {
     const conversationId = turn.conversation.id
-    if (!this.activeByChild.has(conversationId)) return undefined
+    const session = this.managedByChild.get(conversationId)
+    if (session === undefined) return undefined
 
-    if (this.readOnlyBtwIds.has(conversationId)) {
+    const readOnly = session.readOnly || isSourceReadOnlyGuarded(this.deps.ctx, session.parentConversationId)
+    if (readOnly) {
       const tools = turn.tools.filter(
         (tool) => BTW_READ_ONLY_TOOLS.has(tool.name) && !BTW_DISALLOWED_SIDE_EFFECT_TOOLS.has(tool.name),
       )
@@ -592,7 +1060,7 @@ export class BtwRunner {
     do {
       const page = this.deps.kv.list(cursor !== undefined ? { cursor } : undefined)
       for (const item of page.items) {
-        if (!this.activeByChild.has(item.value.btwConversationId)) {
+        if (!this.managedByChild.has(item.value.btwConversationId)) {
           records.push(item.value)
         }
       }
@@ -606,7 +1074,7 @@ export class BtwRunner {
 
   async stopAll(): Promise<void> {
     this.stopping = true
-    const active = [...this.activeByParent.values()]
-    await Promise.allSettled(active.map((run) => this.cancelAndReapRun(run, 'aborted')))
+    const sessions = [...this.managedByChild.values()]
+    await Promise.allSettled(sessions.map((session) => this.destroyManagedSession(session)))
   }
 }

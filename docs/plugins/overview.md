@@ -45,7 +45,7 @@ flowchart LR
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，提供 `/title` 命令按当前内容重整 | [title](title.md) |
-| 助手与模型治理 | `builtin:btw` | 旁路快问 (/btw) | `/btw` 临时分叉单轮旁路提问浮层（完整工具、`inheritPromptPrefix` 缓存复用、Plan Mode 只读遵循、答完即删 `helmx` 临时会话） | [btw](btw.md) |
+| 助手与模型治理 | `builtin:btw` | 旁路快问 (/btw) | `/btw` 临时分叉旁问（右舞台原生 `ConversationPane` 多轮追问、注意力门控 `<DockTrayRow>`、`inheritPromptPrefix` 缓存复用、Plan Mode 只读与 `agent_spawn` 守卫、一键转正 `keep` / 销毁 / 闲置回收） | [btw](btw.md) |
 | 助手与模型治理 | `builtin:token-speed` | 解码速率 | 输入区状态栏实时解码速率（tok/s）、首字延迟与终态对账（失败/中止回合直接清零，只读展示） | [token-speed](token-speed.md) |
 | 助手与模型治理 | `builtin:context-receipt` | 上下文回执 | 每次请求的四桶上下文结构拆解、Prompt 前缀 SHA-256 稳定性对比（按模型与边界防误报）、近期历史查看与状态胶囊浮层 | [context-receipt](context-receipt.md) |
 | 界面渲染与过程 | `builtin:steps` | 实时步骤清单 | 由 `update_steps` 工具驱动的可折叠步骤进度条（`COMPOSER_DOCK_SLOT`）与紧凑时间线轨迹 | [steps](steps.md) |

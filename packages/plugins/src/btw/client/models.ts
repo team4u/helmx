@@ -1,211 +1,142 @@
 /**
- * Pure parsers and live view-model derivation for `builtin:btw` overlay (zero React/DOM deps).
+ * Pure parsers and attention-gated view-model helpers for `builtin:btw` (zero React/DOM deps).
  */
-import type { BadgeTone, StatusLightTone } from '@helmx/ui'
-import type { ConversationLive } from '@helmx/protocol/browser'
-import type {
-  BtwSessionSnapshot,
-  BtwStatus,
-  BtwToolCallStatus,
-  BtwToolCallSummary,
-  BtwUsageSummary,
-} from './types.ts'
+import type { ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
+import type { HelmxLocale } from '@helmx/ui'
+import { BTW_COPY, resolveBtwCopy } from './copy.ts'
+import { BTW_TAG, type BtwSessionState } from './types.ts'
 
-const VALID_STATUSES: ReadonlySet<string> = new Set<BtwStatus>([
-  'working',
-  'completed',
-  'aborted',
-  'error',
-  'timeout',
-])
-
-const VALID_TOOL_STATUSES: ReadonlySet<string> = new Set<BtwToolCallStatus>([
-  'running',
-  'done',
-  'error',
-])
+export type BtwParentTrayLightStatus = 'running' | 'blocked' | 'error' | 'done'
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function asNonNegInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 }
 
-function parseUsage(raw: unknown): BtwUsageSummary | undefined {
-  if (!isPlainObject(raw)) return undefined
-  const out: BtwUsageSummary = {}
-  const input = asNonNegInt(raw['input'])
-  const output = asNonNegInt(raw['output'])
-  const cacheRead = asNonNegInt(raw['cacheRead'])
-  const cacheWrite = asNonNegInt(raw['cacheWrite'])
-  const totalTokens = asNonNegInt(raw['totalTokens'])
-  if (input !== undefined) out.input = input
-  if (output !== undefined) out.output = output
-  if (cacheRead !== undefined) out.cacheRead = cacheRead
-  if (cacheWrite !== undefined) out.cacheWrite = cacheWrite
-  if (totalTokens !== undefined) out.totalTokens = totalTokens
-  return Object.keys(out).length > 0 ? out : undefined
+/** True when a conversation is an active managed temporary `#btw` thread. */
+export function isBtwConversation(summary: ConversationSummary | undefined): boolean {
+  return summary !== undefined && summary.ownedBy === 'helmx' && summary.tags.includes(BTW_TAG)
 }
 
-function parseToolCalls(raw: unknown): BtwToolCallSummary[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const out: BtwToolCallSummary[] = []
-  for (const item of raw) {
-    if (!isPlainObject(item)) return undefined
-    const callId = typeof item['callId'] === 'string' ? item['callId'] : ''
-    const name = typeof item['name'] === 'string' ? item['name'] : ''
-    const status = typeof item['status'] === 'string' ? item['status'] : ''
-    if (callId === '' || name === '' || !VALID_TOOL_STATUSES.has(status)) return undefined
-    const summary = typeof item['summary'] === 'string' && item['summary'] !== '' ? item['summary'] : undefined
-    out.push({
-      callId,
-      name,
-      status: status as BtwToolCallStatus,
-      ...(summary !== undefined ? { summary } : {}),
-    })
-  }
-  return out
-}
-
-export function parseBtwSessionSnapshot(raw: unknown): BtwSessionSnapshot | null {
+/** Parse a `BtwSessionState` pointer from `ctx.sessionDoc('btw')`. */
+export function parseBtwSessionState(raw: unknown): BtwSessionState | null {
   if (!isPlainObject(raw)) return null
   const id = typeof raw['id'] === 'string' ? raw['id'] : ''
   const parentConversationId = raw['parentConversationId']
+  const btwConversationId = raw['btwConversationId']
   const question = typeof raw['question'] === 'string' ? raw['question'] : ''
-  const status = typeof raw['status'] === 'string' ? raw['status'] : ''
-  const answer = typeof raw['answer'] === 'string' ? raw['answer'] : undefined
-  const toolCalls = parseToolCalls(raw['toolCalls'])
-  const prefixInherited = raw['prefixInherited']
+  const readOnly = raw['readOnly']
   const startedAt = raw['startedAt']
 
   if (
     id === '' ||
-    typeof parentConversationId !== 'number' ||
-    !Number.isSafeInteger(parentConversationId) ||
-    parentConversationId < 1 ||
+    !isPositiveSafeInt(parentConversationId) ||
+    !isPositiveSafeInt(btwConversationId) ||
     question === '' ||
-    !VALID_STATUSES.has(status) ||
-    answer === undefined ||
-    toolCalls === undefined ||
-    typeof prefixInherited !== 'boolean' ||
+    typeof readOnly !== 'boolean' ||
     typeof startedAt !== 'number' ||
     !Number.isFinite(startedAt)
   ) {
     return null
   }
 
-  const btwConversationId =
-    typeof raw['btwConversationId'] === 'number' &&
-    Number.isSafeInteger(raw['btwConversationId']) &&
-    raw['btwConversationId'] >= 1
-      ? raw['btwConversationId']
-      : undefined
-  const model = typeof raw['model'] === 'string' && raw['model'] !== '' ? raw['model'] : undefined
-  const settledAt =
-    typeof raw['settledAt'] === 'number' && Number.isFinite(raw['settledAt']) ? raw['settledAt'] : undefined
-  const durationMs =
-    typeof raw['durationMs'] === 'number' && Number.isFinite(raw['durationMs']) && raw['durationMs'] >= 0
-      ? raw['durationMs']
-      : undefined
-  const usage = parseUsage(raw['usage'])
-  const error = typeof raw['error'] === 'string' && raw['error'] !== '' ? raw['error'] : undefined
-
   return {
     id,
     parentConversationId,
+    btwConversationId,
     question,
-    status: status as BtwStatus,
-    ...(btwConversationId !== undefined ? { btwConversationId } : {}),
-    answer,
-    toolCalls,
-    ...(model !== undefined ? { model } : {}),
-    prefixInherited,
+    readOnly,
     startedAt,
-    ...(settledAt !== undefined ? { settledAt } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(usage !== undefined ? { usage } : {}),
-    ...(error !== undefined ? { error } : {}),
   }
 }
 
-export function deriveLiveAnswer(
-  snapshot: BtwSessionSnapshot | null,
+/** Parse the `#parent` pointer and verify it belongs to `parentConversationId`. */
+export function parseBtwParentPointer(raw: unknown, parentConversationId: number): BtwSessionState | null {
+  const parsed = parseBtwSessionState(raw)
+  if (parsed === null || parsed.parentConversationId !== parentConversationId) return null
+  return parsed
+}
+
+/** Extract `btwConversationId` from an `ask` action response payload. */
+export function extractBtwConversationId(raw: unknown): number | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const id = raw['btwConversationId']
+  return isPositiveSafeInt(id) ? id : undefined
+}
+
+/**
+ * Attention-gated visibility rule for `#parent`'s composer dock tray:
+ * only show while `#btw` needs attention (`working | blocked | error` or `unread === true`).
+ * Once read in the right stage (`unread === false` and `status === 'idle'`), returns `false` (`0px`).
+ */
+export function shouldShowBtwParentTray(summary: ConversationSummary | undefined): boolean {
+  if (summary === undefined) return false
+  return (
+    summary.status === 'working' ||
+    summary.status === 'blocked' ||
+    summary.status === 'error' ||
+    summary.unread === true
+  )
+}
+
+export function btwParentTrayStatusLight(summary: ConversationSummary): BtwParentTrayLightStatus {
+  if (summary.status === 'working') return 'running'
+  if (summary.status === 'blocked') return 'blocked'
+  if (summary.status === 'error') return 'error'
+  return 'done'
+}
+
+export function btwParentTrayStatusLabel(summary: ConversationSummary, locale: HelmxLocale): string {
+  if (summary.status === 'working') return resolveBtwCopy(BTW_COPY.statusWorking, locale)
+  if (summary.status === 'blocked') return resolveBtwCopy(BTW_COPY.statusBlocked, locale)
+  if (summary.status === 'error') return resolveBtwCopy(BTW_COPY.statusError, locale)
+  return resolveBtwCopy(BTW_COPY.statusReady, locale)
+}
+
+function collapseSingleLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function lastNonEmptyLine(text: string): string {
+  const lines = text.split('\n')
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const trimmed = lines[i]?.trim() ?? ''
+    if (trimmed !== '') return collapseSingleLine(trimmed)
+  }
+  return ''
+}
+
+/** Derive a concise single-line summary for `#parent`'s attention-gated dock row. */
+export function deriveBtwTraySnippet(
+  pointer: BtwSessionState,
+  summary: ConversationSummary,
   live: ConversationLive | undefined,
+  locale: HelmxLocale,
 ): string {
-  if (snapshot === null) return ''
-  if (snapshot.status === 'working' && live !== undefined && live.text !== '') {
-    return live.text
+  if (summary.status === 'error') {
+    const err = summary.lastError !== undefined ? collapseSingleLine(summary.lastError) : ''
+    return err !== '' ? err : resolveBtwCopy(BTW_COPY.statusError, locale)
   }
-  return snapshot.answer
-}
-
-export function deriveLiveToolCalls(
-  snapshot: BtwSessionSnapshot | null,
-  live: ConversationLive | undefined,
-): BtwToolCallSummary[] {
-  if (snapshot === null) return []
-  const merged = snapshot.toolCalls.map((t) => ({ ...t }))
-  if (snapshot.status !== 'working' || live === undefined || live.tools.length === 0) {
-    return merged
+  if (summary.status === 'blocked') {
+    const doing = summary.doing !== undefined ? collapseSingleLine(summary.doing) : ''
+    return doing !== '' ? doing : resolveBtwCopy(BTW_COPY.statusBlocked, locale)
   }
-  const indexById = new Map<string, number>()
-  merged.forEach((item, index) => {
-    indexById.set(item.callId, index)
-  })
-  for (const liveTool of live.tools) {
-    const idx = indexById.get(liveTool.callId)
-    if (idx === undefined) {
-      indexById.set(liveTool.callId, merged.length)
-      merged.push({
-        callId: liveTool.callId,
-        name: liveTool.toolName,
-        status: liveTool.status,
-      })
-      continue
+  if (summary.status === 'working') {
+    const doing = summary.doing !== undefined ? collapseSingleLine(summary.doing) : ''
+    if (doing !== '') return doing
+    if (live !== undefined) {
+      const line = lastNonEmptyLine(live.text)
+      if (line !== '') return line
+      const runningTool = [...live.tools].reverse().find((t) => t.status === 'running')
+      if (runningTool !== undefined && runningTool.toolName !== '') {
+        return runningTool.toolName
+      }
     }
-    const existing = merged[idx]!
-    merged[idx] = {
-      ...existing,
-      name: liveTool.toolName !== '' ? liveTool.toolName : existing.name,
-      status: liveTool.status === 'done' || liveTool.status === 'error' ? liveTool.status : existing.status,
-    }
+    return collapseSingleLine(pointer.question) || resolveBtwCopy(BTW_COPY.statusWorking, locale)
   }
-  return merged
-}
-
-export function btwStatusTone(status: BtwStatus): StatusLightTone {
-  switch (status) {
-    case 'working':
-      return 'working'
-    case 'completed':
-      return 'done'
-    case 'error':
-    case 'timeout':
-      return 'failed'
-    case 'aborted':
-      return 'idle'
-  }
-}
-
-export function btwBadgeTone(status: BtwStatus): BadgeTone {
-  switch (status) {
-    case 'working':
-      return 'accent'
-    case 'completed':
-      return 'ok'
-    case 'error':
-    case 'timeout':
-      return 'err'
-    case 'aborted':
-      return 'neutral'
-  }
-}
-
-export function isBtwOverlayVisible(
-  inlinePromptOpen: boolean,
-  snapshot: BtwSessionSnapshot | null,
-): boolean {
-  return inlinePromptOpen || snapshot !== null
+  const q = collapseSingleLine(pointer.question)
+  return q !== '' ? q : resolveBtwCopy(BTW_COPY.readyHint, locale)
 }

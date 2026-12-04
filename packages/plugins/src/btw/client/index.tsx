@@ -3,4 +3,4 @@
  */
 import './styles.css'
 
-export { BtwOverlayTray } from './BtwOverlayTray.tsx'
+export { BtwDockTray } from './BtwDockTray.tsx'

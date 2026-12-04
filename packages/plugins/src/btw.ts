@@ -1,6 +1,7 @@
 /**
- * builtin:btw: ephemeral `/btw` side-question overlay with full tool capability,
- * frozen prompt-prefix cache reuse, and immediate settle-and-reap cleanup.
+ * builtin:btw: temporary `/btw` forked side-question conversation with frozen prompt-prefix
+ * cache reuse, native right-stage ConversationPane multi-turn interaction, attention-gated
+ * composer dock tray, in-place promotion (`keep`), explicit `dismiss`, and idle TTL reaping.
  */
 import {
   COMPOSER_DOCK_SLOT,
@@ -14,34 +15,44 @@ import { resolveTargetConversationId } from './shared-helpers.js'
 import {
   BTW_ACTION_ASK,
   BTW_ACTION_DISMISS,
+  BTW_ACTION_KEEP,
   BTW_ACTION_STOP,
   BTW_ASK_INPUT_SCHEMA,
+  BTW_ASK_OUTPUT_SCHEMA,
   BTW_COMMAND_DESCRIPTION,
   BTW_COMMAND_ID,
   BTW_COMMAND_SHORTCUT,
   BTW_COMMAND_SLASH,
   BTW_COMMAND_TITLE,
+  BTW_DEFAULT_IDLE_TTL_MS,
   BTW_DEFAULT_TIMEOUT_MS,
   BTW_DISMISS_INPUT_SCHEMA,
   BTW_DISMISS_OUTPUT_SCHEMA,
   BTW_ELIGIBLE_SCOPE,
+  BTW_KEEP_INPUT_SCHEMA,
+  BTW_KEEP_OUTPUT_SCHEMA,
   BTW_KV_NAMESPACE,
+  BTW_MAX_IDLE_TTL_MS,
   BTW_MAX_TIMEOUT_MS,
+  BTW_MIN_IDLE_TTL_MS,
   BTW_MIN_TIMEOUT_MS,
   BTW_PLUGIN_DESCRIPTION,
   BTW_PLUGIN_ID,
   BTW_PLUGIN_NAME,
   BTW_SESSION_DOC,
-  BTW_SESSION_SNAPSHOT_SCHEMA,
+  BTW_SLOT_ID,
   BTW_STOP_INPUT_SCHEMA,
   BTW_STOP_OUTPUT_SCHEMA,
   type BtwAskInput,
+  type BtwAskResult,
   type BtwDismissInput,
   type BtwDismissOutput,
+  type BtwKeepInput,
+  type BtwKeepOutput,
   type BtwKvRecord,
   type BtwPluginConfig,
   type BtwPluginOptions,
-  type BtwSessionSnapshot,
+  type BtwSessionState,
   type BtwStopInput,
   type BtwStopOutput,
 } from './btw/contracts.js'
@@ -50,39 +61,52 @@ import { BtwRunner } from './btw/runner.js'
 export {
   BTW_ACTION_ASK,
   BTW_ACTION_DISMISS,
+  BTW_ACTION_KEEP,
   BTW_ACTION_STOP,
   BTW_ASK_INPUT_SCHEMA,
+  BTW_ASK_OUTPUT_SCHEMA,
   BTW_COMMAND_ID,
   BTW_COMMAND_SHORTCUT,
   BTW_COMMAND_SLASH,
+  BTW_DEFAULT_IDLE_TTL_MS,
   BTW_DEFAULT_TIMEOUT_MS,
   BTW_DISMISS_INPUT_SCHEMA,
   BTW_DISMISS_OUTPUT_SCHEMA,
   BTW_ELIGIBLE_SCOPE,
+  BTW_KEEP_INPUT_SCHEMA,
+  BTW_KEEP_OUTPUT_SCHEMA,
   BTW_KV_NAMESPACE,
   BTW_MAX_ERROR_CHARS,
+  BTW_MAX_IDLE_TTL_MS,
   BTW_MAX_QUESTION_CHARS,
-  BTW_MAX_TITLE_QUESTION_CHARS,
   BTW_MAX_TIMEOUT_MS,
+  BTW_MAX_TITLE_QUESTION_CHARS,
   BTW_MAX_TOOL_SUMMARY_CHARS,
+  BTW_MIN_IDLE_TTL_MS,
   BTW_MIN_TIMEOUT_MS,
   BTW_PLUGIN_ID,
   BTW_READ_ONLY_TOOLS,
   BTW_SESSION_DOC,
-  BTW_SESSION_SNAPSHOT_SCHEMA,
+  BTW_SLOT_ID,
   BTW_STOP_INPUT_SCHEMA,
   BTW_STOP_OUTPUT_SCHEMA,
   BTW_TAG,
+  BTW_TEMP_TITLE_PREFIX,
   formatBtwTempTitle,
+  normalizeBtwIdleTtlMs,
   normalizeBtwModel,
   normalizeBtwTimeoutMs,
+  resolvePromotedBtwTitle,
   type BtwAskInput,
+  type BtwAskResult,
   type BtwDismissInput,
   type BtwDismissOutput,
+  type BtwKeepInput,
+  type BtwKeepOutput,
   type BtwKvRecord,
   type BtwPluginConfig,
   type BtwPluginOptions,
-  type BtwSessionSnapshot,
+  type BtwSessionState,
   type BtwStatus,
   type BtwStopInput,
   type BtwStopOutput,
@@ -94,7 +118,6 @@ export {
   BTW_DISALLOWED_SIDE_EFFECT_TOOLS,
   BTW_PLAN_MODE_SECTION,
   BTW_PLAN_MODE_SECTION_ID,
-  buildBtwPrompt,
   extractBtwTurnSnapshot,
   extractEntryToolUpdates,
   mergeToolCalls,
@@ -116,7 +139,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
     name: BTW_PLUGIN_NAME,
     description: BTW_PLUGIN_DESCRIPTION,
     icon: 'message-square',
-    version: '0.1.0',
+    version: '0.2.0',
     ...clientAssets,
     definePlugin(ctx) {
       ctx.configSchema({
@@ -136,16 +159,28 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           minimum: BTW_MIN_TIMEOUT_MS,
           maximum: BTW_MAX_TIMEOUT_MS,
           default: BTW_DEFAULT_TIMEOUT_MS,
-          label: { en: 'Timeout (ms)', 'zh-CN': '超时时间（毫秒）' },
+          label: { en: 'Turn timeout (ms)', 'zh-CN': '单轮超时（毫秒）' },
           description: {
-            en: 'Maximum execution duration in milliseconds before an active /btw question aborts (5000-600000).',
-            'zh-CN': '单次 /btw 提问在被中止前允许的最长执行毫秒数（5000–600000）。',
+            en: 'Maximum execution duration in milliseconds before an active /btw turn aborts (5000-600000).',
+            'zh-CN': '单轮 /btw 提问在被中止前允许的最长执行毫秒数（5000–600000）。',
+          },
+        },
+        idleTtlMs: {
+          type: 'number',
+          integer: true,
+          minimum: BTW_MIN_IDLE_TTL_MS,
+          maximum: BTW_MAX_IDLE_TTL_MS,
+          default: BTW_DEFAULT_IDLE_TTL_MS,
+          label: { en: 'Idle auto-reap TTL (ms)', 'zh-CN': '闲置自动回收时长（毫秒）' },
+          description: {
+            en: 'Milliseconds of inactivity before a kept-open temporary /btw thread is automatically deleted (60000-86400000, default 30 min).',
+            'zh-CN': '保留态临时 /btw 会话在无新活动后自动销毁的毫秒数（60000–86400000，默认 30 分钟）。',
           },
         },
       })
 
       const kv = ctx.kv<BtwKvRecord>(BTW_KV_NAMESPACE)
-      const btwDoc = ctx.sessionDoc<BtwSessionSnapshot | null>(
+      const btwDoc = ctx.sessionDoc<BtwSessionState | null>(
         BTW_SESSION_DOC,
         null,
         { public: true, durable: false },
@@ -156,6 +191,9 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         btwDoc,
         getConfig: () => ctx.getConfig() as BtwPluginConfig,
         now,
+        ...(options.idleTtlMs !== undefined ? { idleTtlMs: options.idleTtlMs } : {}),
+        ...(options.scheduleTimer !== undefined ? { scheduleTimer: options.scheduleTimer } : {}),
+        ...(options.clearScheduledTimer !== undefined ? { clearScheduledTimer: options.clearScheduledTimer } : {}),
       })
 
       ctx.service({
@@ -189,6 +227,14 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         },
       })
 
+      ctx.hook.onAgentSpawn(
+        (request) => {
+          runner.assertAgentSpawnAllowed(request.parentConversationId)
+          return { action: 'continue' }
+        },
+        { priority: 400 },
+      )
+
       ctx.hook.onBeforeTurn(
         (turn) => {
           const transformed = runner.filterBeforeTurn(turn)
@@ -209,6 +255,10 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         runner.handleTurnSettled(payload.conversation.id, payload.outcome, payload.error, payload.assistantText)
       })
 
+      ctx.host.onEvent('conversation.upsert', (payload) => {
+        runner.handleConversationUpsert(payload)
+      })
+
       ctx.host.onEvent('conversation.entry', (payload) => {
         runner.handleConversationEntry(payload)
       })
@@ -217,10 +267,10 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         await runner.handleConversationDeleted(payload)
       })
 
-      ctx.action<BtwAskInput, BtwSessionSnapshot>({
+      ctx.action<BtwAskInput, BtwAskResult>({
         id: BTW_ACTION_ASK,
         description:
-          'Ask an ephemeral single-turn /btw side question in a temporary fork without modifying the parent conversation history (--conversation-id or --current)',
+          'Ask a temporary /btw side question in a forked conversation without modifying the parent history (--conversation-id or --current; pass --keep-open to keep the side thread open for follow-up)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -228,10 +278,10 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           command: ['btw', 'ask'],
           positional: [{ field: 'question', required: true }],
           timeoutMs: 0,
-          description: 'Ask an ephemeral /btw side question against the target conversation',
+          description: 'Ask a temporary /btw side question against the target conversation',
         },
         inputSchema: BTW_ASK_INPUT_SCHEMA,
-        outputSchema: BTW_SESSION_SNAPSHOT_SCHEMA,
+        outputSchema: BTW_ASK_OUTPUT_SCHEMA,
         async handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
           return runner.ask(targetId, input)
@@ -240,13 +290,14 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
 
       ctx.action<BtwStopInput, BtwStopOutput>({
         id: BTW_ACTION_STOP,
-        description: 'Abort an in-flight /btw side question for a conversation (--conversation-id or --current)',
+        description:
+          'Abort an in-flight /btw turn for a parent or #btw conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
         cli: {
           command: ['btw', 'stop'],
-          description: 'Abort the currently running /btw side question',
+          description: 'Abort the currently running /btw turn',
         },
         inputSchema: BTW_STOP_INPUT_SCHEMA,
         outputSchema: BTW_STOP_OUTPUT_SCHEMA,
@@ -258,19 +309,39 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
 
       ctx.action<BtwDismissInput, BtwDismissOutput>({
         id: BTW_ACTION_DISMISS,
-        description: 'Dismiss a settled /btw overlay snapshot for a conversation (--conversation-id or --current)',
+        description:
+          'Abort if running, delete the temporary #btw conversation, and clear its dock pointer (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
         cli: {
           command: ['btw', 'dismiss'],
-          description: 'Dismiss the current /btw overlay answer',
+          description: 'Destroy and clear the temporary /btw side conversation',
         },
         inputSchema: BTW_DISMISS_INPUT_SCHEMA,
         outputSchema: BTW_DISMISS_OUTPUT_SCHEMA,
         async handler(input, context) {
           const targetId = resolveTargetConversationId(input.conversationId, context)
           return runner.dismiss(targetId)
+        },
+      })
+
+      ctx.action<BtwKeepInput, BtwKeepOutput>({
+        id: BTW_ACTION_KEEP,
+        description:
+          'Promote a temporary #btw side thread in-place into a permanent human conversation (--conversation-id or --current)',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        cli: {
+          command: ['btw', 'keep'],
+          description: 'Promote the temporary /btw side thread into a normal conversation',
+        },
+        inputSchema: BTW_KEEP_INPUT_SCHEMA,
+        outputSchema: BTW_KEEP_OUTPUT_SCHEMA,
+        async handler(input, context) {
+          const targetId = resolveTargetConversationId(input.conversationId, context)
+          return runner.keep(targetId)
         },
       })
 
@@ -286,16 +357,16 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         shortcut: BTW_COMMAND_SHORTCUT,
         scope: BTW_ELIGIBLE_SCOPE,
         surfaces: ['conversation'],
-        keywords: ['btw', 'side', 'question', 'ask', 'quick', 'ephemeral', '旁路', '快问', '提问'],
+        keywords: ['btw', 'side', 'question', 'ask', 'quick', 'ephemeral', '旁路', '快问', '旁问', '提问'],
       })
 
       if (hasClientAssets) {
         ctx.ui.slot({
-          id: 'btw-overlay',
+          id: BTW_SLOT_ID,
           target: COMPOSER_DOCK_SLOT,
           order: 25,
           scope: BTW_ELIGIBLE_SCOPE,
-          client: { module: 'index.tsx', export: 'BtwOverlayTray' },
+          client: { module: 'index.tsx', export: 'BtwDockTray' },
         })
       }
     },

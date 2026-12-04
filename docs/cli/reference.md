@@ -242,7 +242,7 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 | `builtin:steps` | `steps get [--conversation-id <n> \| --current]` · `steps clear [--conversation-id <n> \| --current]` |
 | `builtin:plan` | `plan get` · `plan toggle` · `plan set_mode --mode <normal\|planning>` · `plan update_draft --title <t> --markdown <md>` |
 | `builtin:title` | `title generate [--conversation-id <n> \| --current]` |
-| `builtin:btw` | `btw ask <question> [--conversation-id <n> \| --current] [--model <m>] [--timeout-ms <n>] [--wait=false]` · `btw stop [--conversation-id <n> \| --current]` · `btw dismiss [--conversation-id <n> \| --current]` |
+| `builtin:btw` | `btw ask <question> [--conversation-id <n> \| --current] [--model <m>] [--timeout-ms <n>] [--wait=false] [--keep-open]` · `btw stop [--conversation-id <n> \| --current]` · `btw keep [--conversation-id <n> \| --current]` · `btw dismiss [--conversation-id <n> \| --current]` |
 | `builtin:mentions` | `mentions list_mentionable [--query <q>] [--conversation-id <n> \| --profile-id <id> \| --current]` |
 | `builtin:magpie` | `magpie status` · `magpie refresh [--only-if-changed]` · `magpie quota [--model <m>]` |
 | `builtin:notes` | `notes index` · `notes read <path>` · `notes create [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]` · `notes save <path> --content <md> [--expected-sha256 <sha>]` · `notes delete <path> [--delete-orphan-assets] [--exclude-assets <json>]` · `notes assets [--note-path <path>] [--include-references]` · `notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]` · `notes delete-asset <path> [--force]` |

@@ -1,116 +1,69 @@
 /**
- * Bilingual display copy dictionary for `builtin:btw` overlay (en / zh-CN).
- * Zero Emoji; concise engineering language (Fast Refresh friendly).
+ * Bilingual display copy dictionary for `builtin:btw` (en / zh-CN).
+ * Zero Emoji; concise Quiet Surface engineering language (Fast Refresh friendly).
  */
 import {
   DEFAULT_HELMX_LOCALE,
-  formatDurationMs,
   resolveLocalizedText,
   type HelmxLocale,
   type LocalizedText,
 } from '@helmx/ui'
-import type { BtwSessionSnapshot, BtwStatus, BtwToolCallStatus } from './types.ts'
 
 const isZh = (locale: HelmxLocale): boolean => locale === 'zh-CN'
 
 export const BTW_COPY = {
-  regionAria: { en: 'Quick side question (/btw)', 'zh-CN': '旁路快问浮层 (/btw)' },
-  badgeLabel: { en: '/btw', 'zh-CN': '/btw' },
-  ephemeralTag: { en: 'Not added to history', 'zh-CN': '不入主对话历史' },
-  cacheTag: { en: 'Cache hit', 'zh-CN': '前缀缓存' },
-  inputPlaceholder: {
-    en: 'Ask a quick side question (not saved to conversation)…',
-    'zh-CN': '输入临时旁路提问（不写入当前对话历史）…',
+  trayRegionAria: { en: 'Temporary side thread (/btw)', 'zh-CN': '临时旁问 (/btw)' },
+  trayTitle: { en: 'BTW', 'zh-CN': '旁问' },
+  sessionStripAria: { en: 'Temporary side thread controls', 'zh-CN': '临时旁问控制条' },
+  sessionTempHint: {
+    en: 'Temporary side thread · not added to main chat',
+    'zh-CN': '临时旁问 · 不记入主对话',
   },
-  inputAria: { en: 'Quick side question input', 'zh-CN': '旁路快问输入框' },
-  submitBtn: { en: 'Ask', 'zh-CN': '提问' },
-  stopBtn: { en: 'Stop', 'zh-CN': '停止' },
-  askAnotherLabel: { en: 'Ask follow-up', 'zh-CN': '再问一次' },
-  dismissLabel: { en: 'Dismiss overlay', 'zh-CN': '关闭浮层' },
-  copyLabel: { en: 'Copy answer', 'zh-CN': '复制回答' },
-  toolsToggleShow: { en: 'Tools', 'zh-CN': '工具调用' },
-  emptyAnswer: { en: 'No response text returned.', 'zh-CN': '未返回文本回答。' },
-  thinkingLabel: { en: 'Answering in temporary fork…', 'zh-CN': '正在临时分叉中回答…' },
-  escHint: { en: 'Esc to dismiss', 'zh-CN': 'Esc 关闭' },
-
-  statusWorking: { en: 'Thinking', 'zh-CN': '思考中' },
-  statusCompleted: { en: 'Answered', 'zh-CN': '已回答' },
-  statusAborted: { en: 'Stopped', 'zh-CN': '已停止' },
-  statusTimeout: { en: 'Timed out', 'zh-CN': '已超时' },
+  sessionReadOnlyHint: {
+    en: 'Read-only side thread · inherits Plan Mode',
+    'zh-CN': '只读旁问 · 继承计划模式',
+  },
+  keepBtn: { en: 'Save as chat', 'zh-CN': '保存为对话' },
+  dismissBtn: { en: 'Discard', 'zh-CN': '销毁' },
+  stopLabel: { en: 'Stop side thread', 'zh-CN': '停止旁问' },
+  dismissLabel: { en: 'Discard side thread', 'zh-CN': '销毁旁问' },
+  readyHint: { en: 'Ready · click to view', 'zh-CN': '已就绪 · 点击查看' },
+  draftPreservedHint: {
+    en: 'Type /btw <question> in an empty input to start a side thread',
+    'zh-CN': '当前输入框有草稿；清空后输入 /btw <问题> 即可发起旁问',
+  },
+  statusWorking: { en: 'Running', 'zh-CN': '运行中' },
+  statusBlocked: { en: 'Needs attention', 'zh-CN': '等待处理' },
+  statusReady: { en: 'Ready', 'zh-CN': '已就绪' },
   statusError: { en: 'Failed', 'zh-CN': '失败' },
-
-  toolRunning: { en: 'Running', 'zh-CN': '运行中' },
-  toolDone: { en: 'Done', 'zh-CN': '完成' },
-  toolError: { en: 'Error', 'zh-CN': '失败' },
 } as const satisfies Record<string, LocalizedText>
 
-export function btwStatusText(
-  status: BtwStatus,
+export function resolveBtwCopy(
+  text: LocalizedText,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string {
-  switch (status) {
-    case 'working':
-      return resolveLocalizedText(BTW_COPY.statusWorking, locale)
-    case 'completed':
-      return resolveLocalizedText(BTW_COPY.statusCompleted, locale)
-    case 'aborted':
-      return resolveLocalizedText(BTW_COPY.statusAborted, locale)
-    case 'timeout':
-      return resolveLocalizedText(BTW_COPY.statusTimeout, locale)
-    case 'error':
-      return resolveLocalizedText(BTW_COPY.statusError, locale)
-  }
+  return resolveLocalizedText(text, locale)
 }
 
-export function btwToolStatusText(
-  status: BtwToolCallStatus,
+export function btwTrayOpenAria(
+  question: string,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string {
-  switch (status) {
-    case 'running':
-      return resolveLocalizedText(BTW_COPY.toolRunning, locale)
-    case 'done':
-      return resolveLocalizedText(BTW_COPY.toolDone, locale)
-    case 'error':
-      return resolveLocalizedText(BTW_COPY.toolError, locale)
+  const clean = question.replace(/\s+/g, ' ').trim()
+  if (isZh(locale)) {
+    return clean !== '' ? `打开旁问：${clean}` : '打开临时旁问'
   }
-}
-
-export function btwToolsCountLabel(
-  count: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return isZh(locale) ? `工具 ${count}` : `${count} tool${count === 1 ? '' : 's'}`
-}
-
-export function btwMetaSummary(
-  snapshot: BtwSessionSnapshot,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string | undefined {
-  const parts: string[] = []
-  if (snapshot.durationMs !== undefined) {
-    parts.push(formatDurationMs(snapshot.durationMs))
-  }
-  const usage = snapshot.usage
-  if (usage !== undefined) {
-    const tokenParts: string[] = []
-    if (usage.input !== undefined && usage.input > 0) tokenParts.push(`in ${usage.input}`)
-    if (usage.cacheRead !== undefined && usage.cacheRead > 0) tokenParts.push(`cached ${usage.cacheRead}`)
-    if (usage.output !== undefined && usage.output > 0) tokenParts.push(`out ${usage.output}`)
-    if (tokenParts.length > 0) parts.push(tokenParts.join(' · '))
-  }
-  if (parts.length === 0) return undefined
-  void locale
-  return parts.join(' · ')
+  return clean !== '' ? `Open side thread: ${clean}` : 'Open temporary side thread'
 }
 
 export function btwActionFailedNotice(
-  verb: 'ask' | 'stop' | 'dismiss',
+  verb: 'ask' | 'stop' | 'dismiss' | 'keep',
   message: string,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string {
   const zh = isZh(locale)
-  if (verb === 'ask') return zh ? `发送 /btw 失败：${message}` : `Failed to ask /btw: ${message}`
-  if (verb === 'stop') return zh ? `停止 /btw 失败：${message}` : `Failed to stop /btw: ${message}`
-  return zh ? `关闭 /btw 失败：${message}` : `Failed to dismiss /btw: ${message}`
+  if (verb === 'ask') return zh ? `发起 /btw 旁问失败：${message}` : `Failed to start /btw: ${message}`
+  if (verb === 'stop') return zh ? `停止 /btw 旁问失败：${message}` : `Failed to stop /btw: ${message}`
+  if (verb === 'keep') return zh ? `保存旁问为对话失败：${message}` : `Failed to save /btw as chat: ${message}`
+  return zh ? `销毁 /btw 旁问失败：${message}` : `Failed to discard /btw: ${message}`
 }

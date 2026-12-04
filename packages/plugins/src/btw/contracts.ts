@@ -10,19 +10,25 @@ export const BTW_KV_NAMESPACE = 'btw' as const
 export const BTW_COMMAND_ID = 'btw' as const
 export const BTW_COMMAND_SLASH = 'btw' as const
 export const BTW_COMMAND_SHORTCUT = 'Ctrl+Shift+/' as const
+export const BTW_SLOT_ID = 'btw-dock' as const
 
 export const BTW_ACTION_ASK = 'ask' as const
 export const BTW_ACTION_STOP = 'stop' as const
 export const BTW_ACTION_DISMISS = 'dismiss' as const
+export const BTW_ACTION_KEEP = 'keep' as const
 
 export const BTW_DEFAULT_TIMEOUT_MS = 120_000 as const
 export const BTW_MIN_TIMEOUT_MS = 5_000 as const
 export const BTW_MAX_TIMEOUT_MS = 600_000 as const
+export const BTW_DEFAULT_IDLE_TTL_MS = 1_800_000 as const
+export const BTW_MIN_IDLE_TTL_MS = 60_000 as const
+export const BTW_MAX_IDLE_TTL_MS = 86_400_000 as const
 export const BTW_MAX_QUESTION_CHARS = 16_000 as const
 export const BTW_MAX_ERROR_CHARS = 500 as const
 export const BTW_MAX_TOOL_SUMMARY_CHARS = 160 as const
 export const BTW_MAX_TITLE_QUESTION_CHARS = 48 as const
 export const BTW_TAG = 'btw' as const
+export const BTW_TEMP_TITLE_PREFIX = 'btw: ' as const
 
 /** Scope shared by command & slot: matches any existing conversation (excludes empty standby/overview). */
 export const BTW_ELIGIBLE_SCOPE: ConversationScope = {}
@@ -54,12 +60,28 @@ export interface BtwUsageSummary {
   totalTokens?: number
 }
 
-export interface BtwSessionSnapshot {
+/**
+ * Lightweight reactive pointer stored in non-durable `ctx.sessionDoc('btw')` on `#parent`
+ * (and mirrored on `#btw` so `#btw`'s strip knows `readOnly` even on empty-parent fallback).
+ * Live text/tools/status are subscribed directly via `useConversation(btwConversationId)`.
+ */
+export interface BtwSessionState {
   id: string
   parentConversationId: number
+  btwConversationId: number
+  question: string
+  readOnly: boolean
+  startedAt: number
+}
+
+export interface BtwAskResult {
+  id: string
+  parentConversationId: number
+  btwConversationId?: number
   question: string
   status: BtwStatus
-  btwConversationId?: number
+  keepOpen: boolean
+  readOnly: boolean
   answer: string
   toolCalls: BtwToolCallSummary[]
   model?: string
@@ -77,6 +99,7 @@ export interface BtwAskInput {
   model?: string
   timeoutMs?: number
   wait?: boolean
+  keepOpen?: boolean
 }
 
 export interface BtwStopInput {
@@ -85,7 +108,9 @@ export interface BtwStopInput {
 
 export interface BtwStopOutput {
   stopped: boolean
-  snapshot: BtwSessionSnapshot | null
+  btwConversationId?: number
+  keptOpen: boolean
+  result?: BtwAskResult
 }
 
 export interface BtwDismissInput {
@@ -94,23 +119,44 @@ export interface BtwDismissInput {
 
 export interface BtwDismissOutput {
   dismissed: boolean
+  btwConversationId?: number
+}
+
+export interface BtwKeepInput {
+  conversationId?: number
+}
+
+export interface BtwKeepOutput {
+  kept: boolean
+  conversationId?: number
+  title?: string
 }
 
 export interface BtwPluginConfig {
   model?: string
   timeoutMs?: number
+  idleTtlMs?: number
 }
 
 export interface BtwPluginOptions {
   clientAssets?: PluginClientAssets
   now?: () => number
+  /** Optional idle TTL override (ms) for deterministic tests. */
+  idleTtlMs?: number
+  /** Optional injectable timer scheduler for deterministic unit tests. */
+  scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clearScheduledTimer?: (handle: ReturnType<typeof setTimeout>) => void
 }
 
 export interface BtwKvRecord {
   runId: string
   parentConversationId: number
   btwConversationId: number
+  readOnly: boolean
+  keepOpen: boolean
   startedAt: number
+  lastActivityAt: number
+  initialTempTitle: string
 }
 
 export const BTW_PLUGIN_NAME: LocalizedText = {
@@ -119,8 +165,8 @@ export const BTW_PLUGIN_NAME: LocalizedText = {
 }
 
 export const BTW_PLUGIN_DESCRIPTION: LocalizedText = {
-  en: 'Ask ephemeral single-turn side questions with /btw in an overlay above the composer without polluting conversation history, reusing the parent prompt prefix cache.',
-  'zh-CN': '通过 /btw 在输入框上方浮层发起不污染主会话历史的临时旁路提问：具备完整只读与工具能力，并尽量复用父会话提示词前缀缓存，答完即焚。',
+  en: 'Ask temporary side questions with /btw in a forked native side conversation without polluting the parent history, reusing the parent prompt prefix cache.',
+  'zh-CN': '通过 /btw 发起不污染主会话历史的临时分叉旁问：复用右舞台原生对话面板与父会话提示词前缀缓存，支持多轮追问、一键转正为正式对话或随时销毁。',
 }
 
 export const BTW_COMMAND_TITLE: LocalizedText = {
@@ -129,8 +175,8 @@ export const BTW_COMMAND_TITLE: LocalizedText = {
 }
 
 export const BTW_COMMAND_DESCRIPTION: LocalizedText = {
-  en: 'Ask a one-off side question in a temporary overlay without writing to this conversation',
-  'zh-CN': '在浮层中发起临时旁路提问，不写入当前对话历史',
+  en: 'Open a temporary forked side thread without writing into this conversation',
+  'zh-CN': '发起不写入当前对话历史的临时分叉旁问',
 }
 
 export const BTW_TOOL_CALL_SUMMARY_SCHEMA: JsonSchema = {
@@ -157,27 +203,35 @@ export const BTW_USAGE_SUMMARY_SCHEMA: JsonSchema = {
   additionalProperties: false,
 }
 
-export const BTW_SESSION_SNAPSHOT_SCHEMA: JsonSchema = {
+export const BTW_ASK_OUTPUT_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
-    id: { type: 'string', description: 'Unique ephemeral side-question run ID' },
-    parentConversationId: { type: 'integer', minimum: 1, description: 'Target conversation ID' },
-    question: { type: 'string', description: 'User side question text' },
-    status: {
-      type: 'string',
-      enum: ['working', 'completed', 'aborted', 'error', 'timeout'],
-      description: 'Lifecycle status of the side question',
-    },
+    id: { type: 'string', description: 'Unique side-question run ID' },
+    parentConversationId: { type: 'integer', minimum: 1, description: 'Parent conversation ID' },
     btwConversationId: {
       type: 'integer',
       minimum: 1,
-      description: 'Temporary helmx conversation ID while working (omitted once reaped)',
+      description: 'Temporary #btw conversation ID (present while open/working; omitted once reaped for keepOpen:false)',
+    },
+    question: { type: 'string', description: 'Redacted user side question text' },
+    status: {
+      type: 'string',
+      enum: ['working', 'completed', 'aborted', 'error', 'timeout'],
+      description: 'Lifecycle status of the side question turn',
+    },
+    keepOpen: {
+      type: 'boolean',
+      description: 'Whether the #btw conversation remains open after settlement for follow-up or promotion',
+    },
+    readOnly: {
+      type: 'boolean',
+      description: 'Whether the #btw session inherited read-only Plan Mode guards from the parent',
     },
     answer: { type: 'string', description: 'Redacted final assistant response text' },
     toolCalls: {
       type: 'array',
       items: BTW_TOOL_CALL_SUMMARY_SCHEMA,
-      description: 'Tools invoked during the side question',
+      description: 'Tools invoked during the side question turn',
     },
     model: { type: 'string', description: 'Effective model identifier used for the run' },
     prefixInherited: { type: 'boolean', description: 'Whether the parent prompt prefix was frozen for cache reuse' },
@@ -187,14 +241,25 @@ export const BTW_SESSION_SNAPSHOT_SCHEMA: JsonSchema = {
     usage: BTW_USAGE_SUMMARY_SCHEMA,
     error: { type: 'string', description: 'Redacted terminal error or cancellation summary' },
   },
-  required: ['id', 'parentConversationId', 'question', 'status', 'answer', 'toolCalls', 'prefixInherited', 'startedAt'],
+  required: [
+    'id',
+    'parentConversationId',
+    'question',
+    'status',
+    'keepOpen',
+    'readOnly',
+    'answer',
+    'toolCalls',
+    'prefixInherited',
+    'startedAt',
+  ],
   additionalProperties: false,
 }
 
 const CONVERSATION_ID_PROP: JsonSchema = {
   type: 'integer',
   minimum: 1,
-  description: 'Target conversation ID (defaults to current conversation context)',
+  description: 'Target parent or #btw conversation ID (defaults to current conversation context)',
 }
 
 export const BTW_ASK_INPUT_SCHEMA: JsonSchema = {
@@ -220,7 +285,12 @@ export const BTW_ASK_INPUT_SCHEMA: JsonSchema = {
     },
     wait: {
       type: 'boolean',
-      description: 'When true (default), waits for settlement; pass false to return immediately with the live working snapshot',
+      description: 'When true (default), waits for turn settlement; pass false to return immediately with btwConversationId',
+    },
+    keepOpen: {
+      type: 'boolean',
+      description:
+        'When true, keeps the forked #btw conversation open after settlement for follow-up or promotion; when false (default), reaps #btw immediately after settlement',
     },
   },
   required: ['question'],
@@ -236,13 +306,19 @@ export const BTW_STOP_INPUT_SCHEMA: JsonSchema = {
 export const BTW_STOP_OUTPUT_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
-    stopped: { type: 'boolean', description: 'Whether an active /btw run was aborted' },
-    snapshot: {
-      anyOf: [BTW_SESSION_SNAPSHOT_SCHEMA, { type: 'null' }],
-      description: 'Updated session snapshot or null when no snapshot exists',
+    stopped: { type: 'boolean', description: 'Whether an active /btw turn was aborted' },
+    btwConversationId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Kept #btw conversation ID when keepOpen is true (omitted if reaped or none)',
     },
+    keptOpen: {
+      type: 'boolean',
+      description: 'Whether the #btw conversation remains open after stopping',
+    },
+    result: BTW_ASK_OUTPUT_SCHEMA,
   },
-  required: ['stopped', 'snapshot'],
+  required: ['stopped', 'keptOpen'],
   additionalProperties: false,
 }
 
@@ -255,9 +331,38 @@ export const BTW_DISMISS_INPUT_SCHEMA: JsonSchema = {
 export const BTW_DISMISS_OUTPUT_SCHEMA: JsonSchema = {
   type: 'object',
   properties: {
-    dismissed: { type: 'boolean', description: 'Whether the overlay snapshot was cleared (false when a run is still active)' },
+    dismissed: { type: 'boolean', description: 'Whether a temporary /btw session was destroyed and cleared' },
+    btwConversationId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Deleted temporary #btw conversation ID when one existed',
+    },
   },
   required: ['dismissed'],
+  additionalProperties: false,
+}
+
+export const BTW_KEEP_INPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: { conversationId: CONVERSATION_ID_PROP },
+  additionalProperties: false,
+}
+
+export const BTW_KEEP_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    kept: { type: 'boolean', description: 'Whether the temporary #btw session was promoted to a human conversation' },
+    conversationId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Promoted conversation ID (same ID as #btw, now ownedBy: "human")',
+    },
+    title: {
+      type: 'string',
+      description: 'Final title of the promoted conversation',
+    },
+  },
+  required: ['kept'],
   additionalProperties: false,
 }
 
@@ -266,6 +371,13 @@ export function normalizeBtwTimeoutMs(raw: unknown, fallback: number = BTW_DEFAU
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
   const rounded = Math.trunc(raw)
   return Math.max(BTW_MIN_TIMEOUT_MS, Math.min(BTW_MAX_TIMEOUT_MS, rounded))
+}
+
+/** Clamp configured idle TTL strictly within `[BTW_MIN_IDLE_TTL_MS, BTW_MAX_IDLE_TTL_MS]`. */
+export function normalizeBtwIdleTtlMs(raw: unknown, fallback: number = BTW_DEFAULT_IDLE_TTL_MS): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
+  const rounded = Math.trunc(raw)
+  return Math.max(BTW_MIN_IDLE_TTL_MS, Math.min(BTW_MAX_IDLE_TTL_MS, rounded))
 }
 
 /** Normalize optional model ID string (empty/whitespace becomes `undefined`). */
@@ -279,7 +391,20 @@ export function normalizeBtwModel(raw: unknown): string | undefined {
 export function formatBtwTempTitle(question: string): string {
   const collapsed = question.replace(/\s+/g, ' ').trim()
   if (collapsed.length <= BTW_MAX_TITLE_QUESTION_CHARS) {
-    return `btw: ${collapsed}`
+    return `${BTW_TEMP_TITLE_PREFIX}${collapsed}`
   }
-  return `btw: ${collapsed.slice(0, BTW_MAX_TITLE_QUESTION_CHARS - 1).trimEnd()}…`
+  return `${BTW_TEMP_TITLE_PREFIX}${collapsed.slice(0, BTW_MAX_TITLE_QUESTION_CHARS - 1).trimEnd()}…`
+}
+
+/**
+ * Compute the promoted title when converting `#btw` to a permanent human conversation:
+ * - Strips the temporary `'btw: '` prefix when the title is still the auto-generated `initialTempTitle`.
+ * - Preserves user-edited titles verbatim.
+ */
+export function resolvePromotedBtwTitle(currentTitle: string, initialTempTitle: string): string {
+  if (currentTitle === initialTempTitle && currentTitle.startsWith(BTW_TEMP_TITLE_PREFIX)) {
+    const stripped = currentTitle.slice(BTW_TEMP_TITLE_PREFIX.length).trim()
+    if (stripped !== '') return stripped
+  }
+  return currentTitle
 }

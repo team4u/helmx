@@ -1,15 +1,15 @@
 /**
  * builtin:btw compiled client TSX interactive DOM & contract tests:
- * - Fast Refresh compliance (exports only PascalCase React components) & CSS :hover inside @media (hover: hover)
- * - BtwOverlayTray:
- *   - hidden (null) when idle without inline prompt, or when conversationId is absent
- *   - bare `/btw` / shortcut opens inline <Input /> without disturbing composer; Enter submits `ask` with `wait: false`
- *   - `/btw <question>` submits `ask` directly without opening inline prompt
- *   - live streaming via `useConversation(btwConversationId, { includeDetail: false, includeLive: true })`
- *     updates streamed answer & tool calls without triggering detail fetch
- *   - capture-phase Escape closes/dismisses overlay and blocks parent Escape abort handlers
- *   - open `[role="dialog"]` prevents capture-phase Escape interception
- *   - zero Emoji in rendered DOM or copy dictionaries
+ * - Fast Refresh compliance (`['BtwDockTray']` only), zero Emoji, CSS hover hygiene
+ * - Parent branch (`#parent`):
+ *   - `/btw <question>` invokes `ask({ question, conversationId, keepOpen: true, wait: false })`
+ *     and opens `openConversationDrawer(btwConversationId)`
+ *   - bare `/btw` re-opens existing `#btw`, or fills `'/btw '` into empty draft, or preserves non-empty draft
+ *   - attention-gated `<DockTrayRow>`: hidden (0px) when idle & read (`unread: false`), shown on
+ *     `working | blocked | error | unread: true`; clicking opens drawer; stop/dismiss micro-actions work
+ * - Self branch (`#btw`):
+ *   - renders quiet 28px strip (normal & read-only copy), `[Save as chat]` -> `keep`, `[Discard]` -> `dismiss`
+ *   - `/btw <new question>` inside `#btw` replaces and opens the new `#btw` in the right stage
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -20,6 +20,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type {
   CallActionOptions,
+  ComposerController,
   ComposerScopeProps,
   ConversationLive,
   ConversationSummary,
@@ -35,7 +36,8 @@ import {
   BTW_COMMAND_ID,
   BTW_PLUGIN_ID,
   BTW_SESSION_DOC,
-  type BtwSessionSnapshot,
+  BTW_TAG,
+  type BtwSessionState,
 } from '../../plugins/src/btw/client/types.ts'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 
@@ -57,10 +59,10 @@ const e = React.createElement
 const BTW_CLIENT_ROOT = fileURLToPath(new URL('../../plugins/src/btw/client', import.meta.url))
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-type BtwTrayComponent = (p: Partial<ComposerScopeProps>) => React.ReactElement | null
+type BtwDockTrayComponent = (p: Partial<ComposerScopeProps>) => React.ReactElement | null
 
 let rawModule: Record<string, unknown>
-let BtwOverlayTray: BtwTrayComponent
+let BtwDockTray: BtwDockTrayComponent
 
 describe('btw-client-interactions', () => {
   before(
@@ -68,7 +70,7 @@ describe('btw-client-interactions', () => {
       mountPluginNamespaceGlobals({ ...HelmxPluginClient })
       const mod = await importCompiledPluginClient(BTW_PLUGIN_ID, BTW_CLIENT_ROOT, 'index.tsx')
       rawModule = mod
-      BtwOverlayTray = mod['BtwOverlayTray'] as BtwTrayComponent
+      BtwDockTray = mod['BtwDockTray'] as BtwDockTrayComponent
     },
     { timeout: 60_000 },
   )
@@ -88,9 +90,9 @@ describe('btw-client-interactions', () => {
       cwd: '/repo',
       model: 'openai/gpt-5',
       thinkingLevel: '',
-      status: 'working',
+      status: 'idle',
       stateChangeSeq: 1,
-      completionSeq: 0,
+      completionSeq: 1,
       unread: false,
       pinned: false,
       pendingAskCount: 0,
@@ -100,26 +102,52 @@ describe('btw-client-interactions', () => {
     }
   }
 
-  function makeSpyCtx(overrides: Partial<PluginClientContextType> = {}) {
+  function makeComposer(initialDraft = ''): ComposerController & { setDraftCalls: string[] } {
+    let draft = initialDraft
+    const setDraftCalls: string[] = []
+    return {
+      get draft() {
+        return draft
+      },
+      attachments: [],
+      sending: false,
+      setDraftCalls,
+      setDraft(text: string) {
+        draft = text
+        setDraftCalls.push(text)
+      },
+      insertText(text: string) {
+        draft += text
+      },
+      submit: async () => {},
+    }
+  }
+
+  function makeSpyCtx(overrides: Partial<PluginClientContextType> = {}, nextBtwId = 88) {
     const actionCalls: ActionCallRecord[] = []
+    const openedDrawers: number[] = []
+    const notices: Array<{ msg: string; level?: string }> = []
     const locale = overrides.locale ?? 'en'
     const ctx: PluginClientContextType = {
       pluginId: BTW_PLUGIN_ID,
       callAction: async (actionId, input, options) => {
         actionCalls.push({ actionId, input, ...(options !== undefined ? { options } : {}) })
-        if (actionId === 'dismiss') return { dismissed: true }
-        if (actionId === 'stop') return { stopped: true, snapshot: null }
+        if (actionId === 'dismiss') return { dismissed: true, btwConversationId: nextBtwId }
+        if (actionId === 'stop') return { stopped: true, btwConversationId: nextBtwId, keptOpen: true }
+        if (actionId === 'keep') return { kept: true, conversationId: nextBtwId, title: 'Saved title' }
         return {
           id: 'run-1',
           parentConversationId: 10,
+          btwConversationId: nextBtwId,
           question: 'q',
           status: 'working',
-          btwConversationId: 88,
+          keepOpen: true,
+          readOnly: false,
           answer: '',
           toolCalls: [],
           prefixInherited: true,
           startedAt: 1_000,
-        } satisfies BtwSessionSnapshot
+        }
       },
       fetchRoute: async () => {
         throw new Error('fetchRoute not used')
@@ -128,11 +156,15 @@ describe('btw-client-interactions', () => {
       openScreen: () => {},
       openSplitScreen: () => {},
       openAgentStandby: () => {},
-      openConversationDrawer: () => {},
+      openConversationDrawer: (cid) => {
+        openedDrawers.push(cid)
+      },
       openArtifact: () => {},
       openWorkbench: () => {},
       closeWorkbench: () => {},
-      notify: () => {},
+      notify: (msg, level) => {
+        notices.push({ msg, ...(level !== undefined ? { level } : {}) })
+      },
       getPluginDoc: async () => undefined,
       getPluginSessionDoc: async () => undefined,
       conversationId: 10,
@@ -141,12 +173,16 @@ describe('btw-client-interactions', () => {
       translate: (text) => resolveLocalizedText(text, locale),
       ...overrides,
     }
-    return { ctx, actionCalls }
+    return { ctx, actionCalls, openedDrawers, notices }
   }
 
   function createHarness() {
     const docStates = new Map<string, PluginSessionDocState>()
     const docListeners = new Map<string, Set<() => void>>()
+    const summaryMap = new Map<number, ConversationSummary>()
+    const summaryListeners = new Map<number, Set<() => void>>()
+    const convListListeners = new Set<() => void>()
+    let convListSnapshot: ConversationSummary[] = []
     const liveStates = new Map<number, ConversationLive | undefined>()
     const liveListeners = new Map<number, Set<() => void>>()
     const loadDetailCalls: number[] = []
@@ -161,6 +197,14 @@ describe('btw-client-interactions', () => {
       docStates.set(k, { value, hasValue: true, deleted: false, connected: true })
       emitDoc(k)
     }
+    const setConversationSummary = (summary: ConversationSummary | undefined, id = summary?.id): void => {
+      if (id === undefined) return
+      if (summary === undefined) summaryMap.delete(id)
+      else summaryMap.set(id, summary)
+      convListSnapshot = [...summaryMap.values()]
+      for (const listener of [...(summaryListeners.get(id) ?? [])]) listener()
+      for (const listener of [...convListListeners]) listener()
+    }
     const setLiveValue = (conversationId: number, value: ConversationLive | undefined): void => {
       liveStates.set(conversationId, value)
       for (const listener of [...(liveListeners.get(conversationId) ?? [])]) listener()
@@ -173,10 +217,25 @@ describe('btw-client-interactions', () => {
       subscribeAuthenticated: () => noopUnsub,
       getTheme: () => 'dark',
       subscribePrefs: () => noopUnsub,
-      getConversations: () => [],
-      subscribeConversations: () => noopUnsub,
-      getConversationSummary: () => undefined,
-      subscribeConversationSummary: () => noopUnsub,
+      getConversations: () => convListSnapshot,
+      subscribeConversations: (listener: () => void) => {
+        convListListeners.add(listener)
+        return () => {
+          convListListeners.delete(listener)
+        }
+      },
+      getConversationSummary: (id: number) => summaryMap.get(id),
+      subscribeConversationSummary: (id: number, listener: () => void) => {
+        let set = summaryListeners.get(id)
+        if (!set) {
+          set = new Set()
+          summaryListeners.set(id, set)
+        }
+        set.add(listener)
+        return () => {
+          set?.delete(listener)
+        }
+      },
       getConversationDetail: () => undefined,
       subscribeConversationDetail: () => noopUnsub,
       getConversationLive: (id: number) => liveStates.get(id),
@@ -215,13 +274,9 @@ describe('btw-client-interactions', () => {
       loadConversationDetail: async (id: number) => {
         loadDetailCalls.push(id)
       },
-      markdown: {
-        view: ({ text }: { text: string }) => e('div', { className: 'btw-md-stub' }, text),
-        codeBlock: () => null,
-      },
     } as unknown as PluginClientHostPort
 
-    return { hostPort, setDocValue, setLiveValue, loadDetailCalls }
+    return { hostPort, setDocValue, setConversationSummary, setLiveValue, loadDetailCalls }
   }
 
   async function mountTray(
@@ -242,7 +297,7 @@ describe('btw-client-interactions', () => {
             e(
               ComposerCommandContext.Provider,
               { value: commandRegistry },
-              e(PluginClientContext.Provider, { value: ctx }, e(BtwOverlayTray, nextProps)),
+              e(PluginClientContext.Provider, { value: ctx }, e(BtwDockTray, nextProps)),
             ),
           ),
         )
@@ -265,7 +320,7 @@ describe('btw-client-interactions', () => {
 
   test('Fast Refresh exports, zero Emoji, and CSS hover hygiene', { timeout: 60_000 }, () => {
     const exports = Object.keys(rawModule).filter((k) => k !== '__esModule' && k !== '__helmxClientCss')
-    assert.deepEqual(exports.sort(), ['BtwOverlayTray'])
+    assert.deepEqual(exports.sort(), ['BtwDockTray'])
     assert.equal(EMOJI_RE.test(JSON.stringify(BTW_COPY)), false)
 
     const css = readFileSync(fileURLToPath(new URL('../../plugins/src/btw/client/styles.css', import.meta.url)), 'utf8')
@@ -275,139 +330,223 @@ describe('btw-client-interactions', () => {
     assert.equal(bareHoverLines.length, 0)
   })
 
-  test('BtwOverlayTray: hidden without conversation/doc, bare /btw opens focused input, /btw <q> invokes ask directly', { timeout: 60_000 }, async () => {
+  test('Parent /btw command: /btw <q> opens right-stage drawer; bare /btw re-opens existing or handles draft safely', { timeout: 60_000 }, async () => {
     const { ctx: noConvCtx } = makeSpyCtx({ conversationId: undefined })
     const noConv = await mountTray(noConvCtx, {})
     assert.equal(noConv.host.innerHTML, '')
     await noConv.unmount()
 
-    const { ctx, actionCalls } = makeSpyCtx({ conversationId: 10 })
-    const mounted = await mountTray(ctx, { conversation: makeConv(10) })
+    const { ctx, actionCalls, openedDrawers, notices } = makeSpyCtx({ conversationId: 10 }, 88)
+    const composer = makeComposer('')
+    const mounted = await mountTray(ctx, { conversation: makeConv(10), composer })
     assert.equal(mounted.host.innerHTML, '')
 
-    // Bare /btw opens inline prompt and focuses input
+    // 1. Bare /btw with empty draft -> fills '/btw ' into composer
     await act(async () => {
       mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
     })
-    const input = mounted.host.querySelector<HTMLInputElement>('input')
-    assert.ok(input !== null, 'inline question input must mount on bare /btw')
-    assert.ok(document.activeElement === input, 'inline input receives focus')
+    assert.deepEqual(composer.setDraftCalls, ['/btw '])
+    assert.equal(composer.draft, '/btw ')
 
-    // Type question via native setter and submit via Enter
+    // 2. Bare /btw when draft already starts with '/btw' -> keeps draft intact and re-focuses
+    composer.setDraftCalls.length = 0
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(input, 'Why did tests rerun?')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
     })
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(actionCalls.length, 1)
-    assert.equal(actionCalls[0]!.actionId, 'ask')
-    assert.deepEqual(actionCalls[0]!.input, {
-      question: 'Why did tests rerun?',
-      conversationId: 10,
-      wait: false,
-    })
+    assert.deepEqual(composer.setDraftCalls, ['/btw '])
 
-    // Direct `/btw <args>` invokes ask immediately without opening inline prompt
+    // 3. Bare /btw when draft has unrelated content -> does NOT clobber draft, emits info notice
+    composer.setDraft('Keep my carefully written prompt')
+    composer.setDraftCalls.length = 0
+    await act(async () => {
+      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
+    })
+    assert.equal(composer.setDraftCalls.length, 0)
+    assert.equal(composer.draft, 'Keep my carefully written prompt')
+    assert.equal(notices.length, 1)
+
+    // 4. `/btw <question>` invokes ask({ keepOpen: true, wait: false }) and opens drawer
     await act(async () => {
       mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, {
         args: 'Check lock order',
         source: 'slash',
       })
     })
-    assert.equal(actionCalls.length, 2)
-    assert.deepEqual(actionCalls[1]!.input, {
+    assert.equal(actionCalls.length, 1)
+    assert.equal(actionCalls[0]!.actionId, 'ask')
+    assert.deepEqual(actionCalls[0]!.input, {
       question: 'Check lock order',
       conversationId: 10,
+      keepOpen: true,
       wait: false,
     })
-    assert.ok(mounted.host.querySelector('input') === null)
+    assert.deepEqual(openedDrawers, [88])
+
+    // 5. Bare /btw when an active #btw exists -> re-opens existing drawer without touching composer draft
+    await act(async () => {
+      mounted.harness.setDocValue(10, {
+        id: 'run-1',
+        parentConversationId: 10,
+        btwConversationId: 88,
+        question: 'Check lock order',
+        readOnly: false,
+        startedAt: 1_000,
+      } satisfies BtwSessionState)
+      mounted.harness.setConversationSummary(
+        makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle', unread: false }),
+      )
+    })
+    await act(async () => {
+      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
+    })
+    assert.deepEqual(openedDrawers, [88, 88])
+    assert.equal(composer.draft, 'Keep my carefully written prompt')
 
     await mounted.unmount()
   })
 
-  test('BtwOverlayTray: live streaming avoids detail fetch, capture-phase Escape protects parent abort, and dialog suppresses capture', { timeout: 60_000 }, async () => {
-    const { ctx, actionCalls } = makeSpyCtx({ conversationId: 10 })
-    const mounted = await mountTray(ctx, { conversation: makeConv(10) })
+  test('Parent DockTray attention gating: 0px when idle+read, visible on working/unread/error with open/stop/dismiss', { timeout: 60_000 }, async () => {
+    const { ctx, actionCalls, openedDrawers } = makeSpyCtx({ conversationId: 10 }, 88)
+    const mounted = await mountTray(ctx, { conversation: makeConv(10), composer: makeComposer() })
 
+    const pointer: BtwSessionState = {
+      id: 'run-live',
+      parentConversationId: 10,
+      btwConversationId: 88,
+      question: 'Where is cache checked?',
+      readOnly: false,
+      startedAt: 1_000,
+    }
+
+    // Idle & read -> 0px hidden!
     await act(async () => {
-      mounted.harness.setDocValue(10, {
-        id: 'run-live',
-        parentConversationId: 10,
-        question: 'Where is cache checked?',
-        status: 'working',
-        btwConversationId: 88,
-        answer: '',
-        toolCalls: [],
-        prefixInherited: true,
-        startedAt: 1_000,
-      } satisfies BtwSessionSnapshot)
+      mounted.harness.setDocValue(10, pointer)
+      mounted.harness.setConversationSummary(
+        makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle', unread: false }),
+      )
     })
+    assert.equal(mounted.host.innerHTML, '', 'idle & read #btw must render 0px (null) in parent dock')
+    assert.equal(mounted.harness.loadDetailCalls.length, 0)
 
+    // Working -> shows DockTrayRow with live snippet, click opens drawer, stop icon calls stop
     await act(async () => {
+      mounted.harness.setConversationSummary(
+        makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'working', unread: false }),
+      )
       mounted.harness.setLiveValue(88, {
         conversationId: 88,
-        text: 'Checked inside HookBridge.',
-        tools: [{ callId: 'c1', toolName: 'read', status: 'running' }],
+        text: 'Inspecting HookBridge now.',
+        tools: [],
         updatedAt: 2_000,
       })
     })
-
-    assert.equal(mounted.harness.loadDetailCalls.length, 0, 'streaming must not fetch #btw conversation detail')
-    assert.ok(mounted.host.textContent?.includes('Checked inside HookBridge.'))
-    assert.ok(mounted.host.textContent?.includes('read'))
-    assert.ok(mounted.host.textContent?.includes('Cache hit'))
+    assert.ok(mounted.host.querySelector('.dock-tray') !== null)
+    assert.ok(mounted.host.textContent?.includes('BTW'))
+    assert.ok(mounted.host.textContent?.includes('Inspecting HookBridge now.'))
+    assert.equal(mounted.harness.loadDetailCalls.length, 0)
     assert.equal(EMOJI_RE.test(mounted.host.textContent ?? ''), false)
 
-    // Move to settled state
+    const openBtn = mounted.host.querySelector<HTMLButtonElement>('button.dock-tray-row-clickable')
+    assert.ok(openBtn !== null)
     await act(async () => {
-      mounted.harness.setDocValue(10, {
-        id: 'run-live',
-        parentConversationId: 10,
-        question: 'Where is cache checked?',
-        status: 'completed',
-        answer: 'Done: `hook-bridge.ts`.',
-        toolCalls: [{ callId: 'c1', name: 'read', status: 'done', summary: 'read hook-bridge.ts' }],
-        model: 'openai/gpt-5',
-        prefixInherited: true,
-        startedAt: 1_000,
-        settledAt: 2_500,
-        durationMs: 1_500,
-        usage: { input: 10, cacheRead: 200, output: 12 },
-      } satisfies BtwSessionSnapshot)
+      openBtn.click()
     })
+    assert.deepEqual(openedDrawers, [88])
 
-    // Open external [role="dialog"] -> capture-phase Escape does NOT dismiss tray
-    const dialog = document.createElement('div')
-    dialog.setAttribute('role', 'dialog')
-    document.body.appendChild(dialog)
-    let parentEscCount = 0
-    const onParentEsc = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') parentEscCount += 1
-    }
-    window.addEventListener('keydown', onParentEsc)
+    const stopBtn = mounted.host.querySelector<HTMLButtonElement>('button[aria-label="Stop side thread"]')
+    assert.ok(stopBtn !== null)
+    await act(async () => {
+      stopBtn.click()
+    })
+    assert.equal(actionCalls.length, 1)
+    assert.equal(actionCalls[0]!.actionId, 'stop')
+    assert.deepEqual(actionCalls[0]!.input, { conversationId: 10 })
 
-    try {
-      await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    // Unread ready -> shows ready row + dismiss (x) button calling dismiss
+    await act(async () => {
+      mounted.harness.setConversationSummary(
+        makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle', unread: true }),
+      )
+    })
+    assert.ok(mounted.host.textContent?.includes('Where is cache checked?'))
+    const dismissBtn = mounted.host.querySelector<HTMLButtonElement>('button[aria-label="Discard side thread"]')
+    assert.ok(dismissBtn !== null)
+    await act(async () => {
+      dismissBtn.click()
+    })
+    assert.equal(actionCalls.length, 2)
+    assert.equal(actionCalls[1]!.actionId, 'dismiss')
+    assert.deepEqual(actionCalls[1]!.input, { conversationId: 10 })
+
+    // Error -> shows error border class and lastError text
+    await act(async () => {
+      mounted.harness.setConversationSummary(
+        makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'error', lastError: 'Model timeout', unread: false }),
+      )
+    })
+    assert.ok(mounted.host.querySelector('.btw-dock-error') !== null)
+    assert.ok(mounted.host.textContent?.includes('Model timeout'))
+
+    await mounted.unmount()
+  })
+
+  test('#btw self-branch: renders 28px strip with Save as chat & Discard, supports read-only copy and /btw replace', { timeout: 60_000 }, async () => {
+    const { ctx, actionCalls, openedDrawers } = makeSpyCtx({ conversationId: 88, locale: 'zh-CN' }, 99)
+    const composer = makeComposer('')
+    const btwConv = makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle' })
+    const mounted = await mountTray(ctx, { conversation: btwConv, composer })
+
+    assert.ok(mounted.host.querySelector('.btw-session-strip') !== null)
+    assert.ok(mounted.host.textContent?.includes('临时旁问 · 不记入主对话'))
+    assert.equal(EMOJI_RE.test(mounted.host.textContent ?? ''), false)
+
+    // Read-only state switches strip copy cleanly
+    await act(async () => {
+      mounted.harness.setDocValue(88, {
+        id: 'run-ro',
+        parentConversationId: 10,
+        btwConversationId: 88,
+        question: 'read only q',
+        readOnly: true,
+        startedAt: 1_000,
+      } satisfies BtwSessionState)
+    })
+    assert.ok(mounted.host.textContent?.includes('只读旁问 · 继承计划模式'))
+
+    // Click [保存为对话] -> calls keep
+    const buttons = [...mounted.host.querySelectorAll<HTMLButtonElement>('button')]
+    const keepBtn = buttons.find((b) => b.textContent?.trim() === '保存为对话')
+    const discardBtn = buttons.find((b) => b.textContent?.trim() === '销毁')
+    assert.ok(keepBtn !== undefined && discardBtn !== undefined)
+
+    await act(async () => {
+      keepBtn.click()
+    })
+    assert.equal(actionCalls[0]!.actionId, 'keep')
+    assert.deepEqual(actionCalls[0]!.input, { conversationId: 88 })
+
+    await act(async () => {
+      discardBtn.click()
+    })
+    assert.equal(actionCalls[1]!.actionId, 'dismiss')
+    assert.deepEqual(actionCalls[1]!.input, { conversationId: 88 })
+
+    // Running `/btw <new question>` inside `#btw` opens replacement `#btw` (#99) in drawer
+    await act(async () => {
+      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, {
+        args: 'fresh side question',
+        source: 'slash',
       })
-      assert.equal(actionCalls.length, 0, 'external dialog must suppress btw Escape dismissal')
-      assert.equal(parentEscCount, 1)
-      dialog.remove()
+    })
+    assert.equal(actionCalls[2]!.actionId, 'ask')
+    assert.deepEqual(actionCalls[2]!.input, {
+      question: 'fresh side question',
+      conversationId: 88,
+      keepOpen: true,
+      wait: false,
+    })
+    assert.deepEqual(openedDrawers, [99])
 
-      // Capture-phase Escape intercepts before parent bubble listener and calls dismiss
-      await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-      })
-      assert.equal(parentEscCount, 1, 'capture-phase stopPropagation prevents parent Escape abort')
-      assert.equal(actionCalls.length, 1)
-      assert.equal(actionCalls[0]!.actionId, 'dismiss')
-    } finally {
-      dialog.remove()
-      window.removeEventListener('keydown', onParentEsc)
-      await mounted.unmount()
-    }
+    await mounted.unmount()
   })
 })

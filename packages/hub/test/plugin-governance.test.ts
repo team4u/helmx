@@ -569,7 +569,7 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
     assert.equal(btwManifest.docs.find((d) => d.name === 'btw')?.public, true)
     assert.deepEqual(
       btwManifest.actions.map((a) => a.id).sort(),
-      ['ask', 'dismiss', 'stop'],
+      ['ask', 'dismiss', 'keep', 'stop'],
     )
     assert.ok(
       btwManifest.actions.every(

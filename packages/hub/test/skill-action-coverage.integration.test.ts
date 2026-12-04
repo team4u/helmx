@@ -38,11 +38,13 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:context-receipt.history':
     'Web Composer receipt popover / CLI diagnostic history query; agents inspect context receipts only on explicit diagnostic demand via run_action({ discover: true })',
   'builtin:btw.ask':
-    'Human-facing ephemeral /btw side-question UI/CLI action; agents spawn forked subagents via subagent instead',
+    'Human-facing temporary /btw side-thread UI/CLI action; agents spawn forked subagents via subagent instead',
   'builtin:btw.stop':
-    'Human-facing ephemeral /btw abort control for Web overlay / CLI',
+    'Human-facing temporary /btw abort control for Web dock tray / CLI',
   'builtin:btw.dismiss':
-    'Human-facing ephemeral /btw overlay dismissal for Web overlay / CLI',
+    'Human-facing temporary /btw side-thread discard & cleanup for Web dock tray / CLI',
+  'builtin:btw.keep':
+    'Human-facing temporary /btw in-place promotion to permanent human conversation for Web strip / CLI',
 }
 
 /** Core domains intentionally covered by `core:host` (`helmx-cli`) rather than separate domain skills. */

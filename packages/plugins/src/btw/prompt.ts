@@ -1,5 +1,5 @@
 /**
- * Pure prompt construction and timeline-entry extraction helpers for `builtin:btw`.
+ * Pure prompt-guard constants and timeline-entry extraction helpers for `builtin:btw`.
  */
 import { isJsonObject, type ConversationEntry } from '@helmx/protocol'
 import {
@@ -17,27 +17,17 @@ export const BTW_PLAN_MODE_SECTION = [
   '</btw_plan_mode>',
 ].join('\n')
 
-/** Stateful host UI tools that must never be invoked from an ephemeral `/btw` side turn. */
+/** Stateful UI & delegation tools disallowed inside managed `#btw` side conversations. */
 export const BTW_DISALLOWED_SIDE_EFFECT_TOOLS: ReadonlySet<string> = new Set([
   'ask_user',
   'update_steps',
   'plan_save',
   'plan_propose',
+  'subagent',
+  'SubagentWorkflow',
+  'swarm_create_group',
+  'swarm_dispatch_worker',
 ])
-
-/** Build the single-turn prompt sent into the ephemeral `#btw` fork. */
-export function buildBtwPrompt(question: string): string {
-  return [
-    '<btw_ephemeral_side_question>',
-    'This is an ephemeral one-shot `/btw` side question running alongside the main conversation. This temporary branch will be discarded immediately after your response.',
-    '- Answer concisely and directly in the user’s language.',
-    '- You have tool access when you need to verify code, files, or runtime state, but treat this as a side query: do NOT modify repository files or alter main task state unless the question explicitly asks you to.',
-    '- NEVER call interactive/stateful host UI tools (`ask_user`, `update_steps`, `plan_save`, `plan_propose`).',
-    '</btw_ephemeral_side_question>',
-    '',
-    question.trim(),
-  ].join('\n')
-}
 
 /** Return entries occurring strictly after `baselineEntryId` (or all entries when `undefined`). */
 export function sliceEntriesAfterBaseline(

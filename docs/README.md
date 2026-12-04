@@ -47,7 +47,7 @@ Helmx 默认启用 20 个模块化内置插件，全部支持在「扩展插件�
 | `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |
 | `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
 | `builtin:title` | [会话标题](plugins/title.md) | 首轮对话后静默自动命名与 `/title` 按需重命名 |
-| `builtin:btw` | [旁路快问 (/btw)](plugins/btw.md) | 不写入主历史的临时旁路提问浮层（完整工具与父前缀缓存复用，答完即焚） |
+| `builtin:btw` | [旁路快问 (/btw)](plugins/btw.md) | 不写入主历史的临时分叉旁问（右舞台原生多轮对话、前缀缓存复用、一键转正或自动回收） |
 | `builtin:token-speed` | [Token 速率](plugins/token-speed.md) | 基于模型原始流计量的实时解码速率与首字延迟显示（失败或中止回合自动清零） |
 | `builtin:context-receipt` | [上下文回执](plugins/context-receipt.md) | 每次模型请求的四桶上下文结构拆解、Prompt Cache 前缀漂移诊断与历史比对 |
 
