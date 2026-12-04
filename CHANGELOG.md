@@ -37,7 +37,7 @@
 
 ### 技能
 
-- **技能伴生套件（`helmx/kit.json`）**：把角色、通用模板与插件随技能一起打包分享（`helmx skills export-kit <outDir>`），插件支持 `bundle`（免 `npm install` 单产物）/ `source` / `reference` 三种模式；导出自动剥离本机路径、节点、记忆与具体模型，撞上已登记凭据直接拒绝。接收方用 `npx skills add/update` 拉取后在技能中心点「交由助手同步」：无冲突项静默更新、本地改过的走三方合并确认、新插件须人工审批，本机 `cwd`、`nodeId`、模型与 `MEMORY.md` 永不覆盖。`helmx skills kits` 查看状态。
+- **技能伴生套件（`helmx/kit.json`）**：把角色、通用模板与插件随技能一起打包分享（`helmx skills export-kit <outDir>`），插件支持 `bundle`（免 `npm install` 单产物）/ `source` / `reference` 三种模式；导出自动剥离本机路径、节点、记忆与具体模型，撞上已登记凭据直接拒绝。接收方用 `npx skills add/update` 拉取后在技能中心点「交由助手同步」：无冲突项静默更新、本地改过的走三方合并确认、新插件须人工审批，本机 `cwd`、`nodeId`、模型与 `MEMORY.md` 永不覆盖。`helmx skills kits` 查看状态；插件作者可用 `helmx plugins build <dir> --bundle <outDir>` 单独产出免依赖单产物（自动过 4 阶段 `doctor` 自检）。
 - **技能阅读器**：文件选择器按目录分组并支持搜索；`load_skill` 可传子目录路径展开；内嵌插件源码的技能在提示词里折叠为一行计数。
 - 技能目录里的 `workflows/*.js` 免安装直接运行。
 
