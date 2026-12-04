@@ -585,6 +585,21 @@ test('plugins build: local prebuilt bundle compilation (--json, --out, --module,
   const escaping = await runCliCaptured(['plugins', 'build', badPlugin, '--json'], env)
   assert.notEqual(escaping.code, 0)
   assert.equal(parseCliError(escaping).code, 'invalid_plugin_definition')
+
+  // 3b. The implicit default `client/` directory is subject to the same containment check: a `client` symlink
+  // pointing outside the plugin root must be rejected before any build (never silently bundled as external sources).
+  const linkedPlugin = path.join(dataDir, 'linked-client-pl')
+  const outsideClient = path.join(dataDir, 'outside-client')
+  await fsp.mkdir(linkedPlugin, { recursive: true })
+  await fsp.mkdir(outsideClient, { recursive: true })
+  await fsp.writeFile(path.join(linkedPlugin, 'plugin.json'), JSON.stringify({ id: 'linked-client-pl' }))
+  await fsp.writeFile(path.join(outsideClient, 'index.tsx'), 'export const x = 1\n')
+  await fsp.symlink(outsideClient, path.join(linkedPlugin, 'client'), 'junction')
+  const linkedClient = await runCliCaptured(['plugins', 'build', linkedPlugin, '--json'], env)
+  assert.notEqual(linkedClient.code, 0)
+  const linkedErr = parseCliError(linkedClient)
+  assert.equal(linkedErr.code, 'invalid_plugin_definition')
+  assert.match(linkedErr.message, /clientRoot symlink escapes plugin directory/)
 })
 
 test('plugins types: syncs offline .helmx/types, cleans stale files, preserves user tsconfig.json, and validates guards', { timeout: 60_000 }, async (t) => {
