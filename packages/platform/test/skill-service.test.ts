@@ -572,7 +572,7 @@ test('skills: saveCustomSkill refuses to write through a symlinked references di
   )
   assert.deepEqual(await readdir(outsideDb), [], 'nothing may land in the nested symlink target')
   assert.equal(await readFile(join(dataDir, 'skills', 'demo', 'SKILL.md'), 'utf8'), before)
-  assert.deepEqual(await readdir(join(dataDir, 'skills', 'demo')), ['SKILL.md', 'references'], 'no temp file or partial bundle is left behind')
+  assert.deepEqual((await readdir(join(dataDir, 'skills', 'demo'))).sort(), ['SKILL.md', 'references'], 'no temp file or partial bundle is left behind')
 
   // A symlink outside the declared paths never leaks its target into the published bundle: the staging clone copies
   // links as links (never follows them) and the prune unlinks the undeclared link itself.
@@ -580,7 +580,7 @@ test('skills: saveCustomSkill refuses to write through a symlinked references di
   await symlink(outsideRefs, join(dataDir, 'skills', 'demo', 'references'))
   const saved = await skills.saveCustomSkill('demo', { skillMd: escapedMd, references: { 'workflows/run.js': '// run\n' } })
   assert.deepEqual(saved.references, ['workflows/run.js'])
-  assert.deepEqual(await readdir(join(dataDir, 'skills', 'demo')), ['SKILL.md', 'workflows'])
+  assert.deepEqual((await readdir(join(dataDir, 'skills', 'demo'))).sort(), ['SKILL.md', 'workflows'])
   assert.deepEqual(await readdir(outsideRefs), [], 'the symlink target must not be copied into the bundle')
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
 
@@ -850,7 +850,7 @@ test('skills: saveCustomSkill — a failed cleanup after the swap is reported, t
   assert.equal(await readFile(join(dir, 'SKILL.md'), 'utf8'), '---\nname: demo v2\n---\nv2\n', 'the new bundle is complete and visible')
   assert.equal(await skills.readFile('demo', 'references/a.md'), '# a\n')
   assert.ok(!existsSync(join(dir, 'references', 'keep.md')), 'the replaced references were pruned')
-  assert.deepEqual((await readdir(join(dataDir, 'skills'))).map((entry) => RESIDUE_RE.test(entry)), [true, false], 'the replaced bundle stays as hidden residue (dot-prefixed names sort first)')
+  assert.deepEqual((await readdir(join(dataDir, 'skills'))).sort().map((entry) => RESIDUE_RE.test(entry)), [true, false], 'the replaced bundle stays as hidden residue (dot-prefixed names sort first)')
 
   failing.restore()
   await skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v3\n---\nv3\n' })
@@ -896,7 +896,7 @@ test('skills: saveCustomSkill publishes the complete bundle verbatim — hidden/
   // A brand-new skill with references is published by a single rename.
   await skills.saveCustomSkill('fresh', { skillMd: '---\nname: fresh\n---\nfresh\n', references: { 'references/a.md': '# a\n' } })
   assert.equal(await skills.readFile('fresh', 'references/a.md'), '# a\n')
-  assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo', 'fresh'])
+  assert.deepEqual((await readdir(join(dataDir, 'skills'))).sort(), ['demo', 'fresh'])
 })
 
 test('skills: existence probes treat only ENOENT as missing — an EACCES on a protection or read probe rejects explicitly instead of permitting or skipping', { timeout: 60_000 }, async (t) => {
@@ -1048,7 +1048,7 @@ test('skills: residue sweeping recognizes only v4 tokens — UUID-shaped names o
     await writeFile(join(skillsRoot, name, 'SKILL.md'), foreignMd)
   }
   const assertForeignUntouched = async () => {
-    assert.deepEqual((await readdir(skillsRoot)).filter((entry) => entry !== 'demo'), [...foreign].sort(), 'exactly the foreign lookalikes remain')
+    assert.deepEqual((await readdir(skillsRoot)).sort().filter((entry) => entry !== 'demo'), [...foreign].sort(), 'exactly the foreign lookalikes remain')
     for (const name of foreign) {
       assert.equal(await readFile(join(skillsRoot, name, 'SKILL.md'), 'utf8'), foreignMd, `${name} keeps its bytes`)
     }
