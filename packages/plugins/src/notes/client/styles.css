@@ -24,6 +24,7 @@
   min-width: 0;
   overflow: hidden;
   background: var(--bg);
+  container-type: inline-size;
 }
 
 .notes-stage-state {
@@ -790,17 +791,9 @@
   min-width: 0;
 }
 
-.notes-doc-title-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-}
-
 .notes-doc-title {
   margin: 0;
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   font-size: 24px;
   font-weight: 600;
@@ -808,11 +801,6 @@
   letter-spacing: -0.02em;
   color: var(--fg);
   word-break: break-word;
-}
-
-.notes-doc-menu-trigger {
-  flex-shrink: 0;
-  margin-top: 4px;
 }
 
 .notes-reader-meta {
@@ -1145,13 +1133,6 @@
   min-width: 0;
 }
 
-.notes-doc-header-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
 .notes-source-conv-chip {
   display: inline-flex;
   align-items: center;
@@ -1187,8 +1168,28 @@
   min-width: 0;
 }
 
-/* ---- Narrow / 50% split-screen (<= 680px) ---- */
+/* ---- Narrow / 50% split-screen & mobile (<= 680px) ---- */
 @container (max-width: 680px) {
+  .notes-tabstrip .pane-action-label,
+  .notes-tabstrip .notes-outline-count,
+  .notes-tabstrip .notes-autosave-status:not(.is-warn):not(.is-err) {
+    display: none;
+  }
+
+  .notes-tabstrip .notes-folders-popover-trigger,
+  .notes-tabstrip .notes-outline-trigger,
+  .notes-tabstrip .notes-tabstrip-actions > button {
+    min-width: var(--control-h-sm);
+    padding: 0 7px;
+    gap: 0;
+    justify-content: center;
+  }
+
+  .notes-tabstrip-actions {
+    gap: 4px;
+    padding: 0 2px;
+  }
+
   .notes-stream-stage {
     padding: 14px 14px 28px;
   }
@@ -1210,5 +1211,27 @@
   .notes-tree-chevron {
     width: 28px;
     height: 28px;
+  }
+}
+
+@media (max-width: 680px) {
+  .notes-tabstrip .pane-action-label,
+  .notes-tabstrip .notes-outline-count,
+  .notes-tabstrip .notes-autosave-status:not(.is-warn):not(.is-err) {
+    display: none;
+  }
+
+  .notes-tabstrip .notes-folders-popover-trigger,
+  .notes-tabstrip .notes-outline-trigger,
+  .notes-tabstrip .notes-tabstrip-actions > button {
+    min-width: var(--control-h-sm);
+    padding: 0 7px;
+    gap: 0;
+    justify-content: center;
+  }
+
+  .notes-tabstrip-actions {
+    gap: 4px;
+    padding: 0 2px;
   }
 }

@@ -749,12 +749,17 @@ describe('notes-client-interactions', () => {
       assert.equal(mounted.getParams()['path'], 'topics/overview.md')
       assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'opening note from stream must push history')
 
-      // TabStrip trailing renders ONLY Edit in reading mode (Delete lives in document header `...` menu); no <MonoId>
+      // TabStrip trailing renders ONLY Edit (and Outline when >= 2 headings) in reading mode;
+      // standalone Ask AI and paper header controls are removed, unified into TabStrip `...` menu; no <MonoId>
       assert.ok(stageHost.querySelector('.notes-reader-head') === null, 'sticky .notes-reader-head must be removed')
       assert.ok(stageHost.querySelector('.helmx-mono-id') === null, 'document header must omit <MonoId>')
+      assert.ok(stageHost.querySelector('.notes-doc-header-controls') === null, 'paper header must omit competing controls')
+      assert.ok(stageHost.querySelector('.notes-doc-menu-trigger') === null, 'duplicate paper menu trigger must be removed')
       const tabStripTrailing = stageHost.querySelector('.helmx-tab-strip-trailing')
       assert.ok(tabStripTrailing !== null)
       assert.ok((tabStripTrailing.textContent ?? '').includes('Edit'))
+      assert.ok(tabStripTrailing.querySelector('.pane-action-label')?.textContent?.includes('Edit'))
+      assert.equal((tabStripTrailing.textContent ?? '').includes('Ask AI'), false, 'standalone Ask AI button must be removed from TabStrip trailing')
       assert.equal((tabStripTrailing.textContent ?? '').includes('Delete'), false, 'Delete must not appear permanently in TabStrip trailing')
       assert.ok(stageHost.querySelector('h1.notes-doc-title')?.textContent?.includes('Vault Overview'))
 
@@ -767,7 +772,7 @@ describe('notes-client-interactions', () => {
       )
       assert.ok((mdBody.textContent ?? '').includes('See Linked Guide'))
 
-      // Document header `...` menu exposes Ask AI, Copy path, Reload from disk, and Delete
+      // Unified TabStrip `...` menu exposes Note actions (Ask AI, Version History, Copy path, Reload from disk, Delete) + built-in Tab actions
       const copiedValues: string[] = []
       const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
       Object.defineProperty(navigator, 'clipboard', {
@@ -779,23 +784,25 @@ describe('notes-client-interactions', () => {
         },
       })
       try {
-        const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
-        assert.ok(docMenuTrigger !== null)
-        await openDropdownMenu(docMenuTrigger)
-        const menuItems = [...stageHost.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
-        assert.ok((menuItems[0] ?? '').includes('Ask AI'), 'Ask AI must be the first item in note actions menu')
+        const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement | null
+        assert.ok(tabMenuTrigger !== null, 'TabStrip must render unified ... menu trigger')
+        await openDropdownMenu(tabMenuTrigger)
+        const menuItems = [...document.body.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
+        assert.ok((menuItems[0] ?? '').includes('Ask AI'), 'Ask AI must be the first item in unified TabStrip menu')
         const menuText = menuItems.join(' | ')
+        assert.ok(menuText.includes('Version History'))
         assert.ok(menuText.includes('Copy path'))
         assert.ok(menuText.includes('Reload from disk'))
         assert.ok(menuText.includes('Delete'))
-        await clickMenuItemByText(stageHost, 'Copy path')
+        assert.ok(menuText.includes('Close'))
+        await clickMenuItemByText(document.body, 'Copy path')
         await flushMacrotask()
         await act(async () => {})
         assert.deepEqual(copiedValues, ['topics/overview.md'])
         assert.ok(harness.logs.notices.some((n) => n.tone === 'info' && n.message.includes('Copied path')))
 
-        await openDropdownMenu(docMenuTrigger)
-        await clickMenuItemByText(stageHost, 'Reload from disk')
+        await openDropdownMenu(tabMenuTrigger)
+        await clickMenuItemByText(document.body, 'Reload from disk')
         await flushMacrotask()
         await act(async () => {})
       } finally {
@@ -908,11 +915,11 @@ describe('notes-client-interactions', () => {
       assert.equal(saveCalls.length, 2)
       assert.equal(saveCalls[1]!.input['expectedSha256'], 'sha-idea-1')
 
-      // After Save returns to reading mode, Delete inside `...` menu triggers ConfirmDialog danger
-      const ideaDocMenu = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
-      assert.ok(ideaDocMenu !== null)
-      await openDropdownMenu(ideaDocMenu)
-      await clickMenuItemByText(stageHost, 'Delete')
+      // After Save returns to reading mode, Delete inside unified TabStrip `...` menu triggers ConfirmDialog danger
+      const ideaTabMenu = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement | null
+      assert.ok(ideaTabMenu !== null)
+      await openDropdownMenu(ideaTabMenu)
+      await clickMenuItemByText(document.body, 'Delete')
       assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
       const confirmButtons = [...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete')
       assert.ok(confirmButtons.length >= 1)

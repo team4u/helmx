@@ -752,4 +752,216 @@ describe('notes-outline-jump', () => {
       }
     },
   )
+
+  test(
+    'renders documentTitle "Scroll to Top" entry, supports filtering & keyboard Enter, prevents focus snap-back, clears active heading, and smoothly scrolls to top: 0',
+    TIMEOUT,
+    async () => {
+      const headings: HeadingItem[] = [
+        { id: 'sec-1', level: 2, text: 'Background', line: 1 },
+        { id: 'sec-2', level: 2, text: 'Implementation', line: 40 },
+      ]
+
+      const readerBody = document.createElement('div')
+      readerBody.className = 'notes-reader-body'
+      mockBoxMetrics(readerBody, {
+        scrollHeight: 2000,
+        clientHeight: 500,
+        top: 36,
+        overflowY: 'auto',
+      })
+      let currentScrollTop = 920
+      Object.defineProperty(readerBody, 'scrollTop', {
+        configurable: true,
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = value
+        },
+      })
+      const scrollCalls: Array<{ top: number; behavior?: ScrollBehavior }> = []
+      readerBody.scrollTo = ((opts?: ScrollToOptions | number, y?: number) => {
+        if (typeof opts === 'number') {
+          const top = y ?? opts
+          scrollCalls.push({ top })
+          currentScrollTop = top
+        } else if (opts?.top !== undefined) {
+          scrollCalls.push({ top: opts.top, behavior: opts.behavior })
+          currentScrollTop = opts.top
+        }
+      }) as typeof readerBody.scrollTo
+
+      const proseHost = document.createElement('div')
+      proseHost.className = 'notes-reader-prose-host'
+      const offsets = [60, 860]
+      for (let i = 0; i < headings.length; i += 1) {
+        const h2 = document.createElement('h2')
+        h2.textContent = headings[i]!.text
+        const sectionTop = offsets[i]!
+        h2.getBoundingClientRect = () =>
+          ({
+            top: 36 + sectionTop - currentScrollTop,
+            left: 0,
+            right: 360,
+            bottom: 66 + sectionTop - currentScrollTop,
+            width: 360,
+            height: 30,
+            x: 0,
+            y: 36 + sectionTop - currentScrollTop,
+            toJSON: () => ({}),
+          }) as DOMRect
+        proseHost.appendChild(h2)
+      }
+      readerBody.appendChild(proseHost)
+      document.body.appendChild(readerBody)
+
+      const mounted = mountIntoDom(
+        e(mods.NoteOutlinePopover, {
+          headings,
+          documentTitle: 'Architecture Guide',
+          locale: 'zh-CN',
+          containerRef: { current: readerBody },
+          portalContainer: document.body,
+        }),
+      )
+
+      try {
+        const trigger = mounted.host.querySelector<HTMLButtonElement>('[data-notes-outline-trigger="true"]')
+        assert.ok(trigger !== null)
+        let triggerFocusCalls = 0
+        const origFocus = trigger.focus.bind(trigger)
+        trigger.focus = ((opts?: FocusOptions) => {
+          triggerFocusCalls += 1
+          origFocus(opts)
+        }) as typeof trigger.focus
+
+        act(() => {
+          trigger.click()
+        })
+        triggerFocusCalls = 0
+
+        const topBtn = document.body.querySelector<HTMLButtonElement>('[data-outline-top="true"]')
+        assert.ok(topBtn !== null, 'Scroll to Top entry must render when documentTitle is provided')
+        assert.ok((topBtn.textContent ?? '').includes('Architecture Guide'))
+        assert.ok((topBtn.textContent ?? '').includes('回到顶部'))
+
+        // Heading 2 should currently be marked active because scrollTop = 920
+        const headingItems = document.body.querySelectorAll<HTMLButtonElement>('.notes-outline-item[data-heading-id]')
+        assert.equal(headingItems.length, 2)
+        assert.equal(headingItems[1]!.getAttribute('aria-current'), 'location')
+
+        // Click Top entry -> closes popover, scrolls to top: 0, prevents focus restoration, clears active heading
+        act(() => {
+          topBtn.click()
+        })
+        await act(async () => {
+          await flushMacrotask()
+          await flushMacrotask()
+        })
+        await flushAnimationFrames()
+
+        assert.ok(document.body.querySelector('.notes-outline-popover') === null, 'popover closes on Top selection')
+        assert.equal(triggerFocusCalls, 0, 'Top jump must suppress Radix onCloseAutoFocus')
+        assert.equal(currentScrollTop, 0, 'Top entry must scroll active container to top: 0')
+        assert.deepEqual(scrollCalls[0], { top: 0, behavior: 'smooth' })
+
+        // Re-open at scrollTop = 0: scrollTrackedId was cleared so heading 2 is no longer active
+        act(() => {
+          trigger.click()
+        })
+        const reopenedHeadingItems = document.body.querySelectorAll<HTMLButtonElement>(
+          '.notes-outline-item[data-heading-id]',
+        )
+        assert.equal(reopenedHeadingItems[1]!.getAttribute('aria-current'), null)
+
+        // Keyboard Home + Enter on Top entry scrolls back to top when scrolled down again
+        currentScrollTop = 500
+        const popover = document.body.querySelector<HTMLElement>('.notes-outline-popover')!
+        act(() => {
+          popover.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+        })
+        assert.equal(
+          document.body.querySelector('[data-outline-top="true"]')?.getAttribute('aria-selected'),
+          'true',
+        )
+        act(() => {
+          popover.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        })
+        await flushAnimationFrames()
+        assert.equal(currentScrollTop, 0, 'pressing Enter on Top entry scrolls to top: 0')
+      } finally {
+        mounted.unmount()
+        readerBody.remove()
+      }
+    },
+  )
+
+  test(
+    'auto-centers the active .is-current heading inside .notes-outline-list on open via listEl.scrollTop without calling scrollIntoView on outer ancestors',
+    TIMEOUT,
+    async () => {
+      const headings: HeadingItem[] = Array.from({ length: 20 }, (_, i) => ({
+        id: `sec-${i + 1}`,
+        level: 2,
+        text: `Section ${i + 1}`,
+        line: i * 10 + 1,
+      }))
+
+      const mounted = mountIntoDom(
+        e(mods.NoteOutlinePopover, {
+          headings,
+          activeHeadingId: 'sec-15',
+          documentTitle: 'Long Note',
+          locale: 'en',
+          portalContainer: document.body,
+        }),
+      )
+
+      try {
+        const trigger = mounted.host.querySelector<HTMLButtonElement>('[data-notes-outline-trigger="true"]')
+        assert.ok(trigger !== null)
+        act(() => {
+          trigger.click()
+        })
+
+        const listEl = document.body.querySelector<HTMLElement>('.notes-outline-list')
+        assert.ok(listEl !== null)
+        let listScrollTop = 0
+        Object.defineProperty(listEl, 'scrollTop', {
+          configurable: true,
+          get: () => listScrollTop,
+          set: (val: number) => {
+            listScrollTop = val
+          },
+        })
+        mockBoxMetrics(listEl, {
+          scrollHeight: 900,
+          clientHeight: 200,
+          top: 100,
+          overflowY: 'auto',
+        })
+
+        const currentItem = listEl.querySelector<HTMLElement>('.notes-outline-item.is-current')
+        assert.ok(currentItem !== null, 'sec-15 must be marked .is-current')
+        currentItem.getBoundingClientRect = () =>
+          ({
+            top: 100 + 600,
+            left: 0,
+            right: 280,
+            bottom: 100 + 636,
+            width: 280,
+            height: 36,
+            x: 0,
+            y: 700,
+            toJSON: () => ({}),
+          }) as DOMRect
+
+        await flushAnimationFrames()
+
+        // Expected center: relativeTop (600) - clientHeight/2 (100) + itemHeight/2 (18) = 518
+        assert.equal(listScrollTop, 518, 'listEl.scrollTop should center .is-current inside .notes-outline-list')
+      } finally {
+        mounted.unmount()
+      }
+    },
+  )
 })

@@ -1,32 +1,20 @@
 /**
  * Unified Note Reader & Editor pane (`NoteReaderPane`):
  * - Paper-neutral centered reading/writing surface (`max-width: 740px`) with ZERO
- *   separate sticky header bar (Edit / Cancel / Save controls live in the
- *   enclosing `<TabStrip trailing>` slot);
- * - In reading mode (`!editing`), renders a minimal two-line document header
- *   without bottom rule or `<MonoId>`: `24px` title + top-right `...` document
- *   menu (`Ask AI`, `Copy path`, `Reload from disk`, `Delete`), followed by a single quiet
- *   metadata line (clickable folder breadcrumb, compact date with hover details,
- *   and clickable borderless `#tag` filters);
+ *   separate sticky header bar (Outline / Edit / Done controls and unified `...`
+ *   note actions live in the enclosing `<TabStrip>`);
+ * - In reading mode (`!editing`), renders a clean full-width two-line document header
+ *   without competing buttons, bottom rule, or `<MonoId>`: `24px` title followed by a
+ *   single quiet metadata line (clickable folder breadcrumb, compact date with hover
+ *   details, and clickable borderless `#tag` filters);
  * - In editing mode (`editing`), omits the read-only header so `NoteWysiwygEditor`
  *   owns the seamless frameless writing surface without duplicate titles;
  * - Delegates reading & editing body (including authenticated image previews,
  *   Attachments strip, and attachment uploads) to `NoteBodySurface`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  HelmxIcon,
-  IconButton,
-  Kbd,
-  type MarkdownEditorLoader,
-} from '@helmx/ui'
+import { useCallback, useEffect, useRef, type MouseEvent, type ReactNode } from 'react'
+import { HelmxIcon, type MarkdownEditorLoader } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
@@ -37,16 +25,12 @@ import {
   getParentFolder,
   isDifferentCalendarDay,
   splitFolderSegments,
-  stripLeadingDuplicateH1,
   type NoteReadResult,
 } from './models.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
-import type { PendingDeleteTarget } from './useNotesLibraryModel.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { NoteOutlinePopover } from './NoteOutlinePopover.tsx'
 import { type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
-import { extractMarkdownHeadings } from './toc.ts'
 import { NOTES_COPY, notesSourceConversationLabel } from './copy.ts'
 
 export interface NoteReaderPaneProps {
@@ -60,7 +44,6 @@ export interface NoteReaderPaneProps {
   noteError: string | undefined
   editing: boolean
   isActiveTab?: boolean
-  deleting: boolean
   draftContent: string
   isDirty: boolean
   saving: boolean
@@ -69,19 +52,16 @@ export interface NoteReaderPaneProps {
   reloadSeq?: number
   initialFocus?: 'title' | 'body' | null
   portalContainer?: HTMLElement | null
+  onReaderBodyRef?: (el: HTMLDivElement | null) => void
   onSelectFolder: (dirPath: string) => void
   onSelectTag: (tag: string) => void
-  onAskAi: (notePath: string) => void
   onAskSelection?: (selectionText: string) => void
   onCopySelectionQuote?: (selectionText: string) => void
-  onCopyPath: (notePath: string) => void
-  onOpenHistory?: () => void
   onOpenSourceConversation?: (conversationId: number) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onDoubleClickToEdit?: () => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
-  onRequestDelete: (target: PendingDeleteTarget) => void
   onDraftChange: (value: string) => void
   onSaveEdit: () => void
   onCompleteEdit?: () => void
@@ -107,7 +87,6 @@ export function NoteReaderPane({
   noteError,
   editing,
   isActiveTab = true,
-  deleting,
   draftContent,
   isDirty,
   saving,
@@ -116,19 +95,16 @@ export function NoteReaderPane({
   reloadSeq = 0,
   initialFocus = null,
   portalContainer,
+  onReaderBodyRef,
   onSelectFolder,
   onSelectTag,
-  onAskAi,
   onAskSelection,
   onCopySelectionQuote,
-  onCopyPath,
-  onOpenHistory,
   onOpenSourceConversation,
   onOpenNoteTarget,
   onDoubleClickToEdit,
   onSearchNotes,
   onRewriteSelection,
-  onRequestDelete,
   onDraftChange,
   onSaveEdit,
   onCompleteEdit,
@@ -143,20 +119,14 @@ export function NoteReaderPane({
   editorLoader,
 }: NoteReaderPaneProps): ReactNode {
   const t = usePluginTranslator()
-  const focusTransferredRef = useRef(false)
   const readerBodyRef = useRef<HTMLDivElement | null>(null)
+  const onReaderBodyRefRef = useRef(onReaderBodyRef)
+  onReaderBodyRefRef.current = onReaderBodyRef
+  const assignReaderBodyRef = useCallback((el: HTMLDivElement | null): void => {
+    readerBodyRef.current = el
+    onReaderBodyRefRef.current?.(el)
+  }, [])
   const pendingScrollTopRef = useRef<number | null>(null)
-  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null)
-
-  const headings = useMemo(() => {
-    if (activeNote === undefined) return []
-    const displayBody = stripLeadingDuplicateH1(activeNote.body, activeNote.title)
-    return extractMarkdownHeadings(displayBody)
-  }, [activeNote])
-
-  useEffect(() => {
-    setActiveHeadingId(headings[0]?.id ?? null)
-  }, [sessionKey, activeNote?.path, headings])
 
   useEffect(() => {
     if (!editing || pendingScrollTopRef.current === null) return
@@ -215,99 +185,13 @@ export function NoteReaderPane({
 
   return (
     <div className="notes-reader-surface">
-      <div ref={readerBodyRef} className="notes-reader-body">
+      <div ref={assignReaderBodyRef} className="notes-reader-body">
         <div className="notes-reader-paper">
           {!editing ? (
             <header className="notes-doc-header">
-              <div className="notes-doc-title-row">
-                <h1 className="notes-doc-title" title={activeNote?.title ?? notePath}>
-                  {activeNote?.title ?? notePath}
-                </h1>
-
-                {activeNote !== undefined ? (
-                  <div className="notes-doc-header-controls">
-                    <NoteOutlinePopover
-                      headings={headings}
-                      activeHeadingId={activeHeadingId}
-                      locale={locale}
-                      containerRef={readerBodyRef}
-                      portalContainer={portalContainer}
-                      onSelectHeading={(heading) => setActiveHeadingId(heading.id)}
-                    />
-                    <DropdownMenu
-                      onOpenChange={(open) => {
-                        if (open) focusTransferredRef.current = false
-                      }}
-                    >
-                      <DropdownMenuTrigger asChild>
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="more-horizontal"
-                          className="notes-doc-menu-trigger"
-                          label={t(NOTES_COPY.noteActions)}
-                        />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuPortal container={portalContainer ?? undefined}>
-                        <DropdownMenuContent
-                          portalled={false}
-                          align="end"
-                          sideOffset={4}
-                          onCloseAutoFocus={(event) => {
-                            if (focusTransferredRef.current) {
-                              focusTransferredRef.current = false
-                              event.preventDefault()
-                            }
-                          }}
-                        >
-                          <DropdownMenuItem
-                            icon="sparkles"
-                            shortcut={<Kbd size="sm" desktopOnly>A</Kbd>}
-                            onSelect={() => {
-                              focusTransferredRef.current = true
-                              onAskAi(activeNote.path)
-                            }}
-                          >
-                            {t(NOTES_COPY.askAi)}
-                          </DropdownMenuItem>
-                          {onOpenHistory !== undefined ? (
-                            <DropdownMenuItem
-                              icon="history"
-                              onSelect={() => {
-                                focusTransferredRef.current = true
-                                onOpenHistory()
-                              }}
-                            >
-                              {t(NOTES_COPY.versionHistory)}
-                            </DropdownMenuItem>
-                          ) : null}
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            icon="copy"
-                            onSelect={() => onCopyPath(activeNote.path)}
-                          >
-                            {t(NOTES_COPY.copyPath)}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem icon="refresh-cw" onSelect={onReloadFromDisk}>
-                            {t(NOTES_COPY.reloadNote)}
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            icon="trash-2"
-                            danger
-                            disabled={deleting}
-                            onSelect={() =>
-                              onRequestDelete({ path: activeNote.path, title: activeNote.title })
-                            }
-                          >
-                            {t(NOTES_COPY.delete)}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenuPortal>
-                    </DropdownMenu>
-                  </div>
-                ) : null}
-              </div>
+              <h1 className="notes-doc-title" title={activeNote?.title ?? notePath}>
+                {activeNote?.title ?? notePath}
+              </h1>
 
               {hasMetaRow ? (
                 <div className="notes-reader-meta">

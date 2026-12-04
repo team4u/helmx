@@ -20,8 +20,11 @@ import {
   Callout,
   Checkbox,
   ConfirmDialog,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   EmptyState,
   IconButton,
+  Kbd,
   LoadingState,
   Popover,
   PopoverContent,
@@ -31,12 +34,14 @@ import {
   Stack,
   TabStrip,
   useScreenSidebarHosted,
+  type TabStripItem,
   type TabStripLabels,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import { NotesSidebar } from './NotesSidebar.tsx'
 import { NoteStreamView } from './NoteStreamView.tsx'
 import { NoteReaderPane } from './NoteReaderPane.tsx'
+import { NoteOutlinePopover } from './NoteOutlinePopover.tsx'
 import { NoteHistoryDrawer } from './NoteHistoryDrawer.tsx'
 import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
 import {
@@ -44,14 +49,18 @@ import {
   useNotesLibraryModel,
   type NotesLibraryScreenProps,
 } from './useNotesLibraryModel.ts'
-import { NOTES_LIST_TAB_KEY, parseNoteTabKey } from './models.ts'
+import {
+  NOTES_LIST_TAB_KEY,
+  parseNoteTabKey,
+  stripLeadingDuplicateH1,
+} from './models.ts'
+import { extractMarkdownHeadings } from './toc.ts'
 import {
   isNotesShortcutScopeActive,
   resolveNotesSingleKeyAction,
 } from './shortcuts.ts'
 import {
   NOTES_COPY,
-  notesAskAiShortcutTitle,
   notesConfirmDeleteBody,
   notesDeleteOrphanCheckboxLabel,
   notesDeleteSharedAssetsNotice,
@@ -124,6 +133,31 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const savingActive = activeSession?.saving === true
   const completingActive = activeSession?.completing === true
 
+  const activeNoteTabKeyRef = useRef(activeNoteTabKey)
+  activeNoteTabKeyRef.current = activeNoteTabKey
+  const readerBodyElementsRef = useRef<Map<string, HTMLElement | null>>(new Map())
+  const activeReaderContainerRef = useRef<HTMLElement | null>(null)
+  activeReaderContainerRef.current =
+    activeNoteTabKey !== '' ? (readerBodyElementsRef.current.get(activeNoteTabKey) ?? null) : null
+
+  const setReaderBodyElement = useCallback((tabKey: string, el: HTMLDivElement | null): void => {
+    if (el === null) {
+      readerBodyElementsRef.current.delete(tabKey)
+    } else {
+      readerBodyElementsRef.current.set(tabKey, el)
+    }
+    if (tabKey === activeNoteTabKeyRef.current) {
+      activeReaderContainerRef.current = el
+    }
+  }, [])
+
+  const activeHeadings = useMemo(() => {
+    if (activeNoteTabKey === '' || activeSession?.editing === true || activeNote === undefined) {
+      return []
+    }
+    return extractMarkdownHeadings(stripLeadingDuplicateH1(activeNote.body, activeNote.title))
+  }, [activeNoteTabKey, activeSession?.editing, activeNote])
+
   const shortcutStateRef = useRef({
     activeNoteTabKey,
     hasActiveNote: activeNoteTabKey !== '' && activeNote !== undefined,
@@ -182,7 +216,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           className="notes-folders-popover-trigger"
           aria-label={t(NOTES_COPY.toggleSidebar)}
         >
-          {t(NOTES_COPY.sectionFolders)}
+          <span className="pane-action-label">{t(NOTES_COPY.sectionFolders)}</span>
         </Button>
       </PopoverTrigger>
       <PopoverPortal container={portalContainer}>
@@ -200,6 +234,83 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       </PopoverPortal>
     </Popover>
   ) : null
+
+  const renderTabMenuItems = useCallback(
+    (item: TabStripItem, closeMenu: () => void): ReactNode => {
+      if (item.key === NOTES_LIST_TAB_KEY) return null
+      const session = model.sessionsByPath[item.key]
+      const note = session?.note
+      if (note === undefined) return null
+      const isEditing = session?.editing === true
+      const tabVaultId = session?.vaultId ?? parseNoteTabKey(item.key).vaultId
+      return (
+        <>
+          <DropdownMenuItem
+            icon="sparkles"
+            shortcut={<Kbd size="sm" desktopOnly>A</Kbd>}
+            disabled={isEditing}
+            onSelect={() => {
+              closeMenu()
+              model.askAiForNote(item.key)
+            }}
+          >
+            {t(NOTES_COPY.askAi)}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            icon="history"
+            onSelect={() => {
+              closeMenu()
+              model.historyDrawer.openForTab(item.key)
+            }}
+          >
+            {t(NOTES_COPY.versionHistory)}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            icon="copy"
+            onSelect={() => {
+              closeMenu()
+              void model.copyNotePath(note.path)
+            }}
+          >
+            {t(NOTES_COPY.copyPath)}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            icon="refresh-cw"
+            disabled={isEditing}
+            onSelect={() => {
+              closeMenu()
+              model.reloadNote(item.key)
+            }}
+          >
+            {t(NOTES_COPY.reloadNote)}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            icon="trash-2"
+            danger
+            disabled={model.deleting}
+            onSelect={() => {
+              closeMenu()
+              model.requestDelete({ path: note.path, title: note.title, vaultId: tabVaultId })
+            }}
+          >
+            {t(NOTES_COPY.delete)}
+          </DropdownMenuItem>
+        </>
+      )
+    },
+    [
+      model.sessionsByPath,
+      model.deleting,
+      model.askAiForNote,
+      model.historyDrawer,
+      model.copyNotePath,
+      model.reloadNote,
+      model.requestDelete,
+      t,
+    ],
+  )
 
   const autoSaveStatusLabel =
     activeSession?.editing === true
@@ -246,21 +357,20 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               pending={completingActive}
               onClick={() => void model.completeEdit(activeNoteTabKey)}
             >
-              {t(NOTES_COPY.done)}
+              <span className="pane-action-label">{t(NOTES_COPY.done)}</span>
             </Button>
           </>
         ) : (
           <>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="sparkles"
-              title={notesAskAiShortcutTitle(model.locale)}
-              aria-label={t(NOTES_COPY.askAiTitle)}
-              onClick={() => model.askAiForNote(activeNoteTabKey)}
-            >
-              {t(NOTES_COPY.askAi)}
-            </Button>
+            <NoteOutlinePopover
+              key={activeNoteTabKey}
+              headings={activeHeadings}
+              documentTitle={activeNote.title}
+              locale={model.locale}
+              containerRef={activeReaderContainerRef}
+              portalContainer={portalContainer}
+              align="end"
+            />
             <Button
               variant="secondary"
               size="sm"
@@ -269,7 +379,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               aria-label={t(NOTES_COPY.edit)}
               onClick={() => model.startEdit(activeNoteTabKey, 'body')}
             >
-              {t(NOTES_COPY.edit)}
+              <span className="pane-action-label">{t(NOTES_COPY.edit)}</span>
             </Button>
           </>
         )}
@@ -354,7 +464,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               noteError={session?.error}
               editing={session?.editing ?? false}
               isActiveTab={tabKey === activeNoteTabKey}
-              deleting={model.deleting}
               draftContent={session?.draftContent ?? ''}
               isDirty={dirty}
               saving={session?.saving === true}
@@ -363,23 +472,18 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               reloadSeq={session?.reloadSeq ?? 0}
               initialFocus={session?.initialEditFocus ?? null}
               portalContainer={portalContainer}
+              onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
               onSelectFolder={model.selectFolder}
               onSelectTag={model.selectTagFromNote}
-              onAskAi={() => model.askAiForNote(tabKey)}
               onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
               onCopySelectionQuote={(selectedText) =>
                 void model.copySelectionQuote(tabKey, selectedText)
               }
-              onCopyPath={(p) => void model.copyNotePath(p)}
-              onOpenHistory={() => model.historyDrawer.openForTab(tabKey)}
               onOpenSourceConversation={model.openSourceConversation}
               onOpenNoteTarget={model.openNoteTarget}
               onDoubleClickToEdit={() => model.startEdit(tabKey, 'body')}
               onSearchNotes={model.searchNotesForLink}
               onRewriteSelection={(request) => model.rewriteSelectionForNote(tabKey, request)}
-              onRequestDelete={(target) =>
-                model.requestDelete({ ...target, vaultId: tabVaultId })
-              }
               onDraftChange={(value) => model.setDraftContent(tabKey, value)}
               onSaveEdit={() => void model.saveEdit(tabKey)}
               onCompleteEdit={() => void model.completeEdit(tabKey)}
@@ -459,6 +563,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             onCloseOthers={model.requestCloseOtherTabs}
             onCloseToRight={model.requestCloseTabsToRight}
             onCloseAll={model.requestCloseAllTabs}
+            renderMenuItems={renderTabMenuItems}
             labels={tabStripLabels}
             leading={
               foldersPopover !== null ? (

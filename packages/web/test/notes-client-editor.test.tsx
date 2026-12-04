@@ -676,12 +676,21 @@ describe('notes-client-editor', () => {
     const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
       const { stageHost } = mounted
-      // TabStrip trailing Ask AI button
-      const askAiBtn = buttonByText(stageHost, 'Ask AI')
-      assert.equal(askAiBtn.getAttribute('aria-label'), 'Ask Notes Assistant about this note')
-      await act(async () => {
-        askAiBtn.click()
-      })
+      // Standalone Ask AI button is removed from TabStrip trailing (kept in unified TabStrip `...` menu & `A` shortcut)
+      assert.equal(
+        [...stageHost.querySelectorAll('.helmx-tab-strip-trailing button')].some((b) =>
+          (b.textContent ?? '').includes('Ask AI'),
+        ),
+        false,
+        'standalone Ask AI button must not render in TabStrip trailing',
+      )
+      assert.ok(stageHost.querySelector('.notes-doc-menu-trigger') === null, 'paper header must not render duplicate ... menu')
+
+      // Unified TabStrip `...` menu Ask AI item triggers openAgentStandby with canonical reference
+      const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement | null
+      assert.ok(tabMenuTrigger !== null)
+      await openDropdownMenu(tabMenuTrigger)
+      await clickMenuItemByText(document.body, 'Ask AI')
       assert.deepEqual(harness.logs.standbyCalls, [
         {
           profileId: 'notes',
@@ -701,24 +710,20 @@ describe('notes-client-editor', () => {
         },
       ])
 
-      // Document `...` menu Ask AI item triggers the same openAgentStandby call
-      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
-      assert.ok(docMenuTrigger !== null)
-      await openDropdownMenu(docMenuTrigger)
-      await clickMenuItemByText(stageHost, 'Ask AI')
-      assert.equal(harness.logs.standbyCalls.length, 2)
-      assert.deepEqual(harness.logs.standbyCalls[1], harness.logs.standbyCalls[0])
-
-      // Entering Edit mode removes Ask AI button (only auto-save status & Done remain)
+      // Entering Edit mode disables Ask AI and Reload from disk in unified TabStrip `...` menu
       await act(async () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      assert.equal(
-        [...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Ask AI')),
-        false,
-        'Ask AI button must be hidden in edit mode to prevent dirty-draft write conflicts',
-      )
+      await openDropdownMenu(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement)
+      const editMenuItems = [...document.body.querySelectorAll('[role="menuitem"]')] as HTMLElement[]
+      const editAskItem = editMenuItems.find((el) => (el.textContent ?? '').includes('Ask AI'))
+      const editReloadItem = editMenuItems.find((el) => (el.textContent ?? '').includes('Reload from disk'))
+      assert.ok(editAskItem !== undefined && editAskItem.getAttribute('aria-disabled') === 'true', 'Ask AI menu item must be disabled in edit mode')
+      assert.ok(editReloadItem !== undefined && editReloadItem.getAttribute('aria-disabled') === 'true', 'Reload menu item must be disabled in edit mode')
+      await act(async () => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
     } finally {
       mounted.unmount()
     }
@@ -737,11 +742,10 @@ describe('notes-client-editor', () => {
     const splitMounted = await splitHarness.mount({ path: specialPath })
     try {
       const { stageHost } = splitMounted
-      const zhAskBtn = buttonByText(stageHost, '问 AI')
-      assert.equal(zhAskBtn.getAttribute('aria-label'), '携带这篇笔记唤出笔记助手')
-      await act(async () => {
-        zhAskBtn.click()
-      })
+      const zhTabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement | null
+      assert.ok(zhTabMenuTrigger !== null)
+      await openDropdownMenu(zhTabMenuTrigger)
+      await clickMenuItemByText(document.body, '问 AI')
       assert.deepEqual(splitHarness.logs.standbyCalls, [
         {
           profileId: 'notes',
@@ -821,13 +825,10 @@ describe('notes-client-editor', () => {
 
       // Reading mode keeps button labels clean (shortcut hints live in tooltips)
       const newNoteBtn = buttonByText(stageHost, 'New Note')
-      const askAiBtn = buttonByText(stageHost, 'Ask AI')
       const editBtn = buttonByText(stageHost, 'Edit')
       assert.equal(newNoteBtn.textContent?.trim(), 'New Note')
-      assert.equal(askAiBtn.textContent?.trim(), 'Ask AI')
       assert.equal(editBtn.textContent?.trim(), 'Edit')
       assert.ok(newNoteBtn.title.includes('(N)'))
-      assert.ok(askAiBtn.title.includes('(A)'))
       assert.ok(editBtn.title.includes('(E)'))
 
       // 1. Pressing `a` in reading mode opens Notes Assistant with fileRefs
@@ -958,9 +959,9 @@ describe('notes-client-editor', () => {
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
       searchInput.blur()
 
-      // 3. Open overlay (doc ... DropdownMenu) blocks E/A/N
-      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement
-      await openDropdownMenu(docMenuTrigger)
+      // 3. Open overlay (TabStrip ... DropdownMenu) blocks E/A/N
+      const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
+      await openDropdownMenu(tabMenuTrigger)
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
       })

@@ -357,6 +357,7 @@ describe('notes-hub-widgets', () => {
       assert.ok(trigger !== null, 'outline trigger button should render')
       assert.ok(trigger.textContent?.includes('大纲'))
       assert.ok(trigger.textContent?.includes('3'))
+      assert.ok(trigger.querySelector('.notes-outline-count') !== null, 'count badge should carry .notes-outline-count class')
       assert.ok(!EMOJI_RE.test(mounted.host.textContent ?? ''))
 
       // Open popover

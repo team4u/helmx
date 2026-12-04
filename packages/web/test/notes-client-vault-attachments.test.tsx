@@ -518,7 +518,7 @@ describe('notes-client-vault-attachments', () => {
         buttonByText(stageHost, 'Done').click()
       })
       await waitForCondition(
-        () => activeSurface().querySelector('.notes-doc-menu-trigger') !== null && deletedAssetCalls.length === 1,
+        () => activeSurface().querySelector('h1.notes-doc-title') !== null && deletedAssetCalls.length === 1,
       )
       await flushMacrotask()
       await act(async () => {})
@@ -542,7 +542,7 @@ describe('notes-client-vault-attachments', () => {
       await act(async () => {
         buttonByText(stageHost, 'Done').click()
       })
-      await waitForCondition(() => activeSurface().querySelector('.notes-doc-menu-trigger') !== null)
+      await waitForCondition(() => activeSurface().querySelector('h1.notes-doc-title') !== null)
       await flushMacrotask()
       await act(async () => {})
 
@@ -570,18 +570,18 @@ describe('notes-client-vault-attachments', () => {
         content: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
         body: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
       }
-      // Reload via menu so session reflects updated note body
-      const docMenu = activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement
-      await openDropdownMenu(docMenu)
-      await clickMenuItemByText(stageHost, 'Reload from disk')
+      // Reload via unified TabStrip menu so session reflects updated note body
+      const tabMenu = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
+      await openDropdownMenu(tabMenu)
+      await clickMenuItemByText(document.body, 'Reload from disk')
       await flushMacrotask()
       await act(async () => {})
 
       listAssetsDeferred = new Promise((resolve) => {
         resolveListAssets = resolve
       })
-      await openDropdownMenu(activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement)
-      await clickMenuItemByText(stageHost, 'Delete')
+      await openDropdownMenu(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement)
+      await clickMenuItemByText(document.body, 'Delete')
       await act(async () => {})
 
       // While pre-check is pending, confirm Delete button is disabled (`aria-busy="true"`)
@@ -667,8 +667,8 @@ describe('notes-client-vault-attachments', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      await openDropdownMenu(activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement)
-      await clickMenuItemByText(stageHost, 'Delete')
+      await openDropdownMenu(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement)
+      await clickMenuItemByText(document.body, 'Delete')
       await flushMacrotask()
       await act(async () => {})
       const optOutCheckbox = stageHost.querySelector('button[role="checkbox"]') as HTMLButtonElement
@@ -844,10 +844,9 @@ describe('notes-client-vault-attachments', () => {
       await act(async () => {})
       assert.ok((stageHost.textContent ?? '').includes('Work body.'))
 
-      // Ask AI from external vault passes canonical `work:README.md` reference + deep link
-      await act(async () => {
-        buttonByText(stageHost, 'Ask AI').click()
-      })
+      // Ask AI from external vault via unified TabStrip `...` menu passes canonical `work:README.md` reference + deep link
+      await openDropdownMenu(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement)
+      await clickMenuItemByText(document.body, 'Ask AI')
       assert.deepEqual(harness.logs.standbyCalls[0], {
         profileId: 'notes',
         options: {
@@ -1093,11 +1092,17 @@ describe('notes-client-vault-attachments', () => {
       })
       assert.equal(harness.logs.splitScreens.at(-1), 'conversation:42')
 
-      // 2) Compact Outline Popover button renders in reading header (>= 2 headings)
-      const outlineBtn = [...stageHost.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Outline'),
-      ) as HTMLButtonElement | undefined
-      assert.ok(outlineBtn !== undefined, 'Outline Popover trigger button must render for >= 2 headings')
+      // 2) Compact Outline Popover button renders inside sticky TabStrip trailing (>= 2 headings), NOT inside paper header
+      assert.ok(stageHost.querySelector('.notes-doc-header-controls') === null, 'paper header must not render controls')
+      assert.ok(
+        stageHost.querySelector('.notes-reader-body [data-notes-outline-trigger="true"]') === null,
+        'Outline trigger must stay outside scrolling .notes-reader-body',
+      )
+      const outlineBtn = stageHost.querySelector(
+        '.notes-tabstrip .helmx-tab-strip-trailing [data-notes-outline-trigger="true"]',
+      ) as HTMLButtonElement | null
+      assert.ok(outlineBtn !== null, 'Outline Popover trigger button must render in TabStrip trailing for >= 2 headings')
+      assert.ok(outlineBtn.querySelector('.notes-outline-count') !== null, 'Outline badge must carry .notes-outline-count class')
 
       // 3) Backlinks section renders at bottom of reading view and opens linked note
       const backlinksSection = stageHost.querySelector('.notes-backlinks-section')
@@ -1105,11 +1110,11 @@ describe('notes-client-vault-attachments', () => {
       assert.ok((backlinksSection.textContent ?? '').includes('Mentioned by (1)'))
       assert.ok((backlinksSection.textContent ?? '').includes('Linked Reference'))
 
-      // 4) Document `...` menu contains Version History -> opens NoteHistoryDrawer -> CAS restore via save
-      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
-      assert.ok(docMenuTrigger !== null)
-      await openDropdownMenu(docMenuTrigger)
-      await clickMenuItemByText(stageHost, 'Version History')
+      // 4) Unified TabStrip `...` menu contains Version History -> opens NoteHistoryDrawer -> CAS restore via save
+      const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement | null
+      assert.ok(tabMenuTrigger !== null)
+      await openDropdownMenu(tabMenuTrigger)
+      await clickMenuItemByText(document.body, 'Version History')
       await flushMacrotask()
       await act(async () => {})
       assert.ok((stageHost.textContent ?? '').includes('Initial architecture spec'))
@@ -1307,6 +1312,168 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
       assert.deepEqual(addedCalls, [{ nodeId: 'gpu-box', path: '/srv/remote-docs', label: 'Remote Docs' }])
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Sticky TabStrip Outline stays isolated to the active visible tab across <Activity> multi-tab switches', TIMEOUT, async () => {
+    const noteA = {
+      path: 'topics/alpha.md',
+      title: 'Alpha Doc',
+      content: '---\ntitle: "Alpha Doc"\n---\n\n## Shared Section\n\nAlpha part 1.\n\n## Alpha Deep\n\nAlpha part 2.',
+      body: '## Shared Section\n\nAlpha part 1.\n\n## Alpha Deep\n\nAlpha part 2.',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS,
+      size: 120,
+      sha256: 'sha-alpha',
+    }
+    const noteB = {
+      path: 'topics/beta.md',
+      title: 'Beta Doc',
+      content: '---\ntitle: "Beta Doc"\n---\n\n## Shared Section\n\nBeta part 1.\n\n## Beta Deep\n\nBeta part 2.',
+      body: '## Shared Section\n\nBeta part 1.\n\n## Beta Deep\n\nBeta part 2.',
+      tags: [],
+      modifiedAt: MODIFIED_LINKED_MS,
+      size: 120,
+      sha256: 'sha-beta',
+    }
+    const multiIndex = {
+      vaultDir: '/vaults/default',
+      notes: [
+        { path: noteA.path, title: noteA.title, excerpt: 'Alpha', tags: [], modifiedAt: noteA.modifiedAt, size: 120, folder: 'topics' },
+        { path: noteB.path, title: noteB.title, excerpt: 'Beta', tags: [], modifiedAt: noteB.modifiedAt, size: 120, folder: 'topics' },
+      ],
+      tree: [
+        {
+          name: 'topics',
+          path: 'topics',
+          kind: 'dir',
+          count: 2,
+          children: [
+            { name: 'alpha.md', path: noteA.path, kind: 'file', title: noteA.title, modifiedAt: noteA.modifiedAt },
+            { name: 'beta.md', path: noteB.path, kind: 'file', title: noteB.title, modifiedAt: noteB.modifiedAt },
+          ],
+        },
+      ],
+      tags: [],
+    }
+    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(multiIndex)
+        if (actionId === 'read') {
+          return structuredClone(input['path'] === noteB.path ? noteB : noteA)
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: noteA.path })
+    try {
+      const { stageHost } = mounted
+      await flushMacrotask()
+      await act(async () => {})
+
+      // Pin Alpha Doc so Beta Doc opens as a second kept-alive <Activity> tab
+      const alphaTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Alpha Doc'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        alphaTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+
+      // Open Beta Doc via List tab
+      await act(async () => {
+        ;(stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement).click()
+      })
+      const betaCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Beta Doc'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        betaCard.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      // Both Alpha and Beta <NoteReaderPane> DOM trees now exist in the DOM (<Activity> keep-alive)
+      const surfaces = [...stageHost.querySelectorAll('.notes-reader-surface')] as HTMLElement[]
+      assert.equal(surfaces.length, 2, 'both NoteReaderPane instances must remain mounted via <Activity>')
+      const alphaSurface = surfaces.find((s) => (s.querySelector('h1.notes-doc-title')?.textContent ?? '') === 'Alpha Doc')!
+      const betaSurface = surfaces.find((s) => (s.querySelector('h1.notes-doc-title')?.textContent ?? '') === 'Beta Doc')!
+      assert.ok(alphaSurface !== undefined && betaSurface !== undefined)
+
+      // Inject realistic rendered H2s inside each tab's .notes-reader-prose-host (since test MarkdownView renders flat text)
+      const alphaProse = alphaSurface.querySelector('.notes-reader-prose-host') as HTMLElement
+      const betaProse = betaSurface.querySelector('.notes-reader-prose-host') as HTMLElement
+      const alphaH2Shared = document.createElement('h2')
+      alphaH2Shared.textContent = 'Shared Section'
+      const alphaH2Deep = document.createElement('h2')
+      alphaH2Deep.textContent = 'Alpha Deep'
+      alphaProse.appendChild(alphaH2Shared)
+      alphaProse.appendChild(alphaH2Deep)
+
+      const betaH2Shared = document.createElement('h2')
+      betaH2Shared.textContent = 'Shared Section'
+      const betaH2Deep = document.createElement('h2')
+      betaH2Deep.textContent = 'Beta Deep'
+      betaProse.appendChild(betaH2Shared)
+      betaProse.appendChild(betaH2Deep)
+
+      const scrolledTargets: HTMLElement[] = []
+      for (const h of [alphaH2Shared, alphaH2Deep, betaH2Shared, betaH2Deep]) {
+        h.scrollIntoView = (() => {
+          scrolledTargets.push(h)
+        }) as typeof h.scrollIntoView
+      }
+
+      // While Beta is active, clicking "Shared Section" in TabStrip Outline must scroll ONLY Beta's heading!
+      const outlineTrigger1 = stageHost.querySelector(
+        '.notes-tabstrip .helmx-tab-strip-trailing [data-notes-outline-trigger="true"]',
+      ) as HTMLButtonElement
+      assert.ok(outlineTrigger1 !== null)
+      await act(async () => {
+        outlineTrigger1.click()
+      })
+      const topItemBeta = stageHost.querySelector('[data-outline-top="true"]') as HTMLButtonElement | null
+      assert.ok(topItemBeta !== null && (topItemBeta.textContent ?? '').includes('Beta Doc'))
+      const betaSharedOpt = [...stageHost.querySelectorAll('.notes-outline-item[data-heading-id]')].find((el) =>
+        (el.textContent ?? '').includes('Shared Section'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        betaSharedOpt.click()
+      })
+      assert.equal(scrolledTargets.length, 1)
+      assert.ok(scrolledTargets[0] === betaH2Shared, 'must scroll active Beta tab heading, never hidden Alpha tab')
+
+      // Switch active tab back to Alpha Doc -> Outline updates to Alpha Doc and scrolls ONLY Alpha's heading!
+      const alphaTabAgain = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Alpha Doc'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        alphaTabAgain.click()
+      })
+      await act(async () => {})
+
+      const outlineTrigger2 = stageHost.querySelector(
+        '.notes-tabstrip .helmx-tab-strip-trailing [data-notes-outline-trigger="true"]',
+      ) as HTMLButtonElement
+      assert.ok(outlineTrigger2 !== null)
+      await act(async () => {
+        outlineTrigger2.click()
+      })
+      const topItemAlpha = stageHost.querySelector('[data-outline-top="true"]') as HTMLButtonElement | null
+      assert.ok(topItemAlpha !== null && (topItemAlpha.textContent ?? '').includes('Alpha Doc'))
+      const alphaSharedOpt = [...stageHost.querySelectorAll('.notes-outline-item[data-heading-id]')].find((el) =>
+        (el.textContent ?? '').includes('Shared Section'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        alphaSharedOpt.click()
+      })
+      assert.equal(scrolledTargets.length, 2)
+      assert.ok(scrolledTargets[1] === alphaH2Shared, 'after tab switch, must scroll active Alpha tab heading')
     } finally {
       mounted.unmount()
     }
