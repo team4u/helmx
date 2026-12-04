@@ -20,7 +20,6 @@ import {
   Checkbox,
   ConfirmDialog,
   IconButton,
-  Kbd,
   LoadingState,
   Popover,
   PopoverContent,
@@ -43,7 +42,6 @@ import {
 } from './useNotesLibraryModel.ts'
 import { NOTES_LIST_TAB_KEY } from './models.ts'
 import {
-  formatModEnterShortcut,
   isNotesShortcutScopeActive,
   resolveNotesSingleKeyAction,
 } from './shortcuts.ts'
@@ -191,7 +189,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </Popover>
   ) : null
 
-  const modEnterLabel = formatModEnterShortcut()
   const autoSaveStatusLabel =
     activeSession?.editing === true
       ? activeSession.saveConflict
@@ -237,8 +234,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               pending={completingActive}
               onClick={() => void model.completeEdit(activeNotePath)}
             >
-              <span>{t(NOTES_COPY.done)}</span>
-              <Kbd size="sm" desktopOnly>{modEnterLabel}</Kbd>
+              {t(NOTES_COPY.done)}
             </Button>
           </>
         ) : (
@@ -251,8 +247,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               aria-label={t(NOTES_COPY.askAiTitle)}
               onClick={() => model.askAiForNote(activeNotePath)}
             >
-              <span>{t(NOTES_COPY.askAi)}</span>
-              <Kbd size="sm" desktopOnly>A</Kbd>
+              {t(NOTES_COPY.askAi)}
             </Button>
             <Button
               variant="secondary"
@@ -262,8 +257,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               aria-label={t(NOTES_COPY.edit)}
               onClick={() => model.startEdit(activeNotePath, 'body')}
             >
-              <span>{t(NOTES_COPY.edit)}</span>
-              <Kbd size="sm" desktopOnly>E</Kbd>
+              {t(NOTES_COPY.edit)}
             </Button>
           </>
         )}
@@ -401,7 +395,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             onClick={() => void model.createNote()}
           >
             <span className="pane-action-label">{t(NOTES_COPY.newNote)}</span>
-            <Kbd size="sm" desktopOnly>N</Kbd>
           </Button>
         </>
       }

@@ -3152,7 +3152,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Single-key shortcuts (N/E/A) + focus hand-off (title Enter -> body) + Kbd hints', TIMEOUT, async () => {
+  test('Single-key shortcuts (N/E/A) + focus hand-off (title Enter -> body) + shortcut tooltips', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const noteStore = structuredClone(SAMPLE_NOTES)
     let createSeq = 0
@@ -3206,10 +3206,16 @@ describe('notes-client-interactions', () => {
     try {
       const { stageHost } = mounted
 
-      // Reading mode exposes <Kbd> hints on New Note, Ask AI, Edit, and ... menu Ask AI
-      assert.equal(buttonByText(stageHost, 'New Note').querySelector('.helmx-kbd')?.textContent, 'N')
-      assert.equal(buttonByText(stageHost, 'Ask AI').querySelector('.helmx-kbd')?.textContent, 'A')
-      assert.equal(buttonByText(stageHost, 'Edit').querySelector('.helmx-kbd')?.textContent, 'E')
+      // Reading mode keeps button labels clean (shortcut hints live in tooltips)
+      const newNoteBtn = buttonByText(stageHost, 'New Note')
+      const askAiBtn = buttonByText(stageHost, 'Ask AI')
+      const editBtn = buttonByText(stageHost, 'Edit')
+      assert.equal(newNoteBtn.textContent?.trim(), 'New Note')
+      assert.equal(askAiBtn.textContent?.trim(), 'Ask AI')
+      assert.equal(editBtn.textContent?.trim(), 'Edit')
+      assert.ok(newNoteBtn.title.includes('(N)'))
+      assert.ok(askAiBtn.title.includes('(A)'))
+      assert.ok(editBtn.title.includes('(E)'))
 
       // 1. Pressing `a` in reading mode opens Notes Assistant with fileRefs
       await act(async () => {
@@ -3240,9 +3246,11 @@ describe('notes-client-interactions', () => {
       assert.equal(createSeq, 0, 'single keys while editing must not trigger shortcuts')
       assert.equal(harness.logs.standbyCalls.length, 1)
 
-      // Exit edit mode via Done
+      // Exit edit mode via Done (clean button text without inline Kbd badge)
+      const doneBtn = buttonByText(stageHost, 'Done')
+      assert.equal(doneBtn.textContent?.trim(), 'Done')
       await act(async () => {
-        buttonByText(stageHost, 'Done').click()
+        doneBtn.click()
       })
       await flushMacrotask()
       await act(async () => {})

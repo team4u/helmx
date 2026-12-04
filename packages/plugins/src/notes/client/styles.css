@@ -96,12 +96,6 @@
   color: var(--err);
 }
 
-.notes-screen .btn-primary .helmx-kbd {
-  border-color: color-mix(in srgb, currentColor 28%, transparent);
-  background: color-mix(in srgb, currentColor 16%, transparent);
-  color: inherit;
-}
-
 .notes-wysiwyg-container {
   display: flex;
   flex-direction: column;
@@ -1068,10 +1062,5 @@
   .notes-tree-chevron {
     width: 28px;
     height: 28px;
-  }
-
-  .notes-screen .pane-topbar .helmx-kbd,
-  .notes-tabstrip-actions .helmx-kbd {
-    display: none;
   }
 }
