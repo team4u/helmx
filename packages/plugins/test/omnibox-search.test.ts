@@ -1459,7 +1459,10 @@ test('builtin:notes helmx.search multi-vault: searches & suggests across default
     assert.equal(hits.length, 1, 'node_modules note must be skipped')
     const hit = hits[0]!
     assert.equal(hit.id, 'note:handbook:guides/obsidian-sync.md')
-    assert.ok(hit.subtitle?.startsWith('Team Handbook · guides/obsidian-sync.md'))
+    assert.ok(
+      typeof hit.subtitle === 'string' &&
+        hit.subtitle.startsWith('Team Handbook · guides/obsidian-sync.md'),
+    )
     assert.equal(
       hit.target,
       `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?vault=handbook&path=${encodeURIComponent('guides/obsidian-sync.md')}`,

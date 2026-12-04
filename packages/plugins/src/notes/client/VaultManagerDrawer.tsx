@@ -336,7 +336,7 @@ export function VaultManagerDrawer({
                     </span>
                   )
                 }
-                subtitle={
+                meta={
                   vault.path !== '' ? (
                     <span className="mono break-word">{vault.path}</span>
                   ) : undefined
