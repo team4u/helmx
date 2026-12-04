@@ -206,22 +206,42 @@ export function requireJsonInput(flags: Map<string, unknown>): unknown {
   return value
 }
 
-/** Read a local file as UTF-8 text (--system-file, etc.; resolved against `cwd`, fails explicitly on error). */
-export async function readTextFileFlag(filePath: string, flagName: string, cwd = process.cwd()): Promise<string> {
+/**
+ * Read a local regular file as UTF-8 text for a `--<flagName>` path argument (resolved against `cwd`, `~` expanded).
+ * Failure codes are shared by every file-backed flag (text and JSON alike) so `--json` callers can branch on them:
+ * `flag_file_not_found` / `flag_not_a_file` / `flag_file_unreadable`.
+ */
+export async function readLocalTextFile(flagName: string, rawPath: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
   const fsp = await import('node:fs/promises')
-  const resolved = path.resolve(cwd, filePath)
+  const target = path.resolve(cwd, expandHome(rawPath, env))
+  let stat: Awaited<ReturnType<typeof fsp.stat>>
   try {
-    const st = await fsp.stat(resolved)
-    if (!st.isFile()) throw new CliError(`--${flagName} does not point to a regular file: ${filePath}`, 'read_failed')
-    return await fsp.readFile(resolved, 'utf8')
+    stat = await fsp.stat(target)
   } catch (err) {
-    if (err instanceof CliError) throw err
+    if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new CliError(`--${flagName} file not found: ${rawPath}`, 'flag_file_not_found')
+    }
     throw new CliError(
-      `failed to read --${flagName} file (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
-      'read_failed',
+      `--${flagName} failed to stat ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
+      'flag_file_unreadable',
+    )
+  }
+  if (!stat.isFile()) {
+    throw new CliError(
+      `--${flagName} does not point to a regular file (${rawPath}${stat.isDirectory() ? ', is a directory' : ''})`,
+      'flag_not_a_file',
+    )
+  }
+  try {
+    return await fsp.readFile(target, 'utf-8')
+  } catch (err) {
+    throw new CliError(
+      `--${flagName} failed to read file ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
+      'flag_file_unreadable',
     )
   }
 }
+
 
 /** Return all occurrences of a repeatable flag (or [] when unset). */
 export function repeatedValues(flags: Map<string, unknown>, name: string): string[] {
@@ -534,34 +554,7 @@ export async function readJsonFileOrStdin(
     }
     rawText = await ctx.io.stdin.readAll()
   } else {
-    const fsp = await import('node:fs/promises')
-    const target = path.resolve(ctx.cwd, expandHome(rawPath, ctx.env))
-    let stat: Awaited<ReturnType<typeof fsp.stat>>
-    try {
-      stat = await fsp.stat(target)
-    } catch (err) {
-      if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new CliError(`--${flagName} file not found: ${rawPath}`, 'flag_file_not_found')
-      }
-      throw new CliError(
-        `--${flagName} failed to stat ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
-        'flag_file_unreadable',
-      )
-    }
-    if (!stat.isFile()) {
-      throw new CliError(
-        `--${flagName} does not point to a regular file (${rawPath}${stat.isDirectory() ? ', is a directory' : ''})`,
-        'flag_not_a_file',
-      )
-    }
-    try {
-      rawText = await fsp.readFile(target, 'utf-8')
-    } catch (err) {
-      throw new CliError(
-        `--${flagName} failed to read file ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
-        'flag_file_unreadable',
-      )
-    }
+    rawText = await readLocalTextFile(flagName, rawPath, ctx.cwd, ctx.env)
   }
   try {
     return JSON.parse(rawText) as unknown

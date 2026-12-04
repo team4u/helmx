@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import process from 'node:process'
 
-export { waitFor, waitFor as waitForCondition } from './index.js'
+export { assertRejectsCode, waitFor, waitFor as waitForCondition } from './index.js'
 export type { WaitForOptions } from './index.js'
 
 /** Test context that supports registering `after` cleanup callbacks (compatible with node:test `TestContext`). */
@@ -341,36 +341,6 @@ export function sanitizedHostEnv(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessE
     }
   }
   return env
-}
-
-/** Assert an async operation rejects with an error matching the given code (and optional HTTP status) via `node:assert/strict`. */
-export async function assertRejectsCode(
-  fn: () => Promise<unknown>,
-  code: string,
-  status?: number,
-): Promise<unknown> {
-  let caught: unknown
-  await assert.rejects(
-    fn,
-    (error: unknown) => {
-      caught = error
-      const actual =
-        error !== null && typeof error === 'object'
-          ? (error as { code?: unknown; status?: unknown; message?: unknown })
-          : undefined
-      assert.equal(
-        actual?.code,
-        code,
-        `expected error code ${code}, got ${String(actual?.code)} (${String(actual?.message ?? error)})`,
-      )
-      if (status !== undefined) {
-        assert.equal(actual?.status, status, `expected error status ${status}, got ${String(actual?.status)}`)
-      }
-      return true
-    },
-    `expected rejection with error code ${code}`,
-  )
-  return caught
 }
 
 /**

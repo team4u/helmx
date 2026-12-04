@@ -13,15 +13,15 @@ import {
   type ProfileStarterPrompt,
   type PromptModelScope,
 } from './assets.js'
+import { MODEL_THINKING_LEVELS } from './conversation.js'
 import { assertSkillId } from './skill-contract.js'
-import { isJsonObject, isValidProfileId } from './utils.js'
+import { codePointLength, isJsonObject, isValidProfileId } from './utils.js'
 
 /** Resident default Profile id: the `#1` host assistant, trigger routing target, and bootstrapped profile. */
 export const DEFAULT_PROFILE_ID = 'assistant'
 
-/** Valid thinking level enum values (aligned with pi-ai ModelThinkingLevel). */
-const PROFILE_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-const THINKING_LEVELS = new Set<string>(PROFILE_THINKING_LEVELS)
+/** Valid thinking levels: the single `MODEL_THINKING_LEVELS` contract shared with templates and conversations. */
+const THINKING_LEVELS: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
 
 const MODEL_SCOPE_SET = new Set<string>(PROMPT_MODEL_SCOPES)
 const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel', 'modelScope'])
@@ -50,13 +50,6 @@ export interface ProfileValidationOptions {
 
 const defaultFail = (message: string): never => {
   throw new Error(message)
-}
-
-/** Unicode code-point length (surrogate pairs count as 1, matching visual display width; canonical across contract). */
-function codePointLength(text: string): number {
-  let count = 0
-  for (const _ of text) count += 1
-  return count
 }
 
 /** Validate a single starter prompt at the boundary: label is normalized by trimming, prompt preserves original text;

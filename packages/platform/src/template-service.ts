@@ -8,9 +8,10 @@
  * - Emits `templates.changed` on successful save/delete so connected Web clients refresh immediately.
  */
 import { join } from 'node:path'
-import { GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError, isJsonObject, isValidTemplateId, validatePromptTemplate } from '@helmx/protocol'
+import { GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError, assertTemplateId, isJsonObject, validatePromptTemplate } from '@helmx/protocol'
 import type { PromptTemplate, TemplatesChangedEvent } from '@helmx/protocol'
 import { atomicWriteJson, readJsonFileOptional } from '@helmx/env-io'
+import { assertModelPresetEnabled } from './model-preflight.js'
 import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { PromptTemplate }
@@ -28,16 +29,6 @@ export interface TemplateServiceEvents {
 
 function throwValidation(message: string): never {
   throw new HelmxError('validation_error', message, 400)
-}
-
-function assertTemplateModelEnabled(
-  model: string | undefined,
-  assertModelEnabled?: (providerId: string, modelId: string) => void,
-): void {
-  if (model === undefined || model === '' || assertModelEnabled === undefined) return
-  const slash = model.indexOf('/')
-  if (slash <= 0 || slash === model.length - 1) return
-  assertModelEnabled(model.slice(0, slash), model.slice(slash + 1))
 }
 
 function normalizeTemplatesFile(raw: unknown): PromptTemplate[] {
@@ -87,9 +78,7 @@ export class TemplateService {
   }
 
   async get(id: string): Promise<PromptTemplate | undefined> {
-    if (!isValidTemplateId(id)) {
-      throwValidation(`illegal template id: ${id} (must match /^[a-z0-9][a-z0-9_-]{0,63}$/)`)
-    }
+    assertTemplateId(id)
     return (await this.list()).find((tpl) => tpl.id === id)
   }
 
@@ -100,9 +89,7 @@ export class TemplateService {
     hooks?: TemplateSaveHooks,
   ): Promise<PromptTemplate> {
     this.guard.check()
-    if (!isValidTemplateId(id)) {
-      throwValidation(`illegal template id: ${id} (must match /^[a-z0-9][a-z0-9_-]{0,63}$/)`)
-    }
+    assertTemplateId(id)
     if (!isJsonObject(input)) {
       throwValidation('template body must be a JSON object')
     }
@@ -111,7 +98,7 @@ export class TemplateService {
       throwValidation('body.id (when provided) must match the path parameter')
     }
     const template = validatePromptTemplate(obj, { idOverride: id })
-    assertTemplateModelEnabled(template.model, hooks?.assertModelEnabled)
+    assertModelPresetEnabled(template.model, hooks?.assertModelEnabled)
 
     const saved = await this.enqueue(async () => {
       // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
@@ -144,9 +131,7 @@ export class TemplateService {
   /** Delete a global prompt template by ID (`404 not_found` when absent). */
   async delete(id: string): Promise<void> {
     this.guard.check()
-    if (!isValidTemplateId(id)) {
-      throwValidation(`illegal template id: ${id} (must match /^[a-z0-9][a-z0-9_-]{0,63}$/)`)
-    }
+    assertTemplateId(id)
     const removed = await this.enqueue(async () => {
       // Re-check inside the queue: the host may have turned closed/fatal while this write waited its turn.
       this.guard.check()

@@ -14,7 +14,7 @@
  *   rejects whitespace/uppercase/path separators).
  */
 
-import { MODEL_TIER_PREFIX, parseModelTierRef } from './assets.js'
+import { MODEL_TIER_PREFIX, TEMPLATE_ID_PATTERN, isValidTemplateId, parseModelTierRef } from './assets.js'
 import { HelmxError } from './error.js'
 
 /** Minimal XML escaping for text and double-quoted attribute positions (`& < > "`; `'` needs no escape inside double quotes). */
@@ -98,6 +98,13 @@ export function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
+/** Unicode code-point length (surrogate pairs count as 1, matching visual display width; canonical across contract). */
+export function codePointLength(text: string): number {
+  let count = 0
+  for (const _ of text) count += 1
+  return count
+}
+
 /** Valid Profile ID predicate: lowercase alphanumeric + hyphen, must start alphanumeric, length 1..64 (prevents directory injection and path traversal). */
 export function isValidProfileId(id: string): boolean {
   return /^[a-z0-9][a-z0-9-]{0,63}$/.test(id)
@@ -117,6 +124,18 @@ export function assertProfileId(id: string): void {
     throw new HelmxError('validation_error', `illegal profile id: ${id} (only allows a-z 0-9 and hyphen)`, 400, {
       profileId: id,
     })
+  }
+}
+
+/** Canonical diagnostic for a template id rejected by {@link isValidTemplateId} (built from `TEMPLATE_ID_PATTERN`, never a hand-copied regex). */
+export function illegalTemplateIdMessage(id: unknown): string {
+  return `illegal template id: ${String(id)} (must match /${TEMPLATE_ID_PATTERN.source}/)`
+}
+
+/** Assert a template id per {@link isValidTemplateId}; throws `400 validation_error`. Existence is the caller's concern. */
+export function assertTemplateId(id: string): void {
+  if (!isValidTemplateId(id)) {
+    throw new HelmxError('validation_error', illegalTemplateIdMessage(id), 400, { templateId: id })
   }
 }
 

@@ -47,6 +47,7 @@ import {
   MAX_SKILL_FILE_BYTES,
   assertSkillId,
   assertSafeSkillRelativePath,
+  errorMessageOf,
   isJsonObject,
   parseSkillFrontmatter,
   type CustomSkillSaveInput,
@@ -63,10 +64,6 @@ export type { CustomSkillSaveInput, EnsureSkillOptions, SkillBundleAsset, SkillS
 function isWithin(child: string, parent: string): boolean {
   if (child === parent) return true
   return child.startsWith(parent + sep)
-}
-
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }
 
 /**
@@ -527,7 +524,7 @@ export class SkillService {
         try {
           sweepCustomSkillResidue(rootReal, skillId)
         } catch (cleanupError) {
-          throw customSkillCleanupError(undefined, [`removing hidden copies of '${skillId}' failed: ${describeError(cleanupError)}`])
+          throw customSkillCleanupError(undefined, [`removing hidden copies of '${skillId}' failed: ${errorMessageOf(cleanupError)}`])
         }
         this.summaryCache.delete(dir)
       })
@@ -1158,12 +1155,12 @@ function swapStagedCustomSkillBundle(dir: string, staged: StagedCustomSkillBundl
       // The live bundle is missing: keep both copies for recovery and report every path; nothing is removed here.
       throw new HelmxError(
         'skill_save_rollback_failed',
-        `custom skill bundle swap failed (${describeError(swapError)}) and restoring the previous bundle failed ` +
-          `(${describeError(rollbackError)}): '${dir}' is missing; the previous bundle is kept in '${previous}' and the new one in '${staging}'`,
+        `custom skill bundle swap failed (${errorMessageOf(swapError)}) and restoring the previous bundle failed ` +
+          `(${errorMessageOf(rollbackError)}): '${dir}' is missing; the previous bundle is kept in '${previous}' and the new one in '${staging}'`,
         500,
         {
-          cause: describeError(swapError),
-          rollbackError: describeError(rollbackError),
+          cause: errorMessageOf(swapError),
+          rollbackError: errorMessageOf(rollbackError),
           previous,
           staging,
         },
@@ -1175,7 +1172,7 @@ function swapStagedCustomSkillBundle(dir: string, staged: StagedCustomSkillBundl
   try {
     fs.rmSync(previous, { recursive: true, force: true })
   } catch (cleanupError) {
-    throw customSkillCleanupError(undefined, [`removing the replaced bundle '${previous}' failed: ${describeError(cleanupError)}`])
+    throw customSkillCleanupError(undefined, [`removing the replaced bundle '${previous}' failed: ${errorMessageOf(cleanupError)}`])
   }
 }
 
@@ -1244,7 +1241,7 @@ function discardHiddenCopy(path: string, primary: unknown): unknown {
   try {
     fs.rmSync(path, { recursive: true, force: true })
   } catch (cleanupError) {
-    return customSkillCleanupError(primary, [`removing the hidden copy '${path}' failed: ${describeError(cleanupError)}`])
+    return customSkillCleanupError(primary, [`removing the hidden copy '${path}' failed: ${errorMessageOf(cleanupError)}`])
   }
   return primary
 }
@@ -1252,7 +1249,7 @@ function discardHiddenCopy(path: string, primary: unknown): unknown {
 /** 500 for a custom skill commit whose hidden copies could not be removed: reported on its own after a successful
  * commit, or together with the primary failure — never a silent leftover. */
 function customSkillCleanupError(primary: unknown, cleanupFailures: readonly string[]): HelmxError {
-  const cause = primary === undefined ? undefined : describeError(primary)
+  const cause = primary === undefined ? undefined : errorMessageOf(primary)
   return new HelmxError(
     'skill_save_cleanup_failed',
     cause === undefined

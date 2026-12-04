@@ -630,3 +630,44 @@ test('conversations runtime-model CLI: forwards set/clear payloads, supports --c
   }
   assert.equal(hub.recorded.hits.length, hitsBeforeBad)
 })
+
+test('file-backed flags (--system-file, --skill-md-file, --references-file) share one failure code set and resolve ~ against the env', { timeout: 60_000 }, async (t) => {
+  const dataDir = useTempDir(t, 'helmx-cli-file-flags-')
+  const workDir = useTempDir(t, 'helmx-cli-file-flags-cwd-')
+  await fsp.mkdir(path.join(workDir, 'prompts'), { recursive: true })
+  await fsp.writeFile(path.join(workDir, 'refs.json'), JSON.stringify([{ kind: 'file', path: '/x' }]), 'utf8')
+  const homeDir = useTempDir(t, 'helmx-cli-file-flags-home-')
+  await fsp.writeFile(path.join(homeDir, 'home-sys.md'), 'System from home\n', 'utf8')
+  const hub = await startMockHub(
+    {
+      'POST /api/profiles': (body) => ({ status: 201, body }),
+      'PUT /api/skills/my-skill': (body) => ({ body }),
+      'POST /api/conversations/7/input': (body) => ({ body: { entryId: 1, ...((body as Record<string, unknown>) ?? {}) } }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = { ...makeCliEnv(hub.url, dataDir), HOME: homeDir }
+
+  // Text and JSON file flags fail with the same granular codes before any Hub contact: not found / not a regular file.
+  const hitsBefore = hub.recorded.hits.length
+  const badCases: Array<{ argv: string[]; code: string }> = [
+    { argv: ['profiles', 'create', 'p', '--system-file', 'missing.md'], code: 'flag_file_not_found' },
+    { argv: ['profiles', 'create', 'p', '--system-file', 'prompts'], code: 'flag_not_a_file' },
+    { argv: ['skills', 'save', 'my-skill', '--skill-md-file', 'missing.md'], code: 'flag_file_not_found' },
+    { argv: ['skills', 'save', 'my-skill', '--skill-md-file', 'prompts'], code: 'flag_not_a_file' },
+    { argv: ['send', '7', 'hi', '--references-file', 'missing.json'], code: 'flag_file_not_found' },
+    { argv: ['send', '7', 'hi', '--references-file', 'prompts'], code: 'flag_not_a_file' },
+  ]
+  for (const tc of badCases) {
+    const res = await runCliCaptured([...tc.argv, '--json'], env, { cwd: workDir })
+    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
+    const err = parseCliError(res)
+    assert.equal(err.code, tc.code, `wrong error code for ${tc.argv.join(' ')}: ${err.message}`)
+  }
+  assert.equal(hub.recorded.hits.length, hitsBefore, 'file-flag failures must happen before any Hub request')
+
+  // `~` expands through the injected env for text flags too (previously only JSON file flags expanded it).
+  const fromHome = await runCliCaptured(['profiles', 'create', 'home-p', '--system-file', '~/home-sys.md', '--json'], env, { cwd: workDir })
+  assert.equal(fromHome.code, 0, fromHome.err)
+  assert.equal((JSON.parse(fromHome.out) as { system?: string }).system, 'System from home\n')
+})

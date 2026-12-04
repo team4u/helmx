@@ -6,7 +6,7 @@
  * type inference, and positional coercion stay identical across both CLI planes.
  */
 import type { JsonSchema } from '@helmx/protocol'
-import type { FlagSpec } from './args.js'
+import { parseStrictDecimalNumber, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 
 export const RESERVED_FLAG_NAMES = new Set(['json', 'help', 'input', 'current', 'h'])
@@ -45,16 +45,14 @@ export function flagTypeOf(schema: unknown): FlagSpec['type'] | undefined {
 
 /**
  * Coerce a positional argument string per its schema property type (matching flag coercion):
- * number/integer -> Number; boolean -> strict true/false; object/array/untyped loose schemas -> JSON.parse; string -> verbatim.
+ * number/integer -> strict decimal (same literal rule as numeric `--flags`: `''`, hex and exponent forms are rejected,
+ * never silently coerced to `0`); boolean -> strict true/false; object/array/untyped loose schemas -> JSON.parse;
+ * string -> verbatim.
  */
 export function coercePositionalValue(raw: string, field: string, schema: unknown): unknown {
   const type = flagTypeOf(schema)
   if (type === 'number') {
-    const n = Number(raw)
-    if (!Number.isFinite(n)) {
-      throw new CliError(`positional argument <${field}> requires a number (schema type number/integer), got "${raw}"`, 'invalid_flag_value')
-    }
-    return n
+    return parseStrictDecimalNumber(raw, `positional argument <${field}> (schema type number/integer)`)
   }
   if (type === 'boolean') {
     if (raw === 'true') return true
@@ -66,7 +64,7 @@ export function coercePositionalValue(raw: string, field: string, schema: unknow
       return JSON.parse(raw)
     } catch (err) {
       throw new CliError(
-        `positional argument <${field}> requires valid JSON (schema type ${type === 'json' ? 'object/array/untyped' : type}): ${err instanceof Error ? err.message : String(err)}`,
+        `positional argument <${field}> requires valid JSON (schema type object/array/untyped): ${err instanceof Error ? err.message : String(err)}`,
         'invalid_flag_value',
       )
     }

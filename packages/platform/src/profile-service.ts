@@ -10,9 +10,10 @@ import { readdir, rm, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { DEFAULT_PROFILE_ID, HelmxError, assertProfileId, isJsonObject, validateProfileInput } from '@helmx/protocol'
-import type { Profile, ProfileChangedEvent, ProfileStarterPrompt } from '@helmx/protocol'
+import type { Profile, ProfileChangedEvent } from '@helmx/protocol'
 import { readFile } from 'node:fs/promises'
 import { atomicWriteFile, atomicWriteJson, readJsonFileOptional, readTextFile, renameAtomically, withFileLock } from '@helmx/env-io'
+import { assertModelPresetEnabled, assertStarterModelsEnabled } from './model-preflight.js'
 import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { Profile }
@@ -419,27 +420,6 @@ async function getProfileWithSystem(
   return enrichProfileWithSystem(store, found)
 }
 
-/** Disabled-model preflight for `profile.model` (`provider/modelId` or `tier/<id>`; `409 model_disabled`). */
-function assertProfileModelEnabled(
-  model: string | undefined,
-  assertModelEnabled?: (providerId: string, modelId: string) => void,
-): void {
-  if (model === undefined || model === '' || assertModelEnabled === undefined) return
-  const slash = model.indexOf('/')
-  if (slash <= 0 || slash === model.length - 1) return
-  assertModelEnabled(model.slice(0, slash), model.slice(slash + 1))
-}
-
-function assertStarterModelsEnabled(
-  starters: ReadonlyArray<ProfileStarterPrompt> | undefined,
-  assertModelEnabled?: (providerId: string, modelId: string) => void,
-): void {
-  if (starters === undefined || assertModelEnabled === undefined) return
-  for (const starter of starters) {
-    assertProfileModelEnabled(starter.model, assertModelEnabled)
-  }
-}
-
 /**
  * Create a Profile via user/action boundary (`POST /api/profiles`, `core:profiles.create`):
  * - Rejects spoofing `managedByPlugin` or overwriting an existing plugin-managed Profile (`403 profile_managed_by_plugin`);
@@ -468,7 +448,7 @@ async function createManagedGuardedProfile(
       { profileId: profile.id, managedByPlugin: existing.managedByPlugin },
     )
   }
-  assertProfileModelEnabled(profile.model, hooks?.assertModelEnabled)
+  assertModelPresetEnabled(profile.model, hooks?.assertModelEnabled)
   assertStarterModelsEnabled(profile.starters, hooks?.assertModelEnabled)
   const saved = await store.save(profile)
   await hooks?.alignProfileConversations?.(saved.id)
@@ -503,7 +483,7 @@ async function replaceManagedGuardedProfile(
       { profileId, managedByPlugin: existing.managedByPlugin },
     )
   }
-  assertProfileModelEnabled(profile.model, hooks?.assertModelEnabled)
+  assertModelPresetEnabled(profile.model, hooks?.assertModelEnabled)
   assertStarterModelsEnabled(profile.starters, hooks?.assertModelEnabled)
   const saved = await store.save({ ...profile, id: profileId })
   await hooks?.alignProfileConversations?.(saved.id)
@@ -565,7 +545,7 @@ async function patchManagedGuardedProfile(
   } else {
     delete merged.managedByPlugin
   }
-  assertProfileModelEnabled(merged.model, hooks?.assertModelEnabled)
+  assertModelPresetEnabled(merged.model, hooks?.assertModelEnabled)
   if (Object.hasOwn(rawInput, 'starters')) {
     assertStarterModelsEnabled(merged.starters, hooks?.assertModelEnabled)
   }

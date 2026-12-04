@@ -39,7 +39,7 @@ export {
   coerceTags,
   coerceMetaFlag,
   requireJsonInput,
-  readTextFileFlag,
+  readLocalTextFile,
   repeatedValues,
   parseKeyValues,
   parseScalarValue,

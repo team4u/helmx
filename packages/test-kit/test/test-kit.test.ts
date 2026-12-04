@@ -293,7 +293,7 @@ test('waitFor uses fast exponential backoff by default and honors explicit inter
   }
 })
 
-test('assertRejectsCode (isomorphic and node:assert variants) strictly validates error code and status', { timeout: 60_000 }, async () => {
+test('assertRejectsCode is one implementation on both entries and strictly validates error code and status', { timeout: 60_000 }, async () => {
   class CodedError extends Error {
     readonly code: string
     readonly status?: number
@@ -303,6 +303,9 @@ test('assertRejectsCode (isomorphic and node:assert variants) strictly validates
       this.status = status
     }
   }
+
+  // Single source: the node entry re-exports the isomorphic helper instead of carrying a second copy with its own semantics.
+  assert.ok(assertRejectsCodeNode === assertRejectsCode)
 
   for (const checkFn of [assertRejectsCode, assertRejectsCodeNode]) {
     const caught = await checkFn(async () => {
@@ -332,9 +335,10 @@ test('assertRejectsCode (isomorphic and node:assert variants) strictly validates
     )
   }
 
+  // Diagnostics are plain Errors (not node:assert AssertionError) so the helper stays usable from any runner.
   await assert.rejects(
     assertRejectsCodeNode(async () => 'ok', 'not_found'),
-    (err: unknown) => err instanceof assert.AssertionError,
+    (err: unknown) => err instanceof Error && !(err instanceof assert.AssertionError) && /resolved successfully/.test(err.message),
   )
 })
 

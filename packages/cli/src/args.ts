@@ -23,6 +23,10 @@ export interface ParsedArgs {
   flags: Map<string, unknown>
 }
 
+/**
+ * Strict decimal number literal shared by numeric flags and schema-typed positionals: plain integers/decimals only
+ * (no hex, exponent, `Infinity`, or empty string). An empty or non-decimal token must fail explicitly — `''` is never `0`.
+ */
 const STRICT_DECIMAL_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/
 const LONG_FLAG_TOKEN_RE = /^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/
 
@@ -31,21 +35,25 @@ function isFlagLikeToken(token: string): boolean {
   return token === '--' || LONG_FLAG_TOKEN_RE.test(token)
 }
 
+/** Parse `raw` as a strict decimal number for `label` (a flag or positional); anything else is an explicit `invalid_flag_value`. */
+export function parseStrictDecimalNumber(raw: string, label: string): number {
+  const trimmed = raw.trim()
+  if (!STRICT_DECIMAL_NUMBER_RE.test(trimmed)) {
+    throw new CliError(`${label} requires a number, got "${raw}"`, 'invalid_flag_value')
+  }
+  const n = Number(trimmed)
+  if (!Number.isFinite(n)) {
+    throw new CliError(`${label} requires a number, got "${raw}"`, 'invalid_flag_value')
+  }
+  return n
+}
+
 function coerce(spec: FlagSpec, raw: string): unknown {
   switch (spec.type) {
     case 'string':
       return raw
-    case 'number': {
-      const trimmed = raw.trim()
-      if (!STRICT_DECIMAL_NUMBER_RE.test(trimmed)) {
-        throw new CliError(`--${spec.name} requires a number, got "${raw}"`, 'invalid_flag_value')
-      }
-      const n = Number(trimmed)
-      if (!Number.isFinite(n)) {
-        throw new CliError(`--${spec.name} requires a number, got "${raw}"`, 'invalid_flag_value')
-      }
-      return n
-    }
+    case 'number':
+      return parseStrictDecimalNumber(raw, `--${spec.name}`)
     case 'json':
       try {
         return JSON.parse(raw)

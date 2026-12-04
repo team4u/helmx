@@ -104,7 +104,7 @@ function validatePositionals(manifest: ActionManifest): PluginActionCliPositiona
     }
     // Reject prototype-polluting keys: assigning __proto__ on plain objects silently alters the prototype (JSON can contain own __proto__ keys)
     for (const dangerous of [pos.field, pos.readFileInto]) {
-      if (dangerous !== undefined && (dangerous === '__proto__' || dangerous === 'constructor' || dangerous === 'prototype')) {
+      if (dangerous !== undefined && FORBIDDEN_FIELD_KEYS.has(dangerous)) {
         throw new CliError(
           `action ${manifestLabel(manifest)} cli.positional field name "${dangerous}" is forbidden (prototype-polluting key)`,
           'invalid_action_manifest',

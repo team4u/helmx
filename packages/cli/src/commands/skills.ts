@@ -46,7 +46,7 @@ import {
   coerceMetaFlag,
   printPlainText,
   printResult,
-  readTextFileFlag,
+  readLocalTextFile,
   requirePositional,
   resolveConversationTarget,
 } from './shared.js'
@@ -118,7 +118,7 @@ async function runSkillsSave(ctx: CommandContext): Promise<void> {
   if (skillMdInline !== undefined) {
     body['skillMd'] = skillMdInline
   } else if (skillMdFile !== undefined) {
-    body['skillMd'] = await readTextFileFlag(skillMdFile, 'skill-md-file', ctx.cwd)
+    body['skillMd'] = await readLocalTextFile('skill-md-file', skillMdFile, ctx.cwd, ctx.env)
   }
 
   if (ctx.flags.has('references')) {
@@ -146,7 +146,7 @@ async function runSkillsSave(ctx: CommandContext): Promise<void> {
           'invalid_flag_value',
         )
       }
-      merged[relPath] = await readTextFileFlag(localPath, 'reference-file', ctx.cwd)
+      merged[relPath] = await readLocalTextFile('reference-file', localPath, ctx.cwd, ctx.env)
     }
     body['references'] = merged
   }

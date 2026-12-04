@@ -747,6 +747,40 @@ test('guarded Profile and Template operations keep their honest failure modes be
     (err: unknown) => err instanceof HelmxError && err.code === 'model_disabled',
   )
   assert.equal(await platform.profiles.get('coder'), undefined)
+  // Templates share the same preflight: a disabled `provider/model` preset is rejected before persistence and the hook
+  // receives the first-slash split verbatim (a `tier/<id>` preset reaches the hook as `tier` / `<id>` for the kernel to resolve).
+  const preflightCalls: string[] = []
+  const recordingHook = (providerId: string, modelId: string): void => {
+    preflightCalls.push(`${providerId}/${modelId}`)
+  }
+  const disabledModelHook = (providerId: string, modelId: string): void => {
+    recordingHook(providerId, modelId)
+    throw new HelmxError('model_disabled', 'disabled', 409)
+  }
+  await assert.rejects(
+    () => platform.templates.save('review', { label: 'Review', prompt: 'p', model: 'faux/off' }, { assertModelEnabled: disabledModelHook }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'model_disabled',
+  )
+  assert.deepEqual(preflightCalls, ['faux/off'])
+  assert.equal(await platform.templates.get('review'), undefined)
+  const tierTemplate = await platform.templates.save('tier-tpl', { label: 'Tier', prompt: 'p', model: 'tier/reviewer' }, { assertModelEnabled: recordingHook })
+  assert.equal(tierTemplate.model, 'tier/reviewer')
+  assert.deepEqual(preflightCalls, ['faux/off', 'tier/reviewer'])
+  // Without a preset the hook is never consulted (empty string clears the binding).
+  await platform.templates.save('plain', { label: 'Plain', prompt: 'p' }, { assertModelEnabled: recordingHook })
+  assert.deepEqual(preflightCalls, ['faux/off', 'tier/reviewer'])
+  // Illegal template ids surface the shared 400 validation_error (with the offending id in details) on every entry point.
+  for (const run of [() => platform.templates.get('Bad Id'), () => platform.templates.delete('Bad Id'), () => platform.templates.save('Bad Id', { label: 'x', prompt: 'p' })]) {
+    await assert.rejects(
+      run,
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'validation_error' &&
+        err.status === 400 &&
+        /illegal template id: Bad Id/.test(err.message) &&
+        (err.details as { templateId?: string })?.templateId === 'Bad Id',
+    )
+  }
   await assert.rejects(() => platform.profiles.getEnriched('missing'), (err: unknown) => err instanceof HelmxError && err.code === 'not_found')
   // Missing API keys and absent template deletions surface explicit not-found errors.
   await assert.rejects(() => platform.providerKeys.delete('absent'), (err: unknown) => err instanceof FileNotFoundError)

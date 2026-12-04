@@ -17,7 +17,7 @@ import {
   withFileLock,
   withProcessFileLock,
 } from '@helmx/env-io'
-import { isJsonObject } from '@helmx/protocol'
+import { REQUEST_SCHEMA_PATTERNS, isJsonObject } from '@helmx/protocol'
 import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 interface StoredCredential {
@@ -39,12 +39,15 @@ interface CredentialStore {
   [key: string]: unknown
 }
 
-/** Boundary validation for `providerId` / `pluginId`: prevents path traversal and JSON key injection. */
+/**
+ * Boundary validation for `providerId` / `pluginId`: prevents path traversal and JSON key injection. Same opaque-id
+ * contract as the Hub request boundary (`REQUEST_SCHEMA_PATTERNS.id`), so the persisted and HTTP layers never disagree.
+ */
 function assertId(kind: string, id: string): void {
   if (typeof id !== 'string' || id === '') {
     throw new Error(`${kind} cannot be empty`)
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) {
+  if (!REQUEST_SCHEMA_PATTERNS.id.test(id)) {
     throw new Error(`invalid ${kind}: ${id}`)
   }
 }

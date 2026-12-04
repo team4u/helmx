@@ -14,7 +14,7 @@ import {
   type PromptTemplate,
 } from './assets.js'
 import { MODEL_THINKING_LEVELS } from './conversation.js'
-import { isJsonObject } from './utils.js'
+import { codePointLength, illegalTemplateIdMessage, isJsonObject } from './utils.js'
 
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
 const MODEL_SCOPE_SET: ReadonlySet<string> = new Set(PROMPT_MODEL_SCOPES)
@@ -26,12 +26,6 @@ const ALLOWED_TEMPLATE_KEYS: ReadonlySet<string> = new Set([
   'thinkingLevel',
   'modelScope',
 ])
-
-function codePointLength(text: string): number {
-  let count = 0
-  for (const _ of text) count += 1
-  return count
-}
 
 function throwValidation(message: string): never {
   throw new HelmxError('validation_error', message, 400)
@@ -53,9 +47,7 @@ export function validatePromptTemplate(
 
   const rawId = opts.idOverride ?? obj['id']
   if (typeof rawId !== 'string' || !isValidTemplateId(rawId)) {
-    fail(
-      `illegal template id: ${String(rawId)} (must match /^[a-z0-9][a-z0-9_-]{0,63}$/)`,
-    )
+    fail(illegalTemplateIdMessage(rawId))
   }
   const id = rawId as string
 

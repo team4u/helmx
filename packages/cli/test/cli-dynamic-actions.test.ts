@@ -379,6 +379,41 @@ test('readFileInto: reads files into target field; coerces plain values per sche
   assert.equal(parseCliError(badNum).code, 'invalid_flag_value')
 })
 
+test('numeric positional coercion follows the strict numeric --flag rule: empty, hex and exponent forms never become numbers', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-dyn-num-')
+  const hub = await startActionsHub([READ_FILE_MANIFEST], {}, t)
+  const env = makeCliEnv(hub.url, dir)
+  const replicasOfLast = (): unknown =>
+    ((hub.hits.at(-1) as { body?: { input?: Record<string, unknown> } } | undefined)?.body?.input)?.replicas
+
+  // Plain decimals (fractional / negative / zero-padded-free) coerce exactly like `--replicas <n>` would.
+  for (const [raw, expected] of [
+    ['2.5', 2.5],
+    ['-1', -1],
+    ['0', 0],
+  ] as const) {
+    const ok = await runCliCaptured(['gadget', 'deploy', 'x', raw, '--json'], env)
+    assert.equal(ok.code, 0, `${raw}: ${ok.err}`)
+    assert.equal(replicasOfLast(), expected, raw)
+  }
+
+  // `Number('') === 0`, `Number('0x10') === 16`, `Number('1e3') === 1000`: none of these is a decimal literal, so each
+  // must fail locally (zero Hub hits) instead of silently sending a fabricated number.
+  const hitsBefore = hub.hits.length
+  for (const raw of ['', '0x10', '1e3', 'Infinity', 'NaN']) {
+    const bad = await runCliCaptured(['gadget', 'deploy', 'x', raw, '--json'], env)
+    assert.equal(bad.code, 1, `${JSON.stringify(raw)} must be rejected`)
+    const err = parseCliError(bad)
+    assert.equal(err.code, 'invalid_flag_value', raw)
+    assert.match(err.message, /positional argument <replicas> .*requires a number/, raw)
+    assert.ok(err.message.includes(`got "${raw}"`), `diagnostic quotes the raw token: ${err.message}`)
+  }
+  // Only the per-invocation `GET /api/actions` manifest fetch may reach the Hub; no action invocation is ever posted.
+  const newHits = hub.hits.slice(hitsBefore)
+  assert.equal(newHits.length, 5, 'one manifest fetch per rejected invocation')
+  assert.ok(newHits.every((hit) => hit.method === 'GET' && hit.path === '/api/actions'), JSON.stringify(newHits.map((h) => `${h.method} ${h.path}`)))
+})
+
 test('readFileInto: rejects directories as non-regular files and surfaces permission errors explicitly', { timeout: 60_000 }, async (t) => {
   const dir = useTempDir(t, 'helmx-cli-dyn-')
   const hub = await startActionsHub([READ_FILE_MANIFEST], {}, t)

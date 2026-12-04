@@ -92,18 +92,21 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
   const env = makeCliEnv(hub.url, dir)
   const bad: Array<[string[], RegExp]> = [
     [['profiles', 'create', 'w', '--starters', '{"label":"x","prompt":"y"}'], /--starters must be a JSON array/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x"}]'], /prompt must be a string/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":" ","prompt":"y"}]'], /label cannot be empty after trimming/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":""}]'], /prompt cannot be whitespace-only/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x"}]'], /--starters\[0\]\.prompt must be a string/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":" ","prompt":"y"}]'], /--starters\[0\]\.label cannot be empty after trimming/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":""}]'], /--starters\[0\]\.prompt cannot be pure whitespace/],
+    [['profiles', 'create', 'w', '--starters', JSON.stringify([{ label: 'x'.repeat(25), prompt: 'p' }])], /--starters\[0\]\.label at most 24 Unicode code points/],
     [
       ['profiles', 'create', 'w', '--starters', JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })))],
-      /--starters supports at most 20 items/,
+      /--starters at most 20 items/,
     ],
-    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /only accepts label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields/],
+    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /--starters\[0\] may only accept label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","pinToEmpty":"yes"}]'], /pinToEmpty must be a boolean/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":123}]'], /model must be a string/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":"no-slash"}]'], /model must be in provider\/model format or an empty string/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","thinkingLevel":123}]'], /thinkingLevel must be a string/],
-    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":"tier/fast","modelScope":"forever"}]'], /modelScope must be one of nextTurn \| session/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","thinkingLevel":"ultra"}]'], /thinkingLevel is invalid \(valid values: off \| minimal \| low \| medium \| high \| xhigh \| max\)/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":"tier/fast","modelScope":"forever"}]'], /modelScope is invalid \(valid values: nextTurn \| session\)/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","modelScope":"session"}]'], /modelScope requires model or thinkingLevel/],
   ]
   for (const [argv, pattern] of bad) {
@@ -113,6 +116,23 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
   }
   // Validation runs before HTTP requests: zero Hub hits
   assert.equal(hub.hits.length, 0, `validation should run before HTTP, got ${JSON.stringify(hub.hits)}`)
+})
+
+test('profiles --starters: body carries the normalized starters the Hub would persist (trimmed label, empty presets dropped)', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-starters-normalize-')
+  const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
+  const env = makeCliEnv(hub.url, dir)
+  const r = await runCliCaptured(
+    [
+      'profiles', 'create', 'w',
+      '--starters', JSON.stringify([{ label: '  Padded  ', prompt: 'Do it', model: '', thinkingLevel: '', pinToEmpty: false }]),
+      '--json',
+    ],
+    env,
+  )
+  assert.equal(r.code, 0, r.err)
+  const posted = hub.hits.find((h) => h.method === 'POST')?.body as { starters: unknown[] }
+  assert.deepEqual(posted.starters, [{ label: 'Padded', prompt: 'Do it', pinToEmpty: false }])
 })
 
 test('profiles create --starters supports pinToEmpty, model, thinkingLevel, modelScope and up to 20 items; helmx templates list/save/delete work end-to-end', { timeout: 60_000 }, async (t) => {
