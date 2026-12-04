@@ -17,6 +17,7 @@ import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import {
   countRemovableTriggerChars,
+  focusComposerInput,
   focusComposerInputWithCaret,
   getRegisteredComposerInputHandle,
 } from '../composer-controller.js'
@@ -133,6 +134,34 @@ export function useStandbyPluginCommands(input: {
         ? { noticeTarget: { kind: 'conversation' as const, conversationId: record.conversationId } }
         : {}),
       ...(invokeMeta !== undefined ? { invokeMeta } : {}),
+      prefillTarget: {
+        readDraft: () => getStandbyDraft(draftKey).text,
+        replaceDraft: (next) => {
+          if (!mountedRef.current) return
+          const liveHandle = getRegisteredComposerInputHandle(textareaRef)
+          if (liveHandle !== null) {
+            liveHandle.replaceAllPlainText(next)
+          } else {
+            updateStandbyDraft(draftKey, { text: next })
+            focusComposerInputWithCaret(textareaRef, next.length)
+          }
+        },
+        appendSpace: () => {
+          if (!mountedRef.current) return
+          const liveHandle = getRegisteredComposerInputHandle(textareaRef)
+          if (liveHandle !== null) {
+            liveHandle.insertText(' ')
+          } else {
+            const next = `${getStandbyDraft(draftKey).text} `
+            updateStandbyDraft(draftKey, { text: next })
+            focusComposerInputWithCaret(textareaRef, next.length)
+          }
+        },
+        focusEnd: () => {
+          if (!mountedRef.current) return
+          focusComposerInput(textareaRef, 'end')
+        },
+      },
     }).catch(() => {})
   }, [commandRegistry, draftKey, invokePluginAction, locale, pushNotice, t])
 

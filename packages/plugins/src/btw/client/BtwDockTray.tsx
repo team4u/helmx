@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ComposerController, ComposerScopeProps, ConversationSummary } from '@helmx/protocol/browser'
+import type { ComposerScopeProps, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Button,
   DockTrayRow,
@@ -55,10 +55,8 @@ import {
 
 function BtwSessionStrip({
   conversationId,
-  composer,
 }: {
   conversationId: number
-  composer: ComposerController | undefined
 }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -85,7 +83,7 @@ function BtwSessionStrip({
   })
 
   const handleCommand = useCallback(
-    (meta?: ComposerCommandInvokeMeta): void => {
+    (meta?: ComposerCommandInvokeMeta): boolean | void => {
       const args = meta?.args?.trim() ?? ''
       if (args !== '') {
         if (askCtl.pending) return
@@ -104,11 +102,9 @@ function BtwSessionStrip({
         )
         return
       }
-      if (composer !== undefined) {
-        composer.insertText('')
-      }
+      return false
     },
-    [askCtl, composer, conversationId, ctx],
+    [askCtl, conversationId, ctx],
   )
 
   useComposerCommand(BTW_COMMAND_ID, handleCommand)
@@ -293,14 +289,11 @@ function BtwParentTrayRow({
 
 function BtwParentDock({
   conversationId,
-  composer,
 }: {
   conversationId: number
-  composer: ComposerController | undefined
 }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
-  const t = (text: { en: string; 'zh-CN': string }): string => resolveLocalizedText(text, locale)
 
   const docState = usePluginSessionDocState<unknown>(BTW_SESSION_DOC, { conversationId })
   const pointer = parseBtwParentPointer(docState.data, conversationId)
@@ -320,7 +313,7 @@ function BtwParentDock({
   })
 
   const handleCommand = useCallback(
-    (meta?: ComposerCommandInvokeMeta): void => {
+    (meta?: ComposerCommandInvokeMeta): boolean | void => {
       const args = meta?.args?.trim() ?? ''
       if (args !== '') {
         if (askCtl.pending) return
@@ -345,23 +338,10 @@ function BtwParentDock({
         return
       }
 
-      if (composer === undefined) return
-      const draft = composer.draft
-      if (draft.trim() === '') {
-        composer.insertText('/btw ')
-        return
-      }
-      if (draft.trimStart().startsWith('/btw')) {
-        if (draft.trim() === '/btw' && !/\s$/.test(draft)) {
-          composer.insertText(' ')
-        } else {
-          composer.insertText('')
-        }
-        return
-      }
-      ctx.notify(t(BTW_COPY.draftPreservedHint), 'info')
+      // Yield back to the host's unified `/btw ` slash-prefix prefill pipeline.
+      return false
     },
-    [askCtl, btwSummary, composer, conversationId, ctx, pointer, t],
+    [askCtl, btwSummary, conversationId, ctx, pointer],
   )
 
   useComposerCommand(BTW_COMMAND_ID, handleCommand)
@@ -390,7 +370,7 @@ export function BtwDockTray(props: Partial<ComposerScopeProps>): ReactNode {
 
   const conversation = props.conversation ?? fallbackConv.summary
   if (isBtwConversation(conversation)) {
-    return <BtwSessionStrip conversationId={conversationId} composer={props.composer} />
+    return <BtwSessionStrip conversationId={conversationId} />
   }
-  return <BtwParentDock conversationId={conversationId} composer={props.composer} />
+  return <BtwParentDock conversationId={conversationId} />
 }

@@ -1072,6 +1072,7 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     getCursorContext: () => EMPTY_CURSOR_CONTEXT,
     replaceBeforeCursor: noop,
     insertText: noop,
+    replaceAllPlainText: noop,
     focus: noop,
     getActiveState: () => EMPTY_ACTIVE_STATE,
     getMarkdown: () => initialMarkdown,
@@ -2558,6 +2559,24 @@ export async function createMarkdownWysiwygEditor(
           } finally {
             activeSlotRestoreMap = new Map()
           }
+          // CommonMark trims trailing ASCII spaces on paragraphs; preserve them in prompt-safe
+          // composer mode so programmatic prefills like `setDraft('/btw ')` keep the trailing space.
+          if (promptSafe && !nextMarkdown.endsWith('\n')) {
+            const trailingSpaces = /([ ]+)$/.exec(nextMarkdown)?.[1]
+            const lastIdx = nextDoc.childCount - 1
+            const lastBlock = lastIdx >= 0 ? nextDoc.child(lastIdx) : null
+            if (
+              trailingSpaces !== undefined &&
+              lastBlock !== null &&
+              lastBlock.type.name === 'paragraph' &&
+              !lastBlock.textContent.endsWith(trailingSpaces)
+            ) {
+              const updatedParagraph = lastBlock.copy(
+                lastBlock.content.append(Fragment.from(nextDoc.type.schema.text(trailingSpaces))),
+              )
+              nextDoc = nextDoc.copy(nextDoc.content.replaceChild(lastIdx, updatedParagraph))
+            }
+          }
           if (view.state.doc.eq(nextDoc)) {
             syncDomAttributes(view.dom, {
               isEmpty: isDocVisuallyEmpty(view.state.doc),
@@ -2591,6 +2610,24 @@ export async function createMarkdownWysiwygEditor(
             nextDoc = mdParser(prepared)
           } finally {
             activeSlotRestoreMap = new Map()
+          }
+          // CommonMark trims trailing ASCII spaces on paragraphs; preserve them in prompt-safe
+          // composer mode so programmatic prefills like `setDraft('/btw ')` keep the trailing space.
+          if (promptSafe && !nextMarkdown.endsWith('\n')) {
+            const trailingSpaces = /([ ]+)$/.exec(nextMarkdown)?.[1]
+            const lastIdx = nextDoc.childCount - 1
+            const lastBlock = lastIdx >= 0 ? nextDoc.child(lastIdx) : null
+            if (
+              trailingSpaces !== undefined &&
+              lastBlock !== null &&
+              lastBlock.type.name === 'paragraph' &&
+              !lastBlock.textContent.endsWith(trailingSpaces)
+            ) {
+              const updatedParagraph = lastBlock.copy(
+                lastBlock.content.append(Fragment.from(nextDoc.type.schema.text(trailingSpaces))),
+              )
+              nextDoc = nextDoc.copy(nextDoc.content.replaceChild(lastIdx, updatedParagraph))
+            }
           }
           if (view.state.doc.eq(nextDoc)) {
             syncDomAttributes(view.dom, {
@@ -2636,6 +2673,26 @@ export async function createMarkdownWysiwygEditor(
           const view = ctx.get(editorViewCtx)
           const { from, to } = view.state.selection
           replaceRangeWithPlainFragment(view, from, to, fragment, hardBreakStyle)
+          view.focus()
+        })
+        emitSelectionAndCursor()
+      },
+      replaceAllPlainText(nextText) {
+        if (destroyed || editor === null) return
+        const normalized = nextText.replace(/\r\n?/g, '\n')
+        preserveTrailingNewline = normalized.endsWith('\n')
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const { state } = view
+          const paragraphType = state.schema.nodes.paragraph
+          if (paragraphType === undefined) return
+          const content =
+            normalized === ''
+              ? Fragment.from(paragraphType.create())
+              : buildPlainTextSlice(state.schema, normalized, hardBreakStyle === 'newline').content
+          let tr = state.tr.replaceWith(0, state.doc.content.size, content)
+          tr = tr.setSelection(Selection.atEnd(tr.doc))
+          view.dispatch(tr.scrollIntoView())
           view.focus()
         })
         emitSelectionAndCursor()

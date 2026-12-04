@@ -22,6 +22,7 @@ import {
 } from '../composer-model.js'
 import {
   countRemovableTriggerChars,
+  focusComposerInput,
   focusComposerInputWithCaret,
   getRegisteredComposerInputHandle,
 } from '../composer-controller.js'
@@ -123,6 +124,40 @@ export function useComposerSlashCommands(
           awaitLocalResult: true,
           noticeTarget: { kind: 'conversation', conversationId: targetConversationId },
           ...(invokeMeta !== undefined ? { invokeMeta } : {}),
+          prefillTarget: {
+            readDraft: () => liveDraftRef.current.text,
+            replaceDraft: (next) => {
+              if (!isActiveMountedConversation(targetConversationId)) return
+              setTemplateSession(undefined)
+              const liveHandle = getRegisteredComposerInputHandle(textareaRef)
+              if (liveHandle !== null) {
+                liveHandle.replaceAllPlainText(next)
+                syncLiveDraft(next, currentTarget, attachments)
+              } else {
+                setText(next)
+                syncLiveDraft(next, currentTarget, attachments)
+                focusComposerInputWithCaret(textareaRef, next.length)
+              }
+              publishHiddenDirty()
+            },
+            appendSpace: () => {
+              if (!isActiveMountedConversation(targetConversationId)) return
+              const liveHandle = getRegisteredComposerInputHandle(textareaRef)
+              if (liveHandle !== null) {
+                liveHandle.insertText(' ')
+              } else {
+                const next = `${liveDraftRef.current.text} `
+                setText(next)
+                syncLiveDraft(next, currentTarget, attachments)
+                focusComposerInputWithCaret(textareaRef, next.length)
+              }
+              publishHiddenDirty()
+            },
+            focusEnd: () => {
+              if (!isActiveMountedConversation(targetConversationId)) return
+              focusComposerInput(textareaRef, 'end')
+            },
+          },
           applyDraftUpdate: () => {
             if (mode !== 'none' && isActiveMountedConversation(targetConversationId)) {
               setTemplateSession(undefined)

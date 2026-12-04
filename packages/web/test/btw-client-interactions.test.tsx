@@ -335,7 +335,7 @@ describe('btw-client-interactions', () => {
     assert.equal(bareHoverLines.length, 0)
   })
 
-  test('Parent /btw command: /btw <q> opens right-stage drawer; bare /btw re-opens existing or handles draft safely', { timeout: 60_000 }, async () => {
+  test('Parent /btw command: /btw <q> opens right-stage drawer; bare /btw re-opens existing or yields to host prefill', { timeout: 60_000 }, async () => {
     const { ctx: noConvCtx } = makeSpyCtx({ conversationId: undefined })
     const noConv = await mountTray(noConvCtx, {})
     assert.equal(noConv.host.innerHTML, '')
@@ -346,51 +346,25 @@ describe('btw-client-interactions', () => {
     const mounted = await mountTray(ctx, { conversation: makeConv(10), composer })
     assert.equal(mounted.host.innerHTML, '')
 
-    // 1. Bare /btw with empty draft -> inserts '/btw ' directly (preserves trailing space in WYSIWYG editor)
+    // 1. Bare /btw with no active #btw -> explicitly yields { handled: false } so host prefills '/btw '
+    let bareResult: { handled: boolean } | undefined
     await act(async () => {
-      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
+      bareResult = mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
     })
-    assert.deepEqual(composer.insertTextCalls, ['/btw '])
-    assert.equal(composer.setDraftCalls.length, 0)
-    assert.equal(composer.draft, '/btw ')
+    assert.equal(bareResult?.handled, false)
+    assert.equal(actionCalls.length, 0)
+    assert.equal(openedDrawers.length, 0)
+    assert.equal(notices.length, 0)
 
-    // 2. Bare /btw when draft already starts with '/btw ' -> focuses without re-parsing draft
-    composer.insertTextCalls.length = 0
+    // 2. `/btw <question>` invokes ask({ keepOpen: true, wait: false }) and opens drawer
+    let askResult: { handled: boolean } | undefined
     await act(async () => {
-      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
-    })
-    assert.deepEqual(composer.insertTextCalls, [''])
-    assert.equal(composer.draft, '/btw ')
-
-    // 2b. Bare /btw when draft is '/btw' without trailing space -> appends missing space
-    composer.setDraft('/btw')
-    composer.setDraftCalls.length = 0
-    composer.insertTextCalls.length = 0
-    await act(async () => {
-      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
-    })
-    assert.deepEqual(composer.insertTextCalls, [' '])
-    assert.equal(composer.draft, '/btw ')
-
-    // 3. Bare /btw when draft has unrelated content -> does NOT clobber draft, emits info notice
-    composer.setDraft('Keep my carefully written prompt')
-    composer.setDraftCalls.length = 0
-    composer.insertTextCalls.length = 0
-    await act(async () => {
-      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
-    })
-    assert.equal(composer.setDraftCalls.length, 0)
-    assert.equal(composer.insertTextCalls.length, 0)
-    assert.equal(composer.draft, 'Keep my carefully written prompt')
-    assert.equal(notices.length, 1)
-
-    // 4. `/btw <question>` invokes ask({ keepOpen: true, wait: false }) and opens drawer
-    await act(async () => {
-      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, {
+      askResult = mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, {
         args: 'Check lock order',
         source: 'slash',
       })
     })
+    assert.equal(askResult?.handled, true)
     assert.equal(actionCalls.length, 1)
     assert.equal(actionCalls[0]!.actionId, 'ask')
     assert.deepEqual(actionCalls[0]!.input, {
@@ -401,7 +375,7 @@ describe('btw-client-interactions', () => {
     })
     assert.deepEqual(openedDrawers, [88])
 
-    // 5. Bare /btw when an active #btw exists -> re-opens existing drawer without touching composer draft
+    // 3. Bare /btw when an active #btw exists -> claims invocation and re-opens existing drawer
     await act(async () => {
       mounted.harness.setDocValue(10, {
         id: 'run-1',
@@ -415,11 +389,12 @@ describe('btw-client-interactions', () => {
         makeConv(88, { ownedBy: 'helmx', tags: [BTW_TAG], status: 'idle', unread: false }),
       )
     })
+    let reopenResult: { handled: boolean } | undefined
     await act(async () => {
-      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
+      reopenResult = mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
     })
+    assert.equal(reopenResult?.handled, true)
     assert.deepEqual(openedDrawers, [88, 88])
-    assert.equal(composer.draft, 'Keep my carefully written prompt')
 
     await mounted.unmount()
   })

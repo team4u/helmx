@@ -349,6 +349,9 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
           insertText: (fragment: string) => {
             mutate(`${currentMd}${fragment}`)
           },
+          replaceAllPlainText: (nextText: string) => {
+            mutate(nextText)
+          },
           focus: () => pm.focus(),
           getActiveState: () => currentState,
           getMarkdown: () => currentMd,

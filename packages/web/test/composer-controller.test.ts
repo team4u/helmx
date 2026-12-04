@@ -861,3 +861,92 @@ test('busyEnterMode: Enter steers by default, ⌘/Ctrl+Enter queues', { timeout:
   assert.equal(busyEnterMode(false), 'steer')
   assert.equal(busyEnterMode(true), 'followUp')
 })
+
+test('host unified acceptsArgs prefill: declarative command without frontend handler prefills /<slash> + trailing space across shortcut and bare Enter, preserves unrelated drafts, and skips empty RPC', { timeout: 60_000 }, async () => {
+  const restore = stubFetch([], true)
+  const grepCommandUi: PluginUiContribution[] = [
+    {
+      pluginId: 'ext:search',
+      surface: 'commandPalette',
+      spec: {
+        id: 'grep',
+        title: 'Search workspace',
+        slash: 'grep',
+        acceptsArgs: true,
+        argField: 'query',
+        actionId: 'grep',
+      },
+    },
+  ]
+  const app = await mountComposer(summary(38, 'idle'), grepCommandUi)
+  const invokedActions: Array<{ pluginId: string; actionId: string; input: unknown }> = []
+  ;(app.store.actions as unknown as {
+    invokePluginAction: (pluginId: string, actionId: string, input: unknown) => Promise<unknown>
+  }).invokePluginAction = async (pluginId, actionId, input) => {
+    invokedActions.push({ pluginId, actionId, input })
+    return { ok: true }
+  }
+  try {
+    const ta = textareaOf(app.host)
+
+    // 1. Triggering via shortcut/palette event on empty draft -> prefills '/grep ' with trailing space, zero RPC
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', {
+          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
+        }),
+      )
+    })
+    assert.equal(readComposerText(ta), '/grep ')
+    assert.equal(invokedActions.length, 0)
+
+    // 2. When draft is bare '/grep' (missing trailing space) -> appends ' ' without hitting backend
+    await act(async () => { typeInto(ta, '/grep') })
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', {
+          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
+        }),
+      )
+    })
+    assert.equal(readComposerText(ta), '/grep ')
+    assert.equal(invokedActions.length, 0)
+
+    // 3. When draft already has args '/grep foo' -> keeps draft intact without calling backend
+    await act(async () => { typeInto(ta, '/grep foo') })
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', {
+          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
+        }),
+      )
+    })
+    assert.equal(readComposerText(ta), '/grep foo')
+    assert.equal(invokedActions.length, 0)
+
+    // 4. When draft has unrelated content -> preserves draft and emits unified host notice
+    await act(async () => { typeInto(ta, 'keep my message') })
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('helmx:shortcut', {
+          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
+        }),
+      )
+    })
+    assert.equal(readComposerText(ta), 'keep my message')
+    assert.equal(invokedActions.length, 0)
+    assert.ok(app.store.getNotices().some((n: { level: string; title?: string }) => n.level === 'info' && String(n.title).includes('/grep')))
+
+    // 5. Submitting '/grep lock' with real args -> invokes backend action with { query: 'lock' }
+    await act(async () => { typeInto(ta, '/grep lock') })
+    await act(async () => {
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.equal(invokedActions.length, 1)
+    assert.deepEqual(invokedActions[0], {
+      pluginId: 'ext:search',
+      actionId: 'grep',
+      input: { query: 'lock' },
+    })
+  } finally { app.unmount(); restore() }
+})

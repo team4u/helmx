@@ -493,9 +493,15 @@ export function ComposerInputShell({
       getEditableElement: () => findActiveEditableElement(editorHostRef.current),
       getHostElement: () => editorHostRef.current,
       focus: (pos) => {
+        if (plusMenuOpenRef.current) {
+          plusMenuCloseFocusTextareaRef.current = true
+        }
         editorRef.current?.focus(pos)
       },
       focusWithCaret: (caret) => {
+        if (plusMenuOpenRef.current) {
+          plusMenuCloseFocusTextareaRef.current = true
+        }
         const activeEditable = findActiveEditableElement(editorHostRef.current)
         if (activeEditable instanceof HTMLTextAreaElement) {
           focusWithCaret(activeEditable, caret)
@@ -538,6 +544,16 @@ export function ComposerInputShell({
           plusMenuCloseFocusTextareaRef.current = true
         }
         editorRef.current?.insertText(fragment)
+      },
+      replaceAllPlainText: (nextText) => {
+        if (plusMenuOpenRef.current) {
+          plusMenuCloseFocusTextareaRef.current = true
+        }
+        suppressProgrammaticCursorRef.current = true
+        editorRef.current?.replaceAllPlainText(nextText)
+        queueMicrotask(() => {
+          suppressProgrammaticCursorRef.current = false
+        })
       },
       isDisabled: () => false,
     }

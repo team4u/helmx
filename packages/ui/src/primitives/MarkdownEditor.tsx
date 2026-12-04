@@ -75,6 +75,7 @@ export interface MarkdownEditorHandle {
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void
+  replaceAllPlainText: (text: string) => void
   applyMarkdownEdit: (next: string) => void
   setCodeBlockLanguage: (pos: number | undefined, language: string) => void
   getActiveState: () => MarkdownEditorActiveState
@@ -492,6 +493,30 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       }
     }, [])
 
+    const replaceAllPlainTextImpl = useCallback((nextText: string): void => {
+      if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
+        editorRef.current.replaceAllPlainText(nextText)
+        return
+      }
+      const ta = sourceTextareaRef.current
+      const nextCaret = nextText.length
+      sourceSelectionRef.current = { start: nextCaret, end: nextCaret }
+      valueRef.current = nextText
+      lastEmittedValueRef.current = ta !== null ? nextText : null
+      onChangeRef.current(nextText)
+      if (ta !== null) {
+        queueMicrotask(() => {
+          try {
+            ta.focus()
+            ta.setSelectionRange(nextCaret, nextCaret)
+            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextText, nextCaret, nextCaret))
+          } catch {
+            // Ignore focus/selection errors in non-interactive DOM environments.
+          }
+        })
+      }
+    }, [])
+
     const focusEditor = useCallback((pos?: 'start' | 'end'): void => {
       if (effectiveModeRef.current === 'wysiwyg') {
         if (editorRef.current !== null && !editorLoadingRef.current) {
@@ -574,6 +599,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         getCursorContext: getCurrentCursorContext,
         replaceBeforeCursor: replaceBeforeCursorImpl,
         insertText: insertTextImpl,
+        replaceAllPlainText: replaceAllPlainTextImpl,
         applyMarkdownEdit: applyMarkdownEditImpl,
         setCodeBlockLanguage: setCodeBlockLanguageImpl,
         getActiveState: () =>
@@ -592,6 +618,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         getCurrentCursorContext,
         replaceBeforeCursorImpl,
         insertTextImpl,
+        replaceAllPlainTextImpl,
         applyMarkdownEditImpl,
         setCodeBlockLanguageImpl,
         setMode,

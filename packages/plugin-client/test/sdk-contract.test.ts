@@ -2308,6 +2308,20 @@ test('createComposerCommandRegistry: version transitions, LIFO stacking, token-s
     assert.equal(listenerCalls, 2)
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), false)
     assert.deepEqual(registry.invoke('builtin:plan', 'toggle-plan'), { handled: false })
+
+    // Returning false explicitly declines handling and yields back to host default dispatch
+    const relYield = registry.register('builtin:btw', 'btw', (meta) => {
+      if ((meta?.args?.trim() ?? '') === '') return false
+      calls.push(`btw:${meta?.args}`)
+      return true
+    })
+    assert.deepEqual(registry.invoke('builtin:btw', 'btw', { source: 'menu' }), { handled: false })
+    assert.deepEqual(registry.invoke('builtin:btw', 'btw', { args: 'why?', source: 'slash' }), {
+      handled: true,
+      result: undefined,
+    })
+    assert.equal(calls[calls.length - 1], 'btw:why?')
+    relYield()
   } finally {
     unsub()
   }

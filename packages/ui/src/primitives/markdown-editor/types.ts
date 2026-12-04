@@ -150,6 +150,7 @@ export interface MarkdownWysiwygEditorInstance {
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void
+  replaceAllPlainText: (text: string) => void
   focus: (pos?: 'start' | 'end') => void
   getActiveState: () => MarkdownEditorActiveState
   getMarkdown: () => string

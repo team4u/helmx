@@ -33,6 +33,7 @@ export interface ComposerInputHandle {
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void
+  replaceAllPlainText: (text: string) => void
   isDisabled: () => boolean
 }
 

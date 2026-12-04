@@ -416,6 +416,13 @@ describe('Composer WYSIWYG integration (Phase 2C)', () => {
     const pm = await waitForWysiwyg(host)
 
     await act(async () => {
+      controller.setDraft('/btw ')
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    assert.equal(controller.draft, '/btw ')
+    assert.equal(pm.textContent, '/btw ', 'setDraft preserves trailing space in promptSafe WYSIWYG composer')
+
+    await act(async () => {
       controller.setDraft('**Hello** text')
       await new Promise((r) => setTimeout(r, 20))
     })

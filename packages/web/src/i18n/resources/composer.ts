@@ -44,6 +44,10 @@ export const composerMessages = {
     en: 'Handle the current draft before picking a starter',
     'zh-CN': '请先处理当前草稿，再选择引导词',
   },
+  'composer.command.draftPreserved': {
+    en: 'Finish or clear the current draft before inserting {command}',
+    'zh-CN': '当前输入框已有未发送草稿，请先发送或清空后再使用 {command}',
+  },
   'composer.standby.newDraftStartedTitle': { en: 'New draft started', 'zh-CN': '已开始新草稿' },
   'composer.standby.newDraftStartedBody': { en: 'Just keep typing the new first message', 'zh-CN': '继续输入新的首条消息即可' },
   'composer.standby.needsConversationTitle': { en: '{command} requires an existing conversation', 'zh-CN': '{command} 需要已有会话' },

@@ -28,10 +28,6 @@ export const BTW_COPY = {
   stopLabel: { en: 'Stop side thread', 'zh-CN': '停止旁问' },
   dismissLabel: { en: 'Discard side thread', 'zh-CN': '销毁旁问' },
   readyHint: { en: 'Ready · click to view', 'zh-CN': '已就绪 · 点击查看' },
-  draftPreservedHint: {
-    en: 'Type /btw <question> in an empty input to start a side thread',
-    'zh-CN': '当前输入框有草稿；清空后输入 /btw <问题> 即可发起旁问',
-  },
   statusWorking: { en: 'Running', 'zh-CN': '运行中' },
   statusBlocked: { en: 'Needs attention', 'zh-CN': '等待处理' },
   statusReady: { en: 'Ready', 'zh-CN': '已就绪' },

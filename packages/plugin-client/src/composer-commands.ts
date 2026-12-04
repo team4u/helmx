@@ -21,7 +21,14 @@ export interface ComposerCommandInvokeMeta {
   source?: ComposerCommandInvokeSource
 }
 
-export type ComposerCommandHandler = (meta?: ComposerCommandInvokeMeta) => void | Promise<void>
+/**
+ * Local command handler registered via `useComposerCommand`.
+ * Return `false` to explicitly decline handling and yield back to the host's
+ * default dispatch pipeline (e.g. host slash-prefix prefill for `acceptsArgs`
+ * commands when the plugin has no special shortcut action to run); returning
+ * `void` / `true` / `Promise<void>` marks the invocation handled.
+ */
+export type ComposerCommandHandler = (meta?: ComposerCommandInvokeMeta) => boolean | void | Promise<void>
 
 export type ComposerCommandInvokeResult =
   | { handled: true; result: void | Promise<void> }
@@ -100,7 +107,9 @@ export function createComposerCommandRegistry(): ComposerCommandRegistry {
       const list = buckets.get(makeKey(pluginId, commandId))
       const top = list !== undefined && list.length > 0 ? list[list.length - 1] : undefined
       if (top === undefined) return { handled: false }
-      return { handled: true, result: top.handler(meta) }
+      const outcome = top.handler(meta)
+      if (outcome === false) return { handled: false }
+      return { handled: true, result: outcome === true ? undefined : outcome }
     },
 
     subscribe(listener: () => void): () => void {
