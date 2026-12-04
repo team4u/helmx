@@ -25,7 +25,11 @@ import { useGroupedUi, useHelmxExternalStore, useStoreActions, useTemplates } fr
 import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
-import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
+import {
+  ComposerInputShell,
+  type ComposerAttachmentItem,
+  type ComposerFileRefItem,
+} from '../ComposerInputShell.js'
 import { focusComposerInput } from '../composer-controller.js'
 import {
   buildComposerCompletionGroup,
@@ -52,6 +56,7 @@ import {
   type ResolvedPromptTemplate,
 } from '../prompt-templates-model.js'
 import { updateTemplateSessionValue } from '../template-slots-model.js'
+import { workspaceFileRefDisplayLabel } from '../workspace-file-refs.js'
 import { buildStandbyAttachmentItems } from './standby-attachment-items.js'
 import { StandbyComposerAboveBox } from './StandbyComposerAboveBox.js'
 
@@ -123,7 +128,11 @@ export function StandbyComposer({
   )
   const busy = draft.sending
   const inFlight = busy || runningCommand !== null
-  const hasContent = draft.text.trim() !== '' || draft.localFiles.length > 0 || draft.uploaded.length > 0
+  const hasContent =
+    draft.text.trim() !== '' ||
+    draft.fileRefs.length > 0 ||
+    draft.localFiles.length > 0 ||
+    draft.uploaded.length > 0
   const sendDisabled = inFlight || !hasContent || envError !== null
   const configLocked = busy || anchored
   const effectiveModel = anchoredConversation?.model || resolveStandbyEffectiveModel(
@@ -255,10 +264,34 @@ export function StandbyComposer({
     () => buildStandbyAttachmentItems(draft, draftKey, busy, t, imagePreviewUrls),
     [draft.localFiles, draft.uploaded, draftKey, busy, t, imagePreviewUrls],
   )
+  const fileRefItems = useMemo<ComposerFileRefItem[]>(
+    () =>
+      draft.fileRefs.map((ref, idx) => ({
+        key: `${ref.path}:${ref.startLine ?? ''}:${ref.endLine ?? ''}:${idx}`,
+        label: workspaceFileRefDisplayLabel(ref),
+        title: ref.path,
+        removeDisabled: busy,
+        onRemove: () => {
+          const current = getStandbyDraft(draftKey)
+          updateStandbyDraft(draftKey, {
+            fileRefs: current.fileRefs.filter(
+              (item) =>
+                !(
+                  item.path === ref.path &&
+                  item.startLine === ref.startLine &&
+                  item.endLine === ref.endLine
+                ),
+            ),
+          })
+        },
+      })),
+    [draft.fileRefs, draftKey, busy],
+  )
 
   return (
     <ComposerInputShell
       attachments={attachmentItems}
+      fileRefs={fileRefItems}
       shortcuts={{
         panel: isSplit ? 'split' : 'primary',
         onRunShortcutCommand: (pluginId, commandId) => {

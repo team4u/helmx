@@ -40,6 +40,7 @@ ensureHappyDom()
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
+const { conversationsApi } = await import('../src/lib/api.js')
 
 const e = React.createElement
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut'
@@ -797,6 +798,110 @@ describe('standby-pane UX', () => {
       assert.equal(getStandbyFocusRequest(), null)
     } finally {
       HTMLElement.prototype.focus = origFocus
+    }
+  })
+
+  test('fileRefs render as removable .composer-file-ref-chip capsules, enable empty-body send, and split send navigates with committedFromStandbyProfileId', { timeout: 60_000 }, async () => {
+    stubMatchMedia(() => false)
+    const splitKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
+    updateStandbyDraft(splitKey, {
+      fileRefs: [
+        { path: 'topics/overview.md', label: 'Vault Overview' },
+        { path: 'topics/linked.md', label: 'Linked Guide', startLine: 12 },
+      ],
+    })
+
+    const splitStore = makeStandbyStore({
+      rightTarget: { kind: 'agent', profileId: 'assistant' },
+      focusedPanel: 'split',
+    })
+    const openCalls: Array<{ target: unknown; opts: unknown }> = []
+    splitStore.actions.openTarget = ((target: unknown, opts: unknown) => {
+      openCalls.push({ target, opts })
+    }) as typeof splitStore.actions.openTarget
+
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: splitStore }, e(AgentStandbyPane, { profileId: 'assistant', isSplit: true })),
+    )
+    await waitForManagedEditable(mounted.host)
+
+    const chips = [...mounted.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
+    assert.equal(chips.length, 2, 'renders .composer-file-ref-chip capsules inside .composer-attachments')
+    assert.equal(chips[0]?.querySelector('.composer-file-ref-label')?.textContent, 'Vault Overview')
+    assert.equal(chips[1]?.querySelector('.composer-file-ref-label')?.textContent, 'Linked Guide#L12')
+
+    const sendBtn = mounted.host.querySelector<HTMLButtonElement>('button.btn-send')!
+    assert.ok(sendBtn !== null, 'send button mounted')
+    assert.equal(sendBtn.disabled, false, 'send is enabled when only fileRefs are staged')
+
+    // Removing one chip leaves the other intact
+    const removeFirstBtn = chips[0]!.querySelector<HTMLButtonElement>('button')!
+    assert.ok(removeFirstBtn !== null)
+    await act(async () => {
+      removeFirstBtn.click()
+    })
+    assert.equal(mounted.host.querySelectorAll('.composer-file-ref-chip').length, 1)
+    assert.deepEqual(getStandbyDraft(splitKey).fileRefs, [
+      { path: 'topics/linked.md', label: 'Linked Guide', startLine: 12 },
+    ])
+
+    // Removing the last chip disables send when body text is empty
+    const removeLastBtn = mounted.host.querySelector<HTMLButtonElement>('.composer-file-ref-chip button')!
+    await act(async () => {
+      removeLastBtn.click()
+    })
+    assert.equal(mounted.host.querySelectorAll('.composer-file-ref-chip').length, 0)
+    assert.equal(sendBtn.disabled, true, 'send disables when last fileRef removed and text is empty')
+
+    // Re-stage fileRef + send in split pane -> forwards committedFromStandbyProfileId
+    const origCreate = conversationsApi.create
+    const origSubmitInput = conversationsApi.submitInput
+    const submittedTexts: string[] = []
+    conversationsApi.create = (async () => ({
+      id: 99,
+      title: 'Notes',
+      profileId: 'assistant',
+      tags: [],
+      cwd: '/repo',
+      model: '',
+      thinkingLevel: '',
+      status: 'idle',
+      stateChangeSeq: 1,
+      completionSeq: 0,
+      unread: false,
+      pinned: false,
+      pendingAskCount: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    })) as unknown as typeof conversationsApi.create
+    conversationsApi.submitInput = (async (_id: number, body: { text: string }) => {
+      submittedTexts.push(body.text)
+      return {}
+    }) as unknown as typeof conversationsApi.submitInput
+
+    try {
+      await act(async () => {
+        updateStandbyDraft(splitKey, {
+          fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+        })
+      })
+      assert.equal(sendBtn.disabled, false)
+      await act(async () => {
+        sendBtn.click()
+      })
+      await waitForCondition(() => openCalls.length === 1)
+      assert.deepEqual(submittedTexts, ['[Vault Overview](topics/overview.md)'])
+      assert.deepEqual(openCalls[0], {
+        target: { kind: 'conversation', conversationId: 99 },
+        opts: {
+          history: 'replace',
+          split: true,
+          committedFromStandbyProfileId: 'assistant',
+        },
+      })
+    } finally {
+      conversationsApi.create = origCreate
+      conversationsApi.submitInput = origSubmitInput
     }
   })
 })

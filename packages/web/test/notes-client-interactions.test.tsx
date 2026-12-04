@@ -2881,7 +2881,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Ask AI shortcut: available in reading mode tabstrip & menu, encodes special paths/titles, hides while editing, and preserves split=true', TIMEOUT, async () => {
+  test('Ask AI shortcut: available in reading mode tabstrip & menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', TIMEOUT, async () => {
     const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
     const specialNote = {
       path: specialPath,
@@ -2940,8 +2940,7 @@ describe('notes-client-interactions', () => {
           profileId: 'notes',
           options: {
             split: true,
-            appendText: '[Vault Overview](topics/overview.md)\n',
-            dedupeToken: '(topics/overview.md)',
+            fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
           },
         },
       ])
@@ -2992,9 +2991,7 @@ describe('notes-client-interactions', () => {
           profileId: 'notes',
           options: {
             split: true,
-            appendText:
-              '[架构 \\[v1\\] 草稿](inbox/2026-12/架构%20&%20方案%20%28v1%29%20100%25.md)\n',
-            dedupeToken: '(inbox/2026-12/架构%20&%20方案%20%28v1%29%20100%25.md)',
+            fileRefs: [{ path: specialPath, label: specialNote.title }],
           },
         },
       ])

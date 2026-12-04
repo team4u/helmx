@@ -1285,4 +1285,148 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
     }
   })
+
+  it('TimelineHumanMessage renders .msg-human-file-chip alongside .msg-human-skill-chip, opens file preview, keeps external links in body, and preserves Copy/Edit', { timeout: 60_000 }, async () => {
+    const conv = makeConversation({ id: 77, cwd: '/repo' })
+    const previewRequests: Array<Record<string, unknown>> = []
+    const editRequests: EditRequestTarget[] = []
+    const origClipboard = navigator.clipboard
+    const copiedTexts: string[] = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text)
+        },
+      },
+    })
+
+    try {
+      const store = makeMountedStore({
+        locale: 'zh-CN',
+        conversations: [conv],
+        skills: [
+          {
+            id: 'git-commit',
+            name: 'Git Commit',
+            description: 'Generate commit message',
+            references: [],
+            source: 'data',
+          },
+        ],
+      })
+      ;(store.actions as unknown as { openFilePreview: (req: Record<string, unknown>) => void }).openFilePreview = (req) => {
+        previewRequests.push(req)
+      }
+
+      const combinedText = '/skill:git-commit\n[App Entry](src/app.ts#L10-L20)\n\n请检查改动'
+      const fileOnlyText = '[Vault Overview](topics/overview.md)'
+      const externalText = '[Docs](https://example.com/docs)\n\nCheck online'
+
+      const mounted = await mountDomRoot(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(
+            'div',
+            { 'data-helmx-panel': 'split' },
+            e(TimelineHumanMessage, {
+              item: {
+                kind: 'human',
+                key: 'h-skill-and-file',
+                entryId: '201',
+                text: combinedText,
+                origin: 'human',
+                fallback: false,
+              },
+              conversation: conv,
+              onRequestEdit: (target) => editRequests.push(target),
+              onForkFromHere: async () => {},
+              onWithdrawQueuedEdit: async () => {},
+            }),
+            e(TimelineHumanMessage, {
+              item: {
+                kind: 'human',
+                key: 'h-file-only',
+                entryId: '202',
+                text: fileOnlyText,
+                origin: 'human',
+                fallback: false,
+              },
+              conversation: conv,
+              onRequestEdit: () => {},
+              onForkFromHere: async () => {},
+              onWithdrawQueuedEdit: async () => {},
+            }),
+            e(TimelineHumanMessage, {
+              item: {
+                kind: 'human',
+                key: 'h-external',
+                entryId: '203',
+                text: externalText,
+                origin: 'human',
+                fallback: false,
+              },
+              conversation: conv,
+              onRequestEdit: () => {},
+              onForkFromHere: async () => {},
+              onWithdrawQueuedEdit: async () => {},
+            }),
+          ),
+        ),
+      )
+      mountedRoots.push(mounted)
+      await flushMicrotasks()
+      const { host } = mounted
+      const rows = host.querySelectorAll('.msg-human-row')
+      assert.equal(rows.length, 3)
+
+      // 1. /skill: + leading file ref renders both chips in .msg-human-leading-chips
+      const row1 = rows[0]!
+      assert.ok(row1.querySelector('.msg-human-leading-chips') !== null)
+      const skillChip = row1.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')
+      const fileChip = row1.querySelector<HTMLButtonElement>('button.msg-human-file-chip')
+      assert.ok(skillChip !== null, 'renders .msg-human-skill-chip')
+      assert.ok(fileChip !== null, 'renders .msg-human-file-chip')
+      assert.equal(fileChip.textContent?.trim(), 'App Entry#L10-L20')
+      const body1 = row1.querySelector('.msg-ai-body')
+      assert.equal(body1?.textContent?.trim(), '请检查改动')
+
+      await act(async () => {
+        fileChip.click()
+      })
+      assert.deepEqual(previewRequests[0], {
+        conversationId: 77,
+        path: 'src/app.ts',
+        startLine: 10,
+        endLine: 20,
+      })
+
+      const copyBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]')
+      assert.ok(copyBtn !== null)
+      await act(async () => {
+        copyBtn.click()
+      })
+      assert.equal(copiedTexts[0], combinedText)
+
+      const editBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]')
+      assert.ok(editBtn !== null)
+      await act(async () => {
+        editBtn.click()
+      })
+      assert.deepEqual(editRequests[0], { text: combinedText, entryId: 201 })
+
+      // 2. File-ref-only message renders chip with no empty Markdown body
+      const row2 = rows[1]!
+      assert.equal(row2.querySelector('button.msg-human-file-chip')?.textContent?.trim(), 'Vault Overview')
+      assert.ok(row2.querySelector('.msg-ai-body') === null)
+
+      // 3. External link stays in Markdown body (never promoted to file chip)
+      const row3 = rows[2]!
+      assert.ok(row3.querySelector('button.msg-human-file-chip') === null)
+      assert.ok(row3.querySelector('.msg-ai-body a[href="https://example.com/docs"]') !== null)
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
+    }
+  })
 })

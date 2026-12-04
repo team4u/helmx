@@ -805,7 +805,18 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
 
   ctx.openScreen('conversation:1')
   ctx.openSplitScreen('screen:builtin:herdr/overview')
-  ctx.openAgentStandby('  notes  ', { split: true, appendText: '[Overview](topics/overview.md)\n', dedupeToken: '(topics/overview.md)' })
+  const sampleFileRef: SDK.WorkspaceFileReference = {
+    path: 'topics/overview.md',
+    label: 'Overview',
+    startLine: 10,
+    endLine: 25,
+  }
+  ctx.openAgentStandby('  notes  ', {
+    split: true,
+    fileRefs: [sampleFileRef],
+    appendText: '[Overview](topics/overview.md)\n',
+    dedupeToken: '(topics/overview.md)',
+  })
   assert.deepEqual(log.targets, [
     { target: 'conversation:1', split: undefined },
     { target: 'screen:builtin:herdr/overview', split: true },
@@ -813,9 +824,14 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
   assert.deepEqual(log.standbyCalls, [
     {
       profileId: 'notes',
-      options: { split: true, appendText: '[Overview](topics/overview.md)\n', dedupeToken: '(topics/overview.md)' },
+      options: {
+        split: true,
+        fileRefs: [sampleFileRef],
+        appendText: '[Overview](topics/overview.md)\n',
+        dedupeToken: '(topics/overview.md)',
+      },
     },
-  ], 'openAgentStandby trims profileId and forwards options through port.openAgentStandby')
+  ], 'openAgentStandby trims profileId and forwards options (including fileRefs) through port.openAgentStandby')
 
   ctx.openConversationDrawer(3)
   ctx.openArtifact('art-1')

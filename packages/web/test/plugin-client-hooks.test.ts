@@ -34,6 +34,7 @@ import {
   updateStandbyDraft,
 } from '../src/conversation/standby-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
+import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
@@ -392,6 +393,53 @@ test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等
     assert.equal(getStandbyFocusRequest()?.panel, 'split')
     assert.equal(getStandbyFocusRequest()?.profileId, 'notes')
     assert.equal(getStandbyFocusRequest()?.caret, 'end')
+
+    // 1b. fileRefs stage & deduplicate structured references without mutating text
+    resetStandbyDrafts()
+    const restoreFileRefsDesktop = installMatchMedia(false)
+    try {
+      const port = createPluginClientHostPort(makeStore({ rightTarget: null }))
+      port.openAgentStandby('notes', {
+        split: true,
+        fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+      })
+      port.openAgentStandby('notes', {
+        split: true,
+        fileRefs: [
+          { path: 'topics/overview.md', label: 'Duplicate Title Ignored' },
+          { path: 'topics/linked.md', label: 'Linked Note' },
+        ],
+      })
+    } finally {
+      restoreFileRefsDesktop()
+    }
+    const stagedRefsDraft = getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'notes' }))
+    assert.equal(stagedRefsDraft.text, '')
+    assert.deepEqual(stagedRefsDraft.fileRefs, [
+      { path: 'topics/overview.md', label: 'Vault Overview' },
+      { path: 'topics/linked.md', label: 'Linked Note' },
+    ])
+
+    // 1c. Split standby first-send navigation replaces a:<profileId> with c:<conversationId> in place
+    const storeSplitNav = makeStore({
+      conversations: [summary(99, 'idle')],
+      rightTarget: null,
+    })
+    storeSplitNav.actions.openTarget({ kind: 'agent', profileId: 'notes' }, { split: true })
+    assert.deepEqual(
+      storeSplitNav.getRightStage().tabs.map(rightStageFrameKey),
+      ['a:notes'],
+    )
+    storeSplitNav.actions.openTarget(
+      { kind: 'conversation', conversationId: 99 },
+      { split: true, history: 'replace', committedFromStandbyProfileId: 'notes' },
+    )
+    assert.deepEqual(
+      storeSplitNav.getRightStage().tabs.map(rightStageFrameKey),
+      ['c:99'],
+      'split standby commit replaces a:notes with c:99 in place (no duplicate New Topic tab)',
+    )
+    assert.equal(storeSplitNav.getRightStage().activeKey, 'c:99')
 
     // 2. Narrow viewport with empty right stage -> degrades to primary draftKey and primary navigation
     resetStandbyDrafts()

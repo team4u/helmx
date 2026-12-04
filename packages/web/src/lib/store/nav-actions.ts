@@ -20,6 +20,7 @@ import {
   closeOtherRightStageTabs,
   closeRightStageTab,
   closeRightStageTabsToRight,
+  commitRightStageStandbyTab,
   EMPTY_RIGHT_STAGE,
   getRememberedConversationRightStage,
   isActiveRightWorkbench,
@@ -625,14 +626,26 @@ export function createStoreNavActions(
     const nav = host.getNavSlice()
     const patch: Partial<NavSlice> = {}
     if (opts?.split) {
-      const targetKey = rightStageFrameKey(resolved)
-      const existingConv =
-        resolved.kind === 'conversation'
-          ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === targetKey)
-          : undefined
-      const frame: RightStageFrame =
-        existingConv?.kind === 'conversation' ? existingConv : resolved
-      const nextStage = openRightStageTab(nav.rightStage, frame, { mode: 'pinned' })
+      let nextStage: RightStageState
+      if (
+        resolved.kind === 'conversation' &&
+        opts.committedFromStandbyProfileId !== undefined
+      ) {
+        nextStage = commitRightStageStandbyTab(
+          nav.rightStage,
+          opts.committedFromStandbyProfileId,
+          resolved.conversationId,
+        )
+      } else {
+        const targetKey = rightStageFrameKey(resolved)
+        const existingConv =
+          resolved.kind === 'conversation'
+            ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === targetKey)
+            : undefined
+        const frame: RightStageFrame =
+          existingConv?.kind === 'conversation' ? existingConv : resolved
+        nextStage = openRightStageTab(nav.rightStage, frame, { mode: 'pinned' })
+      }
       patch.rightStage = nextStage
       patch.rightCollapsed = false
       syncCurrentConversationRightStage(nav, nextStage, false)

@@ -43,6 +43,7 @@ export type {
   HostNodesSlice,
   HostProfilesSlice,
   OpenAgentStandbyOptions,
+  WorkspaceFileReference,
 } from '@helmx/protocol/browser'
 
 // ---- Plugin context (usePluginContext) and factory ----

@@ -52,7 +52,6 @@ import {
   NOTES_CLIENT_META_DOC,
   NOTES_CLIENT_PROFILE_ID,
   NOTES_LIST_TAB_KEY,
-  buildNoteStandbyReference,
   collectAllDirPaths,
   collectAncestorDirPaths,
   computeScopedTagCounts,
@@ -1134,11 +1133,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       if (sess?.editing === true) return
       const title =
         sess?.note?.title ?? allNotes.find((n) => n.path === notePath)?.title
-      const { appendText, dedupeToken } = buildNoteStandbyReference(notePath, title)
+      const trimmedTitle = title?.trim()
       ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
         split: true,
-        appendText,
-        dedupeToken,
+        fileRefs: [
+          {
+            path: notePath,
+            ...(trimmedTitle !== undefined && trimmedTitle !== '' ? { label: trimmedTitle } : {}),
+          },
+        ],
       })
     },
     [allNotes, ctx],

@@ -11,6 +11,7 @@ import {
   closeOtherRightStageTabs,
   closeRightStageTab,
   closeRightStageTabsToRight,
+  commitRightStageStandbyTab,
   collectRightStageConversationIds,
   computeRightStageKeptAliveKeys,
   DEFAULT_WORKBENCH_TAB,
@@ -285,4 +286,39 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会
   assert.deepEqual(afterPrune?.stage.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'file:1:README.md'])
   setRememberedConversationRightStage(memory, 1, EMPTY_RIGHT_STAGE, false, 2)
   assert.equal(getRememberedConversationRightStage(memory, 1), undefined)
+})
+
+test('commitRightStageStandbyTab 就地替换 a:<profileId> 为 c:<conversationId>、清理 preview 并在已打开或缺失时保持单页签', TIMEOUT, () => {
+  // 1. Just standby tab open -> replaces in place at exact same index
+  const baseStage = openRightStageTab(
+    openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 1, tab: 'files' }),
+    { kind: 'agent', profileId: 'notes' },
+    { mode: 'preview' },
+  )
+  const withTrailing = openRightStageTab(baseStage, { kind: 'overview' })
+  const activated = activateRightStageTab(withTrailing, 'a:notes')
+  assert.equal(activated.previewKey, 'a:notes')
+
+  const committed = commitRightStageStandbyTab(activated, 'notes', 99)
+  assert.deepEqual(
+    committed.tabs.map(rightStageFrameKey),
+    ['wb:1:files', 'c:99', 'overview'],
+    'replaces a:notes in place at index 1 without creating duplicate tab',
+  )
+  assert.equal(committed.activeKey, 'c:99')
+  assert.equal(committed.previewKey, undefined, 'clears previewKey when standby tab was preview')
+  assert.equal(committed.mru[0], 'c:99')
+  assert.equal(committed.mru.includes('a:notes'), false)
+
+  // 2. Conversation tab already open elsewhere alongside standby tab -> closes a:notes and activates c:99
+  let bothOpen = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 99 })
+  bothOpen = openRightStageTab(bothOpen, { kind: 'agent', profileId: 'notes' })
+  const deduped = commitRightStageStandbyTab(bothOpen, 'notes', 99)
+  assert.deepEqual(deduped.tabs.map(rightStageFrameKey), ['c:99'])
+  assert.equal(deduped.activeKey, 'c:99')
+
+  // 3. Standby tab absent -> opens/pins conversation tab normally
+  const fallback = commitRightStageStandbyTab(EMPTY_RIGHT_STAGE, 'notes', 42)
+  assert.deepEqual(fallback.tabs.map(rightStageFrameKey), ['c:42'])
+  assert.equal(fallback.activeKey, 'c:42')
 })

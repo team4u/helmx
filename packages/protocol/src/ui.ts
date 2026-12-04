@@ -822,9 +822,25 @@ export interface CallActionOptions {
   conversationId?: number
 }
 
+export interface WorkspaceFileReference {
+  /** Workspace-relative or absolute path accepted by workspace file preview (`resolveWorkspaceFileRef`). */
+  path: string
+  /** Optional display title shown on the capsule badge (falls back to basename of `path`). */
+  label?: string
+  /** Optional 1-based start line for preview deep-linking (`#L<n>`). */
+  startLine?: number
+  /** Optional 1-based end line for preview deep-linking (`#L<n>-L<m>`). */
+  endLine?: number
+}
+
 export interface OpenAgentStandbyOptions {
   /** Open in the right stage pane (split view; degrades to primary on narrow viewports with an empty right stage). */
   split?: boolean
+  /**
+   * Optional structured workspace file references to stage as removable capsules at the top
+   * of the target standby composer (deduplicated against already staged references).
+   */
+  fileRefs?: ReadonlyArray<WorkspaceFileReference>
   /**
    * Optional text to stage into the target standby composer draft (never overwrites user text):
    * - empty draft -> set to `appendText`;
