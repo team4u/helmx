@@ -31,6 +31,10 @@ import { hasDialogOpen } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
 import { envDraftError, parseCompactSlashCommand, type EnvDraft } from './composer-model.js'
 import type { TemplateSessionState } from './template-slots-model.js'
+import {
+  composeTextWithWorkspaceFileRefs,
+  type WorkspaceFileReference,
+} from './workspace-file-refs.js'
 
 /** Attachments staged locally before sending (no conversation created, nothing uploaded). */
 export interface StandbyLocalFile {
@@ -56,6 +60,8 @@ export interface StandbyDraftState {
   text: string
   /** Active interactive starter template session; whenever set, `text` is derived from `renderTemplateText`. */
   templateSession?: TemplateSessionState
+  /** Structured workspace file references staged as removable capsules ahead of the prompt. */
+  fileRefs: WorkspaceFileReference[]
   localFiles: StandbyLocalFile[]
   uploaded: StandbyUploadedAttachment[]
   /** Explicit model selection; undefined = follow the Profile/global default
@@ -93,6 +99,7 @@ export interface StandbyDraftState {
 
 export const EMPTY_STANDBY_DRAFT: StandbyDraftState = {
   text: '',
+  fileRefs: [],
   localFiles: [],
   uploaded: [],
   model: undefined,
@@ -204,6 +211,7 @@ function isStandbyDraftDirtyRecord(draft: StandbyDraftState): boolean {
   return (
     draft.text.trim() !== '' ||
     draft.templateSession !== undefined ||
+    draft.fileRefs.length > 0 ||
     draft.localFiles.length > 0 ||
     draft.uploaded.length > 0 ||
     draft.sending
@@ -379,6 +387,7 @@ export function transferStandbyDraftOnProfileSwitch(
   if (
     from.text.trim() === '' &&
     from.templateSession === undefined &&
+    from.fileRefs.length === 0 &&
     from.localFiles.length === 0 &&
     !hasTransferableMeta
   ) {
@@ -389,6 +398,7 @@ export function transferStandbyDraftOnProfileSwitch(
     target !== undefined &&
     (target.text.trim() !== '' ||
       target.templateSession !== undefined ||
+      target.fileRefs.length > 0 ||
       target.localFiles.length > 0 ||
       target.uploaded.length > 0 ||
       target.sending ||
@@ -400,6 +410,7 @@ export function transferStandbyDraftOnProfileSwitch(
     ...EMPTY_STANDBY_DRAFT,
     text: from.text,
     ...(from.templateSession !== undefined ? { templateSession: from.templateSession } : {}),
+    fileRefs: from.fileRefs,
     localFiles: from.localFiles,
     inputMeta: hasTransferableMeta ? from.inputMeta : undefined,
   })
@@ -699,7 +710,7 @@ export async function executeStandbySend(
   t: WebMessageTranslator,
 ): Promise<StandbySendResult> {
   const record = getStandbyDraft(key)
-  const payload = record.text.trim()
+  const payload = composeTextWithWorkspaceFileRefs(record.text, record.fileRefs).trim()
   const hasAttachments = record.localFiles.length > 0 || record.uploaded.length > 0
   if (payload === '' && !hasAttachments) return 'invalid'
   if (record.sending) return 'busy'

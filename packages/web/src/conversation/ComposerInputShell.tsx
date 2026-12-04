@@ -119,6 +119,15 @@ export interface ComposerAttachmentItem {
   onRemove: () => void
 }
 
+export interface ComposerFileRefItem {
+  key: string
+  label: string
+  title?: string
+  onPreview?: () => void
+  removeDisabled?: boolean
+  onRemove: () => void
+}
+
 export interface ComposerDraftGroupProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
   ariaLabel: string
@@ -194,6 +203,7 @@ export interface ComposerShortcutScopeProps {
 
 export interface ComposerInputShellProps {
   attachments: ReadonlyArray<ComposerAttachmentItem>
+  fileRefs?: ReadonlyArray<ComposerFileRefItem>
   draft: ComposerDraftGroupProps
   dnd: ComposerDndGroupProps
   plusMenu: ComposerPlusMenuGroupProps
@@ -297,6 +307,7 @@ function ComposerStatusRow({ children }: { children: React.ReactNode }): React.J
 
 export function ComposerInputShell({
   attachments,
+  fileRefs,
   draft,
   dnd,
   plusMenu,
@@ -698,8 +709,37 @@ export function ComposerInputShell({
           onDrop={dnd.onDrop}
         >
           {slots.boxBanner}
-          {attachments.length > 0 ? (
+          {(fileRefs !== undefined && fileRefs.length > 0) || attachments.length > 0 ? (
             <div className="composer-attachments">
+              {fileRefs?.map((ref) => (
+                <span key={ref.key} className="composer-file-ref-chip" title={ref.title ?? ref.label}>
+                  {ref.onPreview !== undefined ? (
+                    <button
+                      type="button"
+                      className="composer-file-ref-preview"
+                      onClick={ref.onPreview}
+                    >
+                      <HelmxIcon name="file-text" size={11} />
+                      <span className="composer-file-ref-label">{ref.label}</span>
+                    </button>
+                  ) : (
+                    <>
+                      <HelmxIcon name="file-text" size={11} />
+                      <span className="composer-file-ref-label">{ref.label}</span>
+                    </>
+                  )}
+                  <Tooltip content={t('composer.fileRef.removeTitle', { name: ref.label })} side="top">
+                    <IconButton
+                      icon={<HelmxIcon name="x" size={10} />}
+                      variant="ghost"
+                      size="xs"
+                      aria-label={t('composer.fileRef.removeTitle', { name: ref.label })}
+                      disabled={ref.removeDisabled}
+                      onClick={ref.onRemove}
+                    />
+                  </Tooltip>
+                </span>
+              ))}
               {attachments.map((att) => (
                 <span
                   key={att.key}

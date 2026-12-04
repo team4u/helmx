@@ -678,6 +678,73 @@ button.attachment-chip:disabled {
   border-radius: var(--radius-xs);
 }
 
+.composer-file-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  height: var(--control-h-xs);
+  padding: 0 3px 0 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: normal;
+  vertical-align: middle;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.composer-file-ref-chip > svg,
+.composer-file-ref-preview > svg {
+  flex-shrink: 0;
+}
+
+.composer-file-ref-preview {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: normal;
+  cursor: pointer;
+}
+
+.composer-file-ref-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-file-ref-chip .btn-icon-xs {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+}
+
+.composer-file-ref-preview:focus-visible {
+  outline: none;
+  color: var(--fg);
+}
+
+@media (hover: hover) {
+  .composer-file-ref-chip:hover {
+    border-color: var(--border-focus);
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+}
+
 .attachment-chip-image {
   padding: 3px 6px 3px 4px;
 }

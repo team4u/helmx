@@ -478,6 +478,50 @@ export function replaceActiveRightWorkbenchTab(
   }
 }
 
+/**
+ * Atomically replace an open `a:<profileId>` standby tab with `c:<conversationId>`
+ * and pin it (`previewKey` cleared if pointing at the standby tab) when a right-stage
+ * standby draft commits its first message.
+ */
+export function commitRightStageStandbyTab(
+  stage: RightStageState,
+  profileId: string,
+  conversationId: number,
+): RightStageState {
+  const convFrame: RightStageFrame = { kind: 'conversation', conversationId }
+  const convKey = rightStageFrameKey(convFrame)
+  const standbyKey = rightStageFrameKey({ kind: 'agent', profileId })
+  const standbyIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === standbyKey)
+  const existingConvIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === convKey)
+
+  if (standbyIdx !== -1 && existingConvIdx === -1) {
+    const nextTabs = stage.tabs.slice()
+    nextTabs[standbyIdx] = convFrame
+    const nextMru = touchMru(
+      stage.mru.map((k) => (k === standbyKey ? convKey : k)),
+      nextTabs,
+      convKey,
+    )
+    const nextPreviewKey = stage.previewKey === standbyKey ? undefined : stage.previewKey
+    return {
+      tabs: nextTabs,
+      activeKey: convKey,
+      mru: nextMru,
+      ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
+    }
+  }
+
+  if (standbyIdx !== -1 && existingConvIdx !== -1) {
+    const withoutStandby = closeRightStageTab(stage, standbyKey)
+    const existingConv =
+      withoutStandby.tabs.find((t) => rightStageFrameKey(t) === convKey) ?? convFrame
+    return openRightStageTab(withoutStandby, existingConv, { mode: 'pinned' })
+  }
+
+  const existingConv = stage.tabs.find((t) => rightStageFrameKey(t) === convKey) ?? convFrame
+  return openRightStageTab(stage, existingConv, { mode: 'pinned' })
+}
+
 export function replaceRightFrameParams(
   stage: RightStageState,
   frame: RightStageFrame,

@@ -201,7 +201,16 @@
   word-break: break-word;
 }
 
-.msg-human-skill-chip {
+.msg-human-leading-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.msg-human-skill-chip,
+.msg-human-file-chip {
   appearance: none;
   display: inline-flex;
   align-items: center;
@@ -223,13 +232,20 @@
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.msg-human-skill-chip-label {
+.msg-human-skill-chip > svg,
+.msg-human-file-chip > svg {
+  flex-shrink: 0;
+}
+
+.msg-human-skill-chip-label,
+.msg-human-file-chip-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.msg-human-skill-chip:focus-visible {
+.msg-human-skill-chip:focus-visible,
+.msg-human-file-chip:focus-visible {
   outline: none;
   border-color: var(--border-focus);
   background: var(--bg-hover);
@@ -237,15 +253,20 @@
 }
 
 @media (hover: hover) {
-  .msg-human-skill-chip:hover {
+  .msg-human-skill-chip:hover,
+  .msg-human-file-chip:hover {
     border-color: var(--border-focus);
     background: var(--bg-hover);
     color: var(--fg);
   }
 }
 
+.msg-human-leading-chips + .msg-ai-body,
+.msg-human-leading-chips + .msg-human-body-wrap,
 .msg-human-skill-chip + .msg-ai-body,
-.msg-human-skill-chip + .msg-human-body-wrap {
+.msg-human-skill-chip + .msg-human-body-wrap,
+.msg-human-file-chip + .msg-ai-body,
+.msg-human-file-chip + .msg-human-body-wrap {
   margin-top: 6px;
 }
 

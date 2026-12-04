@@ -7,7 +7,12 @@ import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
-import { useOptionalPlugins, useOptionalSkills, useStoreActions } from '../lib/store-context.js'
+import {
+  useConversationTreeWorkspaces,
+  useOptionalPlugins,
+  useOptionalSkills,
+  useStoreActions,
+} from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineQueuedHead.js'
@@ -17,6 +22,10 @@ import {
   type EditRequestTarget,
   type HumanInputItem,
 } from './timeline-model.js'
+import {
+  parseLeadingWorkspaceFileRefs,
+  workspaceFileRefDisplayLabel,
+} from './workspace-file-refs.js'
 
 function originLabel(origin: string, t: WebMessageTranslator): string {
   if (origin === 'agent') return t('conv.origin.agentReport')
@@ -51,10 +60,11 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { setActiveModal, pushNotice } = useStoreActions()
+  const { openFilePreview, setActiveModal, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
   const skills = useOptionalSkills()
+  const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -92,7 +102,19 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         ? `${matchedSkillName} (${leadingSkill.skillId})`
         : leadingSkill.skillId
       : undefined
-  const displayBodyText = leadingSkill.kind === 'match' ? leadingSkill.remainder : item.text
+  const textAfterSkill = leadingSkill.kind === 'match' ? leadingSkill.remainder : item.text
+  const leadingFiles =
+    item.origin === 'human'
+      ? parseLeadingWorkspaceFileRefs(textAfterSkill, {
+          conversationId: conversation.id,
+          conversationCwd: conversation.cwd,
+          treeWorkspaces,
+        })
+      : ({ fileRefs: [], remainder: textAfterSkill } as const)
+  const displayBodyText = leadingFiles.remainder
+  const hasLeadingChips =
+    (leadingSkill.kind === 'match' && leadingSkillLabel !== undefined) ||
+    leadingFiles.fileRefs.length > 0
   const hasBodyText = displayBodyText.trim() !== ''
   const hasText = item.text.trim() !== ''
   const hasAttachments = item.attachments !== undefined && item.attachments.length > 0
@@ -223,22 +245,45 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       ) : null}
       {showPill ? (
         <div className={`msg-human-pill selectable${item.queuedMode !== undefined ? ' msg-human-pill-queued' : ''}${queuedCollapse?.collapsed === true ? ' msg-human-pill-collapsible' : ''}${isEditing ? ' msg-human-pill-editing' : ''}`}>
-          {leadingSkill.kind === 'match' && leadingSkillLabel !== undefined ? (
-            <button
-              type="button"
-              className="msg-human-skill-chip"
-              title={t('conv.human.viewSkill', { skillId: leadingSkill.skillId })}
-              onClick={() => {
-                setActiveModal({
-                  kind: 'skill-preview',
-                  skillId: leadingSkill.skillId,
-                  conversationId: conversation.id,
-                })
-              }}
-            >
-              <HelmxIcon name="sparkles" size={11} />
-              <span className="msg-human-skill-chip-label">{leadingSkillLabel}</span>
-            </button>
+          {hasLeadingChips ? (
+            <div className="msg-human-leading-chips">
+              {leadingSkill.kind === 'match' && leadingSkillLabel !== undefined ? (
+                <button
+                  type="button"
+                  className="msg-human-skill-chip"
+                  title={t('conv.human.viewSkill', { skillId: leadingSkill.skillId })}
+                  onClick={() => {
+                    setActiveModal({
+                      kind: 'skill-preview',
+                      skillId: leadingSkill.skillId,
+                      conversationId: conversation.id,
+                    })
+                  }}
+                >
+                  <HelmxIcon name="sparkles" size={11} />
+                  <span className="msg-human-skill-chip-label">{leadingSkillLabel}</span>
+                </button>
+              ) : null}
+              {leadingFiles.fileRefs.map((ref, idx) => (
+                <button
+                  key={`${ref.conversationId}:${ref.path}:${ref.startLine ?? ''}:${ref.endLine ?? ''}:${idx}`}
+                  type="button"
+                  className="msg-human-file-chip"
+                  title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: ref.path })}
+                  onClick={() => {
+                    openFilePreview({
+                      conversationId: ref.conversationId,
+                      path: ref.path,
+                      ...(ref.startLine !== undefined ? { startLine: ref.startLine } : {}),
+                      ...(ref.endLine !== undefined ? { endLine: ref.endLine } : {}),
+                    })
+                  }}
+                >
+                  <HelmxIcon name="file-text" size={11} />
+                  <span className="msg-human-file-chip-label">{workspaceFileRefDisplayLabel(ref)}</span>
+                </button>
+              ))}
+            </div>
           ) : null}
           {bodyContent}
           {queuedCollapse?.collapsed === true ? (

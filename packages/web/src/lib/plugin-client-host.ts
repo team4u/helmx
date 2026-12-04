@@ -29,7 +29,9 @@ import {
   mergeStandbyDraftAppendText,
   standbyDraftKey,
   updateStandbyDraft,
+  type StandbyDraftState,
 } from '../conversation/standby-model.js'
+import { mergeStandbyFileRefs } from '../conversation/workspace-file-refs.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
@@ -156,20 +158,32 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       }
       const effectiveSplit = resolveEffectiveSplit(options?.split === true)
       const panel: 'primary' | 'split' = effectiveSplit ? 'split' : 'primary'
-      if (typeof options?.appendText === 'string' && options.appendText.trim() !== '') {
+      const hasFileRefs = Array.isArray(options?.fileRefs) && options.fileRefs.length > 0
+      const hasAppendText = typeof options?.appendText === 'string' && options.appendText.trim() !== ''
+      if (hasFileRefs || hasAppendText) {
         const draftKey = standbyDraftKey({ panel, profileId: trimmedProfileId })
         const currentDraft = getStandbyDraft(draftKey)
         if (!currentDraft.sending && currentDraft.conversationId === undefined) {
-          const merged = mergeStandbyDraftAppendText(
-            currentDraft.text,
-            options.appendText,
-            options.dedupeToken,
-          )
-          if (merged.changed) {
-            updateStandbyDraft(draftKey, {
-              text: merged.text,
-              templateSession: undefined,
-            })
+          const patch: Partial<StandbyDraftState> = {}
+          if (hasFileRefs && options?.fileRefs !== undefined) {
+            const mergedRefs = mergeStandbyFileRefs(currentDraft.fileRefs, options.fileRefs)
+            if (mergedRefs.changed) {
+              patch.fileRefs = mergedRefs.fileRefs
+            }
+          }
+          if (hasAppendText && options?.appendText !== undefined) {
+            const merged = mergeStandbyDraftAppendText(
+              currentDraft.text,
+              options.appendText,
+              options.dedupeToken,
+            )
+            if (merged.changed) {
+              patch.text = merged.text
+              patch.templateSession = undefined
+            }
+          }
+          if (Object.keys(patch).length > 0) {
+            updateStandbyDraft(draftKey, patch)
           }
         }
       }

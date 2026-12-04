@@ -248,7 +248,7 @@ describe("standby-model", () => {
     updateStandbyDraft(key, { text: '清理校验' })
     await run(key, 'assistant', makeDeps(log))
     assert.deepEqual(getStandbyDraft(key), {
-      text: '', localFiles: [], uploaded: [], model: undefined, thinkingLevel: undefined,
+      text: '', fileRefs: [], localFiles: [], uploaded: [], model: undefined, thinkingLevel: undefined,
       nextTurnModel: undefined, nextTurnThinkingLevel: undefined, inputMeta: undefined,
       envCustomized: false, envNodeId: undefined, envCwd: undefined,
       conversationId: undefined, sending: false, error: null,
@@ -936,6 +936,51 @@ describe("standby-model", () => {
     assert.deepEqual(
       mergeStandbyDraftAppendText('Look at [A](a.md)\n', '[A](a.md)\n'),
       { text: 'Look at [A](a.md)\n', changed: false },
+    )
+  })
+
+  test('fileRefs: marks draft dirty, transfers on profile switch, and composes on first send', { timeout: 60_000 }, async () => {
+    const keyA = standbyDraftKey({ panel: 'split', profileId: 'notes' })
+    const keyB = standbyDraftKey({ panel: 'split', profileId: 'coder' })
+
+    updateStandbyDraft(keyA, {
+      fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+    })
+    assert.deepEqual(standbyDirtyDraftKeys(), [keyA], 'fileRefs alone mark standby draft dirty')
+
+    // Occupied target with only fileRefs blocks overwrite
+    updateStandbyDraft(keyB, {
+      fileRefs: [{ path: 'topics/other.md', label: 'Other' }],
+    })
+    assert.equal(transferStandbyDraftOnProfileSwitch(keyA, keyB), 'target-occupied')
+
+    // Clear target and transfer cleanly
+    clearStandbyDraft(keyB)
+    assert.equal(transferStandbyDraftOnProfileSwitch(keyA, keyB), 'moved')
+    assert.deepEqual(getStandbyDraft(keyB).fileRefs, [
+      { path: 'topics/overview.md', label: 'Vault Overview' },
+    ])
+    assert.deepEqual(getStandbyDraft(keyA).fileRefs, [])
+
+    // 1. Send with fileRefs only (empty body text)
+    const log1 = makeLog()
+    assert.equal(await run(keyB, 'coder', makeDeps(log1)), 'sent')
+    assert.equal(log1.submits[0]?.payload.text, '[Vault Overview](topics/overview.md)')
+    assert.deepEqual(getStandbyDraft(keyB).fileRefs, [])
+
+    // 2. Send with /skill:<id> + prose + multiple fileRefs preserves /skill:<id> at index 0
+    updateStandbyDraft(keyA, {
+      text: '/skill:notes-tidy 请汇总重点',
+      fileRefs: [
+        { path: 'topics/overview.md', label: 'Overview' },
+        { path: 'topics/linked.md', label: 'Linked', startLine: 10 },
+      ],
+    })
+    const log2 = makeLog()
+    assert.equal(await run(keyA, 'notes', makeDeps(log2)), 'sent')
+    assert.equal(
+      log2.submits[0]?.payload.text,
+      '/skill:notes-tidy\n[Overview](topics/overview.md) [Linked](topics/linked.md#L10)\n\n请汇总重点',
     )
   })
 })

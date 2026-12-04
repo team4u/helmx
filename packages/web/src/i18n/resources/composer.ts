@@ -92,6 +92,7 @@ export const composerMessages = {
   'composer.standby.attachmentUploaded': { en: 'Uploaded', 'zh-CN': '已上传' },
   'composer.standby.removeAttachmentTitle': { en: 'Remove attachment {name}', 'zh-CN': '移除附件 {name}' },
   'composer.standby.removeAttachment': { en: 'Remove attachment', 'zh-CN': '移除附件' },
+  'composer.fileRef.removeTitle': { en: 'Remove file reference {name}', 'zh-CN': '移除文件引用 {name}' },
   'composer.standby.firstMessageAria': { en: 'Type the first message to {name}', 'zh-CN': '向 {name} 输入首条消息' },
   'composer.standby.placeholderMobile': { en: 'Type a message to start a new topic…', 'zh-CN': '输入消息开始新话题…' },
   'composer.standby.placeholder': {

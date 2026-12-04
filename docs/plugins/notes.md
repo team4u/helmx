@@ -24,7 +24,7 @@
 
 - 点击左侧栏或快捷入口的「**笔记库**」（`#/views/builtin:notes/library`），或按 `Mod+K` 执行「**打开笔记库**」。
 - 在 `Mod+K` 输入笔记标题、标签、路径或正文关键词，直接命中 Vault 内可见 `.md` 文件并统一深链直达笔记阅读视图（`?path=<encoded>`）。
-- 阅读单篇笔记时，点击标签栏右侧或文档 `...` 菜单中的「**问 AI**」，即可在右侧分屏打开 `notes` 待命页并自动幂等追加标准 Vault 相对链接 `[标题](path)`（聚焦输入框末尾，连续点击多篇笔记可追加多个引用，编辑态自动隐藏入口以防未落盘草稿与 AI 写盘冲突）。
+- 阅读单篇笔记时，点击标签栏右侧或文档 `...` 菜单中的「**问 AI**」，即可在右侧分屏打开 `notes` 待命页并将当前笔记挂载为可移除的文件引用胶囊（幂等去重、连续点击多篇笔记可叠加多个引用胶囊，聚焦输入框正文，首条发送后就地替换为真实会话标签；编辑态自动隐藏入口以防未落盘草稿与 AI 写盘冲突）。
 
 ## 核心能力与工作机制
 
@@ -79,7 +79,7 @@
 ### 前端扩展点与全局搜索
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
-- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，主屏通过 `<Screen sidebar>` 托管默认折叠的目录树与筛选框，列表流以单行 `28px` 范围抬头收口面包屑与 `# 标签` 筛选 Popover，打开笔记后按需浮现 `36px` `<TabStrip variant="panel">` 支撑多笔记标签页与 `<Activity>` 有界保活，支持 `folder`、`tag`、`path` URL Hash 双向同步、分屏目录浮层、无框阅读/原地编辑、阅读态单篇「问 AI」右侧待命唤出与完整 `assets/` 附件预览/上传/下载）。
+- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，主屏通过 `<Screen sidebar>` 托管默认折叠的目录树与筛选框，列表流以单行 `28px` 范围抬头收口面包屑与 `# 标签` 筛选 Popover，打开笔记后按需浮现 `36px` `<TabStrip variant="panel">` 支撑多笔记标签页与 `<Activity>` 有界保活，支持 `folder`、`tag`、`path` URL Hash 双向同步、分屏目录浮层、无框阅读/原地编辑、阅读态单篇「问 AI」右侧待命文件引用胶囊唤出及就地会话切换、完整 `assets/` 附件预览/上传/下载）。
 - **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
 - **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——在「笔记库」界面自动获得 `primary` 亲和度，搜索按标题、标签、路径与正文匹配 Vault 笔记并对当前 `surface.params.{folder,tag}` 筛选范围加权，空态 `suggest` 按当前目录/标签优先返回最近更新的笔记条目（不读全文提速）；命中统一深链直达 `screen:builtin:notes/library?path=<encoded>`，停用即时释放。
 
