@@ -1154,14 +1154,15 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
       assert.ok(chunk.code.length > 0);
 
       await host.register(notesDef, { enabled: true });
-      const notesBundle = await host.getClientModule('builtin:notes', 'screen.tsx');
+      const notesBundle = await host.getClientModule('builtin:notes', 'client.tsx');
       assert.match(notesBundle.code, /NotesLibraryScreen/);
+      assert.match(notesBundle.code, /ComposerCaptureMenuItem/);
       assert.match(notesBundle.code, /__helmx_shared_ui/);
       assert.match(notesBundle.code, /MarkdownEditor/);
       assert.equal(
         Object.keys(notesBundle.chunks ?? {}).length,
         0,
-        'prebuilt notes screen.tsx must consume shared @helmx/ui MarkdownEditor without emitting private Milkdown chunks',
+        'prebuilt notes client.tsx must consume shared @helmx/ui MarkdownEditor without emitting private Milkdown chunks',
       );
       assert.doesNotMatch(notesBundle.code, /@milkdown\//, 'prebuilt notes bundle must not embed @milkdown packages');
     } finally {
