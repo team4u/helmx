@@ -989,6 +989,34 @@ export function loadPurityCache(cachePath) {
 }
 
 /**
+ * Drop purity cache entries whose test file no longer exists on disk (e.g. deleted or renamed tests).
+ * Keeps valid entries from other suites intact (e.g. running `unit` never drops `integration` cache).
+ * @param {{ schemaVersion: number, entries: Record<string, any> }} cache
+ * @param {string} repoRoot
+ * @returns {{ cache: { schemaVersion: number, entries: Record<string, any> }, pruned: number }}
+ */
+export function pruneStalePurityCache(cache, repoRoot) {
+  /** @type {Record<string, any>} */
+  const nextEntries = {};
+  let pruned = 0;
+  for (const [key, entry] of Object.entries(cache.entries ?? {})) {
+    const abs = path.isAbsolute(key) ? key : path.join(repoRoot, key);
+    if (existsSync(abs)) {
+      nextEntries[key] = entry;
+    } else {
+      pruned += 1;
+    }
+  }
+  return {
+    cache: {
+      schemaVersion: cache.schemaVersion,
+      entries: nextEntries,
+    },
+    pruned,
+  };
+}
+
+/**
  * Atomically persist the AST purity/pool classification cache. Never throws on IO failures.
  * @param {string} cachePath
  * @param {{ schemaVersion: number, entries: Record<string, unknown> }} cache
@@ -1267,8 +1295,11 @@ export function planFourPoolSchedule({
     }
   }
 
-  if (cache && cacheMisses > 0) {
-    savePurityCache(cachePath, cache);
+  if (cache) {
+    const { cache: prunedCache, pruned } = pruneStalePurityCache(cache, repoRoot);
+    if (cacheMisses > 0 || pruned > 0) {
+      savePurityCache(cachePath, prunedCache);
+    }
   }
 
   const byWeightDesc = (a, b) => weightFn(b) - weightFn(a) || a.localeCompare(b);

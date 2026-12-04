@@ -6,6 +6,7 @@
       "@helmx/kernel": ["packages/kernel/src/index.ts"],
       "@helmx/kernel/testing": ["packages/kernel/src/testing.ts"],
       "@helmx/platform": ["packages/platform/src/index.ts"],
+      "@helmx/platform/testing": ["packages/platform/src/testing.ts"],
       "@helmx/plugins": ["packages/plugins/src/index.ts"],
       "@helmx/plugins/*": ["packages/plugins/src/*"]
     }

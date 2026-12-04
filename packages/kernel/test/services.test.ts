@@ -58,7 +58,7 @@ import { createPlatform } from '@helmx/platform'
 import { scanPluginTsxUiHygiene } from '@helmx/plugin-build'
 import { MANAGED_EXEC_ENV_VARS, createEnvFabric } from '@helmx/envfabric'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
-import { createProfileFileHost } from './helpers/profile-file-host.js'
+import { createProfileFileHost } from '@helmx/platform/testing'
 import { assert } from './helpers.js'
 import { waitFor } from './helpers.js'
 import {

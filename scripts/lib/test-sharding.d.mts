@@ -61,6 +61,10 @@ export declare function classifyTestFilePool(
 ): { pure: boolean; pool: TestPool; reasons: string[]; cacheHit: boolean }
 export declare function emptyPurityCache(): PurityCacheStore
 export declare function loadPurityCache(cachePath: string): PurityCacheStore
+export declare function pruneStalePurityCache(
+  cache: PurityCacheStore,
+  repoRoot: string,
+): { cache: PurityCacheStore; pruned: number }
 export declare function savePurityCache(cachePath: string, cache: PurityCacheStore): boolean
 export declare function shouldDisableSharding(extraArgs: string[]): boolean
 export declare function requiresNativeProcessIsolation(reasons: string[]): boolean

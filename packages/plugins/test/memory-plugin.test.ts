@@ -40,7 +40,7 @@ import {
 } from '../src/memory/client/models.js'
 import { MemoryStore } from '../src/memory/store.js'
 import { createMentionsPlugin } from '../src/mentions.js'
-import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
+import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, makeConversationSummary, makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'

@@ -42,7 +42,6 @@ import {
 } from '../../../scripts/lib/test-tiers.mjs'
 import {
   analyzeTestSource,
-  applyCrossHelperBaseline,
   isCrossPackageTestHelperImport,
   parseTestSourceFile,
   resolveInRepoRelativePath,
@@ -614,7 +613,7 @@ test('outer', { timeout: 60_000 }, async (t) => {
   )
 })
 
-test('hygiene: cross-package-test-helper detects all import forms and applies per-file ratchet', { timeout: 60_000 }, () => {
+test('hygiene: cross-package-test-helper detects all import forms unconditionally', { timeout: 60_000 }, () => {
   const filePath = 'packages/plugins/test/example.test.ts'
   const report = analyzeTestSource(
     ts,
@@ -644,33 +643,6 @@ test('imports', { timeout: 60_000 }, async () => {
       'cross-package-test-helper',
     ],
   )
-
-  // Ratchet 0 -> 1 fails
-  const oneReport = analyzeTestSource(
-    ts,
-    'packages/web/test/new.test.ts',
-    `import { f } from '../../kernel/test/helpers/f.js'
-void f`,
-  )
-  const zeroToOne = applyCrossHelperBaseline('packages/web/test/new.test.ts', oneReport.violations, {})
-  assert.equal(zeroToOne.violations.length, 1)
-  assert.equal(zeroToOne.violations[0]?.rule, 'cross-package-test-helper')
-  assert.equal(zeroToOne.tighterBy, 0)
-
-  // Baseline count matches -> passes (suppressed as grandfathered debt)
-  const exact = applyCrossHelperBaseline(filePath, report.violations, { [filePath]: 5 })
-  assert.deepEqual(exact.violations, [])
-  assert.equal(exact.tighterBy, 0)
-
-  // Count below baseline -> passes and reports tighterBy for ratchet hint
-  const shrunk = applyCrossHelperBaseline(filePath, report.violations, { [filePath]: 7 })
-  assert.deepEqual(shrunk.violations, [])
-  assert.equal(shrunk.tighterBy, 2)
-
-  // Baseline + 1 -> fails and reports violations
-  const exceeded = applyCrossHelperBaseline(filePath, report.violations, { [filePath]: 4 })
-  assert.equal(exceeded.violations.length, 5)
-  assert.ok(exceeded.violations.every((v) => v.rule === 'cross-package-test-helper' && v.message.includes('baseline allows 4, found 5')))
 })
 
 test('hygiene: teardown, async, await, and non-inline callback hooks must declare their own timeout', { timeout: 60_000 }, () => {
@@ -840,15 +812,6 @@ test('check-test-hygiene CLI: exits 1 on violations, 0 on clean files, and 2 on 
     const r3 = runScript('check-test-hygiene.mjs', ['--wat'])
     assert.equal(r3.status, 2)
     assert.ok(r3.stderr.includes('Unknown argument'))
-
-    // Grandfathered cross-package-test-helper baseline file passes --files mode with exit 0
-    const baseline = JSON.parse(readFileSync(path.join(scriptsDir, 'lib', 'hygiene-baseline.json'), 'utf8')) as {
-      'cross-package-test-helper': Record<string, number>
-    }
-    const baselinedEntry = Object.entries(baseline['cross-package-test-helper'])[0]
-    assert.ok(baselinedEntry, 'hygiene-baseline.json must contain cross-package-test-helper entries')
-    const r4 = runScript('check-test-hygiene.mjs', ['--files', baselinedEntry[0]])
-    assert.equal(r4.status, 0, `baselined file ${baselinedEntry[0]} must pass: ${r4.stderr}`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

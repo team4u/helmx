@@ -23,7 +23,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runCli } from '../../cli/src/index.js'
-import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
+import { createProfileFileHost } from '@helmx/platform/testing'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import {
   createHubTestApp,

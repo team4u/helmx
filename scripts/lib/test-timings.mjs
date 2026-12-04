@@ -64,7 +64,6 @@ export const SLOW_TEST_PREFIXES = [
   'thinking-',
   'workflow',
   'updater',
-  'supervisor',
   'env-app',
   'app-workflow',
   'external-plugin',
@@ -81,7 +80,6 @@ export const SLOW_TEST_PREFIXES = [
   'restart-graceful-recovery',
   'plugin-dx-loop',
   'token-speed.integration',
-  'profile-collaboration',
   'memory-dream',
   'test-kit.test.ts',
 ];

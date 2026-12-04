@@ -5,7 +5,7 @@
  * Conventions:
  * - Only provides two shared defaults: `isClosing` always returns `false`, and `redact` is identity;
  * - All unused host operations throw explicit `unsupported` (501) rather than faking empty success;
- * - Use `profile-file-host` to override ports when real profile/skill filesystem behavior is needed;
+ * - Use `@helmx/platform/testing` (`createProfileFileHost`) to override ports when real profile/skill filesystem behavior is needed;
  * - Class fixtures inherit `PluginHostBackendFixtureBase` (constructor must call `super()`);
  *   object literal fixtures spread `createPluginHostBackendFixture()` and override needed methods
  *   (all returned members are own enumerable properties so object spread never drops methods).

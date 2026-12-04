@@ -24,7 +24,7 @@ import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { ProfileService, SkillService } from '@helmx/platform'
 import { PRE_HOOK_PROFILE_SECTION_IDS, ScopedSkillService, TurnContextAssembler, projectManagedSections, hostBackendStub, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createMemoryPlugin, MAX_MEMORY_CHARS as MEM_MAX, MemoryStore } from '../src/memory.js'
-import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
+import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
 

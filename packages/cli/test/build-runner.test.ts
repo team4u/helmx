@@ -33,6 +33,7 @@ import {
   loadPurityCache,
   partitionFilesForSharding,
   planFourPoolSchedule,
+  pruneStalePurityCache,
   requiresNativeProcessIsolation,
   savePurityCache,
   shouldDisableSharding,
@@ -540,7 +541,19 @@ test('test-sharding: AST cache skips TypeScript on warm hit and invalidates when
     assert.equal(r4.cacheHit, false)
     assert.equal(r4.pool, 'isolated')
 
-    // 5. Corrupt or wrong-schema cache falls back safely
+    // 5. Pruning drops deleted files while keeping existing entries from other suites intact
+    const siblingPath = path.join(root, 'packages', 'b', 'test', 'other-suite.test.ts')
+    mkdirSync(path.dirname(siblingPath), { recursive: true })
+    writeFileSync(siblingPath, `import test from 'node:test'\ntest('b', { timeout: 60_000 }, () => {})\n`)
+    classifyTestFilePool(null, siblingPath, { repoRoot: root, cache: cache2, getTs })
+    cache2.entries['packages/a/test/deleted.test.ts'] = cache2.entries['packages/a/test/sample.test.ts']!
+    const { cache: prunedCache, pruned } = pruneStalePurityCache(cache2, root)
+    assert.equal(pruned, 1)
+    assert.equal('packages/a/test/deleted.test.ts' in prunedCache.entries, false)
+    assert.equal('packages/a/test/sample.test.ts' in prunedCache.entries, true)
+    assert.equal('packages/b/test/other-suite.test.ts' in prunedCache.entries, true)
+
+    // 6. Corrupt or wrong-schema cache falls back safely
     writeFileSync(cachePath, '{not-json')
     assert.deepEqual(loadPurityCache(cachePath).entries, {})
     writeFileSync(cachePath, JSON.stringify({ schemaVersion: 999, entries: { a: {} } }))
