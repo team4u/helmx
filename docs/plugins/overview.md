@@ -41,7 +41,7 @@ flowchart LR
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 经 `agent_spawn` around 钩子分配隔离 Git Worktree、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
 | 协作与编排 | `builtin:mentions` | 角色点名与文件引用 | 输入框 `@` 分组补全（`role-mentions` 角色点名与基于单 RPC `scanNodeTree` 的跨节点 `workspace-files` 工作区文件引用），并在存在派工工具时注入 `<available_profiles>` 协作目录 | [mentions](mentions.md) |
 | 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理两层长期记忆（L0 `MEMORY.md` + L1 `memory/<topic>.md`）、`update_memory` 工具、Profile 详情插槽与压缩/每日 Dream 整理 | [memory](memory.md) |
-| 助手与模型治理 | `builtin:notes` | 笔记与速记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与 `+` 菜单静默对话沉淀、`@` 行片引用解析、划词问 AI / 无状态选区改写、只读 Git 历史与默认库 `.md` 自动提交、及可审查 AI 收件箱整理与原子合并 | [notes](notes.md) |
+| 助手与模型治理 | `builtin:notes` | 笔记与速记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与 `+` 菜单静默对话沉淀、`@` 行片引用解析、划词问 AI / 无状态选区改写、及只读 Git 历史与默认库 `.md` 自动提交 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，提供 `/title` 命令按当前内容重整 | [title](title.md) |

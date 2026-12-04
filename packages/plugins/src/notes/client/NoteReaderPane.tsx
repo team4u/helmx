@@ -59,6 +59,7 @@ export interface NoteReaderPaneProps {
   noteLoading: boolean
   noteError: string | undefined
   editing: boolean
+  isActiveTab?: boolean
   deleting: boolean
   draftContent: string
   isDirty: boolean
@@ -105,6 +106,7 @@ export function NoteReaderPane({
   noteLoading,
   noteError,
   editing,
+  isActiveTab = true,
   deleting,
   draftContent,
   isDirty,
@@ -389,6 +391,8 @@ export function NoteReaderPane({
             loading={noteLoading}
             error={noteError}
             editing={editing}
+            isActiveTab={isActiveTab}
+            scrollContainerRef={readerBodyRef}
             draftContent={draftContent}
             isDirty={isDirty}
             saving={saving}

@@ -240,8 +240,7 @@ const MAX_LCS_CELLS = 160_000
 
 /**
  * Lightweight, deterministic line-by-line diff (prefix/suffix trim + LCS DP)
- * shared by `SelectionRewriteCard`, `NoteHistoryDrawer`, and
- * `InboxOrganizerDrawer`.
+ * shared by `SelectionRewriteCard` and `NoteHistoryDrawer`.
  */
 export function computeTextLineDiff(before: string, after: string): TextDiffLine[] {
   if (before === after) {

@@ -87,7 +87,6 @@ import {
   sanitizeExpandedNoteDirs,
   sanitizePinnedNoteTabs,
   stringArraysEqual,
-  type ApplyProposalResult,
   type NoteDeleteResult,
   type NoteHistoryEntry,
   type NoteHistoryResult,
@@ -102,14 +101,11 @@ import {
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
-  type PlanInboxCleanupResult,
-  type PlanInboxProposalItem,
   type RewriteSelectionResult,
 } from './models.ts'
 import { formatSelectionQuote, locateSelectionLineRange } from './selection-quote.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
-import type { InboxOrganizerResultSummary } from './InboxOrganizerDrawer.tsx'
 import { splitNoteSegments } from './note-segments.ts'
 import {
   VaultAssetBlobCache,
@@ -411,18 +407,6 @@ export interface NotesLibraryModel {
     selectRev: (rev: string) => void
     initGit: () => void
     restore: (rev: string) => void
-  }
-  organizerDrawer: {
-    open: boolean
-    proposals: readonly PlanInboxProposalItem[]
-    loading: boolean
-    applying: boolean
-    error: string | null
-    resultSummary: InboxOrganizerResultSummary | null
-    openDrawer: () => void
-    close: () => void
-    generate: (hint?: string) => void
-    apply: (selectedIds: string[]) => void
   }
   createNote: (overrideFolder?: string) => Promise<void>
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
@@ -2961,108 +2945,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     ],
   )
 
-  // --- Inbox Organizer Drawer state ---
-  const [organizerOpen, setOrganizerOpen] = useState(false)
-  const [organizerProposals, setOrganizerProposals] = useState<PlanInboxProposalItem[]>([])
-  const [organizerLoading, setOrganizerLoading] = useState(false)
-  const [organizerApplying, setOrganizerApplying] = useState(false)
-  const [organizerError, setOrganizerError] = useState<string | null>(null)
-  const [organizerResultSummary, setOrganizerResultSummary] =
-    useState<InboxOrganizerResultSummary | null>(null)
-  const organizerReqSeqRef = useRef(0)
-
-  const generateOrganizerProposals = useCallback(
-    (hint?: string): void => {
-      const reqId = (organizerReqSeqRef.current += 1)
-      const vaultId = activeVaultIdRef.current
-      const cleanHint = typeof hint === 'string' ? hint.trim() : ''
-      setOrganizerLoading(true)
-      setOrganizerError(null)
-      setOrganizerResultSummary(null)
-      void (async () => {
-        try {
-          const res = (await ctx.callAction('plan_inbox_cleanup', {
-            ...vaultActionParam(vaultId),
-            ...(cleanHint !== '' ? { hint: cleanHint } : {}),
-          })) as PlanInboxCleanupResult
-          if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
-          setOrganizerProposals(Array.isArray(res?.proposals) ? res.proposals : [])
-          setOrganizerLoading(false)
-        } catch (err) {
-          if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
-          setOrganizerError(err instanceof Error ? err.message : String(err))
-          setOrganizerLoading(false)
-        }
-      })()
-    },
-    [ctx],
-  )
-
-  const openOrganizer = useCallback((): void => {
-    setOrganizerOpen(true)
-    generateOrganizerProposals()
-  }, [generateOrganizerProposals])
-
-  const closeOrganizer = useCallback((): void => {
-    organizerReqSeqRef.current += 1
-    setOrganizerOpen(false)
-  }, [])
-
-  const applyOrganizerProposals = useCallback(
-    (selectedIds: string[]): void => {
-      if (organizerApplying || selectedIds.length === 0) return
-      const selectedSet = new Set(selectedIds)
-      const items = organizerProposals
-        .filter((item) => selectedSet.has(item.id))
-        .map((item) => ({
-          id: item.id,
-          kind: item.kind,
-          summary: item.summary,
-          vault: item.vault,
-          path: item.path,
-          ...(item.targetVault !== undefined ? { targetVault: item.targetVault } : {}),
-          ...(item.targetPath !== undefined ? { targetPath: item.targetPath } : {}),
-          ...(item.expectedSha256 !== undefined ? { expectedSha256: item.expectedSha256 } : {}),
-          ...(item.sourcePaths !== undefined ? { sourcePaths: item.sourcePaths } : {}),
-          ...(item.newContent !== undefined ? { newContent: item.newContent } : {}),
-        }))
-      if (items.length === 0) return
-
-      setOrganizerApplying(true)
-      setOrganizerError(null)
-      void (async () => {
-        try {
-          const res = (await ctx.callAction('apply_proposal', { items })) as ApplyProposalResult
-          if (!mountedRef.current) return
-          const appliedIds = new Set(res.applied.map((a) => a.id))
-          setOrganizerProposals((prev) => prev.filter((p) => !appliedIds.has(p.id)))
-          setOrganizerResultSummary({
-            applied: res.applied.map((a) => a.id),
-            skippedConflicts: res.skippedConflicts.map((c) => ({
-              id: c.id,
-              path: c.path,
-              reason: c.reason,
-            })),
-            errors: res.errors.map((e) => ({
-              id: e.id,
-              path: e.path,
-              message: e.message,
-            })),
-          })
-          setOrganizerApplying(false)
-          if (res.applied.length > 0) {
-            void fetchIndex({ silent: true, vaultId: activeVaultIdRef.current })
-          }
-        } catch (err) {
-          if (!mountedRef.current) return
-          setOrganizerError(err instanceof Error ? err.message : String(err))
-          setOrganizerApplying(false)
-        }
-      })()
-    },
-    [ctx, fetchIndex, organizerApplying, organizerProposals],
-  )
-
   const historySession = historyTabKey !== '' ? sessionsByPath[historyTabKey] : undefined
   const historyNotePath =
     historyTabKey !== '' ? parseNoteTabKey(historyTabKey).relPath : ''
@@ -3165,18 +3047,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       selectRev: selectHistoryRev,
       initGit: initHistoryGit,
       restore: restoreHistoryRev,
-    },
-    organizerDrawer: {
-      open: organizerOpen,
-      proposals: organizerProposals,
-      loading: organizerLoading,
-      applying: organizerApplying,
-      error: organizerError,
-      resultSummary: organizerResultSummary,
-      openDrawer: openOrganizer,
-      close: closeOrganizer,
-      generate: generateOrganizerProposals,
-      apply: applyOrganizerProposals,
     },
     createNote,
     startEdit,

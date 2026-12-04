@@ -15,9 +15,6 @@
  *   non-mutating until Accept, error Callout, Discard);
  * - `NoteHistoryDrawer.tsx` (right-side DetailDrawer, non-Git EmptyState + Init Git,
  *   commit timeline + diff vs currentContent, ConfirmDialog-gated CAS restore);
- * - `InboxOrganizerDrawer.tsx` (right-side DetailDrawer, per-proposal Checkbox,
- *   expandable diff preview, selective apply, delete ConfirmDialog gate, honest
- *   conflict/skip & error reporting);
  * - `ComposerCaptureMenuItem.tsx` (hidden on standby, silent capture_conversation
  *   invocation, immediate menu close without confirmation modal, notify + split open,
  *   honest error notification);
@@ -84,7 +81,6 @@ interface CompiledModules {
   NoteLinkCompleter: React.ComponentType<Record<string, unknown>>
   SelectionRewriteCard: React.ComponentType<Record<string, unknown>>
   NoteHistoryDrawer: React.ComponentType<Record<string, unknown>>
-  InboxOrganizerDrawer: React.ComponentType<Record<string, unknown>>
   ComposerCaptureMenuItem: React.ComponentType<ComposerMenuSlotProps & { onCaptured?: (r: unknown) => void }>
 }
 
@@ -205,7 +201,6 @@ describe('notes-hub-widgets', () => {
       completerMod,
       rewriteMod,
       historyMod,
-      organizerMod,
       captureMod,
     ] = await Promise.all([
       importBuiltinClientModule('builtin:notes', 'toc.ts'),
@@ -216,7 +211,6 @@ describe('notes-hub-widgets', () => {
       importBuiltinClientModule('builtin:notes', 'NoteLinkCompleter.tsx'),
       importBuiltinClientModule('builtin:notes', 'SelectionRewriteCard.tsx'),
       importBuiltinClientModule('builtin:notes', 'NoteHistoryDrawer.tsx'),
-      importBuiltinClientModule('builtin:notes', 'InboxOrganizerDrawer.tsx'),
       importBuiltinClientModule('builtin:notes', 'ComposerCaptureMenuItem.tsx'),
     ])
 
@@ -232,7 +226,6 @@ describe('notes-hub-widgets', () => {
       NoteLinkCompleter: completerMod['NoteLinkCompleter'] as CompiledModules['NoteLinkCompleter'],
       SelectionRewriteCard: rewriteMod['SelectionRewriteCard'] as CompiledModules['SelectionRewriteCard'],
       NoteHistoryDrawer: historyMod['NoteHistoryDrawer'] as CompiledModules['NoteHistoryDrawer'],
-      InboxOrganizerDrawer: organizerMod['InboxOrganizerDrawer'] as CompiledModules['InboxOrganizerDrawer'],
       ComposerCaptureMenuItem: captureMod['ComposerCaptureMenuItem'] as CompiledModules['ComposerCaptureMenuItem'],
     }
   }, TIMEOUT)
@@ -390,7 +383,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('SelectionAskBar renders floating 28px sm Ask AI & Copy quote actions and dismisses on Escape', TIMEOUT, () => {
+  test('SelectionAskBar renders floating 28px sm Ask AI & Copy quote actions, clamps edges/top-flip, supports bottom-dock dismiss, and preserves selection on pointerdown', TIMEOUT, () => {
     const asked: string[] = []
     const copied: string[] = []
     let dismissed = 0
@@ -407,11 +400,18 @@ describe('notes-hub-widgets', () => {
     assert.equal(closedMount.host.innerHTML, '')
     closedMount.unmount()
 
+    const origInnerWidth = window.innerWidth
+    const origInnerHeight = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 768, configurable: true })
+
+    // 1) Floating mode: above selection with CSS variables, pointerdown preservation, and Escape dismiss
     const mounted = mountIntoDom(
       e(mods.SelectionAskBar, {
         open: true,
         selectionText: '  Important insight  ',
-        anchorRect: { top: 120, left: 240 },
+        placement: 'floating',
+        anchorRect: { top: 120, bottom: 142, left: 240 },
         locale: 'zh-CN',
         onAskSelection: (t: string) => asked.push(t),
         onCopyQuote: (t: string) => copied.push(t),
@@ -422,11 +422,29 @@ describe('notes-hub-widgets', () => {
     )
 
     try {
+      const toolbar = mounted.host.querySelector<HTMLElement>('[data-notes-selection-bar="true"]')
+      assert.ok(toolbar !== null)
+      assert.equal(toolbar.getAttribute('data-placement'), 'floating')
+      assert.ok(toolbar.className.includes('notes-selection-ask-bar--floating'))
+      assert.equal(toolbar.style.getPropertyValue('--notes-sel-top'), '76px')
+      assert.equal(toolbar.style.getPropertyValue('--notes-sel-left'), '240px')
+      assert.equal(toolbar.style.top, '', 'floating mode must use CSS vars instead of inline top')
+      assert.equal(toolbar.style.left, '', 'floating mode must use CSS vars instead of inline left')
+
       const buttons = mounted.host.querySelectorAll<HTMLButtonElement>('button')
       assert.equal(buttons.length, 2)
       assert.ok(buttons[0]!.textContent?.includes('问 AI'))
       assert.ok(buttons[1]!.textContent?.includes('复制引用'))
       assert.ok(!EMOJI_RE.test(mounted.host.textContent ?? ''))
+
+      // Both buttons prevent default on pointerdown so touch/mouse selection stays intact
+      for (const btn of buttons) {
+        const pdEvent = new Event('pointerdown', { bubbles: true, cancelable: true })
+        act(() => {
+          btn.dispatchEvent(pdEvent)
+        })
+        assert.equal(pdEvent.defaultPrevented, true, 'toolbar button must preventDefault on pointerdown')
+      }
 
       act(() => {
         buttons[0]!.click()
@@ -439,8 +457,61 @@ describe('notes-hub-widgets', () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
       assert.equal(dismissed, 1)
+
+      // 2) Top-flip (rect.top < 52 -> flips below rect.bottom + 8) & right-edge clamping
+      mounted.rerender(
+        e(mods.SelectionAskBar, {
+          open: true,
+          selectionText: 'Near top-right edge',
+          placement: 'floating',
+          anchorRect: { top: 20, bottom: 42, left: 980 },
+          locale: 'zh-CN',
+          onAskSelection: (t: string) => asked.push(t),
+          onCopyQuote: (t: string) => copied.push(t),
+          onDismiss: () => {
+            dismissed += 1
+          },
+        }),
+      )
+      const clampedToolbar = mounted.host.querySelector<HTMLElement>('[data-notes-selection-bar="true"]')!
+      assert.equal(clampedToolbar.style.getPropertyValue('--notes-sel-top'), '50px', 'top < 52 flips below bottom + 8')
+      assert.equal(clampedToolbar.style.getPropertyValue('--notes-sel-left'), '796px', 'right edge clamps inside 1024px viewport')
+
+      // 3) Bottom-dock mode: no inline --notes-sel-* coordinates, renders compact dismiss IconButton
+      mounted.rerender(
+        e(mods.SelectionAskBar, {
+          open: true,
+          selectionText: 'Mobile touch selection',
+          placement: 'bottom-dock',
+          anchorRect: { top: 120, bottom: 142, left: 240 },
+          locale: 'zh-CN',
+          onAskSelection: (t: string) => asked.push(t),
+          onCopyQuote: (t: string) => copied.push(t),
+          onDismiss: () => {
+            dismissed += 1
+          },
+        }),
+      )
+      const dockToolbar = mounted.host.querySelector<HTMLElement>('[data-notes-selection-bar="true"]')!
+      assert.equal(dockToolbar.getAttribute('data-placement'), 'bottom-dock')
+      assert.ok(dockToolbar.className.includes('notes-selection-ask-bar--bottom-dock'))
+      assert.equal(dockToolbar.style.getPropertyValue('--notes-sel-top'), '')
+      assert.equal(dockToolbar.style.getPropertyValue('--notes-sel-left'), '')
+
+      const dockButtons = mounted.host.querySelectorAll<HTMLButtonElement>('button')
+      assert.equal(dockButtons.length, 3, 'bottom-dock renders Ask AI, Copy quote, and compact dismiss button')
+      const dismissBtn = dockButtons[2]!
+      const dismissPd = new Event('pointerdown', { bubbles: true, cancelable: true })
+      act(() => {
+        dismissBtn.dispatchEvent(dismissPd)
+        dismissBtn.click()
+      })
+      assert.equal(dismissPd.defaultPrevented, true, 'dismiss button preserves selection until click')
+      assert.equal(dismissed, 2)
     } finally {
       mounted.unmount()
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true })
     }
   })
 
@@ -727,85 +798,6 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('InboxOrganizerDrawer selects proposals, expands diff preview, applies only checked items, and honestly reports conflicts', TIMEOUT, () => {
-    const appliedBatches: string[][] = []
-    const proposals = [
-      {
-        id: 'p1',
-        kind: 'update' as const,
-        summary: 'Add missing tags to inbox capture',
-        vault: 'default',
-        path: 'inbox/2026-12/note-a.md',
-        beforeContent: 'tags: []\nBody',
-        newContent: 'tags: [architecture]\nBody',
-      },
-      {
-        id: 'p2',
-        kind: 'move' as const,
-        summary: 'Move guide to topics',
-        vault: 'default',
-        path: 'inbox/2026-12/guide.md',
-        targetPath: 'topics/guide.md',
-      },
-    ]
-
-    const mounted = mountIntoDom(
-      e(
-        UiLocaleProvider,
-        { locale: 'zh-CN' },
-        e(mods.InboxOrganizerDrawer, {
-          open: true,
-          inline: true,
-          onClose: () => {},
-          locale: 'zh-CN',
-          proposals,
-          loading: false,
-          applying: false,
-          resultSummary: {
-            applied: ['p0'],
-            skippedConflicts: [{ id: 'p-old', path: 'inbox/edited.md', reason: 'sha256 mismatch' }],
-            errors: [],
-          },
-          onGenerate: () => {},
-          onApply: (ids: string[]) => appliedBatches.push(ids),
-        }),
-      ),
-    )
-
-    try {
-      assert.ok((mounted.host.textContent ?? '').includes('inbox/edited.md'))
-      assert.ok(!EMOJI_RE.test(mounted.host.textContent ?? ''))
-
-      // Expand diff preview on p1
-      const diffToggle = Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('button')).find(
-        (btn) => btn.textContent?.includes('查看变更'),
-      )
-      assert.ok(diffToggle !== undefined)
-      act(() => {
-        diffToggle.click()
-      })
-      assert.equal(mounted.host.querySelectorAll('[data-diff-kind="add"]').length, 1)
-
-      // Uncheck second proposal, then apply -> only ['p1'] passed
-      const checkboxes = mounted.host.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')
-      assert.equal(checkboxes.length, 2)
-      act(() => {
-        checkboxes[1]!.click()
-      })
-
-      const applyBtn = Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('button')).find(
-        (btn) => btn.textContent?.includes('应用已选 (1)'),
-      )
-      assert.ok(applyBtn !== undefined)
-      act(() => {
-        applyBtn.click()
-      })
-      assert.deepEqual(appliedBatches, [['p1']])
-    } finally {
-      mounted.unmount()
-    }
-  })
-
   test('ComposerCaptureMenuItem hides when conversation is undefined and silently captures with notification only (no split screen)', TIMEOUT, async () => {
     const ctx = makeSpyCtx({
       locale: 'zh-CN',
@@ -880,79 +872,6 @@ describe('notes-hub-widgets', () => {
       assert.ok(ctx.notifyCalls[0]!.message.includes('Architecture Review'))
       assert.ok(ctx.notifyCalls[0]!.message.includes('inbox/2026-12/architecture-review.md'))
       assert.deepEqual(ctx.splitScreenCalls, [], 'silent capture must NOT open split screen')
-    } finally {
-      mounted.unmount()
-    }
-  })
-
-  test('InboxOrganizerDrawer supports optional hint input and renders atomic merge proposal as a single checkbox', TIMEOUT, async () => {
-    const generatedHints: Array<string | undefined> = []
-    const appliedBatches: string[][] = []
-    const mounted = mountIntoDom(
-      e(
-        UiLocaleProvider,
-        { locale: 'en' },
-        e(mods.InboxOrganizerDrawer, {
-          open: true,
-          inline: true,
-          locale: 'en',
-          loading: false,
-          applying: false,
-          onClose: () => {},
-          onGenerate: (hint?: string) => generatedHints.push(hint),
-          onApply: (ids: string[]) => appliedBatches.push(ids),
-          proposals: [
-            {
-              id: 'merge:1:topics/architecture.md',
-              kind: 'merge',
-              summary: 'Merge 2 architecture notes into topics/architecture.md',
-              vault: 'default',
-              path: 'inbox/a.md',
-              targetVault: 'default',
-              targetPath: 'topics/architecture.md',
-              sourcePaths: [
-                { path: 'inbox/a.md', expectedSha256: 'sha-a' },
-                { path: 'inbox/b.md', expectedSha256: 'sha-b' },
-              ],
-              beforeContent: '',
-              newContent: '---\ntitle: "Architecture"\n---\n\nMerged content\n',
-            },
-          ],
-        }),
-      ),
-    )
-
-    try {
-      const mergeRow = mounted.host.querySelector('[data-proposal-kind="merge"]')
-      assert.ok(mergeRow !== null, 'merge proposal should render with data-proposal-kind="merge"')
-      assert.ok((mergeRow.textContent ?? '').includes('Merge'))
-      assert.ok((mergeRow.textContent ?? '').includes('inbox/a.md + inbox/b.md -> topics/architecture.md'))
-      assert.equal(mounted.host.querySelectorAll('button[role="checkbox"]').length, 1, 'merge renders as 1 atomic checkbox')
-
-      const hintInput = mounted.host.querySelector('input[aria-label="Inbox organization hint"]') as HTMLInputElement | null
-      assert.ok(hintInput !== null, 'optional hint input should render inside InboxOrganizerDrawer')
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-      act(() => {
-        setter?.call(hintInput, 'group architecture decisions')
-        hintInput.dispatchEvent(new Event('input', { bubbles: true }))
-      })
-      const regenBtn = [...mounted.host.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Regenerate'),
-      )
-      assert.ok(regenBtn !== undefined)
-      act(() => {
-        regenBtn.click()
-      })
-      assert.deepEqual(generatedHints, ['group architecture decisions'])
-
-      const applyBtn = [...mounted.host.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('Apply selected (1)'),
-      )
-      assert.ok(applyBtn !== undefined)
-      act(() => {
-        applyBtn.click()
-      })
-      assert.deepEqual(appliedBatches, [['merge:1:topics/architecture.md']])
     } finally {
       mounted.unmount()
     }

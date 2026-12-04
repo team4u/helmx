@@ -67,7 +67,6 @@ import {
   normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
   parseNoteMarkdown,
-  type ApplyOrganizerProposalResult,
   type CaptureConversationResult,
   type DeleteVaultAssetResult,
   type InitGitResult,
@@ -81,7 +80,6 @@ import {
   type NotesMetaDoc,
   type NotesVaultInfo,
   type NotesVaultsResult,
-  type PlanInboxCleanupResult,
   type RewriteSelectionResult,
   type SearchNotesResult,
   type WriteVaultAssetResult,
@@ -412,13 +410,12 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     await utimes(newerPath, tiedMtime, tiedMtime)
     await utimes(designPath, newestMtime, newestMtime)
 
-    // All 21 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
+    // All 19 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
     assert.deepEqual(
       manifests.map((m) => m.id).sort(),
       [
         'add_vault',
-        'apply_proposal',
         'capture_conversation',
         'complete_notes',
         'create',
@@ -429,7 +426,6 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
         'index',
         'init_git',
         'list_assets',
-        'plan_inbox_cleanup',
         'read',
         'remove_vault',
         'revision',
@@ -467,8 +463,6 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       ['history', { idempotent: true, command: ['notes', 'history'], positional: [{ field: 'path', required: true }] }],
       ['revision', { idempotent: true, command: ['notes', 'revision'], positional: [{ field: 'path', required: true }] }],
       ['init_git', { idempotent: false, command: ['notes', 'init-git'], positional: undefined }],
-      ['plan_inbox_cleanup', { idempotent: true, command: ['notes', 'plan-inbox'], positional: undefined }],
-      ['apply_proposal', { idempotent: false, command: ['notes', 'apply-proposal'], positional: undefined }],
       ['rewrite_selection', { idempotent: true, command: ['notes', 'rewrite'], positional: undefined }],
       ['list_assets', { idempotent: true, command: ['notes', 'assets'], positional: undefined }],
       [
@@ -1449,7 +1443,7 @@ test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets
 
 const execFileAsync = promisify(execFile)
 
-test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs, /capture, Git history/CAS restore, inbox organizer, and AI selection rewrite', TIMEOUT, async () => {
+test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs, /capture, Git history/CAS restore, and AI selection rewrite', TIMEOUT, async () => {
   const extVaultDir = await makeTempDir('helmx-notes-hub-ext-')
   const rt = await openMinimalRuntime([createNotesPlugin()], {
     prefix: 'helmx-notes-hub-wire-',
@@ -1652,76 +1646,8 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     })) as NoteRevisionResult
     assert.equal(revRead.content.includes('Second revision line.'), false)
 
-    // 5) Inbox organizer: plan_inbox_cleanup (AI-native JSON plan) + apply_proposal with honest 409 CAS skip
-    const stubNote = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
-      folder: 'inbox/2026-12',
-      title: 'Empty Stub',
-      content: '',
-    })) as NoteReadResult
-    rt.faux.setResponses([
-      fauxAssistantMessage(
-        JSON.stringify({
-          proposals: [
-            {
-              kind: 'delete',
-              path: stubNote.path,
-              summary: 'Remove empty stub note',
-            },
-            {
-              kind: 'move',
-              path: captured.path,
-              targetPath: 'topics/redis-latency-notes.md',
-              title: 'Redis Latency Notes',
-              tags: ['redis', 'cache'],
-              summary: 'Archive Redis latency note into topics',
-            },
-          ],
-        }),
-      ),
-      fauxAssistantMessage('Concise rewritten passage preserving facts.'),
-    ])
-    const plan = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'plan_inbox_cleanup', {})) as PlanInboxCleanupResult
-    assert.ok(plan.scannedCount >= 2)
-    const stubProposal = plan.proposals.find((p) => p.path === stubNote.path)
-    assert.ok(stubProposal !== undefined && stubProposal.kind === 'delete')
-    const capturedProposal = plan.proposals.find((p) => p.path === captured.path)
-    assert.ok(capturedProposal !== undefined && capturedProposal.expectedSha256 === capturedRead.sha256)
-
-    // Simulate concurrent user edit on captured note so its CAS hash becomes stale
-    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
-      path: captured.path,
-      content: `${capturedRead.content}\nUser concurrent edit.`,
-      expectedSha256: capturedRead.sha256,
-    })
-
-    const applied = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'apply_proposal', {
-      items: [
-        {
-          id: stubProposal.id,
-          kind: stubProposal.kind,
-          summary: stubProposal.summary,
-          vault: stubProposal.vault,
-          path: stubProposal.path,
-          expectedSha256: stubProposal.expectedSha256,
-        },
-        {
-          id: capturedProposal.id,
-          kind: capturedProposal.kind,
-          summary: capturedProposal.summary,
-          vault: capturedProposal.vault,
-          path: capturedProposal.path,
-          ...(capturedProposal.targetVault ? { targetVault: capturedProposal.targetVault } : {}),
-          ...(capturedProposal.targetPath ? { targetPath: capturedProposal.targetPath } : {}),
-          expectedSha256: capturedProposal.expectedSha256,
-          ...(capturedProposal.newContent ? { newContent: capturedProposal.newContent } : {}),
-        },
-      ],
-    })) as ApplyOrganizerProposalResult
-    assert.deepEqual(applied.applied.map((a) => a.id), [stubProposal.id])
-    assert.deepEqual(applied.skippedConflicts.map((c) => c.id), [capturedProposal.id])
-    assert.equal(applied.errors.length, 0)
-
-    // 6) `rewrite_selection`: produces { proposedText } via host completeText without mutating disk
+    // 5) `rewrite_selection`: produces { proposedText } via host completeText without mutating disk
+    rt.faux.setResponses([fauxAssistantMessage('Concise rewritten passage preserving facts.')])
     const beforeRewriteDisk = await readFile(path.join(defaultVaultDir, 'topics', 'cache-architecture.md'), 'utf-8')
     const rewritten = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', {
       text: 'This is a verbose paragraph with lots of extra filler words.',
@@ -1731,64 +1657,6 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     assert.equal(rewritten.proposedText, 'Concise rewritten passage preserving facts.')
     const afterRewriteDisk = await readFile(path.join(defaultVaultDir, 'topics', 'cache-architecture.md'), 'utf-8')
     assert.equal(afterRewriteDisk, beforeRewriteDisk, 'rewrite_selection must NEVER modify disk')
-
-    // 7) Security regression: apply_proposal (`create` & `move`) MUST reject writing through
-    //    an intermediate symlink escaping the Vault (`notes_path_escape`) and oversized notes (`notes_file_too_large`).
-    const outsideEscapeDir = await makeTempDir('helmx-notes-escape-target-')
-    try {
-      await symlink(outsideEscapeDir, path.join(defaultVaultDir, 'topics', 'escape-dir'))
-      const moveSource = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
-        folder: 'inbox/2026-12',
-        title: 'Move Escape Source',
-        content: 'Source note body.',
-      })) as NoteReadResult
-
-      const escapeResult = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'apply_proposal', {
-        items: [
-          {
-            id: 'create-escape',
-            kind: 'create',
-            summary: 'Attempt create through escaping symlink',
-            vault: 'default',
-            path: 'topics/escape-dir/pwned.md',
-            newContent: '# Pwned\n',
-          },
-          {
-            id: 'move-escape',
-            kind: 'move',
-            summary: 'Attempt move through escaping symlink',
-            vault: 'default',
-            path: moveSource.path,
-            targetVault: 'default',
-            targetPath: 'topics/escape-dir/moved-pwned.md',
-            expectedSha256: moveSource.sha256,
-          },
-          {
-            id: 'create-oversized',
-            kind: 'create',
-            summary: 'Attempt oversized create',
-            vault: 'default',
-            path: 'topics/too-big.md',
-            newContent: 'x'.repeat(1 * 1024 * 1024 + 64),
-          },
-        ],
-      })) as ApplyOrganizerProposalResult
-
-      assert.equal(escapeResult.applied.length, 0, 'no unsafe proposal item may be applied')
-      assert.deepEqual(
-        escapeResult.errors.map((e) => ({ id: e.id, code: e.code })),
-        [
-          { id: 'create-escape', code: 'notes_path_escape' },
-          { id: 'move-escape', code: 'notes_path_escape' },
-          { id: 'create-oversized', code: 'notes_file_too_large' },
-        ],
-      )
-      assert.equal(existsSync(path.join(outsideEscapeDir, 'pwned.md')), false, 'nothing written outside Vault on create')
-      assert.equal(existsSync(path.join(outsideEscapeDir, 'moved-pwned.md')), false, 'nothing written outside Vault on move')
-      assert.equal(existsSync(path.join(defaultVaultDir, ...moveSource.path.split('/'))), true, 'source note must remain intact on failed move')
-    } finally {
-      await cleanupDir(outsideEscapeDir)
-    }
   } finally {
     await rt.close()
     await cleanupDir(extVaultDir)
@@ -2617,11 +2485,11 @@ test('default vault .md-only autoCommit: debounced commits on default vault, nev
   }
 })
 
-test('AI-native capture_conversation & plan_inbox_cleanup: explicit 409 model_not_configured without silent fallback, >20-turn capture, and atomic merge with verbatim body preservation', TIMEOUT, async () => {
-  // 1) Explicit 409 model_not_configured when NO model is configured (no silent deterministic fallback!)
+test('AI-native capture_conversation & rewrite_selection: explicit 409 model_not_configured without silent fallback', TIMEOUT, async () => {
+  // Explicit 409 model_not_configured when NO model is configured (no silent deterministic fallback!)
   const noModelDir = await makeTempDir('helmx-notes-no-model-')
   let seededConvId = 0
-  // First seed a real conversation turn + inbox note, then reopen with zero providers/models.
+  // First seed a real conversation turn, then reopen with zero providers/models.
   const seedRt = await openMinimalRuntime([createNotesPlugin()], { dataDir: noModelDir })
   try {
     seedRt.faux.setResponses([fauxAssistantMessage('Redis uses in-memory storage for sub-millisecond reads.')])
@@ -2629,11 +2497,6 @@ test('AI-native capture_conversation & plan_inbox_cleanup: explicit 409 model_no
     seededConvId = seededConv.id
     await seedRt.kernel.conversations.submitInput(seededConv.id, 'Why is Redis fast?', { origin: 'human' })
     await seedRt.kernel.conversations.waitForIdle(seededConv.id)
-    await seedRt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
-      folder: 'inbox/2026-12',
-      title: 'Inbox Note',
-      content: 'Needs AI.',
-    })
   } finally {
     await seedRt.close()
   }
@@ -2656,11 +2519,6 @@ test('AI-native capture_conversation & plan_inbox_cleanup: explicit 409 model_no
       409,
     )
     await assertRejectsCode(
-      () => noModelKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'plan_inbox_cleanup', {}),
-      'model_not_configured',
-      409,
-    )
-    await assertRejectsCode(
       () => noModelKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', { text: 'hello', preset: 'concise' }),
       'model_not_configured',
       409,
@@ -2668,105 +2526,5 @@ test('AI-native capture_conversation & plan_inbox_cleanup: explicit 409 model_no
   } finally {
     await noModelKernel.close()
     await cleanupDir(noModelDir)
-  }
-
-  // 2) Full AI-native plan_inbox_cleanup with hint + atomic merge + verbatim body preservation on move
-  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-ai-native-' })
-  try {
-    const inbox1 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
-      folder: 'inbox/2026-12',
-      title: 'Redis Part 1',
-      content: 'Use maxmemory-policy allkeys-lru.',
-    })) as NoteReadResult
-    const inbox2 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
-      folder: 'inbox/2026-12',
-      title: 'Redis Part 2',
-      content: 'Avoid KEYS * in production.',
-    })) as NoteReadResult
-    const verbatimNote = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
-      folder: 'inbox/2026-12',
-      title: 'Verbatim Check',
-      content: 'EXACT_BODY_LINE_WITH_CODE(`a === b`)',
-    })) as NoteReadResult
-
-    rt.faux.setResponses([
-      fauxAssistantMessage(
-        JSON.stringify({
-          proposals: [
-            {
-              kind: 'merge',
-              summary: 'Merge Redis Part 1 & 2 into topics/redis-best-practices.md',
-              sourcePaths: [inbox1.path, inbox2.path],
-              targetPath: 'topics/redis-best-practices.md',
-              title: 'Redis Best Practices',
-              tags: ['redis', 'ops'],
-              mergedBody: '- Use maxmemory-policy allkeys-lru.\n- Avoid KEYS * in production.',
-            },
-            {
-              kind: 'move',
-              summary: 'Move Verbatim Check to topics/verbatim-check.md',
-              path: verbatimNote.path,
-              targetPath: 'topics/verbatim-check.md',
-              title: 'Verbatim Archived',
-              tags: ['verified'],
-            },
-          ],
-        }),
-      ),
-    ])
-
-    const plan = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'plan_inbox_cleanup', {
-      hint: 'Merge related Redis notes into one guide',
-    })) as PlanInboxCleanupResult
-    assert.equal(plan.proposals.length, 2)
-    const mergeItem = plan.proposals.find((p) => p.kind === 'merge')
-    const moveItem = plan.proposals.find((p) => p.kind === 'move')
-    assert.ok(mergeItem !== undefined && mergeItem.sourcePaths?.length === 2)
-    assert.ok(moveItem !== undefined && moveItem.newContent?.includes('EXACT_BODY_LINE_WITH_CODE(`a === b`)'))
-
-    const applied = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'apply_proposal', {
-      items: plan.proposals.map((p) => ({
-        id: p.id,
-        kind: p.kind,
-        summary: p.summary,
-        vault: p.vault,
-        path: p.path,
-        ...(p.targetVault !== undefined ? { targetVault: p.targetVault } : {}),
-        ...(p.targetPath !== undefined ? { targetPath: p.targetPath } : {}),
-        ...(p.expectedSha256 !== undefined ? { expectedSha256: p.expectedSha256 } : {}),
-        ...(p.sourcePaths !== undefined ? { sourcePaths: p.sourcePaths } : {}),
-        ...(p.newContent !== undefined ? { newContent: p.newContent } : {}),
-      })),
-    })) as ApplyOrganizerProposalResult
-    assert.equal(applied.applied.length, 2)
-    assert.equal(applied.errors.length, 0)
-
-    const mergedRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
-      path: 'topics/redis-best-practices.md',
-    })) as NoteReadResult
-    assert.equal(mergedRead.title, 'Redis Best Practices')
-    assert.ok(mergedRead.body.includes('allkeys-lru'))
-    assert.ok(mergedRead.body.includes('Avoid KEYS *'))
-
-    // Both absorbed inbox notes were deleted atomically after target write succeeded
-    await assertRejectsCode(
-      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: inbox1.path }),
-      'not_found',
-      404,
-    )
-    await assertRejectsCode(
-      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: inbox2.path }),
-      'not_found',
-      404,
-    )
-
-    // Moved note preserved exact disk body verbatim
-    const movedRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
-      path: 'topics/verbatim-check.md',
-    })) as NoteReadResult
-    assert.equal(movedRead.title, 'Verbatim Archived')
-    assert.ok(movedRead.body.includes('EXACT_BODY_LINE_WITH_CODE(`a === b`)'))
-  } finally {
-    await rt.close()
   }
 })

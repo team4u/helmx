@@ -244,6 +244,7 @@ describe('template-slots-model', () => {
     assert.equal(quickCapture?.slotByName['内容']?.multiline, true)
     assert.equal(clip?.slotByName['出处']?.defaultValue, '无')
     assert.equal(clip?.slotByName['原文内容']?.multiline, true)
+    assert.equal(organize?.slotByName['笔记本']?.defaultValue, '默认笔记库')
     assert.deepEqual(organize?.slotByName['范围']?.options, ['7天', '14天', '30天'])
     assert.equal(organize?.slotByName['关注方向']?.defaultValue, '全部主题')
     assert.equal(findFirstMissingRequiredSlot(organize!, createInitialTemplateValues(organize!)), null)

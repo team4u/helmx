@@ -4,7 +4,17 @@
  * reading-mode `SelectionAskBar`, double-click prose-to-edit, and quiet `NoteBacklinksSection`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   Badge,
   Button,
@@ -24,11 +34,17 @@ import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { NoteWysiwygEditor, type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
-import { SelectionAskBar, type SelectionAnchorRect } from './SelectionAskBar.tsx'
+import {
+  SelectionAskBar,
+  type SelectionAnchorRect,
+  type SelectionAskBarPlacement,
+} from './SelectionAskBar.tsx'
 import { NOTES_COPY, notesPropertiesToggleLabel } from './copy.ts'
 
 const PROSE_DBLCLICK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, blockquote'
 const PROSE_DBLCLICK_IGNORE_SELECTOR = 'a, button, pre, code, input, textarea'
+const MOBILE_SELECTION_MAX_WIDTH = 680
+const TOUCH_SELECTION_DEBOUNCE_MS = 150
 
 export interface NoteBodySurfaceProps {
   locale: HelmxLocale
@@ -40,6 +56,8 @@ export interface NoteBodySurfaceProps {
   loading: boolean
   error: string | undefined
   editing: boolean
+  isActiveTab?: boolean
+  scrollContainerRef?: RefObject<HTMLElement | null>
   draftContent: string
   isDirty: boolean
   saving: boolean
@@ -78,6 +96,8 @@ export function NoteBodySurface({
   loading,
   error,
   editing,
+  isActiveTab = true,
+  scrollContainerRef,
   draftContent,
   isDirty,
   saving,
@@ -111,60 +131,169 @@ export function NoteBodySurface({
   const [selectionState, setSelectionState] = useState<{
     text: string
     anchorRect: SelectionAnchorRect | null
-  }>({ text: '', anchorRect: null })
+    placement: SelectionAskBarPlacement
+  }>({ text: '', anchorRect: null, placement: 'floating' })
   const readerProseRef = useRef<HTMLDivElement | null>(null)
+  const lastPointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
+  const pointerDownActiveRef = useRef(false)
+  const touchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearDebounceTimer = useCallback((): void => {
+    if (touchDebounceTimerRef.current !== null) {
+      clearTimeout(touchDebounceTimerRef.current)
+      touchDebounceTimerRef.current = null
+    }
+  }, [])
+
+  const clearSelectionBar = useCallback(
+    (clearDomSelection = false): void => {
+      clearDebounceTimer()
+      setSelectionState((prev) =>
+        prev.text === '' ? prev : { text: '', anchorRect: null, placement: 'floating' },
+      )
+      if (clearDomSelection && typeof window !== 'undefined') {
+        window.getSelection?.()?.removeAllRanges()
+      }
+    },
+    [clearDebounceTimer],
+  )
+
+  const isBottomDockContext = useCallback((): boolean => {
+    if (lastPointerTypeRef.current === 'touch' || lastPointerTypeRef.current === 'pen') {
+      return true
+    }
+    return typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= MOBILE_SELECTION_MAX_WIDTH
+  }, [])
 
   useEffect(() => {
     setPropsOpen(false)
     setRawOpen(false)
-    setSelectionState({ text: '', anchorRect: null })
-  }, [sessionKey, note?.path, editing])
+    clearSelectionBar(false)
+  }, [sessionKey, note?.path, editing, clearSelectionBar])
+
+  useEffect(() => {
+    if (!isActiveTab) {
+      pointerDownActiveRef.current = false
+      clearSelectionBar(false)
+    }
+  }, [isActiveTab, clearSelectionBar])
 
   const syncReadingSelection = useCallback((): void => {
-    if (editing || typeof window === 'undefined') {
-      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+    if (!isActiveTab || editing || typeof window === 'undefined') {
+      clearSelectionBar(false)
       return
     }
     const container = readerProseRef.current
     if (container === null) return
     const sel = window.getSelection?.()
     if (sel === null || sel === undefined || sel.isCollapsed || sel.rangeCount === 0) {
-      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+      clearSelectionBar(false)
       return
     }
     const range = sel.getRangeAt(0)
     if (!container.contains(range.commonAncestorContainer)) {
-      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+      clearSelectionBar(false)
       return
     }
     const text = sel.toString().trim()
     if (text === '') {
-      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+      clearSelectionBar(false)
       return
     }
+    const placement: SelectionAskBarPlacement = isBottomDockContext() ? 'bottom-dock' : 'floating'
     const rect = range.getBoundingClientRect?.()
     const anchorRect: SelectionAnchorRect | null =
-      rect !== undefined && (rect.top !== 0 || rect.left !== 0 || rect.width !== 0)
+      placement === 'floating' &&
+      rect !== undefined &&
+      (rect.top !== 0 || rect.left !== 0 || rect.width !== 0 || rect.bottom !== 0)
         ? {
-            top: Math.max(8, rect.top - 40),
-            left: Math.max(8, rect.left),
+            top: rect.top,
+            bottom: rect.bottom,
+            left: rect.left,
             width: rect.width,
             height: rect.height,
           }
         : null
-    setSelectionState({ text, anchorRect })
-  }, [editing])
+    setSelectionState({ text, anchorRect, placement })
+  }, [clearSelectionBar, editing, isActiveTab, isBottomDockContext])
 
   useEffect(() => {
-    if (editing || typeof document === 'undefined') return
+    if (!isActiveTab || editing || typeof document === 'undefined') return
     const handleSelectionChange = (): void => {
+      if (isBottomDockContext()) {
+        const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
+        if (sel === null || sel === undefined || sel.isCollapsed || sel.rangeCount === 0) {
+          clearSelectionBar(false)
+          return
+        }
+        clearDebounceTimer()
+        touchDebounceTimerRef.current = setTimeout(() => {
+          touchDebounceTimerRef.current = null
+          syncReadingSelection()
+        }, TOUCH_SELECTION_DEBOUNCE_MS)
+        return
+      }
+      if (pointerDownActiveRef.current) {
+        return
+      }
       syncReadingSelection()
     }
-    document.addEventListener('selectionchange', handleSelectionChange)
-    return () => {
-      document.removeEventListener('selectionchange', handleSelectionChange)
+    const handleWindowPointerUp = (): void => {
+      if (!pointerDownActiveRef.current) return
+      pointerDownActiveRef.current = false
+      if (!isBottomDockContext()) {
+        syncReadingSelection()
+      }
     }
-  }, [editing, syncReadingSelection])
+    document.addEventListener('selectionchange', handleSelectionChange)
+    window.addEventListener('pointerup', handleWindowPointerUp)
+    return () => {
+      clearDebounceTimer()
+      document.removeEventListener('selectionchange', handleSelectionChange)
+      window.removeEventListener('pointerup', handleWindowPointerUp)
+    }
+  }, [clearDebounceTimer, clearSelectionBar, editing, isActiveTab, isBottomDockContext, syncReadingSelection])
+
+  useEffect(() => {
+    if (!isActiveTab || editing) return
+    const scrollTarget = scrollContainerRef?.current
+    if (scrollTarget === null || scrollTarget === undefined) return
+    const handleScroll = (): void => {
+      setSelectionState((prev) =>
+        prev.text !== '' && prev.placement === 'floating'
+          ? { text: '', anchorRect: null, placement: 'floating' }
+          : prev,
+      )
+    }
+    scrollTarget.addEventListener('scroll', handleScroll, { passive: true })
+    return () => {
+      scrollTarget.removeEventListener('scroll', handleScroll)
+    }
+  }, [editing, isActiveTab, scrollContainerRef])
+
+  const handleProsePointerDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>): void => {
+      const pointerType =
+        event.pointerType === 'touch' || event.pointerType === 'pen' ? event.pointerType : 'mouse'
+      lastPointerTypeRef.current = pointerType
+      if (pointerType === 'mouse' && event.button === 0) {
+        pointerDownActiveRef.current = true
+        setSelectionState((prev) =>
+          prev.text !== '' && prev.placement === 'floating'
+            ? { text: '', anchorRect: null, placement: 'floating' }
+            : prev,
+        )
+      }
+    },
+    [],
+  )
+
+  const handleProsePointerUp = useCallback((): void => {
+    pointerDownActiveRef.current = false
+    if (!isBottomDockContext()) {
+      syncReadingSelection()
+    }
+  }, [isBottomDockContext, syncReadingSelection])
 
   const handleProseDoubleClick = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
@@ -173,10 +302,10 @@ export function NoteBodySurface({
       if (!(target instanceof Element)) return
       if (target.closest(PROSE_DBLCLICK_IGNORE_SELECTOR) !== null) return
       if (target.closest(PROSE_DBLCLICK_SELECTOR) === null) return
-      setSelectionState({ text: '', anchorRect: null })
+      clearSelectionBar(false)
       onDoubleClickParagraph()
     },
-    [editing, onDoubleClickParagraph],
+    [clearSelectionBar, editing, onDoubleClickParagraph],
   )
 
   const attachmentLinks = useMemo(() => {
@@ -278,7 +407,9 @@ export function NoteBodySurface({
       <div
         ref={readerProseRef}
         className="notes-reader-prose-host"
-        onMouseUp={syncReadingSelection}
+        onPointerDown={handleProsePointerDown}
+        onPointerUp={handleProsePointerUp}
+        onMouseUp={handleProsePointerUp}
         onDoubleClick={handleProseDoubleClick}
       >
         {note.body.trim() === '' ? (
@@ -297,17 +428,18 @@ export function NoteBodySurface({
         <SelectionAskBar
           open={selectionState.text !== ''}
           selectionText={selectionState.text}
+          placement={selectionState.placement}
           anchorRect={selectionState.anchorRect}
           locale={locale}
           onAskSelection={(selected) => {
-            setSelectionState({ text: '', anchorRect: null })
+            clearSelectionBar(false)
             onAskSelection(selected)
           }}
           onCopyQuote={(selected) => {
-            setSelectionState({ text: '', anchorRect: null })
+            clearSelectionBar(true)
             onCopySelectionQuote(selected)
           }}
-          onDismiss={() => setSelectionState({ text: '', anchorRect: null })}
+          onDismiss={() => clearSelectionBar(true)}
         />
       ) : null}
 

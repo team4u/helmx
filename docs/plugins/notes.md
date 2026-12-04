@@ -9,9 +9,9 @@
 - **多笔记本（Multi-Vault）跨节点平权挂载与无侵入语义**：除默认笔记库（`id: 'default'`，支持随 `notes` 角色绑定至本机或远端计算节点）外，支持通过侧栏顶部「笔记本切换器」或 `helmx notes add-vault <path> [--node-id <nodeId>]` 原位关联本机或任意已注册在线远端节点（POSIX / Windows）的文件夹（如 Obsidian 库、远端项目文档目录），享受 100% 同等读写、新建、编辑、删除、Git 历史与流式附件能力；挂载绝不自动创建 `inbox/topics/projects/assets` 子目录或执行 `git init`，取消关联仅移除注册记录、绝不删除磁盘文件，并按**同一 `nodeId`** 拒绝重复及父子目录嵌套重叠（`409 notes_vault_overlap`，不同节点允许相同路径）；远端节点离线时单库操作与 `@` 引用解析 0ms 快速返回 `409 node_offline`（绝不静默回退本机），同时完整保留 SQLite FTS5 缓存行、`@` 补全与 `Mod+K` 跳过离线库且节点重连后自动恢复同步。
 - **统一 `@` 笔记引用补全与上下文解析**：在对话输入框输入 `@` 即可跨全部可用笔记本实时补全笔记（注册 `note-references` 补全源与 `helmx.context-resolver` 能力），选中即附着结构化 `ContextReference` 胶囊，发送时由内核预算内解析注入；阅读态点击「问 AI（`A`）」同样携带结构化笔记引用唤出待命页。
 - **附件闭环与 `assets/` 边界**：支持阅读态相对图片认证预览 + Lightbox、非 `.md` 附件拦截下载与文末附件条，以及编辑态工具栏选择 / 剪贴板粘贴 / 拖拽上传（自动落盘至 `assets/YYYY-MM/` 并插入相对 Markdown 链接）；底层强制魔数嗅探 MIME 与安全边界 containment，SVG/HTML 等非安全类型强制 `application/octet-stream` + `attachment` 下载。
-- **零模型工具税与三端平权可达**：`vaults` / `add_vault` / `update_vault` / `remove_vault` / `index` / `search` / `read` / `create` / `save` / `delete` / `capture_conversation` / `history` / `revision` / `init_git` / `plan_inbox_cleanup` / `apply_proposal` / `rewrite_selection` / `list_assets` / `import_asset` / `delete_asset` / `complete_notes` 共二十一个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
+- **零模型工具税与三端平权可达**：`vaults` / `add_vault` / `update_vault` / `remove_vault` / `index` / `search` / `read` / `create` / `save` / `delete` / `capture_conversation` / `history` / `revision` / `init_git` / `rewrite_selection` / `list_assets` / `import_asset` / `delete_asset` / `complete_notes` 共十九个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
 - **插件隔离 SQLite FTS5 全文检索与标准 Markdown 反向链接**：索引完全隔离在插件自有数据目录 `<ctx.dataDir>/notes-index.sqlite`（绝不污染内核 `state.sqlite`，磁盘 `.md` 仍是唯一真源，损坏或版本变更自动重建）。采用混合检索（`>=3` 码点走 FTS5 `trigram`，`1~2` 码点短中文词走参数化 `LIKE`）统一驱动 `notes.search`、`Mod+K` Omnibox 与 `@` 补全；仅解析纯标准 Markdown 链接（同库相对 `.md` 与跨库 `screen:builtin:notes/library?vault=...&path=...`，零 `[[WikiLink]]` 负担），阅读态底部安静呈现「提及此篇的笔记 (N)」，编辑态输入 `[[` 仅作为触发器插入标准 Markdown 链接。
-- **AI 原生静默对话沉淀（`/capture`）、选区问 AI 与无状态 AI 改写、只读 Git 历史与防抖自动提交、AI 收件箱整理与原子合并**：对话输入框提供 `/capture` 斜杠命令与 `+` 菜单「沉淀到笔记」，零弹窗且不切分屏地将当前 `/clear` 后的对话（头+中+尾预算裁剪，完整保留 20+ 轮中段结论）通过 `ctx.host.completeText` 提炼为带 `source: helmx://conversation/<id>` 溯源的笔记并轻通知提示；阅读态提供紧凑 `28px` 大纲浮层、划词浮条「问 AI」与双击段落原地进入编辑；编辑态支持无状态选区「AI 改写」预览 diff，仅点击「采纳」才以单次可撤销事务写入草稿；文档 `...` 菜单提供跨节点只读 Git「历史版本」抽屉（`git show` + `expectedSha256` CAS 恢复，绝不执行 `git checkout`/`reset`），`init_git` 自动提交初始 `.md` 基线，默认独立仓库笔记库支持 `autoCommit`（默认开启）仅对 `.md` 改动防抖自动提交（绝不提交 `assets/` 或外挂库）；顶栏提供可输入整理要求（`hint`）的 AI「整理收件箱」抽屉，支持 `move`/`update`/`delete`（保留原文正文仅确定性更新 Frontmatter）与原子 `merge`（单勾选框、全源+目标 CAS 预检、先写目标再删被合并 `inbox/` 源笔记）。
+- **AI 原生静默对话沉淀（`/capture`）、选区问 AI 与无状态 AI 改写、只读 Git 历史与防抖自动提交**：对话输入框提供 `/capture` 斜杠命令与 `+` 菜单「沉淀到笔记」，零弹窗且不切分屏地将当前 `/clear` 后的对话（头+中+尾预算裁剪，完整保留 20+ 轮中段结论）通过 `ctx.host.completeText` 提炼为带 `source: helmx://conversation/<id>` 溯源的笔记并轻通知提示；阅读态提供紧凑 `28px` 大纲浮层、划词「问 AI / 复制引用」（桌面贴选区防溢出悬浮、触屏与窄屏固定底部停靠避免与系统选区菜单冲突）与双击段落原地进入编辑；编辑态支持无状态选区「AI 改写」预览 diff，仅点击「采纳」才以单次可撤销事务写入草稿；文档 `...` 菜单提供跨节点只读 Git「历史版本」抽屉（`git show` + `expectedSha256` CAS 恢复，绝不执行 `git checkout`/`reset`），`init_git` 自动提交初始 `.md` 基线，默认独立仓库笔记库支持 `autoCommit`（默认开启）仅对 `.md` 改动防抖自动提交（绝不提交 `assets/` 或外挂库）；收件箱定期整理直接由 `notes` 助手的交互引导模板「整理速记」承载，先列方案确认后再动手。
 
 ## 快速上手
 
@@ -21,7 +21,7 @@
 2. 待命页预置 4 条带交互变量槽位的引导词：
    - **随手速记**：`记一下：\n{{内容}}`
    - **剪藏摘录**：`提炼以下内容要点存入 inbox（出处：{{出处=无}}）：\n{{原文内容}}`
-   - **整理速记**：`扫描 inbox 最近 {{范围:7天|14天|30天}} 的速记，围绕 {{关注方向=全部主题}} 给出合并归档建议（先列方案，等我确认后再移动或修改）。`
+   - **整理速记**：`扫描 {{笔记本=默认笔记库}} 中 inbox 最近 {{范围:7天|14天|30天}} 的速记，围绕 {{关注方向=全部主题}} 结合已有目录与标签给出合并、打标与归档建议（先列方案，等我确认后再移动或修改）。`
    - **检索笔记库**：`在笔记库中检索与「{{关键词或问题}}」相关的速记与文档，汇总结论并附上文件链接。`
 
 ### 2. 浏览笔记库与 `Mod+K` 秒搜
@@ -70,7 +70,7 @@
 
 ### 公开动作、认证附件路由与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露直投模型工具，以下 21 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
+本插件不暴露直投模型工具，以下 19 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -88,8 +88,6 @@
 | `history` | `helmx notes history <path> [--vault <id>] [--limit <n>]` | 是 | 跨节点只读查询单篇笔记的 Git 提交历史（返回 `gitAvailable`、`canInitGit` 与提交列表） |
 | `revision` | `helmx notes revision <path> --rev <sha> [--vault <id>]` | 是 | 经跨节点只读 `git show` 读取指定十六进制提交 SHA 对应的笔记历史正文（严禁修改工作区，恢复走 `save` + `expectedSha256`） |
 | `init_git` | `helmx notes init-git [--vault <id>]` | 否 | 当目标 Vault 尚未位于任何 Git 仓库内时初始化 Git 仓库并立即提交可见 `.md` 基线（已在仓库内拒以 `409 notes_git_already_initialized`） |
-| `plan_inbox_cleanup` | `helmx notes plan-inbox [--vault <id>] [--limit <n>] [--hint <text>] [--model <model>]` | 是 | 经无状态 `ctx.host.completeText` 结合目录树、既有非 `inbox` 笔记目录、高频标签与可选 `hint` 分析 `inbox/`，生成带 `beforeContent`/`newContent`/CAS 的可审查建议（`move`/`update`/`delete` 保留磁盘正文仅确定性更新 Frontmatter，原子 `merge` 携带全部 `sourcePaths` CAS；零落盘副作用，未配模型报 `409 model_not_configured`） |
-| `apply_proposal` | `helmx notes apply-proposal` | 否 | 按序执行用户勾选的整理建议（`update`/`create`/`move`/`delete`/原子 `merge`），单项遇 `409 conflict` 诚实跳过并回报（`merge` 预检全部源与目标 CAS，先写目标再删被吸收 `inbox/` 源笔记） |
 | `rewrite_selection` | `helmx notes rewrite` | 是 | 复用无状态宿主 `completeText` 为所选 Markdown 片段生成改写建议（支持 `concise`/`polish`/`bullets` 或自定义要求），不写磁盘、不借用无关会话；未配置模型时报 `409 model_not_configured` |
 | `list_assets` | `helmx notes assets [--vault <id>] [--note-path <path>] [--include-references]` | 是 | 列出目标 Vault `assets/` 下全部可见附件或指定笔记引用的附件（含磁盘存在状态与全库引用方及 `referenceScanComplete` 标志） |
 | `import_asset` | `helmx notes import-asset <sourcePath> [--vault <id>] [--filename <name>] [--note-path <path>]` | 否 | 导入本地常规文件（`<= 20 MiB`，禁 `.md`，受限会话校验 `403 path_outside_workspace`）到目标 Vault `assets/YYYY-MM/` 并递增 `meta.rev` |
@@ -132,11 +130,11 @@
 | 零依赖 Frontmatter 与原始记录解析器 | [`packages/plugins/src/notes/frontmatter.ts`](../../packages/plugins/src/notes/frontmatter.ts) |
 | 安全 Vault 扫描、读写、CAS 保存与删除 | [`packages/plugins/src/notes/vault.ts`](../../packages/plugins/src/notes/vault.ts) |
 | 插件隔离 SQLite FTS5 + 反向链接索引与纯标准 Markdown 链接解析 | [`packages/plugins/src/notes/search-index.ts`](../../packages/plugins/src/notes/search-index.ts)、[`packages/plugins/src/notes/markdown-links.ts`](../../packages/plugins/src/notes/markdown-links.ts) |
-| 只读 Git 版本历史、对话沉淀提炼与 CAS 收件箱整理引擎 | [`packages/plugins/src/notes/git-history.ts`](../../packages/plugins/src/notes/git-history.ts)、[`packages/plugins/src/notes/capture.ts`](../../packages/plugins/src/notes/capture.ts)、[`packages/plugins/src/notes/organizer.ts`](../../packages/plugins/src/notes/organizer.ts) |
+| 只读 Git 版本历史与对话沉淀提炼 | [`packages/plugins/src/notes/git-history.ts`](../../packages/plugins/src/notes/git-history.ts)、[`packages/plugins/src/notes/capture.ts`](../../packages/plugins/src/notes/capture.ts) |
 | 安全附件存储、魔数 MIME 嗅探与流式上传下载 | [`packages/plugins/src/notes/assets.ts`](../../packages/plugins/src/notes/assets.ts) |
 | 受管技能资产 | [`packages/plugins/src/notes/skill/SKILL.md`](../../packages/plugins/src/notes/skill/SKILL.md) |
-| 前端「笔记库」全屏视图、双模式编辑器与知识中枢组件 | `packages/plugins/src/notes/client/`（`client.tsx`、`screen.tsx`、`useNotesLibraryModel.ts`、`shortcuts.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`、`NoteOutlinePopover.tsx`、`SelectionAskBar.tsx`、`NoteBacklinksSection.tsx`、`NoteLinkCompleter.tsx`、`SelectionRewriteCard.tsx`、`NoteHistoryDrawer.tsx`、`InboxOrganizerDrawer.tsx`、`ComposerCaptureMenuItem.tsx`、`toc.ts`、`selection-quote.ts`、`asset-cache.ts`、`note-segments.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`、`hub-widgets.css`） |
-| 后端、FTS5/反链、Git 历史、沉淀/整理、附件、Omnibox、无损往返与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/notes-search-index.test.ts`](../../packages/plugins/test/notes-search-index.test.ts)、[`packages/plugins/test/notes-git-history.test.ts`](../../packages/plugins/test/notes-git-history.test.ts)、[`packages/plugins/test/notes-capture-organizer.test.ts`](../../packages/plugins/test/notes-capture-organizer.test.ts)、[`packages/plugins/test/notes-assets.test.ts`](../../packages/plugins/test/notes-assets.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/plugins/test/notes-wysiwyg-roundtrip.test.ts`](../../packages/plugins/test/notes-wysiwyg-roundtrip.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx)、[`packages/web/test/notes-hub-widgets.test.tsx`](../../packages/web/test/notes-hub-widgets.test.tsx) |
+| 前端「笔记库」全屏视图、双模式编辑器与知识中枢组件 | `packages/plugins/src/notes/client/`（`client.tsx`、`screen.tsx`、`useNotesLibraryModel.ts`、`shortcuts.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`、`NoteOutlinePopover.tsx`、`SelectionAskBar.tsx`、`NoteBacklinksSection.tsx`、`NoteLinkCompleter.tsx`、`SelectionRewriteCard.tsx`、`NoteHistoryDrawer.tsx`、`ComposerCaptureMenuItem.tsx`、`toc.ts`、`selection-quote.ts`、`asset-cache.ts`、`note-segments.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`、`hub-widgets.css`） |
+| 后端、FTS5/反链、Git 历史、对话沉淀、附件、Omnibox、无损往返与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/notes-search-index.test.ts`](../../packages/plugins/test/notes-search-index.test.ts)、[`packages/plugins/test/notes-git-history.test.ts`](../../packages/plugins/test/notes-git-history.test.ts)、[`packages/plugins/test/notes-capture.test.ts`](../../packages/plugins/test/notes-capture.test.ts)、[`packages/plugins/test/notes-assets.test.ts`](../../packages/plugins/test/notes-assets.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/plugins/test/notes-wysiwyg-roundtrip.test.ts`](../../packages/plugins/test/notes-wysiwyg-roundtrip.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx)、[`packages/web/test/notes-hub-widgets.test.tsx`](../../packages/web/test/notes-hub-widgets.test.tsx) |
 
 ## 相关文档
 

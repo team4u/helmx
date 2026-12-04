@@ -146,58 +146,6 @@ export interface NoteRevisionResult {
   content: string
 }
 
-export interface PlanInboxMergeSource {
-  path: string
-  expectedSha256: string
-}
-
-export interface PlanInboxProposalItem {
-  id: string
-  kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
-  summary: string
-  vault: string
-  path: string
-  targetVault?: string
-  targetPath?: string
-  expectedSha256?: string
-  sourcePaths?: PlanInboxMergeSource[]
-  beforeContent?: string
-  newContent?: string
-}
-
-export interface PlanInboxCleanupResult {
-  vault: string
-  scannedCount: number
-  proposals: PlanInboxProposalItem[]
-}
-
-export interface ApplyProposalResult {
-  applied: Array<{
-    id: string
-    kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
-    vault: string
-    path: string
-    targetVault?: string
-    targetPath?: string
-    sha256?: string
-  }>
-  skippedConflicts: Array<{
-    id: string
-    kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
-    vault: string
-    path: string
-    reason: string
-  }>
-  errors: Array<{
-    id: string
-    kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
-    vault: string
-    path: string
-    code: string
-    message: string
-  }>
-}
-
 export interface RewriteSelectionResult {
   proposedText: string
   model?: string

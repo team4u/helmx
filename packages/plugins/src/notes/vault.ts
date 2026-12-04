@@ -1373,50 +1373,6 @@ export async function saveVaultNoteWithFs(
   }
 }
 
-/** Atomically create a brand-new Markdown note at an exact Vault-relative path (`409 conflict` if it already exists). */
-export async function createExactPathNoteWithFs(
-  fs: ScopedNodeFs,
-  rawPath: string,
-  content: string,
-  deps: { redact: (text: string) => string; signal?: AbortSignal },
-): Promise<NoteSaveResult> {
-  const relPath = normalizeNoteRelPath(rawPath)
-  const byteSize = Buffer.byteLength(content, 'utf-8')
-  if (byteSize > NOTES_MAX_FILE_BYTES) {
-    throw new HelmxError(
-      'notes_file_too_large',
-      `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
-      413,
-      { path: relPath, size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
-    )
-  }
-  const safeContent = deps.redact(content)
-  let written
-  try {
-    written = await fs.createExclusive(relPath, safeContent, {
-      maxBytes: NOTES_MAX_FILE_BYTES,
-      mkdirParents: true,
-      signal: deps.signal,
-    })
-  } catch (err) {
-    if (err instanceof HelmxError && err.code === 'already_exists') {
-      throw new HelmxError(
-        'conflict',
-        `Destination note '${relPath}' already exists; skipped to avoid overwriting`,
-        409,
-        { path: relPath },
-      )
-    }
-    mapScopedFsNoteError(err, relPath)
-  }
-  return {
-    path: relPath,
-    sha256: written.sha256,
-    modifiedAt: Math.round(written.mtimeMs),
-    size: written.size,
-  }
-}
-
 /**
  * Atomically write a newly generated full-Markdown note into a folder without overwriting
  * existing files (auto-suffixing `-2`, `-3`, ... on collision) via `ScopedNodeFs.createExclusive`.

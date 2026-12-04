@@ -408,8 +408,6 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
     ['history', ['notes', 'history']],
     ['revision', ['notes', 'revision']],
     ['init_git', ['notes', 'init-git']],
-    ['plan_inbox_cleanup', ['notes', 'plan-inbox']],
-    ['apply_proposal', ['notes', 'apply-proposal']],
     ['rewrite_selection', ['notes', 'rewrite']],
     ['list_assets', ['notes', 'assets']],
     ['import_asset', ['notes', 'import-asset']],
@@ -425,8 +423,6 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
   }
   const addVaultProps = (liveActionByQualifiedId.get('builtin:notes.add_vault')?.inputSchema?.properties ?? {}) as Record<string, unknown>
   assert.ok('nodeId' in addVaultProps, 'builtin:notes.add_vault inputSchema must expose nodeId for remote node vaults')
-  const planInboxProps = (liveActionByQualifiedId.get('builtin:notes.plan_inbox_cleanup')?.inputSchema?.properties ?? {}) as Record<string, unknown>
-  assert.ok('hint' in planInboxProps && 'model' in planInboxProps, 'builtin:notes.plan_inbox_cleanup inputSchema must expose hint and model')
   const captureProps = (liveActionByQualifiedId.get('builtin:notes.capture_conversation')?.inputSchema?.properties ?? {}) as Record<string, unknown>
   assert.ok('model' in captureProps, 'builtin:notes.capture_conversation inputSchema must expose model')
 })

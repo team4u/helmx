@@ -4,7 +4,6 @@
  * Vaults via `ScopedNodeFs` / `scanNodeTree` / `readOnlyGitHistory`, plugin-isolated
  * SQLite FTS5 + backlinks search index with offline preservation, debounced `.md`-only
  * auto-commit on default own-repo vaults, AI-native silent `/capture` distillation,
- * AI-native reviewable inbox organizer proposals (including atomic `merge`),
  * stateless transient AI selection rewrite, and `Mod+K` Omnibox note search.
  */
 import { existsSync } from 'node:fs'
@@ -65,8 +64,6 @@ import {
   NOTES_VAULT_ID_RE,
   NOTES_VAULT_LABEL_MAX_LENGTH,
   NOTES_VAULT_SUBDIRS,
-  PLAN_INBOX_INPUT_SCHEMA,
-  PLAN_INBOX_OUTPUT_SCHEMA,
   READ_INPUT_SCHEMA,
   READ_OUTPUT_SCHEMA,
   REMOVE_VAULT_INPUT_SCHEMA,
@@ -113,10 +110,6 @@ import {
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
-  type PlanInboxCleanupInput,
-  type PlanInboxCleanupResult,
-  type PlanInboxMergeSource,
-  type PlanInboxProposalItem,
   type ReadNoteInput,
   type RemoveVaultInput,
   type RemoveVaultResult,
@@ -162,18 +155,6 @@ import {
   extractStandardMarkdownNoteLinks,
 } from './notes/markdown-links.js'
 import {
-  APPLY_PROPOSAL_INPUT_SCHEMA,
-  APPLY_PROPOSAL_OUTPUT_SCHEMA,
-  ORGANIZER_PLAN_SYSTEM_PROMPT,
-  applyOrganizerProposalItems,
-  computeLineDiff,
-  parseOrganizerModelPlan,
-  updateNoteFrontmatterPreservingBody,
-  type ApplyOrganizerProposalResult,
-  type OrganizerMergeSource,
-  type OrganizerProposalItem,
-} from './notes/organizer.js'
-import {
   NOTES_SEARCH_INDEX_FILENAME,
   NotesSearchIndex,
   resolveNotesIndexDbPath,
@@ -199,7 +180,6 @@ import {
   validateVaultLabel,
 } from './notes/sources.js'
 import {
-  createExactPathNoteWithFs,
   createVaultNoteWithFs,
   deleteVaultNoteWithFs,
   normalizeNoteFolderRelPath,
@@ -249,8 +229,6 @@ import {
 
 export {
   ADD_VAULT_INPUT_SCHEMA,
-  APPLY_PROPOSAL_INPUT_SCHEMA,
-  APPLY_PROPOSAL_OUTPUT_SCHEMA,
   CAPTURE_CONVERSATION_INPUT_SCHEMA,
   CAPTURE_CONVERSATION_OUTPUT_SCHEMA,
   CAPTURE_DISTILL_SYSTEM_PROMPT,
@@ -279,9 +257,6 @@ export {
   NOTES_VAULT_ID_RE,
   NOTES_VAULT_LABEL_MAX_LENGTH,
   NOTES_VAULT_SUBDIRS,
-  ORGANIZER_PLAN_SYSTEM_PROMPT,
-  PLAN_INBOX_INPUT_SCHEMA,
-  PLAN_INBOX_OUTPUT_SCHEMA,
   REVISION_INPUT_SCHEMA,
   REVISION_OUTPUT_SCHEMA,
   REWRITE_SELECTION_INPUT_SCHEMA,
@@ -289,7 +264,6 @@ export {
   SEARCH_INPUT_SCHEMA,
   SEARCH_OUTPUT_SCHEMA,
   NotesSearchIndex,
-  applyOrganizerProposalItems,
   buildAssetContentDisposition,
   buildAssetDownloadResponse,
   buildAssetStreamDownloadResponse,
@@ -297,7 +271,6 @@ export {
   buildNoteDeepLinkTarget,
   buildRelativeAssetMarkdownLink,
   buildRelativeNoteMarkdownLink,
-  computeLineDiff,
   computeRelativeAssetPath,
   detectVaultGitRepo,
   extractDistilledConversationDraft,
@@ -314,16 +287,13 @@ export {
   parseCaptureArgs,
   parseCaptureModelOutput,
   parseNoteReferenceId,
-  parseOrganizerModelPlan,
   parseSourceConversationUrl,
   prepareConversationTranscriptForCapture,
   readNoteGitRevision,
   resolveNotesIndexDbPath,
   sanitizeAssetFilename,
   sniffAssetMime,
-  updateNoteFrontmatterPreservingBody,
   type AddVaultInput,
-  type ApplyOrganizerProposalResult,
   type CaptureConversationInput,
   type CaptureConversationResult,
   type CreateNoteInput,
@@ -358,13 +328,7 @@ export {
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
-  type OrganizerMergeSource,
-  type OrganizerProposalItem,
   type ParsedCaptureModelOutput,
-  type PlanInboxCleanupInput,
-  type PlanInboxCleanupResult,
-  type PlanInboxMergeSource,
-  type PlanInboxProposalItem,
   type PreparedCaptureTranscript,
   type ReadNoteInput,
   type ReadVaultAssetResult,
@@ -410,9 +374,6 @@ const NOTE_LINE_FRAGMENT_RE = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/
 const REWRITE_MAX_INPUT_CHARS = 32_000
 const REWRITE_MAX_TOKENS = 2_048
 const CAPTURE_MAX_TOKENS = 4_096
-const ORGANIZER_MAX_TOKENS = 4_096
-const ORGANIZER_MAX_NOTE_PREVIEW_CHARS = 4_000
-const ORGANIZER_MAX_CATALOG_ITEMS = 120
 
 const REWRITE_SYSTEM_PROMPT = [
   'You are a precise Markdown editor helping a user revise a selected passage inside their personal notes.',
@@ -2048,239 +2009,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           )
           await commitVaultMarkdownBaseline(target.nodeId, target.vaultDir, context.signal)
           return initRes
-        },
-      })
-
-      ctx.action<PlanInboxCleanupInput, PlanInboxCleanupResult>({
-        id: 'plan_inbox_cleanup',
-        description: 'Analyze inbox notes with AI completion and generate reviewable CAS-guarded organizer proposals without mutating disk',
-        visibility: 'public',
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: PLAN_INBOX_INPUT_SCHEMA,
-        outputSchema: PLAN_INBOX_OUTPUT_SCHEMA,
-        cli: {
-          command: ['notes', 'plan-inbox'],
-          description: 'Generate reviewable AI organizer proposals for inbox notes',
-        },
-        async handler(input, context) {
-          const target = await resolveVaultTarget(input?.vault)
-          const limit = Math.min(100, Math.max(1, Math.floor(input?.limit ?? 30)))
-          const scanned = await scanVaultNotesWithFs(target.fs, { signal: context.signal })
-          const inboxSummaries = scanned.notes
-            .filter((n) => n.folder === 'inbox' || n.folder.startsWith('inbox/'))
-            .slice(0, limit)
-
-          if (inboxSummaries.length === 0) {
-            return {
-              vault: target.id,
-              scannedCount: 0,
-              proposals: [],
-            }
-          }
-
-          const inboxNotes = new Map<string, NoteReadResult>()
-          for (const summary of inboxSummaries) {
-            if (context.signal?.aborted) break
-            try {
-              const note = await readVaultNoteWithFs(target.fs, summary.path, context.signal)
-              inboxNotes.set(note.path, note)
-            } catch {
-              continue
-            }
-          }
-
-          if (inboxNotes.size === 0) {
-            return {
-              vault: target.id,
-              scannedCount: 0,
-              proposals: [],
-            }
-          }
-
-          const notesProfile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
-          const requestedModel = input?.model?.trim() || undefined
-          const profileModel = notesProfile?.model?.trim() || undefined
-          const effectiveModel = requestedModel ?? profileModel
-
-          const folderSet = new Set<string>()
-          const nonInboxCatalog: Array<{
-            path: string
-            title: string
-            tags: string[]
-            excerpt: string
-          }> = []
-          for (const n of scanned.notes) {
-            if (n.folder !== '') folderSet.add(n.folder)
-            if (n.folder !== 'inbox' && !n.folder.startsWith('inbox/')) {
-              if (nonInboxCatalog.length < ORGANIZER_MAX_CATALOG_ITEMS) {
-                nonInboxCatalog.push({
-                  path: n.path,
-                  title: ctx.host.redact(n.title),
-                  tags: n.tags.map((t) => ctx.host.redact(t)),
-                  excerpt: ctx.host.redact(n.excerpt),
-                })
-              }
-            }
-          }
-
-          const topTags = scanned.tags.slice(0, 40).map((t) => `#${ctx.host.redact(t.tag)} (${t.count})`)
-          const inboxPayload = [...inboxNotes.values()].map((note) => {
-            const redactedBody = ctx.host.redact(note.body)
-            const boundedBody =
-              redactedBody.length > ORGANIZER_MAX_NOTE_PREVIEW_CHARS
-                ? `${redactedBody.slice(0, ORGANIZER_MAX_NOTE_PREVIEW_CHARS)}…`
-                : redactedBody
-            return {
-              path: note.path,
-              title: ctx.host.redact(note.title),
-              tags: note.tags.map((t) => ctx.host.redact(t)),
-              ...(note.capturedAt !== undefined ? { capturedAt: note.capturedAt } : {}),
-              body: boundedBody,
-            }
-          })
-
-          const cleanHint =
-            typeof input?.hint === 'string' && input.hint.trim() !== ''
-              ? ctx.host.redact(input.hint.trim())
-              : ''
-
-          const promptSections = [
-            ...(cleanHint !== '' ? [`User organization hint: ${cleanHint}`, ''] : []),
-            `Existing folders: ${JSON.stringify([...folderSet].sort())}`,
-            `Top tags: ${topTags.length > 0 ? topTags.join(', ') : '(none)'}`,
-            '',
-            `Existing non-inbox notes catalog (${nonInboxCatalog.length}):`,
-            JSON.stringify(nonInboxCatalog, null, 2),
-            '',
-            `Inbox notes to organize (${inboxPayload.length}):`,
-            JSON.stringify(inboxPayload, null, 2),
-          ]
-
-          const rawCompletion = await ctx.host.completeText({
-            ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-            systemPrompt: ORGANIZER_PLAN_SYSTEM_PROMPT,
-            text: promptSections.join('\n'),
-            maxTokens: ORGANIZER_MAX_TOKENS,
-            signal: context.signal,
-          })
-
-          const proposals = await parseOrganizerModelPlan(ctx.host.redact(rawCompletion), {
-            vaultId: target.id,
-            inboxNotes,
-            readExistingTarget: async (relPath) => {
-              try {
-                return await readVaultNoteWithFs(target.fs, relPath, context.signal)
-              } catch (err) {
-                if (err instanceof HelmxError && err.code === 'not_found') return undefined
-                throw err
-              }
-            },
-          })
-
-          return {
-            vault: target.id,
-            scannedCount: inboxNotes.size,
-            proposals,
-          }
-        },
-      })
-
-      ctx.action<{ items: OrganizerProposalItem[] }, ApplyOrganizerProposalResult>({
-        id: 'apply_proposal',
-        description: 'Sequentially apply selected CAS-guarded organizer proposals (including atomic merges), skipping concurrent edit conflicts honestly',
-        visibility: 'public',
-        exposeToPrompt: false,
-        idempotent: false,
-        inputSchema: APPLY_PROPOSAL_INPUT_SCHEMA,
-        outputSchema: APPLY_PROPOSAL_OUTPUT_SCHEMA,
-        cli: {
-          command: ['notes', 'apply-proposal'],
-          description: 'Apply selected CAS-guarded organizer proposals',
-        },
-        async handler(input, context) {
-          const touchedDefaultMdPaths: string[] = []
-          const result = await applyOrganizerProposalItems(input.items, {
-            async read(vaultId, relPath) {
-              const target = await resolveVaultTarget(vaultId)
-              const note = await readVaultNoteWithFs(target.fs, relPath, context.signal)
-              return { content: note.content, sha256: note.sha256 }
-            },
-            async save(saveInput) {
-              const target = await resolveVaultTarget(saveInput.vault)
-              if (target.isDefault) {
-                await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
-              }
-              const saved = await saveVaultNoteWithFs(
-                target.fs,
-                {
-                  path: saveInput.path,
-                  content: saveInput.content,
-                  ...(saveInput.expectedSha256 !== undefined
-                    ? { expectedSha256: saveInput.expectedSha256 }
-                    : {}),
-                },
-                {
-                  redact: (t) => ctx.host.redact(t),
-                  signal: context.signal,
-                },
-              )
-              getSearchIndex().upsertSingleNote(target.id, {
-                path: saved.path,
-                content: ctx.host.redact(saveInput.content),
-                sha256: saved.sha256,
-                modifiedAt: saved.modifiedAt,
-                size: saved.size,
-              })
-              if (target.isDefault) touchedDefaultMdPaths.push(saved.path)
-              return { path: saved.path, sha256: saved.sha256 }
-            },
-            async create(createInput) {
-              const target = await resolveVaultTarget(createInput.vault)
-              if (target.isDefault) {
-                await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
-              }
-              const created = await createExactPathNoteWithFs(
-                target.fs,
-                createInput.path,
-                createInput.content,
-                {
-                  redact: (t) => ctx.host.redact(t),
-                  signal: context.signal,
-                },
-              )
-              getSearchIndex().upsertSingleNote(target.id, {
-                path: created.path,
-                content: ctx.host.redact(createInput.content),
-                sha256: created.sha256,
-                modifiedAt: created.modifiedAt,
-                size: created.size,
-              })
-              if (target.isDefault) touchedDefaultMdPaths.push(created.path)
-              return { path: created.path, sha256: created.sha256 }
-            },
-            async delete(deleteInput) {
-              const target = await resolveVaultTarget(deleteInput.vault)
-              const deleted = await deleteVaultNoteWithFs(target.fs, deleteInput.path, {
-                withTargetLock: (ref, fn, opts) => ctx.host.withTargetLock(ref, fn, opts),
-                deleteAsset: (assetRelPath) =>
-                  deleteVaultAssetWithinVaultLockWithFs(target.fs, assetRelPath, context.signal),
-                normalizeAssetPath: normalizeAssetRelPath,
-                signal: context.signal,
-              })
-              getSearchIndex().removeSingleNote(target.id, deleted.path)
-              if (target.isDefault) touchedDefaultMdPaths.push(deleted.path)
-              return { path: deleted.path, deleted: true }
-            },
-          })
-
-          if (touchedDefaultMdPaths.length > 0) {
-            scheduleDefaultVaultAutoCommit(NOTES_DEFAULT_VAULT_ID, touchedDefaultMdPaths)
-          }
-          if (result.applied.length > 0) {
-            bumpMetaRev()
-          }
-          return result
         },
       })
 

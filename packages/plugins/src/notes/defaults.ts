@@ -23,7 +23,7 @@ export const DEFAULT_NOTES_STARTERS: readonly ProfileStarterPrompt[] = Object.fr
   {
     label: '整理速记',
     prompt:
-      '扫描 inbox 最近 {{范围:7天|14天|30天}} 的速记，围绕 {{关注方向=全部主题}} 给出合并归档建议（先列方案，等我确认后再移动或修改）。',
+      '扫描 {{笔记本=默认笔记库}} 中 inbox 最近 {{范围:7天|14天|30天}} 的速记，围绕 {{关注方向=全部主题}} 结合已有目录与标签给出合并、打标与归档建议（先列方案，等我确认后再移动或修改）。',
   },
   {
     label: '检索笔记库',

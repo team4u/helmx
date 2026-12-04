@@ -22,8 +22,6 @@ Inside a `notes` profile conversation (cwd bound to the default Vault), manage M
 - `builtin:notes.history` (`helmx notes history <path> [--vault <id>] [--limit <n>]`): list read-only Git commit history for a single note across local or remote Vaults (`gitAvailable`, `canInitGit`, `entries`; `idempotent: true`).
 - `builtin:notes.revision` (`helmx notes revision <path> --rev <sha> [--vault <id>]`): read historical Markdown text for a note at a verified hex commit SHA via read-only `git show` (never mutates working tree; restore via `save` with `expectedSha256`; `idempotent: true`).
 - `builtin:notes.init_git` (`helmx notes init-git [--vault <id>]`): initialize a Git repository inside a Vault directory when not already inside a Git repository and commit initial visible `.md` baseline.
-- `builtin:notes.plan_inbox_cleanup` (`helmx notes plan-inbox [--vault <id>] [--limit <n>] [--hint <text>] [--model <model>]`): analyze `inbox/` notes with AI completion alongside existing folders, non-inbox catalog, and tags to return reviewable CAS-guarded organizer proposals (`move`, `update`, `delete`, atomic `merge`) without modifying disk (`idempotent: true`; `409 model_not_configured` if unconfigured).
-- `builtin:notes.apply_proposal` (`helmx notes apply-proposal`): sequentially apply selected CAS-guarded organizer proposals (`update`, `create`, `move`, `delete`, atomic `merge`), skipping `409 conflict` concurrent edits honestly without overwriting user changes.
 - `builtin:notes.rewrite_selection` (`helmx notes rewrite`): generate a transient AI rewrite proposal (`concise`, `polish`, `bullets`, or custom `instruction`) for a selected Markdown passage via stateless host `completeText` without modifying disk (`idempotent: true`).
 - `builtin:notes.list_assets` (`helmx notes assets [--vault <id>] [--note-path <path>] [--include-references]`): list visible binary attachments under `assets/` or inspect attachments referenced by one note along with full-vault referencing note paths (`idempotent: true`).
 - `builtin:notes.import_asset` (`helmx notes import-asset <sourcePath> [--vault <id>] [--filename <name>] [--note-path <path>]`): import a local regular file (`<= 20 MiB`, non-`.md`) into `assets/YYYY-MM/` of a local or remote Vault and optionally return a relative `markdownLink` for `notePath` (enforces `Profile.restrictToCwd` when enabled on the caller's profile).
@@ -66,7 +64,7 @@ Ignore hidden directories such as `.git/` or `.obsidian/`.
 ## Organizing & Deduplicating `topics/` and `projects/`
 
 - Before creating any new file in `topics/` or `projects/`, ALWAYS search existing notes first with `builtin:notes.search` or `glob`/`grep`. Prefer updating or appending to an existing matching document instead of creating duplicates.
-- When asked to organize, merge, move, or archive notes from `inbox/`, use `plan_inbox_cleanup` / present a concrete plan (source paths, target docs, and proposed edits) and wait for user confirmation before applying via `apply_proposal` or moving/modifying files.
+- When asked to organize, merge, move, or archive notes from `inbox/`, inspect existing folders, tags, and related notes first, present a concrete plan (source paths, target docs, and proposed edits), and wait for user confirmation before moving or modifying files.
 
 ## Citation & Preview Links
 

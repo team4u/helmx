@@ -952,7 +952,7 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, sourceConversation chip, Outline popover, Backlinks, History CAS restore, Inbox Organizer, and double-click prose edit', { timeout: 60_000 }, async () => {
+  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, sourceConversation chip, Outline popover, Backlinks, History CAS restore, and double-click prose edit', { timeout: 60_000 }, async () => {
     const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
     assert.equal(typeof clientMod['NotesLibraryScreen'], 'function', 'client.tsx must export NotesLibraryScreen')
     assert.equal(typeof clientMod['ComposerCaptureMenuItem'], 'function', 'client.tsx must export ComposerCaptureMenuItem')
@@ -974,7 +974,6 @@ describe('notes-client-vault-attachments', () => {
     ].join('\n')
 
     const saveCalls: Array<Record<string, unknown>> = []
-    const applyProposalCalls: Array<Record<string, unknown>> = []
     const harness = createHarness({
       onAction(actionId, input) {
         if (actionId === 'vaults') {
@@ -1075,43 +1074,6 @@ describe('notes-client-vault-attachments', () => {
             size: String(input['content'] ?? '').length,
           }
         }
-        if (actionId === 'plan_inbox_cleanup') {
-          return {
-            vault: 'default',
-            scannedCount: 1,
-            proposals: [
-              {
-                id: 'move:inbox/2026-04/20260410-1000-idea.md',
-                kind: 'move',
-                summary: 'Archive Quick Architecture Idea to topics/quick-architecture-idea.md',
-                vault: 'default',
-                path: 'inbox/2026-04/20260410-1000-idea.md',
-                targetVault: 'default',
-                targetPath: 'topics/quick-architecture-idea.md',
-                expectedSha256: 'sha-idea-1',
-                beforeContent: 'Old inbox content',
-                newContent: 'Archived topic content',
-              },
-            ],
-          }
-        }
-        if (actionId === 'apply_proposal') {
-          applyProposalCalls.push(structuredClone(input))
-          return {
-            applied: [
-              {
-                id: 'move:inbox/2026-04/20260410-1000-idea.md',
-                kind: 'move',
-                vault: 'default',
-                path: 'inbox/2026-04/20260410-1000-idea.md',
-                targetVault: 'default',
-                targetPath: 'topics/quick-architecture-idea.md',
-              },
-            ],
-            skippedConflicts: [],
-            errors: [],
-          }
-        }
         return {}
       },
     })
@@ -1167,23 +1129,7 @@ describe('notes-client-vault-attachments', () => {
       assert.equal(saveCalls.length, 1, 'History restore must call save action')
       assert.equal(saveCalls[0]!['expectedSha256'], 'sha-current-v2', 'History restore must send expectedSha256 CAS lock')
 
-      // 5) Organize Inbox button opens InboxOrganizerDrawer -> plan_inbox_cleanup -> apply_proposal
-      const organizeBtn = buttonByText(stageHost, 'Organize Inbox')
-      await act(async () => {
-        organizeBtn.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.ok((stageHost.textContent ?? '').includes('Archive Quick Architecture Idea'))
-      const applyBtn = buttonByText(stageHost, 'Apply selected')
-      await act(async () => {
-        applyBtn.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.equal(applyProposalCalls.length, 1, 'InboxOrganizerDrawer must invoke apply_proposal')
-
-      // Close organizer drawer before testing double-click prose-to-edit
+      // Close history drawer before testing double-click prose-to-edit
       const closeDrawerBtn = stageHost.querySelector('button[aria-label="Close"]') as HTMLButtonElement | null
       if (closeDrawerBtn !== null) {
         await act(async () => {
@@ -1191,7 +1137,7 @@ describe('notes-client-vault-attachments', () => {
         })
       }
 
-      // 6) Double-clicking a reading prose paragraph enters edit mode
+      // 5) Double-clicking a reading prose paragraph enters edit mode
       const mdBody = stageHost.querySelector('.notes-markdown-body') as HTMLElement | null
       assert.ok(mdBody !== null, 'reading view must render markdown body')
       const prosePara = document.createElement('p')

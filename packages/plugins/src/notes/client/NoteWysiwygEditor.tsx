@@ -908,6 +908,7 @@ export function NoteWysiwygEditor({
             size="xs"
             icon="sparkles"
             title={resolveLocalizedText(NOTES_COPY.rewriteSelectionTitle, locale)}
+            onPointerDown={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               openRewriteForCurrentSelection()

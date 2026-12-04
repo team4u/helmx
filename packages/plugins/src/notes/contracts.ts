@@ -296,38 +296,6 @@ export interface InitGitResult {
   repoRoot: string
 }
 
-export interface PlanInboxCleanupInput {
-  vault?: string
-  limit?: number
-  hint?: string
-  model?: string
-}
-
-export interface PlanInboxMergeSource {
-  path: string
-  expectedSha256: string
-}
-
-export interface PlanInboxProposalItem {
-  id: string
-  kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
-  summary: string
-  vault: string
-  path: string
-  targetVault?: string
-  targetPath?: string
-  expectedSha256?: string
-  sourcePaths?: PlanInboxMergeSource[]
-  beforeContent?: string
-  newContent?: string
-}
-
-export interface PlanInboxCleanupResult {
-  vault: string
-  scannedCount: number
-  proposals: PlanInboxProposalItem[]
-}
-
 export type RewriteSelectionPreset = 'concise' | 'polish' | 'bullets'
 
 export interface RewriteSelectionInput {
@@ -978,90 +946,6 @@ export const INIT_GIT_OUTPUT_SCHEMA = {
   properties: {
     initialized: { type: 'boolean', description: 'Always true when Git initialization succeeds' },
     repoRoot: { type: 'string', description: 'Canonical root path of the newly initialized Git repository' },
-  },
-} as const
-
-export const PLAN_INBOX_INPUT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    vault: VAULT_ID_PARAM_SCHEMA,
-    limit: {
-      type: 'integer',
-      minimum: 1,
-      maximum: 100,
-      description: 'Optional maximum number of inbox notes to analyze (defaults to 30)',
-    },
-    hint: {
-      type: 'string',
-      description: 'Optional focus instruction or organization guidance for inbox cleanup planning',
-    },
-    model: {
-      type: 'string',
-      minLength: 1,
-      description: 'Optional explicit model or tier reference override for inbox cleanup planning',
-    },
-  },
-} as const
-
-export const PLAN_INBOX_MERGE_SOURCE_SCHEMA = {
-  type: 'object',
-  required: ['path', 'expectedSha256'],
-  additionalProperties: false,
-  properties: {
-    path: {
-      type: 'string',
-      minLength: 1,
-      description: 'Vault-relative POSIX path of an inbox source note absorbed by a merge proposal',
-    },
-    expectedSha256: {
-      type: 'string',
-      minLength: 1,
-      description: 'Optimistic CAS SHA-256 digest of the source note before merge',
-    },
-  },
-} as const
-
-export const PLAN_INBOX_PROPOSAL_ITEM_SCHEMA = {
-  type: 'object',
-  required: ['id', 'kind', 'summary', 'vault', 'path'],
-  additionalProperties: false,
-  properties: {
-    id: { type: 'string', minLength: 1, description: 'Unique proposal identifier' },
-    kind: {
-      type: 'string',
-      enum: ['update', 'create', 'move', 'delete', 'merge'],
-      description: 'Proposed organizer operation kind',
-    },
-    summary: { type: 'string', minLength: 1, description: 'Concise human-readable description of the proposal' },
-    vault: { type: 'string', minLength: 1, description: 'Source Vault ID' },
-    path: { type: 'string', minLength: 1, description: 'Source Vault-relative POSIX note path' },
-    targetVault: { type: 'string', minLength: 1, description: 'Optional destination Vault ID for move or merge operations' },
-    targetPath: { type: 'string', minLength: 1, description: 'Optional destination path for move or merge operations' },
-    expectedSha256: { type: 'string', minLength: 1, description: 'Current SHA-256 digest for CAS protection' },
-    sourcePaths: {
-      type: 'array',
-      minItems: 1,
-      items: PLAN_INBOX_MERGE_SOURCE_SCHEMA,
-      description: 'Source inbox notes with CAS digests absorbed atomically by a merge proposal',
-    },
-    beforeContent: { type: 'string', description: 'Original Markdown content for diff preview' },
-    newContent: { type: 'string', description: 'Proposed Markdown content for diff preview and application' },
-  },
-} as const
-
-export const PLAN_INBOX_OUTPUT_SCHEMA = {
-  type: 'object',
-  required: ['vault', 'scannedCount', 'proposals'],
-  additionalProperties: false,
-  properties: {
-    vault: { type: 'string', description: 'Target Vault ID analyzed for inbox cleanup' },
-    scannedCount: { type: 'integer', description: 'Number of inbox notes inspected' },
-    proposals: {
-      type: 'array',
-      items: PLAN_INBOX_PROPOSAL_ITEM_SCHEMA,
-      description: 'Reviewable CAS-guarded organizer proposals with before and after previews',
-    },
   },
 } as const
 

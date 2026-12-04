@@ -143,8 +143,6 @@ export const NOTES_COPY = {
   vaultRenamePlaceholder: { en: 'Vault display name', 'zh-CN': '输入笔记本名称' },
   vaultOpenAction: { en: 'Open', 'zh-CN': '切换至此' },
   versionHistory: { en: 'Version History', 'zh-CN': '历史版本' },
-  organizeInbox: { en: 'Organize Inbox', 'zh-CN': '整理收件箱' },
-  organizeInboxTitle: { en: 'Review AI organizer proposals for inbox notes', 'zh-CN': '生成并审查收件箱整理建议' },
   quoteCopied: { en: 'Copied quote', 'zh-CN': '已复制引用' },
   copyQuoteFailed: { en: 'Failed to copy quote', 'zh-CN': '复制引用失败' },
   rewriteSelection: { en: 'AI Rewrite', 'zh-CN': 'AI 改写' },

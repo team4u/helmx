@@ -525,7 +525,6 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
       notesManifest.actions.map((a) => a.id).sort(),
       [
         'add_vault',
-        'apply_proposal',
         'capture_conversation',
         'complete_notes',
         'create',
@@ -536,7 +535,6 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
         'index',
         'init_git',
         'list_assets',
-        'plan_inbox_cleanup',
         'read',
         'remove_vault',
         'revision',
@@ -562,7 +560,6 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'history')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'revision')?.idempotent, true)
-    assert.equal(notesManifest.actions.find((a) => a.id === 'plan_inbox_cleanup')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'rewrite_selection')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'list_assets')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'create')?.idempotent, false)
@@ -570,7 +567,6 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'capture_conversation')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'init_git')?.idempotent, false)
-    assert.equal(notesManifest.actions.find((a) => a.id === 'apply_proposal')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'import_asset')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete_asset')?.idempotent, false)
     assert.equal(notesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'library')

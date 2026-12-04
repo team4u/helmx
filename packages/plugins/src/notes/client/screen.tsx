@@ -38,7 +38,6 @@ import { NotesSidebar } from './NotesSidebar.tsx'
 import { NoteStreamView } from './NoteStreamView.tsx'
 import { NoteReaderPane } from './NoteReaderPane.tsx'
 import { NoteHistoryDrawer } from './NoteHistoryDrawer.tsx'
-import { InboxOrganizerDrawer } from './InboxOrganizerDrawer.tsx'
 import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
 import {
   isNoteSessionDirty,
@@ -354,6 +353,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               noteLoading={session?.loading ?? false}
               noteError={session?.error}
               editing={session?.editing ?? false}
+              isActiveTab={tabKey === activeNoteTabKey}
               deleting={model.deleting}
               draftContent={session?.draftContent ?? ''}
               isDirty={dirty}
@@ -420,16 +420,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             pending={model.refreshing}
             onClick={model.refresh}
           />
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="sparkles"
-            title={t(NOTES_COPY.organizeInboxTitle)}
-            aria-label={t(NOTES_COPY.organizeInboxTitle)}
-            onClick={model.organizerDrawer.openDrawer}
-          >
-            <span className="pane-action-label">{t(NOTES_COPY.organizeInbox)}</span>
-          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -627,20 +617,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onSelectRev={model.historyDrawer.selectRev}
           onInitGit={model.historyDrawer.initGit}
           onRestore={model.historyDrawer.restore}
-        />
-
-        <InboxOrganizerDrawer
-          open={model.organizerDrawer.open}
-          onClose={model.organizerDrawer.close}
-          locale={model.locale}
-          proposals={model.organizerDrawer.proposals}
-          loading={model.organizerDrawer.loading}
-          applying={model.organizerDrawer.applying}
-          error={model.organizerDrawer.error}
-          resultSummary={model.organizerDrawer.resultSummary}
-          inline={props.inlineDrawer}
-          onGenerate={model.organizerDrawer.generate}
-          onApply={model.organizerDrawer.apply}
         />
       </div>
     </Screen>
