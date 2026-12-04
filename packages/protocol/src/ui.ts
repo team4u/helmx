@@ -909,9 +909,10 @@ export interface PluginClientContext {
  *
  * 1. `@helmx/ui` (`UI_SHARED_EXPORTS`): standalone Quiet Surface Design System
  *    with zero dependency on plugin runtime contexts:
- *    - scope & locale: UiScope / useUiScopeId / UiLocaleProvider / useUiLocale /
- *      useUiTranslator + protocol locale helpers (HELMX_LOCALES / DEFAULT_HELMX_LOCALE /
- *      isHelmxLocale / normalizeLocaleTag / parseLocalizedText / resolveLocalizedText /
+ *    - scope, state persistence & locale: UiScope / useUiScopeId / UiStateScope /
+ *      usePersistedState / UiLocaleProvider / useUiLocale / useUiTranslator + protocol
+ *      locale helpers (HELMX_LOCALES / DEFAULT_HELMX_LOCALE / isHelmxLocale /
+ *      normalizeLocaleTag / parseLocalizedText / resolveLocalizedText /
  *      createLocaleTranslator);
  *    - accessibility & overlay primitives: Switch / Checkbox / Select / MultiSelect /
  *      Tabs family (Tabs / TabsList / TabsTrigger / TabsContent / TabCount / SegmentedControl) /
@@ -1066,6 +1067,8 @@ export const RESERVED_SLASH_COMMANDS = ['new', 'clear', 'compact'] as const
 export const UI_SHARED_EXPORTS = [
   'UiScope',
   'useUiScopeId',
+  'UiStateScope',
+  'usePersistedState',
   'UiLocaleProvider',
   'useUiLocale',
   'useUiTranslator',

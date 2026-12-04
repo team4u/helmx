@@ -8,6 +8,7 @@
  */
 import * as React from 'react'
 import { PluginClientContext, PluginClientHostContext, createPluginClientContext } from '@helmx/plugin-client'
+import { UiStateProvider } from '@helmx/ui'
 import { PluginClientHostBridge } from '../../src/lib/plugin-host-bridge.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { HelmxExternalStoreContext } from './store.js'
@@ -16,7 +17,9 @@ import { HelmxExternalStoreContext } from './store.js'
 export function HostStoreProviders({ value: store, children }: { value: HelmxExternalStore; children?: React.ReactNode }): React.ReactNode {
   return (
     <HelmxExternalStoreContext.Provider value={store}>
-      <PluginClientHostBridge store={store}>{children ?? null}</PluginClientHostBridge>
+      <UiStateProvider store={store.uiState}>
+        <PluginClientHostBridge store={store}>{children ?? null}</PluginClientHostBridge>
+      </UiStateProvider>
     </HelmxExternalStoreContext.Provider>
   )
 }
@@ -35,9 +38,11 @@ function TestPluginClientContext({ children }: { children?: React.ReactNode }): 
 export function TestStoreProvider({ value: store, children }: { value: HelmxExternalStore; children?: React.ReactNode }): React.ReactNode {
   return (
     <HelmxExternalStoreContext.Provider value={store}>
-      <PluginClientHostBridge store={store}>
-        <TestPluginClientContext>{children ?? null}</TestPluginClientContext>
-      </PluginClientHostBridge>
+      <UiStateProvider store={store.uiState}>
+        <PluginClientHostBridge store={store}>
+          <TestPluginClientContext>{children ?? null}</TestPluginClientContext>
+        </PluginClientHostBridge>
+      </UiStateProvider>
     </HelmxExternalStoreContext.Provider>
   )
 }

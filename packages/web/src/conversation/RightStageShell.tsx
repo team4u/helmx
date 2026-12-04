@@ -393,14 +393,17 @@ export function RightStageShell({
     [inline, rightMaximized, rightStage.tabs.length, toggleRightMaximized, collapseRightStage],
   )
 
-  if (!rightOpen || rightStage.tabs.length === 0 || activeFrame === undefined) return null
+  if (rightStage.tabs.length === 0 || activeFrame === undefined) return null
+  if (!inline && !rightOpen) return null
+
+  const isVisibleStage = rightOpen
 
   const framesBody = (
     <div className="right-stage-body">
       {rightStage.tabs.map((frame) => {
         const key = rightStageFrameKey(frame)
         if (!keptAliveKeys.has(key)) return null
-        const isActive = key === rightStage.activeKey
+        const isActive = isVisibleStage && key === rightStage.activeKey
         return (
           <Activity key={key} mode={isActive ? 'visible' : 'hidden'}>
             <div
@@ -499,7 +502,10 @@ export function RightStageShell({
         <div
           className="right-stage-shell is-inline"
           data-right-mode="inline"
+          data-right-collapsed={!isVisibleStage ? 'true' : undefined}
           data-right-tab-count={rightStage.tabs.length}
+          hidden={!isVisibleStage}
+          aria-hidden={!isVisibleStage || undefined}
           aria-label={activeAriaLabel}
         >
           {stageContent}

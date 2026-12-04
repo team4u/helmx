@@ -20,6 +20,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
+import { clearWindowUiStateStorage } from './helpers/store.js'
 import type { ResolvedTarget, SidebarSpace } from '../src/lib/types.js'
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -172,6 +173,7 @@ function mountApp(): Mount {
 }
 
 function resetLocation(hash: string): void {
+  clearWindowUiStateStorage()
   window.history.replaceState(null, '', hash)
 }
 

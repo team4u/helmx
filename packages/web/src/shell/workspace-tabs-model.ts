@@ -10,10 +10,9 @@
  *   default; auto-pins on double-click/menu pin, active `working`/`blocked` status,
  *   `completionSeq`/`updatedAt` advancement while open, or standby-to-conversation
  *   first-message commit);
- * - persists ONLY pinned existing tabs (`c/<id>`, `overview`, `screen:...`,
- *   `settings:...` — never transient `agent` standby) to `localStorage` under
- *   `helmx:workspace-tabs:v1` with strict schema validation;
- * - prunes deleted conversations (after catalog load) and disabled plugin screens.
+ * - delegates dual-tier persistence (`sessionStorage` + `localStorage`) to
+ *   `workspace-scene-model.ts` over `@helmx/ui`'s `UiStateStore`;
+ * - prunes deleted conversations (after catalog load) and disabled plugin screens/panels.
  */
 import {
   activateTab,
@@ -40,13 +39,12 @@ import {
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 import {
-  readStorageItem,
-  removeStorageItem,
-  writeStorageItem,
-  type StorageReader,
-  type StorageRemover,
-  type StorageWriter,
-} from '../lib/storage.js'
+  isSameRememberedTabRightStage,
+  parsePluginWorkbenchTab,
+  pruneRightStageFrames,
+  type RememberedTabRightStage,
+  type RightStageFrame,
+} from '../lib/right-stage-model.js'
 import {
   CENTER_TARGETS,
   isPrototypeParamKey,
@@ -65,7 +63,6 @@ import {
   type ConversationBackgroundIndex,
 } from './conversation-status-model.js'
 
-export const WORKSPACE_TABS_STORAGE_KEY = 'helmx:workspace-tabs:v1'
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
 export const MAX_RECENTLY_CLOSED_WORKSPACE_TABS = 10
 
@@ -104,17 +101,6 @@ export interface ConversationActivityBaseline {
   updatedAt: number
 }
 
-export interface PersistedWorkspaceTabEntry {
-  key: string
-  label: string
-}
-
-export interface PersistedWorkspaceTabsPayload {
-  version: 1
-  tabs: PersistedWorkspaceTabEntry[]
-  mru?: string[]
-}
-
 export interface WorkspaceTabsCatalog {
   conversations: ReadonlyArray<ConversationSummary>
   /** True once an authoritative conversation catalog has been loaded this session. */
@@ -124,7 +110,8 @@ export interface WorkspaceTabsCatalog {
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   /** True once an authoritative plugin catalog has been loaded this session. */
   pluginsLoaded: boolean
-  groupedUi: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'>
+  groupedUi: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'> &
+    Partial<Pick<GroupedUiSpecs, 'workbenchPanels'>>
   profiles: ReadonlyArray<Profile>
   locale: HelmxLocale
   t: WebMessageTranslator
@@ -134,19 +121,21 @@ export interface ClosedWorkspaceTabEntry {
   key: string
   target: ResolvedTarget
   label: string
+  /** Optional companion right stage remembered when the tab was closed. */
+  right?: RememberedTabRightStage
 }
 
 export interface WorkspaceTabsControllerState {
   strip: TabStripState
   /** Latest full `ResolvedTarget` per open tab key (remembers `sp.*` params, draft env, center drawers). */
   targetByKey: Readonly<Record<string, ResolvedTarget>>
-  /** Cached non-empty labels restored from `localStorage` before live catalogs finish loading. */
+  /** Cached non-empty labels restored from persisted workspace scene before live catalogs finish loading. */
   persistedLabels: Readonly<Record<string, string>>
   /** Per-conversation `{ completionSeq, updatedAt }` baseline captured while open to detect user sends / turn progress. */
   conversationBaselines: Readonly<Record<number, ConversationActivityBaseline>>
   /** Keys explicitly demoted to preview by closing the last remaining tab (cleared on manual pin or new turn progress). */
   suppressedAutoPinKeys: ReadonlyArray<string>
-  /** Bounded in-memory stack of recently closed persistable tabs (newest first, never serialized to storage). */
+  /** Bounded stack of recently closed persistable tabs (newest first; persisted via WorkspaceScene). */
   recentlyClosed: ReadonlyArray<ClosedWorkspaceTabEntry>
 }
 
@@ -521,9 +510,60 @@ export function isWorkspaceTargetPruned(target: ResolvedTarget, catalog: Workspa
   return isWorkspaceTabKeyPruned(targetToWorkspaceTabKey(target), catalog)
 }
 
-// ---------------------------------------------------------------------------
-// Persistence (`localStorage` under `helmx:workspace-tabs:v1`)
-// ---------------------------------------------------------------------------
+/** Whether a right-stage frame belongs to a disabled or missing plugin. */
+export function isPluginRightStageFramePruned(
+  frame: RightStageFrame,
+  catalog: WorkspaceTabsCatalog,
+): boolean {
+  if (frame.kind === 'workbench') {
+    const pluginTab = parsePluginWorkbenchTab(frame.tab)
+    if (pluginTab === null) return false
+    const panels = catalog.groupedUi.workbenchPanels ?? []
+    const plugin = catalog.plugins.find((p) => p.id === pluginTab.pluginId)
+    if (plugin !== undefined) {
+      if (!isPluginSummaryActive(plugin)) return true
+      const pluginPanels = panels.filter((p) => p.pluginId === pluginTab.pluginId)
+      if (pluginPanels.length > 0 && !pluginPanels.some((p) => p.spec.id === pluginTab.panelId)) {
+        return true
+      }
+      return false
+    }
+    if (panels.some((p) => p.pluginId === pluginTab.pluginId && p.spec.id === pluginTab.panelId)) {
+      return false
+    }
+    return catalog.pluginsLoaded
+  }
+  if (frame.kind === 'screen') {
+    return isWorkspaceTabKeyPruned(`screen:${frame.pluginId}/${frame.screenId}`, catalog)
+  }
+  if (frame.kind === 'agent') {
+    return isWorkspaceTabKeyPruned(`agent:${frame.profileId}`, catalog)
+  }
+  return false
+}
+
+/** Whether a right-stage frame belongs to a deleted conversation or a disabled/missing plugin. */
+export function isRightStageFramePruned(frame: RightStageFrame, catalog: WorkspaceTabsCatalog): boolean {
+  if (frame.kind === 'conversation' || frame.kind === 'file') {
+    if (!catalog.conversationsLoaded) return false
+    return !catalog.conversations.some((c) => c.id === frame.conversationId)
+  }
+  if (frame.kind === 'artifact') {
+    if (frame.conversationId === undefined || !catalog.conversationsLoaded) return false
+    return !catalog.conversations.some((c) => c.id === frame.conversationId)
+  }
+  if (frame.kind === 'workbench') {
+    if (
+      frame.conversationId !== undefined &&
+      catalog.conversationsLoaded &&
+      !catalog.conversations.some((c) => c.id === frame.conversationId)
+    ) {
+      return true
+    }
+    return isPluginRightStageFramePruned(frame, catalog)
+  }
+  return isPluginRightStageFramePruned(frame, catalog)
+}
 
 export function createEmptyWorkspaceTabsState(): WorkspaceTabsControllerState {
   return {
@@ -534,153 +574,6 @@ export function createEmptyWorkspaceTabsState(): WorkspaceTabsControllerState {
     suppressedAutoPinKeys: [],
     recentlyClosed: [],
   }
-}
-
-/** Strictly parse and validate a raw JSON string from `helmx:workspace-tabs:v1`. */
-export function parsePersistedWorkspaceTabs(raw: string | null): PersistedWorkspaceTabsPayload | null {
-  if (raw === null || raw.trim() === '') return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-  const record = parsed as Record<string, unknown>
-  if (record['version'] !== 1 || !Array.isArray(record['tabs'])) return null
-
-  const seen = new Set<string>()
-  const tabs: PersistedWorkspaceTabEntry[] = []
-  for (const entry of record['tabs']) {
-    if (tabs.length >= MAX_PERSISTED_WORKSPACE_TABS) break
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const item = entry as Record<string, unknown>
-    const key = item['key']
-    const label = item['label']
-    if (typeof key !== 'string' || typeof label !== 'string') continue
-    if (!isPersistableWorkspaceTabKey(key) || seen.has(key)) continue
-    seen.add(key)
-    tabs.push({ key, label: label.trim() })
-  }
-
-  const mru: string[] = []
-  if (Array.isArray(record['mru'])) {
-    const seenMru = new Set<string>()
-    for (const rawKey of record['mru']) {
-      if (typeof rawKey === 'string' && seen.has(rawKey) && !seenMru.has(rawKey)) {
-        seenMru.add(rawKey)
-        mru.push(rawKey)
-      }
-    }
-  }
-  for (const tab of tabs) {
-    if (!mru.includes(tab.key)) {
-      mru.push(tab.key)
-    }
-  }
-
-  return { version: 1, tabs, mru }
-}
-
-/** Load persisted pinned workspace tabs safely (never throws on corrupt JSON or storage errors). */
-export function loadWorkspaceTabs(
-  catalog?: WorkspaceTabsCatalog,
-  storage?: StorageReader | null,
-): WorkspaceTabsControllerState {
-  const raw = readStorageItem(WORKSPACE_TABS_STORAGE_KEY, storage)
-  const payload = parsePersistedWorkspaceTabs(raw)
-  if (payload === null || payload.tabs.length === 0) {
-    return createEmptyWorkspaceTabsState()
-  }
-
-  const targetByKey: Record<string, ResolvedTarget> = {}
-  const persistedLabels: Record<string, string> = {}
-  const conversationBaselines: Record<number, ConversationActivityBaseline> = {}
-  const stripTabs: TabStripItem[] = []
-
-  for (const entry of payload.tabs) {
-    const target = parseWorkspaceTabKeyToTarget(entry.key)
-    if (target === null) continue
-    if (catalog !== undefined && isWorkspaceTabKeyPruned(entry.key, catalog)) continue
-    targetByKey[entry.key] = target
-    if (entry.label !== '') {
-      persistedLabels[entry.key] = entry.label
-    }
-    if (target.kind === 'conversation' && catalog !== undefined) {
-      const conv = catalog.conversations.find((c) => c.id === target.conversationId)
-      if (conv !== undefined) {
-        conversationBaselines[conv.id] = {
-          completionSeq: conv.completionSeq,
-          updatedAt: conv.updatedAt,
-        }
-      }
-    }
-    const item: TabStripItem =
-      catalog !== undefined
-        ? { ...buildWorkspaceTabItem(entry.key, catalog, false, entry.label), fixed: false, preview: false }
-        : {
-            key: entry.key,
-            label: entry.label || entry.key,
-            title: entry.label || entry.key,
-            fixed: false,
-            preview: false,
-          }
-    stripTabs.push(item)
-  }
-
-  if (stripTabs.length === 0) {
-    return createEmptyWorkspaceTabsState()
-  }
-
-  const openKeySet = new Set(stripTabs.map((t) => t.key))
-  const mru = (payload.mru ?? []).filter((k) => openKeySet.has(k))
-  for (const tab of stripTabs) {
-    if (!mru.includes(tab.key)) mru.push(tab.key)
-  }
-
-  return {
-    strip: {
-      tabs: stripTabs,
-      activeKey: stripTabs[0]!.key,
-      mru,
-    },
-    targetByKey,
-    persistedLabels,
-    conversationBaselines,
-    suppressedAutoPinKeys: [],
-    recentlyClosed: [],
-  }
-}
-
-/** Serialize only pinned, persistable tabs (`c/<id>`, `overview`, `screen:...`, `settings:...`). */
-export function serializeWorkspaceTabs(state: WorkspaceTabsControllerState): PersistedWorkspaceTabsPayload {
-  const pinnedTabs: PersistedWorkspaceTabEntry[] = []
-  const pinnedSet = new Set<string>()
-  for (const tab of state.strip.tabs) {
-    if (pinnedTabs.length >= MAX_PERSISTED_WORKSPACE_TABS) break
-    if (tab.fixed === true || tab.preview === true) continue
-    if (!isPersistableWorkspaceTabKey(tab.key) || pinnedSet.has(tab.key)) continue
-    pinnedSet.add(tab.key)
-    pinnedTabs.push({ key: tab.key, label: tab.label })
-  }
-  const mru = state.strip.mru.filter((key) => pinnedSet.has(key))
-  for (const entry of pinnedTabs) {
-    if (!mru.includes(entry.key)) mru.push(entry.key)
-  }
-  return { version: 1, tabs: pinnedTabs, mru }
-}
-
-/** Persist pinned workspace tabs to `localStorage` safely (never throws). */
-export function saveWorkspaceTabs(
-  state: WorkspaceTabsControllerState,
-  storage?: (StorageWriter & StorageRemover) | null,
-): void {
-  const payload = serializeWorkspaceTabs(state)
-  if (payload.tabs.length === 0) {
-    removeStorageItem(WORKSPACE_TABS_STORAGE_KEY, storage)
-    return
-  }
-  writeStorageItem(WORKSPACE_TABS_STORAGE_KEY, JSON.stringify(payload), storage)
 }
 
 // ---------------------------------------------------------------------------
@@ -756,12 +649,47 @@ function sameClosedTabs(
     if (
       left.key !== right.key ||
       left.label !== right.label ||
-      !isSameResolvedTarget(left.target, right.target)
+      !isSameResolvedTarget(left.target, right.target) ||
+      !isSameRememberedTabRightStage(left.right, right.right)
     ) {
       return false
     }
   }
   return true
+}
+
+function pruneClosedTabEntries(
+  entries: ReadonlyArray<ClosedWorkspaceTabEntry>,
+  catalog: WorkspaceTabsCatalog,
+  openKeys?: ReadonlySet<string>,
+): ClosedWorkspaceTabEntry[] {
+  const next: ClosedWorkspaceTabEntry[] = []
+  for (const entry of entries) {
+    if (openKeys?.has(entry.key)) continue
+    if (isWorkspaceTabKeyPruned(entry.key, catalog)) continue
+    if (entry.right !== undefined) {
+      const prunedStage = pruneRightStageFrames(entry.right.stage, (frame) =>
+        isRightStageFramePruned(frame, catalog),
+      )
+      if (prunedStage.tabs.length === 0) {
+        next.push({ key: entry.key, target: entry.target, label: entry.label })
+      } else if (prunedStage !== entry.right.stage) {
+        next.push({
+          ...entry,
+          right: {
+            stage: prunedStage,
+            collapsed: entry.right.collapsed,
+            maximized: entry.right.collapsed ? false : entry.right.maximized,
+          },
+        })
+      } else {
+        next.push(entry)
+      }
+    } else {
+      next.push(entry)
+    }
+  }
+  return next
 }
 
 function catalogHasFallbackProfile(catalog: WorkspaceTabsCatalog): boolean {
@@ -773,6 +701,7 @@ function catalogHasFallbackProfile(catalog: WorkspaceTabsCatalog): boolean {
 function collectClosedTabs(
   state: WorkspaceTabsControllerState,
   nextStrip: TabStripState,
+  rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
 ): ClosedWorkspaceTabEntry[] {
   const remaining = new Set(nextStrip.tabs.map((t) => t.key))
   const removed: ClosedWorkspaceTabEntry[] = []
@@ -781,7 +710,13 @@ function collectClosedTabs(
     if (!isPersistableWorkspaceTabKey(tab.key)) continue
     const target = resolveWorkspaceTabTarget(state, tab.key) ?? parseWorkspaceTabKeyToTarget(tab.key)
     if (target === null) continue
-    removed.push({ key: tab.key, target, label: tab.label })
+    const right = rightByKey?.get(tab.key)
+    removed.push({
+      key: tab.key,
+      target,
+      label: tab.label,
+      ...(right !== undefined && right.stage.tabs.length > 0 ? { right } : {}),
+    })
   }
   if (removed.length === 0) return [...state.recentlyClosed]
   const orderedRemoved = removed.slice().reverse()
@@ -1101,7 +1036,7 @@ export function reconcileWorkspaceTabsCatalog(
   const hasFallbackProfile = catalogHasFallbackProfile(catalog)
   if (state.strip.tabs.length === 0) {
     if (state.recentlyClosed.length === 0) return state
-    const prunedClosed = state.recentlyClosed.filter((entry) => !isWorkspaceTabKeyPruned(entry.key, catalog))
+    const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog)
     return sameClosedTabs(state.recentlyClosed, prunedClosed)
       ? state
       : { ...state, recentlyClosed: prunedClosed }
@@ -1114,9 +1049,7 @@ export function reconcileWorkspaceTabsCatalog(
     }
   }
 
-  const prunedClosed = state.recentlyClosed.filter(
-    (entry) => !validKeys.has(entry.key) && !isWorkspaceTabKeyPruned(entry.key, catalog),
-  )
+  const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, validKeys)
 
   if (
     state.strip.tabs.length === 1 &&
@@ -1259,10 +1192,11 @@ export function closeWorkspaceTab(
   state: WorkspaceTabsControllerState,
   key: string,
   catalog: WorkspaceTabsCatalog,
+  rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeTab(state.strip, key)
   if (nextStrip === state.strip) return state
-  const nextClosed = collectClosedTabs(state, nextStrip)
+  const nextClosed = collectClosedTabs(state, nextStrip, rightByKey)
   const hasFallbackProfile = catalogHasFallbackProfile(catalog)
   if (nextStrip.tabs.length === 0) {
     return finalizeControllerState(
@@ -1294,10 +1228,11 @@ export function closeOtherWorkspaceTabs(
   state: WorkspaceTabsControllerState,
   keepKey: string,
   catalog: WorkspaceTabsCatalog,
+  rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeOtherTabs(state.strip, keepKey, { skipDirty: false })
   if (nextStrip === state.strip) return state
-  const nextClosed = collectClosedTabs(state, nextStrip)
+  const nextClosed = collectClosedTabs(state, nextStrip, rightByKey)
   nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
   return finalizeControllerState(
     state,
@@ -1316,10 +1251,11 @@ export function closeWorkspaceTabsToRight(
   state: WorkspaceTabsControllerState,
   pivotKey: string,
   catalog: WorkspaceTabsCatalog,
+  rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeTabsToRight(state.strip, pivotKey, { skipDirty: false })
   if (nextStrip === state.strip) return state
-  const nextClosed = collectClosedTabs(state, nextStrip)
+  const nextClosed = collectClosedTabs(state, nextStrip, rightByKey)
   nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
   return finalizeControllerState(
     state,
@@ -1337,10 +1273,11 @@ export function closeWorkspaceTabsToRight(
 export function closeAllWorkspaceTabs(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,
+  rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeAllClosableTabs(state.strip, { skipDirty: false })
   if (nextStrip === state.strip) return state
-  const nextClosed = collectClosedTabs(state, nextStrip)
+  const nextClosed = collectClosedTabs(state, nextStrip, rightByKey)
   const hasFallbackProfile = catalogHasFallbackProfile(catalog)
   if (nextStrip.tabs.length === 0) {
     return finalizeControllerState(

@@ -5,8 +5,9 @@
  * - Bidirectional URL hash sync (`folder`, `tag`, `path`) via `useScreenParams()`,
  *   strictly keeping ONLY the active view in URL Hash (never background open tabs);
  * - Multi-note `<TabStrip>` state via `@helmx/ui` `tab-strip-model` (fixed `__list__`
- *   tab + dynamic preview/pinned note tabs, primary-only `localStorage` persistence
- *   of pinned paths, pruning deleted notes while protecting dirty tabs);
+ *   tab + dynamic preview/pinned note tabs, primary-only `usePersistedState` persistence
+ *   of pinned paths, expanded folders, and session search query; pruning deleted notes
+ *   while protecting dirty tabs);
  * - Per-note session state map (`note`, `loading`, `error`, `editing`, `draftContent`,
  *   `saveConflict`, `saveError`) + bounded `<Activity>` keep-alive
  *   (`computeKeptAliveKeys` with `cleanMruLimit: 3` + editing/dirty protection) so
@@ -35,6 +36,7 @@ import {
   pruneTabs,
   resolveLocalizedText,
   updateTabMeta,
+  usePersistedState,
   type MarkdownEditorLoader,
   type TabStripItem,
   type TabStripState,
@@ -62,12 +64,16 @@ import {
   getParentFolder,
   isConflictError,
   isNoteInFolder,
-  loadPersistedPinnedNoteTabs,
   matchesSearchQuery,
   normalizeFolderParam,
+  parsePersistedExpandedNoteDirs,
+  parsePersistedNoteSearchQuery,
+  parsePersistedPinnedNoteTabs,
   readMetaRev,
   resolveRelativeNotePath,
-  savePersistedPinnedNoteTabs,
+  sanitizeExpandedNoteDirs,
+  sanitizePinnedNoteTabs,
+  stringArraysEqual,
   type NoteDeleteResult,
   type NoteReadResult,
   type NoteSaveResult,
@@ -171,6 +177,8 @@ export interface NoteTabSession {
   initialEditFocus: 'title' | 'body' | null
 }
 
+const EMPTY_STRING_ARRAY: string[] = []
+
 export type PendingTabCloseRequest =
   | { kind: 'single'; key: string; dirtyCount: number }
   | { kind: 'others'; keepKey: string; dirtyCount: number }
@@ -220,6 +228,7 @@ function buildInitialTabState(
   initialPath: string,
   listLabel: string,
   isSplit: boolean,
+  persistedPinnedTabs: readonly string[],
 ): TabStripState {
   const fixedTab: TabStripItem = {
     key: NOTES_LIST_TAB_KEY,
@@ -235,8 +244,7 @@ function buildInitialTabState(
   }
 
   if (!isSplit) {
-    const persisted = loadPersistedPinnedNoteTabs()
-    for (const notePath of persisted) {
+    for (const notePath of persistedPinnedTabs) {
       state = openTab(
         state,
         {
@@ -385,13 +393,59 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const listTabLabel =
     folder !== '' ? folder : resolveLocalizedText(NOTES_COPY.allNotes, locale)
 
-  const [query, setQueryState] = useState('')
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => {
-    const initial = new Set<string>()
-    for (const dir of collectAncestorDirPaths(folder)) initial.add(dir)
-    for (const dir of collectAncestorDirPaths(getParentFolder(selectedPath))) initial.add(dir)
-    return initial
-  })
+  const [persistedPinnedTabs, setPersistedPinnedTabs, clearPersistedPinnedTabs] =
+    usePersistedState<string[]>('pinned-tabs', EMPTY_STRING_ARRAY, {
+      tier: 'local',
+      enabled: !isSplit,
+      parse: parsePersistedPinnedNoteTabs,
+    })
+  const [persistedExpandedDirs, setPersistedExpandedDirs, clearPersistedExpandedDirs] =
+    usePersistedState<string[]>(
+      'expanded-dirs',
+      () =>
+        sanitizeExpandedNoteDirs([
+          ...collectAncestorDirPaths(folder),
+          ...collectAncestorDirPaths(getParentFolder(selectedPath)),
+        ]),
+      {
+        tier: 'local',
+        enabled: !isSplit,
+        parse: parsePersistedExpandedNoteDirs,
+      },
+    )
+  const [query, setQueryPersisted, clearQueryPersisted] = usePersistedState<string>(
+    'search-query',
+    '',
+    {
+      tier: 'session',
+      enabled: !isSplit,
+      parse: parsePersistedNoteSearchQuery,
+    },
+  )
+
+  const persistedPinnedTabsRef = useRef(persistedPinnedTabs)
+  persistedPinnedTabsRef.current = persistedPinnedTabs
+  const persistedExpandedDirsRef = useRef(persistedExpandedDirs)
+  persistedExpandedDirsRef.current = persistedExpandedDirs
+
+  const expandedDirs = useMemo<ReadonlySet<string>>(
+    () => new Set(persistedExpandedDirs),
+    [persistedExpandedDirs],
+  )
+
+  const writeExpandedDirs = useCallback(
+    (nextDirs: readonly string[]): void => {
+      const clean = sanitizeExpandedNoteDirs(nextDirs)
+      if (stringArraysEqual(clean, persistedExpandedDirsRef.current)) return
+      persistedExpandedDirsRef.current = clean
+      if (clean.length === 0) {
+        clearPersistedExpandedDirs()
+      } else {
+        setPersistedExpandedDirs(clean)
+      }
+    },
+    [setPersistedExpandedDirs, clearPersistedExpandedDirs],
+  )
 
   const [index, setIndex] = useState<NotesIndexResult | undefined>(undefined)
   const [initialLoading, setInitialLoading] = useState(true)
@@ -399,7 +453,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const [indexError, setIndexError] = useState<string | undefined>(undefined)
 
   const [tabState, setTabState] = useState<TabStripState>(() =>
-    buildInitialTabState(selectedPath, listTabLabel, isSplit),
+    buildInitialTabState(selectedPath, listTabLabel, isSplit, persistedPinnedTabs),
   )
   const [sessionsByPath, setSessionsByPath] = useState<Record<string, NoteTabSession>>({})
   const [creating, setCreating] = useState(false)
@@ -612,14 +666,22 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     updateTabState((prev) => updateTabMeta(prev, NOTES_LIST_TAB_KEY, { label: listTabLabel }))
   }, [listTabLabel, updateTabState])
 
-  // Persist ONLY pinned note tab paths in localStorage for primary screens (!isSplit).
+  // Persist ONLY pinned note tab paths for primary screens (!isSplit).
   useEffect(() => {
     if (isSplit) return
-    const pinnedPaths = tabState.tabs
-      .filter((t) => t.fixed !== true && t.preview !== true)
-      .map((t) => t.key)
-    savePersistedPinnedNoteTabs(pinnedPaths)
-  }, [isSplit, tabState.tabs])
+    const pinnedPaths = sanitizePinnedNoteTabs(
+      tabState.tabs
+        .filter((t) => t.fixed !== true && t.preview !== true)
+        .map((t) => t.key),
+    )
+    if (stringArraysEqual(pinnedPaths, persistedPinnedTabsRef.current)) return
+    persistedPinnedTabsRef.current = pinnedPaths
+    if (pinnedPaths.length === 0) {
+      clearPersistedPinnedTabs()
+    } else {
+      setPersistedPinnedTabs(pinnedPaths)
+    }
+  }, [isSplit, tabState.tabs, setPersistedPinnedTabs, clearPersistedPinnedTabs])
 
   // Protected keys for bounded `<Activity>` keep-alive: all tabs currently editing or dirty.
   const protectedKeepAliveKeys = useMemo<ReadonlySet<string>>(() => {
@@ -837,21 +899,40 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     void fetchIndex()
   }, [fetchIndex])
 
-  const expandDirAndAncestors = useCallback((dirPath: string): void => {
-    const ancestors = collectAncestorDirPaths(dirPath)
-    if (ancestors.length === 0) return
-    setExpandedDirs((prev) => {
+  const expandDirAndAncestors = useCallback(
+    (dirPath: string): void => {
+      const ancestors = collectAncestorDirPaths(dirPath)
+      if (ancestors.length === 0) return
+      const current = persistedExpandedDirsRef.current
+      const existing = new Set(current)
       let changed = false
-      const next = new Set(prev)
+      const next = [...current]
       for (const ancestor of ancestors) {
-        if (!next.has(ancestor)) {
-          next.add(ancestor)
+        if (!existing.has(ancestor)) {
+          existing.add(ancestor)
+          next.push(ancestor)
           changed = true
         }
       }
-      return changed ? next : prev
-    })
-  }, [])
+      if (changed) {
+        writeExpandedDirs(next)
+      }
+    },
+    [writeExpandedDirs],
+  )
+
+  // Ensure initial/navigated URL folder ancestors are expanded even when persisted dirs existed.
+  useEffect(() => {
+    if (folder !== '') expandDirAndAncestors(folder)
+  }, [folder, expandDirAndAncestors])
+
+  const initialPathExpandedRef = useRef(false)
+  useEffect(() => {
+    if (initialPathExpandedRef.current) return
+    initialPathExpandedRef.current = true
+    const parent = getParentFolder(selectedPath)
+    if (parent !== '') expandDirAndAncestors(parent)
+  }, [selectedPath, expandDirAndAncestors])
 
   // Sync external URL `path` changes (initial mount deep link, browser Back/Forward, Mod+K).
   useEffect(() => {
@@ -895,7 +976,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [selectedPath, fetchNote, resolveNoteLabel, expandDirAndAncestors, updateTabState])
 
-  // Ensure the active note tab has loaded content (e.g. restored pinned tab from localStorage).
+  // Ensure the active note tab has loaded content (e.g. restored pinned tab from persisted state).
   useEffect(() => {
     const activeKey = tabState.activeKey
     if (activeKey === '' || activeKey === NOTES_LIST_TAB_KEY) return
@@ -996,16 +1077,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   useEffect(() => {
     if (index === undefined) return
     const valid = new Set(collectAllDirPaths(index.tree))
-    setExpandedDirs((prev) => {
-      let changed = false
-      const next = new Set<string>()
-      for (const dir of prev) {
-        if (valid.has(dir)) next.add(dir)
-        else changed = true
-      }
-      return changed ? next : prev
-    })
-  }, [index])
+    const current = persistedExpandedDirsRef.current
+    const next = current.filter((dir) => valid.has(dir))
+    if (next.length !== current.length) {
+      writeExpandedDirs(next)
+    }
+  }, [index, writeExpandedDirs])
 
   const flushSave = useCallback(
     async (notePath: string): Promise<boolean> => {
@@ -1460,7 +1537,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const setQuery = useCallback(
     (nextQuery: string): void => {
-      setQueryState(nextQuery)
+      if (nextQuery === '') {
+        clearQueryPersisted()
+      } else {
+        setQueryPersisted(nextQuery)
+      }
       const activeKey = tabStateRef.current.activeKey
       const activeSess = activeKey !== NOTES_LIST_TAB_KEY ? sessionsRef.current[activeKey] : undefined
       if (nextQuery.trim() !== '' && activeKey !== NOTES_LIST_TAB_KEY && activeSess?.editing !== true) {
@@ -1468,15 +1549,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         applyTabStateAndSyncUrl(nextTabs)
       }
     },
-    [applyTabStateAndSyncUrl],
+    [applyTabStateAndSyncUrl, clearQueryPersisted, setQueryPersisted],
   )
 
   const resetFilters = useCallback((): void => {
-    setQueryState('')
+    clearQueryPersisted()
     if (tagFilter !== '') {
       updateParams({ tag: undefined })
     }
-  }, [tagFilter, updateParams])
+  }, [clearQueryPersisted, tagFilter, updateParams])
 
   const rescueSearchInAllNotes = useCallback((): void => {
     flushEditingTabIfDirty(tabStateRef.current.activeKey, NOTES_LIST_TAB_KEY)
@@ -1491,14 +1572,19 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [flushEditingTabIfDirty, tagFilter, globalMatchesKeepingTag, updateParams])
 
-  const toggleDir = useCallback((dirPath: string): void => {
-    setExpandedDirs((prev) => {
-      const next = new Set(prev)
-      if (next.has(dirPath)) next.delete(dirPath)
-      else next.add(dirPath)
-      return next
-    })
-  }, [])
+  const toggleDir = useCallback(
+    (dirPath: string): void => {
+      const normalized = normalizeFolderParam(dirPath)
+      if (normalized === '') return
+      const current = persistedExpandedDirsRef.current
+      if (current.includes(normalized)) {
+        writeExpandedDirs(current.filter((d) => d !== normalized))
+      } else {
+        writeExpandedDirs([...current, normalized])
+      }
+    },
+    [writeExpandedDirs],
+  )
 
   const selectAllNotes = useCallback((): void => {
     flushEditingTabIfDirty(tabStateRef.current.activeKey, NOTES_LIST_TAB_KEY)

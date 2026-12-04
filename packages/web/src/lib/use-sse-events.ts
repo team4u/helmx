@@ -101,6 +101,7 @@ function syncDeletedConversationNav(
   if (primaryHit || rightHit || modalHit) store.pendingHistoryMode = 'replace'
   if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
   store.navActions.pruneConversationFromRightStage(deletedConversationId)
+  store.pruneDeletedConversation(deletedConversationId)
   if (modalHit) store.actions.setActiveModal(null)
 }
 

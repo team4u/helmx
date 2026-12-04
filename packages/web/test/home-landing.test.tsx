@@ -19,6 +19,7 @@ import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
+import { clearWindowUiStateStorage } from './helpers/store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -202,6 +203,7 @@ function mountApp(): Mount {
  * fragment（同文件内前序用例遗留的 hash 清不掉），因此显式用 pathname+search 重置。
  */
 function resetEmptyHash(): void {
+  clearWindowUiStateStorage()
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
 }
 

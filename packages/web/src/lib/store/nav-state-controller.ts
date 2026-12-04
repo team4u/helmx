@@ -50,6 +50,9 @@ export interface NavCommitInfo {
 export interface StoreNavStateControllerOptions {
   readonly bootLocation: WorkspaceLocationState
   readonly needsHomeLanding: boolean
+  readonly initialRightStage?: RightStageState
+  readonly initialRightCollapsed?: boolean
+  readonly initialRightMaximized?: boolean
   readonly onEmit: (plan: NotifyPlan) => void
   readonly onNavCommitted: (info: NavCommitInfo) => void
 }
@@ -75,21 +78,25 @@ export class StoreNavStateController {
     this.onNavCommitted = options.onNavCommitted
 
     const initialRightStage =
-      bootLocation.rightFrame !== null
+      options.initialRightStage ??
+      (bootLocation.rightFrame !== null
         ? openRightStageTab(EMPTY_RIGHT_STAGE, bootLocation.rightFrame, { mode: 'pinned' })
-        : EMPTY_RIGHT_STAGE
-    const initialRightTarget = rightStageActiveAsResolvedTarget(initialRightStage)
-    const initialRightOpen = initialRightStage.tabs.length > 0
-    const initialWbOpen = isActiveRightWorkbench(initialRightStage)
-    const initialWbTab = activeRightWorkbenchTab(initialRightStage) ?? DEFAULT_WORKBENCH_TAB
+        : EMPTY_RIGHT_STAGE)
+    const initialRightCollapsed = initialRightStage.tabs.length > 0 && options.initialRightCollapsed === true
+    const initialRightOpen = initialRightStage.tabs.length > 0 && !initialRightCollapsed
+    const initialRightMaximized = initialRightOpen && options.initialRightMaximized === true
+    const initialRightTarget = initialRightOpen ? rightStageActiveAsResolvedTarget(initialRightStage) : null
+    const initialWbOpen = initialRightOpen && isActiveRightWorkbench(initialRightStage)
+    const initialWbTab =
+      (initialRightOpen ? activeRightWorkbenchTab(initialRightStage) : undefined) ?? DEFAULT_WORKBENCH_TAB
     this.navState = {
       primaryTarget: bootLocation.primaryTarget,
       rightStage: initialRightStage,
       rightTarget: initialRightTarget,
       rightOpen: initialRightOpen,
-      rightCollapsed: false,
-      rightMaximized: false,
-      focusedPanel: 'primary',
+      rightCollapsed: initialRightCollapsed,
+      rightMaximized: initialRightMaximized,
+      focusedPanel: initialRightMaximized ? 'split' : 'primary',
       sidebarCollapsed: getStoredSidebarCollapsed(),
       pendingEscAbortConversationId: null,
       workbenchOpen: initialWbOpen,
@@ -114,7 +121,7 @@ export class StoreNavStateController {
     }
     this.locationStateCache = {
       primaryTarget: this.navState.primaryTarget,
-      rightFrame: activeRightStageFrame(this.navState.rightStage) ?? null,
+      rightFrame: initialRightOpen ? (activeRightStageFrame(this.navState.rightStage) ?? null) : null,
       activeModal: this.navState.activeModal,
     }
     this.homeLandingPendingCache = this.computeHomeLandingPending()

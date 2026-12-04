@@ -22,6 +22,7 @@ import { describe, after, before, test } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { clearWindowUiStateStorage } from './helpers/store.js'
 import { isConfigOnlyPluginChange, patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import {
   getCachedClientComponent,
@@ -263,6 +264,7 @@ describe("sse-resume", () => {
         host.remove()
         globalThis.fetch = originalFetch
         localStorage.removeItem('helmx:token')
+        clearWindowUiStateStorage()
         window.history.replaceState(null, '', '#/')
         resetPluginClientCache()
       },

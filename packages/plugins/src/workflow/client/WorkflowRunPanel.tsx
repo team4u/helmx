@@ -4,7 +4,7 @@
  * `<WorkflowReplayPopover>` components.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
@@ -17,6 +17,7 @@ import {
   Stack,
   StatusLight,
   resolveLocalizedText,
+  usePersistedState,
 } from '@helmx/ui'
 import {
   formatModelShortName,
@@ -59,6 +60,30 @@ import { useInspectedRun, useWorkflowRunsDoc } from './hooks.js'
 import { asPlainRecord, parseResumeFailedResult } from './parsers.js'
 
 const MAX_RUN_MODEL_BADGES = 3
+const MAX_PERSISTED_EXPANDED_RUNS = 64
+const EMPTY_RUN_ID_LIST: string[] = []
+
+function sanitizeRunIdList(ids: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    const trimmed = id.trim()
+    if (trimmed === '' || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= MAX_PERSISTED_EXPANDED_RUNS) break
+  }
+  return out
+}
+
+function parsePersistedRunIdList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const candidates: string[] = []
+  for (const item of raw) {
+    if (typeof item === 'string') candidates.push(item)
+  }
+  return sanitizeRunIdList(candidates)
+}
 
 function nodeMatchesRunId(node: ExecutionNode, targetRunId: string): boolean {
   if (node.run?.id === targetRunId) return true
@@ -291,17 +316,94 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
   const requestedRunId =
     typeof props?.params?.['runId'] === 'string' && props.params['runId'] !== '' ? props.params['runId'] : undefined
   const [focusedRunId, setFocusedRunId] = useState<string | undefined>(requestedRunId)
-  // Tracks ONLY explicit user toggles and one-shot timeline deep-link opens; never overwrites manual collapse on re-render.
-  const [userOpenOverrides, setUserOpenOverrides] = useState<Record<string, boolean>>(() =>
-    requestedRunId !== undefined ? { [requestedRunId]: true } : {},
+
+  const stateScopeKey = conversationId !== undefined ? `conv:${conversationId}` : undefined
+  const [expandedRunIds, setExpandedRunIds, clearExpandedRunIds] = usePersistedState<string[]>(
+    'expanded-run-ids',
+    EMPTY_RUN_ID_LIST,
+    {
+      tier: 'session',
+      scopeKey: stateScopeKey,
+      enabled: conversationId !== undefined,
+      parse: parsePersistedRunIdList,
+    },
   )
-  const [resultOpenIds, setResultOpenIds] = useState<Record<string, boolean>>({})
+  const [resultOpenRunIds, setResultOpenRunIds, clearResultOpenRunIds] = usePersistedState<string[]>(
+    'result-open-run-ids',
+    EMPTY_RUN_ID_LIST,
+    {
+      tier: 'session',
+      scopeKey: stateScopeKey,
+      enabled: conversationId !== undefined,
+      parse: parsePersistedRunIdList,
+    },
+  )
+  // Tracks ONLY manual collapse of currently-active cards so background refreshes never reopen them.
+  const [collapsedActiveIds, setCollapsedActiveIds] = useState<Record<string, boolean>>({})
+
+  const expandedRunIdsRef = useRef(expandedRunIds)
+  expandedRunIdsRef.current = expandedRunIds
+  const resultOpenRunIdsRef = useRef(resultOpenRunIds)
+  resultOpenRunIdsRef.current = resultOpenRunIds
+
+  const expandedRunIdSet = useMemo(() => new Set(expandedRunIds), [expandedRunIds])
+  const resultOpenRunIdSet = useMemo(() => new Set(resultOpenRunIds), [resultOpenRunIds])
+
+  const addExpandedRunId = useCallback(
+    (id: string): void => {
+      const trimmed = id.trim()
+      if (trimmed === '' || expandedRunIdsRef.current.includes(trimmed)) return
+      const next = sanitizeRunIdList([...expandedRunIdsRef.current, trimmed])
+      expandedRunIdsRef.current = next
+      setExpandedRunIds(next)
+    },
+    [setExpandedRunIds],
+  )
+
+  const removeExpandedRunId = useCallback(
+    (id: string): void => {
+      if (!expandedRunIdsRef.current.includes(id)) return
+      const next = expandedRunIdsRef.current.filter((item) => item !== id)
+      expandedRunIdsRef.current = next
+      if (next.length === 0) clearExpandedRunIds()
+      else setExpandedRunIds(next)
+    },
+    [clearExpandedRunIds, setExpandedRunIds],
+  )
+
+  const toggleResultOpenRunId = useCallback(
+    (id: string): void => {
+      const current = resultOpenRunIdsRef.current
+      if (current.includes(id)) {
+        const next = current.filter((item) => item !== id)
+        resultOpenRunIdsRef.current = next
+        if (next.length === 0) clearResultOpenRunIds()
+        else setResultOpenRunIds(next)
+      } else {
+        const next = sanitizeRunIdList([...current, id])
+        resultOpenRunIdsRef.current = next
+        setResultOpenRunIds(next)
+      }
+    },
+    [clearResultOpenRunIds, setResultOpenRunIds],
+  )
+
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({})
-  const consumedFocusTokenRef = useRef<unknown>(
-    requestedRunId !== undefined ? (props?.params ?? requestedRunId) : undefined,
-  )
+  const consumedFocusTokenRef = useRef<{
+    conversationId: number | undefined
+    token: unknown
+  } | null>(null)
   const scrolledToken = useRef<unknown>(undefined)
   const prevConversationId = useRef<number | undefined>(conversationId)
+
+  const focusToken = requestedRunId !== undefined ? (props?.params ?? requestedRunId) : undefined
+  const pendingFocusRunId =
+    requestedRunId !== undefined &&
+    (consumedFocusTokenRef.current === null ||
+      consumedFocusTokenRef.current.conversationId !== conversationId ||
+      consumedFocusTokenRef.current.token !== focusToken)
+      ? requestedRunId
+      : undefined
 
   useEffect(() => {
     const convChanged = prevConversationId.current !== conversationId
@@ -309,25 +411,29 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
       prevConversationId.current = conversationId
       nodeRefs.current = {}
       scrolledToken.current = undefined
-      setResultOpenIds({})
+      setCollapsedActiveIds({})
       if (requestedRunId !== undefined) {
-        consumedFocusTokenRef.current = props?.params ?? requestedRunId
-        setUserOpenOverrides({ [requestedRunId]: true })
+        consumedFocusTokenRef.current = { conversationId, token: focusToken }
+        addExpandedRunId(requestedRunId)
       } else {
-        consumedFocusTokenRef.current = undefined
-        setUserOpenOverrides({})
+        consumedFocusTokenRef.current = { conversationId, token: undefined }
       }
     } else if (requestedRunId !== undefined) {
-      const token = props?.params ?? requestedRunId
-      if (consumedFocusTokenRef.current !== token) {
-        consumedFocusTokenRef.current = token
-        setUserOpenOverrides((prev) => ({ ...prev, [requestedRunId]: true }))
+      const prev = consumedFocusTokenRef.current
+      if (prev === null || prev.conversationId !== conversationId || prev.token !== focusToken) {
+        consumedFocusTokenRef.current = { conversationId, token: focusToken }
+        setCollapsedActiveIds((prevCollapsed) => {
+          if (!prevCollapsed[requestedRunId]) return prevCollapsed
+          const { [requestedRunId]: _dropped, ...rest } = prevCollapsed
+          return rest
+        })
+        addExpandedRunId(requestedRunId)
       }
     } else {
-      consumedFocusTokenRef.current = undefined
+      consumedFocusTokenRef.current = { conversationId, token: undefined }
     }
     setFocusedRunId(requestedRunId)
-  }, [conversationId, props?.params, requestedRunId])
+  }, [conversationId, focusToken, requestedRunId, addExpandedRunId])
 
   const tree = useMemo(
     () =>
@@ -345,11 +451,16 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
     const matched = tree.find((n) => nodeMatchesRunId(n, focusedRunId))
     if (matched === undefined) return
     const refKey = matched.run?.id ?? matched.key
-    setUserOpenOverrides((prev) => (prev[refKey] === true ? prev : { ...prev, [refKey]: true }))
+    setCollapsedActiveIds((prev) => {
+      if (!prev[refKey]) return prev
+      const { [refKey]: _dropped, ...rest } = prev
+      return rest
+    })
+    addExpandedRunId(refKey)
     const el = nodeRefs.current[refKey]
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' })
     scrolledToken.current = token
-  }, [conversationId, focusedRunId, props?.params, tree])
+  }, [conversationId, focusedRunId, props?.params, tree, addExpandedRunId])
 
   const resumableRuns = useMemo(
     () => (conversationId !== undefined ? listResumableFailedRuns(runs, conversationId) : []),
@@ -435,12 +546,25 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
             const itemKey = run?.id ?? node.key
             const isFocused = focusedRunId !== undefined && nodeMatchesRunId(node, focusedRunId)
             const isActive = isActiveExecutionStatus(node.aggregated.status)
-            const isOpen = userOpenOverrides[itemKey] ?? isActive
-            const toggleOpen = () =>
-              setUserOpenOverrides((prev) => ({
-                ...prev,
-                [itemKey]: !(prev[itemKey] ?? isActive),
-              }))
+            const isOpen =
+              expandedRunIdSet.has(itemKey) ||
+              pendingFocusRunId === itemKey ||
+              (isActive && collapsedActiveIds[itemKey] !== true)
+            const toggleOpen = () => {
+              if (isOpen) {
+                removeExpandedRunId(itemKey)
+                if (isActive) {
+                  setCollapsedActiveIds((prev) => (prev[itemKey] ? prev : { ...prev, [itemKey]: true }))
+                }
+              } else {
+                setCollapsedActiveIds((prev) => {
+                  if (!prev[itemKey]) return prev
+                  const { [itemKey]: _dropped, ...rest } = prev
+                  return rest
+                })
+                addExpandedRunId(itemKey)
+              }
+            }
 
             return (
               <div
@@ -458,10 +582,8 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
                     conversationsById={conversationsById}
                     open={isOpen}
                     onToggle={toggleOpen}
-                    resultOpen={resultOpenIds[run.id] ?? false}
-                    onToggleResult={() =>
-                      setResultOpenIds((prev) => ({ ...prev, [run.id]: !(prev[run.id] ?? false) }))
-                    }
+                    resultOpen={resultOpenRunIdSet.has(run.id)}
+                    onToggleResult={() => toggleResultOpenRunId(run.id)}
                   />
                 ) : (
                   <ExecutionNodeRow

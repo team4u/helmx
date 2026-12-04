@@ -19,6 +19,7 @@ import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
+import { clearWindowUiStateStorage } from './helpers/store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 
@@ -233,6 +234,7 @@ describe("conversation-archive-menu", () => {
     host = undefined
     document.body.innerHTML = ''
     window.history.replaceState(null, '', '/')
+    clearWindowUiStateStorage()
     globalThis.fetch = originalFetch
     sendEvent = undefined
     observed = undefined

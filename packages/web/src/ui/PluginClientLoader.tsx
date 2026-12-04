@@ -15,7 +15,7 @@ import type { ReactNode } from 'react'
 import type { ComponentType } from 'react'
 import type { ClientComponentRef, ComposerController } from '@helmx/protocol/browser'
 import { PluginClientContext, PluginScope } from '@helmx/plugin-client'
-import { ViewBoundary } from '@helmx/ui'
+import { UiStateScope, ViewBoundary } from '@helmx/ui'
 import { usePluginClientComponent } from './use-plugin-client-component.js'
 
 export interface PluginClientLoaderProps<P extends object> {
@@ -44,9 +44,11 @@ export function PluginClientLoader<P extends object>(props: PluginClientLoaderPr
   const { Component } = client
   return (
     <ViewBoundary key={loadKey} label={props.label}>
-      <PluginClientContext.Provider value={ctx}>
-        <PluginScope>{props.ready(Component)}</PluginScope>
-      </PluginClientContext.Provider>
+      <UiStateScope owner={`plugin:${props.pluginId}`} lockOwner>
+        <PluginClientContext.Provider value={ctx}>
+          <PluginScope>{props.ready(Component)}</PluginScope>
+        </PluginClientContext.Provider>
+      </UiStateScope>
     </ViewBoundary>
   )
 }

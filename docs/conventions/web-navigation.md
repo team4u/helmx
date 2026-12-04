@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
 >   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
->   - **统一右侧舞台（`?right=` / `rightStage`）**：所有分屏视图、子代理会话、扁平化工作台面板及文件/产物预览标签页统一收敛为平级标签页组 `rightStage`（VS Code 风格斜体预览复用 + 有界 MRU 保活）；`>= 1024px` 在 `.helmx-right-pane` 内联分栏展示，`< 1024px` 降级为单层全/窄屏叠加对话框（`.right-stage-overlay-dialog`），禁止抽屉套抽屉。
+>   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：全部 5 类主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签、`spaceMemory` 及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
 
 ---
 
@@ -15,7 +15,7 @@
 Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、归一化、序列化与历史操作集中在 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts)、[HelmxStoreProvider.tsx](../../packages/web/src/lib/HelmxStoreProvider.tsx) 与 `nav-actions.ts`：
 
 - 任意页面跳转、分屏切换、抽屉推入或关闭弹窗均必须通过 Store 导航动作完成，**严禁在组件内直接调用 `window.history.pushState` / `replaceState` 或维护第二套本地路由状态**；
-- 缺省根入口或不可识别的非法 Hash 统一回落到 **`#/settings/profiles`**，保证冷启动与刷新还原具备完全确定性。
+- 纯解析层对不可识别的非法 Hash 统一回落到 **`#/settings/profiles`**；裸根入口 `#/`（无显式主目标、无 `?right=` 与 `?modal=`）标记 `needsHomeLanding`，待认证、目录与 SSE 就绪后由 `performHomeLanding` 优先按 `WorkspaceScene` 快照还原上次激活场景（跳过已归档或已删除会话），再按需回落到会话空间默认目标，保证冷启动与刷新还原具备完全确定性。
 
 ---
 
@@ -35,19 +35,26 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 | `#/settings/plugins[/<pluginId>\|/core[/<coreOwner>[/<coreAction>]]]` | 插件与核心能力中心 | **`core`** 为保留路径段，指向微内核核心能力视图 |
 | `#/views/<pluginId>/<screenId>` | 插件全屏页面 | `sp.*` 页面自有查询参数 |
 
-### 2.2 统一右侧舞台参数（`right=`）与 `sp.*` / `ssp.*` 命名空间隔离
+### 2.2 统一右侧舞台参数（`right=`）、`sp.*` / `ssp.*` 隔离与 URL/场景合并
 
-1. **统一右侧舞台激活帧（`?right=`）**：主视图右侧的所有内容统一建模为平级标签页组 `rightStage: RightStageState`（`tabs` 上限 `MAX_RIGHT_STAGE_TABS = 12`，支持斜体 `previewKey` 单槽预览复用、`mru` 保活与关闭标签时优先按 MRU 回退至来源标签）。URL 参数 `?right=` 仅在右侧舞台展开（`rightOpen`）时序列化当前激活的单一右侧标签令牌；收起右侧舞台时保持内部标签组无损并仅从 URL 清除 `?right=`，支持五类帧令牌：
+1. **统一右侧舞台激活帧（`?right=`）**：主视图右侧的所有内容统一建模为平级标签页组 `rightStage: RightStageState`（`tabs` 上限 `MAX_RIGHT_STAGE_TABS = 12`，支持斜体 `previewKey` 单槽预览复用、`mru` 保活与关闭标签时优先按 MRU 回退至来源标签）。URL 参数 `?right=` 仅在右侧舞台展开（`rightOpen`）时序列化当前激活的单一右侧标签令牌；收起右侧舞台时保持内部标签组无损并仅从 URL 清除 `?right=`。目标与右侧帧令牌统一由 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 的 `formatResolvedTargetToken` / `parseResolvedTargetToken` 与 `formatRightFrameToken` / `parseRightFrameToken` 单源编解码（含 `ssp.*` 查询参数），`WorkspaceScene` 复用同一编码契约，支持五类帧令牌：
    - **会话帧（`c/<id>`）**：右侧直接展示对应会话正文与时间线（如子代理或对照会话），不再额外挂载二级表面页签条或嵌套抽屉；
    - **工作台面板帧（`wb[@<convId>]/<tab>`）**：扁平化为独立标签页 `wb:<convId|primary>:<tab>` 直接渲染工作台面板正文；非主会话作用域的工作台标签自动前缀 `#<id> ·` 以便区分上下文；
    - **工作区文件预览帧（`file@<convId>?path=<path>[&line=<start>[-<end>]]`）**：桌面端行/附件/工具卡片文件点击以斜体预览标签页进入右侧舞台，支持固定与单预览槽替换（窄屏 `< 1024px` 自动降级为 `?modal=file` 深链弹窗）；
    - **产物预览帧（`artifact/<artifactId>[?conv=<convId>]`）**：桌面端产物点击以斜体预览标签页进入右侧舞台（窄屏 `< 1024px` 降级为 `?modal=artifact` 深链弹窗）；
-   - **目标视图帧（`<target>`）**：在右侧打开任意主视图路由目标（如 `overview`、`views/<pluginId>/<screenId>`、`a/<profileId>`、`settings/...`；若携带草稿 env 参数则内嵌编码在 `right=` 令牌内）。
+   - **目标视图帧（`<target>`）**：在右侧打开任意主视图路由目标（如 `overview`、`views/<pluginId>/<screenId>`、`a/<profileId>`、`settings/...`；若携带草稿 env 参数或 `ssp.*` 参数则随令牌一并编码）。
 2. **`sp.<k>=<v>` 与 `ssp.<k>=<v>` 严格隔离**：
    - `sp.*` 仅绑定到**主视图（`primaryTarget`）**的 `screen` 或 `overview`；
    - `ssp.*` 仅绑定到**右侧舞台（`rightStage`）**当前激活的 `screen` 或 `overview`；
    - 即使左右两侧同时打开同一个插件页面 `#/views/<pluginId>/<screenId>`，两者查询状态也互不覆盖、各自保真。
 3. **参数顺序锁定**：`formatLocationHash` 固定按 `primary env -> sp.* -> right -> ssp.* -> modal` 输出查询键。
+4. **URL 与 `WorkspaceScene` 刷新合并及裸 `#/` 冷启动还原**：
+   - **显式 URL 刷新**：地址栏 `primaryTarget` 始终胜出作为当前激活主标签；同时从 `WorkspaceScene` 快照恢复全部工作区标签的完整 `target`（含 `sp.*`、设置子页签/抽屉）与各自伴随右侧舞台。对当前激活主标签的右侧舞台按 URL 有无 `?right=` 精确合并：
+     - URL 携带 `?right=<frame>`：以快照中该 `tabKey` 的右侧标签组为基础，经 `openRightStageTab` 合并并激活 URL 帧，置 `collapsed = false` 展开；
+     - URL 未携带 `?right=`：无损保留快照中该 `tabKey` 已存的右侧标签组并置 `collapsed = true`（尊重深链本身不强制弹开的意图，点击「工作台」或 `Mod+J` 即可一键展开全部标签）；
+     - 窄屏保护（`< 1024px`）：URL 无 `?right=` 时始终维持 `collapsed = true`，避免窄屏刷新弹出意外遮罩层。
+   - **裸 `#/` 冷启动（`needsHomeLanding`）**：认证、目录与 SSE 就绪后（`performHomeLanding`），优先检查 `WorkspaceScene` 快照中 `activeKey` 指向的场景；若目标有效、未被目录裁剪且（若为会话）未归档、未删除，则通过 `replace` 恢复其完整 `target` 与伴随 `rightStage`（桌面内联态且 `!saved.collapsed` 时自动展开，窄屏维持收起）；否则回落至 `defaultSpaceTarget('conversations')`。
+   - **浏览器前进/后退无损语义（`applyExternalLocation`）**：历史回退或前进落到不带 `?right=` 的 URL 时，仅将当前标签右侧舞台标记为 `rightCollapsed = true`，**绝不删除已存右侧标签组**；只有显式点击标签 `×` 或菜单「全部关闭（`closeRightStage`）」才会清空右侧标签。
 
 ### 2.3 三类弹窗在路由中的职责划分
 
@@ -91,22 +98,52 @@ flowchart LR
 
 ---
 
-## 5. 统一右侧舞台（`RightStageShell`）、无损收起与单层标签架构
+## 5. 统一右侧舞台、`WorkspaceScene` 双层持久化与通用 UI 状态基座
 
-[App.tsx](../../packages/web/src/App.tsx)、[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 与 [RightStageShell.tsx](../../packages/web/src/conversation/RightStageShell.tsx) 统一承载所有右侧内容，彻底消除分屏套抽屉、多层页签与重复关闭按钮的嵌套层次：
+[App.tsx](../../packages/web/src/App.tsx)、[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts)、[workspace-scene-model.ts](../../packages/web/src/lib/workspace-scene-model.ts) 与 [RightStageShell.tsx](../../packages/web/src/conversation/RightStageShell.tsx) 统一承载桌面工作区场景、全主标签伴随右侧舞台与持久化契约，彻底消除分屏套抽屉、多层页签与状态孤岛：
 
-1. **桌面顶层工作区标签栏 & 双栏齐平顶栏**：
+### 5.1 桌面工作区标签栏与全主标签独立右侧舞台
+
+1. **顶层工作区标签栏与齐平顶栏**：
    - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tab-bar`）均以 `46px` 单层顶栏齐平对齐；
-   - 工作区标签状态由 `HelmxExternalStore` 统一持有，支持未发送草稿自动防顶替固定（不与 `ConversationWindowStage` 10 槽保活池耦合）、侧栏显式固定打开（双击 / `Mod+Click` / 中键 / 行尾菜单）以及内存级最近关闭标签页恢复（标签动作菜单 `···` 与 Omnibox）。
-2. **单一响应式视口切换（`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`）**：
-   - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%）；并与 `ModalDockStageSlot` 保持双向互斥；
+   - 工作区标签与各标签场景统一由 `HelmxExternalStore` 单源持有，支持未发送草稿自动防顶替固定（不与 `ConversationWindowStage` 10 槽保活池耦合）、侧栏显式固定打开（双击 / `Mod+Click` / 中键 / 行尾菜单）以及最近关闭标签页恢复（标签动作菜单 `···` 与 Omnibox）；
+   - 在侧栏点击已在工作区标签打开的视图（`screen`）或设置中心时，直接激活并恢复该标签已存的完整 `target`（保留其 `sp.*` 查询参数、子页签或抽屉），避免裸路径覆盖工作上下文。
+2. **全部 5 类主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
+   - 导航状态统一以主标签键 `tabKey: string` 为索引（有界 LRU 默认上限 40），为**全部 5 类主标签**——会话（`c/<id>`）、多智能体总览（`overview`）、插件页面（`screen:*`）、设置中心（`settings:*`）与新建待命页（`agent:*`）——保存并恢复各自的 `{ stage, collapsed, maximized }`；
+   - 跨所有视口宽度一致保存，在 `openTarget`、`activateWorkspaceTab`、`promoteRightTargetToPrimary`、`reopenLastClosedWorkspaceTab` 与 `applyExternalLocation` 往返切换时自动切换对应的伴随右侧舞台与展开/收起/放大态。
+
+### 5.2 响应式视口切换与同标签收起保活
+
+1. **单一响应式视口切换（`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`）**：
+   - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%），并与 `ModalDockStageSlot` 保持双向互斥；
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
-3. **平级标签条（`<RightStageTabBar>`）、无损收起与清晰动作分区**：
-   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 `<TabStrip variant="panel">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、经标签动作菜单（`···`）关闭当前/其他/右侧/全部标签及溢出弹层快速切换；右侧会话标签同时复用主工作区状态灯规范（`error > blocked > working > background > unread`）；
+2. **平级标签条（`<RightStageTabBar>`）、无损收起与同标签收起保活**：
+   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 `<TabStrip variant="panel">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、经标签动作菜单（`···`）关闭当前/其他/右侧/全部标签及溢出弹层快速切换；右侧会话标签复用主工作区状态灯规范（`error > blocked > working > background > unread`）；
    - 尾部显式区分三组职责：**`[面板 ▾]` 工作台面板选择器**（展示各面板实时计数与当前已打开勾选 `checked`）、**放大/还原（`rightMaximized`，放大时左侧显式显示 `[← 退出放大]` 按钮，且支持 `Esc` 优先还原）** 与 **`[⇥ 收起]`（`collapseRightStage` / `Mod+J` / `[工作台]`）**——收起仅设置 `rightCollapsed: true`（`rightOpen = false`），完整保留后台标签组，彻底区分于标签级 `×` 与菜单「全部关闭」；
-   - `WorkspaceFileSurface` 与 `ArtifactPreviewSurface` 采用紧凑 `34px` `.preview-surface-toolbar` 次级工具栏，不再额外重复渲染第二个 `46px` `.pane-topbar`；
-   - 右侧会话/视图不再内置 `.right-conv-surface-bar` 或顶栏 `SplitToggleButton` / `CloseSplitButton`，右侧打开入口收敛为侧栏、总览卡片单条「在右侧打开」菜单与工作区标签动作菜单（`···`）；激活的右侧会话/视图通过标签动作菜单（`···`）或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图。
-4. **按主会话独立的右侧记忆（`{ stage, collapsed }`）**：在桌面端内联模式下，导航控制器为每个主会话在有界 LRU 映射（`MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES = 30`）中分别记忆完整右侧标签组与展开/收起状态（`{ stage, collapsed }`），在多个主会话间往返切换时自动保存与恢复各自的右舞台及折叠状态。
+   - **同标签收起态保活**：桌面端内联模式下（`>= 1024px`），当 `rightStage.tabs.length > 0` 且 `rightCollapsed === true` 时，`RightStageShell` 保持挂载但处于隐藏态（移除 `.helmx-panes.has-right` 与拖拽分割条以便主舞台占满 100% 宽度，并对隐藏帧设置 `hidden` / `aria-hidden`），使同标签下反复收起与展开保留 DOM 滚动位置和面板本地状态而免于重挂；
+   - `WorkspaceFileSurface` 与 `ArtifactPreviewSurface` 采用紧凑 `34px` `.preview-surface-toolbar` 次级工具栏，不再额外重复渲染第二个 `46px` `.pane-topbar`；右侧会话/视图通过标签动作菜单（`···`）或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图。
+
+### 5.3 `WorkspaceScene` 双层持久化与目录裁剪
+
+`WorkspaceSceneSnapshot`（`owner: 'host'`、`key: 'workspace-scene'`，上限 128 KiB，带严格 Schema 校验与原型污染防护）通过 `UiStateStore` 统一持久化 `activeKey`、`tabs`（含 `targetToken`、`preview` 与伴随 `right` 舞台）、`mru`、`spaceMemory` 与 `recentlyClosed`：
+
+| 存储层 | 写入内容 | 生命周期与读取优先级 |
+| :--- | :--- | :--- |
+| **`sessionStorage`**（当前浏览器标签页精确场景） | 当前窗口完整实时场景（含斜体 `preview: true` 预览标签与打开中的 `agent:*` 待命标签） | 随当前浏览器标签页存活；F5 刷新优先读取，实现原样还原且多浏览器标签页互不踩踏 |
+| **`localStorage`**（冷启动基线） | 已固定且可持久化标签（`c/<id>`、`overview`、`screen:*`、`settings:*`）、各自伴随右侧舞台、`spaceMemory` 与 `recentlyClosed` | 跨浏览器会话保留；仅在 `sessionStorage` 无有效快照（新开浏览器标签页冷启动）时回落读取 |
+
+目录变更时由 Store 自动执行级联裁剪：
+- **会话删除**：从所有工作区标签、各标签的伴随右侧舞台、`spaceMemory` 与 `recentlyClosed` 中移除目标会话，并调用 `store.uiState.evictScope('conv:<id>')` 清除全部会话级客户端状态；
+- **插件停用**：同步裁剪该插件贡献的 `screen` 与 `workbench`（`plugin:<id>/...`）帧，防止残留失效标签。
+
+### 5.4 通用客户端 UI 状态基座（`@helmx/ui` `UiStateStore` / `usePersistedState`）
+
+宿主与插件的浏览器端 UI 状态统一收敛到 `@helmx/ui` 提供的 `UiStateStore`（[ui-state-model.ts](../../packages/ui/src/ui-state-model.ts)）与 `usePersistedState`（[ui-state-context.ts](../../packages/ui/src/ui-state-context.ts)），键前缀固定为 `helmx:state:v1:`，**禁止业务组件或插件直接散写裸 `window.localStorage` / `window.sessionStorage`**：
+
+- **根注入与插件单向命名空间锁**：`HelmxExternalStore` 持有唯一 `uiState: UiStateStore`（测试可注入内存隔离实例），由 [HelmxStoreProvider.tsx](../../packages/web/src/lib/HelmxStoreProvider.tsx) 通过 `<UiStateProvider store={store.uiState}>` 注入；[PluginClientLoader.tsx](../../packages/web/src/ui/PluginClientLoader.tsx) 将插件组件包裹在 `<UiStateScope owner="plugin:<pluginId>" lockOwner>` 中，`lockOwner` 为单向锁，插件无法覆盖或伪造 `owner`，仅可向下细分 `scopeKey`。
+- **三档存储策略（`UiStateTier`）**：`'session'`（仅当前标签页 `sessionStorage`，适用于搜索词、树展开态、单窗口工作台选中项等）、`'local'`（默认，跨标签页 `localStorage`，适用于筛选偏好、分组折叠、持久视图配置等）与 `'hybrid'`（双写双层、读取优先 `sessionStorage` 缺失回落 `localStorage`，用于多标签独立演进且新标签需继承基线的场景，如 `WorkspaceScene`）。
+- **防僵尸清理、有界配额与卸载刷盘**：`debounceMs` 防抖写入配合 `pagehide` / `visibilitychange(hidden)` 自动 `flushAll()`；调用 `clear()` 会**同步取消待落盘定时器并立即删除存储键**（确保主动清空或重置后立刻刷新不复活旧值）。单条默认上限 32 KiB UTF-8（超限仅保留内存态并清除磁盘旧副本），按 `(owner, key)` 维度执行 `maxScopes`（默认 30）LRU 淘汰。
+- **登出与删会话全量回收**：用户登出（`logout` / `prepareLogoutHistoryReset`）调用 `store.uiState.clearAll()` 清除全部宿主与插件客户端 UI 状态；会话删除调用 `store.uiState.evictScope('conv:<id>')` 同步回收该会话下全部按 `conv:<id>` 登记的宿主与插件视图状态。
 
 ---
 

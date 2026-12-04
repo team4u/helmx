@@ -4,8 +4,8 @@
  * - VS Code-style preview vs pinned rules (anti-tab-explosion, double-click/menu pin, `working`/`blocked` auto-pin,
  *   `completionSeq`/`updatedAt` advancement auto-pin, standby-to-conversation atomic replacement);
  * - Live conversation status lights (`failed` on error, `blocked` on blocked/pendingAsk, `working` on working, `background` hollow ring on background/compacting, inactive `done` on unread);
- * - `localStorage` persistence under `helmx:workspace-tabs:v1` (pinned existing tabs only, strict schema validation,
- *   corrupt JSON & storage-throw resilience, zero URL-hash leakage of background tabs);
+ * - Dual-tier persistence via `UiStateStore` (`workspace-scene-model.ts`: `sessionStorage` exact scene +
+ *   `localStorage` pinned-only durable baseline, strict schema validation, corrupt JSON & storage-throw resilience);
  * - Automatic pruning on conversation deletion (after catalog load) and plugin disable;
  * - Placement directly inside `main.helmx-main-stage` above `.helmx-panes` (spanning primary & right stage),
  *   SSR `renderToString` safety, close neighbor navigation without deleting conversations, and `en` / `zh-CN` i18n.
@@ -26,7 +26,6 @@ import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
 import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
 import {
   MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
-  WORKSPACE_TABS_STORAGE_KEY,
   activateWorkspaceTab,
   closeAllWorkspaceTabs,
   closeOtherWorkspaceTabs,
@@ -35,8 +34,6 @@ import {
   commitWorkspaceStandbyTab,
   createEmptyWorkspaceTabsState,
   isPersistableWorkspaceTabKey,
-  loadWorkspaceTabs,
-  parsePersistedWorkspaceTabs,
   parseWorkspaceTabKeyToTarget,
   peekReopenableWorkspaceTab,
   pinWorkspaceTab,
@@ -45,16 +42,27 @@ import {
   resolveConversationTabStatus,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
-  saveWorkspaceTabs,
   seedSinglePreviewWorkspaceTab,
-  serializeWorkspaceTabs,
   shouldShowWorkspaceTabBar,
   syncWorkspacePrimaryTarget,
   targetToWorkspaceTabKey,
   type WorkspaceTabsCatalog,
 } from '../src/shell/workspace-tabs-model.js'
+import {
+  hydrateWorkspaceTabsFromScene,
+  loadWorkspaceScene,
+  parseWorkspaceSceneSnapshot,
+  saveWorkspaceScene,
+  serializeWorkspaceSceneSnapshot,
+} from '../src/lib/workspace-scene-model.js'
+import { UiStateStore } from '@helmx/ui'
 import { flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
-import { makeTestStore, HelmxExternalStoreContext } from './helpers/store.js'
+import {
+  clearWindowUiStateStorage,
+  createMemoryUiStateStorage,
+  makeTestStore,
+  HelmxExternalStoreContext,
+} from './helpers/store.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -148,7 +156,7 @@ function makeCatalog(overrides: Partial<WorkspaceTabsCatalog> = {}): WorkspaceTa
 
 afterEach(() => {
   globalThis.fetch = originalFetch
-  localStorage.removeItem(WORKSPACE_TABS_STORAGE_KEY)
+  clearWindowUiStateStorage()
 }, { timeout: 60_000 })
 
 describe('workspace-tabs-model (pure controller)', () => {
@@ -439,7 +447,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, undefined)
   })
 
-  test('persistence under helmx:workspace-tabs:v1: pinned-only, excludes agent standby, strict schema & error safety', { timeout: 60_000 }, () => {
+  test('persistence via WorkspaceScene + UiStateStore: durable local baseline pinned-only, excludes agent standby, strict schema & error safety', { timeout: 60_000 }, () => {
     assert.equal(isPersistableWorkspaceTabKey('c/1'), true)
     assert.equal(isPersistableWorkspaceTabKey('overview'), true)
     assert.equal(isPersistableWorkspaceTabKey('screen:builtin:notes/library'), true)
@@ -460,29 +468,48 @@ describe('workspace-tabs-model (pure controller)', () => {
       catalog,
     )
     state = pinWorkspaceTab(state, 'screen:builtin:notes/library')
-    // Add an explicitly pinned standby tab and an unpinned preview overview tab -> NEITHER may persist!
+    // Add an explicitly pinned standby tab and an unpinned preview overview tab -> NEITHER persists to durable local baseline!
     state = syncWorkspacePrimaryTarget(state, { kind: 'agent', profileId: 'assistant' }, catalog)
     state = pinWorkspaceTab(state, 'agent:assistant')
     state = syncWorkspacePrimaryTarget(state, { kind: 'overview' }, catalog)
 
-    const serialized = serializeWorkspaceTabs(state)
-    assert.deepEqual(serialized, {
+    const localSerialized = serializeWorkspaceSceneSnapshot(
+      {
+        workspaceTabs: state,
+        tabRightMemory: new Map(),
+        spaceMemory: {},
+      },
+      'local',
+    )
+    assert.deepEqual(localSerialized, {
       version: 1,
+      activeKey: 'screen:builtin:notes/library',
       tabs: [
-        { key: 'c/1', label: 'Topic 1' },
-        { key: 'screen:builtin:notes/library', label: 'Notes Library' },
+        { key: 'c/1', label: 'Topic 1', targetToken: 'c/1' },
+        {
+          key: 'screen:builtin:notes/library',
+          label: 'Notes Library',
+          targetToken: 'views/builtin:notes/library?sp.note=a.md',
+        },
       ],
       mru: ['screen:builtin:notes/library', 'c/1'],
+      spaceMemory: {},
+      recentlyClosed: [],
     })
 
-    // Save & reload before catalog is loaded -> preserves cached labels and pinned flags.
-    const memory = new Map<string, string>()
-    const mockStorage = {
-      getItem: (k: string) => memory.get(k) ?? null,
-      setItem: (k: string, v: string) => { memory.set(k, v) },
-      removeItem: (k: string) => { memory.delete(k) },
-    }
-    saveWorkspaceTabs(state, mockStorage)
+    // Save & cold-reload from localStorage before catalog is loaded -> preserves cached labels, sp.* params, and pinned flags.
+    const sessionMem = createMemoryUiStateStorage()
+    const localMem = createMemoryUiStateStorage()
+    const uiStateA = new UiStateStore({
+      sessionStorage: sessionMem,
+      localStorage: localMem,
+      autoBindUnload: false,
+    })
+    saveWorkspaceScene(uiStateA, {
+      workspaceTabs: state,
+      tabRightMemory: new Map(),
+      spaceMemory: {},
+    })
     const bootCatalog = makeCatalog({
       conversations: [],
       conversationsLoaded: false,
@@ -490,7 +517,13 @@ describe('workspace-tabs-model (pure controller)', () => {
       pluginsLoaded: false,
       groupedUi: groupUiContributions([]),
     })
-    const reloaded = loadWorkspaceTabs(bootCatalog, mockStorage)
+    // Cold new browser tab (fresh sessionStorage, shared localStorage) falls back to durable baseline
+    const uiStateCold = new UiStateStore({
+      sessionStorage: createMemoryUiStateStorage(),
+      localStorage: localMem,
+      autoBindUnload: false,
+    })
+    const reloaded = hydrateWorkspaceTabsFromScene(loadWorkspaceScene(uiStateCold), bootCatalog)
     assert.deepEqual(
       reloaded.strip.tabs.map((t) => [t.key, t.label, t.preview]),
       [
@@ -498,27 +531,31 @@ describe('workspace-tabs-model (pure controller)', () => {
         ['screen:builtin:notes/library', 'Notes Library', false],
       ],
     )
+    assert.deepEqual(resolveWorkspaceTabTarget(reloaded, 'screen:builtin:notes/library'), {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { note: 'a.md' },
+    })
 
-    // Corrupt JSON, wrong version, malicious entries, and throwing storage never throw.
-    assert.equal(parsePersistedWorkspaceTabs('{bad json'), null)
-    assert.equal(parsePersistedWorkspaceTabs(JSON.stringify({ version: 2, tabs: [] })), null)
-    assert.equal(parsePersistedWorkspaceTabs(JSON.stringify(['c/1'])), null)
-    const sanitized = parsePersistedWorkspaceTabs(
-      JSON.stringify({
-        version: 1,
-        tabs: [
-          { key: 'agent:assistant', label: 'Transient' },
-          { key: 'c/0', label: 'Zero' },
-          { key: '__proto__', label: 'Proto' },
-          { key: 'c/2', label: 'Valid Conv' },
-          { key: 'c/2', label: 'Duplicate' },
-          { key: 'settings:models', label: 'Models' },
-        ],
-      }),
-    )
+    // Corrupt payloads, wrong version, malicious entries, and throwing storage never throw.
+    assert.equal(parseWorkspaceSceneSnapshot(null), undefined)
+    assert.equal(parseWorkspaceSceneSnapshot({ version: 2, tabs: [] }), undefined)
+    assert.equal(parseWorkspaceSceneSnapshot(['c/1']), undefined)
+    const sanitized = parseWorkspaceSceneSnapshot({
+      version: 1,
+      tabs: [
+        { key: 'c/0', label: 'Zero', targetToken: 'c/0' },
+        { key: '__proto__', label: 'Proto', targetToken: '__proto__' },
+        { key: 'c/2', label: 'Mismatched', targetToken: 'c/3' },
+        { key: 'c/2', label: 'Valid Conv', targetToken: 'c/2' },
+        { key: 'c/2', label: 'Duplicate', targetToken: 'c/2' },
+        { key: 'settings:models', label: 'Models', targetToken: 'settings/models/defaults' },
+      ],
+    })
     assert.deepEqual(sanitized?.tabs, [
-      { key: 'c/2', label: 'Valid Conv' },
-      { key: 'settings:models', label: 'Models' },
+      { key: 'c/2', label: 'Valid Conv', targetToken: 'c/2' },
+      { key: 'settings:models', label: 'Models', targetToken: 'settings/models/defaults' },
     ])
 
     const throwingStorage = {
@@ -526,12 +563,22 @@ describe('workspace-tabs-model (pure controller)', () => {
       setItem: (): void => { throw new Error('QuotaExceededError') },
       removeItem: (): void => { throw new Error('SecurityError') },
     }
-    assert.doesNotThrow(() => {
-      const fallback = loadWorkspaceTabs(catalog, throwingStorage)
-      assert.equal(fallback.strip.tabs.length, 0)
-      saveWorkspaceTabs(state, throwingStorage)
-      saveWorkspaceTabs(createEmptyWorkspaceTabsState(), throwingStorage)
+    const throwingUiState = new UiStateStore({
+      sessionStorage: throwingStorage,
+      localStorage: throwingStorage,
+      autoBindUnload: false,
     })
+    assert.doesNotThrow(() => {
+      assert.equal(loadWorkspaceScene(throwingUiState), undefined)
+      saveWorkspaceScene(throwingUiState, {
+        workspaceTabs: state,
+        tabRightMemory: new Map(),
+        spaceMemory: {},
+      })
+    })
+    uiStateA.dispose()
+    uiStateCold.dispose()
+    throwingUiState.dispose()
   })
 
   test('pruning & visibility: guards cold-boot catalogs, prunes deleted convs & disabled plugins, batch close, sole standby fixed', { timeout: 60_000 }, () => {
@@ -1415,12 +1462,20 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.equal(peekReopenableWorkspaceTab(state, prunedCatalog)?.key, 'c/11')
   })
 
-  test('store-owned workspaceTabs: composer-dirty auto-pins without TabStrip dirty dot & logout() clears memory + localStorage', { timeout: 60_000 }, () => {
+  test('store-owned workspaceTabs: composer-dirty auto-pins without TabStrip dirty dot & logout() clears memory + UiStateStore', { timeout: 60_000 }, () => {
+    const sessionMem = createMemoryUiStateStorage()
+    const localMem = createMemoryUiStateStorage()
+    const uiState = new UiStateStore({
+      sessionStorage: sessionMem,
+      localStorage: localMem,
+      autoBindUnload: false,
+    })
     const store = makeTestStore({
       locale: 'en',
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       conversations: [makeConv(1, { title: 'Draft Conv' }), makeConv(2, { title: 'Closed Conv' })],
       profiles: DEFAULT_PROFILES,
+      uiState,
     })
 
     assert.deepEqual(
@@ -1433,7 +1488,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const tabAfterDirty = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/1')
       assert.equal(tabAfterDirty?.preview, false, 'composer dirty auto-pins active preview conversation')
       assert.notEqual(tabAfterDirty?.dirty, true, 'composer dirty must NOT light TabStripItem.dirty dot')
-      assert.ok(localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY) !== null, 'pinned c/1 persisted to localStorage')
+      const persisted = loadWorkspaceScene(
+        new UiStateStore({ sessionStorage: createMemoryUiStateStorage(), localStorage: localMem, autoBindUnload: false }),
+      )
+      assert.ok(persisted !== undefined && persisted.tabs.some((t) => t.key === 'c/1'), 'pinned c/1 persisted to localStorage via UiStateStore')
 
       clearComposerDirty('composer-1')
       assert.equal(
@@ -1453,7 +1511,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(store.getWorkspaceTabs().strip.tabs, [])
       assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
       assert.deepEqual(store.getWorkspaceTabs().targetByKey, {})
-      assert.equal(localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY), null, 'logout clears persisted workspace tabs')
+      assert.equal(
+        loadWorkspaceScene(
+          new UiStateStore({ sessionStorage: sessionMem, localStorage: localMem, autoBindUnload: false }),
+        ),
+        undefined,
+        'logout clears persisted workspace scene across session and local tiers',
+      )
     } finally {
       clearComposerDirty('composer-1')
     }

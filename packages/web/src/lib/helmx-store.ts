@@ -4,6 +4,7 @@
  * retention, navigation state, request actions, and atomic batched dispatch
  * across focused controllers in `./store/`.
  */
+import { UiStateStore } from '@helmx/ui'
 import type {
   ActionManifest,
   ArtifactMetadata,
@@ -52,6 +53,10 @@ import {
   type ToastNotice,
 } from './types.js'
 import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
+import {
+  loadWorkspaceScene,
+  resolveBootSceneFromUrl,
+} from './workspace-scene-model.js'
 import { StoreAuthController } from './store/auth-controller.js'
 import { StoreCacheRetentionController } from './store/cache-retention.js'
 import { StoreCatalogController } from './store/catalog-controller.js'
@@ -104,6 +109,7 @@ export type {
 const INFO_NOTICE_DURATION_MS = 6000
 
 export class HelmxExternalStore {
+  readonly uiState: UiStateStore
   readonly requests = new StoreRequestManager()
   private readonly bus: StoreSubscriptionBus
   private readonly notices: StoreNoticeController
@@ -136,8 +142,22 @@ export class HelmxExternalStore {
 
   constructor(
     bootLocation: WorkspaceLocationState,
-    options?: { needsHomeLanding?: boolean; escAbortWindowMs?: number; infoNoticeDurationMs?: number },
+    options?: {
+      needsHomeLanding?: boolean
+      escAbortWindowMs?: number
+      infoNoticeDurationMs?: number
+      uiState?: UiStateStore
+    },
   ) {
+    this.uiState = options?.uiState ?? new UiStateStore()
+    const needsHomeLanding = options?.needsHomeLanding ?? false
+    const bootScene = loadWorkspaceScene(this.uiState)
+    const bootResolution = needsHomeLanding
+      ? undefined
+      : resolveBootSceneFromUrl(bootLocation, bootScene, {
+          inlineDesktop: isInlineRightStageViewport(),
+        })
+
     this.bus = new StoreSubscriptionBus({
       onConversationDetailIdle: (id) => this.cache.scheduleIdleConversationPrune(id),
       onConversationArtifactsIdle: (id) => this.cache.scheduleIdleConversationPrune(id),
@@ -169,7 +189,14 @@ export class HelmxExternalStore {
     })
     this.nav = new StoreNavStateController({
       bootLocation,
-      needsHomeLanding: options?.needsHomeLanding ?? false,
+      needsHomeLanding,
+      ...(bootResolution !== undefined
+        ? {
+            initialRightStage: bootResolution.rightStage,
+            initialRightCollapsed: bootResolution.rightCollapsed,
+            initialRightMaximized: bootResolution.rightMaximized,
+          }
+        : {}),
       onEmit: this.emit,
       onNavCommitted: (info) => this.cache.onNavCommitted(info),
     })
@@ -181,7 +208,7 @@ export class HelmxExternalStore {
       isDisposed: () => this.disposed,
       onEmit: this.emit,
     })
-    this.lastSyncedLocation = bootLocation
+    this.lastSyncedLocation = this.nav.getLocationState()
 
     this.requestActions = createStoreRequestActions({
       requests: this.requests,
@@ -201,10 +228,15 @@ export class HelmxExternalStore {
     })
 
     this.workspaceTabs = new StoreWorkspaceTabsController({
+      uiState: this.uiState,
+      bootScene,
+      ...(bootResolution !== undefined ? { bootResolution } : {}),
       getAuthenticated: this.getAuthenticated,
       getKernelBootId: () => this.auth.getAuthSlice().kernelBootId,
       getHomeLandingPending: this.getHomeLandingPending,
       getPrimaryTarget: this.getPrimaryTarget,
+      getNavSlice: this.getNavSlice,
+      patchNav: (patch, plan, deferEmit) => this.patchNav(patch, plan, deferEmit),
       getConversations: this.getConversations,
       getConversationBackgroundSlice: this.getConversationBackgroundSlice,
       getPlugins: this.getPlugins,
@@ -223,6 +255,15 @@ export class HelmxExternalStore {
         setPendingHistoryMode: (value) => { this.pendingHistoryMode = value },
         preparePrimaryTabOpen: (opts) => this.workspaceTabs.preparePrimaryTabOpen(opts),
         pinWorkspaceTab: (key) => this.workspaceTabs.pinTab(key),
+        getTabRightStage: this.workspaceTabs.getTabRightStage,
+        setTabRightStage: this.workspaceTabs.setTabRightStage,
+        clearTabRightStage: this.workspaceTabs.clearTabRightStage,
+        pruneConversationFromTabRightMemory: this.workspaceTabs.pruneConversationFromTabRightMemory,
+        getSpaceMemory: this.workspaceTabs.getSpaceMemory,
+        rememberSpaceMemory: this.workspaceTabs.rememberSpaceTarget,
+        deleteSpaceMemory: this.workspaceTabs.deleteSpaceMemory,
+        resetSpaceMemory: this.workspaceTabs.resetSpaceMemory,
+        resolveHomeLandingCandidate: this.workspaceTabs.resolveHomeLandingCandidate,
         getNavSlice: this.getNavSlice,
         getLocationState: this.getLocationState,
         getLiveState: this.getLiveState,
@@ -242,21 +283,11 @@ export class HelmxExternalStore {
       { escAbortWindowMs: options?.escAbortWindowMs ?? ESC_ABORT_WINDOW_MS },
     )
 
-    this.navActions.rememberSpaceTarget(bootLocation.primaryTarget)
+    if (!needsHomeLanding) {
+      this.navActions.rememberSpaceTarget(bootLocation.primaryTarget)
+    }
     if (bootLocation.primaryTarget.kind === 'conversation') {
       this.cache.touchDetailAccessOrder(bootLocation.primaryTarget.conversationId)
-    }
-    const bootRightStage = this.nav.getRightStage()
-    if (
-      bootLocation.primaryTarget.kind === 'conversation' &&
-      bootRightStage.tabs.length > 0 &&
-      isInlineRightStageViewport()
-    ) {
-      this.navActions.rememberConversationRightStage(
-        bootLocation.primaryTarget.conversationId,
-        bootRightStage,
-        false,
-      )
     }
 
     this.actions = {
@@ -336,6 +367,7 @@ export class HelmxExternalStore {
     this.navActions.clearEscTimer()
     this.notices.clearAllTimers()
     this.requests.dispose()
+    this.uiState.dispose()
   }
 
   attachWindowStage(token: symbol): void {
@@ -427,6 +459,9 @@ export class HelmxExternalStore {
   getLoadErrorsMap = (): Record<string, string> => this.cache.getLoadErrorsMap()
   getNavSlice = (): NavSlice => this.nav.getNavSlice()
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.workspaceTabs.getState()
+  pruneDeletedConversation = (conversationId: number): void => {
+    this.workspaceTabs.pruneDeletedConversation(conversationId)
+  }
   getLocationTargetsSlice = (): LocationTargetsSlice => this.nav.getLocationTargetsSlice()
   getPrimaryTarget = (): ResolvedTarget => this.nav.getPrimaryTarget()
   setSidebarWorkingSet = (ids: readonly number[]): void => {
@@ -684,6 +719,7 @@ export class HelmxExternalStore {
     this.requests.resetOnLogout()
     this.cache.clearWindowTracking()
     this.workspaceTabs.resetOnLogoutStorage()
+    this.uiState.clearAll()
     this.sseCursor = null
     resetStandbyDrafts()
     resetRecoverableDrafts()
@@ -700,8 +736,6 @@ export class HelmxExternalStore {
     this.auth.cancelInFlightAuthCheck()
     const plan = emptyPlan()
     this.patchAuth({ authenticated: false, sseConnected: false, connectionError: null }, plan, true)
-    this.navActions.resetSpaceMemory({ settings: { kind: 'profiles' } })
-    this.navActions.resetConversationRightMemory()
     this.nav.resetOnLogout(plan, true)
     this.updateLive(emptyLiveState, plan, true)
     this.cache.clearWindowTracking()

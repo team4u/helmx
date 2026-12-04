@@ -14,10 +14,36 @@
  * are locked bi-directionally against `UI_SHARED_EXPORTS` in `@helmx/protocol`.
  */
 
-// ---- Scope, locale & screen-host contexts ----
+// ---- Scope, state persistence, locale & screen-host contexts ----
 export { UiScopeContext, useUiScopeId } from './ui-scope-context.js'
 export { UiScope } from './UiScope.js'
 export type { UiScopeProps } from './UiScope.js'
+export {
+  UI_STATE_STORAGE_PREFIX,
+  DEFAULT_UI_STATE_MAX_BYTES,
+  DEFAULT_UI_STATE_MAX_SCOPES,
+  UiStateStore,
+} from './ui-state-model.js'
+export type {
+  UiStateTier,
+  UiStateStorageLike,
+  UiStateAddress,
+  UiStateReadWriteOptions,
+  UiStateStoreOptions,
+} from './ui-state-model.js'
+export {
+  UiStateStoreContext,
+  UiStateScopeContext,
+  useUiStateStore,
+  useUiStateScope,
+  usePersistedState,
+} from './ui-state-context.js'
+export type {
+  UiStateScopeValue,
+  UsePersistedStateOptions,
+} from './ui-state-context.js'
+export { UiStateProvider, UiStateScope } from './UiStateProvider.js'
+export type { UiStateProviderProps, UiStateScopeProps } from './UiStateProvider.js'
 export {
   UiLocaleContext,
   useUiLocale,

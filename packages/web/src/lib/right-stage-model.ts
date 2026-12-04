@@ -16,7 +16,7 @@ import { isSameResolvedTarget, type ResolvedTarget } from './types.js'
 export const DEFAULT_WORKBENCH_TAB = 'artifacts'
 export const MAX_RIGHT_STAGE_TABS = 12
 export const MAX_RIGHT_STAGE_KEEPALIVE_FRAMES = 3
-export const MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES = 30
+export const MAX_REMEMBERED_TAB_RIGHT_STAGES = 40
 
 export type RightStageTabMode = 'pinned' | 'preview'
 
@@ -539,17 +539,22 @@ export function replaceRightFrameParams(
   }
 }
 
-export function removeConversationFromRightStage(
+export function parsePluginWorkbenchTab(tab: string): { pluginId: string; panelId: string } | null {
+  if (!tab.startsWith('plugin:')) return null
+  const rest = tab.slice('plugin:'.length)
+  const slashIdx = rest.lastIndexOf('/')
+  if (slashIdx <= 0 || slashIdx >= rest.length - 1) return null
+  return {
+    pluginId: rest.slice(0, slashIdx),
+    panelId: rest.slice(slashIdx + 1),
+  }
+}
+
+export function pruneRightStageFrames(
   stage: RightStageState,
-  conversationId: number,
+  shouldPrune: (frame: RightStageFrame) => boolean,
 ): RightStageState {
-  const nextTabs = stage.tabs.filter((frame) => {
-    if (frame.kind === 'conversation') return frame.conversationId !== conversationId
-    if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') {
-      return frame.conversationId !== conversationId
-    }
-    return true
-  })
+  const nextTabs = stage.tabs.filter((frame) => !shouldPrune(frame))
   if (nextTabs.length === stage.tabs.length) return stage
   if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
   const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey, stage.mru)
@@ -563,6 +568,44 @@ export function removeConversationFromRightStage(
     mru: touchMru(stage.mru, nextTabs, promoteKey),
     ...(nextPreviewKey !== undefined ? { previewKey: nextPreviewKey } : {}),
   }
+}
+
+/**
+ * Exclude only a duplicate conversation frame for `conversationId` itself while
+ * preserving that conversation's own workbench, file, and artifact companion tabs.
+ */
+export function excludePrimaryConversationFrame(
+  stage: RightStageState,
+  conversationId: number,
+): RightStageState {
+  return pruneRightStageFrames(
+    stage,
+    (frame) => frame.kind === 'conversation' && frame.conversationId === conversationId,
+  )
+}
+
+export function removeConversationFromRightStage(
+  stage: RightStageState,
+  conversationId: number,
+): RightStageState {
+  return pruneRightStageFrames(stage, (frame) => {
+    if (frame.kind === 'conversation') return frame.conversationId === conversationId
+    if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') {
+      return frame.conversationId === conversationId
+    }
+    return false
+  })
+}
+
+/**
+ * Prune disabled or invalid plugin-backed frames (`screen`, `workbench` `plugin:<id>/<panel>`,
+ * or plugin-managed `agent` frames) from a right-stage tab group.
+ */
+export function pruneDisabledPluginFromRightStage(
+  stage: RightStageState,
+  isDisabledOrInvalid: (frame: RightStageFrame) => boolean,
+): RightStageState {
+  return pruneRightStageFrames(stage, isDisabledOrInvalid)
 }
 
 export function activeRightStageFrame(stage: RightStageState): RightStageFrame | undefined {
@@ -719,12 +762,13 @@ export function shouldPushRightStageFrameHistory(
   return false
 }
 
-export interface RememberedConversationRightStage {
+export interface RememberedTabRightStage {
   readonly stage: RightStageState
   readonly collapsed: boolean
+  readonly maximized: boolean
 }
 
-function cloneRightStageState(stage: RightStageState): RightStageState {
+export function cloneRightStageState(stage: RightStageState): RightStageState {
   const normalized = normalizeRightStageState(stage)
   return {
     tabs: [...normalized.tabs],
@@ -734,24 +778,40 @@ function cloneRightStageState(stage: RightStageState): RightStageState {
   }
 }
 
+export function isSameRememberedTabRightStage(
+  a: RememberedTabRightStage | undefined,
+  b: RememberedTabRightStage | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return (
+    a.collapsed === b.collapsed &&
+    a.maximized === b.maximized &&
+    isSameRightStageState(a.stage, b.stage)
+  )
+}
+
 /**
- * Remember a primary conversation's right-stage tab group and collapsed state in a bounded LRU map.
+ * Remember any primary workspace tab's companion right-stage tab group, collapsed flag,
+ * and maximized state in a bounded LRU map keyed by canonical `tabKey`.
  * Empty stages delete the entry so closed stages stay closed on return.
  */
-export function setRememberedConversationRightStage(
-  memory: Map<number, RememberedConversationRightStage>,
-  conversationId: number,
+export function setRememberedTabRightStage(
+  memory: Map<string, RememberedTabRightStage>,
+  tabKey: string,
   stage: RightStageState,
   collapsed = false,
-  maxEntries = MAX_REMEMBERED_CONVERSATION_RIGHT_STAGES,
+  maximized = false,
+  maxEntries = MAX_REMEMBERED_TAB_RIGHT_STAGES,
 ): void {
   const normalized = cloneRightStageState(stage)
   if (normalized.tabs.length === 0) {
-    memory.delete(conversationId)
+    memory.delete(tabKey)
     return
   }
-  memory.delete(conversationId)
-  memory.set(conversationId, { stage: normalized, collapsed })
+  const effectiveMaximized = collapsed ? false : maximized
+  memory.delete(tabKey)
+  memory.set(tabKey, { stage: normalized, collapsed, maximized: effectiveMaximized })
   while (memory.size > maxEntries) {
     const oldest = memory.keys().next()
     if (oldest.done) break
@@ -759,31 +819,71 @@ export function setRememberedConversationRightStage(
   }
 }
 
-export function getRememberedConversationRightStage(
-  memory: Map<number, RememberedConversationRightStage>,
-  conversationId: number,
-): RememberedConversationRightStage | undefined {
-  const existing = memory.get(conversationId)
+export function getRememberedTabRightStage(
+  memory: Map<string, RememberedTabRightStage>,
+  tabKey: string,
+): RememberedTabRightStage | undefined {
+  const existing = memory.get(tabKey)
   if (existing === undefined) return undefined
-  memory.delete(conversationId)
-  memory.set(conversationId, existing)
+  memory.delete(tabKey)
+  memory.set(tabKey, existing)
   return {
     stage: cloneRightStageState(existing.stage),
     collapsed: existing.collapsed,
+    maximized: existing.maximized,
   }
 }
 
 export function pruneConversationFromRightStageMemory(
-  memory: Map<number, RememberedConversationRightStage>,
+  memory: Map<string, RememberedTabRightStage>,
   deletedConversationId: number,
-): void {
-  memory.delete(deletedConversationId)
+): boolean {
+  let changed = memory.delete(`c/${deletedConversationId}`)
   for (const [key, entry] of Array.from(memory.entries())) {
     const pruned = removeConversationFromRightStage(entry.stage, deletedConversationId)
     if (pruned.tabs.length === 0) {
       memory.delete(key)
+      changed = true
     } else if (!isSameRightStageState(pruned, entry.stage)) {
-      memory.set(key, { stage: pruned, collapsed: entry.collapsed })
+      memory.set(key, {
+        stage: pruned,
+        collapsed: entry.collapsed,
+        maximized: entry.collapsed ? false : entry.maximized,
+      })
+      changed = true
     }
   }
+  return changed
+}
+
+export function pruneRightStageMemory(
+  memory: Map<string, RememberedTabRightStage>,
+  options: {
+    shouldPruneTabKey?: (tabKey: string) => boolean
+    shouldPruneFrame?: (frame: RightStageFrame) => boolean
+  },
+): boolean {
+  let changed = false
+  for (const [key, entry] of Array.from(memory.entries())) {
+    if (options.shouldPruneTabKey?.(key) === true) {
+      memory.delete(key)
+      changed = true
+      continue
+    }
+    if (options.shouldPruneFrame !== undefined) {
+      const pruned = pruneRightStageFrames(entry.stage, options.shouldPruneFrame)
+      if (pruned.tabs.length === 0) {
+        memory.delete(key)
+        changed = true
+      } else if (!isSameRightStageState(pruned, entry.stage)) {
+        memory.set(key, {
+          stage: pruned,
+          collapsed: entry.collapsed,
+          maximized: entry.collapsed ? false : entry.maximized,
+        })
+        changed = true
+      }
+    }
+  }
+  return changed
 }

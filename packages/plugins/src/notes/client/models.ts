@@ -10,8 +10,8 @@ export const NOTES_CLIENT_PROFILE_ID = 'notes' as const
 export const NOTES_CLIENT_META_DOC = 'meta' as const
 export const NOTES_STREAM_BATCH_SIZE = 80
 export const NOTES_LIST_TAB_KEY = '__list__' as const
-export const NOTES_TABS_STORAGE_KEY = 'helmx:notes-tabs:v1' as const
-const MAX_PERSISTED_NOTE_TABS = 24
+export const MAX_PERSISTED_NOTE_TABS = 24
+export const MAX_PERSISTED_EXPANDED_DIRS = 128
 
 export interface NoteSummary {
   path: string
@@ -261,45 +261,60 @@ export function getNoteBasenameTitle(notePath: string): string {
   return base.replace(/\.md$/i, '') || notePath
 }
 
-export function loadPersistedPinnedNoteTabs(): string[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(NOTES_TABS_STORAGE_KEY)
-    if (raw === null || raw.trim() === '') return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    const out: string[] = []
-    const seen = new Set<string>()
-    for (const item of parsed) {
-      if (typeof item !== 'string') continue
-      const trimmed = item.trim()
-      if (trimmed === '' || trimmed === NOTES_LIST_TAB_KEY || seen.has(trimmed)) continue
-      seen.add(trimmed)
-      out.push(trimmed)
-      if (out.length >= MAX_PERSISTED_NOTE_TABS) break
-    }
-    return out
-  } catch {
-    return []
+export function sanitizePinnedNoteTabs(paths: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const p of paths) {
+    const trimmed = p.trim()
+    if (trimmed === '' || trimmed === NOTES_LIST_TAB_KEY || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= MAX_PERSISTED_NOTE_TABS) break
   }
+  return out
 }
 
-export function savePersistedPinnedNoteTabs(paths: readonly string[]): void {
-  if (typeof window === 'undefined') return
-  try {
-    const clean: string[] = []
-    const seen = new Set<string>()
-    for (const p of paths) {
-      const trimmed = p.trim()
-      if (trimmed === '' || trimmed === NOTES_LIST_TAB_KEY || seen.has(trimmed)) continue
-      seen.add(trimmed)
-      clean.push(trimmed)
-      if (clean.length >= MAX_PERSISTED_NOTE_TABS) break
-    }
-    window.localStorage.setItem(NOTES_TABS_STORAGE_KEY, JSON.stringify(clean))
-  } catch {
-    // Ignore storage quota or private-mode errors.
+export function parsePersistedPinnedNoteTabs(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const candidates: string[] = []
+  for (const item of raw) {
+    if (typeof item === 'string') candidates.push(item)
   }
+  return sanitizePinnedNoteTabs(candidates)
+}
+
+export function sanitizeExpandedNoteDirs(dirs: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const dir of dirs) {
+    const normalized = normalizeFolderParam(dir)
+    if (normalized === '' || seen.has(normalized)) continue
+    seen.add(normalized)
+    out.push(normalized)
+    if (out.length >= MAX_PERSISTED_EXPANDED_DIRS) break
+  }
+  return out
+}
+
+export function parsePersistedExpandedNoteDirs(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const candidates: string[] = []
+  for (const item of raw) {
+    if (typeof item === 'string') candidates.push(item)
+  }
+  return sanitizeExpandedNoteDirs(candidates)
+}
+
+export function parsePersistedNoteSearchQuery(raw: unknown): string | undefined {
+  return typeof raw === 'string' ? raw : undefined
+}
+
+export function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
 }
 
 export function collectAncestorDirPaths(folderPath: string): string[] {

@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo } from 'react'
 import {
   Button,
   CardGrid,
@@ -11,6 +11,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  usePersistedState,
 } from '@helmx/ui'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -38,6 +39,17 @@ const CATEGORY_TABS: ReadonlyArray<{ key: NodeCategoryTab; labelKey: WebMessageK
   { key: 'online', labelKey: 'common.online' },
   { key: 'offline', labelKey: 'common.offline' },
 ]
+const CATEGORY_TAB_SET: ReadonlySet<NodeCategoryTab> = new Set(CATEGORY_TABS.map((tab) => tab.key))
+
+function parseNodeCategoryTab(raw: unknown): NodeCategoryTab | undefined {
+  return typeof raw === 'string' && CATEGORY_TAB_SET.has(raw as NodeCategoryTab)
+    ? (raw as NodeCategoryTab)
+    : undefined
+}
+
+function parseSearchQuery(raw: unknown): string | undefined {
+  return typeof raw === 'string' ? raw : undefined
+}
 
 /**
  * Full-screen Compute Nodes Center primary view container.
@@ -57,8 +69,17 @@ export function NodeCenter({
     buildTarget: (nodeId) => (nodeId !== undefined ? { kind: 'nodes', nodeId } : { kind: 'nodes' }),
   })
   const { t } = useWebLocale()
-  const [query, setQuery] = useState('')
-  const [activeTab, setActiveTab] = useState<NodeCategoryTab>('all')
+  const scopeKey = isSplit ? 'split' : 'primary'
+  const [query, setQuery] = usePersistedState<string>('nodes-query', '', {
+    tier: 'session',
+    scopeKey,
+    parse: parseSearchQuery,
+  })
+  const [activeTab, setActiveTab] = usePersistedState<NodeCategoryTab>('nodes-category-tab', 'all', {
+    tier: 'local',
+    scopeKey,
+    parse: parseNodeCategoryTab,
+  })
   const panelId = useId()
 
   const categoryCounts = useMemo(() => buildNodeCategoryCounts(nodes), [nodes])

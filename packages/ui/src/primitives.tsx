@@ -22,11 +22,17 @@ import { uiCopy } from './ui-copy.js'
 import { EmptyState } from './primitives/EmptyState.js'
 import { LoadingState } from './primitives/LoadingState.js'
 import { useUiScopeId } from './ui-scope-context.js'
+import { usePersistedState } from './ui-state-context.js'
+import type { UiStateTier } from './ui-state-model.js'
 import { ScreenToolbarContext } from './primitives/screen-toolbar-context.js'
 import { joinClass } from './join-class.js'
 
 function hasRenderable(node: ReactNode): boolean {
   return node !== undefined && node !== null && typeof node !== 'boolean'
+}
+
+function parseBooleanState(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +399,10 @@ export interface ScreenSectionProps extends Omit<HTMLAttributes<HTMLElement>, 't
   defaultOpen?: boolean
   /** Callback invoked when expanded state toggles in collapsible mode. */
   onOpenChange?: (open: boolean) => void
+  /** Optional persistence key backed by `usePersistedState` when `collapsible` and uncontrolled. */
+  persistKey?: string
+  /** Persistence tier for `persistKey` (defaults to `'local'`). */
+  persistTier?: UiStateTier
   /** Render a trailing hairline horizontal rule after the header. */
   rule?: boolean
   /** Explicit DOM id on the heading/toggle element (`aria-labelledby` target). */
@@ -415,6 +425,8 @@ export function ScreenSection(props: ScreenSectionProps): ReactNode {
     open,
     defaultOpen = true,
     onOpenChange,
+    persistKey,
+    persistTier,
     rule = false,
     headingId,
     className,
@@ -426,14 +438,27 @@ export function ScreenSection(props: ScreenSectionProps): ReactNode {
 
   const generatedId = useId()
   const resolvedHeadingId = headingId ?? generatedId
-  const [uncontrolledOpen, setUncontrolledOpen] = useState<boolean>(defaultOpen)
   const isControlled = open !== undefined
-  const isOpen = isControlled ? open : uncontrolledOpen
+  const shouldPersist = collapsible && !isControlled && persistKey !== undefined && persistKey.length > 0
+  const [localOpen, setLocalOpen] = useState<boolean>(defaultOpen)
+  const [persistedOpen, setPersistedOpen] = usePersistedState<boolean>(
+    shouldPersist ? persistKey : '',
+    defaultOpen,
+    {
+      tier: persistTier ?? 'local',
+      enabled: shouldPersist,
+      parse: parseBooleanState,
+    },
+  )
+  const isOpen = isControlled ? open : (shouldPersist ? persistedOpen : localOpen)
 
   if (collapsible) {
     const handleToggle = () => {
       const next = !isOpen
-      if (!isControlled) setUncontrolledOpen(next)
+      if (!isControlled) {
+        if (shouldPersist) setPersistedOpen(next)
+        else setLocalOpen(next)
+      }
       onOpenChange?.(next)
     }
     return (

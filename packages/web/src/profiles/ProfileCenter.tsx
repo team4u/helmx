@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo } from 'react'
 import type { PromptTemplate } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -18,6 +18,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  usePersistedState,
 } from '@helmx/ui'
 import { formatTemplateModelBadge } from '../conversation/prompt-templates-model.js'
 import { parsePromptTemplate } from '../conversation/template-slots-model.js'
@@ -37,6 +38,18 @@ import {
   type ProfileCategoryTab,
 } from './profile-center-model.js'
 import { filterTemplates, templatesAtLimit } from './template-form-model.js'
+
+const PROFILE_CATEGORY_TABS: ReadonlySet<ProfileCategoryTab> = new Set(['all', 'system', 'custom'])
+
+function parseProfileCategoryTab(raw: unknown): ProfileCategoryTab | undefined {
+  return typeof raw === 'string' && PROFILE_CATEGORY_TABS.has(raw as ProfileCategoryTab)
+    ? (raw as ProfileCategoryTab)
+    : undefined
+}
+
+function parseSearchQuery(raw: unknown): string | undefined {
+  return typeof raw === 'string' ? raw : undefined
+}
 
 export interface ProfileCenterProps {
   isSplit?: boolean
@@ -83,9 +96,22 @@ export function ProfileCenter({
       ? 'templates'
       : 'profiles'
   const { t } = useWebLocale()
-  const [query, setQuery] = useState('')
-  const [templateQuery, setTemplateQuery] = useState('')
-  const [activeTab, setActiveTab] = useState<ProfileCategoryTab>('all')
+  const scopeKey = isSplit ? 'split' : 'primary'
+  const [query, setQuery] = usePersistedState<string>('profiles-query', '', {
+    tier: 'session',
+    scopeKey,
+    parse: parseSearchQuery,
+  })
+  const [templateQuery, setTemplateQuery] = usePersistedState<string>('profiles-template-query', '', {
+    tier: 'session',
+    scopeKey,
+    parse: parseSearchQuery,
+  })
+  const [activeTab, setActiveTab] = usePersistedState<ProfileCategoryTab>('profiles-category-tab', 'all', {
+    tier: 'local',
+    scopeKey,
+    parse: parseProfileCategoryTab,
+  })
   const panelId = useId()
 
   const handleCenterTabChange = (nextTab: string) => {

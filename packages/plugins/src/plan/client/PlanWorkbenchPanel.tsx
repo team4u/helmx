@@ -27,6 +27,7 @@ import {
   Stack,
   formatCompactTimestamp,
   resolveLocalizedText,
+  usePersistedState,
 } from '@helmx/ui'
 import {
   MarkdownView,
@@ -60,6 +61,12 @@ interface EditingDraftState {
   markdown: string
 }
 
+type PlanViewMode = 'preview' | 'diff'
+
+function parsePersistedPlanViewMode(raw: unknown): PlanViewMode | undefined {
+  return raw === 'preview' || raw === 'diff' ? raw : undefined
+}
+
 function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -70,17 +77,25 @@ function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number })
   const rawDocRef = useRef<unknown>(docState.data)
   rawDocRef.current = docState.data
 
+  const scopeKey = `conv:${conversationId}`
   const [pendingView, setPendingView] = useState<{
     conversationId: number
     baseDoc: unknown
     view: PlanSessionView
   } | null>(null)
   const [editing, setEditing] = useState<EditingDraftState | null>(null)
-  const [viewMode, setViewMode] = useState<'preview' | 'diff'>('preview')
+  const [viewMode, setViewMode, clearViewMode] = usePersistedState<PlanViewMode>(
+    'view-mode',
+    'preview',
+    {
+      scopeKey,
+      tier: 'local',
+      parse: parsePersistedPlanViewMode,
+    },
+  )
 
   useEffect(() => {
     setEditing(null)
-    setViewMode('preview')
   }, [conversationId])
 
   useEffect(() => {
@@ -163,11 +178,14 @@ function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number })
   const previousDraft = effectiveView.previousDraft
   const approved = effectiveView.approved
 
+  const hasLoadedView = docView !== undefined || hasActionOverride
   useEffect(() => {
-    if (editing !== null || previousDraft === undefined) {
-      setViewMode('preview')
+    if (editing !== null || (hasLoadedView && previousDraft === undefined)) {
+      if (viewMode !== 'preview') {
+        clearViewMode()
+      }
     }
-  }, [editing, previousDraft])
+  }, [editing, hasLoadedView, previousDraft, viewMode, clearViewMode])
 
   const diffResult = useMemo(
     () =>
@@ -400,7 +418,10 @@ function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number })
                         size="sm"
                         aria-label={t(PLAN_COPY.viewModeAria)}
                         value={viewMode}
-                        onValueChange={(next) => setViewMode(next)}
+                        onValueChange={(next) => {
+                          if (next === 'preview') clearViewMode()
+                          else setViewMode(next)
+                        }}
                         items={[
                           { value: 'preview', label: t(PLAN_COPY.viewModePreview) },
                           { value: 'diff', label: planDiffTabLabel(previousDraft.version, locale) },

@@ -33,6 +33,7 @@ import {
   useAuthConnection,
   useConversations,
   useGroupedUi,
+  useHelmxExternalStore,
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
@@ -48,6 +49,7 @@ import {
   resolveTargetString,
   CENTER_TARGETS,
   spaceForTarget,
+  type ResolvedTarget,
   type SidebarSpace,
 } from '../lib/types.js'
 import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
@@ -58,6 +60,7 @@ import {
   extractSidebarViews,
   isPinnedOpenClickEvent,
   presenceNavClassSuffix,
+  resolveSidebarTabTarget,
   resolveSidebarTargetPresence,
   shouldSkipNavRowClick,
   sidebarBadgeCountLabel,
@@ -128,7 +131,15 @@ function SidebarPluginSlotMount({
 }
 
 /** 独立「视图」分组：screen: 导航项 + 无导航 target 的自定义客户端侧栏组件。 */
-function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSelectView?: () => void }) {
+function ViewNavGroup({
+  store,
+  openSidebarTarget,
+  onSelectView,
+}: {
+  store: SidebarStoreView
+  openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
+  onSelectView?: () => void
+}) {
   const { locale, t } = useWebLocale()
   // Roving Tab stop + ArrowUp / ArrowDown across view rows; ArrowRight reaches the split toggle.
   const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
@@ -171,13 +182,13 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
               const pinned = isPinnedOpenClickEvent(e)
               if (pinned) e.preventDefault()
               onSelectView?.()
-              if (pinned) store.openTarget(view.target, { tabMode: 'pinned' })
-              else store.openTarget(view.target)
+              if (pinned) openSidebarTarget(view.target, { tabMode: 'pinned' })
+              else openSidebarTarget(view.target)
             }}
             onDoubleClick={(e) => {
               if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
               onSelectView?.()
-              store.openTarget(view.target, { tabMode: 'pinned' })
+              openSidebarTarget(view.target, { tabMode: 'pinned' })
             }}
             onMouseDown={(e) => {
               if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
@@ -188,7 +199,7 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
               if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
                 e.preventDefault()
                 onSelectView?.()
-                store.openTarget(view.target, { tabMode: 'pinned' })
+                openSidebarTarget(view.target, { tabMode: 'pinned' })
               }
             }}
           >
@@ -201,12 +212,12 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
                 const pinned = isPinnedOpenClickEvent(e)
                 if (pinned) e.preventDefault()
                 onSelectView?.()
-                if (pinned) store.openTarget(view.target, { tabMode: 'pinned' })
-                else store.openTarget(view.target)
+                if (pinned) openSidebarTarget(view.target, { tabMode: 'pinned' })
+                else openSidebarTarget(view.target)
               }}
               onDoubleClick={() => {
                 onSelectView?.()
-                store.openTarget(view.target, { tabMode: 'pinned' })
+                openSidebarTarget(view.target, { tabMode: 'pinned' })
               }}
               onMouseDown={(e) => {
                 if (e.button === 1) e.preventDefault()
@@ -215,7 +226,7 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
                 if (e.button === 1) {
                   e.preventDefault()
                   onSelectView?.()
-                  store.openTarget(view.target, { tabMode: 'pinned' })
+                  openSidebarTarget(view.target, { tabMode: 'pinned' })
                 }
               }}
               aria-current={presence.active ? 'page' : undefined}
@@ -331,6 +342,7 @@ function ActivityRail({
   onOpenSpace,
   quickEntries,
   store,
+  openSidebarTarget,
   onNavigate,
   onQuickEntrySelect,
 }: {
@@ -348,6 +360,7 @@ function ActivityRail({
   onOpenSpace: (space: SidebarSpace) => void
   quickEntries: SidebarViewItem[]
   store: SidebarStoreView
+  openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
   onNavigate?: () => void
   onQuickEntrySelect?: () => void
 }) {
@@ -442,15 +455,15 @@ function ActivityRail({
                     }
                     onQuickEntrySelect?.()
                     if (pinned) {
-                      store.openTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
+                      openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
                     } else {
-                      store.openTarget(entry.target)
+                      openSidebarTarget(entry.target)
                     }
                     onNavigate?.()
                   }}
                   onDoubleClick={() => {
                     onQuickEntrySelect?.()
-                    store.openTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
+                    openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
                     onNavigate?.()
                   }}
                   onMouseDown={(e) => {
@@ -460,7 +473,7 @@ function ActivityRail({
                     if (e.button === 1) {
                       e.preventDefault()
                       onQuickEntrySelect?.()
-                      store.openTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
+                      openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
                       onNavigate?.()
                     }
                   }}
@@ -508,7 +521,15 @@ function ActivityRail({
 }
 
 /** 设置空间导航：系统中心纵向列表，行结构与对话/视图空间一级导航项同构。 */
-function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNavigate?: () => void }) {
+function SettingsNavGroup({
+  store,
+  openSidebarTarget,
+  onNavigate,
+}: {
+  store: SidebarStoreView
+  openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
+  onNavigate?: () => void
+}) {
   const { t } = useWebLocale()
   // Roving Tab stop + ArrowUp / ArrowDown across the five system centers.
   const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
@@ -529,13 +550,13 @@ function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNa
               if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
               const pinned = isPinnedOpenClickEvent(e)
               if (pinned) e.preventDefault()
-              if (pinned) store.openTarget({ kind: key }, { tabMode: 'pinned' })
-              else store.openTarget({ kind: key })
+              if (pinned) openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
+              else openSidebarTarget({ kind: key })
               onNavigate?.()
             }}
             onDoubleClick={(e) => {
               if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
-              store.openTarget({ kind: key }, { tabMode: 'pinned' })
+              openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
               onNavigate?.()
             }}
             onMouseDown={(e) => {
@@ -546,7 +567,7 @@ function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNa
             onAuxClick={(e) => {
               if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
                 e.preventDefault()
-                store.openTarget({ kind: key }, { tabMode: 'pinned' })
+                openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
                 onNavigate?.()
               }
             }}
@@ -558,12 +579,12 @@ function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNa
               onClick={(e) => {
                 const pinned = isPinnedOpenClickEvent(e)
                 if (pinned) e.preventDefault()
-                if (pinned) store.openTarget({ kind: key }, { tabMode: 'pinned' })
-                else store.openTarget({ kind: key })
+                if (pinned) openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
+                else openSidebarTarget({ kind: key })
                 onNavigate?.()
               }}
               onDoubleClick={() => {
-                store.openTarget({ kind: key }, { tabMode: 'pinned' })
+                openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
                 onNavigate?.()
               }}
               onMouseDown={(e) => {
@@ -572,7 +593,7 @@ function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNa
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault()
-                  store.openTarget({ kind: key }, { tabMode: 'pinned' })
+                  openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
                   onNavigate?.()
                 }
               }}
@@ -615,6 +636,7 @@ export function Sidebar({
   onCloseAutoFocus,
   onContainerTabKeyDown,
 }: SidebarProps = {}) {
+  const externalStore = useHelmxExternalStore()
   const { sseConnected } = useAuthConnection()
   const { theme, themePreference, locale, quietNotifyEnabled } = useThemePreferencesState()
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
@@ -634,6 +656,14 @@ export function Sidebar({
     toggleTheme,
   } = useStoreActions()
   const { t } = useWebLocale()
+
+  const openSidebarTarget = useCallback(
+    (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => {
+      const resolved = resolveSidebarTabTarget(target, externalStore?.getWorkspaceTabs())
+      openTarget(resolved, opts)
+    },
+    [externalStore, openTarget],
+  )
 
   const sidebarStore = useMemo<SidebarStoreView>(
     () => ({
@@ -788,6 +818,7 @@ export function Sidebar({
         }}
         quickEntries={railQuickEntries}
         store={sidebarStore}
+        openSidebarTarget={openSidebarTarget}
         onNavigate={handleNavigate}
         onQuickEntrySelect={() => setShowViewsCatalog(false)}
       />
@@ -870,11 +901,16 @@ export function Sidebar({
             pluginSidebarActive ? null : (
               <ViewNavGroup
                 store={sidebarStore}
+                openSidebarTarget={openSidebarTarget}
                 onSelectView={() => setShowViewsCatalog(false)}
               />
             )
           ) : space === 'settings' ? (
-            <SettingsNavGroup store={sidebarStore} onNavigate={handleNavigate} />
+            <SettingsNavGroup
+              store={sidebarStore}
+              openSidebarTarget={openSidebarTarget}
+              onNavigate={handleNavigate}
+            />
           ) : null}
           <SidebarPluginSlotMount
             hidden={!pluginSidebarActive}

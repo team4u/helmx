@@ -275,6 +275,11 @@
   container-type: inline-size;
 }
 
+.helmx-right-pane[hidden],
+.right-stage-shell[hidden] {
+  display: none;
+}
+
 /* 桌面端双栏拖拽分隔条：视觉 1px 发丝线，9px 热区，悬停/拖拽/聚焦浮现 3px 强调竖条 */
 .helmx-panes.has-right > .helmx-primary-pane {
   flex: var(--helmx-split-ratio, 0.5) 1 0%;

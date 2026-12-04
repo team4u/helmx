@@ -30,9 +30,10 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v12: build-time plugin CSS scoping under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
  * v13: add `ZoomPanStage` to `UI_SHARED_EXPORTS`;
  * v14: add `TabStrip`, `tab-strip-model` helpers, and `useScreenSidebarHosted` to `UI_SHARED_EXPORTS`;
- * v15: add MarkdownEditor and preloadMarkdownEditorRuntime to UI_SHARED_EXPORTS.
+ * v15: add MarkdownEditor and preloadMarkdownEditorRuntime to UI_SHARED_EXPORTS;
+ * v16: add `UiStateScope` and `usePersistedState` to `UI_SHARED_EXPORTS`.
  */
-export const DEPS_LIST_VERSION = 15;
+export const DEPS_LIST_VERSION = 16;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 

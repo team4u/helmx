@@ -55,6 +55,7 @@ import {
   TabCount,
   Tooltip,
   useArrowItemNavigation,
+  usePersistedState,
 } from '@helmx/ui'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { PluginSlot } from '@helmx/plugin-client'
@@ -81,7 +82,7 @@ import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
-import { useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
+import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
 import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
 import {
@@ -115,6 +116,9 @@ export interface ConversationOverviewProps {
 
 type BucketFilterValue = OverviewBucketFilter
 type SourceFilterValue = OverviewSourceFilter
+
+const EMPTY_EXPANDED_IDS: number[] = []
+const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 
 /** 单卡：根会话树聚合卡（只读）；卡面/芯片直进主屏会话。
  * 可访问性结构：外层 article 仅承载鼠标整卡点击便利（不挂交互 ARIA 角色，
@@ -411,7 +415,15 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const { profiles, assetsLoaded } = useProfilesSlice()
   const { primaryTarget, rightTarget } = useLocationTargets()
   const { sseConnected } = useAuthConnection()
-  const [expandedCardIds, setExpandedCardIds] = useState<Set<number>>(new Set())
+  const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>(
+    isSplit ? 'overview-split-expanded-cards' : 'overview-expanded-cards',
+    EMPTY_EXPANDED_IDS,
+    { tier: 'session', parse: parsePositiveIntArray },
+  )
+  const expandedCardIds = useMemo<ReadonlySet<number>>(
+    () => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)),
+    [expandedCardIdList],
+  )
   const sectionIdPrefix = useId()
 
   // 筛选与分组状态接入唯一 URL Hash 导航模型：总览目标在 sp. / ssp. 命名
@@ -534,7 +546,10 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     () => (showSectionHeaders ? groupOverviewCards(visibleCards, groupBy, t) : []),
     [showSectionHeaders, visibleCards, groupBy, t],
   )
-  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(queryFilter)
+  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(queryFilter, {
+    persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups',
+    tier: 'local',
+  })
   const renderedCards = useMemo(() => {
     if (!showSectionHeaders) return visibleCards
     return cardGroups.flatMap((group) => (activeCollapsedKeys.has(group.key) ? [] : group.cards))
@@ -596,17 +611,16 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     t,
   })
 
-  const toggleCardExpanded = useCallback((rootConversationId: number): void => {
-    setExpandedCardIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(rootConversationId)) {
-        next.delete(rootConversationId)
-      } else {
-        next.add(rootConversationId)
-      }
-      return next
-    })
-  }, [])
+  const toggleCardExpanded = useCallback(
+    (rootConversationId: number): void => {
+      setExpandedCardIdList((prev) =>
+        prev.includes(rootConversationId)
+          ? prev.filter((id) => id !== rootConversationId)
+          : [...prev, rootConversationId],
+      )
+    },
+    [setExpandedCardIdList],
+  )
 
   const openConversation = useCallback(
     (conversationId: number): void => {

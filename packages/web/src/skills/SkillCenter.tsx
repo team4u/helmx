@@ -15,6 +15,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  usePersistedState,
   type SelectOption,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -51,6 +52,17 @@ export interface SkillCenterProps {
 }
 
 const CATEGORY_TABS: SkillCategoryTab[] = ['all', 'core', 'builtin', 'plugins', 'agents', 'node', 'workspace']
+const CATEGORY_TAB_SET: ReadonlySet<SkillCategoryTab> = new Set(CATEGORY_TABS)
+
+function parseSkillCategoryTab(raw: unknown): SkillCategoryTab | undefined {
+  return typeof raw === 'string' && CATEGORY_TAB_SET.has(raw as SkillCategoryTab)
+    ? (raw as SkillCategoryTab)
+    : undefined
+}
+
+function parseSearchQuery(raw: unknown): string | undefined {
+  return typeof raw === 'string' ? raw : undefined
+}
 
 /**
  * Full-screen skill center (primary stage) container.
@@ -64,8 +76,17 @@ export function SkillCenter({
   const nodes = useNodes()
   const { refreshAssets } = useStoreActions()
   const { t } = useWebLocale()
-  const [query, setQuery] = useState('')
-  const [activeTab, setActiveTab] = useState<SkillCategoryTab>('all')
+  const scopeKey = isSplit ? 'split' : 'primary'
+  const [query, setQuery] = usePersistedState<string>('skills-query', '', {
+    tier: 'session',
+    scopeKey,
+    parse: parseSearchQuery,
+  })
+  const [activeTab, setActiveTab] = usePersistedState<SkillCategoryTab>('skills-category-tab', 'all', {
+    tier: 'local',
+    scopeKey,
+    parse: parseSkillCategoryTab,
+  })
   const [reloadSeq, setReloadSeq] = useState(0)
   const [kitsReloadSeq, setKitsReloadSeq] = useState(0)
   const panelId = useId()

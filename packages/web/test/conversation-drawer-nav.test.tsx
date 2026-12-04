@@ -6,6 +6,7 @@ import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
 import { flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { clearWindowUiStateStorage } from './helpers/store.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
@@ -297,6 +298,7 @@ function reset(): void {
   document.body.innerHTML = ''
   window.history.replaceState(null, '', '/')
   window.localStorage.removeItem(SPLIT_RATIO_STORAGE_KEY)
+  clearWindowUiStateStorage()
   globalThis.fetch = originalFetch
   observed = undefined
   storeHandle = undefined
@@ -802,7 +804,9 @@ describe('conversation-right-stage-nav', () => {
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
-    await waitForCondition(() => host!.querySelector('.helmx-right-pane') === null)
+    await waitForCondition(() => host!.querySelector('.helmx-right-pane:not([hidden])') === null)
+    assert.ok(host!.querySelector('.helmx-panes.has-right') === null, '折叠后 .helmx-panes 卸载 has-right 归还全宽')
+    assert.ok(host!.querySelector('.helmx-right-pane[hidden]') !== null, '折叠后桌面右舞台隐藏保活不卸载')
     window.history.replaceState(null, '', '#/c/1?right=wb/artifacts')
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
@@ -810,7 +814,7 @@ describe('conversation-right-stage-nav', () => {
     await waitForCondition(() => panesEl.style.getPropertyValue('--helmx-split-ratio') === '0.62')
     assert.equal(panesEl.style.getPropertyValue('--helmx-split-ratio'), '0.62', '用户手动比例应覆盖自动建议比例')
 
-    // 双向互斥 1：打开可停靠文件预览并在侧边停靠 -> 自动关闭右舞台
+    // 双向互斥 1：打开可停靠文件预览并在侧边停靠 -> 自动折叠右舞台
     window.history.replaceState(null, '', '#/c/1?right=wb/artifacts&modal=file&conv=1&path=src/app.ts')
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
@@ -823,7 +827,7 @@ describe('conversation-right-stage-nav', () => {
     await waitForCondition(
       () =>
         host!.querySelector('.helmx-shell.has-modal-dock') !== null &&
-        host!.querySelector('.helmx-right-pane') === null,
+        host!.querySelector('.helmx-right-pane:not([hidden])') === null,
     )
 
     // 双向互斥 2：停靠态下通过地址栏重新打开右舞台 -> 自动最小化已停靠预览弹窗
@@ -833,7 +837,7 @@ describe('conversation-right-stage-nav', () => {
     })
     await waitForCondition(
       () =>
-        host!.querySelector('.helmx-right-pane') !== null &&
+        host!.querySelector('.helmx-right-pane:not([hidden])') !== null &&
         !host!.querySelector('.helmx-shell')!.classList.contains('has-modal-dock'),
     )
 
@@ -1039,7 +1043,7 @@ describe('conversation-right-stage-nav', () => {
       assert.equal(storeHandle!.rightCollapsed, true)
       assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
 
-      // 8. 窄屏守卫（< 1024px）：覆盖弹窗下切走再切回保持收起，不自动弹出
+      // 8. 窄屏守卫（< 1024px）：覆盖弹窗下切走再切回无损保留标签但保持收起，绝不自动弹出模态右舞台
       mockViewportWidth(false)
       await mountMemory('#/c/1?right=wb/artifacts')
       assert.ok(document.querySelector('.right-stage-overlay-dialog') !== null, '窄屏应为模态右舞台')
@@ -1052,7 +1056,10 @@ describe('conversation-right-stage-nav', () => {
         storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 })
       })
       await settle()
-      assert.deepEqual(observed?.rightStage.tabs, [], '窄屏切走再切回不得自动弹出模态右舞台')
+      assert.equal(storeHandle!.rightOpen, false, '窄屏切走再切回不得自动弹出模态右舞台')
+      assert.equal(storeHandle!.rightCollapsed, true, '窄屏切回时保留标签组并保持折叠态')
+      assert.ok(document.querySelector('.right-stage-overlay-dialog') === null, '窄屏切回时不得弹出覆盖弹窗')
+      assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }], '窄屏切回无损保留已开标签')
     } finally {
       window.matchMedia = originalMatchMedia
     }
@@ -1271,7 +1278,7 @@ describe('conversation-right-stage-nav', () => {
       await act(async () => {
         collapseAllRight.click()
       })
-      await waitForCondition(() => host!.querySelector('.helmx-right-pane') === null)
+      await waitForCondition(() => host!.querySelector('.helmx-right-pane:not([hidden])') === null)
 
       mockViewportWidth(false)
       await act(async () => {
@@ -1415,7 +1422,7 @@ describe('conversation-right-stage-nav', () => {
         await dismissMenu()
       }
 
-      // 2. screen 页签动作菜单显示 Move to main，点击后晋升为主视图并从右舞台移除
+      // 2. screen 页签动作菜单显示 Move to main，点击后晋升为主视图；c/1 保留其伴生右舞台，screen 启用独立伴生右舞台
       const screenItems = await openMenuForTab('views:sample/board')
       const promoteScreenItem = screenItems.find((el) => el.textContent?.trim() === 'Move to main')
       assert.ok(promoteScreenItem !== undefined, 'screen 页签动作菜单应显示 Move to main')
@@ -1425,13 +1432,23 @@ describe('conversation-right-stage-nav', () => {
       await waitForCondition(() => observed?.primary.kind === 'screen')
       await flushMacrotask(0)
       assert.deepEqual(observed?.primary, { kind: 'screen', pluginId: 'sample', screenId: 'board' })
-      assert.equal(
-        observed?.rightStage.tabs.some((frame) => frame.kind === 'screen'),
-        false,
-        '移至主屏后该 screen 页签应从右舞台移除',
+      assert.deepEqual(
+        observed?.rightStage.tabs,
+        [],
+        '移至主屏后该 screen 使用自身独立伴生右舞台（初始为空，不混入 c/1 的右舞台）',
       )
 
-      // 3. conversation 页签动作菜单显示 Move to main，点击后晋升为主视图并从右舞台移除
+      // 3. 切回 c/1 恢复其保留的右舞台（不含已移走的 screen），对 conversation 页签执行 Move to main 晋升为主视图
+      await act(async () => {
+        storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 })
+      })
+      await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 1)
+      await settle()
+      assert.equal(
+        storeHandle!.rightStage.tabs.some((frame) => frame.kind === 'screen'),
+        false,
+        'c/1 记忆中已移走的 screen 页签已被移除',
+      )
       const convItems = await openMenuForTab('c:11')
       const promoteConvItem = convItems.find((el) => el.textContent?.trim() === 'Move to main')
       assert.ok(promoteConvItem !== undefined, 'conversation 页签动作菜单应显示 Move to main')
@@ -1441,7 +1458,7 @@ describe('conversation-right-stage-nav', () => {
       await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 11)
       assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 11 })
       assert.equal(
-        observed?.rightStage.tabs.some((frame) => frame.kind === 'conversation' && frame.conversationId === 11),
+        storeHandle!.rightStage.tabs.some((frame) => frame.kind === 'conversation' && frame.conversationId === 11),
         false,
         '移至主屏后该会话页签应从右舞台移除',
       )

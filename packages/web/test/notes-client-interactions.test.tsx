@@ -12,8 +12,8 @@
  *   fixed non-closable `__list__` tab reflecting folder scope, single-click preview vs
  *   double-click / Edit pinned promotion, switching away preserves unsaved drafts + live
  *   Milkdown state & Undo/Redo history without confirm dialog, closing dirty tabs prompts
- *   `<ConfirmDialog danger>`, `beforeunload` guard, primary-only `localStorage` persistence
- *   (`helmx:notes-tabs:v1`), and safe pruning of deleted notes after `index` refresh;
+ *   `<ConfirmDialog danger>`, `beforeunload` guard, primary-only `usePersistedState`
+ *   persistence (`plugin:builtin:notes` `pinned-tabs`), and safe pruning of deleted notes after `index` refresh;
  * - Hairline quiet-surface stream (mixed `inbox/` + `topics/` sorted by `modifiedAt`,
  *   sibling folder badge drill-down, dynamically folder-scoped pill tags, Show more paging)
  *   and scrolling paper reader (`H1` title, clickable parent folder breadcrumb, `<MonoId>`,
@@ -42,6 +42,9 @@ import type {
 import type { MarkdownViewProps, PluginClientHostPort } from '@helmx/plugin-client'
 import {
   ScreenHostContext,
+  UiStateProvider,
+  UiStateScope,
+  UiStateStore,
   preloadMarkdownEditorRuntime,
   resolveLocalizedText,
   type HelmxLocale,
@@ -68,7 +71,26 @@ const e = React.createElement
 
 const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
-const TABS_STORAGE_KEY = 'helmx:notes-tabs:v1'
+const LEGACY_NOTES_TABS_STORAGE_KEY = 'helmx:notes-tabs:v1'
+const NOTES_UI_STATE_OWNER = 'plugin:builtin:notes'
+
+function readPersistedPinnedTabs(): string[] {
+  const probe = new UiStateStore({ autoBindUnload: false })
+  try {
+    return probe.get<string[]>({ owner: NOTES_UI_STATE_OWNER, key: 'pinned-tabs' }, [], { tier: 'local' })
+  } finally {
+    probe.dispose()
+  }
+}
+
+function seedPersistedPinnedTabs(paths: string[]): void {
+  const seed = new UiStateStore({ autoBindUnload: false })
+  try {
+    seed.set({ owner: NOTES_UI_STATE_OWNER, key: 'pinned-tabs' }, paths, { tier: 'local' })
+  } finally {
+    seed.dispose()
+  }
+}
 
 interface NotesClientComponents {
   NotesLibraryScreen: (
@@ -719,7 +741,8 @@ describe('notes-client-interactions', () => {
   }, TIMEOUT)
 
   beforeEach(() => {
-    window.localStorage.removeItem(TABS_STORAGE_KEY)
+    window.localStorage.clear()
+    window.sessionStorage.clear()
   }, TIMEOUT)
 
   function createHarness(options: {
@@ -868,6 +891,7 @@ describe('notes-client-interactions', () => {
       host.appendChild(stageHost)
 
       const root = createRoot(stageHost)
+      const uiStateStore = new UiStateStore({ autoBindUnload: false })
       let currentParams = { ...initialParams }
       let rerenderExternal: (() => void) | null = null
       let unmounted = false
@@ -904,29 +928,37 @@ describe('notes-client-interactions', () => {
           })
         }
         return e(
-          ScreenHostContext.Provider,
-          { value: screenHostValue },
+          UiStateProvider,
+          { store: uiStateStore },
           e(
-            PluginClientHostContext.Provider,
-            { value: port },
+            UiStateScope,
+            { owner: NOTES_UI_STATE_OWNER, lockOwner: true },
             e(
-              PluginClientContext.Provider,
-              { value: ctx },
+              ScreenHostContext.Provider,
+              { value: screenHostValue },
               e(
-                ScreenParamsContext.Provider,
-                { value: { isSplit: options.isSplit === true, params, setParams } },
-                e(components.NotesLibraryScreen, {
-                  pluginId: 'builtin:notes',
-                  screenId: 'library',
-                  isSplit: options.isSplit === true,
-                  params,
-                  setParams,
-                  inlineDrawer: true,
-                  editorLoader: activeEditorLoader,
-                  ...(options.autoSaveDelayMs !== undefined
-                    ? { autoSaveDelayMs: options.autoSaveDelayMs }
-                    : {}),
-                }),
+                PluginClientHostContext.Provider,
+                { value: port },
+                e(
+                  PluginClientContext.Provider,
+                  { value: ctx },
+                  e(
+                    ScreenParamsContext.Provider,
+                    { value: { isSplit: options.isSplit === true, params, setParams } },
+                    e(components.NotesLibraryScreen, {
+                      pluginId: 'builtin:notes',
+                      screenId: 'library',
+                      isSplit: options.isSplit === true,
+                      params,
+                      setParams,
+                      inlineDrawer: true,
+                      editorLoader: activeEditorLoader,
+                      ...(options.autoSaveDelayMs !== undefined
+                        ? { autoSaveDelayMs: options.autoSaveDelayMs }
+                        : {}),
+                    }),
+                  ),
+                ),
               ),
             ),
           ),
@@ -955,6 +987,7 @@ describe('notes-client-interactions', () => {
           if (unmounted) return
           unmounted = true
           act(() => root.unmount())
+          uiStateStore.dispose()
           host.remove()
         },
       }
@@ -1314,13 +1347,14 @@ describe('notes-client-interactions', () => {
       assert.ok((tabItems[1]!.textContent ?? '').includes('Linked Guide'))
       assert.ok(tabItems[1]!.classList.contains('is-preview'))
 
-      // Double-click on preview tab pins it (`is-preview` cleared) and persists pinned path to localStorage
+      // Double-click on preview tab pins it (`is-preview` cleared) and persists pinned path via UiStateStore
       const linkedTabTrigger = tabItems[1]!.querySelector('.helmx-tab-strip-trigger') as HTMLButtonElement
       await act(async () => {
         linkedTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       })
       assert.equal(tabItems[1]!.classList.contains('is-preview'), false, 'double-click pins preview tab')
-      assert.deepEqual(JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'), ['topics/linked.md'])
+      assert.deepEqual(readPersistedPinnedTabs(), ['topics/linked.md'])
+      assert.equal(window.localStorage.getItem(LEGACY_NOTES_TABS_STORAGE_KEY), null)
 
       // 2. Single-click Vault Overview now opens a SECOND dynamic tab (preview); clicking Edit pins it
       const overviewSidebarBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
@@ -1340,7 +1374,7 @@ describe('notes-client-interactions', () => {
       await waitForProseMirror(stageHost)
       assert.equal(editorCounters.mounts, 1)
       assert.deepEqual(
-        JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'),
+        readPersistedPinnedTabs(),
         ['topics/linked.md', 'topics/overview.md'],
       )
 
@@ -1446,11 +1480,8 @@ describe('notes-client-interactions', () => {
     }
 
     // 6. Primary remount restores persisted pinned tabs & prunes deleted paths after index load;
-    //    split mount (`isSplit: true`) NEVER reads or overwrites localStorage!
-    window.localStorage.setItem(
-      TABS_STORAGE_KEY,
-      JSON.stringify(['topics/overview.md', 'topics/deleted-on-disk.md']),
-    )
+    //    split mount (`isSplit: true`) NEVER reads or overwrites primary persisted tabs!
+    seedPersistedPinnedTabs(['topics/overview.md', 'topics/deleted-on-disk.md'])
 
     const splitHarness = createHarness({
       locale: 'en',
@@ -1462,12 +1493,12 @@ describe('notes-client-interactions', () => {
     try {
       assert.ok(
         mountedSplit.stageHost.querySelector('.notes-tabstrip') === null,
-        'split pane must NOT restore primary localStorage tabs',
+        'split pane must NOT restore primary persisted tabs',
       )
       assert.deepEqual(
-        JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'),
+        readPersistedPinnedTabs(),
         ['topics/overview.md', 'topics/deleted-on-disk.md'],
-        'split pane must NOT overwrite primary localStorage tabs',
+        'split pane must NOT overwrite primary persisted tabs',
       )
     } finally {
       mountedSplit.unmount()
@@ -1486,10 +1517,11 @@ describe('notes-client-interactions', () => {
       assert.equal(restoredLabels.length, 2, 'deleted note path must be pruned after index load')
       assert.ok(restoredLabels[1]!.includes('Vault Overview'), 'surviving restored tab title refreshed from index')
       assert.deepEqual(
-        JSON.parse(window.localStorage.getItem(TABS_STORAGE_KEY) ?? '[]'),
+        readPersistedPinnedTabs(),
         ['topics/overview.md'],
-        'pruned tab list persisted back to localStorage',
+        'pruned tab list persisted back via UiStateStore',
       )
+      assert.equal(window.localStorage.getItem(LEGACY_NOTES_TABS_STORAGE_KEY), null)
     } finally {
       mountedRestored.unmount()
     }

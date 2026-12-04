@@ -41,6 +41,7 @@ import {
   formatDurationMs,
   formatTime,
   resolveLocalizedText,
+  usePersistedState,
   type HelmxLocale,
 } from '@helmx/ui'
 import {
@@ -127,6 +128,27 @@ type DefinitionDrawerTab = 'run' | 'runs' | 'source'
 type RunTargetMode = 'standalone' | 'conversation'
 type RunsModeFilter = 'all' | 'standalone' | 'conversation'
 type RunsStatusFilter = 'all' | WorkflowRunStatus
+
+const VALID_RUNS_MODE_FILTERS = new Set<RunsModeFilter>(['all', 'standalone', 'conversation'])
+const VALID_RUNS_STATUS_FILTERS = new Set<RunsStatusFilter>([
+  'all',
+  'running',
+  'completed',
+  'failed',
+  'aborted',
+])
+
+function parseRunsModeFilter(raw: unknown): RunsModeFilter | undefined {
+  return typeof raw === 'string' && VALID_RUNS_MODE_FILTERS.has(raw as RunsModeFilter)
+    ? (raw as RunsModeFilter)
+    : undefined
+}
+
+function parseRunsStatusFilter(raw: unknown): RunsStatusFilter | undefined {
+  return typeof raw === 'string' && VALID_RUNS_STATUS_FILTERS.has(raw as RunsStatusFilter)
+    ? (raw as RunsStatusFilter)
+    : undefined
+}
 
 const PROFILE_DEFAULT_OPTION = '__default__'
 const MAX_IMPORT_SCRIPT_CHARS = 524_288
@@ -773,8 +795,25 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     setQueryDraft(queryParam)
   }, [queryParam])
 
-  const [runsModeFilter, setRunsModeFilter] = useState<RunsModeFilter>('all')
-  const [runsStatusFilter, setRunsStatusFilter] = useState<RunsStatusFilter>('all')
+  const filterScopeKey = props.isSplit ? 'split' : 'primary'
+  const [runsModeFilter, setRunsModeFilter] = usePersistedState<RunsModeFilter>(
+    'runs-mode-filter',
+    'all',
+    {
+      tier: 'local',
+      scopeKey: filterScopeKey,
+      parse: parseRunsModeFilter,
+    },
+  )
+  const [runsStatusFilter, setRunsStatusFilter] = usePersistedState<RunsStatusFilter>(
+    'runs-status-filter',
+    'all',
+    {
+      tier: 'local',
+      scopeKey: filterScopeKey,
+      parse: parseRunsStatusFilter,
+    },
+  )
   const [cachedRunsById, setCachedRunsById] = useState<Record<string, WorkflowRunSummary>>({})
 
   const drawer = useScreenDrawer({

@@ -25,6 +25,15 @@ const UI_SRC_DIR = join(__dirname, '../src')
 /** Host/internal-only runtime symbols exported by `@helmx/ui` outside `UI_SHARED_EXPORTS`. */
 const UI_HOST_EXPORTS = [
   'UiScopeContext',
+  'UI_STATE_STORAGE_PREFIX',
+  'DEFAULT_UI_STATE_MAX_BYTES',
+  'DEFAULT_UI_STATE_MAX_SCOPES',
+  'UiStateStore',
+  'UiStateStoreContext',
+  'UiStateScopeContext',
+  'useUiStateStore',
+  'useUiStateScope',
+  'UiStateProvider',
   'UiLocaleContext',
   'ScreenHostContext',
   'useScreenHost',

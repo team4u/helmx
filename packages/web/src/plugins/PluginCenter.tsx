@@ -15,6 +15,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  usePersistedState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, pluginsApi } from '../lib/api.js'
@@ -55,6 +56,24 @@ import {
 
 const PLUGIN_STATUS_TABS: PluginStatusFilter[] = ['all', 'views', 'enabled', 'disabled']
 const CORE_FILTER_TABS: CoreCapabilityFilter[] = ['all', 'actions', 'skills']
+const PLUGIN_STATUS_TAB_SET: ReadonlySet<PluginStatusFilter> = new Set(PLUGIN_STATUS_TABS)
+const CORE_FILTER_TAB_SET: ReadonlySet<CoreCapabilityFilter> = new Set(CORE_FILTER_TABS)
+
+function parsePluginStatusFilter(raw: unknown): PluginStatusFilter | undefined {
+  return typeof raw === 'string' && PLUGIN_STATUS_TAB_SET.has(raw as PluginStatusFilter)
+    ? (raw as PluginStatusFilter)
+    : undefined
+}
+
+function parseCoreCapabilityFilter(raw: unknown): CoreCapabilityFilter | undefined {
+  return typeof raw === 'string' && CORE_FILTER_TAB_SET.has(raw as CoreCapabilityFilter)
+    ? (raw as CoreCapabilityFilter)
+    : undefined
+}
+
+function parseSearchQuery(raw: unknown): string | undefined {
+  return typeof raw === 'string' ? raw : undefined
+}
 
 type PluginsTarget = Extract<ResolvedTarget, { kind: 'plugins' }>
 
@@ -87,10 +106,27 @@ export function PluginCenter({
   const groupedUi = useOptionalGroupedUi()
   const { syncPlugins, pushNotice, refreshAssets } = useStoreActions()
   const { locale, t } = useWebLocale()
-  const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<PluginStatusFilter>('all')
-  const [coreQuery, setCoreQuery] = useState('')
-  const [coreFilter, setCoreFilter] = useState<CoreCapabilityFilter>('all')
+  const scopeKey = isSplit ? 'split' : 'primary'
+  const [query, setQuery] = usePersistedState<string>('plugins-query', '', {
+    tier: 'session',
+    scopeKey,
+    parse: parseSearchQuery,
+  })
+  const [statusFilter, setStatusFilter] = usePersistedState<PluginStatusFilter>('plugins-status-filter', 'all', {
+    tier: 'local',
+    scopeKey,
+    parse: parsePluginStatusFilter,
+  })
+  const [coreQuery, setCoreQuery] = usePersistedState<string>('plugins-core-query', '', {
+    tier: 'session',
+    scopeKey,
+    parse: parseSearchQuery,
+  })
+  const [coreFilter, setCoreFilter] = usePersistedState<CoreCapabilityFilter>('plugins-core-filter', 'all', {
+    tier: 'local',
+    scopeKey,
+    parse: parseCoreCapabilityFilter,
+  })
   const [refreshingCore, setRefreshingCore] = useState(false)
   const pluginsPanelId = useId()
   const corePanelId = useId()

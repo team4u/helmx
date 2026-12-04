@@ -252,7 +252,7 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
 
 | 包 | 角色 | 典型导出（完整签名见 `.helmx/types/`） |
 | :--- | :--- | :--- |
-| `@helmx/ui`（`UI_SHARED_EXPORTS`） | 独立 Quiet Surface 设计系统，零插件运行时依赖 | **外壳与布局**：`Screen`、`ScreenSection`、`ScreenToolbar`、`MasterDetail`、`BatchBar`、`DataTable`、`KvGrid`、`DetailDrawer`、`DockTray`、`DockTrayRow`、`ZoomPanStage`<br>**控件与表单**：`Button`、`IconButton`、`Input`、`Textarea`、`Field`、`HelperText`、`ErrorText`、`Switch`、`Checkbox`、`Select`、`MultiSelect`、`SearchBox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount`、`SegmentedControl`、`Badge`、`Kbd`、`MonoId`、`StatusLight`<br>**浮层与状态**：`Dialog` / `ModalDialog`、`Popover`（含 `PopoverHeader` / `PopoverItem` / `useListKeyboardNav`）、`Tooltip`、`DropdownMenu`、`AlertDialog` / `ConfirmDialog`、`ViewBoundary`、`Callout`、`EmptyState`、`LoadingState`<br>**工具与多语言**：`HelmxIcon`、`CopyButton`、`copyToClipboard`、`UiScope`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
+| `@helmx/ui`（`UI_SHARED_EXPORTS`） | 独立 Quiet Surface 设计系统，零插件运行时依赖 | **外壳与布局**：`Screen`、`useScreenSidebarHosted`、`ScreenSection`（支持 `persistKey` / `persistTier`）、`ScreenToolbar`、`MasterDetail`、`BatchBar`、`DataTable`、`KvGrid`、`DetailDrawer`、`DockTray`、`DockTrayRow`、`ZoomPanStage`<br>**控件与表单**：`Button`、`IconButton`、`Input`、`Textarea`、`MarkdownEditor` / `preloadMarkdownEditorRuntime` / `createMarkdownEditorLoader`、`Field`、`HelperText`、`ErrorText`、`Switch`、`Checkbox`、`Select`、`MultiSelect`、`SearchBox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount`、`SegmentedControl`、`TabStrip`（含 `tab-strip-model` 辅助函数）、`Badge`、`Kbd`、`MonoId`、`StatusLight`<br>**浮层与状态**：`Dialog` / `ModalDialog`、`Popover`（含 `PopoverHeader` / `PopoverItem` / `useListKeyboardNav`）、`Tooltip`、`DropdownMenu`、`AlertDialog` / `ConfirmDialog`、`ViewBoundary`、`Callout`、`EmptyState`、`LoadingState`<br>**客户端 UI 状态持久化**：`UiStateScope`、`usePersistedState`<br>**工具与多语言**：`HelmxIcon`、`CopyButton`、`copyToClipboard`、`UiScope`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
 | `@helmx/plugin-client`（`PLUGIN_CLIENT_SHARED_EXPORTS`） | 插件运行时 Hooks、插槽与宿主耦合组件（与 `@helmx/ui` 严格不相交） | **上下文与动作**：`usePluginContext`（`callAction / fetchRoute / submitInput / openScreen / openSplitScreen / openAgentStandby / openConversationDrawer / openArtifact / openWorkbench / closeWorkbench / notify / getPluginDoc / getPluginSessionDoc / theme / locale / translate / composer`）、`usePluginAction`、`usePluginLocale` / `usePluginTranslator`、`useSharedNowMs`<br>**文档与宿主切片**：`usePluginDoc` / `usePluginDocState`、`usePluginSessionDoc` / `usePluginSessionDocState`、`useConversations` / `useConversation`、`usePlugins`、`usePluginConfig`（不含 `secret: true` 字段）、`useHostModels` / `useHostNodes` / `useHostProfiles`（严格区分 `undefined` 与 `[]`）<br>**视图、时间线与输入区**：`useScreenParams`、`useScreenDrawer`、`useToolActivity`、`useTimelineToolCalls`、`usePanelShortcut`、`useComposerCommand`<br>**宿主组件与插槽**：`ModelPickerControl`、`formatModelShortName`、`resolveEffectiveThinkingLevel`、`resolveDefaultChainThinkingLevel`、`MarkdownView`、`MarkdownText`、`CodeBlockView`、`ToolCallDetails`、`PluginSlot`、`PluginScope` |
 
 ### UI HIG 核心守则
@@ -426,6 +426,66 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
   );
 }
 ```
+
+### 客户端 UI 状态持久化（`usePersistedState` 与 `<UiStateScope>`）
+
+插件 `client.tsx` **严禁直接读写裸 `window.localStorage` 或 `window.sessionStorage`**。浏览器端视图偏好、筛选/搜索状态、折叠态与工作台选中项等交互态统一使用 `@helmx/ui` 导出的 `usePersistedState` 与 `<UiStateScope>`（需跨设备共享或由后端消费的业务数据仍使用 `ctx.doc` / `ctx.sessionDoc` / `ctx.kv`）：
+
+```tsx
+import { type ReactNode } from 'react';
+import { Button, SearchBox, SegmentedControl, Stack, UiStateScope, usePersistedState } from '@helmx/ui';
+
+type ViewMode = 'preview' | 'diff';
+
+export function MyWorkbenchPanel({ conversationId }: { conversationId: number }): ReactNode {
+  return (
+    <UiStateScope scopeKey={`conv:${conversationId}`}>
+      <PanelBody />
+    </UiStateScope>
+  );
+}
+
+function PanelBody(): ReactNode {
+  const [viewMode, setViewMode] = usePersistedState<ViewMode>('view-mode', 'preview', {
+    tier: 'local',
+    parse: (raw): ViewMode | undefined => (raw === 'preview' || raw === 'diff' ? raw : undefined),
+  });
+  const [query, setQuery, clearQuery] = usePersistedState<string>('search-query', '', {
+    tier: 'session',
+    debounceMs: 250,
+    parse: (raw): string | undefined => (typeof raw === 'string' ? raw : undefined),
+  });
+
+  return (
+    <Stack gap="sm">
+      <SegmentedControl
+        size="sm"
+        value={viewMode}
+        onValueChange={setViewMode}
+        items={[
+          { value: 'preview', label: '预览' },
+          { value: 'diff', label: '差异' },
+        ]}
+      />
+      <SearchBox size="sm" value={query} onChange={setQuery} placeholder="过滤当前会话条目..." ariaLabel="过滤条目" />
+      {/* 主动重置时同步调用 clearQuery()，立即取消防抖定时器并删除存储键 */}
+      <Button variant="ghost" size="sm" onClick={clearQuery}>重置筛选</Button>
+    </Stack>
+  );
+}
+```
+
+关键契约与不变量：
+
+1. **宿主自动沙箱隔离（`lockOwner`）**：宿主挂载插件组件时会自动包一层 `<UiStateScope owner="plugin:<pluginId>" lockOwner>`。`lockOwner` 是单向锁——插件内部无法通过 `options.owner` 或嵌套 `<UiStateScope owner="...">` 篡改命名空间，仅可向下细分 `scopeKey`，保证各插件之间及插件与宿主之间零键冲突。
+2. **三档持久化层级（`tier`）**：
+   - `'session'`：仅写当前浏览器标签页 `sessionStorage`（适用于搜索词、临时树展开态、单窗口工作台选中项，刷新保留、关闭标签页自动归零）；
+   - `'local'`（默认）：仅写跨标签页 `localStorage`（适用于筛选偏好、分组折叠、固定标签、显示模式等持久视图状态）；
+   - `'hybrid'`：双写 `sessionStorage` + `localStorage`，读取优先 `sessionStorage`、缺失回落 `localStorage`（仅在需要多标签独立分叉且新标签继承基线时选用；常规插件视图优先使用 `'session'` 或 `'local'`）。
+3. **会话删除自动 GC（`scopeKey: 'conv:<id>'`）与登出全清**：绑定单个会话的状态将 `scopeKey` 设为 `` `conv:${conversationId}` ``（可直接在 `usePersistedState` 选项传入，也可由外层 `<UiStateScope>` 统一注入）。该会话被删除时，宿主自动调用 `evictScope('conv:<id>')` 级联回收全部关联条目；用户登出时，宿主自动调用 `clearAll()` 清空所有客户端 UI 状态。
+4. **`parse` 运行时守卫**：每次反序列化都会经 `parse(raw)` 校验；返回 `undefined` 或抛错时安全回落至 `initialValue`，防止版本结构变化或脏数据导致组件崩溃。
+5. **32 KiB 上限与 LRU 淘汰**：单条序列化值默认上限 **32 KiB UTF-8**（`maxBytes`）；超限时值仅保留在内存态且同步清除磁盘旧副本（既不触发存储配额错误，也不在刷新后复活旧数据）。带 `scopeKey` 的条目按 `(owner, key)` 维度执行 `maxScopes`（默认 30）LRU 淘汰。
+6. **防僵尸 `clear()` 与降级行为**：`debounceMs` 防抖写入会在 `pagehide` / `visibilitychange(hidden)` 时自动刷盘；重置或清空状态时调用返回的第三个函数 `clear()`，会**同步取消在途防抖定时器并立即删除存储键**，彻底避免清空后立即刷新导致旧值复活。支持 `enabled: false` 按条件关闭持久化（如分屏预览态）；在无 `<UiStateProvider>` 的单测或 SSR 环境中自动退化为普通 React `useState`。可折叠区块可直接通过 `<ScreenSection collapsible persistKey="..." persistTier="local">` 复用同一基座。
 
 ### 8 个宿主保留插槽（`HOST_SLOT_CATALOG`）
 

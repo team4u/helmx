@@ -5,20 +5,29 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './styles.css'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
-import { resolveLocalizedText, type LocalizedText, type SelectOption } from '@helmx/ui'
+import {
+  resolveLocalizedText,
+  usePersistedState,
+  type LocalizedText,
+  type SelectOption,
+} from '@helmx/ui'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import type { WorkspaceDiffScope, WorktreeDiffScope } from '../../contracts-types.js'
 import { ChangesInspectorStage } from './ChangesInspectorStage.tsx'
 import { CHG_COPY } from './copy.ts'
 import type { ChangesTargetSelection } from './diff-model.ts'
 import {
-  createInitialWorkbenchParamState,
+  DEFAULT_WORKBENCH_SELECTION,
+  applyExplicitWorkbenchParams,
   filterActiveWorktreesForConversation,
   formatWorktreeBranchLabel,
-  reconcileWorkbenchParamState,
-  type WorkbenchParamState,
+  hasExplicitWorkbenchParams,
+  parsePersistedWorkbenchSearch,
+  parsePersistedWorkbenchSelection,
+  workbenchSelectionsEqual,
+  type PersistedWorkbenchSelection,
 } from './inspector-helpers.ts'
 import { useChangesInspectorModel } from './useChangesInspectorModel.ts'
 
@@ -29,17 +38,69 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const conversationId = props.conversation?.id ?? ctx.conversationId
+  const scopeKey = conversationId !== undefined ? `conv:${conversationId}` : undefined
 
-  const [paramState, setParamState] = useState<WorkbenchParamState>(() =>
-    createInitialWorkbenchParamState(conversationId, props.params),
+  const [selection, setSelection] = usePersistedState<PersistedWorkbenchSelection>(
+    'workbench-selection',
+    DEFAULT_WORKBENCH_SELECTION,
+    {
+      scopeKey,
+      tier: 'session',
+      enabled: conversationId !== undefined,
+      parse: parsePersistedWorkbenchSelection,
+    },
+  )
+  const [searchQuery, setSearchQuery, clearSearchQuery] = usePersistedState<string>(
+    'workbench-search',
+    '',
+    {
+      scopeKey,
+      tier: 'session',
+      enabled: conversationId !== undefined,
+      parse: parsePersistedWorkbenchSearch,
+    },
   )
 
-  // Reconcile prop-driven conversation/params transitions before effects run so stale targets never fire fetches.
-  if (!Object.is(paramState.conversationId, conversationId) || !Object.is(paramState.paramsRef, props.params)) {
-    setParamState(reconcileWorkbenchParamState(paramState, conversationId, props.params))
-  }
+  const syncedParamsRef = useRef<{
+    conversationId: number | undefined
+    params: Readonly<Record<string, unknown>> | undefined
+  } | null>(null)
 
-  const activeWorktreeId = paramState.wt
+  // Compute effective selection synchronously before effects run so explicit deep-link `props.params`
+  // take immediate precedence without firing a stale fetch on render 1.
+  const prevSynced = syncedParamsRef.current
+  const convChanged = prevSynced !== null && !Object.is(prevSynced.conversationId, conversationId)
+  const paramsRefChanged = prevSynced === null || !Object.is(prevSynced.params, props.params)
+  const pendingParamApply =
+    paramsRefChanged && hasExplicitWorkbenchParams(props.params)
+      ? applyExplicitWorkbenchParams(selection, props.params!, {
+          resetTarget: prevSynced === null || convChanged,
+        })
+      : null
+
+  const effectiveSelection = pendingParamApply !== null ? pendingParamApply.selection : selection
+  const effectiveSearchQuery = pendingParamApply?.clearSearch === true ? '' : searchQuery
+
+  useEffect(() => {
+    const prev = syncedParamsRef.current
+    const changedConv = prev !== null && !Object.is(prev.conversationId, conversationId)
+    const changedParams = prev === null || !Object.is(prev.params, props.params)
+    if (!changedConv && !changedParams) return
+    syncedParamsRef.current = { conversationId, params: props.params }
+    if (changedParams && hasExplicitWorkbenchParams(props.params)) {
+      const applied = applyExplicitWorkbenchParams(selection, props.params!, {
+        resetTarget: prev === null || changedConv,
+      })
+      if (!workbenchSelectionsEqual(selection, applied.selection)) {
+        setSelection(applied.selection)
+      }
+      if (applied.clearSearch && searchQuery !== '') {
+        clearSearchQuery()
+      }
+    }
+  }, [conversationId, props.params, selection, searchQuery, setSelection, clearSearchQuery])
+
+  const activeWorktreeId = effectiveSelection.wt
   const activeSelection = useMemo<ChangesTargetSelection | undefined>(() => {
     if (activeWorktreeId !== undefined) return { kind: 'worktree', worktreeId: activeWorktreeId }
     if (conversationId !== undefined) return { kind: 'workspace', conversationId }
@@ -48,13 +109,13 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
 
   const model = useChangesInspectorModel({
     selection: activeSelection,
-    worktreeScope: paramState.worktreeScope,
-    workspaceScope: paramState.workspaceScope,
-    ...(paramState.commit !== undefined ? { commit: paramState.commit } : {}),
-    ...(paramState.base !== undefined ? { base: paramState.base } : {}),
-    ...(paramState.file !== undefined ? { filePath: paramState.file } : {}),
+    worktreeScope: effectiveSelection.worktreeScope,
+    workspaceScope: effectiveSelection.workspaceScope,
+    ...(effectiveSelection.commit !== undefined ? { commit: effectiveSelection.commit } : {}),
+    ...(effectiveSelection.base !== undefined ? { base: effectiveSelection.base } : {}),
+    ...(effectiveSelection.file !== undefined ? { filePath: effectiveSelection.file } : {}),
     autoSelectFirstFile: true,
-    searchQuery: paramState.searchQuery,
+    searchQuery: effectiveSearchQuery,
     ...(conversationId !== undefined ? { fallbackConversationId: conversationId, resetKey: conversationId } : {}),
   })
 
@@ -107,82 +168,92 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
       showTargetSelector={showTargetSelector}
       targetKey={targetKey}
       targetOptions={targetOptions}
-      searchQuery={paramState.searchQuery}
-      onSearchQueryChange={(nextQuery) => setParamState((prev) => ({ ...prev, searchQuery: nextQuery }))}
+      searchQuery={effectiveSearchQuery}
+      onSearchQueryChange={(nextQuery) => {
+        if (nextQuery === '') clearSearchQuery()
+        else setSearchQuery(nextQuery)
+      }}
       onSelectTarget={(next) => {
-        setParamState((prev) => {
-          if (next === CURRENT_WORKSPACE_VALUE) {
-            return {
-              ...prev,
-              wt: undefined,
-              commit: undefined,
-              base: undefined,
-              file: undefined,
-              searchQuery: '',
-            }
-          }
-          if (next.startsWith('wt:')) {
-            return {
-              ...prev,
-              wt: next.slice(3),
-              worktreeScope: 'all',
-              commit: undefined,
-              base: undefined,
-              file: undefined,
-              searchQuery: '',
-            }
-          }
-          return prev
-        })
+        if (next === CURRENT_WORKSPACE_VALUE) {
+          clearSearchQuery()
+          setSelection((prev) => ({
+            worktreeScope: prev.worktreeScope,
+            workspaceScope: prev.workspaceScope,
+          }))
+          return
+        }
+        if (next.startsWith('wt:')) {
+          clearSearchQuery()
+          setSelection((prev) => ({
+            wt: next.slice(3),
+            worktreeScope: 'all',
+            workspaceScope: prev.workspaceScope,
+          }))
+        }
       }}
       onChangeScope={(nextScope) => {
-        setParamState((prev) => {
+        clearSearchQuery()
+        setSelection((prev) => {
           if (prev.wt !== undefined) {
+            const nextCommit = nextScope === 'committed' ? prev.commit : undefined
             return {
-              ...prev,
-              searchQuery: '',
-              file: undefined,
+              wt: prev.wt,
               worktreeScope: nextScope as WorktreeDiffScope,
-              commit: nextScope === 'committed' ? prev.commit : undefined,
+              workspaceScope: prev.workspaceScope,
+              ...(nextCommit !== undefined ? { commit: nextCommit } : {}),
+              ...(prev.base !== undefined ? { base: prev.base } : {}),
             }
           }
+          const nextCommit = nextScope === 'commit' ? (prev.commit ?? activeCommits[0]?.oid) : undefined
+          const nextBase = nextScope === 'since' ? prev.base : undefined
           return {
-            ...prev,
-            searchQuery: '',
-            file: undefined,
+            worktreeScope: prev.worktreeScope,
             workspaceScope: nextScope as WorkspaceDiffScope,
-            commit: nextScope === 'commit' ? (prev.commit ?? activeCommits[0]?.oid) : undefined,
-            base: nextScope === 'since' ? prev.base : undefined,
+            ...(nextCommit !== undefined ? { commit: nextCommit } : {}),
+            ...(nextBase !== undefined ? { base: nextBase } : {}),
           }
         })
       }}
       onSelectCommit={(nextCommit) => {
-        setParamState((prev) => ({
-          ...prev,
-          searchQuery: '',
-          file: undefined,
-          base: prev.wt === undefined ? undefined : prev.base,
-          commit: nextCommit === '' ? undefined : nextCommit,
-        }))
+        clearSearchQuery()
+        setSelection((prev) => {
+          const resolvedCommit = nextCommit === '' ? undefined : nextCommit
+          const nextBase = prev.wt === undefined ? undefined : prev.base
+          return {
+            ...(prev.wt !== undefined ? { wt: prev.wt } : {}),
+            worktreeScope: prev.worktreeScope,
+            workspaceScope: prev.workspaceScope,
+            ...(resolvedCommit !== undefined ? { commit: resolvedCommit } : {}),
+            ...(nextBase !== undefined ? { base: nextBase } : {}),
+          }
+        })
       }}
       onSelectFile={(filePath) => {
-        setParamState((prev) => ({ ...prev, file: filePath }))
+        setSelection((prev) => ({
+          ...prev,
+          file: filePath,
+        }))
       }}
       onStepFile={(filePath) => {
-        setParamState((prev) => ({ ...prev, file: filePath }))
+        setSelection((prev) => ({
+          ...prev,
+          file: filePath,
+        }))
       }}
       onBackToFiles={() => {
-        setParamState((prev) => ({ ...prev, file: undefined }))
+        setSelection((prev) => {
+          const { file: _dropped, ...rest } = prev
+          return rest
+        })
       }}
       onInspectRecentCommits={() => {
         if (activeCommits[0] === undefined) return
-        setParamState((prev) => ({
-          ...prev,
-          file: undefined,
-          searchQuery: '',
+        clearSearchQuery()
+        setSelection((prev) => ({
+          ...(prev.wt !== undefined ? { wt: prev.wt } : {}),
+          worktreeScope: prev.worktreeScope,
           workspaceScope: 'commit',
           commit: activeCommits[0]!.oid,
-          base: undefined,
         }))
       }}
     />

@@ -457,6 +457,7 @@ function HelmxShellInner({
   const isDrawerViewport = useMaxWidthMediaQuery(MOBILE_DRAWER_MAX_WIDTH)
   const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
   const showInlineRightStage = rightOpen && isInlineRightStage
+  const mountInlineRightStage = isInlineRightStage && rightStage.tabs.length > 0
   const showOverlayRightStage = rightOpen && !isInlineRightStage
   const hasDockedModal = !isDrawerViewport && modalWindowSnap.dockedEntry !== null
   const rightOpenRef = useRef(rightOpen)
@@ -791,31 +792,32 @@ function HelmxShellInner({
               </Suspense>
             </div>
 
-            {showInlineRightStage && (
-              <>
-                {!rightMaximized ? (
-                  <SplitResizeHandle
-                    ratio={splitRatio}
-                    containerRef={panesRef}
-                    onChange={setSplitRatio}
-                    onCommit={handleCommitSplitRatio}
-                    onDraggingChange={setResizingSplit}
-                  />
-                ) : null}
-                <div
-                  className="helmx-right-pane"
-                  data-helmx-panel="split"
-                  data-helmx-panel-focused={!rightMaximized && focusedPanel === 'split' ? 'true' : undefined}
-                  onPointerDownCapture={focusSplit}
-                  onFocusCapture={focusSplit}
-                >
-                  <RightStageShell
-                    inline
-                    activeConversationId={primaryConversationId}
-                    renderTargetPane={renderRightTargetPane}
-                  />
-                </div>
-              </>
+            {showInlineRightStage && !rightMaximized ? (
+              <SplitResizeHandle
+                ratio={splitRatio}
+                containerRef={panesRef}
+                onChange={setSplitRatio}
+                onCommit={handleCommitSplitRatio}
+                onDraggingChange={setResizingSplit}
+              />
+            ) : null}
+            {mountInlineRightStage && (
+              <div
+                className={`helmx-right-pane${showInlineRightStage ? '' : ' is-collapsed'}`}
+                hidden={!showInlineRightStage}
+                aria-hidden={!showInlineRightStage || undefined}
+                inert={!showInlineRightStage || undefined}
+                data-helmx-panel="split"
+                data-helmx-panel-focused={showInlineRightStage && !rightMaximized && focusedPanel === 'split' ? 'true' : undefined}
+                onPointerDownCapture={showInlineRightStage ? focusSplit : undefined}
+                onFocusCapture={showInlineRightStage ? focusSplit : undefined}
+              >
+                <RightStageShell
+                  inline
+                  activeConversationId={primaryConversationId}
+                  renderTargetPane={renderRightTargetPane}
+                />
+              </div>
             )}
           </div>
           <ModalMinimizedBar />

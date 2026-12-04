@@ -423,24 +423,76 @@ function parseRightTargetValue(raw: string): Exclude<ResolvedTarget, { kind: 'co
   const baseTarget = parseTargetValue(path)
   if (baseTarget === null || baseTarget.kind === 'conversation') return null
   if (queryIdx === -1) return baseTarget
+  const params = new URLSearchParams(raw.slice(queryIdx + 1))
   if (baseTarget.kind === 'agent') {
-    return applyTargetEnv(baseTarget, extractTargetEnv(new URLSearchParams(raw.slice(queryIdx + 1)))) as Exclude<ResolvedTarget, { kind: 'conversation' }>
+    return applyTargetEnv(baseTarget, extractTargetEnv(params)) as Exclude<ResolvedTarget, { kind: 'conversation' }>
   }
   if (baseTarget.kind === 'skills') {
-    return applyTargetEnv(baseTarget, extractSkillNodeEnv(new URLSearchParams(raw.slice(queryIdx + 1)))) as Exclude<ResolvedTarget, { kind: 'conversation' }>
+    return applyTargetEnv(baseTarget, extractSkillNodeEnv(params)) as Exclude<ResolvedTarget, { kind: 'conversation' }>
+  }
+  if (baseTarget.kind === 'screen' || baseTarget.kind === 'overview') {
+    return applyScreenParams(
+      baseTarget,
+      extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX),
+    ) as Exclude<ResolvedTarget, { kind: 'conversation' }>
   }
   return baseTarget
 }
 
-function formatRightTargetValue(target: Exclude<ResolvedTarget, { kind: 'conversation' }>): string {
+function formatRightTargetValue(
+  target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
+  includeScreenParams = false,
+): string {
   const base = formatTargetValue(target)
-  const envParams = formatTargetEnvParams(target)
-  if (envParams.length === 0) return base
-  const env = new URLSearchParams(envParams).toString()
-  return `${base}?${env}`
+  const queryParams: Array<[string, string]> = [...formatTargetEnvParams(target)]
+  if (includeScreenParams) {
+    queryParams.push(...formatScreenParams(target, SPLIT_SCREEN_PARAM_PREFIX))
+  }
+  if (queryParams.length === 0) return base
+  const query = new URLSearchParams(queryParams).toString()
+  return `${base}?${query}`
 }
 
-export function formatRightFrameToken(frame: RightStageFrame): string {
+/**
+ * Serialize a primary `ResolvedTarget` into a single canonical token reusing the
+ * exact URL hash path + env (`node`/`cwd`) + `sp.*` screen param encoding.
+ */
+export function formatResolvedTargetToken(target: ResolvedTarget): string {
+  const base = formatTargetValue(target)
+  const query: Array<[string, string]> = [
+    ...formatTargetEnvParams(target),
+    ...formatScreenParams(target, PRIMARY_SCREEN_PARAM_PREFIX),
+  ]
+  if (query.length === 0) return base
+  return `${base}?${new URLSearchParams(query).toString()}`
+}
+
+/**
+ * Strictly parse a canonical `ResolvedTarget` token produced by
+ * `formatResolvedTargetToken` (returns `null` on invalid path/encoding).
+ */
+export function parseResolvedTargetToken(raw: string): ResolvedTarget | null {
+  if (raw === '') return null
+  const queryIdx = raw.indexOf('?')
+  const path = queryIdx === -1 ? raw : raw.slice(0, queryIdx)
+  let target = parseTargetValue(path)
+  if (target === null) return null
+  if (queryIdx === -1) return target
+  const params = new URLSearchParams(raw.slice(queryIdx + 1))
+  if (target.kind === 'agent') {
+    target = applyTargetEnv(target, extractTargetEnv(params))
+  } else if (target.kind === 'skills') {
+    target = applyTargetEnv(target, extractSkillNodeEnv(params))
+  } else if (target.kind === 'screen' || target.kind === 'overview') {
+    target = applyScreenParams(target, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
+  }
+  return target
+}
+
+export function formatRightFrameToken(
+  frame: RightStageFrame,
+  options?: { includeScreenParams?: boolean },
+): string {
   if (frame.kind === 'conversation') {
     return `c/${frame.conversationId}`
   }
@@ -467,7 +519,7 @@ export function formatRightFrameToken(frame: RightStageFrame): string {
     }
     return base
   }
-  return formatRightTargetValue(frame)
+  return formatRightTargetValue(frame, options?.includeScreenParams === true)
 }
 
 export function parseRightFrameToken(raw: string): RightStageFrame | null {

@@ -15,6 +15,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  usePersistedState,
 } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
@@ -44,6 +45,18 @@ import {
   type ProviderFilterTab,
   type ProviderItem,
 } from './model-center-model.js'
+
+const PROVIDER_FILTER_TABS: ReadonlySet<ProviderFilterTab> = new Set(['all', 'configured'])
+
+function parseProviderFilterTab(raw: unknown): ProviderFilterTab | undefined {
+  return typeof raw === 'string' && PROVIDER_FILTER_TABS.has(raw as ProviderFilterTab)
+    ? (raw as ProviderFilterTab)
+    : undefined
+}
+
+function parseSearchQuery(raw: unknown): string | undefined {
+  return typeof raw === 'string' ? raw : undefined
+}
 
 export interface ModelCenterProps {
   isSplit?: boolean
@@ -79,8 +92,17 @@ export function ModelCenter({
   const { refreshAssets, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   useSearchFocusAnchor()
-  const [query, setQuery] = useState('')
-  const [statusTab, setStatusTab] = useState<ProviderFilterTab>('all')
+  const scopeKey = isSplit ? 'split' : 'primary'
+  const [query, setQuery] = usePersistedState<string>('models-query', '', {
+    tier: 'session',
+    scopeKey,
+    parse: parseSearchQuery,
+  })
+  const [statusTab, setStatusTab] = usePersistedState<ProviderFilterTab>('models-status-tab', 'all', {
+    tier: 'local',
+    scopeKey,
+    parse: parseProviderFilterTab,
+  })
   const providersPanelId = useId()
 
   const [catalog, setCatalog] = useState<ModelProviderSummary[]>([])

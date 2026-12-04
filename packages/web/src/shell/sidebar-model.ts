@@ -18,9 +18,13 @@ import type {
 import { parseLocalizedText, resolveLocalizedText } from '@helmx/protocol/browser'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
-import { collectQuickEntryScreenKeys, isQuickEntryScreenTarget } from '../lib/space-navigation.js'
-import type { HelmxStoreValue, QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
-import { resolveTargetString } from '../lib/types.js'
+import { collectQuickEntryScreenKeys, isQuickEntryScreenTarget, matchesScreenEntryTarget } from '../lib/space-navigation.js'
+import { CENTER_TARGETS, resolveTargetString, type HelmxStoreValue, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
+import {
+  resolveWorkspaceTabTarget,
+  targetToWorkspaceTabKey,
+  type WorkspaceTabsControllerState,
+} from './workspace-tabs-model.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import {
@@ -627,5 +631,29 @@ export function isPinnedOpenClickEvent(
   event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
 ): boolean {
   return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+}
+
+/**
+ * Resolve the target to open when clicking a sidebar view (`screen`) or settings
+ * center: if that tab is already open in `workspaceTabs`, restore its saved
+ * `TabScene` target (keeping `sp.*` params, center sub-tab, or open drawer)
+ * unless the clicked entry explicitly constrains different params.
+ */
+export function resolveSidebarTabTarget(
+  baseTarget: ResolvedTarget,
+  workspaceTabs: WorkspaceTabsControllerState | undefined,
+): ResolvedTarget {
+  if (workspaceTabs === undefined) return baseTarget
+  const tabKey = targetToWorkspaceTabKey(baseTarget)
+  if (!workspaceTabs.strip.tabs.some((tab) => tab.key === tabKey)) return baseTarget
+  const saved = resolveWorkspaceTabTarget(workspaceTabs, tabKey)
+  if (saved === null) return baseTarget
+  if (baseTarget.kind === 'screen') {
+    return matchesScreenEntryTarget(saved, baseTarget) ? saved : baseTarget
+  }
+  if ((CENTER_TARGETS as readonly string[]).includes(baseTarget.kind) && saved.kind === baseTarget.kind) {
+    return saved
+  }
+  return baseTarget
 }
 

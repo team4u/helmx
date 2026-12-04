@@ -292,9 +292,11 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
 export function HelmxStoreProvider({
   children,
   escAbortWindowMs,
+  uiState,
 }: {
   children: React.ReactNode
   escAbortWindowMs?: number
+  uiState?: HelmxUi.UiStateStore
 }) {
   const [boot] = useState<StoreBootLocation>(readBootLocation)
 
@@ -303,6 +305,7 @@ export function HelmxStoreProvider({
       new HelmxExternalStore(boot.location, {
         needsHomeLanding: boot.needsHomeLanding,
         ...(escAbortWindowMs !== undefined ? { escAbortWindowMs } : {}),
+        ...(uiState !== undefined ? { uiState } : {}),
       }),
   )
 
@@ -327,8 +330,10 @@ export function HelmxStoreProvider({
 
   return (
     <HelmxExternalStoreContext.Provider value={store}>
-      <HelmxStoreEffects store={store} boot={boot} />
-      <PluginClientHostBridge store={store}>{children}</PluginClientHostBridge>
+      <HelmxUi.UiStateProvider store={store.uiState}>
+        <HelmxStoreEffects store={store} boot={boot} />
+        <PluginClientHostBridge store={store}>{children}</PluginClientHostBridge>
+      </HelmxUi.UiStateProvider>
     </HelmxExternalStoreContext.Provider>
   )
 }

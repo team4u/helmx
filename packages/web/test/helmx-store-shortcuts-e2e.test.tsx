@@ -222,13 +222,13 @@ describe('helmx-store-shortcuts-e2e', () => {
       dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
       await waitPlusMenuClosed(drawerTa)
 
-      // Mod+J losslessly collapses the right stage without wiping #3, and re-pressing expands it back
+      // Mod+J losslessly collapses the right stage without wiping #3 (kept alive hidden on desktop), and re-pressing expands it back
       dispatchWindowKey(modInit('j'))
-      await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]') === null)
+      await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') === null)
       const countBeforeCollapse = seenDrawerEvents.length
       dispatchWindowKey(modInit('j'))
       await waitForCondition(() =>
-        host.querySelector('[data-helmx-panel="split"]') !== null &&
+        host.querySelector('[data-helmx-panel="split"]:not([hidden])') !== null &&
         host.querySelector('.right-stage-conv-frame [data-composer-draft-managed="true"]') !== null,
       )
       assert.equal(seenDrawerEvents.length, countBeforeCollapse)

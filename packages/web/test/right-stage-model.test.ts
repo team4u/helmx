@@ -16,15 +16,19 @@ import {
   computeRightStageKeptAliveKeys,
   DEFAULT_WORKBENCH_TAB,
   EMPTY_RIGHT_STAGE,
-  getRememberedConversationRightStage,
+  excludePrimaryConversationFrame,
+  getRememberedTabRightStage,
   isActiveRightWorkbench,
   isOpeningCenterDrawer,
   isSkillsScopeChanged,
+  MAX_REMEMBERED_TAB_RIGHT_STAGES,
   MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
   MAX_RIGHT_STAGE_TABS,
   openRightStageTab,
+  parsePluginWorkbenchTab,
   pinRightStageTab,
   pruneConversationFromRightStageMemory,
+  pruneDisabledPluginFromRightStage,
   removeConversationFromRightStage,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
@@ -32,9 +36,9 @@ import {
   rightStageActiveAsResolvedTarget,
   rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
-  setRememberedConversationRightStage,
+  setRememberedTabRightStage,
   shouldPushRightStageFrameHistory,
-  type RememberedConversationRightStage,
+  type RememberedTabRightStage,
   type RightStageState,
 } from '../src/lib/right-stage-model.js'
 import type { RightStageFrame } from '../src/lib/types.js'
@@ -257,35 +261,60 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会
   rememberedStage = openRightStageTab(rememberedStage, { kind: 'conversation', conversationId: 2 })
   rememberedStage = openRightStageTab(rememberedStage, { kind: 'file', conversationId: 1, path: 'README.md' }, { mode: 'preview' })
 
-  // 每会话独立记忆 LRU（存 { stage, collapsed }，浅拷贝隔离，删会话联动裁剪）
-  const memory = new Map<number, RememberedConversationRightStage>()
-  setRememberedConversationRightStage(memory, 1, rememberedStage, true, 2)
-  const conv3Stage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 22 })
-  setRememberedConversationRightStage(memory, 3, conv3Stage, false, 2)
+  // 全 5 类主标签独立记忆 LRU（按 tabKey 索引，存 { stage, collapsed, maximized }，浅拷贝隔离，删会话/停用插件联动裁剪）
+  assert.equal(MAX_REMEMBERED_TAB_RIGHT_STAGES, 40)
+  const memory = new Map<string, RememberedTabRightStage>()
+  setRememberedTabRightStage(memory, 'c/1', rememberedStage, true, true, 2)
+  const notesStage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 22 })
+  setRememberedTabRightStage(memory, 'screen:builtin:notes/library', notesStage, false, true, 2)
 
-  const restored1 = getRememberedConversationRightStage(memory, 1)
+  const restored1 = getRememberedTabRightStage(memory, 'c/1')
   assert.equal(restored1?.collapsed, true)
+  assert.equal(restored1?.maximized, false, '折叠态下 maximized 强制归零')
   assert.equal(restored1?.stage.tabs.length, 3)
   assert.equal(restored1?.stage.previewKey, 'file:1:README.md')
 
-  // 写入第 3 条会淘汰最旧的 #3（因为刚才读过 #1 刷新了 LRU）
-  setRememberedConversationRightStage(
+  // 写入第 3 条会淘汰最旧的 screen:builtin:notes/library（因为刚才读过 c/1 刷新了 LRU）
+  setRememberedTabRightStage(
     memory,
-    4,
+    'settings:models',
     openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }),
     false,
+    true,
     2,
   )
-  assert.equal(getRememberedConversationRightStage(memory, 3), undefined)
-  assert.notEqual(getRememberedConversationRightStage(memory, 1), undefined)
+  assert.equal(getRememberedTabRightStage(memory, 'screen:builtin:notes/library'), undefined)
+  assert.notEqual(getRememberedTabRightStage(memory, 'c/1'), undefined)
+  assert.equal(getRememberedTabRightStage(memory, 'settings:models')?.maximized, true)
 
-  // 删子会话 #2 仅裁剪 #1 中的 c:2，保留其工作台与文件标签及折叠标志
+  // 删子会话 #2 仅裁剪 c/1 中的 c:2，保留其工作台与文件标签及折叠标志
   pruneConversationFromRightStageMemory(memory, 2)
-  const afterPrune = getRememberedConversationRightStage(memory, 1)
+  const afterPrune = getRememberedTabRightStage(memory, 'c/1')
   assert.equal(afterPrune?.collapsed, true)
   assert.deepEqual(afterPrune?.stage.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'file:1:README.md'])
-  setRememberedConversationRightStage(memory, 1, EMPTY_RIGHT_STAGE, false, 2)
-  assert.equal(getRememberedConversationRightStage(memory, 1), undefined)
+  setRememberedTabRightStage(memory, 'c/1', EMPTY_RIGHT_STAGE, false, false, 2)
+  assert.equal(getRememberedTabRightStage(memory, 'c/1'), undefined)
+
+  // excludePrimaryConversationFrame 仅排除重复的会话帧，保留同一会话的 file/workbench/artifact 伴生页签
+  const withSelf = openRightStageTab(rememberedStage, { kind: 'conversation', conversationId: 1 })
+  const withoutSelf = excludePrimaryConversationFrame(withSelf, 1)
+  assert.deepEqual(withoutSelf.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'c:2', 'file:1:README.md'])
+
+  // pruneDisabledPluginFromRightStage 裁剪停用插件的 screen 与 workbench (plugin:<id>/...) 帧
+  assert.deepEqual(parsePluginWorkbenchTab('plugin:builtin:changes/diff'), {
+    pluginId: 'builtin:changes',
+    panelId: 'diff',
+  })
+  assert.equal(parsePluginWorkbenchTab('artifacts'), null)
+  let pluginStage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', tab: 'artifacts' })
+  pluginStage = openRightStageTab(pluginStage, { kind: 'workbench', tab: 'plugin:builtin:changes/diff' })
+  pluginStage = openRightStageTab(pluginStage, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' })
+  const prunedPlugins = pruneDisabledPluginFromRightStage(pluginStage, (frame) => {
+    if (frame.kind === 'screen') return frame.pluginId === 'builtin:notes'
+    if (frame.kind === 'workbench') return parsePluginWorkbenchTab(frame.tab)?.pluginId === 'builtin:changes'
+    return false
+  })
+  assert.deepEqual(prunedPlugins.tabs.map(rightStageFrameKey), ['wb:primary:artifacts'])
 })
 
 test('commitRightStageStandbyTab 就地替换 a:<profileId> 为 c:<conversationId>、清理 preview 并在已打开或缺失时保持单页签', TIMEOUT, () => {

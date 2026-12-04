@@ -10,13 +10,16 @@
  *   这里以结构化类型访问并做运行时守卫；store 内部改名时此处显式报错而非静默造假）；
  * - 动作函数不可覆写——真实 store 提供真实动作，用例经可观察状态断言行为。
  */
+import {
+  UI_STATE_STORAGE_PREFIX,
+  UiStateStore,
+  type UiStateStorageLike,
+} from '@helmx/ui'
 import { activeRightStageFrame, normalizeRightStageState } from '../../src/lib/right-stage-model.js'
 import { HelmxExternalStore, type AuthSlice, type CatalogSlice, type NavSlice, type PrefsSlice } from '../../src/lib/helmx-store.js'
 import { emptyLiveState, resetSseClientTimings } from '../../src/lib/live-state.js'
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
 import { resetVersionWatchTimings } from '../../src/shell/version-watch-model.js'
-import { removeStorageItem } from '../../src/lib/storage.js'
-import { WORKSPACE_TABS_STORAGE_KEY } from '../../src/shell/workspace-tabs-model.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
 import { resetSymmetricBackFallbackMs } from '../../src/lib/url-hash-model.js'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
@@ -25,6 +28,51 @@ import type { HelmxStoreValue, ToastNotice } from '../../src/lib/types.js'
 import { testResetCallbacks } from './store-reset-registry.js'
 
 export { HelmxExternalStoreContext }
+
+/** Create an isolated in-memory Storage implementation for `UiStateStore` unit tests. */
+export function createMemoryUiStateStorage(): UiStateStorageLike {
+  const map = new Map<string, string>()
+  return {
+    get length() {
+      return map.size
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value)
+    },
+    removeItem(key: string) {
+      map.delete(key)
+    },
+  }
+}
+
+/** Clear all `UiStateStore` keys (`helmx:state:v1:*`) from browser Web Storage when available. */
+export function clearWindowUiStateStorage(): void {
+  if (typeof window === 'undefined') return
+  for (const kind of ['sessionStorage', 'localStorage'] as const) {
+    try {
+      const storage = window[kind]
+      if (storage === undefined || storage === null) continue
+      const toRemove: string[] = []
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i)
+        if (typeof key === 'string' && key.startsWith(UI_STATE_STORAGE_PREFIX)) {
+          toRemove.push(key)
+        }
+      }
+      for (const key of toRemove) {
+        storage.removeItem(key)
+      }
+    } catch {
+      // Ignore restricted storage in tests.
+    }
+  }
+}
 
 const activeTestStores = new Set<HelmxExternalStore>()
 
@@ -44,7 +92,7 @@ export function disposeTestStores(): void {
     store.dispose()
   }
   activeTestStores.clear()
-  removeStorageItem(WORKSPACE_TABS_STORAGE_KEY)
+  clearWindowUiStateStorage()
   resetWebTestTimings()
 }
 
@@ -121,6 +169,7 @@ export type TestStoreOverrides = Omit<
   | 'invokePluginAction'
 > & {
   modelDefaults?: CatalogSlice['modelDefaults']
+  uiState?: UiStateStore
 }
 
 /** HelmxExternalStore 的内部补丁面（仅测试水合使用）。 */
@@ -153,6 +202,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     primaryTarget, rightStage, rightCollapsed, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
     workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
     notices,
+    uiState,
   } = overrides
 
   const initialRightStage =
@@ -166,11 +216,22 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
           ? { kind: 'workbench' as const, tab: workbenchTab ?? 'artifacts' }
           : null
 
-  const store = new HelmxExternalStore({
-    primaryTarget: primaryTarget ?? { kind: 'conversation', conversationId: 1 },
-    rightFrame: initialRightFrame,
-    activeModal: activeModal ?? null,
-  })
+  const storeUiState =
+    uiState ??
+    new UiStateStore({
+      sessionStorage: createMemoryUiStateStorage(),
+      localStorage: createMemoryUiStateStorage(),
+      autoBindUnload: false,
+    })
+
+  const store = new HelmxExternalStore(
+    {
+      primaryTarget: primaryTarget ?? { kind: 'conversation', conversationId: 1 },
+      rightFrame: initialRightFrame,
+      activeModal: activeModal ?? null,
+    },
+    { uiState: storeUiState },
+  )
   const hydrate = hydrationSurface(store)
 
   store.runInBatch(() => {

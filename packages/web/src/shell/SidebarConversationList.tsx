@@ -37,6 +37,7 @@ import {
   SearchBox,
   Tooltip,
   useArrowItemNavigation,
+  usePersistedState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
@@ -70,7 +71,7 @@ import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { NewTopicButton } from './NewTopicButton.js'
 import { useBulkArchive } from './use-bulk-archive.js'
-import { useCollapsibleGroups } from './use-collapsible-groups.js'
+import { parsePositiveIntArray, useCollapsibleGroups } from './use-collapsible-groups.js'
 import {
   activeConversationIdsOf,
   buildAgentStandings,
@@ -98,6 +99,8 @@ const EMPTY_DESCENDANT_SLICE: SidebarOverviewDescendantsSlice = Object.freeze({
   hiddenCount: 0,
   hasCollapsibleQuiet: false,
 })
+const EMPTY_EXPANDED_IDS: number[] = []
+const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 
 // NewTopic and ElapsedTimer extracted to shell/NewTopicButton.tsx and shell/ElapsedTimer.tsx.
 
@@ -630,7 +633,15 @@ export function SidebarConversationList({
   const [searchOpen, setSearchOpen] = useState(false)
   const [groupBy, setGroupBy] = useState<OverviewGroupBy>(() => loadSidebarGroupBy())
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
-  const [expandedCardIds, setExpandedCardIds] = useState<Set<number>>(new Set())
+  const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>(
+    'sidebar-expanded-trees',
+    EMPTY_EXPANDED_IDS,
+    { tier: 'session', parse: parsePositiveIntArray },
+  )
+  const expandedCardIds = useMemo<ReadonlySet<number>>(
+    () => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)),
+    [expandedCardIdList],
+  )
   const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   const handleSelectGroupBy = useCallback((next: OverviewGroupBy): void => {
@@ -701,16 +712,21 @@ export function SidebarConversationList({
   )
 
   const cardGroups = workingSet.groups
-  const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search)
+  const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search, {
+    persistKey: 'sidebar-collapsed-groups',
+    tier: 'local',
+  })
 
-  const toggleCardExpanded = useCallback((rootConversationId: number): void => {
-    setExpandedCardIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(rootConversationId)) next.delete(rootConversationId)
-      else next.add(rootConversationId)
-      return next
-    })
-  }, [])
+  const toggleCardExpanded = useCallback(
+    (rootConversationId: number): void => {
+      setExpandedCardIdList((prev) =>
+        prev.includes(rootConversationId)
+          ? prev.filter((id) => id !== rootConversationId)
+          : [...prev, rootConversationId],
+      )
+    },
+    [setExpandedCardIdList],
+  )
 
   const renderedCards = useMemo(
     () => cardGroups.flatMap((group) => (activeCollapsedKeys.has(group.key) ? [] : group.cards)),
