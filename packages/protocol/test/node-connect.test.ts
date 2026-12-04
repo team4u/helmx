@@ -120,7 +120,7 @@ test('core-ops/nodes: declarative NODE_CORE_OPERATIONS specs stay structurally v
 
   const dirs = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.dirs')
   assert.ok(dirs)
-  assert.equal(dirs.action, false)
+  assert.deepEqual(dirs.action, { idempotent: true, exposeToPrompt: false })
   assert.equal(dirs.http.method, 'GET')
   assert.equal(dirs.http.path, '/api/nodes/:id/dirs')
 })

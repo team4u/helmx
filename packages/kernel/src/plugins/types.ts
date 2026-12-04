@@ -153,10 +153,18 @@ export interface PluginHostAssetBackend
 }
 
 /**
- * Env domain: the public slice except the two node ports a host may leave unwired (they carry
- * their own 501 codes: `node_ipc_unavailable` / `node_tunnel_not_supported`).
+ * Env domain: the public slice except the ports a host may leave unwired (`nodeIpc` / `openTunnel` carry
+ * their own 501 codes; `withTargetLock` / `scanNodeTree` / `scopedFs` / `readOnlyGitHistory` reject with
+ * explicit 501 `not_supported` when unwired, and are always wired in `KernelRuntime`).
  */
-export interface PluginHostEnvBackend extends Omit<HelmxHostEnvApi, 'nodeIpc' | 'openTunnel'> {
+export interface PluginHostEnvBackend
+  extends Omit<
+      HelmxHostEnvApi,
+      'nodeIpc' | 'openTunnel' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'readOnlyGitHistory'
+    >,
+    Partial<
+      Pick<HelmxHostEnvApi, 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'readOnlyGitHistory'>
+    > {
   /** Node status/metadata port (EnvFabric channel). `nodePlatform` is reported by `NodeRegistry` or `undefined` if unknown. */
   nodeIpc?: HelmxHostNodeIpcPort
   /** TCP passthrough tunnel port (`EnvFabric.openTunnel`). */
@@ -248,7 +256,7 @@ export interface PluginHostBackend
 type PluginHostOptionalFunctionPorts = {
   [K in keyof PluginHostBackend as undefined extends PluginHostBackend[K]
     ? NonNullable<PluginHostBackend[K]> extends (...args: never[]) => unknown
-      ? Exclude<K, 'openTunnel'>
+      ? Exclude<K, 'openTunnel' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs'>
       : never
     : never]: NonNullable<PluginHostBackend[K]>
 }

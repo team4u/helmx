@@ -726,6 +726,7 @@ test('core-skills: kernel-owned core skills declare core:* ownership, split plug
   for (const nodeActionId of [
     'core:nodes.list',
     'core:nodes.endpoints',
+    'core:nodes.dirs',
     'core:nodes.upgrade_check',
     'core:nodes.upgrade',
     'core:nodes.auto_upgrade_retry',

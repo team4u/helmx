@@ -29,6 +29,9 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import {
   HelmxError,
   targetPathShape,
+  type EnvScanTreeOptions,
+  type EnvScanTreeResult,
+  type HelmxHostReadOnlyGitHistoryApi,
   type NodeEnvRpcFunctions,
   type NodePathUsage,
   type NodePathUsageProcess,
@@ -38,9 +41,13 @@ import {
   type NodeUpgradeResult,
   type NodeUpgradeRpcInput,
   type RpcResult,
+  type ScopedFsTarget,
+  type ScopedNodeFs,
+  type TargetPathRef,
 } from '@helmx/protocol'
 import {
   createNodePathUsageIo,
+  KeyedAsyncMutex,
   scanPathUsage,
   validatePosixScanPath,
 } from '@helmx/env-io'
@@ -53,6 +60,9 @@ import { createScopedExecutionEnv, type EnvTarget, type ScopedExecutionEnv } fro
 import type { EnvOptionsComposer } from './env-types.js'
 import { attachNodeTunnelGateway } from './ws-tunnel-gateway.js'
 import { attachNodeWsGateway } from './ws-gateway.js'
+import { scanNodeTree } from './scan-tree.js'
+import { createScopedNodeFs, createTargetLock } from './scoped-fs.js'
+import { createReadOnlyGitHistory } from './readonly-git.js'
 
 interface EnvFabricOptions {
   /**
@@ -148,6 +158,22 @@ export interface ExecutionPort {
    *   always `validation_error`, while syntactically valid Windows-shaped absolute paths are `not_supported`.
    */
   inspectPathUsage(nodeId: string, path: string, signal?: AbortSignal): Promise<NodePathUsage>
+  /**
+   * Single-RPC bounded directory tree snapshot on `nodeId`:
+   * - 0ms `409 node_offline` fail-fast for offline remote nodes (never waits 30s or falls back to local);
+   * - `local` executes `scanLocalDirectoryTree` in-process;
+   * - remote invokes `envScanTree` RPC and falls back cleanly to bounded concurrent `listDir` walk on older daemons.
+   */
+  scanTree(nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal): Promise<EnvScanTreeResult>
+  /**
+   * Cross-node logical target lock keyed by `(nodeId, canonical-or-normalized-path)` (never runs local
+   * `fs.realpath` on remote paths).
+   */
+  withTargetLock<T>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
+  /** Construct a generic cross-node `ScopedNodeFs` handle rooted at `(nodeId, rootPath)`. */
+  scopedFs(target: ScopedFsTarget): ScopedNodeFs
+  /** Generic cross-node read-only Git history inspection + safe opt-in `initRepo`. */
+  readonly readOnlyGitHistory: HelmxHostReadOnlyGitHistoryApi
   /**
    * Release all cached target instances for a conversation: deletes entries only (never calls `cleanup` to kill
    * in-flight commands—active `exec`/readers finish using their held references; see file header comment).
@@ -406,6 +432,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const bases = new Map<string, ExecutionEnv>()
   const closing = new AbortController()
   const localTunnels = new Set<Duplex>()
+  const targetLockMutex = new KeyedAsyncMutex()
   const registry = new NodeRegistry({
     authenticate: options.authenticate ?? (() => false),
     ...(options.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
@@ -696,6 +723,54 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     },
 
     hubPlatform,
+
+    scanTree(
+      nodeId: string,
+      rootPath: string,
+      opts?: EnvScanTreeOptions,
+      signal?: AbortSignal,
+    ): Promise<EnvScanTreeResult> {
+      return scanNodeTree(
+        {
+          isOnline: execution.isOnline,
+          nodePlatformOf: execution.nodePlatformOf,
+          envFor: execution.envFor,
+          getNodeEnvRpc: (id) => registry.getNodeEnvRpc(id),
+        },
+        nodeId,
+        rootPath,
+        opts,
+        signal,
+      )
+    },
+
+    withTargetLock: createTargetLock(
+      {
+        nodePlatformOf: (id) => execution.nodePlatformOf(id),
+      },
+      targetLockMutex,
+    ),
+
+    scopedFs(target: ScopedFsTarget): ScopedNodeFs {
+      return createScopedNodeFs(
+        {
+          isOnline: execution.isOnline,
+          nodePlatformOf: execution.nodePlatformOf,
+          envFor: execution.envFor,
+          scanTree: execution.scanTree,
+          withTargetLock: execution.withTargetLock,
+        },
+        target,
+      )
+    },
+
+    readOnlyGitHistory: createReadOnlyGitHistory({
+      isOnline: (id) => execution.isOnline(id),
+      nodePlatformOf: (id) => execution.nodePlatformOf(id),
+      envFor: (id, cwd) => execution.envFor(id, cwd),
+      scopedFs: (target) => execution.scopedFs(target),
+      withTargetLock: (target, fn, opts) => execution.withTargetLock(target, fn, opts),
+    }),
   }
 
   /** Online connection carrying the node RPC, or an explicit offline error (checked at call time, never a stale rpc). */

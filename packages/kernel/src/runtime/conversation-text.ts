@@ -18,6 +18,7 @@ export async function completeConversationTextHelper(
     }
     models: {
       models: Models
+      defaultModel?(): string | undefined
       isModelDisabled(providerId: string, modelId: string): boolean
       resolveModelRef?(
         ref: string,
@@ -26,7 +27,7 @@ export async function completeConversationTextHelper(
     stash: { redact(text: string): string }
   },
   input: {
-    conversationId: number
+    conversationId?: number
     model?: string
     systemPrompt: string
     text: string
@@ -35,20 +36,42 @@ export async function completeConversationTextHelper(
   },
 ): Promise<string> {
   input.signal?.throwIfAborted()
-  const meta = deps.store.getConv(input.conversationId)
-  if (meta === undefined) {
-    throw new HelmxError('not_found', `Conversation not found: ${input.conversationId}`, 404, { conversationId: input.conversationId })
-  }
   const explicitModel = input.model?.trim()
-  const effective =
-    explicitModel !== undefined && explicitModel !== ''
-      ? explicitModel
-      : await deps.conversations.resolveEffectiveModel(
-          meta.modelOverride,
-          meta.profileId,
-        )
-  if (effective === undefined || effective === '') {
-    throw new HelmxError('model_not_configured', `Conversation ${input.conversationId} has no effective model resolved; cannot run text completion`, 409, { conversationId: input.conversationId })
+  let effective: string | undefined
+  if (input.conversationId !== undefined) {
+    const meta = deps.store.getConv(input.conversationId)
+    if (meta === undefined) {
+      throw new HelmxError('not_found', `Conversation not found: ${input.conversationId}`, 404, {
+        conversationId: input.conversationId,
+      })
+    }
+    effective =
+      explicitModel !== undefined && explicitModel !== ''
+        ? explicitModel
+        : await deps.conversations.resolveEffectiveModel(meta.modelOverride, meta.profileId)
+    if (effective === undefined || effective === '') {
+      throw new HelmxError(
+        'model_not_configured',
+        `Conversation ${input.conversationId} has no effective model resolved; cannot run text completion`,
+        409,
+        { conversationId: input.conversationId },
+      )
+    }
+  } else {
+    const rawGlobal = deps.models.defaultModel?.()?.trim()
+    effective =
+      explicitModel !== undefined && explicitModel !== ''
+        ? explicitModel
+        : rawGlobal !== undefined && rawGlobal !== ''
+          ? rawGlobal
+          : undefined
+    if (effective === undefined || effective === '') {
+      throw new HelmxError(
+        'model_not_configured',
+        'No explicit model or global defaultModel configured; cannot run stateless text completion',
+        409,
+      )
+    }
   }
   const ref = deps.models.resolveModelRef !== undefined
     ? deps.models.resolveModelRef(effective)

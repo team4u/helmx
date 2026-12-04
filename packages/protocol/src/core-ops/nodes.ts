@@ -85,9 +85,10 @@ export const NODE_CORE_OPERATIONS = [
       command: ['nodes', 'dirs'],
       positional: [{ field: 'id', required: true, label: 'nodeId' }],
     },
-    // SECURITY: directory browsing spans the whole node filesystem; keep it human HTTP/CLI only
-    // so conversations with Profile.restrictToCwd cannot bypass their cwd guardrail via run_action.
-    action: false,
+    action: {
+      idempotent: true,
+      exposeToPrompt: false,
+    },
   },
   {
     key: 'nodes.issue',

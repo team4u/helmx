@@ -280,6 +280,11 @@ function envBackend(runtime: RuntimeHostBackendSource): PluginHostEnvBackend {
         return fn()
       }),
     atomicWriteFile: (path, content) => atomicWriteFile(path, content),
+    withTargetLock: (target, fn, opts) => runtime.envFabric.withTargetLock(target, fn, opts),
+    scanNodeTree: (nodeId, rootPath, opts, signal) =>
+      runtime.envFabric.scanTree(nodeId, rootPath, opts, signal),
+    scopedFs: (target) => runtime.envFabric.scopedFs(target),
+    readOnlyGitHistory: runtime.envFabric.readOnlyGitHistory,
     inspectNodePathUsage: (input) => runtime.agentSpawn.inspectNodePathUsage(input),
   }
 }

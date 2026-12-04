@@ -224,8 +224,6 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
   const ALLOWED_NON_ACTION_CORE_OPERATIONS: Readonly<Record<string, string>> = {
     'nodes.issue':
       'Security red line: issues a one-time plaintext node JOIN token; must remain human HTTP/CLI only.',
-    'nodes.dirs':
-      'Web/CLI directory-picker view helper; agents inspect directories via bash/read.',
     'providers.list':
       'Security red line: exposes raw upstream gateway configuration; agents inspect sanitized summaries via core:models.providers.',
     'providers.set':

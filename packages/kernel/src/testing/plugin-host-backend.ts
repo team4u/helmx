@@ -225,6 +225,36 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
     unsupported('host.atomicWriteFile')
   }
 
+  withTargetLock<T>(
+    _target: Parameters<NonNullable<Port<'withTargetLock'>>>[0],
+    _fn: () => Promise<T>,
+    _opts?: { signal?: AbortSignal },
+  ): Promise<T> {
+    unsupported('host.withTargetLock')
+  }
+
+  scanNodeTree(
+    ...args: Parameters<NonNullable<Port<'scanNodeTree'>>>
+  ): ReturnType<NonNullable<Port<'scanNodeTree'>>> {
+    void args
+    unsupported('host.scanNodeTree')
+  }
+
+  scopedFs(
+    ...args: Parameters<NonNullable<Port<'scopedFs'>>>
+  ): ReturnType<NonNullable<Port<'scopedFs'>>> {
+    void args
+    unsupported('host.scopedFs')
+  }
+
+  readOnlyGitHistory: NonNullable<Port<'readOnlyGitHistory'>> = {
+    detectRepo: () => unsupported('host.readOnlyGitHistory.detectRepo'),
+    listFileHistory: () => unsupported('host.readOnlyGitHistory.listFileHistory'),
+    readFileRevision: () => unsupported('host.readOnlyGitHistory.readFileRevision'),
+    initRepo: () => unsupported('host.readOnlyGitHistory.initRepo'),
+    commitPaths: () => unsupported('host.readOnlyGitHistory.commitPaths'),
+  }
+
   manageConversation(
     ...args: Parameters<Port<'manageConversation'>>
   ): ReturnType<Port<'manageConversation'>> {
@@ -360,6 +390,23 @@ export function createPluginHostBackendFixture(): PluginHostBackend {
     withFileLock: <T,>(...args: Parameters<PluginHostBackend['withFileLock']>) =>
       d.withFileLock(...(args as [string, () => Promise<T>, { signal?: AbortSignal }?])) as Promise<T>,
     atomicWriteFile: f(d.atomicWriteFile),
+    withTargetLock: <T,>(...args: Parameters<NonNullable<PluginHostBackend['withTargetLock']>>) =>
+      d.withTargetLock(
+        ...(args as [
+          Parameters<NonNullable<PluginHostBackend['withTargetLock']>>[0],
+          () => Promise<T>,
+          { signal?: AbortSignal }?,
+        ]),
+      ) as Promise<T>,
+    scanNodeTree: f(d.scanNodeTree),
+    scopedFs: f(d.scopedFs),
+    readOnlyGitHistory: {
+      detectRepo: d.readOnlyGitHistory.detectRepo,
+      listFileHistory: d.readOnlyGitHistory.listFileHistory,
+      readFileRevision: d.readOnlyGitHistory.readFileRevision,
+      initRepo: d.readOnlyGitHistory.initRepo,
+      commitPaths: d.readOnlyGitHistory.commitPaths,
+    },
     manageConversation: f(d.manageConversation),
     markConversationOwnership: f(d.markConversationOwnership),
     spawnAgent: f(d.spawnAgent),

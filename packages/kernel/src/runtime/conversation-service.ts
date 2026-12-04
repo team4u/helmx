@@ -1048,7 +1048,7 @@ export class ConversationService {
   }
 
   async completeConversationText(input: {
-    conversationId: number
+    conversationId?: number
     model?: string
     systemPrompt: string
     text: string
@@ -1061,6 +1061,7 @@ export class ConversationService {
         conversations: this,
         models: {
           models: this.o.models(),
+          defaultModel: this.o.defaultModel,
           isModelDisabled: this.o.isModelDisabled ?? (() => false),
           resolveModelRef: this.o.resolveModelRef,
         },
