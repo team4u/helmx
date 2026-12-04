@@ -10,6 +10,7 @@ Inside a `notes` profile conversation (cwd bound to the Vault), manage Markdown 
 
 - `builtin:notes.index` (`helmx notes index`): scan the local Vault and return `vaultDir`, `notes` (all visible Markdown notes ordered by `modifiedAt` descending), `tree` (full directory tree including `inbox/`, `topics/`, and `projects/`), and `tags` (`idempotent: true`).
 - `builtin:notes.read` (`helmx notes read <path>`): read and parse a single Vault-relative `.md` note including `title`, `body`, `rawRecord`, `tags`, and `sha256` (`idempotent: true`).
+- `builtin:notes.create` (`helmx notes create [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]`): atomically create a brand-new `.md` note inside the Vault without overwriting existing files (auto-suffixes `-2`, `-3` on collision; defaults to `inbox/YYYY-MM/`).
 - `builtin:notes.save` (`helmx notes save <path> --content <md> [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction.
 - `builtin:notes.delete` (`helmx notes delete <path> [--delete-orphan-assets] [--exclude-assets <json>]`): safely delete a single `.md` note inside the Vault, optionally deleting unreferenced orphan assets under `assets/` (retaining shared assets or on incomplete scan).
 - `builtin:notes.list_assets` (`helmx notes assets [--note-path <path>] [--include-references]`): list visible binary attachments under `assets/` or inspect attachments referenced by one note along with full-vault referencing note paths (`idempotent: true`).

@@ -4,6 +4,7 @@
  */
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/ui'
+import { formatModEnterShortcut, formatModSaveShortcut } from './shortcuts.ts'
 
 export const NOTES_COPY = {
   screenTitle: { en: 'Notes Library', 'zh-CN': '笔记库' },
@@ -49,6 +50,14 @@ export const NOTES_COPY = {
   },
   resetFilters: { en: 'Reset filters', 'zh-CN': '重置筛选' },
   edit: { en: 'Edit', 'zh-CN': '编辑' },
+  newNote: { en: 'New Note', 'zh-CN': '新建笔记' },
+  done: { en: 'Done', 'zh-CN': '完成' },
+  autoSaveSaving: { en: 'Saving...', 'zh-CN': '保存中…' },
+  autoSaveSaved: { en: 'Saved', 'zh-CN': '已自动保存' },
+  autoSavePending: { en: 'Unsaved', 'zh-CN': '待保存…' },
+  autoSaveFailed: { en: 'Save failed', 'zh-CN': '保存失败' },
+  autoSaveConflict: { en: 'Conflict', 'zh-CN': '磁盘已更新' },
+  retrySave: { en: 'Retry save', 'zh-CN': '重试保存' },
   cancel: { en: 'Cancel', 'zh-CN': '取消' },
   save: { en: 'Save', 'zh-CN': '保存' },
   delete: { en: 'Delete', 'zh-CN': '删除' },
@@ -282,11 +291,53 @@ export function notesPropertiesToggleLabel(count: number, locale: HelmxLocale): 
   )
 }
 
-export function notesSaveShortcutTitle(locale: HelmxLocale): string {
+export function notesNewNoteShortcutTitle(locale: HelmxLocale): string {
   return resolveLocalizedText(
     {
-      en: 'Save (Cmd/Ctrl+S)',
-      'zh-CN': '保存 (Cmd/Ctrl+S)',
+      en: 'New Note (N)',
+      'zh-CN': '新建笔记 (N)',
+    },
+    locale,
+  )
+}
+
+export function notesEditShortcutTitle(locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: 'Edit (E)',
+      'zh-CN': '编辑 (E)',
+    },
+    locale,
+  )
+}
+
+export function notesAskAiShortcutTitle(locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: 'Ask Notes Assistant about this note (A)',
+      'zh-CN': '携带这篇笔记唤出笔记助手 (A)',
+    },
+    locale,
+  )
+}
+
+export function notesDoneShortcutTitle(locale: HelmxLocale): string {
+  const shortcut = formatModEnterShortcut()
+  return resolveLocalizedText(
+    {
+      en: `Save and return to reading (${shortcut})`,
+      'zh-CN': `保存并返回阅读模式 (${shortcut})`,
+    },
+    locale,
+  )
+}
+
+export function notesSaveShortcutTitle(locale: HelmxLocale): string {
+  const shortcut = formatModSaveShortcut()
+  return resolveLocalizedText(
+    {
+      en: `Save (${shortcut})`,
+      'zh-CN': `保存 (${shortcut})`,
     },
     locale,
   )

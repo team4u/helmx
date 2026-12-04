@@ -57,6 +57,7 @@ export interface NoteStreamViewProps {
   tagFilter: string
   query: string
   globalSearchMatchCount: number
+  creating?: boolean
   portalContainer?: HTMLElement | null
   foldersTrigger?: ReactNode
   onSelectTag: (tag: string) => void
@@ -66,6 +67,7 @@ export interface NoteStreamViewProps {
   onOpenNotePinned: (notePath: string) => void
   onResetFilters: () => void
   onRescueSearchInAllNotes: () => void
+  onCreateNote: () => void
   onOpenAssistant: () => void
 }
 
@@ -81,6 +83,7 @@ export function NoteStreamView({
   tagFilter,
   query,
   globalSearchMatchCount,
+  creating = false,
   portalContainer,
   foldersTrigger,
   onSelectTag,
@@ -90,6 +93,7 @@ export function NoteStreamView({
   onOpenNotePinned,
   onResetFilters,
   onRescueSearchInAllNotes,
+  onCreateNote,
   onOpenAssistant,
 }: NoteStreamViewProps): ReactNode {
   const t = usePluginTranslator()
@@ -295,9 +299,21 @@ export function NoteStreamView({
             title={t(NOTES_COPY.emptyVaultTitle)}
             hint={t(NOTES_COPY.emptyVaultHint)}
             action={
-              <Button variant="secondary" size="sm" icon="notebook-pen" onClick={onOpenAssistant}>
-                {t(NOTES_COPY.openAssistant)}
-              </Button>
+              <Stack direction="horizontal" gap="xs" wrap justify="center">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon="plus"
+                  pending={creating}
+                  disabled={creating}
+                  onClick={onCreateNote}
+                >
+                  {t(NOTES_COPY.newNote)}
+                </Button>
+                <Button variant="secondary" size="sm" icon="notebook-pen" onClick={onOpenAssistant}>
+                  {t(NOTES_COPY.openAssistant)}
+                </Button>
+              </Stack>
             }
           />
         ) : showCrossFolderRescue ? (
@@ -337,11 +353,23 @@ export function NoteStreamView({
               title={t(NOTES_COPY.emptyFolderTitle)}
               hint={t(NOTES_COPY.emptyFolderHint)}
               action={
-                folder !== '' ? (
-                  <Button variant="secondary" size="sm" onClick={onSelectAllNotes}>
-                    {t(NOTES_COPY.allNotes)}
+                <Stack direction="horizontal" gap="xs" wrap justify="center">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="plus"
+                    pending={creating}
+                    disabled={creating}
+                    onClick={onCreateNote}
+                  >
+                    {t(NOTES_COPY.newNote)}
                   </Button>
-                ) : undefined
+                  {folder !== '' ? (
+                    <Button variant="secondary" size="sm" onClick={onSelectAllNotes}>
+                      {t(NOTES_COPY.allNotes)}
+                    </Button>
+                  ) : null}
+                </Stack>
               }
             />
           )

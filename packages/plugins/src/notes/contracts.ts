@@ -83,6 +83,13 @@ export interface NoteSaveResult {
   size: number
 }
 
+export interface CreateNoteInput {
+  folder?: string
+  title?: string
+  content?: string
+  tags?: string[]
+}
+
 export type NoteRetainedAssetReason =
   | 'referenced_by_other_notes'
   | 'reference_scan_incomplete'
@@ -255,6 +262,30 @@ export const SAVE_OUTPUT_SCHEMA = {
     sha256: { type: 'string', description: 'Updated SHA-256 content digest' },
     modifiedAt: { type: 'number', description: 'Updated modified timestamp in epoch milliseconds' },
     size: { type: 'integer', description: 'Saved file size in UTF-8 bytes' },
+  },
+} as const
+
+export const CREATE_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    folder: {
+      type: 'string',
+      description: 'Optional Vault-relative POSIX folder path (defaults to inbox/YYYY-MM when omitted or empty)',
+    },
+    title: {
+      type: 'string',
+      description: 'Optional initial note title stored in YAML frontmatter',
+    },
+    content: {
+      type: 'string',
+      description: 'Optional initial Markdown body content placed below frontmatter',
+    },
+    tags: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional initial frontmatter tags',
+    },
   },
 } as const
 

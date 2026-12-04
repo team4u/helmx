@@ -40,6 +40,7 @@ import {
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
   createNotesPlugin,
+  normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
   parseNoteMarkdown,
   type DeleteVaultAssetResult,
@@ -51,6 +52,7 @@ import {
   type NotesMetaDoc,
   type WriteVaultAssetResult,
 } from '../src/notes.js'
+import { createVaultNote } from '../src/notes/vault.js'
 import {
   assertRejectsCode,
   cleanupDir,
@@ -173,6 +175,26 @@ test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 
       () => normalizeNoteRelPath(bad),
       (err: unknown) => err instanceof Error && (err as HelmxError).code === 'validation_error',
       `expected validation_error for "${bad}"`,
+    )
+  }
+
+  assert.equal(normalizeNoteFolderRelPath(''), '')
+  assert.equal(normalizeNoteFolderRelPath('  topics/ai/  '), 'topics/ai')
+  for (const badFolder of [
+    '/etc',
+    '../escape',
+    'topics/../escape',
+    'inbox\\win',
+    'C:drive/sub',
+    '.git',
+    'topics/.hidden',
+    'topics//sub',
+    'inbox/null\0byte',
+  ]) {
+    assert.throws(
+      () => normalizeNoteFolderRelPath(badFolder),
+      (err: unknown) => err instanceof Error && (err as HelmxError).code === 'validation_error',
+      `expected validation_error for folder "${badFolder}"`,
     )
   }
 
@@ -356,17 +378,18 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     await utimes(newerPath, tiedMtime, tiedMtime)
     await utimes(designPath, newestMtime, newestMtime)
 
-    // All 7 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
+    // All 8 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
     assert.deepEqual(
       manifests.map((m) => m.id).sort(),
-      ['delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
+      ['create', 'delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
     )
     assert.equal(rt.kernel.plugins.getManifest(NOTES_PLUGIN_ID).tools.length, 0)
     const byId = new Map(manifests.map((m) => [m.id, m] as const))
     for (const [id, expected] of [
       ['index', { idempotent: true, command: ['notes', 'index'], positional: undefined }],
       ['read', { idempotent: true, command: ['notes', 'read'], positional: [{ field: 'path', required: true }] }],
+      ['create', { idempotent: false, command: ['notes', 'create'], positional: undefined }],
       ['save', { idempotent: false, command: ['notes', 'save'], positional: [{ field: 'path', required: true }] }],
       ['delete', { idempotent: false, command: ['notes', 'delete'], positional: [{ field: 'path', required: true }] }],
       ['list_assets', { idempotent: true, command: ['notes', 'assets'], positional: undefined }],
@@ -531,6 +554,64 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
     assert.equal(revAfterDelete, revAfterSave + 1)
 
+    // 4.5) create: defaults to inbox/YYYY-MM, honors explicit folder/title/tags/content, redacts secrets,
+    //      auto-suffixes collisions (-2, -3) without overwriting, bumps meta.rev, and blocks folder escapes
+    const createdDefault = (await rt.kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'create',
+      {},
+    )) as NoteReadResult
+    assert.match(createdDefault.path, /^inbox\/\d{4}-\d{2}\/\d{8}-\d{4}-untitled\.md$/)
+    assert.ok(createdDefault.content.includes('title: ""'))
+    assert.ok(createdDefault.capturedAt !== undefined)
+    assert.equal(createdDefault.sha256.length, 64)
+    const revAfterCreate1 =
+      (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
+    assert.equal(revAfterCreate1, revAfterDelete + 1)
+
+    const createdCustom = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'topics/notes',
+      title: 'Design Draft: v1',
+      tags: ['arch', 'arch', 'design'],
+      content: `Initial body with ${secretValue}`,
+    })) as NoteReadResult
+    assert.match(createdCustom.path, /^topics\/notes\/\d{8}-\d{4}-Design-Draft-v1\.md$/)
+    assert.equal(createdCustom.title, 'Design Draft: v1')
+    assert.deepEqual(createdCustom.tags, ['arch', 'design'])
+    assert.equal(createdCustom.content.includes(secretValue), false, 'created note must redact registered secrets')
+
+    // Deterministic collision suffixing (-2, -3) via createVaultNote
+    const fixedClock = (): Date => new Date(2026, 11, 4, 9, 30, 0)
+    const collisionDeps = {
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
+      atomicWriteFile: async (p: string, c: string) => writeFile(p, c, 'utf-8'),
+      redact: (t: string) => t,
+      now: fixedClock,
+    }
+    const c1 = await createVaultNote(vaultDir, { folder: 'projects', title: 'Same Title' }, collisionDeps)
+    const c2 = await createVaultNote(vaultDir, { folder: 'projects', title: 'Same Title' }, collisionDeps)
+    const c3 = await createVaultNote(vaultDir, { folder: 'projects', title: 'Same Title' }, collisionDeps)
+    assert.equal(c1.path, 'projects/20261204-0930-Same-Title.md')
+    assert.equal(c2.path, 'projects/20261204-0930-Same-Title-2.md')
+    assert.equal(c3.path, 'projects/20261204-0930-Same-Title-3.md')
+
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', { folder: '../escape' }),
+      'validation_error',
+      400,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', { folder: '.git' }),
+      'validation_error',
+      400,
+    )
+    await symlink(outsideDir, path.join(vaultDir, 'escape-dir'))
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', { folder: 'escape-dir' }),
+      'notes_path_escape',
+      403,
+    )
+
     // 5) Config vaultDir fallback when notes profile has no cwd
     const configVaultDir = path.join(rt.dataDir, 'configured-vault')
     await mkdir(path.join(configVaultDir, 'topics'), { recursive: true })
@@ -553,6 +634,11 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     )
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: 'topics/design.md' }),
+      'notes_remote_node_unsupported',
+      501,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', { title: 'Remote note' }),
       'notes_remote_node_unsupported',
       501,
     )
