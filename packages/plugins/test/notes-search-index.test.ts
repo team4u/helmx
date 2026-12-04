@@ -1,0 +1,407 @@
+/**
+ * Unit tests for `notes/markdown-links.ts` (pure standard Markdown links only —
+ * zero `[[WikiLink]]` compatibility) and `notes/search-index.ts` (plugin-isolated
+ * `<dataDir>/notes-index.sqlite` FTS5 trigram + CJK short-term search + backlinks).
+ */
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { mkdir, utimes, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import {
+  buildRelativeNoteMarkdownLink,
+  extractStandardMarkdownNoteLinks,
+} from '../src/notes/markdown-links.js'
+import {
+  NOTES_SEARCH_INDEX_FILENAME,
+  NotesSearchIndex,
+  resolveNotesIndexDbPath,
+} from '../src/notes/search-index.js'
+import { scanVaultNotes } from '../src/notes/vault.js'
+import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
+
+const TIMEOUT = { timeout: 60_000 } as const
+
+test('markdown-links: extracts pure standard Markdown links only (strictly ignores WikiLinks, images, code blocks, external URLs, assets, and escapes)', TIMEOUT, () => {
+  const md = [
+    '# 架构总览',
+    '',
+    '标准相对链接：[核心设计](./design.md)、[上级索引](../index.md#overview) 和 [带空格](<sub/My Note (1).md> "title")。',
+    '重复引用：[再次引用](./design.md#section-2)。',
+    '跨库深链（默认库）：[默认库规范](screen:builtin:notes/library?path=topics%2Fspec.md)。',
+    '跨库深链（外部库）：[工作文档](screen:builtin:notes/library?vault=work-docs&path=adr%2F001.md)。',
+    '严禁解析 WikiLink：[[design]]、[[topics/spec|别名]]、[[work-docs:adr/001]]。',
+    '忽略图片与非 md 附件：![图](../assets/arch.png)、![误标](design.md)、[PDF](../assets/spec.pdf)。',
+    '忽略外部与锚点：[官网](https://example.com/a.md)、[邮件](mailto:a@b.com)、[本页](#section)、[绝对路径](/etc/passwd.md)。',
+    '忽略越界与隐藏目录：[越界](../../../secret.md)、[隐藏](../.git/HEAD.md)、[隐藏目录](.obsidian/app.md)。',
+    '忽略行内代码：`[代码里](ignored-inline.md)`。',
+    '',
+    '```markdown',
+    '[代码块内链接](ignored-fence.md)',
+    '[代码块跨库](screen:builtin:notes/library?vault=work-docs&path=ignored.md)',
+    '```',
+    '',
+    '~~~md',
+    '[波浪线代码块](ignored-tilde.md)',
+    '~~~',
+  ].join('\n')
+
+  const links = extractStandardMarkdownNoteLinks(md, 'default', 'topics/overview.md')
+  assert.deepEqual(
+    links.map((l) => ({ toVault: l.toVault, toPath: l.toPath })),
+    [
+      { toVault: 'default', toPath: 'topics/design.md' },
+      { toVault: 'default', toPath: 'index.md' },
+      { toVault: 'default', toPath: 'topics/sub/My Note (1).md' },
+      { toVault: 'default', toPath: 'topics/spec.md' },
+      { toVault: 'work-docs', toPath: 'adr/001.md' },
+    ],
+  )
+})
+
+test('markdown-links: buildRelativeNoteMarkdownLink builds same-vault relative links & cross-vault deep links and round-trips cleanly', TIMEOUT, () => {
+  const sameVault = buildRelativeNoteMarkdownLink(
+    'default',
+    'inbox/2026-12/capture.md',
+    'default',
+    'topics/缓存 (v2) 设计.md',
+    '缓存 [核心] 设计',
+  )
+  assert.equal(sameVault, '[缓存 \\[核心\\] 设计](../../topics/缓存%20%28v2%29%20设计.md)')
+
+  const crossToExternal = buildRelativeNoteMarkdownLink(
+    'default',
+    'topics/overview.md',
+    'work-docs',
+    'specs/api.md',
+    'API 规范',
+  )
+  assert.equal(
+    crossToExternal,
+    '[API 规范](screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md)',
+  )
+
+  const crossToDefault = buildRelativeNoteMarkdownLink(
+    'work-docs',
+    'specs/api.md',
+    'default',
+    'topics/overview.md',
+    '总览',
+  )
+  assert.equal(
+    crossToDefault,
+    '[总览](screen:builtin:notes/library?path=topics%2Foverview.md)',
+  )
+
+  const parsed1 = extractStandardMarkdownNoteLinks(
+    `${sameVault}\n${crossToExternal}`,
+    'default',
+    'inbox/2026-12/capture.md',
+  )
+  assert.deepEqual(
+    parsed1.map((l) => ({ toVault: l.toVault, toPath: l.toPath })),
+    [
+      { toVault: 'default', toPath: 'topics/缓存 (v2) 设计.md' },
+      { toVault: 'work-docs', toPath: 'specs/api.md' },
+    ],
+  )
+
+  const parsed2 = extractStandardMarkdownNoteLinks(
+    crossToDefault,
+    'work-docs',
+    'specs/api.md',
+  )
+  assert.deepEqual(
+    parsed2.map((l) => ({ toVault: l.toVault, toPath: l.toPath })),
+    [{ toVault: 'default', toPath: 'topics/overview.md' }],
+  )
+})
+
+test('search-index: isolates DB under dataDir/notes-index.sqlite and auto-rebuilds on schema mismatch or corruption', TIMEOUT, async () => {
+  const dataDir = await makeTempDir('helmx-notes-index-rebuild')
+  try {
+    const dbPath = resolveNotesIndexDbPath(dataDir)
+    assert.equal(path.basename(dbPath), NOTES_SEARCH_INDEX_FILENAME)
+
+    // 1. Fresh DB creation.
+    const idx1 = new NotesSearchIndex(dbPath)
+    idx1.upsertSingleNote('default', {
+      path: 'topics/hello.md',
+      content: '---\ntitle: "Hello"\n---\n\nInitial body text.',
+      modifiedAt: 1000,
+      size: 45,
+    })
+    assert.equal(idx1.getStats().fileCount, 1)
+    idx1.close()
+    assert.ok(existsSync(dbPath))
+    assert.ok(!existsSync(path.join(dataDir, 'state.sqlite')))
+
+    // 2. Schema version mismatch -> auto-rebuilds cleanly with empty derived tables.
+    const tamperDb = new DatabaseSync(dbPath)
+    tamperDb
+      .prepare("UPDATE note_index_meta SET value = '999' WHERE key = 'schema_version'")
+      .run()
+    tamperDb.close()
+
+    const idx2 = new NotesSearchIndex(dbPath)
+    assert.equal(idx2.wasRebuiltOnOpen, true)
+    assert.equal(idx2.getStats().fileCount, 0)
+    idx2.close()
+
+    // 3. Corrupted DB bytes -> deletes corrupt DB + recreates cleanly without throwing.
+    await writeFile(dbPath, Buffer.from('not-a-valid-sqlite-database-header-corrupted'))
+    const idx3 = new NotesSearchIndex(dbPath)
+    assert.equal(idx3.wasRebuiltOnOpen, true)
+    assert.equal(idx3.getStats().fileCount, 0)
+    idx3.upsertSingleNote('default', {
+      path: 'topics/recovered.md',
+      content: '---\ntitle: "Recovered"\n---\n\nWorks after corruption.',
+      modifiedAt: 2000,
+      size: 52,
+    })
+    assert.equal(idx3.search({ query: 'Recovered' }).length, 1)
+    idx3.close()
+    // Idempotent close.
+    idx3.close()
+  } finally {
+    await cleanupDir(dataDir)
+  }
+})
+
+test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, injection safety, tier ranking, and snippets', TIMEOUT, async () => {
+  const dataDir = await makeTempDir('helmx-notes-index-search')
+  try {
+    const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
+    try {
+      idx.upsertSingleNote('default', {
+        path: 'topics/exact.md',
+        content: '---\ntitle: "缓存"\ntags: ["性能"]\n---\n\n关于系统优化的说明。',
+        modifiedAt: 1_000,
+        size: 60,
+      })
+      idx.upsertSingleNote('default', {
+        path: 'topics/prefix.md',
+        content: '---\ntitle: "缓存穿透防护方案"\ntags: ["高并发"]\n---\n\n使用布隆过滤器拦截非法请求。',
+        modifiedAt: 2_000,
+        size: 90,
+      })
+      idx.upsertSingleNote('default', {
+        path: 'topics/title-contains.md',
+        content: '---\ntitle: "微服务架构中的缓存策略"\ntags: ["架构"]\n---\n\n结合本地与分布式策略。',
+        modifiedAt: 3_000,
+        size: 95,
+      })
+      idx.upsertSingleNote('default', {
+        path: 'topics/tag-hit.md',
+        content: '---\ntitle: "接口限流"\ntags: ["缓存", "网关"]\n---\n\n令牌桶算法实现细节。',
+        modifiedAt: 4_000,
+        size: 80,
+      })
+      idx.upsertSingleNote('default', {
+        path: '缓存/path-hit.md',
+        content: '---\ntitle: "容量评估"\ntags: ["运维"]\n---\n\n常规内存预算估算。',
+        modifiedAt: 5_000,
+        size: 70,
+      })
+      idx.upsertSingleNote('default', {
+        path: 'topics/body-only.md',
+        content: [
+          '---',
+          'title: "鉴权网关设计"',
+          'tags: ["安全"]',
+          'source: "helmx://conversation/42"',
+          '---',
+          '',
+          '这是一段较长的前导说明用于测试摘要窗口截取逻辑，确保在长文本中能够准确居中定位目标关键词，避免把用户关心的上下文截断在窗口之外。',
+          '在核心鉴权路径里我们引入了多级缓存与令牌签名校验机制，同时处理 100%_wildcard 特殊字符测试。',
+        ].join('\n'),
+        modifiedAt: 6_000,
+        size: 240,
+      })
+      idx.upsertSingleNote('work-docs', {
+        path: 'adr/microservice-auth.md',
+        content:
+          '---\ntitle: "Microservice Auth ADR"\ntags: ["security", "微服务"]\n---\n\nJWT token validation and 鉴权 gateway design for 微服务架构.',
+        modifiedAt: 7_000,
+        size: 130,
+      })
+
+      // 1. 2-char Chinese word `缓存` -> strict tier ranking:
+      //    title exact > title prefix > title match > tag match > path match > body match.
+      const cacheHits = idx.search({ query: '缓存' })
+      assert.deepEqual(
+        cacheHits.map((h) => h.path),
+        [
+          'topics/exact.md',
+          'topics/prefix.md',
+          'topics/title-contains.md',
+          'topics/tag-hit.md',
+          '缓存/path-hit.md',
+          'topics/body-only.md',
+        ],
+      )
+
+      // 2. 3+ char Chinese substring via FTS5 trigram (`微服务架构`).
+      const trigramHits = idx.search({ query: '微服务架构' })
+      assert.deepEqual(
+        trigramHits.map((h) => `${h.vault}:${h.path}`),
+        ['default:topics/title-contains.md', 'work-docs:adr/microservice-auth.md'],
+      )
+
+      // 3. Mixed >=3 char + 2-char CJK AND query (`微服务架构 鉴权`).
+      const mixedHits = idx.search({ query: '微服务架构 鉴权' })
+      assert.deepEqual(
+        mixedHits.map((h) => `${h.vault}:${h.path}`),
+        ['work-docs:adr/microservice-auth.md'],
+      )
+
+      // 4. Vault filter & tag filter & sourceConversationId surfacing.
+      const bodyOnlyHits = idx.search({ query: '鉴权', vault: 'default', tag: '安全' })
+      assert.equal(bodyOnlyHits.length, 1)
+      assert.equal(bodyOnlyHits[0]!.path, 'topics/body-only.md')
+      assert.equal(bodyOnlyHits[0]!.sourceConversationId, 42)
+
+      // 5. Snippet centered around match in long body (bounded ~140 chars).
+      const snippetHits = idx.search({ query: '多级缓存' })
+      assert.equal(snippetHits.length, 1)
+      assert.ok(snippetHits[0]!.snippet.includes('多级缓存'))
+      assert.ok(snippetHits[0]!.snippet.length <= 150)
+
+      // 6. LIKE wildcard literal safety (`100%_wildcard` should not match arbitrary text).
+      const wildcardHit = idx.search({ query: '100%_' })
+      assert.deepEqual(
+        wildcardHit.map((h) => h.path),
+        ['topics/body-only.md'],
+      )
+      assert.equal(idx.search({ query: '%' }).length, 1)
+
+      // 7. FTS5 syntax injection & NUL-byte safety: never throws.
+      assert.doesNotThrow(() => {
+        idx.search({ query: '"broken" OR NOT (title:*) \0 --' })
+      })
+
+      // 8. Path-only >=3 char query (`adr/microservice`).
+      const pathHits = idx.search({ query: 'adr/microservice' })
+      assert.deepEqual(
+        pathHits.map((h) => `${h.vault}:${h.path}`),
+        ['work-docs:adr/microservice-auth.md'],
+      )
+
+      // 9. Empty query returns recent notes ordered by modifiedAt DESC.
+      const recent = idx.search({ query: '', limit: 2 })
+      assert.deepEqual(
+        recent.map((h) => `${h.vault}:${h.path}`),
+        ['work-docs:adr/microservice-auth.md', 'default:topics/body-only.md'],
+      )
+    } finally {
+      idx.close()
+    }
+  } finally {
+    await cleanupDir(dataDir)
+  }
+})
+
+test('search-index: incremental syncVault/syncAllVaults skips unchanged files, prunes deleted files & unmounted vaults, and maintains cross-vault backlinks', TIMEOUT, async () => {
+  const rootDir = await makeTempDir('helmx-notes-index-sync')
+  try {
+    const dataDir = path.join(rootDir, 'data')
+    const defaultVault = path.join(rootDir, 'vault-default')
+    const workVault = path.join(rootDir, 'vault-work')
+    await mkdir(path.join(defaultVault, 'topics'), { recursive: true })
+    await mkdir(path.join(workVault, 'specs'), { recursive: true })
+
+    const targetPath = path.join(defaultVault, 'topics/core.md')
+    const siblingPath = path.join(defaultVault, 'topics/guide.md')
+    const workNotePath = path.join(workVault, 'specs/api.md')
+
+    await writeFile(
+      targetPath,
+      [
+        '---',
+        'title: "Core Architecture"',
+        '---',
+        '',
+        'Self link must be excluded from backlinks: [Self](./core.md).',
+      ].join('\n'),
+    )
+    await writeFile(
+      siblingPath,
+      [
+        '---',
+        'title: "Developer Guide"',
+        'source: "helmx://conversation/9#entry-12"',
+        '---',
+        '',
+        'See [Core Architecture](./core.md) for boundaries.',
+      ].join('\n'),
+    )
+    await writeFile(
+      workNotePath,
+      [
+        '---',
+        'title: "API Spec"',
+        '---',
+        '',
+        'Depends on [Core](screen:builtin:notes/library?path=topics%2Fcore.md).',
+      ].join('\n'),
+    )
+
+    // Deterministic mtimes so backlink ordering by modified_at DESC is exact.
+    await utimes(targetPath, new Date(1_700_000_001_000), new Date(1_700_000_001_000))
+    await utimes(siblingPath, new Date(1_700_000_002_000), new Date(1_700_000_002_000))
+    await utimes(workNotePath, new Date(1_700_000_005_000), new Date(1_700_000_005_000))
+
+    const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
+    try {
+      const scanDefault = await scanVaultNotes(defaultVault)
+      const scanWork = await scanVaultNotes(workVault)
+
+      // Initial sync indexes all 3 notes.
+      const first = await idx.syncAllVaults([
+        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
+        { id: 'work-docs', root: workVault, scannedNotes: scanWork.allNotes },
+      ])
+      assert.equal(first.updatedNotes, 3)
+      assert.equal(first.skippedNotes, 0)
+      assert.equal(first.removedNotes, 0)
+
+      // Second sync with identical (mtime_ms, size) skips everything!
+      const second = await idx.syncAllVaults([
+        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
+        { id: 'work-docs', root: workVault, scannedNotes: scanWork.allNotes },
+      ])
+      assert.equal(second.updatedNotes, 0)
+      assert.equal(second.skippedNotes, 3)
+
+      // Backlinks to default:topics/core.md include work-docs (newer) then default:topics/guide.md, excluding self-link.
+      const backlinks = idx.getBacklinks('default', 'topics/core.md')
+      assert.deepEqual(
+        backlinks.map((b) => ({ vault: b.vault, path: b.path, title: b.title })),
+        [
+          { vault: 'work-docs', path: 'specs/api.md', title: 'API Spec' },
+          { vault: 'default', path: 'topics/guide.md', title: 'Developer Guide' },
+        ],
+      )
+
+      // Unmount work-docs -> pruned cleanly along with its outgoing backlinks.
+      const afterUnmount = await idx.syncAllVaults([
+        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
+      ])
+      assert.equal(afterUnmount.removedVaults, 1)
+      const backlinksAfterUnmount = idx.getBacklinks('default', 'topics/core.md')
+      assert.deepEqual(
+        backlinksAfterUnmount.map((b) => `${b.vault}:${b.path}`),
+        ['default:topics/guide.md'],
+      )
+
+      // 0ms single-note remove clears backlink immediately.
+      idx.removeSingleNote('default', 'topics/guide.md')
+      assert.deepEqual(idx.getBacklinks('default', 'topics/core.md'), [])
+    } finally {
+      idx.close()
+    }
+  } finally {
+    await cleanupDir(rootDir)
+  }
+})
