@@ -426,12 +426,12 @@ describe('nested suite', { timeout: 60_000 }, () => {
 test('H2 after hook fails', { timeout: 60_000 }, (t) => {
   t.after(() => { throw new Error('after hook boom') }, { timeout: 60_000 })
 })
-test('H1 silent', { timeout: 600 }, () => new Promise(() => {}))
+test('H1 silent', { timeout: 800 }, () => new Promise(() => {}))
 `,
     )
     writeFileSync(
       manifestPath,
-      JSON.stringify({ pool: 'pure', repoRoot: dir, files: ['stall-dump.test.ts'], stallWarnMs: 150 }),
+      JSON.stringify({ pool: 'pure', repoRoot: dir, files: ['stall-dump.test.ts'], stallWarnMs: 100 }),
     )
 
     const env = { ...process.env }

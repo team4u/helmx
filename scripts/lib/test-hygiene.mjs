@@ -32,8 +32,7 @@
  *                              suite timeout.
  *   cross-package-test-helper  relative imports (import/export/import()/import type/require) from
  *                              a test file must not cross package boundaries into another
- *                              package's `test/helpers`; enforced whole-repo via the per-file
- *                              ratchet in `scripts/lib/hygiene-baseline.json`.
+ *                              package's `test/helpers`; enforced unconditionally with zero exemptions.
  *
  * Recognition scope: named imports of node:test (test/it/describe/before/beforeEach/after/afterEach,
  * including as aliases), default imports, and namespace imports (import * as nt then
@@ -754,48 +753,6 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
   sourceFile.forEachChild((n) => visit(n, false, new Set()));
   violations.sort((a, b) => a.line - b.line);
   return { violations, stats };
-}
-
-/**
- * Apply the per-file `cross-package-test-helper` ratchet to a file's raw hygiene violations.
- * When count <= allowed, legacy occurrences are grandfathered; when count > allowed, all
- * occurrences in that file are reported so any newly added cross-package helper import fails.
- *
- * @param {string} filePath
- * @param {HygieneViolation[]} violations
- * @param {Record<string, number>} baselineMap
- * @returns {{ violations: HygieneViolation[], crossHelperCount: number, allowed: number, tighterBy: number }}
- */
-export function applyCrossHelperBaseline(filePath, violations, baselineMap) {
-  const posixRel = toPosixPath(filePath);
-  const allowed = baselineMap[posixRel] ?? 0;
-  /** @type {HygieneViolation[]} */ const crossHelper = [];
-  /** @type {HygieneViolation[]} */ const other = [];
-  for (const v of violations) {
-    if (v.rule === 'cross-package-test-helper') crossHelper.push(v);
-    else other.push(v);
-  }
-  if (crossHelper.length <= allowed) {
-    return {
-      violations: other,
-      crossHelperCount: crossHelper.length,
-      allowed,
-      tighterBy: allowed - crossHelper.length,
-    };
-  }
-  const reportedCross =
-    allowed > 0
-      ? crossHelper.map((v) => ({
-          ...v,
-          message: `${v.message} (baseline allows ${allowed}, found ${crossHelper.length})`,
-        }))
-      : crossHelper;
-  return {
-    violations: [...other, ...reportedCross].sort((a, b) => a.line - b.line),
-    crossHelperCount: crossHelper.length,
-    allowed,
-    tighterBy: 0,
-  };
 }
 
 /** Collect all test files across the repo (same enumeration scope as scripts/test-suites.mjs: *.test.ts / *.test.tsx under each package's test dir, subdirectories included). */

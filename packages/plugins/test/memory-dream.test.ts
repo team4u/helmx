@@ -27,7 +27,7 @@ import { HelmxError, type ConversationSummary, type PluginDocHandle, type TurnSe
 import { PluginHost } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
 import { withFileLock } from '@helmx/env-io'
-import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
+import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, makeConversationSummary, waitFor, type Deferred, deferred } from './helpers/plugin-test-env.js'
 import { MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS_PER_PROFILE, MemoryStore, MEMORY_DEFAULT } from '../src/memory/store.js'

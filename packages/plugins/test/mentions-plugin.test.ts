@@ -29,7 +29,7 @@ import {
 } from '@helmx/protocol'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
-import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
+import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   MENTIONS_CATALOG_SECTION_ID,

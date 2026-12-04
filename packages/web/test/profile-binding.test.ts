@@ -19,7 +19,7 @@ import { ProfileService } from '@helmx/platform'
 import { parseProfileBody } from '@helmx/kernel'
 import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
-import { createProfileFileHost } from '../../kernel/test/helpers/profile-file-host.js'
+import { createProfileFileHost } from '@helmx/platform/testing'
 
 /** 模拟 GET /profiles/:id 返回的富化详情（profile.json 基础字段 + SYSTEM 全文）。 */
 async function detailOf(svc: ProfileService, id: string): Promise<Profile> {

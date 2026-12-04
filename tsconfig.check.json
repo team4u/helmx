@@ -47,6 +47,9 @@
       "@helmx/platform": [
         "packages/platform/src/index.ts"
       ],
+      "@helmx/platform/testing": [
+        "packages/platform/src/testing.ts"
+      ],
       "@helmx/plugins": [
         "packages/plugins/src/index.ts"
       ],

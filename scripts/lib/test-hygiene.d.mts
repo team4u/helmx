@@ -36,16 +36,6 @@ export declare function analyzeTestSource(
   source: string,
   existingSourceFile?: ts.SourceFile,
 ): HygieneReport
-export declare function applyCrossHelperBaseline(
-  filePath: string,
-  violations: HygieneViolation[],
-  baselineMap: Record<string, number>,
-): {
-  violations: HygieneViolation[]
-  crossHelperCount: number
-  allowed: number
-  tighterBy: number
-}
 export declare function collectAllTestFiles(repoRoot: string): string[]
 export declare function toPosixPath(filePath: string): string
 export declare function resolveInRepoRelativePath(

@@ -7,14 +7,12 @@
  *   unsafe-dom-assert / hook-timeout-missing / cross-package-test-helper（AGENTS §5）。
  *   hover-media-gate（scripts/lib/css-hygiene.mjs，AGENTS §5：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；逗号 OR 列表与 not 分支不算门禁）。
  *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class（scripts/lib/ui-hygiene.mjs，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名）。
- * All rules run uniformly in both whole-repo mode and --changed/--files mode.
- * `cross-package-test-helper` uses a whole-repo per-file ratchet (`scripts/lib/hygiene-baseline.json`):
- * any file exceeding its baseline count (default 0) fails; shrinking below baseline prints a ratchet
- * hint in whole-repo mode. Every other rule has zero baseline exemption and fails unconditionally.
+ * All rules run uniformly in both whole-repo mode and --changed/--files mode with zero
+ * baseline exemptions and fail unconditionally.
  *
  * Static per-file AST and CSS results are cached on disk (`node_modules/.cache/helmx-test-hygiene-cache.json`)
- * keyed by `(mtimeMs, size)` and invalidated automatically whenever the schema version, the
- * hygiene rule scripts, or `scripts/lib/hygiene-baseline.json` change. Warm whole-repo runs avoid
+ * keyed by `(mtimeMs, size)` and invalidated automatically whenever the schema version or the
+ * hygiene rule scripts change. Warm whole-repo runs avoid
  * loading TypeScript completely.
  *
  * Usage (pnpm needs the -- separator; this script accepts and skips a leading literal --
@@ -36,7 +34,6 @@ import { collectSourceCssFiles, findUngatedHoverRules } from './lib/css-hygiene.
 import { analyzeUiSource, collectSourceUiFiles } from './lib/ui-hygiene.mjs';
 import {
   analyzeTestSource,
-  applyCrossHelperBaseline,
   collectAllTestFiles,
   isTestFilePath,
   parseTestSourceFile,
@@ -45,16 +42,13 @@ import {
 } from './lib/test-hygiene.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HYGIENE_CACHE_SCHEMA_VERSION = 3;
+const HYGIENE_CACHE_SCHEMA_VERSION = 4;
 const HYGIENE_CACHE_PATH = path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json');
-const HYGIENE_BASELINE_REL = 'scripts/lib/hygiene-baseline.json';
-const HYGIENE_BASELINE_PATH = path.join(repoRoot, HYGIENE_BASELINE_REL);
 const RULE_SOURCE_FILES = [
   'scripts/check-test-hygiene.mjs',
   'scripts/lib/test-hygiene.mjs',
   'scripts/lib/css-hygiene.mjs',
   'scripts/lib/ui-hygiene.mjs',
-  HYGIENE_BASELINE_REL,
 ];
 
 function tryRealpathNative(filePath) {
@@ -94,33 +88,6 @@ function ruleFingerprintsMatch(expected, actual) {
     if (!a || !b || a.mtimeMs !== b.mtimeMs || a.size !== b.size) return false;
   }
   return true;
-}
-
-/** @returns {Record<string, number>} */
-function loadCrossHelperBaseline() {
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(HYGIENE_BASELINE_PATH, 'utf8'));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[check-hygiene] Failed to read ${HYGIENE_BASELINE_REL}: ${msg}`);
-    process.exit(2);
-  }
-  const section = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed['cross-package-test-helper'] : null;
-  if (!section || typeof section !== 'object' || Array.isArray(section)) {
-    console.error(`[check-hygiene] Invalid ${HYGIENE_BASELINE_REL}: expected top-level "cross-package-test-helper" object`);
-    process.exit(2);
-  }
-  /** @type {Record<string, number>} */
-  const map = {};
-  for (const [key, value] of Object.entries(section)) {
-    if (typeof key !== 'string' || key.length === 0 || key.includes('\\') || typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-      console.error(`[check-hygiene] Invalid baseline entry in ${HYGIENE_BASELINE_REL}: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
-      process.exit(2);
-    }
-    map[key] = value;
-  }
-  return map;
 }
 
 function loadHygieneCache(ruleFingerprints) {
@@ -294,8 +261,6 @@ if (opts.files.length > 0) {
 
 console.error(`[check-hygiene] scope: ${scopeLabel}`);
 
-const crossHelperBaseline = loadCrossHelperBaseline();
-
 // Lazy-load TypeScript only on cache miss so warm runs skip loading tsc completely.
 const requireFromRoot = createRequire(path.join(repoRoot, 'package.json'));
 let cachedTs = null;
@@ -311,8 +276,6 @@ let cacheDirty = false;
 /** @type {Array<{ file: string, line: number, rule: string, message: string }>} */
 const allViolations = [];
 const totals = { testCalls: 0, skipCalls: 0, todoCalls: 0, subtestCalls: 0, hookCalls: 0, helperImports: 0 };
-/** @type {string[]} */
-const ratchetHints = [];
 
 for (const rel of files) {
   const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
@@ -348,13 +311,7 @@ for (const rel of files) {
     }
   }
 
-  const ratcheted = applyCrossHelperBaseline(cacheKey, report.violations, crossHelperBaseline);
-  if (isWholeRepoMode && ratcheted.tighterBy > 0) {
-    ratchetHints.push(
-      `${cacheKey} has ${ratcheted.crossHelperCount} cross-package test helper import(s) (baseline allows ${ratcheted.allowed}); tighten ${HYGIENE_BASELINE_REL}`,
-    );
-  }
-  allViolations.push(...ratcheted.violations);
+  allViolations.push(...report.violations);
   totals.testCalls += report.stats.testCalls;
   totals.skipCalls += report.stats.skipCalls;
   totals.todoCalls += report.stats.todoCalls;
@@ -443,11 +400,6 @@ for (const rel of uiFiles) {
 
 if (isWholeRepoMode) {
   const activeTests = new Set(files.map(toPosixPath));
-  for (const [baselineRel, allowed] of Object.entries(crossHelperBaseline)) {
-    if (allowed > 0 && !activeTests.has(baselineRel)) {
-      ratchetHints.push(`${baselineRel} no longer exists (baseline allows ${allowed}); remove it from ${HYGIENE_BASELINE_REL}`);
-    }
-  }
   for (const key of Object.keys(cache.testEntries)) {
     if (!activeTests.has(key)) {
       delete cache.testEntries[key];
@@ -472,10 +424,6 @@ if (isWholeRepoMode) {
 
 if (cacheDirty) {
   saveHygieneCache(cache);
-}
-
-for (const hint of ratchetHints) {
-  console.error(`[check-hygiene] ratchet: ${hint}`);
 }
 
 allViolations.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);

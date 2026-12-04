@@ -25,7 +25,7 @@ export const TSX_PIPE_FILE_RE = /^(\d+)\.pipe$/;
 export const V8_COMPILE_CACHE_FILE_RE = /^[0-9a-f]+$/i;
 export const DEFAULT_MAX_TSX_CACHE_ENTRIES = 12_000;
 export const DEFAULT_MAX_TSX_PIPE_AGE_MS = 5 * 60_000;
-export const DEFAULT_MAX_V8_COMPILE_CACHE_ENTRIES = 20_000;
+export const DEFAULT_MAX_V8_COMPILE_CACHE_ENTRIES = 50_000;
 
 export function resolveTsxCacheDir(tmpDir = os.tmpdir()) {
   const id = typeof process.geteuid === 'function' ? process.geteuid() : os.userInfo().username;

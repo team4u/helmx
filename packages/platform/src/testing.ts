@@ -1,7 +1,15 @@
+/**
+ * Test-only platform fixtures (`@helmx/platform/testing`).
+ *
+ * Exposes filesystem-backed profile/skill host adapters for sibling package test suites
+ * (`kernel`, `plugins`, `hub`, `web`) so tests never reach across package boundaries into
+ * another package's `test/helpers/`.
+ * Production sources (`packages/<pkg>/src/**`) must never import `@helmx/platform/testing`.
+ */
 import { join } from 'node:path'
 import { HelmxError, assertProfileId, type HelmxHostApi } from '@helmx/protocol'
 import { atomicWriteFile, FileNotFoundError, withFileLock } from '@helmx/env-io'
-import { ProfileService, SkillService } from '@helmx/platform'
+import { ProfileService, SkillService } from './platform.js'
 
 function validateId(id: string): void {
   try {
@@ -11,7 +19,7 @@ function validateId(id: string): void {
   }
 }
 
-/** Adapts the real file service to the public plugin port so tests never inject private kernel objects into plugins. */
+/** Adapts the real platform file services to the public plugin port so tests never inject private kernel objects into plugins. */
 export function createProfileFileHost(
   dataDir: string,
   profiles = new ProfileService(dataDir),

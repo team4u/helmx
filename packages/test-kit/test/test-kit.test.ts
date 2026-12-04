@@ -84,9 +84,12 @@ test('src/index.ts stays purely isomorphic: zero node:* runtime or type imports'
 })
 
 test('check-test-hygiene rejects newly added subtests and cross-package test helpers', { timeout: 60_000 }, () => {
+  // Use a non-.test.ts suffix so concurrent test-suites.mjs / whole-repo hygiene scans never
+  // treat this temporary fixture as an uncovered test file while --files still classifies it
+  // under packages/web/test/.
   const fixtureDir = join(REPO_ROOT, 'packages', 'web', 'test', `.helmx-hygiene-gate-fixture-${process.pid}`)
   mkdirSync(fixtureDir, { recursive: true })
-  const fixture = join(fixtureDir, 'new.test.ts')
+  const fixture = join(fixtureDir, 'new.fixture.ts')
   try {
     writeFileSync(fixture, [
       "import { fixture } from '../../../kernel/test/helpers/fixture.js'",
