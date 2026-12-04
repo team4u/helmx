@@ -25,11 +25,13 @@ function cleanHeadingDisplayText(raw: string): string {
   // Images ![alt](url) -> alt, links [label](url) -> label
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-  // Inline code spans `code` -> code
-  text = text.replace(/`([^`]+)`/g, '$1')
-  // Bold / strikethrough
+  // Inline code spans ``code`` / `code` -> code (single pass preserves literal inner backticks)
+  text = text.replace(/``(.+?)``|`([^`]+)`/g, (_m, dbl: string | undefined, sgl: string | undefined) => dbl ?? sgl ?? '')
+  // Bold + italic, bold, and strikethrough
+  text = text.replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
+  text = text.replace(/(^|[^\p{L}\p{N}])___([^_]+)___(?=$|[^\p{L}\p{N}])/gu, '$1$2')
   text = text.replace(/\*\*([^*]+)\*\*/g, '$1')
-  text = text.replace(/__([^_]+)__/g, '$1')
+  text = text.replace(/(^|[^\p{L}\p{N}])__([^_]+)__(?=$|[^\p{L}\p{N}])/gu, '$1$2')
   text = text.replace(/~~([^~]+)~~/g, '$1')
   // Italic emphasis (word-boundary guarded for underscores so snake_case stays intact)
   text = text.replace(/\*([^*]+)\*/g, '$1')

@@ -35,7 +35,7 @@ import {
   useListKeyboardNav,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import type { MarkdownHeadingItem } from './toc.ts'
+import { slugifyHeadingText, type MarkdownHeadingItem } from './toc.ts'
 
 export interface NoteOutlinePopoverProps {
   headings: readonly MarkdownHeadingItem[]
@@ -63,6 +63,13 @@ const OUTLINE_COPY = {
   noMatches: { en: 'No matching headings', 'zh-CN': '没有匹配的标题' },
 } as const satisfies Record<string, LocalizedText>
 
+const OUTLINE_POPOVER_SELECTOR = '.notes-outline-popover'
+const RAW_RECORD_SELECTOR = '.notes-raw-record'
+const PROSE_HOST_SELECTOR = '.notes-reader-prose-host'
+const HEADING_SELECTOR = 'h2, h3, h4'
+const SCROLL_TOP_PADDING_PX = 12
+const ACTIVE_HEADING_THRESHOLD_PX = 64
+
 function formatTriggerTitle(count: number, locale: HelmxLocale): string {
   return locale === 'zh-CN' ? `大纲（${count} 个标题）` : `Outline (${count} headings)`
 }
@@ -71,45 +78,251 @@ function normalizeDomHeadingText(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim()
 }
 
-function scrollHeadingIntoView(
+function isExcludedHeadingNode(el: HTMLElement): boolean {
+  return (
+    el.closest(OUTLINE_POPOVER_SELECTOR) !== null ||
+    el.closest(RAW_RECORD_SELECTOR) !== null
+  )
+}
+
+function getProseSearchRoot(container: HTMLElement | null): ParentNode {
+  if (container !== null) {
+    const proseHost = container.querySelector<HTMLElement>(PROSE_HOST_SELECTOR)
+    if (proseHost !== null) return proseHost
+    return container
+  }
+  return document
+}
+
+function collectProseHeadings(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(HEADING_SELECTOR)).filter(
+    (el) => !isExcludedHeadingNode(el),
+  )
+}
+
+function findHeadingElement(
   heading: MarkdownHeadingItem,
   headings: readonly MarkdownHeadingItem[],
   container: HTMLElement | null,
-): void {
-  if (typeof document === 'undefined') return
-  const root: ParentNode = container ?? document
+): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  const root = getProseSearchRoot(container)
 
   const escapedId =
     typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
       ? CSS.escape(heading.id)
       : heading.id.replace(/["\\]/g, '\\$&')
-  const byId =
-    root.querySelector<HTMLElement>(`[id="${escapedId}"]`) ??
-    root.querySelector<HTMLElement>(`[data-heading-id="${escapedId}"]`)
-  if (byId !== null) {
-    byId.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
-    return
+
+  // 1. Explicit DOM id or heading data-heading-id (never matching popover options or raw records)
+  const byIdCandidates = root.querySelectorAll<HTMLElement>(
+    `[id="${escapedId}"], h2[data-heading-id="${escapedId}"], h3[data-heading-id="${escapedId}"], h4[data-heading-id="${escapedId}"]`,
+  )
+  for (const candidate of byIdCandidates) {
+    if (!isExcludedHeadingNode(candidate)) {
+      return candidate
+    }
   }
 
+  const proseHeadings = collectProseHeadings(root)
+  const tagName = `H${heading.level}`
+  const sameLevelDom = proseHeadings.filter((el) => el.tagName === tagName)
+
+  // 2. Exact (level, normalized text, occurrence index) match
   const targetNorm = normalizeDomHeadingText(heading.text)
-  let occurrenceBefore = 0
+  let exactOccurrenceBefore = 0
   for (const item of headings) {
     if (item.id === heading.id) break
     if (item.level === heading.level && normalizeDomHeadingText(item.text) === targetNorm) {
-      occurrenceBefore += 1
+      exactOccurrenceBefore += 1
     }
+  }
+  let exactSeen = 0
+  for (const el of sameLevelDom) {
+    if (normalizeDomHeadingText(el.textContent ?? '') !== targetNorm) continue
+    if (exactSeen === exactOccurrenceBefore) return el
+    exactSeen += 1
   }
 
-  const candidates = root.querySelectorAll<HTMLElement>(`h${heading.level}`)
-  let seen = 0
-  for (const el of candidates) {
-    if (normalizeDomHeadingText(el.textContent ?? '') !== targetNorm) continue
-    if (seen === occurrenceBefore) {
-      el.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
-      return
+  // 3. Slug-normalized match (handles HTML entities, NFKC, minor inline-syntax differences)
+  const targetSlug = slugifyHeadingText(heading.text)
+  let slugOccurrenceBefore = 0
+  for (const item of headings) {
+    if (item.id === heading.id) break
+    if (item.level === heading.level && slugifyHeadingText(item.text) === targetSlug) {
+      slugOccurrenceBefore += 1
     }
-    seen += 1
   }
+  let slugSeen = 0
+  for (const el of sameLevelDom) {
+    if (slugifyHeadingText(el.textContent ?? '') !== targetSlug) continue
+    if (slugSeen === slugOccurrenceBefore) return el
+    slugSeen += 1
+  }
+
+  // 4. Positional alignment fallback (handles headings with inline images whose DOM textContent is empty)
+  const sameLevelItems = headings.filter((item) => item.level === heading.level)
+  const levelIndex = sameLevelItems.findIndex((item) => item.id === heading.id)
+  if (levelIndex >= 0 && sameLevelDom.length === sameLevelItems.length) {
+    return sameLevelDom[levelIndex] ?? null
+  }
+  const overallIndex = headings.findIndex((item) => item.id === heading.id)
+  if (overallIndex >= 0 && proseHeadings.length === headings.length) {
+    return proseHeadings[overallIndex] ?? null
+  }
+
+  return null
+}
+
+function isDocumentScroller(el: HTMLElement): boolean {
+  return (
+    el === document.scrollingElement ||
+    el === document.documentElement ||
+    el === document.body
+  )
+}
+
+function isVerticallyScrollable(el: HTMLElement, allowUnstyled = false): boolean {
+  if (el.scrollHeight <= el.clientHeight + 1) return false
+  if (isDocumentScroller(el)) return true
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return true
+  }
+  const overflowY = window.getComputedStyle(el).overflowY
+  if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+    return true
+  }
+  if (allowUnstyled && overflowY === '') {
+    return true
+  }
+  return false
+}
+
+function findScrollableAncestor(
+  start: HTMLElement | null,
+  hintContainer: HTMLElement | null,
+): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  let cursor: HTMLElement | null = start
+  while (cursor !== null) {
+    if (isVerticallyScrollable(cursor, cursor === hintContainer)) {
+      return cursor
+    }
+    cursor = cursor.parentElement
+  }
+  if (hintContainer !== null && isVerticallyScrollable(hintContainer, true)) {
+    return hintContainer
+  }
+  const scrollingEl = document.scrollingElement
+  if (scrollingEl instanceof HTMLElement && isVerticallyScrollable(scrollingEl)) {
+    return scrollingEl
+  }
+  return null
+}
+
+function resolveScrollBehavior(): ScrollBehavior {
+  return typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+    ? 'auto'
+    : 'smooth'
+}
+
+function computeTargetScrollTop(target: HTMLElement, scroller: HTMLElement): number {
+  const targetRect = target.getBoundingClientRect()
+  const scrollerTop = isDocumentScroller(scroller) ? 0 : scroller.getBoundingClientRect().top
+  const delta = targetRect.top - scrollerTop
+  const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+  return Math.min(maxScrollTop, Math.max(0, scroller.scrollTop + delta - SCROLL_TOP_PADDING_PX))
+}
+
+function scrollHeadingIntoView(
+  heading: MarkdownHeadingItem,
+  headings: readonly MarkdownHeadingItem[],
+  container: HTMLElement | null,
+  options: { skipIfSettled?: boolean } = {},
+): boolean {
+  const target = findHeadingElement(heading, headings, container)
+  if (target === null) return false
+
+  const behavior = resolveScrollBehavior()
+  const scroller = findScrollableAncestor(target.parentElement, container)
+
+  if (scroller !== null) {
+    const nextTop = computeTargetScrollTop(target, scroller)
+    if (options.skipIfSettled === true && Math.abs(scroller.scrollTop - nextTop) <= 2) {
+      return true
+    }
+    if (
+      isDocumentScroller(scroller) &&
+      typeof window !== 'undefined' &&
+      typeof window.scrollTo === 'function'
+    ) {
+      window.scrollTo({ top: nextTop, behavior })
+    } else if (typeof scroller.scrollTo === 'function') {
+      scroller.scrollTo({ top: nextTop, behavior })
+    } else {
+      scroller.scrollTop = nextTop
+    }
+    return true
+  }
+
+  if (options.skipIfSettled !== true) {
+    target.scrollIntoView?.({ behavior, block: 'start' })
+  }
+  return true
+}
+
+function resolveActiveHeadingFromDom(
+  headings: readonly MarkdownHeadingItem[],
+  container: HTMLElement | null,
+  mode: 'on-scroll' | 'on-open',
+): string | null {
+  if (typeof document === 'undefined' || headings.length === 0) return null
+
+  const matched: Array<{ id: string; top: number }> = []
+  let scroller: HTMLElement | null = null
+
+  for (const heading of headings) {
+    const el = findHeadingElement(heading, headings, container)
+    if (el === null) continue
+    if (scroller === null) {
+      scroller = findScrollableAncestor(el.parentElement, container)
+    }
+    const scrollerTop =
+      scroller !== null && !isDocumentScroller(scroller)
+        ? scroller.getBoundingClientRect().top
+        : container !== null
+          ? container.getBoundingClientRect().top
+          : 0
+    matched.push({
+      id: heading.id,
+      top: el.getBoundingClientRect().top - scrollerTop,
+    })
+  }
+
+  if (matched.length === 0) return null
+
+  const minTop = Math.min(...matched.map((item) => item.top))
+  const maxTop = Math.max(...matched.map((item) => item.top))
+  const hasVerticalSpread = maxTop - minTop > 1
+  const currentScrollTop = scroller?.scrollTop ?? container?.scrollTop ?? 0
+  const hasScrolled = currentScrollTop > 0
+
+  if (mode === 'on-open' && !hasScrolled) {
+    return null
+  }
+  if (mode === 'on-scroll' && !hasVerticalSpread && !hasScrolled) {
+    return null
+  }
+
+  let activeId = matched[0]!.id
+  for (const item of matched) {
+    if (item.top <= ACTIVE_HEADING_THRESHOLD_PX) {
+      activeId = item.id
+    } else {
+      break
+    }
+  }
+  return activeId
 }
 
 export function NoteOutlinePopover({
@@ -125,8 +338,73 @@ export function NoteOutlinePopover({
 }: NoteOutlinePopoverProps): ReactNode {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [scrollTrackedId, setScrollTrackedId] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
+  const pendingJumpRef = useRef(false)
+  const pendingScrollRafRef = useRef<number | null>(null)
+
+  const headingsRef = useRef(headings)
+  headingsRef.current = headings
+
+  const effectiveActiveHeadingId = scrollTrackedId ?? activeHeadingId
+
+  useEffect(() => {
+    setScrollTrackedId(null)
+  }, [headings])
+
+  useEffect(() => {
+    return () => {
+      if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingScrollRafRef.current)
+        pendingScrollRafRef.current = null
+      }
+    }
+  }, [])
+
+  // Track active heading as the real scroll container scrolls (works on both desktop and mobile).
+  useEffect(() => {
+    if (typeof document === 'undefined' || headings.length < minHeadings) return
+    const container = containerRef?.current ?? null
+    const firstHeadingEl =
+      headings[0] !== undefined ? findHeadingElement(headings[0], headings, container) : null
+    const scroller =
+      findScrollableAncestor(firstHeadingEl?.parentElement ?? container, container) ?? container
+    if (scroller === null) return
+
+    const target: EventTarget = isDocumentScroller(scroller) ? window : scroller
+    let frameId = 0
+    const onScroll = (): void => {
+      if (typeof requestAnimationFrame !== 'function') {
+        const nextId = resolveActiveHeadingFromDom(headingsRef.current, containerRef?.current ?? null, 'on-scroll')
+        if (nextId !== null) setScrollTrackedId(nextId)
+        return
+      }
+      if (frameId !== 0) return
+      frameId = requestAnimationFrame(() => {
+        frameId = 0
+        const nextId = resolveActiveHeadingFromDom(headingsRef.current, containerRef?.current ?? null, 'on-scroll')
+        if (nextId !== null) setScrollTrackedId(nextId)
+      })
+    }
+
+    target.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      if (frameId !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameId)
+      }
+      target.removeEventListener('scroll', onScroll)
+    }
+  }, [headings, minHeadings, containerRef, open])
+
+  // Sync active heading immediately upon opening if the container has already been scrolled.
+  useEffect(() => {
+    if (!open) return
+    const nextId = resolveActiveHeadingFromDom(headings, containerRef?.current ?? null, 'on-open')
+    if (nextId !== null) {
+      setScrollTrackedId(nextId)
+    }
+  }, [open, headings, containerRef])
 
   const normalizedQuery = query.trim().toLowerCase()
   const filteredHeadings = useMemo(() => {
@@ -138,10 +416,38 @@ export function NoteOutlinePopover({
   filteredRef.current = filteredHeadings
 
   const handleSelect = (heading: MarkdownHeadingItem): void => {
+    // Prevent Radix FocusScope's deferred onCloseAutoFocus from focusing the trigger
+    // button at the top of the note, which would cancel scrolling and snap back to y=0.
+    pendingJumpRef.current = true
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      popoverContentRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur()
+    }
+
+    setScrollTrackedId(heading.id)
     setOpen(false)
     setQuery('')
     onSelectHeading?.(heading)
-    scrollHeadingIntoView(heading, headings, containerRef?.current ?? null)
+
+    const container = containerRef?.current ?? null
+    scrollHeadingIntoView(heading, headings, container)
+
+    if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingScrollRafRef.current)
+      pendingScrollRafRef.current = null
+    }
+    // Re-apply after popover teardown & mobile keyboard/viewport settlement if needed.
+    if (typeof requestAnimationFrame === 'function') {
+      pendingScrollRafRef.current = requestAnimationFrame(() => {
+        pendingScrollRafRef.current = null
+        scrollHeadingIntoView(heading, headingsRef.current, containerRef?.current ?? null, {
+          skipIfSettled: true,
+        })
+      })
+    }
   }
 
   const handleSelectRef = useRef(handleSelect)
@@ -166,15 +472,15 @@ export function NoteOutlinePopover({
       setActiveIndex(-1)
       return
     }
-    if (normalizedQuery === '' && activeHeadingId !== null) {
-      const activeIdx = filteredHeadings.findIndex((item) => item.id === activeHeadingId)
+    if (normalizedQuery === '' && effectiveActiveHeadingId !== null) {
+      const activeIdx = filteredHeadings.findIndex((item) => item.id === effectiveActiveHeadingId)
       if (activeIdx >= 0) {
         setActiveIndex(activeIdx)
         return
       }
     }
     setActiveIndex(0)
-  }, [open, normalizedQuery, activeHeadingId, filteredHeadings, setActiveIndex])
+  }, [open, normalizedQuery, effectiveActiveHeadingId, filteredHeadings, setActiveIndex])
 
   if (headings.length < minHeadings) {
     return null
@@ -206,6 +512,9 @@ export function NoteOutlinePopover({
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
+        if (nextOpen) {
+          pendingJumpRef.current = false
+        }
         setOpen(nextOpen)
         if (!nextOpen) setQuery('')
       }}
@@ -246,6 +555,12 @@ export function NoteOutlinePopover({
               searchInputRef.current?.focus()
             }
           }}
+          onCloseAutoFocus={(event) => {
+            if (pendingJumpRef.current) {
+              pendingJumpRef.current = false
+              event.preventDefault()
+            }
+          }}
           onKeyDown={handleKeyDown}
         >
           <div className="notes-outline-header">
@@ -275,7 +590,8 @@ export function NoteOutlinePopover({
             ) : (
               filteredHeadings.map((heading, index) => {
                 const isSelected = index === nav.activeIndex
-                const isActive = activeHeadingId !== null && heading.id === activeHeadingId
+                const isActive =
+                  effectiveActiveHeadingId !== null && heading.id === effectiveActiveHeadingId
                 const itemClass = [
                   'notes-outline-item',
                   isSelected ? 'is-selected' : undefined,
@@ -296,7 +612,11 @@ export function NoteOutlinePopover({
                     data-heading-id={heading.id}
                     className={itemClass}
                     title={heading.text}
-                    onMouseEnter={() => nav.setActiveIndex(index)}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === 'mouse') {
+                        nav.setActiveIndex(index)
+                      }
+                    }}
                     onClick={() => handleSelect(heading)}
                   >
                     <span className="notes-outline-level mono">{`H${heading.level}`}</span>
