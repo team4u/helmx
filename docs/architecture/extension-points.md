@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **后端四 Hook + 三类核心存储**：`input`、`before_turn`、`agent_spawn`（around）、`turn_settled` 覆盖完整推理周期；状态与数据按高频会话（`ctx.sessionDoc`）、低频全局（`ctx.doc` <= 2 MiB）与键值对（`ctx.kv` <= 256 KiB）分层。
 >   - **10 种 `ctx.ui` 表面 + 8 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
->   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住人类渠道来源诚实与只读规划边界；流式动态路由纳入 `liveTasks` 并全链路脱敏。
+>   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住人类渠道来源诚实与只读规划边界；`ctx.host` 暴露跨节点受控文件/目录树/只读 Git 历史基座与无状态 `completeText` 单次模型补全；流式动态路由纳入 `liveTasks` 并全链路脱敏。
 
 ---
 

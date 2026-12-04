@@ -25,7 +25,7 @@
 ### 1.1 注入边界：一份 fabric、两个结构端口
 
 - **唯一创建点**：`KernelRuntimeOptions.execution`（必填 `EnvFabricFactory`）由 Hub `createHelmx` 注入默认 `createEnvFabric`；kernel 在 `runtime-services.ts` 恰调用一次 factory，并把 kernel 自有的四个端口作为入参**显式**传入（`authenticate` 以 envfabric `tokenAuthenticator` 包住内核消费侧 `NodeCredentialPort.digestOf`——节点 `nodeId:secret` 加入令牌的签发与 `config.json.nodes` sha256 摘要持久化属 `@helmx/platform` `NodeTokenService`，未知节点无摘要即 fail-closed；`cliBinDir`、`envOptions` 以 `buildManagedEnv` 组装托管 token / `HELMX_CONVERSATION_ID` / SecretStash 秘密、`hubPlatform`）。kernel **不 import 也不调用** `createEnvFabric`；缺失 factory 在创建任何存储前显式失败 `501 env_fabric_unavailable`（`package-boundaries.test.ts` 锁定）。
-- **两个端口按消费者拆分**：`fabric.execution`（结构满足 kernel 消费侧 `ExecutionTargetPort`：`envFor` / `envForTarget` / `isOnline` / `waitForOnline` / `getNodeHubUrl` / `hubPlatform` / `nodePlatformOf` / `openTunnel` / `inspectPathUsage` / `evictConversation`）交给会话运行时、工具、spawn、workspace 读取与插件 `ctx.host.nodeIpc`；`fabric.control`（`NodeControlPort`：`get` / `list` / `disconnect` / `onNodeChanged` / `onNodeHealthUpdated` / `heartbeatTimeoutMs` / `hasUpgradeWaiter` / `beginUpgrade` / `hasActiveTunnels` / `hasActiveOutputSinks` / `attach(server)`）交给 `NodeManager` 与 Hub 监听器。`registry` 为实现内部，`@helmx/hub-http` 的 `startHub` 只调 `kernel.nodeControl.attach(server)` 挂载 `/ws/node` 与 `/ws/node-tunnel`，与内核共用同一鉴权表 / 隧道表 / 升级等待器。
+- **两个端口按消费者拆分**：`fabric.execution`（结构满足 kernel 消费侧 `ExecutionTargetPort`：`envFor` / `envForTarget` / `isOnline` / `waitForOnline` / `getNodeHubUrl` / `hubPlatform` / `nodePlatformOf` / `openTunnel` / `inspectPathUsage` / `evictConversation` / `scanTree` / `withTargetLock` / `scopedFs` / `readOnlyGitHistory`）交给会话运行时、工具、spawn、workspace 读取与插件 `ctx.host`；`fabric.control`（`NodeControlPort`：`get` / `list` / `disconnect` / `onNodeChanged` / `onNodeHealthUpdated` / `heartbeatTimeoutMs` / `hasUpgradeWaiter` / `beginUpgrade` / `hasActiveTunnels` / `hasActiveOutputSinks` / `attach(server)`）交给 `NodeManager` 与 Hub 监听器。`registry` 为实现内部，`@helmx/hub-http` 的 `startHub` 只调 `kernel.nodeControl.attach(server)` 挂载 `/ws/node` 与 `/ws/node-tunnel`，与内核共用同一鉴权表 / 隧道表 / 升级等待器。
 - **无回退**：`toolDeps.envFabric`、`ConversationService`、`spawn`、workspace 读取均要求端口存在；远端离线一律 `node_offline`（不再有 `env_fabric_missing` 文案与本地 `fs.stat` 回退）。测试需要直连 registry 时只能经 `@helmx/envfabric/testing` 的 `testRegistryOf(fabric)`（配合捕获 factory 创建的 fabric）。
 - **`helmx` CLI 包装器目录归 Hub**：`installCliBinDir`（`packages/hub/src/cli-bin-installer.ts`）负责 `<dataDir>/bin` 的 `helmx` / `helmx.cmd` 生成、入口解析（打包 payload 的 `HELMX_CLI_ENTRY` vs 仓库编译/源码布局）与幂等覆盖/0o755；kernel 只保留窄 `CliBinDirectoryPort`（`KernelRuntimeOptions.cliBin`，Hub 在 `createHelmx` 注入），`NodeManager.initialize` 以 `{ dataDir, onWarning }` 调用一次并只保留返回的 `cliBinDir` 目录事实（经 factory 的 `cliBinDir` 端口与 `toolDeps.cliBinDir` 前置到本机受管 `PATH`）。安装失败时安装器经 `onWarning` 上报（内核发布 `warning` 通知）并返回 `undefined`，kernel 不编造目录、不改 `PATH`；未注入（裸内核组合）即不安装。
 - **节点凭据归 platform**：节点 token 摘要表（原 `NodeTokenRegistry`）已迁入 `@helmx/platform`，内核只持 `NodeCredentialPort`（签发 / 移除在串行临界区内对锁内最新 `config.json.nodes` 做单节点增删 / 轮换并先落盘再提交内存、回调断连，明文仅经宿主 `addRedaction` 端口进入 SecretStash 脱敏）。
@@ -71,10 +71,21 @@
   - 通过 API/CLI 在远端节点创建会话时，若目标无有效可解析 `cwd`，直接拦截并返回 `400 validation_error`；
   - 原生 `spawn` 工具在真正落库创建子会话前，依次调用 `assertNodeAvailable`（验证节点在线且可调度）与 `assertSpawnTargetDirExists`（经 `assertDirectoryOnEnv` 实测目标目录存在），不合法的路径或离线节点会提前失败。
 - **每回合运行环境注入**：`TurnContextAssembler` 在每个推理回合装配 `profile.runtime-env`，将实际绑定的 `<runtime_environment node="..." cwd="..." ownedBy="..." />` 注入模型上下文，保证节点与工作路径始终透明可核实。
-- **跨节点目录浏览（`helmx nodes dirs`）**：
-  - `GET /api/nodes/:id/dirs`（CLI `helmx nodes dirs <nodeId> [--path <dir>]`）完全复用 `EnvFabric` 的 `absolutePath`、`openDirReader`、`canonicalPath` 与 `fileInfo` 原语；
-  - 找不到节点报 `404 not_found`，离线直接快失败报 **`409 node_offline`**（不触发 30 秒超时等待，也不回退本地目录）；
+- **跨节点目录浏览（`core:nodes.dirs` / `helmx nodes dirs`）**：
+  - `GET /api/nodes/:id/dirs`（CLI `helmx nodes dirs <nodeId> [--path <dir>]`、Agent 公开只读动作 `core:nodes.dirs`，`exposeToPrompt: false`）完全复用 `EnvFabric` 的 `absolutePath`、`openDirReader`、`canonicalPath` 与 `fileInfo` 原语；
+  - 找不到节点报 `404 not_found`，离线直接快失败报 **`409 node_offline`**（不触发 30 秒超时等待，也不回退本地目录）；对人类及未受限会话开放跨节点目录浏览平权，当调用会话所属 Profile 显式开启 `restrictToCwd === true` 时严格拦截跨节点与越界路径（`403 path_outside_workspace`）；
   - 为防止极端大目录拖垮总线，单次目录列出严格设限：**最多扫描 4,000 条目录项、返回 1,000 个子目录、最多解析 64 个符号链接探测**。
+
+### 4.1 通用跨节点目录树快照、受控文件系统与只读 Git 历史基座
+
+`@helmx/envfabric`（配合 `@helmx/env-io` 共享的 `scanLocalDirectoryTree`、`KeyedAsyncMutex`、`sniffBinaryMime` 与 `@helmx/node` 的 `envScanTree` RPC）向内核及插件 `ctx.host` 暴露四项零业务语义的跨节点通用机制，全部在入口执行 **0ms `isOnline(nodeId)` 快失败**（离线立即抛 `409 node_offline`，绝不等待 30s RPC 超时或回退本地）：
+
+| 机制原语 | 职责与核心不变量 |
+| :--- | :--- |
+| **`scanTree` / `ctx.host.scanNodeTree`** | 单次 `envScanTree` RPC 在远端节点本地完成有界目录遍历（默认上限 5,000 项，忽略隐藏项与 `ignoreDirs`，跳过符号链接，返回 POSIX `relPath`）；兼容旧版节点自动降级为有界并发 `listDir` 遍历。 |
+| **`withTargetLock` / `ctx.host.withTargetLock`** | 基于 `KeyedAsyncMutex` 按 `(nodeId, canonical-or-normalized-path)` 串行化逻辑写锁；远端路径严格按目标 OS 规则归一化，**绝不对远端路径调用本地 `fs.realpath`**。 |
+| **`scopedFs` / `ctx.host.scopedFs`** | 受限于 `(nodeId, rootPath)` 根目录边界的通用文件句柄：跨 OS（Linux Hub 操作 Windows/POSIX 远端）规范化、逐级校验符号链接逃逸（`403 path_escape`）、锁内原子 CAS 写（`writeTextCas` 冲突报 `409 conflict`）与独占创建（`createExclusive` 报 `409 already_exists`）、`writeBinary` / `removeFile`、以及基于 `openBinaryReader(..., { noFollow: true })` 的 **`openBinaryStream`**（1 MiB 分块 `ReadableStream` + 头部魔数 `sniffBinaryMime` + 非安全类型强制 `attachment` 下载，杜绝 20 MiB Base64 单帧堆峰值）。 |
+| **`readOnlyGitHistory` / `ctx.host.readOnlyGitHistory`** | 经 `ExecutionEnv.exec`（argv 数组、10s 超时）提供跨节点 `detectRepo`、`listFileHistory`（`git log --follow`）、`readFileRevision`（严格校验 `^[0-9a-f]{7,40}$` 后执行只读 `git show`）、安全按需 `initRepo`（仅 `canInitGit === true`）与追加式自有仓库快照 `commitPaths`（锁内严格校验 `isOwnRepo === true`，嵌套外仓拒收 `409 git_not_own_repo`，仅显式暂存校验过的路径列表，永不执行 `git checkout` / `git reset`）。 |
 
 ---
 

@@ -1153,6 +1153,7 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
         save: async (profile) => profile,
       },
       listConversations: () => [],
+      onEvent: () => () => {},
       emitEvent: () => {},
     };
     const host = new PluginHost({ dataDir, docs, host: backend }); // Intentionally NO buildProvider!

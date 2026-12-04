@@ -43,7 +43,7 @@ Helmx 默认启用 20 个模块化内置插件，全部支持在「扩展插件�
 | --- | --- | --- |
 | `builtin:mentions` | [角色点名与文件引用](plugins/mentions.md) | 跨角色 `@` 点名补全、工作区文件 `@` 上下文引用与协作目录注入 |
 | `builtin:memory` | [长期记忆](plugins/memory.md) | 每 Profile 独立的 `MEMORY.md`、`update_memory` 工具与每日 Dream 自动整理 |
-| `builtin:notes` | [笔记与速记](plugins/notes.md) | 内置 `notes` 个人知识中枢：多笔记本平权挂载、隔离 SQLite FTS5 全文检索与标准 Markdown 反向链接、`/capture` 对话沉淀、划词问 AI / 选区改写、只读 Git 历史与可审查收件箱整理 |
+| `builtin:notes` | [笔记与速记](plugins/notes.md) | 内置 `notes` 个人知识中枢：本机与远端节点多笔记本平权挂载、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 静默沉淀、划词问 AI / 无状态选区改写、只读 Git 历史与默认库 `.md` 自动提交、及可审查 AI 收件箱整理与原子合并 |
 | `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |
 | `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
 | `builtin:title` | [会话标题](plugins/title.md) | 首轮对话后静默自动命名与 `/title` 按需重命名 |
@@ -78,7 +78,7 @@ Helmx 默认启用 20 个模块化内置插件，全部支持在「扩展插件�
 ### 架构与工程规范
 
 - [微内核架构总览](architecture/overview.md)：单向包依赖、机制与策略分离及进程边界。
-- [EnvFabric 跨节点执行](architecture/envfabric.md)：出站连接、命令执行、节点自动升级策略与 TCP 隧道。
+- [EnvFabric 跨节点执行](architecture/envfabric.md)：出站连接、单 RPC 目录树快照、受控跨节点文件系统（`ScopedNodeFs`）、只读 Git 历史与附加快照、命令执行、节点自动升级策略与 TCP 隧道。
 - [持久会话状态机与安全边界](architecture/pi-durable.md)：全平权协作边界（`human` / `helmx` 分类、`self_mutation_forbidden`）、分叉血缘（`forkedFrom`）、CAS 乐观锁、`SecretStash` 机密隔离与审批流程。
 - [生命周期 Hook 与全界面扩展点](architecture/extension-points.md)：后端 4 个 Hook 与前端 `ctx.ui` 10 种扩展点（含 8 个宿主插槽）。
 - [AskDoc 文本通道接入](architecture/ask-doc-channels.md)：文本通道如何通过结构化问答推进审批流。

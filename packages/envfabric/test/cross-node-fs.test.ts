@@ -151,7 +151,10 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
     ws.once('error', reject)
   })
 
-  const legacyRpc = createBirpc<HubConnectionLocal, Record<string, (...args: unknown[]) => unknown>>(
+  const legacyRpc = createBirpc<
+    HubConnectionLocal & { register(input: NodeRegisterInput): Promise<NodeRegisterResult> },
+    Record<string, (...args: unknown[]) => unknown>
+  >(
     {
       // Deliberately omit `envScanTree` to emulate an older daemon.
       envListDir: async (input: unknown) => {

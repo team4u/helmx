@@ -1830,17 +1830,15 @@ function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpec[]) {
 
   const makeMeta = (spec: SimulatedRemoteNodeSpec): NodeMetadata =>
     Object.freeze({
-      id: spec.nodeId,
-      name: spec.nodeId,
+      nodeId: spec.nodeId,
       platform: spec.platform,
-      arch: 'x64',
       hostname: `${spec.nodeId}.test`,
       connectedAt: Date.now(),
-      lastHeartbeat: Date.now(),
-      capabilities: ['fs', 'exec', 'scan_tree'],
+      lastSeenAt: Date.now(),
+      upgradeSupport: Object.freeze({ check: false, upgrade: false }),
     })
 
-  const factory = (opts?: Parameters<typeof createEnvFabric>[0]): EnvFabric => {
+  const factory = (opts: Parameters<typeof createEnvFabric>[0]): EnvFabric => {
     const base = createEnvFabric(opts)
 
     const assertRemoteOnline = (nodeId: string): SimulatedRemoteNodeSpec | undefined => {
@@ -1853,11 +1851,7 @@ function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpec[]) {
     }
 
     const withTargetLock = createTargetLock({
-      isOnline: (nodeId) => {
-        const spec = byId.get(nodeId)
-        return spec !== undefined ? spec.online : base.execution.isOnline(nodeId)
-      },
-      nodePlatformOf: (nodeId) => {
+      nodePlatformOf: (nodeId: string) => {
         const spec = byId.get(nodeId)
         return spec !== undefined ? (spec.online ? spec.platform : undefined) : base.execution.nodePlatformOf(nodeId)
       },
@@ -1866,7 +1860,7 @@ function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpec[]) {
     const envForSim = (nodeId: string, cwd: string) => {
       assertRemoteOnline(nodeId)
       const spec = byId.get(nodeId)
-      const localEnv = createLocalExecutionEnv(translatePath(nodeId, cwd))
+      const localEnv = createLocalExecutionEnv({ cwd: translatePath(nodeId, cwd) })
       if (spec?.pathMap === undefined) return localEnv
       const toHost = (p: string): string => translatePath(nodeId, p)
       const toVirtual = (hostPath: string): string => {
@@ -1899,16 +1893,12 @@ function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpec[]) {
         'remove',
       ])
       return new Proxy(localEnv, {
-        get(target, prop, receiver) {
+        get(target, prop) {
           if (prop === 'canonicalPath') {
             return async (p: string, ctx: unknown) => {
               const res = await target.canonicalPath(toHost(p), ctx as never)
               return res.ok ? { ok: true as const, value: toVirtual(res.value) } : res
             }
-          }
-          if (prop === 'rename') {
-            return (from: string, to: string, ctx: unknown) =>
-              target.rename(toHost(from), toHost(to), ctx as never)
           }
           if (typeof prop === 'string' && singlePathMethods.has(prop)) {
             const fn = Reflect.get(target, prop, target) as (...args: unknown[]) => unknown
@@ -2368,7 +2358,7 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
         )
         return omniboxOnline.some((item) => item.title === 'Reconnected Sync Note')
       },
-      { timeoutMs: 5_000, intervalMs: 25, label: 'node.changed reconnect must auto-sync remote-box into FTS5 & Omnibox' },
+      { timeoutMs: 5_000, intervalMs: 25, message: 'node.changed reconnect must auto-sync remote-box into FTS5 & Omnibox' },
     )
 
     // 9) Non-blocking startup when default notes profile points to an OFFLINE remote node!
@@ -2531,7 +2521,7 @@ test('default vault .md-only autoCommit: debounced commits on default vault, nev
         })) as NoteHistoryResult
         return h.gitAvailable && h.entries.length >= 1
       },
-      { timeoutMs: 5_000, intervalMs: 30, label: 'default vault .md write must auto-commit after debounce' },
+      { timeoutMs: 5_000, intervalMs: 30, message: 'default vault .md write must auto-commit after debounce' },
     )
 
     // 2) Uploading an asset under assets/ MUST NEVER be auto-committed
@@ -2576,7 +2566,7 @@ test('default vault .md-only autoCommit: debounced commits on default vault, nev
         })) as NoteHistoryResult
         return h.entries.length >= 2
       },
-      { timeoutMs: 5_000, intervalMs: 30, label: 'second .md edit must auto-commit' },
+      { timeoutMs: 5_000, intervalMs: 30, message: 'second .md edit must auto-commit' },
     )
     const trackedFiles = (await execFileAsync('git', ['ls-files'], { cwd: defaultVaultDir })).stdout
     assert.equal(trackedFiles.includes(uploaded.path), false, 'assets/ binary MUST NEVER be committed by autoCommit')

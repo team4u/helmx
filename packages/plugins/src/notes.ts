@@ -10,7 +10,6 @@
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
   COMPOSER_MENU_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
@@ -761,6 +760,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           return
         }
         const env = ctx.host.executionEnv(nodeId, vaultDir)
+        const { BACKGROUND_CONTEXT, withAbortSignal } = await import('@earendil-works/chord/context')
         const execCtx =
           signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
         const shape = resolveVaultPathShape(nodeId, vaultDir, ctx.host.nodeIpc.nodePlatform?.(nodeId))
@@ -1157,6 +1157,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           }
         } else if (isNodeOnline(convNodeId)) {
           const env = ctx.host.executionEnv(convNodeId, normCwd)
+          const { BACKGROUND_CONTEXT, withAbortSignal } = await import('@earendil-works/chord/context')
           const execCtx =
             signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
           const [cwdCanon, targetCanon] = await Promise.all([

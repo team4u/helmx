@@ -194,7 +194,7 @@ test('isAutoTitleCandidate enforces enabled, completed, top-level, human-owned, 
 // ---------------------------------------------------------------------------
 
 interface CompleteRequest {
-  conversationId: number
+  conversationId?: number
   model?: string
   systemPrompt: string
   text: string

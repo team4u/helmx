@@ -67,8 +67,6 @@ const CORE_HOST_DELEGATED_DOMAINS = new Set<string>([
 const ALLOWED_NON_ACTION_CORE_OPERATIONS: Readonly<Record<string, string>> = {
   'nodes.issue':
     'Security red line: issues a one-time plaintext node JOIN token; human HTTP/CLI only.',
-  'nodes.dirs':
-    'Web/CLI directory-picker view helper; agents inspect filesystems via bash/read.',
   'providers.list':
     'Security red line: exposes raw upstream gateway configuration; agents use sanitized core:models.providers.',
   'providers.set':
@@ -354,6 +352,16 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
     liveActionByQualifiedId.has('core:conversations.bulk_delete'),
     'core:conversations.bulk_delete must be registered live',
   )
+  assert.equal(
+    Object.hasOwn(ALLOWED_NON_ACTION_CORE_OPERATIONS, 'nodes.dirs'),
+    false,
+    'nodes.dirs must not be in the action: false allowlist (Agent/Human cross-node directory browsing parity)',
+  )
+  const nodesDirsManifest = liveActionByQualifiedId.get('core:nodes.dirs')
+  assert.ok(nodesDirsManifest !== undefined, 'core:nodes.dirs must be registered live')
+  assert.equal(nodesDirsManifest.visibility ?? 'public', 'public', 'core:nodes.dirs must be public')
+  assert.equal(nodesDirsManifest.exposeToPrompt, false, 'core:nodes.dirs must keep exposeToPrompt: false')
+  assert.equal(nodesDirsManifest.idempotent, true, 'core:nodes.dirs must be idempotent')
   assert.deepEqual(
     actualNonActionCoreOps.sort(),
     Object.keys(ALLOWED_NON_ACTION_CORE_OPERATIONS).sort(),
@@ -415,6 +423,12 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
     assert.equal(manifest.exposeToPrompt, false, `builtin:notes.${actionId} must keep exposeToPrompt: false`)
     assert.deepEqual(manifest.cli?.command, expectedCli, `builtin:notes.${actionId} must expose CLI path`)
   }
+  const addVaultProps = (liveActionByQualifiedId.get('builtin:notes.add_vault')?.inputSchema?.properties ?? {}) as Record<string, unknown>
+  assert.ok('nodeId' in addVaultProps, 'builtin:notes.add_vault inputSchema must expose nodeId for remote node vaults')
+  const planInboxProps = (liveActionByQualifiedId.get('builtin:notes.plan_inbox_cleanup')?.inputSchema?.properties ?? {}) as Record<string, unknown>
+  assert.ok('hint' in planInboxProps && 'model' in planInboxProps, 'builtin:notes.plan_inbox_cleanup inputSchema must expose hint and model')
+  const captureProps = (liveActionByQualifiedId.get('builtin:notes.capture_conversation')?.inputSchema?.properties ?? {}) as Record<string, unknown>
+  assert.ok('model' in captureProps, 'builtin:notes.capture_conversation inputSchema must expose model')
 })
 
 test('byte budgets & zero-spill runtime: managed skills and individual references stay bounded; unfiltered run_action discover & oversized references never spill', TIMEOUT, async () => {
@@ -477,6 +491,7 @@ test('byte budgets & zero-spill runtime: managed skills and individual reference
     assert.ok(Array.isArray(listAllItems))
     assert.ok(listAllItems.some((item) => item['actionId'] === 'builtin:port-forward.create'))
     assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.list'))
+    assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.dirs'))
     const cleanupEntry = listAllItems.find((item) => item['actionId'] === 'builtin:worktree.cleanup_worktree')
     assert.ok(cleanupEntry !== undefined, 'cleanup_worktree must appear in discover: true')
     assert.equal(cleanupEntry['toolName'], 'cleanup_worktree')

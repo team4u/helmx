@@ -39,9 +39,9 @@ flowchart LR
 | 协作与编排 | `builtin:swarm` | Swarm 对等协同 | 会话内扁平序号黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、受管会话删除保护与按会话编排面板 | [swarm](swarm.md) |
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 经 `agent_spawn` around 钩子分配隔离 Git Worktree、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
-| 协作与编排 | `builtin:mentions` | 角色点名与文件引用 | 输入框 `@` 分组补全（`role-mentions` 角色点名与 `workspace-files` 工作区文件引用），并在存在派工工具时注入 `<available_profiles>` 协作目录 | [mentions](mentions.md) |
+| 协作与编排 | `builtin:mentions` | 角色点名与文件引用 | 输入框 `@` 分组补全（`role-mentions` 角色点名与基于单 RPC `scanNodeTree` 的跨节点 `workspace-files` 工作区文件引用），并在存在派工工具时注入 `<available_profiles>` 协作目录 | [mentions](mentions.md) |
 | 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理两层长期记忆（L0 `MEMORY.md` + L1 `memory/<topic>.md`）、`update_memory` 工具、Profile 详情插槽与压缩/每日 Dream 整理 | [memory](memory.md) |
-| 助手与模型治理 | `builtin:notes` | 笔记与速记 | 受管 `notes` 角色与技能自举、多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索与标准 Markdown 反向链接、`/capture` 与 `+` 菜单对话沉淀、`@` 行片引用解析、划词问 AI / 选区改写、只读 Git 历史与 CAS 恢复、及可审查收件箱整理 | [notes](notes.md) |
+| 助手与模型治理 | `builtin:notes` | 笔记与速记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与 `+` 菜单静默对话沉淀、`@` 行片引用解析、划词问 AI / 无状态选区改写、只读 Git 历史与默认库 `.md` 自动提交、及可审查 AI 收件箱整理与原子合并 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，提供 `/title` 命令按当前内容重整 | [title](title.md) |
@@ -136,8 +136,8 @@ sequenceDiagram
 | 子代理与执行 `HelmxHostAgentApi` | `spawnAgent`、`runGate`、`execEnv`、`resolveSpawnTarget`、`listActiveSpawnExecutions` | 靶点继承或显式覆盖 `nodeId`/`cwd`，节点离线显式报 `409 node_offline`，绝不静默回退 `local` |
 | 动作互调与治理 `HelmxHostActionApi` | `prepareAction`、`invokeAction`、`listActions`、`listPlugins`、`listUi` | 由 `PluginHost` 直接提供；`invokeAction` 返回值自动过 `redactJsonValue`；内置与外部插件均可在 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）约束下调用 `core:*` 与插件动作 |
 | 资产端口 `HelmxHostAssetApi` | `profiles`、`skills`、`secrets`、`listArtifacts`、`createArtifact`、`readArtifact`、`kitSync` | `profiles`（含 `directory` / `getSystem` / `save`）、`skills`（含 `ensureSkill`）、`secrets`（绑定自身 `pluginId`）；`readArtifact` 按会话或祖先链（上限 32 跳）授权并返回隔离字节拷贝，不暴露磁盘路径；`kitSync`（`HelmxHostKitSyncApi`）只提供伴生套件所需的内核坐标与既有服务窄代理（账本路径、本地技能目录、节点目录读取、模板、`SecretStash.containsSecret` 布尔探针、模型档位、外部插件管理 / 构建端口、写保护），伴生套件策略本身属于 `builtin:skill-kits`，宿主未接线时每次调用显式 `501 not_supported` |
-| 节点与文件 `HelmxHostEnvApi` | `nodeIpc`（`isOnline` / `getNodeHubUrl` / `nodePlatform` / `listNodes`）、`openTunnel`、`executionEnv`、`withFileLock`、`atomicWriteFile`、`inspectNodePathUsage` | `listNodes()` 返回无凭据只读快照；`openTunnel` 跟踪活动 Duplex 并在停用预检体现；`executionEnv` 代理受 epoch 守卫、用后即弃 |
-| 通用机制 `HelmxHostCoreApi` | `isClosing`、`redact`、`completeText`、`refreshModels`、`listModels`、`onEvent`、`emitEvent` | `onEvent`/`emitEvent` 对内建事件经 `HostEventMap` 提供强类型重载，支持 `{ broadcast?: boolean }` 进程内派发，停用自动退订 |
+| 节点与文件 `HelmxHostEnvApi` | `nodeIpc`（`isOnline` / `getNodeHubUrl` / `nodePlatform` / `listNodes`）、`openTunnel`、`executionEnv`、`withFileLock`、`atomicWriteFile`、`inspectNodePathUsage`、`withTargetLock`、`scanNodeTree`、`scopedFs`、`readOnlyGitHistory` | `listNodes()` 返回无凭据只读快照；`openTunnel` 跟踪活动 Duplex 并在停用预检体现；`executionEnv`、`scopedFs`、`scanNodeTree`、`withTargetLock` 与 `readOnlyGitHistory` 受 epoch 守卫与 0ms `409 node_offline` 快失败保护 |
+| 通用机制 `HelmxHostCoreApi` | `isClosing`、`redact`、`completeText`、`refreshModels`、`listModels`、`onEvent`、`emitEvent` | `completeText` 支持可选 `conversationId`（省略时走显式 `model` 或全局 `defaultModel` 无状态单次补全，未配置报 `409 model_not_configured`）；`onEvent`/`emitEvent` 对内建事件经 `HostEventMap` 提供强类型重载，支持 `{ broadcast?: boolean }` 进程内派发，停用自动退订 |
 
 ### 安全与协作边界（内核执行层强制）
 
