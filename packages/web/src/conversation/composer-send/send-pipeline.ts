@@ -13,6 +13,7 @@ import {
   attachmentsOfEditTarget,
   draftVersionOf,
   normalizeNextTurnOverride,
+  referencesOfEditTarget,
   shouldRestoreEditOnFailure,
   type NextTurnModelOverride,
 } from '../composer-model.js'
@@ -81,6 +82,8 @@ export function useComposerSendPipeline(
     setTemplateSession,
     templateSessionRef,
     setAttachments,
+    setReferences,
+    referencesRef,
     setEditingEntryId,
     envBlockedRef,
     isActiveConversation,
@@ -101,9 +104,13 @@ export function useComposerSendPipeline(
         ...(queued.attachments !== undefined && queued.attachments.length > 0
           ? { attachments: queued.attachments }
           : {}),
+        ...(queued.references !== undefined && queued.references.length > 0
+          ? { references: queued.references }
+          : {}),
       }
       const withdrawnAttachments = attachmentsOfEditTarget(baseTarget)
-      const summary = formatRecoverableDraftSummary(queued.text, withdrawnAttachments, 'withdrawn', t)
+      const withdrawnReferences = referencesOfEditTarget(baseTarget)
+      const summary = formatRecoverableDraftSummary(queued.text, withdrawnAttachments, 'withdrawn', t, withdrawnReferences)
       const activeAndMounted = isActiveMountedConversation(targetConversationId)
       const sameConversation = isActiveConversation(targetConversationId)
       const live = liveDraftRef.current
@@ -111,7 +118,8 @@ export function useComposerSendPipeline(
         live.text !== '' ||
         templateSessionRef.current !== undefined ||
         live.targetEntryId !== null ||
-        live.attachments.length > 0
+        live.attachments.length > 0 ||
+        live.references.length > 0
       if (res.status === 'withdrawn') {
         if (sameConversation && !draftModified) {
           applyHistoryEdit(baseTarget)
@@ -122,6 +130,7 @@ export function useComposerSendPipeline(
             conversationId: targetConversationId,
             text: queued.text,
             attachments: withdrawnAttachments,
+            ...(withdrawnReferences.length > 0 ? { references: withdrawnReferences } : {}),
             kind: 'withdrawn',
           })
           pushNotice({
@@ -129,7 +138,7 @@ export function useComposerSendPipeline(
             level: 'info',
             title: t('composer.send.withdrawnTitle'),
             body:
-              withdrawnAttachments.length > 0 || !activeAndMounted
+              withdrawnAttachments.length > 0 || withdrawnReferences.length > 0 || !activeAndMounted
                 ? activeAndMounted
                   ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || queued.text })
                   : summary || queued.text
@@ -149,6 +158,7 @@ export function useComposerSendPipeline(
             text: queued.text,
             entryId: res.entryId,
             attachments: withdrawnAttachments,
+            ...(withdrawnReferences.length > 0 ? { references: withdrawnReferences } : {}),
             kind: 'withdrawn',
           })
           const baseBody = t('composer.send.enteredExecutionBody')
@@ -190,7 +200,8 @@ export function useComposerSendPipeline(
     const draft = liveDraftRef.current.text
     const payload = draft.trim()
     const hasAttachments = liveDraftRef.current.attachments.length > 0
-    if ((payload === '' && !hasAttachments) || sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current) {
+    const hasReferences = liveDraftRef.current.references.length > 0
+    if ((payload === '' && !hasAttachments && !hasReferences) || sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current) {
       if (strict) throw new Error(t('composer.send.busyOrEmpty'))
       return
     }
@@ -229,6 +240,7 @@ export function useComposerSendPipeline(
     const targetEntryId = editingEntryId
     const frozenTemplateSession = templateSessionRef.current
     const frozenAttachments = [...attachments]
+    const frozenReferences = [...referencesRef.current]
     const sentAttachments = new Set(frozenAttachments.map((attachment) => attachment.artifactId))
     const canApplyOneTurn =
       !working &&
@@ -237,19 +249,20 @@ export function useComposerSendPipeline(
     const stagedOneTurn = canApplyOneTurn ? normalizeNextTurnOverride(nextTurnOverrideRef.current) : undefined
     // Freeze the draft at the send instant: on failure the rollback only
     // applies while the Composer is still in the expected post-optimistic-clear
-    // state (no new input, no other target, no attachment change) — an old
+    // state (no new input, no other target, no attachment or reference change) — an old
     // target must never bind to new input.
-    const frozenDraft = draftVersionOf(draft, targetEntryId, frozenAttachments)
-    const expectedAfterClear = draftVersionOf('', null, frozenAttachments)
+    const frozenDraft = draftVersionOf(draft, targetEntryId, frozenAttachments, frozenReferences)
+    const expectedAfterClear = draftVersionOf('', null, frozenAttachments, [])
     sendingRef.current = true
     setSending(true)
     onSendingChange?.(true)
     setText('')
     setTemplateSession(undefined)
+    setReferences([])
     // Optimistically exit edit mode; on failure roll back per the frozen version.
     setEditingEntryId(null)
-    syncLiveDraft('', null, frozenAttachments)
-    // Restore text and edit target only while the Composer is still in the
+    syncLiveDraft('', null, frozenAttachments, [])
+    // Restore text, references, and edit target only while the Composer is still in the
     // expected post-clear state; if the user already started new input or
     // picked another edit target, keep the present state — the old target
     // never flows back.
@@ -257,12 +270,13 @@ export function useComposerSendPipeline(
       if (templateSessionRef.current !== undefined || !shouldRestoreEditOnFailure(liveDraftRef.current, expectedAfterClear)) return
       setText(draft)
       setTemplateSession(frozenTemplateSession)
+      setReferences(frozenReferences)
       if (frozenDraft.targetEntryId !== null) setEditingEntryId(frozenDraft.targetEntryId)
-      syncLiveDraft(draft, frozenDraft.targetEntryId, frozenAttachments)
+      syncLiveDraft(draft, frozenDraft.targetEntryId, frozenAttachments, frozenReferences)
     }
     const notifyFailure = (err: unknown): void => {
       const detail = err instanceof Error ? err.message : String(err)
-      const summary = formatRecoverableDraftSummary(draft, frozenAttachments, 'failed', t)
+      const summary = formatRecoverableDraftSummary(draft, frozenAttachments, 'failed', t, frozenReferences)
       const body = summary === '' ? detail : detail !== '' ? `${detail}\n${summary}` : summary
       pushNotice({
         type: 'notification',
@@ -281,6 +295,7 @@ export function useComposerSendPipeline(
         ...(stagedOneTurn?.thinkingLevel !== undefined ? { thinkingLevel: stagedOneTurn.thinkingLevel } : {}),
         ...(stagedOneTurn?.modelScope !== undefined ? { modelScope: stagedOneTurn.modelScope } : {}),
         ...(frozenAttachments.length > 0 ? { attachments: frozenAttachments.map((a) => a.artifactId) } : {}),
+        ...(frozenReferences.length > 0 ? { references: frozenReferences } : {}),
       })
       if (isActiveConversation(targetConversationId)) {
         if (stagedOneTurn !== undefined) {
@@ -309,6 +324,7 @@ export function useComposerSendPipeline(
           ...(frozenTemplateSession !== undefined ? { templateSession: frozenTemplateSession } : {}),
           ...(frozenDraft.targetEntryId !== null ? { entryId: frozenDraft.targetEntryId } : {}),
           attachments: frozenAttachments,
+          ...(frozenReferences.length > 0 ? { references: frozenReferences } : {}),
           kind: 'failed',
         })
       }
@@ -337,6 +353,8 @@ export function useComposerSendPipeline(
     isActiveMountedConversation,
     slashPluginCommands,
     publishHiddenDirty,
+    referencesRef,
+    setReferences,
     t,
   ])
 

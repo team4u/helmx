@@ -131,7 +131,7 @@ export function useStandbySend(input: {
     const action = standbyManageAction(record.text)
     if (action !== null) {
       if (action.kind === 'clear-draft') {
-        updateStandbyDraft(draftKey, { text: '', templateSession: undefined, fileRefs: [], localFiles: [], uploaded: [], inputMeta: undefined, error: null })
+        updateStandbyDraft(draftKey, { text: '', templateSession: undefined, references: [], localFiles: [], uploaded: [], inputMeta: undefined, error: null })
         pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.newDraftStartedTitle'), body: t('composer.standby.newDraftStartedBody') })
       } else {
         pushNotice({

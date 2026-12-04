@@ -252,9 +252,13 @@
   color: var(--fg);
 }
 
+.msg-human-file-chip-static {
+  cursor: default;
+}
+
 @media (hover: hover) {
   .msg-human-skill-chip:hover,
-  .msg-human-file-chip:hover {
+  button.msg-human-file-chip:hover {
     border-color: var(--border-focus);
     background: var(--bg-hover);
     color: var(--fg);

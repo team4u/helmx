@@ -35,6 +35,7 @@ import {
   matchSortedTimelineRenderer,
   matchTimelineRenderer,
   parseAssistantModelIdentity,
+  parseContextReferences,
   parseHelmxInputData,
   parseInputChannel,
   queuedAgentTextCollapse,
@@ -113,6 +114,7 @@ export {
   lastHumanTextOf,
   matchTimelineRenderer,
   parseAssistantModelIdentity,
+  parseContextReferences,
   parseHelmxInputData,
   queuedAgentTextCollapse,
   readResultTruncation,
@@ -803,6 +805,7 @@ function humanItemOf(entry: ConversationEntry, data: HelmxInputData, fallback: b
     origin: data.origin,
     ...(data.meta !== undefined ? { meta: data.meta } : {}),
     ...(data.attachments !== undefined && data.attachments.length > 0 ? { attachments: data.attachments } : {}),
+    ...(data.references !== undefined && data.references.length > 0 ? { references: data.references } : {}),
     ...(data.channel !== undefined ? { channel: data.channel } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
     fallback,
@@ -1043,6 +1046,8 @@ export function buildLiveTimelineTail(
       const channel = parseInputChannel(q.channel)
       const meta = isStringRecord(q.meta) ? q.meta : undefined
       const attachments = Array.isArray(q.attachments) && q.attachments.length > 0 ? q.attachments : undefined
+      const parsedReferences = parseContextReferences(q.references)
+      const references = parsedReferences.length > 0 ? parsedReferences : undefined
       const createdAt =
         typeof q.createdAt === 'number' && Number.isFinite(q.createdAt) && q.createdAt > 0
           ? q.createdAt
@@ -1060,6 +1065,7 @@ export function buildLiveTimelineTail(
             ...(createdAt !== undefined ? { createdAt } : {}),
             ...(meta !== undefined ? { meta } : {}),
             ...(attachments !== undefined ? { attachments } : {}),
+            ...(references !== undefined ? { references } : {}),
             ...(channel !== undefined ? { channel } : {}),
           },
           ...(createdAt !== undefined ? { createdAt } : {}),
@@ -1089,6 +1095,7 @@ export function buildLiveTimelineTail(
         origin,
         ...(meta !== undefined ? { meta } : {}),
         ...(attachments !== undefined ? { attachments } : {}),
+        ...(references !== undefined ? { references } : {}),
         ...(channel !== undefined ? { channel } : {}),
         ...(createdAt !== undefined ? { createdAt } : {}),
         fallback: false,

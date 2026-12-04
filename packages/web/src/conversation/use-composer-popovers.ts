@@ -12,7 +12,12 @@
  * honoring the .ts Fast Refresh rule.
  */
 import { useCallback, useEffect, useState } from 'react'
-import type { ComposerCompleterSpec, ConversationScopeTarget, ConversationSummary } from '@helmx/protocol/browser'
+import type {
+  ComposerCompleterSpec,
+  ContextReference,
+  ConversationScopeTarget,
+  ConversationSummary,
+} from '@helmx/protocol/browser'
 import { isImeComposing } from '../lib/ime.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -71,6 +76,8 @@ export interface UseComposerPopoversInput {
   /** Switch key for the conversation or standby coordinate: any change closes
    * all popovers immediately and cancels in-flight queries. */
   resetKey: string | number
+  /** Stage a structured ContextReference picked from a completion item carrying `reference`. */
+  onStageReference?: (reference: ContextReference) => void
   /** States that forbid popover opening (read-only / sending). */
   disabled?: boolean
 }
@@ -103,6 +110,7 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     scopeTarget,
     profileId,
     resetKey,
+    onStageReference,
     disabled = false,
   } = input
   const [popover, setPopover] = useState<'slash' | null>(null)
@@ -181,6 +189,11 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     setPopoverQuery('')
   })
   const applyCompletionPick = useStableCallback((entry: MergedCompletionItem): void => {
+    if (entry.item.reference !== undefined) {
+      applyCompletion('')
+      onStageReference?.(entry.item.reference)
+      return
+    }
     applyCompletion(entry.item.insertText)
   })
   const closeCompletionPopover = useStableCallback((): void => {

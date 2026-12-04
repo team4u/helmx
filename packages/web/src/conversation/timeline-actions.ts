@@ -86,7 +86,8 @@ export function useTimelineEntryActions(
       const res = await conversationsApi.withdraw(targetConversationId, subId)
       const isActive = mountedRef.current && activeConversationIdRef.current === targetConversationId
       const withdrawnAttachments = attachmentsOfEditTarget(target)
-      const summary = formatRecoverableDraftSummary(target.text, withdrawnAttachments, 'withdrawn', t)
+      const withdrawnReferences = target.references !== undefined && target.references.length > 0 ? [...target.references] : undefined
+      const summary = formatRecoverableDraftSummary(target.text, withdrawnAttachments, 'withdrawn', t, withdrawnReferences)
       if (res.status === 'withdrawn') {
         if (isActive) {
           onRequestEdit(target)
@@ -95,6 +96,7 @@ export function useTimelineEntryActions(
             conversationId: targetConversationId,
             text: target.text,
             attachments: withdrawnAttachments,
+            ...(withdrawnReferences !== undefined ? { references: withdrawnReferences } : {}),
             kind: 'withdrawn',
           })
           pushNotice({
@@ -110,6 +112,7 @@ export function useTimelineEntryActions(
           text: target.text,
           entryId: res.entryId,
           ...(target.attachments !== undefined ? { attachments: target.attachments } : {}),
+          ...(withdrawnReferences !== undefined ? { references: withdrawnReferences } : {}),
         }
         if (isActive) {
           onRequestEdit(nextTarget)
@@ -119,6 +122,7 @@ export function useTimelineEntryActions(
             text: target.text,
             entryId: res.entryId,
             attachments: withdrawnAttachments,
+            ...(withdrawnReferences !== undefined ? { references: withdrawnReferences } : {}),
             kind: 'withdrawn',
           })
           pushNotice({
@@ -226,11 +230,13 @@ export function useTimelineEntryActions(
   const regenerateTurn = useStableCallback(async (target: EditRequestTarget): Promise<void> => {
     try {
       const attachmentIds = target.attachments?.map((a) => a.id).filter(Boolean)
+      const references = target.references !== undefined && target.references.length > 0 ? target.references : undefined
       await conversationsApi.submitInput(conversation.id, {
         text: target.text,
         origin: 'human',
         replaceFromEntryId: target.entryId,
         ...(attachmentIds !== undefined && attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
+        ...(references !== undefined ? { references } : {}),
       })
     } catch (err) {
       pushNotice({

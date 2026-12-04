@@ -11,11 +11,11 @@
  *   errors; truncation states the candidate cap explicitly.
  * Component files export only components and TS types (Fast Refresh rule).
  */
-import { useEffect, useRef, useState } from 'react'
-import { Kbd } from '@helmx/ui'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { HelmxIcon, Kbd } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
-import type { MergedCompletionItem } from './composer-completion-model.js'
+import type { CompletionGroup, MergedCompletionItem } from './composer-completion-model.js'
 import { COMPLETION_VISIBLE_LIMIT } from './composer-completion-model.js'
 import { ComposerPopoverShell } from './ComposerPopoverShell.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
@@ -38,7 +38,34 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
   const { t } = useWebLocale()
   const [activeIndex, setActiveIndex] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const visible = snapshot.items.slice(0, COMPLETION_VISIBLE_LIMIT)
+
+  const { visibleGroups, visible } = useMemo(() => {
+    if (snapshot.groups !== undefined) {
+      const groups: CompletionGroup[] = []
+      const flat: MergedCompletionItem[] = []
+      for (const group of snapshot.groups) {
+        const remaining = COMPLETION_VISIBLE_LIMIT - flat.length
+        if (remaining <= 0) break
+        if (group.items.length === 0) continue
+        const slice = group.items.slice(0, remaining)
+        groups.push({ ...group, items: slice })
+        flat.push(...slice)
+      }
+      return { visibleGroups: groups, visible: flat }
+    }
+    const flat = snapshot.items.slice(0, COMPLETION_VISIBLE_LIMIT)
+    return {
+      visibleGroups: flat.length > 0
+        ? [{ key: '__default__', pluginId: '', label: '', items: flat }]
+        : [],
+      visible: flat,
+    }
+  }, [snapshot.groups, snapshot.items])
+
+  const showGroupHeaders =
+    (snapshot.sourceCount ?? visibleGroups.length) >= 2 ||
+    visibleGroups.some((group) => group.label !== '')
+  const defaultIcon = trigger === '@' ? 'at-sign' : 'hash'
   const itemKeys = visible.map((entry) => entry.key).join('|')
 
   const triggerTitle = trigger === '@'
@@ -50,6 +77,18 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
   useEffect(() => {
     setActiveIndex(0)
   }, [itemKeys])
+
+  // Keep keyboard-selected item scrolled into view inside the bounded list.
+  useEffect(() => {
+    if (!open || visible.length === 0) return
+    const list = listRef.current
+    if (list === null) return
+    const options = list.querySelectorAll<HTMLElement>('[role="option"]')
+    const activeEl = options[activeIndex]
+    if (activeEl !== undefined && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' })
+    }
+  }, [open, activeIndex, visible.length])
 
   // Keyboard navigation: capture-phase global listener (same mechanism as the
   // existing slash popover); never intercept while composing.
@@ -119,21 +158,48 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
         aria-label={t('composer.completion.listAria', { title: triggerTitle })}
         className="composer-completion-list"
       >
-        {visible.map((entry, index) => (
-          <button
-            key={entry.key}
-            type="button"
-            role="option"
-            aria-selected={index === activeIndex}
-            className={`popover-item${index === activeIndex ? ' popover-item-active' : ''}`}
-            onMouseEnter={() => setActiveIndex(index)}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onPick(entry)}
-          >
-            <span className="mono">{entry.item.label}</span>
-            {entry.item.hint !== undefined ? <span className="popover-item-meta">{entry.item.hint}</span> : null}
-          </button>
-        ))}
+        {(() => {
+          let flatCursor = 0
+          return visibleGroups.map((group) => (
+            <div
+              key={group.key}
+              className="composer-completion-group"
+              role={showGroupHeaders && group.label !== '' ? 'group' : undefined}
+              aria-label={showGroupHeaders && group.label !== '' ? group.label : undefined}
+            >
+              {showGroupHeaders && group.label !== '' ? (
+                <div className="composer-completion-group-header">{group.label}</div>
+              ) : null}
+              {group.items.map((entry) => {
+                const index = flatCursor++
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    role="option"
+                    aria-selected={index === activeIndex}
+                    className={`popover-item${index === activeIndex ? ' popover-item-active' : ''}`}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => onPick(entry)}
+                  >
+                    <span className="popover-item-leading">
+                      <HelmxIcon
+                        name={entry.item.icon ?? defaultIcon}
+                        size={13}
+                        className="popover-item-icon"
+                      />
+                      <span className="popover-item-label mono">{entry.item.label}</span>
+                    </span>
+                    {entry.item.hint !== undefined ? (
+                      <span className="popover-item-meta">{entry.item.hint}</span>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+          ))
+        })()}
         {visible.length === 0 ? (
           snapshot.loading ? (
             <div className="popover-item composer-completion-state" role="status">{t('composer.completion.querying')}</div>

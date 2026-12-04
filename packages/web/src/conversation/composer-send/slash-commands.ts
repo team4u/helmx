@@ -69,6 +69,7 @@ export function useComposerSlashCommands(
   const { notifyErrorFor } = ctx.notices
   const {
     attachments,
+    referencesRef,
     setText,
     setTemplateSession,
     templateSessionRef,
@@ -105,7 +106,7 @@ export function useComposerSlashCommands(
       const currentTarget = before.targetEntryId
       const caret = el?.selectionStart ?? before.text.length
       const resolved = mode === 'token' ? removeTokenBeforeCaret(before.text, caret) : { next: '', nextCaret: 0 }
-      const expectedAfterClear = draftVersionOf(resolved.next, currentTarget, attachments)
+      const expectedAfterClear = draftVersionOf(resolved.next, currentTarget, attachments, referencesRef.current)
 
       try {
         await dispatchPluginSlashCommand({
@@ -222,7 +223,7 @@ export function useComposerSlashCommands(
     const before = liveDraftRef.current
     const beforeTemplate = templateSessionRef.current
     const currentTarget = before.targetEntryId
-    const expectedAfterClear = draftVersionOf('', currentTarget, attachments)
+    const expectedAfterClear = draftVersionOf('', currentTarget, attachments, referencesRef.current)
     commandPendingRef.current = true
     if (isActiveMountedConversation(targetConversationId)) {
       setTemplateSession(undefined)

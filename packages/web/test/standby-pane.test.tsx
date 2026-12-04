@@ -803,14 +803,26 @@ describe('standby-pane UX', () => {
     }
   })
 
-  test('fileRefs render as removable .composer-file-ref-chip capsules, enable empty-body send, and split send navigates with committedFromStandbyProfileId', { timeout: 60_000 }, async () => {
+  test('references render as removable .composer-file-ref-chip capsules, support click navigation, enable empty-body send, and split send navigates with committedFromStandbyProfileId', { timeout: 60_000 }, async () => {
     stubMatchMedia(() => false)
     const splitKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
+    const overviewRef = {
+      provider: 'core:workspace',
+      id: 'topics/overview.md',
+      label: 'Vault Overview',
+      hint: 'topics/overview.md',
+      icon: 'file-text',
+    }
+    const linkedRef = {
+      provider: 'plugin:docs',
+      id: 'topics/linked.md',
+      label: 'Linked Guide',
+      hint: 'Docs · topics/linked.md',
+      icon: 'book-open',
+      target: 'screen:plugin:docs/view?path=topics%2Flinked.md',
+    }
     updateStandbyDraft(splitKey, {
-      fileRefs: [
-        { path: 'topics/overview.md', label: 'Vault Overview' },
-        { path: 'topics/linked.md', label: 'Linked Guide', startLine: 12 },
-      ],
+      references: [overviewRef, linkedRef],
     })
 
     const splitStore = makeStandbyStore({
@@ -830,35 +842,46 @@ describe('standby-pane UX', () => {
     const chips = [...mounted.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
     assert.equal(chips.length, 2, 'renders .composer-file-ref-chip capsules inside .composer-attachments')
     assert.equal(chips[0]?.querySelector('.composer-file-ref-label')?.textContent, 'Vault Overview')
-    assert.equal(chips[1]?.querySelector('.composer-file-ref-label')?.textContent, 'Linked Guide#L12')
+    assert.equal(chips[1]?.querySelector('.composer-file-ref-label')?.textContent, 'Linked Guide')
+    assert.equal(chips[1]?.getAttribute('title'), 'Linked Guide — Docs · topics/linked.md')
+
+    // Clicking a target-bearing reference capsule opens it via split navigation
+    const previewBtn = chips[1]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview')
+    assert.ok(previewBtn !== null, 'target-bearing reference renders clickable preview trigger')
+    await act(async () => {
+      previewBtn.click()
+    })
+    assert.deepEqual(openCalls[0], {
+      target: 'screen:plugin:docs/view?path=topics%2Flinked.md',
+      opts: { split: true },
+    })
+    openCalls.length = 0
 
     const sendBtn = mounted.host.querySelector<HTMLButtonElement>('button.btn-send')!
     assert.ok(sendBtn !== null, 'send button mounted')
-    assert.equal(sendBtn.disabled, false, 'send is enabled when only fileRefs are staged')
+    assert.equal(sendBtn.disabled, false, 'send is enabled when only references are staged')
 
     // Removing one chip leaves the other intact
-    const removeFirstBtn = chips[0]!.querySelector<HTMLButtonElement>('button')!
+    const removeFirstBtn = chips[0]!.querySelector<HTMLButtonElement>('button:not(.composer-file-ref-preview)')!
     assert.ok(removeFirstBtn !== null)
     await act(async () => {
       removeFirstBtn.click()
     })
     assert.equal(mounted.host.querySelectorAll('.composer-file-ref-chip').length, 1)
-    assert.deepEqual(getStandbyDraft(splitKey).fileRefs, [
-      { path: 'topics/linked.md', label: 'Linked Guide', startLine: 12 },
-    ])
+    assert.deepEqual(getStandbyDraft(splitKey).references, [linkedRef])
 
     // Removing the last chip disables send when body text is empty
-    const removeLastBtn = mounted.host.querySelector<HTMLButtonElement>('.composer-file-ref-chip button')!
+    const removeLastBtn = mounted.host.querySelector<HTMLButtonElement>('.composer-file-ref-chip button:not(.composer-file-ref-preview)')!
     await act(async () => {
       removeLastBtn.click()
     })
     assert.equal(mounted.host.querySelectorAll('.composer-file-ref-chip').length, 0)
-    assert.equal(sendBtn.disabled, true, 'send disables when last fileRef removed and text is empty')
+    assert.equal(sendBtn.disabled, true, 'send disables when last reference removed and text is empty')
 
-    // Re-stage fileRef + send in split pane -> forwards committedFromStandbyProfileId
+    // Re-stage reference + send in split pane -> submits structured references and forwards committedFromStandbyProfileId
     const origCreate = conversationsApi.create
     const origSubmitInput = conversationsApi.submitInput
-    const submittedTexts: string[] = []
+    const submittedPayloads: Array<{ text: string; references?: unknown[] }> = []
     conversationsApi.create = (async () => ({
       id: 99,
       title: 'Notes',
@@ -876,15 +899,15 @@ describe('standby-pane UX', () => {
       createdAt: 0,
       updatedAt: 0,
     })) as unknown as typeof conversationsApi.create
-    conversationsApi.submitInput = (async (_id: number, body: { text: string }) => {
-      submittedTexts.push(body.text)
+    conversationsApi.submitInput = (async (_id: number, body: { text: string; references?: unknown[] }) => {
+      submittedPayloads.push(body)
       return {}
     }) as unknown as typeof conversationsApi.submitInput
 
     try {
       await act(async () => {
         updateStandbyDraft(splitKey, {
-          fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+          references: [overviewRef],
         })
       })
       assert.equal(sendBtn.disabled, false)
@@ -892,7 +915,8 @@ describe('standby-pane UX', () => {
         sendBtn.click()
       })
       await waitForCondition(() => openCalls.length === 1)
-      assert.deepEqual(submittedTexts, ['[Vault Overview](topics/overview.md)'])
+      assert.equal(submittedPayloads[0]?.text, '')
+      assert.deepEqual(submittedPayloads[0]?.references, [overviewRef])
       assert.deepEqual(openCalls[0], {
         target: { kind: 'conversation', conversationId: 99 },
         opts: {
@@ -947,7 +971,7 @@ describe('standby-pane UX', () => {
     await act(async () => {
       port.openAgentStandby('coder', {
         split: true,
-        fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+        references: [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' }],
       })
     })
     assert.equal(store.getFocusedPanel(), 'split')
@@ -967,7 +991,7 @@ describe('standby-pane UX', () => {
     await act(async () => {
       port.openAgentStandby('coder', {
         split: true,
-        fileRefs: [{ path: 'topics/linked.md', label: 'Linked Note' }],
+        references: [{ provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' }],
       })
     })
     assert.equal(store.getFocusedPanel(), 'split')
@@ -985,5 +1009,72 @@ describe('standby-pane UX', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'coder' }, { split: true, focus: false })
     })
     assert.equal(store.getFocusedPanel(), 'primary')
+  })
+
+  test('StandbyComposer @ completion item carrying reference strips token and stages deduped capsule', { timeout: 60_000 }, async () => {
+    stubMatchMedia(() => false)
+    const noteRef = {
+      provider: 'plugin:docs',
+      id: 'topics/overview.md',
+      label: 'Vault Overview',
+      hint: 'Docs · topics/overview.md',
+      icon: 'file-text',
+      target: 'screen:plugin:docs/library?path=topics%2Foverview.md',
+    }
+    const store = makeStandbyStore({
+      uiContributions: [
+        {
+          pluginId: 'plugin:docs',
+          surface: 'composer.completer',
+          spec: {
+            id: 'doc-refs',
+            label: { en: 'Docs', 'zh-CN': '文档库' },
+            trigger: '@',
+            priority: 80,
+            source: { kind: 'doc', name: 'refs', itemsField: 'items' },
+          },
+        },
+      ],
+      pluginDocs: {
+        'plugin:docs/refs': {
+          items: [
+            {
+              id: 'topics/overview.md',
+              label: 'Vault Overview',
+              insertText: '',
+              hint: 'Docs · topics/overview.md',
+              icon: 'file-text',
+              reference: noteRef,
+            },
+          ],
+        },
+      },
+    })
+
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant' })),
+    )
+    const editor = await waitForManagedEditable(mounted.host)
+    await act(async () => {
+      const textarea = mounted!.host.querySelector<HTMLTextAreaElement>('textarea.composer-textarea')!
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(textarea, '参考 @over')
+      textarea.selectionStart = textarea.selectionEnd = '参考 @over'.length
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {})
+    assert.ok(editor !== null)
+    const options = [...mounted.host.querySelectorAll('.composer-completion-popover [role="option"]')]
+    assert.equal(options.length, 1, 'completion popover shows reference item in StandbyComposer')
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {})
+
+    const primaryKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    assert.equal(getStandbyDraft(primaryKey).text, '参考 ')
+    assert.deepEqual(getStandbyDraft(primaryKey).references, [noteRef])
+    assert.equal(mounted.host.querySelectorAll('.composer-attachments .composer-file-ref-chip').length, 1)
   })
 })

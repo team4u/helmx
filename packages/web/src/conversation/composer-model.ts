@@ -1,7 +1,8 @@
-import type { ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import type { EditRequestTarget } from '../conversation/timeline-model.js'
+import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 
 // ---------------------------------------------------------------------------
 // Historical message editing state (pure logic, directly unit-tested)
@@ -28,6 +29,12 @@ export function attachmentsOfEditTarget(target: EditRequestTarget): PendingAttac
   }))
 }
 
+/** Context references carried by an edit target -> pending-send draft (fully
+ * replaced each time an edit target is picked; no stale draft residue). */
+export function referencesOfEditTarget(target: EditRequestTarget): ContextReference[] {
+  return mergeContextReferences([], target.references ?? []).references
+}
+
 /** Whether the selected edit target constitutes an in-place edit (a
  * historical anchor exists); otherwise it is only draft prefill. */
 export function isHistoricalEdit(target: EditRequestTarget): boolean {
@@ -40,16 +47,29 @@ export interface ComposerDraftVersion {
   text: string
   targetEntryId: number | null
   attachments: string[]
+  references: string[]
 }
 
-export function draftVersionOf(text: string, targetEntryId: number | null, attachments: ReadonlyArray<PendingAttachment>): ComposerDraftVersion {
-  return { text, targetEntryId, attachments: attachments.map((a) => a.artifactId) }
+export function draftVersionOf(
+  text: string,
+  targetEntryId: number | null,
+  attachments: ReadonlyArray<PendingAttachment>,
+  references: ReadonlyArray<ContextReference> = [],
+): ComposerDraftVersion {
+  return {
+    text,
+    targetEntryId,
+    attachments: attachments.map((a) => a.artifactId),
+    references: references.map((r) => contextReferenceKey(r)),
+  }
 }
 
 export function sameDraftVersion(a: ComposerDraftVersion, b: ComposerDraftVersion): boolean {
   return a.text === b.text && a.targetEntryId === b.targetEntryId
     && a.attachments.length === b.attachments.length
     && a.attachments.every((id, i) => id === b.attachments[i])
+    && a.references.length === b.references.length
+    && a.references.every((key, i) => key === b.references[i])
 }
 
 /** Parse `/compact` with optional compaction instructions (`/compact

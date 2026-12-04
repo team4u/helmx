@@ -1286,9 +1286,10 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     }
   })
 
-  it('TimelineHumanMessage renders .msg-human-file-chip alongside .msg-human-skill-chip, opens file preview, keeps external links in body, and preserves Copy/Edit', { timeout: 60_000 }, async () => {
+  it('TimelineHumanMessage renders structured references alongside .msg-human-skill-chip, opens workspace preview and target split nav, and preserves Copy/Edit', { timeout: 60_000 }, async () => {
     const conv = makeConversation({ id: 77, cwd: '/repo' })
     const previewRequests: Array<Record<string, unknown>> = []
+    const openTargetRequests: Array<{ target: unknown; opts: unknown }> = []
     const editRequests: EditRequestTarget[] = []
     const origClipboard = navigator.clipboard
     const copiedTexts: string[] = []
@@ -1318,9 +1319,31 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       ;(store.actions as unknown as { openFilePreview: (req: Record<string, unknown>) => void }).openFilePreview = (req) => {
         previewRequests.push(req)
       }
+      ;(store.actions as unknown as { openTarget: (target: unknown, opts?: unknown) => void }).openTarget = (target, opts) => {
+        openTargetRequests.push({ target, opts })
+      }
 
-      const combinedText = '/skill:git-commit\n[App Entry](src/app.ts#L10-L20)\n\n请检查改动'
-      const fileOnlyText = '[Vault Overview](topics/overview.md)'
+      const workspaceRef = {
+        provider: 'core:workspace',
+        id: 'src/app.ts#L10-L20',
+        label: 'App Entry',
+        hint: 'src/app.ts',
+        icon: 'file-code',
+      }
+      const pluginTargetRef = {
+        provider: 'plugin:docs',
+        id: 'topics/overview.md',
+        label: 'Vault Overview',
+        hint: 'Docs · topics/overview.md',
+        icon: 'book-open',
+        target: 'screen:plugin:docs/library?path=topics%2Foverview.md',
+      }
+      const staticRef = {
+        provider: 'plugin:misc',
+        id: 'item-1',
+        label: 'Static Ref',
+      }
+      const combinedText = '/skill:git-commit\n请检查改动'
       const externalText = '[Docs](https://example.com/docs)\n\nCheck online'
 
       const mounted = await mountDomRoot(
@@ -1333,10 +1356,11 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
             e(TimelineHumanMessage, {
               item: {
                 kind: 'human',
-                key: 'h-skill-and-file',
+                key: 'h-skill-and-refs',
                 entryId: '201',
                 text: combinedText,
                 origin: 'human',
+                references: [workspaceRef, pluginTargetRef],
                 fallback: false,
               },
               conversation: conv,
@@ -1347,10 +1371,11 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
             e(TimelineHumanMessage, {
               item: {
                 kind: 'human',
-                key: 'h-file-only',
+                key: 'h-ref-only',
                 entryId: '202',
-                text: fileOnlyText,
+                text: '',
                 origin: 'human',
+                references: [pluginTargetRef, staticRef],
                 fallback: false,
               },
               conversation: conv,
@@ -1381,25 +1406,38 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       const rows = host.querySelectorAll('.msg-human-row')
       assert.equal(rows.length, 3)
 
-      // 1. /skill: + leading file ref renders both chips in .msg-human-leading-chips
+      // 1. /skill: + structured references render chips in .msg-human-leading-chips
       const row1 = rows[0]!
       assert.ok(row1.querySelector('.msg-human-leading-chips') !== null)
       const skillChip = row1.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')
-      const fileChip = row1.querySelector<HTMLButtonElement>('button.msg-human-file-chip')
+      const refChips = [...row1.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
       assert.ok(skillChip !== null, 'renders .msg-human-skill-chip')
-      assert.ok(fileChip !== null, 'renders .msg-human-file-chip')
-      assert.equal(fileChip.textContent?.trim(), 'App Entry#L10-L20')
+      assert.equal(refChips.length, 2, 'renders both reference chips')
+      assert.equal(refChips[0]!.textContent?.trim(), 'App Entry')
+      assert.equal(refChips[0]!.getAttribute('title'), 'App Entry — src/app.ts')
+      assert.equal(refChips[1]!.textContent?.trim(), 'Vault Overview')
+      assert.equal(refChips[1]!.getAttribute('title'), 'Vault Overview — Docs · topics/overview.md')
       const body1 = row1.querySelector('.msg-ai-body')
       assert.equal(body1?.textContent?.trim(), '请检查改动')
 
+      // Clicking core:workspace ref calls openFilePreview with parsed line range
       await act(async () => {
-        fileChip.click()
+        refChips[0]!.click()
       })
       assert.deepEqual(previewRequests[0], {
         conversationId: 77,
         path: 'src/app.ts',
         startLine: 10,
         endLine: 20,
+      })
+
+      // Clicking target-bearing ref calls openTarget(target, { split: true })
+      await act(async () => {
+        refChips[1]!.click()
+      })
+      assert.deepEqual(openTargetRequests[0], {
+        target: 'screen:plugin:docs/library?path=topics%2Foverview.md',
+        opts: { split: true },
       })
 
       const copyBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]')
@@ -1414,16 +1452,24 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
       await act(async () => {
         editBtn.click()
       })
-      assert.deepEqual(editRequests[0], { text: combinedText, entryId: 201 })
+      assert.deepEqual(editRequests[0], {
+        text: combinedText,
+        entryId: 201,
+        references: [workspaceRef, pluginTargetRef],
+      })
 
-      // 2. File-ref-only message renders chip with no empty Markdown body
+      // 2. Reference-only message renders pill with chips, static chip for targetless ref, and no empty Markdown body
       const row2 = rows[1]!
       assert.equal(row2.querySelector('button.msg-human-file-chip')?.textContent?.trim(), 'Vault Overview')
+      const staticChip = row2.querySelector<HTMLElement>('span.msg-human-file-chip-static')
+      assert.ok(staticChip !== null, 'targetless reference renders static span instead of dead button')
+      assert.equal(staticChip.textContent?.trim(), 'Static Ref')
+      assert.equal(staticChip.getAttribute('title'), 'item-1')
       assert.ok(row2.querySelector('.msg-ai-body') === null)
 
-      // 3. External link stays in Markdown body (never promoted to file chip)
+      // 3. External link stays in Markdown body (never promoted to reference chip)
       const row3 = rows[2]!
-      assert.ok(row3.querySelector('button.msg-human-file-chip') === null)
+      assert.ok(row3.querySelector('.msg-human-file-chip') === null)
       assert.ok(row3.querySelector('.msg-ai-body a[href="https://example.com/docs"]') !== null)
     } finally {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })

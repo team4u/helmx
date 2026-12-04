@@ -3,7 +3,13 @@
  * orchestration hook used by both Composer and AgentStandbyPane.
  */
 import { useLayoutEffect, useMemo } from 'react'
-import type { ConversationScopeTarget, ConversationSummary, HelmxLocale, Profile } from '@helmx/protocol/browser'
+import type {
+  ContextReference,
+  ConversationScopeTarget,
+  ConversationSummary,
+  HelmxLocale,
+  Profile,
+} from '@helmx/protocol/browser'
 import { buildSlashMenuItems, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
 import type { ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -35,6 +41,7 @@ export interface UseComposerCompletionsInput {
   onSelectTemplate?: (template: ResolvedPromptTemplate) => void
   locale: HelmxLocale
   resetKey: string | number
+  onStageReference?: (reference: ContextReference) => void
   disabled?: boolean
 }
 
@@ -58,6 +65,7 @@ export function useComposerCompletions({
   onSelectTemplate,
   locale,
   resetKey,
+  onStageReference,
   disabled = false,
 }: UseComposerCompletionsInput): UseComposerCompletionsResult {
   const groupedUi = useGroupedUi()
@@ -80,6 +88,7 @@ export function useComposerCompletions({
     scopeTarget,
     profileId: profile?.id,
     resetKey,
+    onStageReference,
     disabled,
   })
 

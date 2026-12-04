@@ -9,9 +9,11 @@ import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
+  CORE_WORKSPACE_REF_PROVIDER,
   type ComposerMenuSlotProps,
   type ComposerStatusSlotProps,
   type ComposerToolbarSlotProps,
+  type ContextReference,
   type ConversationScopeTarget,
   type ConversationSummary,
   type Profile,
@@ -28,7 +30,7 @@ import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
 import {
   ComposerInputShell,
   type ComposerAttachmentItem,
-  type ComposerFileRefItem,
+  type ComposerReferenceItem,
 } from '../ComposerInputShell.js'
 import { focusComposerInput } from '../composer-controller.js'
 import {
@@ -56,7 +58,13 @@ import {
   type ResolvedPromptTemplate,
 } from '../prompt-templates-model.js'
 import { updateTemplateSessionValue } from '../template-slots-model.js'
-import { workspaceFileRefDisplayLabel } from '../workspace-file-refs.js'
+import {
+  contextReferenceKey,
+  contextReferenceTooltip,
+  mergeContextReferences,
+  parseWorkspaceReferenceTarget,
+  removeContextReference,
+} from '../context-references.js'
 import { buildStandbyAttachmentItems } from './standby-attachment-items.js'
 import { StandbyComposerAboveBox } from './StandbyComposerAboveBox.js'
 
@@ -107,7 +115,7 @@ export function StandbyComposer({
 }: StandbyComposerProps) {
   const { locale, t } = useWebLocale()
   const externalStore = useHelmxExternalStore()
-  const { openTarget } = useStoreActions()
+  const { openTarget, openFilePreview } = useStoreActions()
   const groupedUi = useGroupedUi()
   const globalTemplates = useTemplates()
   const isMobile = useIsMobile(680)
@@ -130,7 +138,7 @@ export function StandbyComposer({
   const inFlight = busy || runningCommand !== null
   const hasContent =
     draft.text.trim() !== '' ||
-    draft.fileRefs.length > 0 ||
+    draft.references.length > 0 ||
     draft.localFiles.length > 0 ||
     draft.uploaded.length > 0
   const sendDisabled = inFlight || !hasContent || envError !== null
@@ -147,6 +155,14 @@ export function StandbyComposer({
   }, [draftKey])
   const setDraftMeta = useCallback((metaKey: string, value: unknown): void => {
     setStandbyDraftInputMeta(draftKey, metaKey, value)
+  }, [draftKey])
+  const stageReference = useCallback((ref: ContextReference): void => {
+    const current = getStandbyDraft(draftKey)
+    if (current.sending) return
+    const merged = mergeContextReferences(current.references, [ref])
+    if (merged.changed) {
+      updateStandbyDraft(draftKey, { references: merged.references })
+    }
   }, [draftKey])
 
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
@@ -234,6 +250,7 @@ export function StandbyComposer({
     onSelectTemplate: onApplySlashTemplate !== undefined ? handleSelectSlashTemplate : undefined,
     locale,
     resetKey: draftKey,
+    onStageReference: stageReference,
     disabled: busy,
   })
 
@@ -262,34 +279,53 @@ export function StandbyComposer({
     () => buildStandbyAttachmentItems(draft, draftKey, busy, t, imagePreviewUrls),
     [draft.localFiles, draft.uploaded, draftKey, busy, t, imagePreviewUrls],
   )
-  const fileRefItems = useMemo<ComposerFileRefItem[]>(
+  const referenceItems = useMemo<ComposerReferenceItem[]>(
     () =>
-      draft.fileRefs.map((ref, idx) => ({
-        key: `${ref.path}:${ref.startLine ?? ''}:${ref.endLine ?? ''}:${idx}`,
-        label: workspaceFileRefDisplayLabel(ref),
-        title: ref.path,
-        removeDisabled: busy,
-        onRemove: () => {
-          const current = getStandbyDraft(draftKey)
-          updateStandbyDraft(draftKey, {
-            fileRefs: current.fileRefs.filter(
-              (item) =>
-                !(
-                  item.path === ref.path &&
-                  item.startLine === ref.startLine &&
-                  item.endLine === ref.endLine
-                ),
-            ),
-          })
-        },
-      })),
-    [draft.fileRefs, draftKey, busy],
+      draft.references.map((ref) => {
+        const workspaceTarget =
+          ref.provider === CORE_WORKSPACE_REF_PROVIDER && anchoredConversation !== undefined
+            ? parseWorkspaceReferenceTarget(ref.id)
+            : null
+        const targetUrl =
+          ref.provider !== CORE_WORKSPACE_REF_PROVIDER &&
+          ref.target !== undefined &&
+          ref.target !== ''
+            ? ref.target
+            : undefined
+        const onPreview =
+          workspaceTarget !== null && anchoredConversation !== undefined
+            ? () =>
+                openFilePreview({
+                  conversationId: anchoredConversation.id,
+                  path: workspaceTarget.path,
+                  ...(workspaceTarget.startLine !== undefined ? { startLine: workspaceTarget.startLine } : {}),
+                  ...(workspaceTarget.endLine !== undefined ? { endLine: workspaceTarget.endLine } : {}),
+                })
+            : targetUrl !== undefined
+              ? () => openTarget(targetUrl, { split: true })
+              : undefined
+        return {
+          key: contextReferenceKey(ref),
+          label: ref.label,
+          icon: ref.icon ?? 'file-text',
+          title: contextReferenceTooltip(ref),
+          ...(onPreview !== undefined ? { onPreview } : {}),
+          removeDisabled: busy,
+          onRemove: () => {
+            const current = getStandbyDraft(draftKey)
+            updateStandbyDraft(draftKey, {
+              references: removeContextReference(current.references, ref),
+            })
+          },
+        }
+      }),
+    [draft.references, draftKey, busy, anchoredConversation, openFilePreview, openTarget],
   )
 
   return (
     <ComposerInputShell
       attachments={attachmentItems}
-      fileRefs={fileRefItems}
+      references={referenceItems}
       shortcuts={{
         panel: isSplit ? 'split' : 'primary',
         onRunShortcutCommand: (pluginId, commandId, source) => {

@@ -6,6 +6,7 @@
  * 本模块仅导出纯函数与 hook（无组件），严格遵守 Fast Refresh .ts 约定。
  */
 import { useCallback, useSyncExternalStore } from 'react'
+import type { ContextReference } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { PendingAttachment } from '../composer-model.js'
 import type { TemplateSessionState } from '../template-slots-model.js'
@@ -16,6 +17,7 @@ export interface RecoverableComposerDraft {
   templateSession?: TemplateSessionState
   entryId?: number
   attachments: PendingAttachment[]
+  references?: ContextReference[]
   kind: 'failed' | 'withdrawn'
 }
 
@@ -46,6 +48,7 @@ export function setRecoverableDraft(draft: RecoverableComposerDraft): void {
       : {}),
     ...(draft.entryId !== undefined ? { entryId: draft.entryId } : {}),
     attachments: [...draft.attachments],
+    ...(draft.references !== undefined && draft.references.length > 0 ? { references: [...draft.references] } : {}),
     kind: draft.kind,
   })
   notifyListeners()
@@ -86,13 +89,20 @@ function previewDraftText(text: string): string {
   return `${normalized.slice(0, 80)}…`
 }
 
-function formatAttachmentList(
+function formatAttachmentAndRefList(
   attachments: ReadonlyArray<Pick<PendingAttachment, 'name' | 'artifactId'>>,
+  references?: ReadonlyArray<Pick<ContextReference, 'label' | 'id'>>,
 ): string {
-  return attachments
-    .map((attachment) => attachment.name.trim() || attachment.artifactId)
-    .filter((label) => label !== '')
-    .join(', ')
+  const parts: string[] = []
+  for (const ref of references ?? []) {
+    const label = ref.label.trim() || ref.id
+    if (label !== '') parts.push(label)
+  }
+  for (const attachment of attachments) {
+    const label = attachment.name.trim() || attachment.artifactId
+    if (label !== '') parts.push(label)
+  }
+  return parts.join(', ')
 }
 
 export function formatRecoverableDraftSummary(
@@ -100,9 +110,10 @@ export function formatRecoverableDraftSummary(
   attachments: ReadonlyArray<Pick<PendingAttachment, 'name' | 'artifactId'>>,
   kind: 'failed' | 'withdrawn',
   t: WebMessageTranslator,
+  references?: ReadonlyArray<Pick<ContextReference, 'label' | 'id'>>,
 ): string {
   const preview = previewDraftText(text)
-  const attachmentList = formatAttachmentList(attachments)
+  const attachmentList = formatAttachmentAndRefList(attachments, references)
   if (kind === 'failed') {
     if (preview !== '' && attachmentList !== '') {
       return t('composer.send.unsentContentBoth', { text: preview, attachments: attachmentList })

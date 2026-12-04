@@ -21,6 +21,8 @@ export interface ComposerDirtySnapshot {
   editingEntry: boolean
   /** Pending attachments are held. */
   hasAttachments: boolean
+  /** Pending context references are held. */
+  hasReferences?: boolean
   /** A send or attachment upload is in flight. */
   busy: boolean
 }
@@ -87,7 +89,7 @@ export function getComposerDirtySummary(): ComposerDirtySummary {
 
 /** Pure function: whether a single snapshot carries unsubmitted local state. */
 export function isComposerDirtySnapshot(snapshot: ComposerDirtySnapshot): boolean {
-  return snapshot.hasDraftText || snapshot.editingEntry || snapshot.hasAttachments || snapshot.busy
+  return snapshot.hasDraftText || snapshot.editingEntry || snapshot.hasAttachments || snapshot.hasReferences === true || snapshot.busy
 }
 
 /** Report (or update) one Composer instance's dirty snapshot. */

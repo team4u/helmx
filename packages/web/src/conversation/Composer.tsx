@@ -1,6 +1,12 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ComposerMenuSlotProps, ComposerScopeProps, ConversationSummary, WhenBusy } from '@helmx/protocol/browser'
-import { COMPOSER_DOCK_SLOT, COMPOSER_MENU_SLOT, COMPOSER_STATUS_SLOT, COMPOSER_TOOLBAR_SLOT } from '@helmx/protocol/browser'
+import {
+  COMPOSER_DOCK_SLOT,
+  COMPOSER_MENU_SLOT,
+  COMPOSER_STATUS_SLOT,
+  COMPOSER_TOOLBAR_SLOT,
+  CORE_WORKSPACE_REF_PROVIDER,
+} from '@helmx/protocol/browser'
 import { Button, HelmxIcon, Kbd } from '@helmx/ui'
 import {
   ComposerCommandContext,
@@ -26,7 +32,16 @@ import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
-import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
+import {
+  ComposerInputShell,
+  type ComposerAttachmentItem,
+  type ComposerReferenceItem,
+} from './ComposerInputShell.js'
+import {
+  contextReferenceKey,
+  contextReferenceTooltip,
+  parseWorkspaceReferenceTarget,
+} from './context-references.js'
 import {
   buildComposerCompletionGroup,
   buildComposerDndGroup,
@@ -113,7 +128,7 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { openTarget, openArtifactPreview } = useStoreActions()
+  const { openTarget, openArtifactPreview, openFilePreview } = useStoreActions()
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
@@ -210,6 +225,7 @@ export const Composer = memo(function Composer({
     text,
     templateSession,
     attachments,
+    references,
     editingEntryId,
     sending,
     uploading,
@@ -230,6 +246,8 @@ export const Composer = memo(function Composer({
     cancelEdit,
     uploadFiles,
     removeAttachment,
+    stageReference,
+    removeReference,
     applyHistoryEdit,
     withdrawQueuedInput,
     send,
@@ -364,6 +382,7 @@ export const Composer = memo(function Composer({
     onSelectTemplate: handleSelectSlashTemplate,
     locale,
     resetKey: conversation.id,
+    onStageReference: stageReference,
   })
 
   const handleUploadFiles = useCallback((files: File[]) => {
@@ -469,10 +488,49 @@ export const Composer = memo(function Composer({
     [attachments, imagePreviewUrls, removeAttachment, openArtifactPreview, conversation.id],
   )
 
+  const referenceItems = useMemo<ComposerReferenceItem[]>(
+    () =>
+      references.map((ref) => {
+        const workspaceTarget =
+          ref.provider === CORE_WORKSPACE_REF_PROVIDER
+            ? parseWorkspaceReferenceTarget(ref.id)
+            : null
+        const targetUrl =
+          ref.provider !== CORE_WORKSPACE_REF_PROVIDER &&
+          ref.target !== undefined &&
+          ref.target !== ''
+            ? ref.target
+            : undefined
+        const onPreview =
+          workspaceTarget !== null
+            ? () =>
+                openFilePreview({
+                  conversationId: conversation.id,
+                  path: workspaceTarget.path,
+                  ...(workspaceTarget.startLine !== undefined ? { startLine: workspaceTarget.startLine } : {}),
+                  ...(workspaceTarget.endLine !== undefined ? { endLine: workspaceTarget.endLine } : {}),
+                })
+            : targetUrl !== undefined
+              ? () => openTarget(targetUrl, { split: true })
+              : undefined
+        return {
+          key: contextReferenceKey(ref),
+          label: ref.label,
+          icon: ref.icon ?? 'file-text',
+          title: contextReferenceTooltip(ref),
+          ...(onPreview !== undefined ? { onPreview } : {}),
+          removeDisabled: sending,
+          onRemove: () => removeReference(ref),
+        }
+      }),
+    [references, conversation.id, openFilePreview, openTarget, sending, removeReference],
+  )
+
   return (
     <ComposerCommandContext.Provider value={commandRegistry}>
       <ComposerInputShell
           attachments={attachmentItems}
+          references={referenceItems}
           shortcuts={{
             panel: isSplit ? 'split' : 'primary',
             active: staged,
@@ -656,6 +714,7 @@ export const Composer = memo(function Composer({
                 envBlocker={envBlocker}
                 text={text}
                 hasAttachments={attachments.length > 0}
+                hasReferences={references.length > 0}
                 send={sendWithTemplateValidation}
                 abortTurn={abortTurn}
               />

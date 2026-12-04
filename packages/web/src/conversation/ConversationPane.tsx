@@ -201,7 +201,8 @@ export function ConversationPane({
   const requestEdit = useCallback((target: EditRequestTarget): void => {
     // prefill 绑定会话 id：即使未来 Pane 复用不重挂载，旧会话的编辑目标也不会注入新会话 Composer
     const hasAttachments = target.attachments !== undefined && target.attachments.length > 0
-    if (target.text.trim() === '' && target.entryId === undefined && !hasAttachments) {
+    const hasReferences = target.references !== undefined && target.references.length > 0
+    if (target.text.trim() === '' && target.entryId === undefined && !hasAttachments && !hasReferences) {
       setPrefill(null)
       return
     }
