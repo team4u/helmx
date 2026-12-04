@@ -120,6 +120,7 @@ interface PortLog {
   actions: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }>
   inputs: Array<{ conversationId: number; text: string; origin: string; whenBusy?: string }>
   targets: Array<{ target: string; split?: boolean }>
+  standbyCalls?: Array<{ profileId: string; options?: SDK.OpenAgentStandbyOptions }>
   drawers: number[]
   artifacts: Array<{ artifactId: string; conversationId?: number }>
   workbench: Array<boolean | string>
@@ -285,6 +286,10 @@ function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTes
     },
     openTarget: (target, options) => {
       log.targets.push({ target, split: options?.split })
+    },
+    openAgentStandby: (profileId, options) => {
+      log.standbyCalls ??= []
+      log.standbyCalls.push({ profileId, ...(options !== undefined ? { options } : {}) })
     },
     openConversationDrawer: (conversationId) => {
       log.drawers.push(conversationId)
@@ -776,7 +781,7 @@ test('hooks throw explicitly without a host port (never silently degraded)', { t
 // ---------------------------------------------------------------------------
 
 test('createPluginClientContext: actions / input / navigation / notifications / docs each forward to the port', { timeout: 60_000 }, async () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+  const log: PortLog = { actions: [], inputs: [], targets: [], standbyCalls: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   const ctx = SDK.createPluginClientContext(port, 'p1', 7, { draft: '', attachments: [], sending: false, setDraft() {}, insertText() {}, submit: () => Promise.resolve() })
   assert.equal(ctx.pluginId, 'p1')
@@ -800,10 +805,17 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
 
   ctx.openScreen('conversation:1')
   ctx.openSplitScreen('screen:builtin:herdr/overview')
+  ctx.openAgentStandby('  notes  ', { split: true, appendText: '[Overview](topics/overview.md)\n', dedupeToken: '(topics/overview.md)' })
   assert.deepEqual(log.targets, [
     { target: 'conversation:1', split: undefined },
     { target: 'screen:builtin:herdr/overview', split: true },
   ], 'openScreen / openSplitScreen go through port openTarget')
+  assert.deepEqual(log.standbyCalls, [
+    {
+      profileId: 'notes',
+      options: { split: true, appendText: '[Overview](topics/overview.md)\n', dedupeToken: '(topics/overview.md)' },
+    },
+  ], 'openAgentStandby trims profileId and forwards options through port.openAgentStandby')
 
   ctx.openConversationDrawer(3)
   ctx.openArtifact('art-1')
@@ -839,6 +851,7 @@ test('createPluginClientContext: submitInput without conversation context reject
   const ctx = SDK.createPluginClientContext(port, 'p1', undefined)
   // The host and context implementations reject these cases explicitly.
   await assert.rejects(() => ctx.submitInput('x'), /submitInput has no target conversation/, 'without a conversation, never drop silently')
+  assert.throws(() => ctx.openAgentStandby('   '), /non-empty profileId/, 'blank profileId is rejected explicitly')
   assert.throws(() => { void ctx.callAction('a', 1, { conversationId: 0 }) }, /must be a positive integer/, 'invalid conversation ID rejected synchronously')
   await assert.rejects(() => ctx.getPluginSessionDoc('runs'), /getPluginSessionDoc has no target conversation/)
 })

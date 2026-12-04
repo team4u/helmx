@@ -757,4 +757,56 @@ describe('standby-pane UX', () => {
     assert.ok(touchCwdInput !== null)
     assert.ok(document.activeElement !== touchCwdInput, 'coarse touch device does not auto-focus cwd input')
   })
+
+  test('explicit requestStandbyFocus with caret="end" places caret at end of staged draft in Source and preserves WYSIWYG focus', { timeout: 60_000 }, async () => {
+    stubMatchMedia(() => false)
+    setComposerEditorMode('source')
+    const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const initialDraft = '[Vault Overview](topics/overview.md)\n'
+    updateStandbyDraft(draftKey, { text: initialDraft })
+    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
+
+    const store = makeStandbyStore()
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant' })),
+    )
+    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    assert.ok(ta !== null)
+    assert.ok(document.activeElement === ta, 'Source textarea must be focused')
+    assert.equal(ta.value, initialDraft)
+    assert.equal(ta.selectionStart, initialDraft.length)
+    assert.equal(ta.selectionEnd, initialDraft.length)
+
+    // Updating the draft on an already-mounted pane + new caret='end' ticket moves caret to new end
+    const secondDraft = `${initialDraft}[Linked Guide](topics/linked.md)\n`
+    await act(async () => {
+      updateStandbyDraft(draftKey, { text: secondDraft })
+      requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
+    })
+    assert.ok(document.activeElement === ta, 'Source textarea remains focused after append')
+    assert.equal(ta.value, secondDraft)
+    assert.equal(ta.selectionStart, secondDraft.length)
+    assert.equal(ta.selectionEnd, secondDraft.length)
+    cleanup()
+
+    // WYSIWYG mode: keeps editor focused with updated content after explicit caret='end' update
+    stubMatchMedia(() => false)
+    setComposerEditorMode('wysiwyg')
+    updateStandbyDraft(draftKey, { text: initialDraft })
+    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
+    mounted = await mountDomRoot(
+      e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
+    )
+    const pm = await waitForManagedEditable(mounted.host)
+    await waitForCondition(() => document.activeElement === pm)
+    assert.ok(document.activeElement === pm, 'WYSIWYG editor must focus on staged draft')
+
+    await act(async () => {
+      updateStandbyDraft(draftKey, { text: secondDraft })
+      requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
+    })
+    await flushAnimationFrames()
+    assert.ok(document.activeElement === pm, 'WYSIWYG editor remains focused after draft append')
+    assert.ok((pm.textContent ?? '').includes('Linked Guide'))
+  })
 })

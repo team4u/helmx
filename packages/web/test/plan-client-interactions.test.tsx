@@ -134,6 +134,7 @@ describe('plan-client-interactions', () => {
       submitInput: async () => {},
       openScreen: () => {},
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openConversationDrawer: () => {},
       openArtifact: (artifactId) => {
         artifactCalls.push(artifactId)

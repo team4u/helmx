@@ -28,6 +28,7 @@ function makePluginCtx(pluginId: string) {
     submitInput: async () => {},
     openScreen: () => {},
     openSplitScreen: () => {},
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifact: () => {},
     openWorkbench: () => {},

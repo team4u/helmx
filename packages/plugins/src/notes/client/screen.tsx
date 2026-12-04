@@ -151,14 +151,26 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             </Button>
           </>
         ) : (
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="edit"
-            onClick={() => model.startEdit(activeNotePath)}
-          >
-            {t(NOTES_COPY.edit)}
-          </Button>
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="sparkles"
+              title={t(NOTES_COPY.askAiTitle)}
+              aria-label={t(NOTES_COPY.askAiTitle)}
+              onClick={() => model.askAiForNote(activeNotePath)}
+            >
+              {t(NOTES_COPY.askAi)}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="edit"
+              onClick={() => model.startEdit(activeNotePath)}
+            >
+              {t(NOTES_COPY.edit)}
+            </Button>
+          </>
         )}
       </div>
     ) : null
@@ -228,6 +240,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               portalContainer={portalContainer}
               onSelectFolder={model.selectFolder}
               onSelectTag={model.selectTagFromNote}
+              onAskAi={model.askAiForNote}
               onCopyPath={(p) => void model.copyNotePath(p)}
               onRequestDelete={model.requestDelete}
               onDraftChange={(value) => model.setDraftContent(notePath, value)}

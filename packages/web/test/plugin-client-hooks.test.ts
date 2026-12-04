@@ -26,6 +26,13 @@ import {
 import type { HelmxStoreValue } from '../src/lib/types.js'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
 import { getSessionDocState, subscribeSessionDoc } from '../src/lib/session-docs.js'
+import {
+  getStandbyDraft,
+  getStandbyFocusRequest,
+  resetStandbyDrafts,
+  standbyDraftKey,
+  updateStandbyDraft,
+} from '../src/conversation/standby-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 
 const e = React.createElement
@@ -87,6 +94,7 @@ const stubCtx = {
   openScreen: () => {},
   openConversationDrawer: () => {},
   openSplitScreen: () => {},
+  openAgentStandby: () => {},
   openArtifact: () => {},
   openWorkbench: () => {},
   closeWorkbench: () => {},
@@ -315,4 +323,133 @@ test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 
   }
   assert.deepEqual(mobileNoSplitCalls, [{ target: 'screen:builtin:changes/inspector?conv=1' }])
   assert.deepEqual(mobileActiveSplitCalls, [{ target: 'screen:builtin:changes/inspector?conv=2', split: true }])
+})
+
+test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等追加草稿、清空模板与在途保护', { timeout: 60_000 }, () => {
+  type RecordedCall = { target: Parameters<HelmxStoreActions['openTarget']>[0]; split?: boolean }
+  const installMatchMedia = (matches: boolean): (() => void) => {
+    const prev = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: () => ({ matches }),
+    })
+    return () => {
+      if (prev) Object.defineProperty(window, 'matchMedia', prev)
+      else delete (window as unknown as { matchMedia?: unknown }).matchMedia
+    }
+  }
+
+  resetStandbyDrafts()
+  try {
+    // 1. Wide desktop split -> writes split draftKey, clears templateSession, navigates with split:true, sets caret:'end'
+    const desktopCalls: RecordedCall[] = []
+    const storeDesktop = makeStore({ rightTarget: null })
+    spyAction(storeDesktop, 'openTarget', (target, opts) => {
+      desktopCalls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) })
+    })
+    const splitKey = standbyDraftKey({ panel: 'split', profileId: 'notes' })
+    updateStandbyDraft(splitKey, {
+      text: 'Initial',
+      templateSession: { template: '{{x}}', values: {} },
+    })
+
+    const restoreDesktop = installMatchMedia(false)
+    try {
+      const port = createPluginClientHostPort(storeDesktop)
+      port.openAgentStandby('  notes  ', {
+        split: true,
+        appendText: '[Overview](topics/overview.md)\n',
+        dedupeToken: '(topics/overview.md)',
+      })
+      // Duplicate call with same dedupeToken does not duplicate link
+      port.openAgentStandby('notes', {
+        split: true,
+        appendText: '[Overview](topics/overview.md)\n',
+        dedupeToken: '(topics/overview.md)',
+      })
+      // Second distinct note appends cleanly
+      port.openAgentStandby('notes', {
+        split: true,
+        appendText: '[Linked](topics/linked.md)\n',
+        dedupeToken: '(topics/linked.md)',
+      })
+    } finally {
+      restoreDesktop()
+    }
+
+    assert.deepEqual(desktopCalls, [
+      { target: { kind: 'agent', profileId: 'notes' }, split: true },
+      { target: { kind: 'agent', profileId: 'notes' }, split: true },
+      { target: { kind: 'agent', profileId: 'notes' }, split: true },
+    ])
+    const splitDraft = getStandbyDraft(splitKey)
+    assert.equal(
+      splitDraft.text,
+      'Initial\n[Overview](topics/overview.md)\n[Linked](topics/linked.md)\n',
+    )
+    assert.equal(splitDraft.templateSession, undefined)
+    assert.equal(getStandbyFocusRequest()?.panel, 'split')
+    assert.equal(getStandbyFocusRequest()?.profileId, 'notes')
+    assert.equal(getStandbyFocusRequest()?.caret, 'end')
+
+    // 2. Narrow viewport with empty right stage -> degrades to primary draftKey and primary navigation
+    resetStandbyDrafts()
+    const mobileNoSplitCalls: RecordedCall[] = []
+    const mobileActiveSplitCalls: RecordedCall[] = []
+    const storeMobileNoSplit = makeStore({ rightTarget: null })
+    spyAction(storeMobileNoSplit, 'openTarget', (target, opts) => {
+      mobileNoSplitCalls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) })
+    })
+    const storeMobileActiveSplit = makeStore({
+      rightTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: {} },
+    })
+    spyAction(storeMobileActiveSplit, 'openTarget', (target, opts) => {
+      mobileActiveSplitCalls.push({ target, ...(opts?.split !== undefined ? { split: opts.split } : {}) })
+    })
+    const restoreMobile = installMatchMedia(true)
+    try {
+      createPluginClientHostPort(storeMobileNoSplit).openAgentStandby('notes', {
+        split: true,
+        appendText: '[A](a.md)\n',
+        dedupeToken: '(a.md)',
+      })
+      assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'notes' })).text, '[A](a.md)\n')
+      assert.equal(getStandbyFocusRequest()?.panel, 'primary')
+
+      // Narrow viewport when right stage already has a tab -> retains split
+      createPluginClientHostPort(storeMobileActiveSplit).openAgentStandby('notes', {
+        split: true,
+        appendText: '[B](b.md)\n',
+        dedupeToken: '(b.md)',
+      })
+      assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'notes' })).text, '[B](b.md)\n')
+      assert.equal(getStandbyFocusRequest()?.panel, 'split')
+    } finally {
+      restoreMobile()
+    }
+    assert.deepEqual(mobileNoSplitCalls, [{ target: { kind: 'agent', profileId: 'notes' } }])
+    assert.deepEqual(mobileActiveSplitCalls, [{ target: { kind: 'agent', profileId: 'notes' }, split: true }])
+
+    // 3. In-flight sending or anchored conversationId protects draft text from mutation
+    resetStandbyDrafts()
+    const sendingKey = standbyDraftKey({ panel: 'split', profileId: 'notes' })
+    updateStandbyDraft(sendingKey, { text: 'Sending...', sending: true })
+    const anchoredKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+    updateStandbyDraft(anchoredKey, { text: 'Anchored...', conversationId: 42 })
+
+    const restoreDesktop2 = installMatchMedia(false)
+    try {
+      const port = createPluginClientHostPort(makeStore({ rightTarget: null }))
+      port.openAgentStandby('notes', { split: true, appendText: '[C](c.md)\n', dedupeToken: '(c.md)' })
+      port.openAgentStandby('coder', { appendText: '[D](d.md)\n', dedupeToken: '(d.md)' })
+      assert.equal(getStandbyDraft(sendingKey).text, 'Sending...')
+      assert.equal(getStandbyDraft(anchoredKey).text, 'Anchored...')
+      assert.throws(() => port.openAgentStandby('   '), /non-empty profileId/)
+    } finally {
+      restoreDesktop2()
+    }
+  } finally {
+    resetStandbyDrafts()
+  }
 })

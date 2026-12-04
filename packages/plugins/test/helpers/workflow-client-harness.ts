@@ -451,6 +451,7 @@ export function createWorkflowHostHarness(init: {
         log.screens.push(target)
       }
     },
+    openAgentStandby: () => {},
     openConversationDrawer: (id) => {
       log.drawers.push(id)
     },

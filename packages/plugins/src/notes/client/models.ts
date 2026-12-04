@@ -226,6 +226,62 @@ export function getNoteBasenameTitle(notePath: string): string {
   return base.replace(/\.md$/i, '') || notePath
 }
 
+function isMarkdownUnsafePathChar(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  if (code <= 0x20 || code === 0x7f) return true
+  return (
+    ch === '(' ||
+    ch === ')' ||
+    ch === '#' ||
+    ch === '?' ||
+    ch === '%' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '[' ||
+    ch === ']' ||
+    ch === '"' ||
+    ch === '`' ||
+    ch === "'" ||
+    ch === '\\'
+  )
+}
+
+function encodeMarkdownNotePath(relPath: string): string {
+  return relPath
+    .split('/')
+    .map((segment) => {
+      if (segment === '.' || segment === '..') return segment
+      let out = ''
+      for (const ch of segment) {
+        out += isMarkdownUnsafePathChar(ch)
+          ? `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`
+          : ch
+      }
+      return out
+    })
+    .join('/')
+}
+
+/**
+ * Build a workspace-relative CommonMark link + idempotency token for staging
+ * a note reference into the `notes` agent standby composer.
+ */
+export function buildNoteStandbyReference(
+  notePath: string,
+  title?: string,
+): { appendText: string; dedupeToken: string } {
+  const trimmedPath = notePath.trim()
+  const encodedHref = encodeMarkdownNotePath(trimmedPath)
+  const fallbackTitle = getNoteBasenameTitle(trimmedPath)
+  const collapsed = (title ?? '').replace(/[\r\n]+/g, ' ').trim()
+  const effective = collapsed !== '' ? collapsed : fallbackTitle
+  const safeLabel = effective.replace(/([\\[\]])/g, '\\$1')
+  return {
+    appendText: `[${safeLabel}](${encodedHref})\n`,
+    dedupeToken: `(${encodedHref})`,
+  }
+}
+
 export function loadPersistedPinnedNoteTabs(): string[] {
   if (typeof window === 'undefined') return []
   try {

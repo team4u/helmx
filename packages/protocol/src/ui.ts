@@ -822,6 +822,19 @@ export interface CallActionOptions {
   conversationId?: number
 }
 
+export interface OpenAgentStandbyOptions {
+  /** Open in the right stage pane (split view; degrades to primary on narrow viewports with an empty right stage). */
+  split?: boolean
+  /**
+   * Optional text to stage into the target standby composer draft (never overwrites user text):
+   * - empty draft -> set to `appendText`;
+   * - non-empty draft -> append on a new line unless `dedupeToken` (or `appendText.trim()`) is already present.
+   */
+  appendText?: string
+  /** Optional idempotency token checked against the existing draft before appending (e.g. `(topics/overview.md)`). */
+  dedupeToken?: string
+}
+
 export interface PluginClientContext {
   pluginId: string
   /** Defaults to addressing the current plugin and slot conversation; can explicitly cross plugins. */
@@ -839,6 +852,8 @@ export interface PluginClientContext {
   openScreen(target: string): void
   /** Opens a target in the right stage pane (split / right-stage view). */
   openSplitScreen(target: string): void
+  /** Opens an agent's standby composer (`agent:<profileId>`), optionally staging text into the unsent draft and focusing the caret at the end. */
+  openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void
   /** Opens a conversation in the right stage pane (pushes onto the right stage stack or focuses it). */
   openConversationDrawer(conversationId: number): void
   /** Opens the artifact preview modal. */

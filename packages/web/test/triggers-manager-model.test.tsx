@@ -125,6 +125,7 @@ function makeSpyCtx(options: { failAction?: string } = {}): SpyCtx {
       screens.push(target)
     },
     openSplitScreen: () => {},
+    openAgentStandby: () => {},
     openConversationDrawer: (id) => {
       drawers.push(id)
     },

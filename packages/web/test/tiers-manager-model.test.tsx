@@ -89,6 +89,7 @@ function makeSpyCtx(options: { failAction?: string } = {}): SpyCtx {
     submitInput: async () => {},
     openScreen: () => {},
     openSplitScreen: () => {},
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifact: () => {},
     openWorkbench: () => {},

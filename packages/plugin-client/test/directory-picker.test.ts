@@ -463,6 +463,7 @@ function makeFilePickerHostPort(opts: {
     invokePluginAction: async () => undefined,
     submitConversationInput: async () => undefined,
     openTarget: () => {},
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifactPreview: () => {},
     setWorkbenchOpen: () => {},

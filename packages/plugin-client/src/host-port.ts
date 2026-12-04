@@ -36,6 +36,7 @@ import type {
   HostProfilesSlice,
   LocaleTranslator,
   NodeDirectoryListing,
+  OpenAgentStandbyOptions,
   PluginSlotContributionSpec,
   UsePluginsResult,
   WhenBusy,
@@ -278,6 +279,7 @@ export interface PluginClientActionPort {
 /** Navigation targets, drawer / artifact / workbench opening and notifications. */
 export interface PluginClientNavigationPort {
   openTarget(target: string, options?: { split?: boolean }): void
+  openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void
   openConversationDrawer(conversationId: number): void
   openArtifactPreview(artifactId: string, conversationId?: number): void
   /** Atomic workbench open + tab selection + optional transient focus params. */

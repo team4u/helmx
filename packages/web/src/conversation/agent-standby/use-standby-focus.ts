@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { useActiveModal, useLocationTargets } from '../../lib/store-context.js'
 import { isInlineRightStageViewport } from '../../lib/types.js'
 import {
+  focusComposerInput,
   isComposerInputElementDisabled,
   subscribeComposerInputMount,
   useFocusComposerShortcut,
@@ -55,6 +56,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       : null
   const matchingFocusSeq = matchingFocusRequest?.seq ?? null
   const consumedFocusSeqRef = useRef<number | null>(null)
+  const pendingCaretEndSeqRef = useRef<number | null>(null)
 
   const autoFocusContextRef = useRef({
     panel,
@@ -100,7 +102,13 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       ) {
         return false
       }
-      el.focus({ preventScroll: true })
+      if (explicitReq?.caret !== undefined) {
+        if (!focusComposerInput(textareaRef, explicitReq.caret)) {
+          el.focus({ preventScroll: true })
+        }
+      } else {
+        el.focus({ preventScroll: true })
+      }
       const active = typeof document === 'undefined' ? null : document.activeElement
       const focused = typeof document === 'undefined' || active === el || (active !== null && el.contains(active))
       if (!focused) return false
@@ -123,7 +131,9 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       }
       return
     }
-    tryFocusTextarea(matchingFocusRequest)
+    if (tryFocusTextarea(matchingFocusRequest) && matchingFocusRequest.caret === 'end') {
+      pendingCaretEndSeqRef.current = matchingFocusRequest.seq
+    }
   }, [
     standbyIdentity,
     standbyReady,
@@ -177,4 +187,18 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     textareaRef,
     tryFocusTextarea,
   ])
+
+  // Re-apply end caret placement after child MarkdownEditor effects sync controlled value.
+  useEffect(() => {
+    if (pendingCaretEndSeqRef.current === null) return
+    pendingCaretEndSeqRef.current = null
+    const el = textareaRef.current
+    if (el === null || !el.isConnected || isComposerInputElementDisabled(el)) return
+    const active = typeof document === 'undefined' ? null : document.activeElement
+    const stillFocused =
+      typeof document === 'undefined' || active === el || (active !== null && el.contains(active))
+    if (stillFocused) {
+      focusComposerInput(textareaRef, 'end')
+    }
+  })
 }

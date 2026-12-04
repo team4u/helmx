@@ -317,6 +317,7 @@ describe("helmx-store-rerender-isolation", () => {
       openScreen: () => {},
       openConversationDrawer: () => {},
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openArtifact: () => {},
       openWorkbench: () => {},
       closeWorkbench: () => {},

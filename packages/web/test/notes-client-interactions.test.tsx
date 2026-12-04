@@ -34,6 +34,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import type {
   ConversationSummary,
+  OpenAgentStandbyOptions,
   PluginClientContext as PluginClientContextType,
   PluginSummary,
   ScreenProps,
@@ -703,6 +704,7 @@ describe('notes-client-interactions', () => {
       fetches: [] as Array<{ path: string; method: string }>,
       screens: [] as string[],
       splitScreens: [] as string[],
+      standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>,
       notices: [] as Array<{ message: string; tone: string }>,
       paramUpdates: [] as Array<{ patch: Record<string, string | undefined>; push?: boolean }>,
       sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>,
@@ -770,6 +772,9 @@ describe('notes-client-interactions', () => {
         if (opts?.split === true) logs.splitScreens.push(target)
         else logs.screens.push(target)
       },
+      openAgentStandby: (profileId, opts) => {
+        logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) })
+      },
       openConversationDrawer: () => {},
       openArtifactPreview: () => {},
       setWorkbenchOpen: () => {},
@@ -795,6 +800,7 @@ describe('notes-client-interactions', () => {
       submitInput: async () => {},
       openScreen: (target) => port.openTarget(target),
       openSplitScreen: (target) => port.openTarget(target, { split: true }),
+      openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
       openConversationDrawer: () => {},
       openArtifact: () => {},
       openWorkbench: () => {},
@@ -1601,7 +1607,7 @@ describe('notes-client-interactions', () => {
       )
       assert.ok((mdBody.textContent ?? '').includes('See Linked Guide'))
 
-      // Document header `...` menu exposes Copy path, Reload from disk, and Delete
+      // Document header `...` menu exposes Ask AI, Copy path, Reload from disk, and Delete
       const copiedValues: string[] = []
       const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
       Object.defineProperty(navigator, 'clipboard', {
@@ -1616,7 +1622,9 @@ describe('notes-client-interactions', () => {
         const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
         assert.ok(docMenuTrigger !== null)
         await openDropdownMenu(docMenuTrigger)
-        const menuText = [...stageHost.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '').join(' | ')
+        const menuItems = [...stageHost.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
+        assert.ok((menuItems[0] ?? '').includes('Ask AI'), 'Ask AI must be the first item in note actions menu')
+        const menuText = menuItems.join(' | ')
         assert.ok(menuText.includes('Copy path'))
         assert.ok(menuText.includes('Reload from disk'))
         assert.ok(menuText.includes('Delete'))
@@ -2870,6 +2878,128 @@ describe('notes-client-interactions', () => {
     } finally {
       URL.createObjectURL = origCreateObjectURL
       URL.revokeObjectURL = origRevokeObjectURL
+    }
+  })
+
+  test('Ask AI shortcut: available in reading mode tabstrip & menu, encodes special paths/titles, hides while editing, and preserves split=true', TIMEOUT, async () => {
+    const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
+    const specialNote = {
+      path: specialPath,
+      title: '架构 [v1]\n草稿',
+      content: '# 架构 [v1] 草稿\n\nBody.',
+      body: '# 架构 [v1] 草稿\n\nBody.',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS,
+      size: 64,
+      sha256: 'sha-special-1',
+    }
+    const specialIndex = {
+      vaultDir: '/tmp-vault/notes',
+      notes: [
+        ...SAMPLE_INDEX.notes,
+        {
+          path: specialPath,
+          title: specialNote.title,
+          excerpt: 'Body.',
+          tags: [],
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+          size: 64,
+        },
+      ],
+      tree: SAMPLE_INDEX.tree,
+      tags: SAMPLE_INDEX.tags,
+    }
+    const notesByPath: Record<string, typeof specialNote> = {
+      ...(SAMPLE_NOTES as Record<string, typeof specialNote>),
+      [specialPath]: specialNote,
+    }
+
+    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      isSplit: false,
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(specialIndex)
+        if (actionId === 'read') return structuredClone(notesByPath[String(input.path ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost } = mounted
+      // TabStrip trailing Ask AI button
+      const askAiBtn = buttonByText(stageHost, 'Ask AI')
+      assert.equal(askAiBtn.getAttribute('aria-label'), 'Ask Notes Assistant about this note')
+      await act(async () => {
+        askAiBtn.click()
+      })
+      assert.deepEqual(harness.logs.standbyCalls, [
+        {
+          profileId: 'notes',
+          options: {
+            split: true,
+            appendText: '[Vault Overview](topics/overview.md)\n',
+            dedupeToken: '(topics/overview.md)',
+          },
+        },
+      ])
+
+      // Document `...` menu Ask AI item triggers the same openAgentStandby call
+      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
+      assert.ok(docMenuTrigger !== null)
+      await openDropdownMenu(docMenuTrigger)
+      await clickMenuItemByText(stageHost, 'Ask AI')
+      assert.equal(harness.logs.standbyCalls.length, 2)
+      assert.deepEqual(harness.logs.standbyCalls[1], harness.logs.standbyCalls[0])
+
+      // Entering Edit mode removes Ask AI button (only Cancel/Save remain)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(
+        [...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Ask AI')),
+        false,
+        'Ask AI button must be hidden in edit mode to prevent dirty-draft write conflicts',
+      )
+    } finally {
+      mounted.unmount()
+    }
+
+    // Split-pane Notes Library with special path & bracketed title still passes split: true
+    const splitHarness = createHarness({
+      locale: 'zh-CN',
+      isSplit: true,
+      hostedSidebar: false,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(specialIndex)
+        if (actionId === 'read') return structuredClone(notesByPath[String(input.path ?? '')])
+        return {}
+      },
+    })
+    const splitMounted = await splitHarness.mount({ path: specialPath })
+    try {
+      const { stageHost } = splitMounted
+      const zhAskBtn = buttonByText(stageHost, '问 AI')
+      assert.equal(zhAskBtn.getAttribute('aria-label'), '携带这篇笔记唤出笔记助手')
+      await act(async () => {
+        zhAskBtn.click()
+      })
+      assert.deepEqual(splitHarness.logs.standbyCalls, [
+        {
+          profileId: 'notes',
+          options: {
+            split: true,
+            appendText:
+              '[架构 \\[v1\\] 草稿](inbox/2026-12/架构%20&%20方案%20%28v1%29%20100%25.md)\n',
+            dedupeToken: '(inbox/2026-12/架构%20&%20方案%20%28v1%29%20100%25.md)',
+          },
+        },
+      ])
+    } finally {
+      splitMounted.unmount()
     }
   })
 })

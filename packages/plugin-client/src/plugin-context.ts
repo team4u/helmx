@@ -227,6 +227,13 @@ export function createPluginClientContext(
     },
     openScreen: (target) => port.openTarget(target),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
+    openAgentStandby: (profileId, options) => {
+      const trimmed = typeof profileId === 'string' ? profileId.trim() : ''
+      if (trimmed === '') {
+        throw new Error('openAgentStandby requires a non-empty profileId')
+      }
+      port.openAgentStandby(trimmed, options)
+    },
     openConversationDrawer: (targetConversationId) => port.openConversationDrawer(targetConversationId),
     openArtifact: (artifactId) => port.openArtifactPreview(artifactId, conversationId),
     openWorkbench: (panelId, params) => {

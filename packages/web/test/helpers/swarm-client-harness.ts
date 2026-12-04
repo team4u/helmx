@@ -332,6 +332,7 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
       submitInput: async () => {},
       openScreen: () => {},
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openConversationDrawer: (id) => {
         drawerCalls.push(id)
       },

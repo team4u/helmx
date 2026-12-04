@@ -37,7 +37,13 @@ export type {
   PluginSessionDocState,
   PluginSlotPortItem,
 } from './host-port.js'
-export type { HostModelEntry, HostModelsSlice, HostNodesSlice, HostProfilesSlice } from '@helmx/protocol/browser'
+export type {
+  HostModelEntry,
+  HostModelsSlice,
+  HostNodesSlice,
+  HostProfilesSlice,
+  OpenAgentStandbyOptions,
+} from '@helmx/protocol/browser'
 
 // ---- Plugin context (usePluginContext) and factory ----
 export {

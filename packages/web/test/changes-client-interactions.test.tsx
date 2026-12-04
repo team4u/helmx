@@ -186,6 +186,7 @@ function createChangesHarness(options: {
         logs.screens.push(target)
       }
     },
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifactPreview: () => {},
     openWorkbench: (opts) => {
@@ -232,6 +233,7 @@ function createChangesHarness(options: {
       }),
     openScreen: (target) => port.openTarget(target),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
+    openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
     openConversationDrawer: () => {},
     openArtifact: () => {},
     openWorkbench: (panelId, params) => {

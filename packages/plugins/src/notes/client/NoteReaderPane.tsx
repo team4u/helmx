@@ -5,7 +5,7 @@
  *   enclosing `<TabStrip trailing>` slot);
  * - In reading mode (`!editing`), renders a minimal two-line document header
  *   without bottom rule or `<MonoId>`: `24px` title + top-right `...` document
- *   menu (`Copy path`, `Reload from disk`, `Delete`), followed by a single quiet
+ *   menu (`Ask AI`, `Copy path`, `Reload from disk`, `Delete`), followed by a single quiet
  *   metadata line (clickable folder breadcrumb, compact date with hover details,
  *   and clickable borderless `#tag` filters);
  * - In editing mode (`editing`), omits the read-only header so `NoteWysiwygEditor`
@@ -14,7 +14,7 @@
  *   Attachments strip, and attachment uploads) to `NoteBodySurface`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import type { MouseEvent, ReactNode } from 'react'
+import { useRef, type MouseEvent, type ReactNode } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,6 +58,7 @@ export interface NoteReaderPaneProps {
   portalContainer?: HTMLElement | null
   onSelectFolder: (dirPath: string) => void
   onSelectTag: (tag: string) => void
+  onAskAi: (notePath: string) => void
   onCopyPath: (notePath: string) => void
   onRequestDelete: (target: PendingDeleteTarget) => void
   onDraftChange: (value: string) => void
@@ -88,6 +89,7 @@ export function NoteReaderPane({
   portalContainer,
   onSelectFolder,
   onSelectTag,
+  onAskAi,
   onCopyPath,
   onRequestDelete,
   onDraftChange,
@@ -102,6 +104,7 @@ export function NoteReaderPane({
   editorLoader,
 }: NoteReaderPaneProps): ReactNode {
   const t = usePluginTranslator()
+  const focusTransferredRef = useRef(false)
   const parentFolder = getParentFolder(notePath)
   const parentSegments = splitFolderSegments(parentFolder)
   const fullModifiedTs =
@@ -143,7 +146,11 @@ export function NoteReaderPane({
                 </h1>
 
                 {activeNote !== undefined ? (
-                  <DropdownMenu>
+                  <DropdownMenu
+                    onOpenChange={(open) => {
+                      if (open) focusTransferredRef.current = false
+                    }}
+                  >
                     <DropdownMenuTrigger asChild>
                       <IconButton
                         variant="ghost"
@@ -154,7 +161,27 @@ export function NoteReaderPane({
                       />
                     </DropdownMenuTrigger>
                     <DropdownMenuPortal container={portalContainer ?? undefined}>
-                      <DropdownMenuContent portalled={false} align="end" sideOffset={4}>
+                      <DropdownMenuContent
+                        portalled={false}
+                        align="end"
+                        sideOffset={4}
+                        onCloseAutoFocus={(event) => {
+                          if (focusTransferredRef.current) {
+                            focusTransferredRef.current = false
+                            event.preventDefault()
+                          }
+                        }}
+                      >
+                        <DropdownMenuItem
+                          icon="sparkles"
+                          onSelect={() => {
+                            focusTransferredRef.current = true
+                            onAskAi(activeNote.path)
+                          }}
+                        >
+                          {t(NOTES_COPY.askAi)}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
                         <DropdownMenuItem
                           icon="copy"
                           onSelect={() => onCopyPath(activeNote.path)}

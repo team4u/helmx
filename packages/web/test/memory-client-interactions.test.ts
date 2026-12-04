@@ -62,7 +62,7 @@ describe("memory-client-interactions", () => {
       pluginId: 'builtin:memory', callAction,
       fetchRoute: async () => { throw new Error('fetchRoute not implemented in test stub') },
       submitInput: async () => {},
-      openScreen: () => {}, openSplitScreen: () => {}, openConversationDrawer: () => {},
+      openScreen: () => {}, openSplitScreen: () => {}, openAgentStandby: () => {}, openConversationDrawer: () => {},
       openArtifact: () => {}, openWorkbench: () => {}, closeWorkbench: () => {},
       notify: (message, tone = 'info') => { notifications.push({ message, tone }) },
       getPluginDoc: async () => undefined, getPluginSessionDoc: async () => undefined,

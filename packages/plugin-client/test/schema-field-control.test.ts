@@ -433,6 +433,7 @@ test('SchemaFieldControl: { kind: "file", nodeId } SSR without provider + DOM fi
     invokePluginAction: async () => undefined,
     submitConversationInput: async () => undefined,
     openTarget: () => {},
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifactPreview: () => {},
     setWorkbenchOpen: () => {},

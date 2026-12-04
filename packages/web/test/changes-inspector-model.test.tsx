@@ -298,6 +298,7 @@ function createModelHarness(options: {
     openTarget: (target, opts) => {
       if (opts?.split === true) splitScreens.push(target)
     },
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifactPreview: () => {},
     openWorkbench: () => {},
@@ -324,6 +325,7 @@ function createModelHarness(options: {
     submitInput: async () => {},
     openScreen: (target) => port.openTarget(target),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
+    openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
     openConversationDrawer: () => {},
     openArtifact: () => {},
     openWorkbench: () => {},
