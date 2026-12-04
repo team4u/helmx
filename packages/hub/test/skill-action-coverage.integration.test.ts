@@ -386,13 +386,19 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
   )
 
   const expectedNotesCliCommands: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ['vaults', ['notes', 'vaults']],
+    ['add_vault', ['notes', 'add-vault']],
+    ['update_vault', ['notes', 'update-vault']],
+    ['remove_vault', ['notes', 'remove-vault']],
     ['index', ['notes', 'index']],
     ['read', ['notes', 'read']],
+    ['create', ['notes', 'create']],
     ['save', ['notes', 'save']],
     ['delete', ['notes', 'delete']],
     ['list_assets', ['notes', 'assets']],
     ['import_asset', ['notes', 'import-asset']],
     ['delete_asset', ['notes', 'delete-asset']],
+    ['complete_notes', ['notes', 'complete_notes']],
   ]
   for (const [actionId, expectedCli] of expectedNotesCliCommands) {
     const manifest = liveActionByQualifiedId.get(`builtin:notes.${actionId}`)

@@ -72,7 +72,7 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 - **智能体角色（Profile）**：为常用工作区固化系统提示词（`SYSTEM.md`）、默认节点与目录、绑定模型/档位、可用技能白名单、引导词和工作目录护栏。
 - **跨节点技能发现与统一 `@` 上下文引用**：自动聚合 Hub（`~/.helmx/skills`）、机器共享目录（`~/.agents/skills`）与节点工作区（`<cwd>/.helmx/skills`）技能；在任意输入框键入 `@` 即可按分组选取跨角色点名、工作区文件（`core:workspace`）或插件上下文引用（`helmx.context-resolver`）并以结构化胶囊随消息提交（支持 `helmx send --references`）。
 - **每角色独立记忆与 Dream 整理**：按 Profile 维护 `MEMORY.md`，既可显式通过 `update_memory` 记住或遗忘，也由每日低峰期的 **Dream** 任务自动脱敏提炼与收敛。
-- **内置笔记与速记库**：通过受管 `notes` 助手随手记下想法并跨仓库 `@notes` 召回，在「笔记库」页面按速记流或目录树浏览与轻量编辑 Markdown，并支持 `⌘K` / `Ctrl+K` 全库秒搜。[笔记与速记手册](docs/plugins/notes.md)
+- **内置多笔记本与速记库**：通过受管 `notes` 助手随手记下想法并跨仓库 `@notes` 召回，在「笔记库」切换器或 `helmx notes add-vault` 无侵入挂载本地文件夹（如 Obsidian 库、项目文档）平权读写，在任意输入框 `@` 直接引用笔记，并支持 `⌘K` / `Ctrl+K` 全库秒搜。[笔记与速记手册](docs/plugins/notes.md)
 
 [角色、技能与长期记忆](docs/guides/profiles-skills-memory.md)
 

@@ -518,16 +518,37 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
     const notesManifest = kernel.plugins.getManifest('builtin:notes')
     assert.equal(notesManifest.docs.find((d) => d.name === 'meta')?.durable, false)
     assert.equal(notesManifest.docs.find((d) => d.name === 'meta')?.public, true)
+    assert.equal(notesManifest.docs.find((d) => d.name === 'sources')?.durable, true)
+    assert.equal(notesManifest.docs.find((d) => d.name === 'sources')?.public, true)
     assert.equal(notesManifest.tools.length, 0)
     assert.deepEqual(
       notesManifest.actions.map((a) => a.id).sort(),
-      ['create', 'delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
+      [
+        'add_vault',
+        'complete_notes',
+        'create',
+        'delete',
+        'delete_asset',
+        'import_asset',
+        'index',
+        'list_assets',
+        'read',
+        'remove_vault',
+        'save',
+        'update_vault',
+        'vaults',
+      ],
     )
     assert.ok(
       notesManifest.actions.every(
         (a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'notes',
       ),
     )
+    assert.equal(notesManifest.actions.find((a) => a.id === 'vaults')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'complete_notes')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'add_vault')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'update_vault')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'remove_vault')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'index')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'list_assets')?.idempotent, true)
@@ -537,6 +558,7 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.actions.find((a) => a.id === 'import_asset')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete_asset')?.idempotent, false)
     assert.equal(notesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'library')
+    assert.equal(notesManifest.ui.find((u) => u.surface === 'composer.completer')?.spec.id, 'note-references')
     assert.equal(notesManifest.ui.filter((u) => u.surface === 'sidebar.item').length, 2)
     assert.deepEqual(
       notesManifest.ui

@@ -70,8 +70,8 @@ type PluginToolApi = Pick<ToolExecutionApi, 'conversationId'> & {
   output?: (chunk: string) => void
 }
 
-const MAX_DISCOVER_DESCRIPTION_CHARS = 72
-const MAX_DISCOVER_PARAM_SUMMARY_CHARS = 128
+const MAX_DISCOVER_DESCRIPTION_CHARS = 60
+const MAX_DISCOVER_PARAM_SUMMARY_CHARS = 96
 
 /**
  * Compact single-line description for `run_action({ discover: true })` so unfiltered discovery
