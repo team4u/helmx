@@ -17,33 +17,45 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ExecutionEnv, FileInfo } from '@earendil-works/pi-durable/env'
 import {
+  CORE_WORKSPACE_REF_PROVIDER,
   HelmxError,
   type ConversationSummary,
   type PluginDefinition,
-  type PluginUiContribution,
   type Profile,
 } from '@helmx/protocol'
+import { createEnvFabric } from '@helmx/envfabric'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
+  IGNORED_WORKSPACE_DIRS,
   MENTIONS_CATALOG_SECTION_ID,
   MENTIONS_COMPLETER_ID,
   MENTIONS_PLUGIN_ID,
   PROFILE_SUMMARY_MAX_CODEPOINTS,
+  WORKSPACE_FILES_COMPLETER_ID,
   createMentionsPlugin,
+  createWorkspaceFileCache,
   describeHint,
   describePosition,
   extractSystemSummary,
   isCollaborationCandidate,
+  isIgnoredWorkspaceDir,
+  normalizeWorkspaceRelPath,
+  posixBasename,
+  rankWorkspaceFiles,
   renderProfileCatalogSection,
+  scanWorkspaceFiles,
   toCatalogEntry,
+  toWorkspaceFileCompletionItem,
   truncateCodePoints,
+  workspaceFileIcon,
 } from '../src/mentions.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -80,7 +92,12 @@ class MemorySessionDocStore {
   async flush(): Promise<void> {}
 }
 
-function makeControlledBackend(): ControlledBackend {
+function makeControlledBackend(options: {
+  onlineNodes?: Set<string>
+  executionEnvImpl?: (nodeId: string, cwd: string) => ExecutionEnv
+} = {}): ControlledBackend {
+  const fabric = createEnvFabric({})
+  const onlineNodes = options.onlineNodes
   const conversations = new Map<number, ConversationSummary>()
   conversations.set(1, makeConversation(1))
   const notifications: Array<{ title: string; body: string; level: string }> = []
@@ -88,6 +105,11 @@ function makeControlledBackend(): ControlledBackend {
     ...createPluginHostBackendFixture(),
     conversations,
     notifications,
+    nodeIpc: {
+      isOnline: (nodeId) => (nodeId === 'local' ? true : onlineNodes !== undefined ? onlineNodes.has(nodeId) : fabric.execution.isOnline(nodeId)),
+    },
+    executionEnv: (nodeId, cwd) =>
+      options.executionEnvImpl !== undefined ? options.executionEnvImpl(nodeId, cwd) : fabric.execution.envFor(nodeId, cwd),
     async dispatchTrigger() {},
     async deliverAgentReport() {},
     async createConversation(init) {
@@ -178,11 +200,15 @@ interface Env {
   close(): Promise<void>
 }
 
-async function makeEnv(extraPlugins: PluginDefinition[] = [], withSessionDocs = false): Promise<Env> {
+async function makeEnv(
+  extraPlugins: PluginDefinition[] = [],
+  withSessionDocs = false,
+  backendOpts?: { onlineNodes?: Set<string>; executionEnvImpl?: (nodeId: string, cwd: string) => ExecutionEnv },
+): Promise<Env> {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-profile-collab-'))
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
-  const backend = Object.assign(makeControlledBackend(), createProfileFileHost(dataDir, profiles))
+  const backend = Object.assign(makeControlledBackend(backendOpts), createProfileFileHost(dataDir, profiles))
   const host = new PluginHost({ buildProvider: createPluginBuildProvider(),
     dataDir,
     host: backend,
@@ -626,19 +652,35 @@ test('list_mentionable：幂等只读（补全源绑定契约）且无副作用'
 // UI 贡献：composerCompleter 声明与生命周期
 // ---------------------------------------------------------------------------
 
-test('composerCompleter：@ 触发 action 源声明进入 listUi，停用后完整移除，重启用恢复', { timeout: 60_000 }, async () => {
+test('composerCompleter：@ 触发 action 源声明进入 listUi（角色与工作区文件），停用后完整移除，重启用恢复', { timeout: 60_000 }, async () => {
   const env = await makeEnv()
   try {
     const completers = env.host
       .listUi()
       .filter((u) => u.surface === 'composer.completer' && u.pluginId === MENTIONS_PLUGIN_ID)
-    assert.equal(completers.length, 1)
-    const spec = completers[0]!.spec as { id: string; trigger: string; source: { kind: string; actionId: string }; priority?: number }
-    assert.equal(spec.id, MENTIONS_COMPLETER_ID)
-    assert.equal(spec.trigger, '@')
-    assert.equal(spec.source.kind, 'action')
-    assert.equal(spec.source.actionId, 'list_mentionable')
-    assert.equal(spec.priority, 100, '插件源间排序声明（不冒称高于宿主内置源）')
+    assert.equal(completers.length, 2)
+    type CompleterSpecLike = {
+      id: string
+      label: { en: string; 'zh-CN': string }
+      trigger: string
+      source: { kind: string; actionId: string }
+      priority?: number
+    }
+    const specs = completers.map((c) => c.spec as CompleterSpecLike)
+    const roleSpec = specs.find((s) => s.id === MENTIONS_COMPLETER_ID)
+    assert.ok(roleSpec, '应注册 role-mentions 补全源')
+    assert.equal(roleSpec.trigger, '@')
+    assert.equal(roleSpec.source.kind, 'action')
+    assert.equal(roleSpec.source.actionId, 'list_mentionable')
+    assert.equal(roleSpec.priority, 100, '插件源间排序声明（不冒称高于宿主内置源）')
+
+    const filesSpec = specs.find((s) => s.id === WORKSPACE_FILES_COMPLETER_ID)
+    assert.ok(filesSpec, '应注册 workspace-files 补全源')
+    assert.deepEqual(filesSpec.label, { en: 'Workspace Files', 'zh-CN': '工作区文件' })
+    assert.equal(filesSpec.trigger, '@')
+    assert.equal(filesSpec.source.kind, 'action')
+    assert.equal(filesSpec.source.actionId, 'list_workspace_files')
+    assert.equal(filesSpec.priority, 60)
 
     await env.host.disable(MENTIONS_PLUGIN_ID)
     assert.deepEqual(
@@ -655,8 +697,8 @@ test('composerCompleter：@ 触发 action 源声明进入 listUi，停用后完�
     await env.host.enable(MENTIONS_PLUGIN_ID)
     assert.equal(
       env.host.listUi().filter((u) => u.surface === 'composer.completer' && u.pluginId === MENTIONS_PLUGIN_ID).length,
-      1,
-      '重新启用 builtin:mentions 后 UI 贡献恢复',
+      2,
+      '重新启用 builtin:mentions 后两个 UI 贡献恢复',
     )
   } finally {
     await env.close()
@@ -953,6 +995,367 @@ test('before_turn 与 list_mentionable：任意第三方插件通过 helmx.dispa
       { conversationId: 1 },
     )) as { items: Array<{ id: string }> }
     assert.deepEqual(afterDisable.items, [], '停用后能力自动释放，不再暴露协作目录')
+  } finally {
+    await env.close()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Workspace Local File `@` completion: pure helpers, scanner, cache & action
+// ---------------------------------------------------------------------------
+
+test('workspace-files 纯函数：路径规范化、图标判定、忽略目录与排序规则', { timeout: 60_000 }, () => {
+  assert.equal(normalizeWorkspaceRelPath('src\\mentions\\catalog.ts'), 'src/mentions/catalog.ts')
+  assert.equal(normalizeWorkspaceRelPath('/packages//plugins/src/mentions.ts'), 'packages/plugins/src/mentions.ts')
+  assert.equal(posixBasename('packages/plugins/src/mentions.ts'), 'mentions.ts')
+  assert.equal(posixBasename('README.md'), 'README.md')
+
+  assert.equal(workspaceFileIcon('README.md'), 'file-text')
+  assert.equal(workspaceFileIcon('docs/guide.mdx'), 'file-text')
+  assert.equal(workspaceFileIcon('notes/todo.txt'), 'file-text')
+  assert.equal(workspaceFileIcon('docs/api.RST'), 'file-text')
+  assert.equal(workspaceFileIcon('packages/plugins/src/mentions.ts'), 'file-code')
+  assert.equal(workspaceFileIcon('Makefile'), 'file-code')
+
+  for (const dir of [
+    '.git',
+    'node_modules',
+    'dist',
+    'build',
+    'target',
+    'vendor',
+    '__pycache__',
+    '.next',
+    'coverage',
+    '.turbo',
+    '.helmx-worktrees',
+    '.vscode',
+    '.hidden-cache',
+  ]) {
+    assert.equal(isIgnoredWorkspaceDir(dir), true, `应忽略目录：${dir}`)
+  }
+  assert.ok(IGNORED_WORKSPACE_DIRS.has('node_modules'))
+  assert.equal(isIgnoredWorkspaceDir('src'), false)
+  assert.equal(isIgnoredWorkspaceDir('packages'), false)
+
+  // 空 query：优先浅层/根目录文档与源码，压后 lockfile 与隐藏文件，上限 30
+  const emptyRanked = rankWorkspaceFiles([
+    'pnpm-lock.yaml',
+    '.gitignore',
+    'a/b/c/deep.ts',
+    'src/index.ts',
+    'package.json',
+    'README.md',
+    'AGENTS.md',
+  ], '')
+  assert.deepEqual(emptyRanked.slice(0, 4), ['AGENTS.md', 'README.md', 'package.json', 'src/index.ts'])
+  assert.ok(emptyRanked.indexOf('src/index.ts') < emptyRanked.indexOf('pnpm-lock.yaml'))
+  assert.ok(emptyRanked.indexOf('src/index.ts') < emptyRanked.indexOf('.gitignore'))
+
+  const manyFiles = Array.from({ length: 60 }, (_, i) => `src/file-${String(i).padStart(2, '0')}.ts`)
+  assert.equal(rankWorkspaceFiles(manyFiles, '').length, 30)
+  assert.equal(rankWorkspaceFiles(manyFiles, 'file').length, 30)
+
+  // 非空 query：精确文件名 > 精确去扩展名 > 前缀文件名 > 子串文件名 > 路径匹配
+  const queryCandidates = [
+    'packages/mentions/src/catalog.ts',
+    'packages/plugins/src/my-mentions.ts',
+    'packages/plugins/test/mentions-plugin.test.ts',
+    'packages/plugins/src/mentions.ts',
+  ]
+  assert.deepEqual(rankWorkspaceFiles(queryCandidates, 'mentions'), [
+    'packages/plugins/src/mentions.ts',
+    'packages/plugins/test/mentions-plugin.test.ts',
+    'packages/plugins/src/my-mentions.ts',
+    'packages/mentions/src/catalog.ts',
+  ])
+  assert.deepEqual(rankWorkspaceFiles(['packages/plugins/src/mentions.ts.bak', 'packages/plugins/src/mentions.ts'], 'MENTIONS.TS'), [
+    'packages/plugins/src/mentions.ts',
+    'packages/plugins/src/mentions.ts.bak',
+  ])
+
+  // 空格分词（AND 语义 + 大小写无关）
+  assert.deepEqual(
+    rankWorkspaceFiles(
+      ['packages/plugins/src/mentions/catalog.ts', 'packages/plugins/catalog/other.ts', 'docs/plugins/mentions.md'],
+      'PLUGINS catalog',
+    ),
+    ['packages/plugins/src/mentions/catalog.ts', 'packages/plugins/catalog/other.ts'],
+  )
+
+  const item = toWorkspaceFileCompletionItem('docs\\plugins\\mentions.md')
+  assert.deepEqual(item, {
+    id: 'docs/plugins/mentions.md',
+    label: 'mentions.md',
+    insertText: '',
+    hint: 'docs/plugins/mentions.md',
+    icon: 'file-text',
+    reference: {
+      provider: CORE_WORKSPACE_REF_PROVIDER,
+      id: 'docs/plugins/mentions.md',
+      label: 'mentions.md',
+      hint: 'docs/plugins/mentions.md',
+      icon: 'file-text',
+    },
+  })
+})
+
+test('createWorkspaceFileCache：TTL 命中/过期、容量淘汰与清空', { timeout: 60_000 }, () => {
+  let clock = 1000
+  const cache = createWorkspaceFileCache({ ttlMs: 3000, maxEntries: 2, now: () => clock })
+  cache.set('local', '/a', ['README.md'])
+  assert.deepEqual(cache.get('local', '/a'), ['README.md'])
+
+  clock = 3999
+  assert.deepEqual(cache.get('local', '/a'), ['README.md'])
+  clock = 4000
+  assert.equal(cache.get('local', '/a'), undefined, '达到 TTL 后过期')
+
+  cache.set('local', '/a', ['a.ts'])
+  cache.set('local', '/b', ['b.ts'])
+  cache.set('local', '/c', ['c.ts'])
+  assert.equal(cache.get('local', '/a'), undefined, '超出容量淘汰最旧条目')
+  assert.deepEqual(cache.get('local', '/b'), ['b.ts'])
+  assert.deepEqual(cache.get('local', '/c'), ['c.ts'])
+
+  cache.clear()
+  assert.equal(cache.get('local', '/b'), undefined)
+})
+
+test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存与上下文解析优先级', { timeout: 60_000 }, async () => {
+  const workspaceA = mkdtempSync(join(tmpdir(), 'helmx-mentions-ws-a-'))
+  const workspaceB = mkdtempSync(join(tmpdir(), 'helmx-mentions-ws-b-'))
+  try {
+    mkdirSync(join(workspaceA, 'src', 'mentions'), { recursive: true })
+    mkdirSync(join(workspaceA, 'docs'), { recursive: true })
+    mkdirSync(join(workspaceA, '.git'), { recursive: true })
+    mkdirSync(join(workspaceA, 'node_modules', 'pkg'), { recursive: true })
+    mkdirSync(join(workspaceA, 'dist'), { recursive: true })
+    mkdirSync(join(workspaceA, 'build'), { recursive: true })
+    mkdirSync(join(workspaceA, 'target'), { recursive: true })
+    mkdirSync(join(workspaceA, 'vendor'), { recursive: true })
+    mkdirSync(join(workspaceA, '__pycache__'), { recursive: true })
+    mkdirSync(join(workspaceA, '.next'), { recursive: true })
+    mkdirSync(join(workspaceA, 'coverage'), { recursive: true })
+    mkdirSync(join(workspaceA, '.turbo'), { recursive: true })
+    mkdirSync(join(workspaceA, '.helmx-worktrees', 'wt1'), { recursive: true })
+    mkdirSync(join(workspaceA, '.hidden-dir'), { recursive: true })
+
+    writeFileSync(join(workspaceA, 'README.md'), '# Repo\n')
+    writeFileSync(join(workspaceA, 'package.json'), '{}\n')
+    writeFileSync(join(workspaceA, 'src', 'mentions.ts'), 'export {}\n')
+    writeFileSync(join(workspaceA, 'src', 'mentions', 'catalog.ts'), 'export {}\n')
+    writeFileSync(join(workspaceA, 'docs', 'guide.mdx'), '# Guide\n')
+    // 忽略目录内的文件不得泄露
+    writeFileSync(join(workspaceA, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(workspaceA, 'node_modules', 'pkg', 'index.js'), '')
+    writeFileSync(join(workspaceA, 'dist', 'bundle.js'), '')
+    writeFileSync(join(workspaceA, 'build', 'out.js'), '')
+    writeFileSync(join(workspaceA, 'target', 'app'), '')
+    writeFileSync(join(workspaceA, 'vendor', 'lib.go'), '')
+    writeFileSync(join(workspaceA, '__pycache__', 'mod.pyc'), '')
+    writeFileSync(join(workspaceA, '.next', 'cache.json'), '')
+    writeFileSync(join(workspaceA, 'coverage', 'lcov.info'), '')
+    writeFileSync(join(workspaceA, '.turbo', 'state.json'), '')
+    writeFileSync(join(workspaceA, '.helmx-worktrees', 'wt1', 'ignored.ts'), '')
+    writeFileSync(join(workspaceA, '.hidden-dir', 'secret.txt'), '')
+    // 符号链接不进入文件列表也不递归
+    symlinkSync(join(workspaceA, 'README.md'), join(workspaceA, 'linked-readme.md'))
+
+    writeFileSync(join(workspaceB, 'only-in-b.ts'), 'export const b = 1\n')
+
+    const fabric = createEnvFabric({})
+    let envCalls = 0
+    const env = await makeEnv([], false, {
+      executionEnvImpl: (nodeId, cwd) => {
+        envCalls += 1
+        return fabric.execution.envFor(nodeId, cwd)
+      },
+    })
+    try {
+      env.backend.conversations.set(1, makeConversation(1, { nodeId: 'local', cwd: workspaceA }))
+      env.backend.conversations.set(2, makeConversation(2, { nodeId: 'local', cwd: workspaceB }))
+      await seedProfile(env.profiles, env.dataDir, { id: 'standby-no-cwd', name: '无目录待命角色' })
+      await seedProfile(env.profiles, env.dataDir, { id: 'standby-with-cwd', name: '绑定目录角色', cwd: workspaceB })
+
+      const manifest = env.host.listActions().find((a) => a.pluginId === MENTIONS_PLUGIN_ID && a.id === 'list_workspace_files')
+      assert.ok(manifest, 'list_workspace_files 应进入 action manifest')
+      assert.equal(manifest.visibility, 'public')
+      assert.equal(manifest.idempotent, true)
+      assert.equal(
+        env.host.listTools().some((t) => t.name.includes('list_workspace_files')),
+        false,
+        'exposeToPrompt: false 不注册为模型工具',
+      )
+
+      // 1. context.conversationId 优先于 input.conversationId / input.profileId
+      const resA = (await env.host.invokeAction(
+        MENTIONS_PLUGIN_ID,
+        'list_workspace_files',
+        { query: '', conversationId: 2, profileId: 'standby-with-cwd' },
+        { conversationId: 1 },
+      )) as {
+        items: Array<{
+          id: string
+          label: string
+          insertText: string
+          hint: string
+          icon: string
+          reference: { provider: string; id: string; label: string; hint: string; icon: string }
+        }>
+      }
+      const idsA = resA.items.map((i) => i.id)
+      assert.deepEqual(idsA, ['README.md', 'package.json', 'docs/guide.mdx', 'src/mentions.ts', 'src/mentions/catalog.ts'])
+      assert.equal(envCalls, 1)
+
+      const readme = resA.items[0]!
+      assert.deepEqual(readme, {
+        id: 'README.md',
+        label: 'README.md',
+        insertText: '',
+        hint: 'README.md',
+        icon: 'file-text',
+        reference: {
+          provider: CORE_WORKSPACE_REF_PROVIDER,
+          id: 'README.md',
+          label: 'README.md',
+          hint: 'README.md',
+          icon: 'file-text',
+        },
+      })
+      const mentionsTs = resA.items.find((i) => i.id === 'src/mentions.ts')!
+      assert.equal(mentionsTs.icon, 'file-code')
+      assert.equal(mentionsTs.reference.icon, 'file-code')
+      assert.equal(mentionsTs.reference.provider, CORE_WORKSPACE_REF_PROVIDER)
+
+      // 2. 短期缓存生效：同工作区带 query 查询不再触发 executionEnv 重扫
+      const queried = (await env.host.invokeAction(
+        MENTIONS_PLUGIN_ID,
+        'list_workspace_files',
+        { query: 'mentions' },
+        { conversationId: 1 },
+      )) as { items: Array<{ id: string }> }
+      assert.deepEqual(queried.items.map((i) => i.id), ['src/mentions.ts', 'src/mentions/catalog.ts'])
+      assert.equal(envCalls, 1, '3s 缓存命中应复用已扫描文件列表')
+
+      // 3. 无 context 时使用 input.conversationId
+      const byConv = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {
+        conversationId: 2,
+      })) as { items: Array<{ id: string }> }
+      assert.deepEqual(byConv.items.map((i) => i.id), ['only-in-b.ts'])
+
+      // 4. 无 context 时使用 input.profileId（无 cwd 干净返回空数组；有 cwd 扫描对应目录；不存在 404）
+      const noCwd = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {
+        profileId: 'standby-no-cwd',
+      })) as { items: unknown[] }
+      assert.deepEqual(noCwd.items, [])
+
+      const withCwd = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {
+        profileId: 'standby-with-cwd',
+      })) as { items: Array<{ id: string }> }
+      assert.deepEqual(withCwd.items.map((i) => i.id), ['only-in-b.ts'])
+
+      await assert.rejects(
+        () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', { profileId: 'no-such-profile' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+      )
+      await assert.rejects(
+        () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', { conversationId: 9999 }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+      )
+      await assert.rejects(
+        () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}),
+        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+      )
+
+      // 5. scanWorkspaceFiles 严格遵守 maxFiles 上限（BFS 浅层优先）
+      const capped = await scanWorkspaceFiles(fabric.execution.envFor('local', workspaceA), 'local', workspaceA, {
+        maxFiles: 2,
+      })
+      assert.equal(capped.length, 2)
+      assert.deepEqual(capped, ['README.md', 'package.json'])
+    } finally {
+      await env.close()
+    }
+  } finally {
+    rmSync(workspaceA, { recursive: true, force: true })
+    rmSync(workspaceB, { recursive: true, force: true })
+  }
+})
+
+test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 绝不回退本机；在线支持 Windows 路径规范化）', { timeout: 60_000 }, async () => {
+  const remoteTree = new Map<string, FileInfo[]>([
+    [
+      'C:\\repo\\app',
+      [
+        { name: 'README.md', path: 'C:\\repo\\app\\README.md', kind: 'file', size: 10, mtimeMs: 1 },
+        { name: 'src', path: 'C:\\repo\\app\\src', kind: 'directory', size: 0, mtimeMs: 1 },
+        { name: 'node_modules', path: 'C:\\repo\\app\\node_modules', kind: 'directory', size: 0, mtimeMs: 1 },
+      ],
+    ],
+    [
+      'C:\\repo\\app\\src',
+      [
+        { name: 'main.ts', path: 'C:\\repo\\app\\src\\main.ts', kind: 'file', size: 20, mtimeMs: 1 },
+      ],
+    ],
+  ])
+
+  const envCalls: Array<{ nodeId: string; cwd: string }> = []
+  const env = await makeEnv([], false, {
+    onlineNodes: new Set(['remote-win']),
+    executionEnvImpl: (nodeId, cwd) => {
+      envCalls.push({ nodeId, cwd })
+      return {
+        async listDir(dirPath: string) {
+          const entries = remoteTree.get(dirPath)
+          if (entries === undefined) {
+            return { ok: false, error: { code: 'not_found', message: `missing: ${dirPath}`, path: dirPath } }
+          }
+          return { ok: true, value: entries }
+        },
+      } as unknown as ExecutionEnv
+    },
+  })
+
+  try {
+    env.backend.conversations.set(10, makeConversation(10, { nodeId: 'remote-offline', cwd: '/srv/project' }))
+    env.backend.conversations.set(11, makeConversation(11, { nodeId: 'remote-win', cwd: 'C:\\repo\\app' }))
+    await seedProfile(env.profiles, env.dataDir, {
+      id: 'remote-standby',
+      name: '远端待命',
+      nodeId: 'remote-offline',
+      cwd: '/srv/project',
+    })
+
+    // 离线远端会话 → 409 node_offline，绝不调用 executionEnv 或回退 local
+    await assert.rejects(
+      () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 10 }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'node_offline' &&
+        err.status === 409 &&
+        (err.details as { nodeId?: string } | undefined)?.nodeId === 'remote-offline',
+    )
+    // 离线远端待命 Profile → 同样 409 node_offline
+    await assert.rejects(
+      () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', { profileId: 'remote-standby' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    assert.equal(envCalls.length, 0, '离线节点绝不得调用 executionEnv 或静默回退本机')
+
+    // 在线远端 Windows 节点 → 经 executionEnv 遍历并输出 POSIX 相对路径
+    const online = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 11 })) as {
+      items: Array<{ id: string; label: string; hint: string; icon: string; reference: { provider: string; id: string } }>
+    }
+    assert.deepEqual(envCalls, [{ nodeId: 'remote-win', cwd: 'C:\\repo\\app' }])
+    assert.deepEqual(
+      online.items.map((i) => ({ id: i.id, label: i.label, icon: i.icon, provider: i.reference.provider })),
+      [
+        { id: 'README.md', label: 'README.md', icon: 'file-text', provider: CORE_WORKSPACE_REF_PROVIDER },
+        { id: 'src/main.ts', label: 'main.ts', icon: 'file-code', provider: CORE_WORKSPACE_REF_PROVIDER },
+      ],
+    )
   } finally {
     await env.close()
   }

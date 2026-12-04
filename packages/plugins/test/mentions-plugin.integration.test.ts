@@ -34,7 +34,7 @@
  * runner: tsx --test；每项显式 timeout: 60_000。
  */
 import { test } from 'node:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -44,6 +44,7 @@ import {
   type FauxResponseStep,
 } from '@earendil-works/pi-ai/providers/faux'
 
+import { CORE_WORKSPACE_REF_PROVIDER } from '@helmx/protocol'
 import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -160,8 +161,8 @@ async function makeCollabHttpEnv() {
   })
   assert.equal(setup.status, 200, 'auth setup 应成功')
   const token = (JSON.parse(await setup.text()) as { token: string }).token
-  const actionPath = `/api/actions/${encodeURIComponent('builtin:mentions')}/list_mentionable`
-  const call = async (body: unknown): Promise<{ status: number; body: string }> => {
+  const callAction = async (actionId: string, body: unknown): Promise<{ status: number; body: string }> => {
+    const actionPath = `/api/actions/${encodeURIComponent('builtin:mentions')}/${encodeURIComponent(actionId)}`
     const response = await fetch(`${hub.url}${actionPath}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -169,11 +170,13 @@ async function makeCollabHttpEnv() {
     })
     return { status: response.status, body: await response.text() }
   }
+  const call = (body: unknown) => callAction('list_mentionable', body)
   return {
     ...base,
     hub,
     token,
     call,
+    callAction,
     async close() {
       await hub.close()
       await base.close()
@@ -204,42 +207,58 @@ function parseItems(raw: string): MentionItem[] {
 // 1. UI 贡献与动作清单：composer.completer('@') + idempotent 动作
 // ---------------------------------------------------------------------------
 
-test('协作1: builtin:mentions 注册 @ 补全源（trigger/source/label）与幂等 list_mentionable 动作清单', { timeout: 60_000 }, async () => {
+test('协作1: builtin:mentions 注册 @ 补全源（role-mentions 与 workspace-files）与幂等动作清单', { timeout: 60_000 }, async () => {
   const env = await makeCollabEnv()
   try {
     const host = env.app.kernel.plugins!
 
-    const completer = host.listUi().find(
+    const completers = host.listUi().filter(
       (u) => u.pluginId === 'builtin:mentions' && u.surface === 'composer.completer',
     )
-    assert.ok(completer !== undefined, 'plugins.listUi 应包含 builtin:mentions 的 composer.completer 贡献')
-    const spec = completer.spec as {
+    assert.equal(completers.length, 2, 'plugins.listUi 应包含 builtin:mentions 的 2 个 composer.completer 贡献')
+
+    type CompleterSpec = {
       id?: unknown
       label?: unknown
       trigger?: unknown
+      priority?: unknown
       source?: { kind?: unknown; actionId?: unknown; actionPluginId?: unknown }
     }
-    assert.equal(typeof spec.id, 'string', '补全源需要非空 id')
-    // 显示文案升级为 LocalizedText：登记形态为 en+zh-CN 双语资源（en 兜底非空）。
-    assert.ok(spec.label !== null && typeof spec.label === 'object', '补全源 label 应为 LocalizedText 资源对象')
-    const label = spec.label as { en?: unknown; 'zh-CN'?: unknown }
-    assert.equal(typeof label.en, 'string', '补全源 label.en 需为 string')
-    assert.ok((label.en as string).length > 0, '补全源 label.en 应非空')
-    assert.equal(typeof label['zh-CN'], 'string', '补全源 label.zh-CN 需为 string')
-    assert.ok((label['zh-CN'] as string).length > 0, '补全源 label.zh-CN 应非空')
-    assert.equal(spec.trigger, '@', "点名补全源 trigger 应为 '@'")
-    assert.ok(spec.source !== undefined && spec.source !== null, '补全源必须声明 source')
-    assert.equal(spec.source!.kind, 'action', '点名补全应采用 action 数据源')
-    assert.equal(spec.source!.actionId, 'list_mentionable', 'action 源应指向 list_mentionable')
-    if (spec.source!.actionPluginId !== undefined) {
-      assert.equal(spec.source!.actionPluginId, 'builtin:mentions', '跨插件寻址只允许指回 builtin:mentions')
-    }
+    const byId = new Map(completers.map((c) => [String((c.spec as CompleterSpec).id), c.spec as CompleterSpec]))
 
-    const manifest = host
+    const roleSpec = byId.get('role-mentions')
+    assert.ok(roleSpec !== undefined, '应包含 role-mentions 补全源')
+    assert.ok(roleSpec.label !== null && typeof roleSpec.label === 'object', '补全源 label 应为 LocalizedText 资源对象')
+    const roleLabel = roleSpec.label as { en?: unknown; 'zh-CN'?: unknown }
+    assert.equal(typeof roleLabel.en, 'string')
+    assert.ok((roleLabel.en as string).length > 0)
+    assert.equal(typeof roleLabel['zh-CN'], 'string')
+    assert.ok((roleLabel['zh-CN'] as string).length > 0)
+    assert.equal(roleSpec.trigger, '@', "点名补全源 trigger 应为 '@'")
+    assert.equal(roleSpec.priority, 100)
+    assert.equal(roleSpec.source?.kind, 'action')
+    assert.equal(roleSpec.source?.actionId, 'list_mentionable')
+
+    const filesSpec = byId.get('workspace-files')
+    assert.ok(filesSpec !== undefined, '应包含 workspace-files 补全源')
+    assert.deepEqual(filesSpec.label, { en: 'Workspace Files', 'zh-CN': '工作区文件' })
+    assert.equal(filesSpec.trigger, '@')
+    assert.equal(filesSpec.priority, 60)
+    assert.equal(filesSpec.source?.kind, 'action')
+    assert.equal(filesSpec.source?.actionId, 'list_workspace_files')
+
+    const mentionManifest = host
       .listActions()
       .find((a) => a.pluginId === 'builtin:mentions' && a.id === 'list_mentionable')
-    assert.ok(manifest !== undefined, '动作清单应包含 builtin:mentions/list_mentionable')
-    assert.equal(manifest!.idempotent, true, '补全源动作必须声明 idempotent:true（高频只读查询前置）')
+    assert.ok(mentionManifest !== undefined, '动作清单应包含 builtin:mentions/list_mentionable')
+    assert.equal(mentionManifest.idempotent, true, '补全源动作必须声明 idempotent:true（高频只读查询前置）')
+
+    const filesManifest = host
+      .listActions()
+      .find((a) => a.pluginId === 'builtin:mentions' && a.id === 'list_workspace_files')
+    assert.ok(filesManifest !== undefined, '动作清单应包含 builtin:mentions/list_workspace_files')
+    assert.equal(filesManifest.idempotent, true)
+    assert.equal(filesManifest.visibility, 'public')
   } finally {
     await env.close()
   }
@@ -455,6 +474,181 @@ test('协作4: 点名委派真链路——subagent(agentType reviewer) 派生真
     assert.ok(!catalog!.includes('@assistant'), '目录不得含当前会话自身 Profile')
     assert.ok(parentLast.userTexts.some((t) => t.includes('让 @reviewer 审查')), '父会话应保留原始点名输入')
   } finally {
+    await env.close()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 5. 工作区文件 `@` 补全端到端：真 HTTP + 真 CLI + 待命态 + 远端离线 409 + 停用清理
+// ---------------------------------------------------------------------------
+
+test('协作5: list_workspace_files——真 HTTP/CLI 补全、忽略目录、待命 profileId、远端离线 409 与停用清理', { timeout: 60_000 }, async () => {
+  const env = await makeCollabHttpEnv()
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'helmx-mentions-int-ws-'))
+  const { runCli } = await import('../../cli/src/index.js')
+  const run = async (argv: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number; out: string; err: string }> => {
+    let out = ''
+    let err = ''
+    const code = await runCli(argv, {
+      env: {
+        HELMX_HUB_URL: env.hub.url,
+        HELMX_DATA_DIR: env.dataDir,
+        HELMX_TOKEN: env.token,
+        PATH: process.env.PATH,
+        ...extraEnv,
+      },
+      stdout: (t) => (out += t),
+      stderr: (t) => (err += t),
+    })
+    return { code, out, err }
+  }
+  try {
+    mkdirSync(join(workspaceDir, 'src', 'mentions'), { recursive: true })
+    mkdirSync(join(workspaceDir, 'docs'), { recursive: true })
+    mkdirSync(join(workspaceDir, 'node_modules', 'dep'), { recursive: true })
+    mkdirSync(join(workspaceDir, '.git'), { recursive: true })
+    mkdirSync(join(workspaceDir, 'dist'), { recursive: true })
+    writeFileSync(join(workspaceDir, 'README.md'), '# Workspace\n')
+    writeFileSync(join(workspaceDir, 'src', 'mentions.ts'), 'export const ok = true\n')
+    writeFileSync(join(workspaceDir, 'src', 'mentions', 'catalog.ts'), 'export {}\n')
+    writeFileSync(join(workspaceDir, 'docs', 'notes.txt'), 'notes\n')
+    writeFileSync(join(workspaceDir, 'node_modules', 'dep', 'index.js'), '')
+    writeFileSync(join(workspaceDir, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(workspaceDir, 'dist', 'out.js'), '')
+
+    const kernel = env.app.kernel
+    const wsConv = await kernel.conversations.createConversation({
+      title: '工作区补全会话',
+      profileId: 'assistant',
+      cwd: workspaceDir,
+    })
+    await kernel.profiles.save({
+      id: 'ws-standby-empty',
+      name: '无目录待命角色',
+    })
+    await kernel.profiles.save({
+      id: 'ws-standby-bound',
+      name: '绑定本地目录角色',
+      cwd: workspaceDir,
+    })
+    await kernel.profiles.save({
+      id: 'ws-remote-offline',
+      name: '远端离线角色',
+      nodeId: 'remote-offline-node',
+      cwd: '/srv/remote-project',
+    })
+
+    // 1. 真 HTTP：上下文 conversationId 列出本地工作区文件，含 reference 且过滤忽略目录
+    const listed = await env.callAction('list_workspace_files', {
+      input: { query: '' },
+      conversationId: wsConv.id,
+    })
+    assert.equal(listed.status, 200, listed.body)
+    const parsedListed = JSON.parse(listed.body) as {
+      items: Array<{
+        id: string
+        label: string
+        insertText: string
+        hint: string
+        icon: string
+        reference?: { provider: string; id: string; label: string; hint: string; icon: string }
+      }>
+    }
+    assert.deepEqual(
+      parsedListed.items.map((i) => i.id),
+      ['README.md', 'docs/notes.txt', 'src/mentions.ts', 'src/mentions/catalog.ts'],
+    )
+    assert.equal(parsedListed.items[0]!.insertText, '')
+    assert.equal(parsedListed.items[0]!.icon, 'file-text')
+    assert.deepEqual(parsedListed.items[0]!.reference, {
+      provider: CORE_WORKSPACE_REF_PROVIDER,
+      id: 'README.md',
+      label: 'README.md',
+      hint: 'README.md',
+      icon: 'file-text',
+    })
+    const tsItem = parsedListed.items.find((i) => i.id === 'src/mentions.ts')!
+    assert.equal(tsItem.icon, 'file-code')
+    assert.equal(tsItem.reference?.provider, CORE_WORKSPACE_REF_PROVIDER)
+
+    // 2. 真 HTTP：query 过滤排序
+    const queried = await env.callAction('list_workspace_files', {
+      input: { query: 'mentions', conversationId: wsConv.id },
+    })
+    assert.equal(queried.status, 200, queried.body)
+    assert.deepEqual(
+      parseItems(queried.body).map((i) => i.id),
+      ['src/mentions.ts', 'src/mentions/catalog.ts'],
+    )
+
+    // 3. 真 HTTP：待命 profileId（无 cwd 返回空列表；有 cwd 正常返回；不存在 404；缺上下文 400）
+    const emptyStandby = await env.callAction('list_workspace_files', {
+      input: { profileId: 'ws-standby-empty' },
+    })
+    assert.equal(emptyStandby.status, 200, emptyStandby.body)
+    assert.deepEqual(parseItems(emptyStandby.body), [])
+
+    const boundStandby = await env.callAction('list_workspace_files', {
+      input: { profileId: 'ws-standby-bound', query: 'readme' },
+    })
+    assert.equal(boundStandby.status, 200, boundStandby.body)
+    assert.deepEqual(parseItems(boundStandby.body).map((i) => i.id), ['README.md'])
+
+    const missingProfile = await env.callAction('list_workspace_files', {
+      input: { profileId: 'ghost-profile' },
+    })
+    assert.equal(missingProfile.status, 404, missingProfile.body)
+
+    const noTarget = await env.callAction('list_workspace_files', { input: {} })
+    assert.equal(noTarget.status, 400, noTarget.body)
+    assert.equal((JSON.parse(noTarget.body) as { error: { code: string } }).error.code, 'validation_error')
+
+    // 4. 真 HTTP：远端离线节点显式 409 node_offline（绝不回退本机）
+    const offline = await env.callAction('list_workspace_files', {
+      input: { profileId: 'ws-remote-offline' },
+    })
+    assert.equal(offline.status, 409, offline.body)
+    assert.equal((JSON.parse(offline.body) as { error: { code: string } }).error.code, 'node_offline')
+
+    // 5. 真 CLI：helmx mentions list_workspace_files --current / --profile-id
+    const cliCurrent = await run(
+      ['mentions', 'list_workspace_files', '--current', '--query', 'mentions', '--json'],
+      { HELMX_CONVERSATION_ID: String(wsConv.id) },
+    )
+    assert.equal(cliCurrent.code, 0, cliCurrent.err)
+    assert.deepEqual(
+      parseItems(cliCurrent.out).map((i) => i.id),
+      ['src/mentions.ts', 'src/mentions/catalog.ts'],
+    )
+
+    const cliStandby = await run([
+      'mentions',
+      'list_workspace_files',
+      '--profile-id',
+      'ws-standby-empty',
+      '--json',
+    ])
+    assert.equal(cliStandby.code, 0, cliStandby.err)
+    assert.deepEqual(parseItems(cliStandby.out), [])
+
+    // 6. 停用 builtin:mentions 后补全源与动作彻底消失
+    await kernel.plugins!.disable('builtin:mentions')
+    assert.deepEqual(
+      kernel.plugins!.listUi().filter((u) => u.pluginId === 'builtin:mentions'),
+      [],
+      '停用后两个 composer.completer 贡献均应消失',
+    )
+    assert.deepEqual(
+      kernel.plugins!.listActions().filter((a) => a.pluginId === 'builtin:mentions'),
+      [],
+      '停用后两个 action 均应消失',
+    )
+    const afterDisable = await env.callAction('list_workspace_files', {
+      input: { conversationId: wsConv.id },
+    })
+    assert.ok(afterDisable.status === 404 || afterDisable.status === 409, `停用后调用应失败：${afterDisable.status} ${afterDisable.body}`)
+  } finally {
+    rmSync(workspaceDir, { recursive: true, force: true })
     await env.close()
   }
 })

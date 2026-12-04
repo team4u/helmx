@@ -1,10 +1,11 @@
-# 角色点名（`builtin:mentions`）
+# 角色点名与工作区文件引用（`builtin:mentions`）
 
-`builtin:mentions` 在输入框提供 `@` 角色自动补全，并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话可以直观地通过 `@角色ID` 把子任务交给最合适的专业角色。
+`builtin:mentions` 在输入框提供 `@` 补全（角色点名 `role-mentions` 与工作区文件引用 `workspace-files`），并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话既可以通过 `@角色ID` 把子任务交给合适的专业角色，也可以通过 `@文件路径` 直接把工作区本地或远端节点上的文件作为上下文引用附带进当前消息。
 
 ## 为什么好用 / 适用场景
 
 - **不必记住一长串 Profile ID**：输入 `@` 立即弹出候选列表，附带执行节点、工作目录与角色简介，回车即可插入 `@<profileId> `。
+- **随手 `@` 引用工作区文件**：同一 `@` 补全菜单同时提供当前会话工作区的文件补全（跨本地、Windows 与远端节点生效，不依赖宿主机安装 `rg`），选中后附带 `core:workspace` 结构化上下文引用并在发送时由内核安全读取与注入。
 - **只在真正能派工时提示模型**：如果当前处于只读 `/plan` 模式、或已达到子代理深度限制而没有可用的派工工具，本插件会自动剥离候选目录，避免模型产生"看得到却派不动"的幻觉。
 - **与记忆和通用角色底座正交**：本插件不读写 `MEMORY.md`，也不改动内核提供的 `SYSTEM.md`、`AGENTS.md` 或 `load_skill` 机制。
 
@@ -21,7 +22,12 @@
 
 3. 系统会在发送时将 `<available_profiles>` 目录提供给主会话模型，引导模型使用 `subagent` / `SubagentWorkflow` 的 `agentType` 或 `swarm_dispatch_worker` 的 `profileId` 发起委派。
 
-### 2. CLI 查询可点名角色
+### 2. 在输入框中 `@` 引用工作区文件
+
+1. 在已有会话或绑定了工作目录的角色待命页中，输入 `@` 并键入文件名或路径片段（支持空格分词与大小写无关匹配，例如 `@mentions ts` 或 `@readme`）。
+2. 从「工作区文件」分组选择目标文件，输入框会自动附带指向 `core:workspace` 的上下文引用徽章（不污染正文），发送时由内核按会话 `(nodeId, cwd)` 安全读取并注入模型上下文。
+
+### 3. CLI 查询可点名角色与工作区文件
 
 ```bash
 # 按当前会话所属角色查询可 @ 点名的协作者
@@ -29,6 +35,13 @@ helmx mentions list_mentionable --current --json
 
 # 在无会话上下文时显式指定角色或过滤词
 helmx mentions list_mentionable --profile-id assistant --query review --json
+
+# 按当前会话工作区查询可 @ 引用的文件
+helmx mentions list_workspace_files --current --query mentions --json
+
+# 在无会话上下文时显式指定会话或带固定 cwd 的角色
+helmx mentions list_workspace_files --conversation-id 1 --query README --json
+helmx mentions list_workspace_files --profile-id coder --query index --json
 ```
 
 ## 核心能力与工作机制
@@ -44,22 +57,32 @@ helmx mentions list_mentionable --profile-id assistant --query review --json
 - **摘要提取（`extractSystemSummary`）**：读取候选角色 `SYSTEM.md` 的首段自然段（自动跳过 YAML frontmatter、标题、列表、代码块与 HTML/表格行，截断至 `100` 码点）拼入 `<available_profiles>`。若 `SYSTEM.md` 不存在（`not_found`），仅省略该角色的 `summary`，绝不编造简介；其他 IO/权限错误如实上抛。
 - **显式上下文隔离提示**：注入文本中会明确告知模型：`@<id>` 仅是文本协作约定（引用或代码中的 `@` 不构成自动派工），委派时不会自动继承对方 `SYSTEM.md`/`MEMORY.md` 全文或本会话全部历史，跨 `nodeId`/`cwd` 也没有自动文件同步。
 
-### 2. 输入框 `@` 自动补全（`role-mentions`）
+### 2. 输入框 `@` 角色点名补全（`role-mentions`，`priority: 100`）
 
 通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `100` 的补全源 `role-mentions`，数据源绑定到本插件幂等动作 `list_mentionable`。当用户在输入框键入 `@` 后，按 `id`、`name` 与 `summary` 模糊匹配返回候选条目，每条包含 `insertText: '@<id> '` 与位置/摘要提示 `hint`。
 
+### 3. 输入框 `@` 工作区文件补全（`workspace-files`，`priority: 60`）
+
+通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `60` 的补全源 `workspace-files`，数据源绑定到本插件幂等动作 `list_workspace_files`：
+
+- **统一执行环境遍历与远端诚实性**：目标 `(nodeId, cwd)` 通过 `ctx.host.executionEnv(nodeId, cwd)` 做有界广度优先目录扫描（上限 `2500` 个文件，单工作区约 `3s` 短期内存缓存）；远端节点先校验 `ctx.host.nodeIpc.isOnline(nodeId)`，离线时直接返回 `409 node_offline`，绝不静默回退本机。
+- **严格目录忽略**：自动跳过所有以 `.` 开头的隐藏目录以及 `.git`、`node_modules`、`dist`、`build`、`target`、`vendor`、`__pycache__`、`.next`、`coverage`、`.turbo`、`.helmx-worktrees`，不递归符号链接目录。
+- **跨平台路径与排序**：所有相对路径统一规范为 POSIX `/`；空查询返回最多 `30` 条（优先根目录与浅层文档及源码文件）；非空查询按空格分词进行大小写无关匹配，按「文件名精确/前缀命中 > 文件名子串命中 > 路径命中」排序，返回最多 `30` 条。
+- **结构化上下文引用输出**：每条候选返回 `insertText: ''`、`label: basename(relPath)`、`hint: relPath`、`icon`（`.md`/`.mdx`/`.txt`/`.rst` 为 `file-text`，其余为 `file-code`）以及 `reference: { provider: 'core:workspace', id: relPath, label, hint, icon }`。
+
 ## 动作、工具与 CLI 速查
 
-本插件不注册模型工具，仅注册 1 个 `ctx.action`（`exposeToPrompt: false`，`idempotent: true`）：
+本插件不注册模型工具，注册 2 个公开幂等 `ctx.action`（`visibility: 'public'`，`exposeToPrompt: false`，`idempotent: true`）：
 
 | 动作 | CLI 命令 | 参数与解析规则 |
 | :--- | :--- | :--- |
 | `list_mentionable` | `helmx mentions list_mentionable` | 参数：`{ query?, conversationId?, profileId? }`。目标角色解析优先级：调用上下文 `context.conversationId`（Web 会话内自动携带，服务端会话角色唯一生效）> 显式 `input.conversationId` > 显式 `input.profileId`（用于待命草稿态或 CLI）；三者皆缺报 `400 validation_error`，目标 Profile 不存在报 `404 not_found` |
+| `list_workspace_files` | `helmx mentions list_workspace_files` | 参数：`{ query?, conversationId?, profileId? }`。工作区解析优先级：`context.conversationId`（取会话 `(nodeId ?? 'local', cwd)`）> 显式 `input.conversationId` > 显式 `input.profileId`（目标 Profile 不存在报 `404 not_found`；未配置显式 `cwd` 的待命角色干净返回 `{ items: [] }`）；三者皆缺报 `400 validation_error`；远端目标节点离线报 `409 node_offline` |
 
 ## 配置、数据边界与停用语义
 
-- **无持久状态与配置**：本插件不声明 `ctx.configSchema`，不持有 `ctx.doc` 或 `ctx.kv` 数据。候选目录与 `SYSTEM.md` 摘要均在每次调用或回合前通过 `ctx.host.profiles` 与 `ctx.host.listPlugins()` 实时计算。
-- **停用语义**：默认启用、可随时停用（不声明 `liveTasks` 与 `inUse`）。停用后 `@` 补全源 `role-mentions`、`list_mentionable` 动作、`helmx mentions list_mentionable` CLI 命令与 `mentions.catalog` 提示段落即时消失，不留幻影提示词；内核角色配置与 `load_skill` 工具不受影响。
+- **无持久状态与配置**：本插件不声明 `ctx.configSchema`，不持有 `ctx.doc` 或 `ctx.kv` 数据。候选角色目录与 `SYSTEM.md` 摘要实时计算，工作区文件扫描结果仅在插件活跃周期内做约 `3s` 的短期内存缓存。
+- **停用语义**：默认启用、可随时停用（不声明 `liveTasks` 与 `inUse`）。停用后 `@` 补全源 `role-mentions` 与 `workspace-files`、`list_mentionable` 与 `list_workspace_files` 动作及对应 CLI 命令、`mentions.catalog` 提示段落即时消失，不留幻影提示词；内核角色配置与 `load_skill` 工具不受影响。
 
 ## 源码与测试入口
 
@@ -67,6 +90,7 @@ helmx mentions list_mentionable --profile-id assistant --query review --json
 | :--- | :--- |
 | 插件入口（Hook / Action / `@` 补全注册） | `packages/plugins/src/mentions.ts` |
 | 纯函数目录过滤、摘要提取与 XML 渲染 | `packages/plugins/src/mentions/catalog.ts` |
+| 工作区文件有界扫描、短期缓存与查询排序 | `packages/plugins/src/mentions/workspace-files.ts` |
 | 单元测试 | `packages/plugins/test/mentions-plugin.test.ts` |
 | 组合层集成测试 | `packages/plugins/test/mentions-plugin.integration.test.ts` |
 
