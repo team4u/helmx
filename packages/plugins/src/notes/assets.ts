@@ -33,7 +33,14 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { HelmxError } from '@helmx/protocol'
-import { isPathInsideRoot, normalizeNoteRelPath } from './vault.js'
+import { extractNoteAssetReferences } from './asset-refs.js'
+import {
+  isPathInsideRoot,
+  normalizeNoteRelPath,
+  readVaultNote,
+  resolveVaultRealRoot,
+  scanVaultAssetReferences,
+} from './vault.js'
 
 export const NOTES_ASSET_DIR = 'assets' as const
 export const NOTES_MAX_ASSET_BYTES = 20 * 1024 * 1024
@@ -142,6 +149,19 @@ export interface NoteAssetSummary {
   inlineSafe: boolean
   size: number
   modifiedAt: number
+  existsOnDisk?: boolean
+  referencedBy?: string[]
+}
+
+export interface ListVaultAssetsInput {
+  notePath?: string
+  includeReferences?: boolean
+}
+
+export interface NotesListAssetsResult {
+  vaultDir: string
+  assets: NoteAssetSummary[]
+  referenceScanComplete?: boolean
 }
 
 export interface WriteVaultAssetInput {
@@ -174,6 +194,11 @@ export interface DeleteVaultAssetResult {
   deleted: true
 }
 
+export interface DeleteVaultAssetInput {
+  path: string
+  force?: boolean
+}
+
 export interface VaultAssetLockDeps {
   withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T>
 }
@@ -189,12 +214,31 @@ export const NOTE_ASSET_SUMMARY_SCHEMA = {
     inlineSafe: { type: 'boolean', description: 'Whether the asset is safe for inline browser display' },
     size: { type: 'integer', description: 'Asset file size in bytes' },
     modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
+    existsOnDisk: {
+      type: 'boolean',
+      description: 'Whether the referenced asset currently exists inside assets/',
+    },
+    referencedBy: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Note paths referencing this asset when includeReferences is requested',
+    },
   },
 } as const
 
 export const LIST_ASSETS_INPUT_SCHEMA = {
   type: 'object',
-  properties: {},
+  properties: {
+    notePath: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional note path to inspect only attachments referenced by that note',
+    },
+    includeReferences: {
+      type: 'boolean',
+      description: 'When true, include referencing note paths and full-vault scan completeness',
+    },
+  },
   additionalProperties: false,
 } as const
 
@@ -207,7 +251,11 @@ export const LIST_ASSETS_OUTPUT_SCHEMA = {
     assets: {
       type: 'array',
       items: NOTE_ASSET_SUMMARY_SCHEMA,
-      description: 'Visible binary assets under assets/ ordered newest first',
+      description: 'Visible binary assets under assets/ ordered newest first (or document order for notePath)',
+    },
+    referenceScanComplete: {
+      type: 'boolean',
+      description: 'Whether full-vault note reference scan completed without skipped or limit-capped files',
     },
   },
 } as const
@@ -267,6 +315,10 @@ export const DELETE_ASSET_INPUT_SCHEMA = {
       type: 'string',
       minLength: 1,
       description: 'Vault-relative POSIX asset path under assets/ to delete',
+    },
+    force: {
+      type: 'boolean',
+      description: 'Bypass full-vault reference protection and delete the asset unconditionally',
     },
   },
 } as const
@@ -480,25 +532,6 @@ function formatDateParts(date: Date): { monthFolder: string; timestampPrefix: st
   return {
     monthFolder: `${yyyy}-${mm}`,
     timestampPrefix: `${yyyy}${mm}${dd}-${hh}${mi}${ss}`,
-  }
-}
-
-async function resolveVaultRealRoot(vaultDir: string): Promise<string | undefined> {
-  try {
-    const resolved = await realpath(vaultDir)
-    const info = await stat(resolved)
-    if (!info.isDirectory()) {
-      throw new HelmxError(
-        'notes_vault_invalid',
-        `Configured Vault path is not a directory: ${vaultDir}`,
-        400,
-        { vaultDir },
-      )
-    }
-    return resolved
-  } catch (err) {
-    if (isErrnoCode(err, 'ENOENT')) return undefined
-    throw err
   }
 }
 
@@ -1463,6 +1496,94 @@ export async function listVaultAssets(
   return results
 }
 
+async function inspectReferencedAssetSummary(
+  vaultDir: string,
+  assetPath: string,
+): Promise<NoteAssetSummary> {
+  const name = assetPath.split('/').at(-1) ?? assetPath
+  try {
+    const resolved = await resolveExistingAssetFile(vaultDir, assetPath)
+    const info = await stat(resolved.absPath)
+    if (!info.isFile()) {
+      return {
+        path: assetPath,
+        name,
+        mime: 'application/octet-stream',
+        inlineSafe: false,
+        size: 0,
+        modifiedAt: 0,
+        existsOnDisk: false,
+      }
+    }
+    const headerBytes = await readSniffHeader(resolved.absPath, info.size)
+    const sniffed = sniffAssetMime(headerBytes, name)
+    return {
+      path: resolved.relPath,
+      name,
+      mime: sniffed.mime,
+      inlineSafe: sniffed.inlineSafe,
+      size: info.size,
+      modifiedAt: Math.round(info.mtimeMs),
+      existsOnDisk: true,
+    }
+  } catch (err) {
+    if (
+      err instanceof HelmxError &&
+      (err.code === 'not_found' || err.code === 'notes_path_escape' || err.code === 'validation_error')
+    ) {
+      return {
+        path: assetPath,
+        name,
+        mime: 'application/octet-stream',
+        inlineSafe: false,
+        size: 0,
+        modifiedAt: 0,
+        existsOnDisk: false,
+      }
+    }
+    throw err
+  }
+}
+
+/**
+ * Query Vault binary assets with optional single-note scoping (`notePath`) and
+ * full-vault reference resolution (`includeReferences`).
+ */
+export async function queryVaultAssets(
+  vaultDir: string,
+  options: ListVaultAssetsInput & { signal?: AbortSignal } = {},
+): Promise<NotesListAssetsResult> {
+  const { signal, notePath, includeReferences = false } = options
+
+  let assets: NoteAssetSummary[]
+
+  if (notePath !== undefined) {
+    const note = await readVaultNote(vaultDir, notePath)
+    const combined =
+      note.rawRecord !== undefined && note.rawRecord !== ''
+        ? `${note.body}\n\n${note.rawRecord}`
+        : note.body
+    const refs = extractNoteAssetReferences(note.path, combined)
+    assets = await Promise.all(refs.map((ref) => inspectReferencedAssetSummary(vaultDir, ref.assetPath)))
+  } else {
+    assets = await listVaultAssets(vaultDir, { signal })
+  }
+
+  if (!includeReferences) {
+    return { vaultDir, assets }
+  }
+
+  const scan = await scanVaultAssetReferences(vaultDir, { signal })
+  return {
+    vaultDir,
+    assets: assets.map((item) => ({
+      ...item,
+      referencedBy: scan.referencesByAsset.get(item.path) ?? [],
+    })),
+    referenceScanComplete: scan.scanComplete,
+  }
+}
+
 /**
  * Import an existing local regular file into `vaultDir/assets/` (for CLI & Action parity).
  * Validates `sourcePath` is an absolute path to a regular file `<= NOTES_MAX_ASSET_BYTES`
@@ -1553,10 +1674,11 @@ export async function importVaultAsset(
 }
 
 /**
- * Safely delete a single binary asset strictly under `assets/` inside the Vault
- * under `withFileLock`, rejecting any symlink leaf (`rejectSymlinkLeaf: true`).
+ * Delete a single binary asset under `assets/` assuming the caller ALREADY holds
+ * the Vault root lock (`withFileLock(vaultReal)`). Acquires only the asset leaf
+ * lock (`withFileLock(absPath)`), avoiding nested re-entrant Vault locks.
  */
-export async function deleteVaultAsset(
+export async function deleteVaultAssetWithinVaultLock(
   vaultDir: string,
   rawPath: string,
   deps: VaultAssetLockDeps,
@@ -1571,5 +1693,56 @@ export async function deleteVaultAsset(
     })
     await unlink(verified.absPath)
     return { path: relPath, deleted: true }
+  })
+}
+
+/**
+ * Safely delete a single binary asset strictly under `assets/` inside the Vault
+ * under nested `withFileLock(vaultReal)` -> `withFileLock(absPath)`, rejecting
+ * symlink leaves and refusing to delete referenced assets (or when the reference
+ * scan is incomplete) unless `options.force === true`.
+ */
+export async function deleteVaultAsset(
+  vaultDir: string,
+  rawPath: string,
+  deps: VaultAssetLockDeps,
+  options: { force?: boolean } = {},
+): Promise<DeleteVaultAssetResult> {
+  const { relPath, vaultReal } = await resolveExistingAssetFile(vaultDir, rawPath, {
+    rejectSymlinkLeaf: true,
+  })
+
+  return deps.withFileLock(vaultReal, async () => {
+    if (options.force !== true) {
+      const scan = await scanVaultAssetReferences(vaultDir)
+      if (!scan.scanComplete) {
+        throw new HelmxError(
+          'notes_asset_in_use',
+          `Cannot safely verify references for '${relPath}' because the Vault scan was incomplete`,
+          409,
+          {
+            path: relPath,
+            reason: 'reference_scan_incomplete',
+            skippedNoteCount: scan.skippedNoteCount,
+            hitScanLimit: scan.hitScanLimit,
+          },
+        )
+      }
+      const refs = scan.referencesByAsset.get(relPath) ?? []
+      if (refs.length > 0) {
+        throw new HelmxError(
+          'notes_asset_in_use',
+          `Asset '${relPath}' is still referenced by ${refs.length} note(s): ${refs.join(', ')}`,
+          409,
+          {
+            path: relPath,
+            reason: 'referenced_by_notes',
+            referencedBy: refs,
+          },
+        )
+      }
+    }
+
+    return deleteVaultAssetWithinVaultLock(vaultDir, relPath, deps)
   })
 }

@@ -94,6 +94,19 @@ export const NOTES_COPY = {
   tabActions: { en: 'Tab actions', 'zh-CN': '标签页操作' },
   attachmentsHeading: { en: 'Attachments', 'zh-CN': '附件' },
   downloadAttachment: { en: 'Download', 'zh-CN': '下载' },
+  removeAttachment: { en: 'Remove', 'zh-CN': '移除' },
+  checkingAttachments: {
+    en: 'Checking attachment references...',
+    'zh-CN': '正在检查附件引用...',
+  },
+  checkingAttachmentsFailed: {
+    en: 'Could not verify attachment references; attachments will stay on disk.',
+    'zh-CN': '未能检查附件引用情况，本次将保留磁盘附件。',
+  },
+  deleteOrphanScanIncomplete: {
+    en: 'Vault scan was incomplete; attachments will remain on disk to avoid accidental deletion.',
+    'zh-CN': '笔记库引用扫描未完整完成，为避免误删，本次将保留磁盘附件。',
+  },
   noteActions: { en: 'Note actions', 'zh-CN': '笔记操作' },
   copyPath: { en: 'Copy path', 'zh-CN': '复制路径' },
   pathCopied: { en: 'Copied path', 'zh-CN': '已复制路径' },
@@ -111,7 +124,16 @@ export function notesConfirmDeleteBody(title: string, notePath: string, locale: 
   )
 }
 
-export function notesSavedNotice(title: string, locale: HelmxLocale): string {
+export function notesSavedNotice(title: string, locale: HelmxLocale, prunedAssetCount = 0): string {
+  if (prunedAssetCount > 0) {
+    return resolveLocalizedText(
+      {
+        en: `Saved "${title}" and removed ${prunedAssetCount} unused attachment(s)`,
+        'zh-CN': `已保存「${title}」，并清理 ${prunedAssetCount} 个未再使用的附件`,
+      },
+      locale,
+    )
+  }
   return resolveLocalizedText(
     {
       en: `Saved "${title}"`,
@@ -121,11 +143,50 @@ export function notesSavedNotice(title: string, locale: HelmxLocale): string {
   )
 }
 
-export function notesDeletedNotice(title: string, locale: HelmxLocale): string {
+export function notesDeletedNotice(title: string, locale: HelmxLocale, deletedAssetCount = 0): string {
+  if (deletedAssetCount > 0) {
+    return resolveLocalizedText(
+      {
+        en: `Deleted "${title}" and ${deletedAssetCount} orphan attachment(s)`,
+        'zh-CN': `已删除「${title}」，并清理 ${deletedAssetCount} 个关联附件`,
+      },
+      locale,
+    )
+  }
   return resolveLocalizedText(
     {
       en: `Deleted "${title}"`,
       'zh-CN': `已删除「${title}」`,
+    },
+    locale,
+  )
+}
+
+export function notesRemoveAttachmentAria(name: string, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Remove attachment ${name}`,
+      'zh-CN': `移除附件 ${name}`,
+    },
+    locale,
+  )
+}
+
+export function notesDeleteOrphanCheckboxLabel(count: number, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Also delete ${count} orphan attachment(s) referenced only by this note`,
+      'zh-CN': `同时删除仅由本篇引用的 ${count} 个附件`,
+    },
+    locale,
+  )
+}
+
+export function notesDeleteSharedAssetsNotice(count: number, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `${count} other attachment(s) are still referenced elsewhere and will be kept on disk.`,
+      'zh-CN': `另有 ${count} 个附件正被其他笔记或未保存草稿引用，将自动保留。`,
     },
     locale,
   )

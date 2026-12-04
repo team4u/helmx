@@ -1068,6 +1068,7 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     refreshCodeBlockPreviews: noop,
     setControlAttributes: noop,
     setMarkdown: noop,
+    applyMarkdownEdit: noop,
     getCursorContext: () => EMPTY_CURSOR_CONTEXT,
     replaceBeforeCursor: noop,
     insertText: noop,
@@ -2575,6 +2576,43 @@ export async function createMarkdownWysiwygEditor(
             suppressUserChange = false
           }
         })
+        emitSelectionAndCursor()
+      },
+      applyMarkdownEdit(nextMarkdown) {
+        if (destroyed || editor === null) return
+        preserveTrailingNewline = nextMarkdown.endsWith('\n')
+        let changedInView = false
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const mdParser = ctx.get(parserCtx)
+          const prepared = prepareMarkdownForParse(nextMarkdown)
+          let nextDoc: ProseNode
+          try {
+            nextDoc = mdParser(prepared)
+          } finally {
+            activeSlotRestoreMap = new Map()
+          }
+          if (view.state.doc.eq(nextDoc)) {
+            syncDomAttributes(view.dom, {
+              isEmpty: isDocVisuallyEmpty(view.state.doc),
+              placeholder,
+              ...controlAttrs,
+            })
+            return
+          }
+          const prevFrom = view.state.selection.from
+          let tr = view.state.tr.replaceWith(0, view.state.doc.content.size, nextDoc.content)
+          const clampedPos = Math.max(0, Math.min(prevFrom, tr.doc.content.size))
+          tr = tr.setSelection(Selection.near(tr.doc.resolve(clampedPos)))
+          view.dispatch(tr)
+          changedInView = true
+        })
+        if (!changedInView && nextMarkdown !== lastSerialized) {
+          lastSerialized = nextMarkdown
+          if (hydrated) {
+            options.onUserMarkdownChange(nextMarkdown)
+          }
+        }
         emitSelectionAndCursor()
       },
       getCursorContext() {

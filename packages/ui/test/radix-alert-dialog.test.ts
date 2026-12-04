@@ -333,3 +333,23 @@ test('ConfirmDialog pending：确认按钮经 Button pending 进入 busy 态（�
   assert.ok(cancelBtn?.includes('disabled=""'), 'pending 时取消按钮禁用')
   assert.ok(!cancelBtn?.includes('aria-busy'), '取消按钮不进入 busy 态')
 })
+
+test('ConfirmDialog 支持在 description 下方渲染可选 children 内容', { timeout: 60_000 }, () => {
+  const html = renderToString(
+    e(
+      ConfirmDialog,
+      {
+        open: true,
+        inline: true,
+        onOpenChange: () => {},
+        title: '确认删除笔记？',
+        description: '主说明文本',
+        onConfirm: () => {},
+      },
+      e('div', { className: 'custom-confirm-extra' }, '同时删除关联附件'),
+    ),
+  )
+  assert.ok(html.includes('主说明文本'))
+  assert.ok(html.includes('custom-confirm-extra'))
+  assert.ok(html.includes('同时删除关联附件'))
+})

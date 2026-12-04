@@ -29,6 +29,7 @@ import {
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
 import { createHubHandler } from '@helmx/hub-http'
+import { buildRelativeAssetMarkdownLink } from '../src/notes/assets.js'
 import {
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
@@ -542,7 +543,12 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     const deleted = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete', {
       path: 'inbox/2026-04/20260410-0900-older.md',
     })) as NoteDeleteResult
-    assert.deepEqual(deleted, { path: 'inbox/2026-04/20260410-0900-older.md', deleted: true })
+    assert.deepEqual(deleted, {
+      path: 'inbox/2026-04/20260410-0900-older.md',
+      deleted: true,
+      deletedAssets: [],
+      retainedAssets: [],
+    })
     assert.equal(existsSync(path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md')), false)
     const revAfterDelete =
       (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
@@ -909,6 +915,56 @@ test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads
       {},
     )) as NotesListAssetsResult
     assert.equal(listedAfterDelete.assets.some((a) => a.path === imported.path), false)
+
+    // 6b) Cross-action lifecycle: list_assets(notePath + includeReferences), 409 delete_asset, cascade delete
+    const soloAsset = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'import_asset', {
+      sourcePath: importSource,
+      filename: 'solo-life.png',
+      notePath: 'topics/spec.md',
+    })) as WriteVaultAssetResult
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: 'topics/spec.md',
+      content: `# Spec\n\n${buildRelativeAssetMarkdownLink('topics/spec.md', uploaded.path, 'Shared', true)}\n${soloAsset.markdownLink}\n`,
+    })
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: 'topics/other.md',
+      content: `# Other\n\n![Shared](<../${uploaded.path}>)\n`,
+    })
+
+    const inspected = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'list_assets', {
+      notePath: 'topics/spec.md',
+      includeReferences: true,
+    })) as NotesListAssetsResult
+    assert.equal(inspected.referenceScanComplete, true)
+    assert.deepEqual(
+      inspected.assets.map((a) => ({ path: a.path, referencedBy: a.referencedBy })),
+      [
+        { path: uploaded.path, referencedBy: ['topics/other.md', 'topics/spec.md'] },
+        { path: soloAsset.path, referencedBy: ['topics/spec.md'] },
+      ],
+    )
+
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete_asset', { path: soloAsset.path }),
+      'notes_asset_in_use',
+      409,
+    )
+
+    const delSpec = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete', {
+      path: 'topics/spec.md',
+      deleteOrphanAssets: true,
+    })) as NoteDeleteResult
+    assert.deepEqual(delSpec.deletedAssets, [soloAsset.path])
+    assert.deepEqual(delSpec.retainedAssets, [
+      { path: uploaded.path, reason: 'referenced_by_other_notes', referencedBy: ['topics/other.md'] },
+    ])
+
+    // force: true allows deleting still-referenced asset when explicitly requested
+    const forcedDel = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete_asset', {
+      path: uploaded.path,
+      force: true,
+    })) as DeleteVaultAssetResult
+    assert.deepEqual(forcedDel, { path: uploaded.path, deleted: true })
 
     // 7) Remote node honesty on HTTP routes and asset actions (501 notes_remote_node_unsupported)
     const profile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!

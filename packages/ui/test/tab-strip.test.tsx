@@ -6,9 +6,9 @@
  *   `pruneTabs`, `updateTabMeta` auto-pin & field clearing, `computeKeptAliveKeys`);
  * - SSR `renderToString` safety (`workspace` & `panel` variants);
  * - DOM interactions & a11y (zero nested `<button>`, roving `ArrowLeft`/`ArrowRight`/`Home`/`End`,
- *   non-interception of `Mod+W`/`Ctrl+W`, double-click pin, close button & middle-click close,
- *   auto-scroll active tab into view, right-click context menu, overflow "All open tabs" popover,
- *   and localized labels).
+ *   non-interception of `Mod+W`/`Ctrl+W` and `contextmenu`, double-click pin, close button & middle-click close,
+ *   auto-scroll active tab into view, `leading` slot, active-tab `...` actions menu,
+ *   overflow "All open tabs" popover, and localized labels).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -518,7 +518,7 @@ test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, cli
   }
 })
 
-test('TabStrip DOM: right-click context menu and overflow "All open tabs" popover with custom labels', { timeout: 60_000 }, async () => {
+test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions menu and overflow "All open tabs" popover work with custom labels', { timeout: 60_000 }, async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -538,6 +538,17 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
     scrollWidth: { configurable: true, get: () => 480 },
   })
 
+  const customLabels = {
+    close: '关闭',
+    closeOthers: '关闭其他',
+    closeToRight: '关闭右侧',
+    closeAll: '全部关闭',
+    pin: '固定页签',
+    allTabs: '全部已打开页签',
+    openTabsCount: (count: number) => `共 ${count} 个页签`,
+    tabActions: '页签操作',
+  }
+
   try {
     await act(async () => {
       root.render(
@@ -552,15 +563,7 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
           onCloseOthers: (k) => events.push(`closeOthers:${k}`),
           onCloseToRight: (k) => events.push(`closeToRight:${k}`),
           onCloseAll: () => events.push('closeAll'),
-          labels: {
-            close: '关闭',
-            closeOthers: '关闭其他',
-            closeToRight: '关闭右侧',
-            closeAll: '全部关闭',
-            pin: '固定页签',
-            allTabs: '全部已打开页签',
-            openTabsCount: (count) => `共 ${count} 个页签`,
-          },
+          labels: customLabels,
         }),
       )
     })
@@ -569,14 +572,24 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
     assert.equal(stripRoot.getAttribute('data-overflowing'), 'true')
     assert.equal(stripRoot.getAttribute('data-multi-tabs'), 'true')
 
-    // 1. Right-click on preview tab `t1` opens Radix DropdownMenu with Pin, Close, Close Others, Close to Right, Close All.
+    // 1. Right-click (`contextmenu`) on tab items is NOT intercepted and opens zero custom menus.
     const t1Item = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t1"]')!
     const ctxEv = new MouseEvent('contextmenu', { clientX: 120, clientY: 20, bubbles: true, cancelable: true })
     await act(async () => {
       t1Item.dispatchEvent(ctxEv)
     })
-    assert.equal(ctxEv.defaultPrevented, true)
+    assert.equal(ctxEv.defaultPrevented, false)
+    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
 
+    // 2. Active-tab `...` actions menu for preview tab `t1` exposes Pin, Close, Close Others, Close to Right, Close All.
+    const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+    assert.ok(stripMenuBtn !== null)
+    assert.equal(stripMenuBtn.getAttribute('aria-haspopup'), 'menu')
+    assert.equal(stripMenuBtn.getAttribute('aria-label'), '页签操作')
+
+    await act(async () => {
+      stripMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
     const menuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     const menuLabels = menuItems.map((el) => el.textContent?.trim())
     assert.deepEqual(menuLabels, ['固定页签', '关闭', '关闭其他', '关闭右侧', '全部关闭'])
@@ -588,10 +601,27 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
     assert.deepEqual(events, ['pin:t1'])
     await settleContextMenuClose()
 
-    // Right-click fixed tab `recent` -> hides Pin and Close, keeps batch actions.
-    const recentItem = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="recent"]')!
+    // Switch active tab to fixed tab `recent` -> hides Pin and Close, keeps batch actions in `...` menu.
     await act(async () => {
-      recentItem.dispatchEvent(new MouseEvent('contextmenu', { clientX: 20, clientY: 20, bubbles: true, cancelable: true }))
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'recent',
+          variant: 'panel',
+          ariaLabel: 'Notes tabs',
+          onActivate: (k) => events.push(`activate:${k}`),
+          onPin: (k) => events.push(`pin:${k}`),
+          onClose: (k) => events.push(`close:${k}`),
+          onCloseOthers: (k) => events.push(`closeOthers:${k}`),
+          onCloseToRight: (k) => events.push(`closeToRight:${k}`),
+          onCloseAll: () => events.push('closeAll'),
+          labels: customLabels,
+        }),
+      )
+    })
+    const recentMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+    await act(async () => {
+      recentMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     const fixedMenuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     assert.deepEqual(
@@ -604,12 +634,7 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
     assert.deepEqual(events, ['pin:t1', 'closeToRight:recent'])
     await settleContextMenuClose()
 
-    // 1b. Strip overflow actions trigger (`...`) exists for keyboard/touch users when batch actions apply.
-    const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
-    assert.ok(stripMenuBtn !== null)
-    assert.equal(stripMenuBtn.getAttribute('aria-haspopup'), 'menu')
-
-    // 2. Click overflow "All open tabs" button -> opens Popover listing all open tabs with status/dirty/close buttons.
+    // 3. Click overflow "All open tabs" button -> opens Popover listing all open tabs with status/dirty/close buttons.
     const overflowBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-overflow-btn')!
     assert.equal(overflowBtn.getAttribute('aria-label'), '全部已打开页签')
     await act(async () => {
@@ -653,7 +678,7 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
   }
 })
 
-test('TabStrip DOM: renderContextMenuItems renders custom items in right-click and active-tab menus with separator semantics', { timeout: 60_000 }, async () => {
+test('TabStrip DOM: renderMenuItems renders custom items in active-tab actions menu with separator semantics', { timeout: 60_000 }, async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -664,8 +689,8 @@ test('TabStrip DOM: renderContextMenuItems renders custom items in right-click a
   ]
 
   try {
-    // 1. Sole fixed tab with built-in batch callbacks (all disabled) + custom renderContextMenuItems:
-    //    both right-click menu AND active-tab `...` menu must remain openable, render custom items first,
+    // 1. Sole fixed tab with built-in batch callbacks (all disabled) + custom renderMenuItems:
+    //    active-tab `...` menu must remain openable, render custom items first,
     //    and separate custom items from built-in items with a separator.
     await act(async () => {
       root.render(
@@ -678,7 +703,7 @@ test('TabStrip DOM: renderContextMenuItems renders custom items in right-click a
           onCloseOthers: (k) => events.push(`closeOthers:${k}`),
           onCloseToRight: (k) => events.push(`closeToRight:${k}`),
           onCloseAll: () => events.push('closeAll'),
-          renderContextMenuItems: (item, closeMenu) =>
+          renderMenuItems: (item, closeMenu) =>
             e(
               DropdownMenuItem,
               {
@@ -694,9 +719,9 @@ test('TabStrip DOM: renderContextMenuItems renders custom items in right-click a
       )
     })
 
-    // Active-tab menu (`...`) button renders even when only 1 fixed tab exists because renderContextMenuItems supplies an item.
+    // Active-tab menu (`...`) button renders even when only 1 fixed tab exists because renderMenuItems supplies an item.
     const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
-    assert.ok(stripMenuBtn !== null, 'active-tab menu button renders when renderContextMenuItems supplies items')
+    assert.ok(stripMenuBtn !== null, 'active-tab menu button renders when renderMenuItems supplies items')
     await act(async () => {
       stripMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
@@ -712,39 +737,37 @@ test('TabStrip DOM: renderContextMenuItems renders custom items in right-click a
     assert.deepEqual(events, ['split:agent:assistant'])
     assert.equal(document.body.querySelectorAll('[role="menuitem"]').length, 0, 'closeMenu closes active-tab dropdown')
 
-    // Flush Radix DropdownMenu close-state macrotask cleanup (onCloseAutoFocus) before opening the right-click menu.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await settleContextMenuClose()
 
-    // Right-click context menu on the sole fixed tab renders the same custom item before built-in items.
+    // Right-clicking the sole fixed tab does NOT intercept contextmenu or open a menu.
     const standbyItemEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="agent:assistant"]')!
     const ctxEv = new MouseEvent('contextmenu', { clientX: 40, clientY: 20, bubbles: true, cancelable: true })
     await act(async () => {
       standbyItemEl.dispatchEvent(ctxEv)
     })
-    assert.equal(ctxEv.defaultPrevented, true)
-    const ctxMenuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-    assert.deepEqual(
-      ctxMenuItems.map((el) => el.textContent?.trim()),
-      ['Split right', 'Close Others', 'Close Tabs to the Right', 'Close All'],
-    )
-    assert.equal(document.body.querySelectorAll('[role="separator"]').length, 1)
-    await act(async () => {
-      ctxMenuItems[0]!.click()
-    })
-    assert.deepEqual(events, ['split:agent:assistant', 'split:agent:assistant'])
-
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    assert.equal(ctxEv.defaultPrevented, false)
+    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
 
     // 2. Strip with NO built-in close/pin/batch callbacks: custom items render without any trailing separator,
-    //    and tabs for which renderContextMenuItems returns null do not open an empty menu.
+    //    and switching to a tab for which renderMenuItems returns null hides the `...` trigger instead of opening an empty menu.
     const multiItems: TabStripItem[] = [
       { key: 'a', label: 'Alpha' },
       { key: 'b', label: 'Beta' },
     ]
+    const renderSelectiveMenuItems = (item: TabStripItem, closeMenu: () => void) =>
+      item.key === 'a'
+        ? e(
+            DropdownMenuItem,
+            {
+              onSelect: () => {
+                closeMenu()
+                events.push(`custom:${item.key}`)
+              },
+            },
+            'Custom Action',
+          )
+        : null
+
     await act(async () => {
       root.render(
         e(TabStrip, {
@@ -753,19 +776,7 @@ test('TabStrip DOM: renderContextMenuItems renders custom items in right-click a
           variant: 'workspace',
           ariaLabel: 'Workspace tabs',
           onActivate: () => {},
-          renderContextMenuItems: (item, closeMenu) =>
-            item.key === 'a'
-              ? e(
-                  DropdownMenuItem,
-                  {
-                    onSelect: () => {
-                      closeMenu()
-                      events.push(`custom:${item.key}`)
-                    },
-                  },
-                  'Custom Action',
-                )
-              : null,
+          renderMenuItems: renderSelectiveMenuItems,
         }),
       )
     })
@@ -783,16 +794,80 @@ test('TabStrip DOM: renderContextMenuItems renders custom items in right-click a
     await act(async () => {
       document.body.querySelector<HTMLElement>('[role="menuitem"]')!.click()
     })
-    assert.deepEqual(events, ['split:agent:assistant', 'split:agent:assistant', 'custom:a'])
+    assert.deepEqual(events, ['split:agent:assistant', 'custom:a'])
 
-    // Right-clicking tab `b` (where callback returns null and no built-in items exist) leaves menu closed & event unprevented.
-    const bItemEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="b"]')!
-    const bCtx = new MouseEvent('contextmenu', { clientX: 80, clientY: 20, bubbles: true, cancelable: true })
+    await settleContextMenuClose()
+
     await act(async () => {
-      bItemEl.dispatchEvent(bCtx)
+      root.render(
+        e(TabStrip, {
+          items: multiItems,
+          activeKey: 'b',
+          variant: 'workspace',
+          ariaLabel: 'Workspace tabs',
+          onActivate: () => {},
+          renderMenuItems: renderSelectiveMenuItems,
+        }),
+      )
     })
-    assert.equal(bCtx.defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menuitem"]').length, 0)
+    assert.ok(
+      host.querySelector('.helmx-tab-strip-menu-btn') === null,
+      'active-tab menu button hides when active tab has no built-in or custom actions',
+    )
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('TabStrip leading slot renders before tablist in SSR and DOM without breaking roving keyboard nav', { timeout: 60_000 }, async () => {
+  const items: TabStripItem[] = [
+    { key: 'a', label: 'Alpha', fixed: true },
+    { key: 'b', label: 'Beta' },
+  ]
+  const leadingNode = e('button', { type: 'button', className: 'test-leading-btn' }, 'Back')
+
+  const ssrHtml = renderToString(
+    e(TabStrip, {
+      items,
+      activeKey: 'a',
+      variant: 'panel',
+      ariaLabel: 'Panel tabs',
+      leading: leadingNode,
+      onActivate: () => {},
+    }),
+  )
+  const leadingIdx = ssrHtml.indexOf('helmx-tab-strip-leading')
+  const tablistIdx = ssrHtml.indexOf('role="tablist"')
+  assert.ok(leadingIdx !== -1 && tablistIdx !== -1 && leadingIdx < tablistIdx, 'leading slot renders before tablist in SSR')
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'a',
+          variant: 'panel',
+          ariaLabel: 'Panel tabs',
+          leading: leadingNode,
+          onActivate: () => {},
+        }),
+      )
+    })
+    const leadingEl = host.querySelector<HTMLElement>('.helmx-tab-strip-leading')!
+    const tablistEl = host.querySelector<HTMLElement>('[role="tablist"]')!
+    assert.ok(leadingEl !== null && tablistEl !== null)
+    assert.ok(leadingEl.nextElementSibling === tablistEl, 'leading slot sits immediately before tablist in DOM')
+
+    const tabButtons = Array.from(tablistEl.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    await act(async () => {
+      tabButtons[0]!.focus()
+      tabButtons[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === tabButtons[1], 'roving keyboard navigation stays scoped to tabs when leading slot is present')
   } finally {
     act(() => root.unmount())
     host.remove()

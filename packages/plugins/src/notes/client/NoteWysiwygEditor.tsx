@@ -37,7 +37,12 @@ import {
 } from '@helmx/ui'
 import { MarkdownView, usePluginLocale } from '@helmx/plugin-client'
 import { NOTES_EDITOR_COPY } from './editor-copy.ts'
-import type { UploadedVaultAsset } from './asset-cache.ts'
+import {
+  extractNoteAssetLinks,
+  removeAssetReferencesFromMarkdown,
+  type UploadedVaultAsset,
+} from './asset-cache.ts'
+import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { startsWithMarkdownH1 } from './models.ts'
 import {
   joinNoteSegments,
@@ -64,6 +69,7 @@ export interface NoteWysiwygEditorProps {
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
+  onStageRemoveAsset?: (assetPath: string) => void
   /**
    * Optional screen-level teardown hook for React `<Activity>` keep-alive:
    * when provided, hiding the editor via `<Activity mode="hidden">` preserves
@@ -90,6 +96,7 @@ export function NoteWysiwygEditor({
   onLinkClick,
   resolveImageSrc,
   onUploadAsset,
+  onStageRemoveAsset,
   registerEditorCleanup,
   loader,
 }: NoteWysiwygEditorProps): ReactNode {
@@ -140,6 +147,8 @@ export function NoteWysiwygEditor({
   onLinkClickRef.current = onLinkClick
   const onUploadAssetRef = useRef(onUploadAsset)
   onUploadAssetRef.current = onUploadAsset
+  const onStageRemoveAssetRef = useRef(onStageRemoveAsset)
+  onStageRemoveAssetRef.current = onStageRemoveAsset
 
   // Reset editor state cleanly ONLY on explicit disk reload or note path change (never on auto-save).
   useEffect(() => {
@@ -358,6 +367,57 @@ export function NoteWysiwygEditor({
     [insertUploadedAsset],
   )
 
+  const editableAttachmentLinks = useMemo(
+    () =>
+      notePath !== undefined && notePath !== '' && !segments.hasUnclosedFrontmatter
+        ? extractNoteAssetLinks(notePath, segments.body)
+        : [],
+    [notePath, segments.hasUnclosedFrontmatter, segments.body],
+  )
+
+  const handleRemoveAttachment = useCallback(
+    (assetPath: string): void => {
+      if (notePath === undefined || notePath === '') return
+      const latest = splitNoteSegments(draftContentRef.current)
+      if (latest.hasUnclosedFrontmatter) return
+      const stripped = removeAssetReferencesFromMarkdown(notePath, latest.body, assetPath)
+      if (stripped.removedCount === 0) return
+
+      onStageRemoveAssetRef.current?.(assetPath)
+      if (modeRef.current === 'wysiwyg') {
+        if (editorRef.current !== null) {
+          editorRef.current.applyMarkdownEdit(stripped.markdown)
+          return
+        }
+        const nextFull = joinNoteSegments({
+          bom: latest.bom,
+          eol: latest.eol,
+          frontmatterPrefix: latest.frontmatterPrefix,
+          body: stripped.markdown,
+          rawRecordSuffix: latest.rawRecordSuffix,
+        })
+        draftContentRef.current = nextFull
+        onDraftChangeRef.current(nextFull)
+        return
+      }
+
+      const nextFull = joinNoteSegments({
+        bom: latest.bom,
+        eol: latest.eol,
+        frontmatterPrefix: latest.frontmatterPrefix,
+        body: stripped.markdown,
+        rawRecordSuffix: latest.rawRecordSuffix,
+      })
+      draftContentRef.current = nextFull
+      if (editorRef.current !== null) {
+        editorRef.current.applyMarkdownEdit(nextFull)
+      } else {
+        onDraftChangeRef.current(nextFull)
+      }
+    },
+    [notePath],
+  )
+
   const uploading = uploadingCount > 0
   const fallbackReadOnlyTitle = noteTitle ?? notePath ?? ''
   const showFallbackReadOnlyTitle =
@@ -394,7 +454,7 @@ export function NoteWysiwygEditor({
       ) : undefined
     ) : undefined
 
-  const belowEditorSlot =
+  const rawRecordSection =
     mode === 'wysiwyg' && segments.rawRecord !== undefined && segments.rawRecord !== '' ? (
       <div className="notes-wysiwyg-raw-record">
         <div className="notes-wysiwyg-raw-head">
@@ -420,6 +480,25 @@ export function NoteWysiwygEditor({
           </div>
         ) : null}
       </div>
+    ) : null
+
+  const editableAttachmentsSection =
+    editableAttachmentLinks.length > 0 ? (
+      <NoteAttachmentsStrip
+        mode="edit"
+        locale={locale}
+        className="notes-wysiwyg-attachments"
+        items={editableAttachmentLinks}
+        onRemove={handleRemoveAttachment}
+      />
+    ) : null
+
+  const belowEditorSlot =
+    rawRecordSection !== null || editableAttachmentsSection !== null ? (
+      <>
+        {rawRecordSection}
+        {editableAttachmentsSection}
+      </>
     ) : undefined
 
   const footerSlot = uploading ? (

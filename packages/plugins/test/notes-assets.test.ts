@@ -39,9 +39,11 @@ import {
   buildRelativeAssetMarkdownLink,
   computeRelativeAssetPath,
   deleteVaultAsset,
+  deleteVaultAssetWithinVaultLock,
   importVaultAsset,
   listVaultAssets,
   normalizeAssetRelPath,
+  queryVaultAssets,
   readAssetUploadStreamWithLimit,
   readVaultAsset,
   sanitizeAssetFilename,
@@ -49,6 +51,17 @@ import {
   writeVaultAsset,
   type VaultAssetLockDeps,
 } from '../src/notes/assets.js'
+import { extractNoteAssetReferences } from '../src/notes/asset-refs.js'
+import { NOTES_MAX_FILE_BYTES } from '../src/notes/contracts.js'
+import {
+  deleteVaultNote,
+  scanVaultAssetReferences,
+} from '../src/notes/vault.js'
+import {
+  VaultAssetBlobCache,
+  extractAllNoteAssetPaths,
+  removeAssetReferencesFromMarkdown,
+} from '../src/notes/client/asset-cache.ts'
 import { assertRejectsCode, cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
@@ -672,4 +685,249 @@ test('JSON Schemas: all asset action schemas contain strictly plain English desc
   }
 
   assert.ok(descriptionCount >= 15, `expected rich English schema descriptions, found ${descriptionCount}`)
+})
+
+test('asset-refs & client parity: extracts inline, image, reference-def, and HTML refs cleanly while removing targets losslessly', TIMEOUT, () => {
+  const notePath = 'topics/guide.md'
+  const markdown = [
+    '# Guide',
+    '',
+    'Inline ![Diagram](../assets/2026-12/diag.png) and [Spec](../assets/2026-12/spec%20%281%29.pdf).',
+    '',
+    'Ref [ref-doc] and <img src="../assets/2026-12/html-shot.png" alt="shot">',
+    '',
+    'See also [Read PDF](../assets/2026-12/download.zip) inside <a href="../assets/2026-12/archive.tar">tar</a>.',
+    '',
+    '```markdown',
+    '![Ignored Code](../assets/2026-12/in-fence.png)',
+    '[ref-code]: ../assets/2026-12/in-fence-ref.png',
+    '```',
+    '',
+    'And inline code `![IgnoredInline](../assets/2026-12/in-code.png)` is ignored.',
+    '',
+    '[ref-doc]: ../assets/2026-12/ref-target.png',
+  ].join('\n')
+
+  const backendRefs = extractNoteAssetReferences(notePath, markdown)
+  const expectedPaths = [
+    'assets/2026-12/diag.png',
+    'assets/2026-12/spec (1).pdf',
+    'assets/2026-12/html-shot.png',
+    'assets/2026-12/download.zip',
+    'assets/2026-12/archive.tar',
+    'assets/2026-12/ref-target.png',
+  ]
+  assert.deepEqual(
+    backendRefs.map((r) => r.assetPath),
+    expectedPaths,
+  )
+  assert.deepEqual(
+    extractAllNoteAssetPaths(notePath, markdown),
+    expectedPaths,
+    'client extractAllNoteAssetPaths matches backend asset-refs extractor',
+  )
+
+  const removedDiag = removeAssetReferencesFromMarkdown(notePath, markdown, 'assets/2026-12/diag.png')
+  assert.equal(removedDiag.removedCount, 1)
+  assert.equal(removedDiag.markdown.includes('diag.png'), false)
+  assert.ok(removedDiag.markdown.includes('spec%20%281%29.pdf'))
+
+  const removedRef = removeAssetReferencesFromMarkdown(
+    notePath,
+    removedDiag.markdown,
+    'assets/2026-12/ref-target.png',
+  )
+  assert.equal(removedRef.removedCount, 1)
+  assert.equal(removedRef.markdown.includes('[ref-doc]:'), false)
+  assert.ok(removedRef.markdown.includes('![Ignored Code](../assets/2026-12/in-fence.png)'))
+
+  // Mid-line collapse cleanly avoids double spaces
+  const midLine = removeAssetReferencesFromMarkdown(
+    notePath,
+    'Before ![img](../assets/2026-12/diag.png) after\n\n\nSecond para',
+    'assets/2026-12/diag.png',
+  )
+  assert.equal(midLine.markdown, 'Before after\n\n\nSecond para')
+})
+
+test('VaultAssetBlobCache.evict aborts inflight fetch and revokes cached URL immediately', TIMEOUT, async () => {
+  const revoked: string[] = []
+  let seq = 0
+  let inflightAborted = false
+  const cache = new VaultAssetBlobCache(
+    (routePath, init) => {
+      if (routePath.includes('slow.png')) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            inflightAborted = true
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      }
+      return Promise.resolve(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      )
+    },
+    {
+      createObjectURL: () => `blob:evict-test-${++seq}`,
+      revokeObjectURL: (url) => {
+        revoked.push(url)
+      },
+    },
+  )
+
+  const acquired = await cache.acquire('assets/2026-12/fast.png')
+  assert.ok(acquired !== null)
+  assert.equal(cache.size, 1)
+
+  const slowPromise = cache.acquire('assets/2026-12/slow.png')
+  await Promise.resolve()
+
+  cache.evict('assets/2026-12/fast.png')
+  cache.evict('assets/2026-12/slow.png')
+
+  assert.equal(cache.size, 0)
+  assert.deepEqual(revoked, ['blob:evict-test-1'])
+  assert.equal(inflightAborted, true)
+  assert.equal(await slowPromise, null)
+})
+
+test('scanVaultAssetReferences, queryVaultAssets, deleteVaultAsset 409/force, and deleteVaultNote orphan protection', TIMEOUT, async () => {
+  const vaultDir = await makeTempDir('helmx-notes-asset-refs-')
+  try {
+    await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+    await mkdir(path.join(vaultDir, 'inbox'), { recursive: true })
+
+    const orphan = await writeVaultAsset(
+      vaultDir,
+      { filename: 'orphan.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 0, 0) },
+      LOCK_DEPS,
+    )
+    const shared = await writeVaultAsset(
+      vaultDir,
+      { filename: 'shared.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 5, 0) },
+      LOCK_DEPS,
+    )
+    const rawHeld = await writeVaultAsset(
+      vaultDir,
+      { filename: 'raw.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 10, 0) },
+      LOCK_DEPS,
+    )
+    const excluded = await writeVaultAsset(
+      vaultDir,
+      { filename: 'excluded.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 15, 0) },
+      LOCK_DEPS,
+    )
+
+    await writeFile(
+      path.join(vaultDir, 'topics', 'note-a.md'),
+      [
+        '# Note A',
+        '',
+        `![Orphan](../${orphan.path})`,
+        `![Shared](../${shared.path})`,
+        `![Excluded](../${excluded.path})`,
+        `![Missing](../assets/2026-12/missing.png)`,
+      ].join('\n'),
+      'utf-8',
+    )
+    await writeFile(
+      path.join(vaultDir, 'topics', 'note-b.md'),
+      `# Note B\n\n<img src="../${shared.path}">\n`,
+      'utf-8',
+    )
+    await writeFile(
+      path.join(vaultDir, 'inbox', 'note-c.md'),
+      `# Note C\n\n---\n\n### 原始记录\n[raw]: ../${rawHeld.path}\n`,
+      'utf-8',
+    )
+
+    // 1. queryVaultAssets scoped to note-a with includeReferences
+    const queried = await queryVaultAssets(vaultDir, {
+      notePath: 'topics/note-a.md',
+      includeReferences: true,
+    })
+    assert.equal(queried.referenceScanComplete, true)
+    assert.deepEqual(
+      queried.assets.map((a) => ({
+        path: a.path,
+        existsOnDisk: a.existsOnDisk,
+        referencedBy: a.referencedBy,
+      })),
+      [
+        { path: orphan.path, existsOnDisk: true, referencedBy: ['topics/note-a.md'] },
+        { path: shared.path, existsOnDisk: true, referencedBy: ['topics/note-a.md', 'topics/note-b.md'] },
+        { path: excluded.path, existsOnDisk: true, referencedBy: ['topics/note-a.md'] },
+        { path: 'assets/2026-12/missing.png', existsOnDisk: false, referencedBy: ['topics/note-a.md'] },
+      ],
+    )
+
+    // 2. deleteVaultAsset rejects referenced asset with 409 notes_asset_in_use unless force: true
+    await assertRejectsCode(
+      () => deleteVaultAsset(vaultDir, rawHeld.path, LOCK_DEPS),
+      'notes_asset_in_use',
+      409,
+    )
+    const forced = await deleteVaultAsset(vaultDir, rawHeld.path, LOCK_DEPS, { force: true })
+    assert.deepEqual(forced, { path: rawHeld.path, deleted: true })
+    assert.equal(existsSync(path.join(vaultDir, ...rawHeld.path.split('/'))), false)
+
+    // 3. deleteVaultNote with deleteOrphanAssets + excludeAssets deletes orphan, keeps shared/excluded, reports missing
+    const noteLockDeps = {
+      ...LOCK_DEPS,
+      deleteAsset: deleteVaultAssetWithinVaultLock,
+      normalizeAssetPath: normalizeAssetRelPath,
+    }
+    const deletedNote = await deleteVaultNote(vaultDir, 'topics/note-a.md', noteLockDeps, {
+      deleteOrphanAssets: true,
+      excludeAssets: [excluded.path],
+    })
+    assert.equal(deletedNote.deleted, true)
+    assert.deepEqual(deletedNote.deletedAssets, [orphan.path])
+    assert.deepEqual(deletedNote.retainedAssets, [
+      { path: shared.path, reason: 'referenced_by_other_notes', referencedBy: ['topics/note-b.md'] },
+      { path: excluded.path, reason: 'excluded' },
+      { path: 'assets/2026-12/missing.png', reason: 'not_found' },
+    ])
+    assert.equal(existsSync(path.join(vaultDir, ...orphan.path.split('/'))), false)
+    assert.equal(existsSync(path.join(vaultDir, ...shared.path.split('/'))), true)
+    assert.equal(existsSync(path.join(vaultDir, ...excluded.path.split('/'))), true)
+
+    // 4. Incomplete vault scan (oversized >1MiB markdown file) blocks auto-deletion cleanly
+    await writeFile(
+      path.join(vaultDir, 'topics', 'huge.md'),
+      'x'.repeat(NOTES_MAX_FILE_BYTES + 16),
+      'utf-8',
+    )
+    const scanIncomplete = await scanVaultAssetReferences(vaultDir)
+    assert.equal(scanIncomplete.scanComplete, false)
+    assert.equal(scanIncomplete.skippedNoteCount, 1)
+
+    await writeFile(
+      path.join(vaultDir, 'topics', 'note-only-excluded.md'),
+      `# Only Excluded\n\n![Ex](../${excluded.path})\n`,
+      'utf-8',
+    )
+    await assertRejectsCode(
+      () => deleteVaultAsset(vaultDir, excluded.path, LOCK_DEPS),
+      'notes_asset_in_use',
+      409,
+    )
+    const deletedUnderIncomplete = await deleteVaultNote(
+      vaultDir,
+      'topics/note-only-excluded.md',
+      noteLockDeps,
+      { deleteOrphanAssets: true },
+    )
+    assert.deepEqual(deletedUnderIncomplete.deletedAssets, [])
+    assert.deepEqual(deletedUnderIncomplete.retainedAssets, [
+      { path: excluded.path, reason: 'reference_scan_incomplete' },
+    ])
+    assert.equal(existsSync(path.join(vaultDir, ...excluded.path.split('/'))), true)
+  } finally {
+    await cleanupDir(vaultDir)
+  }
 })

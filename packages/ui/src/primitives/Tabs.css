@@ -77,29 +77,9 @@
   font-size: var(--control-font-md);
 }
 
-/* 可横向滚动页签条（TabsList scrollable）：隐藏原生滚动条并按左右溢出态显示边缘淡出遮罩 */
+/* 可横向滚动页签条（滚动与边缘淡出由 .helmx-scroll-fade-x 统一提供，此处保障 flex 行内可收缩） */
 .helmx-tabs-scrollable {
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.helmx-tabs-scrollable::-webkit-scrollbar {
-  display: none;
-}
-
-.helmx-tabs-scrollable[data-overflow-left='true']:not([data-overflow-right='true']) {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
-}
-
-.helmx-tabs-scrollable[data-overflow-right='true']:not([data-overflow-left='true']) {
-  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
-}
-
-.helmx-tabs-scrollable[data-overflow-left='true'][data-overflow-right='true'] {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  min-width: 0;
 }
 
 /* 分段控制器原语（SegmentedControl & Tabs variant="segmented"） */

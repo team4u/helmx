@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState, forwardRef } from 'react'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
 import { joinClass } from '../join-class.js'
+import { useHorizontalOverflow } from './use-horizontal-overflow.js'
 import type {
   TabsVariant,
   TabsSize,
@@ -49,18 +50,6 @@ const TRIGGER_ACTIVE_CLASS: Record<TabsVariant, string> = {
 function hasClassToken(className: string, token: string): boolean {
   if (className === '') return false
   return className.split(/\s+/).includes(token)
-}
-
-function resolveListVariant(variant: TabsVariant, className: string): TabsVariant {
-  if (variant === 'segmented' || hasClassToken(className, 'segmented-control')) return 'segmented'
-  if (variant === 'pills' || hasClassToken(className, 'tabs-pills')) return 'pills'
-  return 'underline'
-}
-
-function resolveTriggerVariant(variant: TabsVariant, className: string): TabsVariant {
-  if (variant === 'segmented' || hasClassToken(className, 'segmented-control-btn')) return 'segmented'
-  if (variant === 'pills' || hasClassToken(className, 'tabs-pill')) return 'pills'
-  return 'underline'
 }
 
 const TabsContext = createContext<TabsContextValue>({
@@ -141,10 +130,8 @@ export interface TabsListProps extends React.ComponentPropsWithoutRef<typeof Tab
 export const TabsList = forwardRef<React.ComponentRef<typeof TabsPrimitive.List>, TabsListProps>(
   function TabsList({ variant: variantProp, size: _size, scrollable = false, className = '', children, ...props }, ref) {
     const context = useContext(TabsContext)
-    const variant = variantProp ?? context.variant
-    const resolvedVariant = resolveListVariant(variant, className)
+    const resolvedVariant = variantProp ?? context.variant
     const localRef = useRef<HTMLDivElement | null>(null)
-    const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
 
     const setMergedRef = useCallback(
       (node: HTMLDivElement | null) => {
@@ -158,44 +145,14 @@ export const TabsList = forwardRef<React.ComponentRef<typeof TabsPrimitive.List>
       [ref],
     )
 
-    const syncOverflow = useCallback(() => {
-      const el = localRef.current
-      if (el === null) return
-      const left = el.scrollLeft > 2
-      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-      setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
-    }, [])
-
     const childCount = React.Children.count(children)
-
-    useEffect(() => {
-      if (!scrollable) {
-        setOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev))
-        return
-      }
-      const el = localRef.current
-      if (el === null) return
-      syncOverflow()
-      el.addEventListener('scroll', syncOverflow, { passive: true })
-      const hasWindow = typeof window !== 'undefined'
-      if (hasWindow) {
-        window.addEventListener('resize', syncOverflow)
-      }
-      const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncOverflow) : null
-      ro?.observe(el)
-      return () => {
-        el.removeEventListener('scroll', syncOverflow)
-        if (hasWindow) {
-          window.removeEventListener('resize', syncOverflow)
-        }
-        ro?.disconnect()
-      }
-    }, [scrollable, syncOverflow, childCount])
+    const overflow = useHorizontalOverflow(localRef, { enabled: scrollable, layoutKey: childCount })
 
     const defaultBaseClass = LIST_VARIANT_CLASS[resolvedVariant]
     const listClass = joinClass(
       hasClassToken(className, defaultBaseClass) ? undefined : defaultBaseClass,
       scrollable && !hasClassToken(className, 'helmx-tabs-scrollable') ? 'helmx-tabs-scrollable' : undefined,
+      scrollable && !hasClassToken(className, 'helmx-scroll-fade-x') ? 'helmx-scroll-fade-x' : undefined,
       className,
     )
 
@@ -226,8 +183,7 @@ export const TabsTrigger = forwardRef<React.ComponentRef<typeof TabsPrimitive.Tr
   ) {
     const rootContext = useContext(TabsContext)
     const listContext = useContext(TabsListContext)
-    const variant = variantProp ?? listContext.variant ?? rootContext.variant
-    const resolvedVariant = resolveTriggerVariant(variant, className)
+    const resolvedVariant = variantProp ?? listContext.variant ?? rootContext.variant
 
     const isActive = rootContext.value !== undefined && rootContext.value === value
     const defaultBaseClass = TRIGGER_VARIANT_CLASS[resolvedVariant]
@@ -352,7 +308,7 @@ export function SegmentedControl<T extends string = string>({
       className={rootClassName}
       style={style}
     >
-      <TabsList className={joinClass('segmented-control', className)} aria-label={ariaLabel}>
+      <TabsList className={className} aria-label={ariaLabel}>
         {items.map((item) => (
           <TabsTrigger
             key={item.value}

@@ -75,6 +75,7 @@ export interface MarkdownEditorHandle {
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void
+  applyMarkdownEdit: (next: string) => void
   setCodeBlockLanguage: (pos: number | undefined, language: string) => void
   getActiveState: () => MarkdownEditorActiveState
   getMode: () => MarkdownEditorMode
@@ -534,6 +535,38 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       editorRef.current?.setCodeBlockLanguage(pos, language)
     }, [])
 
+    const applyMarkdownEditImpl = useCallback((nextValue: string): void => {
+      if (effectiveModeRef.current === 'wysiwyg') {
+        if (editorRef.current !== null) {
+          editorRef.current.applyMarkdownEdit(nextValue)
+          return
+        }
+        valueRef.current = nextValue
+        lastEmittedValueRef.current = nextValue
+        onChangeRef.current(nextValue)
+        return
+      }
+      const ta = sourceTextareaRef.current
+      const rawStart = ta !== null ? ta.selectionStart : sourceSelectionRef.current.start
+      const rawEnd = ta !== null ? ta.selectionEnd : sourceSelectionRef.current.end
+      const nextStart = Math.max(0, Math.min(rawStart, nextValue.length))
+      const nextEnd = Math.max(nextStart, Math.min(rawEnd, nextValue.length))
+      sourceSelectionRef.current = { start: nextStart, end: nextEnd }
+      valueRef.current = nextValue
+      lastEmittedValueRef.current = nextValue
+      onChangeRef.current(nextValue)
+      if (ta !== null) {
+        queueMicrotask(() => {
+          try {
+            ta.setSelectionRange(nextStart, nextEnd)
+            onCursorContextChangeRef.current?.(computeSourceCursorContext(nextValue, nextStart, nextEnd))
+          } catch {
+            // Ignore non-interactive DOM errors.
+          }
+        })
+      }
+    }, [])
+
     useImperativeHandle(
       ref,
       (): MarkdownEditorHandle => ({
@@ -541,6 +574,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         getCursorContext: getCurrentCursorContext,
         replaceBeforeCursor: replaceBeforeCursorImpl,
         insertText: insertTextImpl,
+        applyMarkdownEdit: applyMarkdownEditImpl,
         setCodeBlockLanguage: setCodeBlockLanguageImpl,
         getActiveState: () =>
           effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null
@@ -558,6 +592,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         getCurrentCursorContext,
         replaceBeforeCursorImpl,
         insertTextImpl,
+        applyMarkdownEditImpl,
         setCodeBlockLanguageImpl,
         setMode,
       ],

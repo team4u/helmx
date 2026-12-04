@@ -73,6 +73,7 @@ export interface NoteReaderPaneProps {
   resolveImage?: MarkdownViewProps['resolveImage']
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
+  onStageRemoveAsset?: (assetPath: string) => void
   registerEditorCleanup?: (cleanup: (() => void) | null) => void
   editorLoader?: MarkdownEditorLoader
 }
@@ -107,6 +108,7 @@ export function NoteReaderPane({
   resolveImage,
   onDownloadAsset,
   onUploadAsset,
+  onStageRemoveAsset,
   registerEditorCleanup,
   editorLoader,
 }: NoteReaderPaneProps): ReactNode {
@@ -301,6 +303,7 @@ export function NoteReaderPane({
             resolveImage={resolveImage}
             onDownloadAsset={onDownloadAsset}
             onUploadAsset={onUploadAsset}
+            onStageRemoveAsset={onStageRemoveAsset}
             registerEditorCleanup={registerEditorCleanup}
             editorLoader={editorLoader}
           />

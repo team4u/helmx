@@ -46,20 +46,15 @@
 }
 
 /* ---- Top 36px Multi-Note TabStrip bar + Split-Pane Folders Popover ---- */
-.notes-tabstrip-row {
-  display: flex;
-  align-items: stretch;
-  height: 36px;
-  min-width: 0;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
+.helmx-tab-strip.notes-tabstrip {
+  --tab-strip-bg: var(--bg);
 }
 
 .notes-folders-popover-slot {
   display: inline-flex;
   align-items: center;
-  padding: 0 6px;
+  height: 100%;
+  padding: 0 6px 0 2px;
   border-right: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -75,13 +70,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.notes-tabstrip-row > .helmx-tab-strip.notes-tabstrip {
-  flex: 1 1 0%;
-  width: auto;
-  height: 100%;
-  border-bottom: none;
 }
 
 .notes-tabstrip-actions {
@@ -1000,6 +988,52 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.notes-attachment-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.notes-wysiwyg-attachments {
+  margin-top: 8px;
+}
+
+.notes-delete-assets-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notes-delete-assets-loading,
+.notes-delete-assets-note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-secondary);
+}
+
+.notes-delete-assets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding-left: 22px;
+}
+
+.notes-delete-assets-item {
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .notes-editor-wrap {

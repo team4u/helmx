@@ -146,6 +146,7 @@ export interface MarkdownWysiwygEditorInstance {
   refreshCodeBlockPreviews: () => void
   setControlAttributes: (attrs: MarkdownControlAttributes) => void
   setMarkdown: (next: string) => void
+  applyMarkdownEdit: (next: string) => void
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void

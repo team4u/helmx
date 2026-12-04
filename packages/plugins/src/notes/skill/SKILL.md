@@ -12,10 +12,10 @@ Inside a `notes` profile conversation (cwd bound to the Vault), manage Markdown 
 - `builtin:notes.read` (`helmx notes read <path>`): read and parse a single Vault-relative `.md` note including `title`, `body`, `rawRecord`, `tags`, and `sha256` (`idempotent: true`).
 - `builtin:notes.create` (`helmx notes create [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]`): atomically create a brand-new `.md` note inside the Vault without overwriting existing files (auto-suffixes `-2`, `-3` on collision; defaults to `inbox/YYYY-MM/`).
 - `builtin:notes.save` (`helmx notes save <path> --content <md> [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction.
-- `builtin:notes.delete` (`helmx notes delete <path>`): safely delete a single `.md` note inside the Vault.
-- `builtin:notes.list_assets` (`helmx notes assets`): list visible non-Markdown binary attachments stored strictly under `assets/` (`idempotent: true`).
+- `builtin:notes.delete` (`helmx notes delete <path> [--delete-orphan-assets] [--exclude-assets <json>]`): safely delete a single `.md` note inside the Vault, optionally deleting unreferenced orphan assets under `assets/` (retaining shared assets or on incomplete scan).
+- `builtin:notes.list_assets` (`helmx notes assets [--note-path <path>] [--include-references]`): list visible binary attachments under `assets/` or inspect attachments referenced by one note along with full-vault referencing note paths (`idempotent: true`).
 - `builtin:notes.import_asset` (`helmx notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]`): import a local regular file (`<= 20 MiB`, non-`.md`) into `assets/YYYY-MM/` and optionally return a relative `markdownLink` for `notePath`.
-- `builtin:notes.delete_asset` (`helmx notes delete-asset <path>`): safely delete a single binary attachment under `assets/`.
+- `builtin:notes.delete_asset` (`helmx notes delete-asset <path> [--force]`): safely delete a single binary attachment under `assets/` (rejects still-referenced assets with `409 notes_asset_in_use` unless `--force`).
 
 All actions enforce strict Vault-relative POSIX path validation (`.md` notes for note actions; `assets/`-only non-`.md` files for asset actions), symlink escape blocking, and explicit `501 notes_remote_node_unsupported` if the `notes` profile is bound to a non-local node.
 

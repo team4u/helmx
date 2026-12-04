@@ -244,6 +244,8 @@ export interface ConfirmDialogProps {
   inline?: boolean
   /** Optional extra class name merged onto the `.helmx-modal` AlertDialogContent container. */
   contentClassName?: string
+  /** Optional custom content rendered below description inside the dialog body. */
+  children?: React.ReactNode
 }
 
 /**
@@ -269,6 +271,7 @@ export function ConfirmDialog({
   onCancel,
   inline,
   contentClassName,
+  children,
 }: ConfirmDialogProps) {
   const t = useUiTranslator()
   const resolvedConfirmText = confirmText ?? t(uiCopy.confirm)
@@ -324,6 +327,7 @@ export function ConfirmDialog({
               }
             >
               {description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
+              {children}
             </ModalShell>
           </AlertDialogContent>
         </AlertDialogOverlay>

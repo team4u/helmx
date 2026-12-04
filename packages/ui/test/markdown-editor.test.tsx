@@ -1010,4 +1010,73 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     })
     assert.ok(document.activeElement === pm, 'clicking .helmx-md-host padding focuses ProseMirror')
   })
+
+  test('applyMarkdownEdit pushes onto WYSIWYG undo stack, keeps near cursor position, and preserves Source selection', TIMEOUT, async () => {
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let latestValue = 'Intro\n\n[img](../assets/a.png)\n\nOutro paragraph'
+    const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
+
+    function ApplyEditHarness() {
+      const [val, setVal] = React.useState(latestValue)
+      latestValue = val
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="document"
+          value={val}
+          onChange={(next) => {
+            latestValue = next
+            setVal(next)
+          }}
+          loader={loader}
+        />
+      )
+    }
+
+    const { host } = mount(<ApplyEditHarness />)
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-prosemirror') !== null && editorRef.current !== null,
+      'WYSIWYG document editor ready',
+    )
+
+    // Place caret at start before applying imperative edit
+    act(() => {
+      editorRef.current!.focus('start')
+    })
+    const beforeCursor = editorRef.current!.getCursorContext()
+    assert.equal(beforeCursor.isAtDocStart, true)
+
+    await act(async () => {
+      editorRef.current!.applyMarkdownEdit('Intro\n\nOutro paragraph')
+      await Promise.resolve()
+    })
+    assert.equal(latestValue, 'Intro\n\nOutro paragraph')
+    assert.equal(
+      editorRef.current!.getCursorContext().isAtDocEnd,
+      false,
+      'applyMarkdownEdit preserves near cursor instead of jumping unconditionally to doc end',
+    )
+
+    // Toolbar Undo button reverts the edit pushed by applyMarkdownEdit
+    const undoBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')
+    assert.ok(undoBtn !== null)
+    await act(async () => {
+      undoBtn.click()
+      await Promise.resolve()
+    })
+    assert.ok(latestValue.includes('[img](../assets/a.png)'), 'Undo must restore content removed by applyMarkdownEdit')
+
+    // Switch to Source mode and test applyMarkdownEdit updating Source textarea value cleanly
+    const sourceTab = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Source')!
+    await act(async () => {
+      sourceTab.click()
+    })
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    ta.setSelectionRange(5, 5)
+    await act(async () => {
+      editorRef.current!.applyMarkdownEdit('Intro\n\nOutro paragraph')
+    })
+    assert.equal(latestValue, 'Intro\n\nOutro paragraph')
+    assert.equal(ta.value, 'Intro\n\nOutro paragraph')
+  })
 })
