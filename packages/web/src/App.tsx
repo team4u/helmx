@@ -58,7 +58,6 @@ import { useVersionWatcher, type VersionDeferReason } from './shell/use-version-
 import { versionDeferHint } from './shell/version-watch-model.js'
 import { useGlobalAttention } from './shell/use-attention-indicator.js'
 import { composeAttentionSummary } from './shell/attention-model.js'
-import { MobileQuickNavSlot } from './shell/MobileQuickNav.js'
 import { HubUpdateCard } from './shell/HubUpdateCard.js'
 import { HubUpgradedNotice } from './shell/HubUpgradedNotice.js'
 import { useMobileDrawerSwipe } from './shell/use-mobile-drawer-swipe.js'
@@ -440,7 +439,6 @@ function HelmxShellInner({
     modalWindowRegistry.getSnapshot,
   )
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [mobileQuickEntryVisible, setMobileQuickEntryVisible] = useState(false)
   const [showConnectionBanner, setShowConnectionBanner] = useState(false)
   const shellRef = useRef<HTMLDivElement | null>(null)
   const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null)
@@ -688,7 +686,7 @@ function HelmxShellInner({
     >
       <div
         ref={assignShellRef}
-        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${mobileQuickEntryVisible ? ' mq-quick-on' : ''}${hasDockedModal ? ' has-modal-dock' : ''}`}
+        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${hasDockedModal ? ' has-modal-dock' : ''}`}
         onClick={(event) => {
           const target = event.target instanceof Element ? event.target : null
           if (target === null) return
@@ -709,7 +707,6 @@ function HelmxShellInner({
           mobileSidebarId={MOBILE_SIDEBAR_ID}
           onToggle={toggleMobileSidebar}
         />
-        <MobileQuickNavSlot onVisibilityChange={setMobileQuickEntryVisible} />
         {/* First Tab stop: jump straight to the main stage instead of walking the sidebar rail. */}
         <a
           className="helmx-skip-link"

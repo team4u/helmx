@@ -962,7 +962,7 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
   }
 })
 
-test('tablet viewport (760px): disables mq-quick-on while keeping drawer swipe active, Composer sets enterKeyHint=send, and applyDocumentTheme syncs theme-color', { timeout: 60_000 }, async () => {
+test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKeyHint=send, and applyDocumentTheme syncs theme-color', { timeout: 60_000 }, async () => {
   const originalFetch = globalThis.fetch
   const originalMatchMedia = window.matchMedia
   const originalWidth = window.innerWidth
@@ -1022,18 +1022,7 @@ test('tablet viewport (760px): disables mq-quick-on while keeping drawer swipe a
             conversations: [],
             pendingAsks: [],
             plugins: [],
-            ui: [
-              {
-                pluginId: 'demo-desk',
-                surface: 'screen',
-                spec: { id: 'tasks', label: { en: 'Tasks' }, client: { module: 'index.tsx', export: 'Screen' } },
-              },
-              {
-                pluginId: 'demo-desk',
-                surface: 'sidebar.item',
-                spec: { id: 'tasks-nav', label: { en: 'Tasks' }, target: 'screen:demo-desk/tasks', quickEntry: true },
-              },
-            ],
+            ui: [],
           })}\n\n`))
         }, { signal: init?.signal }),
         { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
@@ -1063,8 +1052,6 @@ test('tablet viewport (760px): disables mq-quick-on while keeping drawer swipe a
     await waitForCondition(() => container.querySelector('.helmx-shell') !== null && container.querySelector('[data-composer-draft-managed="true"]') !== null)
 
     const shell = container.querySelector<HTMLElement>('.helmx-shell')!
-    assert.ok(!shell.classList.contains('mq-quick-on'), '760px tablet must not set mq-quick-on even when quickEntry exists')
-    assert.ok(container.querySelector('.mobile-quick-nav') === null, '760px tablet must not mount .mobile-quick-nav')
 
     const ta = container.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
     assert.equal(ta.getAttribute('enterkeyhint'), 'send')

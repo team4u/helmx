@@ -103,14 +103,14 @@ export interface SidebarItemSpec extends UiSpecBase {
   /**
    * Doc-driven attention badge declaration: the host subscribes to this
    * plugin's public doc and renders a generic count badge (or quiet activity
-   * dot) on the sidebar view row, activity-rail quick entry and mobile quick
-   * nav — no plugin-id special casing anywhere.
+   * dot) on the sidebar view row and the activity-rail quick entry — no
+   * plugin-id special casing anywhere.
    */
   badge?: SidebarItemBadgeSpec
   /**
    * Independent top-level Activity Rail entry: the host promotes this screen
-   * item out of the Views space into its own Activity Rail button (and mobile
-   * quick-nav tap target), keeping its highlight, space memory, and list entry
+   * item out of the Views space into its own Activity Rail button, keeping
+   * its highlight, space memory, and list entry
    * strictly mutually exclusive with the Views space — no plugin-id special
    * casing anywhere. Rendering still requires the referenced screen to exist
    * among the enabled plugin's contributions (a disabled plugin's items vanish
