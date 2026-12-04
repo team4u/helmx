@@ -603,7 +603,7 @@ export class BtwRunner {
 
   async ask(targetConversationId: number, input: BtwAskInput): Promise<BtwAskResult> {
     if (this.stopping) {
-      throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 503)
+      throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
     }
     const rawQuestion = typeof input.question === 'string' ? input.question.trim() : ''
     if (rawQuestion === '' || rawQuestion.length > BTW_MAX_QUESTION_CHARS) {
@@ -621,7 +621,7 @@ export class BtwRunner {
       parentConversationId,
       async (): Promise<{ session: ManagedBtwSession; run: ActiveBtwRun }> => {
         if (this.stopping) {
-          throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 503)
+          throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
         }
         const parent = this.deps.ctx.host.getConversation(parentConversationId)
         const config = this.deps.getConfig()

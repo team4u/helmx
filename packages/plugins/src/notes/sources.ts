@@ -26,7 +26,7 @@ import {
   scanVaultNotes,
   type ScannedVaultResult,
 } from './vault.js'
-import { hasControlChar } from './text-primitives.js'
+import { hasControlChar } from '../shared-helpers.js'
 
 const SCAN_CACHE_TTL_MS = 2_000
 const SCAN_CACHE_MAX_ENTRIES = 32

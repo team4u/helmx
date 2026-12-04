@@ -2,7 +2,7 @@ import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@
 import type { WorktreeInspectResult } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
-  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, setConversationTags, snapshotMemberTiming, swarmError,
+  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, setConversationTags, snapshotMemberTiming, swarmError,
   type BoardViewDoc, type CollabGroupRecord, type CollabGroupStatus, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import {
@@ -288,7 +288,7 @@ export async function abortWorkerTurnWithCasRetry(
       })
       return { aborted: true, beforeCompletionSeq }
     } catch (err) {
-      if (!(err instanceof HelmxError && err.code === 'state_seq_conflict')) {
+      if (!isStateSeqConflictError(err)) {
         throw err
       }
       const fresh = readConversationOrUndefined(member.conversationId)

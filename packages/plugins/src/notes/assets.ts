@@ -42,12 +42,8 @@ import {
 } from '@helmx/protocol'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
-import {
-  MARKDOWN_EXT_RE,
-  encodeMarkdownLinkPath,
-  escapeMarkdownLinkLabel,
-  hasControlChar,
-} from './text-primitives.js'
+import { hasControlChar } from '../shared-helpers.js'
+import { MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
 import {
   isPathInsideRoot,
   normalizeNoteRelPath,

@@ -1,27 +1,20 @@
 /**
  * Pure text primitives shared across `builtin:notes` server modules
- * (`asset-refs`, `markdown-links`, `assets`, `sources`): control-char rejection for
- * identifiers and decoded hrefs, Markdown link recognition outside code regions,
- * relative href decoding + segment resolution, and CommonMark destination / label
- * encoding. Single source for the server side; plugin client bundles keep their own
- * contained copy (`client/`) because client roots cannot import from here.
+ * (`asset-refs`, `markdown-links`, `assets`, `sources`): Markdown link recognition
+ * outside code regions, relative href decoding + segment resolution, and CommonMark
+ * destination / label encoding. Control-char rejection lives in `../shared-helpers.ts`
+ * (also consumed by `builtin:worktree` KV key mapping). Single source for the server
+ * side; plugin client bundles keep their own contained copy (`client/`) because client
+ * roots cannot import from here.
  */
+import { hasControlChar } from '../shared-helpers.js'
 
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const MARKDOWN_EXT_RE = /\.md$/i
 const INLINE_LINK_RE =
   /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
 
-export { URI_SCHEME_RE, MARKDOWN_EXT_RE, INLINE_LINK_RE }
-
-/** True when the value contains any C0 control character or DEL. */
-export function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
-}
+export { MARKDOWN_EXT_RE, INLINE_LINK_RE }
 
 /**
  * Strip fenced code blocks and inline code spans before scanning Markdown links

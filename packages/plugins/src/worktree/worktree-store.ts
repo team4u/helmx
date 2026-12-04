@@ -17,6 +17,7 @@ import {
 } from '@helmx/protocol'
 import { createHash, randomUUID } from 'node:crypto'
 import { extractWorktreeExecutionMeta, type ManagedWorktreeHold, type ManagedWorktreeRecord } from '../contracts.js'
+import { hasControlChar } from '../shared-helpers.js'
 
 export type { ManagedWorktreeHold, ManagedWorktreeRecord }
 
@@ -65,14 +66,6 @@ export interface WorktreeStoreDeps {
     getConversation(id: number): { status: string }
     listActiveSpawnExecutions(): AgentExecutionInfo[]
   }
-}
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
 }
 
 /**
