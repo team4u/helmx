@@ -43,8 +43,8 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { LocaleMenuButton } from '../ui/LocaleMenuButton.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
+import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
-  isSameResolvedTarget,
   resolveTargetString,
   CENTER_TARGETS,
   spaceForTarget,
@@ -133,8 +133,8 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
   // Roving Tab stop + ArrowUp / ArrowDown across view rows; ArrowRight reaches the split toggle.
   const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
   const viewItems = useMemo(
-    () => extractSidebarViews(store.groupedUi.sidebarItems, store.conversations, locale),
-    [store.groupedUi.sidebarItems, store.conversations, locale],
+    () => extractSidebarViews(store.groupedUi.sidebarItems, store.conversations, locale, store.groupedUi.screens),
+    [store.groupedUi.sidebarItems, store.groupedUi.screens, store.conversations, locale],
   )
   const viewBadges = useSidebarBadges(viewItems)
   const clientItems = store.groupedUi.sidebarItems.filter(
@@ -159,7 +159,7 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
         </div>
       ))}
       {viewItems.map((view) => {
-        const presence = resolveSidebarTargetPresence(store, (t) => isSameResolvedTarget(t, view.target))
+        const presence = resolveSidebarTargetPresence(store, (t) => matchesScreenEntryTarget(t, view.target))
         const badge = viewBadges.get(view.key) ?? null
         const viewLabel = composeSidebarBadgeLabel(view.label, badge)
         return (
@@ -313,8 +313,8 @@ function RailChangelogButton(): ReactNode {
 }
 
 /**
- * Activity Rail（48px）：空间切换（对话/视图/设置）+ 插件快捷入口 + 主题与 changelog 入口。
- * 桌面与移动抽屉共用；三空间一律按 spaceForTarget(primaryTarget) 唯一高亮（含 #/overview 归属对话空间）。
+ * Activity Rail（48px）：空间切换（对话/视图/设置）+ 插件独立快捷入口 + 主题与 changelog 入口。
+ * 桌面与移动抽屉共用；基础三空间与 quickEntry 快捷入口按主屏归属严格互斥单高亮。
  */
 function ActivityRail({
   sseConnected,
@@ -323,6 +323,9 @@ function ActivityRail({
   onToggleTheme,
   onToggleSidebarCollapsed,
   sidebarCollapsed,
+  drawerMode = false,
+  hasActivePluginSidebar = false,
+  onExpandSidebar,
   attentionIndicator,
   space,
   onOpenSpace,
@@ -337,8 +340,11 @@ function ActivityRail({
   onToggleTheme: () => void
   onToggleSidebarCollapsed?: () => void
   sidebarCollapsed: boolean
+  drawerMode?: boolean
+  hasActivePluginSidebar?: boolean
+  onExpandSidebar?: () => void
   attentionIndicator: GlobalAttentionIndicator
-  space: SidebarSpace
+  space: SidebarSpace | null
   onOpenSpace: (space: SidebarSpace) => void
   quickEntries: SidebarViewItem[]
   store: SidebarStoreView
@@ -415,27 +421,36 @@ function ActivityRail({
       {quickEntries.length > 0 && (
         <div className="activity-rail-quick">
           {quickEntries.map((entry) => {
-            const presence = resolveSidebarTargetPresence(store, (t) => isSameResolvedTarget(t, entry.target))
+            const entryActive = matchesScreenEntryTarget(store.primaryTarget, entry.target)
             const badge = quickEntryBadges.get(entry.key) ?? null
             const entryLabel = composeSidebarBadgeLabel(entry.label, badge)
             return (
               <Tooltip content={entryLabel} side="right" key={entry.key}>
                 <button
                   type="button"
-                  className={`rail-btn rail-quick-btn${presence.active ? ' rail-btn-active' : ''}`}
+                  className={`rail-btn rail-quick-btn${entryActive ? ' rail-btn-active' : ''}`}
                   aria-label={entryLabel}
-                  aria-current={presence.active ? 'page' : undefined}
+                  aria-current={entryActive ? 'page' : undefined}
                   onClick={(e) => {
                     const pinned = isPinnedOpenClickEvent(e)
                     if (pinned) e.preventDefault()
+                    if (entryActive && !pinned) {
+                      if (sidebarCollapsed && !drawerMode && hasActivePluginSidebar) {
+                        onExpandSidebar?.()
+                      }
+                      return
+                    }
                     onQuickEntrySelect?.()
-                    if (pinned) store.openTarget(entry.target, { tabMode: 'pinned' })
-                    else store.openTarget(entry.target)
+                    if (pinned) {
+                      store.openTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
+                    } else {
+                      store.openTarget(entry.target)
+                    }
                     onNavigate?.()
                   }}
                   onDoubleClick={() => {
                     onQuickEntrySelect?.()
-                    store.openTarget(entry.target, { tabMode: 'pinned' })
+                    store.openTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
                     onNavigate?.()
                   }}
                   onMouseDown={(e) => {
@@ -445,7 +460,7 @@ function ActivityRail({
                     if (e.button === 1) {
                       e.preventDefault()
                       onQuickEntrySelect?.()
-                      store.openTarget(entry.target, { tabMode: 'pinned' })
+                      store.openTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
                       onNavigate?.()
                     }
                   }}
@@ -614,6 +629,7 @@ export function Sidebar({
     openSpace,
     setQuietNotify,
     setActiveModal,
+    setSidebarCollapsed,
     toggleSidebarCollapsed,
     toggleTheme,
   } = useStoreActions()
@@ -648,7 +664,22 @@ export function Sidebar({
     ],
   )
 
-  const space = spaceForTarget(primaryTarget)
+  const railQuickEntries = useMemo(
+    () =>
+      extractRailQuickEntries(
+        groupedUi.sidebarItems,
+        groupedUi.screens,
+        conversations,
+        locale,
+      ),
+    [groupedUi.sidebarItems, groupedUi.screens, conversations, locale],
+  )
+  const activeQuickEntry = useMemo(
+    () => railQuickEntries.find((entry) => matchesScreenEntryTarget(primaryTarget, entry.target)) ?? null,
+    [railQuickEntries, primaryTarget],
+  )
+  const isQuickEntrySpace = activeQuickEntry !== null
+  const space: SidebarSpace | null = isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
@@ -665,18 +696,10 @@ export function Sidebar({
     }
   }, [sidebarClaim])
 
-  const pluginSidebarActive = space === 'views' && sidebarClaim !== null && !showViewsCatalog
-
-  const railQuickEntries = useMemo(
-    () =>
-      extractRailQuickEntries(
-        groupedUi.sidebarItems,
-        groupedUi.screens,
-        conversations,
-        locale,
-      ),
-    [groupedUi.sidebarItems, groupedUi.screens, conversations, locale],
-  )
+  const pluginSidebarActive =
+    sidebarClaim !== null && (isQuickEntrySpace || (space === 'views' && !showViewsCatalog))
+  const showBackToViewsBtn = space === 'views' && pluginSidebarActive
+  const hideDesktopContext = !drawerMode && isQuickEntrySpace && sidebarClaim === null
 
   const quietNotifyTooltip = !quietNotifyEnabled
     ? t('shell.quietNotify.off')
@@ -686,11 +709,21 @@ export function Sidebar({
   const collapseWithShortcut = t('shell.sidebar.collapseNavWithShortcut', { shortcut: formatModShortcut('B') })
   const commandPaletteLabel = t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   const spaceHeaderLabel =
-    space === 'conversations'
-      ? t('shell.sidebar.spaceHeaderConversations')
-      : space === 'views'
-        ? t('shell.sidebar.viewsHeader')
-        : t('shell.sidebar.spaceHeaderSettings')
+    activeQuickEntry !== null
+      ? activeQuickEntry.label
+      : space === 'conversations'
+        ? t('shell.sidebar.spaceHeaderConversations')
+        : space === 'views'
+          ? t('shell.sidebar.viewsHeader')
+          : t('shell.sidebar.spaceHeaderSettings')
+  const headerIconName =
+    activeQuickEntry !== null
+      ? activeQuickEntry.icon
+      : space === 'conversations'
+        ? 'message-square'
+        : space === 'views'
+          ? 'layout-grid'
+          : 'settings'
 
   // Only the interactive (desktop or open dialog) aside owns the shared ref. The inert closed
   // placeholder must stay out of it: it mounts in the same commit that closes the drawer while
@@ -730,11 +763,25 @@ export function Sidebar({
         onToggleTheme={toggleTheme}
         onToggleSidebarCollapsed={toggleSidebarCollapsed}
         sidebarCollapsed={sidebarCollapsed}
+        drawerMode={drawerMode}
+        hasActivePluginSidebar={pluginSidebarActive}
+        onExpandSidebar={() => setSidebarCollapsed(false)}
         attentionIndicator={attentionIndicator}
         space={space}
         onOpenSpace={(nextSpace) => {
-          if (nextSpace === 'views' && space === 'views' && sidebarClaim !== null) {
-            setShowViewsCatalog((prev) => !prev)
+          if (nextSpace === space) {
+            if (nextSpace === 'views' && sidebarClaim !== null) {
+              if (sidebarCollapsed && !drawerMode) {
+                setSidebarCollapsed(false)
+                setShowViewsCatalog(true)
+              } else {
+                setShowViewsCatalog((prev) => !prev)
+              }
+              return
+            }
+            if (sidebarCollapsed && !drawerMode) {
+              setSidebarCollapsed(false)
+            }
             return
           }
           openSpace(nextSpace)
@@ -747,7 +794,7 @@ export function Sidebar({
       <div className="sidebar-context">
         <div className="sidebar-header">
           <div className="sidebar-context-title">
-            {pluginSidebarActive ? (
+            {showBackToViewsBtn ? (
               <Tooltip content={allViewsLabel} side="bottom">
                 <IconButton
                   variant="ghost"
@@ -760,7 +807,7 @@ export function Sidebar({
               </Tooltip>
             ) : (
               <HelmxIcon
-                name={space === 'conversations' ? 'message-square' : space === 'views' ? 'layout-grid' : 'settings'}
+                name={headerIconName}
                 size={14}
               />
             )}
@@ -826,9 +873,9 @@ export function Sidebar({
                 onSelectView={() => setShowViewsCatalog(false)}
               />
             )
-          ) : (
+          ) : space === 'settings' ? (
             <SettingsNavGroup store={sidebarStore} onNavigate={handleNavigate} />
-          )}
+          ) : null}
           <SidebarPluginSlotMount
             hidden={!pluginSidebarActive}
             onNavigateClose={handleNavigate}
@@ -840,7 +887,11 @@ export function Sidebar({
 
   if (!drawerMode) {
     return (
-      <aside id={id} ref={assignSidebarRef} className="helmx-sidebar">
+      <aside
+        id={id}
+        ref={assignSidebarRef}
+        className={`helmx-sidebar${hideDesktopContext ? ' helmx-sidebar-rail-only' : ''}`}
+      >
         {sidebarContent}
       </aside>
     )

@@ -44,7 +44,9 @@ import { errorText } from '../error-text.js'
 import { entryMatchesReference, type LiveState } from '../live-state.js'
 import type { StoreRequestManager } from '../request-manager.js'
 import {
+  activeBaseSpaceForTarget,
   applyScreenParamsPatch,
+  collectQuickEntryScreenKeys,
   defaultSpaceTarget,
   partitionScreenParamsPatch,
   resolveSpaceSwitch,
@@ -54,7 +56,6 @@ import {
   isInlineRightStageViewport,
   isSameResolvedTarget,
   resolveTargetString,
-  spaceForTarget,
   type ActiveModal,
   type FocusedPanel,
   type GroupedUiSpecs,
@@ -171,10 +172,15 @@ export function createStoreNavActions(
 
   /**
    * 空间记忆写入的唯一入口：boot 初始化、程序导航与 hashchange 同步全部经此收敛；
-   * `#/overview` 归属 conversations 空间，切去设置/视图再点回对话可原地恢复总览。
+   * `#/overview` 归属 conversations 空间，切去设置/视图再点回对话可原地恢复总览；
+   * 独立 `quickEntry` 视图不写入基础空间记忆，避免覆盖 `views` 原停留位置。
    */
   const rememberSpaceTarget = (target: ResolvedTarget): void => {
-    spaceMemory[spaceForTarget(target)] = target
+    const live = host.getLiveState()
+    const quickKeys = collectQuickEntryScreenKeys(host.getGroupedUi(), live.conversations, live.plugins)
+    const space = activeBaseSpaceForTarget(target, quickKeys)
+    if (space === null) return
+    spaceMemory[space] = target
   }
 
   const resetSpaceMemory = (initial: Partial<Record<SidebarSpace, ResolvedTarget>> = {}): void => {

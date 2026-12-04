@@ -66,7 +66,7 @@ const snapshotPayload = {
   ],
 }
 
-function stubFetch(): void {
+function stubFetch(payload: typeof snapshotPayload = snapshotPayload): void {
   const originalFetch = globalThis.fetch
   const encoder = new TextEncoder()
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -76,7 +76,7 @@ function stubFetch(): void {
     }
     if (path === '/api/events') {
       return new Response(hangingEventStream((send) => {
-        send(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(snapshotPayload)}\n\n`))
+        send(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`))
       }, { signal: init?.signal }), { status: 200 })
     }
     // assistant 角色存在：agent 待命目标（#/a/assistant）的记忆回跳可用性校验依赖角色资产。
@@ -412,5 +412,87 @@ test('总览属于对话空间一级目的地：切空间保留记忆，同空�
     assert.equal(app.probe().target, 'overview', '外部同步进总览后跨空间返回恢复总览')
   } finally {
     app.unmount()
+  }
+})
+
+test('quickEntry 独立空间与视图空间记忆严格隔离：切入笔记不污染 views 记忆，在笔记页点「视图」离开笔记', { timeout: 60_000 }, async (t) => {
+  const quickEntrySnapshot = {
+    ...snapshotPayload,
+    ui: [
+      // quickEntry order 故意排在最前（5），验证 views 默认落点与记忆均跳过 quickEntry
+      { pluginId: 'test:notes', surface: 'sidebar.item', spec: { id: 'notes-lib', label: '笔记库', icon: 'book-open', target: 'screen:test:notes/library', order: 5, quickEntry: true } },
+      { pluginId: 'test:notes', surface: 'screen', spec: { id: 'library', label: '笔记库', icon: 'book-open' } },
+      ...snapshotPayload.ui,
+    ],
+  }
+  stubFetch(quickEntrySnapshot)
+  t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
+
+  // 1) 访问 detail 更新 views 记忆，再打开 quickEntry（含 sp.path 参数）-> 切去对话再点 views 仍恢复 detail
+  resetLocation('#/c/1')
+  const app = mountApp()
+  try {
+    await app.settle()
+    await act(async () => {
+      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' })
+    })
+    await app.settle()
+    assert.equal(app.probe().hash, '#/views/test:nav/detail')
+
+    await act(async () => {
+      app.openTarget({
+        kind: 'screen',
+        pluginId: 'test:notes',
+        screenId: 'library',
+        params: { path: 'inbox/a.md' },
+      })
+    })
+    await app.settle()
+    assert.equal(app.probe().target, 'views/test:notes/library')
+
+    // 停留在携带参数的 quickEntry 时点「视图」Rail -> 直接离开笔记回到记忆的 detail
+    await act(async () => {
+      app.rail('views')
+    })
+    await app.settle()
+    assert.equal(app.probe().hash, '#/views/test:nav/detail', '在 quickEntry 页点 views 切出笔记并恢复原视图')
+
+    // 再次进入 quickEntry 后经 conversations 绕行再点 views -> views 记忆仍为 detail
+    await act(async () => {
+      app.openTarget({
+        kind: 'screen',
+        pluginId: 'test:notes',
+        screenId: 'library',
+        params: { folder: 'inbox', path: 'inbox/a.md' },
+      })
+    })
+    await app.settle()
+    await act(async () => {
+      app.rail('conversations')
+    })
+    await app.settle()
+    assert.equal(app.probe().target, 'c/1')
+    await act(async () => {
+      app.rail('views')
+    })
+    await app.settle()
+    assert.equal(app.probe().hash, '#/views/test:nav/detail', 'quickEntry 未污染 views 空间记忆')
+  } finally {
+    app.unmount()
+  }
+
+  // 2) 冷启动深链直达 quickEntry 后，snapshot 到来后点 views Rail 干净落入首个普通视图 overview
+  resetLocation('#/views/test:notes/library?sp.path=inbox%2Fa.md')
+  const coldApp = mountApp()
+  try {
+    await coldApp.settle()
+    assert.equal(coldApp.probe().target, 'views/test:notes/library')
+    await act(async () => {
+      coldApp.rail('views')
+    })
+    await coldApp.settle()
+    assert.equal(coldApp.probe().hash, '#/views/test:nav/overview', '冷启动 quickEntry 后点 views 干净回落到首个普通视图')
+  } finally {
+    coldApp.unmount()
   }
 })

@@ -2,7 +2,7 @@
  * Pure functions for sidebar space-memory verdicts, default jump-back targets,
  * delete fallbacks and Screen route-param patching (zero React dependencies).
  */
-import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import type { ConversationSummary, Profile, ScreenSpec, SidebarItemSpec } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { collectEnabledPluginIds, isProfileVisible } from '../shell/conversation-status-model.js'
 import { isPluginSummaryActive, type PluginActivityLike } from './live-state.js'
@@ -11,7 +11,7 @@ import {
   resolveTargetString,
   SCREEN_PARAM_KEY_PATTERN,
   spaceForTarget,
-  type GroupedUiSpecs,
+  type QualifiedUiSpec,
   type ResolvedTarget,
   type SidebarSpace,
 } from './types.js'
@@ -23,7 +23,10 @@ export interface SpaceTargetInput {
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   /** Whether static assets finished loading this round (before that, profile existence cannot be falsified; treat as available). */
   assetsLoaded: boolean
-  grouped: GroupedUiSpecs
+  grouped: {
+    sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
+    screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
+  }
 }
 
 /** Whether a space jump-back target is still available: conversations must be
@@ -51,19 +54,101 @@ export function isSpaceTargetAvailable(target: ResolvedTarget, input: SpaceTarge
   }
 }
 
+/**
+ * Collect the `${pluginId}/${screenId}` keys of active `quickEntry: true`
+ * screen items. These entries surface directly as independent top-level
+ * Activity Rail items and are excluded from the Views space highlight,
+ * Views space memory, and the `ViewNavGroup` list.
+ */
+export function collectQuickEntryScreenKeys(
+  grouped: {
+    sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
+    screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
+  },
+  conversations: ConversationSummary[],
+  plugins?: ReadonlyArray<{ id: string } & PluginActivityLike>,
+): Set<string> {
+  const isPluginActive = (pluginId: string): boolean => {
+    if (plugins === undefined) return true
+    const plugin = plugins.find((p) => p.id === pluginId)
+    return plugin === undefined || isPluginSummaryActive(plugin)
+  }
+  const validScreenKeys = new Set<string>()
+  for (const screen of grouped.screens) {
+    if (!isPluginActive(screen.pluginId)) continue
+    validScreenKeys.add(`${screen.pluginId}/${screen.spec.id}`)
+  }
+  const keys = new Set<string>()
+  for (const item of grouped.sidebarItems) {
+    if (item.spec.quickEntry !== true || !item.spec.target) continue
+    if (!isPluginActive(item.pluginId)) continue
+    const resolved = resolveTargetString(item.spec.target, conversations)
+    if (resolved?.kind !== 'screen') continue
+    const screenKey = `${resolved.pluginId}/${resolved.screenId}`
+    if (validScreenKeys.has(screenKey)) keys.add(screenKey)
+  }
+  return keys
+}
+
+/** Whether `target` resolves to an active `quickEntry` screen. */
+export function isQuickEntryScreenTarget(
+  target: ResolvedTarget,
+  quickEntryScreenKeys: ReadonlySet<string>,
+): boolean {
+  return target.kind === 'screen' && quickEntryScreenKeys.has(`${target.pluginId}/${target.screenId}`)
+}
+
+/**
+ * Effective base Activity Rail space (`conversations` / `views` / `settings`)
+ * for `target`, returning `null` when `target` belongs to an active
+ * `quickEntry` top-level rail item.
+ */
+export function activeBaseSpaceForTarget(
+  target: ResolvedTarget,
+  quickEntryScreenKeys: ReadonlySet<string>,
+): SidebarSpace | null {
+  if (isQuickEntryScreenTarget(target, quickEntryScreenKeys)) return null
+  return spaceForTarget(target)
+}
+
+/**
+ * Matches a current target against a screen-backed sidebar entry coordinate
+ * (`pluginId` + `screenId`), preserving match across `sp.*` screen route
+ * params unless the entry itself explicitly constrains specific param keys.
+ */
+export function matchesScreenEntryTarget(
+  current: ResolvedTarget | null,
+  entryTarget: ResolvedTarget,
+): boolean {
+  if (current === null || current.kind !== 'screen' || entryTarget.kind !== 'screen') {
+    return false
+  }
+  if (current.pluginId !== entryTarget.pluginId || current.screenId !== entryTarget.screenId) {
+    return false
+  }
+  const required = entryTarget.params
+  if (required === undefined) return true
+  const actual = current.params
+  if (actual === undefined) return false
+  return Object.entries(required).every(([k, v]) => actual[k] === v)
+}
+
 /** The default target of a space (when the space has no memory yet): settings
  * -> profile center; conversations -> the standby entry of the agent owning the
  * latest root conversation (falling back to the first usable profile when there
- * are none); views -> the first sidebar item resolvable to an active plugin screen.
+ * are none); views -> the first non-quickEntry sidebar item resolvable to an
+ * active plugin screen.
  * Returns null when no usable target exists — the caller notifies explicitly and
  * never fabricates a nonexistent target. */
 export function defaultSpaceTarget(space: SidebarSpace, input: SpaceTargetInput): ResolvedTarget | null {
   if (space === 'settings') return { kind: 'profiles' }
   if (space === 'views') {
+    const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins)
     for (const item of input.grouped.sidebarItems) {
-      if (!item.spec.target) continue
+      if (item.spec.quickEntry === true || !item.spec.target) continue
       const resolved = resolveTargetString(item.spec.target, input.conversations)
       if (resolved?.kind === 'screen') {
+        if (isQuickEntryScreenTarget(resolved, quickKeys)) continue
         const plugin = input.plugins.find((p) => p.id === resolved.pluginId)
         if (plugin !== undefined && !isPluginSummaryActive(plugin)) continue
         return resolved
@@ -114,13 +199,17 @@ export function resolveSpaceSwitch(
   memory: Partial<Record<SidebarSpace, ResolvedTarget>>,
   input: SpaceTargetInput,
 ): SpaceSwitchResolution {
-  if (spaceForTarget(currentPrimary) === space) {
+  const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins)
+  if (activeBaseSpaceForTarget(currentPrimary, quickKeys) === space) {
     return { kind: 'already-in-space' }
   }
   let clearStaleMemory = false
   const remembered = memory[space]
   if (remembered !== undefined) {
-    if (isSpaceTargetAvailable(remembered, input)) {
+    const rememberedValid =
+      isSpaceTargetAvailable(remembered, input) &&
+      (space !== 'views' || !isQuickEntryScreenTarget(remembered, quickKeys))
+    if (rememberedValid) {
       return { kind: 'navigate', target: remembered, clearStaleMemory: false }
     }
     clearStaleMemory = true

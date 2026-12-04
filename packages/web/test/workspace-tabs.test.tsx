@@ -1608,6 +1608,27 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
           quickEntry: true,
         },
       },
+      {
+        pluginId: 'builtin:triggers',
+        surface: 'screen',
+        spec: {
+          id: 'overview',
+          label: { en: 'Triggers', 'zh-CN': '触发器' },
+          icon: 'clock',
+          client: { module: 'client.tsx', export: 'TriggersScreen' },
+        },
+      },
+      {
+        pluginId: 'builtin:triggers',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'triggers-nav',
+          label: { en: 'Triggers', 'zh-CN': '触发器' },
+          icon: 'clock',
+          target: 'screen:builtin:triggers/overview',
+          order: 10,
+        },
+      },
     ]
 
     const store = makeTestStore({
@@ -1619,7 +1640,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         makeConv(3, { title: 'Conv Three', updatedAt: 200 }),
       ],
       profiles: DEFAULT_PROFILES,
-      plugins: [makePlugin('builtin:notes')],
+      plugins: [makePlugin('builtin:notes'), makePlugin('builtin:triggers')],
       uiContributions: sidebarUi,
     })
 
@@ -1688,7 +1709,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         false,
       )
 
-      // 5. Switch to Views space -> close Notes tab then double-click ViewNavGroup item to pin; switch to Settings space -> Ctrl+Click & middle-click pin settings centers
+      // 5. Switch to Views space -> opens regular view as preview; double-click ViewNavGroup item to pin (quickEntry Notes excluded); switch to Settings space -> Ctrl+Click & middle-click pin settings centers
       await act(async () => {
         store.actions.closeWorkspaceTab('screen:builtin:notes/library')
       })
@@ -1697,15 +1718,26 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await act(async () => {
         viewsSpaceBtn.click()
       })
-      const notesViewBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).find(
-        (btn) => btn.textContent?.includes('Notes'),
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:triggers/overview')?.preview,
+        true,
+      )
+      assert.equal(
+        Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).some((btn) =>
+          btn.textContent?.includes('Notes'),
+        ),
+        false,
+        'quickEntry Notes is excluded from ViewNavGroup',
+      )
+      const triggersViewBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).find(
+        (btn) => btn.textContent?.includes('Triggers'),
       )!
-      assert.ok(notesViewBtn !== undefined, 'Views space lists Notes screen entry')
+      assert.ok(triggersViewBtn !== undefined, 'Views space lists regular Triggers screen entry')
       await act(async () => {
-        notesViewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        triggersViewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       })
       assert.equal(
-        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:notes/library')?.preview,
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:triggers/overview')?.preview,
         false,
       )
 

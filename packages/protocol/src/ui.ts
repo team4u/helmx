@@ -107,12 +107,13 @@ export interface SidebarItemSpec extends UiSpecBase {
    */
   badge?: SidebarItemBadgeSpec
   /**
-   * Global quick entry: the host surfaces this item (screen targets) as a
-   * one-tap entry in the collapsed activity rail / mobile drawer regardless of
-   * the active sidebar space — no new sidebar space, no plugin-id special
-   * casing. Rendering still requires the referenced screen to exist among the
-   * enabled plugin's contributions (a disabled plugin's items vanish with its
-   * contributions), and the click goes through the standard host navigation.
+   * Independent top-level Activity Rail entry: the host promotes this screen
+   * item out of the Views space into its own Activity Rail button (and mobile
+   * quick-nav tap target), keeping its highlight, space memory, and list entry
+   * strictly mutually exclusive with the Views space — no plugin-id special
+   * casing anywhere. Rendering still requires the referenced screen to exist
+   * among the enabled plugin's contributions (a disabled plugin's items vanish
+   * with its contributions), and navigation goes through standard host routing.
    */
   quickEntry?: boolean
 }

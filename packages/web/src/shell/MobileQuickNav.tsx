@@ -13,7 +13,7 @@ import { HelmxIcon } from '@helmx/ui'
 import { useConversations, useGroupedUi, usePrimaryTarget, useStoreActions } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
-import { isSameResolvedTarget } from '../lib/types.js'
+import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   composeSidebarBadgeLabel,
   extractRailQuickEntries,
@@ -37,7 +37,7 @@ export function MobileQuickNav({ quickEntry, quickEntryBadge = null }: MobileQui
   const isMobileViewport = useIsMobileViewport()
   if (!isMobileViewport) return null
   const visibleQuickEntry =
-    quickEntry !== null && !isSameResolvedTarget(primaryTarget, quickEntry.target) ? quickEntry : null
+    quickEntry !== null && !matchesScreenEntryTarget(primaryTarget, quickEntry.target) ? quickEntry : null
   if (visibleQuickEntry === null) return null
   const quickLabel = composeSidebarBadgeLabel(visibleQuickEntry.label, quickEntryBadge)
   return (
@@ -82,7 +82,7 @@ export function MobileQuickNavSlot({
   const quickBadgeItems = useMemo(() => (firstQuickEntry !== null ? [firstQuickEntry] : []), [firstQuickEntry])
   const quickEntryBadges = useSidebarBadges(quickBadgeItems)
   const quickEntryBadge = firstQuickEntry !== null ? (quickEntryBadges.get(firstQuickEntry.key) ?? null) : null
-  const visible = isMobileViewport && firstQuickEntry !== null && !isSameResolvedTarget(primaryTarget, firstQuickEntry.target)
+  const visible = isMobileViewport && firstQuickEntry !== null && !matchesScreenEntryTarget(primaryTarget, firstQuickEntry.target)
 
   useEffect(() => {
     onVisibilityChange(visible)

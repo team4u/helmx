@@ -6,10 +6,14 @@ import { test } from 'node:test'
 import type { ConversationSummary, Profile } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
+  activeBaseSpaceForTarget,
   applyScreenParamsPatch,
+  collectQuickEntryScreenKeys,
   defaultSpaceTarget,
+  isQuickEntryScreenTarget,
   standbyFallbackTarget,
   isSpaceTargetAvailable,
+  matchesScreenEntryTarget,
   partitionScreenParamsPatch,
   resolveSpaceSwitch,
   type SpaceTargetInput,
@@ -308,6 +312,118 @@ test('resolveSpaceSwitch: same space no-op; valid memory first; stale memory cle
   assert.deepEqual(
     resolveSpaceSwitch('views', { kind: 'profiles' }, { views: { kind: 'screen', pluginId: 'gone', screenId: 'view' } }, input),
     { kind: 'unavailable', clearStaleMemory: true },
+  )
+})
+
+test('quickEntry screen classification, space memory isolation and views switching', { timeout: 60_000 }, () => {
+  const plugins = [
+    { id: 'builtin:notes', enabled: true, status: 'active' as const },
+    { id: 'builtin:triggers', enabled: true, status: 'active' as const },
+    { id: 'plugin:off', enabled: false, status: 'disabled' as const },
+  ]
+  const grouped = groupUiContributions([
+    { pluginId: 'builtin:notes', surface: 'screen', spec: { id: 'library', label: '笔记库' } },
+    { pluginId: 'builtin:notes', surface: 'sidebar.item', spec: { id: 'notes-nav', label: '笔记库', target: 'screen:builtin:notes/library', order: 5, quickEntry: true } },
+    // Duplicate non-quick item pointing to the same quickEntry screen must also be excluded from views
+    { pluginId: 'builtin:notes', surface: 'sidebar.item', spec: { id: 'notes-dup', label: '笔记库副本', target: 'screen:builtin:notes/library', order: 6 } },
+    { pluginId: 'builtin:triggers', surface: 'screen', spec: { id: 'overview', label: '触发器' } },
+    { pluginId: 'builtin:triggers', surface: 'sidebar.item', spec: { id: 'triggers-nav', label: '触发器', target: 'screen:builtin:triggers/overview', order: 15 } },
+    // Disabled plugin quickEntry must not be collected
+    { pluginId: 'plugin:off', surface: 'screen', spec: { id: 'off-view', label: '停用视图' } },
+    { pluginId: 'plugin:off', surface: 'sidebar.item', spec: { id: 'off-nav', label: '停用入口', target: 'screen:plugin:off/off-view', order: 1, quickEntry: true } },
+    // quickEntry without a backing screen contribution must not be collected
+    { pluginId: 'builtin:notes', surface: 'sidebar.item', spec: { id: 'ghost', label: '幽灵', target: 'screen:builtin:notes/missing', order: 2, quickEntry: true } },
+  ])
+  const input = makeInput({ plugins, grouped })
+  const quickKeys = collectQuickEntryScreenKeys(grouped, [], plugins)
+
+  assert.deepEqual([...quickKeys], ['builtin:notes/library'])
+
+  const notesRoot: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' }
+  const notesWithParams: ResolvedTarget = {
+    kind: 'screen',
+    pluginId: 'builtin:notes',
+    screenId: 'library',
+    params: { folder: 'inbox', path: 'inbox/a.md' },
+  }
+  const triggersScreen: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'overview' }
+
+  assert.equal(isQuickEntryScreenTarget(notesRoot, quickKeys), true)
+  assert.equal(isQuickEntryScreenTarget(notesWithParams, quickKeys), true)
+  assert.equal(isQuickEntryScreenTarget(triggersScreen, quickKeys), false)
+
+  assert.equal(activeBaseSpaceForTarget(notesRoot, quickKeys), null)
+  assert.equal(activeBaseSpaceForTarget(notesWithParams, quickKeys), null)
+  assert.equal(activeBaseSpaceForTarget(triggersScreen, quickKeys), 'views')
+  assert.equal(activeBaseSpaceForTarget({ kind: 'profiles' }, quickKeys), 'settings')
+
+  // defaultSpaceTarget('views') skips quickEntry (even with smaller order) and duplicate non-quick items
+  assert.deepEqual(defaultSpaceTarget('views', input), triggersScreen)
+
+  // When only quickEntry screens exist, defaultSpaceTarget('views') returns null
+  const notesOnlyGrouped = groupUiContributions([
+    { pluginId: 'builtin:notes', surface: 'screen', spec: { id: 'library', label: '笔记库' } },
+    { pluginId: 'builtin:notes', surface: 'sidebar.item', spec: { id: 'notes-nav', label: '笔记库', target: 'screen:builtin:notes/library', order: 5, quickEntry: true } },
+  ])
+  assert.equal(defaultSpaceTarget('views', makeInput({ plugins, grouped: notesOnlyGrouped })), null)
+
+  // Clicking 'views' from a quickEntry screen (with or without sp.* params) leaves quickEntry cleanly
+  assert.deepEqual(
+    resolveSpaceSwitch('views', notesWithParams, {}, input),
+    { kind: 'navigate', target: triggersScreen, clearStaleMemory: false },
+  )
+
+  // Cold-booting onto a quickEntry before snapshot could record it in memory.views: treat as stale and fall back
+  assert.deepEqual(
+    resolveSpaceSwitch('views', notesWithParams, { views: notesWithParams }, input),
+    { kind: 'navigate', target: triggersScreen, clearStaleMemory: true },
+  )
+  assert.deepEqual(
+    resolveSpaceSwitch('views', notesWithParams, { views: notesRoot }, makeInput({ plugins, grouped: notesOnlyGrouped })),
+    { kind: 'unavailable', clearStaleMemory: true },
+  )
+})
+
+test('matchesScreenEntryTarget preserves screen matches across sp.* params and respects param-scoped entries', { timeout: 60_000 }, () => {
+  const entryNoParams: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' }
+  const entryScoped: ResolvedTarget = {
+    kind: 'screen',
+    pluginId: 'builtin:notes',
+    screenId: 'library',
+    params: { folder: 'inbox' },
+  }
+
+  assert.equal(matchesScreenEntryTarget(null, entryNoParams), false)
+  assert.equal(matchesScreenEntryTarget({ kind: 'profiles' }, entryNoParams), false)
+  assert.equal(matchesScreenEntryTarget(entryNoParams, { kind: 'profiles' }), false)
+  assert.equal(
+    matchesScreenEntryTarget(
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { folder: 'inbox', path: 'inbox/a.md' } },
+      entryNoParams,
+    ),
+    true,
+  )
+  assert.equal(
+    matchesScreenEntryTarget(
+      { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'library' },
+      entryNoParams,
+    ),
+    false,
+  )
+  assert.equal(matchesScreenEntryTarget(entryNoParams, entryScoped), false)
+  assert.equal(
+    matchesScreenEntryTarget(
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { folder: 'inbox', path: 'inbox/a.md' } },
+      entryScoped,
+    ),
+    true,
+  )
+  assert.equal(
+    matchesScreenEntryTarget(
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { folder: 'archive' } },
+      entryScoped,
+    ),
+    false,
   )
 })
 

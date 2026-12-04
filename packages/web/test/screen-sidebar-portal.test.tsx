@@ -36,7 +36,7 @@ const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.
 const { ScreenSidebarSlotProvider } = await import('../src/shell/ScreenSidebarSlotProvider.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { ScreenHost } = await import('../src/screens/ScreenHost.js')
-const { useLocationTargets } = await import('../src/lib/store-context.js')
+const { useLocationTargets, useSidebarCollapsed } = await import('../src/lib/store-context.js')
 
 const originalFetch = globalThis.fetch
 
@@ -94,6 +94,7 @@ const UI_CONTRIBUTIONS: PluginUiContribution[] = [
       label: { en: 'Notes', 'zh-CN': '笔记库' },
       icon: 'file-text',
       target: 'screen:ext:notes/library',
+      order: 5,
       quickEntry: true,
     },
   },
@@ -115,6 +116,28 @@ const UI_CONTRIBUTIONS: PluginUiContribution[] = [
       label: { en: 'Plain Board', 'zh-CN': '普通看板' },
       icon: 'layout-grid',
       target: 'screen:ext:plain/board',
+      order: 10,
+    },
+  },
+  {
+    pluginId: 'ext:tree',
+    surface: 'screen',
+    spec: {
+      id: 'docs',
+      label: { en: 'Docs Tree', 'zh-CN': '文档树' },
+      icon: 'folder-tree',
+      client: { module: 'index.tsx', export: 'DocsScreen' },
+    },
+  },
+  {
+    pluginId: 'ext:tree',
+    surface: 'sidebar.item',
+    spec: {
+      id: 'tree-nav',
+      label: { en: 'Docs Tree', 'zh-CN': '文档树' },
+      icon: 'folder-tree',
+      target: 'screen:ext:tree/docs',
+      order: 20,
     },
   },
 ]
@@ -133,12 +156,13 @@ function TestShellStage({
   showSplitNotes?: boolean
 }): React.JSX.Element {
   const { primaryTarget } = useLocationTargets()
+  const sidebarCollapsed = useSidebarCollapsed()
   const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null)
   return (
     <ScreenSidebarSlotProvider closeMobileSidebar={onNavigateClose}>
       <div
         ref={setShellEl}
-        className={`helmx-shell${drawerOpen ? ' sidebar-open' : ''}`}
+        className={`helmx-shell${drawerOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}
         onClick={(event) => {
           const target = event.target instanceof Element ? event.target : null
           if (target === null) return
@@ -202,50 +226,69 @@ describe('screen-sidebar-portal', () => {
     resetPluginClientCache()
   }, { timeout: 60_000 })
 
-  test('primary <Screen sidebar> portals into Sidebar with data-plugin-id and supports escape-hatch toggles without losing state', { timeout: 60_000 }, async () => {
+  test('primary non-quickEntry <Screen sidebar> portals into Sidebar with data-plugin-id and supports escape-hatch toggles without losing state', { timeout: 60_000 }, async () => {
     let sidebarMountCount = 0
-    function NotesTree({ onSelect }: { onSelect: (id: string) => void }): React.JSX.Element {
+    function DocsTree({ onSelect }: { onSelect: (id: string) => void }): React.JSX.Element {
       const [expanded, setExpanded] = useState(false)
       React.useEffect(() => {
         sidebarMountCount += 1
       }, [])
       return (
-        <div className="notes-tree" data-expanded={String(expanded)}>
+        <div className="docs-tree" data-expanded={String(expanded)}>
           <button
             type="button"
-            className="notes-chevron"
+            className="docs-chevron"
             onClick={() => setExpanded((prev) => !prev)}
           >
             Toggle Folder
           </button>
           <button
             type="button"
-            className="notes-leaf"
+            className="docs-leaf"
             data-sidebar-nav-close="true"
-            onClick={() => onSelect('note-1')}
+            onClick={() => onSelect('doc-1')}
           >
-            Welcome Note
+            Welcome Doc
           </button>
         </div>
       )
     }
 
     seedPluginClientModule(
+      'ext:tree',
+      'index.tsx',
+      {
+        DocsScreen: () => {
+          const { hosted } = useScreenSidebarHosted()
+          const [selected, setSelected] = useState('none')
+          return (
+            <Screen
+              title="Docs Tree"
+              sidebarTitle="Docs Library"
+              sidebar={hosted ? <DocsTree onSelect={setSelected} /> : undefined}
+            >
+              <div data-testid="docs-stage" data-hosted={String(hosted)}>
+                Selected: {selected}
+              </div>
+            </Screen>
+          )
+        },
+      },
+      'tree-hash-1',
+    )
+    seedPluginClientModule(
       'ext:notes',
       'index.tsx',
       {
         NotesScreen: () => {
           const { hosted } = useScreenSidebarHosted()
-          const [selected, setSelected] = useState('none')
           return (
             <Screen
               title="Notes"
               sidebarTitle="Notes Library"
-              sidebar={hosted ? <NotesTree onSelect={setSelected} /> : undefined}
+              sidebar={hosted ? <div className="notes-sidebar-body">Notes Tree</div> : undefined}
             >
-              <div data-testid="notes-stage" data-hosted={String(hosted)}>
-                Selected: {selected}
-              </div>
+              <div data-testid="notes-stage">Notes Body</div>
             </Screen>
           )
         },
@@ -264,11 +307,15 @@ describe('screen-sidebar-portal', () => {
       },
       'plain-hash-1',
     )
-    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-hash-1', 'ext:plain': 'plain-hash-1' })
+    globalThis.fetch = makeClientFetch({
+      'ext:tree': 'tree-hash-1',
+      'ext:notes': 'notes-hash-1',
+      'ext:plain': 'plain-hash-1',
+    })
 
     const store = makeTestStore({
       localePreference: 'en',
-      primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+      primaryTarget: { kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' },
       uiContributions: UI_CONTRIBUTIONS,
     })
     activeStore = store
@@ -287,21 +334,21 @@ describe('screen-sidebar-portal', () => {
 
     const portalWrap = pluginSlot.querySelector<HTMLElement>('.helmx-screen-sidebar-portal')
     assert.ok(portalWrap !== null, 'Screen portals sidebar inside .helmx-screen-sidebar-portal')
-    assert.equal(portalWrap.getAttribute('data-plugin-id'), 'ext:notes', 'data-plugin-id is stamped for plugin CSS scoping')
+    assert.equal(portalWrap.getAttribute('data-plugin-id'), 'ext:tree', 'data-plugin-id is stamped for plugin CSS scoping')
     assert.ok(sidebar.querySelector('.sidebar-group') === null, 'ViewNavGroup is hidden while plugin sidebar owns the slot')
-    assert.equal(sidebar.querySelector('.sidebar-context-title')?.textContent, 'Notes Library')
-    assert.equal(host!.querySelector('[data-testid="notes-stage"]')?.getAttribute('data-hosted'), 'true')
+    assert.equal(sidebar.querySelector('.sidebar-context-title')?.textContent, 'Docs Library')
+    assert.equal(host!.querySelector('[data-testid="docs-stage"]')?.getAttribute('data-hosted'), 'true')
     assert.equal(sidebarMountCount, 1)
 
     // Mutate tree state inside portalled sidebar before toggling escape hatch
     await act(async () => {
-      pluginSlot.querySelector<HTMLButtonElement>('.notes-chevron')!.click()
+      pluginSlot.querySelector<HTMLButtonElement>('.docs-chevron')!.click()
     })
-    assert.equal(pluginSlot.querySelector('.notes-tree')?.getAttribute('data-expanded'), 'true')
+    assert.equal(pluginSlot.querySelector('.docs-tree')?.getAttribute('data-expanded'), 'true')
 
     // 1) Escape hatch via `←` back-to-views header button (en label: "All views")
     const backBtn = sidebar.querySelector<HTMLButtonElement>('.sidebar-back-to-views-btn')
-    assert.ok(backBtn !== null, 'header shows back-to-views arrow-left IconButton')
+    assert.ok(backBtn !== null, 'header shows back-to-views arrow-left IconButton for views-space screen')
     assert.equal(backBtn.getAttribute('aria-label'), 'All views')
 
     await act(async () => {
@@ -312,17 +359,22 @@ describe('screen-sidebar-portal', () => {
     assert.equal(sidebar.querySelector('.sidebar-context-title')?.textContent, 'Views')
     assert.ok(sidebar.querySelector('.sidebar-back-to-views-btn') === null)
 
-    // Clicking the currently active view in ViewNavGroup returns to plugin sidebar without remounting state
-    const notesViewBtn = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main')].find(
-      (btn) => btn.textContent?.includes('Notes'),
+    const viewLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main')].map(
+      (btn) => btn.textContent ?? '',
     )
-    assert.ok(notesViewBtn !== undefined, 'Notes row is listed in ViewNavGroup')
+    assert.ok(!viewLabels.some((label) => label.includes('Notes')), 'quickEntry Notes is excluded from ViewNavGroup')
+
+    // Clicking the currently active view in ViewNavGroup returns to plugin sidebar without remounting state
+    const docsViewBtn = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main')].find(
+      (btn) => btn.textContent?.includes('Docs Tree'),
+    )
+    assert.ok(docsViewBtn !== undefined, 'Docs Tree row is listed in ViewNavGroup')
     await act(async () => {
-      notesViewBtn.click()
+      docsViewBtn.click()
     })
     assert.equal(pluginSlot.hidden, false, 'clicking active view restores plugin sidebar')
     assert.ok(sidebar.querySelector('.sidebar-group') === null)
-    assert.equal(pluginSlot.querySelector('.notes-tree')?.getAttribute('data-expanded'), 'true', 'tree state preserved')
+    assert.equal(pluginSlot.querySelector('.docs-tree')?.getAttribute('data-expanded'), 'true', 'tree state preserved')
     assert.equal(sidebarMountCount, 1, 'plugin sidebar never remounted across catalog toggle')
 
     // 2) Escape hatch via re-clicking ALREADY-ACTIVE Views rail button
@@ -334,24 +386,30 @@ describe('screen-sidebar-portal', () => {
     assert.equal(pluginSlot.hidden, true, 're-clicking active Views rail button reveals ViewNavGroup')
     assert.ok(sidebar.querySelector('.sidebar-group') !== null)
 
-    // Clicking a matching ActivityRail quickEntry resets back to plugin sidebar
+    // Re-clicking Views rail button again returns to the non-quickEntry plugin sidebar
+    await act(async () => {
+      viewsRailBtn.click()
+    })
+    assert.equal(pluginSlot.hidden, false)
+    assert.ok(sidebar.querySelector('.sidebar-group') === null)
+
+    // Clicking ActivityRail quickEntry navigates to Notes and activates its own plugin sidebar
     const quickBtn = sidebar.querySelector<HTMLButtonElement>('.rail-quick-btn')!
     assert.ok(quickBtn !== null)
     await act(async () => {
       quickBtn.click()
     })
-    assert.equal(pluginSlot.hidden, false, 'clicking quickEntry returns to plugin sidebar')
-    assert.ok(sidebar.querySelector('.sidebar-group') === null)
-
-    // Re-clicking Views rail button twice toggles catalog open then back to plugin sidebar
-    await act(async () => {
-      viewsRailBtn.click()
-    })
-    assert.equal(pluginSlot.hidden, true)
-    await act(async () => {
-      viewsRailBtn.click()
-    })
+    await settle()
     assert.equal(pluginSlot.hidden, false)
+    assert.ok(pluginSlot.querySelector('.notes-sidebar-body') !== null)
+    assert.ok(quickBtn.classList.contains('rail-btn-active'))
+    assert.ok(!viewsRailBtn.classList.contains('rail-btn-active'))
+
+    // Return to Docs Tree for locale & plain-view checks
+    await act(async () => {
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' })
+    })
+    await settle()
 
     // 3) Check zh-CN locale label on back-to-views button ("返回视图列表")
     await act(async () => {
@@ -372,19 +430,19 @@ describe('screen-sidebar-portal', () => {
     assert.ok(sidebar.querySelector('.sidebar-group') !== null, 'plain screen shows ViewNavGroup')
     assert.ok(sidebar.querySelector('.sidebar-back-to-views-btn') === null)
 
-    // Navigating back to Notes restores plugin sidebar automatically
+    // Navigating back to Docs Tree restores plugin sidebar automatically
     await act(async () => {
-      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' })
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' })
     })
     await settle()
     assert.equal(pluginSlot.hidden, false)
-    assert.ok(pluginSlot.querySelector('.helmx-screen-sidebar-portal[data-plugin-id="ext:notes"]') !== null)
+    assert.ok(pluginSlot.querySelector('.helmx-screen-sidebar-portal[data-plugin-id="ext:tree"]') !== null)
 
     // 5) Disabling the plugin (removing its UI contribution) releases claim with zero ghost state
     const disabledStore = makeTestStore({
       localePreference: 'en',
-      primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
-      uiContributions: UI_CONTRIBUTIONS.filter((c) => c.pluginId !== 'ext:notes'),
+      primaryTarget: { kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' },
+      uiContributions: UI_CONTRIBUTIONS.filter((c) => c.pluginId !== 'ext:tree'),
     })
     activeStore = disabledStore
     mount(
@@ -399,6 +457,302 @@ describe('screen-sidebar-portal', () => {
     assert.equal(disabledSlot.childElementCount, 0)
     assert.ok(disabledSidebar.querySelector('.sidebar-back-to-views-btn') === null)
     store.dispose()
+  })
+
+  test('quickEntry <Screen sidebar> has mutually exclusive Rail highlight, preserves sp.* params, and exits to Views on Views click', { timeout: 60_000 }, async () => {
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const { hosted } = useScreenSidebarHosted()
+          return (
+            <Screen
+              title="Notes"
+              sidebarTitle="Notes Library"
+              sidebar={hosted ? <div className="notes-tree-panel">Notes Tree</div> : undefined}
+            >
+              <div data-testid="notes-stage">Notes Body</div>
+            </Screen>
+          )
+        },
+      },
+      'notes-qe-hash',
+    )
+    seedPluginClientModule(
+      'ext:plain',
+      'index.tsx',
+      {
+        PlainScreen: () => (
+          <Screen title="Plain Board">
+            <div data-testid="plain-stage">Plain body</div>
+          </Screen>
+        ),
+      },
+      'plain-qe-hash',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-qe-hash', 'ext:plain': 'plain-qe-hash' })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: {
+        kind: 'screen',
+        pluginId: 'ext:notes',
+        screenId: 'library',
+        params: { folder: 'inbox', path: 'inbox/welcome.md' },
+      },
+      uiContributions: UI_CONTRIBUTIONS,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TestShellStage />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const sidebar = host!.querySelector<HTMLElement>('.helmx-sidebar')!
+    const pluginSlot = sidebar.querySelector<HTMLElement>('.sidebar-plugin-slot')!
+    const viewsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!
+    const quickBtn = sidebar.querySelector<HTMLButtonElement>('.rail-quick-btn')!
+
+    // Mutually exclusive Rail highlight even when primaryTarget carries sp.* params
+    assert.ok(quickBtn.classList.contains('rail-btn-active'), 'quickEntry rail button is active')
+    assert.equal(quickBtn.getAttribute('aria-current'), 'page')
+    assert.ok(!viewsRailBtn.classList.contains('rail-btn-active'), 'views rail button is NOT highlighted while on quickEntry')
+    assert.equal(viewsRailBtn.getAttribute('aria-current'), null)
+
+    // No back-to-views escape hatch inside independent quickEntry sidebar
+    assert.ok(sidebar.querySelector('.sidebar-back-to-views-btn') === null, 'quickEntry sidebar omits back-to-views button')
+    assert.equal(pluginSlot.hidden, false)
+    assert.equal(sidebar.querySelector('.sidebar-context-title')?.textContent, 'Notes Library')
+
+    // Re-clicking active quickEntry button while expanded preserves sp.* params
+    await act(async () => {
+      quickBtn.click()
+    })
+    assert.deepEqual(store.getPrimaryTarget(), {
+      kind: 'screen',
+      pluginId: 'ext:notes',
+      screenId: 'library',
+      params: { folder: 'inbox', path: 'inbox/welcome.md' },
+    })
+
+    // Clicking Views rail button switches out of Notes to the default regular view & shows ViewNavGroup
+    await act(async () => {
+      viewsRailBtn.click()
+    })
+    await settle()
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:plain', screenId: 'board' })
+    assert.equal(pluginSlot.hidden, true, 'leaving quickEntry hides plugin sidebar slot')
+    assert.ok(sidebar.querySelector('.sidebar-group') !== null, 'ViewNavGroup renders for regular views')
+    const navLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main')].map(
+      (btn) => btn.textContent ?? '',
+    )
+    assert.ok(!navLabels.some((label) => label.includes('Notes')), 'quickEntry is absent from ViewNavGroup')
+    assert.ok(viewsRailBtn.classList.contains('rail-btn-active'))
+    assert.equal(viewsRailBtn.getAttribute('aria-current'), 'page')
+    assert.ok(!quickBtn.classList.contains('rail-btn-active'))
+    assert.equal(quickBtn.getAttribute('aria-current'), null)
+
+    // Clicking quickEntry returns to Notes and restores its sidebar & exclusive highlight
+    await act(async () => {
+      quickBtn.click()
+    })
+    await settle()
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' })
+    assert.equal(pluginSlot.hidden, false)
+    assert.ok(quickBtn.classList.contains('rail-btn-active'))
+    assert.ok(!viewsRailBtn.classList.contains('rail-btn-active'))
+  })
+
+  test('quickEntry WITHOUT <Screen sidebar> uses desktop rail-only layout and never falls back to SettingsNavGroup', { timeout: 60_000 }, async () => {
+    const canvasUi: PluginUiContribution[] = [
+      {
+        pluginId: 'ext:canvas',
+        surface: 'screen',
+        spec: {
+          id: 'board',
+          label: { en: 'Canvas', 'zh-CN': '画板' },
+          icon: 'pen-tool',
+          client: { module: 'index.tsx', export: 'CanvasScreen' },
+        },
+      },
+      {
+        pluginId: 'ext:canvas',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'canvas-nav',
+          label: { en: 'Canvas', 'zh-CN': '画板' },
+          icon: 'pen-tool',
+          target: 'screen:ext:canvas/board',
+          quickEntry: true,
+        },
+      },
+    ]
+    seedPluginClientModule(
+      'ext:canvas',
+      'index.tsx',
+      {
+        CanvasScreen: () => (
+          <Screen title="Canvas">
+            <div data-testid="canvas-stage">Canvas body</div>
+          </Screen>
+        ),
+      },
+      'canvas-hash',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:canvas': 'canvas-hash' })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'screen', pluginId: 'ext:canvas', screenId: 'board' },
+      uiContributions: canvasUi,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TestShellStage />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const sidebar = host!.querySelector<HTMLElement>('.helmx-sidebar')!
+    const viewsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!
+    const quickBtn = sidebar.querySelector<HTMLButtonElement>('.rail-quick-btn')!
+
+    assert.ok(quickBtn.classList.contains('rail-btn-active'))
+    assert.ok(!viewsRailBtn.classList.contains('rail-btn-active'))
+    assert.ok(sidebar.classList.contains('helmx-sidebar-rail-only'), 'desktop rail-only class is applied when quickEntry has no sidebar')
+    assert.ok(sidebar.querySelector('.settings-nav') === null, 'never falls through to SettingsNavGroup')
+    assert.ok(sidebar.querySelector('.sidebar-group') === null, 'does not render ViewNavGroup')
+  })
+
+  test('collapsed desktop sidebar expands on re-clicking active Rail button and switches out of quickEntry on Views click', { timeout: 60_000 }, async () => {
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const { hosted } = useScreenSidebarHosted()
+          return (
+            <Screen
+              title="Notes"
+              sidebarTitle="Notes Library"
+              sidebar={hosted ? <div className="notes-tree-collapsed">Notes Tree</div> : undefined}
+            >
+              <div data-testid="notes-stage">Notes</div>
+            </Screen>
+          )
+        },
+      },
+      'notes-col-hash',
+    )
+    seedPluginClientModule(
+      'ext:tree',
+      'index.tsx',
+      {
+        DocsScreen: () => {
+          const { hosted } = useScreenSidebarHosted()
+          return (
+            <Screen
+              title="Docs Tree"
+              sidebarTitle="Docs Library"
+              sidebar={hosted ? <div className="docs-tree-collapsed">Docs Tree</div> : undefined}
+            >
+              <div data-testid="docs-stage">Docs</div>
+            </Screen>
+          )
+        },
+      },
+      'tree-col-hash',
+    )
+    seedPluginClientModule(
+      'ext:plain',
+      'index.tsx',
+      {
+        PlainScreen: () => (
+          <Screen title="Plain Board">
+            <div data-testid="plain-stage">Plain</div>
+          </Screen>
+        ),
+      },
+      'plain-col-hash',
+    )
+    globalThis.fetch = makeClientFetch({
+      'ext:notes': 'notes-col-hash',
+      'ext:tree': 'tree-col-hash',
+      'ext:plain': 'plain-col-hash',
+    })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      sidebarCollapsed: true,
+      primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+      uiContributions: UI_CONTRIBUTIONS,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TestShellStage />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const sidebar = host!.querySelector<HTMLElement>('.helmx-sidebar')!
+    const quickBtn = sidebar.querySelector<HTMLButtonElement>('.rail-quick-btn')!
+    const viewsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!
+    const settingsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Settings space"]')!
+
+    // 1) Re-clicking active quickEntry (with active plugin sidebar) expands collapsed desktop sidebar
+    assert.equal(store.getSidebarCollapsed(), true)
+    await act(async () => {
+      quickBtn.click()
+    })
+    assert.equal(store.getSidebarCollapsed(), false, 're-clicking active quickEntry expands collapsed sidebar')
+
+    // 2) While collapsed on quickEntry, clicking Views rail navigates out to regular view
+    await act(async () => {
+      store.actions.setSidebarCollapsed(true)
+    })
+    assert.equal(store.getSidebarCollapsed(), true)
+    await act(async () => {
+      viewsRailBtn.click()
+    })
+    await settle()
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:plain', screenId: 'board' })
+
+    // 3) On non-quickEntry <Screen sidebar> while collapsed, re-clicking active Views rail expands sidebar AND shows ViewNavGroup
+    await act(async () => {
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:tree', screenId: 'docs' })
+    })
+    await settle()
+    await act(async () => {
+      store.actions.setSidebarCollapsed(true)
+    })
+    assert.equal(store.getSidebarCollapsed(), true)
+    await act(async () => {
+      viewsRailBtn.click()
+    })
+    assert.equal(store.getSidebarCollapsed(), false, 're-clicking active Views rail expands collapsed sidebar')
+    assert.ok(sidebar.querySelector('.sidebar-group') !== null, 'ViewNavGroup is shown after expanding from plugin sidebar')
+
+    // 4) In Settings space while collapsed, re-clicking active Settings rail expands sidebar
+    await act(async () => {
+      store.actions.openTarget({ kind: 'profiles' })
+    })
+    await settle()
+    await act(async () => {
+      store.actions.setSidebarCollapsed(true)
+    })
+    assert.equal(store.getSidebarCollapsed(), true)
+    await act(async () => {
+      settingsRailBtn.click()
+    })
+    assert.equal(store.getSidebarCollapsed(), false, 're-clicking active Settings rail expands collapsed sidebar')
   })
 
   test('split-pane <Screen isSplit sidebar> NEVER steals primary sidebar and reports hosted=false', { timeout: 60_000 }, async () => {
@@ -470,6 +824,16 @@ describe('screen-sidebar-portal', () => {
     assert.equal(slotA.childElementCount, 0, 'split pane does not portal into .sidebar-plugin-slot')
     assert.equal(sidebarA.querySelector('.sidebar-context-title')?.textContent, 'Conversation')
     assert.equal(host!.querySelector('[data-pane="split"] [data-pane-hosted]')?.getAttribute('data-pane-hosted'), 'false')
+
+    // Focusing split pane with Notes open in right split must NOT double-highlight quickEntry on the Rail
+    await act(async () => {
+      convStore.actions.setFocusedPanel('split')
+    })
+    const convRailBtn = sidebarA.querySelector<HTMLButtonElement>('button[aria-label="Conversations space"]')!
+    const quickRailBtn = sidebarA.querySelector<HTMLButtonElement>('.rail-quick-btn')!
+    assert.ok(convRailBtn.classList.contains('rail-btn-active'), 'conversations space stays highlighted based on primaryTarget')
+    assert.ok(!quickRailBtn.classList.contains('rail-btn-active'), 'split-pane quickEntry never highlights on Activity Rail')
+    assert.equal(quickRailBtn.getAttribute('aria-current'), null)
 
     // Case B: primary is Notes AND split pane is also Notes -> primary owns sidebar, split never steals or overwrites
     await act(async () => {

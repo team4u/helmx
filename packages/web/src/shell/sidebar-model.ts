@@ -18,6 +18,7 @@ import type {
 import { parseLocalizedText, resolveLocalizedText } from '@helmx/protocol/browser'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
+import { collectQuickEntryScreenKeys, isQuickEntryScreenTarget } from '../lib/space-navigation.js'
 import type { HelmxStoreValue, QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import { resolveTargetString } from '../lib/types.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -309,10 +310,10 @@ export function buildNewTopicCandidates(input: AgentStandingsInput): AgentStandi
 }
 
 /**
- * 提取 sidebar.item 中声明 quickEntry 的全局快捷入口（供 Activity Rail 与
+ * 提取 sidebar.item 中声明 quickEntry 的独立顶栏快捷入口（供 Activity Rail 与
  * 移动抽屉渲染）：仅收 screen: 目标且目标 screen 确实存在于当前启用插件的
  * screen 贡献中（插件停用后贡献即时消失，入口随之消失，无需特判插件 ID）。
- * 排序 order 升序（缺省 100），同序按 key 字典序；点击走标准 store 路由。
+ * 排序 order 升序（缺省 100），同序按 key 字典序；与「视图」列表严格分流互斥。
  */
 export function extractRailQuickEntries(
   sidebarItems: Array<QualifiedUiSpec<SidebarItemSpec>>,
@@ -343,21 +344,28 @@ export function extractRailQuickEntries(
 }
 
 /**
- * 提取 sidebar.item 中 target 解析为 screen: 的视图导航项，
- * 供左栏独立「视图」分组渲染（与智能体站位彻底分流）。
+ * 提取 sidebar.item 中 target 解析为 screen: 的普通视图导航项，
+ * 供左栏独立「视图」分组渲染（与智能体站位及 Activity Rail quickEntry 严格分流互斥）。
  * label 属 LocalizedText 显示元数据，按传入 locale 解析。
  */
 export function extractSidebarViews(
   sidebarItems: Array<QualifiedUiSpec<SidebarItemSpec>>,
   conversations: ConversationSummary[],
   locale: HelmxLocale,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
 ): SidebarViewItem[] {
+  const quickKeys =
+    screens !== undefined
+      ? collectQuickEntryScreenKeys({ sidebarItems, screens }, conversations)
+      : null
   const views: SidebarViewItem[] = []
   for (const item of sidebarItems) {
+    if (item.spec.quickEntry === true) continue
     const target = item.spec.target
     if (!target) continue
     const resolved = resolveTargetString(target, conversations)
     if (resolved?.kind !== 'screen') continue
+    if (quickKeys !== null && isQuickEntryScreenTarget(resolved, quickKeys)) continue
     views.push({
       key: `${item.pluginId}/${item.spec.id}`,
       pluginId: item.pluginId,

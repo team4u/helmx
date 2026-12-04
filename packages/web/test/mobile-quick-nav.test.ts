@@ -142,7 +142,7 @@ test('MobileQuickNav: plugin quickEntry only (overview badge moved to hamburger)
     })
     assert.ok(container.querySelector('.mobile-quick-nav') === null, 'without quickEntry the cluster unmounts completely')
 
-    // 主屏已停在 quickEntry 目标时整簇就地隐藏
+    // 主屏已停在 quickEntry 目标时整簇就地隐藏（含携带 sp.* 路由参数时）
     await act(async () => {
       root!.render(
         e(
@@ -157,6 +157,26 @@ test('MobileQuickNav: plugin quickEntry only (overview badge moved to hamburger)
       )
     })
     assert.ok(container.querySelector('.mobile-quick-nav') === null, 'on the quick-entry view the cluster hides')
+
+    await act(async () => {
+      root!.render(
+        e(
+          HelmxExternalStoreContext.Provider,
+          {
+            value: overviewStore({
+              primaryTarget: {
+                kind: 'screen',
+                pluginId: 'demo-desk',
+                screenId: 'app-center',
+                params: { folder: 'inbox', path: 'inbox/note.md' },
+              },
+            }),
+          },
+          e(MobileQuickNav, { quickEntry }),
+        ),
+      )
+    })
+    assert.ok(container.querySelector('.mobile-quick-nav') === null, 'on the quick-entry view with sp.* params the cluster stays hidden')
   } finally {
     await act(async () => {
       root?.unmount()

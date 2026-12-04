@@ -401,6 +401,28 @@ test('extractSidebarViews：无 icon 的视图项兜底 panel-right 图标', { t
   assert.equal(views[0]!.icon, 'panel-right')
 })
 
+test('extractSidebarViews 排除 quickEntry 及指向活跃 quickEntry 屏幕的重复导航项', { timeout: 60_000 }, () => {
+  const items = [
+    { pluginId: 'builtin:notes', spec: { id: 'notes-lib', label: '笔记库', target: 'screen:builtin:notes/library', order: 5, quickEntry: true } },
+    { pluginId: 'builtin:notes', spec: { id: 'notes-dup', label: '笔记库副本', target: 'screen:builtin:notes/library', order: 6 } },
+    { pluginId: 'builtin:triggers', spec: { id: 'triggers', label: '触发器', target: 'screen:builtin:triggers/overview', order: 15 } },
+  ]
+  const screens = [
+    { pluginId: 'builtin:notes', spec: { id: 'library', label: '笔记库' } },
+    { pluginId: 'builtin:triggers', spec: { id: 'overview', label: '触发器' } },
+  ]
+  // 不传 screens 时也跳过 quickEntry: true
+  assert.deepEqual(
+    extractSidebarViews(items, [], 'en').map((v) => v.key),
+    ['builtin:notes/notes-dup', 'builtin:triggers/triggers'],
+  )
+  // 传入 screens 后连指向同一活跃 quickEntry 屏幕的普通侧栏项也一并分流隔离
+  assert.deepEqual(
+    extractSidebarViews(items, [], 'en', screens).map((v) => v.key),
+    ['builtin:triggers/triggers'],
+  )
+})
+
 test('LocalizedText 侧栏显示名：站位 pin label 与视图 label 均按 locale 解析', { timeout: 60_000 }, () => {
   const items = [
     // 会话指向型 sidebar.item：pin label 覆盖站位默认展示名（LocalizedText 地图）

@@ -383,6 +383,17 @@
   .helmx-shell.sidebar-collapsed .rail-space-dot-collapsed-only {
     display: block;
   }
+  /* 独立 quickEntry 视图未声明 <Screen sidebar> 时桌面端仅保留 48px Rail */
+  .helmx-sidebar.helmx-sidebar-rail-only {
+    width: 48px;
+    min-width: 48px;
+  }
+  .helmx-sidebar.helmx-sidebar-rail-only .sidebar-context {
+    display: none;
+  }
+  .helmx-sidebar.helmx-sidebar-rail-only .desktop-sidebar-expand-btn {
+    display: none;
+  }
 }
 
 /* 内核连接过渡与认证解锁门禁 */

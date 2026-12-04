@@ -986,8 +986,24 @@ function badgeScenarioStore(overrides: { doc?: Record<string, unknown>; specBadg
   return sidebarStore({
     plugins: [{ id: 'demo-desk', name: 'Apps', version: '0.0.0', enabled: true, hooks: [], actions: [], tools: [] }],
     conversations: [conv({ id: 50, title: '当前查看', profileId: 'coder' })],
-    primaryTarget: { kind: 'screen', pluginId: 'demo-desk', screenId: 'app-center' },
-    uiContributions: [sidebarItemContribution({ spec }), screenContribution()],
+    primaryTarget: { kind: 'screen', pluginId: 'demo-desk', screenId: 'tasks' },
+    uiContributions: [
+      sidebarItemContribution({ spec }),
+      screenContribution(),
+      sidebarItemContribution({
+        spec: {
+          ...spec,
+          id: 'tasks-view',
+          label: { en: 'Tasks View', 'zh-CN': '任务视图' },
+          target: 'screen:demo-desk/tasks',
+          quickEntry: false,
+          order: 10,
+        },
+      }),
+      screenContribution({
+        spec: { id: 'tasks', label: { en: 'Tasks View', 'zh-CN': '任务视图' } },
+      }),
+    ],
     pluginDocs: overrides.doc !== undefined ? { 'demo-desk/app-center': overrides.doc } : {},
   })
 }
@@ -1003,9 +1019,11 @@ test('Sidebar renders sidebar.item badge on the rail quick entry and the views r
     html.includes('class="rail-quick-badge" data-tone="error"') && html.includes('>3</span>'),
     'the rail quick entry renders the count badge with the doc-provided tone',
   )
-  // 视图行（views 空间）：紧凑语义徽标 + summary aria
-  const viewBtn = html.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="App Center[^"]*"[^>]*>/)?.[0] ?? ''
-  assert.ok(viewBtn.includes('aria-label="App Center · 2 awaiting review · 1 needs attention"'), `the views row button carries the badge summary (got: ${viewBtn})`)
+  // quickEntry 项不重复进入视图行列表
+  assert.equal(html.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="App Center[^"]*"[^>]*>/), null)
+  // 普通视图行（views 空间）：紧凑语义徽标 + summary aria
+  const viewBtn = html.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="Tasks View[^"]*"[^>]*>/)?.[0] ?? ''
+  assert.ok(viewBtn.includes('aria-label="Tasks View · 2 awaiting review · 1 needs attention"'), `the views row button carries the badge summary (got: ${viewBtn})`)
   assert.ok(html.includes('badge badge-err tabular-nums sidebar-view-badge'), 'the views row renders the compact semantic badge pill')
 })
 
@@ -1046,7 +1064,8 @@ test('useSidebarBadges discovers and loads the badge doc itself; plugin disable 
       root.render(e(HelmxExternalStoreContext.Provider, { value: store }, e(Sidebar)))
     })
     assert.deepEqual(docUrls, ['/api/plugins/demo-desk/docs/app-center'], 'the sidebar hook loads the declared badge doc on demand')
-    assert.ok(container.querySelector('.rail-quick-badge') !== null, 'the fetched doc drives the rendered badge')
+    assert.ok(container.querySelector('.rail-quick-badge') !== null, 'the fetched doc drives the rendered rail quick badge')
+    assert.ok(container.querySelector('.sidebar-view-badge') !== null, 'the fetched doc drives the rendered views row badge')
 
     // Simulate the SSE path of a disabled plugin: contributions vanish -> badge residue zeroed.
     await act(async () => {
