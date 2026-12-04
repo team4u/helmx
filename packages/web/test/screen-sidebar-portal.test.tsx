@@ -29,6 +29,7 @@ ensureHappyDom()
 ;(globalThis as Record<string, unknown>).React = React
 
 const { Screen, useScreenSidebarHosted } = await import('@helmx/ui')
+const { flushSync } = await import('react-dom')
 const { createRoot } = await import('react-dom/client')
 const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -866,6 +867,7 @@ describe('screen-sidebar-portal', () => {
     let chevronClicks = 0
     let leafClicks = 0
     let programmaticCloseCount = 0
+    const order: string[] = []
 
     seedPluginClientModule(
       'ext:notes',
@@ -906,6 +908,7 @@ describe('screen-sidebar-portal', () => {
                     data-sidebar-nav-close="true"
                     onClick={() => {
                       leafClicks += 1
+                      order.push('leaf-click')
                     }}
                   >
                     <span className="tree-leaf-label">Design Spec</span>
@@ -960,6 +963,7 @@ describe('screen-sidebar-portal', () => {
             onClose={() => setDrawerOpen(false)}
             onNavigateClose={() => {
               navCloseCount += 1
+              order.push('drawer-close')
               setDrawerOpen(false)
             }}
           />
@@ -998,12 +1002,13 @@ describe('screen-sidebar-portal', () => {
     assert.equal(navCloseCount, 0)
     assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
 
-    // 3) Clicking inside [data-sidebar-nav-close="true"] closes mobile drawer exactly once
+    // 3) Clicking inside [data-sidebar-nav-close="true"] runs portalled React onClick BEFORE closing mobile drawer
     await act(async () => {
       getActiveSlot().querySelector<HTMLElement>('.tree-leaf-label')!.click()
     })
     assert.equal(leafClicks, 1)
     assert.equal(navCloseCount, 1)
+    assert.deepEqual(order, ['leaf-click', 'drawer-close'])
     assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
 
     // 4) Re-opening the mobile drawer seamlessly re-attaches the portalled sidebar and supports closeMobileSidebar()
@@ -1018,6 +1023,135 @@ describe('screen-sidebar-portal', () => {
     })
     assert.equal(programmaticCloseCount, 1)
     assert.equal(navCloseCount, 2)
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
+  })
+
+  test('mobile drawer click dispatches portalled React onClick before flushSync drawer close and survives self-unmounting targets', { timeout: 60_000 }, async () => {
+    let selectedNote: string | null = null
+    let ephemeralClicks = 0
+    const order: string[] = []
+
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const [activeNote, setActiveNote] = useState<string>('none')
+          const [showEphemeral, setShowEphemeral] = useState(true)
+          return (
+            <Screen
+              title="Notes"
+              sidebarTitle="Notes"
+              sidebar={
+                <div className="mobile-tree">
+                  <button
+                    type="button"
+                    className="tree-note-btn"
+                    data-sidebar-nav-close="true"
+                    onClick={() => {
+                      selectedNote = 'inbox/note.md'
+                      order.push('note-click')
+                      setActiveNote('inbox/note.md')
+                    }}
+                  >
+                    <span className="tree-note-label">Mobile Note</span>
+                  </button>
+                  {showEphemeral ? (
+                    <button
+                      type="button"
+                      className="tree-ephemeral-btn"
+                      data-sidebar-nav-close="true"
+                      onClick={() => {
+                        ephemeralClicks += 1
+                        order.push('ephemeral-click')
+                        setShowEphemeral(false)
+                      }}
+                    >
+                      <span className="tree-ephemeral-label">Open & Remove</span>
+                    </button>
+                  ) : null}
+                </div>
+              }
+            >
+              <div data-testid="active-note">{activeNote}</div>
+            </Screen>
+          )
+        },
+      },
+      'notes-mobile-flush-hash',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-mobile-flush-hash' })
+
+    const mobileStore = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+      uiContributions: UI_CONTRIBUTIONS,
+    })
+    activeStore = mobileStore
+
+    let navCloseCount = 0
+    function FlushCloseHarness(): React.JSX.Element {
+      const [drawerOpen, setDrawerOpen] = useState(true)
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="reopen-drawer"
+            onClick={() => setDrawerOpen(true)}
+          >
+            Open
+          </button>
+          <div data-testid="drawer-state">{drawerOpen ? 'open' : 'closed'}</div>
+          <TestShellStage
+            drawerMode
+            drawerOpen={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            onNavigateClose={() => {
+              navCloseCount += 1
+              order.push('drawer-close')
+              // Simulate Chromium flushing React state between native click listeners on `.sidebar-plugin-slot`
+              flushSync(() => {
+                setDrawerOpen(false)
+              })
+            }}
+          />
+        </div>
+      )
+    }
+
+    mount(
+      <HostStoreProviders value={mobileStore}>
+        <FlushCloseHarness />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const getActiveSlot = (): HTMLElement =>
+      host!.querySelector<HTMLElement>('.helmx-sidebar:not([inert]) .sidebar-plugin-slot')!
+
+    // 1) Clicking a note row while onNavigateClose immediately unmounts the portal via flushSync
+    await act(async () => {
+      getActiveSlot().querySelector<HTMLElement>('.tree-note-label')!.click()
+    })
+    assert.equal(selectedNote, 'inbox/note.md')
+    assert.equal(navCloseCount, 1)
+    assert.deepEqual(order, ['note-click', 'drawer-close'])
+    assert.equal(host!.querySelector('[data-testid="active-note"]')?.textContent, 'inbox/note.md')
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
+
+    // 2) Re-open and click an item whose React onClick unmounts itself before bubbling reaches `.sidebar-scroll`
+    order.length = 0
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!.click()
+    })
+    assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
+
+    await act(async () => {
+      getActiveSlot().querySelector<HTMLElement>('.tree-ephemeral-label')!.click()
+    })
+    assert.equal(ephemeralClicks, 1)
+    assert.equal(navCloseCount, 2)
+    assert.deepEqual(order, ['ephemeral-click', 'drawer-close'])
     assert.equal(host!.querySelector('[data-testid="drawer-state"]')?.textContent, 'closed')
   })
 })

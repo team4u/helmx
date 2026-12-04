@@ -86,6 +86,15 @@ const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : us
  * Keeps the slot attached across desktop/mobile drawer swaps and closes the mobile
  * drawer only when an element carrying `[data-sidebar-nav-close="true"]` is clicked
  * (tree expand/collapse chevrons stay open).
+ *
+ * Why capture-on-slot + bubble-on-parent:
+ * `useEffect` registers native listeners on `el` before React 19 mounts the `<Screen>`
+ * portal and attaches its delegated `click` listener on the same `el`. A native bubble
+ * listener on `el` would run BEFORE React's `onClick` and flush `setSidebarOpen(false)`
+ * in the inter-listener microtask checkpoint, unmounting the portal target before
+ * React ever dispatches the plugin button's `onClick`. Recording `[data-sidebar-nav-close]`
+ * in capture on `el` (before React mutates/unmounts the target) and closing on `el`'s
+ * parent (`.sidebar-scroll`) guarantees React's portal `onClick` always runs first.
  */
 function SidebarPluginSlotMount({
   hidden,
@@ -112,18 +121,27 @@ function SidebarPluginSlotMount({
 
   useEffect(() => {
     const el = localRef.current
-    if (el === null || effectiveClose === undefined) return
-    const handleClick = (event: MouseEvent): void => {
+    const bubbleHost = el?.parentElement ?? null
+    if (el === null || bubbleHost === null || effectiveClose === undefined) return
+    const pendingCloseEvents = new WeakSet<Event>()
+    const handleCaptureClick = (event: MouseEvent): void => {
       const target = event.target instanceof Element ? event.target : null
       if (target === null) return
       const marker = target.closest('[data-sidebar-nav-close]')
       if (marker !== null && el.contains(marker) && marker.getAttribute('data-sidebar-nav-close') === 'true') {
-        effectiveClose()
+        pendingCloseEvents.add(event)
       }
     }
-    el.addEventListener('click', handleClick)
+    const handleBubbleClick = (event: MouseEvent): void => {
+      if (!pendingCloseEvents.has(event)) return
+      pendingCloseEvents.delete(event)
+      effectiveClose()
+    }
+    el.addEventListener('click', handleCaptureClick, true)
+    bubbleHost.addEventListener('click', handleBubbleClick)
     return () => {
-      el.removeEventListener('click', handleClick)
+      el.removeEventListener('click', handleCaptureClick, true)
+      bubbleHost.removeEventListener('click', handleBubbleClick)
     }
   }, [effectiveClose])
 
