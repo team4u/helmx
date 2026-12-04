@@ -1688,6 +1688,64 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     assert.equal(rewritten.proposedText, 'Concise rewritten passage preserving facts.')
     const afterRewriteDisk = await readFile(path.join(defaultVaultDir, 'topics', 'cache-architecture.md'), 'utf-8')
     assert.equal(afterRewriteDisk, beforeRewriteDisk, 'rewrite_selection must NEVER modify disk')
+
+    // 7) Security regression: apply_proposal (`create` & `move`) MUST reject writing through
+    //    an intermediate symlink escaping the Vault (`notes_path_escape`) and oversized notes (`notes_file_too_large`).
+    const outsideEscapeDir = await makeTempDir('helmx-notes-escape-target-')
+    try {
+      await symlink(outsideEscapeDir, path.join(defaultVaultDir, 'topics', 'escape-dir'))
+      const moveSource = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+        folder: 'inbox/2026-12',
+        title: 'Move Escape Source',
+        content: 'Source note body.',
+      })) as NoteReadResult
+
+      const escapeResult = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'apply_proposal', {
+        items: [
+          {
+            id: 'create-escape',
+            kind: 'create',
+            summary: 'Attempt create through escaping symlink',
+            vault: 'default',
+            path: 'topics/escape-dir/pwned.md',
+            newContent: '# Pwned\n',
+          },
+          {
+            id: 'move-escape',
+            kind: 'move',
+            summary: 'Attempt move through escaping symlink',
+            vault: 'default',
+            path: moveSource.path,
+            targetVault: 'default',
+            targetPath: 'topics/escape-dir/moved-pwned.md',
+            expectedSha256: moveSource.sha256,
+          },
+          {
+            id: 'create-oversized',
+            kind: 'create',
+            summary: 'Attempt oversized create',
+            vault: 'default',
+            path: 'topics/too-big.md',
+            newContent: 'x'.repeat(1 * 1024 * 1024 + 64),
+          },
+        ],
+      })) as ApplyOrganizerProposalResult
+
+      assert.equal(escapeResult.applied.length, 0, 'no unsafe proposal item may be applied')
+      assert.deepEqual(
+        escapeResult.errors.map((e) => ({ id: e.id, code: e.code })),
+        [
+          { id: 'create-escape', code: 'notes_path_escape' },
+          { id: 'move-escape', code: 'notes_path_escape' },
+          { id: 'create-oversized', code: 'notes_file_too_large' },
+        ],
+      )
+      assert.equal(existsSync(path.join(outsideEscapeDir, 'pwned.md')), false, 'nothing written outside Vault on create')
+      assert.equal(existsSync(path.join(outsideEscapeDir, 'moved-pwned.md')), false, 'nothing written outside Vault on move')
+      assert.equal(existsSync(path.join(defaultVaultDir, ...moveSource.path.split('/'))), true, 'source note must remain intact on failed move')
+    } finally {
+      await cleanupDir(outsideEscapeDir)
+    }
   } finally {
     await rt.close()
     await cleanupDir(extVaultDir)
