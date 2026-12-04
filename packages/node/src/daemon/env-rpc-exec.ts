@@ -3,10 +3,9 @@
  * UTF-16 surrogate-safe output chunking, abort/timeout stdio drain grace, and managed env stripping.
  */
 
-import { setEnvEntry } from '@helmx/env-io';
 import type { EnvExecInput, EnvExecOk, EnvExecOutputEvent, RpcResult } from '@helmx/protocol';
 import { invalidInput, rpcFail } from './env-rpc-shared.js';
-import { isManagedHelmxEnvKey, type LocalExecutionEnv } from './local-env.js';
+import { getShellEnv, type LocalExecutionEnv } from './local-env.js';
 
 /**
  * Split UTF-16 output chunks on code-point boundaries so surrogate pairs are never torn across
@@ -23,26 +22,18 @@ const safeChunkEnd = (text: string, offset: number, limit: number): number => {
   return desired;
 };
 
-/** Build child env while stripping daemon credentials (`HELMX_TOKEN` / `HELMX_EXECUTION_SCOPE`) unless explicitly supplied in `input.env`. */
+/**
+ * Build child env via the shared `getShellEnv` (host env minus daemon credentials `HELMX_TOKEN` /
+ * `HELMX_EXECUTION_SCOPE`, then daemon `shellEnv`, then explicit `input.env`), with inheritance disabled
+ * on the SDK runner because the merged map already is the complete environment.
+ */
 const buildExecEnv = (
   input: { env?: Record<string, string>; inheritEnv?: boolean },
   shellEnv: Record<string, string | undefined> | undefined,
-): { env: Record<string, string>; inheritEnv: false } => {
-  const merged: Record<string, string> = {};
-  if (input.inheritEnv !== false) {
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value === undefined || isManagedHelmxEnvKey(key)) continue;
-      setEnvEntry(merged, key, value);
-    }
-  }
-  for (const [key, value] of Object.entries(shellEnv ?? {})) {
-    if (value !== undefined) setEnvEntry(merged, key, value);
-  }
-  for (const [key, value] of Object.entries(input.env ?? {})) {
-    if (value !== undefined) setEnvEntry(merged, key, value);
-  }
-  return { env: merged, inheritEnv: false as const };
-};
+): { env: Record<string, string>; inheritEnv: false } => ({
+  env: getShellEnv(shellEnv, input.env, input.inheritEnv !== false),
+  inheritEnv: false,
+});
 
 export interface EnvLease {
   env: LocalExecutionEnv;

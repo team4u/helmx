@@ -236,6 +236,13 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
       });
     }
     const prepareReplacement = deps.prepareUpgradeReplacement;
+    /** Leave the upgrade state: reopen the drain gate and let the connection manager reconnect. */
+    const resumeNormal = (): void => {
+      upgradeActive = false;
+      suspendReconnect = false;
+      deps.applyDraining(false);
+      deps.onResumeReconnect();
+    };
     const run = (async (): Promise<RpcResult<NodeUpgradeResult>> => {
       await Promise.resolve();
       upgradeActive = true;
@@ -255,18 +262,11 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
           onScheduleShutdown: deps.onUpgradeReplaced,
         });
         if (value.upgraded) return { ok: true, value };
-        upgradeActive = false;
-        suspendReconnect = false;
-        deps.applyDraining(false);
-        deps.onResumeReconnect();
+        resumeNormal();
         return { ok: true, value };
       } catch (error) {
-        if (!isCommitUnconfirmed(error)) {
-          upgradeActive = false;
-          suspendReconnect = false;
-          deps.applyDraining(false);
-          deps.onResumeReconnect();
-        }
+        // An unconfirmed commit keeps the daemon drained and suspended: the candidate may have taken over.
+        if (!isCommitUnconfirmed(error)) resumeNormal();
         return { ok: false, error: rpcErrorOf(error) };
       } finally {
         upgradeInFlight = undefined;

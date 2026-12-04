@@ -88,6 +88,16 @@ export function openNodeTunnelStream(options: OpenNodeTunnelOptions): Promise<Du
       );
     };
 
+    /** Detach the handshake-only listeners/timers (the ok path hands the socket over to the data stream). */
+    const detachHandshake = (): void => {
+      if (frameTimer !== undefined) clearTimeout(frameTimer);
+      if (connectTimer !== undefined) clearTimeout(connectTimer);
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+      ws!.removeListener('message', onMessage);
+      ws!.removeListener('error', guardError);
+      if (onClose !== undefined) ws!.removeListener('close', onClose);
+    };
+
     onAbort = (): void => {
       cleanup(Object.assign(new Error('tunnel handshake aborted'), { code: 'aborted' }));
     };
@@ -155,22 +165,12 @@ export function openNodeTunnelStream(options: OpenNodeTunnelOptions): Promise<Du
           );
           return;
         }
-        if (frameTimer !== undefined) clearTimeout(frameTimer);
-        if (connectTimer !== undefined) clearTimeout(connectTimer);
-        if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
-        ws!.removeListener('message', onMessage);
-        ws!.removeListener('error', guardError);
-        if (onClose !== undefined) ws!.removeListener('close', onClose);
+        detachHandshake();
         settled = true;
         resolve(createWebSocketStream(ws!));
         return;
       }
-      if (frameTimer !== undefined) clearTimeout(frameTimer);
-      if (connectTimer !== undefined) clearTimeout(connectTimer);
-      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
-      ws!.removeListener('message', onMessage);
-      ws!.removeListener('error', guardError);
-      if (onClose !== undefined) ws!.removeListener('close', onClose);
+      detachHandshake();
       ws!.once('error', () => {
         try {
           ws!.terminate();

@@ -288,17 +288,9 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
         platform: pathUsage?.platform?.() ?? process.platform,
         ...(procRoot === '/proc' ? {} : { procRoot }),
       });
+      // `PathUsageFailureCode` is a subset of `RpcFileErrorCode`, so the scanner's code passes through verbatim.
       if (result.ok) return { ok: true, value: result.value };
-      const code = result.error.code === 'invalid'
-        ? 'invalid'
-        : result.error.code === 'not_supported'
-          ? 'not_supported'
-          : result.error.code === 'permission_denied'
-            ? 'permission_denied'
-            : result.error.code === 'aborted'
-              ? 'aborted'
-              : 'unknown';
-      return { ok: false, error: { code, message: result.error.message } };
+      return { ok: false, error: { code: result.error.code, message: result.error.message } };
     },
 
     async envCreateDir({ path: target, recursive, cwd }) {

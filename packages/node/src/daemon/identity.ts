@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import type { NodeConnectInput } from '@helmx/protocol';
 import { DEFAULT_NODE_ID } from '@helmx/protocol';
-import { atomicWriteJson, withCrossProcessFileLock } from '@helmx/env-io';
+import { atomicWriteJson, withCrossProcessFileLock, withFileLock } from '@helmx/env-io';
 
 export interface NodeIdentity {
   nodeId: string;
@@ -125,22 +125,14 @@ export async function writeNodeIdentity(dataDir: string, identity: NodeIdentity)
 // Identity binding lock (in-process queue + cross-process lock file)
 // ---------------------------------------------------------------------------
 
-const bindLocks = new Map<string, Promise<unknown>>();
-
-/** Serialize identity binding per `dataDir` via an in-process queue and cross-process `node.json.lock` (with dead-PID stale recovery). */
-async function withIdentityLock<T>(dataDir: string, fn: () => Promise<T>): Promise<T> {
-  const previous = bindLocks.get(dataDir);
-  let releaseInner: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    releaseInner = resolve;
-  });
-  bindLocks.set(dataDir, gate);
-  try {
-    if (previous !== undefined) await previous;
-  } catch {
-    // Prior failure does not block subsequent bind attempts.
-  }
-  const lockPath = path.join(dataDir, 'node.json.lock');
+/**
+ * Serialize identity binding per `node.json`: the shared in-process `withFileLock` (keyed by the
+ * canonical real path, so symlinked data-directory aliases queue behind each other too) wraps the
+ * cross-process `node.json.lock` (fail-fast `waitMs: 0`, with dead-PID stale recovery).
+ */
+function withIdentityLock<T>(dataDir: string, fn: () => Promise<T>): Promise<T> {
+  const identityPath = path.join(dataDir, 'node.json');
+  const lockPath = `${identityPath}.lock`;
   const busyError = (file: string, ownerPid?: number): Error =>
     new Error(
       `concurrent identity bind conflict: ${file} already exists${ownerPid !== undefined ? ` (held by pid ${ownerPid})` : ''} (another helmx-node connect is writing, or a previous bind crashed); confirm no bind is active and remove the lock file before retrying`,
@@ -151,17 +143,14 @@ async function withIdentityLock<T>(dataDir: string, fn: () => Promise<T>): Promi
     new Error(
       `stale identity lock recovery is unresolved (${markers.join(', ')}): a recovery may still be in progress, or the marker was left behind by a crashed one; retry shortly; if no bind is active, remove the stale marker file(s)`,
     );
-  try {
-    return await withCrossProcessFileLock(lockPath, fn, {
+  return withFileLock(identityPath, () =>
+    withCrossProcessFileLock(lockPath, fn, {
       waitMs: 0,
       onBusy: busyError,
       onCorrupt: (file) => busyError(file),
       onRecovering: recoveringError,
-    });
-  } finally {
-    releaseInner();
-    if (bindLocks.get(dataDir) === gate) bindLocks.delete(dataDir);
-  }
+    }),
+  );
 }
 
 /** Redacted token shape description for error messages (never leaks prefix or secret bytes). */

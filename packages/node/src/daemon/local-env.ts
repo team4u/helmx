@@ -173,7 +173,11 @@ export function isManagedHelmxEnvKey(key: string): boolean {
   return MANAGED_INHERIT_STRIP_UPPER.has(key.toUpperCase());
 }
 
-/** Build the child process environment map, stripping managed host keys and deduplicating Windows casing. */
+/**
+ * Build the child process environment map: `inheritEnv` controls only the host `process.env` baseline
+ * (stripped of managed keys); the daemon-injected `baseEnv` (`shellEnv`, e.g. `HELMX_HUB_URL`) is the node's
+ * managed contract and is always merged, then caller `extraEnv` overrides both. Windows casing is deduplicated.
+ */
 export function getShellEnv(
   baseEnv: NodeJS.ProcessEnv | undefined,
   extraEnv: Record<string, string> | undefined,
@@ -186,10 +190,10 @@ export function getShellEnv(
       if (value === undefined || isManagedHelmxEnvKey(key)) continue;
       setEnvEntry(merged, key, value, platform);
     }
-    for (const [key, value] of Object.entries(baseEnv ?? {})) {
-      if (value === undefined) continue;
-      setEnvEntry(merged, key, value, platform);
-    }
+  }
+  for (const [key, value] of Object.entries(baseEnv ?? {})) {
+    if (value === undefined) continue;
+    setEnvEntry(merged, key, value, platform);
   }
   for (const [key, value] of Object.entries(extraEnv ?? {})) {
     if (value === undefined) continue;
