@@ -169,7 +169,11 @@ test('buildPendingEditDiff：变更行数超编辑距离预算显式 skipped（�
   if (pending.kind === 'skipped') assert.match(pending.reason, /budget/)
 })
 
-test('buildPendingEditDiff：行数超上限截断且统计覆盖全部变更行', { timeout: 60_000 }, () => {
+test('buildPendingEditDiff：行数超上限截断且统计覆盖全部变更行', { timeout: 60_000 }, (t) => {
+  // 生产侧给 jsdiff 传 `timeout: 100`，它以墙钟 `Date.now()` 判定；高负载分片下一次 100ms 停顿会把
+  // 「编辑距离在预算内」的输入误判为 skipped（产品防卡死属预期，但不是本用例验证的对象）。
+  // 冻结 Date 后结果只由 maxEditLength 决定，断言保持确定性（node:test 在用例结束时自动恢复）。
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
   const half = PENDING_DIFF_MAX_ROWS / 2 + 50 // remove+add 行数和 > 上限，编辑距离仍在预算内
   const oldText = Array.from({ length: half }, (_, i) => `old-${i}`).join('\n')
   const newText = Array.from({ length: half }, (_, i) => `new-${i}`).join('\n')
