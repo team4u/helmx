@@ -41,7 +41,7 @@ Helmx 默认启用 20 个模块化内置插件，全部支持在「扩展插件�
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:mentions` | [角色点名](plugins/mentions.md) | 跨角色 `@` 补全与协作目录注入 |
+| `builtin:mentions` | [角色点名与文件引用](plugins/mentions.md) | 跨角色 `@` 点名补全、工作区文件 `@` 上下文引用与协作目录注入 |
 | `builtin:memory` | [长期记忆](plugins/memory.md) | 每 Profile 独立的 `MEMORY.md`、`update_memory` 工具与每日 Dream 自动整理 |
 | `builtin:notes` | [笔记与速记](plugins/notes.md) | 内置 `notes` 个人速记助手、Markdown「笔记库」浏览/编辑视图与 `Mod+K` 全库秒搜 |
 | `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |

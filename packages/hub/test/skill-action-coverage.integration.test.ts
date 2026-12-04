@@ -31,6 +31,8 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
     'CLI/UI checklist clear; agents clear the live checklist via update_steps({ steps: [] })',
   'builtin:mentions.list_mentionable':
     'Web @ composer completer / CLI query; agents receive <available_profiles> via before_turn',
+  'builtin:mentions.list_workspace_files':
+    'Web @ composer completer / CLI workspace file picker; agents inspect workspace files directly via read/bash',
   'builtin:title.generate':
     '/title slash command and auto-title hook; agents update titles directly via core:conversations.update',
   'builtin:context-receipt.get':

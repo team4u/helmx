@@ -70,7 +70,7 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 ## Profiles, Skills, and long-term Memory
 
 - **Profiles**: Bind system prompts (`SYSTEM.md`), default node and working directory, model or tier, skill allowlist, starter prompts, and optional cwd guardrails to reusable agent personas.
-- **Cross-node Skills & `@` mentions**: Merge skills across the Hub (`~/.helmx/skills`), machine shared roots (`~/.agents/skills`), and the active node workspace (`<cwd>/.helmx/skills`), plus cross-profile `@` mentions (`builtin:mentions`).
+- **Cross-node Skills & unified `@` Context References**: Merge skills across the Hub (`~/.helmx/skills`), machine shared roots (`~/.agents/skills`), and the active node workspace (`<cwd>/.helmx/skills`); type `@` in any composer to pick cross-profile mentions, workspace files (`core:workspace`), or plugin-backed context references (`helmx.context-resolver`) as structured capsules (`helmx send --references`).
 - **Per-profile Memory & Dream**: Each profile maintains a bounded `MEMORY.md` updated explicitly via `update_memory` and consolidated daily during low-traffic **Dream** runs with secret redaction.
 - **Built-in Notes & Quick Captures**: Capture thoughts with the managed `notes` assistant (`@notes` recallable across repos), browse chronological captures and Markdown docs side-by-side in **Notes Library**, and jump to any note via `⌘K` / `Ctrl+K`. [Notes manual (Chinese)](docs/plugins/notes.md)
 
