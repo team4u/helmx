@@ -171,7 +171,7 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   conversationInput: {
     command: ['send'],
     aliases: { attachments: 'attach', replaceFromEntryId: 'replace-from', thinkingLevel: 'thinking' },
-    positionals: { text: '<text>' },
+    positionals: { text: '[text]' },
   },
   askAnswer: {
     command: ['asks', 'answer'],

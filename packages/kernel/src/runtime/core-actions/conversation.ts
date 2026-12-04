@@ -156,6 +156,7 @@ export function registerConversationCoreActions(
             ...(parsed.whenPendingAsk !== undefined ? { whenPendingAsk: parsed.whenPendingAsk } : {}),
             ...(parsed.meta !== undefined ? { meta: parsed.meta } : {}),
             ...(parsed.attachments !== undefined ? { attachments: parsed.attachments } : {}),
+            ...(parsed.references !== undefined ? { references: parsed.references } : {}),
             ...(parsed.replaceFromEntryId !== undefined
               ? { replaceFromEntryId: parsed.replaceFromEntryId }
               : {}),

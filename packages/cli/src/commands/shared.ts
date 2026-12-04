@@ -509,3 +509,66 @@ export async function writeDownloadedOutput(
   if (ctx.json) printValue(ctx.io, { written: resolvedPath, bytes: progress.totalBytes }, true)
   else ctx.io.out(`wrote ${resolvedPath} (${progress.totalBytes} bytes)\n`)
 }
+
+/** Expand leading ~ to the user's home directory; leave everything else untouched. */
+export function expandHome(raw: string, env: NodeJS.ProcessEnv): string {
+  if (raw === '~') return env['HOME'] ?? env['USERPROFILE'] ?? raw
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    const home = env['HOME'] ?? env['USERPROFILE']
+    if (home === undefined) return raw
+    return path.join(home, raw.slice(2))
+  }
+  return raw
+}
+
+/** Read a JSON flag value from a local file path or "-" for piped stdin (shared by dynamic actions and static core commands). */
+export async function readJsonFileOrStdin(
+  flagName: string,
+  rawPath: string,
+  ctx: CommandContext,
+): Promise<unknown> {
+  let rawText: string
+  if (rawPath === '-') {
+    if (ctx.io.stdin.isTTY) {
+      throw new CliError(`--${flagName} - requires piped stdin (stdin is a TTY)`, 'missing_stdin')
+    }
+    rawText = await ctx.io.stdin.readAll()
+  } else {
+    const fsp = await import('node:fs/promises')
+    const target = path.resolve(ctx.cwd, expandHome(rawPath, ctx.env))
+    let stat: Awaited<ReturnType<typeof fsp.stat>>
+    try {
+      stat = await fsp.stat(target)
+    } catch (err) {
+      if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new CliError(`--${flagName} file not found: ${rawPath}`, 'flag_file_not_found')
+      }
+      throw new CliError(
+        `--${flagName} failed to stat ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
+        'flag_file_unreadable',
+      )
+    }
+    if (!stat.isFile()) {
+      throw new CliError(
+        `--${flagName} does not point to a regular file (${rawPath}${stat.isDirectory() ? ', is a directory' : ''})`,
+        'flag_not_a_file',
+      )
+    }
+    try {
+      rawText = await fsp.readFile(target, 'utf-8')
+    } catch (err) {
+      throw new CliError(
+        `--${flagName} failed to read file ${rawPath}: ${err instanceof Error ? err.message : String(err)}`,
+        'flag_file_unreadable',
+      )
+    }
+  }
+  try {
+    return JSON.parse(rawText) as unknown
+  } catch (err) {
+    throw new CliError(
+      `--${flagName} contains invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      'invalid_json',
+    )
+  }
+}

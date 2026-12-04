@@ -14,6 +14,7 @@ import { copyJson, type JsonRepresentation } from '@earendil-works/chord/json'
 import { InboxDoc, LiveDoc, type Harness, type Submission, type UserInput } from '@earendil-works/pi-durable'
 import type {
   ArtifactMetadata,
+  ContextReference,
   ConversationAttachmentRef,
   ConversationInput,
   ConversationInputChannel,
@@ -28,6 +29,7 @@ import { randomUUID } from 'node:crypto'
 import { redactJsonValue } from '../redact.js'
 import { conversationInputViolation } from '../shared/conversation-shape.js'
 import type { SecretStash } from '../services/index.js'
+import { redactAndDedupeContextReferences } from './context-references.js'
 import { deriveTitle, type ConversationTracker } from './conversations.js'
 import { asConversationId, getSdkSubmission } from './sdk-ids.js'
 import type { PromptContent } from './conversation-attachments.js'
@@ -42,6 +44,7 @@ export interface SubmitInputOptions {
   whenIdle?: 'reject'
   meta?: Record<string, unknown>
   attachments?: string[]
+  references?: ContextReference[]
   replaceFromEntryId?: number
   /** Model override (`'provider/modelId'` or `'tier/<id>'`); defaults to one-turn (`modelScope: 'nextTurn'`). */
   model?: string
@@ -139,6 +142,9 @@ export async function submitDurableInput(
       ...(input.meta !== undefined ? { meta: input.meta } : {}),
       ...(input.attachments !== undefined && input.attachments.length > 0
         ? { attachments: input.attachments }
+        : {}),
+      ...(input.references !== undefined && input.references.length > 0
+        ? { references: input.references }
         : {}),
       ...(input.channel !== undefined ? { channel: input.channel } : {}),
     },
@@ -310,6 +316,10 @@ export class ConversationInputPipeline {
               : {}),
           }
         : undefined
+    const safeReferences =
+      opts?.references !== undefined && opts.references.length > 0
+        ? redactAndDedupeContextReferences(opts.references, (t) => this.host.stash.redact(t))
+        : undefined
     const payload: { conversationId: number; input: ConversationInput } = {
       conversationId: id,
       input: {
@@ -322,6 +332,9 @@ export class ConversationInputPipeline {
         ...(safeMeta !== undefined ? { meta: safeMeta } : {}),
         ...(initialAttachments !== undefined
           ? { attachments: initialAttachments.map((r) => r.ref) }
+          : {}),
+        ...(safeReferences !== undefined && safeReferences.length > 0
+          ? { references: safeReferences }
           : {}),
         ...(safeChannel !== undefined ? { channel: { ...safeChannel } } : {}),
       },
@@ -418,12 +431,19 @@ export class ConversationInputPipeline {
       }
     }
     const effectiveText = this.host.stash.redact(finalInput.text)
+    const redactedReferences =
+      finalInput.references !== undefined && finalInput.references.length > 0
+        ? redactAndDedupeContextReferences(finalInput.references, (t) => this.host.stash.redact(t))
+        : undefined
     finalInput = {
       ...finalInput,
       text: effectiveText,
       ...(resolvedAttachments !== undefined
         ? { attachments: resolvedAttachments.map((r) => r.ref) }
         : { attachments: undefined }),
+      ...(redactedReferences !== undefined && redactedReferences.length > 0
+        ? { references: redactedReferences }
+        : { references: undefined }),
     }
     return {
       kind: 'final',
@@ -435,13 +455,20 @@ export class ConversationInputPipeline {
     }
   }
 
-  /** Auto-title on first input (derived from redacted text, falling back to first attachment filename when text is empty; advances stateChangeSeq synchronously). */
-  applyFirstInputTitle(meta: ConvMeta, effectiveText: string, attachmentNames?: ReadonlyArray<string>): void {
+  /** Auto-title on first input (derived from redacted text, falling back to first attachment filename or first reference label when text is empty; advances stateChangeSeq synchronously). */
+  applyFirstInputTitle(
+    meta: ConvMeta,
+    effectiveText: string,
+    attachmentNames?: ReadonlyArray<string>,
+    referenceLabels?: ReadonlyArray<string>,
+  ): void {
     if (meta.title !== '') return
     const titleSource =
       effectiveText.trim() !== ''
         ? effectiveText
-        : (attachmentNames?.find((name) => name.trim() !== '') ?? '')
+        : (attachmentNames?.find((name) => name.trim() !== '')
+          ?? referenceLabels?.find((label) => label.trim() !== '')
+          ?? '')
     const title = deriveTitle(titleSource)
     this.host.store.upsertConv({ ...meta, title, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
   }

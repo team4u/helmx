@@ -24,11 +24,13 @@ import type {
   ForkCwdResolverCapability,
   ModelsChangedEvent,
   PluginBuildProvider,
+  PluginContextResolver,
   PluginManagementProvider,
   TurnSettledPayload,
 } from '@helmx/protocol'
 import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
+  HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
   isPluginSummaryActive,
@@ -636,6 +638,13 @@ export function assembleRuntimeServices(
           }
         }
         return undefined
+      },
+      resolvePluginContextResolver: (provider) => {
+        if (!runtime.plugins) return undefined
+        const providers = runtime.plugins.consumeCapability<PluginContextResolver>(
+          HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
+        )
+        return providers.find((entry) => entry.pluginId === provider)?.impl
       },
     }),
   )

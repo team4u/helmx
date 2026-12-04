@@ -16,14 +16,17 @@
  *   see context-usage-refresh.ts.
  */
 
-import type {
-  ConversationInput,
-  ConversationInputChannel,
-  ConversationLive,
-  InputOrigin,
-  QueuedConversationInput,
-  WhenBusy,
+import {
+  MAX_CONTEXT_REFERENCES_PER_INPUT,
+  type ContextReference,
+  type ConversationInput,
+  type ConversationInputChannel,
+  type ConversationLive,
+  type InputOrigin,
+  type QueuedConversationInput,
+  type WhenBusy,
 } from '@helmx/protocol'
+import { contextReferenceViolation } from '../shared/conversation-shape.js'
 import type { LiveCompactionFailureShape, LiveCompactionShape } from './context-usage.js'
 
 /** Subset of SDK pi.live document structure (observed shape used by tracker). */
@@ -55,6 +58,7 @@ export interface HelmxInputMeta {
   createdAt?: number
   meta?: Record<string, unknown>
   attachments?: unknown
+  references?: unknown
   channel?: unknown
 }
 
@@ -190,9 +194,34 @@ export function normalizeInputChannel(raw: unknown): ConversationInputChannel | 
   }
 }
 
+/** Validates and clones persisted `helmx.input` context references (drops malformed shapes without fabricating). */
+export function normalizeContextReferences(raw: unknown): ContextReference[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: ContextReference[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (out.length >= MAX_CONTEXT_REFERENCES_PER_INPUT) break
+    if (contextReferenceViolation(item) !== null) continue
+    const ref = item as ContextReference
+    const key = `${ref.provider}\u0000${ref.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      provider: ref.provider,
+      id: ref.id,
+      label: ref.label,
+      ...(ref.hint !== undefined ? { hint: ref.hint } : {}),
+      ...(ref.icon !== undefined ? { icon: ref.icon } : {}),
+      ...(ref.target !== undefined ? { target: ref.target } : {}),
+    })
+  }
+  return out.length > 0 ? out : undefined
+}
+
 /** Reconstruct a ConversationInput from a helmx.input entry / inbox payload without fabricating missing fields. */
 export function inputFromMeta(meta: HelmxInputMeta): ConversationInput {
   const channel = normalizeInputChannel(meta.channel)
+  const references = normalizeContextReferences(meta.references)
   return {
     id: meta.id!,
     text: meta.text!,
@@ -205,6 +234,7 @@ export function inputFromMeta(meta: HelmxInputMeta): ConversationInput {
     ...(Array.isArray(meta.attachments)
       ? { attachments: meta.attachments as ConversationInput['attachments'] }
       : {}),
+    ...(references !== undefined ? { references } : {}),
     ...(channel !== undefined ? { channel } : {}),
   }
 }
@@ -216,6 +246,9 @@ export function mergeInputMeta(existing: ConversationInput, rebuilt: Conversatio
     ...(existing.meta !== undefined && rebuilt.meta === undefined ? { meta: existing.meta } : {}),
     ...(existing.attachments !== undefined && rebuilt.attachments === undefined
       ? { attachments: existing.attachments }
+      : {}),
+    ...(existing.references !== undefined && rebuilt.references === undefined
+      ? { references: existing.references }
       : {}),
     ...(existing.whenBusy !== undefined && rebuilt.whenBusy === undefined
       ? { whenBusy: existing.whenBusy }

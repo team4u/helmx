@@ -58,7 +58,10 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
       ...(actionSpec.idempotent !== undefined ? { idempotent: actionSpec.idempotent } : {}),
       ...(actionSpec.scope !== undefined ? { scope: actionSpec.scope } : {}),
       ...(actionSpec.visibility !== undefined ? { visibility: actionSpec.visibility } : {}),
-      cli: { command: [...spec.cli.command] },
+      cli: {
+        command: [...spec.cli.command],
+        ...(spec.cli.jsonFileFields !== undefined ? { jsonFileFields: [...spec.cli.jsonFileFields] } : {}),
+      },
       inputSchema: actionSpec.inputSchema ?? spec.inputSchema,
       outputSchema: spec.outputSchema,
     }

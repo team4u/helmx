@@ -30,6 +30,7 @@ import type {
   ConversationWithdrawResponse,
   GuardedMutationExpectation,
   HubActivityCounts,
+  PluginContextResolver,
   SearchHit,
   HelmxAgentReportOptions,
   Profile,
@@ -147,6 +148,8 @@ interface ConversationServiceOptions {
     nodeId: string
     cwd: string
   }) => string | undefined
+  /** Optional plugin context resolver lookup (`helmx.context-resolver` capability providers). */
+  readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
 }
 
 export type { ConversationFileContent, SubmitInputOptions }
@@ -421,6 +424,9 @@ export class ConversationService {
       clearStagedContinueInputs: (id) => this.tracker.clearStagedContinueInputs(id),
       lastRunFailureFirst: (id) => this.tracker.lastRunFailureFirst(id),
       loadSkillForConversation: this.o.toolDeps.loadSkillForConversation,
+      getConversationSummary: (id) => this.getConversation(id),
+      readConversationFile: (id, rawPath, signal) => this.readConversationFile(id, rawPath, signal),
+      resolvePluginContextResolver: this.o.resolvePluginContextResolver,
       redact: (t) => this.o.stash.redact(t),
     })
   }

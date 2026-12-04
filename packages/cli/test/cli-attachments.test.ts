@@ -149,6 +149,54 @@ test('send --attach: comma-separated artifact IDs into body.attachments; empty e
   assert.deepEqual(hit2.body, { text: 'without attachment' })
 })
 
+test('send --references & --references-file: forwards JSON array, allows omitted/empty text, and rejects conflicts or non-array', { timeout: 60_000 }, async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-refs-')
+  const hub = await startMockHub(
+    {
+      'POST /api/conversations/5/input': () => ({ status: 202, body: { submissionId: 's-refs' } }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+  const refs = [
+    { provider: 'core:workspace', id: 'src/index.ts#L1-L20', label: 'index.ts', hint: 'src' },
+  ]
+
+  // 1. Inline --references with omitted <text> defaults text to ""
+  const r1 = await runCliCaptured(['send', '5', '--references', JSON.stringify(refs), '--json'], env)
+  assert.equal(r1.code, 0, r1.err)
+  assert.deepEqual(hub.recorded.hits.at(-1)!.body, { text: '', references: refs })
+
+  // 2. --references-file reads JSON array from local file with explicit text
+  const refsFile = path.join(dir, 'refs.json')
+  await fsp.writeFile(refsFile, JSON.stringify(refs), 'utf8')
+  const r2 = await runCliCaptured(['send', '5', 'check this', '--references-file', refsFile, '--json'], env)
+  assert.equal(r2.code, 0, r2.err)
+  assert.deepEqual(hub.recorded.hits.at(-1)!.body, { text: 'check this', references: refs })
+
+  // 3. --references-file - reads JSON array from piped stdin
+  const r3 = await runCliCaptured(
+    ['send', '5', '--references-file', '-', '--json'],
+    env,
+    { stdin: { isTTY: false, readAll: async () => JSON.stringify(refs) } },
+  )
+  assert.equal(r3.code, 0, r3.err)
+  assert.deepEqual(hub.recorded.hits.at(-1)!.body, { text: '', references: refs })
+
+  // 4. Conflict between --references and --references-file rejects explicitly
+  const rConflict = await runCliCaptured(
+    ['send', '5', 'hi', '--references', '[]', '--references-file', refsFile],
+    env,
+  )
+  assert.equal(rConflict.code, 1)
+  assert.ok(rConflict.err.includes('mutually exclusive'), rConflict.err)
+
+  // 5. Non-array JSON rejects explicitly
+  const rBad = await runCliCaptured(['send', '5', 'hi', '--references', '{"provider":"core:workspace"}'], env)
+  assert.equal(rBad.code, 1)
+  assert.ok(rBad.err.includes('--references must be a JSON array'), rBad.err)
+})
+
 // ---------------------------------------------------------------------------
 // send --replace-from / conversations withdraw
 // ---------------------------------------------------------------------------

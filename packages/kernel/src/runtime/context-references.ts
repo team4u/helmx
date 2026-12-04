@@ -1,0 +1,392 @@
+/**
+ * Unified `@` Context References resolution, redaction, UTF-8-safe truncation, and XML formatting.
+ *
+ * Responsibilities:
+ * - Deduplicate references by `${provider}\u0000${id}` preserving first-seen order;
+ * - Redact reference metadata (`label`, `hint`, `target`, `id`) via `SecretStash` before persisting;
+ * - Resolve `'core:workspace'` references from the conversation's `(nodeId, cwd)` via the kernel workspace
+ *   file reader with strict containment, optional 1-based `#L<start>(-L?<end>)?` slicing, and binary rejection;
+ * - Resolve plugin-owned references via active `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` providers (404 when
+ *   missing/disabled — never silent fallback);
+ * - Enforce per-item (24 KiB) and aggregate (64 KiB) UTF-8 byte budgets with codepoint-safe truncation and
+ *   deterministic `<referenced_context>` XML formatting.
+ */
+import {
+  CONTEXT_REF_MAX_SINGLE_BYTES,
+  CONTEXT_REF_MAX_TOTAL_BYTES,
+  CORE_WORKSPACE_REF_PROVIDER,
+  HelmxError,
+  type ContextReference,
+  type ConversationSummary,
+  type PluginContextResolver,
+  type ResolvedContextReferenceContent,
+} from '@helmx/protocol'
+import { isTextMime } from '../services/index.js'
+import type { ConversationFileContent } from './workspace-files.js'
+
+const WORKSPACE_LINE_RANGE_RE = /^(.*)#L(\d+)(?:-L?(\d+))?$/
+
+export interface ParsedWorkspaceReferenceId {
+  readonly path: string
+  readonly startLine?: number
+  readonly endLine?: number
+}
+
+/** Parse a `core:workspace` reference ID with optional 1-based `#L<start>(-L?<end>)?` suffix. */
+export function parseWorkspaceReferenceId(rawId: string): ParsedWorkspaceReferenceId {
+  const match = WORKSPACE_LINE_RANGE_RE.exec(rawId)
+  if (match === null) {
+    return { path: rawId }
+  }
+  const filePath = match[1] ?? ''
+  if (filePath.trim() === '') {
+    throw new HelmxError(
+      'invalid_path',
+      `workspace reference '${rawId}' must specify a non-empty file path before the line range`,
+      400,
+      { id: rawId },
+    )
+  }
+  const startLine = Number(match[2])
+  const endLine = match[3] !== undefined ? Number(match[3]) : startLine
+  if (
+    !Number.isSafeInteger(startLine) ||
+    startLine < 1 ||
+    !Number.isSafeInteger(endLine) ||
+    endLine < startLine
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `invalid line range in workspace reference '${rawId}': startLine must be >= 1 and endLine >= startLine`,
+      400,
+      { id: rawId, startLine, endLine },
+    )
+  }
+  return { path: filePath, startLine, endLine }
+}
+
+/** Deduplicate context references by `${provider}\u0000${id}`, preserving first-seen order. */
+export function dedupeContextReferences(
+  references: ReadonlyArray<ContextReference>,
+): ContextReference[] {
+  const seen = new Set<string>()
+  const out: ContextReference[] = []
+  for (const ref of references) {
+    const key = `${ref.provider}\u0000${ref.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      provider: ref.provider,
+      id: ref.id,
+      label: ref.label,
+      ...(ref.hint !== undefined ? { hint: ref.hint } : {}),
+      ...(ref.icon !== undefined ? { icon: ref.icon } : {}),
+      ...(ref.target !== undefined ? { target: ref.target } : {}),
+    })
+  }
+  return out
+}
+
+/** Redact sensitive strings inside context reference metadata (`id`, `label`, `hint`, `target`). */
+export function redactContextReference(
+  ref: ContextReference,
+  redact: (text: string) => string,
+): ContextReference {
+  return {
+    provider: ref.provider,
+    id: redact(ref.id),
+    label: redact(ref.label),
+    ...(ref.hint !== undefined ? { hint: redact(ref.hint) } : {}),
+    ...(ref.icon !== undefined ? { icon: ref.icon } : {}),
+    ...(ref.target !== undefined ? { target: redact(ref.target) } : {}),
+  }
+}
+
+/** Redact and deduplicate context references (dedupes on redacted `${provider}\u0000${id}`, preserving order). */
+export function redactAndDedupeContextReferences(
+  references: ReadonlyArray<ContextReference>,
+  redact: (text: string) => string,
+): ContextReference[] {
+  return dedupeContextReferences(references.map((ref) => redactContextReference(ref, redact)))
+}
+
+/** Truncate `text` to at most `maxBytes` UTF-8 bytes without splitting any Unicode code point or surrogate pair. */
+export function truncateUtf8Safe(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text.length === 0) return ''
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  let bytes = 0
+  let cutIndex = 0
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!
+    const charLen = cp > 0xffff ? 2 : 1
+    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
+    if (bytes + utf8Len > maxBytes) break
+    bytes += utf8Len
+    i += charLen
+    cutIndex = i
+  }
+  return text.slice(0, cutIndex)
+}
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function sanitizeXmlComment(text: string): string {
+  return text.replace(/--/g, '- -').replace(/[\r\n]+/g, ' ').trim()
+}
+
+function sliceOneBasedLines(text: string, startLine: number, endLine: number): string {
+  const lines = text.split(/\r?\n/)
+  return lines.slice(startLine - 1, endLine).join('\n')
+}
+
+function buildWorkspaceReadMoreHint(
+  filePath: string,
+  startLine: number | undefined,
+  endLine: number | undefined,
+  totalBytes: number,
+  budgetExhausted: boolean,
+): string {
+  const range =
+    startLine !== undefined
+      ? endLine !== undefined && endLine !== startLine
+        ? ` (lines ${startLine}-${endLine})`
+        : ` (line ${startLine})`
+      : ''
+  if (budgetExhausted) {
+    return `Total context reference budget (${CONTEXT_REF_MAX_TOTAL_BYTES} bytes) exhausted (${totalBytes} bytes omitted); use the read tool on "${filePath}"${range} to inspect it.`
+  }
+  return `Truncated from ${totalBytes} bytes; use the read tool on "${filePath}"${range} to inspect the remainder.`
+}
+
+function formatContextReferenceXml(entry: {
+  reference: ContextReference
+  content: string
+  truncated: boolean
+  readMoreHint?: string
+  redact: (text: string) => string
+}): string {
+  const { reference, content, truncated, readMoreHint, redact } = entry
+  const openTag =
+    `<context_reference provider="${escapeXmlAttr(reference.provider)}"` +
+    ` id="${escapeXmlAttr(redact(reference.id))}"` +
+    ` label="${escapeXmlAttr(redact(reference.label))}"` +
+    ` truncated="${truncated ? 'true' : 'false'}">`
+  const bodyLines: string[] = []
+  if (content !== '') bodyLines.push(content)
+  if (truncated && readMoreHint !== undefined) {
+    const safeHint = sanitizeXmlComment(readMoreHint)
+    if (safeHint !== '') bodyLines.push(`<!-- ${safeHint} -->`)
+  }
+  if (bodyLines.length === 0) {
+    return `${openTag}\n</context_reference>`
+  }
+  return `${openTag}\n${bodyLines.join('\n')}\n</context_reference>`
+}
+
+function assertValidResolvedContent(
+  provider: string,
+  id: string,
+  raw: unknown,
+): ResolvedContextReferenceContent {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HelmxError(
+      'invalid_context_reference_result',
+      `context resolver '${provider}' returned a non-object result for '${id}'`,
+      500,
+      { provider, id },
+    )
+  }
+  const obj = raw as Record<string, unknown>
+  if (typeof obj['content'] !== 'string') {
+    throw new HelmxError(
+      'invalid_context_reference_result',
+      `context resolver '${provider}' returned a result without string content for '${id}'`,
+      500,
+      { provider, id },
+    )
+  }
+  const totalBytes = obj['totalBytes']
+  if (totalBytes !== undefined && (typeof totalBytes !== 'number' || !Number.isFinite(totalBytes) || totalBytes < 0)) {
+    throw new HelmxError(
+      'invalid_context_reference_result',
+      `context resolver '${provider}' returned invalid totalBytes for '${id}'`,
+      500,
+      { provider, id },
+    )
+  }
+  const readMoreHint = obj['readMoreHint']
+  if (readMoreHint !== undefined && typeof readMoreHint !== 'string') {
+    throw new HelmxError(
+      'invalid_context_reference_result',
+      `context resolver '${provider}' returned non-string readMoreHint for '${id}'`,
+      500,
+      { provider, id },
+    )
+  }
+  return {
+    content: obj['content'],
+    ...(totalBytes !== undefined ? { totalBytes } : {}),
+    ...(readMoreHint !== undefined ? { readMoreHint } : {}),
+  }
+}
+
+export interface ResolveContextReferencesDeps {
+  readonly references: ReadonlyArray<ContextReference>
+  readonly conversation: ConversationSummary
+  readonly readWorkspaceFile: (rawPath: string, signal?: AbortSignal) => Promise<ConversationFileContent>
+  readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
+  readonly redact: (text: string) => string
+  readonly signal?: AbortSignal
+}
+
+/**
+ * Deduplicate and resolve all context references within the 64 KiB total / 24 KiB per-item budget,
+ * returning the deterministic `<referenced_context>...</referenced_context>` XML block (or `undefined` if empty).
+ */
+export async function resolveContextReferencesBlock(
+  deps: ResolveContextReferencesDeps,
+): Promise<string | undefined> {
+  const unique = dedupeContextReferences(deps.references)
+  if (unique.length === 0) return undefined
+
+  let remainingBytes: number = CONTEXT_REF_MAX_TOTAL_BYTES
+  const renderedBlocks: string[] = []
+
+  for (const ref of unique) {
+    const itemBudget = Math.min(CONTEXT_REF_MAX_SINGLE_BYTES, remainingBytes)
+
+    if (ref.provider === CORE_WORKSPACE_REF_PROVIDER) {
+      const parsed = parseWorkspaceReferenceId(ref.id)
+      const file = await deps.readWorkspaceFile(parsed.path, deps.signal)
+      if (!isTextMime(file.mimeType) || file.bytes.includes(0)) {
+        throw new HelmxError(
+          'unsupported_media_type',
+          `cannot reference binary file '${parsed.path}' (${file.mimeType}); attach it as an artifact instead`,
+          415,
+          { provider: ref.provider, id: ref.id, mimeType: file.mimeType },
+        )
+      }
+      const decoded = Buffer.from(file.bytes).toString('utf8')
+      const sliced =
+        parsed.startLine !== undefined
+          ? sliceOneBasedLines(decoded, parsed.startLine, parsed.endLine ?? parsed.startLine)
+          : decoded
+      const redacted = deps.redact(sliced)
+      const fullBytes = Buffer.byteLength(redacted, 'utf8')
+
+      if (itemBudget <= 0) {
+        renderedBlocks.push(
+          formatContextReferenceXml({
+            reference: ref,
+            content: '',
+            truncated: true,
+            readMoreHint: deps.redact(
+              buildWorkspaceReadMoreHint(parsed.path, parsed.startLine, parsed.endLine, fullBytes, true),
+            ),
+            redact: deps.redact,
+          }),
+        )
+        continue
+      }
+
+      if (fullBytes > itemBudget) {
+        const truncatedContent = truncateUtf8Safe(redacted, itemBudget)
+        remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(truncatedContent, 'utf8'))
+        renderedBlocks.push(
+          formatContextReferenceXml({
+            reference: ref,
+            content: truncatedContent,
+            truncated: true,
+            readMoreHint: deps.redact(
+              buildWorkspaceReadMoreHint(parsed.path, parsed.startLine, parsed.endLine, fullBytes, false),
+            ),
+            redact: deps.redact,
+          }),
+        )
+      } else {
+        remainingBytes = Math.max(0, remainingBytes - fullBytes)
+        renderedBlocks.push(
+          formatContextReferenceXml({
+            reference: ref,
+            content: redacted,
+            truncated: false,
+            redact: deps.redact,
+          }),
+        )
+      }
+      continue
+    }
+
+    const resolver = deps.resolvePluginContextResolver?.(ref.provider)
+    if (resolver === undefined || typeof resolver.resolve !== 'function') {
+      throw new HelmxError(
+        'reference_provider_unavailable',
+        `context reference provider '${ref.provider}' is unavailable or disabled`,
+        404,
+        { provider: ref.provider, id: ref.id },
+      )
+    }
+
+    if (itemBudget <= 0) {
+      renderedBlocks.push(
+        formatContextReferenceXml({
+          reference: ref,
+          content: '',
+          truncated: true,
+          readMoreHint: deps.redact(
+            `Total context reference budget (${CONTEXT_REF_MAX_TOTAL_BYTES} bytes) exhausted; inspect '${ref.id}' via '${ref.provider}' directly.`,
+          ),
+          redact: deps.redact,
+        }),
+      )
+      continue
+    }
+
+    const rawResolved = await resolver.resolve({
+      reference: { ...ref },
+      conversation: deps.conversation,
+      maxBytes: itemBudget,
+      ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+    })
+    const resolved = assertValidResolvedContent(ref.provider, ref.id, rawResolved)
+    const redactedContent = deps.redact(resolved.content)
+    const redactedHint = resolved.readMoreHint !== undefined ? deps.redact(resolved.readMoreHint) : undefined
+    const redactedBytes = Buffer.byteLength(redactedContent, 'utf8')
+
+    let finalContent = redactedContent
+    let truncated = false
+    if (redactedBytes > itemBudget) {
+      finalContent = truncateUtf8Safe(redactedContent, itemBudget)
+      truncated = true
+    } else if (resolved.totalBytes !== undefined && resolved.totalBytes > redactedBytes) {
+      truncated = true
+    }
+
+    const usedBytes = Buffer.byteLength(finalContent, 'utf8')
+    remainingBytes = Math.max(0, remainingBytes - usedBytes)
+
+    const effectiveHint = truncated
+      ? (redactedHint !== undefined && redactedHint.trim() !== ''
+          ? redactedHint
+          : deps.redact(`Content truncated to ${itemBudget} bytes; inspect '${ref.id}' via '${ref.provider}' for more.`))
+      : undefined
+
+    renderedBlocks.push(
+      formatContextReferenceXml({
+        reference: ref,
+        content: finalContent,
+        truncated,
+        ...(effectiveHint !== undefined ? { readMoreHint: effectiveHint } : {}),
+        redact: deps.redact,
+      }),
+    )
+  }
+
+  return `<referenced_context>\n${renderedBlocks.join('\n')}\n</referenced_context>`
+}

@@ -10,7 +10,7 @@
 import { Type, type TSchema } from 'typebox'
 import { Compile, type Validator } from 'typebox/compile'
 import type { TLocalizedValidationError } from 'typebox/error'
-import { CONVERSATION_DTO_SCHEMAS } from '@helmx/protocol'
+import { CONVERSATION_DTO_SCHEMAS, MAX_CONTEXT_REFERENCES_PER_INPUT } from '@helmx/protocol'
 
 /**
  * Hook-boundary `conversation`: the shared DTO schema with a non-empty `title`. Hooks only ever see
@@ -21,6 +21,10 @@ const HOOK_CONVERSATION_SUMMARY_CHECKER = Compile(
   Type.Object({ ...CONVERSATION_DTO_SCHEMAS.summary.properties, title: Type.String({ minLength: 1 }) }),
 )
 const CONVERSATION_INPUT_CHECKER = Compile(CONVERSATION_DTO_SCHEMAS.input)
+const CONTEXT_REFERENCE_CHECKER = Compile(CONVERSATION_DTO_SCHEMAS.contextReference)
+const CONTEXT_REFERENCES_ARRAY_CHECKER = Compile(
+  Type.Array(CONVERSATION_DTO_SCHEMAS.contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT }),
+)
 
 function violationOf<T extends TSchema>(checker: Validator<Record<string, never>, T>, value: unknown): string | null {
   if (checker.Check(value)) return null
@@ -37,7 +41,17 @@ export function conversationSummaryViolation(value: unknown): string | null {
   return violationOf(HOOK_CONVERSATION_SUMMARY_CHECKER, value)
 }
 
-/** Violations of the ConversationInput DTO shape (id / text / origin / policies / meta / attachment refs). */
+/** Violations of the ConversationInput DTO shape (id / text / origin / policies / meta / attachment refs / references). */
 export function conversationInputViolation(value: unknown): string | null {
   return violationOf(CONVERSATION_INPUT_CHECKER, value)
+}
+
+/** Violations of a single ContextReference DTO shape. */
+export function contextReferenceViolation(value: unknown): string | null {
+  return violationOf(CONTEXT_REFERENCE_CHECKER, value)
+}
+
+/** Violations of a bounded ContextReference[] array (max MAX_CONTEXT_REFERENCES_PER_INPUT items). */
+export function contextReferencesViolation(value: unknown): string | null {
+  return violationOf(CONTEXT_REFERENCES_ARRAY_CHECKER, value)
 }

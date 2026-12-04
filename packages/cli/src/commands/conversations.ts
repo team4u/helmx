@@ -29,6 +29,7 @@ import {
   enumFlag,
   printPlainText,
   printResult,
+  readJsonFileOrStdin,
   requirePositional,
   resolveConversationTarget,
   validateEnum,
@@ -90,6 +91,12 @@ const SEND_FLAGS: readonly FlagSpec[] = [
   enumFlag('origin', ORIGINS, 'input origin, defaults to human'),
   schemaFlag(SEND_SPEC, 'meta', { help: 'free-form metadata JSON object (forwarded to turn_settled)' }),
   { name: 'attach', type: 'string', help: 'artifact ID(s) to attach (comma-separated)' },
+  schemaFlag(SEND_SPEC, 'references', { help: 'structured @ context references JSON array (max 20 items)' }),
+  {
+    name: 'references-file',
+    type: 'string',
+    help: 'read JSON array for "references" from local file path or "-" for piped stdin',
+  },
   schemaFlag(SEND_SPEC, 'replace-from', {
     help: 'rewrite and resend starting from this history entry ID (truncates it and subsequent context)',
   }),
@@ -196,7 +203,7 @@ export function conversationsCommands(): CommandSpec[] {
       send: {
         description: 'Submit input to a conversation (POST /api/conversations/:id/input; --wait waits for the reply)',
         flags: SEND_FLAGS,
-        positional: '[id] <text>',
+        positional: '[id] [text]',
         async run(ctx: CommandContext) {
           const useCurrent = ctx.flags.get('current') === true
           if (useCurrent && ctx.positionals.length === 2 && /^\d+$/.test(ctx.positionals[0]!)) {
@@ -206,7 +213,6 @@ export function conversationsCommands(): CommandSpec[] {
             ? resolveConversationTarget(ctx.flags, undefined, ctx.env)
             : resolveConversationTarget(ctx.flags, ctx.positionals[0], ctx.env)
           const textIndex = useCurrent ? 0 : 1
-          const text = requirePositional(ctx.positionals, textIndex, 'text', 'missing_text')
           if (ctx.positionals.length > textIndex + 1) {
             const extra = ctx.positionals.slice(textIndex + 1)
             throw new CliError(
@@ -214,7 +220,7 @@ export function conversationsCommands(): CommandSpec[] {
               'unexpected_positional',
             )
           }
-          const body: Record<string, unknown> = { text }
+          const body: Record<string, unknown> = {}
           const model = flagValue<string>(ctx.flags, 'model')
           const thinking = flagValue<string>(ctx.flags, 'thinking')
           const modelScope = flagValue<string>(ctx.flags, 'model-scope')
@@ -249,6 +255,34 @@ export function conversationsCommands(): CommandSpec[] {
             const attachIds = attachRaw.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
             if (attachIds.length > 0) body.attachments = attachIds
           }
+          const hasRefsFlag = ctx.flags.has('references')
+          const refsFileRaw = flagValue<string>(ctx.flags, 'references-file')
+          if (hasRefsFlag && refsFileRaw !== undefined) {
+            throw new CliError('--references and --references-file are mutually exclusive', 'conflicting_flags')
+          }
+          if (hasRefsFlag) {
+            const rawRefs = ctx.flags.get('references')
+            if (!Array.isArray(rawRefs)) {
+              throw new CliError('--references must be a JSON array', 'invalid_flag_value')
+            }
+            body.references = rawRefs
+          } else if (refsFileRaw !== undefined) {
+            const rawRefs = await readJsonFileOrStdin('references-file', refsFileRaw, ctx)
+            if (!Array.isArray(rawRefs)) {
+              throw new CliError('--references-file must contain a JSON array', 'invalid_flag_value')
+            }
+            body.references = rawRefs
+          }
+          const hasNonEmptyRefsOrAttachments =
+            (Array.isArray(body.references) && body.references.length > 0) ||
+            (Array.isArray(body.attachments) && body.attachments.length > 0)
+          const rawText = ctx.positionals[textIndex]
+          body.text =
+            rawText !== undefined
+              ? rawText
+              : hasNonEmptyRefsOrAttachments
+                ? ''
+                : requirePositional(ctx.positionals, textIndex, 'text', 'missing_text')
           const replaceFrom = flagValue<number>(ctx.flags, 'replace-from')
           if (replaceFrom !== undefined) {
             if (!Number.isSafeInteger(replaceFrom) || replaceFrom <= 0) {

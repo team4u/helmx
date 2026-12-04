@@ -323,6 +323,33 @@ test('input body: empty text allowed (202); attachment ID dedupe/empty array, en
   assert.equal(pendingAskSupersede.status, 202)
   assert.deepEqual(submitted[4]![2], { whenPendingAsk: 'supersede' })
 
+  const withRefs = await call(kernel, 'POST', '/api/conversations/1/input', {
+    text: '',
+    references: [
+      { provider: 'core:workspace', id: 'src/a.ts#L1-L5', label: 'a.ts', hint: 'src' },
+      { provider: 'core:workspace', id: 'src/a.ts#L1-L5', label: 'dup ignored' },
+      { provider: 'builtin:notes', id: 'topics/overview.md', label: 'Overview', icon: 'file-text' },
+    ],
+  })
+  assert.equal(withRefs.status, 202)
+  assert.deepEqual(submitted[5], [
+    1,
+    '',
+    {
+      references: [
+        { provider: 'core:workspace', id: 'src/a.ts#L1-L5', label: 'a.ts', hint: 'src' },
+        { provider: 'builtin:notes', id: 'topics/overview.md', label: 'Overview', icon: 'file-text' },
+      ],
+    },
+  ])
+
+  const emptyRefs = await call(kernel, 'POST', '/api/conversations/1/input', {
+    text: 'hello',
+    references: [],
+  })
+  assert.equal(emptyRefs.status, 202)
+  assert.deepEqual(submitted[6]![2], {})
+
   for (const bad of [
     {},
     { text: 1 },
@@ -334,6 +361,17 @@ test('input body: empty text allowed (202); attachment ID dedupe/empty array, en
     { text: 'x', meta: 'str' },
     { text: 'x', attachments: 'a' },
     { text: 'x', attachments: ['bad id!'] },
+    { text: 'x', references: 'not-array' },
+    { text: 'x', references: [{ provider: '', id: 'a', label: 'A' }] },
+    { text: 'x', references: [{ provider: 'core:workspace', id: 'a', label: 'line1\nline2' }] },
+    {
+      text: 'x',
+      references: Array.from({ length: 21 }, (_, idx) => ({
+        provider: 'core:workspace',
+        id: `f-${idx}.ts`,
+        label: `f-${idx}.ts`,
+      })),
+    },
     { text: 'x', replaceFromEntryId: 2 ** 60 },
     { text: 'x', replaceFromEntryId: 0 },
     { text: 'x', unknown: 1 },

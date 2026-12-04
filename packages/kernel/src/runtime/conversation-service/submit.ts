@@ -17,7 +17,13 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
 import { InboxDoc, LiveDoc, type EntryId, type Harness } from '@earendil-works/pi-durable'
-import type { ConversationInput, ConversationSummary, GuardedMutationExpectation, PromptModelScope } from '@helmx/protocol'
+import type {
+  ConversationInput,
+  ConversationSummary,
+  GuardedMutationExpectation,
+  PluginContextResolver,
+  PromptModelScope,
+} from '@helmx/protocol'
 import {
   HelmxError,
   MODEL_TIER_PREFIX,
@@ -26,6 +32,9 @@ import {
   parseLeadingSkillInvocation,
 } from '@helmx/protocol'
 import { FileNotFoundError } from '@helmx/env-io'
+import { contextReferencesViolation } from '../../shared/conversation-shape.js'
+import { resolveContextReferencesBlock } from '../context-references.js'
+import type { ConversationFileContent } from '../workspace-files.js'
 import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
 import type { ConversationAttachments } from '../conversation-attachments.js'
 import type { ConversationInputPipeline } from '../conversation-input.js'
@@ -93,6 +102,16 @@ export interface ConversationSubmitHost {
     conversationId: number,
     input: { skillId: string; path?: string },
   ) => Promise<{ text: string; references?: readonly string[] }>
+  /** Conversation summary reader for context reference resolution. */
+  readonly getConversationSummary?: (id: number) => ConversationSummary
+  /** Workspace file reader for `core:workspace` context references. */
+  readonly readConversationFile?: (
+    id: number,
+    rawPath: string,
+    signal?: AbortSignal,
+  ) => Promise<ConversationFileContent>
+  /** Active plugin lookup for `helmx.context-resolver` capability providers. */
+  readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
   /** Secret redactor applied to expanded skill text and reference lists. */
   readonly redact: (text: string) => string
 }
@@ -194,6 +213,17 @@ export class ConversationSubmit {
         )
       }
     }
+    if (opts?.references !== undefined) {
+      const refViolation = contextReferencesViolation(opts.references)
+      if (refViolation !== null) {
+        throw new HelmxError(
+          'validation_error',
+          `invalid references: ${refViolation}`,
+          400,
+          { conversationId: id },
+        )
+      }
+    }
 
     if (hasModelOverride) {
       this.assertIdleForOneTurnOverride(id)
@@ -283,7 +313,8 @@ export class ConversationSubmit {
 
     host.assertOpen()
 
-    let modelPromptText = prepared.effectiveText
+    let skillBlock: string | undefined
+    let userBody = prepared.effectiveText
     if (prepared.finalInput.origin === 'human') {
       const skillInvoke = parseLeadingSkillInvocation(prepared.effectiveText)
       if (skillInvoke.kind === 'invalid') {
@@ -322,13 +353,47 @@ export class ConversationSubmit {
           result.references !== undefined && result.references.length > 0
             ? `\n\n<skill_files>\n${host.redact(formatSkillFilesIndex(result.references))}\n</skill_files>`
             : ''
-        const skillBlock = `<skill id="${skillInvoke.skillId}">\n${host.redact(result.text)}${filesSection}\n</skill>`
-        modelPromptText =
+        skillBlock = `<skill id="${skillInvoke.skillId}">\n${host.redact(result.text)}${filesSection}\n</skill>`
+        userBody =
           skillInvoke.remainder !== ''
-            ? `${skillBlock}\n\n${skillInvoke.remainder}`
-            : `${skillBlock}\n\nFollow the instructions in the <skill> block above.`
+            ? skillInvoke.remainder
+            : 'Follow the instructions in the <skill> block above.'
       }
     }
+
+    let referencesBlock: string | undefined
+    if (prepared.finalInput.references !== undefined && prepared.finalInput.references.length > 0) {
+      if (host.getConversationSummary === undefined || host.readConversationFile === undefined) {
+        throw new HelmxError(
+          'not_implemented',
+          'context reference resolution is not configured on this runtime',
+          501,
+          { conversationId: id },
+        )
+      }
+      const conversationSummary = host.getConversationSummary(id)
+      referencesBlock = await resolveContextReferencesBlock({
+        references: prepared.finalInput.references,
+        conversation: conversationSummary,
+        readWorkspaceFile: (rawPath, signal) => host.readConversationFile!(id, rawPath, signal),
+        resolvePluginContextResolver: host.resolvePluginContextResolver,
+        redact: host.redact,
+      })
+      host.assertOpen()
+      host.assertNotDeleting(id)
+      if (opts?.mutationGuard !== undefined) {
+        host.assertMutationGuard(id, opts.mutationGuard)
+      }
+      opts?.assertBeforeCommit?.()
+    }
+
+    const promptParts: string[] = []
+    if (skillBlock !== undefined) promptParts.push(skillBlock)
+    if (referencesBlock !== undefined) promptParts.push(referencesBlock)
+    if (userBody.trim() !== '' || promptParts.length === 0) {
+      promptParts.push(userBody)
+    }
+    const modelPromptText = promptParts.join('\n\n')
 
     const content =
       prepared.resolvedAttachments !== undefined
@@ -388,6 +453,7 @@ export class ConversationSubmit {
     }
 
     const attachmentNames = prepared.resolvedAttachments?.map((r) => r.ref.name)
+    const referenceLabels = prepared.finalInput.references?.map((r) => r.label)
     if (replaceFromEntryId !== undefined) {
       const finalInput = { ...prepared.finalInput, whenBusy: 'reject' as const }
       const targetId = replaceFromEntryId
@@ -405,7 +471,7 @@ export class ConversationSubmit {
         return dispatchWithModelOverride(false, async () => {
           if (assertPendingAsk === undefined) {
             // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
-            host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
+            host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames, referenceLabels)
           }
           const result = await host.rewind.rewriteConversationFrom(
             id,
@@ -422,7 +488,7 @@ export class ConversationSubmit {
           if (assertPendingAsk !== undefined) {
             const latestMeta = host.store.getConv(id)
             if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-              host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
+              host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
             }
           }
           return result
@@ -461,7 +527,7 @@ export class ConversationSubmit {
           const result = await host.inputPipeline.submitFreshInput(conversation, id, submissionPayload)
           const latestMeta = host.store.getConv(id)
           if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
+            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
           }
           return result
         })
@@ -477,7 +543,7 @@ export class ConversationSubmit {
           const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
           const latestMeta = host.store.getConv(id)
           if (latestMeta !== undefined && !host.store.isDeleted(id)) {
-            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames)
+            host.inputPipeline.applyFirstInputTitle(latestMeta, prepared.effectiveText, attachmentNames, referenceLabels)
           }
           if (
             assertPendingAsk === undefined &&
@@ -494,7 +560,7 @@ export class ConversationSubmit {
       host.assertNotDeleting(id)
       return dispatchWithModelOverride(true, async () => {
         // Re-read metadata after prepareInput so mutations performed by onInput hooks (e.g. tags) are preserved.
-        host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames)
+        host.inputPipeline.applyFirstInputTitle(requireConv(host.store, id), prepared.effectiveText, attachmentNames, referenceLabels)
         const submitted = await host.inputPipeline.submitFreshInput(conversation, id, freshSubmission)
         if (prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
           await host.supersedePendingAsks?.(id)

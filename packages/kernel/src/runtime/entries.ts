@@ -23,7 +23,7 @@ import {
   type ConversationLiveMessage,
   type QueuedConversationInput,
 } from '@helmx/protocol'
-import { normalizeInputChannel } from './conversation-mirror.js'
+import { normalizeContextReferences, normalizeInputChannel } from './conversation-mirror.js'
 
 /** Subset of SDK EntryRecord shape (avoids coupling to SDK concrete types; easy to fake in tests). */
 export interface EntryRecordLike {
@@ -217,6 +217,7 @@ function queuedInputOf(item: InboxItemLike, fallbackCreatedAt: number): QueuedCo
   const createdAt =
     typeof d['createdAt'] === 'number' && Number.isFinite(d['createdAt']) ? d['createdAt'] : fallbackCreatedAt
   const attachments = Array.isArray(d['attachments']) && d['attachments'].length > 0 ? d['attachments'] : undefined
+  const references = normalizeContextReferences(d['references'])
   const channel = normalizeInputChannel(d['channel'])
   const meta = isPlainObject(d['meta']) ? d['meta'] : undefined
   return {
@@ -227,6 +228,7 @@ function queuedInputOf(item: InboxItemLike, fallbackCreatedAt: number): QueuedCo
     origin,
     createdAt,
     ...(attachments !== undefined ? { attachments: attachments as QueuedConversationInput['attachments'] } : {}),
+    ...(references !== undefined ? { references } : {}),
     ...(channel !== undefined ? { channel } : {}),
     ...(meta !== undefined ? { meta } : {}),
   }

@@ -16,6 +16,7 @@ import {
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
   validateOrThrow,
+  type ContextReference,
   type ConversationInit,
   type ConversationPatch,
   type InputOrigin,
@@ -275,14 +276,15 @@ export function parseInputBody(body: Record<string, unknown>): {
   origin?: InputOrigin
   meta?: Record<string, unknown>
   attachments?: string[]
+  references?: ContextReference[]
   replaceFromEntryId?: number
   model?: string
   thinkingLevel?: string
   modelScope?: 'nextTurn' | 'session'
   expectedStateSeq?: number
 } {
-  // Mechanical shape (text type, enums, attachment ID pattern, unknown fields) uses schema;
-  // UTF-16 length cap on text, recursive strict plain-JSON check on meta, and attachment dedupe/empty-array
+  // Mechanical shape (text type, enums, attachment ID pattern, context references, unknown fields) uses schema;
+  // UTF-16 length cap on text, recursive strict plain-JSON check on meta, and attachment/reference dedupe/empty-array
   // semantics are original business rules kept hand-written.
   const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
   const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationInput, rest, 'input body')
@@ -292,6 +294,7 @@ export function parseInputBody(body: Record<string, unknown>): {
   requireUtf16LengthAtMost('text', parsed.text, 512 * 1024)
   const meta = parseMetaObject(parsed.meta)
   const attachments = parseAttachmentIds(parsed.attachments)
+  const references = parseContextReferences(parsed.references)
   return {
     text: parsed.text,
     ...(parsed.whenBusy !== undefined ? { whenBusy: parsed.whenBusy } : {}),
@@ -299,12 +302,34 @@ export function parseInputBody(body: Record<string, unknown>): {
     ...(parsed.origin !== undefined ? { origin: parsed.origin } : {}),
     ...(meta !== undefined ? { meta } : {}),
     ...(attachments !== undefined ? { attachments } : {}),
+    ...(references !== undefined ? { references } : {}),
     ...(parsed.replaceFromEntryId !== undefined ? { replaceFromEntryId: parsed.replaceFromEntryId } : {}),
     ...(parsed.model !== undefined ? { model: parsed.model } : {}),
     ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
     ...(parsed.modelScope !== undefined ? { modelScope: parsed.modelScope } : {}),
     ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
   }
+}
+
+/** Context reference list: shape/bounds are enforced by schema; this deduplicates by provider+id and treats [] as omitted. */
+function parseContextReferences(raw: ContextReference[] | undefined): ContextReference[] | undefined {
+  if (raw === undefined || raw.length === 0) return undefined
+  const seen = new Set<string>()
+  const out: ContextReference[] = []
+  for (const ref of raw) {
+    const key = `${ref.provider}\u0000${ref.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      provider: ref.provider,
+      id: ref.id,
+      label: ref.label,
+      ...(ref.hint !== undefined ? { hint: ref.hint } : {}),
+      ...(ref.icon !== undefined ? { icon: ref.icon } : {}),
+      ...(ref.target !== undefined ? { target: ref.target } : {}),
+    })
+  }
+  return out.length > 0 ? out : undefined
 }
 
 /** Attachment ID list: ID pattern per item is enforced by schema; this only deduplicates and treats [] as omitted. */
