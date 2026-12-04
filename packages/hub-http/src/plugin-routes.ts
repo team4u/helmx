@@ -90,10 +90,7 @@ function requireManagement(kernel: Pick<PluginRoutesTarget, 'pluginManagement'>)
   return kernel.pluginManagement
 }
 
-function dispatchPluginJsonRoutes(
-  kernel: Pick<PluginRoutesTarget, 'plugins' | 'pluginManagement' | 'stash'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(PLUGIN_CORE_OPERATIONS, {
+const dispatchPluginJsonRoutes = createCoreOperationRouter(PLUGIN_CORE_OPERATIONS, (kernel: Pick<PluginRoutesTarget, 'plugins' | 'pluginManagement' | 'stash'>) => ({
     'plugins.list': () => kernel.plugins.list(),
 
     'plugins.config_catalog': (_input, { redactor }) => {
@@ -182,8 +179,7 @@ function dispatchPluginJsonRoutes(
     },
 
     'plugins.remove': (input) => requireManagement(kernel).remove(input.id as string),
-  })
-}
+  }))
 
 export async function handlePluginsDomain(
   ctx: RouteContext,

@@ -811,10 +811,12 @@ test('core-operation-router: supports per-route pathParams/validators, query ali
     },
   ] as const satisfies readonly CoreOperationSpec[]
 
-  const dispatch = createCoreOperationRouter(ops, {
+  // Compiled once; handlers bind the (here unused) kernel per request.
+  const dispatchFor = createCoreOperationRouter(ops, () => ({
     'items.get': (input, ctx) => ({ input, ctxPath: ctx.path, ctxQuery: ctx.query }),
     'items.send': (input, ctx) => ({ input, ctxBody: ctx.body, ctxQuery: ctx.query, ctxPath: ctx.path }),
-  })
+  }))
+  const dispatch = dispatchFor(undefined)
 
   const callRouter = async (method: string, path: string, body?: unknown) => {
     const url = new URL(`http://127.0.0.1${path}`)

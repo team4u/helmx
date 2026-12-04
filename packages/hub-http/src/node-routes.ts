@@ -40,10 +40,7 @@ export interface NodeRoutesTarget {
   readonly stash?: Pick<SecretStash, 'redact'> & Partial<Pick<SecretStash, 'createStreamingRedactor'>>
 }
 
-function dispatchNodeJsonRoutes(
-  kernel: Pick<NodeRoutesTarget, 'nodes' | 'nodeForward'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(NODE_CORE_OPERATIONS, {
+const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (kernel: Pick<NodeRoutesTarget, 'nodes' | 'nodeForward'>) => ({
     'nodes.list': () => kernel.nodes.listNodes(),
 
     'nodes.endpoints': () => {
@@ -173,8 +170,7 @@ function dispatchNodeJsonRoutes(
       await kernel.nodeForward.stop(forwardId)
       return { ok: true }
     },
-  })
-}
+  }))
 
 export async function handleNodeDomain(
   ctx: RouteContext,

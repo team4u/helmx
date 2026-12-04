@@ -149,10 +149,7 @@ function assertPort(fn: unknown, name: string): void {
   }
 }
 
-function dispatchConversationJsonRoutes(
-  kernel: Pick<ConversationRoutesTarget, 'conversations' | 'artifacts'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(CONVERSATION_PATH_OPERATIONS, {
+const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PATH_OPERATIONS, (kernel: Pick<ConversationRoutesTarget, 'conversations' | 'artifacts'>) => ({
     'conversations.list': (input) =>
       kernel.conversations.listConversations(normalizeConversationListFilter(input)),
 
@@ -369,8 +366,7 @@ function dispatchConversationJsonRoutes(
 
     'conversations.artifacts_list': (input) =>
       kernel.artifacts.list(input.conversationId as number),
-  })
-}
+  }))
 
 export async function handleConversationsDomain(
   ctx: RouteContext,
@@ -422,10 +418,7 @@ export async function handleConversationsDomain(
 // /api/asks (approval queue, belongs to conversation domain alongside conversations)
 // ---------------------------------------------------------------------------
 
-function dispatchAsksJsonRoutes(
-  kernel: Pick<ConversationRoutesTarget, 'asks'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(ASK_CORE_OPERATIONS, {
+const dispatchAsksJsonRoutes = createCoreOperationRouter(ASK_CORE_OPERATIONS, (kernel: Pick<ConversationRoutesTarget, 'asks'>) => ({
     'asks.list': (input) => {
       const conversationId = input.conversationId as number | undefined
       const status = input.status as AskStatus | undefined
@@ -462,8 +455,7 @@ function dispatchAsksJsonRoutes(
       await kernel.asks.cancelAsk(input.id as string)
       return { ok: true }
     },
-  })
-}
+  }))
 
 export async function handleAsksDomain(
   ctx: RouteContext,
@@ -479,10 +471,7 @@ export async function handleAsksDomain(
 // /api/search
 // ---------------------------------------------------------------------------
 
-function dispatchSearchJsonRoutes(
-  kernel: { readonly conversations: Pick<ConversationService, 'search'> },
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(SEARCH_OPERATIONS, {
+const dispatchSearchJsonRoutes = createCoreOperationRouter(SEARCH_OPERATIONS, (kernel: { readonly conversations: Pick<ConversationService, 'search'> }) => ({
     'conversations.search': (input) => {
       const rawOptions: ConversationSearchOptions = {
         ...(input.profileId !== undefined ? { profileId: input.profileId as string } : {}),
@@ -501,8 +490,7 @@ function dispatchSearchJsonRoutes(
         ? kernel.conversations.search(query, options)
         : kernel.conversations.search(query)
     },
-  })
-}
+  }))
 
 export async function handleSearchDomain(
   ctx: RouteContext,

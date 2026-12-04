@@ -58,10 +58,7 @@ export async function verifyBearerToken(kernel: AuthRoutesTarget, token: string)
   return (await requireAccount(kernel).verifyToken(token)) === true ? { kind: 'user' } : null
 }
 
-function dispatchAuthRoutes(
-  kernel: AuthRoutesTarget,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(AUTH_CORE_OPERATIONS, {
+const dispatchAuthRoutes = createCoreOperationRouter(AUTH_CORE_OPERATIONS, (kernel: AuthRoutesTarget) => ({
     'auth.status': async (_input, { route }) => {
       const status = await requireAccount(kernel).status()
       // authenticated reflects the Bearer token check on this request (account or managed process token);
@@ -88,8 +85,7 @@ function dispatchAuthRoutes(
       const issued = await requireAccount(kernel).login(input.password as string)
       return { token: issued.token }
     },
-  })
-}
+  }))
 
 export async function handleAuthDomain(
   ctx: RouteContext,

@@ -43,10 +43,7 @@ export interface ModelRoutesTarget {
 // /api/models
 // ---------------------------------------------------------------------------
 
-function dispatchModelsRoutes(
-  kernel: Pick<ModelRoutesTarget, 'models'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(MODEL_CORE_OPERATIONS, {
+const dispatchModelsRoutes = createCoreOperationRouter(MODEL_CORE_OPERATIONS, (kernel: Pick<ModelRoutesTarget, 'models'>) => ({
     'models.list': () => kernel.models.listModels(),
 
     'models.providers': () => kernel.models.listModelProviders(),
@@ -86,8 +83,7 @@ function dispatchModelsRoutes(
       )
       return { ok: true, catalog }
     },
-  })
-}
+  }))
 
 export async function handleModelsDomain(
   ctx: RouteContext,
@@ -103,10 +99,7 @@ export async function handleModelsDomain(
 // /api/providers
 // ---------------------------------------------------------------------------
 
-function dispatchProvidersRoutes(
-  kernel: Pick<ModelRoutesTarget, 'models' | 'providers'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(PROVIDER_CORE_OPERATIONS, {
+const dispatchProvidersRoutes = createCoreOperationRouter(PROVIDER_CORE_OPERATIONS, (kernel: Pick<ModelRoutesTarget, 'models' | 'providers'>) => ({
     'providers.list': () => kernel.providers.list(),
 
     'providers.set': {
@@ -117,8 +110,7 @@ function dispatchProvidersRoutes(
         return saved
       },
     },
-  })
-}
+  }))
 
 export async function handleProvidersDomain(
   ctx: RouteContext,
@@ -134,10 +126,7 @@ export async function handleProvidersDomain(
 // /api/credentials
 // ---------------------------------------------------------------------------
 
-function dispatchCredentialsRoutes(
-  kernel: Pick<ModelRoutesTarget, 'models' | 'credentials'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(CREDENTIAL_CORE_OPERATIONS, {
+const dispatchCredentialsRoutes = createCoreOperationRouter(CREDENTIAL_CORE_OPERATIONS, (kernel: Pick<ModelRoutesTarget, 'models' | 'credentials'>) => ({
     'credentials.list': async () => {
       const ids = await kernel.credentials.list()
       return ids.map((id) => ({ id, configured: true }))
@@ -160,8 +149,7 @@ function dispatchCredentialsRoutes(
       await reloadModels(kernel)
       return { ok: true }
     },
-  })
-}
+  }))
 
 export async function handleCredentialsDomain(
   ctx: RouteContext,

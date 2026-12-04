@@ -17,7 +17,7 @@ import type { Dirent, Stats } from 'node:fs'
 import { lstat, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EnvScanTreeEntry, EnvScanTreeOptions, EnvScanTreeResult } from '@helmx/protocol'
-import { abortedDirScanFailure, toDirScanFailure, type DirScanFailure, type DirScanResult } from './dir-scan.js'
+import { abortedDirScanFailure, toDirScanFailure, type DirScanResult } from './dir-scan.js'
 
 export const DEFAULT_TREE_SCAN_MAX_ENTRIES = 5_000
 export const MAX_TREE_SCAN_ENTRIES = 100_000

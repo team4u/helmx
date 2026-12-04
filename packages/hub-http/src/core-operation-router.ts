@@ -7,6 +7,7 @@
  * and mapped-type exhaustiveness.
  */
 import {
+  HelmxError,
   isValidNodeId,
   type CoreOperationHttpMethod,
   type CoreOperationHttpSpec,
@@ -129,14 +130,13 @@ interface CompiledSegmentParam {
 
 type CompiledSegment = CompiledSegmentLiteral | CompiledSegmentParam
 
+/**
+ * One route per (pattern, method): the spec plus its own compiled segments — specs sharing a pattern
+ * (same literals and param positions) may still map `:id` onto different field names / validators.
+ */
 interface CompiledRoute {
   readonly spec: CoreOperationSpec
-  readonly patternKey: string
   readonly segments: readonly CompiledSegment[]
-  readonly literalCount: number
-  readonly paramCount: number
-  readonly literalBitmask: number
-  readonly handler: CoreOperationHttpHandlerObject
 }
 
 interface CompiledRouteGroup {
@@ -345,14 +345,16 @@ function matchSegments(
 
 /**
  * Compile a declarative `CoreOperationSpec[]` array into a fast, static-first HTTP dispatcher.
- * Returns a `Response` when a registered path matches, or `undefined` when no pattern matches
- * (allowing adjacent streaming/binary domain routes to run cleanly).
+ * Pattern compilation and static-before-param ordering happen once per call (module load); the
+ * returned router binds `handlers(kernel)` per request, so domain routers never recompile the
+ * operation table on every request. Returns `undefined` when no pattern matches (allowing adjacent
+ * streaming/binary domain routes to run cleanly).
  */
-export function createCoreOperationRouter<const TOps extends readonly CoreOperationSpec[]>(
+export function createCoreOperationRouter<const TOps extends readonly CoreOperationSpec[], TKernel>(
   operations: TOps,
-  handlers: CoreOperationHttpHandlers<TOps>,
+  handlers: (kernel: TKernel) => CoreOperationHttpHandlers<TOps>,
   options: CoreOperationRouterOptions = {},
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
+): (kernel: TKernel) => (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
   const defaultMethodNotAllowed = options.defaultMethodNotAllowed === true
   const groupsByKey = new Map<
     string,
@@ -367,7 +369,6 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
     }
   >()
 
-  const handlerRecord = handlers as Record<string, CoreOperationHttpHandler>
   for (const spec of operations) {
     const compiled = compilePatternSegments(spec)
     let group = groupsByKey.get(compiled.patternKey)
@@ -381,15 +382,7 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
     }
     const opMethodNotAllowed = spec.http.methodNotAllowed ?? defaultMethodNotAllowed
     if (opMethodNotAllowed) group.methodNotAllowed = true
-    group.routes.set(spec.http.method, {
-      spec,
-      patternKey: compiled.patternKey,
-      segments: compiled.segments,
-      literalCount: compiled.literalCount,
-      paramCount: compiled.paramCount,
-      literalBitmask: compiled.literalBitmask,
-      handler: normalizeHandler(handlerRecord[spec.key]!),
-    })
+    group.routes.set(spec.http.method, { spec, segments: compiled.segments })
   }
 
   const orderedGroups: CompiledRouteGroup[] = [...groupsByKey.values()]
@@ -403,7 +396,9 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
       return a.paramCount - b.paramCount
     })
 
-  return async (ctx: RouteContext, redactor: JsonRedactor | undefined): Promise<Response | undefined> => {
+  return (kernel: TKernel) => {
+    const handlerRecord = handlers(kernel) as Record<string, CoreOperationHttpHandler>
+    return async (ctx: RouteContext, redactor: JsonRedactor | undefined): Promise<Response | undefined> => {
     for (const group of orderedGroups) {
       // Quick literal-segment check BEFORE decoding params so non-matching patterns never throw PathDecodeError/ValidationError.
       if (ctx.segments.length !== group.segments.length) continue
@@ -424,6 +419,12 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         }
         return errorResponse(redactor, 404, 'not_found', 'route not found')
       }
+      const handler = handlerRecord[route.spec.key]
+      if (handler === undefined) {
+        // A declared operation without an HTTP handler is a programming error, not a client error.
+        throw new HelmxError('internal_error', `core operation ${route.spec.key} has no HTTP handler`, 500)
+      }
+      const { validate, handle } = normalizeHandler(handler)
 
       const processPolicy = route.spec.http.processAuth ?? 'allow'
       await assertProcessRequestAuth(ctx, processPolicy, {
@@ -476,10 +477,8 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         query: queryObj,
         path: pathObj,
       }
-      const validated = route.handler.validate
-        ? (route.handler.validate(merged, handlerCtx) ?? merged)
-        : merged
-      const result = await route.handler.handle(validated, handlerCtx)
+      const validated = validate ? (validate(merged, handlerCtx) ?? merged) : merged
+      const result = await handle(validated, handlerCtx)
 
       if (result instanceof Response) return result
       if (isTaggedCustomResponse(result)) {
@@ -502,5 +501,6 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
       })
     }
     return undefined
+    }
   }
 }

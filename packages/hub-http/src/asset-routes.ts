@@ -227,10 +227,7 @@ function invokeCoreOperation(
   return invoker.invokeAction(`core:${domain}`, actionId, input, undefined, { surface: 'http' })
 }
 
-function dispatchSkillJsonRoutes(
-  kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(SKILL_CORE_OPERATIONS, {
+const dispatchSkillJsonRoutes = createCoreOperationRouter(SKILL_CORE_OPERATIONS, (kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>) => ({
     'skills.list': () => kernel.skills.list(),
 
     'skills.catalog': (input) => {
@@ -280,8 +277,7 @@ function dispatchSkillJsonRoutes(
 
     'skills.kits_export': (input) =>
       invokeCoreOperation(kernel, 'skills', 'kits_export', input as unknown as SkillKitExportInput),
-  })
-}
+  }))
 
 export async function handleSkillsDomain(
   ctx: RouteContext,

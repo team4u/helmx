@@ -22,10 +22,7 @@ function requireTemplatesService(
   return kernel.templates
 }
 
-function dispatchTemplateRoutes(
-  kernel: TemplateRoutesTarget,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(TEMPLATE_CORE_OPERATIONS, {
+const dispatchTemplateRoutes = createCoreOperationRouter(TEMPLATE_CORE_OPERATIONS, (kernel: TemplateRoutesTarget) => ({
     'templates.list': () => requireTemplatesService(kernel).list(),
 
     'templates.save': (input, ctx) =>
@@ -39,8 +36,7 @@ function dispatchTemplateRoutes(
       await requireTemplatesService(kernel).delete(input.id as string)
       return { ok: true }
     },
-  })
-}
+  }))
 
 export async function handleTemplatesDomain(
   ctx: RouteContext,

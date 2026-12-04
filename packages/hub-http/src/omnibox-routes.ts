@@ -50,10 +50,7 @@ function extractContextQueryFields(
   }
 }
 
-function dispatchOmniboxJsonRoutes(
-  kernel: OmniboxRoutesTarget,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(OMNIBOX_CORE_OPERATIONS, {
+const dispatchOmniboxJsonRoutes = createCoreOperationRouter(OMNIBOX_CORE_OPERATIONS, (kernel: OmniboxRoutesTarget) => ({
     'omnibox.search': {
       validate: (input) => {
         const q = input.q as string
@@ -124,8 +121,7 @@ function dispatchOmniboxJsonRoutes(
         )
       },
     },
-  })
-}
+  }))
 
 export async function handleOmniboxDomain(
   ctx: RouteContext,

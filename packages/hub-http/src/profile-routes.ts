@@ -34,10 +34,7 @@ function buildProfileMutationHooks(kernel: ProfileRoutesTarget): ProfileMutation
   }
 }
 
-function dispatchProfileRoutes(
-  kernel: ProfileRoutesTarget,
-): (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined> {
-  return createCoreOperationRouter(PROFILE_CORE_OPERATIONS, {
+const dispatchProfileRoutes = createCoreOperationRouter(PROFILE_CORE_OPERATIONS, (kernel: ProfileRoutesTarget) => ({
     'profiles.list': () => kernel.profiles.list(),
 
     'profiles.get': (input) => kernel.profiles.getEnriched(input.id as string),
@@ -65,8 +62,7 @@ function dispatchProfileRoutes(
       await kernel.profiles.deleteProfile(input.id as string, buildProfileMutationHooks(kernel))
       return { ok: true }
     },
-  })
-}
+  }))
 
 export async function handleProfilesDomain(
   ctx: RouteContext,
