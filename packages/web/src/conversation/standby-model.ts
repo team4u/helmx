@@ -495,7 +495,7 @@ export function shouldAutoFocusStandbyTextarea(input: StandbyAutoFocusInput): bo
   if (input.panel === 'primary' && input.rightMaximized) {
     return false
   }
-  if (input.activeModal !== null || input.rightOverlayOpen) {
+  if (input.activeModal !== null || (input.panel === 'primary' && input.rightOverlayOpen)) {
     return false
   }
   const dialogOpen = input.hasOpenDialog !== undefined ? input.hasOpenDialog : hasDialogOpen()
@@ -520,7 +520,7 @@ export function shouldAutoFocusStandbyTextarea(input: StandbyAutoFocusInput): bo
     if (input.paneEl !== undefined && input.paneEl !== null && input.paneEl.contains(activeEl)) {
       return false
     }
-    if (input.rightOpen && typeof activeEl.closest === 'function') {
+    if (!input.explicitFocus && input.rightOpen && typeof activeEl.closest === 'function') {
       const activePanel = activeEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
       if ((activePanel === 'primary' || activePanel === 'split') && activePanel !== input.panel) {
         return false

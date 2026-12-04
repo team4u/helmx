@@ -41,6 +41,8 @@ ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { conversationsApi } = await import('../src/lib/api.js')
+const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+const { useLocationTargets } = await import('../src/lib/store-context.js')
 
 const e = React.createElement
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut'
@@ -903,5 +905,85 @@ describe('standby-pane UX', () => {
       conversationsApi.create = origCreate
       conversationsApi.submitInput = origSubmitInput
     }
+  })
+
+  test('openAgentStandby(split:true) & openTarget sync focusedPanel and focus split standby composer on initial & repeat calls', { timeout: 60_000 }, async () => {
+    stubMatchMedia(() => false)
+    const store = makeStandbyStore({
+      primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
+      rightTarget: null,
+      focusedPanel: 'primary',
+    })
+    const port = createPluginClientHostPort(store)
+
+    function DualPanelStage() {
+      const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
+      return e(
+        'div',
+        null,
+        e(
+          'div',
+          { 'data-helmx-panel': 'primary' },
+          e('input', { type: 'text', 'data-testid': 'primary-search' }),
+          primaryTarget.kind === 'agent' ? e(AgentStandbyPane, { profileId: primaryTarget.profileId }) : null,
+        ),
+        rightOpen && rightTarget?.kind === 'agent'
+          ? e(
+              'div',
+              { 'data-helmx-panel': 'split' },
+              e(AgentStandbyPane, { profileId: rightTarget.profileId, isSplit: true }),
+            )
+          : null,
+      )
+    }
+
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(DualPanelStage)))
+    const primarySearch = mounted.host.querySelector<HTMLInputElement>('[data-testid="primary-search"]')!
+    primarySearch.focus()
+    assert.ok(document.activeElement === primarySearch)
+    assert.equal(store.getFocusedPanel(), 'primary')
+
+    // 1. First Ask AI (openAgentStandby split:true) switches focusedPanel -> 'split' and focuses composer
+    await act(async () => {
+      port.openAgentStandby('coder', {
+        split: true,
+        fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+      })
+    })
+    assert.equal(store.getFocusedPanel(), 'split')
+    const splitHost = mounted.host.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
+    const splitPm = await waitForManagedEditable(splitHost)
+    await waitForCondition(() => document.activeElement === splitPm)
+    assert.ok(document.activeElement === splitPm, 'initial split openAgentStandby must focus composer editor')
+
+    // 2. User returns to primary panel, then triggers Ask AI again while split standby stays mounted
+    await act(async () => {
+      store.actions.setFocusedPanel('primary')
+      primarySearch.focus()
+    })
+    assert.equal(store.getFocusedPanel(), 'primary')
+    assert.ok(document.activeElement === primarySearch)
+
+    await act(async () => {
+      port.openAgentStandby('coder', {
+        split: true,
+        fileRefs: [{ path: 'topics/linked.md', label: 'Linked Note' }],
+      })
+    })
+    assert.equal(store.getFocusedPanel(), 'split')
+    await waitForCondition(() => document.activeElement === splitPm)
+    assert.ok(document.activeElement === splitPm, 'repeat split openAgentStandby must re-focus composer editor')
+
+    // 3. Opening a primary target while split is focused switches focusedPanel back to 'primary'
+    await act(async () => {
+      store.actions.openTarget({ kind: 'agent', profileId: 'assistant' })
+    })
+    assert.equal(store.getFocusedPanel(), 'primary')
+
+    // 4. Passive openTarget(..., { split: true, focus: false }) preserves focusedPanel
+    await act(async () => {
+      store.actions.openTarget({ kind: 'agent', profileId: 'coder' }, { split: true, focus: false })
+    })
+    assert.equal(store.getFocusedPanel(), 'primary')
   })
 })

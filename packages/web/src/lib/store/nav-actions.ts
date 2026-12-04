@@ -146,6 +146,7 @@ export interface StoreNavActions {
     target: string | ResolvedTarget,
     opts?: {
       split?: boolean
+      focus?: boolean
       highlightEntryId?: string
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
@@ -630,16 +631,7 @@ export function createStoreNavActions(
     }
   }
 
-  const openTarget = (
-    target: string | ResolvedTarget,
-    opts?: {
-      split?: boolean
-      highlightEntryId?: string
-      history?: 'push' | 'replace'
-      tabMode?: 'preview' | 'pinned'
-      committedFromStandbyProfileId?: string
-    },
-  ): void => {
+  const openTarget: StoreNavActions['openTarget'] = (target, opts) => {
     const conversations = host.getLiveState().conversations
     const resolved = typeof target === 'string' ? resolveTargetString(target, conversations) : target
     if (!resolved) {
@@ -678,12 +670,18 @@ export function createStoreNavActions(
       }
       patch.rightStage = nextStage
       patch.rightCollapsed = false
+      if (opts.focus !== false) {
+        patch.focusedPanel = 'split'
+      }
       syncCurrentTabRightStage(nav, nextStage, false, nav.rightMaximized)
     } else {
       const primaryChanged = !isSameResolvedTarget(nav.primaryTarget, resolved)
       const outgoingTabKey = targetToWorkspaceTabKey(nav.primaryTarget)
       const incomingTabKey = targetToWorkspaceTabKey(resolved)
       const primarySlotChanged = outgoingTabKey !== incomingTabKey
+      if (opts?.focus !== false) {
+        patch.focusedPanel = 'primary'
+      }
       if (opts?.tabMode !== undefined || opts?.committedFromStandbyProfileId !== undefined) {
         if (!primaryChanged && opts.tabMode === 'pinned') {
           host.pinWorkspaceTab(incomingTabKey)

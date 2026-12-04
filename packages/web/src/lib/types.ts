@@ -603,6 +603,7 @@ export interface HelmxStoreValue {
     target: string | ResolvedTarget,
     opts?: {
       split?: boolean
+      focus?: boolean
       highlightEntryId?: string
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'

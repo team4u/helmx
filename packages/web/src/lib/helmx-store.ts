@@ -548,7 +548,7 @@ export class HelmxExternalStore {
       this.batchDepth += 1
       this.batchPlan = plan
       try {
-        this.navActions.openTarget(fallbackTarget, { history: 'replace' })
+        this.navActions.openTarget(fallbackTarget, { history: 'replace', focus: false })
       } finally {
         this.batchDepth -= 1
         this.batchPlan = null

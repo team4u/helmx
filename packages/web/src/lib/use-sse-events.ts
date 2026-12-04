@@ -388,7 +388,7 @@ function dispatchFrameSideEffects(
     if (rightTopHit) {
       if (rightStage.tabs.length === 1 && archivedSummary.parentConversationId === undefined) {
         store.navActions.pruneConversationFromRightStage(archivedSummary.id)
-        store.navActions.openTarget(fallback, { split: true })
+        store.navActions.openTarget(fallback, { split: true, focus: false })
       } else {
         store.navActions.pruneConversationFromRightStage(archivedSummary.id)
       }

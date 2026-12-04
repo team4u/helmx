@@ -708,7 +708,18 @@ describe("standby-model", () => {
     assert.equal(
       shouldAutoFocusStandbyTextarea({ ...base, rightOpen: true, rightOverlayOpen: true }),
       false,
-      'blocks when narrow-viewport right overlay is open',
+      'blocks primary pane when narrow-viewport right overlay is open',
+    )
+    assert.equal(
+      shouldAutoFocusStandbyTextarea({
+        ...base,
+        panel: 'split',
+        focusedPanel: 'split',
+        rightOpen: true,
+        rightOverlayOpen: true,
+      }),
+      true,
+      'allows split pane hosted inside the narrow-viewport right overlay',
     )
     assert.equal(
       shouldAutoFocusStandbyTextarea({ ...base, hasOpenDialog: true }),
@@ -762,7 +773,17 @@ describe("standby-model", () => {
     assert.equal(
       shouldAutoFocusStandbyTextarea({ ...base, rightOpen: true, activeElement: oppositeSplitInput }),
       false,
-      'blocks when a visible editable input in the opposite right panel holds focus',
+      'blocks passive focus when a visible editable input in the opposite right panel holds focus',
+    )
+    assert.equal(
+      shouldAutoFocusStandbyTextarea({
+        ...base,
+        rightOpen: true,
+        explicitFocus: true,
+        activeElement: oppositeSplitInput,
+      }),
+      true,
+      'allows explicit focus even when an input in the opposite panel still holds activeElement',
     )
     assert.equal(
       shouldAutoFocusStandbyTextarea({ ...base, activeElement: externalSearchInput }),
