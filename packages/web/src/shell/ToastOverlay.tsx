@@ -71,7 +71,7 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
               }
             }}
           >
-            <span className="toast-icon-badge" aria-hidden="true">
+            <span className="toast-icon" aria-hidden="true">
               <HelmxIcon name={iconName} size={14} />
             </span>
             <div className="toast-content">
@@ -79,17 +79,15 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
               {hasBody && <div className="toast-body">{n.body}</div>}
               {!isCompact && actionButton && <div className="toast-actions">{actionButton}</div>}
             </div>
-            <div className="toast-trailing">
-              {isCompact && actionButton}
-              <IconButton
-                variant="ghost"
-                size="xs"
-                className="toast-close-btn"
-                icon="x"
-                aria-label={t('shell.toast.dismiss')}
-                onClick={() => dismissNotice(n.id)}
-              />
-            </div>
+            {isCompact && actionButton ? <div className="toast-trailing">{actionButton}</div> : null}
+            <IconButton
+              variant="ghost"
+              size="xs"
+              className="toast-close-btn"
+              icon="x"
+              aria-label={t('shell.toast.dismiss')}
+              onClick={() => dismissNotice(n.id)}
+            />
           </div>
         )
       })}

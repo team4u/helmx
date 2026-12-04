@@ -372,6 +372,10 @@ button, a, input, select, textarea { touch-action: manipulation; }
     max-height: calc(100dvh - 66px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     align-items: stretch;
   }
+  /* 窄屏铺满宽度：按内容自适应的单行提示不再缩成小块 */
+  .toast-item[data-compact='true'] {
+    width: 100%;
+  }
 }
 
 /* 命令面板关闭按钮响应式（基础尺寸与对齐归属 modals.css .palette-close-btn） */
