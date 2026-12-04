@@ -16,11 +16,16 @@ import { afterEach, describe, test } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
-import { buildRightStageTabStripItems } from '../src/conversation/right-stage-view-model.js'
+import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
+import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
+import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
+import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
 import {
+  MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
   WORKSPACE_TABS_STORAGE_KEY,
   activateWorkspaceTab,
   closeAllWorkspaceTabs,
@@ -33,10 +38,10 @@ import {
   loadWorkspaceTabs,
   parsePersistedWorkspaceTabs,
   parseWorkspaceTabKeyToTarget,
+  peekReopenableWorkspaceTab,
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
-  recordStandbyTabCommit,
-  resetStandbyTabCommit,
+  reopenLastClosedWorkspaceTab,
   resolveConversationTabStatus,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
@@ -58,6 +63,8 @@ const { createRoot } = await import('react-dom/client')
 const { renderToString } = await import('react-dom/server')
 const { TooltipProvider } = await import('@helmx/ui')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
+const { Sidebar } = await import('../src/shell/Sidebar.js')
+const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { App } = await import('../src/App.js')
 
@@ -140,7 +147,6 @@ function makeCatalog(overrides: Partial<WorkspaceTabsCatalog> = {}): WorkspaceTa
 afterEach(() => {
   globalThis.fetch = originalFetch
   localStorage.removeItem(WORKSPACE_TABS_STORAGE_KEY)
-  resetStandbyTabCommit()
 }, { timeout: 60_000 })
 
 describe('workspace-tabs-model (pure controller)', () => {
@@ -510,12 +516,17 @@ describe('workspace-tabs-model (pure controller)', () => {
       false,
       'homeLandingPending suppresses tab bar on desktop',
     )
+    assert.equal(
+      shouldShowWorkspaceTabBar(state, { isMobileViewport: false, homeLandingPending: false, rightMaximized: true }),
+      false,
+      'desktop rightMaximized hides workspace tab bar',
+    )
 
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 2 }, bootCatalog)
     assert.equal(
       shouldShowWorkspaceTabBar(state, { isMobileViewport: true, homeLandingPending: false }),
-      true,
-      'mobile shows tab bar once 2+ tabs are open',
+      false,
+      'mobile always hides workspace tab bar even when 2+ tabs exist',
     )
     state = pinWorkspaceTab(state, 'c/2')
     state = syncWorkspacePrimaryTarget(
@@ -695,9 +706,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     assert.match(standbyHtml, /workspace-tab-bar/)
     assert.match(standbyHtml, /data-fixed="true"/)
     assert.doesNotMatch(standbyHtml, /helmx-tab-strip-close/, 'sole standby tab omits close button')
+    assert.doesNotMatch(standbyHtml, /helmx-tab-strip-menu-btn/, 'fresh sole standby tab without closed history omits tab menu button')
   })
 
-  test('DOM interactions: desktop always-visible vs mobile >=2, double-click pin, sp.* param restore, close neighbor nav, i18n, and pruning', { timeout: 60_000 }, async () => {
+  test('DOM interactions: desktop always-visible vs mobile hidden, double-click pin, sp.* param restore, close neighbor nav, i18n, and pruning', { timeout: 60_000 }, async () => {
     const deleteCalls: number[] = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -817,9 +829,19 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.equal(formattedHash, '#/views/builtin:notes/library?sp.folder=work&sp.note=two.md')
       assert.equal(formattedHash.includes('c/1'), false)
 
-      // 4. Open conv2 (unread) as preview -> switch back to c/1 -> conv2 shows ok (green) dot; Notes click restores sp.*!
+      // 4. Open conv2 (unread) as preview -> mobile hides bar even with 3 tabs -> desktop shows again -> switch back to c/1 -> conv2 shows ok (green) dot; Notes click restores sp.*!
       await act(async () => {
         store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+      })
+      assert.equal(host.querySelectorAll('[role="tab"]').length, 3)
+      mobileViewport = true
+      await act(async () => {
+        for (const listener of mediaListeners) listener()
+      })
+      assert.ok(host.querySelector('.workspace-tab-bar') === null, 'mobile hides tab bar even when 3 tabs are open')
+      mobileViewport = false
+      await act(async () => {
+        for (const listener of mediaListeners) listener()
       })
       assert.equal(host.querySelectorAll('[role="tab"]').length, 3)
       await act(async () => {
@@ -889,8 +911,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const conv99 = makeConv(99, { title: 'Committed Topic', status: 'working' })
       await act(async () => {
         store.updateLive((s) => ({ ...s, conversations: [...s.conversations, conv99] }))
-        recordStandbyTabCommit('assistant', 99)
-        store.actions.openTarget({ kind: 'conversation', conversationId: 99 }, { history: 'replace' })
+        store.actions.openTarget(
+          { kind: 'conversation', conversationId: 99 },
+          { history: 'replace', committedFromStandbyProfileId: 'assistant' },
+        )
       })
       assert.ok(host.querySelector('[data-tab-key="agent:assistant"]') === null, 'standby tab replaced')
       const committedEl = host.querySelector<HTMLElement>('[data-tab-key="c/99"]')
@@ -996,10 +1020,31 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         standbyTab.querySelector('.helmx-tab-strip-close') === null,
         'sole standby tab omits close button',
       )
+      const standbyMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')
       assert.ok(
-        host.querySelector('.helmx-tab-strip-menu-btn') === null,
-        'sole fixed standby tab offers no close or open-in-right menu actions',
+        standbyMenuBtn !== null,
+        'sole standby tab with closed c/1 history exposes menu button for reopening closed tab',
       )
+      await act(async () => {
+        standbyMenuBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      })
+      const standbyMenuLabels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+        (el) => el.textContent?.trim(),
+      )
+      assert.ok(standbyMenuLabels.includes('Reopen closed tab'), 'sole standby menu offers Reopen closed tab')
+      assert.equal(standbyMenuLabels.includes('Close'), false, 'sole standby menu omits Close')
+      assert.equal(standbyMenuLabels.includes('Open in right panel'), false, 'sole standby menu omits Open in right panel')
+      const reopenItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Reopen closed tab',
+      )
+      assert.ok(reopenItem !== undefined)
+      await act(async () => {
+        reopenItem!.click()
+      })
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+      const reopenedTab = host.querySelector<HTMLElement>('[data-tab-key="c/1"]')
+      assert.ok(reopenedTab !== null, 'Reopen closed tab restores c/1')
+      assert.equal(reopenedTab.getAttribute('data-preview'), null, 'reopened tab is pinned')
 
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
@@ -1146,7 +1191,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('App.tsx placement: mounts <WorkspaceTabBar /> inside .helmx-primary-pane directly above primary pane content', { timeout: 60_000 }, async () => {
+  test('App.tsx placement: mounts <WorkspaceTabBar /> directly inside main.helmx-main-stage above .helmx-panes', { timeout: 60_000 }, async () => {
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string): MediaQueryList => {
       const matches = query.includes('min-width: 1024px')
@@ -1241,5 +1286,543 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       host.remove()
     }
+  })
+
+  test('recentlyClosed LIFO stack caps at 10, excludes standby, prunes deleted/disabled items, and reopens with sp.* params pinned', { timeout: 60_000 }, () => {
+    const convs = Array.from({ length: 13 }, (_, idx) => makeConv(idx + 1, { title: `Topic ${idx + 1}` }))
+    const catalog = makeCatalog({ conversations: convs })
+    let state = createEmptyWorkspaceTabsState()
+    state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 1 }, catalog, { mode: 'pinned' })
+    state = syncWorkspacePrimaryTarget(state, { kind: 'agent', profileId: 'assistant' }, catalog)
+
+    for (let id = 2; id <= 12; id++) {
+      state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: id }, catalog, { mode: 'pinned' })
+    }
+    state = syncWorkspacePrimaryTarget(
+      state,
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'saved.md' } },
+      catalog,
+      { mode: 'pinned' },
+    )
+
+    // Close standby tab first -> never recorded in recentlyClosed
+    state = closeWorkspaceTab(state, 'agent:assistant', catalog)
+    assert.equal(state.recentlyClosed.some((entry) => entry.key === 'agent:assistant'), false)
+
+    // Close 11 conversations + 1 screen -> recentlyClosed caps at MAX_RECENTLY_CLOSED_WORKSPACE_TABS (10) in LIFO order
+    for (let id = 2; id <= 12; id++) {
+      state = closeWorkspaceTab(state, `c/${id}`, catalog)
+    }
+    state = closeWorkspaceTab(state, 'screen:builtin:notes/library', catalog)
+
+    assert.equal(state.recentlyClosed.length, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
+    assert.equal(state.recentlyClosed[0]?.key, 'screen:builtin:notes/library')
+    assert.equal(state.recentlyClosed[1]?.key, 'c/12')
+    assert.equal(peekReopenableWorkspaceTab(state, catalog)?.key, 'screen:builtin:notes/library')
+
+    // Reopen screen -> preserves sp.* params & opens pinned
+    const reopenedScreen = reopenLastClosedWorkspaceTab(state, catalog)
+    assert.equal(reopenedScreen.reopened?.key, 'screen:builtin:notes/library')
+    state = reopenedScreen.state
+    assert.equal(state.strip.activeKey, 'screen:builtin:notes/library')
+    assert.equal(state.strip.tabs.find((t) => t.key === 'screen:builtin:notes/library')?.preview, false)
+    assert.deepEqual(resolveWorkspaceTabTarget(state, 'screen:builtin:notes/library'), {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { note: 'saved.md' },
+    })
+
+    // Deleting c/12 or disabling builtin:notes prunes closed entries too
+    const prunedCatalog = makeCatalog({
+      conversations: convs.filter((c) => c.id !== 12),
+      plugins: [makePlugin('builtin:notes', { enabled: false, status: 'disabled' })],
+      groupedUi: groupUiContributions([]),
+    })
+    state = reconcileWorkspaceTabsCatalog(state, prunedCatalog)
+    assert.equal(state.recentlyClosed.some((entry) => entry.key === 'c/12'), false)
+    assert.equal(peekReopenableWorkspaceTab(state, prunedCatalog)?.key, 'c/11')
+  })
+
+  test('store-owned workspaceTabs: composer-dirty auto-pins without TabStrip dirty dot & logout() clears memory + localStorage', { timeout: 60_000 }, () => {
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Draft Conv' }), makeConv(2, { title: 'Closed Conv' })],
+      profiles: DEFAULT_PROFILES,
+    })
+
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+      [['c/1', true]],
+    )
+
+    try {
+      setComposerDirty('composer-1', { hasDraftText: true, editingEntry: false, hasAttachments: false, busy: false }, 1)
+      const tabAfterDirty = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/1')
+      assert.equal(tabAfterDirty?.preview, false, 'composer dirty auto-pins active preview conversation')
+      assert.notEqual(tabAfterDirty?.dirty, true, 'composer dirty must NOT light TabStripItem.dirty dot')
+      assert.ok(localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY) !== null, 'pinned c/1 persisted to localStorage')
+
+      clearComposerDirty('composer-1')
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/1')?.preview,
+        false,
+        'tab stays pinned after composer clears draft',
+      )
+
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+      store.actions.closeWorkspaceTab('c/2')
+      assert.deepEqual(
+        store.getWorkspaceTabs().recentlyClosed.map((entry) => entry.key),
+        ['c/2'],
+      )
+
+      store.actions.logout()
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs, [])
+      assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
+      assert.deepEqual(store.getWorkspaceTabs().targetByKey, {})
+      assert.equal(localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY), null, 'logout clears persisted workspace tabs')
+    } finally {
+      clearComposerDirty('composer-1')
+    }
+  })
+
+  test('sole non-escapable fallback tab marks fixed: true when profiles: [] and relaxes to fixed: false on 2nd tab or profile load', { timeout: 60_000 }, async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === '/api/profiles') {
+        return new Response(JSON.stringify(DEFAULT_PROFILES), { status: 200 })
+      }
+      return new Response(JSON.stringify([]), { status: 200 })
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'profiles' },
+      conversations: [],
+      profiles: [],
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            TooltipProvider,
+            null,
+            e(HelmxExternalStoreContext.Provider, { value: store }, e(WorkspaceTabBar)),
+          ),
+        )
+      })
+
+      // Closing sole settings:profiles when profiles: [] re-seeds settings:profiles with fixed: true, preview: false
+      const initialClose = host.querySelector<HTMLButtonElement>('[data-tab-key="settings:profiles"] .helmx-tab-strip-close')
+      assert.ok(initialClose !== null)
+      await act(async () => {
+        initialClose.click()
+      })
+      const fixedTab = store.getWorkspaceTabs().strip.tabs[0]
+      assert.equal(fixedTab?.key, 'settings:profiles')
+      assert.equal(fixedTab?.fixed, true)
+      assert.equal(fixedTab?.preview, false)
+      assert.ok(
+        host.querySelector('[data-tab-key="settings:profiles"] .helmx-tab-strip-close') === null,
+        'fixed non-escapable fallback tab omits close button',
+      )
+
+      // Opening a 2nd tab relaxes sole tab fixed state -> closing models returns to fixed sole settings:profiles again
+      await act(async () => {
+        store.actions.openTarget({ kind: 'models' })
+      })
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed]),
+        [
+          ['settings:profiles', false],
+          ['settings:models', false],
+        ],
+      )
+      await act(async () => {
+        store.actions.closeWorkspaceTab('settings:models')
+        store.actions.closeWorkspaceTab('settings:profiles')
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs[0]?.fixed, true)
+
+      // Now load human-selectable profiles via refreshAssets -> sole fallback relaxes to fixed: false!
+      await act(async () => {
+        await store.actions.refreshAssets()
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs[0]?.fixed, false)
+      assert.ok(
+        host.querySelector('[data-tab-key="settings:profiles"] .helmx-tab-strip-close') !== null,
+        'sole fallback tab exposes close button once a selectable profile becomes available',
+      )
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  test('desktop inline rightMaximized hides <WorkspaceTabBar /> and restores it when un-maximized', { timeout: 60_000 }, async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string): MediaQueryList => ({
+      matches: query.includes('min-width: 1024px'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList) as typeof window.matchMedia
+
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1), makeConv(2)],
+      rightTarget: { kind: 'conversation', conversationId: 2 },
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            TooltipProvider,
+            null,
+            e(HelmxExternalStoreContext.Provider, { value: store }, e(WorkspaceTabBar)),
+          ),
+        )
+      })
+
+      assert.ok(host.querySelector('.workspace-tab-bar') !== null, 'desktop shows tab bar before rightMaximized')
+
+      await act(async () => {
+        store.actions.setRightMaximized(true)
+      })
+      assert.ok(host.querySelector('.workspace-tab-bar') === null, 'desktop inline rightMaximized hides WorkspaceTabBar')
+
+      await act(async () => {
+        store.actions.setRightMaximized(false)
+      })
+      assert.ok(host.querySelector('.workspace-tab-bar') !== null, 'un-maximizing right stage restores WorkspaceTabBar')
+    } finally {
+      window.matchMedia = origMatchMedia
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  test('sidebar explicit pinned open: click stays preview while double-click, Mod+Click, middle-click, and row menu pin conversations, views, quick entries, and settings', { timeout: 60_000 }, async () => {
+    const sidebarUi: HelmxStoreValue['uiContributions'] = [
+      ...NOTES_UI,
+      {
+        pluginId: 'builtin:notes',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'notes-nav',
+          label: { en: 'Notes', 'zh-CN': '笔记' },
+          icon: 'notebook-pen',
+          target: 'screen:builtin:notes/library',
+          quickEntry: true,
+        },
+      },
+    ]
+
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConv(1, { title: 'Conv One', updatedAt: 400 }),
+        makeConv(2, { title: 'Conv Two', updatedAt: 300 }),
+        makeConv(3, { title: 'Conv Three', updatedAt: 200 }),
+      ],
+      profiles: DEFAULT_PROFILES,
+      plugins: [makePlugin('builtin:notes')],
+      uiContributions: sidebarUi,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            HostStoreProviders,
+            { value: store },
+            e(TooltipProvider, null, e(Sidebar)),
+          ),
+        )
+      })
+
+      // 1. Plain single-click on Conv Two opens as preview; double-click on Conv Three opens as pinned
+      const convTwoBtn = host.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="Conv Two"]')!
+      assert.ok(convTwoBtn !== null)
+      await act(async () => {
+        convTwoBtn.click()
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')?.preview, true)
+
+      const convThreeBtn = host.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="Conv Three"]')!
+      assert.ok(convThreeBtn !== null)
+      await act(async () => {
+        convThreeBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/3')?.preview, false)
+
+      // 2. Mod+Click (metaKey / ctrlKey) on Conv Two pins it
+      await act(async () => {
+        convTwoBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')?.preview, false)
+
+      // 3. Row menu "Open in pinned tab" pins Conv One
+      const convOneItem = host.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="Conv One"]')!.closest('.sidebar-overview-head')!
+      const menuBtn = convOneItem.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
+      assert.ok(menuBtn !== null)
+      await act(async () => {
+        menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      })
+      await flushMicrotasks()
+      const openPinnedMenuItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+        (el) => el.textContent?.trim() === 'Open in pinned tab',
+      )
+      assert.ok(openPinnedMenuItem !== undefined, 'row menu includes Open in pinned tab')
+      await act(async () => {
+        openPinnedMenuItem!.click()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/1')?.preview, false)
+
+      // 4. ActivityRail quick entry middle-click (auxclick button 1) pins Notes screen
+      const quickBtn = host.querySelector<HTMLButtonElement>('button.rail-quick-btn')!
+      assert.ok(quickBtn !== null)
+      await act(async () => {
+        quickBtn.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))
+      })
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:notes/library')?.preview,
+        false,
+      )
+
+      // 5. Switch to Views space -> close Notes tab then double-click ViewNavGroup item to pin; switch to Settings space -> Ctrl+Click & middle-click pin settings centers
+      await act(async () => {
+        store.actions.closeWorkspaceTab('screen:builtin:notes/library')
+      })
+      const viewsSpaceBtn = host.querySelector<HTMLButtonElement>('button.rail-space-btn[aria-label^="Views space"]')!
+      assert.ok(viewsSpaceBtn !== null)
+      await act(async () => {
+        viewsSpaceBtn.click()
+      })
+      const notesViewBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).find(
+        (btn) => btn.textContent?.includes('Notes'),
+      )!
+      assert.ok(notesViewBtn !== undefined, 'Views space lists Notes screen entry')
+      await act(async () => {
+        notesViewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:notes/library')?.preview,
+        false,
+      )
+
+      const settingsSpaceBtn = host.querySelector<HTMLButtonElement>('button.rail-space-btn[aria-label^="Settings space"]')!
+      assert.ok(settingsSpaceBtn !== null)
+      await act(async () => {
+        settingsSpaceBtn.click()
+      })
+      const modelsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.settings-nav .nav-open')).find(
+        (btn) => btn.textContent?.includes('Models'),
+      )!
+      assert.ok(modelsBtn !== undefined)
+      await act(async () => {
+        modelsBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'settings:models')?.preview, false)
+
+      const pluginsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.settings-nav .nav-open')).find(
+        (btn) => btn.textContent?.includes('Plugin Center'),
+      )!
+      assert.ok(pluginsBtn !== undefined)
+      await act(async () => {
+        pluginsBtn.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))
+      })
+      assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'settings:plugins')?.preview, false)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
+
+  test('Omnibox attaches Open badge to open canonical workspace tabs only, exposes Reopen closed tab command, and resolveRightFrameIcon aligns icons', { timeout: 60_000 }, () => {
+    const groupedUi = groupUiContributions(NOTES_UI)
+    const conv1 = makeConv(1, { title: 'Open Conv', status: 'idle' })
+    const conv2 = makeConv(2, { title: 'Working Conv', status: 'working' })
+    const ctx: OmniboxDomainBuildContext = {
+      activeTarget: { kind: 'conversation', conversationId: 1 },
+      activePanel: 'primary',
+      activeSurface: resolveOmniboxSurfaceContext({ kind: 'conversation', conversationId: 1 }),
+      activeConversation: conv1,
+      workbenchOpen: false,
+      rightOpen: false,
+      sidebarCollapsed: false,
+      themePreference: 'dark',
+      localePref: 'en',
+      quietNotifyEnabled: false,
+      conversations: [conv1, conv2],
+      background: new Map(),
+      profiles: DEFAULT_PROFILES,
+      templates: [],
+      providers: [],
+      credentials: [],
+      models: [],
+      skills: [],
+      nodes: [],
+      plugins: [makePlugin('builtin:notes')],
+      enabledPluginIds: new Set(['builtin:notes']),
+      actions: [],
+      pluginConfigCatalog: [],
+      groupedUi,
+      scopedPluginCommands: [],
+      openWorkspaceTabKeys: new Set(['c/1', 'overview', 'screen:builtin:notes/library', 'settings:models']),
+      reopenableWorkspaceTab: { key: 'c/3', label: 'Closed Conv 3' },
+      locale: 'en',
+      t: createWebTranslator('en'),
+      setWorkbenchOpen: () => {},
+      closeRightStage: () => {},
+      reopenLastClosedWorkspaceTab: () => {},
+      onInvokePluginCommand: () => {},
+      openTargetRaw: () => {},
+      openShortcuts: () => {},
+      toggleTheme: () => {},
+      setLocale: () => {},
+      setQuietNotify: async () => {},
+    }
+
+    const catalog = collectOmniboxDomainCatalog(ctx)
+    const openConvItem = catalog.conversationItems.find((item) => item.id === 'conv:1')
+    assert.deepEqual(openConvItem?.statusBadge, { label: 'Open', tone: 'neutral' })
+
+    const closedConvItem = catalog.conversationItems.find((item) => item.id === 'conv:2')
+    assert.equal(closedConvItem?.statusBadge, undefined, 'unopened conversation must not carry Open badge')
+
+    const overviewItem = catalog.pageItems.find((item) => item.id === 'builtin:open-overview')
+    assert.deepEqual(overviewItem?.statusBadge, { label: 'Open', tone: 'neutral' })
+
+    const overviewArchivedItem = catalog.pageItems.find((item) => item.id === 'builtin:overview-archived')
+    assert.equal(overviewArchivedItem?.statusBadge, undefined, 'filtered overview bucket must not carry Open badge')
+
+    const notesScreenItem = catalog.pageItems.find((item) => item.id === 'view:builtin:notes/library')
+    assert.deepEqual(notesScreenItem?.statusBadge, { label: 'Open', tone: 'neutral' })
+
+    const modelsPageItem = catalog.pageItems.find((item) => item.id === 'builtin:open-provider-auth')
+    assert.deepEqual(modelsPageItem?.statusBadge, { label: 'Open', tone: 'neutral' })
+
+    const modelsDefaultsItem = catalog.pageItems.find((item) => item.id === 'builtin:open-models-defaults')
+    assert.equal(modelsDefaultsItem?.statusBadge, undefined, 'models sub-tab must not carry Open badge')
+
+    const assistantStandbyItem = catalog.pageItems.find(
+      (item) => item.intent.type === 'navigate' && item.intent.target.kind === 'agent',
+    )
+    assert.equal(assistantStandbyItem?.statusBadge, undefined, 'agent standby must never carry Open badge')
+
+    // Existing statusBadge on an open canonical item must NEVER be overwritten with "Open".
+    const preservedCatalog = collectOmniboxDomainCatalog(ctx, [
+      {
+        id: 'test-badge-preserve',
+        buildPageItems: () => [
+          {
+            id: 'test:overview-custom-badge',
+            kind: 'page',
+            scope: 'pages',
+            group: 'pages',
+            title: 'Custom Overview',
+            statusBadge: { label: 'Custom', tone: 'warn' },
+            searchTerms: { primary: ['Custom Overview'] },
+            intent: { type: 'navigate', target: { kind: 'overview' } },
+          },
+        ],
+      },
+    ])
+    assert.deepEqual(
+      preservedCatalog.pageItems[0]?.statusBadge,
+      { label: 'Custom', tone: 'warn' },
+      'existing statusBadge must not be overwritten',
+    )
+
+    const reopenCmd = catalog.commandItems.find((item) => item.id === 'builtin:reopen-closed-tab')
+    assert.ok(reopenCmd !== undefined, 'builtin:reopen-closed-tab exposed when reopenableWorkspaceTab exists')
+    assert.equal(reopenCmd?.subtitle, 'Closed Conv 3')
+
+    const withoutClosed = collectOmniboxDomainCatalog({ ...ctx, reopenableWorkspaceTab: null })
+    assert.equal(
+      withoutClosed.commandItems.some((item) => item.id === 'builtin:reopen-closed-tab'),
+      false,
+      'builtin:reopen-closed-tab omitted when no reopenable closed tab exists',
+    )
+
+    assert.equal(resolveRightFrameIcon({ kind: 'overview' }, groupedUi), 'activity')
+    assert.equal(
+      resolveRightFrameIcon({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' }, groupedUi),
+      'notebook-pen',
+    )
+    assert.equal(
+      resolveRightFrameIcon({ kind: 'screen', pluginId: 'builtin:unknown', screenId: 'missing' }, groupedUi),
+      'layout-grid',
+    )
+  })
+
+  test('async standby commit before SSE delivers new conversation never bounces primaryTarget back and replaces agent tab in-place once SSE arrives', { timeout: 60_000 }, () => {
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Existing Conv' })],
+      profiles: DEFAULT_PROFILES,
+    })
+
+    // Pin c/1 then open standby [c/1 (pinned), agent:assistant].
+    store.actions.pinWorkspaceTab('c/1')
+    store.actions.openTarget({ kind: 'agent', profileId: 'assistant' })
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+      ['c/1', 'agent:assistant'],
+    )
+
+    // First send commits conversation #9 BEFORE SSE delivers it in `conversations`.
+    store.actions.openTarget(
+      { kind: 'conversation', conversationId: 9 },
+      { history: 'replace', committedFromStandbyProfileId: 'assistant' },
+    )
+    assert.deepEqual(
+      store.getPrimaryTarget(),
+      { kind: 'conversation', conversationId: 9 },
+      'navigating to committed conv #9 before SSE must never bounce back',
+    )
+
+    // When SSE delivers conv #9, deferred standby replacement replaces agent:assistant in-place with pinned c/9!
+    store.updateLive((s) => ({
+      ...s,
+      conversations: [...s.conversations, makeConv(9, { title: 'Async Committed', status: 'working' })],
+    }))
+    const tabs = store.getWorkspaceTabs().strip.tabs
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/9')
+    assert.equal(tabs.some((t) => t.key === 'agent:assistant'), false, 'agent:assistant replaced in-place')
+    const conv9Tab = tabs.find((t) => t.key === 'c/9')
+    assert.ok(conv9Tab !== undefined, 'c/9 mounted after SSE arrival')
+    assert.equal(conv9Tab.preview, false, 'committed c/9 is pinned')
   })
 })

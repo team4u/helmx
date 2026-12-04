@@ -92,6 +92,8 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
     setLocalePreference,
     setLocale,
     setQuietNotify,
+    reopenableWorkspaceTab,
+    reopenLastClosedWorkspaceTab,
     t,
   } = ctx
 
@@ -273,6 +275,32 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         },
       },
     },
+    ...(reopenableWorkspaceTab != null && reopenLastClosedWorkspaceTab !== undefined
+      ? [
+          {
+            id: 'builtin:reopen-closed-tab',
+            kind: 'command' as const,
+            scope: 'commands' as const,
+            group: 'commands' as const,
+            title: t('modals.palette.cmd.reopenClosedTab'),
+            subtitle: reopenableWorkspaceTab.label,
+            icon: 'rotate-ccw',
+            emptyStateVisible: false,
+            searchTerms: {
+              primary: dedupeStrings([
+                t('modals.palette.cmd.reopenClosedTab'),
+                'Reopen closed tab',
+                '重新打开关闭的标签页',
+              ]),
+              aliases: ['reopen', 'undo', 'closed', 'tab', 'restore', '标签页', '恢复', '关闭', '撤销'],
+            },
+            intent: {
+              type: 'run' as const,
+              run: () => reopenLastClosedWorkspaceTab(),
+            },
+          },
+        ]
+      : []),
   ]
 }
 

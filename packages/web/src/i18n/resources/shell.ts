@@ -34,6 +34,7 @@ export const shellMessages = {
   'shell.tabs.newTopic': { en: 'New topic', 'zh-CN': '新建话题' },
   'shell.tabs.newTopicWithProfile': { en: 'New topic · {profile}', 'zh-CN': '新话题 · {profile}' },
   'shell.tabs.splitRight': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
+  'shell.tabs.reopenClosed': { en: 'Reopen closed tab', 'zh-CN': '重新打开关闭的标签页' },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',
@@ -419,6 +420,7 @@ export const shellMessages = {
   'shell.sidebar.itemLabel': { en: 'Sidebar item {id}', 'zh-CN': '侧栏项 {id}' },
   'shell.sidebar.viewsHeader': { en: 'Views', 'zh-CN': '视图' },
   'shell.sidebar.allViews': { en: 'All views', 'zh-CN': '返回视图列表' },
+  'shell.sidebar.openInPinnedTab': { en: 'Open in pinned tab', 'zh-CN': '在固定标签页打开' },
   'shell.sidebar.openInRightSplit': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
   'shell.sidebar.mainNavigation': { en: 'Main navigation', 'zh-CN': '主导航' },
   'shell.sidebar.expandNav': { en: 'Expand navigation bar', 'zh-CN': '展开导航栏' },

@@ -614,3 +614,10 @@ export function shouldSkipNavRowClick(
   return interactive !== null && interactive !== rowElement
 }
 
+/** Whether a click/mouse event carries a standalone Cmd/Ctrl modifier to open in a pinned tab. */
+export function isPinnedOpenClickEvent(
+  event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
+): boolean {
+  return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+}
+

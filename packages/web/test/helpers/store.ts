@@ -15,7 +15,8 @@ import { HelmxExternalStore, type AuthSlice, type CatalogSlice, type NavSlice, t
 import { emptyLiveState, resetSseClientTimings } from '../../src/lib/live-state.js'
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
 import { resetVersionWatchTimings } from '../../src/shell/version-watch-model.js'
-import { resetStandbyTabCommit } from '../../src/shell/workspace-tabs-model.js'
+import { removeStorageItem } from '../../src/lib/storage.js'
+import { WORKSPACE_TABS_STORAGE_KEY } from '../../src/shell/workspace-tabs-model.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
 import { resetSymmetricBackFallbackMs } from '../../src/lib/url-hash-model.js'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
@@ -32,7 +33,6 @@ export function resetWebTestTimings(): void {
   resetSseClientTimings()
   resetSessionDocTimings()
   resetVersionWatchTimings()
-  resetStandbyTabCommit()
   resetCompletionQueryDebounceMs()
   resetSymmetricBackFallbackMs()
   resetOverviewSearchDebounceMs()
@@ -44,6 +44,7 @@ export function disposeTestStores(): void {
     store.dispose()
   }
   activeTestStores.clear()
+  removeStorageItem(WORKSPACE_TABS_STORAGE_KEY)
   resetWebTestTimings()
 }
 
@@ -57,6 +58,7 @@ domResetCallbacks?.add(disposeTestStores)
 export type TestStoreOverrides = Omit<
   Partial<HelmxStoreValue>,
   | 'groupedUi'
+  | 'workspaceTabs'
   | 'setTheme'
   | 'setThemePreference'
   | 'toggleTheme'
@@ -80,6 +82,13 @@ export type TestStoreOverrides = Omit<
   | 'getPluginSessionDoc'
   | 'retrySessionDoc'
   | 'openTarget'
+  | 'activateWorkspaceTab'
+  | 'pinWorkspaceTab'
+  | 'closeWorkspaceTab'
+  | 'closeOtherWorkspaceTabs'
+  | 'closeWorkspaceTabsToRight'
+  | 'closeAllWorkspaceTabs'
+  | 'reopenLastClosedWorkspaceTab'
   | 'setFocusedPanel'
   | 'setSidebarCollapsed'
   | 'toggleSidebarCollapsed'
@@ -164,63 +173,65 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
   })
   const hydrate = hydrationSurface(store)
 
-  hydrate.patchAuth({
-    authReady: authReady ?? true,
-    authConfigured: authConfigured ?? true,
-    authenticated: authenticated ?? true,
-    authError: authError ?? null,
-    connectionError: connectionError ?? null,
-    sseConnected: sseConnected ?? true,
-    kernelBootId: kernelBootId ?? null,
+  store.runInBatch(() => {
+    hydrate.patchAuth({
+      authReady: authReady ?? true,
+      authConfigured: authConfigured ?? true,
+      authenticated: authenticated ?? true,
+      authError: authError ?? null,
+      connectionError: connectionError ?? null,
+      sseConnected: sseConnected ?? true,
+      kernelBootId: kernelBootId ?? null,
+    })
+    hydrate.patchPrefs({
+      theme: theme ?? 'dark',
+      themePreference: themePreference ?? 'system',
+      locale: locale ?? 'en',
+      localePreference: localePreference ?? locale ?? 'en',
+      quietNotifyEnabled: quietNotifyEnabled ?? false,
+    })
+    hydrate.patchCatalog({
+      profiles: profiles ?? [],
+      profilesLoaded: profilesLoaded ?? true,
+      assetsLoaded: assetsLoaded ?? true,
+      models: models ?? [],
+      ...(modelDefaults !== undefined ? { modelDefaults } : {}),
+      providers: providers ?? [],
+      credentials: credentials ?? [],
+      skills: skills ?? [],
+      actions: actions ?? [],
+      pluginConfigCatalog: pluginConfigCatalog ?? [],
+      templates: templates ?? [],
+    })
+    hydrate.patchNav({
+      ...(initialRightStage !== undefined ? { rightStage: initialRightStage } : {}),
+      ...(rightCollapsed !== undefined ? { rightCollapsed } : {}),
+      focusedPanel: focusedPanel ?? 'primary',
+      sidebarCollapsed: sidebarCollapsed ?? false,
+      pendingEscAbortConversationId: pendingEscAbortConversationId ?? null,
+      ...(workbenchTab !== undefined ? { workbenchTab } : {}),
+      highlightedEntry: highlightedEntry ?? null,
+      searchFocusAnchor: searchFocusAnchor ?? null,
+    })
+    if (rightMaximized === true) {
+      store.actions.setRightMaximized(true)
+    }
+    store.updateLive(() => ({
+      ...emptyLiveState(),
+      conversations: conversations ?? [],
+      conversationDetails: conversationDetails ?? {},
+      conversationLives: conversationLives ?? {},
+      pendingAsks: pendingAsks ?? [],
+      plugins: plugins ?? [],
+      uiContributions: uiContributions ?? [],
+      pluginDocs: pluginDocs ?? {},
+      nodes: nodes ?? [],
+      nodesLoaded: nodesLoaded ?? true,
+    }))
+    if (conversationArtifacts !== undefined) store.setConversationArtifacts(conversationArtifacts)
+    if (loadErrors !== undefined) store.setLoadErrors(loadErrors)
+    if (notices !== undefined) hydrate.setNotices(notices)
   })
-  hydrate.patchPrefs({
-    theme: theme ?? 'dark',
-    themePreference: themePreference ?? 'system',
-    locale: locale ?? 'en',
-    localePreference: localePreference ?? locale ?? 'en',
-    quietNotifyEnabled: quietNotifyEnabled ?? false,
-  })
-  hydrate.patchCatalog({
-    profiles: profiles ?? [],
-    profilesLoaded: profilesLoaded ?? true,
-    assetsLoaded: assetsLoaded ?? true,
-    models: models ?? [],
-    ...(modelDefaults !== undefined ? { modelDefaults } : {}),
-    providers: providers ?? [],
-    credentials: credentials ?? [],
-    skills: skills ?? [],
-    actions: actions ?? [],
-    pluginConfigCatalog: pluginConfigCatalog ?? [],
-    templates: templates ?? [],
-  })
-  hydrate.patchNav({
-    ...(initialRightStage !== undefined ? { rightStage: initialRightStage } : {}),
-    ...(rightCollapsed !== undefined ? { rightCollapsed } : {}),
-    focusedPanel: focusedPanel ?? 'primary',
-    sidebarCollapsed: sidebarCollapsed ?? false,
-    pendingEscAbortConversationId: pendingEscAbortConversationId ?? null,
-    ...(workbenchTab !== undefined ? { workbenchTab } : {}),
-    highlightedEntry: highlightedEntry ?? null,
-    searchFocusAnchor: searchFocusAnchor ?? null,
-  })
-  if (rightMaximized === true) {
-    store.actions.setRightMaximized(true)
-  }
-  store.updateLive(() => ({
-    ...emptyLiveState(),
-    conversations: conversations ?? [],
-    conversationDetails: conversationDetails ?? {},
-    conversationLives: conversationLives ?? {},
-    pendingAsks: pendingAsks ?? [],
-    plugins: plugins ?? [],
-    uiContributions: uiContributions ?? [],
-    pluginDocs: pluginDocs ?? {},
-    nodes: nodes ?? [],
-    nodesLoaded: nodesLoaded ?? true,
-  }))
-  if (conversationArtifacts !== undefined) store.setConversationArtifacts(conversationArtifacts)
-  if (loadErrors !== undefined) store.setLoadErrors(loadErrors)
-  if (notices !== undefined) hydrate.setNotices(notices)
   activeTestStores.add(store)
   const origDispose = store.dispose.bind(store)
   store.dispose = () => {

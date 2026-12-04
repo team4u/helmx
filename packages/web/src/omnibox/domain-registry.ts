@@ -13,6 +13,7 @@ import { pluginsOmniboxModule } from '../plugins/omnibox-contributor.js'
 import { profilesOmniboxModule } from '../profiles/omnibox-contributor.js'
 import { shellOmniboxModule } from '../shell/omnibox-contributor.js'
 import { skillsOmniboxModule } from '../skills/omnibox-contributor.js'
+import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import type {
   OmniboxActiveSurfaceSpec,
   OmniboxDomainBuildContext,
@@ -38,6 +39,59 @@ export interface CollectedOmniboxDomainCatalog {
   pageItems: OmniboxItem[]
   commandItems: OmniboxItem[]
   conversationItems: OmniboxItem[]
+}
+
+/**
+ * Whether an Omnibox item navigates directly to a canonical workspace tab
+ * (conversation, root overview, root plugin screen, or root settings center).
+ */
+export function isDirectWorkspaceTabItem(item: OmniboxItem): boolean {
+  if (item.intent.type !== 'navigate') return false
+  const target = item.intent.target
+  switch (target.kind) {
+    case 'conversation':
+      return item.kind === 'conversation'
+    case 'overview':
+    case 'screen':
+      return target.params === undefined || Object.keys(target.params).length === 0
+    case 'profiles':
+      return target.profileId === undefined && target.tab === undefined && target.templateId === undefined
+    case 'models':
+      return target.providerId === undefined && target.tab === undefined
+    case 'skills':
+      return target.skillId === undefined && target.nodeId === undefined
+    case 'nodes':
+      return target.nodeId === undefined
+    case 'plugins':
+      return (
+        target.pluginId === undefined &&
+        target.tab === undefined &&
+        target.coreOwner === undefined &&
+        target.coreAction === undefined
+      )
+    case 'agent':
+      return false
+  }
+}
+
+function annotateOpenWorkspaceTabBadge(
+  items: OmniboxItem[],
+  openKeys: ReadonlySet<string> | undefined,
+  openLabel: string,
+): OmniboxItem[] {
+  if (openKeys === undefined || openKeys.size === 0) return items
+  let changed = false
+  const out = items.map((item) => {
+    if (item.statusBadge !== undefined || !isDirectWorkspaceTabItem(item)) return item
+    if (item.intent.type !== 'navigate') return item
+    if (!openKeys.has(targetToWorkspaceTabKey(item.intent.target))) return item
+    changed = true
+    return {
+      ...item,
+      statusBadge: { label: openLabel, tone: 'neutral' as const },
+    }
+  })
+  return changed ? out : items
 }
 
 /**
@@ -76,15 +130,18 @@ export function collectOmniboxDomainCatalog(
     }
   }
 
+  const openLabel = ctx.t('modals.omnibox.status.open')
+  const openKeys = ctx.openWorkspaceTabKeys
+
   return {
     activeSurfaceSpec: activeSurfaceSpec ?? {
       surface: ctx.activeSurface,
       label: ctx.activeSurface.kind,
     },
     contextItems,
-    recentConversationItems,
-    pageItems,
+    recentConversationItems: annotateOpenWorkspaceTabBadge(recentConversationItems, openKeys, openLabel),
+    pageItems: annotateOpenWorkspaceTabBadge(pageItems, openKeys, openLabel),
     commandItems,
-    conversationItems,
+    conversationItems: annotateOpenWorkspaceTabBadge(conversationItems, openKeys, openLabel),
   }
 }

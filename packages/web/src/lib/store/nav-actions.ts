@@ -69,6 +69,8 @@ export interface StoreNavHost {
   readonly requests: StoreRequestManager
   setLastSyncedLocation(location: WorkspaceLocationState): void
   setPendingHistoryMode(mode: 'push' | 'replace' | null): void
+  preparePrimaryTabOpen(opts: { mode?: 'preview' | 'pinned'; committedFromStandbyProfileId?: string }): void
+  pinWorkspaceTab(key: string): void
   getNavSlice(): NavSlice
   getLocationState(): WorkspaceLocationState
   getLiveState(): LiveState
@@ -130,7 +132,13 @@ export interface StoreNavActions {
   clearSearchFocusAnchor: () => void
   openTarget: (
     target: string | ResolvedTarget,
-    opts?: { split?: boolean; highlightEntryId?: string; history?: 'push' | 'replace' },
+    opts?: {
+      split?: boolean
+      highlightEntryId?: string
+      history?: 'push' | 'replace'
+      tabMode?: 'preview' | 'pinned'
+      committedFromStandbyProfileId?: string
+    },
   ) => void
   openSpace: (space: SidebarSpace) => void
   setScreenParams: (
@@ -593,7 +601,13 @@ export function createStoreNavActions(
 
   const openTarget = (
     target: string | ResolvedTarget,
-    opts?: { split?: boolean; highlightEntryId?: string; history?: 'push' | 'replace' },
+    opts?: {
+      split?: boolean
+      highlightEntryId?: string
+      history?: 'push' | 'replace'
+      tabMode?: 'preview' | 'pinned'
+      committedFromStandbyProfileId?: string
+    },
   ): void => {
     const conversations = host.getLiveState().conversations
     const resolved = typeof target === 'string' ? resolveTargetString(target, conversations) : target
@@ -626,6 +640,18 @@ export function createStoreNavActions(
       const primaryChanged = !isSameResolvedTarget(nav.primaryTarget, resolved)
       const primarySlotChanged =
         targetToWorkspaceTabKey(nav.primaryTarget) !== targetToWorkspaceTabKey(resolved)
+      if (opts?.tabMode !== undefined || opts?.committedFromStandbyProfileId !== undefined) {
+        if (!primaryChanged && opts.tabMode === 'pinned') {
+          host.pinWorkspaceTab(targetToWorkspaceTabKey(resolved))
+        } else {
+          host.preparePrimaryTabOpen({
+            ...(opts.tabMode !== undefined ? { mode: opts.tabMode } : {}),
+            ...(opts.committedFromStandbyProfileId !== undefined
+              ? { committedFromStandbyProfileId: opts.committedFromStandbyProfileId }
+              : {}),
+          })
+        }
+      }
       if (primaryChanged) {
         patch.workbenchParams = null
         patch.rightMaximized = false

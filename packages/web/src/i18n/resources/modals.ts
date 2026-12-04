@@ -81,6 +81,7 @@ export const modalsMessages = {
   'modals.palette.cmd.newConversation': { en: 'New conversation', 'zh-CN': '新建会话' },
   'modals.palette.cmd.selectProfileFirst': { en: 'Select a profile first', 'zh-CN': '请先选择角色' },
   'modals.palette.cmd.closeSplit': { en: 'Close right panel', 'zh-CN': '关闭右侧面板' },
+  'modals.palette.cmd.reopenClosedTab': { en: 'Reopen closed tab', 'zh-CN': '重新打开关闭的标签页' },
   'modals.palette.cmd.expandSidebar': { en: 'Expand desktop sidebar', 'zh-CN': '展开桌面侧栏' },
   'modals.palette.cmd.collapseSidebar': { en: 'Collapse desktop sidebar', 'zh-CN': '收起桌面侧栏' },
   'modals.palette.cmd.openOverview': { en: 'Open conversation overview', 'zh-CN': '打开会话总览' },

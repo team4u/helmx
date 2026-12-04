@@ -110,7 +110,10 @@ export function resolveRightWorkbenchPanelIcon(tabId: string): HelmxIconName {
   return normalizeWorkbenchTab(tabId) === DEFAULT_WORKBENCH_TAB ? 'paperclip' : 'layers'
 }
 
-export function resolveRightFrameIcon(frame: RightStageFrame): HelmxIconName {
+export function resolveRightFrameIcon(
+  frame: RightStageFrame,
+  groupedUi?: Pick<GroupedUiSpecs, 'screens'>,
+): HelmxIconName {
   switch (frame.kind) {
     case 'conversation':
       return 'message-square'
@@ -122,10 +125,14 @@ export function resolveRightFrameIcon(frame: RightStageFrame): HelmxIconName {
       return 'paperclip'
     case 'agent':
       return 'bot'
-    case 'screen':
-      return 'layout'
+    case 'screen': {
+      const matched = groupedUi?.screens.find(
+        (s) => s.pluginId === frame.pluginId && s.spec.id === frame.screenId,
+      )
+      return (matched?.spec.icon?.trim() || 'layout-grid') as HelmxIconName
+    }
     case 'overview':
-      return 'layout-grid'
+      return 'activity'
     case 'profiles':
       return 'bot'
     case 'models':
@@ -275,7 +282,7 @@ export function buildRightStageTabStripItems(input: {
     return {
       key,
       label,
-      icon: resolveRightFrameIcon(frame),
+      icon: resolveRightFrameIcon(frame, groupedUi),
       preview: rightStage.previewKey === key,
       title: resolveRightFrameTitle({ frame, label }),
       ...(status?.statusTone !== undefined ? { statusTone: status.statusTone } : {}),
