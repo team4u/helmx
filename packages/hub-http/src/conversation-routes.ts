@@ -127,26 +127,32 @@ function processCallerConversationId(ctx: CoreOperationHttpHandlerContext): numb
   return ctx.route.authKind === 'process' ? ctx.route.processScope?.conversationId : undefined
 }
 
+/** Fail closed with `501 not_implemented` when an optional service port is not wired on this host. */
+function assertPort<T>(fn: T | undefined, name: string): asserts fn is T {
+  if (typeof fn !== 'function') {
+    throw new HelmxError('not_implemented', `current runtime does not support ${name}`, 501)
+  }
+}
+
+/**
+ * Pre-check a caller-supplied CAS precondition (`expectedStateSeq`) and return the commit-point guard the
+ * service re-runs inside its mutation window. `undefined` only when the caller sent no precondition: a host
+ * without the `getConversation` read port cannot verify one, so the request is refused explicitly (501)
+ * instead of committing unguarded while the caller believes the write was CAS-protected.
+ */
 function prepareExpectedStateSeqAssert(
   conversations: ConversationRoutesTarget['conversations'],
   id: number,
   expectedStateSeq: number | undefined,
 ): (() => void) | undefined {
-  if (expectedStateSeq === undefined || conversations.getConversation === undefined) {
-    return undefined
-  }
+  if (expectedStateSeq === undefined) return undefined
+  assertPort(conversations.getConversation, 'expectedStateSeq verification (getConversation port missing)')
   const getConversation = conversations.getConversation.bind(conversations)
   const assertSeq = (): void => {
     assertConversationExpectedStateSeq(getConversation, id, expectedStateSeq)
   }
   assertSeq()
   return assertSeq
-}
-
-function assertPort(fn: unknown, name: string): void {
-  if (typeof fn !== 'function') {
-    throw new HelmxError('not_implemented', `current runtime does not support ${name}`, 501)
-  }
 }
 
 const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PATH_OPERATIONS, (kernel: Pick<ConversationRoutesTarget, 'conversations' | 'artifacts'>) => ({
@@ -181,13 +187,13 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
       return kernel.conversations.getConversationDetail(input.conversationId as number, opts)
     },
 
+    // `assertBeforeCommit` is always forwarded: every service method treats `undefined` as "no guard",
+    // so the optional-property shape needs no per-call branching.
     'conversations.update': (input, ctx) => {
       const id = input.conversationId as number
       const { patch, expectedStateSeq } = parseConversationPatchWithGuard(ctx.body)
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      return assertBeforeCommit !== undefined
-        ? kernel.conversations.updateConversation(id, patch, { assertBeforeCommit })
-        : kernel.conversations.updateConversation(id, patch)
+      return kernel.conversations.updateConversation(id, patch, { assertBeforeCommit })
     },
 
     'conversations.runtime_model': (input, ctx) => {
@@ -195,9 +201,7 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
       const { target, expectedStateSeq } = parseConversationRuntimeModelWithGuard(ctx.body)
       assertPort(kernel.conversations.setConversationRuntimeModel, 'setConversationRuntimeModel')
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      return assertBeforeCommit !== undefined
-        ? kernel.conversations.setConversationRuntimeModel!(id, target, { assertBeforeCommit })
-        : kernel.conversations.setConversationRuntimeModel!(id, target)
+      return kernel.conversations.setConversationRuntimeModel(id, target, { assertBeforeCommit })
     },
 
     'conversations.delete': async (input, ctx) => {
@@ -207,18 +211,12 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
       })
       const { expectedStateSeq } = parseGuardedStateSeqBody(ctx.body)
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      if (assertBeforeCommit !== undefined) {
-        await kernel.conversations.deleteConversation(id, { assertBeforeCommit })
-      } else {
-        await kernel.conversations.deleteConversation(id)
-      }
+      await kernel.conversations.deleteConversation(id, { assertBeforeCommit })
       return { ok: true }
     },
 
     'conversations.entry': (input) => {
-      if (kernel.conversations.getConversationEntry === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support reading a single entry', 501)
-      }
+      assertPort(kernel.conversations.getConversationEntry, 'reading a single entry')
       return kernel.conversations.getConversationEntry(
         input.conversationId as number,
         input.entryId as number,
@@ -273,10 +271,7 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
         const wait = input.wait === true
         const { expectedStateSeq } = parseGuardedStateSeqBody(ctx.body)
         const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-        const { submissionId } =
-          assertBeforeCommit !== undefined
-            ? await kernel.conversations.continueConversation(id, { assertBeforeCommit })
-            : await kernel.conversations.continueConversation(id)
+        const { submissionId } = await kernel.conversations.continueConversation(id, { assertBeforeCommit })
         return respondSubmissionOrWait(kernel, id, submissionId, wait, ctx.route.request.signal)
       },
     },
@@ -284,33 +279,17 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
     'conversations.withdraw': (input, ctx) => {
       const id = input.conversationId as number
       const { submissionId, expectedStateSeq } = parseConversationWithdrawBody(ctx.body)
-      if (kernel.conversations.withdrawQueuedInput === undefined) {
-        throw new HelmxError(
-          'not_implemented',
-          'current runtime does not support withdrawing queued input',
-          501,
-        )
-      }
+      assertPort(kernel.conversations.withdrawQueuedInput, 'withdrawing queued input')
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      return assertBeforeCommit !== undefined
-        ? kernel.conversations.withdrawQueuedInput(id, { submissionId }, { assertBeforeCommit })
-        : kernel.conversations.withdrawQueuedInput(id, { submissionId })
+      return kernel.conversations.withdrawQueuedInput(id, { submissionId }, { assertBeforeCommit })
     },
 
     'conversations.promote': (input, ctx) => {
       const id = input.conversationId as number
       const { submissionId, expectedStateSeq } = parseConversationPromoteBody(ctx.body)
-      if (kernel.conversations.promoteQueuedInput === undefined) {
-        throw new HelmxError(
-          'not_implemented',
-          'current runtime does not support promoting queued input',
-          501,
-        )
-      }
+      assertPort(kernel.conversations.promoteQueuedInput, 'promoting queued input')
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      return assertBeforeCommit !== undefined
-        ? kernel.conversations.promoteQueuedInput(id, { submissionId }, { assertBeforeCommit })
-        : kernel.conversations.promoteQueuedInput(id, { submissionId })
+      return kernel.conversations.promoteQueuedInput(id, { submissionId }, { assertBeforeCommit })
     },
 
     'conversations.abort': async (input, ctx) => {
@@ -320,11 +299,7 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
       })
       const { expectedStateSeq } = parseGuardedStateSeqBody(ctx.body)
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      if (assertBeforeCommit !== undefined) {
-        await kernel.conversations.abortConversation(id, { assertBeforeCommit })
-      } else {
-        await kernel.conversations.abortConversation(id)
-      }
+      await kernel.conversations.abortConversation(id, { assertBeforeCommit })
       return { ok: true }
     },
 
@@ -336,9 +311,7 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
       const { handoff, expectedStateSeq } = parseConversationResetBody(ctx.body)
       const resetOpts = handoff !== undefined ? { handoff } : undefined
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      return assertBeforeCommit !== undefined
-        ? kernel.conversations.resetConversation(id, resetOpts, { assertBeforeCommit })
-        : kernel.conversations.resetConversation(id, resetOpts)
+      return kernel.conversations.resetConversation(id, resetOpts, { assertBeforeCommit })
     },
 
     'conversations.compact': (input, ctx) => {
@@ -346,9 +319,7 @@ const dispatchConversationJsonRoutes = createCoreOperationRouter(CONVERSATION_PA
       const { instructions, expectedStateSeq } = parseConversationCompactBody(ctx.body)
       const compactOpts = instructions !== undefined ? { instructions } : undefined
       const assertBeforeCommit = prepareExpectedStateSeqAssert(kernel.conversations, id, expectedStateSeq)
-      return assertBeforeCommit !== undefined
-        ? kernel.conversations.compactConversation(id, compactOpts, { assertBeforeCommit })
-        : kernel.conversations.compactConversation(id, compactOpts)
+      return kernel.conversations.compactConversation(id, compactOpts, { assertBeforeCommit })
     },
 
     'conversations.fork': (input, ctx) => {

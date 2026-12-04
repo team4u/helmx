@@ -435,6 +435,58 @@ test('reset body: empty handoff string allowed; unknown field rejected', { timeo
   await expect400(kernel, 'POST', '/api/conversations/1/reset', { handoff: 'x', extra: 1 })
 })
 
+test('conversation CAS: a host without getConversation refuses expectedStateSeq with 501 instead of silently dropping the precondition', { timeout: 60_000 }, async () => {
+  // The fixture kernel wires no `conversations.getConversation` read port, so a CAS precondition cannot be verified.
+  const calls = newCallLog()
+  const kernel = makeKernel(calls)
+  // Every CAS-carrying mutation (all nine routes sharing `prepareExpectedStateSeqAssert`) fails closed before the service runs.
+  for (const [method, path, body] of [
+    ['PATCH', '/api/conversations/1', { title: 'x', expectedStateSeq: 1 }],
+    ['PUT', '/api/conversations/1/runtime-model', { clear: true, expectedStateSeq: 1 }],
+    ['POST', '/api/conversations/1/input', { text: 'hi', expectedStateSeq: 1 }],
+    ['POST', '/api/conversations/1/continue', { expectedStateSeq: 1 }],
+    ['POST', '/api/conversations/1/withdraw', { submissionId: 1, expectedStateSeq: 1 }],
+    ['POST', '/api/conversations/1/promote', { submissionId: 1, expectedStateSeq: 1 }],
+    ['POST', '/api/conversations/1/abort', { expectedStateSeq: 1 }],
+    ['POST', '/api/conversations/1/reset', { expectedStateSeq: 1 }],
+    ['POST', '/api/conversations/1/compact', { expectedStateSeq: 1 }],
+    ['DELETE', '/api/conversations/1', { expectedStateSeq: 1 }],
+  ] as const) {
+    const refused = await call(kernel, method, path, body)
+    assert.equal(refused.status, 501, `${method} ${path} must refuse an unverifiable CAS precondition`)
+    assert.equal(refused.code, 'not_implemented')
+  }
+  // The refusal names the missing port (surfaces as a structured 501 envelope through hub.ts).
+  await assert.rejects(
+    () => handleApi(
+      new Request('http://hub/api/conversations/1/abort', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedStateSeq: 1 }),
+      }),
+      kernel,
+    ),
+    (error: unknown) => error instanceof HelmxError && error.code === 'not_implemented' && error.status === 501 && /getConversation/.test(error.message),
+  )
+  // The refusal happens before any service mutation is attempted.
+  assert.deepEqual(calls.submitInput, [])
+  assert.deepEqual(calls.withdrawQueuedInput, [])
+  assert.deepEqual(calls.promoteQueuedInput, [])
+  assert.deepEqual(calls.resetConversation, [])
+  assert.deepEqual(calls.runtimeModel, [])
+
+  // Control: the same mutations without a precondition need no read port and reach the service unchanged
+  // (`assertBeforeCommit` is forwarded as `undefined`, which every service method treats as "no guard").
+  const reset = await call(kernel, 'POST', '/api/conversations/1/reset')
+  assert.equal(reset.status, 200)
+  assert.deepEqual(calls.resetConversation![0], [1, undefined])
+  const withdraw = await call(kernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 7 })
+  assert.equal(withdraw.status, 200)
+  assert.deepEqual(calls.withdrawQueuedInput![0], [1, { submissionId: 7 }])
+  const aborted = await call(kernel, 'POST', '/api/conversations/1/abort')
+  assert.equal(aborted.status, 200)
+})
+
 test('ask answer: every answer value must be string, expectedStateSeq non-negative integer, unknown fields rejected', { timeout: 60_000 }, async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
