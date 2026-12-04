@@ -73,6 +73,41 @@ export interface NoteSaveResult {
   size: number
 }
 
+export interface NoteRetainedAsset {
+  path: string
+  reason:
+    | 'referenced_by_other_notes'
+    | 'reference_scan_incomplete'
+    | 'excluded'
+    | 'not_found'
+    | 'delete_failed'
+  referencedBy?: string[]
+}
+
+export interface NoteDeleteResult {
+  path: string
+  deleted: true
+  deletedAssets: string[]
+  retainedAssets: NoteRetainedAsset[]
+}
+
+export interface NoteAssetListItem {
+  path: string
+  name: string
+  mime: string
+  inlineSafe: boolean
+  size: number
+  modifiedAt: number
+  existsOnDisk?: boolean
+  referencedBy?: string[]
+}
+
+export interface NotesListAssetsResult {
+  vaultDir: string
+  assets: NoteAssetListItem[]
+  referenceScanComplete?: boolean
+}
+
 export interface NotesMetaDoc {
   rev?: number
 }

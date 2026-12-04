@@ -66,10 +66,10 @@
 | `index` | `helmx notes index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, notes, tree, tags }`（`notes` 收录全部可见 `.md` 并按 `modifiedAt` 倒序，`tree` 覆盖包含 `inbox/` 在内的全部非空可见目录，`tags` 按出现次数倒序汇总） |
 | `read` | `helmx notes read <path>` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, modifiedAt, size, sha256 }` |
 | `save` | `helmx notes save <path> --content <md> [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘并递增 `meta.rev` |
-| `delete` | `helmx notes delete <path>` | 否 | 安全删除单篇 `.md` 文件并递增 `meta.rev` |
-| `list_assets` | `helmx notes assets` | 是 | 列出 `assets/` 下全部可见非 `.md` 附件摘要，返回 `{ vaultDir, assets }` |
+| `delete` | `helmx notes delete <path> [--delete-orphan-assets] [--exclude-assets <json>]` | 否 | 安全删除单篇 `.md` 并递增 `meta.rev`；显式传入 `deleteOrphanAssets` 时在 Vault 锁内扫描全库引用，仅清理确认未被其他笔记引用且全库扫描完整的孤儿附件并跳过 `excludeAssets`，返回 `deletedAssets` 与 `retainedAssets` |
+| `list_assets` | `helmx notes assets [--note-path <path>] [--include-references]` | 是 | 列出 `assets/` 下全部可见附件或指定笔记引用的附件（含磁盘存在状态与全库引用方及 `referenceScanComplete` 标志） |
 | `import_asset` | `helmx notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]` | 否 | 导入本地常规文件（`<= 20 MiB`，禁 `.md`）到 `assets/YYYY-MM/`，可选返回相对 `notePath` 的 `relativePath` 与 `markdownLink`，并递增 `meta.rev` |
-| `delete_asset` | `helmx notes delete-asset <path>` | 否 | 安全删除 `assets/` 下单个附件（拒绝符号链接叶节点）并递增 `meta.rev` |
+| `delete_asset` | `helmx notes delete-asset <path> [--force]` | 否 | 安全删除 `assets/` 下单个附件（拒绝符号链接叶节点）并递增 `meta.rev`；非 `force` 模式下先检查全库引用，若仍被引用或扫描不完整则报 `409 notes_asset_in_use` |
 
 此外插件挂载两条默认 Bearer 认证保护（`public: false`）的二进制附件路由（`/api/plugins/builtin%3Anotes/routes/assets`）：
 
@@ -79,7 +79,7 @@
 ### 前端扩展点与全局搜索
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
-- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，主屏通过 `<Screen sidebar>` 托管默认折叠的目录树与筛选框，列表流以单行 `28px` 范围抬头收口面包屑与 `# 标签` 筛选 Popover，打开笔记后按需浮现 `36px` `<TabStrip variant="panel">` 支撑多笔记标签页与 `<Activity>` 有界保活，支持 `folder`、`tag`、`path` URL Hash 双向同步、分屏目录浮层、无框阅读/原地编辑、阅读态单篇「问 AI」右侧待命文件引用胶囊唤出及就地会话切换、完整 `assets/` 附件预览/上传/下载）。
+- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，主屏通过 `<Screen sidebar>` 托管默认折叠的目录树与筛选框，列表流以单行 `28px` 范围抬头收口面包屑与 `# 标签` 筛选 Popover，打开笔记后按需浮现 `36px` `<TabStrip variant="panel">` 支撑多笔记标签页与 `<Activity>` 有界保活，支持 `folder`、`tag`、`path` URL Hash 双向同步、分屏目录浮层、无框阅读/原地编辑、编辑态可撤销附件移除与保存后安全清理、删笔记前全库引用预检与孤儿附件联动清理、阅读态单篇「问 AI」右侧待命文件引用胶囊唤出及就地会话切换、完整 `assets/` 附件预览/上传/下载）。
 - **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
 - **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——在「笔记库」界面自动获得 `primary` 亲和度，搜索按标题、标签、路径与正文匹配 Vault 笔记并对当前 `surface.params.{folder,tag}` 筛选范围加权，空态 `suggest` 按当前目录/标签优先返回最近更新的笔记条目（不读全文提速）；命中统一深链直达 `screen:builtin:notes/library?path=<encoded>`，停用即时释放。
 

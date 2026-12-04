@@ -19,12 +19,14 @@ import {
   NOTES_MAX_SCAN_FILES,
   type NoteDeleteResult,
   type NoteReadResult,
+  type NoteRetainedAsset,
   type NoteSaveResult,
   type NotesIndexResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
 } from './contracts.js'
+import { extractNoteAssetReferences } from './asset-refs.js'
 import { parseNoteMarkdown } from './frontmatter.js'
 
 const MAX_REL_PATH_LENGTH = 512
@@ -101,7 +103,7 @@ export function normalizeNoteRelPath(rawPath: string): string {
   return normalized
 }
 
-async function resolveVaultRealRoot(vaultDir: string): Promise<string | undefined> {
+export async function resolveVaultRealRoot(vaultDir: string): Promise<string | undefined> {
   try {
     const resolved = await realpath(vaultDir)
     const info = await stat(resolved)
@@ -315,32 +317,31 @@ function buildVaultTree(notes: readonly NoteSummary[]): NoteTreeNode[] {
   return finalize(root).nodes
 }
 
-/**
- * Recursively scan visible `.md` notes inside `vaultDir`, skipping all hidden
- * entries (`.` prefix) and any symlink escaping the Vault root.
- */
-export async function scanVaultNotes(
-  vaultDir: string,
-  options: { signal?: AbortSignal; includeBody?: boolean; maxSearchBodyChars?: number } = {},
-): Promise<ScannedVaultResult> {
-  const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
-  const empty: ScannedVaultResult = {
-    vaultDir,
-    notes: [],
-    tree: [],
-    tags: [],
-    allNotes: [],
-  }
-  if (signal?.aborted) return empty
+interface VisitedVaultMarkdownFile {
+  relPath: string
+  rawText: string
+  modifiedAt: number
+  size: number
+}
 
-  const vaultReal = await resolveVaultRealRoot(vaultDir)
-  if (vaultReal === undefined) return empty
+interface WalkVaultMarkdownOutcome {
+  hitScanLimit: boolean
+  skippedCount: number
+}
 
+async function walkVaultMarkdownFiles(
+  vaultReal: string,
+  options: { signal?: AbortSignal; excludeRelPath?: string },
+  onFile: (file: VisitedVaultMarkdownFile) => void,
+): Promise<WalkVaultMarkdownOutcome> {
+  const { signal, excludeRelPath } = options
   const visitedDirs = new Set<string>([vaultReal])
-  const allNotes: ScannedNoteRecord[] = []
+  let seenNotesCount = 0
+  let skippedCount = 0
+  let hitScanLimit = false
 
   const walk = async (absDir: string, relPrefix: string): Promise<void> => {
-    if (signal?.aborted || allNotes.length >= NOTES_MAX_SCAN_FILES) return
+    if (signal?.aborted || hitScanLimit) return
     let entries
     try {
       entries = await readdir(absDir, { withFileTypes: true })
@@ -354,7 +355,7 @@ export async function scanVaultNotes(
     entries.sort((a, b) => a.name.localeCompare(b.name))
 
     for (const entry of entries) {
-      if (signal?.aborted || allNotes.length >= NOTES_MAX_SCAN_FILES) return
+      if (signal?.aborted || hitScanLimit) return
       if (entry.name.startsWith('.')) continue
 
       const entryAbs = path.join(absDir, entry.name)
@@ -392,48 +393,168 @@ export async function scanVaultNotes(
       }
 
       if (!isFile || !/\.md$/i.test(entry.name)) continue
+      if (excludeRelPath !== undefined && entryRel === excludeRelPath) continue
+
+      if (seenNotesCount >= NOTES_MAX_SCAN_FILES) {
+        hitScanLimit = true
+        return
+      }
+      seenNotesCount += 1
 
       let info
       try {
         info = await stat(entryAbs)
       } catch {
+        skippedCount += 1
         continue
       }
-      if (!info.isFile() || info.size > NOTES_MAX_FILE_BYTES) continue
+      if (!info.isFile() || info.size > NOTES_MAX_FILE_BYTES) {
+        skippedCount += 1
+        continue
+      }
 
       let rawText: string
       try {
         rawText = await readFile(entryAbs, 'utf-8')
       } catch {
+        skippedCount += 1
         continue
       }
 
-      const parsed = parseNoteMarkdown(rawText, entryRel)
-      const slashIdx = entryRel.lastIndexOf('/')
-      const folder = slashIdx === -1 ? '' : entryRel.slice(0, slashIdx)
-
-      allNotes.push({
-        path: entryRel,
-        title: parsed.title,
-        excerpt: parsed.excerpt,
-        tags: parsed.tags,
-        ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
+      onFile({
+        relPath: entryRel,
+        rawText,
         modifiedAt: Math.round(info.mtimeMs),
         size: info.size,
-        folder,
-        ...(includeBody
-          ? {
-              searchBody:
-                parsed.body.length > maxSearchBodyChars
-                  ? parsed.body.slice(0, maxSearchBodyChars)
-                  : parsed.body,
-            }
-          : {}),
       })
     }
   }
 
   await walk(vaultReal, '')
+  return { hitScanLimit, skippedCount }
+}
+
+export interface VaultAssetReferenceScanResult {
+  referencesByAsset: Map<string, string[]>
+  scanComplete: boolean
+  scannedNoteCount: number
+  skippedNoteCount: number
+  hitScanLimit: boolean
+}
+
+/**
+ * Scan all visible Markdown notes in the Vault (body and raw record) to build
+ * a deterministic map from normalized `assets/...` paths to referencing note paths.
+ */
+export async function scanVaultAssetReferences(
+  vaultDir: string,
+  options: { excludeNotePath?: string; signal?: AbortSignal } = {},
+): Promise<VaultAssetReferenceScanResult> {
+  const referencesByAsset = new Map<string, string[]>()
+  if (options.signal?.aborted) {
+    return {
+      referencesByAsset,
+      scanComplete: false,
+      scannedNoteCount: 0,
+      skippedNoteCount: 0,
+      hitScanLimit: false,
+    }
+  }
+
+  const vaultReal = await resolveVaultRealRoot(vaultDir)
+  if (vaultReal === undefined) {
+    return {
+      referencesByAsset,
+      scanComplete: true,
+      scannedNoteCount: 0,
+      skippedNoteCount: 0,
+      hitScanLimit: false,
+    }
+  }
+
+  let scannedNoteCount = 0
+  const outcome = await walkVaultMarkdownFiles(
+    vaultReal,
+    { signal: options.signal, excludeRelPath: options.excludeNotePath },
+    ({ relPath, rawText }) => {
+      scannedNoteCount += 1
+      const parsed = parseNoteMarkdown(rawText, relPath)
+      const combined =
+        parsed.rawRecord !== undefined && parsed.rawRecord !== ''
+          ? `${parsed.body}\n\n${parsed.rawRecord}`
+          : parsed.body
+      const refs = extractNoteAssetReferences(relPath, combined)
+      for (const ref of refs) {
+        let holders = referencesByAsset.get(ref.assetPath)
+        if (holders === undefined) {
+          holders = []
+          referencesByAsset.set(ref.assetPath, holders)
+        }
+        holders.push(relPath)
+      }
+    },
+  )
+
+  for (const holders of referencesByAsset.values()) {
+    holders.sort((a, b) => a.localeCompare(b))
+  }
+
+  return {
+    referencesByAsset,
+    scanComplete:
+      !outcome.hitScanLimit && outcome.skippedCount === 0 && options.signal?.aborted !== true,
+    scannedNoteCount,
+    skippedNoteCount: outcome.skippedCount,
+    hitScanLimit: outcome.hitScanLimit,
+  }
+}
+
+/**
+ * Recursively scan visible `.md` notes inside `vaultDir`, skipping all hidden
+ * entries (`.` prefix) and any symlink escaping the Vault root.
+ */
+export async function scanVaultNotes(
+  vaultDir: string,
+  options: { signal?: AbortSignal; includeBody?: boolean; maxSearchBodyChars?: number } = {},
+): Promise<ScannedVaultResult> {
+  const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
+  const empty: ScannedVaultResult = {
+    vaultDir,
+    notes: [],
+    tree: [],
+    tags: [],
+    allNotes: [],
+  }
+  if (signal?.aborted) return empty
+
+  const vaultReal = await resolveVaultRealRoot(vaultDir)
+  if (vaultReal === undefined) return empty
+
+  const allNotes: ScannedNoteRecord[] = []
+  await walkVaultMarkdownFiles(vaultReal, { signal }, ({ relPath, rawText, modifiedAt, size }) => {
+    const parsed = parseNoteMarkdown(rawText, relPath)
+    const slashIdx = relPath.lastIndexOf('/')
+    const folder = slashIdx === -1 ? '' : relPath.slice(0, slashIdx)
+
+    allNotes.push({
+      path: relPath,
+      title: parsed.title,
+      excerpt: parsed.excerpt,
+      tags: parsed.tags,
+      ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
+      modifiedAt,
+      size,
+      folder,
+      ...(includeBody
+        ? {
+            searchBody:
+              parsed.body.length > maxSearchBodyChars
+                ? parsed.body.slice(0, maxSearchBodyChars)
+                : parsed.body,
+          }
+        : {}),
+    })
+  })
   if (signal?.aborted) return empty
 
   const toSummary = (item: ScannedNoteRecord): NoteSummary => ({
@@ -531,11 +652,12 @@ export async function saveVaultNote(
     )
   }
 
-  const { relPath, absPath } = await resolveWritableVaultFile(vaultDir, input.path)
+  const { relPath, absPath, vaultReal } = await resolveWritableVaultFile(vaultDir, input.path)
 
-  return deps.withFileLock(absPath, async () => {
-    // Re-verify path containment inside the lock to prevent TOCTOU symlink swaps.
-    await resolveWritableVaultFile(vaultDir, relPath)
+  return deps.withFileLock(vaultReal, () =>
+    deps.withFileLock(absPath, async () => {
+      // Re-verify path containment inside the lock to prevent TOCTOU symlink swaps.
+      await resolveWritableVaultFile(vaultDir, relPath)
 
     if (input.expectedSha256 !== undefined) {
       let currentBuf: Buffer
@@ -567,35 +689,133 @@ export async function saveVaultNote(
     await mkdir(path.dirname(absPath), { recursive: true })
     await deps.atomicWriteFile(absPath, safeContent)
     const writtenBuf = Buffer.from(safeContent, 'utf-8')
-    const info = await stat(absPath)
-    return {
-      path: relPath,
-      sha256: sha256Hex(writtenBuf),
-      modifiedAt: Math.round(info.mtimeMs),
-      size: info.size,
-    }
-  })
+      const info = await stat(absPath)
+      return {
+        path: relPath,
+        sha256: sha256Hex(writtenBuf),
+        modifiedAt: Math.round(info.mtimeMs),
+        size: info.size,
+      }
+    }),
+  )
 }
 
 export interface DeleteVaultNoteDeps {
   withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T>
+  deleteAsset?: (
+    vaultDir: string,
+    relAssetPath: string,
+    deps: { withFileLock: DeleteVaultNoteDeps['withFileLock'] },
+  ) => Promise<{ path: string; deleted: true }>
+  normalizeAssetPath?: (rawPath: string) => string
 }
 
-/** Safely delete a single Markdown note inside the Vault under `withFileLock`. */
+export interface DeleteVaultNoteOptions {
+  deleteOrphanAssets?: boolean
+  excludeAssets?: ReadonlyArray<string>
+}
+
+/**
+ * Safely delete a single Markdown note inside the Vault under nested
+ * `withFileLock(vaultReal)` -> `withFileLock(absPath)`, optionally cleaning
+ * up orphan `assets/...` references that are unused elsewhere in the Vault.
+ */
 export async function deleteVaultNote(
   vaultDir: string,
   rawPath: string,
   deps: DeleteVaultNoteDeps,
+  options: DeleteVaultNoteOptions = {},
 ): Promise<NoteDeleteResult> {
-  const { relPath, absPath } = await resolveExistingVaultFile(vaultDir, rawPath, {
+  const excludeSet = new Set<string>()
+  if (options.excludeAssets !== undefined && options.excludeAssets.length > 0) {
+    if (deps.normalizeAssetPath === undefined) {
+      throw new Error('deleteVaultNote requires normalizeAssetPath when excludeAssets are provided')
+    }
+    for (const rawAsset of options.excludeAssets) {
+      excludeSet.add(deps.normalizeAssetPath(rawAsset))
+    }
+  }
+
+  const { relPath, absPath, vaultReal } = await resolveExistingVaultFile(vaultDir, rawPath, {
     rejectSymlinkLeaf: true,
   })
 
-  return deps.withFileLock(absPath, async () => {
-    const verified = await resolveExistingVaultFile(vaultDir, relPath, {
-      rejectSymlinkLeaf: true,
+  return deps.withFileLock(vaultReal, async () => {
+    let candidateAssets: string[] = []
+    let noteScanSkipped = false
+
+    await deps.withFileLock(absPath, async () => {
+      const verified = await resolveExistingVaultFile(vaultDir, relPath, {
+        rejectSymlinkLeaf: true,
+      })
+
+      if (options.deleteOrphanAssets === true) {
+        const info = await stat(verified.absPath)
+        if (!info.isFile() || info.size > NOTES_MAX_FILE_BYTES) {
+          noteScanSkipped = true
+        } else {
+          const rawText = await readFile(verified.absPath, 'utf-8')
+          const parsed = parseNoteMarkdown(rawText, relPath)
+          const combined =
+            parsed.rawRecord !== undefined && parsed.rawRecord !== ''
+              ? `${parsed.body}\n\n${parsed.rawRecord}`
+              : parsed.body
+          candidateAssets = extractNoteAssetReferences(relPath, combined).map(
+            (ref) => ref.assetPath,
+          )
+        }
+      }
+
+      await unlink(verified.absPath)
     })
-    await unlink(verified.absPath)
-    return { path: relPath, deleted: true }
+
+    if (options.deleteOrphanAssets !== true || candidateAssets.length === 0) {
+      return { path: relPath, deleted: true, deletedAssets: [], retainedAssets: [] }
+    }
+
+    if (deps.deleteAsset === undefined) {
+      throw new Error('deleteVaultNote requires deps.deleteAsset when deleteOrphanAssets is true')
+    }
+
+    const scan = await scanVaultAssetReferences(vaultDir)
+    const deletedAssets: string[] = []
+    const retainedAssets: NoteRetainedAsset[] = []
+
+    for (const assetPath of candidateAssets) {
+      if (excludeSet.has(assetPath)) {
+        retainedAssets.push({ path: assetPath, reason: 'excluded' })
+        continue
+      }
+      if (!scan.scanComplete || noteScanSkipped) {
+        retainedAssets.push({ path: assetPath, reason: 'reference_scan_incomplete' })
+        continue
+      }
+      const refs = scan.referencesByAsset.get(assetPath)
+      if (refs !== undefined && refs.length > 0) {
+        retainedAssets.push({
+          path: assetPath,
+          reason: 'referenced_by_other_notes',
+          referencedBy: refs,
+        })
+        continue
+      }
+      try {
+        await deps.deleteAsset(vaultDir, assetPath, { withFileLock: deps.withFileLock })
+        deletedAssets.push(assetPath)
+      } catch (err) {
+        if (err instanceof HelmxError && err.code === 'not_found') {
+          retainedAssets.push({ path: assetPath, reason: 'not_found' })
+        } else {
+          retainedAssets.push({ path: assetPath, reason: 'delete_failed' })
+        }
+      }
+    }
+
+    return {
+      path: relPath,
+      deleted: true,
+      deletedAssets,
+      retainedAssets,
+    }
   })
 }

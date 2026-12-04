@@ -147,6 +147,7 @@ function stripCodeRegions(markdown: string): string {
         activeFenceChar = null
         activeFenceLen = 0
       }
+      kept.push('')
       continue
     }
     const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
@@ -157,44 +158,305 @@ function stripCodeRegions(markdown: string): string {
       if (char === '~' || !rest.includes('`')) {
         activeFenceChar = char
         activeFenceLen = marker.length
+        kept.push('')
         continue
       }
     }
-    // Remove simple inline code spans on non-fenced lines.
-    kept.push(line.replace(/`+[^`]*`+/g, ''))
+    // Remove balanced inline code spans on non-fenced lines without swallowing unclosed backticks.
+    kept.push(line.replace(/(`+)([^\n]*?)\1/g, ''))
   }
   return kept.join('\n')
 }
 
+const INLINE_LINK_RE =
+  /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
+const REF_DEF_FULL_LINE_RE =
+  /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/
+const REF_DEF_SCAN_RE = /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)/gm
+const HTML_TAG_ATTR_RE =
+  /<(?:img|a|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi
+const HTML_CONTAINER_RE =
+  /<(a|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>[\s\S]*?<\/\1>/gi
+
 /**
  * Extract unique Vault `assets/...` references from a Markdown note body,
- * preserving first-seen order for rendering the reader Attachments strip.
+ * preserving first-seen order for rendering the Attachments strip.
  */
 export function extractNoteAssetLinks(currentNotePath: string, markdown: string): NoteAssetLink[] {
   if (currentNotePath === '' || markdown === '') return []
   const cleaned = stripCodeRegions(markdown)
-  const links: NoteAssetLink[] = []
-  const seen = new Set<string>()
+  const hits: Array<{ index: number; link: NoteAssetLink }> = []
 
-  // Matches `[label](target)` and `![alt](target)`, allowing `<...>` or balanced single-level parens.
-  const re = /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
+  INLINE_LINK_RE.lastIndex = 0
   let match: RegExpExecArray | null
-  while ((match = re.exec(cleaned)) !== null) {
+  while ((match = INLINE_LINK_RE.exec(cleaned)) !== null) {
     const isImage = match[1] === '!'
     const rawTarget = stripMarkdownDestinationTitle(match[2] ?? '')
     if (rawTarget === '') continue
     const assetPath = resolveRelativeAssetPath(currentNotePath, rawTarget)
-    if (assetPath === null || seen.has(assetPath)) continue
-    seen.add(assetPath)
-    const name = assetPath.split('/').at(-1) ?? assetPath
-    links.push({
-      assetPath,
-      name,
-      rawHref: rawTarget,
-      isImage,
+    if (assetPath === null) continue
+    hits.push({
+      index: match.index,
+      link: {
+        assetPath,
+        name: assetPath.split('/').at(-1) ?? assetPath,
+        rawHref: rawTarget,
+        isImage,
+      },
     })
   }
+
+  REF_DEF_SCAN_RE.lastIndex = 0
+  while ((match = REF_DEF_SCAN_RE.exec(cleaned)) !== null) {
+    const rawTarget = stripMarkdownDestinationTitle(match[1] ?? '')
+    if (rawTarget === '') continue
+    const assetPath = resolveRelativeAssetPath(currentNotePath, rawTarget)
+    if (assetPath === null) continue
+    hits.push({
+      index: match.index,
+      link: {
+        assetPath,
+        name: assetPath.split('/').at(-1) ?? assetPath,
+        rawHref: rawTarget,
+        isImage: false,
+      },
+    })
+  }
+
+  HTML_TAG_ATTR_RE.lastIndex = 0
+  while ((match = HTML_TAG_ATTR_RE.exec(cleaned)) !== null) {
+    const rawTarget = (match[1] ?? match[2] ?? match[3] ?? '').trim()
+    if (rawTarget === '') continue
+    const assetPath = resolveRelativeAssetPath(currentNotePath, rawTarget)
+    if (assetPath === null) continue
+    hits.push({
+      index: match.index,
+      link: {
+        assetPath,
+        name: assetPath.split('/').at(-1) ?? assetPath,
+        rawHref: rawTarget,
+        isImage: match[0].toLowerCase().startsWith('<img'),
+      },
+    })
+  }
+
+  hits.sort((a, b) => a.index - b.index)
+  const links: NoteAssetLink[] = []
+  const seen = new Set<string>()
+  for (const hit of hits) {
+    if (seen.has(hit.link.assetPath)) continue
+    seen.add(hit.link.assetPath)
+    links.push(hit.link)
+  }
   return links
+}
+
+export function extractAllNoteAssetPaths(currentNotePath: string, markdown: string): string[] {
+  return extractNoteAssetLinks(currentNotePath, markdown).map((item) => item.assetPath)
+}
+
+function stripTargetAssetFromPlainSegment(
+  segment: string,
+  currentNotePath: string,
+  targetAssetPath: string,
+): { text: string; removedCount: number } {
+  const ranges: Array<{ start: number; end: number }> = []
+  let match: RegExpExecArray | null
+
+  INLINE_LINK_RE.lastIndex = 0
+  while ((match = INLINE_LINK_RE.exec(segment)) !== null) {
+    const rawTarget = stripMarkdownDestinationTitle(match[2] ?? '')
+    if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
+      ranges.push({ start: match.index, end: match.index + match[0].length })
+    }
+  }
+
+  HTML_CONTAINER_RE.lastIndex = 0
+  while ((match = HTML_CONTAINER_RE.exec(segment)) !== null) {
+    const rawTarget = (match[2] ?? match[3] ?? match[4] ?? '').trim()
+    if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
+      ranges.push({ start: match.index, end: match.index + match[0].length })
+    }
+  }
+
+  HTML_TAG_ATTR_RE.lastIndex = 0
+  while ((match = HTML_TAG_ATTR_RE.exec(segment)) !== null) {
+    const rawTarget = (match[1] ?? match[2] ?? match[3] ?? '').trim()
+    if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
+      const start = match.index
+      const end = match.index + match[0].length
+      const covered = ranges.some((r) => start >= r.start && end <= r.end)
+      if (!covered) {
+        ranges.push({ start, end })
+      }
+    }
+  }
+
+  if (ranges.length === 0) return { text: segment, removedCount: 0 }
+
+  ranges.sort((a, b) => a.start - b.start)
+  let out = ''
+  let cursor = 0
+  let removedCount = 0
+
+  for (const r of ranges) {
+    if (r.start < cursor) continue
+    const before = segment.slice(cursor, r.start)
+    out += before
+    cursor = r.end
+    removedCount += 1
+    // Collapse one horizontal space when removal sits cleanly between two words.
+    if (out.endsWith(' ') && segment[cursor] === ' ') {
+      out = out.slice(0, -1)
+    }
+  }
+  out += segment.slice(cursor)
+  return { text: out, removedCount }
+}
+
+function stripTargetAssetFromNonCodeLine(
+  line: string,
+  currentNotePath: string,
+  targetAssetPath: string,
+): { line: string; removedCount: number } {
+  let out = ''
+  let cursor = 0
+  let removedCount = 0
+  const codeRe = /(`+)([^\n]*?)\1/g
+  let match: RegExpExecArray | null
+
+  while ((match = codeRe.exec(line)) !== null) {
+    if (match.index > cursor) {
+      const plain = stripTargetAssetFromPlainSegment(
+        line.slice(cursor, match.index),
+        currentNotePath,
+        targetAssetPath,
+      )
+      out += plain.text
+      removedCount += plain.removedCount
+    }
+    out += match[0]
+    cursor = match.index + match[0].length
+  }
+
+  if (cursor < line.length) {
+    const plain = stripTargetAssetFromPlainSegment(
+      line.slice(cursor),
+      currentNotePath,
+      targetAssetPath,
+    )
+    out += plain.text
+    removedCount += plain.removedCount
+  }
+
+  return { line: out, removedCount }
+}
+
+/**
+ * Remove all Markdown/HTML references pointing to `targetAssetPath` outside fenced
+ * code blocks and inline code spans, dropping lines that become empty solely due
+ * to the removal without altering surrounding prose or line endings unnecessarily.
+ */
+export function removeAssetReferencesFromMarkdown(
+  currentNotePath: string,
+  markdown: string,
+  targetAssetPath: string,
+): { markdown: string; removedCount: number } {
+  if (currentNotePath === '' || markdown === '' || targetAssetPath === '') {
+    return { markdown, removedCount: 0 }
+  }
+
+  const eol = markdown.includes('\r\n') ? '\r\n' : '\n'
+  const hasTrailingNewline = markdown.endsWith('\n')
+  const rawLines = markdown.replace(/\r\n/g, '\n').split('\n')
+  const outputLines: Array<{ text: string; removedHere: boolean }> = []
+
+  let activeFenceChar: '`' | '~' | null = null
+  let activeFenceLen = 0
+  let totalRemoved = 0
+
+  for (const line of rawLines) {
+    const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
+    if (activeFenceChar !== null) {
+      const closeRe =
+        activeFenceChar === '`'
+          ? new RegExp(`^[ \\t]{0,3}\`{${activeFenceLen},}[ \\t]*$`)
+          : new RegExp(`^[ \\t]{0,3}~{${activeFenceLen},}[ \\t]*$`)
+      if (closeRe.test(trimmed)) {
+        activeFenceChar = null
+        activeFenceLen = 0
+      }
+      outputLines.push({ text: line, removedHere: false })
+      continue
+    }
+
+    const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
+    if (openMatch !== null) {
+      const marker = openMatch[1]!
+      const rest = openMatch[2] ?? ''
+      const char = marker[0] as '`' | '~'
+      if (char === '~' || !rest.includes('`')) {
+        activeFenceChar = char
+        activeFenceLen = marker.length
+        outputLines.push({ text: line, removedHere: false })
+        continue
+      }
+    }
+
+    const refMatch = REF_DEF_FULL_LINE_RE.exec(line)
+    if (refMatch !== null) {
+      const rawTarget = stripMarkdownDestinationTitle(refMatch[1] ?? '')
+      if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
+        totalRemoved += 1
+        outputLines.push({ text: '', removedHere: true })
+        continue
+      }
+    }
+
+    const stripped = stripTargetAssetFromNonCodeLine(line, currentNotePath, targetAssetPath)
+    if (stripped.removedCount > 0) {
+      totalRemoved += stripped.removedCount
+      if (stripped.line.trim() === '') {
+        outputLines.push({ text: '', removedHere: true })
+      } else {
+        outputLines.push({ text: stripped.line.trimEnd(), removedHere: false })
+      }
+    } else {
+      outputLines.push({ text: line, removedHere: false })
+    }
+  }
+
+  if (totalRemoved === 0) {
+    return { markdown, removedCount: 0 }
+  }
+
+  const kept: string[] = []
+  let justDroppedRemovedLine = false
+  for (const entry of outputLines) {
+    if (entry.removedHere) {
+      justDroppedRemovedLine = true
+      continue
+    }
+    if (
+      justDroppedRemovedLine &&
+      entry.text.trim() === '' &&
+      (kept.length === 0 || kept.at(-1)?.trim() === '')
+    ) {
+      continue
+    }
+    justDroppedRemovedLine = false
+    kept.push(entry.text)
+  }
+
+  while (kept.length > 0 && kept.at(-1)?.trim() === '' && outputLines.at(-1)?.removedHere) {
+    kept.pop()
+  }
+
+  let next = kept.join(eol)
+  if (hasTrailingNewline && next !== '' && !next.endsWith(eol)) {
+    next += eol
+  }
+  return { markdown: next, removedCount: totalRemoved }
 }
 
 function isPreviewableImageContentType(rawContentType: string | null): boolean {
@@ -349,6 +611,27 @@ export class VaultAssetBlobCache {
       }
     }
     this.entries.clear()
+  }
+
+  /**
+   * Immediately evict a deleted or invalidated `assetPath` from cache and abort
+   * any in-flight fetch, revoking its `blob:` URL cleanly.
+   */
+  evict(assetPath: string): void {
+    const flight = this.inflight.get(assetPath)
+    if (flight !== undefined) {
+      this.inflight.delete(assetPath)
+      flight.controller.abort()
+    }
+    const existing = this.entries.get(assetPath)
+    if (existing !== undefined) {
+      this.entries.delete(assetPath)
+      try {
+        this.revokeUrl(existing.url)
+      } catch {
+        // Ignore revoke errors during eviction.
+      }
+    }
   }
 
   /** Snapshot count of cached entries (for diagnostics & unit tests). */

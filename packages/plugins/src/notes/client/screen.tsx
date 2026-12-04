@@ -17,6 +17,7 @@ import { Activity, useMemo, useState, type ReactNode } from 'react'
 import {
   Button,
   Callout,
+  Checkbox,
   ConfirmDialog,
   IconButton,
   LoadingState,
@@ -43,6 +44,8 @@ import { NOTES_LIST_TAB_KEY } from './models.ts'
 import {
   NOTES_COPY,
   notesConfirmDeleteBody,
+  notesDeleteOrphanCheckboxLabel,
+  notesDeleteSharedAssetsNotice,
   notesDiscardCloseTabsBody,
   notesOpenTabsCountLabel,
   notesSaveShortcutTitle,
@@ -253,6 +256,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               resolveImage={model.getResolveImageForNote(notePath)}
               onDownloadAsset={model.downloadAsset}
               onUploadAsset={(file) => model.uploadAssetForNote(notePath, file)}
+              onStageRemoveAsset={(assetPath) => model.stageRemoveAssetForNote(notePath, assetPath)}
               registerEditorCleanup={model.getRegisterEditorCleanup(notePath)}
               editorLoader={props.editorLoader}
             />
@@ -345,10 +349,71 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           confirmText={t(NOTES_COPY.delete)}
           cancelText={t(NOTES_COPY.cancel)}
           danger
+          pending={model.deleting || model.pendingDeleteAssets.status === 'loading'}
           inline={props.inlineDrawer}
           onConfirm={model.confirmDelete}
           onCancel={() => model.requestDelete(null)}
-        />
+        >
+          {model.pendingDeleteAssets.status === 'loading' ? (
+            <div className="notes-delete-assets-box">
+              <span className="notes-delete-assets-loading">
+                {t(NOTES_COPY.checkingAttachments)}
+              </span>
+            </div>
+          ) : model.pendingDeleteAssets.status === 'error' ? (
+            <div className="notes-delete-assets-box">
+              <span className="notes-delete-assets-note">
+                {t(NOTES_COPY.checkingAttachmentsFailed)}
+              </span>
+            </div>
+          ) : model.pendingDeleteAssets.status === 'ready' &&
+            (model.pendingDeleteAssets.orphanAssets.length > 0 ||
+              model.pendingDeleteAssets.sharedAssets.length > 0) ? (
+            <div className="notes-delete-assets-box">
+              {!model.pendingDeleteAssets.scanComplete ? (
+                <span className="notes-delete-assets-note">
+                  {t(NOTES_COPY.deleteOrphanScanIncomplete)}
+                </span>
+              ) : model.pendingDeleteAssets.orphanAssets.length > 0 ? (
+                <>
+                  <Checkbox
+                    checked={model.deleteOrphanAssetsChecked}
+                    onChange={model.setDeleteOrphanAssetsChecked}
+                    disabled={model.deleting}
+                    label={notesDeleteOrphanCheckboxLabel(
+                      model.pendingDeleteAssets.orphanAssets.length,
+                      model.locale,
+                    )}
+                  />
+                  <div className="notes-delete-assets-list">
+                    {model.pendingDeleteAssets.orphanAssets.slice(0, 5).map((item) => (
+                      <span
+                        key={item.path}
+                        className="notes-delete-assets-item mono"
+                        title={item.path}
+                      >
+                        {item.name}
+                      </span>
+                    ))}
+                    {model.pendingDeleteAssets.orphanAssets.length > 5 ? (
+                      <span className="notes-delete-assets-item">
+                        {`+${model.pendingDeleteAssets.orphanAssets.length - 5}`}
+                      </span>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+              {model.pendingDeleteAssets.sharedAssets.length > 0 ? (
+                <span className="notes-delete-assets-note">
+                  {notesDeleteSharedAssetsNotice(
+                    model.pendingDeleteAssets.sharedAssets.length,
+                    model.locale,
+                  )}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </ConfirmDialog>
 
         <ConfirmDialog
           open={model.pendingClose !== null}

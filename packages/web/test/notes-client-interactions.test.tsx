@@ -284,6 +284,9 @@ function createDomWysiwygLoader(counters?: { mounts: number; destroys: number })
             currentMd = nextMd
             renderDomFromMarkdown(currentMd)
           },
+          applyMarkdownEdit: (nextMd: string) => {
+            mutate(nextMd)
+          },
           getCursorContext: () => ({
             textBeforeCursor: currentMd,
             isAtDocStart: currentMd.length === 0,
@@ -2997,6 +3000,482 @@ describe('notes-client-interactions', () => {
       ])
     } finally {
       splitMounted.unmount()
+    }
+  })
+
+  test('Edit-mode attachment removal supports Undo, cleans orphans only on Save (protecting shared & open-draft refs), reclaims session uploads on Cancel, and cascade-deletes via ConfirmDialog precheck', TIMEOUT, async () => {
+    const noteAPath = 'topics/guide-a.md'
+    const noteBPath = 'topics/draft-b.md'
+    const noteCPath = 'topics/note-c.md'
+    const soloAsset = 'assets/2026-12/solo.png'
+    const sharedSavedAsset = 'assets/2026-12/shared-saved.png'
+    const sharedDraftAsset = 'assets/2026-12/shared-draft.png'
+
+    const notesDb: Record<
+      string,
+      {
+        path: string
+        title: string
+        content: string
+        body: string
+        tags: string[]
+        modifiedAt: number
+        size: number
+        sha256: string
+      }
+    > = {
+      [noteAPath]: {
+        path: noteAPath,
+        title: 'Guide A',
+        content:
+          `# Guide A\n\n` +
+          `![Solo](../${soloAsset})\n\n` +
+          `![SharedSaved](../${sharedSavedAsset})\n\n` +
+          `![SharedDraft](../${sharedDraftAsset})`,
+        body:
+          `# Guide A\n\n` +
+          `![Solo](../${soloAsset})\n\n` +
+          `![SharedSaved](../${sharedSavedAsset})\n\n` +
+          `![SharedDraft](../${sharedDraftAsset})`,
+        tags: [],
+        modifiedAt: MODIFIED_OVERVIEW_MS,
+        size: 160,
+        sha256: 'sha-guide-a-1',
+      },
+      [noteBPath]: {
+        path: noteBPath,
+        title: 'Draft B',
+        content: '# Draft B\n\nInitial text.',
+        body: '# Draft B\n\nInitial text.',
+        tags: [],
+        modifiedAt: MODIFIED_LINKED_MS,
+        size: 64,
+        sha256: 'sha-draft-b-1',
+      },
+      [noteCPath]: {
+        path: noteCPath,
+        title: 'Note C',
+        content: `# Note C\n\n![Solo](../${soloAsset})`,
+        body: `# Note C\n\n![Solo](../${soloAsset})`,
+        tags: [],
+        modifiedAt: MODIFIED_LINKED_MS - 1000,
+        size: 64,
+        sha256: 'sha-note-c-1',
+      },
+    }
+
+    const customIndex = {
+      vaultDir: '/tmp-vault/notes',
+      notes: Object.values(notesDb).map((n) => ({
+        path: n.path,
+        title: n.title,
+        excerpt: 'Text',
+        tags: n.tags,
+        modifiedAt: n.modifiedAt,
+        size: n.size,
+        folder: 'topics',
+      })),
+      tree: [{ name: 'topics', path: 'topics', kind: 'dir', count: 3, children: [] }],
+      tags: [],
+    }
+
+    const deletedAssetCalls: Array<{ path: string; force?: boolean }> = []
+    const deleteNoteCalls: Array<Record<string, unknown>> = []
+    const saveCalls: Array<Record<string, unknown>> = []
+    const revokedUrls: string[] = []
+    let uploadSeq = 0
+    let resolveListAssets!: (value: unknown) => void
+    let listAssetsDeferred: Promise<unknown> | null = null
+
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    let blobSeq = 0
+    URL.createObjectURL = () => `blob:notes-lifecycle-${++blobSeq}`
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      isSplit: false,
+      hostedSidebar: true,
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(customIndex)
+        if (actionId === 'read') return structuredClone(notesDb[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          saveCalls.push(structuredClone(input))
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          if (notesDb[p] !== undefined) {
+            notesDb[p] = {
+              ...notesDb[p],
+              content,
+              body: content,
+              sha256: 'sha-guide-a-2',
+            }
+          }
+          return { path: p, sha256: 'sha-guide-a-2', modifiedAt: Date.now(), size: content.length }
+        }
+        if (actionId === 'delete_asset') {
+          const assetPath = String(input['path'] ?? '')
+          const force = input['force'] === true
+          deletedAssetCalls.push({ path: assetPath, ...(force ? { force } : {}) })
+          if (!force && assetPath === sharedSavedAsset) {
+            throw new Error(`Asset '${assetPath}' is still referenced`)
+          }
+          return { path: assetPath, deleted: true }
+        }
+        if (actionId === 'list_assets') {
+          if (listAssetsDeferred !== null) {
+            return await listAssetsDeferred
+          }
+          if (String(input['notePath'] ?? '') === noteCPath) {
+            return {
+              vaultDir: '/tmp-vault/notes',
+              referenceScanComplete: true,
+              assets: [
+                {
+                  path: soloAsset,
+                  name: 'solo.png',
+                  mime: 'image/png',
+                  inlineSafe: true,
+                  size: 10,
+                  modifiedAt: 1,
+                  existsOnDisk: true,
+                  referencedBy: [noteCPath],
+                },
+              ],
+            }
+          }
+          return {
+            vaultDir: '/tmp-vault/notes',
+            referenceScanComplete: true,
+            assets: [
+              {
+                path: soloAsset,
+                name: 'solo.png',
+                mime: 'image/png',
+                inlineSafe: true,
+                size: 10,
+                modifiedAt: 1,
+                existsOnDisk: true,
+                referencedBy: [noteAPath],
+              },
+              {
+                path: sharedSavedAsset,
+                name: 'shared-saved.png',
+                mime: 'image/png',
+                inlineSafe: true,
+                size: 10,
+                modifiedAt: 1,
+                existsOnDisk: true,
+                referencedBy: [noteAPath, 'topics/other-saved.md'],
+              },
+            ],
+          }
+        }
+        if (actionId === 'delete') {
+          deleteNoteCalls.push(structuredClone(input))
+          return {
+            path: String(input['path'] ?? ''),
+            deleted: true,
+            deletedAssets: input['deleteOrphanAssets'] === true ? [soloAsset] : [],
+            retainedAssets: [],
+          }
+        }
+        return {}
+      },
+      onFetchRoute: async (routePath, init) => {
+        if ((init?.method ?? 'GET') === 'GET' && routePath.startsWith('/assets?')) {
+          return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+            status: 200,
+            headers: { 'content-type': 'image/png', 'content-disposition': 'inline' },
+          })
+        }
+        if (init?.method === 'POST' && routePath.startsWith('/assets?')) {
+          uploadSeq += 1
+          const url = new URL(routePath, 'http://localhost')
+          const name = url.searchParams.get('name') ?? `up-${uploadSeq}.png`
+          const storedPath = `assets/2026-12/20261204-09000${uploadSeq}-${name}`
+          return new Response(
+            JSON.stringify({
+              path: storedPath,
+              name: `${storedPath.split('/').at(-1)}`,
+              mime: 'image/png',
+              inlineSafe: true,
+              size: 8,
+              sha256: `sha-up-${uploadSeq}`,
+              modifiedAt: Date.now(),
+              relativePath: `../${storedPath}`,
+              markdownLink: `![${name}](../${storedPath})`,
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response('{}', { status: 404 })
+      },
+    })
+
+    const mounted = await harness.mount({ path: noteAPath })
+    try {
+      const { stageHost } = mounted
+      const activeSurface = (): HTMLElement => {
+        const surface = [...stageHost.querySelectorAll('.notes-reader-surface')].find(
+          (el) => (el as HTMLElement).style.display !== 'none',
+        ) as HTMLElement | undefined
+        assert.ok(surface !== undefined, 'expected a visible .notes-reader-surface')
+        return surface
+      }
+      await flushMacrotask()
+      await act(async () => {})
+
+      // Pin Tab A (`Guide A`) so opening `Draft B` opens a second tab instead of replacing the preview slot
+      const initialTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Guide A'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        initialTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+
+      // Open Tab B in edit mode with an unsaved draft referencing `sharedDraftAsset`
+      await act(async () => {
+        const listTabBtn = stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement
+        listTabBtn.click()
+      })
+      const cardB = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Draft B'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        cardB.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(activeSurface())
+      await switchEditorMode(activeSurface(), 'Source')
+      const taB = activeSurface().querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(taB, `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
+      })
+
+      // Switch back to Tab A and enter Edit mode
+      const tabA = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Guide A'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        tabA.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(activeSurface())
+
+      // 1. Edit-mode attachment strip renders 3 attachments with Remove buttons
+      const editStrip = activeSurface().querySelector('.notes-wysiwyg-attachments')
+      assert.ok(editStrip !== null, 'edit mode renders .notes-wysiwyg-attachments strip')
+      assert.equal(editStrip.querySelectorAll('.notes-attachment-item').length, 3)
+
+      // 2. Upload a temp image in this edit session, remove an existing attachment, then Undo restores it without disk delete
+      const fileInput = activeSurface().querySelector('input.helmx-md-file-input') as HTMLInputElement
+      const tempUpload = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'temp-up.png', { type: 'image/png' })
+      Object.defineProperty(fileInput, 'files', { value: [tempUpload], configurable: true })
+      await act(async () => {
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(activeSurface().querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length, 4)
+
+      const removeSoloBtn = activeSurface().querySelector('button[aria-label="Remove attachment solo.png"]') as HTMLButtonElement
+      await act(async () => {
+        removeSoloBtn.click()
+      })
+      assert.equal(
+        activeSurface().querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length,
+        3,
+        'removing solo.png drops it from edit strip',
+      )
+      assert.equal(deletedAssetCalls.length, 0, 'removing in edit mode must NEVER delete from disk immediately')
+
+      // Toolbar Undo brings solo.png back cleanly
+      const undoBtn = activeSurface().querySelector('button[aria-label="Undo"]') as HTMLButtonElement
+      assert.ok(undoBtn !== null)
+      await act(async () => {
+        undoBtn.click()
+      })
+      assert.equal(
+        activeSurface().querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length,
+        4,
+        'Undo restores solo.png to edit strip',
+      )
+
+      // 3. Cancel Edit reclaims ONLY session upload `temp-up.png`, leaving solo.png untouched on disk
+      await act(async () => {
+        buttonByText(stageHost, 'Cancel').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(deletedAssetCalls, [{ path: 'assets/2026-12/20261204-090001-temp-up.png' }])
+      deletedAssetCalls.length = 0
+
+      // 4. Re-enter Edit mode: remove solo.png, shared-saved.png, and shared-draft.png, then Save
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(activeSurface())
+      for (const name of ['solo.png', 'shared-saved.png', 'shared-draft.png']) {
+        const btn = activeSurface().querySelector(`button[aria-label="Remove attachment ${name}"]`) as HTMLButtonElement
+        await act(async () => {
+          btn.click()
+        })
+      }
+      assert.ok(activeSurface().querySelector('.notes-wysiwyg-attachments') === null)
+
+      await act(async () => {
+        buttonByText(stageHost, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.equal(saveCalls.length, 1)
+      // Must NEVER add pruneRemovedAssets onto `save` payload
+      assert.equal('pruneRemovedAssets' in saveCalls[0]!, false)
+      // `shared-draft.png` is skipped upfront because Tab B holds it in an open editing draft!
+      // `solo.png` & `shared-saved.png` attempt non-forced `delete_asset`; backend retains `shared-saved.png` via 409!
+      assert.deepEqual(
+        deletedAssetCalls.map((c) => c.path),
+        [soloAsset, sharedSavedAsset],
+      )
+      assert.equal(deletedAssetCalls.every((c) => c.force === undefined), true)
+      assert.ok(revokedUrls.length >= 1, 'deleting solo.png evicts its blob URL from VaultAssetBlobCache')
+      assert.ok(harness.logs.notices.some((n) => n.message.includes('removed 1 unused attachment')))
+
+      // 5. Delete Note confirmation dialog: gates while inspect loads, defaults Checkbox to checked, allows opt-out & cascade
+      // Prepare note with refs for delete inspection
+      notesDb[noteAPath] = {
+        ...notesDb[noteAPath]!,
+        content: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
+        body: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
+      }
+      // Reload via menu so session reflects updated note body
+      const docMenu = activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement
+      await openDropdownMenu(docMenu)
+      await clickMenuItemByText(stageHost, 'Reload from disk')
+      await flushMacrotask()
+      await act(async () => {})
+
+      listAssetsDeferred = new Promise((resolve) => {
+        resolveListAssets = resolve
+      })
+      await openDropdownMenu(activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement)
+      await clickMenuItemByText(stageHost, 'Delete')
+      await act(async () => {})
+
+      // While pre-check is pending, confirm Delete button is disabled (`aria-busy="true"`)
+      assert.ok((stageHost.textContent ?? '').includes('Checking attachment references'))
+      const busyConfirmBtn = stageHost.querySelector('button.btn-danger') as HTMLButtonElement
+      assert.ok(busyConfirmBtn !== null)
+      assert.equal(busyConfirmBtn.disabled, true)
+
+      resolveListAssets({
+        vaultDir: '/tmp-vault/notes',
+        referenceScanComplete: true,
+        assets: [
+          {
+            path: soloAsset,
+            name: 'solo.png',
+            mime: 'image/png',
+            inlineSafe: true,
+            size: 10,
+            modifiedAt: 1,
+            existsOnDisk: true,
+            referencedBy: [noteAPath],
+          },
+          {
+            path: sharedSavedAsset,
+            name: 'shared-saved.png',
+            mime: 'image/png',
+            inlineSafe: true,
+            size: 10,
+            modifiedAt: 1,
+            existsOnDisk: true,
+            referencedBy: [noteAPath, 'topics/other-saved.md'],
+          },
+        ],
+      })
+      listAssetsDeferred = null
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.ok((stageHost.textContent ?? '').includes('Also delete 1 orphan attachment(s) referenced only by this note'))
+      assert.ok((stageHost.textContent ?? '').includes('solo.png'))
+      assert.ok((stageHost.textContent ?? '').includes('1 other attachment(s) are still referenced elsewhere'))
+
+      const orphanCheckbox = stageHost.querySelector('button[role="checkbox"]') as HTMLButtonElement
+      assert.ok(orphanCheckbox !== null)
+      assert.equal(orphanCheckbox.getAttribute('aria-checked'), 'true', 'cascade orphan checkbox defaults to checked')
+
+      // Uncheck -> confirm sends without deleteOrphanAssets
+      await act(async () => {
+        orphanCheckbox.click()
+      })
+      assert.equal(orphanCheckbox.getAttribute('aria-checked'), 'false')
+      await act(async () => {
+        orphanCheckbox.click()
+      })
+      assert.equal(orphanCheckbox.getAttribute('aria-checked'), 'true')
+
+      const finalConfirmBtn = stageHost.querySelector('button.btn-danger') as HTMLButtonElement
+      assert.equal(finalConfirmBtn.disabled, false)
+      await act(async () => {
+        finalConfirmBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.deepEqual(deleteNoteCalls, [
+        {
+          path: noteAPath,
+          deleteOrphanAssets: true,
+          excludeAssets: [sharedDraftAsset],
+        },
+      ])
+
+      // 6. Verify unchecking the orphan checkbox sends `delete` without `deleteOrphanAssets: true`
+      const fixedListBtn2 = stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement
+      await act(async () => {
+        fixedListBtn2.click()
+      })
+      const cardC = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Note C'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        cardC.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      await openDropdownMenu(activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement)
+      await clickMenuItemByText(stageHost, 'Delete')
+      await flushMacrotask()
+      await act(async () => {})
+      const optOutCheckbox = stageHost.querySelector('button[role="checkbox"]') as HTMLButtonElement
+      await act(async () => {
+        optOutCheckbox.click()
+      })
+      assert.equal(optOutCheckbox.getAttribute('aria-checked'), 'false')
+      await act(async () => {
+        ;(stageHost.querySelector('button.btn-danger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(deleteNoteCalls[1], { path: noteCPath })
+    } finally {
+      mounted.unmount()
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
     }
   })
 })

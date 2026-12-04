@@ -83,9 +83,30 @@ export interface NoteSaveResult {
   size: number
 }
 
+export type NoteRetainedAssetReason =
+  | 'referenced_by_other_notes'
+  | 'reference_scan_incomplete'
+  | 'excluded'
+  | 'not_found'
+  | 'delete_failed'
+
+export interface NoteRetainedAsset {
+  path: string
+  reason: NoteRetainedAssetReason
+  referencedBy?: string[]
+}
+
 export interface NoteDeleteResult {
   path: string
   deleted: true
+  deletedAssets: string[]
+  retainedAssets: NoteRetainedAsset[]
+}
+
+export interface DeleteVaultNoteInput {
+  path: string
+  deleteOrphanAssets?: boolean
+  excludeAssets?: string[]
 }
 
 export const NOTE_SUMMARY_SCHEMA = {
@@ -237,21 +258,65 @@ export const SAVE_OUTPUT_SCHEMA = {
   },
 } as const
 
+export const NOTE_RETAINED_ASSET_SCHEMA = {
+  type: 'object',
+  required: ['path', 'reason'],
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', description: 'Retained Vault-relative POSIX asset path under assets/' },
+    reason: {
+      type: 'string',
+      enum: [
+        'referenced_by_other_notes',
+        'reference_scan_incomplete',
+        'excluded',
+        'not_found',
+        'delete_failed',
+      ],
+      description: 'Reason why the asset was kept on disk when deleting the note',
+    },
+    referencedBy: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Other note paths that still reference this retained asset',
+    },
+  },
+} as const
+
 export const DELETE_INPUT_SCHEMA = {
   type: 'object',
   required: ['path'],
   additionalProperties: false,
   properties: {
     path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to delete' },
+    deleteOrphanAssets: {
+      type: 'boolean',
+      description: 'When true, also delete attachments referenced by this note that are unused elsewhere',
+    },
+    excludeAssets: {
+      type: 'array',
+      items: { type: 'string', minLength: 1 },
+      description: 'Optional asset paths under assets/ to retain even if no saved note references them',
+    },
   },
 } as const
 
 export const DELETE_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['path', 'deleted'],
+  required: ['path', 'deleted', 'deletedAssets', 'retainedAssets'],
   additionalProperties: false,
   properties: {
     path: { type: 'string', description: 'Deleted Vault-relative POSIX path' },
     deleted: { type: 'boolean', description: 'Always true on successful deletion' },
+    deletedAssets: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Orphan asset paths under assets/ removed alongside the note',
+    },
+    retainedAssets: {
+      type: 'array',
+      items: NOTE_RETAINED_ASSET_SCHEMA,
+      description: 'Referenced assets kept on disk alongside the retention reason',
+    },
   },
 } as const

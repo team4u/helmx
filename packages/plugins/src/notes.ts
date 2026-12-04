@@ -41,6 +41,7 @@ import {
   READ_OUTPUT_SCHEMA,
   SAVE_INPUT_SCHEMA,
   SAVE_OUTPUT_SCHEMA,
+  type DeleteVaultNoteInput,
   type NoteDeleteResult,
   type NoteMetadataField,
   type NoteReadResult,
@@ -80,28 +81,27 @@ import {
   buildRelativeAssetMarkdownLink,
   computeRelativeAssetPath,
   deleteVaultAsset,
+  deleteVaultAssetWithinVaultLock,
   importVaultAsset,
   isInlineSafeMime,
-  listVaultAssets,
   normalizeAssetRelPath,
+  queryVaultAssets,
   readAssetUploadStreamWithLimit,
   readVaultAsset,
   sanitizeAssetFilename,
   sniffAssetMime,
   writeVaultAsset,
+  type DeleteVaultAssetInput,
   type DeleteVaultAssetResult,
   type ImportVaultAssetInput,
+  type ListVaultAssetsInput,
   type NoteAssetSummary,
+  type NotesListAssetsResult,
   type ReadVaultAssetResult,
   type SniffedAssetMime,
   type WriteVaultAssetInput,
   type WriteVaultAssetResult,
 } from './notes/assets.js'
-
-export interface NotesListAssetsResult {
-  vaultDir: string
-  assets: NoteAssetSummary[]
-}
 
 export {
   DEFAULT_NOTES_PROFILE_NAME,
@@ -126,14 +126,18 @@ export {
   normalizeAssetRelPath,
   sanitizeAssetFilename,
   sniffAssetMime,
+  type DeleteVaultAssetInput,
   type DeleteVaultAssetResult,
   type ImportVaultAssetInput,
+  type ListVaultAssetsInput,
   type NoteAssetSummary,
+  type DeleteVaultNoteInput,
   type NoteDeleteResult,
   type NoteMetadataField,
   type NoteReadResult,
   type NoteSaveResult,
   type NotesIndexResult,
+  type NotesListAssetsResult,
   type NotesMetaDoc,
   type NotesPluginConfig,
   type NoteSummary,
@@ -446,9 +450,9 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
-      ctx.action<{ path: string }, NoteDeleteResult>({
+      ctx.action<DeleteVaultNoteInput, NoteDeleteResult>({
         id: 'delete',
-        description: 'Delete a single Markdown note from the local Notes Vault',
+        description: 'Delete a single Markdown note from the local Notes Vault (optionally removing orphan assets)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -461,15 +465,25 @@ export function createNotesPlugin(): PluginDefinition {
         },
         async handler(input) {
           const vaultDir = await resolveEffectiveVaultDir()
-          const result = await deleteVaultNote(vaultDir, input.path, {
-            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
-          })
+          const result = await deleteVaultNote(
+            vaultDir,
+            input.path,
+            {
+              withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+              deleteAsset: deleteVaultAssetWithinVaultLock,
+              normalizeAssetPath: normalizeAssetRelPath,
+            },
+            {
+              deleteOrphanAssets: input.deleteOrphanAssets,
+              excludeAssets: input.excludeAssets,
+            },
+          )
           bumpMetaRev()
           return result
         },
       })
 
-      ctx.action<Record<string, never>, NotesListAssetsResult>({
+      ctx.action<ListVaultAssetsInput, NotesListAssetsResult>({
         id: 'list_assets',
         description: 'List visible binary assets stored under assets/ in the local Notes Vault',
         visibility: 'public',
@@ -481,10 +495,13 @@ export function createNotesPlugin(): PluginDefinition {
           command: ['notes', 'assets'],
           description: 'List binary assets stored under assets/ in the local Notes Vault',
         },
-        async handler(_input, context) {
+        async handler(input, context) {
           const vaultDir = await resolveEffectiveVaultDir()
-          const assets = await listVaultAssets(vaultDir, { signal: context.signal })
-          return { vaultDir, assets }
+          return queryVaultAssets(vaultDir, {
+            signal: context.signal,
+            notePath: input.notePath,
+            includeReferences: input.includeReferences,
+          })
         },
       })
 
@@ -511,7 +528,7 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
-      ctx.action<{ path: string }, DeleteVaultAssetResult>({
+      ctx.action<DeleteVaultAssetInput, DeleteVaultAssetResult>({
         id: 'delete_asset',
         description: 'Delete a single binary asset stored under assets/ in the local Notes Vault',
         visibility: 'public',
@@ -526,9 +543,12 @@ export function createNotesPlugin(): PluginDefinition {
         },
         async handler(input) {
           const vaultDir = await resolveEffectiveVaultDir()
-          const result = await deleteVaultAsset(vaultDir, input.path, {
-            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
-          })
+          const result = await deleteVaultAsset(
+            vaultDir,
+            input.path,
+            { withFileLock: (p, fn) => ctx.host.withFileLock(p, fn) },
+            { force: input.force },
+          )
           bumpMetaRev()
           return result
         },

@@ -20,6 +20,7 @@ import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helm
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { stripLeadingDuplicateH1, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
+import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY, notesPropertiesToggleLabel } from './copy.ts'
 
@@ -44,6 +45,7 @@ export interface NoteBodySurfaceProps {
   resolveImage?: MarkdownViewProps['resolveImage']
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
+  onStageRemoveAsset?: (assetPath: string) => void
   registerEditorCleanup?: (cleanup: (() => void) | null) => void
   editorLoader?: MarkdownEditorLoader
 }
@@ -69,38 +71,32 @@ export function NoteBodySurface({
   resolveImage,
   onDownloadAsset,
   onUploadAsset,
+  onStageRemoveAsset,
   registerEditorCleanup,
   editorLoader,
 }: NoteBodySurfaceProps): ReactNode {
   const t = usePluginTranslator()
   const [propsOpen, setPropsOpen] = useState(false)
   const [rawOpen, setRawOpen] = useState(false)
-  const [downloadingAssetPath, setDownloadingAssetPath] = useState<string | null>(null)
 
   useEffect(() => {
     setPropsOpen(false)
     setRawOpen(false)
   }, [note?.path])
 
-  const attachmentLinks = useMemo(
-    () => (note !== undefined ? extractNoteAssetLinks(note.path, note.body) : []),
-    [note],
-  )
+  const attachmentLinks = useMemo(() => {
+    if (note === undefined) return []
+    const combined =
+      note.rawRecord !== undefined && note.rawRecord !== ''
+        ? `${note.body}\n\n${note.rawRecord}`
+        : note.body
+    return extractNoteAssetLinks(note.path, combined)
+  }, [note])
 
   const displayBody = useMemo(
     () => (note !== undefined ? stripLeadingDuplicateH1(note.body, note.title) : ''),
     [note],
   )
-
-  const handleDownloadClick = async (assetPath: string, filename: string): Promise<void> => {
-    if (onDownloadAsset === undefined) return
-    setDownloadingAssetPath(assetPath)
-    try {
-      await onDownloadAsset(assetPath, filename)
-    } finally {
-      setDownloadingAssetPath((prev) => (prev === assetPath ? null : prev))
-    }
-  }
 
   if (loading && note === undefined) {
     return (
@@ -161,6 +157,7 @@ export function NoteBodySurface({
           onLinkClick={onLinkClick}
           resolveImageSrc={resolveImage}
           onUploadAsset={onUploadAsset}
+          onStageRemoveAsset={onStageRemoveAsset}
           registerEditorCleanup={registerEditorCleanup}
           loader={editorLoader}
         />
@@ -251,37 +248,12 @@ export function NoteBodySurface({
         </div>
       ) : null}
 
-      {attachmentLinks.length > 0 && onDownloadAsset !== undefined ? (
-        <section
-          className="notes-attachments-strip"
-          aria-label={t(NOTES_COPY.attachmentsHeading)}
-        >
-          <div className="notes-attachments-head">
-            <HelmxIcon name="paperclip" size={12} />
-            <span>{t(NOTES_COPY.attachmentsHeading)}</span>
-            <span className="notes-attachments-count tabular-nums">{attachmentLinks.length}</span>
-          </div>
-          <div className="notes-attachments-list" role="list">
-            {attachmentLinks.map((item) => (
-              <div key={item.assetPath} className="notes-attachment-item" role="listitem">
-                <span className="notes-attachment-name mono" title={item.assetPath}>
-                  {item.name}
-                </span>
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  icon="download"
-                  pending={downloadingAssetPath === item.assetPath}
-                  disabled={downloadingAssetPath === item.assetPath}
-                  onClick={() => void handleDownloadClick(item.assetPath, item.name)}
-                >
-                  {t(NOTES_COPY.downloadAttachment)}
-                </Button>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
+      <NoteAttachmentsStrip
+        mode="read"
+        locale={locale}
+        items={attachmentLinks}
+        onDownload={onDownloadAsset}
+      />
     </div>
   )
 }

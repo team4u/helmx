@@ -68,15 +68,19 @@ import {
   readMetaRev,
   resolveRelativeNotePath,
   savePersistedPinnedNoteTabs,
+  type NoteDeleteResult,
   type NoteReadResult,
   type NotesIndexResult,
+  type NotesListAssetsResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
 } from './models.ts'
+import { splitNoteSegments } from './note-segments.ts'
 import {
   VaultAssetBlobCache,
   downloadVaultAsset,
+  extractAllNoteAssetPaths,
   resolveRelativeAssetPath,
   uploadVaultAssetFile,
   type UploadedVaultAsset,
@@ -98,6 +102,53 @@ export type NotesLibraryScreenProps = Partial<ScreenProps> & {
 export interface PendingDeleteTarget {
   path: string
   title: string
+}
+
+export interface PendingDeleteAssetItem {
+  path: string
+  name: string
+  referencedBy: string[]
+  inOtherDraft: boolean
+  existsOnDisk: boolean
+}
+
+export interface PendingDeleteAssetsState {
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  orphanAssets: PendingDeleteAssetItem[]
+  sharedAssets: PendingDeleteAssetItem[]
+  scanComplete: boolean
+  error?: string
+}
+
+const EMPTY_PENDING_DELETE_ASSETS: PendingDeleteAssetsState = {
+  status: 'idle',
+  orphanAssets: [],
+  sharedAssets: [],
+  scanComplete: true,
+}
+
+function addAssetPathToSessionMap(
+  map: Map<string, Set<string>>,
+  notePath: string,
+  assetPath: string,
+): void {
+  if (notePath === '' || assetPath === '') return
+  let set = map.get(notePath)
+  if (set === undefined) {
+    set = new Set()
+    map.set(notePath, set)
+  }
+  set.add(assetPath)
+}
+
+function consumeAssetPathsFromSessionMap(
+  map: Map<string, Set<string>>,
+  notePath: string,
+): string[] {
+  const set = map.get(notePath)
+  if (set === undefined) return []
+  map.delete(notePath)
+  return [...set]
 }
 
 export interface NoteTabSession {
@@ -222,6 +273,9 @@ export interface NotesLibraryModel {
   savingPath: string | null
   deleting: boolean
   pendingDelete: PendingDeleteTarget | null
+  pendingDeleteAssets: PendingDeleteAssetsState
+  deleteOrphanAssetsChecked: boolean
+  setDeleteOrphanAssetsChecked: (checked: boolean) => void
   pendingClose: PendingTabCloseRequest | null
   setTagFilter: (tag: string) => void
   selectTagFromNote: (tag: string) => void
@@ -260,6 +314,7 @@ export interface NotesLibraryModel {
   getResolveImageForNote: (notePath: string) => NonNullable<MarkdownViewProps['resolveImage']>
   downloadAsset: (assetPath: string, filename?: string) => Promise<void>
   uploadAssetForNote: (notePath: string, file: File) => Promise<UploadedVaultAsset>
+  stageRemoveAssetForNote: (notePath: string, assetPath: string) => void
   getRegisterEditorCleanup: (notePath: string) => (cleanup: (() => void) | null) => void
 }
 
@@ -322,7 +377,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const [sessionsByPath, setSessionsByPath] = useState<Record<string, NoteTabSession>>({})
   const [savingPath, setSavingPath] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<PendingDeleteTarget | null>(null)
+  const [pendingDeleteAssets, setPendingDeleteAssets] = useState<PendingDeleteAssetsState>(
+    EMPTY_PENDING_DELETE_ASSETS,
+  )
+  const [deleteOrphanAssetsChecked, setDeleteOrphanAssetsChecked] = useState<boolean>(true)
   const [pendingClose, setPendingClose] = useState<PendingTabCloseRequest | null>(null)
+
+  const deleteInspectReqSeqRef = useRef(0)
+  const stagedRemovedAssetsByPathRef = useRef<Map<string, Set<string>>>(new Map())
+  const sessionUploadedAssetsByPathRef = useRef<Map<string, Set<string>>>(new Map())
 
   const mutationActions = usePluginAction({
     notifyError: false,
@@ -339,6 +402,40 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       assetCache.disposeAll()
     }
   }, [assetCache])
+
+  const collectOtherOpenDraftAssets = useCallback((excludeNotePath: string): Set<string> => {
+    const used = new Set<string>()
+    for (const tab of tabStateRef.current.tabs) {
+      if (tab.fixed === true || tab.key === excludeNotePath) continue
+      const sess = sessionsRef.current[tab.key]
+      if (sess?.editing !== true) continue
+      for (const assetPath of extractAllNoteAssetPaths(tab.key, sess.draftContent)) {
+        used.add(assetPath)
+      }
+    }
+    return used
+  }, [])
+
+  const cleanupUnusedAssetsSilently = useCallback(
+    async (candidates: Iterable<string>, excludeNotePath: string): Promise<number> => {
+      const unique = [...new Set(candidates)].filter((p) => p !== '')
+      if (unique.length === 0) return 0
+      const otherDraftAssets = collectOtherOpenDraftAssets(excludeNotePath)
+      let deletedCount = 0
+      for (const assetPath of unique) {
+        if (otherDraftAssets.has(assetPath)) continue
+        try {
+          await ctx.callAction('delete_asset', { path: assetPath })
+          assetCache.evict(assetPath)
+          deletedCount += 1
+        } catch {
+          // 409 notes_asset_in_use, 404, or transient errors safely preserve the asset on disk.
+        }
+      }
+      return deletedCount
+    },
+    [ctx, assetCache, collectOtherOpenDraftAssets],
+  )
 
   // Per-note Milkdown editor cleanup registry so `<Activity mode="hidden">` preserves live
   // Milkdown Undo/Redo history while tab close / edit exit / eviction / unmount always destroy cleanly.
@@ -900,14 +997,46 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           break
       }
       const surviving = new Set(next.tabs.map((t) => t.key))
+      const closedPaths: string[] = []
+      const uploadedToReclaim: Array<{ notePath: string; paths: string[] }> = []
       for (const tab of prev.tabs) {
         if (!surviving.has(tab.key)) {
+          closedPaths.push(tab.key)
           destroyEditorForPath(tab.key)
+          stagedRemovedAssetsByPathRef.current.delete(tab.key)
+          const uploaded = consumeAssetPathsFromSessionMap(sessionUploadedAssetsByPathRef.current, tab.key)
+          if (uploaded.length > 0) {
+            uploadedToReclaim.push({ notePath: tab.key, paths: uploaded })
+          }
+        }
+      }
+      if (closedPaths.length > 0) {
+        const nextSessions = { ...sessionsRef.current }
+        let changed = false
+        for (const closedPath of closedPaths) {
+          const cur = nextSessions[closedPath]
+          if (cur !== undefined && (cur.editing || cur.draftContent !== (cur.note?.content ?? ''))) {
+            nextSessions[closedPath] = {
+              ...cur,
+              editing: false,
+              draftContent: cur.note?.content ?? '',
+              saveConflict: false,
+              saveError: undefined,
+            }
+            changed = true
+          }
+        }
+        if (changed) {
+          sessionsRef.current = nextSessions
+          setSessionsByPath(nextSessions)
         }
       }
       applyTabStateAndSyncUrl(next)
+      for (const item of uploadedToReclaim) {
+        void cleanupUnusedAssetsSilently(item.paths, item.notePath)
+      }
     },
-    [applyTabStateAndSyncUrl, destroyEditorForPath],
+    [applyTabStateAndSyncUrl, destroyEditorForPath, cleanupUnusedAssetsSilently],
   )
 
   const requestCloseTab = useCallback(
@@ -1150,6 +1279,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const startEdit = useCallback((notePath: string): void => {
     const sess = sessionsRef.current[notePath]
     if (sess?.note === undefined) return
+    stagedRemovedAssetsByPathRef.current.delete(notePath)
+    sessionUploadedAssetsByPathRef.current.delete(notePath)
     const baseContent = sess.note.content
     const nextSessions: Record<string, NoteTabSession> = {
       ...sessionsRef.current,
@@ -1171,8 +1302,17 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     })
   }, [])
 
+  const stageRemoveAssetForNote = useCallback((notePath: string, assetPath: string): void => {
+    addAssetPathToSessionMap(stagedRemovedAssetsByPathRef.current, notePath, assetPath)
+  }, [])
+
   const cancelEdit = useCallback(
     (notePath: string): void => {
+      stagedRemovedAssetsByPathRef.current.delete(notePath)
+      const uploadedToReclaim = consumeAssetPathsFromSessionMap(
+        sessionUploadedAssetsByPathRef.current,
+        notePath,
+      )
       destroyEditorForPath(notePath)
       const cur = sessionsRef.current[notePath]
       if (cur !== undefined) {
@@ -1194,8 +1334,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         tabStateRef.current = next
         return next
       })
+      if (uploadedToReclaim.length > 0) {
+        void cleanupUnusedAssetsSilently(uploadedToReclaim, notePath)
+      }
     },
-    [destroyEditorForPath],
+    [destroyEditorForPath, cleanupUnusedAssetsSilently],
   )
 
   const setDraftContent = useCallback((notePath: string, value: string): void => {
@@ -1261,6 +1404,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         }
       })
 
+      const stagedRemovedSnapshot = [...(stagedRemovedAssetsByPathRef.current.get(notePath) ?? [])]
+      const uploadedSnapshot = [...(sessionUploadedAssetsByPathRef.current.get(notePath) ?? [])]
+
       try {
         const res = await mutationActions.run(
           'save',
@@ -1289,6 +1435,19 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         )
         if (res === undefined) return
 
+        stagedRemovedAssetsByPathRef.current.delete(notePath)
+        sessionUploadedAssetsByPathRef.current.delete(notePath)
+
+        const draftSegments = splitNoteSegments(draft)
+        const combinedSaved =
+          draftSegments.rawRecord !== undefined && draftSegments.rawRecord !== ''
+            ? `${draftSegments.body}\n\n${draftSegments.rawRecord}`
+            : draftSegments.body
+        const stillReferenced = new Set(extractAllNoteAssetPaths(targetNote.path, combinedSaved))
+        const candidates = [...new Set([...stagedRemovedSnapshot, ...uploadedSnapshot])].filter(
+          (assetPath) => !stillReferenced.has(assetPath),
+        )
+
         destroyEditorForPath(notePath)
         setSessionsByPath((prev) => {
           const existing = prev[notePath]
@@ -1308,26 +1467,150 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           tabStateRef.current = next
           return next
         })
-        ctx.notify(notesSavedNotice(targetNote.title, locale), 'info')
-        await Promise.all([fetchNote(notePath, { silent: true }), fetchIndex({ silent: true })])
+
+        const prunedCount =
+          candidates.length > 0
+            ? await cleanupUnusedAssetsSilently(candidates, targetNote.path)
+            : 0
+        ctx.notify(notesSavedNotice(targetNote.title, locale, prunedCount), 'info')
+        await Promise.all([fetchNote(targetNote.path, { silent: true }), fetchIndex({ silent: true })])
       } finally {
         setSavingPath((prev) => (prev === notePath ? null : prev))
       }
     },
-    [mutationActions, destroyEditorForPath, ctx, locale, fetchNote, fetchIndex],
+    [
+      mutationActions,
+      destroyEditorForPath,
+      cleanupUnusedAssetsSilently,
+      ctx,
+      locale,
+      fetchNote,
+      fetchIndex,
+    ],
+  )
+
+  const requestDelete = useCallback(
+    (target: PendingDeleteTarget | null): void => {
+      const reqId = (deleteInspectReqSeqRef.current += 1)
+      setPendingDelete(target)
+      setDeleteOrphanAssetsChecked(true)
+      if (target === null) {
+        setPendingDeleteAssets(EMPTY_PENDING_DELETE_ASSETS)
+        return
+      }
+
+      const existingSession = sessionsRef.current[target.path]
+      if (existingSession?.note !== undefined && !existingSession.editing) {
+        const combined =
+          existingSession.note.rawRecord !== undefined && existingSession.note.rawRecord !== ''
+            ? `${existingSession.note.body}\n\n${existingSession.note.rawRecord}`
+            : existingSession.note.body
+        if (extractAllNoteAssetPaths(target.path, combined).length === 0) {
+          setPendingDeleteAssets({
+            status: 'ready',
+            orphanAssets: [],
+            sharedAssets: [],
+            scanComplete: true,
+          })
+          return
+        }
+      }
+
+      setPendingDeleteAssets({
+        status: 'loading',
+        orphanAssets: [],
+        sharedAssets: [],
+        scanComplete: true,
+      })
+
+      void (async () => {
+        try {
+          const res = (await ctx.callAction('list_assets', {
+            notePath: target.path,
+            includeReferences: true,
+          })) as NotesListAssetsResult
+          if (deleteInspectReqSeqRef.current !== reqId) return
+          const scanComplete = res.referenceScanComplete !== false
+          const otherDraftAssets = collectOtherOpenDraftAssets(target.path)
+          const orphanAssets: PendingDeleteAssetItem[] = []
+          const sharedAssets: PendingDeleteAssetItem[] = []
+
+          for (const asset of res.assets) {
+            if (asset.existsOnDisk === false) continue
+            const otherNotes = (asset.referencedBy ?? []).filter((p) => p !== target.path)
+            const inOtherDraft = otherDraftAssets.has(asset.path)
+            const item: PendingDeleteAssetItem = {
+              path: asset.path,
+              name: asset.name,
+              referencedBy: otherNotes,
+              inOtherDraft,
+              existsOnDisk: true,
+            }
+            if (scanComplete && otherNotes.length === 0 && !inOtherDraft) {
+              orphanAssets.push(item)
+            } else {
+              sharedAssets.push(item)
+            }
+          }
+
+          setPendingDeleteAssets({
+            status: 'ready',
+            orphanAssets,
+            sharedAssets,
+            scanComplete,
+          })
+        } catch (err) {
+          if (deleteInspectReqSeqRef.current !== reqId) return
+          setPendingDeleteAssets({
+            status: 'error',
+            orphanAssets: [],
+            sharedAssets: [],
+            scanComplete: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      })()
+    },
+    [ctx, collectOtherOpenDraftAssets],
   )
 
   const confirmDelete = useCallback((): void => {
     const target = pendingDelete
-    if (target === null) return
+    if (target === null || pendingDeleteAssets.status === 'loading') return
+    const shouldDeleteOrphans =
+      deleteOrphanAssetsChecked &&
+      pendingDeleteAssets.status === 'ready' &&
+      pendingDeleteAssets.scanComplete &&
+      pendingDeleteAssets.orphanAssets.length > 0
+    const excludeAssets = shouldDeleteOrphans ? [...collectOtherOpenDraftAssets(target.path)] : []
+
+    deleteInspectReqSeqRef.current += 1
     setPendingDelete(null)
+    setPendingDeleteAssets(EMPTY_PENDING_DELETE_ASSETS)
+    setDeleteOrphanAssetsChecked(true)
+
     void mutationActions.run(
       'delete',
-      { path: target.path },
+      {
+        path: target.path,
+        ...(shouldDeleteOrphans
+          ? {
+              deleteOrphanAssets: true,
+              ...(excludeAssets.length > 0 ? { excludeAssets } : {}),
+            }
+          : {}),
+      },
       {
         key: 'delete',
-        onSuccess: () => {
-          ctx.notify(notesDeletedNotice(target.title, locale), 'info')
+        onSuccess: (rawResult) => {
+          const res = (rawResult ?? {}) as Partial<NoteDeleteResult>
+          const deletedAssets = Array.isArray(res.deletedAssets) ? res.deletedAssets : []
+          for (const assetPath of deletedAssets) {
+            assetCache.evict(assetPath)
+          }
+          stagedRemovedAssetsByPathRef.current.delete(target.path)
+          sessionUploadedAssetsByPathRef.current.delete(target.path)
+          ctx.notify(notesDeletedNotice(target.title, locale, deletedAssets.length), 'info')
           destroyEditorForPath(target.path)
           const nextTabs = closeTab(tabStateRef.current, target.path)
           applyTabStateAndSyncUrl(nextTabs)
@@ -1338,7 +1621,19 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         },
       },
     )
-  }, [pendingDelete, mutationActions, ctx, locale, destroyEditorForPath, applyTabStateAndSyncUrl, fetchIndex])
+  }, [
+    pendingDelete,
+    pendingDeleteAssets,
+    deleteOrphanAssetsChecked,
+    collectOtherOpenDraftAssets,
+    mutationActions,
+    assetCache,
+    ctx,
+    locale,
+    destroyEditorForPath,
+    applyTabStateAndSyncUrl,
+    fetchIndex,
+  ])
 
   const downloadAsset = useCallback(
     async (assetPath: string, filename?: string): Promise<void> => {
@@ -1358,11 +1653,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const uploadAssetForNote = useCallback(
     async (notePath: string, file: File): Promise<UploadedVaultAsset> => {
       try {
-        return await uploadVaultAssetFile(
+        const uploaded = await uploadVaultAssetFile(
           (routePath, init) => ctx.fetchRoute(routePath, init),
           file,
           notePath,
         )
+        addAssetPathToSessionMap(sessionUploadedAssetsByPathRef.current, notePath, uploaded.path)
+        return uploaded
       } catch (err) {
         ctx.notify(notesAssetUploadFailed(err, locale), 'error')
         throw err
@@ -1454,6 +1751,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     savingPath,
     deleting: mutationActions.pending && mutationActions.pendingKey === 'delete',
     pendingDelete,
+    pendingDeleteAssets,
+    deleteOrphanAssetsChecked,
+    setDeleteOrphanAssetsChecked,
     pendingClose,
     setTagFilter,
     selectTagFromNote,
@@ -1482,12 +1782,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     saveEdit,
     reloadNote,
     copyNotePath,
-    requestDelete: setPendingDelete,
+    requestDelete,
     confirmDelete,
     handleMarkdownLinkClick,
     getResolveImageForNote,
     downloadAsset,
     uploadAssetForNote,
+    stageRemoveAssetForNote,
     getRegisterEditorCleanup,
   }
 }
