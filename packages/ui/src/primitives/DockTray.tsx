@@ -15,10 +15,11 @@
  *
  * Component & type exports only (Fast Refresh compliant).
  */
-import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { cloneElement, useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { StatusLight } from './StatusLight.js'
 import {
   DOCK_TRAY_UNFREEZE_DELAY_MS,
@@ -27,8 +28,6 @@ import {
   reconcileFrozenTrayChildren,
   type FrozenTrayEntry,
 } from './dock-tray-freeze.js'
-
-const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
 function withPrefix(base: string, prefix: string | undefined, suffix: string): string {
   return prefix !== undefined && prefix !== '' ? `${base} ${prefix}${suffix}` : base

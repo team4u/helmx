@@ -19,9 +19,7 @@
  */
 import {
   useContext,
-  useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -31,6 +29,7 @@ import {
 } from 'react'
 import { IconButton } from './Button.js'
 import { useUiTranslator } from '../ui-locale-context.js'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
@@ -55,8 +54,6 @@ import {
   DialogTitle,
   type DialogContentProps,
 } from './Dialog.js'
-
-const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 export type ModalDialogSize = 'sm' | 'md' | 'lg' | 'fullscreen'
 

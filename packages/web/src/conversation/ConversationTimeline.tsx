@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   ConversationEntry,
   ConversationForkSource,
@@ -6,7 +6,7 @@ import type {
   ConversationSummary,
   ProfileStarterPrompt,
 } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, LoadingState } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
@@ -61,8 +61,6 @@ import {
   type TimelineItem,
 } from './timeline-model.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
-
-const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 interface TimelineBeforeCommitSnapshotProps {
   conversationId: number

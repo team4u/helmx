@@ -15,8 +15,9 @@ import { ModelPickerControl, resolveEffectiveThinkingLevel, useHostModels } from
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { ModelCatalogDefaults } from '../lib/api.js'
 import { useModels, useNodes } from '../lib/store-context.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
-import { envDraftOnNodeChange, useIsMobile } from './composer-model.js'
+import { envDraftOnNodeChange } from './composer-model.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 import {
@@ -203,7 +204,7 @@ export function StandbyEnvBar({
 }: StandbyEnvBarProps): React.JSX.Element {
   const nodes = useNodes()
   const { t } = useWebLocale()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
   const envBarRef = useRef<HTMLDivElement | null>(null)
   const pendingFocusKeyRef = useRef<string | null>(null)
 

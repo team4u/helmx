@@ -1,6 +1,5 @@
 import type { ContextReference, ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import type { EditRequestTarget } from '../conversation/timeline-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
 
@@ -326,9 +325,4 @@ export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string 
     return t('composer.env.errorAbsolute')
   }
   return null
-}
-
-/** Track whether the viewport width is within the mobile threshold (default <= 680px). */
-export function useIsMobile(maxWidth = 680): boolean {
-  return useMaxWidthMediaQuery(maxWidth)
 }

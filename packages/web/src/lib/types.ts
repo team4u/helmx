@@ -434,6 +434,10 @@ export function spaceForTarget(target: ResolvedTarget): SidebarSpace {
 }
 
 export const COMPACT_MOBILE_MAX_WIDTH = 680
+/**
+ * Shared `<= 860px` breakpoint: the navigation sidebar turns into an off-canvas drawer,
+ * the workspace tab bar hides, and opening a new vertical split is suppressed.
+ */
 export const SPLIT_NARROW_MAX_WIDTH = 860
 export const COMPACT_MOBILE_DETAIL_TURNS = 5
 export const DESKTOP_DETAIL_TURNS = 10

@@ -9,9 +9,9 @@ import { Button, HelmxIcon, Kbd, Stack } from '@helmx/ui'
 import { type HelmxShortcutEventDetail } from '@helmx/plugin-client'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
+import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
 import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts-model.js'
-import { useIsMobile } from '../composer-model.js'
 import { focusComposerInput } from '../composer-controller.js'
 import { COMPOSER_SHORTCUTS } from '../keybindings-model.js'
 import { StandbyProfilePicker } from '../StandbyProfilePicker.js'
@@ -59,7 +59,7 @@ export function StandbyIntro({
   const externalStore = useHelmxExternalStore()
   const { openTarget } = useStoreActions()
   const { t } = useWebLocale()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
 
   const returnFocusToStandbyTextarea = useCallback(
     (explicit = false): boolean => {

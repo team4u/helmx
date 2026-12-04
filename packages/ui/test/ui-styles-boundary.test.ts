@@ -38,6 +38,7 @@ const UI_HOST_EXPORTS = [
   'ScreenHostContext',
   'useScreenHost',
   'ScreenFrame',
+  'useIsomorphicLayoutEffect',
   'FieldContext',
   'useFieldContext',
   'useFieldControlProps',

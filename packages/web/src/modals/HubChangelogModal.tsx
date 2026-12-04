@@ -8,7 +8,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Badge, Callout, LoadingState, ModalDialog, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { apiRequest, ApiClientError } from '../lib/api.js'
-import { useIsMobile } from '../conversation/composer-model.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { MarkdownView } from '../conversation/MarkdownView.js'
 
 interface ChangelogSection {
@@ -46,7 +46,7 @@ export function HubChangelogModal({
   inline = false,
 }: HubChangelogModalProps): ReactNode {
   const { t } = useWebLocale()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
   const [state, setState] = useState<LoadState>({ phase: 'loading' })
 
   useEffect(() => {

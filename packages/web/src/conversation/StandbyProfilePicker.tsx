@@ -20,9 +20,9 @@ import {
 } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { formatModShiftShortcut } from '../shell/shortcuts-model.js'
 import { RemoteNodeTag } from '../shell/SidebarPrimitives.js'
-import { useIsMobile } from './composer-model.js'
 import {
   STANDBY_PROFILE_SEARCH_THRESHOLD,
   filterStandbyProfileOptions,
@@ -57,7 +57,7 @@ export function StandbyProfilePicker({
   onFallbackFocusComposer,
 }: StandbyProfilePickerProps): ReactNode {
   const { t } = useWebLocale()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(-1)

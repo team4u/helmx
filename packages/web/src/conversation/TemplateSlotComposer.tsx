@@ -17,7 +17,7 @@ import {
   useState,
 } from 'react'
 import type * as React from 'react'
-import { Button, HelmxIcon, IconButton, Select } from '@helmx/ui'
+import { Button, HelmxIcon, IconButton, Select, useIsomorphicLayoutEffect } from '@helmx/ui'
 import {
   SchemaFieldControl,
   type SchemaFieldControlCopyOverride,
@@ -25,7 +25,6 @@ import {
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
-import { useIsomorphicLayoutEffect } from './agent-standby/use-isomorphic-layout-effect.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 import {

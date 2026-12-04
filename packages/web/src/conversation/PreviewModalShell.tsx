@@ -11,7 +11,7 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
-import { useIsMobile } from './composer-model.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import type { FilePreviewLoadState } from './use-file-preview.js'
 
 export interface PreviewModalShellProps {
@@ -70,7 +70,7 @@ export function PreviewModalShell({
   children,
 }: PreviewModalShellProps): ReactNode {
   const { t } = useWebLocale()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
 
   const hasCopy = copyText !== undefined && copyText !== null
   const hasToolbarStart = hasRenderable(toolbarStart)

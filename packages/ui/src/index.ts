@@ -14,6 +14,9 @@
  * are locked bi-directionally against `UI_SHARED_EXPORTS` in `@helmx/protocol`.
  */
 
+// ---- Host-only SSR-safe effect hook (not plugin-facing) ----
+export { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect.js'
+
 // ---- Scope, state persistence, locale & screen-host contexts ----
 export { UiScopeContext, useUiScopeId } from './ui-scope-context.js'
 export { UiScope } from './UiScope.js'

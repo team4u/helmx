@@ -47,7 +47,7 @@ import {
   useSidebarCollapsed,
   useStoreActions,
 } from './lib/store-context.js'
-import { RIGHT_STAGE_INLINE_MIN_WIDTH, type ResolvedTarget } from './lib/types.js'
+import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH, type ResolvedTarget } from './lib/types.js'
 import { ScreenHost } from './screens/ScreenHost.js'
 import { AuthGate } from './shell/AuthGate.js'
 import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
@@ -76,8 +76,6 @@ import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
 /** SSE 断线横幅展示防抖：短于 1500ms 的瞬断或页面初始握手不闪现重连提示。 */
 const CONNECTION_BANNER_DELAY_MS = 1500
 
-/** Matches `@media (max-width: 860px)` off-canvas mobile sidebar breakpoint in `responsive.css`. */
-const MOBILE_DRAWER_MAX_WIDTH = 860
 const MOBILE_SIDEBAR_ID = 'helmx-mobile-sidebar'
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -452,7 +450,8 @@ function HelmxShellInner({
   const sidebarRef = useRef<HTMLElement | null>(null)
   const isMobileDrawerOpenRef = useRef(false)
   const skipDrawerFocusRestoreRef = useRef(false)
-  const isDrawerViewport = useMaxWidthMediaQuery(MOBILE_DRAWER_MAX_WIDTH)
+  // Matches the `@media (max-width: 860px)` off-canvas mobile sidebar breakpoint in `responsive.css`.
+  const isDrawerViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
   const showInlineRightStage = rightOpen && isInlineRightStage
   const mountInlineRightStage = isInlineRightStage && rightStage.tabs.length > 0

@@ -8,10 +8,11 @@
  *   while a send is in flight. Each standby identity auto-focuses once.
  */
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { useActiveModal, useLocationTargets } from '../../lib/store-context.js'
 import { isInlineRightStageViewport } from '../../lib/types.js'
+import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { useFocusComposerShortcut } from '../composer-controller.js'
-import { useIsMobile } from '../composer-model.js'
 import {
   clearStandbyFocusRequest,
   getStandbyFocusRequest,
@@ -19,7 +20,6 @@ import {
   useStandbyFocusRequest,
   type StandbyFocusRequest,
 } from '../standby-model.js'
-import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect.js'
 
 export interface StandbyFocusInput {
   panel: 'primary' | 'split'
@@ -39,7 +39,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const { focusedPanel, rightOpen, rightMaximized } = useLocationTargets()
   const activeModal = useActiveModal()
   const rightOverlayOpen = rightOpen && !isInlineRightStageViewport()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
 
   useFocusComposerShortcut({ textareaRef, panel })
 

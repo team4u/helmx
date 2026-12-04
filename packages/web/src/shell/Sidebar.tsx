@@ -9,7 +9,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +27,7 @@ import {
   IconButton,
   Tooltip,
   useArrowItemNavigation,
+  useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import {
   useAuthConnection,
@@ -78,8 +78,6 @@ import {
   SidebarPaneTag,
   StatusDot,
 } from './SidebarPrimitives.js'
-
-const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 /**
  * Persistent DOM portal target for `<Screen sidebar={...}>` inside `.sidebar-scroll`.

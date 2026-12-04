@@ -24,6 +24,7 @@ import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
 import { useGroupedUi, useHelmxExternalStore, useStoreActions, useTemplates } from '../../lib/store-context.js'
+import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
@@ -39,7 +40,6 @@ import {
   buildComposerDraftGroup,
   buildComposerPlusMenuGroup,
 } from '../composer-shell-props.js'
-import { useIsMobile } from '../composer-model.js'
 import { StandbyModelPicker } from '../StandbyControls.js'
 import { resolveStandbyEffectiveModel, setStandbyDraftInputMeta, updateStandbyDraft, getStandbyDraft, type StandbyDraftState } from '../standby-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
@@ -118,7 +118,7 @@ export function StandbyComposer({
   const { openTarget, openFilePreview } = useStoreActions()
   const groupedUi = useGroupedUi()
   const globalTemplates = useTemplates()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const runCommandDirect = onRunPluginCommandDirect ?? onRunPluginCommand
   const menuSlotPluginIds = useMemo(

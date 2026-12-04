@@ -11,8 +11,6 @@
 import {
   Suspense,
   useContext,
-  useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type ComponentType,
@@ -20,6 +18,7 @@ import {
 } from 'react'
 import {
   LoadingState,
+  useIsomorphicLayoutEffect,
   useModalWindowRegistry,
   type ModalWindowMode,
 } from '@helmx/ui'
@@ -49,8 +48,6 @@ import {
   type ViewerModalSpec,
   type ViewerPoolItem,
 } from './viewer-window-pool-model.js'
-
-const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 export interface ViewerWindowStageProps {
   ArtifactPreviewModal: ComponentType<ArtifactPreviewModalProps>

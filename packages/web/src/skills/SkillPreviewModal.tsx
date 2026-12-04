@@ -16,7 +16,6 @@ import {
   type BadgeTone,
   type ModalWindowMode,
 } from '@helmx/ui'
-import { useIsMobile } from '../conversation/composer-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversationDetail,
@@ -28,6 +27,7 @@ import {
   useStoreActions,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
   getSkillSourceBadge,
   resolveSkillOwnerTarget,
@@ -68,7 +68,7 @@ export function SkillPreviewModal({
   readTransport,
 }: SkillPreviewModalProps): ReactNode {
   const { t } = useWebLocale()
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
   const hubSkills = useSkills()
   const { assetsLoaded } = useProfilesSlice()
   const conversations = useConversations()

@@ -13,7 +13,6 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { before, describe, test } from 'node:test'
 import * as React from 'react'
@@ -323,16 +322,10 @@ describe('btw-client-interactions', () => {
     }
   }
 
-  test('Fast Refresh exports, zero Emoji, and CSS hover hygiene', { timeout: 60_000 }, () => {
+  test('Fast Refresh exports and zero Emoji (CSS hover gating is owned by pnpm check:hygiene)', { timeout: 60_000 }, () => {
     const exports = Object.keys(rawModule).filter((k) => k !== '__esModule' && k !== '__helmxClientCss')
     assert.deepEqual(exports.sort(), ['BtwDockTray'])
     assert.equal(EMOJI_RE.test(JSON.stringify(BTW_COPY)), false)
-
-    const css = readFileSync(fileURLToPath(new URL('../../plugins/src/btw/client/styles.css', import.meta.url)), 'utf8')
-    const bareHoverLines = css
-      .split('\n')
-      .filter((line) => line.includes(':hover') && !css.includes('@media (hover: hover)'))
-    assert.equal(bareHoverLines.length, 0)
   })
 
   test('Parent /btw command: /btw <q> opens right-stage drawer; bare /btw re-opens existing or yields to host prefill', { timeout: 60_000 }, async () => {

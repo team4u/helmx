@@ -19,6 +19,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { findComposerShortcutCommand, pluginSlashCommandsFor } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
   useConversationDetail,
   useGroupedUi,
@@ -62,7 +63,6 @@ import {
   getComposerPlaceholder,
   normalizeNextTurnOverride,
   sameNextTurnOverride,
-  useIsMobile,
   type NextTurnModelOverride,
 } from './composer-model.js'
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
@@ -144,7 +144,7 @@ export const Composer = memo(function Composer({
 
   const compacting = conversation.contextUsage?.compacting === true
   const working = conversation.status === 'working' || conversation.status === 'blocked' || compacting
-  const isMobile = useIsMobile(680)
+  const isMobile = useIsMobileViewport()
   const detailEntries = detail?.nextCursor && !detail.entries.some((entry) => entry.kind === 'pi.reset')
     ? undefined
     : detail?.entries
