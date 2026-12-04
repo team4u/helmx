@@ -73,7 +73,7 @@ function makeGitRepo(dir: string): string {
   return gitTemplate.cloneTo(dir)
 }
 
-describe('运行租约释放（原生子会话失败路径）', { concurrency: 2, timeout: 60_000 }, () => {
+describe('运行租约释放（原生子会话失败路径）', { concurrency: 4, timeout: 60_000 }, () => {
   it('next 抛错且原生子会话确认停止：释放运行租约，保留 Worktree 记录与 agentId 绑定，cleanup 不再被 unknown 阻塞', {
     timeout: 60_000,
   }, async () => {
@@ -314,7 +314,7 @@ describe('运行租约释放（原生子会话失败路径）', { concurrency: 2
   })
 })
 
-describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_worktree_hold', { concurrency: 2, timeout: 60_000 }, () => {
+describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_worktree_hold', { concurrency: 4, timeout: 60_000 }, () => {
   it('动作元数据与边界校验：visibility=internal、exposeAsTool=false、HTTP/run_action 403，非法入参显式 400 validation_error', {
     timeout: 60_000,
   }, async () => {
@@ -1035,7 +1035,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
   })
 })
 
-describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 2, timeout: 60_000 }, () => {
+describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 4, timeout: 60_000 }, () => {
   it('resumeWithWorktree 租约前置：远端验证窗口内并发 cleanup 被租约 fail-closed 拒绝；resume 正常续接', { timeout: 60_000 }, async () => {
     const wtPath = '/wt/resume-race'
     const worktreeId = `local:${wtPath}`
@@ -1540,7 +1540,7 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 2, ti
   })
 })
 
-describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 / 超长与特殊键 / service.stop flush）', { concurrency: 2, timeout: 60_000 }, () => {
+describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 / 超长与特殊键 / service.stop flush）', { concurrency: 4, timeout: 60_000 }, () => {
   it('按单条 KV 独立落库（零 worktree-state 文档写入）并在 service.stop 时经 stopWindow flush KV', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 't25-kv-stop')
     const repo = makeGitRepo(join(dir, 'repo'))

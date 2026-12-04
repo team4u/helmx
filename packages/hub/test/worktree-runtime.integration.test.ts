@@ -80,6 +80,9 @@ let gitTemplate: GitTemplate
 let sharedDir: string
 let sharedRepo: string
 let sharedEnv: RuntimeEnv | undefined
+let bgDir: string
+let bgRepo: string
+let bgEnv: RuntimeEnv | undefined
 
 before(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-worktree-runtime-'))
@@ -87,7 +90,7 @@ before(() => {
 }, { timeout: 60_000 })
 
 after(async () => {
-  await sharedEnv?.close()
+  await Promise.allSettled([sharedEnv?.close(), bgEnv?.close()])
   gitTemplate?.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
 }, { timeout: 60_000 })
@@ -102,6 +105,18 @@ async function getSharedRuntime(): Promise<{ env: RuntimeEnv; dir: string; repo:
     }
   }
   return { env: sharedEnv, dir: sharedDir, repo: sharedRepo }
+}
+
+async function getBgRuntime(): Promise<{ env: RuntimeEnv; dir: string; repo: string }> {
+  if (!bgEnv) {
+    bgDir = join(rootDir, 'bg-shared')
+    bgRepo = gitTemplate.cloneTo(join(bgDir, 'repo'))
+    bgEnv = await openRuntime(join(bgDir, 'data'), bgRepo)
+    if (bgEnv.kernel.plugins.get('builtin:title')?.enabled) {
+      await bgEnv.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
+    }
+  }
+  return { env: bgEnv, dir: bgDir, repo: bgRepo }
 }
 
 async function createSharedParent(env: RuntimeEnv, repo: string, title: string): Promise<number> {
@@ -234,6 +249,7 @@ async function agentReports(
 // disable matrix: builtin:worktree 停用面（工具消失 / 非隔离派生不受影响 / 隔离请求显式拒绝）
 // ---------------------------------------------------------------------------
 
+describe('worktree-runtime integration', { concurrency: 3, timeout: 60_000 }, () => {
 describe('builtin:worktree disable matrix', { timeout: 60_000 }, () => {
   it('停用 builtin:worktree：cleanup_worktree 工具即时消失、非隔离 subagent 正常、isolation:worktree 显式 unsupported_runtime 不静默降级', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 't-disable-matrix')
@@ -283,6 +299,7 @@ describe('builtin:worktree disable matrix', { timeout: 60_000 }, () => {
 // 1. real spawnAgent isolation:'worktree' all link (continuation fall back)
 // ---------------------------------------------------------------------------
 
+describe('shared-worktree-core', { concurrency: false, timeout: 60_000 }, () => {
 describe('builtin:worktree isolated derive (agent_spawn continuation)', { timeout: 60_000 }, () => {
   it('spawnAgent isolation:worktree: real isolated tree + managed id back pass + gate in tree inside via + action clean up by default keep branch', { timeout: 60_000 }, async () => {
     const { env, dir, repo } = await getSharedRuntime()
@@ -816,14 +833,15 @@ describe('same sub-conversation concurrency resume mutual exclusion', { timeout:
     assert.equal(children.length, 1, 'concurrency reject must not derive new sub-conversation')
   })
 })
+})
 
 // ---------------------------------------------------------------------------
 // 7. createHelmx real background combine:subagent(background:true, isolation:worktree, gate)
 // ---------------------------------------------------------------------------
 
-describe('createHelmx background subagent all chain (background + worktree + gate + parent turn first end)', { timeout: 60_000 }, () => {
+describe('createHelmx background subagent all chain (background + worktree + gate + parent turn first end)', { concurrency: false, timeout: 60_000 }, () => {
   it('background run phase:run running, sub-conversation in gate, clean up reject; release gate after settle and to parent conversation idempotent gather report runId/worktree', { timeout: 60_000 }, async () => {
-    const { env, repo } = await getSharedRuntime()
+    const { env, repo } = await getBgRuntime()
     const parentId = await createSharedParent(env, repo, 't9')
     const kernel = env.kernel
     // release file at isolated tree outside (parent repo inside):gate in worktree inside wait for external signal.
@@ -953,7 +971,7 @@ describe('createHelmx background subagent all chain (background + worktree + gat
   })
 
   it('sync subagent(isolation: worktree, background: false) aborted by parent keeps worktree metadata in tool result & details and stays cleanable via returned worktreeId', { timeout: 60_000 }, async () => {
-    const { env, repo } = await getSharedRuntime()
+    const { env, repo } = await getBgRuntime()
     const parentId = await createSharedParent(env, repo, 't-sync-wt-abort')
     let childEntered = false
     let releaseChildHang: (() => void) | undefined
@@ -1055,7 +1073,7 @@ describe('createHelmx background subagent all chain (background + worktree + gat
   })
 
   it('HTTP user fork from worktree-isolated subagent yields human top-level conversation mapped to repoRoot before and after worktree cleanup', { timeout: 60_000 }, async () => {
-    const { env, dir, repo } = await getSharedRuntime()
+    const { env, dir, repo } = await getBgRuntime()
     const userToken = await createFastTestUserToken(join(dir, 'data'))
     const parentId = await createSharedParent(env, repo, 't-wt-fork-cwd')
 
@@ -1140,4 +1158,5 @@ describe('createHelmx background subagent all chain (background + worktree + gat
     await env.kernel.conversations.waitForIdle(forkedAfter.id)
     assert.equal(await env.kernel.conversations.getLastAssistantText(forkedAfter.id), 'forked after cleanup turn reply')
   })
+})
 })

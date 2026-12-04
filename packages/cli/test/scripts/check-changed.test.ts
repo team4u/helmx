@@ -24,7 +24,7 @@ import {
   collectChangedFiles,
   parseNameStatusZ,
   resolveBaseline,
-} from '../../../scripts/lib/git-changes.mjs'
+} from '../../../../scripts/lib/git-changes.mjs'
 import {
   PACKAGE_TIERS,
   TEST_SUFFIXES,
@@ -33,29 +33,29 @@ import {
   loadWorkspacePackages,
   planCheckCommands,
   testFilesOfPackage,
-} from '../../../scripts/lib/workspace-meta.mjs'
+} from '../../../../scripts/lib/workspace-meta.mjs'
 import {
   ALL_SUITE_ENTRIES,
   PACKAGE_TIERS as TIERS_PACKAGE_TIERS,
   SUITES,
   TEST_SUFFIXES as TIERS_TEST_SUFFIXES,
-} from '../../../scripts/lib/test-tiers.mjs'
+} from '../../../../scripts/lib/test-tiers.mjs'
 import {
   analyzeTestSource,
   isCrossPackageTestHelperImport,
   parseTestSourceFile,
   resolveInRepoRelativePath,
-} from '../../../scripts/lib/test-hygiene.mjs'
+} from '../../../../scripts/lib/test-hygiene.mjs'
 import {
   formatDurationMs,
   resolvePackageManagerInvoke,
   runManagedCommand,
   runSequentiallyDetailed,
-} from '../../../scripts/lib/spawn-checked.mjs'
-import { collectSourceCssFiles, findUngatedHoverRules } from '../../../scripts/lib/css-hygiene.mjs'
-import { analyzeUiSource, collectSourceUiFiles } from '../../../scripts/lib/ui-hygiene.mjs'
+} from '../../../../scripts/lib/spawn-checked.mjs'
+import { collectSourceCssFiles, findUngatedHoverRules } from '../../../../scripts/lib/css-hygiene.mjs'
+import { analyzeUiSource, collectSourceUiFiles } from '../../../../scripts/lib/ui-hygiene.mjs'
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 const scriptsDir = path.join(repoRoot, 'scripts')
 
 // ---------------------------------------------------------------- git fixture

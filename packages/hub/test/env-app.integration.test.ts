@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { access, mkdir, readFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { initGitRepo } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED, cleanupAllowingUnverifiedUsage } from '@helmx/test-kit/node'
 import { runCli } from '../../cli/src/index.js'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
@@ -124,12 +125,7 @@ after(async () => {
 test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行远端 gate、CLI 清理受管 worktree', { timeout: 60_000 }, async () => {
   const repoDir = join(env.remoteCwd, 'wt-repo')
   await mkdir(repoDir, { recursive: true })
-  const setup = await env.cli([
-    'env', 'exec', '--node', 'integration-node', '--cwd', repoDir, '--json', '--',
-    'git init . && git config user.email test@helmx.local && git config user.name HelmxTest && printf base > base.txt && git add base.txt && git commit -m base',
-  ])
-  assert.equal(setup.code, 0, setup.err)
-  assert.equal(JSON.parse(setup.out).ok, true, setup.out)
+  initGitRepo(repoDir, { 'base.txt': 'base' })
 
   const parent = await env.hubEnv.kernel.conversations.createConversation({ nodeId: 'integration-node', cwd: repoDir })
   env.hubEnv.faux.setResponses([

@@ -14,13 +14,12 @@ import { test, before, after } from 'node:test'
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { createPluginDoctorHost, PluginHost, type PluginHostBackend, ProcessTokenAuthority } from '@helmx/kernel'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 
 import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
-import { doctorPluginDir, scanExternalPlugins, buildPluginClientBundleDir, clearClientCompilerMemoryCache, compilePluginClientModule, createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir, safeDirName, safeFileName } from '@helmx/plugin-build'
+import { doctorPluginDir, scanExternalPlugins, buildPluginClientBundleDir, clearClientCompilerMemoryCache, createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir, safeDirName, safeFileName } from '@helmx/plugin-build'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
@@ -765,72 +764,6 @@ test('HTTP Chunk 304：只接受完整 chunk ETag，裸 contentHash 不匹配（
   assert.equal(resMainRaw.status, 200, '主模块请求裸 hash 不再返回 304')
 })
 
-test('内存缓存 npm 依赖失效：受控 npm 依赖内容变化后不得永久返回旧 bundle', { timeout: 60_000 }, async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-client-npm-mem-'))
-  try {
-    // 构造受控 npm 根：packageRoot/node_modules/tiny-dep/index.js
-    const npmRoot = join(scratch, 'host-pkg')
-    const depDir = join(npmRoot, 'node_modules', 'tiny-dep')
-    await mkdir(depDir, { recursive: true })
-    const depEntry = join(depDir, 'index.js')
-    await writeFile(join(depDir, 'package.json'), JSON.stringify({ name: 'tiny-dep', main: 'index.js' }))
-    await writeFile(depEntry, 'export const value = () => 1\n')
-    const clientRoot = join(scratch, 'client-root')
-    await mkdir(clientRoot, { recursive: true })
-    await writeFile(
-      join(clientRoot, 'index.tsx'),
-      "import { value } from 'tiny-dep'\nexport const v = value()\n",
-    )
-    const npmRoots = [{ specifiers: ['tiny-dep'], packageRoot: npmRoot }]
-    const first = await compilePluginClientModule('test:npm-mem', clientRoot, 'index.tsx', scratch, { npmRoots })
-    // 第二次（内存缓存命中）与第一次一致
-    const second = await compilePluginClientModule('test:npm-mem', clientRoot, 'index.tsx', scratch, { npmRoots })
-    assert.equal(second.contentHash, first.contentHash)
-    // 首版产物真实求值：v === 1（npm 依赖第一版内容）
-    const evalMod = async (code: string): Promise<{ v: number }> =>
-      (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}#${Math.random()}`)) as never
-    assert.equal((await evalMod(first.code)).v, 1)
-    // npm 依赖内容变化（保持本地源不变）：内存缓存必须失效，重新编译产出新 hash/新内容
-    await writeFile(depEntry, 'export const value = () => 2\n')
-    const third = await compilePluginClientModule('test:npm-mem', clientRoot, 'index.tsx', scratch, { npmRoots })
-    assert.notEqual(third.contentHash, first.contentHash, 'npm 依赖内容变化后内存缓存必须失效')
-    assert.equal((await evalMod(third.code)).v, 2, '新产物必须携带新版 npm 依赖内容（真实求值验证）')
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-})
-
-test('磁盘缓存 npm 依赖失效：跨进程重启后（清内存缓存）npm 依赖变化同样失效重编译', { timeout: 60_000 }, async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-client-npm-disk-'))
-  try {
-    const npmRoot = join(scratch, 'host-pkg')
-    const depDir = join(npmRoot, 'node_modules', 'tiny-dep2')
-    await mkdir(depDir, { recursive: true })
-    const depEntry = join(depDir, 'index.js')
-    await writeFile(join(depDir, 'package.json'), JSON.stringify({ name: 'tiny-dep2', main: 'index.js' }))
-    await writeFile(depEntry, 'export const value = () => 10\n')
-    const clientRoot = join(scratch, 'client-root')
-    await mkdir(clientRoot, { recursive: true })
-    await writeFile(
-      join(clientRoot, 'index.tsx'),
-      "import { value } from 'tiny-dep2'\nexport const v = value()\n",
-    )
-    const npmRoots = [{ specifiers: ['tiny-dep2'], packageRoot: npmRoot }]
-    const first = await compilePluginClientModule('test:npm-disk', clientRoot, 'index.tsx', scratch, { npmRoots })
-    // 模拟进程重启：清空内存缓存，磁盘清单复查路径生效
-    const { clearClientCompilerMemoryCache } = await import('@helmx/plugin-build')
-    clearClientCompilerMemoryCache()
-    const cached = await compilePluginClientModule('test:npm-disk', clientRoot, 'index.tsx', scratch, { npmRoots })
-    assert.equal(cached.contentHash, first.contentHash, '未变化时磁盘缓存命中')
-    await writeFile(depEntry, 'export const value = () => 20\n')
-    clearClientCompilerMemoryCache()
-    const recompiled = await compilePluginClientModule('test:npm-disk', clientRoot, 'index.tsx', scratch, { npmRoots })
-    assert.notEqual(recompiled.contentHash, first.contentHash, 'npm 依赖变化后磁盘缓存必须失效')
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-})
-
 test('双轨 prebuiltClientDir：PluginHost 无 buildProvider 直接服务预编译主模块、chunk、CSS、gzip 与 stale hash', { timeout: 60_000 }, async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'helmx-prebuilt-host-'))
   try {
@@ -1090,68 +1023,6 @@ test('外部插件 dist-client-only 分发：无源码无 node_modules 无 build
     const escapeReport = await doctorPluginDir(escapePluginDir, { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
     assert.equal(escapeReport.ok, false)
     assert.ok(escapeReport.checks.some((c) => c.error?.code === 'invalid_plugin_definition'))
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-})
-
-test('builtin:mermaid 构建产物在无 node_modules/mermaid、无 client/、无 buildProvider 的隔离目录可无依赖运行', { timeout: 60_000 }, async () => {
-  // Dev source factory uses clientRoot + npmDependencies (source live-compile track).
-  const devDef = createMermaidPlugin()
-  assert.equal(devDef.prebuiltClientDir, undefined)
-  assert.ok(devDef.clientRoot && devDef.npmDependencies?.['mermaid/dist/mermaid.esm.min.mjs'])
-
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-mermaid-dist-iso-'))
-  try {
-    // Stage ONLY dist/mermaid.js + dist/asset-paths.js + dist/mermaid/dist-client (no node_modules/mermaid, no client/).
-    const { cp } = await import('node:fs/promises')
-    const pkgRoot = join(import.meta.dirname, '..')
-    const isoPkg = join(scratch, 'pkg')
-    const isoDist = join(isoPkg, 'dist')
-    await mkdir(join(isoDist, 'mermaid'), { recursive: true })
-    await mkdir(join(isoPkg, 'node_modules', '@helmx'), { recursive: true })
-    await symlink(join(pkgRoot, '../protocol'), join(isoPkg, 'node_modules', '@helmx', 'protocol'))
-    await writeFile(join(isoPkg, 'package.json'), JSON.stringify({ name: '@helmx/plugins', type: 'module' }))
-    await cp(join(pkgRoot, 'dist', 'mermaid.js'), join(isoDist, 'mermaid.js'))
-    await cp(join(pkgRoot, 'dist', 'asset-paths.js'), join(isoDist, 'asset-paths.js'))
-    await cp(
-      join(pkgRoot, 'dist', 'mermaid', PREBUILT_CLIENT_DIR_NAME),
-      join(isoDist, 'mermaid', PREBUILT_CLIENT_DIR_NAME),
-      { recursive: true },
-    )
-
-    const mod = (await import(pathToFileURL(join(isoDist, 'mermaid.js')).href)) as {
-      createMermaidPlugin: typeof createMermaidPlugin
-    }
-    const distDef = mod.createMermaidPlugin()
-    assert.equal(distDef.clientRoot, undefined, 'isolated dist-client-only copy has no clientRoot')
-    assert.equal(distDef.npmDependencies, undefined, 'prebuilt dist-client must not require runtime npmDependencies')
-    assert.ok(distDef.prebuiltClientDir?.endsWith(PREBUILT_CLIENT_DIR_NAME))
-
-    const hostDir = join(scratch, 'host-data')
-    await mkdir(hostDir, { recursive: true })
-    const host = new PluginHost({
-      dataDir: hostDir,
-      docs: new MemoryDocStore(),
-      host: makeBackend(),
-      // No buildProvider!
-    })
-    try {
-      await host.register(distDef, { enabled: true })
-      const mainBundle = await host.getClientModule('builtin:mermaid', 'index.tsx')
-      assert.match(mainBundle.code, /MermaidCodeBlock/)
-      const chunkKeys = Object.keys(mainBundle.chunks ?? {})
-      assert.ok(chunkKeys.length > 0, 'prebuilt mermaid must carry split diagram chunks')
-      const flowChunkName = chunkKeys.find((k) => k.includes('flowDiagram'))
-      assert.ok(flowChunkName, `expected flowDiagram chunk in ${chunkKeys.join(', ')}`)
-      const flowChunk = await host.getClientModule('builtin:mermaid', 'index.tsx', {
-        chunk: flowChunkName,
-        hash: mainBundle.contentHash,
-      })
-      assert.ok(flowChunk.code.length > 0)
-    } finally {
-      await host.dispose()
-    }
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

@@ -205,7 +205,7 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // 1. End-to-end: start -d / status / stop / restart (real multi-process + Hub)
 // ---------------------------------------------------------------------------
 
-describe('node-cli-review', { concurrency: 2, timeout: 60_000 }, () => {
+describe('node-cli-review', { concurrency: 4, timeout: 60_000 }, () => {
 /** Control endpoint shape per platform: `<resolvedDataDir>/ctl-<12hex>.sock` (`0600`) on Unix, Windows named pipe on win32. */
 const assertControlEndpointShape = async (endpoint: string, dataDir: string): Promise<void> => {
   if (process.platform === 'win32') {

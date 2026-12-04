@@ -21,7 +21,7 @@
  *    boundary (no auto-upgrade policy, `NodeInfo.autoUpgrade` stays `undefined`), and pure
  *    `NodeManager`/`KernelRuntime` lifecycle ports.
  */
-import { test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -62,9 +62,13 @@ void mkdtemp
 
 let rootDir: string
 
-test('setup: create temporary directory', { timeout: 60_000 }, () => {
+before(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-node-upgrade-'))
-})
+}, { timeout: 60_000 })
+
+after(() => {
+  if (rootDir) rmSync(rootDir, { recursive: true, force: true })
+}, { timeout: 60_000 })
 
 // ---------------------------------------------------------------------------
 // version semantics unit
@@ -156,6 +160,7 @@ async function registerRaw(
   return { socket, outcome }
 }
 
+describe('node-upgrade (concurrent)', { concurrency: 4, timeout: 60_000 }, () => {
 test('registry.register: rejects invalid version, installMode, or empty upgradeAttemptId explicitly; stores valid installMode', { timeout: 60_000 }, async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
@@ -1360,6 +1365,8 @@ test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps t
   }
 })
 
+})
+
 test('registry.openTunnel rejects malformed RPC results with 502 and ws-gateway catches async dispatch rejections without unhandledRejection', { timeout: 60_000 }, async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   const unhandled: unknown[] = []
@@ -1426,8 +1433,4 @@ test('registry.openTunnel rejects malformed RPC results with 502 and ws-gateway 
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await registry.close()
   }
-})
-
-test('teardown: clean up temporary directory', { timeout: 60_000 }, () => {
-  rmSync(rootDir, { recursive: true, force: true })
 })

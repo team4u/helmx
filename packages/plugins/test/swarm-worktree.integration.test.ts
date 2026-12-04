@@ -40,7 +40,7 @@ import {
   type BoardViewDoc,
 } from '../src/swarm.js'
 
-describe('builtin:swarm worktree isolation, handoff & close_group recovery', { concurrency: 2, timeout: 60_000 }, () => {
+describe('builtin:swarm worktree isolation, handoff & close_group recovery', { concurrency: 3, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
   after(() => gitTemplate.cleanup(), { timeout: 60_000 })
 

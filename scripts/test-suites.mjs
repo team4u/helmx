@@ -11,8 +11,9 @@
  *   unit        = protocol + env-io + test-kit + cli + web + ui + plugin-client (env-io is in-process
  *                 pure scan orchestrator injection tests; web covers happy-dom/React interaction
  *                 and SDK self-tests — none start real services);
- *   integration = plugin-build + envfabric + kernel + hub-http + plugins + hub + node + payload plus two path entries —
- *                 'cli/test/launcher' (Hub launcher process lifecycle) and 'env-io/test/update'
+ *   integration = plugin-build + envfabric + kernel + hub-http + plugins + hub + node + payload plus path entries —
+ *                 'cli/test/launcher' (Hub launcher process lifecycle), 'cli/test/scripts'
+ *                 (build/test/release runner meta-tests and standalone SDK tsc tests), and 'env-io/test/update'
  *                 (the shared update engine: real subprocesses, staging directories,
  *                 cross-process locks) — tier overrides for process-level suites living inside
  *                 unit-tier packages;
@@ -530,6 +531,12 @@ if (!shardingDisabled && forceProcessIsolation) {
     let used = 0;
     for (const pool of activeAllPools) {
       alloc[pool] = 1;
+      used += 1;
+    }
+    // Give `isolated` a second front slot when budget permits so 1-file isolated shards drain
+    // early and release permits back to the shared IPC pools via dynamic scaling.
+    if (alloc.isolated > 0 && caps.isolated >= 2 && used < workerBudget) {
+      alloc.isolated = 2;
       used += 1;
     }
     while (used < workerBudget) {

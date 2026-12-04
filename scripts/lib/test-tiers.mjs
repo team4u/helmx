@@ -27,6 +27,7 @@ export const SUITES = Object.freeze({
     'node',
     'payload',
     'cli/test/launcher',
+    'cli/test/scripts',
     'env-io/test/update',
   ]),
 });

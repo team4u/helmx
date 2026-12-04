@@ -62,7 +62,7 @@ import { createEnvFabric } from '@helmx/envfabric'
 // 链路可超过 waitFor 默认 5s；与 workflow/subagent 测试的链式等待惯例一致。
 const CHAIN_WAIT_MS = 20_000
 
-describe('builtin:swarm board routing, settlement & self-healing', { concurrency: 2, timeout: 60_000 }, () => {
+describe('builtin:swarm board routing, settlement & self-healing', { concurrency: 3, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
   after(() => gitTemplate.cleanup(), { timeout: 60_000 })
 

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import { createPluginDoctorHost } from '@helmx/kernel'
 import { doctorPluginDir } from '@helmx/plugin-build'
 import {
@@ -32,14 +32,6 @@ function doctorDir(dir: string, buildProvider?: PluginBuildProvider): Promise<Pl
 }
 
 let env: HubHandlerTestEnv
-
-before(async () => {
-  env = await openHubHandlerEnv({ prefix: 'helmx-plugin-dx-' })
-}, { timeout: 60_000 })
-
-after(async () => {
-  await env?.close().catch(() => {})
-}, { timeout: 60_000 })
 
 function writeMinimalPlugin(
   pluginsDir: string,
@@ -174,6 +166,7 @@ function writeLocalPackage(parent: string, id: string, version = '1.0.0'): strin
 // 1. 代际边界加载（纯 node 子进程）与 doctorPluginDir 四阶段静态自检
 // ---------------------------------------------------------------------------
 
+describe('plugin-dx-loop', { concurrency: 3, timeout: 60_000 }, () => {
 test('代际边界加载：?helmxgen 入口重初始化模块图并向相对依赖闭包传播（纯 node 子进程）', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-dx-gen-')
   const { dirPath, counterName } = writeMinimalPlugin(join(dataDir, 'plugins'), 'dx-gen')
@@ -272,6 +265,15 @@ export default { id: 'dx-dup-action', definePlugin }\n`,
 // ---------------------------------------------------------------------------
 // 2. PluginHost rescan / reload / doctor 与 DX HTTP 路由契约
 // ---------------------------------------------------------------------------
+
+describe('shared hub env', { concurrency: false, timeout: 60_000 }, () => {
+before(async () => {
+  env = await openHubHandlerEnv({ prefix: 'helmx-plugin-dx-' })
+}, { timeout: 60_000 })
+
+after(async () => {
+  await env?.close().catch(() => {})
+}, { timeout: 60_000 })
 
 test('rescan 与 reload 全路径：增量注册不扰既有、热重载代际推进、预检失败保活、403/404/409 门禁、停用保持与冲突回滚', { timeout: 60_000 }, async () => {
   const pluginsDir = join(env.dataDir, 'installed-plugins')
@@ -662,4 +664,6 @@ test('受管包 SSE 事件与换源升版：install/update 最终 plugin.changed
   } finally {
     off()
   }
+})
+})
 })

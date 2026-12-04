@@ -12,7 +12,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,23 +20,23 @@ import {
   buildUsageText,
   parseBuildArgs,
   planBuildStages,
-} from '../../../scripts/build.mjs'
+} from '../../../../scripts/build.mjs'
 import {
   parseTypecheckArgs,
   runParallelTypecheck,
   TYPECHECK_TARGETS,
   TypecheckArgError,
   type TypecheckTargetResult,
-} from '../../../scripts/typecheck.mjs'
+} from '../../../../scripts/typecheck.mjs'
 import {
   VerifyArgError,
   parseVerifyArgs,
   planVerifyStages,
   verifyUsageText,
-} from '../../../scripts/verify.mjs'
-import { FULL_TIER_TRIGGERS } from '../../../scripts/lib/workspace-meta.mjs'
+} from '../../../../scripts/verify.mjs'
+import { FULL_TIER_TRIGGERS } from '../../../../scripts/lib/workspace-meta.mjs'
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 
 test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-payload, --for-typecheck, --unit-deps, --force, and CLI exit 2', { timeout: 60_000 }, () => {
   assert.deepEqual(parseBuildArgs([], {}), { mode: 'full', force: false, quiet: false })
@@ -155,12 +154,32 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
   assert.throws(() => parseTypecheckArgs(['--bogus']), TypecheckArgError)
 
   const dir = mkdtempSync(path.join(tmpdir(), 'helmx-tc-fp-'))
-  const tscBin = createRequire(import.meta.url).resolve('typescript/bin/tsc')
   const cacheRel = path.join('.cache', 'typecheck-fingerprints.json')
   const target = { label: 'fixture', project: 'tsconfig.json' }
   try {
     mkdirSync(path.join(dir, 'src'), { recursive: true })
     writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n')
+    // Lightweight fake tsc binary: verifies runParallelTypecheck's SHA-256 fingerprint cache,
+    // tsbuildinfo dependency hashing, invalidation, failure purging, and --force bypass without
+    // spawning 6 full TypeScript compiler cold starts (~7s -> ~0.3s).
+    const fakeTscBin = path.join(dir, 'fake-tsc.mjs')
+    writeFileSync(
+      fakeTscBin,
+      [
+        "import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+        "import path from 'node:path';",
+        'const extra = path.join(process.cwd(), "src", "extra.ts");',
+        'if (existsSync(extra) && readFileSync(extra, "utf8").includes("oops")) {',
+        '  console.error("src/extra.ts(1,14): error TS2322: Type string is not assignable to type number.");',
+        '  process.exit(1);',
+        '}',
+        'mkdirSync(path.join(process.cwd(), ".cache"), { recursive: true });',
+        'const helper = path.join(process.cwd(), "src", "helper.ts");',
+        'const index = path.join(process.cwd(), "src", "index.ts");',
+        'const fileNames = [helper, index, ...(existsSync(extra) ? [extra] : [])].map((f) => path.relative(path.join(process.cwd(), ".cache"), f).split(path.sep).join("/"));',
+        'writeFileSync(path.join(process.cwd(), ".cache", "test.tsbuildinfo"), JSON.stringify({ program: { fileNames } }), "utf8");',
+      ].join('\n'),
+    )
     writeFileSync(
       path.join(dir, 'tsconfig.json'),
       JSON.stringify({
@@ -183,7 +202,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     const code1 = await runParallelTypecheck({
       repoRoot: dir,
       execPath: process.execPath,
-      tscBin,
+      tscBin: fakeTscBin,
       targets: [target],
       cachePath: cacheRel,
       handleSignals: false,
@@ -205,7 +224,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     const code2 = await runParallelTypecheck({
       repoRoot: dir,
       execPath: path.join(dir, 'never-spawned-node'),
-      tscBin,
+      tscBin: fakeTscBin,
       targets: [target],
       cachePath: cacheRel,
       handleSignals: false,
@@ -220,7 +239,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     const code3 = await runParallelTypecheck({
       repoRoot: dir,
       execPath: process.execPath,
-      tscBin,
+      tscBin: fakeTscBin,
       targets: [target],
       cachePath: cacheRel,
       handleSignals: false,
@@ -239,7 +258,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     const code4 = await runParallelTypecheck({
       repoRoot: dir,
       execPath: process.execPath,
-      tscBin,
+      tscBin: fakeTscBin,
       targets: [target],
       cachePath: cacheRel,
       handleSignals: false,
@@ -253,7 +272,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     const code5 = await runParallelTypecheck({
       repoRoot: dir,
       execPath: process.execPath,
-      tscBin,
+      tscBin: fakeTscBin,
       targets: [target],
       cachePath: cacheRel,
       handleSignals: false,
@@ -270,7 +289,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
       await runParallelTypecheck({
         repoRoot: dir,
         execPath: process.execPath,
-        tscBin,
+        tscBin: fakeTscBin,
         targets: [target],
         cachePath: cacheRel,
         handleSignals: false,
@@ -281,7 +300,7 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     const codeForce = await runParallelTypecheck({
       repoRoot: dir,
       execPath: process.execPath,
-      tscBin,
+      tscBin: fakeTscBin,
       targets: [target],
       cachePath: cacheRel,
       force: true,

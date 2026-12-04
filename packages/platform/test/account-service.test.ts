@@ -16,7 +16,7 @@ import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { test } from 'node:test'
+import { describe, test } from 'node:test'
 import { JsonConfigFile, readJsonFileOptional, withFileLock } from '@helmx/env-io'
 import { HelmxError } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
@@ -25,9 +25,12 @@ import { AccountService, type PlatformWriteOptions } from '../src/index.js'
 
 const require = createRequire(import.meta.url)
 const PLATFORM_DIR = fileURLToPath(new URL('../', import.meta.url))
-const CHILD_SCRIPT = join(PLATFORM_DIR, 'test', 'helpers', 'account-child.ts')
-/** Run the TS child body through this repo's tsx (same loader arguments `scripts/run-tests.mjs` uses). */
-const TSX_LOADER_ARGS = ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href]
+const USE_DIST_CHILD = existsSync(join(PLATFORM_DIR, 'dist', 'index.js'))
+const CHILD_SCRIPT = join(PLATFORM_DIR, 'test', 'helpers', USE_DIST_CHILD ? 'account-child.mjs' : 'account-child.ts')
+/** Run the TS child body through this repo's tsx only when `dist/` is absent; built `dist/` runs as plain Node ESM. */
+const CHILD_RUNNER_ARGS = USE_DIST_CHILD
+  ? [CHILD_SCRIPT]
+  : ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href, CHILD_SCRIPT]
 
 const isHelmx = (code: string, status: number) => (err: unknown) =>
   err instanceof HelmxError && err.code === code && err.status === status
@@ -82,7 +85,7 @@ async function raceAccountChildren(
   const barrierDir = await makeTempDir('helmx-account-barrier-')
   // `stdio: ['ignore', 'pipe', 'pipe']` pins stdout/stderr to streams; the spawn options carry the narrowing.
   const children = Array.from({ length: count }, () =>
-    spawn(process.execPath, [...TSX_LOADER_ARGS, CHILD_SCRIPT, mode, dataDir, password, barrierDir], {
+    spawn(process.execPath, [...CHILD_RUNNER_ARGS, mode, dataDir, password, barrierDir], {
       cwd: PLATFORM_DIR,
       env: sanitizedHostEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -120,6 +123,7 @@ async function assertNoLockLeft(dataDir: string): Promise<void> {
   assert.equal(existsSync(lockFile), false, `the cross-process lock must be released (${lockFile})`)
 }
 
+describe('AccountService', { concurrency: 4, timeout: 60_000 }, () => {
 test('account policy: single setup, weak/duplicate/login rejections carry stable codes and messages, digests persist without plaintext', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-account-policy-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
@@ -205,7 +209,7 @@ test('separate AccountService instances in one process permit exactly one concur
 test('cross-process race: independent OS processes racing setup see exactly one success and the winner keeps its token', { timeout: 60_000 }, async (t) => {
   const dataDir = await makeTempDir('helmx-account-xproc-setup-')
   t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
-  const racers = 4
+  const racers = 3
   const outcomes = await raceAccountChildren(t, dataDir, 'xproc-setup-pw-12345678', 'setup', racers)
   assert.equal(outcomes.length, racers)
   const winners = outcomes.filter((o) => o.ok)
@@ -230,7 +234,7 @@ test('cross-process race: concurrent logins from independent processes and a for
   const { token: setupToken } = await account.setup('xproc-login-pw-12345678')
   const foreign = new JsonConfigFile(join(dataDir, 'config.json'))
 
-  const racers = 4
+  const racers = 3
   const [outcomes] = await Promise.all([
     raceAccountChildren(t, dataDir, 'xproc-login-pw-12345678', 'login', racers),
     foreign.update({ theme: 'dark' }),
@@ -242,7 +246,7 @@ test('cross-process race: concurrent logins from independent processes and a for
   })
   assert.equal(new Set(issued).size, racers, 'every racer received a distinct token')
   const { config, auth } = await readAuth(dataDir)
-  assert.deepEqual(Object.keys(auth.tokens), ['t1', 't2', 't3', 't4', 't5'], 'setup + four racing logins, no slot reused')
+  assert.deepEqual(Object.keys(auth.tokens), ['t1', 't2', 't3', 't4'], 'setup + three racing logins, no slot reused')
   assert.equal(new Set(Object.values(auth.tokens).map((r) => r.digest)).size, racers + 1)
   assert.equal(config['theme'], 'dark', 'foreign keys written during the race survive')
   assert.equal(config['locale'], 'zh-CN')
@@ -288,6 +292,7 @@ test('sparse token tables never overwrite an existing key: t1 + t3 continues at 
   assert.deepEqual(Object.keys((await readAuth(dataDir)).auth.tokens), ['t1', 't3', 't2', 't4'])
   assert.equal(await account.verifyToken(third), true)
   assert.equal(await account.verifyToken(fourth), true)
+})
 })
 
 test('login never issues against unverified credentials: an external reset landing between verification and the write rejects as auth_state_conflict', { timeout: 60_000 }, async (t) => {

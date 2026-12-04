@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as ts from 'typescript'
-import { pruneDist, resolveTsBuildInfoFile, runCleanDistCli } from '../../../scripts/lib/prune-dist.mjs'
+import { pruneDist, resolveTsBuildInfoFile, runCleanDistCli } from '../../../../scripts/lib/prune-dist.mjs'
 import {
   analyzeTestFilePurity,
   analyzeTestSourcePurity,
@@ -37,7 +37,7 @@ import {
   requiresNativeProcessIsolation,
   savePurityCache,
   shouldDisableSharding,
-} from '../../../scripts/lib/test-sharding.mjs'
+} from '../../../../scripts/lib/test-sharding.mjs'
 import {
   createTestWeightFn,
   emptyTestTimingsStore,
@@ -46,17 +46,17 @@ import {
   mergeTestTimings,
   pruneStaleTestTimings,
   saveTestTimings,
-} from '../../../scripts/lib/test-timings.mjs'
+} from '../../../../scripts/lib/test-timings.mjs'
 import {
   explicitTestConcurrency,
   resolveTestConcurrency,
   withDefaultTestConcurrency,
-} from '../../../scripts/lib/test-concurrency.mjs'
+} from '../../../../scripts/lib/test-concurrency.mjs'
 import {
   DEFAULT_MAX_TSX_PIPE_AGE_MS,
   pruneTsxCacheIfBloated,
   pruneV8CompileCacheIfBloated,
-} from '../../../scripts/lib/tsx-cache-hygiene.mjs'
+} from '../../../../scripts/lib/tsx-cache-hygiene.mjs'
 
 function touch(root: string, rel: string, content = ''): string {
   const abs = path.join(root, rel)

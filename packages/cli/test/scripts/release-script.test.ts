@@ -14,9 +14,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isStrictSemver } from '@helmx/protocol'
-import { sanitizedHostEnv, useTempDir } from './helpers/cli-harness.js'
+import { sanitizedHostEnv, useTempDir } from '../helpers/cli-harness.js'
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 const releaseScriptSrc = path.join(repoRoot, 'scripts', 'release.mjs')
 const releaseNotesSrc = path.join(repoRoot, 'scripts', 'lib', 'release-notes.mjs')
 // Windows 上绝对路径必须经 file:// URL 才能被 ESM loader 接受

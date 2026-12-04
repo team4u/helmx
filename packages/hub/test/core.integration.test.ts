@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { after, before, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runCli } from '../../cli/src/index.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
@@ -242,6 +242,8 @@ function captureStep(): FauxResponseStep {
   return (context) => recordCapturedRequest(context)
 }
 
+describe('core integration', { concurrency: 3, timeout: 60_000 }, () => {
+describe('shared mainEnv', { concurrency: false, timeout: 60_000 }, () => {
 before(async () => {
   mainEnv = await openHubHttpEnv({
     prefix: 'helmx-core-main-',
@@ -953,6 +955,7 @@ test('核心 HTTP / CLI 动作与流式检查（复用 mainEnv）：202/?wait=1�
     await kernel.plugins.disable('test:probe')
   }
 })
+})
 
 // ---------------------------------------------------------------------------
 // 独立 HTTP + CLI 真实鉴权闭环（覆盖匿名 401、scrypt setup/login、cli-token、真实子进程 CLI 与删除初始会话）
@@ -1171,4 +1174,5 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
   } finally {
     await second.close()
   }
+})
 })

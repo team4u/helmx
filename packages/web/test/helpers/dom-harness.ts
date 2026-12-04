@@ -85,6 +85,15 @@ export async function waitForCondition(
 ): Promise<void> {
   if (await pred()) return
   await flushMicrotasks()
+  if (await pred()) return
+  // Fast path: most happy-dom React/fetch/SSE updates settle within 1-2 immediate macrotask turns;
+  // avoid paying a 5-15ms OS timer sleep on every poll before falling back to interval polling.
+  for (let fastTurn = 0; fastTurn < 2; fastTurn += 1) {
+    await act(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    })
+    if (await pred()) return
+  }
   const deadline = Date.now() + timeoutMs
   while (!(await pred())) {
     if (Date.now() >= deadline) {

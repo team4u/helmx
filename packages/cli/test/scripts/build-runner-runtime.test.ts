@@ -26,7 +26,7 @@ import {
   resolveTsxDirectRunnerArgs,
   SIGNAL_EXIT_CODES,
   suiteTimeoutMs,
-} from '../../../scripts/lib/test-runtime.mjs'
+} from '../../../../scripts/lib/test-runtime.mjs'
 import {
   anyGroupAlive,
   buildParentDeathWatchdogScript,
@@ -36,15 +36,15 @@ import {
   signalToExitCode,
   terminateProcessTree,
   watchDrain,
-} from '../../../scripts/lib/process-supervisor.mjs'
+} from '../../../../scripts/lib/process-supervisor.mjs'
 import {
   ALL_SUITE_ENTRIES,
   PACKAGE_TIERS,
   SUITES,
   TEST_SUFFIXES,
-} from '../../../scripts/lib/test-tiers.mjs'
+} from '../../../../scripts/lib/test-tiers.mjs'
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 
 test('safe-test-assert: compares raw values before sanitizing (no false passes on deep/Date/Map/Set/long-array diffs) and wraps notDeepEqual/notDeepStrictEqual', { timeout: 60_000 }, async () => {
   const preloadUrl = pathToFileURL(path.join(repoRoot, 'scripts', 'lib', 'safe-test-assert.mjs')).href
@@ -495,5 +495,6 @@ test('test-tiers: single tier metadata module exports frozen disjoint suites and
   assert.equal(PACKAGE_TIERS['protocol'], 'unit')
   assert.equal(PACKAGE_TIERS['kernel'], 'integration')
   assert.equal(PACKAGE_TIERS['cli/test/launcher'], 'integration')
+  assert.equal(PACKAGE_TIERS['cli/test/scripts'], 'integration')
   assert.equal(PACKAGE_TIERS['env-io/test/update'], 'integration')
 })

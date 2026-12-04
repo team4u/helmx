@@ -45,7 +45,7 @@ import {
 } from '../src/swarm.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
-describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 2, timeout: 60_000 }, () => {
+describe('builtin:swarm crash replay & boot reconciliation', { concurrency: 4, timeout: 60_000 }, () => {
   const gitTemplate = createGitTemplate()
   after(() => gitTemplate.cleanup(), { timeout: 60_000 })
 

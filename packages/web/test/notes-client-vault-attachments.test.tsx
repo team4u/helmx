@@ -1,0 +1,1210 @@
+/**
+ * `builtin:notes` client DOM tests — New Note flows, edit-mode attachment Undo/orphan cleanup, Multi-Vault UI, and Phase 2 Knowledge Hub.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { before, beforeEach, describe, test } from 'node:test'
+import * as React from 'react'
+import { act } from 'react'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import {
+  CAPTURED_IDEA_ISO,
+  EMOJI_RE,
+  LEGACY_NOTES_TABS_STORAGE_KEY,
+  MODIFIED_BOOK_MS,
+  MODIFIED_IDEA_MS,
+  MODIFIED_LINKED_MS,
+  MODIFIED_OVERVIEW_MS,
+  SAMPLE_INDEX,
+  SAMPLE_NOTES,
+  TIMEOUT,
+  buttonByText,
+  createDeferred,
+  createDomWysiwygLoader,
+  createHarness,
+  e,
+  formatExpectedLocalMinute,
+  formatExpectedShortDate,
+  getNotesComponents,
+  loadNotesComponents,
+  makeNotesConv,
+  readPersistedPinnedTabs,
+  seedPersistedPinnedTabs,
+  setInputValue,
+  setTextareaValue,
+  openDropdownMenu,
+  clickMenuItemByText,
+  waitForProseMirror,
+  switchEditorMode,
+} from './helpers/notes-client-harness.js'
+
+describe('notes-client-vault-attachments', () => {
+  before(async () => {
+    await loadNotesComponents()
+  }, { timeout: 60_000 })
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  }, { timeout: 60_000 })
+
+  test('New Note entries: Topbar CTA (honors folder filter), empty Vault/Folder CTAs, and ?create=1 StrictMode-safe deep link', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    let seq = 0
+    const createdPayloads: Array<Record<string, unknown>> = []
+    const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {}
+
+    const makeEmptyHarness = (strictMode = false) =>
+      createHarness({
+        locale: 'en',
+        hostedSidebar: true,
+        strictMode,
+        autoSaveDelayMs: 60_000,
+        onAction: (actionId, input) => {
+          if (actionId === 'index') {
+            return {
+              vaultDir: '/tmp-vault/notes',
+              notes: [],
+              tree: [],
+              tags: [],
+            }
+          }
+          if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+          if (actionId === 'create') {
+            seq += 1
+            createdPayloads.push(input)
+            const dir = String(input['folder'] ?? '').trim() || 'inbox/2026-12'
+            const newPath = `${dir}/note-${seq}.md`
+            const content = '---\ntitle: ""\n---\n\n'
+            const doc = {
+              path: newPath,
+              title: `note-${seq}`,
+              content,
+              body: '',
+              tags: [],
+              modifiedAt: MODIFIED_OVERVIEW_MS + seq * 1000,
+              size: content.length,
+              sha256: `sha-new-${seq}`,
+            }
+            noteStore[newPath] = doc
+            return structuredClone(doc)
+          }
+          return {}
+        },
+      })
+
+    // 1. Empty vault shows New Note primary CTA alongside Assistant CTA
+    const emptyMounted = await makeEmptyHarness(false).mount({})
+    try {
+      const { stageHost } = emptyMounted
+      const emptyBtns = [...stageHost.querySelectorAll('.empty-state button')]
+      assert.ok(emptyBtns.some((b) => (b.textContent ?? '').includes('New Note')))
+      assert.ok(emptyBtns.some((b) => (b.textContent ?? '').includes('Assistant')))
+
+      await act(async () => {
+        ;(emptyBtns.find((b) => (b.textContent ?? '').includes('New Note')) as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(seq, 1)
+      assert.deepEqual(createdPayloads[0], {})
+      assert.equal(emptyMounted.getParams()['path'], 'inbox/2026-12/note-1.md')
+    } finally {
+      emptyMounted.unmount()
+    }
+
+    // 2. Active folder filter passes `folder` to `create` from Topbar New Note button
+    const folderHarness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') {
+          const base = structuredClone(SAMPLE_INDEX)
+          for (const [p, doc] of Object.entries(noteStore)) {
+            if (!base.notes.some((n) => n.path === p)) {
+              base.notes.unshift({
+                path: p,
+                title: doc.title,
+                excerpt: '',
+                tags: doc.tags,
+                modifiedAt: doc.modifiedAt,
+                size: doc.size,
+                folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
+              })
+            }
+          }
+          return base
+        }
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'create') {
+          seq += 1
+          createdPayloads.push(input)
+          const dir = String(input['folder'] ?? '').trim() || 'inbox/2026-12'
+          const newPath = `${dir}/note-${seq}.md`
+          const content = '---\ntitle: ""\n---\n\n'
+          const doc = {
+            path: newPath,
+            title: `note-${seq}`,
+            content,
+            body: '',
+            tags: [],
+            modifiedAt: MODIFIED_OVERVIEW_MS + seq * 1000,
+            size: content.length,
+            sha256: `sha-new-${seq}`,
+          }
+          noteStore[newPath] = doc
+          return structuredClone(doc)
+        }
+        return {}
+      },
+    })
+    const folderMounted = await folderHarness.mount({ folder: 'projects' })
+    try {
+      const { stageHost } = folderMounted
+      await act(async () => {
+        buttonByText(stageHost, 'New Note').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(seq, 2)
+      assert.deepEqual(createdPayloads[1], { folder: 'projects' })
+      assert.equal(folderMounted.getParams()['path'], 'projects/note-2.md')
+    } finally {
+      folderMounted.unmount()
+    }
+
+    // 3. `?create=1` deep link under React StrictMode creates strictly once and clears `create` param
+    const strictMounted = await makeEmptyHarness(true).mount({ create: '1', folder: 'topics/notes' })
+    try {
+      await waitForCondition(() => seq === 3)
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(seq, 3, 'StrictMode double-effect must NOT create duplicate notes for ?create=1')
+      assert.deepEqual(createdPayloads[2], { folder: 'topics/notes' })
+      assert.equal(strictMounted.getParams()['create'], undefined)
+      assert.equal(strictMounted.getParams()['path'], 'topics/notes/note-3.md')
+    } finally {
+      strictMounted.unmount()
+    }
+  })
+
+  test('Edit-mode attachment removal supports Undo across auto-save, cleans orphans only on Done (protecting shared & open-draft refs), reclaims removed session uploads, and cascade-deletes via ConfirmDialog precheck', TIMEOUT, async () => {
+    const noteAPath = 'topics/guide-a.md'
+    const noteBPath = 'topics/draft-b.md'
+    const noteCPath = 'topics/note-c.md'
+    const soloAsset = 'assets/2026-12/solo.png'
+    const sharedSavedAsset = 'assets/2026-12/shared-saved.png'
+    const sharedDraftAsset = 'assets/2026-12/shared-draft.png'
+
+    const notesDb: Record<
+      string,
+      {
+        path: string
+        title: string
+        content: string
+        body: string
+        tags: string[]
+        modifiedAt: number
+        size: number
+        sha256: string
+      }
+    > = {
+      [noteAPath]: {
+        path: noteAPath,
+        title: 'Guide A',
+        content:
+          `# Guide A\n\n` +
+          `![Solo](../${soloAsset})\n\n` +
+          `![SharedSaved](../${sharedSavedAsset})\n\n` +
+          `![SharedDraft](../${sharedDraftAsset})`,
+        body:
+          `# Guide A\n\n` +
+          `![Solo](../${soloAsset})\n\n` +
+          `![SharedSaved](../${sharedSavedAsset})\n\n` +
+          `![SharedDraft](../${sharedDraftAsset})`,
+        tags: [],
+        modifiedAt: MODIFIED_OVERVIEW_MS,
+        size: 160,
+        sha256: 'sha-guide-a-1',
+      },
+      [noteBPath]: {
+        path: noteBPath,
+        title: 'Draft B',
+        content: '# Draft B\n\nInitial text.',
+        body: '# Draft B\n\nInitial text.',
+        tags: [],
+        modifiedAt: MODIFIED_LINKED_MS,
+        size: 64,
+        sha256: 'sha-draft-b-1',
+      },
+      [noteCPath]: {
+        path: noteCPath,
+        title: 'Note C',
+        content: `# Note C\n\n![Solo](../${soloAsset})`,
+        body: `# Note C\n\n![Solo](../${soloAsset})`,
+        tags: [],
+        modifiedAt: MODIFIED_LINKED_MS - 1000,
+        size: 64,
+        sha256: 'sha-note-c-1',
+      },
+    }
+
+    const customIndex = {
+      vaultDir: '/tmp-vault/notes',
+      notes: Object.values(notesDb).map((n) => ({
+        path: n.path,
+        title: n.title,
+        excerpt: 'Text',
+        tags: n.tags,
+        modifiedAt: n.modifiedAt,
+        size: n.size,
+        folder: 'topics',
+      })),
+      tree: [{ name: 'topics', path: 'topics', kind: 'dir', count: 3, children: [] }],
+      tags: [],
+    }
+
+    const deletedAssetCalls: Array<{ path: string; force?: boolean }> = []
+    const deleteNoteCalls: Array<Record<string, unknown>> = []
+    const saveCalls: Array<Record<string, unknown>> = []
+    const revokedUrls: string[] = []
+    let uploadSeq = 0
+    let saveSeq = 1
+    let resolveListAssets!: (value: unknown) => void
+    let listAssetsDeferred: Promise<unknown> | null = null
+
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    let blobSeq = 0
+    URL.createObjectURL = () => `blob:notes-lifecycle-${++blobSeq}`
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      isSplit: false,
+      hostedSidebar: true,
+      autoSaveDelayMs: 60,
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(customIndex)
+        if (actionId === 'read') return structuredClone(notesDb[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          saveCalls.push(structuredClone(input))
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          const nextSha = `sha-${p}-${++saveSeq}`
+          if (notesDb[p] !== undefined) {
+            notesDb[p] = {
+              ...notesDb[p],
+              content,
+              body: content,
+              sha256: nextSha,
+            }
+          }
+          return { path: p, sha256: nextSha, modifiedAt: Date.now(), size: content.length }
+        }
+        if (actionId === 'delete_asset') {
+          const assetPath = String(input['path'] ?? '')
+          const force = input['force'] === true
+          deletedAssetCalls.push({ path: assetPath, ...(force ? { force } : {}) })
+          if (!force && assetPath === sharedSavedAsset) {
+            throw new Error(`Asset '${assetPath}' is still referenced`)
+          }
+          return { path: assetPath, deleted: true }
+        }
+        if (actionId === 'list_assets') {
+          if (listAssetsDeferred !== null) {
+            return await listAssetsDeferred
+          }
+          if (String(input['notePath'] ?? '') === noteCPath) {
+            return {
+              vaultDir: '/tmp-vault/notes',
+              referenceScanComplete: true,
+              assets: [
+                {
+                  path: soloAsset,
+                  name: 'solo.png',
+                  mime: 'image/png',
+                  inlineSafe: true,
+                  size: 10,
+                  modifiedAt: 1,
+                  existsOnDisk: true,
+                  referencedBy: [noteCPath],
+                },
+              ],
+            }
+          }
+          return {
+            vaultDir: '/tmp-vault/notes',
+            referenceScanComplete: true,
+            assets: [
+              {
+                path: soloAsset,
+                name: 'solo.png',
+                mime: 'image/png',
+                inlineSafe: true,
+                size: 10,
+                modifiedAt: 1,
+                existsOnDisk: true,
+                referencedBy: [noteAPath],
+              },
+              {
+                path: sharedSavedAsset,
+                name: 'shared-saved.png',
+                mime: 'image/png',
+                inlineSafe: true,
+                size: 10,
+                modifiedAt: 1,
+                existsOnDisk: true,
+                referencedBy: [noteAPath, 'topics/other-saved.md'],
+              },
+            ],
+          }
+        }
+        if (actionId === 'delete') {
+          deleteNoteCalls.push(structuredClone(input))
+          return {
+            path: String(input['path'] ?? ''),
+            deleted: true,
+            deletedAssets: input['deleteOrphanAssets'] === true ? [soloAsset] : [],
+            retainedAssets: [],
+          }
+        }
+        return {}
+      },
+      onFetchRoute: async (routePath, init) => {
+        if ((init?.method ?? 'GET') === 'GET' && routePath.startsWith('/assets?')) {
+          return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+            status: 200,
+            headers: { 'content-type': 'image/png', 'content-disposition': 'inline' },
+          })
+        }
+        if (init?.method === 'POST' && routePath.startsWith('/assets?')) {
+          uploadSeq += 1
+          const url = new URL(routePath, 'http://localhost')
+          const name = url.searchParams.get('name') ?? `up-${uploadSeq}.png`
+          const storedPath = `assets/2026-12/20261204-09000${uploadSeq}-${name}`
+          return new Response(
+            JSON.stringify({
+              path: storedPath,
+              name: `${storedPath.split('/').at(-1)}`,
+              mime: 'image/png',
+              inlineSafe: true,
+              size: 8,
+              sha256: `sha-up-${uploadSeq}`,
+              modifiedAt: Date.now(),
+              relativePath: `../${storedPath}`,
+              markdownLink: `![${name}](../${storedPath})`,
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response('{}', { status: 404 })
+      },
+    })
+
+    const mounted = await harness.mount({ path: noteAPath })
+    try {
+      const { stageHost } = mounted
+      const activeSurface = (): HTMLElement => {
+        const surface = [...stageHost.querySelectorAll('.notes-reader-surface')].find(
+          (el) => (el as HTMLElement).style.display !== 'none',
+        ) as HTMLElement | undefined
+        assert.ok(surface !== undefined, 'expected a visible .notes-reader-surface')
+        return surface
+      }
+      await flushMacrotask()
+      await act(async () => {})
+
+      // Pin Tab A (`Guide A`) so opening `Draft B` opens a second tab instead of replacing the preview slot
+      const initialTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Guide A'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        initialTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+
+      // Open Tab B in edit mode with an unsaved draft referencing `sharedDraftAsset`
+      await act(async () => {
+        const listTabBtn = stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement
+        listTabBtn.click()
+      })
+      const cardB = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Draft B'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        cardB.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(activeSurface())
+      await switchEditorMode(activeSurface(), 'Source')
+      const taB = activeSurface().querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(taB, `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
+      })
+
+      // Switch back to Tab A and enter Edit mode
+      const tabA = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Guide A'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        tabA.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(activeSurface())
+
+      // 1. Edit-mode attachment strip renders 3 attachments with Remove buttons
+      const editStrip = activeSurface().querySelector('.notes-wysiwyg-attachments')
+      assert.ok(editStrip !== null, 'edit mode renders .notes-wysiwyg-attachments strip')
+      assert.equal(editStrip.querySelectorAll('.notes-attachment-item').length, 3)
+
+      // 2. Upload a temp image in this edit session, remove an existing attachment, then Undo restores it without disk delete
+      const fileInput = activeSurface().querySelector('input.helmx-md-file-input') as HTMLInputElement
+      const tempUpload = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'temp-up.png', { type: 'image/png' })
+      Object.defineProperty(fileInput, 'files', { value: [tempUpload], configurable: true })
+      await act(async () => {
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(activeSurface().querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length, 4)
+
+      const removeSoloBtn = activeSurface().querySelector('button[aria-label="Remove attachment solo.png"]') as HTMLButtonElement
+      await act(async () => {
+        removeSoloBtn.click()
+      })
+      assert.equal(
+        activeSurface().querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length,
+        3,
+        'removing solo.png drops it from edit strip',
+      )
+      await waitForCondition(() => saveCalls.some((c) => c['path'] === noteAPath))
+      assert.equal(
+        deletedAssetCalls.length,
+        0,
+        'removing and auto-saving in edit mode must NEVER delete attachments from disk',
+      )
+
+      // Toolbar Undo brings solo.png back cleanly even after background auto-save
+      const undoBtn = activeSurface().querySelector('button[aria-label="Undo"]') as HTMLButtonElement
+      assert.ok(undoBtn !== null)
+      await act(async () => {
+        undoBtn.click()
+      })
+      assert.equal(
+        activeSurface().querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length,
+        4,
+        'Undo restores solo.png to edit strip',
+      )
+
+      // 3. Remove session upload `temp-up.png` and finish with Done: reclaims ONLY `temp-up.png`, leaving solo.png untouched
+      const removeTempBtn = activeSurface().querySelector('button[aria-label*="temp-up.png"]') as HTMLButtonElement
+      assert.ok(removeTempBtn !== null)
+      await act(async () => {
+        removeTempBtn.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await waitForCondition(
+        () => activeSurface().querySelector('.notes-doc-menu-trigger') !== null && deletedAssetCalls.length === 1,
+      )
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(deletedAssetCalls, [{ path: 'assets/2026-12/20261204-090001-temp-up.png' }])
+      deletedAssetCalls.length = 0
+      revokedUrls.length = 0
+
+      // 4. Re-enter Edit mode: remove solo.png, shared-saved.png, and shared-draft.png, then Done
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(activeSurface())
+      for (const name of ['solo.png', 'shared-saved.png', 'shared-draft.png']) {
+        const btn = activeSurface().querySelector(`button[aria-label="Remove attachment ${name}"]`) as HTMLButtonElement
+        await act(async () => {
+          btn.click()
+        })
+      }
+      assert.ok(activeSurface().querySelector('.notes-wysiwyg-attachments') === null)
+
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await waitForCondition(() => activeSurface().querySelector('.notes-doc-menu-trigger') !== null)
+      await flushMacrotask()
+      await act(async () => {})
+
+      const noteASaves = saveCalls.filter((c) => c['path'] === noteAPath)
+      assert.ok(noteASaves.length >= 1)
+      // Must NEVER add pruneRemovedAssets onto `save` payload
+      assert.equal(
+        noteASaves.every((c) => !('pruneRemovedAssets' in c)),
+        true,
+      )
+      // `shared-draft.png` is skipped upfront because Tab B holds it in an open editing draft!
+      // `solo.png` & `shared-saved.png` attempt non-forced `delete_asset`; backend retains `shared-saved.png` via 409!
+      assert.deepEqual(
+        deletedAssetCalls.map((c) => c.path),
+        [soloAsset, sharedSavedAsset],
+      )
+      assert.equal(deletedAssetCalls.every((c) => c.force === undefined), true)
+      assert.ok(revokedUrls.length >= 1, 'deleting solo.png evicts its blob URL from VaultAssetBlobCache')
+      assert.ok(harness.logs.notices.some((n) => n.message.includes('removed 1 unused attachment')))
+
+      // 5. Delete Note confirmation dialog: gates while inspect loads, defaults Checkbox to checked, allows opt-out & cascade
+      // Prepare note with refs for delete inspection
+      notesDb[noteAPath] = {
+        ...notesDb[noteAPath]!,
+        content: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
+        body: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
+      }
+      // Reload via menu so session reflects updated note body
+      const docMenu = activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement
+      await openDropdownMenu(docMenu)
+      await clickMenuItemByText(stageHost, 'Reload from disk')
+      await flushMacrotask()
+      await act(async () => {})
+
+      listAssetsDeferred = new Promise((resolve) => {
+        resolveListAssets = resolve
+      })
+      await openDropdownMenu(activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement)
+      await clickMenuItemByText(stageHost, 'Delete')
+      await act(async () => {})
+
+      // While pre-check is pending, confirm Delete button is disabled (`aria-busy="true"`)
+      assert.ok((stageHost.textContent ?? '').includes('Checking attachment references'))
+      const busyConfirmBtn = stageHost.querySelector('button.btn-danger') as HTMLButtonElement
+      assert.ok(busyConfirmBtn !== null)
+      assert.equal(busyConfirmBtn.disabled, true)
+
+      resolveListAssets({
+        vaultDir: '/tmp-vault/notes',
+        referenceScanComplete: true,
+        assets: [
+          {
+            path: soloAsset,
+            name: 'solo.png',
+            mime: 'image/png',
+            inlineSafe: true,
+            size: 10,
+            modifiedAt: 1,
+            existsOnDisk: true,
+            referencedBy: [noteAPath],
+          },
+          {
+            path: sharedSavedAsset,
+            name: 'shared-saved.png',
+            mime: 'image/png',
+            inlineSafe: true,
+            size: 10,
+            modifiedAt: 1,
+            existsOnDisk: true,
+            referencedBy: [noteAPath, 'topics/other-saved.md'],
+          },
+        ],
+      })
+      listAssetsDeferred = null
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.ok((stageHost.textContent ?? '').includes('Also delete 1 orphan attachment(s) referenced only by this note'))
+      assert.ok((stageHost.textContent ?? '').includes('solo.png'))
+      assert.ok((stageHost.textContent ?? '').includes('1 other attachment(s) are still referenced elsewhere'))
+
+      const orphanCheckbox = stageHost.querySelector('button[role="checkbox"]') as HTMLButtonElement
+      assert.ok(orphanCheckbox !== null)
+      assert.equal(orphanCheckbox.getAttribute('aria-checked'), 'true', 'cascade orphan checkbox defaults to checked')
+
+      // Uncheck -> confirm sends without deleteOrphanAssets
+      await act(async () => {
+        orphanCheckbox.click()
+      })
+      assert.equal(orphanCheckbox.getAttribute('aria-checked'), 'false')
+      await act(async () => {
+        orphanCheckbox.click()
+      })
+      assert.equal(orphanCheckbox.getAttribute('aria-checked'), 'true')
+
+      const finalConfirmBtn = stageHost.querySelector('button.btn-danger') as HTMLButtonElement
+      assert.equal(finalConfirmBtn.disabled, false)
+      await act(async () => {
+        finalConfirmBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.deepEqual(deleteNoteCalls, [
+        {
+          path: noteAPath,
+          deleteOrphanAssets: true,
+          excludeAssets: [sharedDraftAsset],
+        },
+      ])
+
+      // 6. Verify unchecking the orphan checkbox sends `delete` without `deleteOrphanAssets: true`
+      const fixedListBtn2 = stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement
+      await act(async () => {
+        fixedListBtn2.click()
+      })
+      const cardC = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Note C'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        cardC.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      await openDropdownMenu(activeSurface().querySelector('.notes-doc-menu-trigger') as HTMLButtonElement)
+      await clickMenuItemByText(stageHost, 'Delete')
+      await flushMacrotask()
+      await act(async () => {})
+      const optOutCheckbox = stageHost.querySelector('button[role="checkbox"]') as HTMLButtonElement
+      await act(async () => {
+        optOutCheckbox.click()
+      })
+      assert.equal(optOutCheckbox.getAttribute('aria-checked'), 'false')
+      await act(async () => {
+        ;(stageHost.querySelector('button.btn-danger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(deleteNoteCalls[1], { path: noteCPath })
+    } finally {
+      mounted.unmount()
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
+  })
+
+  test('Multi-Vault UI: Vault Switcher, persisted active vault & ?vault= sync, dirty flush before switch, README.md session isolation, Link Folder & Manage Vaults drawers, and external Ask AI reference', TIMEOUT, async () => {
+    const vaultsList = [
+      { id: 'default', label: 'Default Vault', path: '/vaults/default', isDefault: true, exists: true },
+      { id: 'work', label: 'Work Docs', path: '/vaults/work', isDefault: false, exists: true },
+    ]
+    const defaultReadme = {
+      path: 'README.md',
+      title: 'Default Readme',
+      content: '---\ntitle: "Default Readme"\n---\n\nDefault body.',
+      body: 'Default body.',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS,
+      size: 64,
+      sha256: 'sha-default-readme',
+    }
+    const workReadme = {
+      path: 'README.md',
+      title: 'Work Readme',
+      content: '---\ntitle: "Work Readme"\n---\n\nWork body.',
+      body: 'Work body.',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS + 1000,
+      size: 60,
+      sha256: 'sha-work-readme',
+    }
+    const savedCalls: Array<Record<string, unknown>> = []
+    const addedCalls: Array<Record<string, unknown>> = []
+    const updatedCalls: Array<Record<string, unknown>> = []
+    const removedCalls: Array<Record<string, unknown>> = []
+
+    setBuiltinClientStub({ docs: { meta: { rev: 0 }, sources: { vaults: [vaultsList[1]] } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        const vault = String(input['vault'] ?? 'default')
+        if (actionId === 'vaults') return { vaults: structuredClone(vaultsList) }
+        if (actionId === 'index') {
+          if (vault === 'work') {
+            return {
+              vaultDir: '/vaults/work',
+              notes: [{ path: 'README.md', title: 'Work Readme', excerpt: 'Work body.', tags: [], modifiedAt: workReadme.modifiedAt, size: 60, folder: '' }],
+              tree: [{ name: 'README.md', path: 'README.md', kind: 'file', title: 'Work Readme', modifiedAt: workReadme.modifiedAt }],
+              tags: [],
+            }
+          }
+          if (vault === 'personal') {
+            return { vaultDir: '/vaults/personal', notes: [], tree: [], tags: [] }
+          }
+          return {
+            vaultDir: '/vaults/default',
+            notes: [{ path: 'README.md', title: 'Default Readme', excerpt: 'Default body.', tags: [], modifiedAt: defaultReadme.modifiedAt, size: 64, folder: '' }],
+            tree: [{ name: 'README.md', path: 'README.md', kind: 'file', title: 'Default Readme', modifiedAt: defaultReadme.modifiedAt }],
+            tags: [],
+          }
+        }
+        if (actionId === 'read') {
+          return structuredClone(vault === 'work' ? workReadme : defaultReadme)
+        }
+        if (actionId === 'save') {
+          savedCalls.push(structuredClone(input))
+          const nextContent = String(input['content'] ?? '')
+          if (vault === 'work') {
+            workReadme.content = nextContent
+            workReadme.sha256 = 'sha-work-readme-2'
+            return { path: 'README.md', sha256: workReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
+          }
+          defaultReadme.content = nextContent
+          defaultReadme.sha256 = 'sha-default-readme-2'
+          return { path: 'README.md', sha256: defaultReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
+        }
+        if (actionId === 'add_vault') {
+          addedCalls.push(structuredClone(input))
+          const created = {
+            id: 'personal',
+            label: String(input['label'] ?? 'Personal'),
+            path: String(input['path']),
+            isDefault: false,
+            exists: true,
+          }
+          vaultsList.push(created)
+          return structuredClone(created)
+        }
+        if (actionId === 'update_vault') {
+          updatedCalls.push(structuredClone(input))
+          const target = vaultsList.find((v) => v.id === input['id'])!
+          target.label = String(input['label'])
+          return structuredClone(target)
+        }
+        if (actionId === 'remove_vault') {
+          removedCalls.push(structuredClone(input))
+          const idx = vaultsList.findIndex((v) => v.id === input['id'])
+          if (idx >= 0) vaultsList.splice(idx, 1)
+          return { id: String(input['id']), removed: true }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'README.md' })
+    try {
+      const { stageHost, sidebarSlot, getParams } = mounted
+      assert.ok(sidebarSlot !== null)
+      assert.ok((stageHost.textContent ?? '').includes('Default body.'))
+      assert.equal(EMOJI_RE.test(sidebarSlot.textContent ?? ''), false, 'Vault Switcher must contain zero Emoji')
+
+      // Enter Edit mode on default vault README.md and make it dirty
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      assert.ok(pm !== null)
+      const titleInput = stageHost.querySelector('input.notes-title-input, input[aria-label]') as HTMLInputElement | null
+      assert.ok(titleInput !== null)
+      const valSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      await act(async () => {
+        valSetter?.call(titleInput, 'Default Readme Updated')
+        titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+
+      // Open Vault Switcher at top of NotesSidebar & switch to 'Work Docs' -> flushes dirty tab & updates ?vault=work
+      const switcherBtn = sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement | null
+      assert.ok(switcherBtn !== null, 'Vault Switcher trigger must render in NotesSidebar')
+      await act(async () => {
+        switcherBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const workItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Work Docs'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(workItem !== undefined, 'Work Docs option must appear in Vault Switcher popover')
+      await act(async () => {
+        workItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.equal(savedCalls.length, 1, 'switching vault must flush dirty active editor tab first')
+      assert.equal(savedCalls[0]!['vault'], undefined, 'flushed save targets default vault')
+      assert.equal(getParams()['vault'], 'work')
+
+      // Open same-named README.md in 'work' vault -> zero collision with default vault README.md
+      const workCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Work Readme'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(workCard !== undefined)
+      await act(async () => {
+        workCard.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Work body.'))
+
+      // Ask AI from external vault passes canonical `work:README.md` reference + deep link
+      await act(async () => {
+        buttonByText(stageHost, 'Ask AI').click()
+      })
+      assert.deepEqual(harness.logs.standbyCalls[0], {
+        profileId: 'notes',
+        options: {
+          split: true,
+          references: [
+            {
+              provider: 'builtin:notes',
+              id: 'work:README.md',
+              label: 'Work Readme',
+              hint: 'Work Docs · README.md',
+              icon: 'file-text',
+              target: 'screen:builtin:notes/library?vault=work&path=README.md',
+            },
+          ],
+        },
+      })
+
+      // Open Link Local Folder drawer via switcher menu and add '/vaults/personal'
+      await act(async () => {
+        ;(sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const linkItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Link local folder'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(linkItem !== undefined)
+      await act(async () => {
+        linkItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const pathInput = stageHost.querySelector('input[placeholder="/path/to/your/notes"]') as HTMLInputElement | null
+      const nameInput = stageHost.querySelector('input[placeholder="Defaults to folder name"]') as HTMLInputElement | null
+      assert.ok(pathInput !== null && nameInput !== null)
+      await act(async () => {
+        valSetter?.call(pathInput, '/vaults/personal')
+        pathInput.dispatchEvent(new Event('input', { bubbles: true }))
+        valSetter?.call(nameInput, 'Personal KB')
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Link Folder').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(addedCalls, [{ path: '/vaults/personal', label: 'Personal KB' }])
+      assert.equal(getParams()['vault'], 'personal')
+
+      // Open Manage Vaults drawer, rename 'Personal KB' -> 'My KB', then unlink via ConfirmDialog danger
+      await act(async () => {
+        ;(sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const manageItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Manage vaults'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(manageItem !== undefined)
+      await act(async () => {
+        manageItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const renameBtns = [...stageHost.querySelectorAll('button[aria-label="Rename"]')] as HTMLButtonElement[]
+      assert.equal(renameBtns.length, 2, 'only external vaults show Rename button')
+      await act(async () => {
+        renameBtns[1]!.click()
+      })
+      const renameInput = stageHost.querySelector('input[aria-label="Vault display name"]') as HTMLInputElement | null
+      assert.ok(renameInput !== null)
+      await act(async () => {
+        valSetter?.call(renameInput, 'My KB')
+        renameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(updatedCalls, [{ id: 'personal', label: 'My KB' }])
+
+      const unlinkBtns = [...stageHost.querySelectorAll('button[aria-label="Unlink"]')] as HTMLButtonElement[]
+      await act(async () => {
+        unlinkBtns[1]!.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('NOT be deleted'))
+      const confirmUnlinkBtn = buttonByText(stageHost, 'Unlink')
+      await act(async () => {
+        confirmUnlinkBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(removedCalls, [{ id: 'personal' }])
+      assert.equal(getParams()['vault'], undefined, 'unlinking active vault falls back cleanly to default')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, sourceConversation chip, Outline popover, Backlinks, History CAS restore, Inbox Organizer, and double-click prose edit', { timeout: 60_000 }, async () => {
+    const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
+    assert.equal(typeof clientMod['NotesLibraryScreen'], 'function', 'client.tsx must export NotesLibraryScreen')
+    assert.equal(typeof clientMod['ComposerCaptureMenuItem'], 'function', 'client.tsx must export ComposerCaptureMenuItem')
+
+    const noteContent = [
+      '---',
+      'title: "Architecture Spec"',
+      'tags: ["arch"]',
+      'source: "helmx://conversation/42"',
+      '---',
+      '',
+      '## Overview',
+      '',
+      'Core architecture paragraph for reading and editing.',
+      '',
+      '## Details',
+      '',
+      'Detailed design notes.',
+    ].join('\n')
+
+    const saveCalls: Array<Record<string, unknown>> = []
+    const applyProposalCalls: Array<Record<string, unknown>> = []
+    const harness = createHarness({
+      onAction(actionId, input) {
+        if (actionId === 'vaults') {
+          return {
+            vaults: [
+              { id: 'default', label: 'Default Vault', path: '/vaults/default', isDefault: true, exists: true },
+            ],
+          }
+        }
+        if (actionId === 'index') {
+          return {
+            vaultDir: '/vaults/default',
+            notes: [
+              {
+                path: 'topics/overview.md',
+                title: 'Architecture Spec',
+                excerpt: 'Core architecture paragraph.',
+                tags: ['arch'],
+                modifiedAt: 1_710_000_000_000,
+                size: noteContent.length,
+                folder: 'topics',
+              },
+              {
+                path: 'topics/linked.md',
+                title: 'Linked Reference',
+                excerpt: 'Mentions Architecture Spec.',
+                tags: [],
+                modifiedAt: 1_709_000_000_000,
+                size: 64,
+                folder: 'topics',
+              },
+            ],
+            tree: [
+              {
+                name: 'topics',
+                path: 'topics',
+                kind: 'dir',
+                count: 2,
+                children: [
+                  { name: 'overview.md', path: 'topics/overview.md', kind: 'file', title: 'Architecture Spec', modifiedAt: 1_710_000_000_000 },
+                  { name: 'linked.md', path: 'topics/linked.md', kind: 'file', title: 'Linked Reference', modifiedAt: 1_709_000_000_000 },
+                ],
+              },
+            ],
+            tags: [{ tag: 'arch', count: 1 }],
+          }
+        }
+        if (actionId === 'read' && input['path'] === 'topics/overview.md') {
+          return {
+            path: 'topics/overview.md',
+            title: 'Architecture Spec',
+            content: noteContent,
+            body: '## Overview\n\nCore architecture paragraph for reading and editing.\n\n## Details\n\nDetailed design notes.',
+            tags: ['arch'],
+            modifiedAt: 1_710_000_000_000,
+            size: noteContent.length,
+            sha256: 'sha-current-v2',
+            sourceConversation: { conversationId: 42 },
+            backlinks: [
+              {
+                vault: 'default',
+                path: 'topics/linked.md',
+                title: 'Linked Reference',
+                excerpt: 'Mentions Architecture Spec.',
+              },
+            ],
+          }
+        }
+        if (actionId === 'history') {
+          return {
+            gitAvailable: true,
+            canInitGit: false,
+            entries: [
+              {
+                rev: 'aaaaaaa111111111111111111111111111111111',
+                shortRev: 'aaaaaaa',
+                date: '2026-12-04T10:00:00Z',
+                timestamp: 1_710_000_000_000,
+                author: 'Tester',
+                subject: 'Initial architecture spec',
+              },
+            ],
+          }
+        }
+        if (actionId === 'revision') {
+          return {
+            rev: String(input['rev'] ?? ''),
+            path: String(input['path'] ?? ''),
+            content: '---\ntitle: "Architecture Spec"\n---\n\nOld historical version.\n',
+          }
+        }
+        if (actionId === 'save') {
+          saveCalls.push(structuredClone(input))
+          return {
+            path: String(input['path'] ?? ''),
+            sha256: 'sha-restored-v3',
+            modifiedAt: Date.now(),
+            size: String(input['content'] ?? '').length,
+          }
+        }
+        if (actionId === 'plan_inbox_cleanup') {
+          return {
+            vault: 'default',
+            scannedCount: 1,
+            proposals: [
+              {
+                id: 'move:inbox/2026-04/20260410-1000-idea.md',
+                kind: 'move',
+                summary: 'Archive Quick Architecture Idea to topics/quick-architecture-idea.md',
+                vault: 'default',
+                path: 'inbox/2026-04/20260410-1000-idea.md',
+                targetVault: 'default',
+                targetPath: 'topics/quick-architecture-idea.md',
+                expectedSha256: 'sha-idea-1',
+                beforeContent: 'Old inbox content',
+                newContent: 'Archived topic content',
+              },
+            ],
+          }
+        }
+        if (actionId === 'apply_proposal') {
+          applyProposalCalls.push(structuredClone(input))
+          return {
+            applied: [
+              {
+                id: 'move:inbox/2026-04/20260410-1000-idea.md',
+                kind: 'move',
+                vault: 'default',
+                path: 'inbox/2026-04/20260410-1000-idea.md',
+                targetVault: 'default',
+                targetPath: 'topics/quick-architecture-idea.md',
+              },
+            ],
+            skippedConflicts: [],
+            errors: [],
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    const { stageHost } = mounted
+    try {
+      await flushMacrotask()
+      await act(async () => {})
+
+      // 1) Clickable sourceConversation chip opens conversation:42 in split screen
+      const sourceChip = stageHost.querySelector('.notes-source-conv-chip') as HTMLButtonElement | null
+      assert.ok(sourceChip !== null, 'sourceConversation chip must render in reading metadata line')
+      assert.ok((sourceChip.textContent ?? '').includes('#42'))
+      await act(async () => {
+        sourceChip.click()
+      })
+      assert.equal(harness.logs.splitScreens.at(-1), 'conversation:42')
+
+      // 2) Compact Outline Popover button renders in reading header (>= 2 headings)
+      const outlineBtn = [...stageHost.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Outline'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(outlineBtn !== undefined, 'Outline Popover trigger button must render for >= 2 headings')
+
+      // 3) Backlinks section renders at bottom of reading view and opens linked note
+      const backlinksSection = stageHost.querySelector('.notes-backlinks-section')
+      assert.ok(backlinksSection !== null, 'NoteBacklinksSection must render when backlinks exist')
+      assert.ok((backlinksSection.textContent ?? '').includes('Mentioned by (1)'))
+      assert.ok((backlinksSection.textContent ?? '').includes('Linked Reference'))
+
+      // 4) Document `...` menu contains Version History -> opens NoteHistoryDrawer -> CAS restore via save
+      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
+      assert.ok(docMenuTrigger !== null)
+      await openDropdownMenu(docMenuTrigger)
+      await clickMenuItemByText(stageHost, 'Version History')
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Initial architecture spec'))
+
+      const restoreBtn = buttonByText(stageHost, 'Restore this version')
+      await act(async () => {
+        restoreBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const confirmRestoreBtn = buttonByText(stageHost, 'Restore version')
+      await act(async () => {
+        confirmRestoreBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(saveCalls.length, 1, 'History restore must call save action')
+      assert.equal(saveCalls[0]!['expectedSha256'], 'sha-current-v2', 'History restore must send expectedSha256 CAS lock')
+
+      // 5) Organize Inbox button opens InboxOrganizerDrawer -> plan_inbox_cleanup -> apply_proposal
+      const organizeBtn = buttonByText(stageHost, 'Organize Inbox')
+      await act(async () => {
+        organizeBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Archive Quick Architecture Idea'))
+      const applyBtn = buttonByText(stageHost, 'Apply selected')
+      await act(async () => {
+        applyBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(applyProposalCalls.length, 1, 'InboxOrganizerDrawer must invoke apply_proposal')
+
+      // Close organizer drawer before testing double-click prose-to-edit
+      const closeDrawerBtn = stageHost.querySelector('button[aria-label="Close"]') as HTMLButtonElement | null
+      if (closeDrawerBtn !== null) {
+        await act(async () => {
+          closeDrawerBtn.click()
+        })
+      }
+
+      // 6) Double-clicking a reading prose paragraph enters edit mode
+      const mdBody = stageHost.querySelector('.notes-markdown-body') as HTMLElement | null
+      assert.ok(mdBody !== null, 'reading view must render markdown body')
+      const prosePara = document.createElement('p')
+      prosePara.textContent = 'Core architecture paragraph for reading and editing.'
+      mdBody.appendChild(prosePara)
+      await act(async () => {
+        prosePara.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'double-clicking prose paragraph must enter edit mode')
+    } finally {
+      mounted.unmount()
+    }
+  })
+})

@@ -10,7 +10,7 @@
  * - Recoverable failure exponential backoff, immediate reconnect recovery, terminal `not_supported`,
  *   concurrency deduplication, and clean `dispose()` on `app.close()`.
  */
-import { after, before, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
@@ -482,6 +482,7 @@ test('auto-upgrade enabled by default: pins Hub version (never npm latest) and c
   }
 })
 
+describe('node-auto-upgrade (concurrent)', { concurrency: 4, timeout: 60_000 }, () => {
 test('auto-upgrade skips source/link nodes unconditionally and exposes source_skipped on NodeInfo, node.changed, and notification', { timeout: 60_000 }, async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-src-skip-'))
   const app = await openHubApp(dir)
@@ -1619,4 +1620,5 @@ test('NodeAutoUpgradeCoordinator.retryNow and POST /api/nodes/:id/auto-upgrade/r
   } finally {
     await app.close().catch(() => undefined)
   }
+})
 })

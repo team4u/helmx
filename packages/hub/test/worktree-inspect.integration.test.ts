@@ -109,7 +109,7 @@ async function spawnCleanWorktree(env: RuntimeEnv): Promise<{ worktreeId: string
   }
 }
 
-describe('builtin:worktree managed worktree read-only inspection actions', { timeout: 60_000 }, () => {
+describe('builtin:worktree managed worktree read-only inspection actions', { concurrency: 4, timeout: 60_000 }, () => {
   it('lists real metadata after spawn and inspects real structured summary, commits, scopes, and file diffs', { timeout: 60_000 }, async () => {
     const dir = join(rootDir, 't1')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))

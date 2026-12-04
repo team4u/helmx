@@ -1,0 +1,1346 @@
+/**
+ * `builtin:notes` client DOM tests — WYSIWYG integration, Milkdown image NodeView, BlobCache StrictMode, shortcuts, and auto-save.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { before, beforeEach, describe, test } from 'node:test'
+import * as React from 'react'
+import { act } from 'react'
+import { preloadMarkdownEditorRuntime, type MarkdownEditorActiveState, type MarkdownEditorLoader } from '@helmx/ui'
+import { setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import {
+  CAPTURED_IDEA_ISO,
+  EMOJI_RE,
+  LEGACY_NOTES_TABS_STORAGE_KEY,
+  MODIFIED_BOOK_MS,
+  MODIFIED_IDEA_MS,
+  MODIFIED_LINKED_MS,
+  MODIFIED_OVERVIEW_MS,
+  SAMPLE_INDEX,
+  SAMPLE_NOTES,
+  TIMEOUT,
+  buttonByText,
+  createDeferred,
+  createDomWysiwygLoader,
+  createHarness,
+  e,
+  formatExpectedLocalMinute,
+  formatExpectedShortDate,
+  getNotesComponents,
+  loadNotesComponents,
+  makeNotesConv,
+  readPersistedPinnedTabs,
+  seedPersistedPinnedTabs,
+  setInputValue,
+  setTextareaValue,
+  openDropdownMenu,
+  clickMenuItemByText,
+  waitForProseMirror,
+  switchEditorMode,
+} from './helpers/notes-client-harness.js'
+
+describe('notes-client-editor', () => {
+  before(async () => {
+    await loadNotesComponents()
+  }, { timeout: 60_000 })
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  }, { timeout: 60_000 })
+
+  test('WYSIWYG editor integration: inline frontmatter title Input, single rawRecord preview, Mod+S single-fire save preserving extraFields & rawRecord, and unclosed YAML guard', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const richContent = [
+      '---',
+      'title: "Quick Architecture Idea"',
+      'tags: ["arch", "helmx"]',
+      'source: "https://helmx.dev/design"',
+      '---',
+      '',
+      'Separate mechanism from policy cleanly.',
+      '',
+      '---',
+      '',
+      '### 原始记录',
+      '',
+      'Original spoken ramble verbatim.',
+    ].join('\n')
+    const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {
+      ...structuredClone(SAMPLE_NOTES),
+      'inbox/2026-04/20260412-1030-idea.md': {
+        ...SAMPLE_NOTES['inbox/2026-04/20260412-1030-idea.md']!,
+        content: richContent,
+        extraFields: [{ key: 'source', value: 'https://helmx.dev/design' }],
+      },
+    }
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') {
+          const p = String(input['path'] ?? '')
+          return structuredClone(noteStore[p])
+        }
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = {
+            ...noteStore[p]!,
+            content,
+            title: 'Refined Architecture Idea',
+            sha256: 'sha-idea-saved',
+          }
+          return { path: p, sha256: 'sha-idea-saved', modifiedAt: MODIFIED_IDEA_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      assert.equal(EMOJI_RE.test(stageHost.textContent ?? ''), false, 'WYSIWYG editor must render zero Emoji')
+      assert.ok(stageHost.querySelector('.notes-autosave-status') === null, 'initial WYSIWYG mount must not be dirty')
+      assert.equal(buttonByText(stageHost, 'Done').disabled, false, 'Done stays enabled even when clean')
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'editing mode must hide read-only doc header to avoid double titles')
+      assert.ok(stageHost.querySelector('.notes-wysiwyg-footer') === null, 'permanent shortcut footer must be removed')
+
+      // Unified MarkdownEditor toolbar buttons work seamlessly in WYSIWYG mode
+      assert.ok(stageHost.querySelector('button[aria-label="Heading 1"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Heading 2"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Heading 3"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Blockquote"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Code block"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Insert table"]') !== null)
+      assert.ok(stageHost.querySelector('button[aria-label="Horizontal rule"]') !== null)
+
+      // `### 原始记录` rendered ONCE inside NoteWysiwygEditor
+      assert.equal(stageHost.querySelectorAll('.notes-raw-record-toggle').length, 0)
+      assert.equal(stageHost.querySelectorAll('.notes-wysiwyg-raw-toggle').length, 1)
+      await act(async () => {
+        ;(stageHost.querySelector('.notes-wysiwyg-raw-toggle') as HTMLButtonElement).click()
+      })
+      assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
+
+      // Switching WYSIWYG -> Source -> WYSIWYG before edits keeps isDirty false & hides inline title input in Source mode
+      await switchEditorMode(stageHost, 'Source')
+      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null, 'Source mode must hide WYSIWYG title input')
+      const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      assert.equal(sourceTextarea.value, richContent)
+      assert.ok(stageHost.querySelector('.notes-autosave-status') === null)
+
+      // Unclosed YAML blocks switching back to WYSIWYG
+      await act(async () => {
+        setTextareaValue(sourceTextarea, '---\ntitle: "Broken YAML\n\nBody text')
+      })
+      await switchEditorMode(stageHost, 'WYSIWYG')
+      assert.ok(stageHost.querySelector('textarea.helmx-md-source-textarea') !== null)
+      assert.ok((stageHost.textContent ?? '').includes('Unclosed YAML frontmatter'))
+
+      // Restoring valid content clears warning and allows WYSIWYG again
+      await act(async () => {
+        setTextareaValue(sourceTextarea, richContent)
+      })
+      assert.equal((stageHost.textContent ?? '').includes('Unclosed YAML frontmatter'), false)
+      await switchEditorMode(stageHost, 'WYSIWYG')
+      const pmRestored = await waitForProseMirror(stageHost)
+
+      // Bold toolbar button + Heading button + frameless title Input + Mod+S single-fire save
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      const h2Btn = stageHost.querySelector('button[aria-label="Heading 2"]') as HTMLButtonElement
+      await act(async () => {
+        h2Btn.click()
+      })
+      assert.equal(
+        stageHost.querySelector('button[aria-label="Heading 2"]')?.getAttribute('aria-pressed'),
+        'true',
+        'clicking Heading 2 button updates active heading state',
+      )
+
+      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      await act(async () => {
+        setInputValue(titleInput, 'Refined Architecture Idea')
+      })
+
+      await act(async () => {
+        pmRestored.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saveCalls.length, 1)
+      const savedContent = String(saveCalls[0]!.input['content'] ?? '')
+      assert.ok(savedContent.includes('title: "Refined Architecture Idea"'))
+      assert.ok(savedContent.includes('source: "https://helmx.dev/design"'))
+      assert.ok(savedContent.includes('**Separate mechanism from policy cleanly.**'))
+      assert.ok(savedContent.endsWith('---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'))
+      assert.ok(
+        (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'),
+        'Mod+S saves immediately while remaining in edit mode',
+      )
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'Mod+S must stay in edit mode')
+      assert.ok(pm !== null)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Lossless edit boundary for notes without frontmatter title', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const plainContent = 'Just a raw plain note without frontmatter or H1.'
+    const customNotes: Record<string, typeof SAMPLE_NOTES[string]> = {
+      ...structuredClone(SAMPLE_NOTES),
+      'topics/plain.md': {
+        path: 'topics/plain.md',
+        title: 'plain',
+        content: plainContent,
+        body: plainContent,
+        tags: [],
+        modifiedAt: MODIFIED_OVERVIEW_MS,
+        size: plainContent.length,
+        sha256: 'sha-plain-1',
+      },
+    }
+    const customIndex = {
+      ...structuredClone(SAMPLE_INDEX),
+      notes: [
+        ...structuredClone(SAMPLE_INDEX.notes),
+        {
+          path: 'topics/plain.md',
+          title: 'plain',
+          excerpt: plainContent,
+          tags: [],
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+          size: plainContent.length,
+          folder: 'topics',
+        },
+      ],
+    }
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(customIndex)
+        if (actionId === 'read') return structuredClone(customNotes[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          customNotes[p] = { ...customNotes[p]!, content, body: content, sha256: 'sha-saved-no-fm' }
+          return { path: p, sha256: 'sha-saved-no-fm', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    // 1. Note starting with `# Linked Guide` (no frontmatter): omits both title input & fallback title; saves without injecting YAML!
+    const mountedH1 = await harness.mount({ path: 'topics/linked.md' })
+    try {
+      const { stageHost } = mountedH1
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null)
+      assert.ok(stageHost.querySelector('.notes-wysiwyg-fallback-title') === null)
+
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const savedH1 = String(harness.logs.actions.find((a) => a.actionId === 'save')!.input['content'] ?? '')
+      assert.equal(savedH1.startsWith('---'), false, 'must NOT inject YAML frontmatter when editing non-frontmatter note')
+    } finally {
+      mountedH1.unmount()
+    }
+
+    // 2. Plain note without frontmatter and without `# H1`: renders quiet read-only fallback title without injecting YAML!
+    const mountedPlain = await harness.mount({ path: 'topics/plain.md' })
+    try {
+      const { stageHost } = mountedPlain
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null)
+      const fallbackTitle = stageHost.querySelector('.notes-wysiwyg-fallback-title')
+      assert.ok(fallbackTitle !== null && (fallbackTitle.textContent ?? '').includes('plain'))
+
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
+      await act(async () => {
+        boldBtn.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      const savedPlain = String(saveCalls[1]!.input['content'] ?? '')
+      assert.equal(savedPlain.startsWith('---'), false, 'must NOT inject YAML frontmatter into plain note')
+    } finally {
+      mountedPlain.unmount()
+    }
+  })
+
+  test('WYSIWYG Mod+Click link navigation: plain click edits text without navigating, Mod+Click opens linked tab while keeping dirty draft alive in background tab', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        if (actionId === 'save') throw new Error('offline')
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      const linkInPm = [...pm.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
+      assert.ok(linkInPm !== undefined)
+
+      // 1. Plain click does NOT navigate away
+      await act(async () => {
+        linkInPm.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+      assert.equal(mounted.getParams()['path'], 'topics/overview.md')
+
+      // 2. Make draft dirty, then Mod+Click -> opens linked note in a new tab WITHOUT losing dirty overview draft!
+      await switchEditorMode(stageHost, 'Source')
+      const textarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(textarea, '# Vault Overview\n\nModified draft with [Linked Guide](./linked.md).')
+      })
+      await switchEditorMode(stageHost, 'WYSIWYG')
+      const pmDirty = await waitForProseMirror(stageHost)
+      const dirtyLink = [...pmDirty.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')!
+
+      await act(async () => {
+        dirtyLink.dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], 'topics/linked.md')
+      assert.equal(harness.logs.paramUpdates.at(-1)?.push, true)
+      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 3, 'dirty overview tab stays open alongside linked tab')
+
+      // Switching back to overview tab preserves our exact unsaved draft!
+      const overviewTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        overviewTabTrigger.click()
+      })
+      await act(async () => {})
+      const overviewTabItem = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      )!
+      assert.equal(overviewTabItem.classList.contains('is-dirty'), true)
+      assert.ok(stageHost.querySelector('.notes-autosave-status') !== null)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('WYSIWYG graceful fallback: loader failure displays warning Callout and falls back to working Source Textarea', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const failingLoader: MarkdownEditorLoader = {
+      load: async () => {
+        throw new Error('Milkdown chunk load failed')
+      },
+      reset: () => {},
+    }
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      editorLoader: failingLoader,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') {
+          const base = structuredClone(SAMPLE_INDEX)
+          for (const [p, doc] of Object.entries(noteStore)) {
+            if (!base.notes.some((n) => n.path === p)) {
+              base.notes.unshift({
+                path: p,
+                title: doc.title,
+                excerpt: '',
+                tags: doc.tags,
+                modifiedAt: doc.modifiedAt,
+                size: doc.size,
+                folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
+              })
+            }
+          }
+          return base
+        }
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = { ...noteStore[p]!, content, body: content, sha256: 'sha-fallback-2' }
+          return { path: p, sha256: 'sha-fallback-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.ok((stageHost.textContent ?? '').includes('Switched to Source mode'))
+      assert.ok((stageHost.textContent ?? '').includes('Milkdown chunk load failed'))
+
+      const fallbackTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      assert.equal(fallbackTextarea.value, SAMPLE_NOTES['topics/overview.md']!.content)
+
+      await act(async () => {
+        setTextareaValue(fallbackTextarea, '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
+      })
+      await act(async () => {
+        fallbackTextarea.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saveCalls.length, 1)
+      assert.equal(saveCalls[0]!.input['content'], '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Real Headless Milkdown createMarkdownWysiwygEditor in happy-dom: image NodeView renders resolved blob URL while keeping pure relative Markdown src, insertImage/insertLink work, and survives StrictMode abort race', TIMEOUT, async () => {
+    const runtimeMod = await preloadMarkdownEditorRuntime()
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let disposedImages = 0
+    try {
+      const userChanges1: string[] = []
+      const userChanges2: string[] = []
+      const selectionStates2: MarkdownEditorActiveState[] = []
+      const abort1 = new AbortController()
+      const abort2 = new AbortController()
+
+      const p1 = runtimeMod.createMarkdownWysiwygEditor({
+        container,
+        initialMarkdown: '# First Aborted\n\nStale body.',
+        signal: abort1.signal,
+        onUserMarkdownChange: (md) => userChanges1.push(md),
+      })
+      abort1.abort()
+
+      const p2 = runtimeMod.createMarkdownWysiwygEditor({
+        container,
+        initialMarkdown: '# Vault Overview\n\n![Arch](../../assets/2026-12/arch.png)',
+        signal: abort2.signal,
+        onUserMarkdownChange: (md) => userChanges2.push(md),
+        onSelectionChange: (st) => selectionStates2.push(st),
+        resolveImageSrc: async (src) => {
+          if (src === '../../assets/2026-12/arch.png') {
+            return {
+              url: 'blob:milkdown-resolved-arch',
+              mime: 'image/png',
+              dispose: () => {
+                disposedImages += 1
+              },
+            }
+          }
+          if (src === '../../assets/2026-12/new.png') {
+            return {
+              url: 'blob:milkdown-resolved-new',
+              mime: 'image/png',
+              dispose: () => {
+                disposedImages += 1
+              },
+            }
+          }
+          return null
+        },
+      })
+
+      const [inst1, inst2] = await Promise.all([p1, p2])
+      try {
+        await flushMacrotask()
+        assert.equal(container.querySelectorAll('.helmx-md-mount').length, 1)
+        const pm = container.querySelector('.ProseMirror') as HTMLElement | null
+        assert.ok(pm !== null)
+        assert.equal(userChanges1.length, 0)
+        assert.equal(userChanges2.length, 0, 'hydration with resolved image NodeView must NOT mark doc dirty')
+        assert.ok(selectionStates2.length >= 1)
+
+        // Rendered DOM <img> displays blob: URL while serialized Markdown keeps pure relative path!
+        const domImg = pm.querySelector('img.helmx-md-image') as HTMLImageElement | null
+        assert.ok(domImg !== null, 'image NodeView must render resolved <img>')
+        assert.equal(domImg.getAttribute('src'), 'blob:milkdown-resolved-arch')
+        assert.equal(domImg.getAttribute('data-raw-src'), '../../assets/2026-12/arch.png')
+        assert.equal(inst2.getMarkdown().includes('blob:'), false, 'serialized Markdown must NEVER contain blob: URL')
+        assert.ok(inst2.getMarkdown().includes('![Arch](../../assets/2026-12/arch.png)'))
+
+        // Imperative insertImage & insertLink insert clean relative Markdown
+        inst2.insertImage({ src: '../../assets/2026-12/new.png', alt: 'New Diagram' })
+        inst2.insertLink({ href: '../../assets/2026-12/spec.pdf', text: 'spec.pdf' })
+        await flushMacrotask()
+        const finalMd = inst2.getMarkdown()
+        assert.ok(finalMd.includes('![New Diagram](../../assets/2026-12/new.png)'))
+        assert.ok(finalMd.includes('[spec.pdf](../../assets/2026-12/spec.pdf)'))
+        assert.equal(finalMd.includes('blob:'), false)
+      } finally {
+        inst1.destroy()
+        inst2.destroy()
+      }
+
+      assert.ok(disposedImages >= 1, 'destroying Milkdown must dispose image NodeView blob handles')
+      assert.equal(container.querySelectorAll('.helmx-md-mount').length, 0)
+    } finally {
+      container.remove()
+    }
+  })
+
+  test('StrictMode VaultAssetBlobCache regression: inline image previews resolve in both Reader and WYSIWYG after StrictMode disposeAll() replay and revoke all blob URLs on unmount', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+
+    const createdUrls: string[] = []
+    const revokedUrls: string[] = []
+    let urlSeq = 0
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = () => {
+      urlSeq += 1
+      const url = `blob:strict-asset-${urlSeq}`
+      createdUrls.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url: string) => {
+      revokedUrls.push(url)
+    }
+
+    const notePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const strictNote = {
+      ...SAMPLE_NOTES[notePath]!,
+      title: 'StrictMode Image Note',
+      content: '---\ntitle: "StrictMode Image Note"\n---\n\n![系统架构图](../../assets/2026-04/arch-demo.png)',
+      body: '![系统架构图](../../assets/2026-04/arch-demo.png)',
+    }
+
+    try {
+      const harness = createHarness({
+        locale: 'zh-CN',
+        hostedSidebar: true,
+        strictMode: true,
+        onAction: (actionId, input) => {
+          if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+          if (actionId === 'read') {
+            if (String(input['path'] ?? '') === notePath) return structuredClone(strictNote)
+            return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+          }
+          return {}
+        },
+        onFetchRoute: async (routePath, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase()
+          if (method === 'GET' && routePath.startsWith('/assets?')) {
+            const url = new URL(routePath, 'http://localhost')
+            if (url.searchParams.get('path') === 'assets/2026-04/arch-demo.png') {
+              return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+                status: 200,
+                headers: {
+                  'content-type': 'image/png',
+                  'content-disposition': 'inline; filename="arch-demo.png"',
+                },
+              })
+            }
+          }
+          return new Response('{}', { status: 404 })
+        },
+      })
+
+      const mounted = await harness.mount({ path: notePath })
+      try {
+        const { stageHost } = mounted
+        await flushMacrotask()
+        await act(async () => {})
+
+        // Reader mode under <React.StrictMode>: child ResolvedMarkdownImage effect replays BEFORE
+        // parent useNotesLibraryModel effect after StrictMode's synthetic disposeAll(), yet still resolves!
+        const readerImg = stageHost.querySelector('img.test-resolved-md-img') as HTMLImageElement | null
+        assert.ok(readerImg !== null, 'StrictMode reader must render resolved <img> instead of fallback chip')
+        assert.match(readerImg.getAttribute('src') ?? '', /^blob:strict-asset-/)
+        const activeBlobUrl = readerImg.getAttribute('src')!
+        assert.equal(revokedUrls.includes(activeBlobUrl), false, 'active StrictMode blob URL must remain live')
+
+        // Enter WYSIWYG mode under <React.StrictMode>: image preview also resolves to the cached blob URL
+        await act(async () => {
+          buttonByText(stageHost, '编辑').click()
+        })
+        await waitForProseMirror(stageHost)
+        await flushMacrotask()
+        await act(async () => {})
+
+        const wysiwygImg = stageHost.querySelector('img.helmx-md-image') as HTMLImageElement | null
+        assert.ok(wysiwygImg !== null, 'StrictMode WYSIWYG must render resolved <img>')
+        assert.equal(wysiwygImg.getAttribute('src'), activeBlobUrl)
+      } finally {
+        mounted.unmount()
+      }
+
+      // Every created blob URL across StrictMode mount/replay/unmount must be revoked (zero leaks)!
+      assert.ok(createdUrls.length >= 1, 'at least one blob URL must have been created')
+      for (const url of createdUrls) {
+        assert.ok(revokedUrls.includes(url), `expected blob URL ${url} to be revoked on unmount`)
+      }
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
+  })
+
+  test('Ask AI shortcut: available in reading mode tabstrip & menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', TIMEOUT, async () => {
+    const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
+    const specialNote = {
+      path: specialPath,
+      title: '架构 [v1]\n草稿',
+      content: '# 架构 [v1] 草稿\n\nBody.',
+      body: '# 架构 [v1] 草稿\n\nBody.',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS,
+      size: 64,
+      sha256: 'sha-special-1',
+    }
+    const specialIndex = {
+      vaultDir: '/tmp-vault/notes',
+      notes: [
+        ...SAMPLE_INDEX.notes,
+        {
+          path: specialPath,
+          title: specialNote.title,
+          excerpt: 'Body.',
+          tags: [],
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+          size: 64,
+        },
+      ],
+      tree: SAMPLE_INDEX.tree,
+      tags: SAMPLE_INDEX.tags,
+    }
+    const notesByPath: Record<string, typeof specialNote> = {
+      ...(SAMPLE_NOTES as Record<string, typeof specialNote>),
+      [specialPath]: specialNote,
+    }
+
+    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      isSplit: false,
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(specialIndex)
+        if (actionId === 'read') return structuredClone(notesByPath[String(input.path ?? '')])
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost } = mounted
+      // TabStrip trailing Ask AI button
+      const askAiBtn = buttonByText(stageHost, 'Ask AI')
+      assert.equal(askAiBtn.getAttribute('aria-label'), 'Ask Notes Assistant about this note')
+      await act(async () => {
+        askAiBtn.click()
+      })
+      assert.deepEqual(harness.logs.standbyCalls, [
+        {
+          profileId: 'notes',
+          options: {
+            split: true,
+            references: [
+              {
+                provider: 'builtin:notes',
+                id: 'topics/overview.md',
+                label: 'Vault Overview',
+                hint: 'topics/overview.md',
+                icon: 'file-text',
+                target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+              },
+            ],
+          },
+        },
+      ])
+
+      // Document `...` menu Ask AI item triggers the same openAgentStandby call
+      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
+      assert.ok(docMenuTrigger !== null)
+      await openDropdownMenu(docMenuTrigger)
+      await clickMenuItemByText(stageHost, 'Ask AI')
+      assert.equal(harness.logs.standbyCalls.length, 2)
+      assert.deepEqual(harness.logs.standbyCalls[1], harness.logs.standbyCalls[0])
+
+      // Entering Edit mode removes Ask AI button (only auto-save status & Done remain)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(
+        [...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Ask AI')),
+        false,
+        'Ask AI button must be hidden in edit mode to prevent dirty-draft write conflicts',
+      )
+    } finally {
+      mounted.unmount()
+    }
+
+    // Split-pane Notes Library with special path & bracketed title still passes split: true
+    const splitHarness = createHarness({
+      locale: 'zh-CN',
+      isSplit: true,
+      hostedSidebar: false,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(specialIndex)
+        if (actionId === 'read') return structuredClone(notesByPath[String(input.path ?? '')])
+        return {}
+      },
+    })
+    const splitMounted = await splitHarness.mount({ path: specialPath })
+    try {
+      const { stageHost } = splitMounted
+      const zhAskBtn = buttonByText(stageHost, '问 AI')
+      assert.equal(zhAskBtn.getAttribute('aria-label'), '携带这篇笔记唤出笔记助手')
+      await act(async () => {
+        zhAskBtn.click()
+      })
+      assert.deepEqual(splitHarness.logs.standbyCalls, [
+        {
+          profileId: 'notes',
+          options: {
+            split: true,
+            references: [
+              {
+                provider: 'builtin:notes',
+                id: specialPath,
+                label: '架构 [v1] 草稿',
+                hint: specialPath,
+                icon: 'file-text',
+                target: `screen:builtin:notes/library?path=${encodeURIComponent(specialPath)}`,
+              },
+            ],
+          },
+        },
+      ])
+    } finally {
+      splitMounted.unmount()
+    }
+  })
+
+  test('Single-key shortcuts (N/E/A) + focus hand-off (title Enter -> body) + shortcut tooltips', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    let createSeq = 0
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') {
+          const base = structuredClone(SAMPLE_INDEX)
+          for (const [p, doc] of Object.entries(noteStore)) {
+            if (!base.notes.some((n) => n.path === p)) {
+              base.notes.unshift({
+                path: p,
+                title: doc.title,
+                excerpt: '',
+                tags: doc.tags,
+                modifiedAt: doc.modifiedAt,
+                size: doc.size,
+                folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
+              })
+            }
+          }
+          return base
+        }
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'create') {
+          createSeq += 1
+          const folder = String(input['folder'] ?? '').trim() || 'inbox/2026-12'
+          const newPath = `${folder}/20261204-0953-untitled-${createSeq}.md`
+          const content = '---\ntitle: ""\ncaptured_at: "2026-12-04T09:53:00+08:00"\n---\n\n'
+          const created = {
+            path: newPath,
+            title: `20261204-0953-untitled-${createSeq}`,
+            content,
+            body: '',
+            tags: [],
+            capturedAt: '2026-12-04T09:53:00+08:00',
+            modifiedAt: MODIFIED_OVERVIEW_MS + 5000,
+            size: content.length,
+            sha256: `sha-created-${createSeq}`,
+          }
+          noteStore[newPath] = created
+          return structuredClone(created)
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost } = mounted
+
+      // Reading mode keeps button labels clean (shortcut hints live in tooltips)
+      const newNoteBtn = buttonByText(stageHost, 'New Note')
+      const askAiBtn = buttonByText(stageHost, 'Ask AI')
+      const editBtn = buttonByText(stageHost, 'Edit')
+      assert.equal(newNoteBtn.textContent?.trim(), 'New Note')
+      assert.equal(askAiBtn.textContent?.trim(), 'Ask AI')
+      assert.equal(editBtn.textContent?.trim(), 'Edit')
+      assert.ok(newNoteBtn.title.includes('(N)'))
+      assert.ok(askAiBtn.title.includes('(A)'))
+      assert.ok(editBtn.title.includes('(E)'))
+
+      // 1. Pressing `a` in reading mode opens Notes Assistant with fileRefs
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+      })
+      assert.equal(harness.logs.standbyCalls.length, 1)
+      assert.deepEqual(harness.logs.standbyCalls[0], {
+        profileId: 'notes',
+        options: {
+          split: true,
+          references: [
+            {
+              provider: 'builtin:notes',
+              id: 'topics/overview.md',
+              label: 'Vault Overview',
+              hint: 'topics/overview.md',
+              icon: 'file-text',
+              target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+            },
+          ],
+        },
+      })
+
+      // 2. Pressing `e` in reading mode enters edit mode & focuses body editor
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+      })
+      const pm = await waitForProseMirror(stageHost)
+      await waitForCondition(() => document.activeElement === pm)
+      assert.ok(document.activeElement === pm, 'pressing E must focus WYSIWYG body editor')
+
+      // While editing, pressing `n` or `a` inside editor must NOT hijack typing
+      await act(async () => {
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+      })
+      assert.equal(createSeq, 0, 'single keys while editing must not trigger shortcuts')
+      assert.equal(harness.logs.standbyCalls.length, 1)
+
+      // Exit edit mode via Done (clean button text without inline Kbd badge)
+      const doneBtn = buttonByText(stageHost, 'Done')
+      assert.equal(doneBtn.textContent?.trim(), 'Done')
+      await act(async () => {
+        doneBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      // 3. Pressing `n` in reading mode (or list mode) creates a new note, enters edit mode, and focuses title input
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(createSeq, 1)
+      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement | null
+      assert.ok(titleInput !== null, 'newly created note must render inline frontmatter title input')
+      assert.ok(document.activeElement === titleInput, 'pressing N must focus title input immediately')
+
+      // 4. Pressing plain Enter in title input moves focus to body editor
+      const newPm = await waitForProseMirror(stageHost)
+      await act(async () => {
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      await waitForCondition(() => document.activeElement === newPm)
+      assert.ok(document.activeElement === newPm, 'plain Enter in title input must focus body editor')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Shortcut guardrails: ignores editable targets, modifier chords (Ctrl+A/E/N), overlays, and unfocused split panes', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        if (actionId === 'create') {
+          return {
+            path: 'inbox/2026-12/should-not-create.md',
+            title: 'Should Not Create',
+            content: '---\ntitle: ""\n---\n\n',
+            body: '',
+            tags: [],
+            modifiedAt: MODIFIED_OVERVIEW_MS,
+            size: 20,
+            sha256: 'sha-x',
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { host, stageHost, sidebarSlot } = mounted
+
+      // 1. Modifier chords (Ctrl+A, Ctrl+E, Ctrl+N, Meta+A, Alt+E, Shift+N) never trigger single-key shortcuts
+      for (const init of [
+        { key: 'a', ctrlKey: true },
+        { key: 'e', ctrlKey: true },
+        { key: 'n', ctrlKey: true },
+        { key: 'a', metaKey: true },
+        { key: 'e', altKey: true },
+        { key: 'N', shiftKey: true },
+      ]) {
+        await act(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }))
+        })
+      }
+      assert.equal(harness.logs.standbyCalls.length, 0)
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') !== null)
+
+      // 2. Editable target (sidebar SearchBox input) blocks E/A/N
+      const searchInput = sidebarSlot!.querySelector('input') as HTMLInputElement
+      searchInput.focus()
+      await act(async () => {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+      })
+      assert.equal(harness.logs.standbyCalls.length, 0)
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
+      searchInput.blur()
+
+      // 3. Open overlay (doc ... DropdownMenu) blocks E/A/N
+      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement
+      await openDropdownMenu(docMenuTrigger)
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+      })
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
+      // Close dropdown via Escape
+      await act(async () => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      await act(async () => {})
+
+      // 4. Unfocused split pane blocks E/A/N; focused split pane allows them
+      const panesWrap = document.createElement('div')
+      panesWrap.className = 'helmx-panes has-right'
+      const primaryPane = document.createElement('div')
+      primaryPane.setAttribute('data-helmx-panel', 'primary')
+      const splitPane = document.createElement('div')
+      splitPane.setAttribute('data-helmx-panel', 'split')
+      splitPane.setAttribute('data-helmx-panel-focused', 'true')
+      host.parentElement!.insertBefore(panesWrap, host)
+      panesWrap.appendChild(primaryPane)
+      panesWrap.appendChild(splitPane)
+      primaryPane.appendChild(host)
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+      })
+      assert.equal(harness.logs.standbyCalls.length, 0, 'unfocused primary pane must ignore single-key shortcuts')
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
+
+      // Move panel focus to primaryPane -> E triggers edit!
+      splitPane.removeAttribute('data-helmx-panel-focused')
+      primaryPane.setAttribute('data-helmx-panel-focused', 'true')
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+      })
+      await waitForProseMirror(stageHost)
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'focused pane handles E')
+    } finally {
+      mounted.unmount()
+      for (const leftover of [...document.body.querySelectorAll('.helmx-panes')]) {
+        leftover.remove()
+      }
+    }
+  })
+
+  test('Auto-save lifecycle: debounced save keeps Milkdown & rawOpen intact, coalesces in-flight edits with fresh sha256, pauses on 409, and flushes on tab switch/close', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const editorCounters = { mounts: 0, destroys: 0 }
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const richIdea = [
+      '---',
+      'title: "Quick Architecture Idea"',
+      'tags: ["arch"]',
+      '---',
+      '',
+      'First body.',
+      '',
+      '---',
+      '',
+      '### 原始记录',
+      '',
+      'Raw ramble preserved.',
+    ].join('\n')
+    noteStore['inbox/2026-04/20260412-1030-idea.md'] = {
+      ...noteStore['inbox/2026-04/20260412-1030-idea.md']!,
+      content: richIdea,
+      body: 'First body.',
+      rawRecord: 'Raw ramble preserved.',
+      sha256: 'sha-1',
+    }
+
+    let saveGate: ReturnType<typeof createDeferred<void>> | null = null
+    let fail409 = false
+    let saveSeq = 1
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 25,
+      editorLoader: createDomWysiwygLoader(editorCounters),
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          if (saveGate !== null) {
+            const g = saveGate
+            saveGate = null
+            await g.promise
+          }
+          if (fail409) {
+            throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
+          }
+          saveSeq += 1
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          const sha = `sha-${saveSeq}`
+          noteStore[p] = {
+            ...noteStore[p]!,
+            content,
+            sha256: sha,
+          }
+          return { path: p, sha256: sha, modifiedAt: MODIFIED_IDEA_MS + saveSeq * 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      assert.equal(editorCounters.mounts, 1)
+
+      // Expand `Original record` before auto-save -> must remain expanded across auto-save!
+      await act(async () => {
+        ;(stageHost.querySelector('.notes-wysiwyg-raw-toggle') as HTMLButtonElement).click()
+      })
+      assert.ok((stageHost.textContent ?? '').includes('Raw ramble preserved.'))
+
+      // 1. Edit title + body -> debounced auto-save fires automatically, inputs NEVER disabled, Milkdown NOT remounted
+      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      await act(async () => {
+        setInputValue(titleInput, 'Auto Saved Title')
+      })
+      assert.equal(titleInput.disabled, false)
+
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 1)
+      await act(async () => {})
+      assert.equal(editorCounters.mounts, 1, 'auto-save must not remount Milkdown')
+      assert.equal(editorCounters.destroys, 0)
+      assert.equal(titleInput.disabled, false, 'title input must never be disabled during/after auto-save')
+      assert.ok((stageHost.textContent ?? '').includes('Raw ramble preserved.'), 'rawOpen must stay expanded after auto-save')
+      assert.ok((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
+
+      // Undo history survives auto-save!
+      await act(async () => {
+        ;(stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement).click()
+      })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 2)
+      await act(async () => {})
+      assert.ok(pm.isConnected)
+      await act(async () => {
+        ;(stageHost.querySelector('button[aria-label="Undo"]') as HTMLButtonElement).click()
+      })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 3)
+      await act(async () => {})
+
+      // 2. Coalescing in-flight edits: hold save #4 with gate, type again while in flight -> save #5 uses save #4's sha!
+      const coalesceGate = createDeferred<void>()
+      saveGate = coalesceGate
+      await switchEditorMode(stageHost, 'Source')
+      const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(sourceTextarea, '---\ntitle: "Coalesce V1"\n---\n\nV1')
+      })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 4)
+      assert.ok((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saving'))
+
+      // Type V2 while save #4 is still in flight
+      await act(async () => {
+        setTextareaValue(sourceTextarea, '---\ntitle: "Coalesce V2"\n---\n\nV2')
+      })
+      await act(async () => {
+        coalesceGate.resolve()
+      })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 5)
+      await act(async () => {})
+      const saves = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saves[3]!.input['expectedSha256'], 'sha-4')
+      assert.equal(saves[4]!.input['expectedSha256'], 'sha-5', 'coalesced follow-up save must use fresh sha256')
+      assert.ok(String(saves[4]!.input['content']).includes('Coalesce V2'))
+
+      // 3. Switching away before debounce expires immediately flushes dirty edit, and closing dirty tab auto-flushes & closes without ConfirmDialog
+      await act(async () => {
+        setTextareaValue(sourceTextarea, '---\ntitle: "Flushed On Switch"\n---\n\nClean body')
+      })
+      const fixedListTrigger = stageHost.querySelector(
+        '.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger',
+      ) as HTMLButtonElement
+      await act(async () => {
+        fixedListTrigger.click()
+      })
+      await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 6)
+      assert.ok(
+        String(harness.logs.actions.filter((a) => a.actionId === 'save')[5]!.input['content']).includes(
+          'Flushed On Switch',
+        ),
+      )
+
+      const ideaTabItem = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].find((el) =>
+        (el.textContent ?? '').includes('Flushed On Switch'),
+      )!
+      await act(async () => {
+        ;(ideaTabItem.querySelector('.helmx-tab-strip-trigger') as HTMLButtonElement).click()
+      })
+      await act(async () => {})
+
+      // 4. 409 conflict pauses auto-save retries and triggers ConfirmDialog if user tries to close conflicted dirty tab
+      fail409 = true
+      await act(async () => {
+        setTextareaValue(sourceTextarea, '---\ntitle: "Conflict Draft"\n---\n\nConflict body')
+      })
+      await waitForCondition(() => (stageHost.textContent ?? '').includes('Modified on disk'))
+      await flushMacrotask(60)
+      assert.equal(
+        harness.logs.actions.filter((a) => a.actionId === 'save').length,
+        7,
+        '409 conflict must pause auto-save',
+      )
+
+      await act(async () => {
+        ;(
+          [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
+            .find((el) => (el.textContent ?? '').includes('Flushed On Switch'))!
+            .querySelector('.helmx-tab-strip-close') as HTMLButtonElement
+        ).click()
+      })
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Discard unsaved changes?'))
+      await act(async () => {
+        buttonByText(stageHost, 'Discard changes').click()
+      })
+      await act(async () => {})
+      assert.equal(mounted.getParams()['path'], undefined)
+
+      // 5. Open Vault Overview, edit, and immediately click close `x` -> auto-flushes save and closes WITHOUT ConfirmDialog!
+      fail409 = false
+      const overviewCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement
+      await act(async () => {
+        overviewCard.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      await switchEditorMode(stageHost, 'Source')
+      const overviewTa = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(overviewTa, '# Vault Overview\n\nAuto flush before close!')
+      })
+      const overviewTabClose = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
+        .find((el) => (el.textContent ?? '').includes('Vault Overview'))!
+        .querySelector('.helmx-tab-strip-close') as HTMLButtonElement
+      await act(async () => {
+        overviewTabClose.click()
+      })
+      await waitForCondition(() => mounted.getParams()['path'] === undefined)
+      assert.equal((stageHost.textContent ?? '').includes('Discard unsaved changes?'), false)
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save').length, 8)
+      assert.ok(String(harness.logs.actions.filter((a) => a.actionId === 'save')[7]!.input['content']).includes('Auto flush before close!'))
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Ctrl+Enter / Cmd+Enter saves and returns to reading mode across WYSIWYG, Source, and Title (waits for in-flight save, stays in edit on error)', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    let holdSave: ReturnType<typeof createDeferred<void>> | null = null
+    let failSave = false
+    let saveCount = 0
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          if (holdSave !== null) {
+            const g = holdSave
+            holdSave = null
+            await g.promise
+          }
+          if (failSave) {
+            throw new Error('save rejected')
+          }
+          saveCount += 1
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = {
+            ...noteStore[p]!,
+            content,
+            body: content,
+            sha256: `sha-enter-${saveCount}`,
+          }
+          return { path: p, sha256: `sha-enter-${saveCount}`, modifiedAt: MODIFIED_IDEA_MS + saveCount * 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
+    try {
+      const { stageHost } = mounted
+
+      // 1. Ctrl+Enter in WYSIWYG ProseMirror flushes dirty edit & returns to reading mode
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      await act(async () => {
+        ;(stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement).click()
+      })
+      await act(async () => {
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
+      assert.equal(saveCount, 1)
+
+      // 2. Cmd+Enter in Source textarea awaits an in-flight save + coalesced edits before returning to reading mode
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      await switchEditorMode(stageHost, 'Source')
+      const sourceTa = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+
+      const inFlightGate = createDeferred<void>()
+      holdSave = inFlightGate
+      await act(async () => {
+        setTextareaValue(sourceTa, '---\ntitle: "Inflight Step 1"\n---\n\nStep 1')
+      })
+      // Start manual Ctrl+S in flight
+      await act(async () => {
+        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      // Edit again and immediately press Cmd+Enter while save #2 is in flight
+      await act(async () => {
+        setTextareaValue(sourceTa, '---\ntitle: "Inflight Step 2"\n---\n\nStep 2')
+      })
+      await act(async () => {
+        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+      })
+      // Still in edit mode until in-flight save finishes
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null)
+
+      await act(async () => {
+        inFlightGate.resolve()
+      })
+      await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
+      assert.equal(saveCount, 3, 'Cmd+Enter must wait for in-flight save + flush latest edit before exiting')
+      assert.ok(noteStore['inbox/2026-04/20260412-1030-idea.md']!.content.includes('Inflight Step 2'))
+
+      // 3. Ctrl+Enter in title input: stays in edit mode if save fails, exits once save succeeds
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      failSave = true
+      await act(async () => {
+        setInputValue(titleInput, 'Title Failure Check')
+      })
+      await act(async () => {
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'failed save must keep user in edit mode')
+      assert.ok((stageHost.textContent ?? '').includes('save rejected'))
+
+      failSave = false
+      await act(async () => {
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
+      assert.equal(saveCount, 4)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+})
