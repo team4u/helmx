@@ -24,9 +24,10 @@
  *   cross-process lock guarantee, see below);
  * - Only holds the queue over `fn` (the read-modify-write window); never holds locks across unrelated
  *   files or blocks read-only operations;
- * - Self-cleaning tail promises: cancelled queued tasks release execution immediately, while their Map
- *   slot stays until predecessors settle—never deleting the slot prematurely while the head still holds
- *   the lock (otherwise a new task could run concurrently with the lock holder); zero leak over long runs;
+ * - Self-cleaning tail promises (see `KeyedAsyncMutex`): cancelled queued tasks release execution
+ *   immediately, while their Map slot stays until predecessors settle—never deleting the slot prematurely
+ *   while the head still holds the lock (otherwise a new task could run concurrently with the lock
+ *   holder); zero leak over long runs;
  * - Cancellation while queued: races against `previous` so an aborted `signal` rejects immediately
  *   without waiting for predecessors or running `fn`, and cleans up abort listeners either way;
  * - Non-reentrant: re-entering the queue for the same key within the same async chain (tracked via
@@ -44,18 +45,30 @@
 
 import type { Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv, FileError } from '@earendil-works/pi-durable/env'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstat, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
-
-/** Each file's queue tail (Promise<void>: resolves once all preceding tasks settle; never rejects). */
-const queues = new Map<string, Promise<void>>()
+import { KeyedAsyncMutex } from '@helmx/env-io'
 
 /** Internal/test queue-enqueue notification listeners (exposed only via `@helmx/envfabric/testing`). */
 const enqueueListeners = new Set<(event: { key: string; waiting: boolean }) => void>()
 
-/** Set of lock keys held by the current async chain (used for nested reentrancy detection). */
-const activeKeys = new AsyncLocalStorage<Set<string>>()
+/**
+ * The queue itself is the generic `KeyedAsyncMutex` (FIFO per key, abort-while-queued, AsyncLocalStorage
+ * reentrancy guard, self-cleaning tail slots); this module only supplies file policy: canonical key
+ * resolution, the reentrancy diagnostic text, and the test-only enqueue diagnostics.
+ */
+const mutationQueue = new KeyedAsyncMutex({
+  reentrantError: (key) => {
+    const canonical = key.split('\u0000')[1] ?? key
+    return new Error(
+      `file_mutation_queue_reentrant: mutation queue for path ${canonical} is non-reentrant—fn must not re-queue the same file ` +
+        '(common cause: calling write/edit tools on the same file inside a held lock; acquire outside the lock or write directly inside fn)',
+    )
+  },
+  onEnqueue: (event) => {
+    for (const listener of [...enqueueListeners]) listener(event)
+  },
+})
 
 /** Rethrow env Result errors as exceptions so callers propagate failures rather than swallowing them. */
 async function unwrapOrThrow<T>(result: { ok: true; value: T } | { ok: false; error: FileError }): Promise<T> {
@@ -132,77 +145,6 @@ async function localCanonical(absolutePath: string, hops = 0): Promise<string> {
   }
 }
 
-/** Reentrancy check: fail immediately with a clear error if the current async chain already holds this key (never hang silently). */
-function assertNotReentrant(key: string): void {
-  if (activeKeys.getStore()?.has(key)) {
-    const canonical = key.split('\u0000')[1] ?? key
-    throw new Error(
-      `file_mutation_queue_reentrant: mutation queue for path ${canonical} is non-reentrant—fn must not re-queue the same file ` +
-        '(common cause: calling write/edit tools on the same file inside a held lock; acquire outside the lock or write directly inside fn)',
-    )
-  }
-}
-
-/** Execute `fn` within an async context recording `key` as held (for nested reentrancy detection). */
-async function runWithKey<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const store = new Set(activeKeys.getStore())
-  store.add(key)
-  return activeKeys.run(store, fn)
-}
-
-/**
- * Shared scheduling core (single implementation for both `env` and `local` entrypoints):
- * - Races predecessor completion against `signal`: aborts while queued reject immediately without waiting
- *   for predecessors or running `fn`, and always clean up the abort listener; once predecessors finish and
- *   execution enters `fn`, cancellation follows `fn`'s own signal semantics;
- * - Unconditionally releases its slot (`done`) in `finally`, while the Map entry is removed only after
- *   the chain tail settles—cancelled entries wait for predecessors before disappearing so the active lock
- *   holder's Map entry is never evicted early.
- */
-async function runQueued<T>(
-  key: string,
-  previous: Promise<void>,
-  fn: () => Promise<T>,
-  signal: AbortSignal | undefined,
-): Promise<T> {
-  assertNotReentrant(key)
-  let release!: () => void
-  const done = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const waiting = queues.has(key)
-  const tail = previous.then(() => done)
-  queues.set(key, tail)
-  for (const listener of [...enqueueListeners]) {
-    listener({ key, waiting })
-  }
-  // Delete Map entry only after the chain tail settles (predecessors + this release).
-  void tail.then(() => {
-    if (queues.get(key) === tail) queues.delete(key)
-  })
-  try {
-    if (signal === undefined) {
-      await previous
-    } else {
-      await new Promise<void>((resolve, reject) => {
-        const onAbort = (): void => reject(new DOMException('This operation was aborted', 'AbortError'))
-        if (signal.aborted) {
-          onAbort()
-          return
-        }
-        signal.addEventListener('abort', onAbort, { once: true })
-        void previous.then(() => {
-          signal.removeEventListener('abort', onAbort)
-          resolve()
-        })
-      })
-    }
-    return await runWithKey(key, fn)
-  } finally {
-    release()
-  }
-}
-
 async function runWithResolvedKey<T>(
   resolveKey: () => Promise<string>,
   fn: () => Promise<T>,
@@ -210,9 +152,8 @@ async function runWithResolvedKey<T>(
 ): Promise<T> {
   let key = await resolveKey()
   for (let redirect = 0; ; redirect += 1) {
-    const outcome = await runQueued(
+    const outcome = await mutationQueue.withLock(
       key,
-      queues.get(key) ?? Promise.resolve(),
       async () => {
         const currentKey = await resolveKey()
         if (currentKey === key) {
@@ -267,7 +208,7 @@ export async function localWithFileMutationQueue<T>(
 
 /** Current queue size (diagnostics/testing only; exposed only via `@helmx/envfabric/testing`). */
 export function fileMutationQueueSize(): number {
-  return queues.size
+  return mutationQueue.size
 }
 
 /** Subscribe to queue enqueue events (diagnostics/testing only; exposed only via `@helmx/envfabric/testing`): fires synchronously right after key resolution and queue insertion. */
