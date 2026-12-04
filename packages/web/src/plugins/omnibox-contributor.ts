@@ -97,7 +97,11 @@ function buildPluginCommandItem(
         ? { type: 'navigate', target: resolved }
         : { type: 'run', run: () => openTargetRaw(spec.target!) }
   } else {
-    intent = { type: 'run', run: () => onInvokePluginCommand(cmd) }
+    intent = {
+      type: 'run',
+      ...(spec.acceptsArgs === true ? { skipCloseAutoFocus: true } : {}),
+      run: () => onInvokePluginCommand(cmd),
+    }
   }
 
   const hasExplicitSurfaces = spec.surfaces !== undefined && spec.surfaces.length > 0

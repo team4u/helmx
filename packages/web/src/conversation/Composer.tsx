@@ -478,7 +478,7 @@ export const Composer = memo(function Composer({
           shortcuts={{
             panel: isSplit ? 'split' : 'primary',
             active: staged,
-            onRunShortcutCommand: (pluginId, commandId) => {
+            onRunShortcutCommand: (pluginId, commandId, source) => {
               const cmd = findComposerShortcutCommand(
                 groupedUi.commands,
                 pluginId,
@@ -486,7 +486,7 @@ export const Composer = memo(function Composer({
                 conversation,
                 { hasLocalHandler: (p, id) => commandRegistry.has(p, id) },
               )
-              if (cmd !== undefined) runPluginCommandDirect(cmd)
+              if (cmd !== undefined) runPluginCommandDirect(cmd, { source: source ?? 'shortcut' })
             },
           }}
           draft={buildComposerDraftGroup({

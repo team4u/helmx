@@ -168,6 +168,8 @@ export interface ConversationForkOptions {
   parentConversationId?: number
   /** Initial ownership for the forked conversation (defaults to inheriting source ownership; automated callers may pass 'helmx'). */
   ownedBy?: ConversationOwnership
+  /** When true, snapshot and freeze the source conversation's latest converged prompt prefix (sections + tool declarations) for matching same-model turns. */
+  inheritPromptPrefix?: boolean
 }
 
 /** Partially update a conversation (`PATCH /api/conversations/:id`); undefined fields stay unchanged. */

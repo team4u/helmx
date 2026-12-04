@@ -7,7 +7,7 @@ import { useCallback, useRef } from 'react'
 import type { QueuedConversationInput, WhenBusy } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
-import { matchExactPluginSlash } from '../../lib/commands-model.js'
+import { matchPluginSlash } from '../../lib/commands-model.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import {
   attachmentsOfEditTarget,
@@ -208,12 +208,15 @@ export function useComposerSendPipeline(
       if (strict) throw new Error(t('composer.env.saveOrCancelFirst'))
       return
     }
-    // Plugin slash commands: executed when the draft's first token exactly
-    // hits an in-scope plugin command (non-editing mode only).
-    const pluginCmd = payload !== '' ? matchExactPluginSlash(payload, slashPluginCommands) : undefined
+    // Plugin slash commands: executed when the draft's first token hits an in-scope
+    // plugin command (non-editing mode only).
+    const matchedPluginCmd = payload !== '' ? matchPluginSlash(payload, slashPluginCommands) : undefined
     const editing = editingEntryId !== null
-    if (!editing && pluginCmd !== undefined) {
-      await executePluginCommand(pluginCmd, 'clear', strict)
+    if (!editing && matchedPluginCmd !== undefined) {
+      await executePluginCommand(matchedPluginCmd.cmd, 'clear', strict, {
+        ...(matchedPluginCmd.args !== '' ? { args: matchedPluginCmd.args } : {}),
+        source: 'slash',
+      })
       return
     }
     // Management commands like /new appearing inside edited text are just the

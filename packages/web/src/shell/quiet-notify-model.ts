@@ -182,6 +182,8 @@ export function composeTreeCompletionNotification(input: {
   rootId: number
   /** ids of conversations that accumulated machine activity this cycle (spawned children included). */
   accumulatedConversationIds: ReadonlySet<number>
+  /** Whether the tracked root conversation was observed with `ownedBy === 'helmx'` (persists even after immediate deletion). */
+  rootOwnedByHelmx?: boolean
   conversations: ReadonlyArray<ConversationSummary>
   /** Locale translator for title/body copy. */
   t: WebMessageTranslator
@@ -207,9 +209,11 @@ export function composeTreeCompletionNotification(input: {
         : undefined
   const rootConv = survivingRootId !== undefined ? byId.get(survivingRootId) : undefined
 
-  // Automated top-level sessions (cron/webhook/background runs) are silent on normal completion;
+  // Automated top-level sessions (cron/webhook/background/ephemeral /btw runs) are silent on normal completion;
   // failures (`hasFailure`) and waiting-for-human approvals (`composeTreeBlockedNotification`) still notify.
-  if (rootConv !== undefined && rootConv.ownedBy === 'helmx' && !hasFailure) {
+  const isAutomatedRoot =
+    rootConv !== undefined ? rootConv.ownedBy === 'helmx' : input.rootOwnedByHelmx === true
+  if (isAutomatedRoot && !hasFailure) {
     return null
   }
 

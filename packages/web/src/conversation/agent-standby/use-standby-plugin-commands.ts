@@ -5,7 +5,11 @@
  * Switching drafts (profile / environment) retires the previous command generation.
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import { createComposerCommandRegistry, type ComposerCommandRegistry } from '@helmx/plugin-client'
+import {
+  createComposerCommandRegistry,
+  type ComposerCommandInvokeMeta,
+  type ComposerCommandRegistry,
+} from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
@@ -31,11 +35,15 @@ export interface StandbyPluginCommands {
   /** In-flight sentinel read by the submit decision (ref, never a stale render snapshot). */
   readonly commandPendingRef: RefObject<boolean>
   /** `token` strips the trigger before the caret; `clear` empties the draft (exact hit); `none` preserves the draft. */
-  readonly executeStandbyPluginCommand: (cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none') => void
+  readonly executeStandbyPluginCommand: (
+    cmd: QualifiedCommand,
+    mode: 'token' | 'clear' | 'none',
+    invokeMeta?: ComposerCommandInvokeMeta,
+  ) => void
   /** Slash-menu entry (stable identity, strips trigger before caret). */
   readonly runPluginCommand: (cmd: QualifiedCommand) => void
   /** Direct execution without mutating the draft (`+` menu & shortcuts). */
-  readonly runPluginCommandDirect: (cmd: QualifiedCommand) => void
+  readonly runPluginCommandDirect: (cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => void
 }
 
 export function useStandbyPluginCommands(input: {
@@ -70,7 +78,8 @@ export function useStandbyPluginCommands(input: {
     setRunningCommand(null)
   }, [draftKey])
 
-  const executeStandbyPluginCommand = useCallback((cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none'): void => {
+  const executeStandbyPluginCommand = useCallback(
+    (cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none', invokeMeta?: ComposerCommandInvokeMeta): void => {
     const record = getStandbyDraft(draftKey)
     if (commandPendingRef.current || record.sending) return
     const gen = ++commandGenRef.current
@@ -123,14 +132,15 @@ export function useStandbyPluginCommands(input: {
       ...(record.conversationId !== undefined
         ? { noticeTarget: { kind: 'conversation' as const, conversationId: record.conversationId } }
         : {}),
+      ...(invokeMeta !== undefined ? { invokeMeta } : {}),
     }).catch(() => {})
   }, [commandRegistry, draftKey, invokePluginAction, locale, pushNotice, t])
 
   const runPluginCommand = useStableCallback((cmd: QualifiedCommand): void => {
-    executeStandbyPluginCommand(cmd, 'token')
+    executeStandbyPluginCommand(cmd, 'token', { source: 'menu' })
   })
-  const runPluginCommandDirect = useStableCallback((cmd: QualifiedCommand): void => {
-    executeStandbyPluginCommand(cmd, 'none')
+  const runPluginCommandDirect = useStableCallback((cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta): void => {
+    executeStandbyPluginCommand(cmd, 'none', meta ?? { source: 'menu' })
   })
 
   return {

@@ -130,6 +130,8 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
   runCompiledUiSchema(COMMAND_PALETTE_CHECKER, spec, id, ctx, (errors) => {
     const err = findErrorByPathPrefix(errors, [
       '/slash',
+      '/acceptsArgs',
+      '/argField',
       '/actionId',
       '/actionPluginId',
       '/shortcut',
@@ -142,6 +144,18 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
       return {
         message: `plugin ${pluginId} ui.command slash must match /^[a-z0-9][a-z0-9:_-]{0,63}$/ (without leading /)`,
         details: { pluginId, id, slash: String(spec['slash']) },
+      };
+    }
+    if (err?.instancePath.startsWith('/acceptsArgs')) {
+      return {
+        message: `plugin ${pluginId} ui.command acceptsArgs must be a boolean`,
+        details: { pluginId, id },
+      };
+    }
+    if (err?.instancePath.startsWith('/argField')) {
+      return {
+        message: `plugin ${pluginId} ui.command argField must be a non-empty trimmed string`,
+        details: { pluginId, id },
       };
     }
     if (err?.instancePath.startsWith('/actionId')) {
@@ -246,6 +260,34 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
   const actionId = spec['actionId'];
   if (slash !== undefined && actionId === undefined) {
     throw new HelmxError('invalid_ui_spec', `plugin ${pluginId} ui.command must bind actionId when declaring slash`, 400);
+  }
+  const acceptsArgs = spec['acceptsArgs'];
+  if (acceptsArgs === true && slash === undefined) {
+    throw new HelmxError(
+      'invalid_ui_spec',
+      `plugin ${pluginId} ui.command acceptsArgs requires slash to be declared`,
+      400,
+      { pluginId, id },
+    );
+  }
+  const argField = spec['argField'] as string | undefined;
+  if (argField !== undefined) {
+    if (acceptsArgs !== true) {
+      throw new HelmxError(
+        'invalid_ui_spec',
+        `plugin ${pluginId} ui.command argField requires acceptsArgs: true`,
+        400,
+        { pluginId, id, argField },
+      );
+    }
+    if (UNSAFE_TOP_LEVEL_KEYS.has(argField)) {
+      throw new HelmxError(
+        'invalid_ui_spec',
+        `plugin ${pluginId} ui.command argField "${argField}" is forbidden (prototype key)`,
+        400,
+        { pluginId, id, argField },
+      );
+    }
   }
   if (actionId === undefined && spec['client'] === undefined && spec['target'] === undefined) {
     throw new HelmxError(

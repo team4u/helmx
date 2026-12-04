@@ -39,18 +39,26 @@ export function isValidPluginSlash(slash: string): boolean {
   return !slash.startsWith(SKILL_SLASH_PREFIX)
 }
 
-/** 草稿首 token 精确命中插件斜杠词（如 '/archive 有参数'）；命令面板回车与输入框提交共用。 */
-export function matchExactPluginSlash(
+export interface MatchedPluginSlash {
+  cmd: QualifiedCommand
+  args: string
+}
+
+/** 草稿首 token 命中插件斜杠词：常规命令仅无参命中；声明 `acceptsArgs: true` 时可携带后续参数。 */
+export function matchPluginSlash(
   payload: string,
   commands: ReadonlyArray<QualifiedCommand>,
-): QualifiedCommand | undefined {
+): MatchedPluginSlash | undefined {
   const trimmed = payload.trim()
   const m = /^\/([a-z0-9][a-z0-9:_-]*)(?:\s|$)/.exec(trimmed)
   if (m === null) return undefined
   const word = m[1] ?? ''
   if (!isValidPluginSlash(word)) return undefined
   const rest = trimmed.slice(m[0].length).trim()
-  return commands.find((cmd) => cmd.spec.slash === word && rest === '')
+  const cmd = commands.find((entry) => entry.spec.slash === word)
+  if (cmd === undefined) return undefined
+  if (rest !== '' && cmd.spec.acceptsArgs !== true) return undefined
+  return { cmd, args: rest }
 }
 
 export interface PluginSlashCommandOptions {
@@ -261,7 +269,9 @@ export function buildSlashMenuItems(
         description !== undefined && description !== ''
           ? description
           : resolveLocalizedText(cmd.spec.title, locale),
-      run: () => runPluginCommand(cmd),
+      ...(cmd.spec.acceptsArgs === true
+        ? { apply: `/${cmd.spec.slash} ` }
+        : { run: () => runPluginCommand(cmd) }),
     }
   })
   const templateScopeLabels = {
@@ -331,6 +341,12 @@ export interface PluginSlashExecDeps {
   /** 可选显示文案翻译器；缺省按 deps.locale 解析。 */
   t?: WebMessageTranslator
   conversationId?: number
+  /** Optional trailing slash arguments merged into `[cmd.spec.argField]` when non-empty. */
+  args?: string
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /** 执行插件斜杠命令绑定的动作并推送统一成功/失败通知；失败原样抛出供调用方保留草稿。 */
@@ -342,8 +358,13 @@ export async function executePluginSlashAction(cmd: QualifiedCommand, deps: Plug
     deps.conversationId !== undefined
       ? ({ kind: 'conversation', conversationId: deps.conversationId } as const)
       : undefined
+  const argField = cmd.spec.argField
+  const actionInput =
+    deps.args !== undefined && deps.args !== '' && argField !== undefined
+      ? { ...(isPlainObject(cmd.spec.input) ? cmd.spec.input : {}), [argField]: deps.args }
+      : cmd.spec.input
   try {
-    await deps.invokePluginAction(commandActionPluginId(cmd), actionId, cmd.spec.input, deps.conversationId)
+    await deps.invokePluginAction(commandActionPluginId(cmd), actionId, actionInput, deps.conversationId)
     deps.pushNotice({
       type: 'notification',
       level: 'info',

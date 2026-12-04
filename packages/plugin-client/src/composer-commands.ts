@@ -12,7 +12,16 @@
 import { createContext, useContext, useEffect, useRef } from 'react'
 import { PluginClientContext } from './plugin-context.js'
 
-export type ComposerCommandHandler = () => void | Promise<void>
+export type ComposerCommandInvokeSource = 'slash' | 'menu' | 'shortcut' | 'palette'
+
+export interface ComposerCommandInvokeMeta {
+  /** Raw trailing argument string after `/command ` when submitted from a composer. */
+  args?: string
+  /** Where the invocation originated. */
+  source?: ComposerCommandInvokeSource
+}
+
+export type ComposerCommandHandler = (meta?: ComposerCommandInvokeMeta) => void | Promise<void>
 
 export type ComposerCommandInvokeResult =
   | { handled: true; result: void | Promise<void> }
@@ -21,7 +30,7 @@ export type ComposerCommandInvokeResult =
 export interface ComposerCommandRegistry {
   register(pluginId: string, commandId: string, handler: ComposerCommandHandler): () => void
   has(pluginId: string, commandId: string): boolean
-  invoke(pluginId: string, commandId: string): ComposerCommandInvokeResult
+  invoke(pluginId: string, commandId: string, meta?: ComposerCommandInvokeMeta): ComposerCommandInvokeResult
   subscribe(listener: () => void): () => void
   getVersion(): number
 }
@@ -86,12 +95,12 @@ export function createComposerCommandRegistry(): ComposerCommandRegistry {
       return (buckets.get(makeKey(pluginId, commandId))?.length ?? 0) > 0
     },
 
-    invoke(pluginId: string, commandId: string): ComposerCommandInvokeResult {
+    invoke(pluginId: string, commandId: string, meta?: ComposerCommandInvokeMeta): ComposerCommandInvokeResult {
       if (pluginId === '' || commandId === '') return { handled: false }
       const list = buckets.get(makeKey(pluginId, commandId))
       const top = list !== undefined && list.length > 0 ? list[list.length - 1] : undefined
       if (top === undefined) return { handled: false }
-      return { handled: true, result: top.handler() }
+      return { handled: true, result: top.handler(meta) }
     },
 
     subscribe(listener: () => void): () => void {
@@ -136,6 +145,6 @@ export function useComposerCommand(
 
   useEffect(() => {
     if (!active) return
-    return registry.register(pluginId, commandId, () => handlerRef.current?.())
+    return registry.register(pluginId, commandId, (meta) => handlerRef.current?.(meta))
   }, [active, registry, pluginId, commandId])
 }

@@ -50,7 +50,7 @@ import {
   executePluginSlashAction,
   insertAtCaret,
   isValidPluginSlash,
-  matchExactPluginSlash,
+  matchPluginSlash,
   pluginSlashCommandsFor,
   removeTokenBeforeCaret,
   replaceSlashToken,
@@ -158,15 +158,34 @@ test('buildSlashMenuItems: three-source merge; plugin commands run without write
   assert.ok(Array.from(reviewItem!.hint!).length <= 120, '摘要不超过 120 字符')
   assert.ok(!reviewItem!.hint!.includes('\n'), '块标量换行折叠为单行')
   assert.equal(items[5]!.hint, '裸技能', '无描述回落技能名')
+  // Accepts-args plugin commands write `/<slash> ` back into the draft instead of firing immediately.
+  const argItems = buildSlashMenuItems(
+    [],
+    [cmd('p2', { slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask' })],
+    (c) => { executed.push(`run:${c.pluginId}`) },
+    'en',
+  )
+  const argPluginItem = argItems.find((i) => i.id === 'plugin:p2/cmd-p2')
+  assert.equal(argPluginItem?.label, '/btw')
+  assert.equal(argPluginItem?.apply, '/btw ', 'acceptsArgs plugin command inserts `/btw ` into draft')
+  assert.equal(argPluginItem?.run, undefined)
 })
 
-test('matchExactPluginSlash: exact first-token hit; arguments never hit', { timeout: 60_000 }, () => {
-  const commands = [cmd('p1', { slash: 'archive', actionId: 'archive' })]
-  assert.equal(matchExactPluginSlash('/archive', commands)?.pluginId, 'p1')
-  assert.equal(matchExactPluginSlash('  /archive  ', commands)?.pluginId, 'p1')
-  assert.equal(matchExactPluginSlash('/archive extra', commands), undefined, 'with arguments it never hits')
-  assert.equal(matchExactPluginSlash('/archivex', commands), undefined)
-  assert.equal(matchExactPluginSlash('/new', commands), undefined, 'reserved words never hit plugin commands')
+test('matchPluginSlash: exact hit by default; accepts trailing args only when acceptsArgs is true', { timeout: 60_000 }, () => {
+  const commands = [
+    cmd('p1', { slash: 'archive', actionId: 'archive' }),
+    cmd('p2', { slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask' }),
+  ]
+  assert.equal(matchPluginSlash('/archive', commands)?.cmd.pluginId, 'p1')
+  assert.equal(matchPluginSlash('  /archive  ', commands)?.cmd.pluginId, 'p1')
+  assert.equal(matchPluginSlash('  /archive  ', commands)?.args, '')
+  assert.equal(matchPluginSlash('/archive extra', commands), undefined, 'with arguments it never hits without acceptsArgs')
+  assert.equal(matchPluginSlash('/btw', commands)?.cmd.pluginId, 'p2')
+  assert.equal(matchPluginSlash('/btw', commands)?.args, '')
+  assert.equal(matchPluginSlash('  /btw  what is 2+2?  ', commands)?.cmd.pluginId, 'p2')
+  assert.equal(matchPluginSlash('  /btw  what is 2+2?  ', commands)?.args, 'what is 2+2?')
+  assert.equal(matchPluginSlash('/archivex', commands), undefined)
+  assert.equal(matchPluginSlash('/new', commands), undefined, 'reserved words never hit plugin commands')
 })
 
 test('insertAtCaret / removeTokenBeforeCaret / replaceSlashToken: caret insertion and trigger-token replacement', { timeout: 60_000 }, () => {
@@ -184,18 +203,39 @@ test('insertAtCaret / removeTokenBeforeCaret / replaceSlashToken: caret insertio
   assert.deepEqual(replaceSlashToken('plain', 5, '/new'), { next: 'plain/new', nextCaret: 9 })
 })
 
-test('executePluginSlashAction: unified success/failure notices and optional conversationId passthrough', { timeout: 60_000 }, async () => {
+test('executePluginSlashAction: unified success/failure notices, optional conversationId, and argField merge', { timeout: 60_000 }, async () => {
   const notices: Array<{ level: string; title: string; target?: unknown }> = []
-  const invoked: Array<{ pluginId: string; actionId: string; conversationId?: number }> = []
+  const invoked: Array<{ pluginId: string; actionId: string; input?: unknown; conversationId?: number | undefined }> = []
   await executePluginSlashAction(cmd('p1', { slash: 'ping', title: '诊断', actionId: 'ping' }), {
-    invokePluginAction: async (pluginId, actionId, _input, conversationId) => {
-      invoked.push({ pluginId, actionId, conversationId })
+    invokePluginAction: async (pluginId, actionId, input, conversationId) => {
+      invoked.push({ pluginId, actionId, input, conversationId })
       return { ok: true }
     },
     pushNotice: (n) => { notices.push(n) },
     locale: 'en',
   })
-  assert.deepEqual(invoked, [{ pluginId: 'p1', actionId: 'ping', conversationId: undefined }])
+  assert.deepEqual(invoked.length, 1)
+  assert.deepEqual(invoked[0], { pluginId: 'p1', actionId: 'ping', input: undefined, conversationId: undefined })
+
+  await executePluginSlashAction(
+    cmd('p2', { slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask', input: { source: 'slash' } }),
+    {
+      invokePluginAction: async (pluginId, actionId, input, conversationId) => {
+        invoked.push({ pluginId, actionId, input, conversationId })
+        return { ok: true }
+      },
+      pushNotice: (n) => { notices.push(n) },
+      locale: 'en',
+      conversationId: 9,
+      args: 'check lint',
+    },
+  )
+  assert.deepEqual(invoked[1], {
+    pluginId: 'p2',
+    actionId: 'ask',
+    input: { source: 'slash', question: 'check lint' },
+    conversationId: 9,
+  })
   assert.equal(notices[0]!.level, 'info')
   assert.equal(notices[0]!.target, undefined)
 
@@ -208,9 +248,9 @@ test('executePluginSlashAction: unified success/failure notices and optional con
     }),
     /offline/,
   )
-  assert.equal(notices[1]!.level, 'error')
-  assert.deepEqual(notices[1]!.target, { kind: 'conversation', conversationId: 7 })
-  assert.match(notices[1]!.title, /\/ping/)
+  assert.equal(notices[2]!.level, 'error')
+  assert.deepEqual(notices[2]!.target, { kind: 'conversation', conversationId: 7 })
+  assert.match(notices[2]!.title, /\/ping/)
 })
 
 test('commandActionPluginId / commandHint: cross-plugin routing and hint derivation', { timeout: 60_000 }, () => {

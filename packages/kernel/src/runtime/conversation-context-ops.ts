@@ -41,6 +41,8 @@ interface ConversationContextOpsHost {
   readonly clearRuntimeModelOverride?: (id: number) => void
   readonly withOwnership: (summary: ConversationSummary) => ConversationSummary
   readonly recordForkSource?: (conversationId: number, sourceConversationId: number, entryId?: number) => void
+  readonly onForkPromptPrefix?: (targetConversationId: number, sourceConversationId: number) => void
+  readonly onConversationContextCleared?: (conversationId: number) => void
   readonly resolveForkCwd?: (input: {
     sourceConversationId: number
     nodeId: string
@@ -122,6 +124,7 @@ export class ConversationContextOps {
     assertBeforeCommit?.()
     const safeHandoff = handoff !== undefined && handoff !== '' ? this.host.stash.redact(handoff) : undefined
     await conversation.reset(safeHandoff, BACKGROUND_CONTEXT)
+    this.host.onConversationContextCleared?.(id)
     if (this.host.hasRuntimeModelOverride?.(id) === true) {
       this.host.clearRuntimeModelOverride?.(id)
       await this.host.alignConversationModel(id)
@@ -189,11 +192,21 @@ export class ConversationContextOps {
       title?: string
       parentConversationId?: number
       ownedBy?: ConversationOwnership
+      inheritPromptPrefix?: boolean
     },
   ): Promise<ConversationSummary> {
     this.assertOpen()
     const explicitOwnedBy =
       opts?.ownedBy !== undefined ? assertValidConversationOwnership(opts.ownedBy) : undefined
+    const inheritPromptPrefix = opts?.inheritPromptPrefix
+    if (inheritPromptPrefix !== undefined && typeof inheritPromptPrefix !== 'boolean') {
+      throw new HelmxError(
+        'validation_error',
+        `inheritPromptPrefix must be a boolean (received ${typeof inheritPromptPrefix})`,
+        400,
+        { inheritPromptPrefix },
+      )
+    }
     const explicitEntryId = opts?.entryId
     if (explicitEntryId !== undefined && (!Number.isSafeInteger(explicitEntryId) || explicitEntryId <= 0)) {
       throw new HelmxError(
@@ -324,6 +337,9 @@ export class ConversationContextOps {
     })
     await this.host.store.flushPublic()
     await this.host.alignConversationModel(newId)
+    if (inheritPromptPrefix === true) {
+      this.host.onForkPromptPrefix?.(newId, id)
+    }
     await this.host.tracker.observe(newId)
     const summary = this.host.withOwnership(this.host.tracker.summaryOf(newId))
     this.host.events.publish('conversation.upsert', summary)

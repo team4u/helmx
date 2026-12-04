@@ -113,7 +113,9 @@ export {
 } from './composer-commands.js'
 export type {
   ComposerCommandHandler,
+  ComposerCommandInvokeMeta,
   ComposerCommandInvokeResult,
+  ComposerCommandInvokeSource,
   ComposerCommandRegistry,
 } from './composer-commands.js'
 export { usePluginAction } from './ui/use-plugin-action.js'

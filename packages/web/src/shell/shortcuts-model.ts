@@ -44,6 +44,7 @@ export interface HelmxShortcutDetail {
   panel: FocusedPanel
   pluginId?: string
   commandId?: string
+  source?: 'shortcut' | 'palette'
 }
 
 export interface ShortcutKeyEventShape {

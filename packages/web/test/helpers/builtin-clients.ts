@@ -114,6 +114,7 @@ const CLIENT_ROOTS: Record<string, string> = {
   'builtin:port-forward': fileURLToPath(new URL('../../../plugins/src/port-forward/client', import.meta.url)),
   'builtin:notes': fileURLToPath(new URL('../../../plugins/src/notes/client', import.meta.url)),
   'builtin:context-receipt': fileURLToPath(new URL('../../../plugins/src/context-receipt/client', import.meta.url)),
+  'builtin:btw': fileURLToPath(new URL('../../../plugins/src/btw/client', import.meta.url)),
 }
 
 export async function importBuiltinClientModule(

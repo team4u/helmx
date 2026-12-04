@@ -198,7 +198,7 @@ export interface ComposerSlotsProps {
 export interface ComposerShortcutScopeProps {
   panel?: 'primary' | 'split'
   active?: boolean
-  onRunShortcutCommand?: (pluginId: string, commandId: string) => void
+  onRunShortcutCommand?: (pluginId: string, commandId: string, source?: 'shortcut' | 'palette') => void
 }
 
 export interface ComposerInputShellProps {
@@ -379,7 +379,7 @@ export function ComposerInputShell({
         if (!matchesShortcutScopeElement(composerBoxRef.current, detail, shortcutPanel)) {
           return
         }
-        onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId)
+        onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId, detail.source)
         return
       }
       if (detail.action !== 'toggle-plus-menu') return

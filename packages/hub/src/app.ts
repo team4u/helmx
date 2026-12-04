@@ -23,6 +23,7 @@ import { createStepsPlugin } from '@helmx/plugins/steps';
 import { createPortForwardPlugin } from '@helmx/plugins/port-forward';
 import { createNotesPlugin } from '@helmx/plugins/notes';
 import { createSkillKitsPlugin } from '@helmx/plugins/skill-kits';
+import { createBtwPlugin } from '@helmx/plugins/btw';
 import {
   NodeAutoUpgradeCoordinator,
   resolveAutoUpgradeNodesEnabled,
@@ -144,7 +145,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
   };
   offClose = kernel.onClose(disposeAutoUpgrade);
   try {
-    // Default-enabled (19): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, context-receipt, tiers, title, plan, steps, port-forward, notes, skill-kits.
+    // Default-enabled (20): mentions, workflow, worktree, changes, swarm, memory, json-render, mermaid, triggers, magpie, token-speed, context-receipt, tiers, title, plan, steps, port-forward, notes, skill-kits, btw.
     // Post-startup recovery ordering (workflow child-session convergence before worktree crashed-lease
     // reclamation) is enforced by PluginHost.reconcile() topological order via service.reconcileAfter,
     // independent of plugin registration order here.
@@ -167,6 +168,7 @@ export async function createHelmx(options: HelmxOptions = {}) {
     await kernel.plugins.register(createPortForwardPlugin());
     await kernel.plugins.register(createNotesPlugin());
     await kernel.plugins.register(createSkillKitsPlugin());
+    await kernel.plugins.register(createBtwPlugin());
     // Discover external plugins under `<dataDir>/installed-plugins` AFTER built-ins so an id collision
     // becomes a `failed` placeholder instead of displacing a built-in; all discoveries start disabled.
     const pluginManagement = kernel.pluginManagement;

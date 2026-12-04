@@ -7,9 +7,10 @@
  * back.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
+import type { ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
-import { matchExactPluginSlash, type QualifiedCommand } from '../../lib/commands-model.js'
+import { matchPluginSlash, type QualifiedCommand } from '../../lib/commands-model.js'
 import { errorText } from '../../lib/error-text.js'
 import { useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
@@ -34,7 +35,11 @@ export function useStandbySend(input: {
   inheritedCwd: string | undefined
   isSplit?: boolean
   commandPendingRef: RefObject<boolean>
-  executeStandbyPluginCommand: (cmd: QualifiedCommand, mode: 'token' | 'clear') => void
+  executeStandbyPluginCommand: (
+    cmd: QualifiedCommand,
+    mode: 'token' | 'clear',
+    invokeMeta?: ComposerCommandInvokeMeta,
+  ) => void
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
@@ -115,9 +120,12 @@ export function useStandbySend(input: {
   const submitDraft = useCallback((): void => {
     const record = getStandbyDraft(draftKey)
     if (commandPendingRef.current || record.sending) return
-    const pluginCmd = matchExactPluginSlash(record.text.trim(), slashPluginCommands)
-    if (pluginCmd !== undefined) {
-      executeStandbyPluginCommand(pluginCmd, 'clear')
+    const matchedPluginCmd = matchPluginSlash(record.text.trim(), slashPluginCommands)
+    if (matchedPluginCmd !== undefined) {
+      executeStandbyPluginCommand(matchedPluginCmd.cmd, 'clear', {
+        ...(matchedPluginCmd.args !== '' ? { args: matchedPluginCmd.args } : {}),
+        source: 'slash',
+      })
       return
     }
     const action = standbyManageAction(record.text)

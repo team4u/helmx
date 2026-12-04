@@ -17,7 +17,7 @@ import {
   type Profile,
 } from '@helmx/protocol/browser'
 import { HelmxIcon, IconButton, type MarkdownEditorKeyContext } from '@helmx/ui'
-import { PluginSlot, type ComposerCommandRegistry } from '@helmx/plugin-client'
+import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
@@ -73,7 +73,7 @@ interface StandbyComposerProps {
   runningCommand: QualifiedCommand | null
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
   onRunPluginCommand: (cmd: QualifiedCommand) => void
-  onRunPluginCommandDirect?: (cmd: QualifiedCommand) => void
+  onRunPluginCommandDirect?: (cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => void
   isSplit?: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
   onSend: () => void
@@ -294,7 +294,7 @@ export function StandbyComposer({
       fileRefs={fileRefItems}
       shortcuts={{
         panel: isSplit ? 'split' : 'primary',
-        onRunShortcutCommand: (pluginId, commandId) => {
+        onRunShortcutCommand: (pluginId, commandId, source) => {
           const cmd = findComposerShortcutCommand(
             groupedUi.commands,
             pluginId,
@@ -305,7 +305,7 @@ export function StandbyComposer({
               hasLocalHandler: (p, id) => commandRegistry?.has(p, id) ?? false,
             },
           )
-          if (cmd !== undefined) runCommandDirect(cmd)
+          if (cmd !== undefined) runCommandDirect(cmd, { source: source ?? 'shortcut' })
         },
       }}
       draft={buildComposerDraftGroup({

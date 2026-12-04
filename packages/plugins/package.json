@@ -129,6 +129,14 @@
     "./skill-kits": {
       "types": "./dist/skill-kits.d.ts",
       "import": "./dist/skill-kits.js"
+    },
+    "./btw": {
+      "types": "./dist/btw.d.ts",
+      "import": "./dist/btw.js"
+    },
+    "./btw/contracts": {
+      "types": "./dist/btw/contracts.d.ts",
+      "import": "./dist/btw/contracts.js"
     }
   },
   "scripts": {

@@ -263,10 +263,16 @@ export function assembleRuntimeServices(
     (secret) => options.stashService.addRedaction(secret),
   )
 
+  let pluginPrefixEpoch = 0
   const sessionDocLifecycleRelease = events.subscribe((frame) => {
     const event = frame.event
-    if (event.type === 'plugin.changed' && 'plugin' in event && !isPluginSummaryActive(event.plugin)) {
-      sessionDocStreams.closeForPlugin(event.plugin.id)
+    if (event.type === 'plugin.changed') {
+      pluginPrefixEpoch += 1
+      if ('plugin' in event && !isPluginSummaryActive(event.plugin)) {
+        sessionDocStreams.closeForPlugin(event.plugin.id)
+      }
+    } else if (event.type === 'profile.changed') {
+      pluginPrefixEpoch += 1
     } else if (event.type === 'conversation.deleted' && 'conversationId' in event) {
       sessionDocStreams.closeForConversation(event.conversationId)
     } else if (event.type === 'models.changed' && 'payload' in event) {
@@ -532,6 +538,7 @@ export function assembleRuntimeServices(
       }
     },
     turnContext: turnContextAssembler,
+    prefixEpoch: () => pluginPrefixEpoch,
     onHookDiagnostic: ({ source, message, error }) => {
       init.emitDiagnostic({ level: 'warn', source, message, error })
     },
@@ -553,7 +560,16 @@ export function assembleRuntimeServices(
         loadSkillForConversation: toolDeps.loadSkillForConversation,
       },
       evictConversationBase: (id) => envFabric.evictConversation(id),
-      onConversationDeleted: (id) => late.agentSpawn.get().deleteConversationSessions(id),
+      onConversationDeleted: (id) => {
+        hookBridge.clearPromptPrefix(id)
+        late.agentSpawn.get().deleteConversationSessions(id)
+      },
+      onForkPromptPrefix: (targetId, sourceId) => {
+        hookBridge.freezePromptPrefixFrom(targetId, sourceId)
+      },
+      onConversationContextCleared: (id) => {
+        hookBridge.clearPromptPrefix(id)
+      },
       managedConversations: ownership.managedConversations,
       cancelAsksByConversation: async (id) => {
         await asks.cancelByConversation(id)

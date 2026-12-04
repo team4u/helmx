@@ -80,6 +80,8 @@ const CompleterItemsFieldSchema = Type.String({ pattern: UI_SPEC_PATTERNS.comple
 
 const CommandPaletteSpecSchema = Type.Object({
   slash: Type.Optional(CommandSlashSchema),
+  acceptsArgs: Type.Optional(Type.Boolean()),
+  argField: Type.Optional(NonEmptyString),
   actionId: Type.Optional(CommandActionIdSchema),
   actionPluginId: Type.Optional(NonEmptyString),
   shortcut: Type.Optional(CommandShortcutSchema),
@@ -204,7 +206,7 @@ type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : ne
 const _uiSchemaParityLocks: [
   AssertExact<
     Static<typeof CommandPaletteSpecSchema>,
-    Pick<CommandSpec, 'slash' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>
+    Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>
   >,
   AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords'>>,
   AssertExact<Static<typeof SettingsPanelSpecSchema>, Pick<SettingsPanelSpec, 'keywords'>>,

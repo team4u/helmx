@@ -18,7 +18,10 @@ import { HelmxError } from '@helmx/protocol'
 import { estimateTokens } from '../src/runtime/context-usage.js'
 import { EventHub } from '../src/runtime/events.js'
 import { buildTurnContextEvent } from '../src/runtime/turn-context-receipt.js'
-import { cleanupDir, makeTempDir } from './helpers.js'
+import { makeFauxModels, cleanupDir, makeTempDir } from './helpers.js'
+import { createEnvFabric } from '@helmx/envfabric'
+import { createPlatform } from '@helmx/platform'
+import { KernelRuntime } from '../src/runtime/index.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
 
 let root: string
@@ -264,6 +267,124 @@ describe('KernelRuntime real conversation.turn_context integration', { timeout: 
       )
     } finally {
       unsubSse()
+      await kernel.close()
+    }
+  })
+
+  it('inheritPromptPrefix freezes converged parent prefix for same-model forks and falls back on model or plugin epoch change', { timeout: 60_000 }, async () => {
+    const dir = join(root, 'kernel-inherit-prefix')
+    const { models, faux } = makeFauxModels({
+      models: [{ id: 'faux-1' }, { id: 'faux-2' }],
+    })
+    const kernel = await KernelRuntime.open({
+      execution: (ports) => createEnvFabric(ports),
+      platform: createPlatform,
+      dataDir: dir,
+      cwd: dir,
+      model: 'faux/faux-1',
+      models,
+    })
+
+    const eventsByConv = new Map<number, ConversationTurnContextEvent[]>()
+    let dynamicCounter = 0
+
+    try {
+      await kernel.plugins.register({
+        id: 'test:prefix-hooks',
+        definePlugin(ctx) {
+          ctx.hook.onBeforeTurn((turn) => {
+            dynamicCounter += 1
+            return {
+              action: 'transform',
+              value: {
+                ...turn,
+                sections: [
+                  ...turn.sections,
+                  { id: 'test:ephemeral', text: `dynamic-nonce-${dynamicCounter}` },
+                ],
+              },
+            }
+          })
+          ctx.host.onEvent('conversation.turn_context', (ev) => {
+            const list = eventsByConv.get(ev.conversationId) ?? []
+            list.push(ev)
+            eventsByConv.set(ev.conversationId, list)
+          })
+        },
+      })
+      await kernel.plugins.register({
+        id: 'test:epoch-bumper',
+        definePlugin() {},
+      })
+
+      faux.setResponses([
+        fauxAssistantMessage('parent ok'),
+        fauxAssistantMessage('same-model fork ok'),
+        fauxAssistantMessage('cross-model fork ok'),
+        fauxAssistantMessage('post-disable fork ok'),
+        fauxAssistantMessage('post-reset ok'),
+      ])
+
+      const parent = await kernel.conversations.createConversation({ title: 'parent' })
+      await kernel.conversations.submitInput(parent.id, 'hello parent')
+      await kernel.conversations.waitForIdle(parent.id)
+      const parentReceipt = eventsByConv.get(parent.id)!.at(-1)!
+      assert.ok(parentReceipt.sections.some((s) => s.id === 'test:ephemeral'))
+
+      // 1. Same-model fork with inheritPromptPrefix freezes the exact parent prefix (bypasses dynamicCounter bump)
+      const sameModelFork = await kernel.conversations.forkConversation(parent.id, {
+        ownedBy: 'helmx',
+        inheritPromptPrefix: true,
+      })
+      await kernel.conversations.submitInput(sameModelFork.id, 'side question')
+      await kernel.conversations.waitForIdle(sameModelFork.id)
+      const sameModelReceipt = eventsByConv.get(sameModelFork.id)!.at(-1)!
+      assert.equal(sameModelReceipt.prefixSha256, parentReceipt.prefixSha256)
+      assert.equal(sameModelReceipt.sectionsSha256, parentReceipt.sectionsSha256)
+      assert.equal(sameModelReceipt.toolsSha256, parentReceipt.toolsSha256)
+
+      // 2. Different model invalidates frozen prefix and runs live hooks cleanly
+      const crossModelFork = await kernel.conversations.forkConversation(parent.id, {
+        ownedBy: 'helmx',
+        inheritPromptPrefix: true,
+      })
+      await kernel.conversations.updateConversation(crossModelFork.id, { model: 'faux/faux-2' })
+      await kernel.conversations.submitInput(crossModelFork.id, 'other model')
+      await kernel.conversations.waitForIdle(crossModelFork.id)
+      const crossModelReceipt = eventsByConv.get(crossModelFork.id)!.at(-1)!
+      assert.equal(crossModelReceipt.model, 'faux/faux-2')
+      assert.notEqual(crossModelReceipt.sectionsSha256, parentReceipt.sectionsSha256)
+
+      // 3. Plugin disable bumps pluginPrefixEpoch -> stale frozen prefix falls back to live hooks
+      const epochFork = await kernel.conversations.forkConversation(parent.id, {
+        ownedBy: 'helmx',
+        inheritPromptPrefix: true,
+      })
+      await kernel.plugins.disable('test:epoch-bumper')
+      await kernel.conversations.submitInput(epochFork.id, 'after epoch bump')
+      await kernel.conversations.waitForIdle(epochFork.id)
+      const epochReceipt = eventsByConv.get(epochFork.id)!.at(-1)!
+      assert.notEqual(epochReceipt.sectionsSha256, parentReceipt.sectionsSha256)
+
+      // 4. Context reset clears cached prefix -> submitting one new turn after reset builds a fresh prefix for subsequent fork
+      await kernel.conversations.resetConversation(parent.id)
+      faux.setResponses([
+        fauxAssistantMessage('post-reset parent ok'),
+        fauxAssistantMessage('post-reset fork ok'),
+      ])
+      await kernel.conversations.submitInput(parent.id, 'after reset parent turn')
+      await kernel.conversations.waitForIdle(parent.id)
+      const afterResetParentReceipt = eventsByConv.get(parent.id)!.at(-1)!
+      const afterResetFork = await kernel.conversations.forkConversation(parent.id, {
+        ownedBy: 'helmx',
+        inheritPromptPrefix: true,
+      })
+      await kernel.conversations.submitInput(afterResetFork.id, 'after reset fork turn')
+      await kernel.conversations.waitForIdle(afterResetFork.id)
+      const afterResetReceipt = eventsByConv.get(afterResetFork.id)!.at(-1)!
+      assert.notEqual(afterResetParentReceipt.sectionsSha256, parentReceipt.sectionsSha256)
+      assert.equal(afterResetReceipt.sectionsSha256, afterResetParentReceipt.sectionsSha256)
+    } finally {
       await kernel.close()
     }
   })

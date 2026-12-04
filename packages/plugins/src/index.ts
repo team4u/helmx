@@ -1,5 +1,5 @@
 /**
- * @helmx/plugins 聚合出口：十九个内置插件的生产者侧工厂与公开契约。
+ * @helmx/plugins 聚合出口：二十个内置插件的生产者侧工厂与公开契约。
  *
  * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol 与外部 SDK，绝不依赖
  * @helmx/kernel 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
@@ -168,3 +168,56 @@ export {
   type WriteVaultAssetResult,
 } from './notes.js';
 export { createSkillKitsPlugin, SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID } from './skill-kits.js';
+export {
+  createBtwPlugin,
+  BTW_ACTION_ASK,
+  BTW_ACTION_DISMISS,
+  BTW_ACTION_STOP,
+  BTW_ASK_INPUT_SCHEMA,
+  BTW_COMMAND_ID,
+  BTW_COMMAND_SHORTCUT,
+  BTW_COMMAND_SLASH,
+  BTW_DEFAULT_TIMEOUT_MS,
+  BTW_DISALLOWED_SIDE_EFFECT_TOOLS,
+  BTW_DISMISS_INPUT_SCHEMA,
+  BTW_DISMISS_OUTPUT_SCHEMA,
+  BTW_ELIGIBLE_SCOPE,
+  BTW_KV_NAMESPACE,
+  BTW_MAX_ERROR_CHARS,
+  BTW_MAX_QUESTION_CHARS,
+  BTW_MAX_TIMEOUT_MS,
+  BTW_MAX_TITLE_QUESTION_CHARS,
+  BTW_MAX_TOOL_SUMMARY_CHARS,
+  BTW_MIN_TIMEOUT_MS,
+  BTW_PLAN_MODE_SECTION,
+  BTW_PLAN_MODE_SECTION_ID,
+  BTW_PLUGIN_ID,
+  BTW_READ_ONLY_TOOLS,
+  BTW_SESSION_DOC,
+  BTW_SESSION_SNAPSHOT_SCHEMA,
+  BTW_STOP_INPUT_SCHEMA,
+  BTW_STOP_OUTPUT_SCHEMA,
+  BTW_TAG,
+  buildBtwPrompt,
+  extractBtwTurnSnapshot,
+  extractEntryToolUpdates,
+  formatBtwTempTitle,
+  mergeToolCalls,
+  normalizeBtwModel,
+  normalizeBtwTimeoutMs,
+  sliceEntriesAfterBaseline,
+  type BtwAskInput,
+  type BtwDismissInput,
+  type BtwDismissOutput,
+  type BtwKvRecord,
+  type BtwPluginConfig,
+  type BtwPluginOptions,
+  type BtwSessionSnapshot,
+  type BtwStatus,
+  type BtwStopInput,
+  type BtwStopOutput,
+  type BtwToolCallStatus,
+  type BtwToolCallSummary,
+  type BtwUsageSummary,
+  type ExtractedBtwTurnSnapshot,
+} from './btw.js';

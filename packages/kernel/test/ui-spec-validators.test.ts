@@ -416,3 +416,62 @@ test('workbench.panel: valid badge, layout, and preferredWidth pass; unknown bad
   );
 });
 
+test('commandPalette: acceptsArgs & argField validation', { timeout: 60_000 }, () => {
+  const ctx = makeCtx('commandPalette');
+  // Valid slash command with acceptsArgs + argField
+  validateUiSpecEarly(
+    'commandPalette',
+    { id: 'btw', slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask' },
+    'btw',
+    ctx,
+  );
+  // Valid slash command with acceptsArgs: true alone (handled purely via local registry)
+  validateUiSpecEarly(
+    'commandPalette',
+    { id: 'btw-local', slash: 'btw2', acceptsArgs: true, actionId: 'ask' },
+    'btw-local',
+    ctx,
+  );
+
+  // acceptsArgs: true without slash rejects
+  expectThrow(
+    () =>
+      validateUiSpecEarly(
+        'commandPalette',
+        { id: 'no-slash', acceptsArgs: true, actionId: 'ask' },
+        'no-slash',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'acceptsArgs requires slash to be declared',
+  );
+
+  // argField without acceptsArgs: true rejects
+  expectThrow(
+    () =>
+      validateUiSpecEarly(
+        'commandPalette',
+        { id: 'no-args', slash: 'ask2', argField: 'question', actionId: 'ask' },
+        'no-args',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'argField requires acceptsArgs: true',
+  );
+
+  // Prototype pollution key as argField rejects
+  for (const unsafeKey of ['__proto__', 'constructor', 'prototype']) {
+    expectThrow(
+      () =>
+        validateUiSpecEarly(
+          'commandPalette',
+          { id: 'unsafe-key', slash: 'unsafe', acceptsArgs: true, argField: unsafeKey, actionId: 'ask' },
+          'unsafe-key',
+          ctx,
+        ),
+      'invalid_ui_spec',
+      'prototype key',
+    );
+  }
+});
+

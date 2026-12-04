@@ -5,6 +5,7 @@
  * - session management commands (/new, /clear, /compact) executed immediately on the spot.
  */
 import { useCallback } from 'react'
+import type { ComposerCommandInvokeMeta } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
@@ -39,13 +40,14 @@ export interface ComposerSlashCommands {
     cmd: QualifiedCommand,
     mode: 'token' | 'clear' | 'none',
     strict: boolean,
+    invokeMeta?: ComposerCommandInvokeMeta,
   ) => Promise<void>
   /** Execute a plugin command from the slash menu (optimistic trigger cleanup
    * with rollback on untouched failure; stable identity). */
   readonly runPluginCommand: (cmd: QualifiedCommand) => void
   /** Execute a plugin command triggered outside the text draft (e.g. unified + menu)
    * without stripping any draft token; stable identity. */
-  readonly runPluginCommandDirect: (cmd: QualifiedCommand) => void
+  readonly runPluginCommandDirect: (cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => void
   /** Session management command (/new, /clear, /compact). Returns true when the payload was
    * consumed as a command. Async for /clear and /compact; protected by commandPendingRef and
    * rolls back untouched draft on failure (rethrows when strict === true). */
@@ -86,7 +88,12 @@ export function useComposerSlashCommands(
   // command state; restore the original draft on failure only if the user has
   // not modified it in the meantime.
   const executePluginCommand = useCallback(
-    async (cmd: QualifiedCommand, mode: 'token' | 'clear' | 'none', strict: boolean): Promise<void> => {
+    async (
+      cmd: QualifiedCommand,
+      mode: 'token' | 'clear' | 'none',
+      strict: boolean,
+      invokeMeta?: ComposerCommandInvokeMeta,
+    ): Promise<void> => {
       if (commandPendingRef.current) {
         if (strict) throw new Error(t('composer.send.busyOrEmpty'))
         return
@@ -115,6 +122,7 @@ export function useComposerSlashCommands(
           t,
           awaitLocalResult: true,
           noticeTarget: { kind: 'conversation', conversationId: targetConversationId },
+          ...(invokeMeta !== undefined ? { invokeMeta } : {}),
           applyDraftUpdate: () => {
             if (mode !== 'none' && isActiveMountedConversation(targetConversationId)) {
               setTemplateSession(undefined)
@@ -173,10 +181,10 @@ export function useComposerSlashCommands(
   )
 
   const runPluginCommandImpl = useCallback((cmd: QualifiedCommand): void => {
-    void executePluginCommand(cmd, 'token', false)
+    void executePluginCommand(cmd, 'token', false, { source: 'menu' })
   }, [executePluginCommand])
-  const runPluginCommandDirectImpl = useCallback((cmd: QualifiedCommand): void => {
-    void executePluginCommand(cmd, 'none', false)
+  const runPluginCommandDirectImpl = useCallback((cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta): void => {
+    void executePluginCommand(cmd, 'none', false, meta ?? { source: 'menu' })
   }, [executePluginCommand])
   // Slash menu entries persist across renders: the entry point takes the
   // latest implementation through a stable wrapper (instead of writing a

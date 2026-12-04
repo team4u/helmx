@@ -24,6 +24,9 @@ import {
   type QualifiedCommand,
 } from '../lib/commands-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
+import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
+
+const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 import {
   useAuthConnection,
   useCatalogActions,
@@ -169,6 +172,18 @@ export function useOmniboxCatalog({
 
   const invokePluginCommand = useCallback(
     (cmd: QualifiedCommand) => {
+      if (cmd.spec.acceptsArgs === true) {
+        skipCloseAutoFocusRef.current = true
+        const detail: HelmxShortcutDetail = {
+          action: 'run-plugin-command',
+          panel: activePanel,
+          pluginId: cmd.pluginId,
+          commandId: cmd.spec.id,
+          source: 'palette',
+        }
+        window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>(HELMX_SHORTCUT_EVENT, { detail }))
+        return
+      }
       const actionId = cmd.spec.actionId
       if (!actionId) return
       void actions
@@ -190,7 +205,7 @@ export function useOmniboxCatalog({
           }),
         )
     },
-    [actions, locale, activeConversation?.id, t],
+    [actions, activePanel, locale, activeConversation?.id, t],
   )
 
   const scopedPluginCommands = useMemo(

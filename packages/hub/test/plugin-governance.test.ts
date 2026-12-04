@@ -436,12 +436,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   await rejectsCode(store.set('ext:req', { token: 42 }, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 19 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
+test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const initial = kernel.plugins.listManifests()
-    assert.equal(initial.length, 19)
+    assert.equal(initial.length, 20)
     assert.ok(initial.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
 
     const wfManifest = kernel.plugins.getManifest('builtin:workflow')
@@ -561,6 +561,29 @@ test('createHelmx 全部 19 个内置插件的只读契约投影完整暴露 pre
     assert.equal(
       receiptManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target,
       'builtin:composer/status',
+    )
+
+    const btwManifest = kernel.plugins.getManifest('builtin:btw')
+    assert.equal(btwManifest.tools.length, 0)
+    assert.equal(btwManifest.docs.find((d) => d.name === 'btw')?.durable, false)
+    assert.equal(btwManifest.docs.find((d) => d.name === 'btw')?.public, true)
+    assert.deepEqual(
+      btwManifest.actions.map((a) => a.id).sort(),
+      ['ask', 'dismiss', 'stop'],
+    )
+    assert.ok(
+      btwManifest.actions.every(
+        (a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'btw',
+      ),
+    )
+    const btwCommand = btwManifest.ui.find((u) => u.surface === 'commandPalette')?.spec
+    assert.equal(btwCommand?.slash, 'btw')
+    assert.equal(btwCommand?.acceptsArgs, true)
+    assert.equal(btwCommand?.argField, 'question')
+    assert.equal(btwCommand?.actionId, 'ask')
+    assert.equal(
+      btwManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target,
+      'builtin:composer/dock',
     )
   } finally {
     await app.close()

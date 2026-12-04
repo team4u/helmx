@@ -368,6 +368,15 @@ test('automated helmx top-level trees stay silent on normal completion but still
   assert.ok(autoBlocked, 'automated AskDoc approval still notifies')
   assert.equal(autoBlocked.title, WAITING_NOTIFICATION_TITLE)
   assert.equal(autoBlocked.primaryConversationId, 32)
+
+  const deletedEphemeralHelmx = composeTreeCompletionNotification({
+    rootId: 33,
+    accumulatedConversationIds: new Set([33]),
+    rootOwnedByHelmx: true,
+    conversations: [],
+    t: enT,
+  })
+  assert.equal(deletedEphemeralHelmx, null, 'deleted ephemeral helmx root stays silent on normal completion')
 })
 
 // ---------------------------------------------------------------------------

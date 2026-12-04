@@ -284,6 +284,10 @@ export interface CommandSpec extends UiSpecBase {
   icon?: string
   /** Trigger word without /; also derives the composer slash menu. Must not override host reserved commands. */
   slash?: string
+  /** When true (requires `slash`), `/<slash> <args>` accepts trailing freeform text instead of matching exact empty args only. */
+  acceptsArgs?: boolean
+  /** Target input field name populated from trailing args when invoking the bound action without a local handler (requires `acceptsArgs: true`). */
+  argField?: string
   /** Display copy describing the command (resolved by the active UI locale). */
   description?: LocalizedText
   /** Short display shortcut label shown in the command palette and shortcuts modal (e.g. 'Ctrl+.'; max 32 chars). */

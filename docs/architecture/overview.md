@@ -5,7 +5,7 @@
 > - **解决的问题**：厘清微内核机制、内置插件策略与组合根之间的代码边界，明确包依赖方向、生命周期与系统诚实性红线，防止编排逻辑或业务耦合回流内核。
 > - **核心速览**：
 >   - **机制与策略分离**：`@helmx/kernel` 只承担 Pi Durable 会话引擎、EnvFabric 执行环境、PluginHost 扩展宿主与核心安全闭环；工作流、worktree、看板、记忆、规划守卫等全在插件层。
->   - **严格单向依赖**：`@helmx/hub` 作为唯一组合根连接 `@helmx/kernel` 与 19 个内置插件；内核零依赖插件，前端共享层 `@helmx/plugin-client` 零反向依赖 `@helmx/web`。
+>   - **严格单向依赖**：`@helmx/hub` 作为唯一组合根连接 `@helmx/kernel` 与 20 个内置插件；内核零依赖插件，前端共享层 `@helmx/plugin-client` 零反向依赖 `@helmx/web`。
 >   - **单点声明多端映射**：业务能力通过 `ctx.action` 统一映射到 HTTP、CLI、`run_action` 工具、Workflow 与 Web 五端，停用插件即消除其全部界面与提示词入口。
 
 ---
@@ -38,7 +38,7 @@ Helmx 是一个极简持久微内核个人助理与多智能体确定性编排�
 - 工作流 DSL 解析、步骤调度与失败重试（由 `builtin:workflow` 与 `builtin:steps` 插件承担）
 - Git worktree 隔离、分支工作区与变更审阅（由 `builtin:worktree` 与 `builtin:changes` 插件承担）
 - 多智能体看板、提及路由、记忆注入与只读规划模式（由 `builtin:swarm`、`builtin:mentions`、`builtin:memory`、`builtin:plan` 插件承担）
-- 提示词自动标题、耗时速率统计、上下文回执、模型分层与定时触发器（由 `builtin:title`、`builtin:token-speed`、`builtin:context-receipt`、`builtin:tiers`、`builtin:triggers` 插件承担）
+- 提示词自动标题、旁路快问、耗时速率统计、上下文回执、模型分层与定时触发器（由 `builtin:title`、`builtin:btw`、`builtin:token-speed`、`builtin:context-receipt`、`builtin:tiers`、`builtin:triggers` 插件承担）
 
 ### 零角色枚举约束
 
@@ -60,7 +60,7 @@ flowchart LR
   EnvIO["@helmx/env-io (跨节点环境原语)"]
   EnvFabric["@helmx/envfabric (EnvFabric 执行环境机制)"]
   Kernel["@helmx/kernel (微内核运行时)"]
-  Plugins["@helmx/plugins (19 个内置插件与契约)"]
+  Plugins["@helmx/plugins (20 个内置插件与契约)"]
   UI["@helmx/ui (Quiet Surface 设计原语)"]
   PluginClient["@helmx/plugin-client (插件前端 SDK)"]
   Hub["@helmx/hub (组合根与自升级协调器)"]
@@ -115,7 +115,7 @@ flowchart LR
 | `@helmx/kernel` | 微内核引擎：会话运行时、事件总线（`EventHub` / `SessionDocEventHub` 的 seq/epoch、校验与脱敏、快照+订阅/replay/goLive 原子窗口全部留内核，并只经传输中立流端口 `openStream(sink, resume?)` / `openMultiplexStream(sink, subs, { snapshot })`（`packages/kernel/src/runtime/events/event-stream-port.ts`：`EventStreamSink` 接收 `{ name, data: Uint8Array }` 序列化帧，`EventStreamHandle` 暴露 `handshake` / `replay` / `goLive()` / `close()`，不含 `Request`/`Response`/Web Stream）、与传输无关的请求校验（`packages/kernel/src/shared/request-validation.ts`，`core:*` 动作与 HTTP 路由同源）；`config.json` 文件机制归 `@helmx/env-io`，内核装配期把 `JsonConfigFile` 绑定到 `<dataDir>/config.json` 并只经 `ConfigStorePort` / `ModelDefaultsStore` / `PluginPackagesConfigPort` 窄端口交给消费者（内核不持有配置服务类）；通用 `PluginHost` 只保留注册 / 生命周期 / Hook / Capability / Action（支持委托给插件实现） / Tool / Route / UI / liveTasks 机制，并经 `PluginManagementHost` 端口（`managementHost()`）被外部插件管理驱动；跨节点执行只持消费侧窄端口 `ExecutionTargetPort`（`packages/kernel/src/runtime/execution-ports.ts`）与 `NodeControlPort`，fabric 由必填 `KernelRuntimeOptions.execution` factory 创建且 kernel 绝不 import `createEnvFabric`，节点加入令牌只经平台 `NodeCredentialPort`（内核不生成秘密、不读写 `config.json.nodes`，EnvFabric 的 `authenticate` 端口由 `tokenAuthenticator(port.digestOf)` 显式绑定、缺绑定即 `platform_unavailable`）；`KernelRuntime` 结构满足 `@helmx/hub-http` 的 `CoreRoutesTarget` 等路由端口；**绝不**导入 `@helmx/plugins`、`@helmx/plugin-build`、`@helmx/hub`、`@helmx/hub-http`、`@helmx/web` 或 `@helmx/platform`（平台目录只经内核消费侧窄端口 `packages/kernel/src/platform-ports.ts` 接入，会话运行时仅读取端、禁 service locator，缺失注入即 `platform_unavailable`）。 |
 | `@helmx/hub-http` | HTTP/SSE 传输边界：Web 标准 `createHubHandler`（Bearer 门禁、CORS、`503 hub_starting`、核心/插件/产品路由静态分发表、JSON gzip、process-token 授权与 Plan guard 下传）、node:http 监听与 Web Request/Response 适配（`startHub`，默认 3202）、生产静态托管（`createStaticServe`，`webDistDir` 显式校验失败即 `web_dist_invalid`），并在内核暴露 `nodeControl` 时经 `NodeControlPort.attach(server)` 挂载 `/ws/node` 与隧道网关（不触碰 registry）；SSE 传输适配 `sse.ts` 是唯一的帧编码（`event: <name>\ndata: <json>\n\n`）、响应头、空闲 keepalive、`Request.signal` abort / `cancel` 绑定、流字节预算与背压所在，`eventStreamResponse` 以内核 `EventStreamSink` 身份同步打开流、先写 handshake、再按 pull 节奏排空 replay、最后 `goLive()`（预算经 `HubHandlerOptions.sse` 调整），`?afterSeq`/`?bootId` 的 400 `invalid_input` 查询校验亦在此；只经 `CoreRoutesTarget` 等结构端口与内核公开入口消费内核，零业务状态，依赖 `@helmx/kernel`、`@helmx/envfabric`、`@helmx/env-io` 与 `@helmx/protocol`。 |
 | `@helmx/platform` | `~/.helmx` 平台目录服务与单用户账户策略的默认实现（`profiles/`、`templates.json`、`skills/<id>/` 技能包目录（另只读扫描机器级共享根 `~/.agents/skills`）、`providers.json`、`credentials.json`、`config.json.auth` 账户 setup/login/持久 token、`config.json.nodes` 节点加入令牌凭据 `NodeTokenService`（签发 `nodeId:secret`、只持久化 sha256 摘要、锁内单节点增删 / 轮换并管理明文脱敏生命周期），并派生模型目录数据源 `modelSource`）；仅依赖 `@helmx/protocol` + `@helmx/env-io`，以 `createPlatform(host)` 工厂交给组合根注入 `KernelRuntimeOptions.platform`，结构对接在 Hub 处类型检查。 |
-| `@helmx/plugins` | 19 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
+| `@helmx/plugins` | 20 个内置插件源码及插件间共享能力契约（[contracts.ts](../../packages/plugins/src/contracts.ts)）；仅通过 `@helmx/protocol` 接口与宿主通信。 | |
 | `@helmx/hub` | 唯一组合根；装配内核实例（注入 `createPlatform` / `createEnvFabric` / `createPluginManagement` 三默认实现，均可覆盖；每 Hub 恰一份 EnvFabric，同一 `control` 端口同时供内核与 `startHub` 节点网关使用），并以 `installCliBinDir` 注入 `helmx` CLI 包装器安装端口 `KernelRuntimeOptions.cliBin`（`<dataDir>/bin` 布局、`HELMX_CLI_ENTRY`/仓库入口解析与各平台 shim 格式均为 Hub 产品策略，kernel 只持 `CliBinDirectoryPort` 并消费返回目录前置到本机受管 `PATH`）、挂载默认内置插件列表，经 `@helmx/hub-http` 的 `startHub` 监听端口，并驱动全量插件激活与 `NodeAutoUpgradeCoordinator`。 |
 | `@helmx/ui` | `tokens.css` 与 Radix UI 封装原语（导出 `Screen`、`ScreenToolbar`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 仅供宿主使用，不向插件导出），实现零业务依赖。 |
 | `@helmx/plugin-client` | 插件前端入口 `client.tsx` 的唯一运行时 SDK（导出 `usePluginContext`、`usePluginDoc`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）；**禁止**反向依赖 `@helmx/web`。 |
@@ -143,12 +143,12 @@ flowchart LR
 
 ## 4. 组合根 `createHelmx()` 与内置插件生态
 
-组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与 19 个内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块：
+组合根 [app.ts](../../packages/hub/src/app.ts) 在启动阶段装配内核与 20 个内置插件，所有内置插件在架构上均属于**可停用**的可选策略模块：
 
 | 类别 | 内置插件 ID |
 | :--- | :--- |
 | **协作与编排** | `mentions`、`workflow`、`worktree`、`changes`、`swarm` |
-| **辅助与认知** | `memory`、`notes`、`plan`、`steps`、`title`、`token-speed`、`context-receipt`、`tiers` |
+| **辅助与认知** | `memory`、`notes`、`plan`、`steps`、`title`、`btw`、`token-speed`、`context-receipt`、`tiers` |
 | **展示与连接** | `json-render`、`mermaid`、`triggers`、`magpie`、`port-forward`、`skill-kits` |
 
 ### 启动阶段与停用保障

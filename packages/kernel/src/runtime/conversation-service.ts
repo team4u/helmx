@@ -87,6 +87,10 @@ interface ConversationServiceOptions {
   readonly evictConversationBase: (conversationId: number) => void
   /** Permanent conversation deletion hook (host cleans up subagent session aliases, etc.). */
   readonly onConversationDeleted?: (conversationId: number) => void
+  /** Prompt prefix inheritance hook invoked right after a fork commits (`inheritPromptPrefix: true`). */
+  readonly onForkPromptPrefix?: (targetConversationId: number, sourceConversationId: number) => void
+  /** Context reset cleanup hook (drops cached prompt prefixes). */
+  readonly onConversationContextCleared?: (conversationId: number) => void
   /** Plugin conversation management guard (deletion protection; host-injected). */
   readonly managedConversations: Map<number, Set<string>>
   /** Cascade-cancel pending asks (on conversation deletion; host injects asks.cancelByConversation). */
@@ -300,6 +304,8 @@ export class ConversationService {
       recordForkSource: (conversationId, sourceConversationId, entryId) => {
         this.recordForkSource(conversationId, sourceConversationId, entryId)
       },
+      onForkPromptPrefix: this.o.onForkPromptPrefix,
+      onConversationContextCleared: this.o.onConversationContextCleared,
       resolveForkCwd: this.o.resolveForkCwd,
       assertMutationGuard: (id, guard) => this.assertMutationGuard(id, guard),
       isDeleting: this.isDeleting,
@@ -992,6 +998,7 @@ export class ConversationService {
       title?: string
       parentConversationId?: number
       ownedBy?: ConversationOwnership
+      inheritPromptPrefix?: boolean
     },
   ): Promise<ConversationSummary> {
     this.assertWritable()

@@ -63,6 +63,8 @@ const treeNotificationTag = (rootId: number): string => `helmx-conv-${rootId}`
 interface RootTreeCycle {
   /** 本周期该树累计参与机器活动的会话 ID（跨被活动取消的防抖窗口保留）。 */
   accumulatedConversationIds: Set<number>
+  /** 该树累计周期最近一次观测到的根会话归属是否属于 helmx（用于临时 helmx 会话完成后立即删除的场景防误报）。 */
+  rootOwnedByHelmx: boolean
   /** 完成通知防抖计时器（null = 未在计时）。 */
   completionTimer: ReturnType<typeof setTimeout> | null
   /** 完成安静已满窗但 SSE 断流：保留周期等重连后按最新事实结算。 */
@@ -87,6 +89,7 @@ function ensureTreeCycle(trees: Map<number, RootTreeCycle>, rootId: number): Roo
   if (cycle === undefined) {
     cycle = {
       accumulatedConversationIds: new Set<number>(),
+      rootOwnedByHelmx: false,
       completionTimer: null,
       holdForReconnect: false,
       blockedTimer: null,
@@ -247,7 +250,12 @@ export function useQuietNotifier(): void {
           const currentRootId = resolveNotificationRootId(byId, cid)
           if (currentRootId !== treeId) {
             cycle.accumulatedConversationIds.delete(cid)
-            ensureTreeCycle(state.trees, currentRootId).accumulatedConversationIds.add(cid)
+            const targetCycle = ensureTreeCycle(state.trees, currentRootId)
+            targetCycle.accumulatedConversationIds.add(cid)
+            const rootSummary = byId.get(currentRootId)
+            if (rootSummary !== undefined) {
+              targetCycle.rootOwnedByHelmx = rootSummary.ownedBy === 'helmx'
+            }
           }
         }
       }
@@ -256,6 +264,10 @@ export function useQuietNotifier(): void {
       for (const [rootId, treeSnap] of snapshot.trees) {
         if (treeSnap.activeConversationIds.size === 0) continue
         const cycle = ensureTreeCycle(state.trees, rootId)
+        const rootSummary = byId.get(rootId)
+        if (rootSummary !== undefined) {
+          cycle.rootOwnedByHelmx = rootSummary.ownedBy === 'helmx'
+        }
         for (const id of treeSnap.activeConversationIds) {
           cycle.accumulatedConversationIds.add(id)
         }
@@ -280,11 +292,14 @@ export function useQuietNotifier(): void {
         return
       }
       const accumulated = new Set(cycle.accumulatedConversationIds)
+      const rootOwnedByHelmx = cycle.rootOwnedByHelmx
       cycle.accumulatedConversationIds.clear()
+      cycle.rootOwnedByHelmx = false
       cycle.holdForReconnect = false
       const draft = composeTreeCompletionNotification({
         rootId,
         accumulatedConversationIds: accumulated,
+        rootOwnedByHelmx,
         conversations: conversationsRef.current,
         t: createWebTranslator(localeRef.current),
       })

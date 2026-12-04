@@ -8,7 +8,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import type { ToastNotice } from '../lib/types.js'
 import { errorText } from '../lib/error-text.js'
-import type { ComposerCommandRegistry } from '@helmx/plugin-client'
+import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 
 export interface PluginCommandDispatchOptions {
   cmd: QualifiedCommand
@@ -26,6 +26,7 @@ export interface PluginCommandDispatchOptions {
   afterStateChange?: () => void
   awaitLocalResult?: boolean
   noticeTarget?: ToastNotice['target']
+  invokeMeta?: ComposerCommandInvokeMeta
 }
 
 export async function dispatchPluginSlashCommand(opts: PluginCommandDispatchOptions): Promise<void> {
@@ -45,6 +46,7 @@ export async function dispatchPluginSlashCommand(opts: PluginCommandDispatchOpti
     afterStateChange,
     awaitLocalResult = false,
     noticeTarget,
+    invokeMeta,
   } = opts
 
   if (commandRegistry?.has(cmd.pluginId, cmd.spec.id)) {
@@ -61,7 +63,7 @@ export async function dispatchPluginSlashCommand(opts: PluginCommandDispatchOpti
       })
     }
     try {
-      const invoked = commandRegistry.invoke(cmd.pluginId, cmd.spec.id)
+      const invoked = commandRegistry.invoke(cmd.pluginId, cmd.spec.id, invokeMeta)
       if (invoked.handled) {
         if (
           invoked.result !== undefined &&
@@ -92,6 +94,7 @@ export async function dispatchPluginSlashCommand(opts: PluginCommandDispatchOpti
       locale,
       t,
       ...(conversationId !== undefined ? { conversationId } : {}),
+      ...(invokeMeta?.args !== undefined ? { args: invokeMeta.args } : {}),
     })
   } catch (error) {
     restoreDraftIfUntouched()

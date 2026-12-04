@@ -3,7 +3,7 @@
  * `composer-send.ts`. It lives in its own module so the concern hooks under `composer-send/`
  * can depend on the contract without importing the composition root (cycle-free).
  */
-import type { ComposerCommandRegistry } from '@helmx/plugin-client'
+import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type {
   ConversationAttachmentRef,
   ConversationSummary,
@@ -140,7 +140,7 @@ export interface ComposerSendApi {
   runPluginCommand: (cmd: QualifiedCommand) => void
   /** Execute a plugin command triggered outside the text draft (e.g. unified + menu)
    * without stripping any draft token; stable identity. */
-  runPluginCommandDirect: (cmd: QualifiedCommand) => void
+  runPluginCommandDirect: (cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => void
   /** SessionEnvBar block report (stable identity, for its blocker effect deps). */
   handleEnvBlocker: (blocker: SessionEnvBlocker) => void
   /** Unified error-notice outlet (shared by component-side actions like aborting a turn). */

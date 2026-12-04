@@ -53,12 +53,22 @@ import {
 } from './tools/tool-result-contract.js'
 import { ASK_USER_PROMPT_SNIPPET, ASK_USER_SCOPE, ASK_USER_TOOL_NAME } from './tools/ask-tools.js'
 import { LOAD_SKILL_TOOL_NAME } from './tools/skill-tools.js'
-import type { PreparedTurnContext, TurnContextAssembler } from './turn-context.js'
+import type { PreparedTurnContext, PromptSection, TurnContextAssembler } from './turn-context.js'
 import {
   consumeRegistryToolAbortFallback,
   lookupRegistryToolSchemas,
 } from './tool-registry.js'
 import { buildTurnContextEvent } from './turn-context-receipt.js'
+
+export interface ConvergedPromptPrefix {
+  readonly model: string
+  readonly profileId: string
+  readonly nodeId: string
+  readonly cwd: string
+  readonly sections: ReadonlyArray<PromptSection>
+  readonly toolNames: ReadonlyArray<string>
+  readonly pluginEpoch: number
+}
 
 const REGISTER_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = {
   type: 'object',
@@ -109,15 +119,43 @@ interface HookBridgeOptions {
   readonly now?: () => number
   /** Optional kernel turn context assembler (injects profile.system / profile.agents / profile.workspace-boundary / profile.skills). */
   readonly turnContext?: Pick<TurnContextAssembler, 'prepare' | 'applyPreSections' | 'applyPostSections'>
+  /** Monotonic epoch bumped whenever plugin/profile prompt surfaces change (invalidates frozen fork prefixes). */
+  readonly prefixEpoch?: () => number
   /** Optional diagnostic sink for non-fatal hook bridge boundary errors. */
   readonly onHookDiagnostic?: (info: { source: string; message: string; error: unknown }) => void
 }
 
 export class HookBridge {
   private readonly options: HookBridgeOptions
+  private readonly lastConvergedPrefixes = new Map<number, ConvergedPromptPrefix>()
+  private readonly frozenPrefixes = new Map<number, ConvergedPromptPrefix>()
 
   constructor(options: HookBridgeOptions) {
     this.options = options
+  }
+
+  /** Freeze `sourceConversationId`'s latest converged prompt prefix onto `targetConversationId` for byte-aligned cache reuse. */
+  freezePromptPrefixFrom(targetConversationId: number, sourceConversationId: number): boolean {
+    const source = this.lastConvergedPrefixes.get(sourceConversationId)
+    if (source === undefined) return false
+    const currentEpoch = this.options.prefixEpoch?.() ?? 0
+    if (source.pluginEpoch !== currentEpoch) return false
+    this.frozenPrefixes.set(targetConversationId, {
+      model: source.model,
+      profileId: source.profileId,
+      nodeId: source.nodeId,
+      cwd: source.cwd,
+      sections: source.sections.map((section) => ({ id: section.id, text: section.text })),
+      toolNames: [...source.toolNames],
+      pluginEpoch: source.pluginEpoch,
+    })
+    return true
+  }
+
+  /** Clear cached and frozen prompt prefixes when a conversation is deleted or reset. */
+  clearPromptPrefix(conversationId: number): void {
+    this.lastConvergedPrefixes.delete(conversationId)
+    this.frozenPrefixes.delete(conversationId)
   }
 
   /** Install the SDK hook extension once during initialization. */
@@ -237,8 +275,41 @@ export class HookBridge {
     conversationId: number,
     taskId: number,
   ): Promise<{ readonly messages: readonly Message[] } | undefined> {
-    const host = this.options.pluginHost()
     const runtimeTools = getCurrentTools(request.messages)
+    const original = request.messages as unknown as Array<Record<string, unknown>>
+    const initialSections = systemSectionsOf(request.messages)
+    const currentEpoch = this.options.prefixEpoch?.() ?? 0
+    const initialNames = new Set(runtimeTools.map((tool) => tool.name))
+
+    const frozen = this.frozenPrefixes.get(conversationId)
+    if (frozen !== undefined) {
+      const matchesIdentity =
+        frozen.pluginEpoch === currentEpoch &&
+        frozen.model === summary.model &&
+        frozen.profileId === summary.profileId &&
+        frozen.nodeId === (summary.nodeId ?? 'local') &&
+        frozen.cwd === summary.cwd &&
+        frozen.toolNames.every((name) => initialNames.has(name))
+      if (matchesIdentity) {
+        let messages = original
+        if (!sectionsEqual([...frozen.sections], initialSections)) {
+          messages = withSections(messages, [...frozen.sections])
+        }
+        const sameToolOrder =
+          frozen.toolNames.length === runtimeTools.length &&
+          frozen.toolNames.every((name, idx) => runtimeTools[idx]?.name === name)
+        if (!sameToolOrder) {
+          messages = withToolDeclarations(messages, new Set(frozen.toolNames), runtimeTools)
+        }
+        this.recordConvergedPrefix(conversationId, summary, messages, currentEpoch)
+        this.emitTurnContext(conversationId, taskId, summary.model, messages)
+        if (messages === original) return undefined
+        return { messages: messages as unknown as readonly Message[] }
+      }
+      this.frozenPrefixes.delete(conversationId)
+    }
+
+    const host = this.options.pluginHost()
     const unscopedPluginTools = host !== undefined ? host.listTools() : []
     const unscopedByName = new Map<string, CapabilityDescriptor>()
     for (const spec of unscopedPluginTools) unscopedByName.set(spec.name, spec)
@@ -255,8 +326,6 @@ export class HookBridge {
       unscopedByName.size > 0
         ? this.scopeLocalTools(kernelScopedTools, unscopedByName, scopedPluginTools)
         : kernelScopedTools
-    const original = request.messages as unknown as Array<Record<string, unknown>>
-    const initialSections = systemSectionsOf(request.messages)
     let preparedTurn: PreparedTurnContext | undefined
     const buildPayload = async (): Promise<BeforeTurnHookPayload> => {
       preparedTurn =
@@ -340,33 +409,60 @@ export class HookBridge {
 
     // Tool declaration rewrite baseline is SDK's originally resolved tool set (including out-of-scope plugin tools):
     // whenever the final set differs from original (due to scope trimming or hook stripping), replay via toolsRemoved/toolsAdded.
-    const initialNames = new Set(runtimeTools.map((tool) => tool.name))
     const declared = new Set(value.tools.map((tool) => tool.name))
     if (declared.size !== initialNames.size || [...declared].some((name) => !initialNames.has(name))) {
       messages = withToolDeclarations(messages, declared, runtimeTools)
     }
-    if (this.options.onTurnContext !== undefined) {
-      try {
-        const turnContextEvent = buildTurnContextEvent({
-          conversationId,
-          taskId,
-          attempt: Math.max(1, this.options.generationAttemptOf?.(conversationId) ?? 1),
-          model: summary.model,
-          at: (this.options.now ?? Date.now)(),
-          finalMessages: messages as unknown as readonly Message[],
-          redact: this.options.redact,
-        })
-        this.options.onTurnContext(turnContextEvent)
-      } catch (error) {
-        this.options.onHookDiagnostic?.({
-          source: 'hook_bridge.turn_context',
-          message: `failed to emit transient conversation.turn_context event (conversation ${conversationId})`,
-          error,
-        })
-      }
-    }
+    this.recordConvergedPrefix(conversationId, summary, messages, currentEpoch)
+    this.emitTurnContext(conversationId, taskId, summary.model, messages)
     if (messages === original) return undefined
     return { messages: messages as unknown as readonly Message[] }
+  }
+
+  private recordConvergedPrefix(
+    conversationId: number,
+    summary: ConversationSummary,
+    messages: ReadonlyArray<Record<string, unknown>>,
+    pluginEpoch: number,
+  ): void {
+    const sections = systemSectionsOf(messages).map((section) => ({ id: section.id, text: section.text }))
+    const toolNames = getCurrentTools(messages as unknown as readonly Message[]).map((tool) => tool.name)
+    this.lastConvergedPrefixes.set(conversationId, {
+      model: summary.model,
+      profileId: summary.profileId,
+      nodeId: summary.nodeId ?? 'local',
+      cwd: summary.cwd,
+      sections,
+      toolNames,
+      pluginEpoch,
+    })
+  }
+
+  private emitTurnContext(
+    conversationId: number,
+    taskId: number,
+    model: string,
+    messages: ReadonlyArray<Record<string, unknown>>,
+  ): void {
+    if (this.options.onTurnContext === undefined) return
+    try {
+      const turnContextEvent = buildTurnContextEvent({
+        conversationId,
+        taskId,
+        attempt: Math.max(1, this.options.generationAttemptOf?.(conversationId) ?? 1),
+        model,
+        at: (this.options.now ?? Date.now)(),
+        finalMessages: messages as unknown as readonly Message[],
+        redact: this.options.redact,
+      })
+      this.options.onTurnContext(turnContextEvent)
+    } catch (error) {
+      this.options.onHookDiagnostic?.({
+        source: 'hook_bridge.turn_context',
+        message: `failed to emit transient conversation.turn_context event (conversation ${conversationId})`,
+        error,
+      })
+    }
   }
 
   /**

@@ -32,6 +32,7 @@ Open <http://127.0.0.1:3202>, set your master password, add provider keys in **M
 | `⌘⇧O` / `Ctrl+Shift+O` | Start new topic (press again on standby to switch profile) |
 | `Alt+↑` / `Alt+↓` | Jump to the previous / next conversation with focus back in the composer |
 | `Ctrl+.` / `/plan` | Enter read-only Plan mode |
+| `Ctrl+Shift+/` / `/btw <q>` | Ask an ephemeral side question in a temporary overlay without polluting history |
 | `Ctrl+L` / `⌘J` (`Ctrl+J`) | Switch model or toggle right Workbench |
 | `↑` (empty draft) / `Esc × 2` | Recall queued message or edit history / Abort running turn |
 | `⌘/` / `Ctrl+/` | Open full keyboard shortcuts catalog |
@@ -77,7 +78,7 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 
 ## Interactive cards, micro-apps, triggers, and chat channels
 
-- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 19 modular built-in plugins (plus external packages) in **Plugin Center**.
+- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 20 modular built-in plugins (plus external packages) in **Plugin Center**.
 - **Cron & Webhooks**: Run scheduled jobs and anti-replay signed webhooks (`x-helmx-timestamp` + `x-helmx-delivery-id`) in isolated or dedicated automated conversations.
 - **External chat channels (`ctx.humanChannel`)**: Connect WeChat, Feishu, Telegram, or Discord plugins as first-class human channels—messages enter your human-owned sessions with provenance badges and support `/new`, `/clear`, `/compact`, `/retry`, `/stop`, `/fork`, and `ask_user` replies.
 

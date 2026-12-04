@@ -1,0 +1,207 @@
+/* builtin:btw plugin-specific overlay styles (.btw-* prefix over Helmx Quiet Surface tokens). */
+
+.btw-overlay {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.btw-overlay[data-status='working'] {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.btw-overlay[data-status='error'],
+.btw-overlay[data-status='timeout'] {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+}
+
+.btw-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 8px 4px 10px;
+  border-bottom: 1px solid var(--line-2);
+  background: var(--bg-subtle);
+}
+
+.btw-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.btw-header-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.btw-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.btw-tag-chip {
+  height: 18px;
+  line-height: 16px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.btw-prompt-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-2);
+  background: var(--bg-elevated);
+}
+
+.btw-prompt-bar:last-child {
+  border-bottom: none;
+}
+
+.btw-prompt-input-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.btw-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 8px 12px;
+}
+
+.btw-answer {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.btw-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.btw-error-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--err);
+  line-height: 1.4;
+}
+
+.btw-tools-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.btw-tools-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .btw-tools-toggle:hover {
+    color: var(--fg);
+  }
+}
+
+.btw-tools-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line-2);
+}
+
+.btw-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+
+.btw-tool-name {
+  font-family: var(--font-mono);
+  color: var(--fg);
+  flex-shrink: 0;
+}
+
+.btw-tool-summary {
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.btw-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  color: var(--fg-muted);
+  border-top: 1px solid var(--line-2);
+}
+
+.btw-footer-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btw-dismiss-btn {
+  color: var(--fg-muted);
+}
+
+@media (hover: hover) {
+  .btw-dismiss-btn:hover:not(:disabled) {
+    color: var(--fg);
+  }
+}
