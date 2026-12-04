@@ -314,8 +314,7 @@ export function buildNewTopicCandidates(input: AgentStandingsInput): AgentStandi
 }
 
 /**
- * 提取 sidebar.item 中声明 quickEntry 的独立顶栏快捷入口（供 Activity Rail 与
- * 移动抽屉渲染）：仅收 screen: 目标且目标 screen 确实存在于当前启用插件的
+ * 提取 sidebar.item 中声明 quickEntry 的独立顶栏快捷入口（供 Activity Rail 渲染）：仅收 screen: 目标且目标 screen 确实存在于当前启用插件的
  * screen 贡献中（插件停用后贡献即时消失，入口随之消失，无需特判插件 ID）。
  * 排序 order 升序（缺省 100），同序按 key 字典序；与「视图」列表严格分流互斥。
  */

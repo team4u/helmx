@@ -177,80 +177,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
     width: 7px;
     height: 7px;
   }
-  /* 移动端插件快捷入口（根挂载，紧随汉堡按钮）：仅承载首个 quickEntry 插件视图；
-     会话态势无数字状态圆点已合入 .mobile-nav-toggle 汉堡按钮。主屏已停在该视图或抽屉
-     拉开时隐藏（抽屉内侧栏已有同源入口）。 */
-  .mobile-quick-nav {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    position: fixed;
-    top: calc(env(safe-area-inset-top) + 8px);
-    left: max(48px, calc(env(safe-area-inset-left) + 44px));
-    z-index: var(--z-mobile-nav);
-  }
-  .mobile-quick-btn {
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    position: relative;
-    border: none;
-    background: transparent;
-    box-shadow: none;
-    color: var(--fg-secondary);
-    border-radius: var(--radius-sm);
-  }
-  .mobile-quick-btn:active {
-    background: var(--bg-hover);
-  }
-  /* quickEntry 插件徽标（sidebar.item 通用 badge 声明驱动）：计数徽标与
-     安静圆点专用类——全局会话态势已收敛为 .attention-status-dot 无数字圆点，
-     本类只服务插件徽标；tone 词汇 = SidebarBadgeTone 五值。 */
-  .mobile-quick-badge {
-    position: absolute;
-    top: -2px;
-    right: -3px;
-    min-width: 14px;
-    height: 14px;
-    padding: 0 3px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 999px;
-    font-size: 9px;
-    font-weight: 600;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-    color: var(--fg-on-solid);
-    box-sizing: border-box;
-    pointer-events: none;
-  }
-  .mobile-quick-badge[data-tone='error'] { background: var(--err); }
-  .mobile-quick-badge[data-tone='warn'] { background: var(--warn); }
-  .mobile-quick-badge[data-tone='accent'] { background: var(--accent); }
-  .mobile-quick-badge[data-tone='ok'] { background: var(--ok); }
-  .mobile-quick-badge[data-tone='neutral'] { background: var(--fg-muted); }
-  /* 移动端快捷入口静默灯点（sidebar.item badge dotField：计数为 0 时的安静
-     后台活动提示，无数字不抢焦点；tone 词汇同 .mobile-quick-badge）。 */
-  .mobile-quick-dot {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    pointer-events: none;
-  }
-  .mobile-quick-dot[data-tone='error'] { background: var(--err); }
-  .mobile-quick-dot[data-tone='warn'] { background: var(--warn); }
-  .mobile-quick-dot[data-tone='accent'] { background: var(--accent); }
-  .mobile-quick-dot[data-tone='ok'] { background: var(--ok); }
-  .mobile-quick-dot[data-tone='neutral'] { background: var(--fg-muted); }
-  .sidebar-open .mobile-nav-toggle,
-  .sidebar-open .mobile-quick-nav { display: none; }
+  .sidebar-open .mobile-nav-toggle { display: none; }
   .mobile-sidebar-close {
     display: inline-flex;
     align-items: center;
@@ -285,8 +212,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
     border-top: 1px solid var(--border);
     padding-top: 8px;
   }
-  /* 默认只为左上角固定汉堡按钮让位；仅当插件 quickEntry 真实可见（mq-quick-on）时
-     叠加让位宽度，无插件快捷入口时顶栏与壳层顶部卡片左让位收敛至 48px。 */
+  /* 顶栏与壳层顶部卡片只为左上角固定汉堡按钮让位 48px。 */
   .version-banner,
   .helmx-panes > .helmx-pane > .pane-topbar,
   .helmx-primary-pane .helmx-pane > .pane-topbar {
@@ -306,14 +232,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
   }
   .helmx-main-stage > .helmx-card.hub-update-card {
     margin-left: max(48px, calc(env(safe-area-inset-left) + 44px));
-  }
-  .helmx-shell.mq-quick-on .version-banner,
-  .helmx-shell.mq-quick-on .helmx-panes > .helmx-pane > .pane-topbar,
-  .helmx-shell.mq-quick-on .helmx-primary-pane .helmx-pane > .pane-topbar {
-    padding-left: max(88px, calc(env(safe-area-inset-left) + 84px));
-  }
-  .helmx-shell.mq-quick-on .helmx-main-stage > .helmx-card.hub-update-card {
-    margin-left: max(88px, calc(env(safe-area-inset-left) + 84px));
   }
   /* 移动端重连浮动胶囊避开左上角固定 .mobile-nav-toggle 并尊重顶部安全区 */
   .connection-banner {

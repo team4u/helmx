@@ -460,7 +460,7 @@ test('overview 筛选参数：sp.* 写入默认 replace 不入栈，跨坐标 pu
     current = probe()
     assert.deepEqual(current.primaryTarget, { kind: 'conversation', conversationId: 1 })
 
-    // 重新进入总览（openTarget 裸目标对象，与 Sidebar/MobileQuickNav 同一入口）：
+    // 重新进入总览（openTarget 裸目标对象，与 Sidebar 同一入口）：
     // 命名空间参数随之丢弃，回到未筛选态。
     await act(async () => {
       openTargetObjectFn!({ kind: 'overview' })

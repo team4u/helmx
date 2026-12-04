@@ -291,7 +291,6 @@ export const shellMessages = {
   'shell.overview.searchPlaceholder': { en: 'Search', 'zh-CN': '搜索' },
   'shell.overview.clearSearch': { en: 'Clear search', 'zh-CN': '清除搜索' },
   'shell.overview.loading': { en: 'Loading conversations…', 'zh-CN': '正在加载会话…' },
-  'shell.overview.quickNavGroup': { en: 'Quick navigation', 'zh-CN': '快捷导航' },
   'shell.overview.moreDescendants': { en: '+{count} more', 'zh-CN': '还有 {count} 个' },
   'shell.overview.collapseDescendants': { en: 'Show less', 'zh-CN': '收起' },
   'shell.overview.quietDescendantOne': { en: '1 sub-conversation', 'zh-CN': '1 个子会话' },
