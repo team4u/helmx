@@ -99,6 +99,77 @@
   white-space: nowrap;
 }
 
+.notes-outline-item--top {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.notes-outline-top-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  color: var(--fg-muted);
+}
+
+.notes-outline-top-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+.notes-outline-top-divider {
+  height: 1px;
+  background: var(--line-2);
+  margin: 2px 6px 3px;
+  flex-shrink: 0;
+}
+
+@container (max-width: 680px) {
+  .notes-tabstrip .notes-outline-count {
+    display: none;
+  }
+
+  .notes-tabstrip .notes-outline-trigger {
+    min-width: var(--control-h-sm);
+    padding: 0 7px;
+    gap: 0;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 680px) {
+  .notes-tabstrip .notes-outline-count {
+    display: none;
+  }
+
+  .notes-tabstrip .notes-outline-trigger {
+    min-width: var(--control-h-sm);
+    padding: 0 7px;
+    gap: 0;
+    justify-content: center;
+  }
+}
+
+@media (pointer: coarse), (max-width: 680px) {
+  .notes-outline-popover {
+    width: min(320px, calc(100vw - 24px));
+  }
+
+  .notes-outline-item {
+    min-height: 36px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    font-size: 13.5px;
+  }
+
+  .notes-outline-item[data-level='4'] {
+    font-size: 13px;
+  }
+}
+
 /* ---- Reading Selection Ask Bar (28px sm tier: floating & bottom-dock) ---- */
 .notes-selection-ask-bar {
   --notes-sel-top: 8px;

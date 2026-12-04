@@ -26,6 +26,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  HelmxIcon,
   Popover,
   PopoverContent,
   PopoverPortal,
@@ -40,6 +41,8 @@ import { slugifyHeadingText, type MarkdownHeadingItem } from './toc.ts'
 export interface NoteOutlinePopoverProps {
   headings: readonly MarkdownHeadingItem[]
   activeHeadingId?: string | null
+  /** Optional document title displayed as a "Scroll to Top" entry at the top of the outline. */
+  documentTitle?: string
   locale: HelmxLocale
   /** Minimum heading count required to render the trigger (defaults to `2`). */
   minHeadings?: number
@@ -61,6 +64,8 @@ const OUTLINE_COPY = {
   clearSearch: { en: 'Clear filter', 'zh-CN': '清除筛选' },
   entriesAria: { en: 'Outline headings', 'zh-CN': '大纲标题列表' },
   noMatches: { en: 'No matching headings', 'zh-CN': '没有匹配的标题' },
+  scrollToTop: { en: 'Top', 'zh-CN': '回到顶部' },
+  scrollToTopTitle: { en: 'Scroll to top', 'zh-CN': '回到顶部' },
 } as const satisfies Record<string, LocalizedText>
 
 const OUTLINE_POPOVER_SELECTOR = '.notes-outline-popover'
@@ -271,6 +276,37 @@ function scrollHeadingIntoView(
   return true
 }
 
+function scrollContainerToTop(
+  headings: readonly MarkdownHeadingItem[],
+  container: HTMLElement | null,
+  options: { skipIfSettled?: boolean } = {},
+): boolean {
+  if (typeof document === 'undefined') return false
+  const firstHeadingEl =
+    headings[0] !== undefined ? findHeadingElement(headings[0], headings, container) : null
+  const scroller =
+    findScrollableAncestor(firstHeadingEl?.parentElement ?? container, container) ?? container
+  if (scroller === null) return false
+
+  if (options.skipIfSettled === true && scroller.scrollTop <= 2) {
+    return true
+  }
+
+  const behavior = resolveScrollBehavior()
+  if (
+    isDocumentScroller(scroller) &&
+    typeof window !== 'undefined' &&
+    typeof window.scrollTo === 'function'
+  ) {
+    window.scrollTo({ top: 0, behavior })
+  } else if (typeof scroller.scrollTo === 'function') {
+    scroller.scrollTo({ top: 0, behavior })
+  } else {
+    scroller.scrollTop = 0
+  }
+  return true
+}
+
 function resolveActiveHeadingFromDom(
   headings: readonly MarkdownHeadingItem[],
   container: HTMLElement | null,
@@ -328,6 +364,7 @@ function resolveActiveHeadingFromDom(
 export function NoteOutlinePopover({
   headings,
   activeHeadingId = null,
+  documentTitle,
   locale,
   minHeadings = 2,
   containerRef,
@@ -341,6 +378,8 @@ export function NoteOutlinePopover({
   const [scrollTrackedId, setScrollTrackedId] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const hasCenteredOnOpenRef = useRef(false)
   const pendingJumpRef = useRef(false)
   const pendingScrollRafRef = useRef<number | null>(null)
 
@@ -406,7 +445,18 @@ export function NoteOutlinePopover({
     }
   }, [open, headings, containerRef])
 
+  const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
+
   const normalizedQuery = query.trim().toLowerCase()
+  const trimmedTitle = documentTitle?.trim() ?? ''
+  const topFallbackLabel = t(OUTLINE_COPY.scrollToTop)
+  const topDisplayLabel = trimmedTitle !== '' ? trimmedTitle : topFallbackLabel
+  const showTopEntry =
+    documentTitle !== undefined &&
+    (normalizedQuery === '' ||
+      trimmedTitle.toLowerCase().includes(normalizedQuery) ||
+      topFallbackLabel.toLowerCase().includes(normalizedQuery))
+
   const filteredHeadings = useMemo(() => {
     if (normalizedQuery === '') return headings
     return headings.filter((h) => h.text.toLowerCase().includes(normalizedQuery))
@@ -414,6 +464,8 @@ export function NoteOutlinePopover({
 
   const filteredRef = useRef(filteredHeadings)
   filteredRef.current = filteredHeadings
+  const showTopEntryRef = useRef(showTopEntry)
+  showTopEntryRef.current = showTopEntry
 
   const handleSelect = (heading: MarkdownHeadingItem): void => {
     // Prevent Radix FocusScope's deferred onCloseAutoFocus from focusing the trigger
@@ -450,14 +502,60 @@ export function NoteOutlinePopover({
     }
   }
 
+  const handleScrollToTop = (): void => {
+    pendingJumpRef.current = true
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      popoverContentRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur()
+    }
+
+    setScrollTrackedId(null)
+    setOpen(false)
+    setQuery('')
+
+    const container = containerRef?.current ?? null
+    scrollContainerToTop(headings, container)
+
+    if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingScrollRafRef.current)
+      pendingScrollRafRef.current = null
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      pendingScrollRafRef.current = requestAnimationFrame(() => {
+        pendingScrollRafRef.current = null
+        scrollContainerToTop(headingsRef.current, containerRef?.current ?? null, {
+          skipIfSettled: true,
+        })
+      })
+    }
+  }
+
   const handleSelectRef = useRef(handleSelect)
   handleSelectRef.current = handleSelect
+  const handleScrollToTopRef = useRef(handleScrollToTop)
+  handleScrollToTopRef.current = handleScrollToTop
+
+  const navCount = (showTopEntry ? 1 : 0) + filteredHeadings.length
 
   const nav = useListKeyboardNav({
-    count: filteredHeadings.length,
-    initialIndex: filteredHeadings.length > 0 ? 0 : -1,
-    enabled: open && filteredHeadings.length > 0,
+    count: navCount,
+    initialIndex: navCount > 0 ? 0 : -1,
+    enabled: open && navCount > 0,
     onSelect: (index) => {
+      if (showTopEntryRef.current) {
+        if (index === 0) {
+          handleScrollToTopRef.current()
+          return
+        }
+        const target = filteredRef.current[index - 1]
+        if (target !== undefined) {
+          handleSelectRef.current(target)
+        }
+        return
+      }
       const target = filteredRef.current[index]
       if (target !== undefined) {
         handleSelectRef.current(target)
@@ -468,25 +566,69 @@ export function NoteOutlinePopover({
   const setActiveIndex = nav.setActiveIndex
   useEffect(() => {
     if (!open) return
-    if (filteredHeadings.length === 0) {
+    if (navCount === 0) {
       setActiveIndex(-1)
       return
     }
     if (normalizedQuery === '' && effectiveActiveHeadingId !== null) {
       const activeIdx = filteredHeadings.findIndex((item) => item.id === effectiveActiveHeadingId)
       if (activeIdx >= 0) {
-        setActiveIndex(activeIdx)
+        setActiveIndex(activeIdx + (showTopEntry ? 1 : 0))
         return
       }
     }
     setActiveIndex(0)
-  }, [open, normalizedQuery, effectiveActiveHeadingId, filteredHeadings, setActiveIndex])
+  }, [
+    open,
+    normalizedQuery,
+    effectiveActiveHeadingId,
+    filteredHeadings,
+    navCount,
+    showTopEntry,
+    setActiveIndex,
+  ])
+
+  // Auto-center the current heading inside `.notes-outline-list` on open without touching outer scroll ancestors.
+  useEffect(() => {
+    if (!open) {
+      hasCenteredOnOpenRef.current = false
+      return
+    }
+    if (hasCenteredOnOpenRef.current || normalizedQuery !== '' || effectiveActiveHeadingId === null) {
+      return
+    }
+    const centerCurrentItem = (): void => {
+      const listEl = listRef.current
+      if (listEl === null) return
+      const currentEl = listEl.querySelector<HTMLElement>('.notes-outline-item.is-current')
+      if (currentEl === null) return
+      const listRect = listEl.getBoundingClientRect()
+      const itemRect = currentEl.getBoundingClientRect()
+      const useOffsetGeometry =
+        listRect.height === 0 && itemRect.height === 0 && currentEl.offsetHeight > 0
+      const targetScrollTop = useOffsetGeometry
+        ? currentEl.offsetTop - listEl.clientHeight / 2 + currentEl.offsetHeight / 2
+        : itemRect.top -
+          listRect.top +
+          listEl.scrollTop -
+          listEl.clientHeight / 2 +
+          itemRect.height / 2
+      const maxScrollTop = Math.max(0, listEl.scrollHeight - listEl.clientHeight)
+      listEl.scrollTop = Math.min(maxScrollTop, Math.max(0, Math.round(targetScrollTop)))
+      hasCenteredOnOpenRef.current = true
+    }
+
+    if (typeof requestAnimationFrame === 'function') {
+      const rafId = requestAnimationFrame(centerCurrentItem)
+      return () => cancelAnimationFrame(rafId)
+    }
+    centerCurrentItem()
+    return undefined
+  }, [open, normalizedQuery, effectiveActiveHeadingId])
 
   if (headings.length < minHeadings) {
     return null
   }
-
-  const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -530,7 +672,7 @@ export function NoteOutlinePopover({
           data-notes-outline-trigger="true"
         >
           <span className="pane-action-label">{t(OUTLINE_COPY.triggerLabel)}</span>
-          <Badge tone="neutral" className="tabular-nums">
+          <Badge tone="neutral" className="notes-outline-count tabular-nums">
             {headings.length}
           </Badge>
         </Button>
@@ -579,51 +721,95 @@ export function NoteOutlinePopover({
           </div>
 
           <div
+            ref={listRef}
             className="notes-outline-list"
             role="listbox"
             aria-label={t(OUTLINE_COPY.entriesAria)}
           >
-            {filteredHeadings.length === 0 ? (
+            {navCount === 0 ? (
               <div className="notes-outline-empty">
                 <EmptyState compact title={t(OUTLINE_COPY.noMatches)} />
               </div>
             ) : (
-              filteredHeadings.map((heading, index) => {
-                const isSelected = index === nav.activeIndex
-                const isActive =
-                  effectiveActiveHeadingId !== null && heading.id === effectiveActiveHeadingId
-                const itemClass = [
-                  'notes-outline-item',
-                  isSelected ? 'is-selected' : undefined,
-                  isActive ? 'is-current' : undefined,
-                ]
-                  .filter((token): token is string => token !== undefined)
-                  .join(' ')
-
-                return (
-                  <button
-                    key={heading.id}
-                    ref={nav.getItemRef(index)}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    aria-current={isActive ? 'location' : undefined}
-                    data-level={heading.level}
-                    data-heading-id={heading.id}
-                    className={itemClass}
-                    title={heading.text}
-                    onPointerEnter={(event) => {
-                      if (event.pointerType === 'mouse') {
-                        nav.setActiveIndex(index)
+              <>
+                {showTopEntry ? (
+                  <>
+                    <button
+                      ref={nav.getItemRef(0)}
+                      type="button"
+                      role="option"
+                      aria-selected={nav.activeIndex === 0}
+                      data-outline-top="true"
+                      className={[
+                        'notes-outline-item',
+                        'notes-outline-item--top',
+                        nav.activeIndex === 0 ? 'is-selected' : undefined,
+                      ]
+                        .filter((token): token is string => token !== undefined)
+                        .join(' ')}
+                      title={
+                        trimmedTitle !== ''
+                          ? `${trimmedTitle} · ${t(OUTLINE_COPY.scrollToTopTitle)}`
+                          : t(OUTLINE_COPY.scrollToTopTitle)
                       }
-                    }}
-                    onClick={() => handleSelect(heading)}
-                  >
-                    <span className="notes-outline-level mono">{`H${heading.level}`}</span>
-                    <span className="notes-outline-text">{heading.text}</span>
-                  </button>
-                )
-              })
+                      onPointerEnter={(event) => {
+                        if (event.pointerType === 'mouse') {
+                          nav.setActiveIndex(0)
+                        }
+                      }}
+                      onClick={handleScrollToTop}
+                    >
+                      <span className="notes-outline-top-icon" aria-hidden="true">
+                        <HelmxIcon name="file-text" size={12} />
+                      </span>
+                      <span className="notes-outline-text">{topDisplayLabel}</span>
+                      {trimmedTitle !== '' ? (
+                        <span className="notes-outline-top-meta">{topFallbackLabel}</span>
+                      ) : null}
+                    </button>
+                    {filteredHeadings.length > 0 ? (
+                      <div className="notes-outline-top-divider" aria-hidden="true" />
+                    ) : null}
+                  </>
+                ) : null}
+                {filteredHeadings.map((heading, index) => {
+                  const navIndex = index + (showTopEntry ? 1 : 0)
+                  const isSelected = navIndex === nav.activeIndex
+                  const isActive =
+                    effectiveActiveHeadingId !== null && heading.id === effectiveActiveHeadingId
+                  const itemClass = [
+                    'notes-outline-item',
+                    isSelected ? 'is-selected' : undefined,
+                    isActive ? 'is-current' : undefined,
+                  ]
+                    .filter((token): token is string => token !== undefined)
+                    .join(' ')
+
+                  return (
+                    <button
+                      key={heading.id}
+                      ref={nav.getItemRef(navIndex)}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      aria-current={isActive ? 'location' : undefined}
+                      data-level={heading.level}
+                      data-heading-id={heading.id}
+                      className={itemClass}
+                      title={heading.text}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType === 'mouse') {
+                          nav.setActiveIndex(navIndex)
+                        }
+                      }}
+                      onClick={() => handleSelect(heading)}
+                    >
+                      <span className="notes-outline-level mono">{`H${heading.level}`}</span>
+                      <span className="notes-outline-text">{heading.text}</span>
+                    </button>
+                  )
+                })}
+              </>
             )}
           </div>
         </PopoverContent>
