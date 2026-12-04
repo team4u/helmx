@@ -1,11 +1,12 @@
 /**
- * builtin:mentions: cross-Profile `@` collaboration plugin (toggleable).
+ * builtin:mentions: cross-Profile `@` collaboration & workspace file `@` completion plugin (toggleable).
  *
  * Responsibilities:
  * - Low-priority `before_turn` (priority -100, running after default tool-stripping hooks) injects
  *   `mentions.catalog` (`<available_profiles>`) when active dispatch tools (`DISPATCH_TOOLS_CAPABILITY_ID`) survive;
- * - Exposes the idempotent `list_mentionable` action (the `@` completion source, CLI `helmx mentions list_mentionable`);
- * - Registers the composer `@` completion source `role-mentions`.
+ * - Exposes the idempotent `list_mentionable` action (the `@` role completion source, CLI `helmx mentions list_mentionable`);
+ * - Exposes the idempotent `list_workspace_files` action (the `@` workspace file completion source, CLI `helmx mentions list_workspace_files`);
+ * - Registers the composer `@` completion sources `role-mentions` (priority 100) and `workspace-files` (priority 60).
  */
 import {
   HelmxError,
@@ -23,10 +24,19 @@ import {
   toCatalogEntry,
   type ProfileCatalogEntry,
 } from './mentions/catalog.js'
+import {
+  WORKSPACE_FILES_MAX_RESULTS,
+  createWorkspaceFileCache,
+  rankWorkspaceFiles,
+  scanWorkspaceFiles,
+  toWorkspaceFileCompletionItem,
+  type WorkspaceFileCompletionItem,
+} from './mentions/workspace-files.js'
 
 export const MENTIONS_PLUGIN_ID = 'builtin:mentions'
 export const MENTIONS_CATALOG_SECTION_ID = 'mentions.catalog'
 export const MENTIONS_COMPLETER_ID = 'role-mentions'
+export const WORKSPACE_FILES_COMPLETER_ID = 'workspace-files'
 
 /** Catalog injection hook priority: below default 0 so it runs after tool-stripping hooks. */
 const CATALOG_HOOK_PRIORITY = -100
@@ -42,6 +52,25 @@ export {
   truncateCodePoints,
   type ProfileCatalogEntry,
 } from './mentions/catalog.js'
+export {
+  IGNORED_WORKSPACE_DIRS,
+  WORKSPACE_FILES_CACHE_TTL_MS,
+  WORKSPACE_FILES_MAX_DEPTH,
+  WORKSPACE_FILES_MAX_RESULTS,
+  WORKSPACE_FILES_MAX_SCAN,
+  createWorkspaceFileCache,
+  isIgnoredWorkspaceDir,
+  isValidWorkspaceRelPath,
+  normalizeWorkspaceRelPath,
+  posixBasename,
+  rankWorkspaceFiles,
+  scanWorkspaceFiles,
+  toWorkspaceFileCompletionItem,
+  workspaceFileIcon,
+  type ScanWorkspaceFilesOptions,
+  type WorkspaceFileCache,
+  type WorkspaceFileCompletionItem,
+} from './mentions/workspace-files.js'
 
 interface MentionsRuntimeHelpers {
   computeCatalog(currentProfileId: string): Promise<ProfileCatalogEntry[]>
@@ -104,14 +133,15 @@ export function createMentionsPlugin(): PluginDefinition {
     id: MENTIONS_PLUGIN_ID,
     name: { en: 'Role Mentions', 'zh-CN': '角色点名' },
     description: {
-      en: 'Provides @ role mention completion in the composer and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
-      'zh-CN': '在输入框提供 @ 角色点名补全，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
+      en: 'Provides @ role mention and workspace file completion in the composer, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
+      'zh-CN': '在输入框提供 @ 角色点名与工作区文件补全，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
     },
     icon: 'bot',
     version: '0.1.0',
     definePlugin(ctx) {
       const { profiles } = ctx.host
       const helpers = createMentionsRuntimeHelpers(ctx)
+      const workspaceCache = createWorkspaceFileCache()
 
       ctx.hook.onBeforeTurn(
         async (turn) => {
@@ -229,6 +259,140 @@ export function createMentionsPlugin(): PluginDefinition {
         trigger: '@',
         priority: 100,
         source: { kind: 'action', actionId: 'list_mentionable' },
+      })
+
+      ctx.action<
+        { query?: string; conversationId?: number; profileId?: string },
+        { items: WorkspaceFileCompletionItem[] }
+      >({
+        id: 'list_workspace_files',
+        visibility: 'public',
+        description:
+          'List workspace files for the current conversation or a standby profile with an explicit cwd as @ context reference completion items (--current / --conversation-id / --profile-id pick the context)',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'string',
+              description: 'Optional space-tokenized filter matched case-insensitively against file names and relative paths',
+            },
+            conversationId: {
+              type: 'number',
+              description:
+                'Explicit target conversation (used when the CLI has no calling context; Web conversation completion omits it and defers to the server context)',
+            },
+            profileId: {
+              type: 'string',
+              minLength: 1,
+              description:
+                'Explicit target profile (used when no conversation context exists, e.g. standby draft mode; returns an empty list if the profile has no explicit cwd)',
+            },
+          },
+          additionalProperties: false,
+        },
+        outputSchema: {
+          type: 'object',
+          properties: {
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  label: { type: 'string' },
+                  insertText: { type: 'string' },
+                  hint: { type: 'string' },
+                  icon: { type: 'string' },
+                  reference: {
+                    type: 'object',
+                    properties: {
+                      provider: { type: 'string' },
+                      id: { type: 'string' },
+                      label: { type: 'string' },
+                      hint: { type: 'string' },
+                      icon: { type: 'string' },
+                    },
+                    required: ['provider', 'id', 'label', 'hint', 'icon'],
+                    additionalProperties: false,
+                  },
+                },
+                required: ['id', 'label', 'insertText', 'hint', 'icon', 'reference'],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ['items'],
+          additionalProperties: false,
+        },
+        exposeToPrompt: false,
+        idempotent: true,
+        async handler(input, context) {
+          let targetNodeId: string
+          let targetCwd: string
+          if (context.conversationId !== undefined) {
+            const conv = ctx.host.getConversation(context.conversationId)
+            targetNodeId = (conv.nodeId ?? '').trim() || 'local'
+            targetCwd = conv.cwd.trim()
+          } else if (input.conversationId !== undefined) {
+            const conv = ctx.host.getConversation(input.conversationId)
+            targetNodeId = (conv.nodeId ?? '').trim() || 'local'
+            targetCwd = conv.cwd.trim()
+          } else if (input.profileId !== undefined) {
+            const profile = await profiles.get(input.profileId)
+            if (profile === undefined) {
+              throw new HelmxError('not_found', `profile does not exist: ${input.profileId}`, 404, {
+                profileId: input.profileId,
+              })
+            }
+            targetNodeId = (profile.nodeId ?? '').trim() || 'local'
+            targetCwd = (profile.cwd ?? '').trim()
+            if (targetCwd === '') {
+              return { items: [] }
+            }
+          } else {
+            throw new HelmxError(
+              'validation_error',
+              'Missing conversation or role context: Web completion carries it automatically; in the CLI, use --current or specify --conversation-id / --profile-id explicitly',
+              400,
+            )
+          }
+
+          if (targetCwd === '') {
+            return { items: [] }
+          }
+
+          if (targetNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(targetNodeId)) {
+            throw new HelmxError(
+              'node_offline',
+              `Target node '${targetNodeId}' is offline; cannot list workspace files`,
+              409,
+              { nodeId: targetNodeId },
+            )
+          }
+
+          let files = workspaceCache.get(targetNodeId, targetCwd)
+          if (files === undefined) {
+            const env = ctx.host.executionEnv(targetNodeId, targetCwd)
+            files = await scanWorkspaceFiles(env, targetNodeId, targetCwd, {
+              ...(context.signal !== undefined ? { signal: context.signal } : {}),
+              ...(typeof ctx.host.redact === 'function' ? { redact: (text: string) => ctx.host.redact(text) } : {}),
+            })
+            workspaceCache.set(targetNodeId, targetCwd, files)
+          }
+
+          const ranked = rankWorkspaceFiles(files, input.query ?? '', WORKSPACE_FILES_MAX_RESULTS)
+          return {
+            items: ranked.map(toWorkspaceFileCompletionItem),
+          }
+        },
+      })
+
+      ctx.ui.composerCompleter({
+        id: WORKSPACE_FILES_COMPLETER_ID,
+        label: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
+        trigger: '@',
+        priority: 60,
+        source: { kind: 'action', actionId: 'list_workspace_files' },
       })
     },
   }
