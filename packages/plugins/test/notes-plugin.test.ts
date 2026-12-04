@@ -23,9 +23,12 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
+  HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   parseSkillFrontmatter,
+  type ComposerCompletionItem,
   type HelmxError,
+  type PluginContextResolver,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
 import { createHubHandler } from '@helmx/hub-http'
@@ -33,11 +36,13 @@ import { buildRelativeAssetMarkdownLink } from '../src/notes/assets.js'
 import {
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
+  NOTES_DEFAULT_VAULT_ID,
   NOTES_MAX_ASSET_BYTES,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
   NOTES_SKILL_ID,
+  NOTES_SOURCES_DOC,
   NOTES_VAULT_SUBDIRS,
   createNotesPlugin,
   normalizeNoteFolderRelPath,
@@ -50,6 +55,8 @@ import {
   type NotesIndexResult,
   type NotesListAssetsResult,
   type NotesMetaDoc,
+  type NotesVaultInfo,
+  type NotesVaultsResult,
   type WriteVaultAssetResult,
 } from '../src/notes.js'
 import { createVaultNote } from '../src/notes/vault.js'
@@ -378,15 +385,43 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     await utimes(newerPath, tiedMtime, tiedMtime)
     await utimes(designPath, newestMtime, newestMtime)
 
-    // All 8 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
+    // All 13 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
     assert.deepEqual(
       manifests.map((m) => m.id).sort(),
-      ['create', 'delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
+      [
+        'add_vault',
+        'complete_notes',
+        'create',
+        'delete',
+        'delete_asset',
+        'import_asset',
+        'index',
+        'list_assets',
+        'read',
+        'remove_vault',
+        'save',
+        'update_vault',
+        'vaults',
+      ],
     )
     assert.equal(rt.kernel.plugins.getManifest(NOTES_PLUGIN_ID).tools.length, 0)
     const byId = new Map(manifests.map((m) => [m.id, m] as const))
     for (const [id, expected] of [
+      ['vaults', { idempotent: true, command: ['notes', 'vaults'], positional: undefined }],
+      [
+        'add_vault',
+        { idempotent: false, command: ['notes', 'add-vault'], positional: [{ field: 'path', required: true }] },
+      ],
+      [
+        'update_vault',
+        { idempotent: false, command: ['notes', 'update-vault'], positional: [{ field: 'id', required: true }] },
+      ],
+      [
+        'remove_vault',
+        { idempotent: false, command: ['notes', 'remove-vault'], positional: [{ field: 'id', required: true }] },
+      ],
+      ['complete_notes', { idempotent: true, command: ['notes', 'complete_notes'], positional: undefined }],
       ['index', { idempotent: true, command: ['notes', 'index'], positional: undefined }],
       ['read', { idempotent: true, command: ['notes', 'read'], positional: [{ field: 'path', required: true }] }],
       ['create', { idempotent: false, command: ['notes', 'create'], positional: undefined }],
@@ -1004,5 +1039,338 @@ test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads
   } finally {
     await rt.close()
     await cleanupDir(outsideDir)
+  }
+})
+
+test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets, ignore dirs, restrictToCwd guard, complete_notes, and context-resolver', TIMEOUT, async () => {
+  const extRoot = await makeTempDir('helmx-notes-ext-root-')
+  const workVaultDir = path.join(extRoot, 'Work Docs')
+  const secondWorkDir = path.join(extRoot, 'other', 'Work Docs')
+  const nestedChildDir = path.join(workVaultDir, 'nested')
+  const restrictedCwd = path.join(extRoot, 'sandbox-ws')
+  const insideRestrictedDir = path.join(restrictedCwd, 'team-notes')
+  const outsideFile = path.join(extRoot, 'outside.png')
+  const insideFile = path.join(restrictedCwd, 'inside.png')
+
+  await mkdir(path.join(workVaultDir, 'images'), { recursive: true })
+  await mkdir(path.join(workVaultDir, 'node_modules', 'pkg'), { recursive: true })
+  await mkdir(path.join(workVaultDir, 'dist'), { recursive: true })
+  await mkdir(nestedChildDir, { recursive: true })
+  await mkdir(secondWorkDir, { recursive: true })
+  await mkdir(insideRestrictedDir, { recursive: true })
+
+  const PNG_BYTES = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ])
+  const SVG_BYTES = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+
+  await writeFile(
+    path.join(workVaultDir, 'README.md'),
+    '---\ntitle: "Work Architecture"\ntags: ["arch", "work"]\n---\n\n![Photo](./images/photo.png)\n',
+    'utf-8',
+  )
+  await writeFile(path.join(workVaultDir, 'images', 'photo.png'), PNG_BYTES)
+  await writeFile(path.join(workVaultDir, 'images', 'xss.svg'), SVG_BYTES)
+  await writeFile(path.join(workVaultDir, 'node_modules', 'pkg', 'ignored.md'), '# Ignored dep\n', 'utf-8')
+  await writeFile(path.join(workVaultDir, 'dist', 'bundle.md'), '# Ignored dist\n', 'utf-8')
+  await writeFile(outsideFile, PNG_BYTES)
+  await writeFile(insideFile, PNG_BYTES)
+
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-multi-vault-' })
+  const hubHandler = createHubHandler(rt.kernel)
+  const cred = rt.kernel.processTokens.createProcessToken()
+  const authHeaders = { authorization: `Bearer ${cred.token}` }
+  const routeBase = `http://127.0.0.1:3202/api/plugins/${encodeURIComponent(NOTES_PLUGIN_ID)}/routes/assets`
+
+  try {
+    const defaultVaultDir = path.join(rt.dataDir, 'notes')
+    await writeFile(
+      path.join(defaultVaultDir, 'topics', 'README.md'),
+      '---\ntitle: "Default Guide"\ntags: ["guide"]\n---\n\nDefault vault note.\n',
+      'utf-8',
+    )
+
+    // 1) Mount external vault without creating inbox/topics/projects/assets or .git
+    const added = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      path: workVaultDir,
+    })) as NotesVaultInfo
+    assert.equal(added.id, 'work-docs')
+    assert.equal(added.label, 'Work Docs')
+    assert.equal(added.isDefault, false)
+    assert.equal(added.exists, true)
+    assert.ok(sameRealPath(added.path, workVaultDir))
+    assert.equal(existsSync(path.join(workVaultDir, 'inbox')), false, 'must NOT auto-create inbox/')
+    assert.equal(existsSync(path.join(workVaultDir, 'topics')), false, 'must NOT auto-create topics/')
+    assert.equal(existsSync(path.join(workVaultDir, 'projects')), false, 'must NOT auto-create projects/')
+    assert.equal(existsSync(path.join(workVaultDir, 'assets')), false, 'must NOT auto-create assets/')
+    assert.equal(existsSync(path.join(workVaultDir, '.git')), false, 'must NOT run git init')
+
+    // Auto-derived collision suffix `-2`
+    const added2 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      path: secondWorkDir,
+    })) as NotesVaultInfo
+    assert.equal(added2.id, 'work-docs-2')
+
+    // Overlap guard: duplicate, child, parent, and default vault overlap -> 409 notes_vault_overlap
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { path: workVaultDir }),
+      'notes_vault_overlap',
+      409,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { path: nestedChildDir }),
+      'notes_vault_overlap',
+      409,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { path: extRoot }),
+      'notes_vault_overlap',
+      409,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { path: path.join(defaultVaultDir, 'topics') }),
+      'notes_vault_overlap',
+      409,
+    )
+
+    // vaults action lists default + mounted external vaults
+    const listedVaults = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'vaults', {})) as NotesVaultsResult
+    assert.deepEqual(
+      listedVaults.vaults.map((v) => ({ id: v.id, isDefault: v.isDefault, exists: v.exists })),
+      [
+        { id: NOTES_DEFAULT_VAULT_ID, isDefault: true, exists: true },
+        { id: 'work-docs', isDefault: false, exists: true },
+        { id: 'work-docs-2', isDefault: false, exists: true },
+      ],
+    )
+
+    // 2) External vault index ignores node_modules & dist; create with empty folder writes to vault root
+    const extIndex = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {
+      vault: 'work-docs',
+    })) as NotesIndexResult
+    assert.deepEqual(
+      extIndex.notes.map((n) => n.path),
+      ['README.md'],
+    )
+
+    const createdAtRoot = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      vault: 'work-docs',
+      title: 'Root Note',
+      content: 'Created directly at external vault root.',
+    })) as NoteReadResult
+    assert.equal(createdAtRoot.path.includes('/'), false, 'external vault empty folder must write directly to vault root')
+    assert.ok(createdAtRoot.path.endsWith('.md'))
+
+    const savedExt = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'work-docs',
+      path: createdAtRoot.path,
+      content: `${createdAtRoot.content}\nUpdated.`,
+      expectedSha256: createdAtRoot.sha256,
+    })) as NoteSaveResult
+    assert.equal(savedExt.path, createdAtRoot.path)
+
+    // 3) External vault GET /assets reads non-assets relative images safely, forces attachment on SVG,
+    //    POST /assets writes into assets/YYYY-MM/, and delete(deleteOrphanAssets: true) ONLY deletes assets/
+    const extImgRes = await hubHandler(
+      new Request(`${routeBase}?vault=work-docs&path=${encodeURIComponent('images/photo.png')}`, {
+        headers: authHeaders,
+      }),
+    )
+    assert.equal(extImgRes.status, 200)
+    assert.equal(extImgRes.headers.get('content-type'), 'image/png')
+    assert.ok((extImgRes.headers.get('content-disposition') ?? '').startsWith('inline;'))
+
+    const extSvgRes = await hubHandler(
+      new Request(`${routeBase}?vault=work-docs&path=${encodeURIComponent('images/xss.svg')}`, {
+        headers: authHeaders,
+      }),
+    )
+    assert.equal(extSvgRes.status, 200)
+    assert.equal(extSvgRes.headers.get('content-type'), 'application/octet-stream')
+    assert.ok((extSvgRes.headers.get('content-disposition') ?? '').startsWith('attachment;'))
+
+    // Default vault still strictly blocks non-assets/ paths
+    const defaultNonAssets = await hubHandler(
+      new Request(`${routeBase}?path=${encodeURIComponent('images/photo.png')}`, {
+        headers: authHeaders,
+      }),
+    )
+    assert.equal(defaultNonAssets.status, 400)
+
+    const uploadExtRes = await hubHandler(
+      new Request(`${routeBase}?vault=work-docs&name=chart.png&notePath=${encodeURIComponent(createdAtRoot.path)}`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/octet-stream' },
+        body: PNG_BYTES,
+      }),
+    )
+    assert.equal(uploadExtRes.status, 201)
+    const uploadedExt = (await uploadExtRes.json()) as WriteVaultAssetResult
+    assert.ok(uploadedExt.path.startsWith('assets/'))
+
+    // Save note referencing both images/photo.png (outside assets/) and uploadedExt.path (inside assets/)
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'work-docs',
+      path: createdAtRoot.path,
+      content: `![Keep](./images/photo.png)\n\n${uploadedExt.markdownLink}\n`,
+    })
+    const delExt = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete', {
+      vault: 'work-docs',
+      path: createdAtRoot.path,
+      deleteOrphanAssets: true,
+    })) as NoteDeleteResult
+    assert.deepEqual(delExt.deletedAssets, [uploadedExt.path])
+    assert.equal(existsSync(path.join(workVaultDir, 'images', 'photo.png')), true, 'non-assets file must NEVER be deleted')
+    assert.equal(existsSync(path.join(workVaultDir, ...uploadedExt.path.split('/'))), false)
+
+    // 4) Profile.restrictToCwd guard on add_vault AND import_asset (checked BEFORE filesystem IO)
+    await rt.kernel.profiles.save({
+      id: 'strict-agent',
+      name: 'Strict Agent',
+      nodeId: 'local',
+      cwd: restrictedCwd,
+      restrictToCwd: true,
+      system: 'Strict profile.',
+    })
+    const restrictedConv = await rt.kernel.conversations.createConversation({
+      profileId: 'strict-agent',
+      nodeId: 'local',
+      cwd: restrictedCwd,
+    })
+    // Outside path (even nonexistent -> must throw 403 BEFORE stat/realpath, never 404)
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(
+          NOTES_PLUGIN_ID,
+          'add_vault',
+          { path: path.join(extRoot, 'does-not-exist-outside') },
+          { conversationId: restrictedConv.id },
+        ),
+      'path_outside_workspace',
+      403,
+    )
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(
+          NOTES_PLUGIN_ID,
+          'import_asset',
+          { sourcePath: outsideFile },
+          { conversationId: restrictedConv.id },
+        ),
+      'path_outside_workspace',
+      403,
+    )
+    // Inside caller cwd succeeds
+    const insideVault = (await rt.kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'add_vault',
+      { path: insideRestrictedDir },
+      { conversationId: restrictedConv.id },
+    )) as NotesVaultInfo
+    assert.equal(insideVault.id, 'team-notes')
+    const importedInside = (await rt.kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'import_asset',
+      { vault: 'team-notes', sourcePath: insideFile },
+      { conversationId: restrictedConv.id },
+    )) as WriteVaultAssetResult
+    assert.ok(importedInside.path.startsWith('assets/'))
+
+    // 5) @ Note completion (`complete_notes`) + composerCompleter registration + context-resolver
+    const completers = rt.kernel.plugins.listUi().filter(
+      (s) => s.pluginId === NOTES_PLUGIN_ID && s.surface === 'composer.completer',
+    )
+    assert.equal(completers.length, 1)
+    assert.deepEqual(completers[0]!.spec, {
+      id: 'note-references',
+      label: { en: 'Notes', 'zh-CN': '笔记库' },
+      trigger: '@',
+      priority: 80,
+      source: { kind: 'action', actionId: 'complete_notes' },
+    })
+
+    const completed = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'complete_notes', {
+      query: '',
+      conversationId: restrictedConv.id,
+    })) as { items: ComposerCompletionItem[] }
+    const defaultItem = completed.items.find((i) => i.id === 'topics/README.md')
+    const extItem = completed.items.find((i) => i.id === 'work-docs:README.md')
+    assert.ok(defaultItem, 'default vault note should appear in complete_notes')
+    assert.ok(extItem, 'external vault note should appear in complete_notes')
+    assert.equal(defaultItem.insertText, '')
+    assert.equal(defaultItem.icon, 'file-text')
+    assert.deepEqual(defaultItem.reference, {
+      provider: NOTES_PLUGIN_ID,
+      id: 'topics/README.md',
+      label: 'Default Guide',
+      hint: 'topics/README.md',
+      icon: 'file-text',
+      target: 'screen:builtin:notes/library?path=topics%2FREADME.md',
+    })
+    assert.deepEqual(extItem.reference, {
+      provider: NOTES_PLUGIN_ID,
+      id: 'work-docs:README.md',
+      label: 'Work Architecture',
+      hint: 'Work Docs · README.md',
+      icon: 'file-text',
+      target: 'screen:builtin:notes/library?vault=work-docs&path=README.md',
+    })
+
+    const filtered = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'complete_notes', {
+      query: 'Architecture',
+    })) as { items: ComposerCompletionItem[] }
+    assert.deepEqual(filtered.items.map((i) => i.id), ['work-docs:README.md'])
+
+    const resolverEntry = rt.kernel.plugins
+      .consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+      .find((entry) => entry.pluginId === NOTES_PLUGIN_ID)
+    assert.ok(resolverEntry, 'builtin:notes must provide helmx.context-resolver')
+    const convSummary = rt.kernel.conversations.getConversation(restrictedConv.id)
+
+    const resolvedDefault = await resolverEntry.impl.resolve({
+      reference: defaultItem.reference!,
+      conversation: convSummary,
+      maxBytes: 24_576,
+    })
+    assert.ok(resolvedDefault.content.includes('Default vault note.'))
+    assert.equal(
+      resolvedDefault.readMoreHint,
+      `Use run_action with builtin:notes.read ${JSON.stringify({ vault: 'default', path: 'topics/README.md' })} to read the full note.`,
+    )
+
+    const resolvedExt = await resolverEntry.impl.resolve({
+      reference: extItem.reference!,
+      conversation: convSummary,
+      maxBytes: 24_576,
+    })
+    assert.ok(resolvedExt.content.includes('Work Architecture'))
+    assert.equal(
+      resolvedExt.readMoreHint,
+      `Use run_action with builtin:notes.read ${JSON.stringify({ vault: 'work-docs', path: 'README.md' })} to read the full note.`,
+    )
+
+    // 6) update_vault renames label; remove_vault unlinks ONLY registration and preserves files on disk
+    const renamed = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'update_vault', {
+      id: 'work-docs',
+      label: 'Engineering Handbook',
+    })) as NotesVaultInfo
+    assert.equal(renamed.label, 'Engineering Handbook')
+
+    const removed = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'remove_vault', {
+      id: 'work-docs',
+    })) as { id: string; removed: boolean }
+    assert.deepEqual(removed, { id: 'work-docs', removed: true })
+    assert.equal(existsSync(path.join(workVaultDir, 'README.md')), true, 'remove_vault must NEVER delete disk files')
+
+    // Durable sources doc reflects remaining vaults
+    const sourcesDoc = rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_SOURCES_DOC).value as {
+      vaults?: NotesVaultInfo[]
+    }
+    assert.deepEqual((sourcesDoc.vaults ?? []).map((v) => v.id), ['work-docs-2', 'team-notes'])
+  } finally {
+    cred.dispose()
+    await rt.close()
+    await cleanupDir(extRoot)
   }
 })

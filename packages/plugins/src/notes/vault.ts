@@ -15,6 +15,7 @@ import { lstat, mkdir, readdir, readFile, realpath, stat, unlink } from 'node:fs
 import path from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import {
+  NOTES_IGNORED_DIR_NAMES,
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
   type CreateNoteInput,
@@ -358,6 +359,7 @@ async function walkVaultMarkdownFiles(
     for (const entry of entries) {
       if (signal?.aborted || hitScanLimit) return
       if (entry.name.startsWith('.')) continue
+      if (entry.isDirectory() && NOTES_IGNORED_DIR_NAMES.has(entry.name)) continue
 
       const entryAbs = path.join(absDir, entry.name)
       const entryRel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`
@@ -383,8 +385,12 @@ async function walkVaultMarkdownFiles(
           continue
         }
         if (isDir) {
+          if (NOTES_IGNORED_DIR_NAMES.has(entry.name)) continue
+          if (targetRelParts.some((part) => NOTES_IGNORED_DIR_NAMES.has(part))) continue
           if (visitedDirs.has(targetReal)) continue
           visitedDirs.add(targetReal)
+        } else if (targetRelParts.slice(0, -1).some((part) => NOTES_IGNORED_DIR_NAMES.has(part))) {
+          continue
         }
       }
 
@@ -782,6 +788,8 @@ export async function saveVaultNote(
 
 export interface CreateVaultNoteDeps extends SaveVaultNoteDeps {
   now?: () => Date
+  /** When true (external vaults), empty `folder` writes directly to the vault root instead of `inbox/YYYY-MM/`. */
+  defaultToRoot?: boolean
 }
 
 /**
@@ -796,7 +804,12 @@ export async function createVaultNote(
   const now = deps.now ? deps.now() : new Date()
   const requestedFolder =
     input.folder !== undefined ? normalizeNoteFolderRelPath(input.folder) : ''
-  const targetFolder = requestedFolder !== '' ? requestedFolder : formatDefaultInboxFolder(now)
+  const targetFolder =
+    requestedFolder !== ''
+      ? requestedFolder
+      : deps.defaultToRoot === true
+        ? ''
+        : formatDefaultInboxFolder(now)
 
   const cleanTitle = typeof input.title === 'string' ? input.title.trim() : ''
   const cleanTags: string[] = []
@@ -833,14 +846,18 @@ export async function createVaultNote(
   }
 
   const baseName = `${formatTimestampPrefix(now)}-${slugifyNoteFilename(cleanTitle)}`
-  const initialCandidate = await resolveWritableVaultFile(vaultDir, `${targetFolder}/${baseName}.md`)
+  const candidateRelPath = (attempt: number): string => {
+    const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`
+    return targetFolder === '' ? fileName : `${targetFolder}/${fileName}`
+  }
+  const initialCandidate = await resolveWritableVaultFile(vaultDir, candidateRelPath(1))
 
   return deps.withFileLock(initialCandidate.vaultReal, async () => {
     for (let attempt = 1; attempt <= 1000; attempt += 1) {
       const { relPath, absPath } =
         attempt === 1
           ? initialCandidate
-          : await resolveWritableVaultFile(vaultDir, `${targetFolder}/${baseName}-${attempt}.md`)
+          : await resolveWritableVaultFile(vaultDir, candidateRelPath(attempt))
 
       const created = await deps.withFileLock<NoteReadResult | null>(absPath, async () => {
         await resolveWritableVaultFile(vaultDir, relPath)

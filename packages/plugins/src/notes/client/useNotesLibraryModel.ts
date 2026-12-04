@@ -22,7 +22,7 @@
  *   attachment upload.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import type { HelmxLocale, ScreenProps } from '@helmx/protocol/browser'
+import type { ContextReference, HelmxLocale, ScreenProps } from '@helmx/protocol/browser'
 import {
   activateTab,
   closeAllClosableTabs,
@@ -52,23 +52,33 @@ import {
 } from '@helmx/plugin-client'
 import {
   NOTES_CLIENT_META_DOC,
+  NOTES_CLIENT_PLUGIN_ID,
   NOTES_CLIENT_PROFILE_ID,
+  NOTES_CLIENT_SOURCES_DOC,
+  NOTES_DEFAULT_VAULT_ID,
   NOTES_LIST_TAB_KEY,
+  buildClientNoteDeepLinkTarget,
   collectAllDirPaths,
   collectAncestorDirPaths,
   computeScopedTagCounts,
   filterNoteTree,
   filterNotesByFolder,
   filterScopedNotes,
+  formatClientNoteRefId,
   getNoteBasenameTitle,
   getParentFolder,
   isConflictError,
   isNoteInFolder,
+  makeNoteTabKey,
   matchesSearchQuery,
+  normalizeClientVaultId,
   normalizeFolderParam,
+  parseNoteTabKey,
   parsePersistedExpandedNoteDirs,
   parsePersistedNoteSearchQuery,
   parsePersistedPinnedNoteTabs,
+  parsePersistedVaultId,
+  readClientVaultSources,
   readMetaRev,
   resolveRelativeNotePath,
   sanitizeExpandedNoteDirs,
@@ -79,6 +89,8 @@ import {
   type NoteSaveResult,
   type NotesIndexResult,
   type NotesListAssetsResult,
+  type NotesVaultInfo,
+  type NotesVaultsResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
@@ -99,6 +111,9 @@ import {
   notesAssetUploadFailed,
   notesDeletedNotice,
   notesSavedNotice,
+  notesVaultLinkedNotice,
+  notesVaultRenamedNotice,
+  notesVaultUnlinkedNotice,
 } from './copy.ts'
 
 export const NOTES_AUTOSAVE_DELAY_MS = 800
@@ -110,6 +125,7 @@ export type NotesLibraryScreenProps = Partial<ScreenProps> & {
 }
 
 export interface PendingDeleteTarget {
+  vaultId?: string
   path: string
   title: string
 }
@@ -162,6 +178,8 @@ function consumeAssetPathsFromSessionMap(
 }
 
 export interface NoteTabSession {
+  key: string
+  vaultId: string
   path: string
   note: NoteReadResult | undefined
   loading: boolean
@@ -194,9 +212,12 @@ export function isNoteSessionDirty(session: NoteTabSession | undefined): boolean
   )
 }
 
-function createEmptySession(notePath: string): NoteTabSession {
+function createEmptySession(tabKey: string): NoteTabSession {
+  const { vaultId, relPath } = parseNoteTabKey(tabKey)
   return {
-    path: notePath,
+    key: tabKey,
+    vaultId,
+    path: relPath,
     note: undefined,
     loading: false,
     error: undefined,
@@ -212,6 +233,10 @@ function createEmptySession(notePath: string): NoteTabSession {
   }
 }
 
+function vaultActionParam(vaultId: string): { vault?: string } {
+  return vaultId === NOTES_DEFAULT_VAULT_ID ? {} : { vault: vaultId }
+}
+
 function deriveSavedNoteTitle(content: string, notePath: string): string {
   const segments = splitNoteSegments(content)
   const fmTitle = segments.frontmatterTitle?.trim()
@@ -225,6 +250,7 @@ function deriveSavedNoteTitle(content: string, notePath: string): string {
 }
 
 function buildInitialTabState(
+  vaultId: string,
   initialPath: string,
   listLabel: string,
   isSplit: boolean,
@@ -243,7 +269,7 @@ function buildInitialTabState(
     mru: [],
   }
 
-  if (!isSplit) {
+  if (!isSplit && vaultId === NOTES_DEFAULT_VAULT_ID) {
     for (const notePath of persistedPinnedTabs) {
       state = openTab(
         state,
@@ -260,13 +286,14 @@ function buildInitialTabState(
   }
 
   if (initialPath !== '') {
-    if (state.tabs.some((t) => t.key === initialPath)) {
-      state = activateTab(state, initialPath)
+    const initialTabKey = makeNoteTabKey(vaultId, initialPath)
+    if (state.tabs.some((t) => t.key === initialTabKey)) {
+      state = activateTab(state, initialTabKey)
     } else {
       state = openTab(
         state,
         {
-          key: initialPath,
+          key: initialTabKey,
           label: getNoteBasenameTitle(initialPath),
           icon: 'file-text',
           title: initialPath,
@@ -282,6 +309,8 @@ function buildInitialTabState(
 export interface NotesLibraryModel {
   locale: HelmxLocale
   isSplit: boolean
+  vaults: ReadonlyArray<NotesVaultInfo>
+  activeVaultId: string
   folder: string
   tagFilter: string
   query: string
@@ -311,6 +340,10 @@ export interface NotesLibraryModel {
   deleteOrphanAssetsChecked: boolean
   setDeleteOrphanAssetsChecked: (checked: boolean) => void
   pendingClose: PendingTabCloseRequest | null
+  selectVault: (vaultId: string) => void
+  addVault: (input: { path: string; label?: string }) => Promise<NotesVaultInfo>
+  renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
+  removeVault: (id: string) => Promise<void>
   setTagFilter: (tag: string) => void
   selectTagFromNote: (tag: string) => void
   setQuery: (query: string) => void
@@ -331,26 +364,26 @@ export interface NotesLibraryModel {
   cancelPendingClose: () => void
   refresh: () => void
   openAssistant: () => void
-  askAiForNote: (notePath: string) => void
+  askAiForNote: (tabKey: string) => void
   createNote: (overrideFolder?: string) => Promise<void>
-  startEdit: (notePath: string, focusTarget?: 'title' | 'body') => void
-  completeEdit: (notePath: string) => Promise<void>
-  setDraftContent: (notePath: string, value: string) => void
-  saveEdit: (notePath: string) => Promise<void>
-  reloadNote: (notePath: string) => void
+  startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
+  completeEdit: (tabKey: string) => Promise<void>
+  setDraftContent: (tabKey: string, value: string) => void
+  saveEdit: (tabKey: string) => Promise<void>
+  reloadNote: (tabKey: string) => void
   copyNotePath: (notePath: string) => Promise<void>
   requestDelete: (target: PendingDeleteTarget | null) => void
   confirmDelete: () => void
   handleMarkdownLinkClick: (
-    notePath: string,
+    tabKey: string,
     href: string,
     event: MouseEvent<HTMLAnchorElement>,
   ) => void
-  getResolveImageForNote: (notePath: string) => NonNullable<MarkdownViewProps['resolveImage']>
-  downloadAsset: (assetPath: string, filename?: string) => Promise<void>
-  uploadAssetForNote: (notePath: string, file: File) => Promise<UploadedVaultAsset>
-  stageRemoveAssetForNote: (notePath: string, assetPath: string) => void
-  getRegisterEditorCleanup: (notePath: string) => (cleanup: (() => void) | null) => void
+  getResolveImageForNote: (tabKey: string) => NonNullable<MarkdownViewProps['resolveImage']>
+  downloadAsset: (assetPath: string, filename?: string, vaultId?: string) => Promise<void>
+  uploadAssetForNote: (tabKey: string, file: File) => Promise<UploadedVaultAsset>
+  stageRemoveAssetForNote: (tabKey: string, assetPath: string) => void
+  getRegisterEditorCleanup: (tabKey: string) => (cleanup: (() => void) | null) => void
 }
 
 export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibraryModel {
@@ -359,7 +392,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const screenScope = useScreenParams()
   const conversations = useConversations()
   const rawMetaDoc = usePluginDoc(NOTES_CLIENT_META_DOC)
+  const rawSourcesDoc = usePluginDoc(NOTES_CLIENT_SOURCES_DOC)
   const metaRev = readMetaRev(rawMetaDoc)
+  const docVaultSources = useMemo(() => readClientVaultSources(rawSourcesDoc), [rawSourcesDoc])
 
   const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({
     ...(props.params ?? {}),
@@ -386,9 +421,50 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [setParamsFn],
   )
 
+  const [persistedVaultId, setPersistedVaultId, clearPersistedVaultId] = usePersistedState<string>(
+    'active-vault',
+    NOTES_DEFAULT_VAULT_ID,
+    {
+      tier: 'local',
+      enabled: !isSplit,
+      parse: parsePersistedVaultId,
+    },
+  )
+
+  const urlVaultParam = params['vault']
+  const hasExplicitUrlVault = typeof urlVaultParam === 'string' && urlVaultParam.trim() !== ''
   const folder = normalizeFolderParam(params['folder'])
   const tagFilter = params['tag'] ?? ''
   const selectedPath = params['path'] ?? ''
+  const hasDeepLinkWithoutVault =
+    !hasExplicitUrlVault && (selectedPath !== '' || folder !== '')
+  const activeVaultId = hasExplicitUrlVault
+    ? normalizeClientVaultId(urlVaultParam)
+    : hasDeepLinkWithoutVault
+      ? NOTES_DEFAULT_VAULT_ID
+      : persistedVaultId
+  const activeVaultIdRef = useRef(activeVaultId)
+  activeVaultIdRef.current = activeVaultId
+
+  useEffect(() => {
+    if (isSplit || !hasExplicitUrlVault) return
+    if (activeVaultId === NOTES_DEFAULT_VAULT_ID) {
+      if (persistedVaultId !== NOTES_DEFAULT_VAULT_ID) clearPersistedVaultId()
+    } else if (persistedVaultId !== activeVaultId) {
+      setPersistedVaultId(activeVaultId)
+    }
+  }, [
+    isSplit,
+    hasExplicitUrlVault,
+    activeVaultId,
+    persistedVaultId,
+    setPersistedVaultId,
+    clearPersistedVaultId,
+  ])
+
+  const [vaultsState, setVaultsState] = useState<NotesVaultInfo[] | null>(null)
+  const vaultsLoadedRef = useRef(false)
+  const vaultsReqSeqRef = useRef(0)
 
   const listTabLabel =
     folder !== '' ? folder : resolveLocalizedText(NOTES_COPY.allNotes, locale)
@@ -452,9 +528,35 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const [refreshing, setRefreshing] = useState(false)
   const [indexError, setIndexError] = useState<string | undefined>(undefined)
 
+  const vaults = useMemo<NotesVaultInfo[]>(() => {
+    if (vaultsState !== null && vaultsState.length > 0) return vaultsState
+    const defaultVaultPath =
+      activeVaultId === NOTES_DEFAULT_VAULT_ID ? (index?.vaultDir ?? '') : ''
+    return [
+      {
+        id: NOTES_DEFAULT_VAULT_ID,
+        label: 'Default Vault',
+        path: defaultVaultPath,
+        isDefault: true,
+        exists: true,
+      },
+      ...docVaultSources.map((src) => ({
+        id: src.id,
+        label: src.label,
+        path: src.path,
+        isDefault: false,
+        exists: true,
+      })),
+    ]
+  }, [vaultsState, docVaultSources, activeVaultId, index?.vaultDir])
+  const vaultsRef = useRef(vaults)
+  vaultsRef.current = vaults
+
   const [tabState, setTabState] = useState<TabStripState>(() =>
-    buildInitialTabState(selectedPath, listTabLabel, isSplit, persistedPinnedTabs),
+    buildInitialTabState(activeVaultId, selectedPath, listTabLabel, isSplit, persistedPinnedTabs),
   )
+  const tabStateByVaultRef = useRef<Map<string, TabStripState>>(new Map())
+  const prevVaultIdRef = useRef(activeVaultId)
   const [sessionsByPath, setSessionsByPath] = useState<Record<string, NoteTabSession>>({})
   const [creating, setCreating] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<PendingDeleteTarget | null>(null)
@@ -508,13 +610,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [assetCache])
 
-  const collectOtherOpenDraftAssets = useCallback((excludeNotePath: string): Set<string> => {
+  const collectOtherOpenDraftAssets = useCallback((excludeTabKey: string): Set<string> => {
+    const { vaultId: targetVaultId } = parseNoteTabKey(excludeTabKey)
     const used = new Set<string>()
     for (const tab of tabStateRef.current.tabs) {
-      if (tab.fixed === true || tab.key === excludeNotePath) continue
+      if (tab.fixed === true || tab.key === excludeTabKey) continue
+      const parsed = parseNoteTabKey(tab.key)
+      if (parsed.vaultId !== targetVaultId) continue
       const sess = sessionsRef.current[tab.key]
       if (sess?.editing !== true) continue
-      for (const assetPath of extractAllNoteAssetPaths(tab.key, sess.draftContent)) {
+      for (const assetPath of extractAllNoteAssetPaths(parsed.relPath, sess.draftContent)) {
         used.add(assetPath)
       }
     }
@@ -522,16 +627,20 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [])
 
   const cleanupUnusedAssetsSilently = useCallback(
-    async (candidates: Iterable<string>, excludeNotePath: string): Promise<number> => {
+    async (candidates: Iterable<string>, excludeTabKey: string): Promise<number> => {
       const unique = [...new Set(candidates)].filter((p) => p !== '')
       if (unique.length === 0) return 0
-      const otherDraftAssets = collectOtherOpenDraftAssets(excludeNotePath)
+      const { vaultId } = parseNoteTabKey(excludeTabKey)
+      const otherDraftAssets = collectOtherOpenDraftAssets(excludeTabKey)
       let deletedCount = 0
       for (const assetPath of unique) {
         if (otherDraftAssets.has(assetPath)) continue
         try {
-          await ctx.callAction('delete_asset', { path: assetPath })
-          assetCache.evict(assetPath)
+          await ctx.callAction('delete_asset', {
+            ...vaultActionParam(vaultId),
+            path: assetPath,
+          })
+          assetCache.evict(assetPath, vaultId)
           deletedCount += 1
         } catch {
           // 409 notes_asset_in_use, 404, or transient errors safely preserve the asset on disk.
@@ -653,12 +762,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const summaryByPathRef = useRef(summaryByPath)
   summaryByPathRef.current = summaryByPath
 
-  const resolveNoteLabel = useCallback((notePath: string): string => {
-    const sessionTitle = sessionsRef.current[notePath]?.note?.title
+  const resolveNoteLabel = useCallback((tabKey: string): string => {
+    const sessionTitle = sessionsRef.current[tabKey]?.note?.title
     if (sessionTitle !== undefined && sessionTitle !== '') return sessionTitle
-    const summaryTitle = summaryByPathRef.current.get(notePath)?.title
-    if (summaryTitle !== undefined && summaryTitle !== '') return summaryTitle
-    return getNoteBasenameTitle(notePath)
+    const { vaultId, relPath } = parseNoteTabKey(tabKey)
+    if (vaultId === activeVaultIdRef.current) {
+      const summaryTitle = summaryByPathRef.current.get(relPath)?.title
+      if (summaryTitle !== undefined && summaryTitle !== '') return summaryTitle
+    }
+    return getNoteBasenameTitle(relPath)
   }, [])
 
   // Keep fixed list tab label synchronized with active folder & locale.
@@ -666,9 +778,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     updateTabState((prev) => updateTabMeta(prev, NOTES_LIST_TAB_KEY, { label: listTabLabel }))
   }, [listTabLabel, updateTabState])
 
-  // Persist ONLY pinned note tab paths for primary screens (!isSplit).
+  // Persist ONLY default-vault pinned note tab paths for primary screens (!isSplit).
   useEffect(() => {
-    if (isSplit) return
+    if (isSplit || activeVaultId !== NOTES_DEFAULT_VAULT_ID) return
     const pinnedPaths = sanitizePinnedNoteTabs(
       tabState.tabs
         .filter((t) => t.fixed !== true && t.preview !== true)
@@ -681,7 +793,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     } else {
       setPersistedPinnedTabs(pinnedPaths)
     }
-  }, [isSplit, tabState.tabs, setPersistedPinnedTabs, clearPersistedPinnedTabs])
+  }, [isSplit, activeVaultId, tabState.tabs, setPersistedPinnedTabs, clearPersistedPinnedTabs])
 
   // Protected keys for bounded `<Activity>` keep-alive: all tabs currently editing or dirty.
   const protectedKeepAliveKeys = useMemo<ReadonlySet<string>>(() => {
@@ -715,9 +827,25 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [tabState.tabs, keptAliveKeys],
   )
 
+  const hasOpenTabAcrossVaults = useCallback((tabKey: string): boolean => {
+    if (tabStateRef.current.tabs.some((t) => t.key === tabKey)) return true
+    for (const saved of tabStateByVaultRef.current.values()) {
+      if (saved.tabs.some((t) => t.key === tabKey)) return true
+    }
+    return false
+  }, [])
+
   // Clean up Milkdown editor instances & stale sessions when tabs are closed or evicted.
   useEffect(() => {
     const openKeys = new Set(tabState.tabs.map((t) => t.key))
+    for (const saved of tabStateByVaultRef.current.values()) {
+      for (const tab of saved.tabs) {
+        if (tab.fixed !== true) openKeys.add(tab.key)
+      }
+    }
+    for (const inFlightKey of saveInFlightByPathRef.current.keys()) {
+      openKeys.add(inFlightKey)
+    }
     for (const timerPath of [...autoSaveTimersRef.current.keys()]) {
       if (!openKeys.has(timerPath)) {
         clearAutoSaveTimer(timerPath)
@@ -769,25 +897,29 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const fetchNote = useCallback(
     async (
-      notePath: string,
+      tabKey: string,
       opts: { silent?: boolean; forceResetDraft?: boolean } = {},
     ): Promise<void> => {
-      if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
-      const reqId = (readReqSeqByPathRef.current.get(notePath) ?? 0) + 1
-      readReqSeqByPathRef.current.set(notePath, reqId)
+      if (tabKey === '' || tabKey === NOTES_LIST_TAB_KEY) return
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const reqId = (readReqSeqByPathRef.current.get(tabKey) ?? 0) + 1
+      readReqSeqByPathRef.current.set(tabKey, reqId)
 
-      patchSession(notePath, (existing) => ({
+      patchSession(tabKey, (existing) => ({
         ...existing,
         loading: opts.silent === true ? existing.loading : true,
         error: undefined,
       }))
 
       try {
-        const res = (await ctx.callAction('read', { path: notePath })) as NoteReadResult
-        if (readReqSeqByPathRef.current.get(notePath) !== reqId) return
-        if (!tabStateRef.current.tabs.some((t) => t.key === notePath)) return
+        const res = (await ctx.callAction('read', {
+          ...vaultActionParam(vaultId),
+          path: relPath,
+        })) as NoteReadResult
+        if (readReqSeqByPathRef.current.get(tabKey) !== reqId) return
+        if (!hasOpenTabAcrossVaults(tabKey)) return
 
-        patchSession(notePath, (existing) => {
+        patchSession(tabKey, (existing) => {
           // Never overwrite an active editor unless user explicitly requested reload from disk.
           if (existing.editing && opts.forceResetDraft !== true) {
             return existing
@@ -809,16 +941,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           }
         })
         updateTabState((prev) =>
-          updateTabMeta(prev, notePath, {
-            label: res.title || getNoteBasenameTitle(notePath),
+          updateTabMeta(prev, tabKey, {
+            label: res.title || getNoteBasenameTitle(relPath),
             ...(opts.forceResetDraft === true ? { dirty: false } : {}),
           }),
         )
       } catch (err) {
-        if (readReqSeqByPathRef.current.get(notePath) !== reqId) return
-        if (!tabStateRef.current.tabs.some((t) => t.key === notePath)) return
+        if (readReqSeqByPathRef.current.get(tabKey) !== reqId) return
+        if (!hasOpenTabAcrossVaults(tabKey)) return
         const msg = err instanceof Error ? err.message : String(err)
-        patchSession(notePath, (existing) => ({
+        patchSession(tabKey, (existing) => ({
           ...existing,
           loading: false,
           error: msg,
@@ -826,7 +958,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         }))
       }
     },
-    [ctx, patchSession, updateTabState],
+    [ctx, hasOpenTabAcrossVaults, patchSession, updateTabState],
   )
 
   const syncUrlPath = useCallback(
@@ -839,8 +971,23 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const syncUrlPathRef = useRef(syncUrlPath)
   syncUrlPathRef.current = syncUrlPath
 
+  const fetchVaults = useCallback(async (): Promise<void> => {
+    const reqId = (vaultsReqSeqRef.current += 1)
+    try {
+      const res = (await ctx.callAction('vaults', {})) as Partial<NotesVaultsResult> | undefined
+      if (reqId !== vaultsReqSeqRef.current || !mountedRef.current) return
+      if (res !== undefined && Array.isArray(res.vaults) && res.vaults.length > 0) {
+        vaultsLoadedRef.current = true
+        setVaultsState(res.vaults)
+      }
+    } catch {
+      // Gracefully keep doc-derived fallback when running in isolated harnesses without `vaults` mock.
+    }
+  }, [ctx])
+
   const fetchIndex = useCallback(
-    async (opts: { silent?: boolean } = {}): Promise<void> => {
+    async (opts: { silent?: boolean; vaultId?: string } = {}): Promise<void> => {
+      const targetVaultId = opts.vaultId ?? activeVaultIdRef.current
       const reqId = (indexReqSeqRef.current += 1)
       if (!hasLoadedIndexRef.current && opts.silent !== true) {
         setInitialLoading(true)
@@ -849,19 +996,24 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         setRefreshing(true)
       }
       try {
-        const res = (await ctx.callAction('index', {})) as NotesIndexResult
-        if (reqId !== indexReqSeqRef.current) return
+        const res = (await ctx.callAction(
+          'index',
+          vaultActionParam(targetVaultId),
+        )) as NotesIndexResult
+        if (reqId !== indexReqSeqRef.current || targetVaultId !== activeVaultIdRef.current) return
         setIndex(res)
         setIndexError(undefined)
         hasLoadedIndexRef.current = true
 
         // Prune tabs whose underlying notes were deleted on disk (protecting editing/dirty tabs),
         // and sync display titles for surviving clean tabs.
-        const validKeys = new Set(res.notes.map((n) => n.path))
-        for (const [p, sess] of Object.entries(sessionsRef.current)) {
-          if (sess.editing) validKeys.add(p)
+        const validKeys = new Set(res.notes.map((n) => makeNoteTabKey(targetVaultId, n.path)))
+        for (const [k, sess] of Object.entries(sessionsRef.current)) {
+          if (sess.editing && sess.vaultId === targetVaultId) validKeys.add(k)
         }
-        const titleMap = new Map(res.notes.map((n) => [n.path, n.title] as const))
+        const titleMap = new Map(
+          res.notes.map((n) => [makeNoteTabKey(targetVaultId, n.path), n.title] as const),
+        )
         const prevTabs = tabStateRef.current
         let nextTabs = pruneTabs(prevTabs, validKeys, { keepDirty: true })
         for (const tab of nextTabs.tabs) {
@@ -876,12 +1028,14 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           setTabState(nextTabs)
           if (nextTabs.activeKey !== prevTabs.activeKey) {
             const reconciledPath =
-              nextTabs.activeKey === NOTES_LIST_TAB_KEY ? '' : nextTabs.activeKey
+              nextTabs.activeKey === NOTES_LIST_TAB_KEY
+                ? ''
+                : parseNoteTabKey(nextTabs.activeKey).relPath
             syncUrlPathRef.current(reconciledPath)
           }
         }
       } catch (err) {
-        if (reqId !== indexReqSeqRef.current) return
+        if (reqId !== indexReqSeqRef.current || targetVaultId !== activeVaultIdRef.current) return
         const msg = err instanceof Error ? err.message : String(err)
         setIndexError(msg)
       } finally {
@@ -894,10 +1048,27 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [ctx],
   )
 
-  // Initial Vault index load + initial deep-linked note fetch.
+  // Initial Vault list + index load.
   useEffect(() => {
-    void fetchIndex()
-  }, [fetchIndex])
+    void fetchVaults()
+  }, [fetchVaults, rawSourcesDoc])
+
+  useEffect(() => {
+    void fetchIndex({ vaultId: activeVaultId })
+  }, [fetchIndex, activeVaultId])
+
+  // Fall back cleanly to `'default'` if the active external vault was unlinked.
+  useEffect(() => {
+    if (!vaultsLoadedRef.current || activeVaultId === NOTES_DEFAULT_VAULT_ID) return
+    if (vaults.some((v) => v.id === activeVaultId)) return
+    clearPersistedVaultId()
+    updateParams({
+      vault: undefined,
+      folder: undefined,
+      tag: undefined,
+      path: undefined,
+    })
+  }, [vaults, activeVaultId, clearPersistedVaultId, updateParams])
 
   const expandDirAndAncestors = useCallback(
     (dirPath: string): void => {
@@ -936,33 +1107,35 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   // Sync external URL `path` changes (initial mount deep link, browser Back/Forward, Mod+K).
   useEffect(() => {
+    const selectedTabKey =
+      selectedPath === '' ? '' : makeNoteTabKey(activeVaultId, selectedPath)
     if (selectedPath === lastSyncedPathRef.current) {
       // On initial mount with a `?path=...`, ensure the active note is loaded once.
-      if (selectedPath !== '') {
-        const sess = sessionsRef.current[selectedPath]
+      if (selectedTabKey !== '') {
+        const sess = sessionsRef.current[selectedTabKey]
         if (sess === undefined || (sess.note === undefined && !sess.loading && sess.error === undefined)) {
-          void fetchNote(selectedPath)
+          void fetchNote(selectedTabKey)
         }
       }
       return
     }
 
     lastSyncedPathRef.current = selectedPath
-    if (selectedPath === '') {
+    if (selectedTabKey === '') {
       updateTabState((prev) => activateTab(prev, NOTES_LIST_TAB_KEY))
       return
     }
 
     expandDirAndAncestors(getParentFolder(selectedPath))
     updateTabState((prev) => {
-      if (prev.tabs.some((t) => t.key === selectedPath)) {
-        return activateTab(prev, selectedPath)
+      if (prev.tabs.some((t) => t.key === selectedTabKey)) {
+        return activateTab(prev, selectedTabKey)
       }
       return openTab(
         prev,
         {
-          key: selectedPath,
-          label: resolveNoteLabel(selectedPath),
+          key: selectedTabKey,
+          label: resolveNoteLabel(selectedTabKey),
           icon: 'file-text',
           title: selectedPath,
         },
@@ -970,11 +1143,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       )
     })
 
-    const existing = sessionsRef.current[selectedPath]
+    const existing = sessionsRef.current[selectedTabKey]
     if (existing === undefined || (existing.note === undefined && !existing.loading)) {
-      void fetchNote(selectedPath)
+      void fetchNote(selectedTabKey)
     }
-  }, [selectedPath, fetchNote, resolveNoteLabel, expandDirAndAncestors, updateTabState])
+  }, [activeVaultId, selectedPath, fetchNote, resolveNoteLabel, expandDirAndAncestors, updateTabState])
 
   // Ensure the active note tab has loaded content (e.g. restored pinned tab from persisted state).
   useEffect(() => {
@@ -1020,6 +1193,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       return
     }
 
+    void fetchVaults()
     void fetchIndex({ silent: true })
     for (const notePath of keptAliveKeysRef.current) {
       if (notePath === NOTES_LIST_TAB_KEY) continue
@@ -1029,7 +1203,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         void fetchNote(notePath, { silent: true })
       }
     }
-  }, [metaRev, fetchIndex, fetchNote])
+  }, [metaRev, fetchVaults, fetchIndex, fetchNote])
 
   const scopedNotes = useMemo(
     () => filterNotesByFolder(allNotes, folder),
@@ -1111,6 +1285,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
               if (!isNoteSessionDirty(latest)) return true
 
               const targetNote = latest.note
+              const targetVaultId = latest.vaultId
               const snapshotContent = latest.draftContent
               const startReloadSeq = latest.reloadSeq
 
@@ -1124,6 +1299,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
               selfSavesInFlightRef.current += 1
               try {
                 const res = (await ctx.callAction('save', {
+                  ...vaultActionParam(targetVaultId),
                   path: targetNote.path,
                   content: snapshotContent,
                   expectedSha256: targetNote.sha256,
@@ -1134,13 +1310,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
                   currentAfter === undefined ||
                   currentAfter.note === undefined ||
                   currentAfter.reloadSeq !== startReloadSeq ||
-                  !tabStateRef.current.tabs.some((t) => t.key === notePath)
+                  !hasOpenTabAcrossVaults(notePath)
                 ) {
                   return false
                 }
 
                 selfSaveAckTimestampsRef.current.push(Date.now())
-                const nextTitle = deriveSavedNoteTitle(snapshotContent, notePath)
+                const nextTitle = deriveSavedNoteTitle(snapshotContent, targetNote.path)
                 const savedSegments = splitNoteSegments(snapshotContent)
                 const stillDirty =
                   currentAfter.editing && currentAfter.draftContent !== snapshotContent
@@ -1198,7 +1374,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         return await runPromise
       }
     },
-    [clearAutoSaveTimer, ctx, locale, patchSession, updateTabState],
+    [clearAutoSaveTimer, ctx, hasOpenTabAcrossVaults, locale, patchSession, updateTabState],
   )
 
   const scheduleAutoSave = useCallback(
@@ -1231,11 +1407,135 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [flushSave],
   )
 
+  // Swap per-vault tab strip cleanly when `activeVaultId` changes (flushing any dirty active editor tab first).
+  useEffect(() => {
+    const prevVaultId = prevVaultIdRef.current
+    if (activeVaultId === prevVaultId) return
+    prevVaultIdRef.current = activeVaultId
+
+    flushEditingTabIfDirty(tabStateRef.current.activeKey)
+    tabStateByVaultRef.current.set(prevVaultId, tabStateRef.current)
+
+    const restored = tabStateByVaultRef.current.get(activeVaultId)
+    const targetTabKey =
+      selectedPath !== '' ? makeNoteTabKey(activeVaultId, selectedPath) : ''
+    let nextTabState =
+      restored ??
+      buildInitialTabState(
+        activeVaultId,
+        selectedPath,
+        listTabLabel,
+        isSplit,
+        persistedPinnedTabsRef.current,
+      )
+    if (targetTabKey !== '') {
+      if (nextTabState.tabs.some((t) => t.key === targetTabKey)) {
+        nextTabState = activateTab(nextTabState, targetTabKey)
+      } else {
+        nextTabState = openTab(
+          nextTabState,
+          {
+            key: targetTabKey,
+            label: resolveNoteLabel(targetTabKey),
+            icon: 'file-text',
+            title: selectedPath,
+          },
+          { mode: 'preview' },
+        )
+      }
+    } else {
+      nextTabState = activateTab(nextTabState, NOTES_LIST_TAB_KEY)
+    }
+
+    lastSyncedPathRef.current = selectedPath
+    tabStateRef.current = nextTabState
+    setTabState(nextTabState)
+    setIndex(undefined)
+    setIndexError(undefined)
+    hasLoadedIndexRef.current = false
+  }, [activeVaultId, flushEditingTabIfDirty, isSplit, listTabLabel, resolveNoteLabel, selectedPath])
+
+  const selectVault = useCallback(
+    (nextVaultId: string): void => {
+      const normalized = normalizeClientVaultId(nextVaultId)
+      if (normalized === activeVaultIdRef.current) return
+      flushEditingTabIfDirty(tabStateRef.current.activeKey)
+      if (!isSplit) {
+        if (normalized === NOTES_DEFAULT_VAULT_ID) {
+          clearPersistedVaultId()
+        } else {
+          setPersistedVaultId(normalized)
+        }
+      }
+      lastSyncedPathRef.current = ''
+      updateParams({
+        vault: normalized === NOTES_DEFAULT_VAULT_ID ? undefined : normalized,
+        folder: undefined,
+        tag: undefined,
+        path: undefined,
+      })
+    },
+    [
+      clearPersistedVaultId,
+      flushEditingTabIfDirty,
+      isSplit,
+      setPersistedVaultId,
+      updateParams,
+    ],
+  )
+
+  const addVault = useCallback(
+    async (input: { path: string; label?: string }): Promise<NotesVaultInfo> => {
+      const created = (await ctx.callAction('add_vault', {
+        path: input.path,
+        ...(input.label !== undefined && input.label.trim() !== ''
+          ? { label: input.label.trim() }
+          : {}),
+      })) as NotesVaultInfo
+      await fetchVaults()
+      if (mountedRef.current) {
+        ctx.notify(notesVaultLinkedNotice(created.label, locale), 'info')
+        selectVault(created.id)
+      }
+      return created
+    },
+    [ctx, fetchVaults, locale, selectVault],
+  )
+
+  const renameVault = useCallback(
+    async (id: string, label: string): Promise<NotesVaultInfo> => {
+      const updated = (await ctx.callAction('update_vault', { id, label })) as NotesVaultInfo
+      await fetchVaults()
+      if (mountedRef.current) {
+        ctx.notify(notesVaultRenamedNotice(updated.label, locale), 'info')
+      }
+      return updated
+    },
+    [ctx, fetchVaults, locale],
+  )
+
+  const removeVault = useCallback(
+    async (id: string): Promise<void> => {
+      const existing = vaultsRef.current.find((v) => v.id === id)
+      await ctx.callAction('remove_vault', { id })
+      tabStateByVaultRef.current.delete(id)
+      if (activeVaultIdRef.current === id) {
+        selectVault(NOTES_DEFAULT_VAULT_ID)
+      }
+      await fetchVaults()
+      if (mountedRef.current) {
+        ctx.notify(notesVaultUnlinkedNotice(existing?.label ?? id, locale), 'info')
+      }
+    },
+    [ctx, fetchVaults, locale, selectVault],
+  )
+
   const applyTabStateAndSyncUrl = useCallback(
     (next: TabStripState, options?: { push?: boolean }): void => {
       tabStateRef.current = next
       setTabState(next)
-      const nextPath = next.activeKey === NOTES_LIST_TAB_KEY ? '' : next.activeKey
+      const nextPath =
+        next.activeKey === NOTES_LIST_TAB_KEY ? '' : parseNoteTabKey(next.activeKey).relPath
       if (nextPath !== lastSyncedPathRef.current) {
         syncUrlPath(nextPath, options)
       }
@@ -1246,24 +1546,25 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const openNoteInternal = useCallback(
     (notePath: string, mode: 'preview' | 'pinned', options?: { push?: boolean }): void => {
       if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      const tabKey = makeNoteTabKey(activeVaultIdRef.current, notePath)
       const prev = tabStateRef.current
-      flushEditingTabIfDirty(prev.activeKey, notePath)
+      flushEditingTabIfDirty(prev.activeKey, tabKey)
       expandDirAndAncestors(getParentFolder(notePath))
       const shouldPush = options?.push ?? prev.activeKey === NOTES_LIST_TAB_KEY
       const next = openTab(
         prev,
         {
-          key: notePath,
-          label: resolveNoteLabel(notePath),
+          key: tabKey,
+          label: resolveNoteLabel(tabKey),
           icon: 'file-text',
           title: notePath,
         },
         { mode },
       )
       applyTabStateAndSyncUrl(next, shouldPush ? { push: true } : undefined)
-      const existing = sessionsRef.current[notePath]
+      const existing = sessionsRef.current[tabKey]
       if (existing === undefined || (existing.note === undefined && !existing.loading)) {
-        void fetchNote(notePath)
+        void fetchNote(tabKey)
       }
     },
     [
@@ -1357,7 +1658,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
                 savedSegments.rawRecord !== undefined && savedSegments.rawRecord !== ''
                   ? `${savedSegments.body}\n\n${savedSegments.rawRecord}`
                   : savedSegments.body
-              const stillReferenced = new Set(extractAllNoteAssetPaths(tab.key, combinedSaved))
+              const stillReferenced = new Set(
+                extractAllNoteAssetPaths(parseNoteTabKey(tab.key).relPath, combinedSaved),
+              )
               filtered = candidates.filter((p) => !stillReferenced.has(p))
             }
             if (filtered.length > 0) {
@@ -1637,6 +1940,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   )
 
   const refresh = useCallback((): void => {
+    void fetchVaults()
     void fetchIndex()
     for (const notePath of keptAliveKeysRef.current) {
       if (notePath === NOTES_LIST_TAB_KEY) continue
@@ -1646,7 +1950,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         void fetchNote(notePath, { silent: notePath !== tabStateRef.current.activeKey })
       }
     }
-  }, [fetchIndex, fetchNote])
+  }, [fetchVaults, fetchIndex, fetchNote])
 
   const openAssistant = useCallback((): void => {
     const hasTopLevelHumanNotesConversation = conversations.some(
@@ -1666,20 +1970,35 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [conversations, isSplit, ctx])
 
   const askAiForNote = useCallback(
-    (notePath: string): void => {
-      const sess = sessionsRef.current[notePath]
+    (tabKey: string): void => {
+      const sess = sessionsRef.current[tabKey]
       if (sess?.editing === true) return
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
       const title =
-        sess?.note?.title ?? allNotes.find((n) => n.path === notePath)?.title
-      const trimmedTitle = title?.trim()
+        sess?.note?.title ?? allNotes.find((n) => n.path === relPath)?.title
+      const cleanLabel = (title ?? '')
+        .replace(/[\x00-\x1f\x7f]+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+        .slice(0, 256)
+      const label = cleanLabel !== '' ? cleanLabel : getNoteBasenameTitle(relPath)
+      const vaultInfo = vaultsRef.current.find((v) => v.id === vaultId)
+      const vaultLabel = vaultInfo?.label ?? vaultId
+      const refId = formatClientNoteRefId(vaultId, relPath)
+      const hint =
+        vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultLabel} · ${relPath}`
+      const target = buildClientNoteDeepLinkTarget(relPath, vaultId)
+      const noteRef: ContextReference = {
+        provider: NOTES_CLIENT_PLUGIN_ID,
+        id: refId,
+        label,
+        hint,
+        icon: 'file-text',
+        target,
+      }
       ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
         split: true,
-        fileRefs: [
-          {
-            path: notePath,
-            ...(trimmedTitle !== undefined && trimmedTitle !== '' ? { label: trimmedTitle } : {}),
-          },
-        ],
+        references: [noteRef],
       })
     },
     [allNotes, ctx],
@@ -1693,8 +2012,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
       flushEditingTabIfDirty(tabStateRef.current.activeKey)
 
+      const targetVaultId = activeVaultIdRef.current
       const targetFolder = normalizeFolderParam(overrideFolder ?? folder)
-      const payload: { folder?: string } = targetFolder !== '' ? { folder: targetFolder } : {}
+      const payload: { vault?: string; folder?: string } = {
+        ...vaultActionParam(targetVaultId),
+        ...(targetFolder !== '' ? { folder: targetFolder } : {}),
+      }
 
       selfSavesInFlightRef.current += 1
       try {
@@ -1702,9 +2025,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         if (!mountedRef.current) return
 
         selfSaveAckTimestampsRef.current.push(Date.now())
-        stagedRemovedAssetsByPathRef.current.delete(created.path)
-        sessionUploadedAssetsByPathRef.current.delete(created.path)
-        patchSession(created.path, () => ({
+        const createdTabKey = makeNoteTabKey(targetVaultId, created.path)
+        stagedRemovedAssetsByPathRef.current.delete(createdTabKey)
+        sessionUploadedAssetsByPathRef.current.delete(createdTabKey)
+        patchSession(createdTabKey, () => ({
+          key: createdTabKey,
+          vaultId: targetVaultId,
           path: created.path,
           note: created,
           loading: false,
@@ -1726,7 +2052,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         const nextTabs = openTab(
           prevTabs,
           {
-            key: created.path,
+            key: createdTabKey,
             label: created.title || getNoteBasenameTitle(created.path),
             icon: 'file-text',
             title: created.path,
@@ -1734,7 +2060,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           { mode: 'pinned' },
         )
         applyTabStateAndSyncUrl(nextTabs, shouldPush ? { push: true } : undefined)
-        void fetchIndex({ silent: true })
+        void fetchIndex({ silent: true, vaultId: targetVaultId })
       } catch (err) {
         if (mountedRef.current) {
           ctx.notify(notesActionFailed(err, locale), 'error')
@@ -1824,7 +2150,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           savedSegments.rawRecord !== undefined && savedSegments.rawRecord !== ''
             ? `${savedSegments.body}\n\n${savedSegments.rawRecord}`
             : savedSegments.body
-        const stillReferenced = new Set(extractAllNoteAssetPaths(notePath, combinedSaved))
+        const stillReferenced = new Set(
+          extractAllNoteAssetPaths(parseNoteTabKey(notePath).relPath, combinedSaved),
+        )
         const candidates = [...new Set([...stagedRemoved, ...uploaded])].filter(
           (assetPath) => !stillReferenced.has(assetPath),
         )
@@ -1955,7 +2283,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         return
       }
 
-      const existingSession = sessionsRef.current[target.path]
+      const targetVaultId = target.vaultId ?? activeVaultIdRef.current
+      const targetTabKey = makeNoteTabKey(targetVaultId, target.path)
+      const existingSession = sessionsRef.current[targetTabKey]
       if (existingSession?.note !== undefined && !existingSession.editing) {
         const combined =
           existingSession.note.rawRecord !== undefined && existingSession.note.rawRecord !== ''
@@ -1982,12 +2312,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       void (async () => {
         try {
           const res = (await ctx.callAction('list_assets', {
+            ...vaultActionParam(targetVaultId),
             notePath: target.path,
             includeReferences: true,
           })) as NotesListAssetsResult
           if (deleteInspectReqSeqRef.current !== reqId) return
           const scanComplete = res.referenceScanComplete !== false
-          const otherDraftAssets = collectOtherOpenDraftAssets(target.path)
+          const otherDraftAssets = collectOtherOpenDraftAssets(targetTabKey)
           const orphanAssets: PendingDeleteAssetItem[] = []
           const sharedAssets: PendingDeleteAssetItem[] = []
 
@@ -2033,12 +2364,14 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const confirmDelete = useCallback((): void => {
     const target = pendingDelete
     if (target === null || pendingDeleteAssets.status === 'loading') return
+    const targetVaultId = target.vaultId ?? activeVaultIdRef.current
+    const targetTabKey = makeNoteTabKey(targetVaultId, target.path)
     const shouldDeleteOrphans =
       deleteOrphanAssetsChecked &&
       pendingDeleteAssets.status === 'ready' &&
       pendingDeleteAssets.scanComplete &&
       pendingDeleteAssets.orphanAssets.length > 0
-    const excludeAssets = shouldDeleteOrphans ? [...collectOtherOpenDraftAssets(target.path)] : []
+    const excludeAssets = shouldDeleteOrphans ? [...collectOtherOpenDraftAssets(targetTabKey)] : []
 
     deleteInspectReqSeqRef.current += 1
     setPendingDelete(null)
@@ -2048,6 +2381,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     void deleteAction.run(
       'delete',
       {
+        ...vaultActionParam(targetVaultId),
         path: target.path,
         ...(shouldDeleteOrphans
           ? {
@@ -2062,16 +2396,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           const res = (rawResult ?? {}) as Partial<NoteDeleteResult>
           const deletedAssets = Array.isArray(res.deletedAssets) ? res.deletedAssets : []
           for (const assetPath of deletedAssets) {
-            assetCache.evict(assetPath)
+            assetCache.evict(assetPath, targetVaultId)
           }
-          stagedRemovedAssetsByPathRef.current.delete(target.path)
-          sessionUploadedAssetsByPathRef.current.delete(target.path)
-          clearAutoSaveTimer(target.path)
+          stagedRemovedAssetsByPathRef.current.delete(targetTabKey)
+          sessionUploadedAssetsByPathRef.current.delete(targetTabKey)
+          clearAutoSaveTimer(targetTabKey)
           ctx.notify(notesDeletedNotice(target.title, locale, deletedAssets.length), 'info')
-          destroyEditorForPath(target.path)
-          const nextTabs = closeTab(tabStateRef.current, target.path)
+          destroyEditorForPath(targetTabKey)
+          const nextTabs = closeTab(tabStateRef.current, targetTabKey)
           applyTabStateAndSyncUrl(nextTabs)
-          void fetchIndex({ silent: true })
+          void fetchIndex({ silent: true, vaultId: targetVaultId })
         },
         onError: (message) => {
           ctx.notify(message, 'error')
@@ -2094,12 +2428,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   ])
 
   const downloadAsset = useCallback(
-    async (assetPath: string, filename?: string): Promise<void> => {
+    async (assetPath: string, filename?: string, vaultId?: string): Promise<void> => {
       try {
         await downloadVaultAsset(
           (routePath, init) => ctx.fetchRoute(routePath, init),
           assetPath,
           filename,
+          vaultId ?? activeVaultIdRef.current,
         )
       } catch (err) {
         ctx.notify(notesAssetDownloadFailed(err, locale), 'error')
@@ -2109,14 +2444,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   )
 
   const uploadAssetForNote = useCallback(
-    async (notePath: string, file: File): Promise<UploadedVaultAsset> => {
+    async (tabKey: string, file: File): Promise<UploadedVaultAsset> => {
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
       try {
         const uploaded = await uploadVaultAssetFile(
           (routePath, init) => ctx.fetchRoute(routePath, init),
           file,
-          notePath,
+          relPath,
+          vaultId,
         )
-        addAssetPathToSessionMap(sessionUploadedAssetsByPathRef.current, notePath, uploaded.path)
+        addAssetPathToSessionMap(sessionUploadedAssetsByPathRef.current, tabKey, uploaded.path)
         return uploaded
       } catch (err) {
         ctx.notify(notesAssetUploadFailed(err, locale), 'error')
@@ -2136,13 +2473,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [assetCache])
 
   const getResolveImageForNote = useCallback(
-    (notePath: string): NonNullable<MarkdownViewProps['resolveImage']> => {
-      let cached = resolveImageFnCacheRef.current.get(notePath)
+    (tabKey: string): NonNullable<MarkdownViewProps['resolveImage']> => {
+      let cached = resolveImageFnCacheRef.current.get(tabKey)
       if (cached === undefined) {
+        const { vaultId, relPath } = parseNoteTabKey(tabKey)
+        const allowAnyVaultFolder = vaultId !== NOTES_DEFAULT_VAULT_ID
         cached = async (src: string, signal: AbortSignal) => {
-          const assetPath = resolveRelativeAssetPath(notePath, src)
+          const assetPath = resolveRelativeAssetPath(relPath, src, { allowAnyVaultFolder })
           if (assetPath === null) return null
-          const acquired = await assetCache.acquire(assetPath, signal)
+          const acquired = await assetCache.acquire(assetPath, signal, vaultId)
           if (acquired === null) return null
           return {
             url: acquired.url,
@@ -2150,7 +2489,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
             dispose: acquired.release,
           }
         }
-        resolveImageFnCacheRef.current.set(notePath, cached)
+        resolveImageFnCacheRef.current.set(tabKey, cached)
       }
       return cached
     },
@@ -2158,32 +2497,39 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   )
 
   const handleMarkdownLinkClick = useCallback(
-    (notePath: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
-      const resolvedNote = resolveRelativeNotePath(notePath, href)
+    (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const resolvedNote = resolveRelativeNotePath(relPath, href)
       if (resolvedNote !== null) {
         event.preventDefault()
-        if (resolvedNote === notePath) return
+        if (resolvedNote === relPath) return
         openNoteInternal(resolvedNote, 'preview', { push: true })
         return
       }
 
-      const resolvedAsset = resolveRelativeAssetPath(notePath, href)
+      const resolvedAsset = resolveRelativeAssetPath(relPath, href, {
+        allowAnyVaultFolder: vaultId !== NOTES_DEFAULT_VAULT_ID,
+      })
       if (resolvedAsset !== null) {
         event.preventDefault()
-        void downloadAsset(resolvedAsset)
+        void downloadAsset(resolvedAsset, undefined, vaultId)
       }
     },
     [openNoteInternal, downloadAsset],
   )
 
   const activeTabKey = tabState.activeKey
-  const activeNotePath = activeTabKey === NOTES_LIST_TAB_KEY ? '' : activeTabKey
-  const activeSession = activeNotePath !== '' ? sessionsByPath[activeNotePath] : undefined
+  const activeNotePath =
+    activeTabKey === NOTES_LIST_TAB_KEY ? '' : parseNoteTabKey(activeTabKey).relPath
+  const activeSession =
+    activeTabKey !== NOTES_LIST_TAB_KEY ? sessionsByPath[activeTabKey] : undefined
   const activeIsDirty = isNoteSessionDirty(activeSession)
 
   return {
     locale,
     isSplit,
+    vaults,
+    activeVaultId,
     folder,
     tagFilter,
     query,
@@ -2213,6 +2559,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     deleteOrphanAssetsChecked,
     setDeleteOrphanAssetsChecked,
     pendingClose,
+    selectVault,
+    addVault,
+    renameVault,
+    removeVault,
     setTagFilter,
     selectTagFromNote,
     setQuery,

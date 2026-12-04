@@ -46,6 +46,7 @@ import { NOTES_COPY } from './copy.ts'
 export interface NoteReaderPaneProps {
   locale: HelmxLocale
   notePath: string
+  sessionKey?: string
   activeNote: NoteReadResult | undefined
   noteLoading: boolean
   noteError: string | undefined
@@ -81,6 +82,7 @@ export interface NoteReaderPaneProps {
 export function NoteReaderPane({
   locale,
   notePath,
+  sessionKey,
   activeNote,
   noteLoading,
   noteError,
@@ -282,6 +284,7 @@ export function NoteReaderPane({
           <NoteBodySurface
             locale={locale}
             notePath={notePath}
+            sessionKey={sessionKey}
             note={activeNote}
             loading={noteLoading}
             error={noteError}

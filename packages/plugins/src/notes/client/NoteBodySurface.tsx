@@ -27,6 +27,7 @@ import { NOTES_COPY, notesPropertiesToggleLabel } from './copy.ts'
 export interface NoteBodySurfaceProps {
   locale: HelmxLocale
   notePath: string
+  sessionKey?: string
   note: NoteReadResult | undefined
   loading: boolean
   error: string | undefined
@@ -56,6 +57,7 @@ export interface NoteBodySurfaceProps {
 export function NoteBodySurface({
   locale,
   notePath,
+  sessionKey,
   note,
   loading,
   error,
@@ -88,7 +90,7 @@ export function NoteBodySurface({
   useEffect(() => {
     setPropsOpen(false)
     setRawOpen(false)
-  }, [note?.path])
+  }, [sessionKey, note?.path])
 
   const attachmentLinks = useMemo(() => {
     if (note === undefined) return []
@@ -155,7 +157,7 @@ export function NoteBodySurface({
           </Callout>
         ) : null}
         <NoteWysiwygEditor
-          key={note.path}
+          key={sessionKey ?? note.path}
           notePath={notePath}
           noteTitle={note.title}
           originalContent={note.content}
