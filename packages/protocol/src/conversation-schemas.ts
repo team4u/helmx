@@ -21,6 +21,7 @@
  */
 import { Type, type Static } from 'typebox'
 import type { ConversationAttachmentRef } from './artifact.js'
+import { MAX_CONTEXT_REFERENCES_PER_INPUT, type ContextReference } from './context-reference.js'
 import { CONVERSATION_STATUSES, type ConversationInput, type ConversationSummary } from './conversation.js'
 
 const NonEmptyString = Type.String({ minLength: 1 })
@@ -29,6 +30,10 @@ const NonWhitespaceString = Type.String({ pattern: /\S/.source })
 const BoundedNonWhitespaceString = Type.String({ pattern: /\S/.source, maxLength: 256 })
 const SafePositiveInt = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 const SafeNonNegativeInt = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
+/** Non-empty trimmed single-line string with no ASCII control characters (0x00-0x1f, 0x7f). */
+const TrimmedSingleLineNoControlPattern = /^[^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$/
+/** String with no ASCII control characters (0x00-0x1f, 0x7f). */
+const NoControlCharsPattern = /^[^\x00-\x1f\x7f]*$/
 
 /** Status enum derived from the protocol's canonical `CONVERSATION_STATUSES` (never a second copy). */
 const CONVERSATION_STATUS_SCHEMA = Type.Enum(CONVERSATION_STATUSES)
@@ -43,6 +48,30 @@ const ConversationAttachmentRefSchema = Type.Object({
   mimeType: NonEmptyString,
   size: SafeNonNegativeInt,
 })
+
+const ContextReferenceSchema = Type.Object(
+  {
+    provider: Type.String({
+      minLength: 1,
+      maxLength: 128,
+      pattern: TrimmedSingleLineNoControlPattern.source,
+    }),
+    id: Type.String({
+      minLength: 1,
+      maxLength: 1024,
+      pattern: TrimmedSingleLineNoControlPattern.source,
+    }),
+    label: Type.String({
+      minLength: 1,
+      maxLength: 256,
+      pattern: TrimmedSingleLineNoControlPattern.source,
+    }),
+    hint: Type.Optional(Type.String({ maxLength: 512, pattern: NoControlCharsPattern.source })),
+    icon: Type.Optional(Type.String({ maxLength: 64, pattern: NoControlCharsPattern.source })),
+    target: Type.Optional(Type.String({ maxLength: 512, pattern: NoControlCharsPattern.source })),
+  },
+  { additionalProperties: false },
+)
 
 const ConversationInputChannelSchema = Type.Object(
   {
@@ -63,6 +92,7 @@ const ConversationInputDtoSchema = Type.Object({
   createdAt: SafeNonNegativeInt,
   meta: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   attachments: Type.Optional(Type.Array(ConversationAttachmentRefSchema)),
+  references: Type.Optional(Type.Array(ContextReferenceSchema, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
   channel: Type.Optional(ConversationInputChannelSchema),
 })
 
@@ -120,6 +150,7 @@ const ConversationSummarySchema = Type.Object({
 /** Validated runtime shapes of the conversation DTOs (distinct from `REQUEST_SCHEMAS`, the HTTP request bodies). */
 export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
   attachmentRef: ConversationAttachmentRefSchema,
+  contextReference: ContextReferenceSchema,
   input: ConversationInputDtoSchema,
   summary: ConversationSummarySchema,
 })
@@ -129,7 +160,8 @@ type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : ne
 // Bi-directional compile-time lock: the DTO interfaces and their runtime schemas can never drift again.
 const _conversationDtoSchemaParityLocks: [
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.attachmentRef>, ConversationAttachmentRef>,
+  AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.contextReference>, ContextReference>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.input>, ConversationInput>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.summary>, ConversationSummary>,
-] = [true, true, true]
+] = [true, true, true, true]
 void _conversationDtoSchemaParityLocks

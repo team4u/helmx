@@ -11,6 +11,8 @@ import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
 import type { ProfileStarterPrompt, PromptTemplate, ProviderConfig } from './assets.js'
 import { MODEL_REF_PATTERN, PROMPT_MODEL_SCOPES, TEMPLATE_ID_PATTERN } from './assets.js'
 import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
+import { MAX_CONTEXT_REFERENCES_PER_INPUT } from './context-reference.js'
+import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
 import type {
   ConversationRuntimeModelRequest,
@@ -181,6 +183,9 @@ const ConversationInputSchema = Type.Object(
     origin: Type.Optional(Type.Enum(['human', 'agent', 'trigger'] as const)),
     meta: Type.Optional(Type.Object({}, { additionalProperties: true })),
     attachments: Type.Optional(Type.Array(IdString)),
+    references: Type.Optional(
+      Type.Array(CONVERSATION_DTO_SCHEMAS.contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT }),
+    ),
     replaceFromEntryId: Type.Optional(SafePositiveInt),
     model: Type.Optional(Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.modelRef.source })),
     thinkingLevel: Type.Optional(ThinkingLevelSchema),

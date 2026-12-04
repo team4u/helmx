@@ -805,15 +805,16 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
 
   ctx.openScreen('conversation:1')
   ctx.openSplitScreen('screen:builtin:herdr/overview')
-  const sampleFileRef: SDK.WorkspaceFileReference = {
-    path: 'topics/overview.md',
+  const sampleRef: SDK.ContextReference = {
+    provider: 'core:workspace',
+    id: 'topics/overview.md#L10-L25',
     label: 'Overview',
-    startLine: 10,
-    endLine: 25,
+    hint: 'topics',
+    icon: 'file-text',
   }
   ctx.openAgentStandby('  notes  ', {
     split: true,
-    fileRefs: [sampleFileRef],
+    references: [sampleRef],
     appendText: '[Overview](topics/overview.md)\n',
     dedupeToken: '(topics/overview.md)',
   })
@@ -826,12 +827,12 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
       profileId: 'notes',
       options: {
         split: true,
-        fileRefs: [sampleFileRef],
+        references: [sampleRef],
         appendText: '[Overview](topics/overview.md)\n',
         dedupeToken: '(topics/overview.md)',
       },
     },
-  ], 'openAgentStandby trims profileId and forwards options (including fileRefs) through port.openAgentStandby')
+  ], 'openAgentStandby trims profileId and forwards options (including references) through port.openAgentStandby')
 
   ctx.openConversationDrawer(3)
   ctx.openArtifact('art-1')

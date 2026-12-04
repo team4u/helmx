@@ -10,6 +10,7 @@
  * do not pull in server-side TypeBox schema builders or registration validators.
  */
 import { Type, type Static, type TObject } from 'typebox'
+import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { OMNIBOX_SURFACE_KINDS } from './search.js'
 import {
   COMPOSER_COMPLETER_DOC_KINDS,
@@ -18,6 +19,7 @@ import {
   WORKBENCH_PANEL_WIDTHS,
   type CommandSpec,
   type ComposerCompleterSpec,
+  type ComposerCompletionItem,
   type ComposerCompletionSource,
   type MarkdownCodeBlockSpec,
   type PluginSlotContributionSpec,
@@ -147,6 +149,18 @@ const ComposerCompleterSpecSchema = Type.Object({
   source: ComposerCompletionSourceSchema,
 })
 
+export const COMPOSER_COMPLETION_ITEM_SCHEMA = Type.Object(
+  {
+    id: NonEmptyString,
+    label: NonEmptyString,
+    insertText: Type.String(),
+    hint: Type.Optional(Type.String()),
+    icon: Type.Optional(Type.String()),
+    reference: Type.Optional(CONVERSATION_DTO_SCHEMAS.contextReference),
+  },
+  { additionalProperties: false },
+)
+
 const WorkbenchPanelBadgeSchema = Type.Object(
   {
     doc: NonEmptyString,
@@ -217,11 +231,12 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof ToolViewSpecSchema>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'toolNames'>>,
   AssertExact<Static<typeof ComposerCompletionSourceSchema>, ComposerCompletionSource>,
   AssertExact<Static<typeof ComposerCompleterSpecSchema>, Pick<ComposerCompleterSpec, 'trigger' | 'source'>>,
+  AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
   AssertExact<Static<typeof WorkbenchPanelBadgeSchema>, WorkbenchPanelBadgeSpec>,
   AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'badge'>>,
   AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
 ] = [
-  true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
 ]
 void _uiSchemaParityLocks

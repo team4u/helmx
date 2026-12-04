@@ -8,8 +8,12 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { type TSchema } from 'typebox'
 import {
+  COMPOSER_COMPLETION_ITEM_SCHEMA,
   CONVERSATION_DTO_SCHEMAS,
+  CORE_WORKSPACE_REF_PROVIDER,
   HelmxError,
+  MAX_CONTEXT_REFERENCES_PER_INPUT,
+  REQUEST_SCHEMAS,
   assertSchemaCompilable,
   validateOrThrow,
   type ConversationInput,
@@ -219,5 +223,63 @@ describe('CONVERSATION_DTO_SCHEMAS', { timeout: 60_000 }, () => {
     rejects(check, { id: '', name: 'a', mimeType: 'text/plain', size: 1 }, 'empty id')
     rejects(check, { id: '\t', name: 'a', mimeType: 'text/plain', size: 1 }, 'whitespace-only id')
     rejects(check, { id: 'art-1', name: 'a', mimeType: 'text/plain', size: Number.MAX_SAFE_INTEGER + 1 }, 'unsafe size')
+  })
+
+  it('contextReference & input.references: enforces trimmed single-line fields, bounds, no control chars, and max items', { timeout: 60_000 }, () => {
+    assertSchemaCompilable(CONVERSATION_DTO_SCHEMAS.contextReference)
+    assertSchemaCompilable(COMPOSER_COMPLETION_ITEM_SCHEMA)
+    assertSchemaCompilable(REQUEST_SCHEMAS.conversationInput)
+
+    const refCheck = checker(CONVERSATION_DTO_SCHEMAS.contextReference)
+    const inputCheck = checker(CONVERSATION_DTO_SCHEMAS.input)
+    const reqCheck = checker(REQUEST_SCHEMAS.conversationInput)
+    const completionCheck = checker(COMPOSER_COMPLETION_ITEM_SCHEMA)
+
+    const validRef = {
+      provider: CORE_WORKSPACE_REF_PROVIDER,
+      id: 'src/index.ts#L1-L20',
+      label: 'index.ts',
+      hint: 'src',
+      icon: 'file-code',
+      target: 'screen:builtin:notes/library?path=src/index.ts',
+    }
+    accepts(refCheck, validRef, 'full valid context reference')
+    accepts(refCheck, { provider: 'builtin:notes', id: 'notes/a.md', label: 'Note A' }, 'minimal valid context reference')
+    accepts(inputCheck, input({ text: '', references: [validRef] }), 'input DTO with empty text and references')
+    accepts(reqCheck, { text: '', references: [validRef] }, 'HTTP input request with empty text and references')
+    accepts(
+      completionCheck,
+      { id: 'c1', label: 'index.ts', insertText: '@index.ts', reference: validRef },
+      'composer completion item with context reference',
+    )
+
+    const invalidRefs: Array<[string, unknown]> = [
+      ['empty provider', { provider: '', id: 'a', label: 'A' }],
+      ['untrimmed provider', { provider: ' core:workspace', id: 'a', label: 'A' }],
+      ['overlong provider', { provider: 'p'.repeat(129), id: 'a', label: 'A' }],
+      ['control char in provider', { provider: 'a\nb', id: 'a', label: 'A' }],
+      ['empty id', { provider: 'p', id: '', label: 'A' }],
+      ['whitespace id', { provider: 'p', id: '   ', label: 'A' }],
+      ['overlong id', { provider: 'p', id: 'x'.repeat(1025), label: 'A' }],
+      ['control char in id', { provider: 'p', id: 'a\u0000b', label: 'A' }],
+      ['multiline label', { provider: 'p', id: 'a', label: 'line1\nline2' }],
+      ['overlong label', { provider: 'p', id: 'a', label: 'l'.repeat(257) }],
+      ['control char in hint', { provider: 'p', id: 'a', label: 'A', hint: 'a\tb' }],
+      ['overlong hint', { provider: 'p', id: 'a', label: 'A', hint: 'h'.repeat(513) }],
+      ['overlong icon', { provider: 'p', id: 'a', label: 'A', icon: 'i'.repeat(65) }],
+      ['overlong target', { provider: 'p', id: 'a', label: 'A', target: 't'.repeat(513) }],
+      ['extra property', { provider: 'p', id: 'a', label: 'A', extra: true }],
+    ]
+    for (const [label, value] of invalidRefs) {
+      rejects(refCheck, value, label)
+    }
+
+    const tooMany = Array.from({ length: MAX_CONTEXT_REFERENCES_PER_INPUT + 1 }, (_, idx) => ({
+      provider: CORE_WORKSPACE_REF_PROVIDER,
+      id: `f-${idx}.ts`,
+      label: `f-${idx}.ts`,
+    }))
+    rejects(inputCheck, input({ references: tooMany }), 'DTO references exceeding maxItems')
+    rejects(reqCheck, { text: '', references: tooMany }, 'HTTP input references exceeding maxItems')
   })
 })

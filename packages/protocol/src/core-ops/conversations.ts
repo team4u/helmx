@@ -285,9 +285,10 @@ export const CONVERSATION_CORE_OPERATIONS = [
       command: ['send'],
       positional: [
         { field: 'conversationId', required: false, label: 'id' },
-        { field: 'text', required: true, label: 'text' },
+        { field: 'text', required: false, label: 'text' },
       ],
       flagAliases: { attachments: 'attach', replaceFromEntryId: 'replace-from', thinkingLevel: 'thinking' },
+      jsonFileFields: ['references'],
     },
     action: {
       exposeToPrompt: false,

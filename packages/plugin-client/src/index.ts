@@ -38,12 +38,12 @@ export type {
   PluginSlotPortItem,
 } from './host-port.js'
 export type {
+  ContextReference,
   HostModelEntry,
   HostModelsSlice,
   HostNodesSlice,
   HostProfilesSlice,
   OpenAgentStandbyOptions,
-  WorkspaceFileReference,
 } from '@helmx/protocol/browser'
 
 // ---- Plugin context (usePluginContext) and factory ----

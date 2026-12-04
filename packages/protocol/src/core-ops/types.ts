@@ -84,6 +84,8 @@ export interface CoreOperationCliSpec {
   readonly positional?: readonly CoreOperationPositionalSpec[]
   /** Map from input schema property name to CLI flag name (without leading `--`). */
   readonly flagAliases?: Readonly<Record<string, string>>
+  /** Schema property names that also accept `--<kebab-field>-file <path|->` JSON file/stdin input. */
+  readonly jsonFileFields?: readonly string[]
   /** Request timeout override in milliseconds (`0` disables timeout, e.g. `nodes.upgrade`). */
   readonly timeoutMs?: number
   /**

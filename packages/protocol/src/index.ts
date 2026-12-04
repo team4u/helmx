@@ -4,6 +4,7 @@
  */
 
 export * from './conversation.js'
+export * from './context-reference.js'
 export * from './conversation-schemas.js'
 export * from './timing.js'
 export * from './live-delta.js'

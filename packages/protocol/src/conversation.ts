@@ -4,8 +4,9 @@
  */
 
 import type { ConversationAttachmentRef } from './artifact.js'
+import type { ContextReference } from './context-reference.js'
 
-export type { ConversationAttachmentRef }
+export type { ConversationAttachmentRef, ContextReference }
 
 /**
  * Five-state machine values in canonical order; the single source for the {@link ConversationStatus}
@@ -230,6 +231,8 @@ export interface ConversationInput {
   meta?: Record<string, unknown>
   /** Artifact pointers attached to the input (written into the helmx.input entry after authorization checks; lightweight metadata only, no bytes). */
   attachments?: ConversationAttachmentRef[]
+  /** Structured `@` context references attached to the input (lightweight metadata only in `helmx.input`; resolved into model prompt text at submit time). */
+  references?: ContextReference[]
   /** Host-stamped provenance when submitted by a declared Human Channel plugin. */
   channel?: ConversationInputChannel
 }
@@ -371,6 +374,7 @@ export interface QueuedConversationInput {
   origin: InputOrigin
   createdAt: number
   attachments?: ConversationAttachmentRef[]
+  references?: ContextReference[]
   /** Host-stamped provenance when submitted by a declared Human Channel plugin. */
   channel?: ConversationInputChannel
   /** Validated, redacted input metadata carried on the queued `helmx.input` entry (e.g. `renderer` and card payloads). */
