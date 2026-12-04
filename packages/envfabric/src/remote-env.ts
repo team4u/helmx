@@ -226,6 +226,27 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     }
   }
 
+  /**
+   * Open a node-side reader handle: resolves the (bounded) RPC and sends the open call, returning the
+   * `(rpc, readerId)` pair every later read/close must keep checking against the current proxy
+   * (cross-generation guard). Transport loss reports `unknown` (never auto-retried); abort propagates.
+   */
+  async #openReader(
+    context: Context,
+    path: string,
+    open: (rpc: NodeEnvRpcFunctions) => Promise<RpcResult<{ readerId: string }>>,
+  ): Promise<Result<{ rpc: NodeEnvRpcFunctions; readerId: string }, FileError>> {
+    const rpc = await this.#rpcBounded(context)
+    try {
+      const result = await open(rpc)
+      if (!result.ok) return unwrapFile(result, path)
+      return { ok: true, value: { rpc, readerId: result.value.readerId } }
+    } catch (error) {
+      if (context.abortSignal?.aborted) throw error
+      throw new Error(lostMessage(this.#nodeIdValue, error))
+    }
+  }
+
   // ---- FileSystem -----------------------------------------------------------
 
   async absolutePath(path: string, context: Context): Promise<Result<string, FileError>> {
@@ -249,16 +270,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
   }
 
   async openTextLineReader(path: string, context: Context): Promise<Result<TextLineReader, FileError>> {
-    const rpc = await this.#rpcBounded(context)
-    let readerId: string
-    try {
-      const result = await rpc.envOpenTextLineReader({ path, cwd: this.cwd })
-      if (!result.ok) return unwrapFile(result, path)
-      readerId = result.value.readerId
-    } catch (error) {
-      if (context.abortSignal?.aborted) throw error
-      throw new Error(lostMessage(this.#nodeIdValue, error))
-    }
+    const opened = await this.#openReader(context, path, (rpc) => rpc.envOpenTextLineReader({ path, cwd: this.cwd }))
+    if (!opened.ok) return opened
+    const { rpc, readerId } = opened.value
     return {
       ok: true,
       value: {
@@ -297,16 +311,11 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     options: { noFollow?: boolean } | undefined,
     context: Context,
   ): Promise<Result<BinaryReader, FileError>> {
-    const rpc = await this.#rpcBounded(context)
-    let readerId: string
-    try {
-      const result = await rpc.envOpenBinaryReader({ path, noFollow: options?.noFollow, cwd: this.cwd })
-      if (!result.ok) return unwrapFile(result, path)
-      readerId = result.value.readerId
-    } catch (error) {
-      if (context.abortSignal?.aborted) throw error
-      throw new Error(lostMessage(this.#nodeIdValue, error))
-    }
+    const opened = await this.#openReader(context, path, (rpc) =>
+      rpc.envOpenBinaryReader({ path, noFollow: options?.noFollow, cwd: this.cwd }),
+    )
+    if (!opened.ok) return opened
+    const { rpc, readerId } = opened.value
     // Cross-generation check: verify original RPC is still active before each call (never route old handles to a new generation).
     const guard = (): FileError | undefined =>
       this.#isCurrentRpc(rpc) ? undefined : this.#staleReaderError(path)
@@ -409,16 +418,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
   }
 
   async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
-    const rpc = await this.#rpcBounded(context)
-    let readerId: string
-    try {
-      const result = await rpc.envOpenDirReader({ path, cwd: this.cwd })
-      if (!result.ok) return unwrapFile(result, path)
-      readerId = result.value.readerId
-    } catch (error) {
-      if (context.abortSignal?.aborted) throw error
-      throw new Error(lostMessage(this.#nodeIdValue, error))
-    }
+    const opened = await this.#openReader(context, path, (rpc) => rpc.envOpenDirReader({ path, cwd: this.cwd }))
+    if (!opened.ok) return opened
+    const { rpc, readerId } = opened.value
     return {
       ok: true,
       value: {

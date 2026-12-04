@@ -23,6 +23,7 @@ import {
   isProcessAlive,
   readLogFrom,
   readLogTailBounded,
+  readProcessPpid,
   readProcessStartTime,
   waitForPidExit,
 } from '../process-utils.js';
@@ -442,27 +443,6 @@ export interface StopHubViaControlOptions {
 export type StopHubViaControlOutcome =
   | { stopped: true; pid: number; escalated: boolean }
   | { stopped: false; reason: 'no_control_record' | 'control_rejected'; detail: string };
-
-function parseLinuxPpid(statContent: string): number | null {
-  const close = statContent.lastIndexOf(')');
-  if (close === -1) return null;
-  const fields = statContent.slice(close + 2).trim().split(/\s+/);
-  // fields[0] is `state` (field 3 overall); ppid is field 4 -> index 1.
-  const raw = fields[1];
-  if (raw === undefined || !/^\d+$/.test(raw)) return null;
-  const parsed = Number(raw);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-}
-
-async function readProcessPpid(pid: number): Promise<number | null> {
-  if (process.platform !== 'linux') return null;
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  try {
-    return parseLinuxPpid(await fsp.readFile(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return null;
-  }
-}
 
 function unverifiableIdentityError(message: string): Error {
   return Object.assign(new Error(message), { code: 'hub_identity_unverifiable' });

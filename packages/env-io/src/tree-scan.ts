@@ -17,7 +17,7 @@ import type { Dirent, Stats } from 'node:fs'
 import { lstat, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EnvScanTreeEntry, EnvScanTreeOptions, EnvScanTreeResult } from '@helmx/protocol'
-import type { DirScanErrorCode, DirScanFailure, DirScanResult } from './dir-scan.js'
+import { abortedDirScanFailure, toDirScanFailure, type DirScanFailure, type DirScanResult } from './dir-scan.js'
 
 export const DEFAULT_TREE_SCAN_MAX_ENTRIES = 5_000
 export const MAX_TREE_SCAN_ENTRIES = 100_000
@@ -26,33 +26,8 @@ export interface ScanLocalTreeOptions extends EnvScanTreeOptions {
   signal?: AbortSignal
 }
 
-const FAILURE_CODE_BY_ERRNO: Readonly<Record<string, DirScanErrorCode>> = {
-  ABORT_ERR: 'aborted',
-  ENOENT: 'not_found',
-  EACCES: 'permission_denied',
-  EPERM: 'permission_denied',
-  ENOTDIR: 'not_directory',
-  EISDIR: 'is_directory',
-  EINVAL: 'invalid',
-}
-
-function toFailure(error: unknown, fallbackPath: string): DirScanFailure {
-  const cause = error instanceof Error ? error : new Error(String(error))
-  const errnoError = 'code' in cause ? (cause as NodeJS.ErrnoException) : undefined
-  const errno = errnoError?.code
-  return {
-    code: errno !== undefined && errno in FAILURE_CODE_BY_ERRNO ? FAILURE_CODE_BY_ERRNO[errno]! : 'unknown',
-    message: errnoError !== undefined ? errnoError.message : cause.message,
-    path: typeof errnoError?.path === 'string' ? errnoError.path : fallbackPath,
-    cause,
-  }
-}
-
-function abortedFailure(path: string): DirScanFailure {
-  return { code: 'aborted', message: 'aborted', path }
-}
-
-function normalizeExtensionSet(extensions: readonly string[] | undefined): ReadonlySet<string> | undefined {
+/** Normalize an extension allowlist to lowercase `.`-prefixed suffixes (shared with the remote `listDir` fallback walk in `@helmx/envfabric`). */
+export function normalizeExtensionSet(extensions: readonly string[] | undefined): ReadonlySet<string> | undefined {
   if (extensions === undefined || extensions.length === 0) return undefined
   const set = new Set<string>()
   for (const raw of extensions) {
@@ -63,7 +38,8 @@ function normalizeExtensionSet(extensions: readonly string[] | undefined): Reado
   return set.size > 0 ? set : undefined
 }
 
-function matchesExtension(name: string, extSet: ReadonlySet<string> | undefined): boolean {
+/** Whether `name` carries one of the normalized `extSet` suffixes (a hidden file like `.gitignore` has no extension). */
+export function matchesExtension(name: string, extSet: ReadonlySet<string> | undefined): boolean {
   if (extSet === undefined) return true
   const dot = name.lastIndexOf('.')
   if (dot <= 0) return false
@@ -79,7 +55,7 @@ export async function scanLocalDirectoryTree(
 ): Promise<DirScanResult<EnvScanTreeResult>> {
   const signal = opts.signal
   if (signal?.aborted) {
-    return { ok: false, error: abortedFailure(rootDir) }
+    return { ok: false, error: abortedDirScanFailure(rootDir) }
   }
   if (typeof rootDir !== 'string' || rootDir.trim() === '' || rootDir.includes('\u0000')) {
     return {
@@ -105,7 +81,7 @@ export async function scanLocalDirectoryTree(
   try {
     rootStats = await stat(rootDir)
   } catch (error) {
-    return { ok: false, error: toFailure(error, rootDir) }
+    return { ok: false, error: toDirScanFailure(error, rootDir) }
   }
   if (!rootStats.isDirectory()) {
     return {
@@ -121,7 +97,7 @@ export async function scanLocalDirectoryTree(
 
   while (head < queue.length && !truncated) {
     if (signal?.aborted) {
-      return { ok: false, error: abortedFailure(rootDir) }
+      return { ok: false, error: abortedDirScanFailure(rootDir) }
     }
     const current = queue[head++]!
     let dirents: Dirent[]
@@ -130,7 +106,7 @@ export async function scanLocalDirectoryTree(
     } catch (error) {
       // Failure on root directory itself is fatal; unreadable subdirectories are skipped tolerantly.
       if (current.relPrefix === '') {
-        return { ok: false, error: toFailure(error, rootDir) }
+        return { ok: false, error: toDirScanFailure(error, rootDir) }
       }
       continue
     }
@@ -139,7 +115,7 @@ export async function scanLocalDirectoryTree(
 
     for (const dirent of dirents) {
       if (signal?.aborted) {
-        return { ok: false, error: abortedFailure(rootDir) }
+        return { ok: false, error: abortedDirScanFailure(rootDir) }
       }
       const name = dirent.name
       if (name === '.' || name === '..') continue

@@ -7,6 +7,8 @@ import type { ExecutionEnv, FileError } from '@earendil-works/pi-durable/env'
 import {
   DEFAULT_TREE_SCAN_MAX_ENTRIES,
   MAX_TREE_SCAN_ENTRIES,
+  matchesExtension,
+  normalizeExtensionSet,
   scanLocalDirectoryTree,
   type DirScanFailure,
 } from '@helmx/env-io'
@@ -31,24 +33,6 @@ export interface ScanNodeTreeDeps {
   nodePlatformOf(nodeId: string): string | undefined
   envFor(nodeId: string, cwd: string): ExecutionEnv
   getNodeEnvRpc(nodeId: string): NodeEnvRpcFunctions | undefined
-}
-
-function normalizeExtensionSet(extensions: readonly string[] | undefined): ReadonlySet<string> | undefined {
-  if (extensions === undefined || extensions.length === 0) return undefined
-  const set = new Set<string>()
-  for (const raw of extensions) {
-    const trimmed = raw.trim().toLowerCase()
-    if (trimmed === '') continue
-    set.add(trimmed.startsWith('.') ? trimmed : `.${trimmed}`)
-  }
-  return set.size > 0 ? set : undefined
-}
-
-function matchesExtension(name: string, extSet: ReadonlySet<string> | undefined): boolean {
-  if (extSet === undefined) return true
-  const dot = name.lastIndexOf('.')
-  if (dot <= 0) return false
-  return extSet.has(name.slice(dot).toLowerCase())
 }
 
 function mapScanFailureToHelmxError(

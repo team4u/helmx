@@ -80,6 +80,7 @@ export interface DirScanner {
 /**
  * `node:fs` errno codes mapped exactly like pi-durable's own `toFileError` (codes outside the table are `unknown`),
  * so a failing directory handle surfaces with the same `FileError` code the SDK reader would have produced.
+ * Shared by the paged/flat directory scanners and the tree scanner (`tree-scan.ts`).
  */
 const FAILURE_CODE_BY_ERRNO: Readonly<Record<string, DirScanErrorCode>> = {
   ABORT_ERR: 'aborted',
@@ -97,7 +98,8 @@ const DEFAULT_IO: DirScanIo = {
   lstat: (path) => lstat(path),
 }
 
-function toFailure(error: unknown, fallbackPath: string): DirScanFailure {
+/** Map an unexpected I/O error to a `DirScanFailure` (errno table above; `path` prefers the errno's own path). */
+export function toDirScanFailure(error: unknown, fallbackPath: string): DirScanFailure {
   const cause = error instanceof Error ? error : new Error(String(error))
   const errnoError = 'code' in cause ? (cause as NodeJS.ErrnoException) : undefined
   const errno = errnoError?.code
@@ -109,7 +111,8 @@ function toFailure(error: unknown, fallbackPath: string): DirScanFailure {
   }
 }
 
-function abortedFailure(path: string): DirScanFailure {
+/** Structured `aborted` failure for a scan cancelled before or during enumeration. */
+export function abortedDirScanFailure(path: string): DirScanFailure {
   return { code: 'aborted', message: 'aborted', path }
 }
 
@@ -152,7 +155,7 @@ class TolerantDirScanner implements DirScanner {
   }
 
   async next(maxEntries: number, signal?: AbortSignal): Promise<DirScanResult<DirScanPage>> {
-    if (signal?.aborted) return { ok: false, error: abortedFailure(this.#path) }
+    if (signal?.aborted) return { ok: false, error: abortedDirScanFailure(this.#path) }
     if (this.#closed) return { ok: false, error: { code: 'invalid', message: 'Directory reader is closed', path: this.#path } }
     if (!Number.isSafeInteger(maxEntries) || maxEntries <= 0) {
       return { ok: false, error: { code: 'invalid', message: 'maxEntries must be a positive safe integer', path: this.#path } }
@@ -165,15 +168,15 @@ class TolerantDirScanner implements DirScanner {
           this.#done = true
           break
         }
-        if (signal?.aborted) return { ok: false, error: abortedFailure(this.#path) }
+        if (signal?.aborted) return { ok: false, error: abortedDirScanFailure(this.#path) }
         const entry = await scanEntry(this.#path, dirent.name, this.#io)
         // An abort racing the lstat surfaces as aborted rather than counting as a skipped entry.
-        if (signal?.aborted) return { ok: false, error: abortedFailure(this.#path) }
+        if (signal?.aborted) return { ok: false, error: abortedDirScanFailure(this.#path) }
         if (entry !== undefined) entries.push(entry)
       }
       return { ok: true, value: { entries, done: this.#done } }
     } catch (error) {
-      return { ok: false, error: toFailure(error, this.#path) }
+      return { ok: false, error: toDirScanFailure(error, this.#path) }
     }
   }
 
@@ -194,16 +197,16 @@ export async function openDirScanner(
   signal?: AbortSignal,
   io: DirScanIo = DEFAULT_IO,
 ): Promise<DirScanResult<DirScanner>> {
-  if (signal?.aborted) return { ok: false, error: abortedFailure(path) }
+  if (signal?.aborted) return { ok: false, error: abortedDirScanFailure(path) }
   let handle: DirScanHandle
   try {
     handle = await io.opendir(path)
   } catch (error) {
-    return { ok: false, error: toFailure(error, path) }
+    return { ok: false, error: toDirScanFailure(error, path) }
   }
   if (signal?.aborted) {
     await handle.close().catch(() => undefined)
-    return { ok: false, error: abortedFailure(path) }
+    return { ok: false, error: abortedDirScanFailure(path) }
   }
   return { ok: true, value: new TolerantDirScanner(handle, path, io) }
 }
@@ -217,16 +220,16 @@ export async function scanDirectory(
   signal?: AbortSignal,
   io: DirScanIo = DEFAULT_IO,
 ): Promise<DirScanResult<DirScanEntry[]>> {
-  if (signal?.aborted) return { ok: false, error: abortedFailure(path) }
+  if (signal?.aborted) return { ok: false, error: abortedDirScanFailure(path) }
   let dirents: readonly { readonly name: string }[]
   try {
     dirents = await io.readdir(path)
   } catch (error) {
-    return { ok: false, error: toFailure(error, path) }
+    return { ok: false, error: toDirScanFailure(error, path) }
   }
   const entries: DirScanEntry[] = []
   for (const dirent of dirents) {
-    if (signal?.aborted) return { ok: false, error: abortedFailure(path) }
+    if (signal?.aborted) return { ok: false, error: abortedDirScanFailure(path) }
     const entry = await scanEntry(path, dirent.name, io)
     if (entry !== undefined) entries.push(entry)
   }

@@ -3,8 +3,9 @@
  * so `@helmx/node`, `@helmx/cli`, `@helmx/kernel`, and payload scripts share one implementation):
  *
  * - `isProcessAlive` / `waitForPidExit`: process liveness checks and bounded exit polling;
- * - `parseLinuxStartTime` / `readProcessStartTime`: raw `/proc/<pid>/stat` field-22 clock ticks
- *   (single source of truth for Linux PID-reuse identity proofs);
+ * - `parseLinuxStartTime` / `parseLinuxPpid` / `readProcessStartTime` / `readProcessPpid`: raw
+ *   `/proc/<pid>/stat` field-22 clock ticks and field-4 parent PID (single source of truth for Linux
+ *   PID-reuse identity proofs and wrapper/child relationship checks);
  * - `readLogTailBounded` / `readLogFrom`: UTF-8-safe bounded log tailing and incremental byte-offset reading;
  * - `withCrossProcessFileLock`: atomic cross-process file lock (`temp + fsync + fs.link`, `wx` fallback)
  *   with marker-guarded dead-PID stale recovery, post-publish ownership confirmation, settle grace
@@ -12,6 +13,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -70,19 +72,46 @@ export async function waitForPidExit(
 }
 
 /**
- * Parse the start-time field (field 22, raw clock ticks since boot) out of `/proc/<pid>/stat`.
- * The `comm` field may contain spaces and parentheses, so fields are counted after the final `)`.
- * Returns `null` when the content does not match a valid stat line (explicit, never guessed).
+ * Fields of a `/proc/<pid>/stat` line counted after the final `)` (the `comm` field may contain spaces
+ * and parentheses), so `fields[0]` is `state` (field 3 overall). `null` when the content does not look
+ * like a stat line (explicit, never guessed). Single source of truth for Linux `/proc` parsing.
  */
-export function parseLinuxStartTime(statContent: string): number | null {
+function linuxStatFields(statContent: string): string[] | null {
   const close = statContent.lastIndexOf(')');
   if (close === -1) return null;
-  const fields = statContent.slice(close + 2).trim().split(/\s+/);
-  // fields[0] is `state` (field 3 overall); start time is field 22 -> index 19.
-  const raw = fields[19];
+  return statContent.slice(close + 2).trim().split(/\s+/);
+}
+
+/** Numeric `/proc/<pid>/stat` field (non-negative safe integer) or `null` when absent/malformed. */
+function parseLinuxStatNumber(statContent: string, fieldIndex: number): number | null {
+  const raw = linuxStatFields(statContent)?.[fieldIndex];
   if (raw === undefined || !/^\d+$/.test(raw)) return null;
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+/**
+ * Parse the start-time field (field 22, raw clock ticks since boot) out of `/proc/<pid>/stat`.
+ */
+export function parseLinuxStartTime(statContent: string): number | null {
+  // fields[0] is `state` (field 3 overall); start time is field 22 -> index 19.
+  return parseLinuxStatNumber(statContent, 19);
+}
+
+/** Parse the parent PID field (field 4 -> index 1) out of `/proc/<pid>/stat>` (pid reuse / wrapper identity checks). */
+export function parseLinuxPpid(statContent: string): number | null {
+  return parseLinuxStatNumber(statContent, 1);
+}
+
+/** Read and parse `/proc/<pid>/stat` on Linux; `null` off Linux or when unreadable. */
+async function readLinuxProcStat(pid: number, parse: (statContent: string) => number | null): Promise<number | null> {
+  if (process.platform !== 'linux') return null;
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    return parse(await fsp.readFile(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -90,12 +119,40 @@ export function parseLinuxStartTime(statContent: string): number | null {
  * unreadable. Single source of truth shared by launcher, hub, and payload handoff.
  */
 export async function readProcessStartTime(pid: number): Promise<number | null> {
-  if (process.platform !== 'linux') return null;
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+  return readLinuxProcStat(pid, parseLinuxStartTime);
+}
+
+/** Current Linux `/proc/<pid>/stat` parent PID, or `null` off Linux or when unreadable (two-level payload wrapper check). */
+export async function readProcessPpid(pid: number): Promise<number | null> {
+  return readLinuxProcStat(pid, parseLinuxPpid);
+}
+
+/**
+ * Open `logFile` for reading together with its `stat`: `undefined` only on `ENOENT`; a directory fails
+ * exactly like `read()` would (`EISDIR`) with the handle already closed. Shared by both log readers.
+ */
+async function openLogForRead(logFile: string): Promise<{ handle: fsp.FileHandle; stat: Stats } | undefined> {
+  let handle: fsp.FileHandle;
   try {
-    return parseLinuxStartTime(await fsp.readFile(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return null;
+    handle = await fsp.open(logFile, 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  try {
+    const stat = await handle.stat();
+    if (stat.isDirectory()) {
+      throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read (${logFile})`), {
+        code: 'EISDIR',
+        errno: -21,
+        syscall: 'read',
+        path: logFile,
+      });
+    }
+    return { handle, stat };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -143,23 +200,10 @@ export async function readLogTailBounded(
   maxBytes: number = DEFAULT_LOG_TAIL_MAX_BYTES,
 ): Promise<string> {
   if (maxLines <= 0 || maxBytes <= 0) return '';
-  let handle: fsp.FileHandle;
+  const opened = await openLogForRead(logFile);
+  if (opened === undefined) return '';
+  const { handle, stat } = opened;
   try {
-    handle = await fsp.open(logFile, 'r');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
-    throw error;
-  }
-  try {
-    const stat = await handle.stat();
-    if (stat.isDirectory()) {
-      throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read (${logFile})`), {
-        code: 'EISDIR',
-        errno: -21,
-        syscall: 'read',
-        path: logFile,
-      });
-    }
     if (stat.size <= 0) return '';
     const readBytes = Math.min(stat.size, maxBytes);
     const startOffset = stat.size - readBytes;
@@ -191,23 +235,10 @@ export async function readLogFrom(
   offset: number,
   maxBytes: number = DEFAULT_LOG_READ_MAX_BYTES,
 ): Promise<{ text: string; offset: number }> {
-  let handle: fsp.FileHandle;
+  const opened = await openLogForRead(logFile);
+  if (opened === undefined) return { text: '', offset };
+  const { handle, stat } = opened;
   try {
-    handle = await fsp.open(logFile, 'r');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { text: '', offset };
-    throw error;
-  }
-  try {
-    const stat = await handle.stat();
-    if (stat.isDirectory()) {
-      throw Object.assign(new Error(`EISDIR: illegal operation on a directory, read (${logFile})`), {
-        code: 'EISDIR',
-        errno: -21,
-        syscall: 'read',
-        path: logFile,
-      });
-    }
     if (stat.size <= offset) return { text: '', offset };
     const length = Math.min(stat.size - offset, maxBytes);
     const buffer = Buffer.alloc(length);

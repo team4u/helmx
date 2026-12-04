@@ -93,7 +93,8 @@ interface EnvTargetSnapshot {
   key: string
   nodeId: string
   cwd: string
-  conversationId?: number
+  /** Only conversation targets are cached, so every entry carries its conversation id. */
+  conversationId: number
 }
 
 /**
@@ -452,11 +453,8 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const baseKey = (nodeId: string, cwd: string, conversationId: number): string =>
     `${nodeId}\u0000${cwd}\u0000${conversationId}`
 
-  /** Extract conversationId segment from `baseKey`. */
-  const conversationIdOfKey = (key: string): number | undefined => {
-    const part = key.split('\u0000')[2]
-    return part !== undefined && part !== '-' && /^\d+$/.test(part) ? Number(part) : undefined
-  }
+  /** Conversation id segment of `baseKey` (every cached key is built from a numeric conversation id). */
+  const conversationIdOfKey = (key: string): number => Number(key.split('\u0000')[2])
 
   /** Create an uncached backend: local runs in-process; remote uses `RemoteExecutionEnv` (manages sinks per exec). */
   const freshBase = (nodeId: string, cwd: string): ExecutionEnv =>
@@ -621,15 +619,15 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         throw new HelmxError('node_path_usage_failed', `local process usage scan failed: ${message}`, 502, { nodeId })
       }
       // Remote: scan on the target node directly; never fall back to local.
-      const fn = rpc!.envPathUsage
-      if (fn === undefined) {
-        throw new HelmxError(
+      const envPathUsageUnsupported = (details?: { cause: string }): HelmxError =>
+        new HelmxError(
           'path_usage_not_supported',
           `node ${nodeId} daemon does not support envPathUsage (outdated version?); cannot verify zero usage and will not fall back to local scan`,
           501,
-          { nodeId },
+          { nodeId, ...(details ?? {}) },
         )
-      }
+      const fn = rpc!.envPathUsage
+      if (fn === undefined) throw envPathUsageUnsupported()
       // birpc may resolve to undefined (gateway absorbs missing-method errors on old daemons): explicitly allow undefined.
       let result: RpcResult<import('@helmx/protocol').NodePathUsage> | undefined
       try {
@@ -640,12 +638,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         // transport/timeout errors remain 502.
         const message = error instanceof Error ? error.message : String(error)
         if (message.includes('[birpc] function') && message.includes('not found')) {
-          throw new HelmxError(
-            'path_usage_not_supported',
-            `node ${nodeId} daemon does not support envPathUsage (outdated version?); cannot verify zero usage and will not fall back to local scan`,
-            501,
-            { nodeId, cause: message },
-          )
+          throw envPathUsageUnsupported({ cause: message })
         }
         throw new HelmxError(
           'node_path_usage_failed',
@@ -657,12 +650,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       if (result === undefined || result === null) {
         // Older daemon without `envPathUsage`: birpc gateway `onGeneralError` absorbed it as undefined—classify
         // as unsupported (501), never fall back to local and never treat as an empty snapshot.
-        throw new HelmxError(
-          'path_usage_not_supported',
-          `node ${nodeId} daemon does not support envPathUsage (outdated version?); cannot verify zero usage and will not fall back to local scan`,
-          501,
-          { nodeId },
-        )
+        throw envPathUsageUnsupported()
       }
       // Strict RPC envelope validation: `ok` must be strictly boolean; failed envelopes must carry valid
       // `code`/`message`—invalid envelopes fail explicitly with `node_path_usage_failed` rather than TypeErrors later.
@@ -892,7 +880,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         key,
         nodeId: key.split('\u0000')[0]!,
         cwd: key.split('\u0000')[1]!,
-        ...(conversationIdOfKey(key) !== undefined ? { conversationId: conversationIdOfKey(key) } : {}),
+        conversationId: conversationIdOfKey(key),
       }))
     },
 

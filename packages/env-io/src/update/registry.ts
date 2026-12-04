@@ -7,7 +7,6 @@
  * staging. Timeouts abort explicitly and surface as errors, never as empty results.
  */
 import fs from 'node:fs/promises';
-import rawFs from 'node:fs';
 import { createHash, type Hash } from 'node:crypto';
 import process from 'node:process';
 import { UpgradeRejectedError } from './errors.js';
@@ -125,6 +124,7 @@ export interface DownloadTarballOptions {
   timeoutMs?: number;
 }
 
+/** Download a tarball to `destPath` (mode `0600`) with a hard timeout, returning the SHA-512 SRI computed in the same pass. */
 /** Write the whole chunk, retrying short writes (`FileHandle.write` may accept only part of a chunk). */
 async function writeChunkFully(handle: fs.FileHandle, chunk: Uint8Array): Promise<void> {
   let written = 0;
@@ -180,22 +180,6 @@ async function downloadTarballWithSri(
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** Download a tarball to `destPath` (mode `0600`) with a hard timeout; integrity is verified by the caller. */
-export async function downloadTarball(url: string, destPath: string, options?: DownloadTarballOptions): Promise<void> {
-  await downloadTarballWithSri(url, destPath, options);
-}
-
-/** Compute the SRI string (`sha512-<base64>`) of a file, streamed so large tarballs stay off the heap. */
-export function computeSri(filePath: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha512');
-    const stream = rawFs.createReadStream(filePath);
-    stream.on('error', reject);
-    stream.on('data', (chunk: string | Buffer) => hash.update(chunk));
-    stream.on('end', () => resolve(`sha512-${hash.digest('base64')}`));
-  });
 }
 
 /**

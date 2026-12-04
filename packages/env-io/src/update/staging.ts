@@ -20,6 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { randomUUID } from 'node:crypto';
 import { atomicWriteJson } from '../atomic-write.js';
+import { readStateJson } from './state.js';
 import { UpgradeRejectedError } from './errors.js';
 import { isPathInside, resolveRelativeInside } from '../path-containment.js';
 import { assertStrictSemver } from './semver.js';
@@ -324,7 +325,7 @@ export async function stageRelease(
   const completePath = path.join(versionRoot, '.complete');
 
   if (!options?.force) {
-    const cached = await readMarker(completePath);
+    const cached = await readStateJson(completePath, validateCompleteMarker, '.complete');
     if (cached && cached.version === targetVersion) {
       return await revalidateCachedRelease(stateDir, targetVersion, cached, layout);
     }
@@ -389,21 +390,5 @@ export async function stageRelease(
       }
     }
     throw error;
-  }
-}
-
-async function readMarker(completePath: string): Promise<CompleteMarker | null> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(completePath, 'utf8');
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return null;
-    throw new Error(`failed to read .complete (${completePath}): ${code ?? (error instanceof Error ? error.message : String(error))}`);
-  }
-  try {
-    return validateCompleteMarker(JSON.parse(raw));
-  } catch (error) {
-    throw new Error(`.complete is corrupt (${completePath}): ${error instanceof Error ? error.message : String(error)}`);
   }
 }

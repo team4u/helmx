@@ -44,6 +44,13 @@ const DEFAULT_REVISION_MAX_BYTES = 10 * 1024 * 1024
 const STRICT_HEX_SHA_RE = /^[0-9a-f]{7,40}$/
 const GIT_LOG_FORMAT = '%H%x1f%h%x1f%aI%x1f%at%x1f%an%x1f%s%x1e'
 
+/** The daemon's `git` could not be executed (missing binary / launcher failure). */
+const gitUnavailable = (nodeId: string): HelmxError =>
+  new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+
+/** Operator-facing reason for a non-zero git exit: its stderr, or the bare exit code when stderr is empty. */
+const describeGitFailure = (outcome: GitExecOutcome): string => outcome.stderr.trim() || `exit ${String(outcome.exitCode)}`
+
 export interface ReadOnlyGitHistoryHostDeps {
   isOnline(nodeId: string): boolean
   nodePlatformOf(nodeId: string): string | undefined
@@ -343,7 +350,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
         }
         throw new HelmxError(
           'git_error',
-          `failed to read Git history for '${normRel}': ${outcome.stderr.trim() || `exit ${String(outcome.exitCode)}`}`,
+          `failed to read Git history for '${normRel}': ${describeGitFailure(outcome)}`,
           500,
           { nodeId, path: normRel },
         )
@@ -400,7 +407,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
 
       const repo = await detectRepoForCanonicalRoot(nodeId, canonRoot, shape, env, opts?.signal)
       if (!repo.gitAvailable) {
-        throw new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+        throw gitUnavailable(nodeId)
       }
       if (repo.repoRoot === undefined) {
         throw new HelmxError('not_found', `directory is not inside a Git repository on node ${nodeId}`, 404, {
@@ -432,7 +439,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
         )
       }
       if (looksLikeMissingGit(outcome)) {
-        throw new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+        throw gitUnavailable(nodeId)
       }
       if (outcome.exitCode !== 0) {
         const stderr = outcome.stderr
@@ -451,7 +458,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
         }
         throw new HelmxError(
           'git_error',
-          `failed to read revision '${cleanRev}' of '${normRel}': ${stderr.trim() || `exit ${String(outcome.exitCode)}`}`,
+          `failed to read revision '${cleanRev}' of '${normRel}': ${describeGitFailure(outcome)}`,
           500,
           { nodeId, path: normRel, rev: cleanRev },
         )
@@ -472,7 +479,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
 
       const info = await detectRepoForCanonicalRoot(nodeId, canonRoot, shape, env, signal)
       if (!info.gitAvailable) {
-        throw new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+        throw gitUnavailable(nodeId)
       }
       if (!info.canInitGit) {
         throw new HelmxError(
@@ -485,12 +492,12 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
 
       const outcome = await execGit(env, nodeId, canonRoot, ['init'], { signal })
       if (looksLikeMissingGit(outcome)) {
-        throw new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+        throw gitUnavailable(nodeId)
       }
       if (outcome.exitCode !== 0) {
         throw new HelmxError(
           'git_error',
-          `failed to initialize Git repository in '${canonRoot}': ${outcome.stderr.trim() || `exit ${String(outcome.exitCode)}`}`,
+          `failed to initialize Git repository in '${canonRoot}': ${describeGitFailure(outcome)}`,
           500,
           { nodeId, rootPath: canonRoot },
         )
@@ -556,7 +563,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
 
           const repo = await detectRepoForCanonicalRoot(nodeId, canonRoot, shape, env, opts?.signal)
           if (!repo.gitAvailable) {
-            throw new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+            throw gitUnavailable(nodeId)
           }
           if (!repo.isOwnRepo || repo.repoRoot === undefined) {
             throw new HelmxError(
@@ -576,12 +583,12 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
             signal: opts?.signal,
           })
           if (looksLikeMissingGit(addOutcome)) {
-            throw new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+            throw gitUnavailable(nodeId)
           }
           if (addOutcome.exitCode !== 0) {
             throw new HelmxError(
               'git_error',
-              `failed to stage paths in '${canonRoot}': ${addOutcome.stderr.trim() || `exit ${String(addOutcome.exitCode)}`}`,
+              `failed to stage paths in '${canonRoot}': ${describeGitFailure(addOutcome)}`,
               500,
               { nodeId, rootPath: canonRoot },
             )
@@ -597,7 +604,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
           if (diffOutcome.exitCode !== 1) {
             throw new HelmxError(
               'git_error',
-              `failed to inspect staged diff in '${canonRoot}': ${diffOutcome.stderr.trim() || `exit ${String(diffOutcome.exitCode)}`}`,
+              `failed to inspect staged diff in '${canonRoot}': ${describeGitFailure(diffOutcome)}`,
               500,
               { nodeId, rootPath: canonRoot },
             )
@@ -611,7 +618,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
             { signal: opts?.signal },
           )
           if (looksLikeMissingGit(commitOutcome)) {
-            throw new HelmxError('git_unavailable', `Git binary is not available on node ${nodeId}`, 501, { nodeId })
+            throw gitUnavailable(nodeId)
           }
           if (commitOutcome.exitCode !== 0) {
             const combined = `${commitOutcome.stdout}\n${commitOutcome.stderr}`.toLowerCase()
@@ -620,7 +627,7 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
             }
             throw new HelmxError(
               'git_error',
-              `failed to commit snapshot in '${canonRoot}': ${commitOutcome.stderr.trim() || `exit ${String(commitOutcome.exitCode)}`}`,
+              `failed to commit snapshot in '${canonRoot}': ${describeGitFailure(commitOutcome)}`,
               500,
               { nodeId, rootPath: canonRoot },
             )

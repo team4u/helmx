@@ -41,9 +41,7 @@ export {
   resolveRegistryUrl,
   fetchExactManifest,
   fetchLatestVersion,
-  downloadTarball,
   downloadVerifiedTarball,
-  computeSri,
   type RegistryManifest,
   type DownloadTarballOptions,
 } from './registry.js';

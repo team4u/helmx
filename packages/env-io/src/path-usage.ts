@@ -89,6 +89,9 @@ export function validatePosixScanPath(path: string): { ok: true; value: string }
   return { ok: true, value: normalized }
 }
 
+/** PIDs inspected concurrently per batch (bounded fan-out; a `setImmediate` yield between batches keeps the event loop responsive). */
+const PID_BATCH_SIZE = 16
+
 /** Strip Linux's `' (deleted)'` symlink suffix before path comparison while preserving the raw path in reports. */
 function stripDeletedSuffix(candidate: string): string {
   return candidate.endsWith(' (deleted)') ? candidate.slice(0, -' (deleted)'.length) : candidate
@@ -214,8 +217,6 @@ export async function scanPathUsage(target: string, options: ScanPathUsageOption
     complete = false
     diagnostics.add(`PID count ${pids.length} exceeds scan limit ${maxPids}; only the first ${maxPids} PIDs were scanned (scan incomplete)`)
   }
-
-const PID_BATCH_SIZE = 16
 
   const processes: NodePathUsageProcess[] = []
   /** Deduplicate hits by PID (first hit wins; `cwd` is checked before `fd`). */
