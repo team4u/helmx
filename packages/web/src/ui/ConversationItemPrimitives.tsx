@@ -43,17 +43,29 @@ export function ConversationStatusLight({
 export function ConversationViewActionsMenu({
   conversation,
   targetConversationId,
+  onOpenPinned,
   onOpenSplit,
   triggerTabIndex,
 }: {
   conversation: ConversationSummary
   targetConversationId: number
+  onOpenPinned?: (conversationId: number) => void
   onOpenSplit: (conversationId: number) => void
   /** Roving-list owners take the trigger out of the Tab order (`-1`); it is reached with ArrowRight. */
   triggerTabIndex?: number
 }): ReactNode {
   const { t } = useWebLocale()
   const prependItems: RowMenuPrependItem[] = [
+    ...(onOpenPinned !== undefined
+      ? [
+          {
+            key: 'open-pinned',
+            icon: 'check' as const,
+            label: t('shell.sidebar.openInPinnedTab'),
+            onSelect: () => onOpenPinned(targetConversationId),
+          },
+        ]
+      : []),
     {
       key: 'open-split',
       icon: 'panel-right',

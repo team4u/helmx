@@ -44,6 +44,7 @@ import {
   useTemplates,
   useThemePreferencesState,
   useWorkbenchState,
+  useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { LocalePreference } from '../lib/types.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
@@ -127,6 +128,7 @@ export function useOmniboxCatalog({
   const nodes = useNodes()
   const catalogActions = useCatalogActions()
   const pluginConfigCatalog = usePluginConfigCatalog()
+  const workspaceTabs = useWorkspaceTabs()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -205,6 +207,15 @@ export function useOmniboxCatalog({
     [actions.openTarget],
   )
 
+  const openWorkspaceTabKeys = useMemo(
+    () => new Set(workspaceTabs.strip.tabs.map((tab) => tab.key)),
+    [workspaceTabs.strip.tabs],
+  )
+  const reopenableWorkspaceTab = useMemo(
+    () => workspaceTabs.recentlyClosed.find((entry) => !openWorkspaceTabKeys.has(entry.key)) ?? null,
+    [workspaceTabs.recentlyClosed, openWorkspaceTabKeys],
+  )
+
   const domainCatalog = useMemo(
     () =>
       collectOmniboxDomainCatalog({
@@ -233,10 +244,13 @@ export function useOmniboxCatalog({
         pluginConfigCatalog,
         groupedUi,
         scopedPluginCommands,
+        openWorkspaceTabKeys,
+        reopenableWorkspaceTab,
         locale,
         t,
         setWorkbenchOpen: actions.setWorkbenchOpen,
         closeRightStage: actions.closeRightStage,
+        reopenLastClosedWorkspaceTab: actions.reopenLastClosedWorkspaceTab,
         onInvokePluginCommand: invokePluginCommand,
         openTargetRaw,
         openShortcuts: openShortcutsModal,
@@ -272,10 +286,13 @@ export function useOmniboxCatalog({
       pluginConfigCatalog,
       groupedUi,
       scopedPluginCommands,
+      openWorkspaceTabKeys,
+      reopenableWorkspaceTab,
       locale,
       t,
       actions.setWorkbenchOpen,
       actions.closeRightStage,
+      actions.reopenLastClosedWorkspaceTab,
       invokePluginCommand,
       openTargetRaw,
       openShortcutsModal,

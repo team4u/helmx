@@ -530,6 +530,8 @@ export interface HelmxStoreValue {
 
   // View routing & unified right-stage state
   primaryTarget: ResolvedTarget
+  /** Host primary-stage workspace multi-tab working set state. */
+  workspaceTabs: import('../shell/workspace-tabs-model.js').WorkspaceTabsControllerState
   /** Unified right-stage tab group state (`tabs`, `activeKey`, `mru`, optional `previewKey`). */
   rightStage: import('./right-stage-model.js').RightStageState
   /** Active frame projected as a ResolvedTarget (null when empty or when active frame is workbench/file/artifact). */
@@ -599,8 +601,21 @@ export interface HelmxStoreValue {
   retrySessionDoc(key: SessionDocKey): void
   openTarget(
     target: string | ResolvedTarget,
-    opts?: { split?: boolean; highlightEntryId?: string; history?: 'push' | 'replace' },
+    opts?: {
+      split?: boolean
+      highlightEntryId?: string
+      history?: 'push' | 'replace'
+      tabMode?: 'preview' | 'pinned'
+      committedFromStandbyProfileId?: string
+    },
   ): void
+  activateWorkspaceTab(key: string): void
+  pinWorkspaceTab(key: string): void
+  closeWorkspaceTab(key: string): void
+  closeOtherWorkspaceTabs(keepKey: string): void
+  closeWorkspaceTabsToRight(pivotKey: string): void
+  closeAllWorkspaceTabs(): void
+  reopenLastClosedWorkspaceTab(): void
   /** Publishes the sidebar working-set display order (root conversation ids) consumed by Alt+ArrowUp / ArrowDown. */
   setSidebarWorkingSet(ids: readonly number[]): void
   /** Updates the currently focused panel; switching to 'split' is ignored while the right stage is closed. */

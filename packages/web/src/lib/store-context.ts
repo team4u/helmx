@@ -43,6 +43,7 @@ import type {
 } from './types.js'
 import type { WorkspaceLocationState } from './url-hash-model.js'
 import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
+import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 
 export const HelmxExternalStoreContext = createContext<HelmxExternalStore | null>(null)
 
@@ -375,6 +376,10 @@ export function useLocationTargets(): LocationTargetsSlice {
 
 export function usePrimaryTarget(): ResolvedTarget {
   return useDomainSlice('primaryTarget', (s) => s.getPrimaryTarget())
+}
+
+export function useWorkspaceTabs(): WorkspaceTabsControllerState {
+  return useDomainSlice('workspaceTabs', (s) => s.getWorkspaceTabs())
 }
 
 export function useRightTarget(): ResolvedTarget | null {

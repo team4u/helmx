@@ -31,6 +31,7 @@ import { resetStandbyDrafts } from '../conversation/standby-model.js'
 import { resetRecoverableDrafts } from '../conversation/composer-send/recoverable-draft.js'
 import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
+import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import { setStoredToken, type ModelCatalogDefaults, type ModelDescriptor } from './api.js'
 import type { RightStageState } from './right-stage-model.js'
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
@@ -62,6 +63,7 @@ import { StoreNoticeController } from './store/notice-timers.js'
 import { StorePrefsController } from './store/prefs-controller.js'
 import { createStoreRequestActions, type StoreRequestActions } from './store/requests-actions.js'
 import { StoreSubscriptionBus } from './store/subscriptions.js'
+import { StoreWorkspaceTabsController } from './store/workspace-tabs-controller.js'
 import type {
   AuthSlice,
   CatalogSlice,
@@ -111,6 +113,7 @@ export class HelmxExternalStore {
   private readonly live: StoreLiveController
   private readonly nav: StoreNavStateController
   private readonly cache: StoreCacheRetentionController
+  private readonly workspaceTabs: StoreWorkspaceTabsController
   private disposed = false
 
   sseCursor: SseCursor | null = null
@@ -197,11 +200,28 @@ export class HelmxExternalStore {
       pushNotice: this.pushNotice,
     })
 
+    this.workspaceTabs = new StoreWorkspaceTabsController({
+      getAuthenticated: this.getAuthenticated,
+      getKernelBootId: () => this.auth.getAuthSlice().kernelBootId,
+      getHomeLandingPending: this.getHomeLandingPending,
+      getPrimaryTarget: this.getPrimaryTarget,
+      getConversations: this.getConversations,
+      getPlugins: this.getPlugins,
+      getGroupedUi: this.getGroupedUi,
+      getProfilesSlice: this.getProfilesSlice,
+      getLocale: this.getLocale,
+      openTarget: (target, opts) => this.navActions.openTarget(target, opts),
+      runInBatch: this.runInBatch,
+      emit: this.emit,
+    })
+
     this.navActions = createStoreNavActions(
       {
         requests: this.requests,
         setLastSyncedLocation: (value) => { this.lastSyncedLocation = value },
         setPendingHistoryMode: (value) => { this.pendingHistoryMode = value },
+        preparePrimaryTabOpen: (opts) => this.workspaceTabs.preparePrimaryTabOpen(opts),
+        pinWorkspaceTab: (key) => this.workspaceTabs.pinTab(key),
         getNavSlice: this.getNavSlice,
         getLocationState: this.getLocationState,
         getLiveState: this.getLiveState,
@@ -262,6 +282,13 @@ export class HelmxExternalStore {
       getPluginSessionDoc: this.requestActions.getPluginSessionDoc,
       retrySessionDoc,
       openTarget: this.navActions.openTarget,
+      activateWorkspaceTab: this.workspaceTabs.activateTab,
+      pinWorkspaceTab: this.workspaceTabs.pinTab,
+      closeWorkspaceTab: this.workspaceTabs.closeTab,
+      closeOtherWorkspaceTabs: this.workspaceTabs.closeOtherTabs,
+      closeWorkspaceTabsToRight: this.workspaceTabs.closeTabsToRight,
+      closeAllWorkspaceTabs: this.workspaceTabs.closeAllTabs,
+      reopenLastClosedWorkspaceTab: this.workspaceTabs.reopenLastClosedTab,
       setFocusedPanel: this.navActions.setFocusedPanel,
       setSidebarCollapsed: this.navActions.setSidebarCollapsed,
       toggleSidebarCollapsed: this.navActions.toggleSidebarCollapsed,
@@ -302,6 +329,7 @@ export class HelmxExternalStore {
 
   dispose(): void {
     this.disposed = true
+    this.workspaceTabs.dispose()
     this.cache.dispose()
     this.auth.cancelInFlightAuthCheck()
     this.navActions.clearEscTimer()
@@ -397,6 +425,7 @@ export class HelmxExternalStore {
   getNodes = (): NodeInfo[] => this.live.getNodes()
   getLoadErrorsMap = (): Record<string, string> => this.cache.getLoadErrorsMap()
   getNavSlice = (): NavSlice => this.nav.getNavSlice()
+  getWorkspaceTabs = (): WorkspaceTabsControllerState => this.workspaceTabs.getState()
   getLocationTargetsSlice = (): LocationTargetsSlice => this.nav.getLocationTargetsSlice()
   getPrimaryTarget = (): ResolvedTarget => this.nav.getPrimaryTarget()
   setSidebarWorkingSet = (ids: readonly number[]): void => {
@@ -451,6 +480,7 @@ export class HelmxExternalStore {
       templates: catalog.templates,
       conversationArtifacts: this.cache.getConversationArtifactsMap(),
       loadErrors: this.cache.getLoadErrorsMap(),
+      workspaceTabs: this.workspaceTabs.getState(),
       ...this.nav.getNavSlice(),
       notices: this.notices.getNotices(),
       ...this.actions,
@@ -469,6 +499,25 @@ export class HelmxExternalStore {
       mergeNotifyPlan(this.batchPlan, plan)
       return
     }
+    this.flushPlan(plan)
+  }
+
+  private flushPlan(plan: NotifyPlan): void {
+    let safety = 0
+    while (safety < 4) {
+      safety += 1
+      const fallbackTarget = this.workspaceTabs.reconcileFromPlan(plan)
+      this.fullSnapshotCache = null
+      if (fallbackTarget === null) break
+      this.batchDepth += 1
+      this.batchPlan = plan
+      try {
+        this.navActions.openTarget(fallbackTarget, { history: 'replace' })
+      } finally {
+        this.batchDepth -= 1
+        this.batchPlan = null
+      }
+    }
     this.bus.dispatch(plan)
   }
 
@@ -486,7 +535,7 @@ export class HelmxExternalStore {
         const accumulated = this.batchPlan
         this.batchPlan = null
         if (hasNotifyChanges(accumulated)) {
-          this.bus.dispatch(accumulated)
+          this.flushPlan(accumulated)
         }
       }
     }
@@ -633,6 +682,7 @@ export class HelmxExternalStore {
     this.notices.clearAllTimers()
     this.requests.resetOnLogout()
     this.cache.clearWindowTracking()
+    this.workspaceTabs.resetOnLogoutStorage()
     this.sseCursor = null
     resetStandbyDrafts()
     resetRecoverableDrafts()
@@ -658,6 +708,7 @@ export class HelmxExternalStore {
     this.setLoadErrors({}, plan, true)
     this.notices.clearEscAbortNotice(plan, true)
     this.catalog.resetOnLogout(plan, true)
+    this.workspaceTabs.resetOnLogoutState(plan, true)
     this.emit(plan)
   }
 }

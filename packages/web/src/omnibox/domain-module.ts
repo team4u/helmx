@@ -76,10 +76,13 @@ export interface OmniboxDomainBuildContext {
   pluginConfigCatalog: ReadonlyArray<PluginConfigCatalogEntry>
   groupedUi: GroupedUiSpecs
   scopedPluginCommands: ReadonlyArray<QualifiedCommand>
+  openWorkspaceTabKeys?: ReadonlySet<string>
+  reopenableWorkspaceTab?: { key: string; label: string } | null
   locale: HelmxLocale
   t: WebMessageTranslator
   setWorkbenchOpen: (open: boolean) => void
   closeRightStage: () => void
+  reopenLastClosedWorkspaceTab?: () => void
   onInvokePluginCommand: (cmd: QualifiedCommand) => void
   openTargetRaw: (target: string) => void
   openShortcuts: () => void

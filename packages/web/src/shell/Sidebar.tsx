@@ -56,6 +56,7 @@ import {
   composeSidebarBadgeLabel,
   extractRailQuickEntries,
   extractSidebarViews,
+  isPinnedOpenClickEvent,
   presenceNavClassSuffix,
   resolveSidebarTargetPresence,
   shouldSkipNavRowClick,
@@ -167,8 +168,28 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
             className={`nav-item${presenceNavClassSuffix(presence)}`}
             onClick={(e) => {
               if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
+              const pinned = isPinnedOpenClickEvent(e)
+              if (pinned) e.preventDefault()
               onSelectView?.()
-              store.openTarget(view.target)
+              if (pinned) store.openTarget(view.target, { tabMode: 'pinned' })
+              else store.openTarget(view.target)
+            }}
+            onDoubleClick={(e) => {
+              if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
+              onSelectView?.()
+              store.openTarget(view.target, { tabMode: 'pinned' })
+            }}
+            onMouseDown={(e) => {
+              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+                e.preventDefault()
+              }
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+                e.preventDefault()
+                onSelectView?.()
+                store.openTarget(view.target, { tabMode: 'pinned' })
+              }
             }}
           >
             <button
@@ -176,9 +197,26 @@ function ViewNavGroup({ store, onSelectView }: { store: SidebarStoreView; onSele
               className="nav-item-main nav-open"
               title={viewLabel}
               aria-label={viewLabel}
-              onClick={() => {
+              onClick={(e) => {
+                const pinned = isPinnedOpenClickEvent(e)
+                if (pinned) e.preventDefault()
                 onSelectView?.()
-                store.openTarget(view.target)
+                if (pinned) store.openTarget(view.target, { tabMode: 'pinned' })
+                else store.openTarget(view.target)
+              }}
+              onDoubleClick={() => {
+                onSelectView?.()
+                store.openTarget(view.target, { tabMode: 'pinned' })
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault()
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault()
+                  onSelectView?.()
+                  store.openTarget(view.target, { tabMode: 'pinned' })
+                }
               }}
               aria-current={presence.active ? 'page' : undefined}
             >
@@ -387,10 +425,29 @@ function ActivityRail({
                   className={`rail-btn rail-quick-btn${presence.active ? ' rail-btn-active' : ''}`}
                   aria-label={entryLabel}
                   aria-current={presence.active ? 'page' : undefined}
-                  onClick={() => {
+                  onClick={(e) => {
+                    const pinned = isPinnedOpenClickEvent(e)
+                    if (pinned) e.preventDefault()
                     onQuickEntrySelect?.()
-                    store.openTarget(entry.target)
+                    if (pinned) store.openTarget(entry.target, { tabMode: 'pinned' })
+                    else store.openTarget(entry.target)
                     onNavigate?.()
+                  }}
+                  onDoubleClick={() => {
+                    onQuickEntrySelect?.()
+                    store.openTarget(entry.target, { tabMode: 'pinned' })
+                    onNavigate?.()
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) e.preventDefault()
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault()
+                      onQuickEntrySelect?.()
+                      store.openTarget(entry.target, { tabMode: 'pinned' })
+                      onNavigate?.()
+                    }
                   }}
                 >
                   <HelmxIcon name={entry.icon} size={16} />
@@ -455,17 +512,54 @@ function SettingsNavGroup({ store, onNavigate }: { store: SidebarStoreView; onNa
             className={`nav-item settings-nav-item${presenceNavClassSuffix(presence)}`}
             onClick={(e) => {
               if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
-              store.openTarget({ kind: key })
+              const pinned = isPinnedOpenClickEvent(e)
+              if (pinned) e.preventDefault()
+              if (pinned) store.openTarget({ kind: key }, { tabMode: 'pinned' })
+              else store.openTarget({ kind: key })
               onNavigate?.()
+            }}
+            onDoubleClick={(e) => {
+              if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
+              store.openTarget({ kind: key }, { tabMode: 'pinned' })
+              onNavigate?.()
+            }}
+            onMouseDown={(e) => {
+              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+                e.preventDefault()
+              }
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+                e.preventDefault()
+                store.openTarget({ kind: key }, { tabMode: 'pinned' })
+                onNavigate?.()
+              }
             }}
           >
             <button
               type="button"
               className="nav-item-main nav-open"
               aria-current={presence.active ? 'page' : undefined}
-              onClick={() => {
-                store.openTarget({ kind: key })
+              onClick={(e) => {
+                const pinned = isPinnedOpenClickEvent(e)
+                if (pinned) e.preventDefault()
+                if (pinned) store.openTarget({ kind: key }, { tabMode: 'pinned' })
+                else store.openTarget({ kind: key })
                 onNavigate?.()
+              }}
+              onDoubleClick={() => {
+                store.openTarget({ kind: key }, { tabMode: 'pinned' })
+                onNavigate?.()
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault()
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault()
+                  store.openTarget({ kind: key }, { tabMode: 'pinned' })
+                  onNavigate?.()
+                }
               }}
             >
               <HelmxIcon name={CENTER_ICONS[key]} size={14} />

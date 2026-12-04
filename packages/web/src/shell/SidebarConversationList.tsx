@@ -76,6 +76,7 @@ import {
   buildAgentStandings,
   buildNewTopicCandidates,
   getConversationPresence,
+  isPinnedOpenClickEvent,
   openAgentStandby,
   presenceNavClassSuffix,
   resolveSidebarTargetPresence,
@@ -110,7 +111,7 @@ interface SidebarWorkingSetTreeItemProps {
   hideNodeMeta?: boolean
   batchMode: boolean
   selected: boolean
-  onOpenConversation: (conversationId: number) => void
+  onOpenConversation: (conversationId: number, opts?: { pinned?: boolean }) => void
   onOpenSplit: (conversationId: number) => void
   onToggleExpanded: (rootConversationId: number) => void
   onToggleSelect: (conversationId: number) => void
@@ -235,6 +236,13 @@ const SidebarWorkingSetTreeItem = memo(
       card.hasWaiting ? t('shell.overview.waitingForYou') : '',
     ].filter(Boolean)
 
+    const openRootConversationPinned = useCallback(
+      (id: number) => {
+        onOpenConversation(id, { pinned: true })
+      },
+      [onOpenConversation],
+    )
+
     return (
       <div className="sidebar-overview-tree">
         <div
@@ -248,7 +256,24 @@ const SidebarWorkingSetTreeItem = memo(
               return
             }
             if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
-            onOpenConversation(primaryTargetId)
+            const pinned = isPinnedOpenClickEvent(e)
+            if (pinned) e.preventDefault()
+            onOpenConversation(primaryTargetId, pinned ? { pinned: true } : undefined)
+          }}
+          onDoubleClick={(e) => {
+            if (batchMode || shouldSkipNavRowClick(e.target, e.currentTarget)) return
+            onOpenConversation(primaryTargetId, { pinned: true })
+          }}
+          onMouseDown={(e) => {
+            if (!batchMode && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+              e.preventDefault()
+            }
+          }}
+          onAuxClick={(e) => {
+            if (!batchMode && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+              e.preventDefault()
+              onOpenConversation(primaryTargetId, { pinned: true })
+            }
           }}
         >
           <div className="sidebar-overview-head">
@@ -272,7 +297,22 @@ const SidebarWorkingSetTreeItem = memo(
                   if (selectable) onToggleSelect(card.root.id)
                   return
                 }
-                onOpenConversation(primaryTargetId)
+                const pinned = isPinnedOpenClickEvent(e)
+                if (pinned) e.preventDefault()
+                onOpenConversation(primaryTargetId, pinned ? { pinned: true } : undefined)
+              }}
+              onDoubleClick={() => {
+                if (batchMode) return
+                onOpenConversation(primaryTargetId, { pinned: true })
+              }}
+              onMouseDown={(e) => {
+                if (!batchMode && e.button === 1) e.preventDefault()
+              }}
+              onAuxClick={(e) => {
+                if (!batchMode && e.button === 1) {
+                  e.preventDefault()
+                  onOpenConversation(primaryTargetId, { pinned: true })
+                }
               }}
               aria-current={!batchMode && rootPresence.active ? 'page' : undefined}
               aria-pressed={batchMode ? selected : undefined}
@@ -300,6 +340,7 @@ const SidebarWorkingSetTreeItem = memo(
                   <ConversationViewActionsMenu
                     conversation={card.root}
                     targetConversationId={card.targetConversationId}
+                    onOpenPinned={openRootConversationPinned}
                     onOpenSplit={onOpenSplit}
                     triggerTabIndex={-1}
                   />
@@ -403,7 +444,7 @@ interface SidebarWorkingSetDescendantRowProps {
   batchMode: boolean
   selectable: boolean
   rootConversationId: number
-  onOpenConversation: (conversationId: number) => void
+  onOpenConversation: (conversationId: number, opts?: { pinned?: boolean }) => void
   onOpenSplit: (conversationId: number) => void
   onToggleSelect: (conversationId: number) => void
 }
@@ -447,7 +488,14 @@ const SidebarWorkingSetDescendantRow = memo(
         if (selectable) onToggleSelect(rootConversationId)
         return
       }
-      onOpenConversation(descendant.conv.id)
+      const pinned = isPinnedOpenClickEvent(e)
+      if (pinned) e.preventDefault()
+      onOpenConversation(descendant.conv.id, pinned ? { pinned: true } : undefined)
+    }
+
+    const handleActivatePinned = (): void => {
+      if (batchMode) return
+      onOpenConversation(descendant.conv.id, { pinned: true })
     }
 
     const hasDescMeta =
@@ -470,11 +518,36 @@ const SidebarWorkingSetDescendantRow = memo(
           if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
           handleActivate(e)
         }}
+        onDoubleClick={(e) => {
+          if (batchMode || shouldSkipNavRowClick(e.target, e.currentTarget)) return
+          handleActivatePinned()
+        }}
+        onMouseDown={(e) => {
+          if (!batchMode && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+            e.preventDefault()
+          }
+        }}
+        onAuxClick={(e) => {
+          if (!batchMode && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+            e.preventDefault()
+            handleActivatePinned()
+          }
+        }}
       >
         <button
           type="button"
           className="nav-item-main nav-open"
           onClick={handleActivate}
+          onDoubleClick={handleActivatePinned}
+          onMouseDown={(e) => {
+            if (!batchMode && e.button === 1) e.preventDefault()
+          }}
+          onAuxClick={(e) => {
+            if (!batchMode && e.button === 1) {
+              e.preventDefault()
+              handleActivatePinned()
+            }
+          }}
           onKeyDown={(e) => {
             if (batchMode || !isModEnter(e)) return
             e.preventDefault()
@@ -692,8 +765,12 @@ export function SidebarConversationList({
   )
 
   const openConversation = useCallback(
-    (conversationId: number) => {
-      store.openTarget({ kind: 'conversation', conversationId })
+    (conversationId: number, opts?: { pinned?: boolean }) => {
+      if (opts?.pinned) {
+        store.openTarget({ kind: 'conversation', conversationId }, { tabMode: 'pinned' })
+      } else {
+        store.openTarget({ kind: 'conversation', conversationId })
+      }
       onNavigate?.()
     },
     [store, onNavigate],

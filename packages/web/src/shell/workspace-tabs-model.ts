@@ -58,6 +58,7 @@ import { collectEnabledPluginIds, isHumanSelectableProfile, isProfileVisible } f
 
 export const WORKSPACE_TABS_STORAGE_KEY = 'helmx:workspace-tabs:v1'
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
+export const MAX_RECENTLY_CLOSED_WORKSPACE_TABS = 10
 
 type CenterTargetKind = (typeof CENTER_TARGETS)[number]
 
@@ -118,6 +119,12 @@ export interface WorkspaceTabsCatalog {
   t: WebMessageTranslator
 }
 
+export interface ClosedWorkspaceTabEntry {
+  key: string
+  target: ResolvedTarget
+  label: string
+}
+
 export interface WorkspaceTabsControllerState {
   strip: TabStripState
   /** Latest full `ResolvedTarget` per open tab key (remembers `sp.*` params, draft env, center drawers). */
@@ -128,6 +135,8 @@ export interface WorkspaceTabsControllerState {
   conversationBaselines: Readonly<Record<number, ConversationActivityBaseline>>
   /** Keys explicitly demoted to preview by closing the last remaining tab (cleared on manual pin or new turn progress). */
   suppressedAutoPinKeys: ReadonlyArray<string>
+  /** Bounded in-memory stack of recently closed persistable tabs (newest first, never serialized to storage). */
+  recentlyClosed: ReadonlyArray<ClosedWorkspaceTabEntry>
 }
 
 export interface ConversationTabStatus {
@@ -175,36 +184,6 @@ export function resolvePrimaryNewTopicProfileId(
     return preferredProfileId
   }
   return humanSelectable[0]!.id
-}
-
-// ---------------------------------------------------------------------------
-// Transient standby -> conversation commit handoff (for AgentStandbyPane)
-// ---------------------------------------------------------------------------
-
-let pendingStandbyCommit: { profileId: string; conversationId: number } | null = null
-
-/** Record that a primary standby pane (`#/a/<profileId>`) just committed its first message into `#/c/<conversationId>`. */
-export function recordStandbyTabCommit(profileId: string, conversationId: number): void {
-  if (profileId.trim() === '' || !Number.isSafeInteger(conversationId) || conversationId <= 0) return
-  pendingStandbyCommit = { profileId, conversationId }
-}
-
-/** Consume a matching standby-to-conversation commit token if present. */
-export function consumeStandbyTabCommit(profileId: string, conversationId: number): boolean {
-  if (
-    pendingStandbyCommit !== null &&
-    pendingStandbyCommit.profileId === profileId &&
-    pendingStandbyCommit.conversationId === conversationId
-  ) {
-    pendingStandbyCommit = null
-    return true
-  }
-  return false
-}
-
-/** Clear any unconsumed standby commit token (for tests / logout cleanup). */
-export function resetStandbyTabCommit(): void {
-  pendingStandbyCommit = null
 }
 
 // ---------------------------------------------------------------------------
@@ -529,6 +508,7 @@ export function createEmptyWorkspaceTabsState(): WorkspaceTabsControllerState {
     persistedLabels: {},
     conversationBaselines: {},
     suppressedAutoPinKeys: [],
+    recentlyClosed: [],
   }
 }
 
@@ -644,6 +624,7 @@ export function loadWorkspaceTabs(
     persistedLabels,
     conversationBaselines,
     suppressedAutoPinKeys: [],
+    recentlyClosed: [],
   }
 }
 
@@ -739,13 +720,74 @@ function sameBaselinesMap(
   return true
 }
 
-function normalizeSoleStandbyFixed(strip: TabStripState): TabStripState {
+function sameClosedTabs(
+  a: ReadonlyArray<ClosedWorkspaceTabEntry>,
+  b: ReadonlyArray<ClosedWorkspaceTabEntry>,
+): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!
+    const right = b[i]!
+    if (
+      left.key !== right.key ||
+      left.label !== right.label ||
+      !isSameResolvedTarget(left.target, right.target)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function catalogHasFallbackProfile(catalog: WorkspaceTabsCatalog): boolean {
+  if (!Array.isArray(catalog.profiles)) return false
+  const enabledPluginIds = collectEnabledPluginIds(Array.isArray(catalog.plugins) ? catalog.plugins : [])
+  return catalog.profiles.some((profile) => isHumanSelectableProfile(profile, enabledPluginIds))
+}
+
+function collectClosedTabs(
+  state: WorkspaceTabsControllerState,
+  nextStrip: TabStripState,
+): ClosedWorkspaceTabEntry[] {
+  const remaining = new Set(nextStrip.tabs.map((t) => t.key))
+  const removed: ClosedWorkspaceTabEntry[] = []
+  for (const tab of state.strip.tabs) {
+    if (remaining.has(tab.key)) continue
+    if (!isPersistableWorkspaceTabKey(tab.key)) continue
+    const target = resolveWorkspaceTabTarget(state, tab.key) ?? parseWorkspaceTabKeyToTarget(tab.key)
+    if (target === null) continue
+    removed.push({ key: tab.key, target, label: tab.label })
+  }
+  if (removed.length === 0) return [...state.recentlyClosed]
+  const orderedRemoved = removed.slice().reverse()
+  const activeIdx = orderedRemoved.findIndex((entry) => entry.key === state.strip.activeKey)
+  if (activeIdx > 0) {
+    const [activeEntry] = orderedRemoved.splice(activeIdx, 1)
+    orderedRemoved.unshift(activeEntry!)
+  }
+  const merged: ClosedWorkspaceTabEntry[] = []
+  const seen = new Set<string>()
+  for (const entry of [...orderedRemoved, ...state.recentlyClosed]) {
+    if (seen.has(entry.key) || remaining.has(entry.key)) continue
+    seen.add(entry.key)
+    merged.push(entry)
+    if (merged.length >= MAX_RECENTLY_CLOSED_WORKSPACE_TABS) break
+  }
+  return merged
+}
+
+function normalizeSoleTabFixed(strip: TabStripState, hasFallbackProfile: boolean): TabStripState {
   if (strip.tabs.length === 0) return strip
-  const isSoleStandby = strip.tabs.length === 1 && strip.tabs[0]!.key.startsWith('agent:')
+  const isSingle = strip.tabs.length === 1
+  const soleTab = strip.tabs[0]!
+  const soleIsStandby = isSingle && soleTab.key.startsWith('agent:')
+  const soleIsFixedFallback = isSingle && !soleIsStandby && soleTab.fixed === true && !hasFallbackProfile
+  const lockSole = soleIsStandby || soleIsFixedFallback
   let changed = false
   const nextTabs = strip.tabs.map((tab) => {
-    const nextFixed = isSoleStandby
-    const nextPreview = isSoleStandby ? false : tab.preview
+    const nextFixed = isSingle ? lockSole : false
+    const nextPreview = lockSole ? false : tab.preview
     if (tab.fixed === nextFixed && tab.preview === nextPreview) {
       return tab
     }
@@ -760,7 +802,7 @@ function normalizeSoleStandbyFixed(strip: TabStripState): TabStripState {
   return {
     tabs: nextTabs,
     activeKey: strip.activeKey,
-    mru: isSoleStandby ? [] : strip.mru,
+    mru: lockSole ? [] : strip.mru,
   }
 }
 
@@ -771,8 +813,10 @@ function finalizeControllerState(
   rawPersistedLabels: Readonly<Record<string, string>>,
   rawBaselines: Readonly<Record<number, ConversationActivityBaseline>>,
   rawSuppressed: ReadonlyArray<string>,
+  rawRecentlyClosed: ReadonlyArray<ClosedWorkspaceTabEntry>,
+  hasFallbackProfile: boolean,
 ): WorkspaceTabsControllerState {
-  const normalizedStrip = normalizeSoleStandbyFixed(nextStrip)
+  const normalizedStrip = normalizeSoleTabFixed(nextStrip, hasFallbackProfile)
   const openKeys = new Set(normalizedStrip.tabs.map((t) => t.key))
   const openConvIds = new Set<number>()
   for (const key of openKeys) {
@@ -809,6 +853,10 @@ function finalizeControllerState(
     return tab !== undefined && tab.preview === true
   })
 
+  const nextRecentlyClosed = rawRecentlyClosed
+    .filter((entry) => !openKeys.has(entry.key) && isPersistableWorkspaceTabKey(entry.key))
+    .slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
+
   const resolvedTargets = sameTargetMap(prev.targetByKey, nextTargets) ? prev.targetByKey : nextTargets
   const resolvedLabels = sameStringMap(prev.persistedLabels, nextPersistedLabels)
     ? prev.persistedLabels
@@ -819,13 +867,17 @@ function finalizeControllerState(
   const resolvedSuppressed = sameStringArray(prev.suppressedAutoPinKeys, nextSuppressed)
     ? prev.suppressedAutoPinKeys
     : nextSuppressed
+  const resolvedClosed = sameClosedTabs(prev.recentlyClosed, nextRecentlyClosed)
+    ? prev.recentlyClosed
+    : nextRecentlyClosed
 
   if (
     prev.strip === normalizedStrip &&
     resolvedTargets === prev.targetByKey &&
     resolvedLabels === prev.persistedLabels &&
     resolvedBaselines === prev.conversationBaselines &&
-    resolvedSuppressed === prev.suppressedAutoPinKeys
+    resolvedSuppressed === prev.suppressedAutoPinKeys &&
+    resolvedClosed === prev.recentlyClosed
   ) {
     return prev
   }
@@ -836,6 +888,7 @@ function finalizeControllerState(
     persistedLabels: resolvedLabels,
     conversationBaselines: resolvedBaselines,
     suppressedAutoPinKeys: resolvedSuppressed,
+    recentlyClosed: resolvedClosed,
   }
 }
 
@@ -905,6 +958,8 @@ export function commitWorkspaceStandbyTab(
     state.persistedLabels,
     nextBaselines,
     state.suppressedAutoPinKeys.filter((k) => k !== convKey),
+    state.recentlyClosed.filter((entry) => entry.key !== convKey),
+    catalogHasFallbackProfile(catalog),
   )
 }
 
@@ -943,7 +998,7 @@ export function syncWorkspacePrimaryTarget(
   state: WorkspaceTabsControllerState,
   target: ResolvedTarget,
   catalog: WorkspaceTabsCatalog,
-  options?: { committedFromStandbyProfileId?: string },
+  options?: { committedFromStandbyProfileId?: string; mode?: 'preview' | 'pinned' },
 ): WorkspaceTabsControllerState {
   if (isWorkspaceTargetPruned(target, catalog)) {
     return state
@@ -961,17 +1016,18 @@ export function syncWorkspacePrimaryTarget(
   const key = targetToWorkspaceTabKey(target)
   const item = buildWorkspaceTabItem(key, catalog, true, state.persistedLabels[key])
 
-  let mode: 'preview' | 'pinned' = 'preview'
+  let mode: 'preview' | 'pinned' = options?.mode === 'pinned' ? 'pinned' : 'preview'
   const nextBaselines: Record<number, ConversationActivityBaseline> = {
     ...state.conversationBaselines,
   }
-  let nextSuppressed = state.suppressedAutoPinKeys
+  let nextSuppressed =
+    mode === 'pinned' ? state.suppressedAutoPinKeys.filter((k) => k !== key) : state.suppressedAutoPinKeys
 
   if (target.kind === 'conversation') {
     const conv = catalog.conversations.find((c) => c.id === target.conversationId)
     if (conv !== undefined) {
       const existingBaseline = nextBaselines[conv.id]
-      const suppressed = state.suppressedAutoPinKeys.includes(key)
+      const suppressed = nextSuppressed.includes(key)
       if (!suppressed && shouldAutoPinConversation(conv, existingBaseline)) {
         mode = 'pinned'
       }
@@ -1003,6 +1059,8 @@ export function syncWorkspacePrimaryTarget(
     state.persistedLabels,
     nextBaselines,
     nextSuppressed,
+    state.recentlyClosed.filter((entry) => entry.key !== key),
+    catalogHasFallbackProfile(catalog),
   )
 }
 
@@ -1016,7 +1074,14 @@ export function reconcileWorkspaceTabsCatalog(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,
 ): WorkspaceTabsControllerState {
-  if (state.strip.tabs.length === 0) return state
+  const hasFallbackProfile = catalogHasFallbackProfile(catalog)
+  if (state.strip.tabs.length === 0) {
+    if (state.recentlyClosed.length === 0) return state
+    const prunedClosed = state.recentlyClosed.filter((entry) => !isWorkspaceTabKeyPruned(entry.key, catalog))
+    return sameClosedTabs(state.recentlyClosed, prunedClosed)
+      ? state
+      : { ...state, recentlyClosed: prunedClosed }
+  }
 
   const validKeys = new Set<string>()
   for (const tab of state.strip.tabs) {
@@ -1025,17 +1090,39 @@ export function reconcileWorkspaceTabsCatalog(
     }
   }
 
+  const prunedClosed = state.recentlyClosed.filter(
+    (entry) => !validKeys.has(entry.key) && !isWorkspaceTabKeyPruned(entry.key, catalog),
+  )
+
   if (
     state.strip.tabs.length === 1 &&
     state.strip.tabs[0]!.fixed === true &&
     !validKeys.has(state.strip.tabs[0]!.key)
   ) {
-    return createEmptyWorkspaceTabsState()
+    return finalizeControllerState(
+      state,
+      { tabs: [], activeKey: '', mru: [] },
+      {},
+      {},
+      {},
+      [],
+      prunedClosed,
+      hasFallbackProfile,
+    )
   }
 
   let nextStrip = pruneTabs(state.strip, validKeys, { keepDirty: false })
   if (nextStrip.tabs.length === 0) {
-    return createEmptyWorkspaceTabsState()
+    return finalizeControllerState(
+      state,
+      { tabs: [], activeKey: '', mru: [] },
+      {},
+      {},
+      {},
+      [],
+      prunedClosed,
+      hasFallbackProfile,
+    )
   }
 
   const nextBaselines: Record<number, ConversationActivityBaseline> = {
@@ -1097,6 +1184,8 @@ export function reconcileWorkspaceTabsCatalog(
     nextPersistedLabels,
     nextBaselines,
     nextSuppressed,
+    prunedClosed,
+    hasFallbackProfile,
   )
 }
 
@@ -1107,6 +1196,7 @@ export function pinWorkspaceTab(
 ): WorkspaceTabsControllerState {
   const nextStrip = pinTab(state.strip, key)
   const nextSuppressed = state.suppressedAutoPinKeys.filter((k) => k !== key)
+  const preserveSoleFixed = state.strip.tabs.length === 1 && state.strip.tabs[0]!.fixed === true
   return finalizeControllerState(
     state,
     nextStrip,
@@ -1114,6 +1204,8 @@ export function pinWorkspaceTab(
     state.persistedLabels,
     state.conversationBaselines,
     nextSuppressed,
+    state.recentlyClosed,
+    !preserveSoleFixed,
   )
 }
 
@@ -1133,6 +1225,8 @@ export function activateWorkspaceTab(
     state.persistedLabels,
     state.conversationBaselines,
     state.suppressedAutoPinKeys,
+    state.recentlyClosed,
+    catalogHasFallbackProfile(catalog),
   )
 }
 
@@ -1144,7 +1238,20 @@ export function closeWorkspaceTab(
 ): WorkspaceTabsControllerState {
   let nextStrip = closeTab(state.strip, key)
   if (nextStrip === state.strip) return state
-  if (nextStrip.tabs.length === 0) return createEmptyWorkspaceTabsState()
+  const nextClosed = collectClosedTabs(state, nextStrip)
+  const hasFallbackProfile = catalogHasFallbackProfile(catalog)
+  if (nextStrip.tabs.length === 0) {
+    return finalizeControllerState(
+      state,
+      { tabs: [], activeKey: '', mru: [] },
+      {},
+      {},
+      {},
+      [],
+      nextClosed,
+      hasFallbackProfile,
+    )
+  }
   nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
   return finalizeControllerState(
     state,
@@ -1153,6 +1260,8 @@ export function closeWorkspaceTab(
     state.persistedLabels,
     state.conversationBaselines,
     state.suppressedAutoPinKeys,
+    nextClosed,
+    hasFallbackProfile,
   )
 }
 
@@ -1164,6 +1273,7 @@ export function closeOtherWorkspaceTabs(
 ): WorkspaceTabsControllerState {
   let nextStrip = closeOtherTabs(state.strip, keepKey, { skipDirty: false })
   if (nextStrip === state.strip) return state
+  const nextClosed = collectClosedTabs(state, nextStrip)
   nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
   return finalizeControllerState(
     state,
@@ -1172,6 +1282,8 @@ export function closeOtherWorkspaceTabs(
     state.persistedLabels,
     state.conversationBaselines,
     state.suppressedAutoPinKeys,
+    nextClosed,
+    catalogHasFallbackProfile(catalog),
   )
 }
 
@@ -1183,6 +1295,7 @@ export function closeWorkspaceTabsToRight(
 ): WorkspaceTabsControllerState {
   let nextStrip = closeTabsToRight(state.strip, pivotKey, { skipDirty: false })
   if (nextStrip === state.strip) return state
+  const nextClosed = collectClosedTabs(state, nextStrip)
   nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
   return finalizeControllerState(
     state,
@@ -1191,6 +1304,8 @@ export function closeWorkspaceTabsToRight(
     state.persistedLabels,
     state.conversationBaselines,
     state.suppressedAutoPinKeys,
+    nextClosed,
+    catalogHasFallbackProfile(catalog),
   )
 }
 
@@ -1201,7 +1316,20 @@ export function closeAllWorkspaceTabs(
 ): WorkspaceTabsControllerState {
   let nextStrip = closeAllClosableTabs(state.strip, { skipDirty: false })
   if (nextStrip === state.strip) return state
-  if (nextStrip.tabs.length === 0) return createEmptyWorkspaceTabsState()
+  const nextClosed = collectClosedTabs(state, nextStrip)
+  const hasFallbackProfile = catalogHasFallbackProfile(catalog)
+  if (nextStrip.tabs.length === 0) {
+    return finalizeControllerState(
+      state,
+      { tabs: [], activeKey: '', mru: [] },
+      {},
+      {},
+      {},
+      [],
+      nextClosed,
+      hasFallbackProfile,
+    )
+  }
   nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
   return finalizeControllerState(
     state,
@@ -1210,23 +1338,75 @@ export function closeAllWorkspaceTabs(
     state.persistedLabels,
     state.conversationBaselines,
     state.suppressedAutoPinKeys,
+    nextClosed,
+    hasFallbackProfile,
   )
 }
 
+/** Return the most recently closed persistable workspace tab that is not currently open or pruned. */
+export function peekReopenableWorkspaceTab(
+  state: WorkspaceTabsControllerState,
+  catalog: WorkspaceTabsCatalog,
+): ClosedWorkspaceTabEntry | null {
+  const openKeys = new Set(state.strip.tabs.map((t) => t.key))
+  for (const entry of state.recentlyClosed) {
+    if (openKeys.has(entry.key)) continue
+    if (isWorkspaceTabKeyPruned(entry.key, catalog)) continue
+    return entry
+  }
+  return null
+}
+
+/** Reopen the most recently closed persistable workspace tab as pinned. */
+export function reopenLastClosedWorkspaceTab(
+  state: WorkspaceTabsControllerState,
+  catalog: WorkspaceTabsCatalog,
+): { state: WorkspaceTabsControllerState; reopened: ClosedWorkspaceTabEntry | null } {
+  const openKeys = new Set(state.strip.tabs.map((t) => t.key))
+  let reopened: ClosedWorkspaceTabEntry | null = null
+  let foundIdx = -1
+  for (let i = 0; i < state.recentlyClosed.length; i++) {
+    const entry = state.recentlyClosed[i]!
+    if (openKeys.has(entry.key)) continue
+    if (isWorkspaceTabKeyPruned(entry.key, catalog)) continue
+    reopened = entry
+    foundIdx = i
+    break
+  }
+  if (reopened === null) {
+    return { state, reopened: null }
+  }
+  const remainingClosed = state.recentlyClosed
+    .slice(foundIdx + 1)
+    .filter(
+      (entry) =>
+        !openKeys.has(entry.key) &&
+        entry.key !== reopened!.key &&
+        !isWorkspaceTabKeyPruned(entry.key, catalog),
+    )
+  const baseState: WorkspaceTabsControllerState = {
+    ...state,
+    recentlyClosed: remainingClosed,
+  }
+  const nextState = syncWorkspacePrimaryTarget(baseState, reopened.target, catalog, { mode: 'pinned' })
+  return { state: nextState, reopened }
+}
+
 /**
- * Re-seed a single target as an unpinned preview tab when the user closes the last
- * tab on screen and no distinct standby fallback target exists.
+ * Re-seed a single target as an unpinned preview tab (or fixed fallback when non-escapable)
+ * when the user closes the last tab on screen and no distinct standby fallback target exists.
  */
 export function seedSinglePreviewWorkspaceTab(
   target: ResolvedTarget,
   catalog: WorkspaceTabsCatalog,
+  options?: { fixed?: boolean; recentlyClosed?: ReadonlyArray<ClosedWorkspaceTabEntry> },
 ): WorkspaceTabsControllerState {
   const key = targetToWorkspaceTabKey(target)
-  const isSoleStandby = key.startsWith('agent:')
+  const isFixed = key.startsWith('agent:') || options?.fixed === true
   const item: TabStripItem = {
     ...buildWorkspaceTabItem(key, catalog, true),
-    preview: !isSoleStandby,
-    fixed: isSoleStandby,
+    preview: !isFixed,
+    fixed: isFixed,
   }
   const conversationBaselines: Record<number, ConversationActivityBaseline> = {}
   if (target.kind === 'conversation') {
@@ -1238,30 +1418,34 @@ export function seedSinglePreviewWorkspaceTab(
       }
     }
   }
+  const nextClosed = (options?.recentlyClosed ?? [])
+    .filter((entry) => entry.key !== key && isPersistableWorkspaceTabKey(entry.key))
+    .slice(0, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
   return {
     strip: {
       tabs: [item],
       activeKey: key,
-      mru: isSoleStandby ? [] : [key],
+      mru: isFixed ? [] : [key],
     },
     targetByKey: { [key]: target },
     persistedLabels: {},
     conversationBaselines,
-    suppressedAutoPinKeys: isSoleStandby ? [] : [key],
+    suppressedAutoPinKeys: isFixed ? [] : [key],
+    recentlyClosed: nextClosed,
   }
 }
 
 /**
- * Whether `<WorkspaceTabBar>` should render visibly in `.helmx-primary-pane`:
- * - hidden during initial home-landing resolution or when empty;
- * - on desktop (`!options.isMobileViewport`), always visible (zero layout shift, 100% discoverability);
- * - on mobile (`options.isMobileViewport`), shown once 2+ tabs are open.
+ * Whether `<WorkspaceTabBar>` should render visibly in `main.helmx-main-stage`:
+ * - desktop only (`!options.isMobileViewport`); hidden on mobile (`<= 860px`), during
+ *   initial home-landing resolution, when desktop inline right stage is maximized, or when empty.
  */
 export function shouldShowWorkspaceTabBar(
   state: WorkspaceTabsControllerState,
-  options: { isMobileViewport: boolean; homeLandingPending: boolean },
+  options: { isMobileViewport: boolean; homeLandingPending: boolean; rightMaximized?: boolean },
 ): boolean {
-  if (options.homeLandingPending || state.strip.tabs.length === 0) return false
-  if (!options.isMobileViewport) return true
-  return state.strip.tabs.length >= 2
+  if (options.isMobileViewport || options.homeLandingPending || options.rightMaximized === true) {
+    return false
+  }
+  return state.strip.tabs.length > 0
 }

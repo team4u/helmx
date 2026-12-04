@@ -95,8 +95,9 @@ flowchart LR
 
 [App.tsx](../../packages/web/src/App.tsx)、[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 与 [RightStageShell.tsx](../../packages/web/src/conversation/RightStageShell.tsx) 统一承载所有右侧内容，彻底消除分屏套抽屉、多层页签与重复关闭按钮的嵌套层次：
 
-1. **全宽顶层工作区标签栏 & 双栏齐平顶栏**：
-   - 桌面端顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tabstrip-host`）均以 `46px` 单层顶栏齐平对齐。
+1. **桌面顶层工作区标签栏 & 双栏齐平顶栏**：
+   - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tabstrip-host`）均以 `46px` 单层顶栏齐平对齐；
+   - 工作区标签状态由 `HelmxExternalStore` 统一持有，支持未发送草稿自动防顶替固定（不与 `ConversationWindowStage` 10 槽保活池耦合）、侧栏显式固定打开（双击 / `Mod+Click` / 中键 / 行尾菜单）以及内存级最近关闭标签页恢复（右键菜单与 Omnibox）。
 2. **单一响应式视口切换（`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`）**：
    - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%）；并与 `ModalDockStageSlot` 保持双向互斥；
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
