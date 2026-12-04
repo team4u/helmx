@@ -7,7 +7,7 @@
  * exact segment count required, and extra segments always return domain-level 404 (never fall through).
  */
 import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
-import { errorResponse, readBinaryBodyWithLimit, type JsonRedactor } from './http-utils.js'
+import { DEFAULT_MAX_BODY_BYTES, errorResponse, readBinaryBodyWithLimit, type JsonRedactor } from './http-utils.js'
 import { ValidationError } from '@helmx/kernel'
 import type { SseTransportOptions } from './sse.js'
 
@@ -51,7 +51,7 @@ export async function parseOptionalJsonObjectBody<T>(
   request: Request,
   parse: (body: Record<string, unknown>) => T,
 ): Promise<T> {
-  const raw = await readBinaryBodyWithLimit(request, 1024 * 1024)
+  const raw = await readBinaryBodyWithLimit(request, DEFAULT_MAX_BODY_BYTES)
   if (raw.length === 0) return parse({})
   let parsed: unknown
   try {

@@ -303,6 +303,31 @@ async function readOperationBody(
   return readJsonBody(ctx.request)
 }
 
+/**
+ * Serialize a handler result as the operation's JSON response: raw `JSON.stringify` when redaction is
+ * opted out (`redactResponse: false`, e.g. pre-redacted or non-sensitive payloads), otherwise through
+ * the SecretStash-driven `jsonOk` redactor.
+ */
+function emitJsonResult(
+  body: unknown,
+  redactor: JsonRedactor | undefined,
+  options: { status: number; headers?: Readonly<Record<string, string>>; redact: boolean },
+): Response {
+  if (!options.redact) {
+    return new Response(JSON.stringify(body), {
+      status: options.status,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        ...(options.headers ?? {}),
+      },
+    })
+  }
+  return jsonOk(redactor, body, {
+    status: options.status,
+    ...(options.headers !== undefined ? { headers: { ...options.headers } } : {}),
+  })
+}
+
 function matchSegments(
   compiledSegments: readonly CompiledSegment[],
   segments: readonly string[],
@@ -458,38 +483,22 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
 
       if (result instanceof Response) return result
       if (isTaggedCustomResponse(result)) {
-        const status = result.status ?? route.spec.http.status ?? 200
-        const headers = result.headers ?? route.spec.http.responseHeaders
-        const redact = result.redactResponse ?? (route.spec.http.redactResponse !== false)
-        if (!redact) {
-          return new Response(JSON.stringify(result.body), {
-            status,
-            headers: {
-              'content-type': 'application/json; charset=utf-8',
-              ...(headers ?? {}),
-            },
-          })
-        }
-        return jsonOk(redactor, result.body, {
-          status,
-          ...(headers !== undefined ? { headers: { ...headers } } : {}),
+        // A custom response overrides status/headers wholesale and may opt out of redaction per call.
+        return emitJsonResult(result.body, redactor, {
+          status: result.status ?? route.spec.http.status ?? 200,
+          ...(result.headers !== undefined
+            ? { headers: result.headers }
+            : route.spec.http.responseHeaders !== undefined
+              ? { headers: route.spec.http.responseHeaders }
+              : {}),
+          redact: result.redactResponse ?? route.spec.http.redactResponse !== false,
         })
       }
 
-      const status = route.spec.http.status ?? 200
-      const headers = route.spec.http.responseHeaders
-      if (route.spec.http.redactResponse === false) {
-        return new Response(JSON.stringify(result), {
-          status,
-          headers: {
-            'content-type': 'application/json; charset=utf-8',
-            ...(headers ?? {}),
-          },
-        })
-      }
-      return jsonOk(redactor, result, {
-        status,
-        ...(headers !== undefined ? { headers: { ...headers } } : {}),
+      return emitJsonResult(result, redactor, {
+        status: route.spec.http.status ?? 200,
+        ...(route.spec.http.responseHeaders !== undefined ? { headers: route.spec.http.responseHeaders } : {}),
+        redact: route.spec.http.redactResponse !== false,
       })
     }
     return undefined

@@ -49,8 +49,10 @@ try {
   const version = hubVersion();
   const changelog = await loadHubChangelog(process.env, dirname(fileURLToPath(import.meta.url)));
   const { upgradedFrom } = await recordRunVersion(app.kernel.dataDir, version);
+  // Payload-managed install root (unset for docker/dev hubs); the updater is inactive without it.
+  const installRoot = process.env.HELMX_HUB_INSTALL_ROOT;
   updater = startHubUpdater({
-    root: process.env.HELMX_HUB_INSTALL_ROOT && process.env.HELMX_HUB_INSTALL_ROOT !== '' ? process.env.HELMX_HUB_INSTALL_ROOT : undefined,
+    root: installRoot !== undefined && installRoot !== '' ? installRoot : undefined,
     pkgName: process.env.HELMX_PAYLOAD_PACKAGE ?? '@helmx/hub',
     env: process.env,
     dataDir: app.kernel.dataDir,
@@ -65,7 +67,7 @@ try {
       changelog: { ...changelog, version },
       upgrade: { upgradedFrom },
       kernel: { activitySnapshot: () => app.kernel.activitySnapshot(), dataDir: app.kernel.dataDir },
-      root: updater !== null ? process.env.HELMX_HUB_INSTALL_ROOT! : null,
+      root: updater !== null && installRoot !== undefined ? installRoot : null,
     }),
   });
   // Recovery + scheduler resume happen only after the socket is listening (`503 hub_starting` gate
@@ -74,7 +76,7 @@ try {
   // when the Hub is fully started and its control channel is listening).
   await app.kernel.start();
   const listeningHub = hub;
-  const parsedPort = listeningHub.url !== null ? Number(new URL(listeningHub.url).port) : NaN;
+  const parsedPort = Number(new URL(listeningHub.url).port);
   const boundPort = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : port;
   // Activity heartbeat (process-private update busy-gate signal; see activity-heartbeat.ts). Started
   // only after the server is listening so the recorded port is the real bound one; stopped first on

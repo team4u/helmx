@@ -21,16 +21,9 @@ import { HelmxError } from '@helmx/protocol'
 import { formatUrlHost, type HubListenInfo } from '@helmx/kernel'
 import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
 import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
+import { describeError } from './http-utils.js'
 import { createStaticServe } from './static.js'
 import type { SseTransportOptions } from './sse.js'
-
-/** Printable error summary: name + message + stack for Error instances, String() otherwise (private to the adapter log). */
-function describeError(error: unknown): string {
-  if (error instanceof Error) {
-    return `${error.name}: ${error.message}\n${error.stack ?? ''}`
-  }
-  return String(error)
-}
 
 export type NodeServerKernelTarget = KernelHttpTarget & {
   /**
@@ -270,8 +263,12 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     },
     server,
     async close() {
-      // 0) Stop accepting node connections (tunnel gateway, then `/ws/node`) before tearing down the adapter.
-      await nodeGateways?.close().catch(() => undefined)
+      // 0) Stop accepting node connections (tunnel gateway, then `/ws/node`) before tearing down the adapter;
+      //    a failed gateway shutdown is logged (redacted) rather than swallowed, and never blocks the rest of the teardown.
+      await nodeGateways?.close().catch((error: unknown) => {
+        const rawDiag = describeError(error)
+        console.error('[hub] node adapter error: closing node gateways failed:', kernel.stash ? kernel.stash.redact(rawDiag) : rawDiag)
+      })
       // 1) Actively abort all in-flight requests (aborts SSE stream signals -> cancels subscriptions)
       for (const controller of inflight) controller.abort()
       inflight.clear()

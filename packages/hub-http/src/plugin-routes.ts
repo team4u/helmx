@@ -354,9 +354,12 @@ async function serveClientModule(
   }
   const ifNoneMatch = request.headers.get('if-none-match')
   const probeMetaOnly = method === 'HEAD' || ifNoneMatch !== null
-  let compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, {
+  const moduleOptions = {
     ...(chunk !== undefined ? { chunk } : {}),
     ...(hash !== undefined ? { hash } : {}),
+  }
+  let compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, {
+    ...moduleOptions,
     ...(probeMetaOnly ? { metadataOnly: true } : {}),
   })
   if (hash !== undefined && (hash.length === 0 || hash !== compiled.contentHash)) {
@@ -403,10 +406,7 @@ async function serveClientModule(
   }
 
   if (probeMetaOnly && compiled.code === '') {
-    compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, {
-      ...(chunk !== undefined ? { chunk } : {}),
-      ...(hash !== undefined ? { hash } : {}),
-    })
+    compiled = await kernel.plugins.getClientModule(pluginId, moduleRef, moduleOptions)
   }
 
   const acceptEncoding = request.headers.get('accept-encoding') ?? ''

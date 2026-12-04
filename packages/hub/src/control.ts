@@ -14,6 +14,8 @@
  * `shutdown('signal')` (which includes `control.close()`) on `SIGINT`/`SIGTERM`.
  */
 import { randomBytes } from 'node:crypto';
+import fsp from 'node:fs/promises';
+import process from 'node:process';
 import {
   atomicWriteJson,
   controlEndpoint,
@@ -59,7 +61,6 @@ export async function startHubControlServer(options: {
   const endpoint = controlEndpoint(options.dataDir, instanceId, HUB_CONTROL_PRODUCT);
   const recordPath = hubControlRecordPath(options.dataDir);
   const removeRecord = async (): Promise<void> => {
-    const fsp = await import('node:fs/promises');
     await fsp.rm(recordPath, { force: true }).catch(() => undefined);
   };
   const server = createControlServer({

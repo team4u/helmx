@@ -175,15 +175,19 @@ export function startHubUpdater(options: HubUpdaterOptions): HubUpdaterHandle | 
     }
   };
 
+  /** Queue one cycle behind any in-flight cycle (concurrent triggers serialize instead of overlapping). */
+  const enqueueCycle = (): Promise<void> => {
+    const run = (inFlight ?? Promise.resolve()).then(() => oneCycle()).finally(() => {
+      if (inFlight === run) inFlight = null;
+    });
+    inFlight = run;
+    return run;
+  };
   const schedule = (): void => {
     if (stopped) return;
     timer = setTimeout(() => {
       timer = undefined;
-      const run = (inFlight ?? Promise.resolve()).then(() => oneCycle()).finally(() => {
-        if (inFlight === run) inFlight = null;
-      });
-      inFlight = run;
-      void run.finally(schedule);
+      void enqueueCycle().finally(schedule);
     }, config.intervalMs);
     timer.unref?.();
   };
@@ -191,13 +195,7 @@ export function startHubUpdater(options: HubUpdaterOptions): HubUpdaterHandle | 
 
   return {
     status: () => ({ ...state }),
-    triggerCheck: async () => {
-      const run = (inFlight ?? Promise.resolve()).then(() => oneCycle()).finally(() => {
-        if (inFlight === run) inFlight = null;
-      });
-      inFlight = run;
-      await run;
-    },
+    triggerCheck: () => enqueueCycle(),
     stop: async () => {
       stopped = true;
       if (timer !== undefined) clearTimeout(timer);

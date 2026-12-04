@@ -18,26 +18,16 @@
  * HEAD semantics: identical status and headers (including `content-length`) to GET, with an empty body
  * at the Web Standard Response layer independent of Node adapter stripping.
  *
- * On-demand cached gzip: compresses text extensions (js/css/html/svg/json/map/txt/md/xml/webmanifest)
- * when client `Accept-Encoding` accepts gzip and size meets the threshold, merges `Vary: Accept-Encoding`,
+ * On-demand cached gzip (shared `compressGzip` policy with `gzip.ts`: synchronous below 32 KiB, async zlib
+ * above): compresses text extensions (js/css/html/svg/json/map/txt/md/xml/webmanifest) when client
+ * `Accept-Encoding` accepts gzip and size meets the threshold, merges `Vary: Accept-Encoding`,
  * sets `content-length` to compressed byte length, and caches by `realpath + mtimeMs + size` (bounded LRU/FIFO
  * to avoid unbounded growth). Pre-compressed and binary formats (png/woff2, etc.) are never recompressed.
  */
 import { constants as fsConstants } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { promisify } from 'node:util';
-import { gzip as gzipCallback, gzipSync } from 'node:zlib';
-
-const gzipAsync = promisify(gzipCallback);
-
-/** Payloads at or above 32 KiB offload compression to async zlib so large assets do not stall the event loop, while smaller payloads stay synchronous. */
-const ASYNC_GZIP_THRESHOLD_BYTES = 32 * 1024;
-
-/** Private to static hosting: compress a whole file body (output is identical either way; only the sync/async strategy differs by size). */
-async function compressGzip(input: Uint8Array): Promise<Buffer> {
-  return input.byteLength < ASYNC_GZIP_THRESHOLD_BYTES ? gzipSync(input) : gzipAsync(input);
-}
+import { compressGzip } from './gzip.js';
 
 /** Extension -> Content-Type (with UTF-8 charset for text types). */
 const CONTENT_TYPES: Record<string, string> = {
@@ -216,7 +206,7 @@ export class StaticServe {
     if (body.byteLength < STATIC_GZIP_MIN_BYTES) return undefined;
     const hit = this.getCachedGzip(fileReal, { mtimeMs: fingerprint.mtimeMs, size: body.byteLength });
     if (hit !== undefined) return hit;
-    const gz = await compressGzip(body);
+    const gz = new Uint8Array(await compressGzip(body));
     this.gzipCache.delete(fileReal);
     this.gzipCache.set(fileReal, { mtimeMs: fingerprint.mtimeMs, size: body.byteLength, gz });
     if (this.gzipCache.size > STATIC_GZIP_CACHE_MAX) {
