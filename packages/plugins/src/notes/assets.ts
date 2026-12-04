@@ -43,6 +43,12 @@ import {
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
 import {
+  MARKDOWN_EXT_RE,
+  encodeMarkdownLinkPath,
+  escapeMarkdownLinkLabel,
+  hasControlChar,
+} from './text-primitives.js'
+import {
   isPathInsideRoot,
   normalizeNoteRelPath,
   readVaultNote,
@@ -64,15 +70,6 @@ const MAX_COLLISION_ATTEMPTS = 10_000
 
 const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const WINDOWS_UNSAFE_CHARS_RE = /[<>:"/\\|?*]/g
-const MARKDOWN_EXT_RE = /\.md$/i
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
-}
 
 function stripControlChars(value: string): string {
   let out = ''
@@ -83,26 +80,6 @@ function stripControlChars(value: string): string {
     }
   }
   return out
-}
-
-function isMarkdownUnsafePathChar(ch: string): boolean {
-  const code = ch.charCodeAt(0)
-  if (code <= 0x20 || code === 0x7f) return true
-  return (
-    ch === '(' ||
-    ch === ')' ||
-    ch === '#' ||
-    ch === '?' ||
-    ch === '%' ||
-    ch === '<' ||
-    ch === '>' ||
-    ch === '[' ||
-    ch === ']' ||
-    ch === '"' ||
-    ch === '`' ||
-    ch === "'" ||
-    ch === '\\'
-  )
 }
 
 const INLINE_SAFE_IMAGE_MIMES = new Set([
@@ -679,33 +656,6 @@ export async function allocateAssetRelPath(
   })
 }
 
-function percentEncodeCharUtf8(ch: string): string {
-  let encoded = ''
-  for (const byte of Buffer.from(ch, 'utf-8')) {
-    encoded += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
-  }
-  return encoded
-}
-
-/**
- * Percent-encode characters that break CommonMark link destinations (` `, `(`, `)`,
- * `#`, `?`, `%`, brackets, quotes, control chars) per POSIX segment while keeping
- * readable Unicode characters intact.
- */
-export function encodeMarkdownAssetPath(relPath: string): string {
-  return relPath
-    .split('/')
-    .map((segment) => {
-      if (segment === '.' || segment === '..') return segment
-      let out = ''
-      for (const ch of segment) {
-        out += isMarkdownUnsafePathChar(ch) ? percentEncodeCharUtf8(ch) : ch
-      }
-      return out
-    })
-    .join('/')
-}
-
 /**
  * Compute the CommonMark-encoded POSIX relative path from `noteRelPath` to `assetRelPath`.
  * Example: `('inbox/2026-12/note.md', 'assets/2026-12/arch (1).png')` -> `'../../assets/2026-12/arch%20%281%29.png'`.
@@ -715,13 +665,7 @@ export function computeRelativeAssetPath(noteRelPath: string, assetRelPath: stri
   const normalizedAsset = normalizeAssetRelPath(assetRelPath)
   const noteDir = path.posix.dirname(normalizedNote)
   const rawRel = path.posix.relative(noteDir, normalizedAsset)
-  return encodeMarkdownAssetPath(rawRel)
-}
-
-function escapeMarkdownLinkLabel(label: string, fallback: string): string {
-  const collapsed = label.replace(/[\r\n]+/g, ' ').trim()
-  const effective = collapsed !== '' ? collapsed : fallback
-  return effective.replace(/([\\[\]])/g, '\\$1')
+  return encodeMarkdownLinkPath(rawRel)
 }
 
 /**

@@ -643,7 +643,8 @@ export function normalizeNoteFolderRelPath(rawFolder: string): string {
   return segments.join('/')
 }
 
-function formatLocalIsoTimestamp(date: Date): string {
+/** Local-timezone ISO-8601 timestamp with numeric offset (`YYYY-MM-DDTHH:mm:ss±HH:MM`), shared by capture and vault writers. */
+export function formatLocalIsoTimestamp(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0')
   const offsetMin = -date.getTimezoneOffset()
   const sign = offsetMin >= 0 ? '+' : '-'

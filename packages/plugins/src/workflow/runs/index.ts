@@ -25,7 +25,6 @@ export {
 export {
   childIdsOfHeader,
   createMemoryKvStore,
-  errorMessage,
   formatResultPreview,
   MAX_HEADER_NODES,
   MAX_HEADER_PROGRESS,

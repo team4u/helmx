@@ -14,6 +14,7 @@ import { HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protoc
 import { lastAssistantText } from '../entry-text.js'
 import type { NoteMetadataField } from './contracts.js'
 import { normalizeVaultIdParam } from './sources.js'
+import { formatLocalIsoTimestamp } from './vault.js'
 
 export interface NoteSourceConversation {
   conversationId: number
@@ -202,20 +203,6 @@ function dedupeCleanTags(tags?: readonly string[]): string[] {
     out.push(trimmed)
   }
   return out
-}
-
-function formatLocalIsoTimestamp(date: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  const offsetMin = -date.getTimezoneOffset()
-  const sign = offsetMin >= 0 ? '+' : '-'
-  const absOffset = Math.abs(offsetMin)
-  const offH = pad(Math.floor(absOffset / 60))
-  const offM = pad(absOffset % 60)
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
-    `${sign}${offH}:${offM}`
-  )
 }
 
 /**

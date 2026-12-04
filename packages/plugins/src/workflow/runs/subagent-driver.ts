@@ -5,6 +5,7 @@
 import {
   HelmxError,
   agentGateResultMissingError,
+  errorMessageOf,
   redactJsonValue,
   sanitizeAgentExecutionInfo,
   sanitizeAgentGateResult,
@@ -27,7 +28,7 @@ import {
   type RunCoordinatorCore,
 } from './active-runs.js'
 import { applyTerminalResumability, classifyRunFailureCode, inspectRunResumability } from './resumability.js'
-import { childIdsOfHeader, errorMessage, formatResultPreview, newRunId } from './run-repository.js'
+import { childIdsOfHeader, formatResultPreview, newRunId } from './run-repository.js'
 import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModel } from './spawn-bridge.js'
 import type { ActiveRun, PersistedSubagentSpec, RunDetail, SubagentRunHeader } from './types.js'
 
@@ -544,7 +545,7 @@ export class SubagentRunDriver {
             ? '宿主正在关停，后台子代理执行已中止'
             : effective.error instanceof HelmxError
               ? `[${effective.error.code}] ${effective.error.message}`
-              : errorMessage(effective.error)
+              : errorMessageOf(effective.error)
           const redactedMsg = redact(message)
           node.error = redactedMsg
           header.status = aborted ? 'aborted' : 'failed'

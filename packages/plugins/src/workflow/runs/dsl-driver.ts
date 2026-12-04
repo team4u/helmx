@@ -1,7 +1,7 @@
 /**
  * runs/dsl-driver.ts — DSL workflow launch, live progress/journal bridge, in-place reattach, and settlement.
  */
-import { HelmxError, redactJsonValue, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, errorMessageOf, redactJsonValue, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowProgressEntry } from '../../contracts.js'
 import {
   JournalWriter,
@@ -19,7 +19,7 @@ import {
   type RunCoordinatorCore,
 } from './active-runs.js'
 import { applyTerminalResumability, classifyRunFailureCode } from './resumability.js'
-import { errorMessage, formatResultPreview } from './run-repository.js'
+import { formatResultPreview } from './run-repository.js'
 import { isProfileRestrictedToCwd, resolveWorkflowScriptSource } from './script-source.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
@@ -205,7 +205,7 @@ export class DslRunDriver {
               ...(loaded.scriptPath !== undefined ? { path: loaded.scriptPath } : {}),
             }
           } catch (error) {
-            return { ok: false, message: errorMessage(error) }
+            return { ok: false, message: errorMessageOf(error) }
           }
         },
       },
@@ -351,7 +351,7 @@ export class DslRunDriver {
         } else {
           header.status = hostClosing ? 'aborted' : 'failed'
           header.phase = 'settled'
-          const message = failure !== undefined ? errorMessage(failure) : 'unknown workflow failure'
+          const message = failure !== undefined ? errorMessageOf(failure) : 'unknown workflow failure'
           header.error = redact(message)
           if (header.status === 'failed') {
             header.errorCode = classifyRunFailureCode(failure, message, 'workflow_failed')

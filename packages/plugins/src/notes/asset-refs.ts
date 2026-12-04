@@ -11,6 +11,14 @@
  *   `<audio src=...>`) outside fenced code blocks and inline code spans.
  */
 
+import {
+  INLINE_LINK_RE,
+  MARKDOWN_EXT_RE,
+  resolveRelativeHrefPath,
+  stripCodeRegions,
+  stripMarkdownDestinationTitle,
+} from './text-primitives.js'
+
 export type NoteAssetRefKind = 'image' | 'inline' | 'reference-def' | 'html'
 
 export interface NoteAssetRef {
@@ -24,22 +32,10 @@ export interface NoteAssetRef {
   kind: NoteAssetRefKind
 }
 
-const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
-const MARKDOWN_EXT_RE = /\.md$/i
-const INLINE_LINK_RE =
-  /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
 const REF_DEF_LINE_RE =
   /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)/gm
 const HTML_ATTR_RE =
   /<(?:img|a|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
-}
 
 /**
  * Resolve a Markdown/HTML link `href`/`src` relative to `currentNotePath` into a
@@ -47,102 +43,12 @@ function hasControlChar(value: string): boolean {
  * or return `null` for external, escaping, hidden, `.md`, or non-`assets/` paths.
  */
 export function resolveRelativeAssetPath(currentNotePath: string, rawHref: string): string | null {
-  const trimmed = rawHref.trim()
-  if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('/')) return null
-  if (URI_SCHEME_RE.test(trimmed)) return null
-
-  const cleanHref = trimmed.split('#')[0]!.split('?')[0]!
-  if (cleanHref === '') return null
-
-  let decoded: string
-  try {
-    decoded = decodeURIComponent(cleanHref)
-  } catch {
-    return null
-  }
-
-  if (
-    decoded === '' ||
-    decoded.startsWith('/') ||
-    decoded.includes('\\') ||
-    hasControlChar(decoded)
-  ) {
-    return null
-  }
-
-  const baseSegments = currentNotePath.split('/').slice(0, -1)
-  const relSegments = decoded.split('/')
-  const resolved: string[] = [...baseSegments]
-
-  for (const seg of relSegments) {
-    if (seg === '' || seg === '.') continue
-    if (seg === '..') {
-      if (resolved.length === 0) return null
-      resolved.pop()
-      continue
-    }
-    if (seg.startsWith('.')) return null
-    resolved.push(seg)
-  }
-
-  if (resolved.length < 2) return null
-  if (resolved[0] !== 'assets') return null
-
-  const finalPath = resolved.join('/')
-  if (MARKDOWN_EXT_RE.test(finalPath)) return null
-  return finalPath
-}
-
-function stripMarkdownDestinationTitle(rawTarget: string): string {
-  const trimmed = rawTarget.trim()
-  if (trimmed === '') return ''
-  if (trimmed.startsWith('<')) {
-    const closeIdx = trimmed.indexOf('>')
-    if (closeIdx > 1) return trimmed.slice(1, closeIdx).trim()
-  }
-  const spaceIdx = trimmed.search(/\s/)
-  return spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)
-}
-
-/**
- * Strip fenced code blocks and inline code spans before scanning Markdown links
- * so code examples never count as live attachment references.
- */
-export function stripCodeRegions(markdown: string): string {
-  const lines = markdown.split('\n')
-  const kept: string[] = []
-  let activeFenceChar: '`' | '~' | null = null
-  let activeFenceLen = 0
-
-  for (const line of lines) {
-    const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
-    if (activeFenceChar !== null) {
-      const closeRe =
-        activeFenceChar === '`'
-          ? new RegExp(`^[ \\t]{0,3}\`{${activeFenceLen},}[ \\t]*$`)
-          : new RegExp(`^[ \\t]{0,3}~{${activeFenceLen},}[ \\t]*$`)
-      if (closeRe.test(trimmed)) {
-        activeFenceChar = null
-        activeFenceLen = 0
-      }
-      kept.push('')
-      continue
-    }
-    const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
-    if (openMatch !== null) {
-      const marker = openMatch[1]!
-      const rest = openMatch[2] ?? ''
-      const char = marker[0] as '`' | '~'
-      if (char === '~' || !rest.includes('`')) {
-        activeFenceChar = char
-        activeFenceLen = marker.length
-        kept.push('')
-        continue
-      }
-    }
-    kept.push(line.replace(/(`+)([^\n]*?)\1/g, ''))
-  }
-  return kept.join('\n')
+  const resolved = resolveRelativeHrefPath(currentNotePath, rawHref)
+  if (resolved === null) return null
+  const segments = resolved.split('/')
+  if (segments.length < 2 || segments[0] !== 'assets') return null
+  if (MARKDOWN_EXT_RE.test(resolved)) return null
+  return resolved
 }
 
 /**

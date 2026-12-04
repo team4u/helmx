@@ -52,8 +52,6 @@ export function newRunId(): string {
   return `wf_${randomUUID().replaceAll('-', '').slice(0, 12)}`
 }
 
-export const errorMessage = errorMessageOf
-
 function truncateText(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
 }
@@ -370,9 +368,9 @@ export class RunRepository {
         if (error instanceof HelmxError) throw error
         throw new HelmxError(
           'workflow_index_corrupt',
-          `failed to list workflow runs from KV store: ${errorMessage(error)}`,
+          `failed to list workflow runs from KV store: ${errorMessageOf(error)}`,
           500,
-          { cause: errorMessage(error) },
+          { cause: errorMessageOf(error) },
         )
       }
       for (const item of page.items) {
@@ -558,7 +556,7 @@ export class RunRepository {
     try {
       parsed = JSON.parse(raw)
     } catch (error) {
-      throw new HelmxError('workflow_record_corrupt', `workflow detail ${path} is invalid JSON: ${errorMessage(error)}`, 500, {
+      throw new HelmxError('workflow_record_corrupt', `workflow detail ${path} is invalid JSON: ${errorMessageOf(error)}`, 500, {
         runId: header.id,
         path,
       })

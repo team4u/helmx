@@ -1,7 +1,7 @@
 /**
  * builtin:swarm worker wakeup delivery & micro-batched coordinator report dispatcher.
  */
-import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import type { HelmxPluginContext } from '@helmx/protocol'
 import {
   BOARD_REPORT_RENDERER,
   BOARD_WAKEUP_RENDERER,
@@ -9,7 +9,9 @@ import {
   isIdleCatchupExhausted,
   isLifecycleTeardownError,
   isPendingReportExhausted,
+  isStateSeqConflictError,
   withRetryAttemptSuffix,
+  MAX_STATE_SEQ_CONFLICT_RETRIES,
   type BoardPost,
   type CollabGroupRecord,
   type GroupMemberState,
@@ -44,12 +46,6 @@ export interface WakeDispatcherPorts {
 }
 
 export type WakeDispatcher = ReturnType<typeof createWakeDispatcher>
-
-const MAX_STATE_SEQ_CONFLICT_RETRIES = 2
-
-function isStateSeqConflictError(err: unknown): boolean {
-  return err instanceof HelmxError && err.code === 'state_seq_conflict'
-}
 
 export function createWakeDispatcher(ports: WakeDispatcherPorts) {
   const inflightWakeups = new Map<string, { promise: Promise<void>; requestRetry: (fromTurnSettled?: boolean) => void }>()

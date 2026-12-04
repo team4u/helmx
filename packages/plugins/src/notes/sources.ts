@@ -26,17 +26,10 @@ import {
   scanVaultNotes,
   type ScannedVaultResult,
 } from './vault.js'
+import { hasControlChar } from './text-primitives.js'
 
 const SCAN_CACHE_TTL_MS = 2_000
 const SCAN_CACHE_MAX_ENTRIES = 32
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
-}
 
 function isErrnoCode(err: unknown, code: string): boolean {
   return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code

@@ -54,6 +54,12 @@ import {
 import { extractNoteAssetReferences } from '../src/notes/asset-refs.js'
 import { NOTES_MAX_FILE_BYTES } from '../src/notes/contracts.js'
 import {
+  encodeMarkdownLinkPath,
+  escapeMarkdownLinkLabel,
+  resolveRelativeHrefPath,
+  stripMarkdownDestinationTitle,
+} from '../src/notes/text-primitives.js'
+import {
   deleteVaultNote,
   scanVaultAssetReferences,
 } from '../src/notes/vault.js'
@@ -1001,4 +1007,38 @@ test('external vault assets: allowAnyVaultFolder read security + multi-vault Vau
     await cleanupDir(vaultDir)
     await cleanupDir(outsideDir)
   }
+})
+
+test('text-primitives: shared link href resolution, CommonMark destination encoding, and label escaping', TIMEOUT, () => {
+  // resolveRelativeHrefPath: decodes and resolves relative to the note directory, then applies
+  // the safety boundary shared by the assets/ (asset-refs) and .md (markdown-links) policies.
+  assert.equal(resolveRelativeHrefPath('inbox/2026-12/note.md', '../../assets/2026-12/pic.png'), 'assets/2026-12/pic.png')
+  assert.equal(resolveRelativeHrefPath('note.md', './topics/spec%20draft.md'), 'topics/spec draft.md')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', 'design.md#section'), 'topics/design.md')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', 'design.md?raw=1'), 'topics/design.md')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', '../../../escape.md'), null, 'traversal above the Vault root')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', '..'), null, 'resolving to the empty Vault root')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', '.hidden/note.md'), null, 'hidden segment')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', 'sub/%2ehidden.md'), null, 'hidden segment after decoding')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', 'sub/bad%00name.md'), null, 'control character')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', 'sub/%E0%A4%A'), null, 'malformed percent-encoding')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', 'sub\\note.md'), null, 'backslash')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', 'https://example.com/a.md'), null, 'URI scheme')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', '/abs/a.md'), null, 'root-absolute')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', '#anchor'), null, 'pure anchor')
+  assert.equal(resolveRelativeHrefPath('topics/overview.md', '   '), null, 'blank href')
+
+  // stripMarkdownDestinationTitle
+  assert.equal(stripMarkdownDestinationTitle('<../assets/a b.png> "title"'), '../assets/a b.png')
+  assert.equal(stripMarkdownDestinationTitle('a.png "title"'), 'a.png')
+  assert.equal(stripMarkdownDestinationTitle('   '), '')
+
+  // encodeMarkdownLinkPath: per-segment CommonMark encoding, `.`/`..` untouched, readable Unicode kept.
+  assert.equal(encodeMarkdownLinkPath('../../assets/2026-12/arch (1).png'), '../../assets/2026-12/arch%20%281%29.png')
+  assert.equal(encodeMarkdownLinkPath('topics/架构 图.md'), 'topics/架构%20图.md')
+  assert.equal(encodeMarkdownLinkPath('a#b?c%d[e].md'), 'a%23b%3Fc%25d%5Be%5D.md')
+
+  // escapeMarkdownLinkLabel
+  assert.equal(escapeMarkdownLinkLabel('Q4 [report]\nfinal', 'fallback'), 'Q4 \\[report\\] final')
+  assert.equal(escapeMarkdownLinkLabel('  \n ', 'fallback'), 'fallback')
 })

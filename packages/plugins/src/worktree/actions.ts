@@ -10,7 +10,7 @@
  *   完全取自宿主盖章注入、不可伪造的 `context.callerPluginId`。
  */
 import { HelmxError, NODE_ID_PATTERN, type HelmxPluginContext, type JsonSchema, type PluginActionContext } from '@helmx/protocol'
-import type { WorktreeDiffScope } from '../contracts.js'
+import { WORKTREE_PLUGIN_ID, type WorktreeDiffScope } from '../contracts.js'
 import {
   GIT_DIFF_COMMIT_ENTRY_SCHEMA,
   GIT_DIFF_FILE_ENTRY_SCHEMA,
@@ -74,9 +74,9 @@ function requireCallerPluginId(context: PluginActionContext, actionId: string): 
   if (typeof caller !== 'string' || caller.trim().length === 0) {
     throw new HelmxError(
       'action_visibility_forbidden',
-      `Action builtin:worktree.${actionId} requires an authenticated plugin caller (ctx.host.invokeAction)`,
+      `Action ${WORKTREE_PLUGIN_ID}.${actionId} requires an authenticated plugin caller (ctx.host.invokeAction)`,
       403,
-      { pluginId: 'builtin:worktree', actionId },
+      { pluginId: WORKTREE_PLUGIN_ID, actionId },
     )
   }
   return caller

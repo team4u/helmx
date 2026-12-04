@@ -2,14 +2,14 @@
  * runs/active-runs.ts — Shared ActiveRun registry, guarded redaction/stderr diagnostics,
  * settlement pipeline (`executeSettlement`), shutdown drain, and shared validation helpers.
  */
-import { HelmxError, type AgentExecutionInfo } from '@helmx/protocol'
+import { HelmxError, errorMessageOf, type AgentExecutionInfo } from '@helmx/protocol'
 import { type WorkflowNodeState, type WorkflowRunSummary } from '../../contracts.js'
 import { isAutoRecoverEnvDisabled } from '../config.js'
 import type { JournalWriter } from '../dsl/index.js'
 import type { CancellationTracker } from './cancellation.js'
 import type { WorkflowLibrary } from './library-store.js'
 import type { ResumabilityContext } from './resumability.js'
-import { childIdsOfHeader, errorMessage, type RunRepository } from './run-repository.js'
+import { childIdsOfHeader, type RunRepository } from './run-repository.js'
 import type { ActiveRun, RunDetail, RunHeader, WorkflowServiceHost } from './types.js'
 
 export interface RunRuntimeCaps {
@@ -45,7 +45,7 @@ export function writeRedactedStderr(
   error: unknown,
   fallbackLabel = 'diagnostic error',
 ): string {
-  const raw = errorMessage(error)
+  const raw = errorMessageOf(error)
   const fallback =
     error instanceof HelmxError && error.code !== ''
       ? `${fallbackLabel} (${error.code})`
@@ -324,7 +324,7 @@ export class RunCoordinatorCore {
     try {
       await onRunSettled({ ...run.summary })
     } catch (settledError) {
-      const rawMsg = `onRunSettled failed: ${errorMessage(settledError)}`
+      const rawMsg = `onRunSettled failed: ${errorMessageOf(settledError)}`
       const fallbackCode = settledError instanceof HelmxError && settledError.code !== '' ? settledError.code : 'unknown'
       const diag = safeRedactDiagnostic(this.deps.redact, rawMsg, `onRunSettled failed (${fallbackCode})`)
       const writeStderr = this.deps.writeStderr ?? ((chunk: string) => { process.stderr.write(chunk) })

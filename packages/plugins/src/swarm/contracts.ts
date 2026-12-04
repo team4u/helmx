@@ -72,6 +72,8 @@ export const MAX_INDEX_CLOSED_GROUPS = 50
 export const MAX_BOARD_POST_BODY_CHARS = 32_768
 /** Maximum automatic recovery redelivery attempts after an inflight submission settles as 'unanswered'. */
 export const MAX_UNANSWERED_RECOVERY_RETRIES = 1
+/** Maximum immediate re-read-and-retry attempts when a board/member write loses the conversation `stateChangeSeq` CAS race. */
+export const MAX_STATE_SEQ_CONFLICT_RETRIES = 2
 
 export const COORDINATOR_SCOPE: ConversationScope = { tags: [COORDINATOR_TAG] }
 export const PARTICIPANT_SCOPE: ConversationScope = { tags: [COORDINATOR_TAG, WORKER_TAG] }
@@ -301,6 +303,9 @@ export const isBoardPostKind = (v: unknown): v is BoardPostKind => typeof v === 
 export const isEnoent = (err: unknown): boolean => typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT'
 export const isLifecycleTeardownError = (err: unknown): boolean =>
   err instanceof HelmxError && (err.code === 'plugin_disabled' || err.code === 'plugin_context_expired' || err.code === 'plugin_host_disposed')
+/** Conversation `stateChangeSeq` moved between read and write: the caller re-reads fresh state and retries (bounded by MAX_STATE_SEQ_CONFLICT_RETRIES). */
+export const isStateSeqConflictError = (err: unknown): boolean =>
+  err instanceof HelmxError && err.code === 'state_seq_conflict'
 
 export function hasPendingDeliverableWakeup(
   member: Pick<GroupMemberState, 'pendingWakeupSeq' | 'readCursorSeq' | 'wakeupRecovery'>,

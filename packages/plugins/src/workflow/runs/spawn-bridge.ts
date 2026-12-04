@@ -6,6 +6,7 @@
 import {
   HelmxError,
   agentGateResultMissingError,
+  errorMessageOf,
   sanitizeAgentExecutionInfo,
   sanitizeAgentGateResult,
   type AgentExecutionInfo,
@@ -26,7 +27,6 @@ import type {
 } from '../dsl/index.js'
 import type { RunsProjection } from '../projection.js'
 import { invokeEngineAction, prepareEngineAction } from './action-bridge.js'
-import { errorMessage } from './run-repository.js'
 import type { ActiveRun, WorkflowServiceHost } from './types.js'
 
 export type { WorkflowServiceHost } from './types.js'
@@ -161,7 +161,7 @@ export function createWorkflowEngineHost(deps: {
         }
         await host.emitEvent(type, payload)
       } catch (error) {
-        const message = errorMessage(error)
+        const message = errorMessageOf(error)
         process.stderr.write(`builtin:workflow: emitEvent ${type} failed: ${message}\n`)
         if (type !== 'notification') {
           try {
@@ -205,7 +205,7 @@ export function abortChildConversation(
   const pending = host
     .abortConversationGuarded(conversationId)
     .catch((error: unknown) => {
-      process.stderr.write(`workflow ${run.runId}: guarded abort conversation ${conversationId} rejected: ${errorMessage(error)}\n`)
+      process.stderr.write(`workflow ${run.runId}: guarded abort conversation ${conversationId} rejected: ${errorMessageOf(error)}\n`)
     })
     .then(() => {
       run.pendingAborts.delete(pending)
@@ -252,7 +252,7 @@ export function buildEngineHost(
     } catch (error) {
       if (deps.host.isHostClosing?.() === true) run.abort.abort()
       if (error instanceof HelmxError) return { ok: false, error: `[${error.code}] ${error.message}` }
-      return { ok: false, error: errorMessage(error) }
+      return { ok: false, error: errorMessageOf(error) }
     }
     if (deps.isClosed() || run.abort.signal.aborted) return { ok: false, error: 'Workflow aborted.' }
     if (
@@ -306,7 +306,7 @@ export function buildEngineHost(
     }
     const timeoutMessage = (cause?: unknown): string =>
       `[agent_timeout] 子代理 ${request.label} 回合超过 ${timeoutMs}ms 上限；已请求取消` +
-      (cause === undefined ? '' : `\n${deps.redact(errorMessage(cause))}`)
+      (cause === undefined ? '' : `\n${deps.redact(errorMessageOf(cause))}`)
 
     const freshTitle =
       !isResume && !isReattach && typeof request.label === 'string'
@@ -409,7 +409,7 @@ export function buildEngineHost(
         return { ok: false, error: timeoutMessage(error), timedOut: true, ...retained }
       }
       if (error instanceof HelmxError) return { ok: false, error: `[${error.code}] ${error.message}`, ...retained }
-      return { ok: false, error: errorMessage(error), ...retained }
+      return { ok: false, error: errorMessageOf(error), ...retained }
     } finally {
       disarmTimeout()
     }

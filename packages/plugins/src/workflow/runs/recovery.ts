@@ -2,13 +2,13 @@
  * runs/recovery.ts — Two-phase safe StartupRecovery (prepare -> init [start] -> reconcile)
  * and persisted settlement outbox flushing.
  */
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, errorMessageOf } from '@helmx/protocol'
 import type { WorkflowNodeState } from '../../contracts.js'
 import { settleInflightNodes, type JournalReadResult, type WorkflowJournalEntry } from '../dsl/index.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './active-runs.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { applyTerminalResumability, inspectRunResumability } from './resumability.js'
-import { childIdsOfHeader, errorMessage } from './run-repository.js'
+import { childIdsOfHeader } from './run-repository.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
 
@@ -96,7 +96,7 @@ export class StartupRecoveryCoordinator {
             header,
             detail,
             code,
-            reason: `${kindLabel} 所属${header.conversationId === undefined ? '载体' : '父'}会话 ${parentCheckId} 不可用，无法恢复：${errorMessage(error)}`,
+            reason: `${kindLabel} 所属${header.conversationId === undefined ? '载体' : '父'}会话 ${parentCheckId} 不可用，无法恢复：${errorMessageOf(error)}`,
             childIds,
           })
           continue

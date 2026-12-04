@@ -1,15 +1,17 @@
 /**
  * builtin:swarm member self-healing, turn settlement nudging, and startup recovery reconciliation.
  */
-import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import type { HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS,
   MAX_UNANSWERED_RECOVERY_RETRIES,
+  MAX_STATE_SEQ_CONFLICT_RETRIES,
   SILENT_EXIT_NUDGE_RENDERER,
   hasPendingDeliverableWakeup,
   isIdleCatchupExhausted,
   isLifecycleTeardownError,
+  isStateSeqConflictError,
   withRetryAttemptSuffix,
   type AppendPostDraft,
   type BoardPost,
@@ -190,12 +192,6 @@ function applyRecoveredNudge(
   }
   delete target.inflightNudge
   return exhausted
-}
-
-const MAX_STATE_SEQ_CONFLICT_RETRIES = 2
-
-function isStateSeqConflictError(err: unknown): boolean {
-  return err instanceof HelmxError && err.code === 'state_seq_conflict'
 }
 
 export function createMemberHealing(ports: MemberHealingPorts) {
