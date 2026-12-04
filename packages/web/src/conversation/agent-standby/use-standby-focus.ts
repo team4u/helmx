@@ -10,12 +10,7 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { useActiveModal, useLocationTargets } from '../../lib/store-context.js'
 import { isInlineRightStageViewport } from '../../lib/types.js'
-import {
-  focusComposerInput,
-  isComposerInputElementDisabled,
-  subscribeComposerInputMount,
-  useFocusComposerShortcut,
-} from '../composer-controller.js'
+import { useFocusComposerShortcut } from '../composer-controller.js'
 import { useIsMobile } from '../composer-model.js'
 import {
   clearStandbyFocusRequest,
@@ -56,7 +51,6 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       : null
   const matchingFocusSeq = matchingFocusRequest?.seq ?? null
   const consumedFocusSeqRef = useRef<number | null>(null)
-  const pendingCaretEndSeqRef = useRef<number | null>(null)
 
   const autoFocusContextRef = useRef({
     panel,
@@ -82,7 +76,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const tryFocusTextarea = useCallback(
     (explicitReq: StandbyFocusRequest | null): boolean => {
       const el = textareaRef.current
-      if (el === null || !el.isConnected || isComposerInputElementDisabled(el)) return false
+      if (el === null || !el.isConnected || el.disabled) return false
       const ctx = autoFocusContextRef.current
       if (ctx.sending) return false
       const isExplicit = explicitReq !== null && explicitReq.explicit
@@ -102,12 +96,13 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       ) {
         return false
       }
-      if (!focusComposerInput(textareaRef, explicitReq?.caret)) {
-        el.focus({ preventScroll: true })
-      }
-      const active = typeof document === 'undefined' ? null : document.activeElement
-      const focused = typeof document === 'undefined' || active === el || (active !== null && el.contains(active))
+      el.focus({ preventScroll: true })
+      const focused = typeof document === 'undefined' || document.activeElement === el
       if (!focused) return false
+      if (explicitReq?.caret !== undefined) {
+        const caret = explicitReq.caret === 'end' ? el.value.length : 0
+        el.setSelectionRange(caret, caret)
+      }
       autoFocusedKeyRef.current = standbyIdentity
       if (explicitReq !== null) {
         consumedFocusSeqRef.current = explicitReq.seq
@@ -127,9 +122,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       }
       return
     }
-    if (tryFocusTextarea(matchingFocusRequest) && matchingFocusRequest.caret === 'end') {
-      pendingCaretEndSeqRef.current = matchingFocusRequest.seq
-    }
+    tryFocusTextarea(matchingFocusRequest)
   }, [
     standbyIdentity,
     standbyReady,
@@ -163,18 +156,12 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       if (liveReq === null && autoFocusedKeyRef.current === standbyIdentity) return
       tryFocusTextarea(liveReq)
     }
-    const unsubMount = subscribeComposerInputMount(textareaRef, focusFromEffect)
     if (typeof requestAnimationFrame !== 'function') {
       focusFromEffect()
-      return () => {
-        unsubMount()
-      }
+      return
     }
     const rafId = requestAnimationFrame(focusFromEffect)
-    return () => {
-      unsubMount()
-      cancelAnimationFrame(rafId)
-    }
+    return () => cancelAnimationFrame(rafId)
   }, [
     standbyIdentity,
     standbyReady,
@@ -186,21 +173,6 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     matchingFocusSeq,
     panel,
     profileId,
-    textareaRef,
     tryFocusTextarea,
   ])
-
-  // Re-apply end caret placement after child MarkdownEditor effects sync controlled value.
-  useEffect(() => {
-    if (pendingCaretEndSeqRef.current === null) return
-    pendingCaretEndSeqRef.current = null
-    const el = textareaRef.current
-    if (el === null || !el.isConnected || isComposerInputElementDisabled(el)) return
-    const active = typeof document === 'undefined' ? null : document.activeElement
-    const stillFocused =
-      typeof document === 'undefined' || active === el || (active !== null && el.contains(active))
-    if (stillFocused) {
-      focusComposerInput(textareaRef, 'end')
-    }
-  })
 }

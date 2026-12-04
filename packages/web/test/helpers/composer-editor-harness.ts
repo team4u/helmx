@@ -1,149 +1,90 @@
 /**
- * Shared DOM helpers for interacting with the WYSIWYG ProseMirror composer
- * (`<MarkdownEditor variant="composer" promptSafe />`) across `@helmx/web` tests.
+ * Shared DOM helpers for interacting with the Composer plain `<textarea>`
+ * (`textarea.composer-textarea[data-composer-draft-managed="true"]`) across `@helmx/web` tests.
  */
 import { act } from 'react'
 import { waitForCondition } from './dom-harness.js'
 
-const COMPOSER_EDITABLE_SELECTOR = '.helmx-md-prosemirror[data-composer-draft-managed="true"]'
+const COMPOSER_EDITABLE_SELECTOR = 'textarea.composer-textarea[data-composer-draft-managed="true"]'
 
-function isApplePlatform(): boolean {
-  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform)
+function setNativeTextareaValue(ta: HTMLTextAreaElement, value: string): void {
+  const proto = Object.getPrototypeOf(ta) as HTMLTextAreaElement | null
+  const descriptor =
+    (proto !== null ? Object.getOwnPropertyDescriptor(proto, 'value') : undefined) ??
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')
+  if (descriptor?.set !== undefined) {
+    descriptor.set.call(ta, value)
+  } else {
+    ta.value = value
+  }
 }
 
-/** Find a visible, mounted composer ProseMirror root within `container`. */
+/** Find a mounted composer textarea within `container`. */
 export function findVisibleComposerEditor(
   container: ParentNode = document,
   selector = COMPOSER_EDITABLE_SELECTOR,
-): HTMLElement | null {
-  const candidates = container.querySelectorAll<HTMLElement>(selector)
-  for (const el of candidates) {
-    if (el.closest('.helmx-md-host--hidden') === null) {
-      return el
-    }
-  }
-  return null
+): HTMLTextAreaElement | null {
+  return container.querySelector<HTMLTextAreaElement>(selector)
 }
 
-/** Wait until a visible, mounted composer ProseMirror root is present and return it. */
+/** Wait until a mounted composer textarea is present and return it. */
 export async function waitForComposerEditor(
   container: ParentNode = document,
   selector = COMPOSER_EDITABLE_SELECTOR,
-): Promise<HTMLElement> {
+): Promise<HTMLTextAreaElement> {
   await waitForCondition(() => findVisibleComposerEditor(container, selector) !== null)
   const el = findVisibleComposerEditor(container, selector)
   if (el === null) {
-    throw new Error(`Composer WYSIWYG editor not mounted: ${selector}`)
+    throw new Error(`Composer textarea not mounted: ${selector}`)
   }
   return el
 }
 
-function extractNodeText(node: Node): string {
-  if (node.nodeType === 3) {
-    return node.textContent ?? ''
-  }
-  if (!(node instanceof Element)) return ''
-  if (node.tagName === 'BR') {
-    return node.classList.contains('ProseMirror-trailingBreak') ? '' : '\n'
-  }
-  if (node.tagName === 'UL' || node.tagName === 'OL') {
-    return Array.from(node.children)
-      .map((child) => extractNodeText(child))
-      .join('\n')
-  }
-  let out = ''
-  for (const child of node.childNodes) {
-    out += extractNodeText(child)
-  }
-  return out
+/** Read plain text from a mounted composer textarea. */
+export function readComposerText(el: HTMLElement): string {
+  if (el instanceof HTMLTextAreaElement) return el.value
+  return el.textContent ?? ''
 }
 
-/** Read plain text from a mounted ProseMirror composer DOM element. */
-export function readComposerText(pm: HTMLElement): string {
-  if (pm.getAttribute('data-empty') === 'true') return ''
-  const children = Array.from(pm.children)
-  if (children.length === 0) return pm.textContent ?? ''
-  return children.map((child) => extractNodeText(child)).join('\n\n')
-}
-
-function dispatchPlainTextPaste(pm: HTMLElement, text: string): void {
-  const ev = new Event('paste', { bubbles: true, cancelable: true })
-  Object.defineProperty(ev, 'clipboardData', {
-    value: {
-      files: [],
-      items: [],
-      getData: (mime: string) => (mime === 'text/plain' || mime === 'text' ? text : ''),
-    },
-  })
-  pm.dispatchEvent(ev)
-}
-
-/** Replace the entire composer draft text via standard keyboard select-all + paste/backspace events. */
-export function setComposerText(pm: HTMLElement, text: string): void {
-  pm.focus()
-  const mac = isApplePlatform()
-  pm.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      key: 'a',
-      ctrlKey: !mac,
-      metaKey: mac,
-      bubbles: true,
-      cancelable: true,
-    }),
-  )
-  if (text === '') {
-    pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }))
-    return
+/** Replace the entire composer textarea value and fire an input event for React. */
+export function setComposerText(el: HTMLElement, text: string): void {
+  if (!(el instanceof HTMLTextAreaElement)) {
+    throw new Error('Expected composer HTMLTextAreaElement')
   }
-  dispatchPlainTextPaste(pm, text)
+  el.focus()
+  setNativeTextareaValue(el, text)
+  el.setSelectionRange(text.length, text.length)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
-/** Insert plain text at the current ProseMirror selection via a standard paste event. */
-export function appendComposerText(pm: HTMLElement, text: string): void {
-  pm.focus()
+/** Insert plain text at the current textarea selection and fire an input event for React. */
+export function appendComposerText(el: HTMLElement, text: string): void {
+  if (!(el instanceof HTMLTextAreaElement)) {
+    throw new Error('Expected composer HTMLTextAreaElement')
+  }
+  el.focus()
   if (text === '') return
-  dispatchPlainTextPaste(pm, text)
+  const start = el.selectionStart ?? el.value.length
+  const end = el.selectionEnd ?? start
+  const next = `${el.value.slice(0, start)}${text}${el.value.slice(end)}`
+  const caret = start + text.length
+  setNativeTextareaValue(el, next)
+  el.setSelectionRange(caret, caret)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
-function resolveTextPoint(root: HTMLElement, targetOffset: number): { node: Node; offset: number } {
-  const walker = document.createTreeWalker(root, 4)
-  let remaining = Math.max(0, targetOffset)
-  let lastText: Text | null = null
-  let current = walker.nextNode() as Text | null
-  while (current !== null) {
-    lastText = current
-    const len = current.data.length
-    if (remaining <= len) {
-      return { node: current, offset: remaining }
-    }
-    remaining -= len
-    current = walker.nextNode() as Text | null
+/** Focus the textarea and set its selection range by character offset. */
+export function setComposerSelection(el: HTMLElement, startOffset: number, endOffset = startOffset): void {
+  if (!(el instanceof HTMLTextAreaElement)) {
+    throw new Error('Expected composer HTMLTextAreaElement')
   }
-  if (lastText !== null) {
-    return { node: lastText, offset: lastText.data.length }
-  }
-  const target = root.firstElementChild ?? root
-  return { node: target, offset: 0 }
-}
-
-/** Focus `pm`, set the DOM Selection range by character offset, and notify ProseMirror's DOMObserver. */
-export function setComposerSelection(pm: HTMLElement, startOffset: number, endOffset = startOffset): void {
-  pm.focus()
-  const sel = window.getSelection()
-  if (sel === null) return
-  const start = resolveTextPoint(pm, startOffset)
-  const end = resolveTextPoint(pm, endOffset)
-  const range = document.createRange()
-  range.setStart(start.node, start.offset)
-  range.setEnd(end.node, end.offset)
-  sel.removeAllRanges()
-  sel.addRange(range)
-  document.dispatchEvent(new Event('selectionchange'))
+  el.focus()
+  el.setSelectionRange(startOffset, endOffset)
 }
 
 /** Async act wrapper for `setComposerText`. */
-export async function typeComposerText(pm: HTMLElement, text: string): Promise<void> {
+export async function typeComposerText(el: HTMLElement, text: string): Promise<void> {
   await act(async () => {
-    setComposerText(pm, text)
+    setComposerText(el, text)
   })
 }

@@ -13,7 +13,6 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import type { ComposerCompleterSpec, ConversationScopeTarget, ConversationSummary } from '@helmx/protocol/browser'
-import type { MarkdownEditorCursorContext } from '@helmx/ui'
 import { isImeComposing } from '../lib/ime.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -24,25 +23,17 @@ import {
   type CompletionToken,
   type MergedCompletionItem,
 } from './composer-completion-model.js'
-import {
-  focusWithCaret,
-  getRegisteredComposerInputHandle,
-  subscribeComposerInputMount,
-} from './composer-controller.js'
+import { focusWithCaret } from './composer-controller.js'
 import { useComposerCompletionSources, type CompletionSourceSnapshot } from './use-composer-completion.js'
 
-const SLASH_REPLACE_RE = /(?:^|\s)(\/[^\s/]*)$/
-const TRIGGER_REPLACE_RE = /(?:^|\s)([/@#:][^\s]*)$/
-
-/** Auto-adjust the source textarea height to its content and container width. */
-export function autoGrowTextarea(el: HTMLElement | null): void {
-  if (el === null || !(el instanceof HTMLTextAreaElement)) return
+/** Auto-adjust the textarea height to its content and container width. */
+export function autoGrowTextarea(el: HTMLTextAreaElement | null): void {
+  if (el === null) return
   el.style.height = '0px'
   el.style.height = `${el.scrollHeight}px`
 }
 
-/** Invoke the callback when the element's width changes (ResizeObserver) or when
- * the underlying editable control remounts (e.g. WYSIWYG <-> Source switch), so
+/** Invoke the callback when the element's width changes (ResizeObserver), so
  * textarea height never lags in split views or on window resizes. */
 export function useElementWidthResize(
   ref: { current: HTMLElement | null },
@@ -50,31 +41,16 @@ export function useElementWidthResize(
 ): void {
   const onResizeStable = useStableCallback(onResize)
   useEffect(() => {
-    let observer: ResizeObserver | null = null
-    let observedEl: HTMLElement | null = null
-    const bind = (): void => {
-      const el = ref.current
-      if (el === observedEl) return
-      observer?.disconnect()
-      observer = null
-      observedEl = el
-      if (el === null) return
+    const el = ref.current
+    if (el === null || typeof ResizeObserver === 'undefined') return
+    let width = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return
+      width = el.clientWidth
       onResizeStable()
-      if (typeof ResizeObserver === 'undefined') return
-      let width = el.clientWidth
-      observer = new ResizeObserver(() => {
-        if (el.clientWidth === width) return
-        width = el.clientWidth
-        onResizeStable()
-      })
-      observer.observe(el)
-    }
-    bind()
-    const unsubscribe = subscribeComposerInputMount(ref, bind)
-    return () => {
-      unsubscribe()
-      observer?.disconnect()
-    }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [ref, onResizeStable])
 }
 
@@ -106,10 +82,9 @@ export interface UseComposerPopoversResult {
   completionTrigger: '@' | '#' | ':'
   completionSnapshot: CompletionSourceSnapshot
   detectPopover: (value: string, caret: number) => void
-  handleCursorContextChange: (ctx: MarkdownEditorCursorContext) => void
   handleTextareaKeyUp: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   handleTextareaClick: (e: React.MouseEvent<HTMLTextAreaElement>) => void
-  shouldDeferKeyToPopover: (e: KeyboardEvent | React.KeyboardEvent<HTMLTextAreaElement>) => boolean
+  shouldDeferKeyToPopover: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean
   applySlashPick: (apply: string) => void
   closeSlashPopover: () => void
   applyCompletionPick: (entry: MergedCompletionItem) => void
@@ -150,9 +125,9 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
 
   // Trigger detection: '/' opens the slash-command popover; '@' '#' ':' open
   // the unified plugin completion popover.
-  const detectFromBeforeCaret = useCallback((beforeCaret: string): void => {
+  const detectPopover = useCallback((value: string, caret: number): void => {
     if (disabled) return
-    const token = detectCompletionToken(beforeCaret)
+    const token = detectCompletionToken(value.slice(0, caret))
     if (token === null) {
       resetPopovers()
       return
@@ -168,61 +143,34 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     setCompletionToken(token)
   }, [disabled, resetPopovers])
 
-  const detectPopover = useCallback((value: string, caret: number): void => {
-    detectFromBeforeCaret(value.slice(0, caret))
-  }, [detectFromBeforeCaret])
-
-  const handleCursorContextChange = useCallback((ctx: MarkdownEditorCursorContext): void => {
-    detectFromBeforeCaret(ctx.textBeforeCursor)
-  }, [detectFromBeforeCaret])
-
-  const applyTokenReplacement = (
-    tokenRe: RegExp,
-    replacement: string,
-    clearPopover: () => void,
-    fallbackReplace: (text: string, caret: number) => { next: string; nextCaret: number },
-  ): void => {
-    const handle = getRegisteredComposerInputHandle(textareaRef)
-    if (handle !== null) {
-      const before = handle.getCursorContext().textBeforeCursor
-      const match = tokenRe.exec(before)
-      const deleteChars = match?.[1]?.length ?? 0
-      handle.replaceBeforeCursor(deleteChars, replacement)
-      clearPopover()
-      return
-    }
+  const applySlash = (apply: string): void => {
     const el = textareaRef.current
     if (el === null) {
-      clearPopover()
+      setPopover(null)
+      setPopoverQuery('')
       return
     }
     const currentText = readLiveDraft()
     const caret = el.selectionStart ?? currentText.length
-    const { next, nextCaret } = fallbackReplace(currentText, caret)
+    const { next, nextCaret } = replaceSlashToken(currentText, caret, apply)
     setDraftState(next)
-    clearPopover()
+    setPopover(null)
+    setPopoverQuery('')
     focusWithCaret(el, nextCaret)
   }
 
-  const applySlash = (apply: string): void => {
-    applyTokenReplacement(
-      SLASH_REPLACE_RE,
-      apply,
-      () => {
-        setPopover(null)
-        setPopoverQuery('')
-      },
-      (text, caret) => replaceSlashToken(text, caret, apply),
-    )
-  }
-
   const applyCompletion = (insertText: string): void => {
-    applyTokenReplacement(
-      TRIGGER_REPLACE_RE,
-      insertText,
-      () => setCompletionToken(null),
-      (text, caret) => replaceTriggerToken(text, caret, insertText),
-    )
+    const el = textareaRef.current
+    if (el === null) {
+      setCompletionToken(null)
+      return
+    }
+    const currentText = readLiveDraft()
+    const caret = el.selectionStart ?? currentText.length
+    const { next, nextCaret } = replaceTriggerToken(currentText, caret, insertText)
+    setDraftState(next)
+    setCompletionToken(null)
+    focusWithCaret(el, nextCaret)
   }
 
   // The popover's onPick/onClose feed its global keyboard effect deps: stable
@@ -263,7 +211,7 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     detectPopover(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)
   }, [detectPopover])
 
-  const shouldDeferKeyToPopover = useCallback((e: KeyboardEvent | React.KeyboardEvent<HTMLTextAreaElement>): boolean =>
+  const shouldDeferKeyToPopover = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>): boolean =>
     (slashOpen || completionOpen) &&
     !isImeComposing(e) &&
     (e.key === 'Enter' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Escape'),
@@ -276,7 +224,6 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
     completionTrigger,
     completionSnapshot,
     detectPopover,
-    handleCursorContextChange,
     handleTextareaKeyUp,
     handleTextareaClick,
     shouldDeferKeyToPopover,

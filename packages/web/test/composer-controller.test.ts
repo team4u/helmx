@@ -898,6 +898,26 @@ test('host unified acceptsArgs prefill: declarative command without frontend han
       )
     })
     assert.equal(readComposerText(ta), '/grep ')
+    assert.ok(document.activeElement === ta, 'shortcut prefill focuses composer textarea')
+    assert.equal(invokedActions.length, 0)
+
+    // 1b. Clicking from the `+` menu on empty draft -> prefills '/grep ' with trailing space and hands focus back to textarea
+    await act(async () => { typeInto(ta, '') })
+    const plusBtn = app.host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
+    assert.ok(plusBtn !== null)
+    await act(async () => {
+      plusBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      plusBtn.click()
+    })
+    const grepMenuItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      (el.textContent ?? '').includes('Search workspace'),
+    )
+    assert.ok(grepMenuItem !== undefined, '+ menu exposes declarative acceptsArgs command')
+    await act(async () => {
+      grepMenuItem.click()
+    })
+    assert.equal(readComposerText(ta), '/grep ')
+    assert.ok(document.activeElement === ta, '+ menu prefill hands focus back to composer textarea')
     assert.equal(invokedActions.length, 0)
 
     // 2. When draft is bare '/grep' (missing trailing space) -> appends ' ' without hitting backend

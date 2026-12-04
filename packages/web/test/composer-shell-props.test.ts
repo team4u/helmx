@@ -38,7 +38,6 @@ const fileHandlers: UseComposerAttachmentsResult = {
   onFileInputChange,
 }
 
-const handleCursorContextChange = (): void => {}
 const handleTextareaKeyUp = (): void => {}
 const handleTextareaClick = (): void => {}
 const applySlashPick = (): void => {}
@@ -54,7 +53,6 @@ const completions: UseComposerCompletionsResult = {
   completionTrigger: '@',
   completionSnapshot: { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] },
   detectPopover: noop,
-  handleCursorContextChange,
   handleTextareaKeyUp,
   handleTextareaClick,
   shouldDeferKeyToPopover: () => false,
@@ -70,7 +68,6 @@ const onKeyDown = (): void => {}
 
 test('draft group: a text change writes the draft first and then re-detects popovers with the caret; handlers pass through by identity', { timeout: 60_000 }, () => {
   const calls: string[] = []
-  const onEditorKeyDown = (): boolean => false
   const draft = buildComposerDraftGroup({
     textareaRef,
     ariaLabel: 'aria',
@@ -80,7 +77,6 @@ test('draft group: a text change writes the draft first and then re-detects popo
       calls.push(`draft:${next}`)
     },
     onKeyDown,
-    onEditorKeyDown,
     completions: {
       ...completions,
       detectPopover: (value, caret) => {
@@ -94,18 +90,14 @@ test('draft group: a text change writes the draft first and then re-detects popo
   assert.equal(draft.value, 'hello')
   assert.equal(draft.placeholder, 'ph')
   assert.equal('readOnly' in draft, false, 'readOnly stays absent when unset (shell applies `?? false`)')
-  assert.equal('highlightTemplateSlots' in draft, false)
   assert.ok(draft.onKeyDown === onKeyDown)
-  assert.ok(draft.onEditorKeyDown === onEditorKeyDown)
-  assert.ok(draft.onCursorContextChange === handleCursorContextChange)
   assert.ok(draft.onKeyUp === handleTextareaKeyUp)
   assert.ok(draft.onClick === handleTextareaClick)
   assert.ok(draft.onPaste === onPaste)
   draft.onTextChange('hello @al', 9)
-  draft.onMarkdownChange?.('hello world')
   assert.deepEqual(
     calls,
-    ['draft:hello @al', 'detect:hello @al@9', 'draft:hello world'],
+    ['draft:hello @al', 'detect:hello @al@9'],
     'the draft is persisted before popover detection',
   )
   const readOnlyDraft = buildComposerDraftGroup({

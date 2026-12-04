@@ -33,7 +33,7 @@ describe('helmx-store-shortcuts-e2e', () => {
       () =>
         findVisibleComposerEditor(
           harness.getHost()!,
-          '[data-helmx-panel="primary"] .agent-standby-pane[data-agent="assistant"] .helmx-md-prosemirror[data-composer-draft-managed="true"]',
+          '[data-helmx-panel="primary"] .agent-standby-pane[data-agent="assistant"] textarea.composer-textarea[data-composer-draft-managed="true"]',
         ) !== null &&
         harness.getHost()?.querySelector('button.agent-standby-profile-trigger') !== null,
       {
@@ -78,7 +78,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     await waitForCondition(() => {
       const ta = findVisibleComposerEditor(
         primaryPane,
-        '.agent-standby-pane[data-agent="coder"] .helmx-md-prosemirror[data-composer-draft-managed="true"]',
+        '.agent-standby-pane[data-agent="coder"] textarea.composer-textarea[data-composer-draft-managed="true"]',
       )
       return document.querySelector('.agent-standby-profile-popover') === null && window.location.hash === '#/a/coder' && ta !== null && document.activeElement === ta
     })
@@ -88,7 +88,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     assert.equal(window.history.length, historyLenBefore, 'switching standby profile replaces history instead of pushing')
     const coderEditor = findVisibleComposerEditor(
       primaryPane,
-      '.agent-standby-pane[data-agent="coder"] .helmx-md-prosemirror[data-composer-draft-managed="true"]',
+      '.agent-standby-pane[data-agent="coder"] textarea.composer-textarea[data-composer-draft-managed="true"]',
     )!
     assert.ok(coderEditor !== null)
     assert.equal(readComposerText(coderEditor), 'keep draft across picker', 'draft migrates to coder standby')

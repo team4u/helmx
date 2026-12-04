@@ -18,96 +18,39 @@
  */
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ComposerController, WhenBusy } from '@helmx/protocol/browser'
-import type { MarkdownEditorCursorContext } from '@helmx/ui'
-import { removeTokenBeforeCaret } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 
-export interface ComposerInputHandle {
-  getEditableElement: () => HTMLElement | null
-  getHostElement?: () => HTMLElement | null
-  focus: (pos?: 'start' | 'end') => void
-  focusWithCaret: (caret: number) => void
-  getCursorContext: () => MarkdownEditorCursorContext
-  replaceBeforeCursor: (deleteChars: number, insertText: string) => void
-  insertText: (fragment: string) => void
-  replaceAllPlainText: (text: string) => void
-  isDisabled: () => boolean
-}
+const focusRequestListeners = new WeakMap<object, () => void>()
 
-const registeredInputHandles = new WeakMap<object, ComposerInputHandle>()
-const mountListeners = new WeakMap<object, Set<() => void>>()
-
-export function registerComposerInputHandle(ref: object, handle: ComposerInputHandle | null): void {
-  if (handle === null) {
-    registeredInputHandles.delete(ref)
+/** Register a shell-level focus intent listener (e.g. so an open `+` menu hands
+ * focus back to the textarea on close after an action edits the draft). */
+export function registerComposerFocusRequestListener(
+  ref: object,
+  listener: (() => void) | null,
+): void {
+  if (listener === null) {
+    focusRequestListeners.delete(ref)
   } else {
-    registeredInputHandles.set(ref, handle)
+    focusRequestListeners.set(ref, listener)
   }
-}
-
-export function getRegisteredComposerInputHandle(
-  ref: object | null | undefined,
-): ComposerInputHandle | null {
-  if (ref === null || ref === undefined) return null
-  return registeredInputHandles.get(ref) ?? null
-}
-
-export function notifyComposerInputMount(ref: object): void {
-  const listeners = mountListeners.get(ref)
-  if (listeners === undefined) return
-  for (const listener of listeners) {
-    listener()
-  }
-}
-
-export function subscribeComposerInputMount(ref: object, listener: () => void): () => void {
-  let set = mountListeners.get(ref)
-  if (set === undefined) {
-    set = new Set<() => void>()
-    mountListeners.set(ref, set)
-  }
-  set.add(listener)
-  return () => {
-    const current = mountListeners.get(ref)
-    if (current === undefined) return
-    current.delete(listener)
-    if (current.size === 0) {
-      mountListeners.delete(ref)
-    }
-  }
-}
-
-export function isComposerInputElementDisabled(
-  el: HTMLElement | null,
-  handle?: ComposerInputHandle | null,
-): boolean {
-  if (handle !== undefined && handle !== null) return handle.isDisabled()
-  if (el === null) return true
-  if (el instanceof HTMLTextAreaElement) return el.disabled
-  return el.getAttribute('aria-disabled') === 'true' || el.closest('.helmx-md-root.is-disabled') !== null
 }
 
 export function focusComposerInput(
   ref: { current: HTMLTextAreaElement | null },
   pos?: 'start' | 'end',
 ): boolean {
-  const handle = getRegisteredComposerInputHandle(ref)
-  if (handle !== null) {
-    if (handle.isDisabled()) return false
-    handle.focus(pos)
-    return true
-  }
+  focusRequestListeners.get(ref)?.()
   const el = ref.current
-  if (el === null || !el.isConnected || isComposerInputElementDisabled(el)) return false
+  if (el === null || !el.isConnected || el.disabled) return false
   try {
     el.focus({ preventScroll: true })
   } catch {
     return false
   }
-  if (pos !== undefined && el instanceof HTMLTextAreaElement) {
+  if (pos !== undefined) {
     const caret = pos === 'end' ? el.value.length : 0
     el.setSelectionRange(caret, caret)
   }
@@ -118,47 +61,11 @@ export function focusComposerInputWithCaret(
   ref: { current: HTMLTextAreaElement | null },
   caret: number,
 ): void {
-  const handle = getRegisteredComposerInputHandle(ref)
-  if (handle !== null) {
-    handle.focusWithCaret(caret)
-    return
-  }
+  focusRequestListeners.get(ref)?.()
   const el = ref.current
   if (el !== null) {
     focusWithCaret(el, caret)
   }
-}
-
-const REMOVABLE_SLASH_RE = /(?:^|\s)(\/[^\s/]*)$/
-const REMOVABLE_AT_RE = /(?:^|\s)(@[^\s]*)$/
-
-export function countRemovableTriggerChars(beforeCaret: string): number {
-  const slashMatch = REMOVABLE_SLASH_RE.exec(beforeCaret)
-  if (slashMatch !== null) return slashMatch[1]?.length ?? 0
-  const atMatch = REMOVABLE_AT_RE.exec(beforeCaret)
-  return atMatch?.[1]?.length ?? 0
-}
-
-export function hasDraftOutsideTriggerToken(
-  ref: { current: HTMLTextAreaElement | null },
-  fullText: string,
-): boolean {
-  const handle = getRegisteredComposerInputHandle(ref)
-  const el = handle?.getEditableElement() ?? ref.current
-  if (el instanceof HTMLTextAreaElement) {
-    const caret = el.selectionStart ?? fullText.length
-    return removeTokenBeforeCaret(fullText, caret).next.trim() !== ''
-  }
-  if (handle !== null) {
-    const ctx = handle.getCursorContext()
-    const deleteChars = countRemovableTriggerChars(ctx.textBeforeCursor)
-    const remainingBefore = ctx.textBeforeCursor.slice(
-      0,
-      Math.max(0, ctx.textBeforeCursor.length - deleteChars),
-    )
-    return remainingBefore.trim() !== '' || !ctx.isAtDocEnd
-  }
-  return removeTokenBeforeCaret(fullText, fullText.length).next.trim() !== ''
 }
 
 export interface FocusComposerShortcutOptions {
@@ -181,19 +88,13 @@ export function useFocusComposerShortcut({
     const onShortcut = (event: Event): void => {
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
       if (detail === undefined || detail === null || detail.action !== 'focus-composer') return
-      const handle = getRegisteredComposerInputHandle(textareaRef)
-      const editableEl = handle?.getEditableElement() ?? textareaRef.current
-      const scopeEl = editableEl ?? handle?.getHostElement?.() ?? null
-      if (scopeEl === null || !scopeEl.isConnected || isComposerInputElementDisabled(editableEl, handle)) return
-      if (!isElementVisibleInDocument(scopeEl) || scopeEl.closest('[inert], [aria-hidden="true"]') !== null) return
-      const ownerPanel = scopeEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
+      const el = textareaRef.current
+      if (el === null || !el.isConnected || el.disabled) return
+      if (!isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) return
+      const ownerPanel = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
       const resolvedPanel = ownerPanel === 'primary' || ownerPanel === 'split' ? ownerPanel : panel
       if (detail.panel !== resolvedPanel) return
-      if (handle !== null) {
-        handle.focus()
-      } else {
-        scopeEl.focus({ preventScroll: true })
-      }
+      el.focus({ preventScroll: true })
     }
     window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
     return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
@@ -233,7 +134,7 @@ export interface ComposerControllerBindings {
 /** Focus the input and place the caret at the given position (focus
  * immediately and position the caret on the next animation frame, once the DOM
  * text update has landed). */
-export function focusWithCaret(el: HTMLElement, caret: number): void {
+export function focusWithCaret(el: HTMLTextAreaElement, caret: number): void {
   try {
     el.focus()
   } catch {
@@ -251,9 +152,7 @@ export function focusWithCaret(el: HTMLElement, caret: number): void {
       return
     }
     el.focus()
-    if (el instanceof HTMLTextAreaElement) {
-      el.setSelectionRange(caret, caret)
-    }
+    el.setSelectionRange(caret, caret)
   })
 }
 

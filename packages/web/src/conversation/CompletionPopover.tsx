@@ -32,11 +32,9 @@ export interface CompletionPopoverProps {
   anchorRef: { current: HTMLElement | null }
   /** Owner composer input (<textarea>): interactions/focus returning to it never dismiss the popover. */
   inputRef?: { current: HTMLElement | null }
-  /** Owner editor host container (covers both WYSIWYG ProseMirror and Source textarea). */
-  editorRootRef?: { current: HTMLElement | null }
 }
 
-export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, anchorRef, inputRef, editorRootRef }: CompletionPopoverProps) {
+export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, anchorRef, inputRef }: CompletionPopoverProps) {
   const { t } = useWebLocale()
   const [activeIndex, setActiveIndex] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -107,7 +105,7 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
     <ComposerPopoverShell
       open={open}
       anchor={anchor}
-      inputRef={editorRootRef ?? inputRef}
+      inputRef={inputRef}
       ariaLabel={t('composer.completion.candidatesAria', { title: triggerTitle })}
       onClose={onClose}
     >

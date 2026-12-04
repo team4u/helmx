@@ -105,7 +105,7 @@ describe('agent-standby', () => {
       assert.equal(window.location.hash, '#/c/9', 'navigates to the real conversation on success')
       assert.equal(replaces[replaces.length - 1], '#/c/9', 'draft -> real conversation uses replace without polluting the back stack')
       assert.ok(document.body.textContent?.includes('会话 9'), 'the real conversation pane renders (HTTP detail fallback, no SSE dependency)')
-      assert.ok(findVisibleComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`) === null, 'the standby input unmounts')
+      assert.ok(findVisibleComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`) === null, 'the standby input unmounts')
     } finally {
       history.pushState = originalPush
       history.replaceState = originalReplace
@@ -252,7 +252,7 @@ describe('agent-standby', () => {
   test('unavailable states shown honestly: plugin-disabled profile', { timeout: 60_000 }, async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'managed' })
     assert.ok(document.body.textContent?.includes('This profile does not support manual new conversations'), 'a profile managed by a disabled plugin reports explicit unavailability')
-    assert.equal(document.querySelectorAll('.helmx-md-prosemirror[data-composer-draft-managed="true"]').length, 0, 'no draft input renders')
+    assert.equal(document.querySelectorAll('textarea.composer-textarea[data-composer-draft-managed="true"]').length, 0, 'no draft input renders')
     assert.equal(state.createCalls.length, 0)
   })
 
@@ -270,7 +270,7 @@ describe('agent-standby', () => {
       state.assetsGate!.resolve()
       await refreshPromise
     })
-    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.ok(textarea(MAIN_LABEL), 'the input renders once assets are ready')
   })
 
@@ -385,13 +385,13 @@ describe('agent-standby', () => {
     assert.ok(document.body.textContent?.includes('Profile info failed to load'), 'shows the real error')
     assert.ok(document.body.textContent?.includes('profiles down'), 'carries the error detail')
     assert.ok(!document.body.textContent?.includes('does not exist or was deleted'), 'must not mis-judge as missing')
-    assert.equal(document.querySelectorAll('.helmx-md-prosemirror[data-composer-draft-managed="true"]').length, 0, 'the error state renders no input')
+    assert.equal(document.querySelectorAll('textarea.composer-textarea[data-composer-draft-managed="true"]').length, 0, 'the error state renders no input')
     const retry = [...document.querySelectorAll<HTMLButtonElement>('button')]
       .find((btn) => btn.textContent?.trim() === 'Retry')
     assert.ok(retry, 'a retry button is offered')
     state.profilesFail = false
     await act(async () => { retry!.click() })
-    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.ok(textarea(MAIN_LABEL), 'the input renders after a successful retry')
   })
 

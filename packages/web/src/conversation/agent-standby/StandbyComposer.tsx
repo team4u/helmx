@@ -16,7 +16,7 @@ import {
   type ConversationSummary,
   type Profile,
 } from '@helmx/protocol/browser'
-import { HelmxIcon, IconButton, type MarkdownEditorKeyContext } from '@helmx/ui'
+import { HelmxIcon, IconButton } from '@helmx/ui'
 import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
@@ -243,15 +243,13 @@ export function StandbyComposer({
     return focusComposerInput(textareaRef)
   }, [textareaRef])
 
-  const onEditorKeyDown = (event: KeyboardEvent, ctx: MarkdownEditorKeyContext): boolean => {
-    if (event.defaultPrevented) return false
-    if (completions.shouldDeferKeyToPopover(event)) return false
-    if (isComposerSubmitEnterEvent(event, ctx.inStructuredBlock) && !isImeComposing(event)) {
-      event.preventDefault()
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.defaultPrevented || e.nativeEvent.defaultPrevented) return
+    if (completions.shouldDeferKeyToPopover(e)) return
+    if (isComposerSubmitEnterEvent(e) && !isImeComposing(e)) {
+      e.preventDefault()
       if (!sendDisabled) onSend()
-      return true
     }
-    return false
   }
 
   const standbyPreviewInput = useMemo(
@@ -315,7 +313,7 @@ export function StandbyComposer({
         readOnly: busy,
         placeholder: isMobile ? t('composer.standby.placeholderMobile') : t('composer.standby.placeholder'),
         onDraftTextChange: setDraftState,
-        onEditorKeyDown,
+        onKeyDown,
         completions,
         fileHandlers,
       })}

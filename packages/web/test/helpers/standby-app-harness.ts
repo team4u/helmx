@@ -488,13 +488,9 @@ export function typeInto(el: HTMLElement, text: string): void {
   setComposerText(el, text)
 }
 
-export function textarea(label: string): HTMLElement {
-  const candidates = document.querySelectorAll<HTMLElement>(`.helmx-md-prosemirror[aria-label="${label}"]`)
-  for (const el of candidates) {
-    if (el.closest('.helmx-md-host--hidden') === null) {
-      return el
-    }
-  }
+export function textarea(label: string): HTMLTextAreaElement {
+  const el = document.querySelector<HTMLTextAreaElement>(`textarea.composer-textarea[aria-label="${label}"]`)
+  if (el !== null) return el
   throw new Error(`the input must exist: ${label}`)
 }
 

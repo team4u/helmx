@@ -16,10 +16,8 @@ import { removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/command
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import {
-  countRemovableTriggerChars,
   focusComposerInput,
   focusComposerInputWithCaret,
-  getRegisteredComposerInputHandle,
 } from '../composer-controller.js'
 import { dispatchPluginSlashCommand } from '../plugin-command-exec.js'
 import {
@@ -84,13 +82,12 @@ export function useStandbyPluginCommands(input: {
     const record = getStandbyDraft(draftKey)
     if (commandPendingRef.current || record.sending) return
     const gen = ++commandGenRef.current
-    const handle = getRegisteredComposerInputHandle(textareaRef)
-    const el = handle?.getEditableElement() ?? textareaRef.current
+    const el = textareaRef.current
     const epoch = currentStandbyDraftEpoch()
     const beforeText = record.text
-    const caret = el instanceof HTMLTextAreaElement ? (el.selectionStart ?? beforeText.length) : beforeText.length
+    const caret = el?.selectionStart ?? beforeText.length
     const resolved = mode === 'token' ? removeTokenBeforeCaret(beforeText, caret) : { next: '', nextCaret: 0 }
-    let expectedAfterClearText = resolved.next
+    const expectedAfterClearText = resolved.next
     const restoreDraftIfUntouched = (): void => {
       if (
         mode !== 'none' &&
@@ -104,12 +101,6 @@ export function useStandbyPluginCommands(input: {
     }
     const applyDraftUpdate = (): void => {
       if (mode === 'none') return
-      if (mode === 'token' && handle !== null) {
-        const deleteChars = countRemovableTriggerChars(handle.getCursorContext().textBeforeCursor)
-        handle.replaceBeforeCursor(deleteChars, '')
-        expectedAfterClearText = getStandbyDraft(draftKey).text
-        return
-      }
       updateStandbyDraft(draftKey, { text: resolved.next })
       if (mode === 'token') focusComposerInputWithCaret(textareaRef, resolved.nextCaret)
     }
@@ -138,24 +129,14 @@ export function useStandbyPluginCommands(input: {
         readDraft: () => getStandbyDraft(draftKey).text,
         replaceDraft: (next) => {
           if (!mountedRef.current) return
-          const liveHandle = getRegisteredComposerInputHandle(textareaRef)
-          if (liveHandle !== null) {
-            liveHandle.replaceAllPlainText(next)
-          } else {
-            updateStandbyDraft(draftKey, { text: next })
-            focusComposerInputWithCaret(textareaRef, next.length)
-          }
+          updateStandbyDraft(draftKey, { text: next })
+          focusComposerInputWithCaret(textareaRef, next.length)
         },
         appendSpace: () => {
           if (!mountedRef.current) return
-          const liveHandle = getRegisteredComposerInputHandle(textareaRef)
-          if (liveHandle !== null) {
-            liveHandle.insertText(' ')
-          } else {
-            const next = `${getStandbyDraft(draftKey).text} `
-            updateStandbyDraft(draftKey, { text: next })
-            focusComposerInputWithCaret(textareaRef, next.length)
-          }
+          const next = `${getStandbyDraft(draftKey).text} `
+          updateStandbyDraft(draftKey, { text: next })
+          focusComposerInputWithCaret(textareaRef, next.length)
         },
         focusEnd: () => {
           if (!mountedRef.current) return

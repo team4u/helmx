@@ -107,7 +107,7 @@ function cleanup(): void {
   resetHappyDom()
 }
 
-async function waitForManagedEditable(host: HTMLElement, selector = '.helmx-md-prosemirror[data-composer-draft-managed="true"]'): Promise<HTMLElement> {
+async function waitForManagedEditable(host: HTMLElement, selector = 'textarea.composer-textarea[data-composer-draft-managed="true"]'): Promise<HTMLTextAreaElement> {
   return waitForComposerEditor(host, selector)
 }
 

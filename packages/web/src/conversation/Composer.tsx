@@ -10,7 +10,6 @@ import {
   type ModelPickerNextTurnMode,
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import type { MarkdownEditorKeyContext } from '@helmx/ui'
 import { conversationsApi } from '../lib/api.js'
 import { findComposerShortcutCommand, pluginSlashCommandsFor } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -58,7 +57,7 @@ import {
 } from './conversation-duration-model.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
 import {
-  canRecallFromCursorContext,
+  canRecallOnArrowUp,
   isComposerSubmitEnterEvent,
   isPlainArrowUpEvent,
   latestRecallableQueuedInput,
@@ -407,44 +406,43 @@ export const Composer = memo(function Composer({
     }
   }
 
-  const onEditorKeyDown = (event: KeyboardEvent, ctx: MarkdownEditorKeyContext): boolean => {
-    if (event.defaultPrevented || completions.shouldDeferKeyToPopover(event)) return false
-    if (event.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && editingEntryId !== null) {
-      event.preventDefault()
-      event.stopPropagation()
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.defaultPrevented || e.nativeEvent.defaultPrevented) return
+    if (completions.shouldDeferKeyToPopover(e)) return
+    if (e.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && editingEntryId !== null) {
+      e.preventDefault()
+      e.stopPropagation()
       cancelEdit()
-      return true
+      return
     }
-    if (isComposerSubmitEnterEvent(event, ctx.inStructuredBlock) && !isImeComposing(event)) {
-      event.preventDefault()
+    if (isComposerSubmitEnterEvent(e) && !isImeComposing(e)) {
+      e.preventDefault()
       if (editingEntryId !== null) {
         void send('followUp')
-        return true
+        return
       }
-      void send(working ? busyEnterMode(event.metaKey || event.ctrlKey) : 'followUp')
-      return true
+      void send(working ? busyEnterMode(e.metaKey || e.ctrlKey) : 'followUp')
+      return
     }
     if (
-      isPlainArrowUpEvent(event) &&
-      !isImeComposing(event) &&
+      isPlainArrowUpEvent(e) &&
+      !isImeComposing(e) &&
       editingEntryId === null &&
-      canRecallFromCursorContext(readLiveDraft(), ctx.isAtDocStart)
+      canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)
     ) {
       const liveQueued = externalStore?.getConversationLive(conversation.id)?.queuedInputs
       const queued = latestRecallableQueuedInput(liveQueued)
       if (queued !== undefined) {
-        event.preventDefault()
+        e.preventDefault()
         void withdrawQueuedInput(queued)
-        return true
+        return
       }
       const target = lastEditableHumanInput(detail?.entries ?? [])
       if (target !== undefined) {
-        event.preventDefault()
+        e.preventDefault()
         applyHistoryEdit(target)
-        return true
       }
     }
-    return false
   }
 
   const imagePreviewInput = useMemo(
@@ -495,7 +493,7 @@ export const Composer = memo(function Composer({
             value: text,
             placeholder: getComposerPlaceholder(working, isMobile, t),
             onDraftTextChange: setDraftState,
-            onEditorKeyDown,
+            onKeyDown,
             completions,
             fileHandlers,
           })}

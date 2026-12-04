@@ -47,8 +47,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .msg-ai-body table:not(.helmx-table) td { padding: 5px 8px; }
   .composer-shell { padding-inline: var(--conversation-gutter); padding-bottom: max(8px, env(safe-area-inset-bottom)); }
   .composer-textarea { max-height: 120px; }
-  .composer-box .helmx-md-root--composer { --helmx-md-max-height: 120px; }
-  .composer-box .helmx-md-root--composer .helmx-md-source-textarea { max-height: 120px; }
   .composer-toolbar .composer-picker-root { max-width: 100%; }
   .composer-toolbar .composer-model-button { max-width: 100%; }
   .composer-status-row { margin-bottom: -2px; }
@@ -82,13 +80,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
   }
   .composer-shell { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
   .composer-textarea { min-height: 34px; max-height: 90px; padding: 5px 10px 3px; }
-  .composer-box .helmx-md-root--composer { --helmx-md-max-height: 90px; }
-  .composer-box .helmx-md-root--composer .helmx-md-surface,
-  .composer-box .helmx-md-root--composer .helmx-md-host,
-  .composer-box .helmx-md-root--composer .helmx-md-source-textarea { min-height: 34px; }
-  .composer-box .helmx-md-root--composer .helmx-md-host,
-  .composer-box .helmx-md-root--composer .helmx-md-source-textarea { padding: 5px 10px 3px; }
-  .composer-box .helmx-md-root--composer .helmx-md-source-textarea { max-height: 90px; }
   .composer-toolbar {
     min-height: 30px;
     line-height: normal;

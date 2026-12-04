@@ -5,14 +5,12 @@
  * act on a stale render snapshot.
  */
 import { useCallback, useEffect, useRef } from 'react'
-import { insertAtCaret } from '../../lib/commands-model.js'
+import { insertAtCaret, removeTokenBeforeCaret } from '../../lib/commands-model.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import {
   focusComposerInput,
   focusComposerInputWithCaret,
-  getRegisteredComposerInputHandle,
-  hasDraftOutsideTriggerToken,
 } from '../composer-controller.js'
 import {
   attachmentsOfEditTarget,
@@ -236,8 +234,10 @@ export function useComposerDraft(
 
   const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset): void => {
     const live = liveDraftRef.current
+    const caret = textareaRef.current?.selectionStart ?? live.text.length
+    const remainingText = removeTokenBeforeCaret(live.text, caret).next.trim()
     if (
-      hasDraftOutsideTriggerToken(textareaRef, live.text) ||
+      remainingText !== '' ||
       templateSessionRef.current !== undefined ||
       live.attachments.length > 0 ||
       live.targetEntryId !== null ||
@@ -363,15 +363,6 @@ export function useComposerDraft(
     if (wasInTemplate) {
       setTemplateSession(undefined)
     }
-    const handle = wasInTemplate ? null : getRegisteredComposerInputHandle(textareaRef)
-    if (handle !== null) {
-      if (fragment === '') {
-        handle.focus()
-      } else {
-        handle.insertText(fragment)
-      }
-      return
-    }
     const el = textareaRef.current
     const currentText = liveDraftRef.current.text
     if (el === null) {
@@ -383,9 +374,8 @@ export function useComposerDraft(
       }
       return
     }
-    const caret = el instanceof HTMLTextAreaElement ? (el.selectionStart ?? currentText.length) : currentText.length
-    const selectionEnd = el instanceof HTMLTextAreaElement ? (el.selectionEnd ?? caret) : caret
-    const { next, nextCaret } = insertAtCaret(currentText, caret, fragment, selectionEnd)
+    const caret = el.selectionStart ?? currentText.length
+    const { next, nextCaret } = insertAtCaret(currentText, caret, fragment, el.selectionEnd ?? caret)
     setText(next)
     syncLiveDraft(next, editingEntryId, attachments)
     focusComposerInputWithCaret(textareaRef, nextCaret)

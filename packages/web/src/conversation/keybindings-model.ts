@@ -47,18 +47,9 @@ export function isPlainArrowUpEvent(e: KeyModifiersShape): boolean {
 }
 
 /** Match the submitting Enter / Mod+Enter (excluding Shift+Enter newline and
- * the illegal Alt+Enter alias). Inside structured Markdown blocks (`list_item`,
- * `blockquote`, `code_block`, `table`), plain Enter continues the block /
- * inserts a newline and only `Cmd/Ctrl+Enter` submits. */
-export function isComposerSubmitEnterEvent(
-  e: Pick<KeyModifiersShape, 'key' | 'shiftKey' | 'altKey'> & Partial<Pick<KeyModifiersShape, 'ctrlKey' | 'metaKey'>>,
-  inStructuredBlock = false,
-): boolean {
-  if (e.key !== 'Enter' || e.shiftKey || e.altKey) return false
-  if (inStructuredBlock) {
-    return Boolean(e.metaKey || e.ctrlKey)
-  }
-  return true
+ * the illegal Alt+Enter alias). */
+export function isComposerSubmitEnterEvent(e: Pick<KeyModifiersShape, 'key' | 'shiftKey' | 'altKey'>): boolean {
+  return e.key === 'Enter' && !e.shiftKey && !e.altKey
 }
 
 /** Whether the caret sits on the text's first line (no preceding newline). */
@@ -71,12 +62,6 @@ export function isCaretAtFirstLine(value: string, selectionStart: number | null)
  * is empty and the caret is on the first line. */
 export function canRecallOnArrowUp(value: string, selectionStart: number | null): boolean {
   return value === '' && isCaretAtFirstLine(value, selectionStart)
-}
-
-/** Allow ↑ recall from a MarkdownEditor cursor context (`isAtDocStart` covers
- * both WYSIWYG ProseMirror and Source textarea). */
-export function canRecallFromCursorContext(value: string, isAtDocStart: boolean): boolean {
-  return value === '' && isAtDocStart
 }
 
 /**

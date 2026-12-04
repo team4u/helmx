@@ -300,7 +300,7 @@ describe("compaction-ui", () => {
     const ta = await waitForComposerEditor(host)
 
     // Placeholder switches to the busy variant
-    assert.equal(ta.getAttribute('data-placeholder'), getComposerPlaceholder(true, false, enT))
+    assert.equal(ta.placeholder, getComposerPlaceholder(true, false, enT))
 
     // Empty draft shows the stop button
     const abortBtn = host.querySelector<HTMLButtonElement>('button.composer-abort-button[aria-label="Stop the current execution"]')

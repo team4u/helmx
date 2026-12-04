@@ -21,10 +21,8 @@ import {
   shouldRestoreEditOnFailure,
 } from '../composer-model.js'
 import {
-  countRemovableTriggerChars,
   focusComposerInput,
   focusComposerInputWithCaret,
-  getRegisteredComposerInputHandle,
 } from '../composer-controller.js'
 import { dispatchPluginSlashCommand } from '../plugin-command-exec.js'
 import type { ComposerSendCore } from './core.js'
@@ -101,14 +99,13 @@ export function useComposerSlashCommands(
       }
       const targetConversationId = conversation.id
       const gen = ++commandGenRef.current
-      const handle = getRegisteredComposerInputHandle(textareaRef)
-      const el = handle?.getEditableElement() ?? textareaRef.current
+      const el = textareaRef.current
       const before = liveDraftRef.current
       const beforeTemplate = templateSessionRef.current
       const currentTarget = before.targetEntryId
-      const caret = el instanceof HTMLTextAreaElement ? (el.selectionStart ?? before.text.length) : before.text.length
+      const caret = el?.selectionStart ?? before.text.length
       const resolved = mode === 'token' ? removeTokenBeforeCaret(before.text, caret) : { next: '', nextCaret: 0 }
-      let expectedAfterClear = draftVersionOf(resolved.next, currentTarget, attachments)
+      const expectedAfterClear = draftVersionOf(resolved.next, currentTarget, attachments)
 
       try {
         await dispatchPluginSlashCommand({
@@ -129,28 +126,17 @@ export function useComposerSlashCommands(
             replaceDraft: (next) => {
               if (!isActiveMountedConversation(targetConversationId)) return
               setTemplateSession(undefined)
-              const liveHandle = getRegisteredComposerInputHandle(textareaRef)
-              if (liveHandle !== null) {
-                liveHandle.replaceAllPlainText(next)
-                syncLiveDraft(next, currentTarget, attachments)
-              } else {
-                setText(next)
-                syncLiveDraft(next, currentTarget, attachments)
-                focusComposerInputWithCaret(textareaRef, next.length)
-              }
+              setText(next)
+              syncLiveDraft(next, currentTarget, attachments)
+              focusComposerInputWithCaret(textareaRef, next.length)
               publishHiddenDirty()
             },
             appendSpace: () => {
               if (!isActiveMountedConversation(targetConversationId)) return
-              const liveHandle = getRegisteredComposerInputHandle(textareaRef)
-              if (liveHandle !== null) {
-                liveHandle.insertText(' ')
-              } else {
-                const next = `${liveDraftRef.current.text} `
-                setText(next)
-                syncLiveDraft(next, currentTarget, attachments)
-                focusComposerInputWithCaret(textareaRef, next.length)
-              }
+              const next = `${liveDraftRef.current.text} `
+              setText(next)
+              syncLiveDraft(next, currentTarget, attachments)
+              focusComposerInputWithCaret(textareaRef, next.length)
               publishHiddenDirty()
             },
             focusEnd: () => {
@@ -161,16 +147,10 @@ export function useComposerSlashCommands(
           applyDraftUpdate: () => {
             if (mode !== 'none' && isActiveMountedConversation(targetConversationId)) {
               setTemplateSession(undefined)
-              if (mode === 'token' && handle !== null && beforeTemplate === undefined) {
-                const deleteChars = countRemovableTriggerChars(handle.getCursorContext().textBeforeCursor)
-                handle.replaceBeforeCursor(deleteChars, '')
-                expectedAfterClear = draftVersionOf(liveDraftRef.current.text, currentTarget, attachments)
-              } else {
-                setText(resolved.next)
-                syncLiveDraft(resolved.next, currentTarget, attachments)
-                if (mode === 'token') {
-                  focusComposerInputWithCaret(textareaRef, resolved.nextCaret)
-                }
+              setText(resolved.next)
+              syncLiveDraft(resolved.next, currentTarget, attachments)
+              if (mode === 'token') {
+                focusComposerInputWithCaret(textareaRef, resolved.nextCaret)
               }
             }
           },

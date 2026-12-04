@@ -38,7 +38,6 @@ import type {
 import { COMPOSER_DOCK_SLOT } from '@helmx/protocol'
 import { groupUiContributions, type HelmxStoreValue } from '../src/lib/types.js'
 import {
-  canRecallFromCursorContext,
   canRecallOnArrowUp,
   isCaretAtFirstLine,
   isComposerSubmitEnterEvent,
@@ -88,21 +87,6 @@ describe("composer-keybindings", () => {
     assert.equal(isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, altKey: false }), true)
     assert.equal(isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: true, altKey: false }), false, 'Shift+Enter is newline only')
     assert.equal(isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, altKey: true }), false, 'Alt+Enter alias forbidden')
-    assert.equal(
-      isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, true),
-      false,
-      'plain Enter inside structured blocks continues block instead of sending',
-    )
-    assert.equal(
-      isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, ctrlKey: true, metaKey: false, altKey: false }, true),
-      true,
-      'Ctrl+Enter submits inside structured blocks',
-    )
-    assert.equal(
-      isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: true, altKey: false }, true),
-      true,
-      'Cmd+Enter submits inside structured blocks',
-    )
   })
 
   test('keybindings-model: canRecallOnArrowUp passes only for an empty draft on the first line', { timeout: 60_000 }, () => {
@@ -113,9 +97,6 @@ describe("composer-keybindings", () => {
     assert.equal(canRecallOnArrowUp('', null), true)
     assert.equal(canRecallOnArrowUp('draft', 0), false)
     assert.equal(canRecallOnArrowUp('\nsecond', 1), false)
-    assert.equal(canRecallFromCursorContext('', true), true)
-    assert.equal(canRecallFromCursorContext('', false), false)
-    assert.equal(canRecallFromCursorContext('draft', true), false)
   })
 
   test('keybindings-model: latestRecallableQueuedInput skips trigger and takes the newest human or agent queued input', { timeout: 60_000 }, () => {
@@ -1120,7 +1101,7 @@ describe("composer-keybindings", () => {
       'the textarea aria-label renders the zh-CN copy',
     )
     assert.equal(
-      ta.getAttribute('data-placeholder'),
+      ta.placeholder,
       '输入消息开始新话题；/ 命令与技能，⌘V 粘贴附件',
       'the desktop placeholder renders the zh-CN copy',
     )

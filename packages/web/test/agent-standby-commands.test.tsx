@@ -51,7 +51,7 @@ describe('agent-standby-commands', () => {
 
   test('real-conversation Composer /new: enters standby inheriting the environment, no reset, no create', { timeout: 60_000 }, async () => {
     await mountStandbyApp('#/c/1')
-    const composerInput = await waitForComposerEditor(document, '.helmx-md-prosemirror[aria-label="Type a message"]')
+    const composerInput = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     assert.ok(composerInput, 'the conversation input exists')
     act(() => { typeInto(composerInput, '/new') })
     await act(async () => { pressEnter(composerInput) })
@@ -94,7 +94,7 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-2', cwd: '/remote/work2' })
     })
     await settle()
-    const r2 = await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    const r2 = await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.equal(readInputText(r2), '', 'the r2-coordinate draft starts fresh, sharing none of the r1 text')
     act(() => { typeInto(r2, 'r2 草稿') })
     await act(async () => { pressEnter(r2) })
@@ -108,7 +108,7 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     })
     await settle()
-    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 草稿', 'the old-coordinate draft is preserved')
   })
 
@@ -122,7 +122,7 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-2', cwd: '/remote/work2' })
     })
     await settle()
-    const r2 = await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    const r2 = await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.equal(readInputText(r2), '', 'the r2 draft is unaffected by the r1 in-flight task')
     await act(async () => { state.createGate!.resolve() })
     await waitForCondition(
@@ -146,7 +146,7 @@ describe('agent-standby-commands', () => {
     assert.ok(resetBtn, 'the restore-defaults button exists (URL-coordinate customized mode)')
     await act(async () => { resetBtn!.click() })
     await settle()
-    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.deepEqual(
       store.getPrimaryTarget(),
       { kind: 'agent', profileId: 'assistant' },
@@ -163,14 +163,14 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     })
     await settle()
-    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.equal(readInputText(textarea(MAIN_LABEL)), '', 'the r1-coordinate draft is independent')
     act(() => { typeInto(textarea(MAIN_LABEL), 'r1 正文') })
     const resetBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
       .find((btn) => btn.textContent?.trim() === 'Restore defaults')
     await act(async () => { resetBtn!.click() })
     await settle()
-    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
     assert.ok(hasNotice(store, 'The default environment already has another draft'), 'explicitly reports the non-overwrite')
     assert.equal(readInputText(textarea(MAIN_LABEL)), '默认坐标已有草稿', 'the existing draft is never silently overwritten')
@@ -178,7 +178,7 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     })
     await settle()
-    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    await waitForComposerEditor(document, `textarea.composer-textarea[aria-label="${MAIN_LABEL}"]`)
     assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 正文', 'the source draft stays at its original coordinate')
   })
 
@@ -343,7 +343,7 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'coder' })
     })
     await settle()
-    const coderInput = await waitForComposerEditor(document, '.helmx-md-prosemirror[aria-label="Type the first message to 编码专员"]')
+    const coderInput = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type the first message to 编码专员"]')
     act(() => { typeInto(coderInput, '/') })
     await settle()
     const coderPopover = document.querySelector<HTMLElement>('.agent-standby-pane .composer-popover')

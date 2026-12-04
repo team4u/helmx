@@ -334,16 +334,14 @@ test('Composer localizes input aria, upload button and placeholder in zh-CN', { 
     await act(async () => {
       root.render(e(HostStoreProviders, { value: storeZh }, e(Composer, { conversation, prefill: null })))
     })
-    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror[aria-label="输入消息"]') !== null)
+    await waitForCondition(() => host.querySelector('textarea.composer-textarea[aria-label="输入消息"]') !== null)
     assert.ok(host.querySelector('button[aria-label="更多操作与附件"]') !== null)
-    assert.ok(host.querySelector('.composer-mode-toggle') === null)
-    assert.ok(host.querySelector('.composer-format-toggle') === null)
 
     await act(async () => {
       storeZh.setLocale('en')
       root.render(e(HostStoreProviders, { value: storeZh }, e(Composer, { conversation, prefill: null })))
     })
-    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror[aria-label="Type a message"]') !== null)
+    await waitForCondition(() => host.querySelector('textarea.composer-textarea[aria-label="Type a message"]') !== null)
     assert.ok(host.querySelector('button[aria-label="More actions and attachments"]') !== null)
   } finally {
     localStorage.removeItem('helmx:locale')
