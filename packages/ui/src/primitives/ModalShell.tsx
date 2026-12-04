@@ -16,6 +16,7 @@
 import type { ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
+import { hasRenderable } from '../has-renderable.js'
 
 export interface ModalShellProps {
   /** Title node; callers wrap their own Radix title primitive with `.helmx-modal-title`. */
@@ -42,10 +43,6 @@ export interface ModalShellProps {
   footer?: ReactNode
   /** Body content; non-renderable children (`null` / `undefined` / boolean) omit the body region entirely. */
   children?: ReactNode
-}
-
-function hasRenderable(node: ReactNode): boolean {
-  return node !== undefined && node !== null && typeof node !== 'boolean'
 }
 
 export function ModalShell({

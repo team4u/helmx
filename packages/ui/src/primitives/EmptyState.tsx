@@ -11,10 +11,7 @@
 import type { ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
-
-function hasRenderable(node: ReactNode): boolean {
-  return node !== undefined && node !== null && typeof node !== 'boolean'
-}
+import { hasRenderable } from '../has-renderable.js'
 
 export interface EmptyStateProps {
   /** Primary line (entity-level "no data yet" copy). */

@@ -27,6 +27,7 @@ import {
   useStoreActions,
 } from '../lib/store-context.js'
 import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
+import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { CoreCapabilityCard } from './CoreCapabilityCard.js'
 import { CoreCapabilityDetailDrawer } from './CoreCapabilityDetailDrawer.js'
@@ -69,10 +70,6 @@ function parseCoreCapabilityFilter(raw: unknown): CoreCapabilityFilter | undefin
   return typeof raw === 'string' && CORE_FILTER_TAB_SET.has(raw as CoreCapabilityFilter)
     ? (raw as CoreCapabilityFilter)
     : undefined
-}
-
-function parseSearchQuery(raw: unknown): string | undefined {
-  return typeof raw === 'string' ? raw : undefined
 }
 
 type PluginsTarget = Extract<ResolvedTarget, { kind: 'plugins' }>

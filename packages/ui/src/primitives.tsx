@@ -26,10 +26,7 @@ import { usePersistedState } from './ui-state-context.js'
 import type { UiStateTier } from './ui-state-model.js'
 import { ScreenToolbarContext } from './primitives/screen-toolbar-context.js'
 import { joinClass } from './join-class.js'
-
-function hasRenderable(node: ReactNode): boolean {
-  return node !== undefined && node !== null && typeof node !== 'boolean'
-}
+import { hasRenderable } from './has-renderable.js'
 
 function parseBooleanState(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined

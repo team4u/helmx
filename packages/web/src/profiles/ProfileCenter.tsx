@@ -26,6 +26,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
 import { useModelDefaults, useProfilesSlice, useStoreActions, useTemplates } from '../lib/store-context.js'
 import type { ProfilesCenterTab } from '../lib/types.js'
+import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { ProfileCard } from './ProfileCard.js'
 import { ProfileDetailDrawer } from './ProfileDetailDrawer.js'
@@ -45,10 +46,6 @@ function parseProfileCategoryTab(raw: unknown): ProfileCategoryTab | undefined {
   return typeof raw === 'string' && PROFILE_CATEGORY_TABS.has(raw as ProfileCategoryTab)
     ? (raw as ProfileCategoryTab)
     : undefined
-}
-
-function parseSearchQuery(raw: unknown): string | undefined {
-  return typeof raw === 'string' ? raw : undefined
 }
 
 export interface ProfileCenterProps {

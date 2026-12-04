@@ -20,6 +20,7 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
+import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { useCenterDrawerNavigation, useCenterTarget } from '../ui/use-center-drawer-navigation.js'
 import { SkillCard } from './SkillCard.js'
@@ -58,10 +59,6 @@ function parseSkillCategoryTab(raw: unknown): SkillCategoryTab | undefined {
   return typeof raw === 'string' && CATEGORY_TAB_SET.has(raw as SkillCategoryTab)
     ? (raw as SkillCategoryTab)
     : undefined
-}
-
-function parseSearchQuery(raw: unknown): string | undefined {
-  return typeof raw === 'string' ? raw : undefined
 }
 
 /**

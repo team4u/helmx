@@ -30,6 +30,7 @@ import {
 } from '../lib/store-context.js'
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
+import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { GlobalDefaultsPanel, type DefaultModelInfo } from './GlobalDefaultsPanel.js'
 import { ModelCard } from './ModelCard.js'
@@ -52,10 +53,6 @@ function parseProviderFilterTab(raw: unknown): ProviderFilterTab | undefined {
   return typeof raw === 'string' && PROVIDER_FILTER_TABS.has(raw as ProviderFilterTab)
     ? (raw as ProviderFilterTab)
     : undefined
-}
-
-function parseSearchQuery(raw: unknown): string | undefined {
-  return typeof raw === 'string' ? raw : undefined
 }
 
 export interface ModelCenterProps {

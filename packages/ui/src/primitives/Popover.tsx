@@ -4,10 +4,7 @@ import { HelmxIcon } from '../icons.js'
 import { useOverlayChildStyle } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
-
-function hasRenderable(node: React.ReactNode): boolean {
-  return node !== undefined && node !== null && typeof node !== 'boolean'
-}
+import { hasRenderable } from '../has-renderable.js'
 
 export interface PopoverPortalProps extends PopoverPrimitive.PopoverPortalProps {}
 

@@ -33,6 +33,7 @@ import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
+import { hasRenderable } from '../has-renderable.js'
 import { FieldContext } from './field-context.js'
 import { ModalShell } from './ModalShell.js'
 import { OverlayLayerContext } from './overlay-stack.js'
@@ -131,10 +132,6 @@ const FOCUSABLE_SELECTOR = [
   'select:not([disabled])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ')
-
-function hasRenderable(node: ReactNode): boolean {
-  return node !== undefined && node !== null && typeof node !== 'boolean'
-}
 
 function listDialogFocusables(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(

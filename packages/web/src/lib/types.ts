@@ -33,6 +33,7 @@ import type {
 import { isCoreNamespace, matchesConversationScope, parsePluginUiContribution } from '@helmx/protocol/browser'
 import type { ModelDescriptor } from './api.js'
 import type { SessionDocKey } from './session-docs.js'
+import { parseTargetValue } from './target-path-model.js'
 
 export type { SessionDocKey }
 
@@ -186,6 +187,25 @@ export function groupUiContributions(contributions: PluginUiContribution[]): Gro
   return grouped
 }
 
+/** The five management centers reachable through a declarative `<center>` / `<center>:<sub>` target string. */
+const CENTER_TARGET_KINDS = ['plugins', 'profiles', 'skills', 'nodes', 'models'] as const
+type CenterTargetKind = (typeof CENTER_TARGET_KINDS)[number]
+
+/**
+ * Declarative center targets map their prefix onto the canonical hash path
+ * (`settings/<center>[/<sub>]`) and hand parsing to `parseTargetValue`, so the
+ * address bar and plugin-authored target strings can never drift apart. The only
+ * declarative sugar is the bare core-namespace shorthand: `plugins:core:host`
+ * is equivalent to `plugins:core/core:host` (a `core:*` id can never be a plugin id).
+ */
+function resolveCenterTargetString(center: CenterTargetKind, target: string): ResolvedTarget | null {
+  const sub = target === center ? '' : target.slice(center.length + 1).trim()
+  if (center === 'plugins' && isCoreNamespace(sub)) {
+    return parseTargetValue(`settings/plugins/core/${sub}`)
+  }
+  return parseTargetValue(sub === '' ? `settings/${center}` : `settings/${center}/${sub}`)
+}
+
 /**
  * Parses a declarative navigation target string:
  * - 'conversation:1' / 'conversation:42'
@@ -194,6 +214,11 @@ export function groupUiContributions(contributions: PluginUiContribution[]): Gro
  * - 'agent:assistant' -> opens that agent's standby page (the conversation is created on first send)
  * - 'screen:builtin:triggers/manager' -> opens a full-screen plugin view
  * - 'screen:<pluginId>/<screenId>?k1=v1&k2=v2' -> opens a full-screen plugin view with route params
+ * - 'overview' / 'overview?k=v' -> conversation overview (optionally with filter params)
+ * - the five management centers: 'plugins', 'plugins:<pluginId>', 'plugins:core[/<coreOwner>[/<coreAction>]]',
+ *   'profiles', 'profiles:<profileId>', 'profiles:templates[/<templateId>]', 'skills:<skillId>',
+ *   'nodes:<nodeId>', 'models', 'models:<providerId>', 'models:defaults', 'models:<providerId>/defaults'
+ *   (sub-path grammar is the canonical hash path grammar, see target-path-model.ts)
  *
  * Screen query strings are parsed strictly: invalid percent-encoding, empty
  * keys/values, duplicate keys and reserved prototype keys invalidate the whole
@@ -212,75 +237,8 @@ export function resolveTargetString(
     if (params === null) return null
     return params === undefined ? { kind: 'overview' } : { kind: 'overview', params }
   }
-  if (target === 'plugins') {
-    return { kind: 'plugins' }
-  }
-  if (target.startsWith('plugins:')) {
-    const sub = target.slice('plugins:'.length).trim()
-    if (sub === '') return { kind: 'plugins' }
-    if (sub === 'core') return { kind: 'plugins', tab: 'core' }
-    if (sub.startsWith('core/')) {
-      const rest = sub.slice('core/'.length)
-      if (rest === '') return { kind: 'plugins', tab: 'core' }
-      const slashIdx = rest.indexOf('/')
-      if (slashIdx === -1) return { kind: 'plugins', tab: 'core', coreOwner: rest }
-      const coreOwner = rest.slice(0, slashIdx)
-      const coreAction = rest.slice(slashIdx + 1)
-      if (coreOwner === '' || coreAction.includes('/')) return null
-      return coreAction === ''
-        ? { kind: 'plugins', tab: 'core', coreOwner }
-        : { kind: 'plugins', tab: 'core', coreOwner, coreAction }
-    }
-    if (isCoreNamespace(sub)) {
-      const slashIdx = sub.indexOf('/')
-      if (slashIdx === -1) return { kind: 'plugins', tab: 'core', coreOwner: sub }
-      const coreOwner = sub.slice(0, slashIdx)
-      const coreAction = sub.slice(slashIdx + 1)
-      if (coreOwner === '' || coreAction.includes('/')) return null
-      return coreAction === ''
-        ? { kind: 'plugins', tab: 'core', coreOwner }
-        : { kind: 'plugins', tab: 'core', coreOwner, coreAction }
-    }
-    return { kind: 'plugins', pluginId: sub }
-  }
-  if (target === 'profiles') {
-    return { kind: 'profiles' }
-  }
-  if (target.startsWith('profiles:')) {
-    const sub = target.slice('profiles:'.length).trim()
-    if (sub === '') return { kind: 'profiles' }
-    if (sub === 'templates') return { kind: 'profiles', tab: 'templates' }
-    if (sub.startsWith('templates/')) {
-      const templateId = sub.slice('templates/'.length)
-      if (templateId === '' || templateId.includes('/')) return null
-      return { kind: 'profiles', tab: 'templates', templateId }
-    }
-    return { kind: 'profiles', profileId: sub }
-  }
-  if (target === 'skills') {
-    return { kind: 'skills' }
-  }
-  if (target.startsWith('skills:')) {
-    const skillId = target.slice('skills:'.length).trim()
-    return skillId === '' ? { kind: 'skills' } : { kind: 'skills', skillId }
-  }
-  if (target === 'nodes') {
-    return { kind: 'nodes' }
-  }
-  if (target.startsWith('nodes:')) {
-    const nodeId = target.slice('nodes:'.length).trim()
-    return nodeId === '' ? { kind: 'nodes' } : { kind: 'nodes', nodeId }
-  }
-  if (target === 'models') {
-    return { kind: 'models' }
-  }
-  if (target.startsWith('models:')) {
-    const sub = target.slice('models:'.length).trim()
-    if (sub === '') return { kind: 'models' }
-    // models:defaults deep-links to the global defaults tab (upgraded from the historical virtual card)
-    if (sub === 'defaults') return { kind: 'models', tab: 'defaults' }
-    return { kind: 'models', providerId: sub }
-  }
+  const center = CENTER_TARGET_KINDS.find((kind) => target === kind || target.startsWith(`${kind}:`))
+  if (center !== undefined) return resolveCenterTargetString(center, target)
   if (target.startsWith('agent:')) {
     const profileId = target.slice('agent:'.length).trim()
     return profileId === '' ? null : { kind: 'agent', profileId }

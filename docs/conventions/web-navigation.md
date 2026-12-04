@@ -14,6 +14,8 @@
 
 Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、归一化、序列化与历史操作集中在 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts)、[HelmxStoreProvider.tsx](../../packages/web/src/lib/HelmxStoreProvider.tsx) 与 `nav-actions.ts`：
 
+- 目标路径语法（`c/`、`a/`、`overview`、`views/`、`settings/<center>[/<sub>]`）的解析与序列化只有一份实现——叶子模块 [target-path-model.ts](../../packages/web/src/lib/target-path-model.ts)；地址栏 Hash、`right=` 帧、`WorkspaceScene` 令牌与声明式导航目标字符串（`resolveTargetString` 的 `plugins:core/<owner>`、`profiles:templates/<id>`、`models:<providerId>/defaults` 等，仅把 `<center>:` 前缀映射为 `settings/<center>/`）全部复用它，禁止再写第二套中心子路径解析；
+
 - 任意页面跳转、分屏切换、抽屉推入或关闭弹窗均必须通过 Store 导航动作完成，**严禁在组件内直接调用 `window.history.pushState` / `replaceState` 或维护第二套本地路由状态**；
 - 纯解析层对不可识别的非法 Hash 统一回落到 **`#/settings/profiles`**；裸根入口 `#/`（无显式主目标、无 `?right=` 与 `?modal=`）标记 `needsHomeLanding`，待认证、目录与 SSE 就绪后由 `performHomeLanding` 优先按 `WorkspaceScene` 快照还原上次激活场景（跳过已归档或已删除会话），再按需回落到会话空间默认目标，保证冷启动与刷新还原具备完全确定性。
 

@@ -13,6 +13,7 @@
  */
 import * as React from 'react'
 import { joinClass } from '../join-class.js'
+import { hasRenderable } from '../has-renderable.js'
 import { FieldContext, mergeAriaDescribedBy, type FieldContextValue } from './field-context.js'
 
 export type FieldLayout = 'vertical' | 'horizontal'
@@ -39,10 +40,6 @@ export interface FieldProps {
   htmlFor?: string | false
   className?: string
   children?: React.ReactNode
-}
-
-function hasRenderableContent(node: React.ReactNode): boolean {
-  return node !== undefined && node !== null && node !== false && node !== ''
 }
 
 export const HelperText = React.forwardRef<HTMLParagraphElement, HelperTextProps>(function HelperText(
@@ -86,9 +83,10 @@ export function Field({
   const isGroup = htmlFor === false
   const controlId = isGroup ? undefined : (htmlFor ?? generatedId)
   const labelId = `${generatedId}-label`
-  const hasLabel = hasRenderableContent(label)
-  const hasHint = hasRenderableContent(hint)
-  const hasError = hasRenderableContent(error)
+  // `''` renders nothing visible either, so it must not count as a label/hint/error slot.
+  const hasLabel = hasRenderable(label) && label !== ''
+  const hasHint = hasRenderable(hint) && hint !== ''
+  const hasError = hasRenderable(error) && error !== ''
   const errorId = hasError ? `${generatedId}-error` : undefined
   const hintId = hasHint ? `${generatedId}-hint` : undefined
   // Error is listed before hint so screen readers announce the failure reason first.

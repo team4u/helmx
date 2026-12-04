@@ -16,6 +16,7 @@ import { HelmxIcon } from '../icons.js'
 import { useOverlayChildStyle } from './overlay-stack.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
+import { hasRenderable } from '../has-renderable.js'
 
 export interface DropdownMenuPortalProps extends DropdownMenuPrimitive.DropdownMenuPortalProps {
   /** Explicitly render inline (do not mount into document.body). */
@@ -90,10 +91,6 @@ export interface DropdownMenuItemProps extends React.ComponentPropsWithoutRef<ty
   checked?: boolean
   /** Destructive action tone. */
   danger?: boolean
-}
-
-function hasRenderable(node: React.ReactNode): boolean {
-  return node !== undefined && node !== null && typeof node !== 'boolean'
 }
 
 export const DropdownMenuItem = React.forwardRef<

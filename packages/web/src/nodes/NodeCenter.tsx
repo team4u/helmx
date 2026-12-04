@@ -16,6 +16,7 @@ import {
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
+import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { NodeCard } from './NodeCard.js'
 import { NodeDetailDrawer } from './NodeDetailDrawer.js'
@@ -45,10 +46,6 @@ function parseNodeCategoryTab(raw: unknown): NodeCategoryTab | undefined {
   return typeof raw === 'string' && CATEGORY_TAB_SET.has(raw as NodeCategoryTab)
     ? (raw as NodeCategoryTab)
     : undefined
-}
-
-function parseSearchQuery(raw: unknown): string | undefined {
-  return typeof raw === 'string' ? raw : undefined
 }
 
 /**
