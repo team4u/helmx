@@ -85,26 +85,18 @@
   max-width: 160px;
 }
 
-.helmx-tab-strip-workspace .helmx-tab-strip-list {
-  margin-bottom: -1px;
-  padding-bottom: 1px;
-}
-
+/* 工作区页签是独立的发丝线卡片：下方紧邻的是 --bg 灰底的 .pane-topbar 而非白底，
+   不能用"底部开口"与内容拼接，否则分割线会在页签下被咬掉一块并露出 1px 白边。 */
 .helmx-tab-strip-workspace .helmx-tab-strip-item {
-  margin-top: 3px;
+  margin: 3px 0;
   border: 1px solid transparent;
-  border-bottom: 0;
-  border-top-left-radius: var(--radius-xs);
-  border-top-right-radius: var(--radius-xs);
+  border-radius: var(--radius-xs);
 }
 
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-active {
-  z-index: 1;
-  margin-bottom: -1px;
   background: var(--bg-elevated);
   color: var(--fg);
   border-color: var(--border);
-  border-bottom: 1px solid var(--bg-elevated);
 }
 
 .helmx-tab-strip-panel .helmx-tab-strip-item.is-active {
