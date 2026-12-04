@@ -298,27 +298,26 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     >
       <div ref={setPortalContainer} className="notes-workspace">
         {showTabStrip ? (
-          <div className="notes-tabstrip-row">
-            {foldersPopover !== null ? (
-              <div className="notes-folders-popover-slot">{foldersPopover}</div>
-            ) : null}
-
-            <TabStrip
-              variant="panel"
-              className="notes-tabstrip"
-              ariaLabel={t(NOTES_COPY.tabStripLabel)}
-              items={model.tabItems}
-              activeKey={model.activeTabKey}
-              onActivate={model.activateTabByKey}
-              onPin={model.pinTabByKey}
-              onClose={model.requestCloseTab}
-              onCloseOthers={model.requestCloseOtherTabs}
-              onCloseToRight={model.requestCloseTabsToRight}
-              onCloseAll={model.requestCloseAllTabs}
-              labels={tabStripLabels}
-              trailing={tabStripTrailing}
-            />
-          </div>
+          <TabStrip
+            variant="panel"
+            className="notes-tabstrip"
+            ariaLabel={t(NOTES_COPY.tabStripLabel)}
+            items={model.tabItems}
+            activeKey={model.activeTabKey}
+            onActivate={model.activateTabByKey}
+            onPin={model.pinTabByKey}
+            onClose={model.requestCloseTab}
+            onCloseOthers={model.requestCloseOtherTabs}
+            onCloseToRight={model.requestCloseTabsToRight}
+            onCloseAll={model.requestCloseAllTabs}
+            labels={tabStripLabels}
+            leading={
+              foldersPopover !== null ? (
+                <div className="notes-folders-popover-slot">{foldersPopover}</div>
+              ) : undefined
+            }
+            trailing={tabStripTrailing}
+          />
         ) : null}
 
         {model.indexError !== undefined && model.index !== undefined ? (

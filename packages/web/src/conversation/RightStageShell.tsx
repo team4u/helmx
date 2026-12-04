@@ -206,7 +206,7 @@ function RightStageTabBar({
     return map
   }, [rightStage.tabs])
 
-  const renderContextMenuItems = useCallback(
+  const renderMenuItems = useCallback(
     (item: TabStripItem, closeMenu: () => void): ReactNode => {
       const frame = frameByKey.get(item.key)
       if (frame === undefined || !canPromoteRightFrame(frame)) return null
@@ -225,36 +225,37 @@ function RightStageTabBar({
     [frameByKey, onPromoteToPrimary, t],
   )
 
+  const leading =
+    inline && rightMaximized ? (
+      <Button
+        variant="secondary"
+        size="sm"
+        icon={<HelmxIcon name="arrow-left" size={13} />}
+        className="right-stage-exit-maximize-btn"
+        onClick={onToggleMaximize}
+      >
+        {t('conv.rightStage.exitMaximize')}
+      </Button>
+    ) : undefined
+
   return (
-    <div className="right-stage-tabstrip-host" data-right-stage-tabstrip="">
-      {inline && rightMaximized ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<HelmxIcon name="arrow-left" size={13} />}
-          className="right-stage-exit-maximize-btn"
-          onClick={onToggleMaximize}
-        >
-          {t('conv.rightStage.exitMaximize')}
-        </Button>
-      ) : null}
-      <TabStrip
-        variant="panel"
-        className="right-stage-tab-bar"
-        items={tabItems}
-        activeKey={rightStage.activeKey}
-        ariaLabel={t('conv.rightStage.tabStripAria')}
-        onActivate={onActivate}
-        onPin={onPin}
-        onClose={onClose}
-        onCloseOthers={onCloseOthers}
-        onCloseToRight={onCloseToRight}
-        onCloseAll={onCloseAll}
-        renderContextMenuItems={renderContextMenuItems}
-        trailing={trailing}
-        labels={labels}
-      />
-    </div>
+    <TabStrip
+      variant="panel"
+      className="right-stage-tab-bar"
+      items={tabItems}
+      activeKey={rightStage.activeKey}
+      ariaLabel={t('conv.rightStage.tabStripAria')}
+      onActivate={onActivate}
+      onPin={onPin}
+      onClose={onClose}
+      onCloseOthers={onCloseOthers}
+      onCloseToRight={onCloseToRight}
+      onCloseAll={onCloseAll}
+      renderMenuItems={renderMenuItems}
+      leading={leading}
+      trailing={trailing}
+      labels={labels}
+    />
   )
 }
 

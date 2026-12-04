@@ -550,7 +550,7 @@ export interface HelmxStoreValue {
   pendingEscAbortConversationId: number | null
   /** True while the active right-stage surface is a workbench panel (standalone workbench or conversation workbench tab). */
   workbenchOpen: boolean
-  workbenchTab: string // 'artifacts' | `plugin:${pluginId}/${panelId}` (dynamic tab, falls back in WorkbenchView)
+  workbenchTab: string // 'artifacts' | `plugin:${pluginId}/${panelId}` (dynamic tab, falls back in WorkbenchSurfaceBody)
   /** Transient focus/deep-link payload delivered to the active workbench panel (never persisted to the URL). */
   workbenchParams: { tab: string; conversationId?: number; params: Readonly<Record<string, unknown>> } | null
   activeModal: ActiveModal

@@ -1,5 +1,5 @@
 /* ==========================================================================
- * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 32px / panel 36px）
+ * TabStrip 通用动态多页签条原语（Quiet Surface：workspace 34px / panel 36px）
  * ========================================================================== */
 
 .helmx-tab-strip {
@@ -15,15 +15,29 @@
 }
 
 .helmx-tab-strip-workspace {
-  height: 32px;
+  --tab-strip-h: 34px;
+  --tab-strip-bg: var(--bg-subtle);
+  height: var(--tab-strip-h);
   padding: 0 6px;
-  background: var(--bg-subtle);
+  background: var(--tab-strip-bg);
 }
 
 .helmx-tab-strip-panel {
-  height: 36px;
+  --tab-strip-h: 36px;
+  --tab-strip-bg: transparent;
+  height: var(--tab-strip-h);
+  min-height: 36px;
   padding: 0 4px;
-  background: transparent;
+  background: var(--tab-strip-bg);
+}
+
+.helmx-tab-strip-leading {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 6px;
+  flex-shrink: 0;
+  padding-right: 6px;
 }
 
 .helmx-tab-strip-list {
@@ -32,39 +46,6 @@
   flex: 1 1 auto;
   min-width: 0;
   gap: 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.helmx-tab-strip-list::-webkit-scrollbar {
-  display: none;
-}
-
-.helmx-tab-strip-list[data-overflow-left='true']:not([data-overflow-right='true']) {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18px, black 100%);
-  mask-image: linear-gradient(to right, transparent 0, black 18px, black 100%);
-}
-
-.helmx-tab-strip-list[data-overflow-right='true']:not([data-overflow-left='true']) {
-  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to right, black 0, black calc(100% - 18px), transparent 100%);
-}
-
-.helmx-tab-strip-list[data-overflow-left='true'][data-overflow-right='true'] {
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    black 18px,
-    black calc(100% - 18px),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    black 18px,
-    black calc(100% - 18px),
-    transparent 100%
-  );
 }
 
 .helmx-tab-strip-item {
@@ -75,7 +56,6 @@
   max-width: 220px;
   min-width: 0;
   color: var(--fg-muted);
-  border-bottom: 2px solid transparent;
   box-sizing: border-box;
   transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease,
     border-color var(--dur-fast) ease;
@@ -88,15 +68,20 @@
 /* 工作区页签是独立的发丝线卡片：下方紧邻的是 --bg 灰底的 .pane-topbar 而非白底，
    不能用"底部开口"与内容拼接，否则分割线会在页签下被咬掉一块并露出 1px 白边。 */
 .helmx-tab-strip-workspace .helmx-tab-strip-item {
-  margin: 3px 0;
+  align-self: center;
+  height: var(--control-h-sm);
   border: 1px solid transparent;
-  border-radius: var(--radius-xs);
+  border-radius: var(--control-radius-sm);
 }
 
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-active {
   background: var(--bg-elevated);
   color: var(--fg);
   border-color: var(--border);
+}
+
+.helmx-tab-strip-panel .helmx-tab-strip-item {
+  border-bottom: 2px solid transparent;
 }
 
 .helmx-tab-strip-panel .helmx-tab-strip-item.is-active {
@@ -253,10 +238,10 @@
   align-items: center;
   justify-content: center;
   gap: 3px;
-  height: 24px;
+  height: var(--control-h-sm);
   padding: 0 6px;
   border: none;
-  border-radius: var(--radius-xs);
+  border-radius: var(--control-radius-sm);
   background: transparent;
   color: var(--fg-muted);
   font-size: var(--control-font-xs);
@@ -269,7 +254,7 @@
 }
 
 .helmx-tab-strip-menu-btn {
-  width: 24px;
+  width: var(--control-h-sm);
   padding: 0;
 }
 
@@ -297,14 +282,6 @@
   gap: 4px;
   flex-shrink: 0;
   margin-left: 2px;
-}
-
-/* Invisible pointer anchor for right-click DropdownMenu */
-.helmx-tab-strip-context-anchor {
-  position: fixed;
-  width: 0;
-  height: 0;
-  pointer-events: none;
 }
 
 /* "All open tabs" Popover */

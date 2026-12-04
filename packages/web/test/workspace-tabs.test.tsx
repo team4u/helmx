@@ -924,7 +924,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         'clicking Notes Library tab restores its last sp.* params',
       )
 
-      // 5. Bilingual en -> zh-CN switch updates screen label, close aria-label, and context menu copy in place!
+      // 5. Bilingual en -> zh-CN switch updates screen label, close aria-label, and active-tab `...` menu copy in place (while contextmenu is unintercepted)!
       await act(async () => {
         store.setLocale('zh-CN')
       })
@@ -937,18 +937,30 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         '已打开的工作区标签页',
       )
       const c2Item = host.querySelector<HTMLElement>('[data-tab-key="c/2"]')!
+      const c2Ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 20 })
       await act(async () => {
-        c2Item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 20 }))
+        c2Item.dispatchEvent(c2Ctx)
+      })
+      assert.equal(c2Ctx.defaultPrevented, false, 'workspace tab must not intercept contextmenu')
+      assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+
+      await act(async () => {
+        c2Item.querySelector<HTMLButtonElement>('[role="tab"]')!.click()
+      })
+      const zhMenuBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-bar .helmx-tab-strip-menu-btn')!
+      assert.ok(zhMenuBtn !== null)
+      await act(async () => {
+        zhMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
       await flushMicrotasks()
       const menuText = document.body.textContent ?? ''
-      assert.ok(menuText.includes('在右侧打开'), 'zh-CN context menu renders 在右侧打开')
-      assert.ok(menuText.includes('固定标签页'), 'zh-CN context menu renders 固定标签页')
-      assert.ok(menuText.includes('关闭其他标签页'), 'zh-CN context menu renders 关闭其他标签页')
-      assert.ok(menuText.includes('关闭右侧标签页'), 'zh-CN context menu renders 关闭右侧标签页')
-      assert.ok(menuText.includes('全部关闭'), 'zh-CN context menu renders 全部关闭')
+      assert.ok(menuText.includes('在右侧打开'), 'zh-CN actions menu renders 在右侧打开')
+      assert.ok(menuText.includes('固定标签页'), 'zh-CN actions menu renders 固定标签页')
+      assert.ok(menuText.includes('关闭其他标签页'), 'zh-CN actions menu renders 关闭其他标签页')
+      assert.ok(menuText.includes('关闭右侧标签页'), 'zh-CN actions menu renders 关闭右侧标签页')
+      assert.ok(menuText.includes('全部关闭'), 'zh-CN actions menu renders 全部关闭')
 
-      // Close open context menu and flush Radix close macrotask before continuing.
+      // Close open actions menu and flush Radix close macrotask before continuing.
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
@@ -1107,7 +1119,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
 
-      // 3. Open Notes Library with sp.* params and pin it -> right-click "Open in right panel" splits exact target with params!
+      // 3. Open Notes Library with sp.* params -> active-tab `...` menu "Open in right panel" splits exact target with params!
       await act(async () => {
         store.actions.openTarget({
           kind: 'screen',
@@ -1118,8 +1130,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       const notesTab = host.querySelector<HTMLElement>('[data-tab-key="screen:builtin:notes/library"]')!
       assert.ok(notesTab !== null)
+      const notesMenuBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-bar .helmx-tab-strip-menu-btn')!
+      assert.ok(notesMenuBtn !== null)
       await act(async () => {
-        notesTab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 20 }))
+        notesMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
       await flushMicrotasks()
       const ctxSplitRight = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
@@ -1334,7 +1348,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.ok(primaryPane.querySelector('.workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount inside .helmx-primary-pane')
       assert.ok(rightPane.querySelector('.workspace-tab-bar') === null, 'WorkspaceTabBar must NOT mount inside .helmx-right-pane')
       assert.ok(primaryPane.querySelector('.pane-topbar') !== null, 'primary pane retains its 46px .pane-topbar')
-      assert.ok(rightPane.querySelector('[data-right-stage-tabstrip] .right-stage-tab-bar.helmx-tab-strip-panel') !== null, 'right pane renders aligned panel-variant right-stage tab bar header')
+      assert.ok(rightPane.querySelector('.right-stage-tab-bar.helmx-tab-strip-panel') !== null, 'right pane renders aligned panel-variant right-stage tab bar header')
     } finally {
       window.matchMedia = origMatchMedia
       window.history.replaceState(null, '', '#/')
