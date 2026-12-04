@@ -346,7 +346,7 @@ describe('conversation-right-stage-nav', () => {
     const overlayDialog = document.querySelector<HTMLElement>('.right-stage-overlay-dialog')
     const overlayCollapseBtn = overlayDialog?.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-collapse-btn') ?? null
     assert.ok(overlayDialog !== null, '< 1024px 应以单模态 Dialog 渲染')
-    assert.ok(overlayDialog.querySelector('[data-right-stage-tabstrip]') !== null, '顶部应挂载 <RightStageTabBar>')
+    assert.ok(overlayDialog.querySelector('.right-stage-tab-bar') !== null, '顶部应挂载 <RightStageTabBar>')
     assert.ok(overlayCollapseBtn !== null, '右舞台收起按钮应位于标签栏尾部')
     assert.ok(document.activeElement === overlayDialog, '打开窄屏右舞台工作台时应聚焦 Dialog 容器本身')
     assert.ok(document.activeElement !== overlayCollapseBtn, '不得自动聚焦右上角收起按钮')
@@ -362,7 +362,7 @@ describe('conversation-right-stage-nav', () => {
       { kind: 'conversation', conversationId: 11 },
     ])
     assert.equal(observed?.rightStage.activeKey, 'c:11')
-    assert.equal(document.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]').length, 2)
+    assert.equal(document.querySelectorAll('.right-stage-tab-bar [role="tab"]').length, 2)
 
     // 再打开 #111 -> 通过标签页切换激活回 wb:primary:artifacts（非重排）
     await act(async () => {
@@ -374,7 +374,7 @@ describe('conversation-right-stage-nav', () => {
       { kind: 'conversation', conversationId: 11 },
       { kind: 'conversation', conversationId: 111 },
     ])
-    const tabBtns = [...document.querySelectorAll<HTMLElement>('[data-right-stage-tabstrip] [role="tab"]')]
+    const tabBtns = [...document.querySelectorAll<HTMLElement>('.right-stage-tab-bar [role="tab"]')]
     await act(async () => {
       tabBtns[0]!.click()
     })
@@ -387,7 +387,7 @@ describe('conversation-right-stage-nav', () => {
       storeHandle!.setLocale('zh-CN')
     })
     await settle()
-    const overflowBtn = document.querySelector<HTMLButtonElement>('[data-right-stage-tabstrip] .helmx-tab-strip-overflow-btn')
+    const overflowBtn = document.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-overflow-btn')
     assert.ok(overflowBtn !== null, '多标签右舞台应渲染溢出标签按钮')
     await act(async () => {
       overflowBtn!.click()
@@ -568,13 +568,13 @@ describe('conversation-right-stage-nav', () => {
     ])
     assert.equal(observed?.workbenchOpen, true)
     assert.match(window.location.hash, /right=wb%4011%2Fplugin%3Asample%2Fdrawer-only/)
-    const wbTabLabel = [...document.querySelectorAll<HTMLElement>('[data-right-stage-tabstrip] [role="tab"]')]
+    const wbTabLabel = [...document.querySelectorAll<HTMLElement>('.right-stage-tab-bar [role="tab"]')]
       .find((el) => el.textContent?.includes('专属紧凑面板'))
       ?.textContent
     assert.ok(wbTabLabel?.includes('#11 · 专属紧凑面板'), `非主会话工作台标签应带 #11 上下文前缀，实际: ${wbTabLabel}`)
 
     // 切回 c:11：草稿完整保留
-    const convTabBtn = [...document.querySelectorAll<HTMLElement>('[data-right-stage-tabstrip] [role="tab"]')]
+    const convTabBtn = [...document.querySelectorAll<HTMLElement>('.right-stage-tab-bar [role="tab"]')]
       .find((el) => el.getAttribute('data-tab-key') === 'c:11' || el.textContent?.includes('#11'))
     assert.ok(convTabBtn !== undefined)
     await act(async () => {
@@ -1179,7 +1179,7 @@ describe('conversation-right-stage-nav', () => {
             '.helmx-right-pane [data-preview-surface="file"] .preview-modal-code .code-line[data-line="3"]',
           ) !== null,
       )
-      const tabStrip = host!.querySelector<HTMLElement>('[data-right-stage-tabstrip]')!
+      const tabStrip = host!.querySelector<HTMLElement>('.right-stage-tab-bar')!
       assert.ok(tabStrip !== null, '右舞台应挂载 TabStrip')
       assert.ok(host!.querySelector('main.helmx-main-stage > .workspace-tab-bar') !== null, '顶层工作区标签栏应跨越整个主舞台')
       assert.ok(
@@ -1336,7 +1336,7 @@ describe('conversation-right-stage-nav', () => {
     }
   })
 
-  test('右舞台 TabStrip 右键菜单：screen/conversation 显示 Move to main 并晋升为主视图，workbench/file/artifact 不显示 Move to main', { timeout: 60_000 }, async () => {
+  test('右舞台 TabStrip 动作菜单（···）：screen/conversation 显示 Move to main 并晋升为主视图，workbench/file/artifact 不显示 Move to main', { timeout: 60_000 }, async () => {
     const screenUi = {
       pluginId: 'sample',
       surface: 'screen',
@@ -1365,21 +1365,34 @@ describe('conversation-right-stage-nav', () => {
       })
       await settle()
 
-      const openContextMenuForTab = async (tabKey: string): Promise<HTMLElement[]> => {
+      const openMenuForTab = async (tabKey: string): Promise<HTMLElement[]> => {
         const tabItem = document.querySelector<HTMLElement>(
-          `[data-right-stage-tabstrip] .helmx-tab-strip-item[data-tab-key="${tabKey}"]`,
+          `.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="${tabKey}"]`,
         )
         assert.ok(tabItem !== null, `应存在右舞台页签 ${tabKey}`)
+        const ctxEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 64, clientY: 16 })
         await act(async () => {
-          tabItem.dispatchEvent(
-            new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 64, clientY: 16 }),
-          )
+          tabItem.dispatchEvent(ctxEv)
+        })
+        assert.equal(ctxEv.defaultPrevented, false, '右舞台页签不得拦截 contextmenu')
+
+        const trigger = tabItem.querySelector<HTMLButtonElement>('[role="tab"]')
+        assert.ok(trigger !== null)
+        await act(async () => {
+          trigger.click()
+        })
+        await settle()
+
+        const menuBtn = document.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-menu-btn')
+        assert.ok(menuBtn !== null, `右舞台激活页签 ${tabKey} 时应显示 ··· 动作菜单按钮`)
+        await act(async () => {
+          menuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
         })
         await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
         return [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
       }
 
-      const dismissContextMenu = async (): Promise<void> => {
+      const dismissMenu = async (): Promise<void> => {
         const menu = document.body.querySelector<HTMLElement>('[role="menu"]')
         if (menu === null) return
         await act(async () => {
@@ -1390,22 +1403,22 @@ describe('conversation-right-stage-nav', () => {
         await flushMacrotask(0)
       }
 
-      // 1. workbench / file / artifact 页签右键菜单不得包含 Move to main
+      // 1. workbench / file / artifact 页签动作菜单不得包含 Move to main
       for (const nonPromotableKey of ['wb:primary:artifacts', 'file:1:src/app.ts', 'artifact:art-ctx-1']) {
-        const items = await openContextMenuForTab(nonPromotableKey)
+        const items = await openMenuForTab(nonPromotableKey)
         assert.ok(items.length > 0, `${nonPromotableKey} 应渲染内置页签菜单项`)
         assert.equal(
           items.some((el) => el.textContent?.trim() === 'Move to main'),
           false,
           `${nonPromotableKey} 不得显示 Move to main`,
         )
-        await dismissContextMenu()
+        await dismissMenu()
       }
 
-      // 2. screen 页签右键显示 Move to main，点击后晋升为主视图并从右舞台移除
-      const screenItems = await openContextMenuForTab('views:sample/board')
+      // 2. screen 页签动作菜单显示 Move to main，点击后晋升为主视图并从右舞台移除
+      const screenItems = await openMenuForTab('views:sample/board')
       const promoteScreenItem = screenItems.find((el) => el.textContent?.trim() === 'Move to main')
-      assert.ok(promoteScreenItem !== undefined, 'screen 页签右键菜单应显示 Move to main')
+      assert.ok(promoteScreenItem !== undefined, 'screen 页签动作菜单应显示 Move to main')
       await act(async () => {
         promoteScreenItem.click()
       })
@@ -1418,10 +1431,10 @@ describe('conversation-right-stage-nav', () => {
         '移至主屏后该 screen 页签应从右舞台移除',
       )
 
-      // 3. conversation 页签右键显示 Move to main，点击后晋升为主视图并从右舞台移除
-      const convItems = await openContextMenuForTab('c:11')
+      // 3. conversation 页签动作菜单显示 Move to main，点击后晋升为主视图并从右舞台移除
+      const convItems = await openMenuForTab('c:11')
       const promoteConvItem = convItems.find((el) => el.textContent?.trim() === 'Move to main')
-      assert.ok(promoteConvItem !== undefined, 'conversation 页签右键菜单应显示 Move to main')
+      assert.ok(promoteConvItem !== undefined, 'conversation 页签动作菜单应显示 Move to main')
       await act(async () => {
         promoteConvItem.click()
       })

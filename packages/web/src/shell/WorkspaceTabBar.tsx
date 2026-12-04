@@ -113,7 +113,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     return workspaceTabs.recentlyClosed.some((entry) => !openKeys.has(entry.key))
   }, [workspaceTabs.recentlyClosed, workspaceTabs.strip.tabs])
 
-  const renderContextMenuItems = useCallback(
+  const renderMenuItems = useCallback(
     (item: TabStripItem, closeMenu: () => void): ReactNode => {
       const target = resolveWorkspaceTabTarget(workspaceTabsRef.current, item.key)
       const canSplit = target !== null && (target.kind === 'conversation' || target.kind === 'screen')
@@ -190,7 +190,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       onCloseOthers={closeOtherWorkspaceTabs}
       onCloseToRight={closeWorkspaceTabsToRight}
       onCloseAll={closeAllWorkspaceTabs}
-      renderContextMenuItems={renderContextMenuItems}
+      renderMenuItems={renderMenuItems}
       trailing={trailing}
       labels={labels}
     />

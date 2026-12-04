@@ -24,7 +24,6 @@ const { ConversationTimeline } = await import('../src/conversation/ConversationT
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { RightStageContext } = await import('../src/ui/right-stage-context.js')
-const { WorkbenchView } = await import('../src/conversation/WorkbenchView.js')
 
 const e = React.createElement
 const origFetch = globalThis.fetch
@@ -682,12 +681,12 @@ describe("timeline-workbench-ux", () => {
 
     const ui = mountNode()
     await ui.render(storeMixed, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
-    await waitForCondition(() => ui.host.querySelector('[data-right-stage-tabstrip]') !== null)
+    await waitForCondition(() => ui.host.querySelector('.right-stage-tab-bar') !== null)
 
     // 扁平化右侧舞台工作台：顶栏直接承载 TabStrip，不再嵌套 .tabs-bar 或旧版 .right-stage-wb-header
     assert.ok(ui.host.querySelector('.helmx-workbench-view .tabs-bar') === null, 'RightStageShell 下工作台面板应扁平化且无嵌套 tabs-bar')
     assert.ok(ui.host.querySelector('.right-stage-wb-header') === null)
-    const tabTexts = [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].map((el) => el.textContent?.trim())
+    const tabTexts = [...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].map((el) => el.textContent?.trim())
     assert.ok(tabTexts.some((txt) => txt?.includes('Artifacts')), `预期右侧标签栏展示 Artifacts，实际: ${JSON.stringify(tabTexts)}`)
     assert.ok(!tabTexts.some((t) => /MEMORY/i.test(t ?? '')), '不添加 MEMORY.md 标签页')
 
@@ -697,7 +696,6 @@ describe("timeline-workbench-ux", () => {
     const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-wb-picker-btn')
     assert.ok(pickerBtn !== null, '尾部应包含 [面板 ▾] 工作台面板选择器')
     assert.equal(pickerBtn!.querySelector('.right-stage-wb-picker-label')?.textContent, 'Panels')
-    assert.ok(ui.host.querySelector('.workbench-tabs-scroll .workbench-close-btn') === null)
     await act(async () => {
       pickerBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
@@ -776,7 +774,7 @@ describe("timeline-workbench-ux", () => {
     await flushMicrotasks()
     assert.equal(storeMixed.getNotices().length, 1, '下载成功不应新增错误通知')
 
-    // 仅存在 spill（无正式产物）的另一会话（id=2）时：页签不展示虚假交付计数徽章，
+    // 仅存在 spill（无正式产物）的另一会话（id=2）时：面板选择器不展示虚假交付计数徽章，
     // 交付区提示空态，且切换会话后 spill 折叠态自动重置为默认折叠
     const conv2 = makeConversation(2)
     const spillOnlyStore = makeTestStore({
@@ -785,13 +783,30 @@ describe("timeline-workbench-ux", () => {
       workbenchTab: 'artifacts',
       conversationArtifacts: { 1: [registered, uploaded, spill1, spill2], 2: [spill1] },
     })
-    await ui.render(spillOnlyStore, e(WorkbenchView, { conversationId: 2 }))
-    const spillOnlyTabBtn = ui.host.querySelector('.tab-btn')!
+    await ui.render(spillOnlyStore, e(RightStageShell, { activeConversationId: 2, inline: true, renderTargetPane: () => null }))
+    await waitForCondition(() => ui.host.querySelector('.right-stage-tab-bar') !== null)
+    const spillOnlyTabBtn = ui.host.querySelector('.right-stage-tab-bar [role="tab"]')!
     assert.equal(spillOnlyTabBtn.textContent?.trim(), 'Artifacts')
     assert.match(ui.host.textContent ?? '', /No registered artifacts or uploaded attachments yet/)
     assert.equal(ui.host.querySelector('.artifact-spill-toggle')?.getAttribute('aria-expanded'), 'false')
+    const spillPickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
+    await act(async () => {
+      spillPickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+    const spillPickerItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
+    const spillArtifactsItem = spillPickerItems.find((el) => el.textContent?.includes('Artifacts'))
+    assert.ok(spillArtifactsItem !== undefined)
+    assert.ok(spillArtifactsItem.querySelector('.badge') === null, '仅 spill 时产物选择器不得显示计数徽章')
+    await act(async () => {
+      spillArtifactsItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
 
-    // 验证指定插件工作台页签（workflow tasks 等）可正常渲染，且在非 artifacts 页签下“产物”页签计数仍唯一清晰
+    // 验证指定插件工作台页签（workflow tasks 等）可正常渲染，且在非 artifacts 页签下“产物”计数仍唯一清晰
     const wfTabStore = makeTestStore({
       conversations: [conv],
       plugins: [plugin],
@@ -804,10 +819,24 @@ describe("timeline-workbench-ux", () => {
       TasksPanel: ({ conversation }: { conversation?: { id?: number } }) =>
         e('div', null, `工作流任务树面板 #${conversation?.id ?? 0}`),
     })
-    await ui.render(wfTabStore, e(WorkbenchView, { conversationId: 1 }))
-    assert.match(ui.host.textContent ?? '', /工作流任务树面板 #1/)
-    const inactiveArtifactsTab = [...ui.host.querySelectorAll('.tab-btn')].find((el) => el.textContent?.includes('Artifacts'))
-    assert.equal(inactiveArtifactsTab?.textContent?.trim(), 'Artifacts2', '切换至其他页签时产物计数亦不可重复')
+    await ui.render(wfTabStore, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+    await waitForCondition(() => (ui.host.textContent ?? '').includes('工作流任务树面板 #1'))
+    const wfPickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
+    await act(async () => {
+      wfPickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+    const wfPickerItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
+    const inactiveArtifactsItem = wfPickerItems.find((el) => el.textContent?.includes('Artifacts'))
+    assert.equal(
+      inactiveArtifactsItem?.querySelector('.helmx-dropdown-item-trailing .badge')?.textContent?.trim(),
+      '2',
+      '切换至其他页签时产物计数亦不可重复',
+    )
+    await act(async () => {
+      inactiveArtifactsItem?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
   })
 
   test('WorkbenchDrawer supports en and zh-CN localization', { timeout: 60_000 }, async () => {
@@ -831,12 +860,12 @@ describe("timeline-workbench-ux", () => {
     })
     const ui = mountNode()
     await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
-    await waitForCondition(() => ui.host.querySelector('[data-right-stage-tabstrip]') !== null)
+    await waitForCondition(() => ui.host.querySelector('.right-stage-tab-bar') !== null)
     assert.ok(ui.host.querySelector('[aria-label="工作台面板"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="收起右侧面板"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="正式产物"]') !== null)
     assert.ok(
-      [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].some((el) => el.textContent?.includes('产物')),
+      [...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('产物')),
     )
     assert.match(ui.host.textContent ?? '', /注册产物/)
     assert.match(ui.host.textContent ?? '', /预览/)
@@ -849,7 +878,7 @@ describe("timeline-workbench-ux", () => {
     assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null)
     assert.ok(ui.host.querySelector('[aria-label="Collapse right panel"]') !== null)
     assert.ok(
-      [...ui.host.querySelectorAll('[data-right-stage-tabstrip] [role="tab"]')].some((el) => el.textContent?.includes('Artifacts')),
+      [...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('Artifacts')),
     )
     assert.match(ui.host.textContent ?? '', /Registered artifact/)
     localStorage.removeItem('helmx:locale')
@@ -888,7 +917,6 @@ describe("timeline-workbench-ux", () => {
   test('动态工作台按 scope/order/public-doc badge 渲染，首帧前保留深链、确认不可用后回退首个页签', { timeout: 60_000 }, async () => {
     const requested = 'plugin:sample/queue'
     const selections: string[] = []
-    const docs: Array<[string, string]> = []
     const panels: PluginUiContribution[] = [
       { pluginId: 'sample', surface: 'workbench.panel', spec: { id: 'late', label: '后置面板', order: 30, json: { root: 'text', elements: { text: { type: 'Text', props: { text: '后置内容' } } } } } },
       { pluginId: 'sample', surface: 'workbench.panel', spec: { id: 'hidden', label: '其他档案', order: 0, scope: { profileIds: ['other'] }, badge: { doc: 'hidden', countField: 'count' }, json: {} } },
@@ -912,6 +940,7 @@ describe("timeline-workbench-ux", () => {
     }) as typeof fetch
     const store = makeTestStore({
       sseConnected: false,
+      workbenchOpen: true,
       workbenchTab: requested,
       plugins: [{ id: 'sample', name: 'Sample', version: '1.0.0', enabled: true, hooks: [], actions: [], tools: [] }],
     })
@@ -922,18 +951,27 @@ describe("timeline-workbench-ux", () => {
       realSetTab(tab)
     }
     const ui = mountNode()
-    await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
+    await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     assert.deepEqual(selections, [], '初始快照前不能覆盖请求的合法深链')
     const conv = makeConversation(1, { profileId: 'coder' })
     await act(async () => {
       store.setSseConnected(true)
       store.updateLive((prev) => ({ ...prev, conversations: [conv], uiContributions: panels }))
     })
-    await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
+    await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     assert.deepEqual(selections, [], '快照到达后有效深链仍然有效')
-    await waitForCondition(() => (ui.host.querySelector('.tab-btn')?.textContent ?? '').includes('动态队列3'))
-    const labels = [...ui.host.querySelectorAll('.tab-btn')].map((button) => button.textContent)
-    assert.deepEqual(labels, ['动态队列3', 'Artifacts', '后置面板'])
+    await waitForCondition(() => (ui.host.textContent ?? '').includes('3 项待处理'))
+    const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
+    await act(async () => {
+      pickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+    const pickerLabels = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].map((el) => el.textContent?.trim())
+    assert.deepEqual(pickerLabels, ['动态队列3', 'Artifacts', '后置面板'])
+    await act(async () => {
+      document.querySelector<HTMLElement>('.pane-more-popover [role="menuitem"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
     assert.match(ui.host.textContent!, /3 项待处理/)
     assert.doesNotMatch(ui.host.textContent!, /其他档案/)
     assert.ok(!docFetchUrls.some((url) => url.includes('/docs/hidden')), '不可见面板不应加载角标文档')
@@ -942,20 +980,24 @@ describe("timeline-workbench-ux", () => {
     const workbench = [...ui.host.querySelectorAll('button')].find((button) => button.textContent?.includes('Workbench'))
     assert.ok(workbench !== undefined)
     assert.match(workbench.textContent!, /3/)
-    assert.doesNotMatch(workbench.textContent!, /103/, '顶栏必须与抽屉使用同一 scope')
+    assert.doesNotMatch(workbench.textContent!, /103/, '顶栏必须与右舞台使用同一 scope')
 
-    realSetTab('plugin:sample/removed')
-    await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
+    await act(async () => {
+      realSetTab('plugin:sample/removed')
+    })
+    await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     assert.deepEqual(selections, [requested], '不可用页签应回退排序后的首个可用页签，而非硬编码 artifacts')
-    assert.match(ui.host.querySelector('.tab-btn-active')?.textContent ?? '', /动态队列/)
-    store.updateLive((prev) => ({ ...prev, uiContributions: [] }))
-    await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
+    assert.match(ui.host.querySelector('.right-stage-tab-bar [role="tab"][aria-selected="true"]')?.textContent ?? '', /动态队列/)
+    await act(async () => {
+      store.updateLive((prev) => ({ ...prev, uiContributions: [] }))
+    })
+    await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     assert.deepEqual(selections, [requested, 'artifacts'])
     assert.doesNotMatch(ui.host.textContent!, /动态队列|3 项待处理/)
     globalThis.fetch = originalFetch
   })
 
-  test('WorkbenchView 将 openRightWorkbench 的 params 透传给目标插件面板，并在再次聚焦或切页时更新/清理', { timeout: 60_000 }, async () => {
+  test('RightStageShell 将 openRightWorkbench 的 params 透传给目标插件面板，并在再次聚焦或切页时更新/清理', { timeout: 60_000 }, async () => {
     const receivedParams: Array<Readonly<Record<string, unknown>> | undefined> = []
     function FocusPanel(props: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) {
       receivedParams.push(props.params)
@@ -978,7 +1020,7 @@ describe("timeline-workbench-ux", () => {
 
     store.actions.openRightWorkbench({ tab: 'plugin:sample/tasks', conversationId: 1, params: { runId: 'wf_first' } })
     const ui = mountNode()
-    await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
+    await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     await waitForCondition(() => ui.host.querySelector('[data-testid="focus-panel"]')?.textContent === 'wf_first')
     assert.deepEqual(receivedParams.at(-1), { runId: 'wf_first' })
 
@@ -998,48 +1040,5 @@ describe("timeline-workbench-ux", () => {
       store.actions.setWorkbenchTab('plugin:sample/tasks')
     })
     assert.equal(ui.host.querySelector('[data-testid="focus-panel"]')?.textContent, 'none')
-  })
-
-  test('WorkbenchView 横向页签超出容器宽度时同步 data-overflow-left / data-overflow-right', { timeout: 60_000 }, async () => {
-    const conv = makeConversation(1, { profileId: 'coder' })
-    const store = makeTestStore({
-      conversations: [conv],
-      plugins: [{ id: 'sample', name: 'Sample', version: '1.0.0', enabled: true, hooks: [], actions: [], tools: [], clientHashes: { 'index.tsx': 'h1' } }],
-      uiContributions: [1, 2, 3, 4].map((idx) => ({
-        pluginId: 'sample',
-        surface: 'workbench.panel' as const,
-        spec: { id: `tab-${idx}`, label: `Tab ${idx}`, order: idx * 10, client: { module: 'index.tsx', export: 'FocusPanel' } },
-      })),
-    })
-
-    store.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 1 })
-    const ui = mountNode()
-    await ui.render(store, e(WorkbenchView, { conversationId: 1 }))
-
-    const scrollEl = ui.host.querySelector<HTMLElement>('.workbench-tabs-scroll')
-    assert.ok(scrollEl !== null)
-    Object.defineProperty(scrollEl, 'clientWidth', { value: 180, configurable: true })
-    Object.defineProperty(scrollEl, 'scrollWidth', { value: 420, configurable: true })
-    Object.defineProperty(scrollEl, 'scrollLeft', { value: 0, writable: true, configurable: true })
-
-    await act(async () => {
-      window.dispatchEvent(new Event('resize'))
-    })
-    assert.equal(scrollEl.getAttribute('data-overflow-left'), null)
-    assert.equal(scrollEl.getAttribute('data-overflow-right'), 'true')
-
-    await act(async () => {
-      scrollEl.scrollLeft = 100
-      scrollEl.dispatchEvent(new Event('scroll'))
-    })
-    assert.equal(scrollEl.getAttribute('data-overflow-left'), 'true')
-    assert.equal(scrollEl.getAttribute('data-overflow-right'), 'true')
-
-    await act(async () => {
-      scrollEl.scrollLeft = 240
-      scrollEl.dispatchEvent(new Event('scroll'))
-    })
-    assert.equal(scrollEl.getAttribute('data-overflow-left'), 'true')
-    assert.equal(scrollEl.getAttribute('data-overflow-right'), null)
   })
 })

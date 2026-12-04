@@ -895,3 +895,87 @@ test('DOM：受控/非受控纯程序化 .click() 及 keydown(Enter) 切走再�
     host.remove()
   }
 })
+
+test('DOM：TabsList scrollable 在 resize / scroll 及动态子内容文本变更时同步 data-overflow-left / data-overflow-right', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  function ScrollableTabsHarness({ count }: { count: number }) {
+    return React.createElement(
+      Tabs,
+      { value: 't1', variant: 'underline', size: 'sm' },
+      React.createElement(
+        TabsList,
+        { scrollable: true, 'aria-label': 'Scrollable tabs' },
+        React.createElement(
+          TabsTrigger,
+          { value: 't1' },
+          React.createElement('span', null, 'Artifacts'),
+          React.createElement(TabCount, null, count),
+        ),
+        React.createElement(TabsTrigger, { value: 't2' }, 'Changes'),
+      ),
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(ScrollableTabsHarness, { count: 2 }))
+    })
+
+    const listEl = host.querySelector<HTMLElement>('.tabs-bar.helmx-tabs-scrollable.helmx-scroll-fade-x')!
+    assert.ok(listEl !== null, 'TabsList scrollable 应输出 .tabs-bar.helmx-tabs-scrollable.helmx-scroll-fade-x')
+
+    let mockClientWidth = 240
+    let mockScrollWidth = 240
+    let mockScrollLeft = 0
+    Object.defineProperty(listEl, 'clientWidth', { configurable: true, get: () => mockClientWidth })
+    Object.defineProperty(listEl, 'scrollWidth', { configurable: true, get: () => mockScrollWidth })
+    Object.defineProperty(listEl, 'scrollLeft', { configurable: true, get: () => mockScrollLeft })
+
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    assert.equal(listEl.getAttribute('data-overflow-left'), null)
+    assert.equal(listEl.getAttribute('data-overflow-right'), null)
+
+    // 1. 子内容文本/计数变化（childCount 不变）撑宽 scrollWidth 时通过 MutationObserver 刷新右侧溢出遮罩
+    mockScrollWidth = 420
+    await act(async () => {
+      root.render(React.createElement(ScrollableTabsHarness, { count: 123456 }))
+      await Promise.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    assert.equal(listEl.getAttribute('data-overflow-left'), null)
+    assert.equal(listEl.getAttribute('data-overflow-right'), 'true')
+
+    // 2. scroll 与 resize 双向同步 data-overflow-left / data-overflow-right
+    mockScrollLeft = 90
+    await act(async () => {
+      listEl.dispatchEvent(new Event('scroll'))
+    })
+    assert.equal(listEl.getAttribute('data-overflow-left'), 'true')
+    assert.equal(listEl.getAttribute('data-overflow-right'), 'true')
+
+    mockScrollLeft = 180
+    await act(async () => {
+      listEl.dispatchEvent(new Event('scroll'))
+    })
+    assert.equal(listEl.getAttribute('data-overflow-left'), 'true')
+    assert.equal(listEl.getAttribute('data-overflow-right'), null)
+
+    mockScrollLeft = 0
+    mockClientWidth = 440
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    assert.equal(listEl.getAttribute('data-overflow-left'), null)
+    assert.equal(listEl.getAttribute('data-overflow-right'), null)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }
+})

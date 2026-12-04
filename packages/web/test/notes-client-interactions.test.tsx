@@ -949,7 +949,7 @@ describe('notes-client-interactions', () => {
       assert.equal(host.querySelectorAll('.helmx-master-detail').length, 0, 'must not render nested <MasterDetail>')
       assert.ok(sidebarSlot !== null && sidebarSlot.querySelector('.notes-sidebar-inner') !== null, 'primary screen must portal NotesSidebar into host sidebarSlot')
       assert.ok(stageHost.querySelector('.notes-folders-popover-trigger') === null, 'hosted primary screen must not render split Folders popover trigger')
-      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'pure list view must hide TabStrip until a note tab opens')
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'pure list view must hide TabStrip until a note tab opens')
       assert.ok(stageHost.querySelector('.notes-tag-bar') === null, 'legacy multi-row .notes-tag-bar must be removed')
       assert.ok(host.querySelector('button[aria-label="Refresh"]') !== null, 'Refresh must be an IconButton')
 
@@ -993,7 +993,7 @@ describe('notes-client-interactions', () => {
       assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'folder update must use replace')
 
       // Inside inbox/2026-04, redundant folder badges on cards are hidden & TabStrip stays hidden
-      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null)
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null)
       assert.equal(stageHost.querySelectorAll('.notes-card-folder').length, 0, 'cards inside active folder must omit redundant folder badge')
 
       // Tag filter Popover is dynamically scoped to inbox/2026-04 (arch, helmx, reading; NO guide!)
@@ -1167,7 +1167,7 @@ describe('notes-client-interactions', () => {
     const mountedSplit = await splitHarness.mount({})
     try {
       const { stageHost } = mountedSplit
-      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'split list mode without open note tabs hides TabStrip')
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'split list mode without open note tabs hides TabStrip')
       const foldersBtn = stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') as HTMLButtonElement | null
       assert.ok(foldersBtn !== null, 'split-pane list mode must render Folders Popover trigger inside stream header')
       assert.ok(stageHost.querySelector('.notes-sidebar-inner') === null, 'popover starts closed')
@@ -1198,6 +1198,19 @@ describe('notes-client-interactions', () => {
       await act(async () => {})
       assert.equal(mountedSplit.getParams()['folder'], 'topics')
       assert.ok(stageHost.querySelector('.notes-folders-popover') === null, 'navigating inside split Popover auto-closes it')
+
+      // Opening a note in split mode mounts TabStrip with Folders Popover inside its leading slot
+      const splitCard = stageHost.querySelector('.notes-card-main') as HTMLButtonElement | null
+      assert.ok(splitCard !== null)
+      await act(async () => {
+        splitCard.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(
+        stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-leading .notes-folders-popover-trigger') !== null,
+        'split mode with open note tab renders Folders Popover trigger inside TabStrip leading slot',
+      )
     } finally {
       mountedSplit.unmount()
     }
@@ -1222,7 +1235,7 @@ describe('notes-client-interactions', () => {
     try {
       const { stageHost, sidebarSlot } = mounted
       assert.ok(sidebarSlot !== null)
-      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'TabStrip is hidden before any note opens')
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'TabStrip is hidden before any note opens')
 
       // 1. Single-click note A opens italic preview tab AND auto-expands its ancestor folder in sidebar
       const overviewCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
@@ -1369,7 +1382,7 @@ describe('notes-client-interactions', () => {
         buttonByText(stageHost, 'Discard changes').click()
       })
       await act(async () => {})
-      assert.ok(stageHost.querySelector('.notes-tabstrip-row') === null, 'closing last note tab hides TabStrip and returns to list view')
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'closing last note tab hides TabStrip and returns to list view')
       assert.equal(mounted.getParams()['path'], undefined)
       assert.equal(editorCounters.destroys, 1, 'closing dirty tab destroys its Milkdown instance cleanly')
     } finally {
@@ -1392,7 +1405,7 @@ describe('notes-client-interactions', () => {
     const mountedSplit = await splitHarness.mount({})
     try {
       assert.ok(
-        mountedSplit.stageHost.querySelector('.notes-tabstrip-row') === null,
+        mountedSplit.stageHost.querySelector('.notes-tabstrip') === null,
         'split pane must NOT restore primary localStorage tabs',
       )
       assert.deepEqual(

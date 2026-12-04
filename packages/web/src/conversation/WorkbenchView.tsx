@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -7,20 +7,11 @@ import {
   HelmxIcon,
   List,
   ListRow,
-  StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
 } from '@helmx/ui'
 import {
   useConversationArtifacts,
-  useConversationDetail,
-  useConversationSummary,
-  useLocationTargets,
   useSseConnected,
   useStoreActions,
-  useWorkbenchState,
 } from '../lib/store-context.js'
 import type { WorkbenchParamsState } from '../lib/store/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -38,7 +29,6 @@ import {
   resolveActiveWorkbenchTab,
   type WorkbenchTab,
 } from './workbench-model.js'
-import { useWorkbenchTabs } from './workbench-hooks.js'
 
 function ArtifactThumb({ artifactId, filename }: { artifactId: string; filename: string }) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null)
@@ -262,18 +252,6 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   )
 }
 
-export interface WorkbenchViewProps {
-  conversation?: ConversationSummary
-  /** Conversation ID to scope the workbench (falls back to active primary/split conversation). */
-  conversationId?: number
-  /** Controlled tab value for this frame (defaults to store workbenchTab). */
-  tab?: string
-  /** Callback when the user switches tabs (defaults to store setWorkbenchTab). */
-  onTabChange?: (tab: string) => void
-  /** Only normalize unavailable tabs into the URL when this frame is the visible top frame. */
-  active?: boolean
-}
-
 function WorkbenchPluginTabPane({
   tab,
   conversationId,
@@ -328,8 +306,8 @@ export interface WorkbenchSurfaceBodyProps {
 }
 
 /**
- * Reusable workbench tab body (Artifacts + keep-alive plugin panels) shared by
- * standalone `WorkbenchView` and inline right-stage `ConversationPane` tabs.
+ * Reusable workbench panel body (Artifacts + keep-alive plugin panels) rendered inside
+ * flattened `RightStageShell` workbench frames.
  */
 export function WorkbenchSurfaceBody({
   conversationId,
@@ -436,78 +414,6 @@ export function WorkbenchSurfaceBody({
           ))}
         </div>
       ) : null}
-    </div>
-  )
-}
-
-/**
- * Embedded standalone workbench surface rendered inside RightStageShell (and
- * directly in workbench unit tests): built-in Artifacts tab + plugin
- * workbench.panel tabs. Close / breadcrumb chrome belongs to RightStageShell.
- */
-export function WorkbenchView(props: WorkbenchViewProps) {
-  const { primaryTarget, rightTarget } = useLocationTargets()
-  const { workbenchTab: storeWorkbenchTab, workbenchParams } = useWorkbenchState()
-  const { setWorkbenchTab } = useStoreActions()
-  const active = props.active ?? true
-  const currentTab = props.tab ?? storeWorkbenchTab
-  const handleTabChange = props.onTabChange ?? setWorkbenchTab
-
-  const conversationId =
-    props.conversation?.id ??
-    props.conversationId ??
-    (primaryTarget.kind === 'conversation'
-      ? primaryTarget.conversationId
-      : rightTarget?.kind === 'conversation'
-        ? rightTarget.conversationId
-        : undefined)
-  const summary = useConversationSummary(props.conversation === undefined ? conversationId : undefined)
-  const detail = useConversationDetail(props.conversation === undefined ? conversationId : undefined)
-  const conversation = props.conversation ?? summary ?? detail
-  const tabs = useWorkbenchTabs(conversationId, conversation)
-  const activeTab = resolveActiveWorkbenchTab(currentTab, tabs)
-  const tabsScrollRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    const activeEl = tabsScrollRef.current?.querySelector('.tab-btn-active') as HTMLElement | null
-    activeEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-  }, [activeTab, tabs.length])
-
-  return (
-    <div className="helmx-workbench-view">
-      <Tabs
-        value={activeTab}
-        onValueChange={handleTabChange}
-        variant="underline"
-        size="sm"
-        className="workbench-tabs-root"
-      >
-        <TabsList ref={tabsScrollRef} scrollable className="workbench-tabs-scroll">
-          {tabs.map((tab) => (
-            <TabsTrigger key={tab.id} value={tab.id}>
-              <span>{tab.label}</span>
-              {tab.count > 0 ? <TabCount>{tab.count}</TabCount> : null}
-              {tab.count > 0 && tab.tone !== 'neutral' ? (
-                <StatusLight
-                  tone={tab.tone === 'warn' ? 'blocked' : 'working'}
-                  size="sm"
-                  aria-label={tab.label}
-                  className="workbench-tab-status"
-                />
-              ) : null}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-        <WorkbenchSurfaceBody
-          conversationId={conversationId}
-          conversation={conversation}
-          activeTab={currentTab}
-          tabs={tabs}
-          params={workbenchParams}
-          onResetInvalidTab={handleTabChange}
-          active={active}
-        />
-      </Tabs>
     </div>
   )
 }
