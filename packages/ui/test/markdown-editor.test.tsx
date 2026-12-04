@@ -1079,4 +1079,44 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(latestValue, 'Intro\n\nOutro paragraph')
     assert.equal(ta.value, 'Intro\n\nOutro paragraph')
   })
+
+  test('table NodeView wraps GFM tables in .helmx-md-table-wrap > table > tbody and preserves round-trip editing', TIMEOUT, async () => {
+    const initialTableMd = [
+      '| Col A | Col B | Col C | Col D |',
+      '| --- | --- | --- | --- |',
+      '| Alpha | Beta | Gamma | Delta |',
+    ].join('\n')
+    let latestMd = initialTableMd
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function TableHarness() {
+      const [val, setVal] = React.useState(initialTableMd)
+      latestMd = val
+      return <MarkdownEditor ref={editorRef} variant="document" value={val} onChange={setVal} />
+    }
+
+    const { host } = mount(<TableHarness />)
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-prosemirror .helmx-md-table-wrap') !== null,
+      'table NodeView wrapper mount',
+    )
+
+    const wrap = host.querySelector<HTMLElement>('.helmx-md-prosemirror .helmx-md-table-wrap')
+    const table = wrap?.querySelector('table') ?? null
+    const tbody = table?.querySelector('tbody') ?? null
+    assert.ok(wrap !== null && table !== null && tbody !== null)
+    assert.ok(table.parentElement === wrap, '<table> must be direct child of .helmx-md-table-wrap')
+    assert.equal(tbody.querySelectorAll('th').length, 4)
+    assert.equal(tbody.querySelectorAll('td').length, 4)
+    assert.equal(tbody.querySelector('td')?.textContent?.trim(), 'Alpha')
+
+    // Imperative edit through applyMarkdownEdit updates table rows cleanly while keeping wrapper intact.
+    const updatedTableMd = `${initialTableMd}\n| One | Two | Three | Four |`
+    await act(async () => {
+      editorRef.current?.applyMarkdownEdit(updatedTableMd)
+      await Promise.resolve()
+    })
+    assert.equal(host.querySelectorAll('.helmx-md-table-wrap tbody td').length, 8)
+    assert.ok(latestMd.includes('Four'))
+  })
 })

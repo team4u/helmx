@@ -608,6 +608,8 @@
   background: var(--prose-code-bg);
   border: 1px solid var(--prose-code-border);
   border-radius: 4px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 /* ---- Unified CodeBlock NodeView (mirrors StandardCodeBlock visual grammar) ---- */
@@ -746,6 +748,8 @@
   margin: 0;
   padding: 10px 12px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   border: none;
   border-radius: 0;
   background: var(--code-bg);
@@ -880,6 +884,8 @@
   margin: 8px 0;
   padding: 9px 12px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--code-border);
   border-radius: var(--radius-sm);
   background: var(--code-bg);
@@ -897,15 +903,36 @@
   padding: 0;
 }
 
+.helmx-md-prosemirror .helmx-md-table-wrap {
+  width: 100%;
+  margin: 10px 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-sizing: border-box;
+}
+
 .helmx-md-prosemirror table {
   width: 100%;
   border-collapse: collapse;
   margin: 10px 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+  word-break: normal;
+  overflow-wrap: break-word;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
+}
+
+.helmx-md-prosemirror .helmx-md-table-wrap > table {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  overflow: visible;
 }
 
 .helmx-md-prosemirror th,
@@ -915,6 +942,44 @@
   border: 1px solid var(--border);
   vertical-align: top;
   text-align: left;
+}
+
+.helmx-md-prosemirror .helmx-md-table-wrap th:first-child,
+.helmx-md-prosemirror .helmx-md-table-wrap td:first-child {
+  border-left: none;
+}
+
+.helmx-md-prosemirror .helmx-md-table-wrap th:last-child,
+.helmx-md-prosemirror .helmx-md-table-wrap td:last-child {
+  border-right: none;
+}
+
+.helmx-md-prosemirror .helmx-md-table-wrap tr:first-child th,
+.helmx-md-prosemirror .helmx-md-table-wrap tr:first-child td {
+  border-top: none;
+}
+
+.helmx-md-prosemirror .helmx-md-table-wrap tr:last-child th,
+.helmx-md-prosemirror .helmx-md-table-wrap tr:last-child td {
+  border-bottom: none;
+}
+
+@media (pointer: coarse) {
+  .helmx-md-codeblock-header {
+    min-height: 30px;
+    padding: 1px 6px 1px 10px;
+  }
+
+  .helmx-md-codeblock-lang-btn,
+  .helmx-md-codeblock-mode-btn {
+    height: var(--control-h-sm);
+    padding: 0 8px;
+  }
+
+  .helmx-md-codeblock-action-btn {
+    width: var(--control-h-sm);
+    height: var(--control-h-sm);
+  }
 }
 
 .helmx-md-prosemirror th {

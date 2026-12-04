@@ -1659,6 +1659,29 @@ function createResolvedImageNodeView(
   }
 }
 
+function createTableNodeView(node: ProseNode, ownerDocument: Document) {
+  const wrap = ownerDocument.createElement('div')
+  wrap.className = 'helmx-md-table-wrap'
+  const table = ownerDocument.createElement('table')
+  const tbody = ownerDocument.createElement('tbody')
+  table.appendChild(tbody)
+  wrap.appendChild(table)
+
+  return {
+    dom: wrap,
+    contentDOM: tbody,
+    update(updatedNode: ProseNode): boolean {
+      return updatedNode.type === node.type
+    },
+    ignoreMutation(mutation: { type: string; target: Node }): boolean {
+      return (
+        mutation.type === 'attributes' &&
+        (mutation.target === wrap || mutation.target === table)
+      )
+    },
+  }
+}
+
 function remarkDisableRawHtml(this: { data: () => unknown }): void {
   const data = this.data() as Record<string, unknown>
   const extensions = (data.micromarkExtensions as unknown[] | undefined) ?? []
@@ -1991,6 +2014,8 @@ export async function createMarkdownWysiwygEditor(
                 onRequestLanguagePicker: options.onRequestCodeLanguagePicker,
                 onRegisterController: registerCodeBlockController,
               }),
+            table: (node: ProseNode) =>
+              createTableNodeView(node, options.container.ownerDocument),
             ...(options.resolveImageSrc !== undefined
               ? {
                   image: (node: ProseNode) =>

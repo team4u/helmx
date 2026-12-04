@@ -783,4 +783,89 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', { timeout: 60_000 }
     streamView.unmount()
     wholeView.unmount()
   })
+
+  test('MarkdownTableWrap 监听内层 <table> 并在流式追加与横向滚动时准确更新左右溢出状态', { timeout: 60_000 }, async () => {
+    const originalRO = globalThis.ResizeObserver
+    const observed: Element[] = []
+    const callbacks: Array<() => void> = []
+
+    class MockResizeObserver {
+      private cb: () => void
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = () => cb([], this as unknown as ResizeObserver)
+        callbacks.push(this.cb)
+      }
+      observe(target: Element): void {
+        observed.push(target)
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const initialMd = '| 列A | 列B |\n| --- | --- |\n| 1 | 2 |'
+      const view = await mountView({ text: initialMd, streaming: true })
+      try {
+        const wrap = view.host.querySelector<HTMLElement>('.msg-md-table-wrap')
+        const scrollEl = view.host.querySelector<HTMLElement>('.msg-md-table-scroll')
+        const tableEl = view.host.querySelector<HTMLElement>('.msg-md-table-scroll > table')
+        assert.ok(wrap !== null && scrollEl !== null && tableEl !== null)
+        assert.ok(observed.some((el) => el === scrollEl), 'ResizeObserver 必须监听外层滚动容器')
+        assert.ok(observed.some((el) => el === tableEl), 'ResizeObserver 必须同时监听内层 <table>')
+
+        let clientWidth = 320
+        let scrollWidth = 320
+        let scrollLeft = 0
+        Object.defineProperty(scrollEl, 'clientWidth', { configurable: true, get: () => clientWidth })
+        Object.defineProperty(scrollEl, 'scrollWidth', { configurable: true, get: () => scrollWidth })
+        Object.defineProperty(scrollEl, 'scrollLeft', { configurable: true, get: () => scrollLeft })
+
+        // 初始无溢出
+        act(() => {
+          for (const cb of callbacks) cb()
+        })
+        assert.equal(wrap.getAttribute('data-overflow-left'), null)
+        assert.equal(wrap.getAttribute('data-overflow-right'), null)
+
+        // 流式追加宽行撑宽内层 <table>（容器 clientWidth 不变）
+        scrollWidth = 560
+        await view.render({
+          text: `${initialMd}\n| 很长的单元格内容撑宽表格 | packages/web/src/conversation/MarkdownView.tsx |`,
+          streaming: true,
+        })
+        assert.equal(wrap.getAttribute('data-overflow-left'), null)
+        assert.equal(wrap.getAttribute('data-overflow-right'), 'true')
+
+        // 向右滚动至中间位置：左右均溢出
+        scrollLeft = 100
+        act(() => {
+          scrollEl.dispatchEvent(new Event('scroll'))
+        })
+        assert.equal(wrap.getAttribute('data-overflow-left'), 'true')
+        assert.equal(wrap.getAttribute('data-overflow-right'), 'true')
+
+        // 滚至最右端：仅左侧溢出
+        scrollLeft = 240
+        act(() => {
+          scrollEl.dispatchEvent(new Event('scroll'))
+        })
+        assert.equal(wrap.getAttribute('data-overflow-left'), 'true')
+        assert.equal(wrap.getAttribute('data-overflow-right'), null)
+
+        // 仅由内层 <table> 尺寸变化（如异步字体/图片加载）触发 ResizeObserver 回调也能收敛
+        scrollLeft = 0
+        scrollWidth = 320
+        act(() => {
+          for (const cb of callbacks) cb()
+        })
+        assert.equal(wrap.getAttribute('data-overflow-left'), null)
+        assert.equal(wrap.getAttribute('data-overflow-right'), null)
+      } finally {
+        view.unmount()
+      }
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
 })

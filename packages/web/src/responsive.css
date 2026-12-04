@@ -45,6 +45,18 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .msg-ai-body table:not(.helmx-table) { font-size: 12.5px; }
   .msg-ai-body table:not(.helmx-table) th,
   .msg-ai-body table:not(.helmx-table) td { padding: 5px 8px; }
+  .msg-ai-body table:not(.helmx-table) td { max-width: min(20rem, 72vw); }
+  /* 窄屏 4 列及以上宽表保护后续列最小可读宽，避免中文压成 2 字面条列且不误伤 2~3 列小表与首列序号 */
+  .msg-md-table-scroll table:not(.helmx-table):has(tr > :nth-child(4)) :is(th, td):nth-child(n+2) { min-width: 6em; }
+  .msg-ai-body ul,
+  .msg-ai-body ol { padding-left: 16px; }
+  .msg-ai-body ul.contains-task-list ul.contains-task-list { padding-left: 16px; }
+  .msg-ai-body blockquote { padding-left: 10px; }
+  .code-block-pre { font-size: 12.5px; }
+  .code-block-pre:not(.code-lines-pre) { padding: 8px 10px; }
+  .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
+  .code-line-text { padding-left: 8px; }
+  .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 6px 10px; }
   .composer-shell { padding-inline: var(--conversation-gutter); padding-bottom: max(8px, env(safe-area-inset-bottom)); }
   .composer-textarea { max-height: 120px; }
   .composer-toolbar .composer-picker-root { max-width: 100%; }
@@ -247,6 +259,21 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .config-fields > div { grid-template-columns: minmax(0, 1fr) !important; }
 }
 @media (max-width: 680px) {
+  /* 抽屉与普通弹窗通过 Portal 挂在 body 下（未设 container-type），同步镜像窄屏 Markdown 排版规则 */
+  .msg-ai-body table:not(.helmx-table) { font-size: 12.5px; }
+  .msg-ai-body table:not(.helmx-table) th,
+  .msg-ai-body table:not(.helmx-table) td { padding: 5px 8px; }
+  .msg-ai-body table:not(.helmx-table) td { max-width: min(20rem, 72vw); }
+  .msg-md-table-scroll table:not(.helmx-table):has(tr > :nth-child(4)) :is(th, td):nth-child(n+2) { min-width: 6em; }
+  .msg-ai-body ul,
+  .msg-ai-body ol { padding-left: 16px; }
+  .msg-ai-body ul.contains-task-list ul.contains-task-list { padding-left: 16px; }
+  .msg-ai-body blockquote { padding-left: 10px; }
+  .code-block-pre { font-size: 12.5px; }
+  .code-block-pre:not(.code-lines-pre) { padding: 8px 10px; }
+  .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
+  .code-line-text { padding-left: 8px; }
+  .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 6px 10px; }
   /* 技能阅读器：移动端单行极致紧凑工具条（元数据表格与正文统一内容流，无移动端专属结构） */
   .skill-reader-toolbar { flex-wrap: nowrap; padding: 6px 8px; gap: 6px; }
   .skill-reader-file { flex: 1 1 auto; min-width: 0; }

@@ -514,35 +514,51 @@ function ExternalMarkdownImage({ src, alt, title }: { src: string; alt?: string;
 
 function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const tableRef = useRef<HTMLTableElement | null>(null)
   const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
+
+  const syncOverflow = useRef<() => void>(() => {})
+  syncOverflow.current = () => {
+    const el = scrollRef.current
+    if (el === null) return
+    const left = el.scrollLeft > 2
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+    setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }
 
   useEffect(() => {
     const el = scrollRef.current
     if (el === null) return
 
-    const syncOverflow = (): void => {
-      const left = el.scrollLeft > 2
-      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-      setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+    const handleSync = (): void => {
+      syncOverflow.current()
     }
 
-    syncOverflow()
-    el.addEventListener('scroll', syncOverflow, { passive: true })
+    handleSync()
+    el.addEventListener('scroll', handleSync, { passive: true })
     const hasWindow = typeof window !== 'undefined'
     if (hasWindow) {
-      window.addEventListener('resize', syncOverflow)
+      window.addEventListener('resize', handleSync)
     }
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncOverflow) : null
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(handleSync) : null
     ro?.observe(el)
+    if (tableRef.current !== null) {
+      ro?.observe(tableRef.current)
+    }
 
     return () => {
-      el.removeEventListener('scroll', syncOverflow)
+      el.removeEventListener('scroll', handleSync)
       if (hasWindow) {
-        window.removeEventListener('resize', syncOverflow)
+        window.removeEventListener('resize', handleSync)
       }
       ro?.disconnect()
     }
   }, [])
+
+  // 流式逐行追加或单元格内容变化可能在不改变外层宽度的前提下撑宽内层 <table>，同步刷新溢出指示。
+  useEffect(() => {
+    syncOverflow.current()
+  }, [children])
 
   return (
     <div
@@ -551,7 +567,7 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
       data-overflow-right={overflow.right ? 'true' : undefined}
     >
       <div ref={scrollRef} className="msg-md-table-scroll">
-        <table>{children}</table>
+        <table ref={tableRef}>{children}</table>
       </div>
     </div>
   )
