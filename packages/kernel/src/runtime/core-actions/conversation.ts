@@ -56,6 +56,16 @@ function runConversationMutation<TIn extends { conversationId: number; expectedS
   return mutate({ conversationId, rest, context }, access)
 }
 
+/**
+ * Trailing commit-guard options for `ConversationService` mutations. Every service method treats
+ * `assertBeforeCommit` as an optional property (checked with `!== undefined` / `?.()`), so the object is passed
+ * unconditionally: `{ assertBeforeCommit: undefined }` is the same as omitting the argument, and no handler needs
+ * to fork its call on whether a CAS watermark was asserted (same contract `runtime-host-backend` relies on).
+ */
+function commitOptions(access: ConversationMutationAccess): { assertBeforeCommit?: () => void } {
+  return { assertBeforeCommit: access.assertExpectedStateSeq }
+}
+
 export function registerConversationCoreActions(
   runtime: CoreActionsRuntimeHost,
   pluginHost: CoreActionRegistrar,
@@ -111,14 +121,8 @@ export function registerConversationCoreActions(
         input as { conversationId: number; expectedStateSeq?: number } & Record<string, unknown>,
         'update',
         {},
-        ({ conversationId, rest }, access) => {
-          const patch = parseConversationPatch(rest)
-          return access.assertExpectedStateSeq !== undefined
-            ? runtime.conversations.updateConversation(conversationId, patch, {
-                assertBeforeCommit: access.assertExpectedStateSeq,
-              })
-            : runtime.conversations.updateConversation(conversationId, patch)
-        },
+        ({ conversationId, rest }, access) =>
+          runtime.conversations.updateConversation(conversationId, parseConversationPatch(rest), commitOptions(access)),
       ),
 
     'conversations.runtime_model': (input, context) =>
@@ -128,14 +132,12 @@ export function registerConversationCoreActions(
         input as { conversationId: number; expectedStateSeq?: number } & Record<string, unknown>,
         'runtime_model',
         {},
-        ({ conversationId, rest }, access) => {
-          const target = parseConversationRuntimeModelBody(rest)
-          return access.assertExpectedStateSeq !== undefined
-            ? runtime.conversations.setConversationRuntimeModel(conversationId, target, {
-                assertBeforeCommit: access.assertExpectedStateSeq,
-              })
-            : runtime.conversations.setConversationRuntimeModel(conversationId, target)
-        },
+        ({ conversationId, rest }, access) =>
+          runtime.conversations.setConversationRuntimeModel(
+            conversationId,
+            parseConversationRuntimeModelBody(rest),
+            commitOptions(access),
+          ),
       ),
 
     'conversations.send': (input, context) =>
@@ -163,9 +165,7 @@ export function registerConversationCoreActions(
             ...(parsed.model !== undefined ? { model: parsed.model } : {}),
             ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
             ...(parsed.modelScope !== undefined ? { modelScope: parsed.modelScope } : {}),
-            ...(access.assertExpectedStateSeq !== undefined
-              ? { assertBeforeCommit: access.assertExpectedStateSeq }
-              : {}),
+            ...commitOptions(access),
           }
           const { submissionId } = await runtime.conversations.submitInput(
             conversationId,
@@ -187,12 +187,10 @@ export function registerConversationCoreActions(
         'continue',
         { forbidSelfMutation: true },
         async ({ conversationId, rest, context: ctx }, access) => {
-          const { submissionId } =
-            access.assertExpectedStateSeq !== undefined
-              ? await runtime.conversations.continueConversation(conversationId, {
-                  assertBeforeCommit: access.assertExpectedStateSeq,
-                })
-              : await runtime.conversations.continueConversation(conversationId)
+          const { submissionId } = await runtime.conversations.continueConversation(
+            conversationId,
+            commitOptions(access),
+          )
           if (rest.wait === true) {
             return runtime.conversations.waitForInput(conversationId, submissionId, ctx.signal)
           }
@@ -208,15 +206,11 @@ export function registerConversationCoreActions(
         'withdraw',
         {},
         ({ conversationId, rest }, access) =>
-          access.assertExpectedStateSeq !== undefined
-            ? runtime.conversations.withdrawQueuedInput(
-                conversationId,
-                { submissionId: rest.submissionId },
-                { assertBeforeCommit: access.assertExpectedStateSeq },
-              )
-            : runtime.conversations.withdrawQueuedInput(conversationId, {
-                submissionId: rest.submissionId,
-              }),
+          runtime.conversations.withdrawQueuedInput(
+            conversationId,
+            { submissionId: rest.submissionId },
+            commitOptions(access),
+          ),
       ),
 
     'conversations.promote': (input, context) =>
@@ -227,15 +221,11 @@ export function registerConversationCoreActions(
         'promote',
         {},
         ({ conversationId, rest }, access) =>
-          access.assertExpectedStateSeq !== undefined
-            ? runtime.conversations.promoteQueuedInput(
-                conversationId,
-                { submissionId: rest.submissionId },
-                { assertBeforeCommit: access.assertExpectedStateSeq },
-              )
-            : runtime.conversations.promoteQueuedInput(conversationId, {
-                submissionId: rest.submissionId,
-              }),
+          runtime.conversations.promoteQueuedInput(
+            conversationId,
+            { submissionId: rest.submissionId },
+            commitOptions(access),
+          ),
       ),
 
     'conversations.abort': (input, context) =>
@@ -246,13 +236,7 @@ export function registerConversationCoreActions(
         'abort',
         { forbidSelfMutation: true },
         async ({ conversationId }, access) => {
-          if (access.assertExpectedStateSeq !== undefined) {
-            await runtime.conversations.abortConversation(conversationId, {
-              assertBeforeCommit: access.assertExpectedStateSeq,
-            })
-          } else {
-            await runtime.conversations.abortConversation(conversationId)
-          }
+          await runtime.conversations.abortConversation(conversationId, commitOptions(access))
           return { ok: true }
         },
       ),
@@ -264,14 +248,8 @@ export function registerConversationCoreActions(
         input as { conversationId: number; expectedStateSeq?: number } & Record<string, unknown>,
         'reset',
         { forbidSelfMutation: true },
-        ({ conversationId, rest }, access) => {
-          const parsed = parseConversationResetBody(rest)
-          return access.assertExpectedStateSeq !== undefined
-            ? runtime.conversations.resetConversation(conversationId, parsed, {
-                assertBeforeCommit: access.assertExpectedStateSeq,
-              })
-            : runtime.conversations.resetConversation(conversationId, parsed)
-        },
+        ({ conversationId, rest }, access) =>
+          runtime.conversations.resetConversation(conversationId, parseConversationResetBody(rest), commitOptions(access)),
       ),
 
     'conversations.compact': (input, context) =>
@@ -281,14 +259,8 @@ export function registerConversationCoreActions(
         input as { conversationId: number; expectedStateSeq?: number } & Record<string, unknown>,
         'compact',
         {},
-        ({ conversationId, rest }, access) => {
-          const parsed = parseConversationCompactBody(rest)
-          return access.assertExpectedStateSeq !== undefined
-            ? runtime.conversations.compactConversation(conversationId, parsed, {
-                assertBeforeCommit: access.assertExpectedStateSeq,
-              })
-            : runtime.conversations.compactConversation(conversationId, parsed)
-        },
+        ({ conversationId, rest }, access) =>
+          runtime.conversations.compactConversation(conversationId, parseConversationCompactBody(rest), commitOptions(access)),
       ),
 
     'conversations.fork': (input, context) => {
@@ -312,13 +284,7 @@ export function registerConversationCoreActions(
         'delete',
         { forbidSelfMutation: true },
         async ({ conversationId }, access) => {
-          if (access.assertExpectedStateSeq !== undefined) {
-            await runtime.conversations.deleteConversation(conversationId, {
-              assertBeforeCommit: access.assertExpectedStateSeq,
-            })
-          } else {
-            await runtime.conversations.deleteConversation(conversationId)
-          }
+          await runtime.conversations.deleteConversation(conversationId, commitOptions(access))
           return { ok: true }
         },
       ),

@@ -1741,6 +1741,39 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
     }
   })
 
+  it('core:conversations mutations without expectedStateSeq forward an absent commit guard and succeed like unguarded calls', { timeout: 60_000 }, async () => {
+    // `core-actions/conversation.ts` forwards `{ assertBeforeCommit: undefined }` unconditionally instead of forking
+    // each handler on whether a CAS watermark was asserted, so ConversationService must keep treating an explicit
+    // `undefined` guard exactly like an omitted argument (same contract `runtime-host-backend` relies on).
+    const dir = join(root, 'conv-absent-commit-guard')
+    const kernel = await openRuntime(dir)
+    const absentGuard = { assertBeforeCommit: undefined }
+    try {
+      const target = await kernel.conversations.createConversation({ title: 'absent guard', ownedBy: 'human' })
+      const actions: Array<[string, Record<string, unknown>]> = [
+        ['update', { conversationId: target.id, title: 'renamed without guard' }],
+        ['runtime_model', { conversationId: target.id, model: 'faux/faux-1' }],
+        ['reset', { conversationId: target.id }],
+        ['abort', { conversationId: target.id }],
+      ]
+      for (const [actionId, payload] of actions) {
+        const res = await postCoreAction(kernel, 'conversations', actionId, payload)
+        assert.equal(res.status, 200, `core:conversations.${actionId} without expectedStateSeq must succeed: ${JSON.stringify(res.body)}`)
+      }
+      assert.equal(kernel.conversations.getConversation(target.id).title, 'renamed without guard')
+
+      // Direct service calls with an explicit undefined guard behave like the omitted-argument form.
+      await kernel.conversations.updateConversation(target.id, { title: 'direct absent guard' }, absentGuard)
+      assert.equal(kernel.conversations.getConversation(target.id).title, 'direct absent guard')
+      await kernel.conversations.setConversationRuntimeModel(target.id, null, absentGuard)
+      await kernel.conversations.abortConversation(target.id, absentGuard)
+      await kernel.conversations.deleteConversation(target.id, absentGuard)
+      assert.equal(kernel.conversations.listConversations().some((c) => c.id === target.id), false)
+    } finally {
+      await kernel.close()
+    }
+  })
+
   it('single-source domain parity between HTTP routes, core:* actions, and kernel services', { timeout: 60_000 }, async () => {
     const dir = join(root, 'domain-single-source-parity')
     const kernel = await openRuntime(dir)
