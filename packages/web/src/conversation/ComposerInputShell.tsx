@@ -534,6 +534,9 @@ export function ComposerInputShell({
         })
       },
       insertText: (fragment) => {
+        if (plusMenuOpenRef.current) {
+          plusMenuCloseFocusTextareaRef.current = true
+        }
         editorRef.current?.insertText(fragment)
       },
       isDisabled: () => false,

@@ -102,9 +102,12 @@ describe('btw-client-interactions', () => {
     }
   }
 
-  function makeComposer(initialDraft = ''): ComposerController & { setDraftCalls: string[] } {
+  function makeComposer(
+    initialDraft = '',
+  ): ComposerController & { setDraftCalls: string[]; insertTextCalls: string[] } {
     let draft = initialDraft
     const setDraftCalls: string[] = []
+    const insertTextCalls: string[] = []
     return {
       get draft() {
         return draft
@@ -112,12 +115,14 @@ describe('btw-client-interactions', () => {
       attachments: [],
       sending: false,
       setDraftCalls,
+      insertTextCalls,
       setDraft(text: string) {
         draft = text
         setDraftCalls.push(text)
       },
       insertText(text: string) {
         draft += text
+        insertTextCalls.push(text)
       },
       submit: async () => {},
     }
@@ -341,27 +346,41 @@ describe('btw-client-interactions', () => {
     const mounted = await mountTray(ctx, { conversation: makeConv(10), composer })
     assert.equal(mounted.host.innerHTML, '')
 
-    // 1. Bare /btw with empty draft -> fills '/btw ' into composer
+    // 1. Bare /btw with empty draft -> inserts '/btw ' directly (preserves trailing space in WYSIWYG editor)
     await act(async () => {
       mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
     })
-    assert.deepEqual(composer.setDraftCalls, ['/btw '])
+    assert.deepEqual(composer.insertTextCalls, ['/btw '])
+    assert.equal(composer.setDraftCalls.length, 0)
     assert.equal(composer.draft, '/btw ')
 
-    // 2. Bare /btw when draft already starts with '/btw' -> keeps draft intact and re-focuses
-    composer.setDraftCalls.length = 0
+    // 2. Bare /btw when draft already starts with '/btw ' -> focuses without re-parsing draft
+    composer.insertTextCalls.length = 0
     await act(async () => {
       mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
     })
-    assert.deepEqual(composer.setDraftCalls, ['/btw '])
+    assert.deepEqual(composer.insertTextCalls, [''])
+    assert.equal(composer.draft, '/btw ')
+
+    // 2b. Bare /btw when draft is '/btw' without trailing space -> appends missing space
+    composer.setDraft('/btw')
+    composer.setDraftCalls.length = 0
+    composer.insertTextCalls.length = 0
+    await act(async () => {
+      mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
+    })
+    assert.deepEqual(composer.insertTextCalls, [' '])
+    assert.equal(composer.draft, '/btw ')
 
     // 3. Bare /btw when draft has unrelated content -> does NOT clobber draft, emits info notice
     composer.setDraft('Keep my carefully written prompt')
     composer.setDraftCalls.length = 0
+    composer.insertTextCalls.length = 0
     await act(async () => {
       mounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' })
     })
     assert.equal(composer.setDraftCalls.length, 0)
+    assert.equal(composer.insertTextCalls.length, 0)
     assert.equal(composer.draft, 'Keep my carefully written prompt')
     assert.equal(notices.length, 1)
 

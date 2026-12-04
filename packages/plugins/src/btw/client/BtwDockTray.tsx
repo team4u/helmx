@@ -105,7 +105,7 @@ function BtwSessionStrip({
         return
       }
       if (composer !== undefined) {
-        composer.setDraft(composer.draft)
+        composer.insertText('')
       }
     },
     [askCtl, composer, conversationId, ctx],
@@ -348,11 +348,15 @@ function BtwParentDock({
       if (composer === undefined) return
       const draft = composer.draft
       if (draft.trim() === '') {
-        composer.setDraft('/btw ')
+        composer.insertText('/btw ')
         return
       }
       if (draft.trimStart().startsWith('/btw')) {
-        composer.setDraft(draft)
+        if (draft.trim() === '/btw' && !/\s$/.test(draft)) {
+          composer.insertText(' ')
+        } else {
+          composer.insertText('')
+        }
         return
       }
       ctx.notify(t(BTW_COPY.draftPreservedHint), 'info')
