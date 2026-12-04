@@ -10,16 +10,8 @@
  *
  * Exports only the component and its props type (Fast Refresh compliant).
  */
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from 'react'
-import type { HelmxLocale, HostNodesSlice } from '@helmx/protocol/browser'
+import { useContext, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { HelmxLocale } from '@helmx/protocol/browser'
 import { Button, Input } from '@helmx/ui'
 import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
@@ -32,6 +24,7 @@ import {
   type DirectoryPickerCopy,
   type DirectoryPickerMode,
 } from './directory-picker-model.js'
+import { useOptionalHostNodes } from './use-optional-host-slice.js'
 
 export interface DirectoryInputProps {
   value: string
@@ -61,22 +54,6 @@ export interface DirectoryInputProps {
   /** Optional override for host `PluginClientNodesPort.listNodeDirs` (useful in isolated tests). */
   listDirs?: PluginClientNodesPort['listNodeDirs']
   onKeyDown?: (event: ReactKeyboardEvent<HTMLInputElement>) => void
-}
-
-const NOOP_SUBSCRIBE = (_listener: () => void): (() => void) => () => {}
-const UNDEFINED_SNAPSHOT = (): undefined => undefined
-
-function useOptionalHostNodes(): HostNodesSlice | undefined {
-  const port = useContext(PluginClientHostContext)
-  const subscribe = useCallback(
-    (listener: () => void) => (port?.subscribeNodes ? port.subscribeNodes(listener) : NOOP_SUBSCRIBE(listener)),
-    [port],
-  )
-  const getSnapshot = useCallback(
-    () => (port?.getNodes ? port.getNodes() : undefined),
-    [port],
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, UNDEFINED_SNAPSHOT)
 }
 
 function joinCssClasses(...parts: Array<string | undefined>): string | undefined {

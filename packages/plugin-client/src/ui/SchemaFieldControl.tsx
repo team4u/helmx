@@ -3,16 +3,13 @@
  * `@helmx/web` PluginConfigForm and plugin forms (e.g. `builtin:workflow`).
  *
  * Host catalog subscriptions (`model` / `node` / `profile`) live inside
- * dedicated leaf subcomponents mounted only when needed, using `useContext`
- * safely so standalone SSR/unit renders outside `<PluginClientHostContext.Provider>`
- * never crash and unrelated field rows incur zero catalog re-renders.
+ * dedicated leaf subcomponents mounted only when needed; node / profile slices
+ * come from the shared optional host slice hooks so standalone SSR/unit renders
+ * outside `<PluginClientHostContext.Provider>` never crash and unrelated field
+ * rows incur zero catalog re-renders.
  */
-import React, { useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
-import type {
-  HelmxLocale,
-  HostNodesSlice,
-  HostProfilesSlice,
-} from '@helmx/protocol/browser'
+import React, { useContext, useMemo } from 'react'
+import type { HelmxLocale } from '@helmx/protocol/browser'
 import { Input, MultiSelect, Select, Switch, Textarea } from '@helmx/ui'
 import { PluginClientHostContext } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
@@ -31,6 +28,7 @@ import {
   type SchemaFieldDraftValue,
   type SchemaFieldSpec,
 } from './schema-field-model.js'
+import { useOptionalHostNodes, useOptionalHostProfiles } from './use-optional-host-slice.js'
 
 export interface SchemaFieldControlProps {
   spec: SchemaFieldSpec
@@ -49,35 +47,6 @@ export interface SchemaFieldControlProps {
   locale?: HelmxLocale
   copy?: SchemaFieldControlCopyOverride
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
-}
-
-const NOOP_SUBSCRIBE = (_listener: () => void): (() => void) => () => {}
-const UNDEFINED_SNAPSHOT = (): undefined => undefined
-
-function useOptionalHostNodes(): HostNodesSlice | undefined {
-  const port = useContext(PluginClientHostContext)
-  const subscribe = useCallback(
-    (listener: () => void) => (port?.subscribeNodes ? port.subscribeNodes(listener) : NOOP_SUBSCRIBE(listener)),
-    [port],
-  )
-  const getSnapshot = useCallback(
-    () => (port?.getNodes ? port.getNodes() : undefined),
-    [port],
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, UNDEFINED_SNAPSHOT)
-}
-
-function useOptionalHostProfiles(): HostProfilesSlice | undefined {
-  const port = useContext(PluginClientHostContext)
-  const subscribe = useCallback(
-    (listener: () => void) => (port?.subscribeProfiles ? port.subscribeProfiles(listener) : NOOP_SUBSCRIBE(listener)),
-    [port],
-  )
-  const getSnapshot = useCallback(
-    () => (port?.getProfiles ? port.getProfiles() : undefined),
-    [port],
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, UNDEFINED_SNAPSHOT)
 }
 
 function ModelFieldControl({

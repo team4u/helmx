@@ -478,9 +478,11 @@ function makeFilePickerHostPort(opts: {
 }
 
 test('directory-picker-model (file helpers): isFileDirectoryEntry, isNotDirectoryError, findMatchingFileEntry', { timeout: 60_000 }, () => {
-  assert.equal(isFileDirectoryEntry({ name: 'sub', path: '/w/sub' }), false)
-  assert.equal(isFileDirectoryEntry({ name: 'sub', path: '/w/sub', kind: 'directory' }), false)
-  assert.equal(isFileDirectoryEntry({ name: 'app.json', path: '/w/app.json', kind: 'file' }), true)
+  // Runtime robustness against a listing entry lacking `kind` (outside the declared `NodeDirectoryListing.items` shape).
+  const kindlessEntry = {} as Pick<NodeDirectoryListing['entries'][number], 'kind'>
+  assert.equal(isFileDirectoryEntry(kindlessEntry), false)
+  assert.equal(isFileDirectoryEntry({ kind: 'directory' }), false)
+  assert.equal(isFileDirectoryEntry({ kind: 'file' }), true)
 
   assert.equal(isNotDirectoryError(Object.assign(new Error('not dir'), { code: 'not_directory' })), true)
   assert.equal(isNotDirectoryError(Object.assign(new Error('missing'), { code: 'not_found' })), false)
