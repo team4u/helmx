@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   HelmxError,
+  errorMessageOf,
   isCoreNamespace,
   isReservedPluginNamespace,
   type PluginBuildProvider,
@@ -91,17 +92,13 @@ function errorDetail(err: unknown): { message: string; stack?: string } | undefi
   return err instanceof Error ? { message: err.message, stack: err.stack } : undefined;
 }
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** Best-effort recursive directory removal; resolves to the failure message (undefined on success) so callers fold it into rollback diagnostics. */
 async function removeDirectoryOrReport(target: string): Promise<string | undefined> {
   try {
     await rm(target, { recursive: true, force: true });
     return undefined;
   } catch (err) {
-    return errorMessage(err);
+    return errorMessageOf(err);
   }
 }
 
@@ -222,7 +219,7 @@ export class PluginPackageManager {
       return {
         summary: { ...currentSummary, ...(fallback !== undefined ? { enabled: fallback.enabled } : {}) },
         enableError: {
-          message: errorMessage(err),
+          message: errorMessageOf(err),
           code: err instanceof HelmxError ? err.code : 'plugin_enable_failed',
         },
       };
@@ -260,13 +257,13 @@ export class PluginPackageManager {
           await this.renameDir(backup, target);
           backupState.backupPreserved = false;
         } catch (err) {
-          restoreError = { message: errorMessage(err) };
+          restoreError = { message: errorMessageOf(err) };
         }
       }
       if (restoreError !== undefined) {
         throw new HelmxError(
           'plugin_package_update_failed',
-          `plugin ${pluginId} directory swap failed (${errorMessage(swapErr)}) and backup restore failed (${restoreError.message}); previous directory preserved at ${backup}`,
+          `plugin ${pluginId} directory swap failed (${errorMessageOf(swapErr)}) and backup restore failed (${restoreError.message}); previous directory preserved at ${backup}`,
           500,
           {
             pluginId,
@@ -295,7 +292,7 @@ export class PluginPackageManager {
         }
       } catch (rollbackErr) {
         rollbackError = {
-          message: `directory restore failed: ${errorMessage(rollbackErr)}; manual inspection of managed directory required`,
+          message: `directory restore failed: ${errorMessageOf(rollbackErr)}; manual inspection of managed directory required`,
         };
       }
       if (rollbackError === undefined && restoreOldInstance) {
@@ -303,14 +300,14 @@ export class PluginPackageManager {
           await this.reloadInstalledPlugin(pluginId);
         } catch (restoreErr) {
           rollbackError = {
-            message: `previous directory restored, but reloading the previous plugin instance failed: ${errorMessage(restoreErr)}; plugin may be unregistered and require manual recovery`,
+            message: `previous directory restored, but reloading the previous plugin instance failed: ${errorMessageOf(restoreErr)}; plugin may be unregistered and require manual recovery`,
           };
         }
       }
       const preservedSuffix = backupState.backupPreserved ? `; previous directory preserved at ${backup}` : '';
       throw new HelmxError(
         'plugin_package_update_failed',
-        `plugin ${pluginId} ${operationLabel} failed (${rollbackError === undefined ? 'rolled back to previous directory and instance' : `incomplete rollback: ${rollbackError.message}`}${preservedSuffix}): ${errorMessage(commitErr)}`,
+        `plugin ${pluginId} ${operationLabel} failed (${rollbackError === undefined ? 'rolled back to previous directory and instance' : `incomplete rollback: ${rollbackError.message}`}${preservedSuffix}): ${errorMessageOf(commitErr)}`,
         500,
         {
           pluginId,
@@ -478,7 +475,7 @@ export class PluginPackageManager {
     if (this.host.list().some((s) => s.id === pluginId)) {
       return new HelmxError(
         'plugin_package_install_failed',
-        `Plugin ${pluginId} registration failed after install: same name plugin registered concurrently; keeping existing directory and instance without managed record: ${errorMessage(err)}`,
+        `Plugin ${pluginId} registration failed after install: same name plugin registered concurrently; keeping existing directory and instance without managed record: ${errorMessageOf(err)}`,
         500,
         { pluginId, target, rolledBack: false, cause: errorDetail(err) },
       );
@@ -487,7 +484,7 @@ export class PluginPackageManager {
     if (rmErrorMessage !== undefined) {
       return new HelmxError(
         'plugin_package_install_failed',
-        `Plugin ${pluginId} registration failed and rollback directory removal failed (${rmErrorMessage}): ${errorMessage(err)}`,
+        `Plugin ${pluginId} registration failed and rollback directory removal failed (${rmErrorMessage}): ${errorMessageOf(err)}`,
         500,
         {
           pluginId,
@@ -500,7 +497,7 @@ export class PluginPackageManager {
     }
     return new HelmxError(
       'plugin_package_install_failed',
-      `Plugin ${pluginId} registration failed after install; rolled back and deleted directory: ${errorMessage(err)}`,
+      `Plugin ${pluginId} registration failed after install; rolled back and deleted directory: ${errorMessageOf(err)}`,
       500,
       { pluginId, target, rolledBack: true, cause: errorDetail(err) },
     );
@@ -543,7 +540,7 @@ export class PluginPackageManager {
     if (unregisterError !== undefined) {
       return new HelmxError(
         'plugin_package_install_failed',
-        `Plugin ${pluginId} failed to persist install record, and rollback unregister failed (${errorMessage(unregisterError)}); directory and instance preserved for manual recovery`,
+        `Plugin ${pluginId} failed to persist install record, and rollback unregister failed (${errorMessageOf(unregisterError)}); directory and instance preserved for manual recovery`,
         500,
         {
           pluginId,
@@ -551,7 +548,7 @@ export class PluginPackageManager {
           rolledBack: false,
           cause: errorDetail(err),
           rollbackError: {
-            message: errorMessage(unregisterError),
+            message: errorMessageOf(unregisterError),
             ...(unregisterError instanceof Error && unregisterError.stack !== undefined
               ? { stack: unregisterError.stack }
               : {}),
@@ -563,7 +560,7 @@ export class PluginPackageManager {
     if (rmErrorMessage !== undefined) {
       return new HelmxError(
         'plugin_package_install_failed',
-        `Plugin ${pluginId} failed to persist install record, unregistered instance, but failed to delete directory (${rmErrorMessage}): ${errorMessage(err)}`,
+        `Plugin ${pluginId} failed to persist install record, unregistered instance, but failed to delete directory (${rmErrorMessage}): ${errorMessageOf(err)}`,
         500,
         {
           pluginId,
@@ -576,7 +573,7 @@ export class PluginPackageManager {
     }
     return new HelmxError(
       'plugin_package_install_failed',
-      `Plugin ${pluginId} failed to persist install record; rolled back (unregistered and deleted directory): ${errorMessage(err)}`,
+      `Plugin ${pluginId} failed to persist install record; rolled back (unregistered and deleted directory): ${errorMessageOf(err)}`,
       500,
       { pluginId, target, rolledBack: true, cause: errorDetail(err) },
     );
