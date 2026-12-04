@@ -90,6 +90,7 @@ Choose the selector strictly by physical placement and cardinality. \`TabsVarian
   - Use \`<Kbd size="sm|md" desktopOnly?>\` (\`20px\` \`md\` / \`18px\` \`sm\`, monospace shortcut badge) for keyboard shortcuts instead of raw \`<kbd className="kbd-hint">\` or \`<span className="kbd-hint">\`.
 - **Composer Status Row & Toolbar Pills**: Follow a strict binary grammar across composer indicators: inside \`.composer-status-row\` (\`COMPOSER_STATUS_SLOT\`), **read-only telemetry** (\`tok/s\`, stopwatch) stays borderless muted plain text (never wrapped in pills), whereas **interactive clickable status indicators** (opening a detail \`Popover\` or triggering an action) MUST use the shared \`22px\` (\`--control-h-xs\`) neutral \`.helmx-toolbar-pill\` CSS family (\`.helmx-toolbar-pill\`, \`.helmx-toolbar-pill--accent|--warn|--err\`, \`.helmx-toolbar-pill-main\`, \`.helmx-toolbar-pill-clear\`—\`--bg-subtle\` + \`1px solid var(--border)\` by default with centralized \`:hover\` / \`[data-state='open']\` feedback; reserve \`--warn\` / \`--err\` strictly for real warnings/errors, and reserve \`--accent\` for active mode switches inside \`COMPOSER_TOOLBAR_SLOT\` such as Plan mode or one-turn borrow) instead of per-plugin pill geometry.
 - **Empty & Loading States**: Always use \`<EmptyState compact|prominent>\` and \`<LoadingState>\` for empty/loading placeholders (\`DataTable\` empty rows render \`<EmptyState compact>\` automatically). Ban ad-hoc empty or loading boxes.
+- **Client View-State Persistence (\`usePersistedState\` & \`<ScreenSection persistKey>\`)**: Raw \`window.localStorage\` / \`window.sessionStorage\` is forbidden across host views and plugins. Persist view state via \`usePersistedState<T>(key, initialValue, { tier, scopeKey, parse, debounceMs })\` from \`@helmx/ui\` (\`'local'\` for durable filters, collapsed sections, and display modes; \`'session'\` for ephemeral per-tab search queries, tree expansions, and workbench selections; \`'hybrid'\` is reserved for host \`WorkspaceScene\` window topology), always passing a \`parse\` validator. Host automatically wraps plugins in \`<UiStateScope owner="plugin:<id>" lockOwner>\`; pass \`scopeKey: 'conv:<id>'\` for automatic conversation-delete GC, and host logout clears all managed state. Uncontrolled collapsible \`<ScreenSection collapsible persistKey="..." persistTier?="local|session">\` opts into the same store automatically.
 
 ## 4. Stage and List Archetypes (5 First-Class + Domain-Extensible)
 
@@ -158,6 +159,7 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE \`<Scre
 - [ ] **Single-layer \`<Screen toolbar={<ScreenToolbar />}>\`**: left switch/filter, right \`SearchBox(variant="toolbar", size="sm")\`; view-level Create/Refresh in \`<Screen actions>\` with \`<span className="pane-action-label">\`.
 - [ ] **Right-side \`DetailDrawer\` + \`useScreenDrawer\` with minimal icon-free header & Create/Edit parity**: \`46px\` single-line header baseline and \`--shadow-drawer\` elevation, no \`36x36\` icon box; create shows \`"New <Entity>"\` with no \`meta\` ID/status badge, edit shows entity name + \`<Badge>\` in \`titleExtra\` + \`<MonoId>\` in \`meta\`; \`size="sm"\` footer with \`variant="danger" size="sm"\` delete (never \`ghost\` + \`.text-err\`) and \`ConfirmDialog(danger)\` for irreversible deletes; \`< 560px\` panels have no \`CardGrid\` and \`<= 3\` \`DataTable\` columns.
 - [ ] **Keyboard reachability**: every hover-revealed control is a real Tab stop (\`:focus-within\` reveal), button lists / card grids rove with arrow keys (\`useArrowItemNavigation\`), icon buttons carry names, switches are labeled via \`<Field htmlFor>\` / \`aria-label\`, and closing any dialog or drawer returns focus to the element that opened it.
+- [ ] **Client view-state persistence**: zero raw \`window.localStorage\` / \`window.sessionStorage\`; use \`usePersistedState\` or \`<ScreenSection collapsible persistKey="...">\` from \`@helmx/ui\` with a \`parse\` validator, proper \`'local'\` / \`'session'\` tier (\`'hybrid'\` reserved for host \`WorkspaceScene\`), and \`scopeKey: 'conv:<id>'\` for conversation-scoped state.
 - [ ] **CSS & runtime hygiene**: all \`:hover\` inside \`@media (hover: hover)\`, light + dark semantic tokens only, Fast Refresh compliant (\`.tsx\` exports components and types only), SSR \`renderToString\` safe.
 - [ ] **Verification**: run \`helmx plugins doctor <dir> --json\` (external plugins) or \`pnpm verify\` / relevant unit & browser checks (in-repo).
 
@@ -170,7 +172,7 @@ All recipes below compile against \`@helmx/ui\` and \`@helmx/plugin-client\` wit
 
 ## 1. Management Screen with Hairline Roster List
 
-Use for rules, port mappings, scheduled triggers, workflow libraries, run logs, templates, and tier rosters.
+Use for rules, port mappings, scheduled triggers, workflow libraries, run logs, templates, and tier rosters; persist durable filters (\`'local'\`) and ephemeral per-tab search queries (\`'session'\`) with \`usePersistedState\` instead of raw \`localStorage\`/\`sessionStorage\`.
 
 \`\`\`tsx
 import { useMemo, useState, type ReactNode } from 'react'
@@ -193,6 +195,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  usePersistedState,
 } from '@helmx/ui'
 import {
   usePluginAction,
@@ -200,6 +203,14 @@ import {
   usePluginDoc,
   useScreenDrawer,
 } from '@helmx/plugin-client'
+
+type RuleKindFilter = 'all' | 'cron' | 'webhook'
+
+const parseRuleKind = (raw: unknown): RuleKindFilter | undefined =>
+  raw === 'all' || raw === 'cron' || raw === 'webhook' ? raw : undefined
+
+const parseSearchQuery = (raw: unknown): string | undefined =>
+  typeof raw === 'string' ? raw : undefined
 
 interface RuleItem {
   id: string
@@ -217,8 +228,14 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
   const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
 
   const [view, setView] = useState<'rules' | 'history'>('rules')
-  const [kind, setKind] = useState<'all' | 'cron' | 'webhook'>('all')
-  const [query, setQuery] = useState('')
+  const [kind, setKind] = usePersistedState<RuleKindFilter>('rules-kind', 'all', {
+    tier: 'local',
+    parse: parseRuleKind,
+  })
+  const [query, setQuery, clearQuery] = usePersistedState<string>('rules-query', '', {
+    tier: 'session',
+    parse: parseSearchQuery,
+  })
   const [pendingDelete, setPendingDelete] = useState<RuleItem | null>(null)
 
   const rules = doc?.rules ?? []
@@ -235,7 +252,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
 
   const resetFilters = (): void => {
     setKind('all')
-    setQuery('')
+    clearQuery()
   }
 
   const handleConfirmDelete = (): void => {
@@ -305,7 +322,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
           {view === 'rules' && (
             <Tabs
               value={kind}
-              onValueChange={(next) => setKind(next as 'all' | 'cron' | 'webhook')}
+              onValueChange={(next) => setKind(parseRuleKind(next) ?? 'all')}
               variant="pills"
               size="sm"
             >
@@ -980,7 +997,7 @@ export function SavePresetModal({
 
 ## 6. Interactive Popover List, Collapsible Sections, \`BatchBar\`, and \`MasterDetail\`
 
-Compose \`<MasterDetail>\` inside \`<Screen layout="full-bleed">\` for responsive two-pane stages, collapsible \`<ScreenSection collapsible rule count>\` + \`<BatchBar>\` for grouped governance, and \`<PopoverHeader>\` + \`<PopoverItem>\` + \`useListKeyboardNav\` for keyboard-navigable picker popovers.
+Compose \`<MasterDetail>\` inside \`<Screen layout="full-bleed">\` for responsive two-pane stages, collapsible \`<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>\` + \`<BatchBar>\` for grouped governance, and \`<PopoverHeader>\` + \`<PopoverItem>\` + \`useListKeyboardNav\` for keyboard-navigable picker popovers.
 
 \`\`\`tsx
 import { useState, type ReactNode } from 'react'
@@ -1089,7 +1106,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
         detailLabel="File details"
         mobilePane={selectedItem ? 'detail' : 'master'}
         master={
-          <ScreenSection collapsible rule title="Changed files" count={filtered.length}>
+          <ScreenSection collapsible persistKey="changed-files" persistTier="local" rule title="Changed files" count={filtered.length}>
             <List density="compact">
               {filtered.map((item) => (
                 <ListRow

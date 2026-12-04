@@ -4,7 +4,7 @@ All recipes below compile against `@helmx/ui` and `@helmx/plugin-client` with ze
 
 ## 1. Management Screen with Hairline Roster List
 
-Use for rules, port mappings, scheduled triggers, workflow libraries, run logs, templates, and tier rosters.
+Use for rules, port mappings, scheduled triggers, workflow libraries, run logs, templates, and tier rosters; persist durable filters (`'local'`) and ephemeral per-tab search queries (`'session'`) with `usePersistedState` instead of raw `localStorage`/`sessionStorage`.
 
 ```tsx
 import { useMemo, useState, type ReactNode } from 'react'
@@ -27,6 +27,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  usePersistedState,
 } from '@helmx/ui'
 import {
   usePluginAction,
@@ -34,6 +35,14 @@ import {
   usePluginDoc,
   useScreenDrawer,
 } from '@helmx/plugin-client'
+
+type RuleKindFilter = 'all' | 'cron' | 'webhook'
+
+const parseRuleKind = (raw: unknown): RuleKindFilter | undefined =>
+  raw === 'all' || raw === 'cron' || raw === 'webhook' ? raw : undefined
+
+const parseSearchQuery = (raw: unknown): string | undefined =>
+  typeof raw === 'string' ? raw : undefined
 
 interface RuleItem {
   id: string
@@ -51,8 +60,14 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
   const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
 
   const [view, setView] = useState<'rules' | 'history'>('rules')
-  const [kind, setKind] = useState<'all' | 'cron' | 'webhook'>('all')
-  const [query, setQuery] = useState('')
+  const [kind, setKind] = usePersistedState<RuleKindFilter>('rules-kind', 'all', {
+    tier: 'local',
+    parse: parseRuleKind,
+  })
+  const [query, setQuery, clearQuery] = usePersistedState<string>('rules-query', '', {
+    tier: 'session',
+    parse: parseSearchQuery,
+  })
   const [pendingDelete, setPendingDelete] = useState<RuleItem | null>(null)
 
   const rules = doc?.rules ?? []
@@ -69,7 +84,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
 
   const resetFilters = (): void => {
     setKind('all')
-    setQuery('')
+    clearQuery()
   }
 
   const handleConfirmDelete = (): void => {
@@ -139,7 +154,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
           {view === 'rules' && (
             <Tabs
               value={kind}
-              onValueChange={(next) => setKind(next as 'all' | 'cron' | 'webhook')}
+              onValueChange={(next) => setKind(parseRuleKind(next) ?? 'all')}
               variant="pills"
               size="sm"
             >
@@ -814,7 +829,7 @@ export function SavePresetModal({
 
 ## 6. Interactive Popover List, Collapsible Sections, `BatchBar`, and `MasterDetail`
 
-Compose `<MasterDetail>` inside `<Screen layout="full-bleed">` for responsive two-pane stages, collapsible `<ScreenSection collapsible rule count>` + `<BatchBar>` for grouped governance, and `<PopoverHeader>` + `<PopoverItem>` + `useListKeyboardNav` for keyboard-navigable picker popovers.
+Compose `<MasterDetail>` inside `<Screen layout="full-bleed">` for responsive two-pane stages, collapsible `<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>` + `<BatchBar>` for grouped governance, and `<PopoverHeader>` + `<PopoverItem>` + `useListKeyboardNav` for keyboard-navigable picker popovers.
 
 ```tsx
 import { useState, type ReactNode } from 'react'
@@ -923,7 +938,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
         detailLabel="File details"
         mobilePane={selectedItem ? 'detail' : 'master'}
         master={
-          <ScreenSection collapsible rule title="Changed files" count={filtered.length}>
+          <ScreenSection collapsible persistKey="changed-files" persistTier="local" rule title="Changed files" count={filtered.length}>
             <List density="compact">
               {filtered.map((item) => (
                 <ListRow
