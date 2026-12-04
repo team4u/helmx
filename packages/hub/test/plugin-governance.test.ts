@@ -525,16 +525,24 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
       notesManifest.actions.map((a) => a.id).sort(),
       [
         'add_vault',
+        'apply_proposal',
+        'capture_conversation',
         'complete_notes',
         'create',
         'delete',
         'delete_asset',
+        'history',
         'import_asset',
         'index',
+        'init_git',
         'list_assets',
+        'plan_inbox_cleanup',
         'read',
         'remove_vault',
+        'revision',
+        'rewrite_selection',
         'save',
+        'search',
         'update_vault',
         'vaults',
       ],
@@ -550,22 +558,39 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.actions.find((a) => a.id === 'update_vault')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'remove_vault')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'index')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'search')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'history')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'revision')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'plan_inbox_cleanup')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'rewrite_selection')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'list_assets')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'create')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'save')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'capture_conversation')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'init_git')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'apply_proposal')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'import_asset')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete_asset')?.idempotent, false)
     assert.equal(notesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'library')
     assert.equal(notesManifest.ui.find((u) => u.surface === 'composer.completer')?.spec.id, 'note-references')
+    assert.equal(notesManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.id, 'notes-capture-menu-item')
+    assert.equal(notesManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target, 'builtin:composer/menu')
     assert.equal(notesManifest.ui.filter((u) => u.surface === 'sidebar.item').length, 2)
     assert.deepEqual(
       notesManifest.ui
         .filter((u) => u.surface === 'commandPalette')
         .map((u) => u.spec.id),
-      ['create-note', 'open-assistant', 'open-library', 'view-all-notes', 'view-inbox'],
+      ['capture-conversation', 'create-note', 'open-assistant', 'open-library', 'view-all-notes', 'view-inbox'],
     )
+    const captureCommand = notesManifest.ui.find(
+      (u) => u.surface === 'commandPalette' && u.spec.id === 'capture-conversation',
+    )?.spec
+    assert.equal(captureCommand?.slash, 'capture')
+    assert.equal(captureCommand?.acceptsArgs, true)
+    assert.equal(captureCommand?.argField, 'hint')
+    assert.equal(captureCommand?.actionId, 'capture_conversation')
 
     const receiptManifest = kernel.plugins.getManifest('builtin:context-receipt')
     assert.equal(receiptManifest.tools.length, 0)
