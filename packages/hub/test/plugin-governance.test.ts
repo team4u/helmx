@@ -521,7 +521,7 @@ test('createHelmx 全部 19 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.tools.length, 0)
     assert.deepEqual(
       notesManifest.actions.map((a) => a.id).sort(),
-      ['delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
+      ['create', 'delete', 'delete_asset', 'import_asset', 'index', 'list_assets', 'read', 'save'],
     )
     assert.ok(
       notesManifest.actions.every(
@@ -531,6 +531,7 @@ test('createHelmx 全部 19 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.actions.find((a) => a.id === 'index')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
     assert.equal(notesManifest.actions.find((a) => a.id === 'list_assets')?.idempotent, true)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'create')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'save')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'import_asset')?.idempotent, false)
@@ -541,7 +542,7 @@ test('createHelmx 全部 19 个内置插件的只读契约投影完整暴露 pre
       notesManifest.ui
         .filter((u) => u.surface === 'commandPalette')
         .map((u) => u.spec.id),
-      ['open-assistant', 'open-library', 'view-all-notes', 'view-inbox'],
+      ['create-note', 'open-assistant', 'open-library', 'view-all-notes', 'view-inbox'],
     )
 
     const receiptManifest = kernel.plugins.getManifest('builtin:context-receipt')

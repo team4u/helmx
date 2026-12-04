@@ -25,6 +25,7 @@ import {
 } from './search-utils.js'
 import { getConversationOrUndefined } from './shared-helpers.js'
 import {
+  CREATE_INPUT_SCHEMA,
   DELETE_INPUT_SCHEMA,
   DELETE_OUTPUT_SCHEMA,
   INDEX_INPUT_SCHEMA,
@@ -41,6 +42,7 @@ import {
   READ_OUTPUT_SCHEMA,
   SAVE_INPUT_SCHEMA,
   SAVE_OUTPUT_SCHEMA,
+  type CreateNoteInput,
   type NoteDeleteResult,
   type NoteMetadataField,
   type NoteReadResult,
@@ -58,7 +60,9 @@ import {
   DEFAULT_NOTES_SYSTEM_MD,
 } from './notes/defaults.js'
 import {
+  createVaultNote,
   deleteVaultNote,
+  normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
   readVaultNote,
   saveVaultNote,
@@ -104,6 +108,7 @@ export interface NotesListAssetsResult {
 }
 
 export {
+  CREATE_INPUT_SCHEMA,
   DEFAULT_NOTES_PROFILE_NAME,
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
@@ -126,6 +131,7 @@ export {
   normalizeAssetRelPath,
   sanitizeAssetFilename,
   sniffAssetMime,
+  type CreateNoteInput,
   type DeleteVaultAssetResult,
   type ImportVaultAssetInput,
   type NoteAssetSummary,
@@ -145,7 +151,7 @@ export {
   type WriteVaultAssetResult,
 }
 export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/frontmatter.js'
-export { normalizeNoteRelPath }
+export { normalizeNoteFolderRelPath, normalizeNoteRelPath }
 
 const execFileAsync = promisify(execFile)
 
@@ -418,6 +424,30 @@ export function createNotesPlugin(): PluginDefinition {
         async handler(input) {
           const vaultDir = await resolveEffectiveVaultDir()
           return readVaultNote(vaultDir, input.path)
+        },
+      })
+
+      ctx.action<CreateNoteInput, NoteReadResult>({
+        id: 'create',
+        description: 'Create a new Markdown note inside the local Notes Vault without overwriting existing files',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: CREATE_INPUT_SCHEMA,
+        outputSchema: READ_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'create'],
+          description: 'Create a new Markdown note inside the local Notes Vault',
+        },
+        async handler(input) {
+          const vaultDir = await resolveEffectiveVaultDir()
+          const result = await createVaultNote(vaultDir, input, {
+            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+            atomicWriteFile: (p, c) => ctx.host.atomicWriteFile(p, c),
+            redact: (t) => ctx.host.redact(t),
+          })
+          bumpMetaRev()
+          return result
         },
       })
 
@@ -749,6 +779,17 @@ export function createNotesPlugin(): PluginDefinition {
         icon: 'book-open',
         target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`,
         keywords: ['notes', 'vault', '笔记', '速记'],
+      })
+      ctx.ui.command({
+        id: 'create-note',
+        title: { en: 'New Note', 'zh-CN': '新建笔记' },
+        description: {
+          en: 'Create a new Markdown note in the Vault and open it for editing.',
+          'zh-CN': '在笔记库中新建一篇 Markdown 笔记并立即进入编辑模式。',
+        },
+        icon: 'plus',
+        target: `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?create=1`,
+        keywords: ['note', 'notes', 'new', 'create', 'write', 'draft', '笔记', '新建', '新建笔记', '写作'],
       })
       ctx.ui.command({
         id: 'view-all-notes',

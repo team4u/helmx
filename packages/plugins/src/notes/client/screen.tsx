@@ -13,12 +13,13 @@
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './styles.css'
-import { Activity, useMemo, useState, type ReactNode } from 'react'
+import { Activity, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   Callout,
   ConfirmDialog,
   IconButton,
+  Kbd,
   LoadingState,
   Popover,
   PopoverContent,
@@ -41,11 +42,19 @@ import {
 } from './useNotesLibraryModel.ts'
 import { NOTES_LIST_TAB_KEY } from './models.ts'
 import {
+  formatModEnterShortcut,
+  isNotesShortcutScopeActive,
+  resolveNotesSingleKeyAction,
+} from './shortcuts.ts'
+import {
   NOTES_COPY,
+  notesAskAiShortcutTitle,
   notesConfirmDeleteBody,
   notesDiscardCloseTabsBody,
+  notesDoneShortcutTitle,
+  notesEditShortcutTitle,
+  notesNewNoteShortcutTitle,
   notesOpenTabsCountLabel,
-  notesSaveShortcutTitle,
 } from './copy.ts'
 
 export type { NotesLibraryScreenProps }
@@ -56,6 +65,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const { hosted: sidebarHosted } = useScreenSidebarHosted()
   const [foldersPopoverOpen, setFoldersPopoverOpen] = useState(false)
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
+  const workspaceRef = useRef<HTMLDivElement | null>(null)
+  const assignWorkspaceRef = useCallback((el: HTMLDivElement | null): void => {
+    workspaceRef.current = el
+    setPortalContainer(el)
+  }, [])
 
   const tabStripLabels = useMemo<TabStripLabels>(
     () => ({
@@ -94,7 +108,56 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const activeNotePath = model.selectedPath
   const activeSession = model.activeSession
   const activeNote = activeSession?.note
-  const savingActive = activeNotePath !== '' && model.savingPath === activeNotePath
+  const savingActive = activeSession?.saving === true
+  const completingActive = activeSession?.completing === true
+
+  const shortcutStateRef = useRef({
+    activeNotePath,
+    hasActiveNote: activeNotePath !== '' && activeNote !== undefined,
+    editing: activeSession?.editing === true,
+    createNote: model.createNote,
+    startEdit: model.startEdit,
+    askAiForNote: model.askAiForNote,
+  })
+  shortcutStateRef.current = {
+    activeNotePath,
+    hasActiveNote: activeNotePath !== '' && activeNote !== undefined,
+    editing: activeSession?.editing === true,
+    createNote: model.createNote,
+    startEdit: model.startEdit,
+    askAiForNote: model.askAiForNote,
+  }
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!isNotesShortcutScopeActive(workspaceRef.current)) return
+      const current = shortcutStateRef.current
+      const action = resolveNotesSingleKeyAction(event, {
+        hasActiveNote: current.hasActiveNote,
+        editing: current.editing,
+      })
+      if (action === null) return
+      event.preventDefault()
+      switch (action) {
+        case 'new-note':
+          void current.createNote()
+          break
+        case 'edit-note':
+          if (current.activeNotePath !== '') {
+            current.startEdit(current.activeNotePath, 'body')
+          }
+          break
+        case 'ask-ai':
+          if (current.activeNotePath !== '') {
+            current.askAiForNote(current.activeNotePath)
+          }
+          break
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const foldersPopover = !sidebarHosted ? (
     <Popover open={foldersPopoverOpen} onOpenChange={setFoldersPopoverOpen}>
@@ -125,29 +188,54 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </Popover>
   ) : null
 
+  const modEnterLabel = formatModEnterShortcut()
+  const autoSaveStatusLabel =
+    activeSession?.editing === true
+      ? activeSession.saveConflict
+        ? t(NOTES_COPY.autoSaveConflict)
+        : activeSession.saveError !== undefined
+          ? t(NOTES_COPY.autoSaveFailed)
+          : savingActive
+            ? t(NOTES_COPY.autoSaveSaving)
+            : model.activeIsDirty
+              ? t(NOTES_COPY.autoSavePending)
+              : activeSession.lastSavedAt !== undefined
+                ? t(NOTES_COPY.autoSaveSaved)
+                : null
+      : null
+  const autoSaveStatusToneClass =
+    activeSession?.saveConflict === true
+      ? ' is-warn'
+      : activeSession?.saveError !== undefined
+        ? ' is-err'
+        : ''
+
   const tabStripTrailing =
     activeNotePath !== '' && activeNote !== undefined ? (
       <div className="notes-tabstrip-actions">
         {activeSession?.editing ? (
           <>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={savingActive}
-              onClick={() => model.cancelEdit(activeNotePath)}
-            >
-              {t(NOTES_COPY.cancel)}
-            </Button>
+            {autoSaveStatusLabel !== null ? (
+              <span
+                className={`notes-autosave-status${autoSaveStatusToneClass}`}
+                role="status"
+                aria-live="polite"
+              >
+                {autoSaveStatusLabel}
+              </span>
+            ) : null}
             <Button
               variant="primary"
               size="sm"
-              icon="save"
-              title={notesSaveShortcutTitle(model.locale)}
-              disabled={!model.activeIsDirty || savingActive}
-              pending={savingActive}
-              onClick={() => void model.saveEdit(activeNotePath)}
+              icon="check"
+              title={notesDoneShortcutTitle(model.locale)}
+              aria-label={t(NOTES_COPY.done)}
+              disabled={completingActive}
+              pending={completingActive}
+              onClick={() => void model.completeEdit(activeNotePath)}
             >
-              {t(NOTES_COPY.save)}
+              <span>{t(NOTES_COPY.done)}</span>
+              <Kbd size="sm" desktopOnly>{modEnterLabel}</Kbd>
             </Button>
           </>
         ) : (
@@ -156,19 +244,23 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               variant="ghost"
               size="sm"
               icon="sparkles"
-              title={t(NOTES_COPY.askAiTitle)}
+              title={notesAskAiShortcutTitle(model.locale)}
               aria-label={t(NOTES_COPY.askAiTitle)}
               onClick={() => model.askAiForNote(activeNotePath)}
             >
-              {t(NOTES_COPY.askAi)}
+              <span>{t(NOTES_COPY.askAi)}</span>
+              <Kbd size="sm" desktopOnly>A</Kbd>
             </Button>
             <Button
               variant="secondary"
               size="sm"
               icon="edit"
-              onClick={() => model.startEdit(activeNotePath)}
+              title={notesEditShortcutTitle(model.locale)}
+              aria-label={t(NOTES_COPY.edit)}
+              onClick={() => model.startEdit(activeNotePath, 'body')}
             >
-              {t(NOTES_COPY.edit)}
+              <span>{t(NOTES_COPY.edit)}</span>
+              <Kbd size="sm" desktopOnly>E</Kbd>
             </Button>
           </>
         )}
@@ -203,6 +295,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           tagFilter={model.tagFilter}
           query={model.query}
           globalSearchMatchCount={model.globalSearchMatchCount}
+          creating={model.creating}
           portalContainer={portalContainer}
           foldersTrigger={!showTabStrip ? foldersPopover : undefined}
           onSelectTag={model.setTagFilter}
@@ -212,6 +305,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onOpenNotePinned={model.openNotePinned}
           onResetFilters={model.resetFilters}
           onRescueSearchInAllNotes={model.rescueSearchInAllNotes}
+          onCreateNote={() => void model.createNote()}
           onOpenAssistant={model.openAssistant}
         />
       </Activity>
@@ -234,9 +328,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               deleting={model.deleting}
               draftContent={session?.draftContent ?? ''}
               isDirty={dirty}
-              saving={model.savingPath === notePath}
+              saving={session?.saving === true}
               saveConflict={session?.saveConflict ?? false}
               saveError={session?.saveError}
+              reloadSeq={session?.reloadSeq ?? 0}
+              initialFocus={session?.initialEditFocus ?? null}
               portalContainer={portalContainer}
               onSelectFolder={model.selectFolder}
               onSelectTag={model.selectTagFromNote}
@@ -245,6 +341,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               onRequestDelete={model.requestDelete}
               onDraftChange={(value) => model.setDraftContent(notePath, value)}
               onSaveEdit={() => void model.saveEdit(notePath)}
+              onCompleteEdit={() => void model.completeEdit(notePath)}
               onRetryRead={() => model.reloadNote(notePath)}
               onReloadFromDisk={() => model.reloadNote(notePath)}
               onLinkClick={(href, event) =>
@@ -280,7 +377,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             onClick={model.refresh}
           />
           <Button
-            variant="primary"
+            variant="secondary"
             size="sm"
             icon="notebook-pen"
             title={t(NOTES_COPY.openAssistantTitle)}
@@ -289,10 +386,23 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           >
             <span className="pane-action-label">{t(NOTES_COPY.openAssistant)}</span>
           </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            icon="plus"
+            title={notesNewNoteShortcutTitle(model.locale)}
+            aria-label={t(NOTES_COPY.newNote)}
+            pending={model.creating}
+            disabled={model.creating}
+            onClick={() => void model.createNote()}
+          >
+            <span className="pane-action-label">{t(NOTES_COPY.newNote)}</span>
+            <Kbd size="sm" desktopOnly>N</Kbd>
+          </Button>
         </>
       }
     >
-      <div ref={setPortalContainer} className="notes-workspace">
+      <div ref={assignWorkspaceRef} className="notes-workspace">
         {showTabStrip ? (
           <div className="notes-tabstrip-row">
             {foldersPopover !== null ? (

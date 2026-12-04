@@ -92,6 +92,36 @@
   flex-shrink: 0;
 }
 
+.notes-autosave-status {
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.notes-autosave-status.is-warn {
+  color: var(--warn);
+}
+
+.notes-autosave-status.is-err {
+  color: var(--err);
+}
+
+.notes-screen .btn-primary .helmx-kbd {
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  color: inherit;
+}
+
+.notes-wysiwyg-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+}
+
 /* ---- Portalled & Popover Notes Sidebar (compact 236px host sidebar) ---- */
 .notes-sidebar-inner {
   display: flex;
@@ -1004,5 +1034,10 @@
   .notes-tree-chevron {
     width: 28px;
     height: 28px;
+  }
+
+  .notes-screen .pane-topbar .helmx-kbd,
+  .notes-tabstrip-actions .helmx-kbd {
+    display: none;
   }
 }

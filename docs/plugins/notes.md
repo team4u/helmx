@@ -5,9 +5,9 @@
 ## 为什么好用 / 适用场景
 
 - **随手速记不扩写、长碎念保留原话**：内置防 AI 味速记规范——40 字以内的短句、灵感或纯代码片段原样轻润色落盘，绝不硬扩写成冗长模板；大段口语碎念提炼重组后，自动在文末保留纯 Markdown `### 原始记录` 区块，前端支持按需折叠展开。
-- **左看克制目录树、按需多标签页、无框阅读与原地编辑**：在「笔记库」主视图中，左侧目录树与库内筛选框通过 `<Screen sidebar>` 托管至宿主侧栏，目录默认折叠（仅当前打开笔记祖先目录与搜索命中自动展开），文件行省略冗余图标为标题留出最大空间；主舞台在仅看列表时隐藏顶部标签栏、单行 `28px` 范围抬头收口目录面包屑与可检索 `# 标签` 筛选，点开笔记后才按需浮现 `36px` `<TabStrip variant="panel">`（`<Activity>` 有界保活草稿与基于 `@helmx/ui` `<MarkdownEditor />` 的 Undo/Redo 历史，阅读态右侧保留「问 AI」与「编辑」，「问 AI / 复制路径 / 重新加载 / 删除」收进文档头右上角 `...` 菜单）；详情页去掉 `<MonoId>` 与底部分割线，自动隐藏与 `title` 同名的首行 `# H1`，扩展 Frontmatter 属性默认收起为单行 `属性 (N)` 按需展开；进入编辑态时无缝过渡为无框纸面与原地标题编辑（无 Frontmatter 标题的纯 Markdown 绝不注入伪造头），并移除常驻底部快捷键行；助手回合结束后静默刷新列表与干净标签页，绝不覆盖编辑中的草稿。
+- **左看克制目录树、按需多标签页、无框阅读与自动保存原地编辑**：在「笔记库」主视图中，左侧目录树与库内筛选框通过 `<Screen sidebar>` 托管至宿主侧栏，目录默认折叠（仅当前打开笔记祖先目录与搜索命中自动展开），文件行省略冗余图标为标题留出最大空间；顶栏右上角提供「新建笔记（`N`）」（空库/空目录空态及 `Mod+K` 命令面板同步直达），新建后自动落盘并在当前目录或 `inbox/YYYY-MM/` 打开并聚焦标题；主舞台在仅看列表时隐藏顶部标签栏、单行 `28px` 范围抬头收口目录面包屑与可检索 `# 标签` 筛选，点开笔记后才按需浮现 `36px` `<TabStrip variant="panel">`（`<Activity>` 有界保活草稿与基于 `@helmx/ui` `<MarkdownEditor />` 的 Undo/Redo 历史，阅读态右侧保留「问 AI（`A`）」与「编辑（`E`）」，「问 AI / 复制路径 / 重新加载 / 删除」收进文档头右上角 `...` 菜单）；详情页去掉 `<MonoId>` 与底部分割线，自动隐藏与 `title` 同名的首行 `# H1`，扩展 Frontmatter 属性默认收起为单行 `属性 (N)` 按需展开；进入编辑态时无缝过渡为无框纸面与原地标题编辑（无 Frontmatter 标题的纯 Markdown 绝不注入伪造头），标题输入框按 `Enter` 直接跳入正文，输入防抖自动静默保存（`800ms`）并在切标签或关闭前自动刷盘，顶部右侧展示静默保存状态与「完成（`Ctrl+Enter` / `Cmd+Enter`）」按钮（`Cmd/Ctrl+S` 立即刷盘并留在编辑态）；助手回合结束后静默刷新列表与干净标签页，绝不覆盖编辑中的草稿。
 - **附件闭环与 `assets/` 边界**：支持阅读态相对图片认证预览 + Lightbox、非 `.md` 附件拦截下载与文末附件条，以及编辑态工具栏选择 / 剪贴板粘贴 / 拖拽上传（自动落盘至 `assets/YYYY-MM/` 并插入相对 Markdown 链接）；底层强制魔数嗅探 MIME 与 `assets/` 沙箱 containment，SVG/HTML 等非安全类型强制 `application/octet-stream` + `attachment` 下载。
-- **零模型工具税与三端平权可达**：`index` / `read` / `save` / `delete` / `list_assets` / `import_asset` / `delete_asset` 七个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
+- **零模型工具税与三端平权可达**：`index` / `read` / `create` / `save` / `delete` / `list_assets` / `import_asset` / `delete_asset` 八个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
 
 ## 快速上手
 
@@ -24,7 +24,13 @@
 
 - 点击左侧栏或快捷入口的「**笔记库**」（`#/views/builtin:notes/library`），或按 `Mod+K` 执行「**打开笔记库**」。
 - 在 `Mod+K` 输入笔记标题、标签、路径或正文关键词，直接命中 Vault 内可见 `.md` 文件并统一深链直达笔记阅读视图（`?path=<encoded>`）。
-- 阅读单篇笔记时，点击标签栏右侧或文档 `...` 菜单中的「**问 AI**」，即可在右侧分屏打开 `notes` 待命页并将当前笔记挂载为可移除的文件引用胶囊（幂等去重、连续点击多篇笔记可叠加多个引用胶囊，聚焦输入框正文，首条发送后就地替换为真实会话标签；编辑态自动隐藏入口以防未落盘草稿与 AI 写盘冲突）。
+- 阅读单篇笔记时，点击标签栏右侧或文档 `...` 菜单中的「**问 AI**」（或直接按快捷键 **`A`**），即可在右侧分屏打开 `notes` 待命页并将当前笔记挂载为可移除的文件引用胶囊（幂等去重、连续点击多篇笔记可叠加多个引用胶囊，聚焦输入框正文，首条发送后就地替换为真实会话标签；编辑态自动隐藏入口以防未落盘草稿与 AI 写盘冲突）。
+- 常用快捷键（仅在笔记库面板激活、无弹窗遮挡且焦点不在输入区时响应单键）：
+  - **`N`**：新建笔记并直接进入编辑态（自动聚焦标题栏，标题栏按 **`Enter`** 跳入正文）；
+  - **`E`**：阅读态进入编辑模式（自动聚焦正文）；
+  - **`A`**：阅读态携带当前笔记唤出笔记助手；
+  - **`Ctrl+Enter` / `Cmd+Enter`**：编辑态立即刷盘保存并返回阅读模式；
+  - **`Ctrl+S` / `Cmd+S`**：编辑态立即手动刷盘并留在编辑模式（同时支持 `800ms` 静默自动保存与切标签前自动刷盘）。
 
 ## 核心能力与工作机制
 
@@ -59,12 +65,13 @@
 
 ### 公开动作、认证附件路由与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露直投模型工具，以下 7 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
+本插件不暴露直投模型工具，以下 8 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `index` | `helmx notes index` | 是 | 扫描本地 Vault，返回 `{ vaultDir, notes, tree, tags }`（`notes` 收录全部可见 `.md` 并按 `modifiedAt` 倒序，`tree` 覆盖包含 `inbox/` 在内的全部非空可见目录，`tags` 按出现次数倒序汇总） |
 | `read` | `helmx notes read <path>` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, modifiedAt, size, sha256 }` |
+| `create` | `helmx notes create [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]` | 否 | 免覆盖原子新建 `.md` 笔记（冲突自动追加 `-2`/`-3` 后缀；默认写入 `inbox/YYYY-MM/` 并附带标准 Frontmatter）并递增 `meta.rev` |
 | `save` | `helmx notes save <path> --content <md> [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘并递增 `meta.rev` |
 | `delete` | `helmx notes delete <path>` | 否 | 安全删除单篇 `.md` 文件并递增 `meta.rev` |
 | `list_assets` | `helmx notes assets` | 是 | 列出 `assets/` 下全部可见非 `.md` 附件摘要，返回 `{ vaultDir, assets }` |
@@ -79,8 +86,8 @@
 ### 前端扩展点与全局搜索
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
-- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，主屏通过 `<Screen sidebar>` 托管默认折叠的目录树与筛选框，列表流以单行 `28px` 范围抬头收口面包屑与 `# 标签` 筛选 Popover，打开笔记后按需浮现 `36px` `<TabStrip variant="panel">` 支撑多笔记标签页与 `<Activity>` 有界保活，支持 `folder`、`tag`、`path` URL Hash 双向同步、分屏目录浮层、无框阅读/原地编辑、阅读态单篇「问 AI」右侧待命文件引用胶囊唤出及就地会话切换、完整 `assets/` 附件预览/上传/下载）。
-- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
+- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，主屏通过 `<Screen sidebar>` 托管默认折叠的目录树与筛选框，顶栏与空态提供免弹窗「新建笔记」入口，列表流以单行 `28px` 范围抬头收口面包屑与 `# 标签` 筛选 Popover，打开笔记后按需浮现 `36px` `<TabStrip variant="panel">` 支撑多笔记标签页与 `<Activity>` 有界保活，支持 `folder`、`tag`、`path`、`create` URL Hash 协同、分屏目录浮层、无框阅读/自动保存原地编辑、`N`/`E`/`A`/`Ctrl+Enter`/`Ctrl+S` 快捷键、阅读态单篇「问 AI」右侧待命文件引用胶囊唤出及就地会话切换、完整 `assets/` 附件预览/上传/下载）。
+- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）与 `create-note`（「新建笔记」，指向 `screen:builtin:notes/library?create=1`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
 - **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——在「笔记库」界面自动获得 `primary` 亲和度，搜索按标题、标签、路径与正文匹配 Vault 笔记并对当前 `surface.params.{folder,tag}` 筛选范围加权，空态 `suggest` 按当前目录/标签优先返回最近更新的笔记条目（不读全文提速）；命中统一深链直达 `screen:builtin:notes/library?path=<encoded>`，停用即时释放。
 
 ## 配置、数据边界与停用语义
@@ -105,7 +112,7 @@
 | 安全 Vault 扫描、读写、CAS 保存与删除 | [`packages/plugins/src/notes/vault.ts`](../../packages/plugins/src/notes/vault.ts) |
 | 安全附件存储、魔数 MIME 嗅探与流式上传下载 | [`packages/plugins/src/notes/assets.ts`](../../packages/plugins/src/notes/assets.ts) |
 | 受管技能资产 | [`packages/plugins/src/notes/skill/SKILL.md`](../../packages/plugins/src/notes/skill/SKILL.md) |
-| 前端「笔记库」全屏视图与双模式编辑器 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`（封装 `@helmx/ui` `<MarkdownEditor />`）、`asset-cache.ts`、`note-segments.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`） |
+| 前端「笔记库」全屏视图与双模式编辑器 | `packages/plugins/src/notes/client/`（`screen.tsx`、`useNotesLibraryModel.ts`、`shortcuts.ts`、`NotesSidebar.tsx`、`NoteStreamView.tsx`、`NoteReaderPane.tsx`、`NoteBodySurface.tsx`、`NoteWysiwygEditor.tsx`（封装 `@helmx/ui` `<MarkdownEditor />`）、`asset-cache.ts`、`note-segments.ts`、`models.ts`、`copy.ts`、`editor-copy.ts`、`styles.css`、`editor.css`） |
 | 后端、附件、Omnibox、无损往返与前端 DOM 测试 | [`packages/plugins/test/notes-plugin.test.ts`](../../packages/plugins/test/notes-plugin.test.ts)、[`packages/plugins/test/notes-assets.test.ts`](../../packages/plugins/test/notes-assets.test.ts)、[`packages/plugins/test/omnibox-search.test.ts`](../../packages/plugins/test/omnibox-search.test.ts)、[`packages/plugins/test/notes-wysiwyg-roundtrip.test.ts`](../../packages/plugins/test/notes-wysiwyg-roundtrip.test.ts)、[`packages/web/test/notes-client-interactions.test.tsx`](../../packages/web/test/notes-client-interactions.test.tsx) |
 
 ## 相关文档

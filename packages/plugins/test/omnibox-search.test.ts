@@ -456,6 +456,14 @@ test('enriched UI specs: screens, settingsPanels, and navigation commands pass P
     assert.equal(notesCmd['screenIds'], undefined, 'open-library stays globally discoverable')
     assertNoEmoji('notes command.keywords', notesCmd['keywords'])
 
+    const notesCreateCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'create-note')
+    assert.ok(notesCreateCmd, 'builtin:notes create-note command should register')
+    assertBilingualMetadata('notes create-note.title', notesCreateCmd['title'])
+    assertBilingualMetadata('notes create-note.description', notesCreateCmd['description'])
+    assert.equal(notesCreateCmd['target'], `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?create=1`)
+    assert.equal(notesCreateCmd['screenIds'], undefined, 'create-note stays globally discoverable')
+    assertNoEmoji('notes create-note.keywords', notesCreateCmd['keywords'])
+
     const notesAllCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'view-all-notes')
     assert.ok(notesAllCmd, 'builtin:notes view-all-notes command should register')
     assertBilingualMetadata('notes view-all-notes.title', notesAllCmd['title'])

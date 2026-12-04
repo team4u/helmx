@@ -35,9 +35,12 @@ export interface NoteBodySurfaceProps {
   saving: boolean
   saveConflict: boolean
   saveError: string | undefined
+  reloadSeq?: number
+  initialFocus?: 'title' | 'body' | null
   portalContainer?: HTMLElement | null
   onDraftChange: (value: string) => void
   onSave: () => void
+  onCompleteEdit?: () => void
   onRetryRead: () => void
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
@@ -60,9 +63,12 @@ export function NoteBodySurface({
   saving,
   saveConflict,
   saveError,
+  reloadSeq = 0,
+  initialFocus = null,
   portalContainer,
   onDraftChange,
   onSave,
+  onCompleteEdit,
   onRetryRead,
   onReloadFromDisk,
   onLinkClick,
@@ -144,7 +150,12 @@ export function NoteBodySurface({
         ) : null}
         {saveError !== undefined ? (
           <Callout tone="err">
-            <span className="break-word">{saveError}</span>
+            <Stack gap="xs" align="start">
+              <div className="break-word">{saveError}</div>
+              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onSave}>
+                {t(NOTES_COPY.retrySave)}
+              </Button>
+            </Stack>
           </Callout>
         ) : null}
         <NoteWysiwygEditor
@@ -155,9 +166,12 @@ export function NoteBodySurface({
           draftContent={draftContent}
           saving={saving}
           isDirty={isDirty}
+          reloadSeq={reloadSeq}
+          initialFocus={initialFocus}
           portalContainer={portalContainer}
           onDraftChange={onDraftChange}
           onSave={onSave}
+          onCompleteEdit={onCompleteEdit}
           onLinkClick={onLinkClick}
           resolveImageSrc={resolveImage}
           onUploadAsset={onUploadAsset}

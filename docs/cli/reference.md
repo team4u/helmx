@@ -244,7 +244,7 @@ helmx env exec --node gpu-1 --cwd /srv/project --timeout 300000 --stream -- pnpm
 | `builtin:title` | `title generate [--conversation-id <n> \| --current]` |
 | `builtin:mentions` | `mentions list_mentionable [--query <q>] [--conversation-id <n> \| --profile-id <id> \| --current]` |
 | `builtin:magpie` | `magpie status` · `magpie refresh [--only-if-changed]` · `magpie quota [--model <m>]` |
-| `builtin:notes` | `notes index` · `notes read <path>` · `notes save <path> --content <md> [--expected-sha256 <sha>]` · `notes delete <path>` · `notes assets` · `notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]` · `notes delete-asset <path>` |
+| `builtin:notes` | `notes index` · `notes read <path>` · `notes create [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]` · `notes save <path> --content <md> [--expected-sha256 <sha>]` · `notes delete <path>` · `notes assets` · `notes import-asset <sourcePath> [--filename <name>] [--note-path <path>]` · `notes delete-asset <path>` |
 | `builtin:context-receipt` | `context-receipt get [--conversation-id <n> \| --current]` · `context-receipt history [--conversation-id <n> \| --current] [--limit <1-10>]` |
 
 > 提示：任意动态命令的完整选项列表与必填校验可通过 `helmx <组> <子命令> --help`（需 Hub 在线）实时查看。

@@ -17,6 +17,7 @@ import { HelmxError } from '@helmx/protocol'
 import {
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
+  type CreateNoteInput,
   type NoteDeleteResult,
   type NoteReadResult,
   type NoteSaveResult,
@@ -99,6 +100,85 @@ export function normalizeNoteRelPath(rawPath: string): string {
     )
   }
   return normalized
+}
+
+/**
+ * Validate and normalize an optional Vault-relative POSIX folder path.
+ * Returns `''` for empty input; throws `400 validation_error` on illegal,
+ * hidden, traversal, or absolute paths.
+ */
+export function normalizeNoteFolderRelPath(rawFolder: string): string {
+  if (typeof rawFolder !== 'string') {
+    throw new HelmxError('validation_error', 'Note folder must be a string', 400)
+  }
+  const trimmed = rawFolder.trim().replace(/\/+$/, '')
+  if (trimmed === '') return ''
+  if (
+    trimmed.length > MAX_REL_PATH_LENGTH ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\\') ||
+    trimmed.startsWith('/') ||
+    /^[A-Za-z]:/.test(trimmed)
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid Vault-relative note folder: '${rawFolder}'`,
+      400,
+      { folder: rawFolder },
+    )
+  }
+
+  const segments = trimmed.split('/')
+  for (const seg of segments) {
+    if (seg === '' || seg === '.' || seg === '..' || seg.startsWith('.')) {
+      throw new HelmxError(
+        'validation_error',
+        `Illegal or hidden path segment in Vault folder: '${rawFolder}'`,
+        400,
+        { folder: rawFolder, segment: seg },
+      )
+    }
+  }
+  return segments.join('/')
+}
+
+function formatLocalIsoTimestamp(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const offsetMin = -date.getTimezoneOffset()
+  const sign = offsetMin >= 0 ? '+' : '-'
+  const absOffset = Math.abs(offsetMin)
+  const offH = pad(Math.floor(absOffset / 60))
+  const offM = pad(absOffset % 60)
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `${sign}${offH}:${offM}`
+  )
+}
+
+function formatDefaultInboxFolder(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `inbox/${date.getFullYear()}-${pad(date.getMonth() + 1)}`
+}
+
+function formatTimestampPrefix(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return (
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
+    `-${pad(date.getHours())}${pad(date.getMinutes())}`
+  )
+}
+
+function slugifyNoteFilename(rawTitle: string): string {
+  const cleaned = rawTitle
+    .trim()
+    .replace(/[\s<>:"/\\|?*\x00-\x1f]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[\-.]+|-+$/g, '')
+  if (cleaned === '') return 'untitled'
+  const chars = Array.from(cleaned)
+  const bounded = chars.length > 48 ? chars.slice(0, 48).join('').replace(/-+$/, '') : cleaned
+  return bounded === '' || bounded.startsWith('.') ? 'untitled' : bounded
 }
 
 async function resolveVaultRealRoot(vaultDir: string): Promise<string | undefined> {
@@ -575,6 +655,113 @@ export async function saveVaultNote(
       size: info.size,
     }
   })
+}
+
+export interface CreateVaultNoteDeps extends SaveVaultNoteDeps {
+  now?: () => Date
+}
+
+/**
+ * Atomically create a brand-new Markdown note inside the Vault without ever
+ * overwriting an existing file (auto-suffixing `-2`, `-3`, ... on collision).
+ */
+export async function createVaultNote(
+  vaultDir: string,
+  input: CreateNoteInput,
+  deps: CreateVaultNoteDeps,
+): Promise<NoteReadResult> {
+  const now = deps.now ? deps.now() : new Date()
+  const requestedFolder =
+    input.folder !== undefined ? normalizeNoteFolderRelPath(input.folder) : ''
+  const targetFolder = requestedFolder !== '' ? requestedFolder : formatDefaultInboxFolder(now)
+
+  const cleanTitle = typeof input.title === 'string' ? input.title.trim() : ''
+  const cleanTags: string[] = []
+  if (Array.isArray(input.tags)) {
+    const seen = new Set<string>()
+    for (const rawTag of input.tags) {
+      if (typeof rawTag !== 'string') continue
+      const trimmed = rawTag.trim()
+      if (trimmed === '' || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      cleanTags.push(trimmed)
+    }
+  }
+  const capturedAt = formatLocalIsoTimestamp(now)
+  const fmLines = [
+    '---',
+    `title: ${JSON.stringify(cleanTitle)}`,
+    ...(cleanTags.length > 0 ? [`tags: ${JSON.stringify(cleanTags)}`] : []),
+    `captured_at: ${JSON.stringify(capturedAt)}`,
+    '---',
+  ]
+  const initialBody = typeof input.content === 'string' ? input.content : ''
+  const rawContent =
+    initialBody === '' ? `${fmLines.join('\n')}\n\n` : `${fmLines.join('\n')}\n\n${initialBody}`
+
+  const byteSize = Buffer.byteLength(rawContent, 'utf-8')
+  if (byteSize > NOTES_MAX_FILE_BYTES) {
+    throw new HelmxError(
+      'notes_file_too_large',
+      `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
+      413,
+      { size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
+    )
+  }
+
+  const baseName = `${formatTimestampPrefix(now)}-${slugifyNoteFilename(cleanTitle)}`
+
+  for (let attempt = 1; attempt <= 1000; attempt += 1) {
+    const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`
+    const candidatePath = `${targetFolder}/${fileName}`
+    const { relPath, absPath } = await resolveWritableVaultFile(vaultDir, candidatePath)
+
+    const created = await deps.withFileLock<NoteReadResult | null>(absPath, async () => {
+      await resolveWritableVaultFile(vaultDir, relPath)
+      let exists = true
+      try {
+        await lstat(absPath)
+      } catch (err) {
+        if (isErrnoCode(err, 'ENOENT')) {
+          exists = false
+        } else {
+          throw err
+        }
+      }
+      if (exists) return null
+
+      const safeContent = deps.redact(rawContent)
+      await mkdir(path.dirname(absPath), { recursive: true })
+      await deps.atomicWriteFile(absPath, safeContent)
+      const writtenBuf = Buffer.from(safeContent, 'utf-8')
+      const info = await stat(absPath)
+      const parsed = parseNoteMarkdown(safeContent, relPath)
+      return {
+        path: relPath,
+        title: parsed.title,
+        content: safeContent,
+        body: parsed.body,
+        ...(parsed.rawRecord !== undefined ? { rawRecord: parsed.rawRecord } : {}),
+        tags: parsed.tags,
+        ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
+        ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
+        modifiedAt: Math.round(info.mtimeMs),
+        size: info.size,
+        sha256: sha256Hex(writtenBuf),
+      }
+    })
+
+    if (created !== null) {
+      return created
+    }
+  }
+
+  throw new HelmxError(
+    'conflict',
+    `Unable to allocate a unique note filename in '${targetFolder}' after 1000 attempts`,
+    409,
+    { folder: targetFolder },
+  )
 }
 
 export interface DeleteVaultNoteDeps {

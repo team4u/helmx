@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  Kbd,
   type MarkdownEditorLoader,
 } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
@@ -55,6 +56,8 @@ export interface NoteReaderPaneProps {
   saving: boolean
   saveConflict: boolean
   saveError: string | undefined
+  reloadSeq?: number
+  initialFocus?: 'title' | 'body' | null
   portalContainer?: HTMLElement | null
   onSelectFolder: (dirPath: string) => void
   onSelectTag: (tag: string) => void
@@ -63,6 +66,7 @@ export interface NoteReaderPaneProps {
   onRequestDelete: (target: PendingDeleteTarget) => void
   onDraftChange: (value: string) => void
   onSaveEdit: () => void
+  onCompleteEdit?: () => void
   onRetryRead: () => void
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
@@ -86,6 +90,8 @@ export function NoteReaderPane({
   saving,
   saveConflict,
   saveError,
+  reloadSeq = 0,
+  initialFocus = null,
   portalContainer,
   onSelectFolder,
   onSelectTag,
@@ -94,6 +100,7 @@ export function NoteReaderPane({
   onRequestDelete,
   onDraftChange,
   onSaveEdit,
+  onCompleteEdit,
   onRetryRead,
   onReloadFromDisk,
   onLinkClick,
@@ -174,6 +181,7 @@ export function NoteReaderPane({
                       >
                         <DropdownMenuItem
                           icon="sparkles"
+                          shortcut={<Kbd size="sm" desktopOnly>A</Kbd>}
                           onSelect={() => {
                             focusTransferredRef.current = true
                             onAskAi(activeNote.path)
@@ -281,9 +289,12 @@ export function NoteReaderPane({
             saving={saving}
             saveConflict={saveConflict}
             saveError={saveError}
+            reloadSeq={reloadSeq}
+            initialFocus={initialFocus}
             portalContainer={portalContainer}
             onDraftChange={onDraftChange}
             onSave={onSaveEdit}
+            onCompleteEdit={onCompleteEdit}
             onRetryRead={onRetryRead}
             onReloadFromDisk={onReloadFromDisk}
             onLinkClick={onLinkClick}

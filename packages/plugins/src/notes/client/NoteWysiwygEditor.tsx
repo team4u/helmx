@@ -20,6 +20,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from 'react'
@@ -43,6 +44,7 @@ import {
   splitNoteSegments,
   updateFrontmatterTitle,
 } from './note-segments.ts'
+import { isModEnterKey } from './shortcuts.ts'
 
 export type NoteEditorMode = MarkdownEditorMode
 
@@ -53,9 +55,12 @@ export interface NoteWysiwygEditorProps {
   draftContent: string
   saving: boolean
   isDirty: boolean
+  reloadSeq?: number
+  initialFocus?: 'title' | 'body' | null
   portalContainer?: HTMLElement | null
   onDraftChange: (nextFullContent: string) => void
   onSave: () => void
+  onCompleteEdit?: () => void
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
@@ -74,11 +79,14 @@ export function NoteWysiwygEditor({
   noteTitle,
   originalContent,
   draftContent,
-  saving,
+  saving: _saving,
   isDirty,
+  reloadSeq = 0,
+  initialFocus = null,
   portalContainer: _portalContainer,
   onDraftChange,
   onSave,
+  onCompleteEdit,
   onLinkClick,
   resolveImageSrc,
   onUploadAsset,
@@ -103,6 +111,8 @@ export function NoteWysiwygEditor({
   const [uploadingCount, setUploadingCount] = useState<number>(0)
 
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
+  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const didAutoFocusRef = useRef(false)
   const segmentsRef = useRef(segments)
   segmentsRef.current = segments
   const draftContentRef = useRef(draftContent)
@@ -113,25 +123,29 @@ export function NoteWysiwygEditor({
   const originalTrailingNewlineRef = useRef<boolean>(
     splitNoteSegments(originalContent).body.endsWith('\n'),
   )
-  const prevOriginalRef = useRef<string>(originalContent)
+  const prevReloadSeqRef = useRef<number>(reloadSeq)
+  const prevNotePathRef = useRef<string | undefined>(notePath)
 
-  const savingRef = useRef(saving)
-  savingRef.current = saving
   const isDirtyRef = useRef(isDirty)
   isDirtyRef.current = isDirty
+  const initialFocusRef = useRef(initialFocus)
+  initialFocusRef.current = initialFocus
   const onDraftChangeRef = useRef(onDraftChange)
   onDraftChangeRef.current = onDraftChange
   const onSaveRef = useRef(onSave)
   onSaveRef.current = onSave
+  const onCompleteEditRef = useRef(onCompleteEdit)
+  onCompleteEditRef.current = onCompleteEdit
   const onLinkClickRef = useRef(onLinkClick)
   onLinkClickRef.current = onLinkClick
   const onUploadAssetRef = useRef(onUploadAsset)
   onUploadAssetRef.current = onUploadAsset
 
-  // Reset editor state cleanly when parent reloads from disk or switches to a different note.
+  // Reset editor state cleanly ONLY on explicit disk reload or note path change (never on auto-save).
   useEffect(() => {
-    if (originalContent === prevOriginalRef.current) return
-    prevOriginalRef.current = originalContent
+    if (reloadSeq === prevReloadSeqRef.current && notePath === prevNotePathRef.current) return
+    prevReloadSeqRef.current = reloadSeq
+    prevNotePathRef.current = notePath
     originalTrailingNewlineRef.current = splitNoteSegments(originalContent).body.endsWith('\n')
     setRawOpen(false)
     const nextUnclosed = splitNoteSegments(draftContent).hasUnclosedFrontmatter
@@ -139,7 +153,20 @@ export function NoteWysiwygEditor({
     if (nextUnclosed) {
       setMode('source')
     }
-  }, [originalContent, draftContent])
+  }, [reloadSeq, notePath, originalContent, draftContent])
+
+  // Auto-focus title (on New Note) or body (on Edit) once when editor enters edit mode.
+  useEffect(() => {
+    if (didAutoFocusRef.current) return
+    const target = initialFocusRef.current
+    if (target === null || target === undefined) return
+    didAutoFocusRef.current = true
+    if (target === 'title' && titleInputRef.current !== null) {
+      titleInputRef.current.focus()
+      return
+    }
+    editorRef.current?.focus('start')
+  }, [])
 
   // Clear unclosed YAML warning once fixed in Source mode; guard WYSIWYG if frontmatter is unclosed.
   useEffect(() => {
@@ -208,8 +235,63 @@ export function NoteWysiwygEditor({
   }, [])
 
   const triggerSaveShortcut = useCallback((): void => {
-    if (isDirtyRef.current && !savingRef.current) {
+    if (isDirtyRef.current) {
       onSaveRef.current()
+    }
+  }, [])
+
+  const handleEditorKeyDown = useCallback((event: KeyboardEvent): boolean | void => {
+    if (isModEnterKey(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      onCompleteEditRef.current?.()
+      return true
+    }
+  }, [])
+
+  const handleTitleKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+      const native = event.nativeEvent
+      if (native.isComposing || event.keyCode === 229) return
+      if (isModEnterKey(event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        onCompleteEditRef.current?.()
+        return
+      }
+      if (
+        event.key === 'Enter' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        event.preventDefault()
+        editorRef.current?.focus('start')
+        return
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 's'
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        triggerSaveShortcut()
+      }
+    },
+    [triggerSaveShortcut],
+  )
+
+  const handleContainerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.defaultPrevented) return
+    const native = event.nativeEvent
+    if (native.isComposing || event.keyCode === 229) return
+    if (isModEnterKey(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      onCompleteEditRef.current?.()
     }
   }, [])
 
@@ -256,7 +338,7 @@ export function NoteWysiwygEditor({
   const handleUploadFiles = useCallback(
     async (files: File[]): Promise<void> => {
       const uploader = onUploadAssetRef.current
-      if (uploader === undefined || savingRef.current || files.length === 0) return
+      if (uploader === undefined || files.length === 0) return
       setUploadingCount((c) => c + files.length)
       try {
         for (const file of files) {
@@ -295,13 +377,14 @@ export function NoteWysiwygEditor({
       segments.hasFrontmatterTitle ? (
         <div className="notes-wysiwyg-title-row">
           <input
+            ref={titleInputRef}
             type="text"
             className="notes-wysiwyg-title-input"
             value={segments.frontmatterTitle ?? ''}
-            disabled={saving}
             placeholder={t(NOTES_EDITOR_COPY.titlePlaceholder)}
             aria-label={t(NOTES_EDITOR_COPY.titleLabel)}
             onChange={handleTitleChange}
+            onKeyDown={handleTitleKeyDown}
           />
         </div>
       ) : showFallbackReadOnlyTitle ? (
@@ -347,28 +430,30 @@ export function NoteWysiwygEditor({
 
   return (
     <UiLocaleProvider locale={locale}>
-      <MarkdownEditor
-        ref={editorRef}
-        variant="document"
-        className="notes-wysiwyg-root"
-        value={mode === 'wysiwyg' ? segments.body : draftContent}
-        onChange={handleEditorChange}
-        mode={mode}
-        onModeChange={handleModeChange}
-        disabled={saving}
-        forceSourceFallback={unclosedWarning}
-        warningSlot={warningSlot}
-        headerSlot={headerSlot}
-        belowEditorSlot={belowEditorSlot}
-        footerSlot={footerSlot}
-        onSave={triggerSaveShortcut}
-        onLinkClick={onLinkClick !== undefined ? handleEditorLinkClick : undefined}
-        resolveImageSrc={resolveImageSrc}
-        onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
-        uploading={uploading}
-        registerEditorCleanup={registerEditorCleanup}
-        loader={loader}
-      />
+      <div className="notes-wysiwyg-container" onKeyDown={handleContainerKeyDown}>
+        <MarkdownEditor
+          ref={editorRef}
+          variant="document"
+          className="notes-wysiwyg-root"
+          value={mode === 'wysiwyg' ? segments.body : draftContent}
+          onChange={handleEditorChange}
+          mode={mode}
+          onModeChange={handleModeChange}
+          forceSourceFallback={unclosedWarning}
+          warningSlot={warningSlot}
+          headerSlot={headerSlot}
+          belowEditorSlot={belowEditorSlot}
+          footerSlot={footerSlot}
+          onSave={triggerSaveShortcut}
+          onEditorKeyDown={handleEditorKeyDown}
+          onLinkClick={onLinkClick !== undefined ? handleEditorLinkClick : undefined}
+          resolveImageSrc={resolveImageSrc}
+          onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
+          uploading={uploading}
+          registerEditorCleanup={registerEditorCleanup}
+          loader={loader}
+        />
+      </div>
     </UiLocaleProvider>
   )
 }
