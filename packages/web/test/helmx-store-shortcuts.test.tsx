@@ -7,6 +7,7 @@ import type { Root } from 'react-dom/client'
 import type { ConversationSummary, PluginSummary, PluginUiContribution, Profile } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
 import { flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   activeTargetForPanel,
   resolveFocusedPanel,
@@ -29,7 +30,6 @@ import {
   persistSidebarCollapsed,
   type HelmxShortcutDetail,
 } from '../src/shell/shortcuts-model.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { resetStandbyDrafts } from '../src/conversation/standby-model.js'
 import type { ActiveModal, HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 
@@ -312,7 +312,6 @@ describe("helmx-store-shortcuts", () => {
     abortCalls = []
     artifactRequests = []
     resetStandbyDrafts()
-    setComposerEditorMode('wysiwyg')
     window.localStorage.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
   }, { timeout: 60_000 })
 
@@ -1152,31 +1151,18 @@ describe("helmx-store-shortcuts", () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
     assert.ok(document.querySelector('.shortcuts-modal') === null, 'Mod+/ closes ShortcutsModal')
 
-    // Switch standby composer to Source mode to type an unsent draft, blur it, then press Mod+Shift+O -> focuses textarea without wiping draft
-    const modeToggleBtn = host!.querySelector<HTMLButtonElement>('button.composer-mode-toggle')
-    assert.ok(modeToggleBtn !== null, 'composer mode toggle button must exist')
-    await act(async () => {
-      modeToggleBtn.click()
-    })
-    const textarea = host!.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
-    assert.ok(textarea !== null, 'standby composer source textarea must exist')
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-      const tracker = (textarea as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-      const prev = tracker?.getValue() ?? ''
-      setter.call(textarea, 'keep unsent standby draft')
-      tracker?.setValue(prev)
-      textarea.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    assert.equal(textarea.value, 'keep unsent standby draft')
+    // Type an unsent draft in WYSIWYG standby composer, blur it, then press Mod+Shift+O -> focuses composer without wiping draft
+    const editor = await waitForComposerEditor(host!)
+    await typeComposerText(editor, 'keep unsent standby draft')
+    assert.equal(readComposerText(editor), 'keep unsent standby draft')
 
-    textarea.blur()
-    assert.ok(document.activeElement !== textarea, 'textarea is blurred before Mod+Shift+O')
+    editor.blur()
+    assert.ok(document.activeElement !== editor, 'composer is blurred before Mod+Shift+O')
 
     const evRefocus = dispatchWindowKey({ ...modInit('O'), shiftKey: true })
     assert.equal(evRefocus.defaultPrevented, true)
-    assert.ok(document.activeElement === textarea, 'Mod+Shift+O on same standby page must focus composer textarea')
-    assert.equal(textarea.value, 'keep unsent standby draft', 'Mod+Shift+O must preserve unsent standby draft')
+    assert.ok(document.activeElement === editor, 'Mod+Shift+O on same standby page must focus composer')
+    assert.equal(readComposerText(editor), 'keep unsent standby draft', 'Mod+Shift+O must preserve unsent standby draft')
 
     // Remount without builtin:plan command -> ShortcutsModal omits Ctrl+.
     act(() => root?.unmount())

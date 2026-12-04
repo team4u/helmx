@@ -104,14 +104,6 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
   // attachments; after a send failure it tells whether the user already
   // modified the draft.
   const liveDraftRef = useRef<ComposerDraftVersion>(draftVersionOf('', null, []))
-  // Instance refs only, no state closures: empty deps keep a constant
-  // identity, serving as the stable dependency of downstream useCallbacks.
-  const syncLiveDraft = useCallback(
-    (text: string, target: number | null, attachments: ReadonlyArray<PendingAttachment>): void => {
-      liveDraftRef.current = draftVersionOf(text, target, attachments)
-    },
-    [],
-  )
   const dirtySinkRef = useRef(dirtySink)
   dirtySinkRef.current = dirtySink
   const publishHiddenDirty = useCallback((): void => {
@@ -127,6 +119,16 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
     sink.current = snap
     sink.publish?.(snap)
   }, [])
+  // Instance refs only, no state closures: empty deps keep a constant
+  // identity, serving as the stable dependency of downstream useCallbacks.
+  const syncLiveDraft = useCallback(
+    (text: string, target: number | null, attachments: ReadonlyArray<PendingAttachment>): void => {
+      liveDraftRef.current = draftVersionOf(text, target, attachments)
+      // Mirror synchronous draft edits before an immediate Activity hide skips child render.
+      publishHiddenDirty()
+    },
+    [publishHiddenDirty],
+  )
 
   // The active conversation is tracked through a ref committed in the layout phase so that
   // write-backs after an await can tell whether the user already navigated elsewhere.

@@ -102,11 +102,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
       ) {
         return false
       }
-      if (explicitReq?.caret !== undefined) {
-        if (!focusComposerInput(textareaRef, explicitReq.caret)) {
-          el.focus({ preventScroll: true })
-        }
-      } else {
+      if (!focusComposerInput(textareaRef, explicitReq?.caret)) {
         el.focus({ preventScroll: true })
       }
       const active = typeof document === 'undefined' ? null : document.activeElement

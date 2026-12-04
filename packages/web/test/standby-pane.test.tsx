@@ -34,7 +34,7 @@ import {
   standbyDraftKey,
   updateStandbyDraft,
 } from '../src/conversation/standby-model.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
+import { appendComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 ensureHappyDom()
 
@@ -100,16 +100,12 @@ function cleanup(): void {
   while (createdStores.length > 0) {
     createdStores.pop()!.dispose()
   }
-  setComposerEditorMode('wysiwyg')
   resetStandbyDrafts()
   resetHappyDom()
 }
 
 async function waitForManagedEditable(host: HTMLElement, selector = '.helmx-md-prosemirror[data-composer-draft-managed="true"]'): Promise<HTMLElement> {
-  await waitForCondition(() => host.querySelector(selector) !== null)
-  const el = host.querySelector<HTMLElement>(selector)
-  assert.ok(el !== null)
-  return el
+  return waitForComposerEditor(host, selector)
 }
 
 describe('standby-pane UX', () => {
@@ -208,19 +204,6 @@ describe('standby-pane UX', () => {
       document.activeElement !== mounted.host.querySelector('[data-composer-draft-managed="true"]'),
       'passive coarse touch mount blocks auto-focus',
     )
-    cleanup()
-
-    setComposerEditorMode('source')
-    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
-    mounted = await mountDomRoot(
-      e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
-    )
-    const explicitMobileTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-    assert.ok(
-      document.activeElement === explicitMobileTa,
-      'explicit focus ticket synchronously focuses standby textarea on coarse-touch mount',
-    )
-    assert.equal(getStandbyFocusRequest(), null, 'consumed explicit focus ticket is cleared')
     cleanup()
 
     requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
@@ -758,40 +741,11 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement !== touchCwdInput, 'coarse touch device does not auto-focus cwd input')
   })
 
-  test('explicit requestStandbyFocus with caret="end" places caret at end of staged draft in Source and preserves WYSIWYG focus', { timeout: 60_000 }, async () => {
+  test('explicit requestStandbyFocus with caret="end" preserves WYSIWYG focus and places caret at end of staged draft', { timeout: 60_000 }, async () => {
     stubMatchMedia(() => false)
-    setComposerEditorMode('source')
     const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const initialDraft = '[Vault Overview](topics/overview.md)\n'
-    updateStandbyDraft(draftKey, { text: initialDraft })
-    requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
-
-    const store = makeStandbyStore()
-    mounted = await mountDomRoot(
-      e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant' })),
-    )
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-    assert.ok(ta !== null)
-    assert.ok(document.activeElement === ta, 'Source textarea must be focused')
-    assert.equal(ta.value, initialDraft)
-    assert.equal(ta.selectionStart, initialDraft.length)
-    assert.equal(ta.selectionEnd, initialDraft.length)
-
-    // Updating the draft on an already-mounted pane + new caret='end' ticket moves caret to new end
     const secondDraft = `${initialDraft}[Linked Guide](topics/linked.md)\n`
-    await act(async () => {
-      updateStandbyDraft(draftKey, { text: secondDraft })
-      requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
-    })
-    assert.ok(document.activeElement === ta, 'Source textarea remains focused after append')
-    assert.equal(ta.value, secondDraft)
-    assert.equal(ta.selectionStart, secondDraft.length)
-    assert.equal(ta.selectionEnd, secondDraft.length)
-    cleanup()
-
-    // WYSIWYG mode: keeps editor focused with updated content after explicit caret='end' update
-    stubMatchMedia(() => false)
-    setComposerEditorMode('wysiwyg')
     updateStandbyDraft(draftKey, { text: initialDraft })
     requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true, caret: 'end' })
     mounted = await mountDomRoot(
@@ -808,5 +762,41 @@ describe('standby-pane UX', () => {
     await flushAnimationFrames()
     assert.ok(document.activeElement === pm, 'WYSIWYG editor remains focused after draft append')
     assert.ok((pm.textContent ?? '').includes('Linked Guide'))
+    await act(async () => {
+      appendComposerText(pm, 'TAIL')
+    })
+    assert.ok((pm.textContent ?? '').endsWith('TAIL'), 'caret lands at end of staged WYSIWYG draft')
+  })
+
+  test('auto-focus and explicit focus recover when browser ignores focus() inside .helmx-md-host--hidden during async Milkdown load', { timeout: 60_000 }, async () => {
+    stubMatchMedia(() => false)
+    const origFocus = HTMLElement.prototype.focus
+    HTMLElement.prototype.focus = function (options?: FocusOptions): void {
+      if (this instanceof Element && this.closest('.helmx-md-host--hidden') !== null) {
+        return
+      }
+      origFocus.call(this, options)
+    }
+    try {
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
+      )
+      const pm = await waitForManagedEditable(mounted.host)
+      await waitForCondition(() => document.activeElement === pm)
+      assert.ok(document.activeElement === pm, 'auto-focus lands once .helmx-md-host--hidden is cleared')
+      cleanup()
+
+      stubMatchMedia((q) => q === '(hover: none) and (pointer: coarse)')
+      requestStandbyFocus({ panel: 'primary', profileId: 'assistant', explicit: true })
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: makeStandbyStore() }, e(AgentStandbyPane, { profileId: 'assistant' })),
+      )
+      const mobilePm = await waitForManagedEditable(mounted.host)
+      await waitForCondition(() => document.activeElement === mobilePm)
+      assert.ok(document.activeElement === mobilePm, 'explicit focus ticket lands once .helmx-md-host--hidden is cleared')
+      assert.equal(getStandbyFocusRequest(), null)
+    } finally {
+      HTMLElement.prototype.focus = origFocus
+    }
   })
 })

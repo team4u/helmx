@@ -27,8 +27,13 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   getComposerPlaceholder,
   parseCompactSlashCommand,
-  setComposerEditorMode,
 } from '../src/conversation/composer-model.js'
+import {
+  findVisibleComposerEditor,
+  readComposerText,
+  setComposerText,
+  waitForComposerEditor,
+} from './helpers/composer-editor-harness.js'
 
 const enT = createWebTranslator('en')
 
@@ -56,8 +61,7 @@ describe("compaction-ui", () => {
 
   beforeEach(() => {
     savedResizeObserver = globalThis.ResizeObserver
-    setComposerEditorMode('source')
-  })
+  }, { timeout: 60_000 })
 
   afterEach(() => {
     for (const r of activeRoots) {
@@ -72,8 +76,7 @@ describe("compaction-ui", () => {
     window.history.replaceState(null, '', '/')
     globalThis.fetch = originalFetch
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = savedResizeObserver
-    setComposerEditorMode('wysiwyg')
-  })
+  }, { timeout: 60_000 })
 
   function makeConversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
     return {
@@ -108,14 +111,7 @@ describe("compaction-ui", () => {
     })
   }
 
-  function typeInto(ta: HTMLTextAreaElement, text: string): void {
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-    const tracker = (ta as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-    const prev = tracker?.getValue() ?? ''
-    setter.call(ta, text)
-    tracker?.setValue(prev)
-    ta.dispatchEvent(new Event('input', { bubbles: true }))
-  }
+  const typeInto = setComposerText
 
   interface CapturedRequest {
     method: string
@@ -301,10 +297,10 @@ describe("compaction-ui", () => {
     await act(async () => {
       root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null })))
     })
+    const ta = await waitForComposerEditor(host)
 
     // Placeholder switches to the busy variant
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-    assert.equal(ta.placeholder, getComposerPlaceholder(true, false, enT))
+    assert.equal(ta.getAttribute('data-placeholder'), getComposerPlaceholder(true, false, enT))
 
     // Empty draft shows the stop button
     const abortBtn = host.querySelector<HTMLButtonElement>('button.composer-abort-button[aria-label="Stop the current execution"]')
@@ -355,7 +351,7 @@ describe("compaction-ui", () => {
       root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation: idleConv, prefill: null })))
     })
 
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const ta = await waitForComposerEditor(host)
 
     // 1) /compact <instructions>
     await act(async () => {
@@ -368,7 +364,7 @@ describe("compaction-ui", () => {
     assert.equal(captured.length, 1)
     assert.equal(captured[0]!.path, '/api/conversations/1/compact')
     assert.deepEqual(captured[0]!.body, { instructions: '保留测试与错误日志' })
-    assert.equal(ta.value, '')
+    assert.equal(readComposerText(ta), '')
     assert.ok(store.getNotices().some((n: ToastNotice) => n.title === 'Compaction submitted'))
 
     // 2) /compact + whitespace only: no instructions carried
@@ -389,15 +385,16 @@ describe("compaction-ui", () => {
       root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation: compactingConv, prefill: null })))
     })
 
+    const activeTa = findVisibleComposerEditor(host)!
     await act(async () => {
-      typeInto(ta, '/compact 再精简一次')
+      typeInto(activeTa, '/compact 再精简一次')
     })
     await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      activeTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     await act(async () => {})
     assert.equal(captured.length, 2, 'no duplicate /compact or /input request may be sent at compacting=true')
-    assert.equal(ta.value, '', 'the draft must be cleared')
+    assert.equal(readComposerText(activeTa), '', 'the draft must be cleared')
     assert.ok(
       store.getNotices().some(
         (n) =>

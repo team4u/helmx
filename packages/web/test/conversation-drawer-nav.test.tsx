@@ -7,7 +7,7 @@ import type { Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
 import { flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
+import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
 import { activeRightStageFrame } from '../src/lib/right-stage-model.js'
 import {
@@ -290,7 +290,6 @@ async function mountReal(
 }
 
 function reset(): void {
-  setComposerEditorMode('wysiwyg')
   if (root !== undefined) act(() => root?.unmount())
   root = undefined
   host?.remove()
@@ -507,17 +506,13 @@ describe('conversation-right-stage-nav', () => {
   })
 
   test('下层帧通过 <Activity> 保活：切换同行标签再切回，草稿输入不丢失', { timeout: 60_000 }, async () => {
-    setComposerEditorMode('source')
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11')
-    const textarea11 = document.querySelector<HTMLTextAreaElement>(
-      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea.helmx-md-source-textarea',
-    )
-    assert.ok(textarea11 !== null, '右舞台 #11 应渲染输入框')
-    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+    const frame11 = document.querySelector<HTMLElement>('.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame')
+    assert.ok(frame11 !== null, '右舞台 #11 帧应存在')
+    const editor11 = await waitForComposerEditor(frame11)
     await act(async () => {
-      nativeSetter?.call(textarea11, '保留草稿内容')
-      textarea11!.dispatchEvent(new Event('input', { bubbles: true }))
+      setComposerText(editor11, '保留草稿内容')
     })
     await settle()
 
@@ -535,18 +530,16 @@ describe('conversation-right-stage-nav', () => {
       storeHandle!.closeRightTab('c:111')
     })
     await settle()
-    const restoredTextarea = document.querySelector<HTMLTextAreaElement>(
-      '.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame textarea.helmx-md-source-textarea',
-    )
-    assert.equal(restoredTextarea?.value, '保留草稿内容', '切回同行页签时输入框草稿应经 <Activity> 完整保留')
+    const restoredFrame = document.querySelector<HTMLElement>('.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame')!
+    const restoredEditor = await waitForComposerEditor(restoredFrame)
+    assert.equal(readComposerText(restoredEditor), '保留草稿内容', '切回同行页签时输入框草稿应经 <Activity> 完整保留')
   })
 
   test('右舞台平级标签（c:11 与 #11 · 工作台）、草稿保活、零嵌套条与 [Move to main]', { timeout: 60_000 }, async () => {
-    setComposerEditorMode('source')
     mockViewportWidth(true)
     await mount('#/c/1?right=c/11', rightWorkbenchFixture())
 
-    const convFrame = document.querySelector('.right-stage-conv-frame')
+    const convFrame = document.querySelector<HTMLElement>('.right-stage-conv-frame')
     assert.ok(convFrame !== null)
     assert.ok(
       convFrame.querySelector('.pane-actions button[aria-label^="Workbench"]') === null,
@@ -558,12 +551,9 @@ describe('conversation-right-stage-nav', () => {
     )
 
     // 在右侧会话输入草稿 -> 通过面板选择器/动作打开同会话工作台页签 -> 切回 c:11 草稿完整保留
-    const chatTextarea = convFrame.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
-    assert.ok(chatTextarea !== null)
-    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+    const chatEditor = await waitForComposerEditor(convFrame)
     await act(async () => {
-      nativeSetter?.call(chatTextarea, '平级标签切换草稿保活')
-      chatTextarea!.dispatchEvent(new Event('input', { bubbles: true }))
+      setComposerText(chatEditor, '平级标签切换草稿保活')
     })
 
     const pickerBtn = document.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')
@@ -592,8 +582,9 @@ describe('conversation-right-stage-nav', () => {
     })
     await settle()
     assert.equal(observed?.rightStage.activeKey, 'c:11')
+    const restoredChatEditor = await waitForComposerEditor(document.querySelector<HTMLElement>('.right-stage-conv-frame')!)
     assert.equal(
-      document.querySelector<HTMLTextAreaElement>('.right-stage-conv-frame textarea.helmx-md-source-textarea')?.value,
+      readComposerText(restoredChatEditor),
       '平级标签切换草稿保活',
     )
 

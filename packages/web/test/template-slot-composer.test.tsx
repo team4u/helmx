@@ -37,7 +37,14 @@ import {
   updateStandbyDraft,
 } from '../src/conversation/standby-model.js'
 import { resetRecoverableDrafts } from '../src/conversation/composer-send/recoverable-draft.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
+import {
+  appendComposerText,
+  findVisibleComposerEditor,
+  readComposerText,
+  setComposerSelection,
+  setComposerText,
+  waitForComposerEditor,
+} from './helpers/composer-editor-harness.js'
 
 ensureHappyDom()
 
@@ -178,7 +185,6 @@ function cleanup(): void {
   while (createdStores.length > 0) {
     createdStores.pop()!.dispose()
   }
-  setComposerEditorMode('wysiwyg')
   resetStandbyDrafts()
   resetRecoverableDrafts()
   resetHappyDom()
@@ -189,32 +195,31 @@ describe('TemplateSlotComposer & starter integration', () => {
 
   test('freeform typing in plain textarea never hijacks into template mode (even with {{...}}, ${{...}}, {{ .Values }})', { timeout: 60_000 }, async () => {
     stubMatchMediaFalse()
-    setComposerEditorMode('source')
     const store = makeStore()
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'notes' })),
     )
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+    const ta = await waitForComposerEditor(mounted.host)
     assert.ok(ta !== null)
 
     await act(async () => {
-      typeIntoControl(ta, '部署 ${{ secrets.TOKEN }} 和 {{ .Values.tag }} 以及 {{手动输入}}')
+      setComposerText(ta, '部署 ${{ secrets.TOKEN }} 和 {{ .Values.tag }} 以及 {{手动输入}}')
     })
 
     assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null)
-    assert.ok(mounted.host.querySelector('textarea.helmx-md-source-textarea') === ta)
-    assert.equal(ta.value, '部署 ${{ secrets.TOKEN }} 和 {{ .Values.tag }} 以及 {{手动输入}}')
+    assert.ok(findVisibleComposerEditor(mounted.host) === ta)
+    assert.equal(readComposerText(ta), '部署 ${{ secrets.TOKEN }} 和 {{ .Values.tag }} 以及 {{手动输入}}')
     const key = standbyDraftKey({ panel: 'primary', profileId: 'notes' })
     assert.equal(getStandbyDraft(key).templateSession, undefined)
   })
 
   test('StandbyIntro distinguishes template vs plain starters, activates slot composer, syncs duplicate slots, and persists draft across remount', { timeout: 60_000 }, async () => {
     stubMatchMediaFalse()
-    setComposerEditorMode('source')
     const store = makeStore()
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'notes' })),
     )
+    await waitForComposerEditor(mounted.host)
 
     const starterBtns = [...mounted.host.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')]
     assert.equal(starterBtns.length, 4)
@@ -231,13 +236,13 @@ describe('TemplateSlotComposer & starter integration', () => {
       starterBtns[0]!.click()
     })
     assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null)
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+    const ta = findVisibleComposerEditor(mounted.host)!
     assert.ok(ta !== null)
-    assert.equal(ta.value, '你好，帮我总结今天的工作。')
+    assert.equal(readComposerText(ta), '你好，帮我总结今天的工作。')
 
     // Clear draft, then click duplicate-slot template starter (`双槽联动`).
     await act(async () => {
-      typeIntoControl(ta, '')
+      setComposerText(ta, '')
     })
     await act(async () => {
       starterBtns[3]!.click()
@@ -398,7 +403,6 @@ describe('TemplateSlotComposer & starter integration', () => {
 
   test('IME composition guards Enter, Tab, and Esc; Esc closes enum dropdown first, clears when untouched, and unwraps preserving text when modified', { timeout: 60_000 }, async () => {
     stubMatchMediaFalse()
-    setComposerEditorMode('source')
     const origCreate = conversationsApi.create
     const origSubmit = conversationsApi.submitInput
     let submitCount = 0
@@ -446,15 +450,15 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.equal(selectTrigger.getAttribute('aria-expanded'), 'false')
       assert.ok(mounted.host.querySelector('[data-template-slot-composer]') !== null, 'Esc with open dropdown only closes dropdown')
 
-      // Untouched template + Esc -> clears draft completely and returns to plain textarea.
+      // Untouched template + Esc -> clears draft completely and returns to plain composer.
       await act(async () => {
         dispatchKey(focusInput, 'Escape')
       })
       assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null)
-      const clearedTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-      assert.equal(clearedTa.value, '', 'untouched Esc clears draft')
+      const clearedTa = await waitForComposerEditor(mounted.host)
+      assert.equal(readComposerText(clearedTa), '', 'untouched Esc clears draft')
 
-      // Re-activate, modify `关注方向`, then press Esc -> unwraps to plain textarea preserving filled content!
+      // Re-activate, modify `关注方向`, then press Esc -> unwraps to plain composer preserving filled content!
       await act(async () => {
         organizeBtn.click()
       })
@@ -466,17 +470,17 @@ describe('TemplateSlotComposer & starter integration', () => {
         dispatchKey(focusInput2, 'Escape')
       })
       assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null)
-      const unwrappedTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+      const unwrappedTa = await waitForComposerEditor(mounted.host)
       assert.equal(
-        unwrappedTa.value,
+        readComposerText(unwrappedTa),
         '扫描 inbox 最近 7天 的速记，围绕 架构演进 给出合并归档建议。',
-        'modified Esc preserves filled text inside plain textarea',
+        'modified Esc preserves filled text inside plain composer',
       )
-      assert.ok(document.activeElement === unwrappedTa, 'focus moves to plain textarea after unwrap')
+      assert.ok(document.activeElement === unwrappedTa, 'focus moves to plain composer after unwrap')
 
-      // Clear plain textarea, re-activate `整理速记`, test enum option click + Edit as text / Clear buttons.
+      // Clear plain composer, re-activate `整理速记`, test enum option click + Edit as text / Clear buttons.
       await act(async () => {
-        typeIntoControl(unwrappedTa, '')
+        setComposerText(unwrappedTa, '')
       })
       await act(async () => {
         organizeBtn.click()
@@ -503,12 +507,12 @@ describe('TemplateSlotComposer & starter integration', () => {
         editAsTextBtn.click()
       })
       assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null)
-      const editedTa = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-      assert.equal(editedTa.value, '扫描 inbox 最近 14天 的速记，围绕 全部主题 给出合并归档建议。')
+      const editedTa = await waitForComposerEditor(mounted.host)
+      assert.equal(readComposerText(editedTa), '扫描 inbox 最近 14天 的速记，围绕 全部主题 给出合并归档建议。')
 
-      // Clear plain textarea, re-activate, then click Clear button -> clears both templateSession and text.
+      // Clear plain composer, re-activate, then click Clear button -> clears both templateSession and text.
       await act(async () => {
-        typeIntoControl(editedTa, '')
+        setComposerText(editedTa, '')
       })
       await act(async () => {
         organizeBtn.click()
@@ -858,7 +862,6 @@ describe('TemplateSlotComposer & starter integration', () => {
 
   test('Composer `/` slash menu fuzzy-searches templates, activates slot mode + one-turn model preset, and refuses non-empty draft overwrite', { timeout: 60_000 }, async () => {
     stubMatchMediaFalse()
-    setComposerEditorMode('source')
     const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
     const origSubmit = conversationsApi.submitInput
     conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
@@ -888,13 +891,13 @@ describe('TemplateSlotComposer & starter integration', () => {
       mounted = await mountDomRoot(
         e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
       )
-      const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+      const ta = await waitForComposerEditor(mounted.host)
       assert.ok(ta !== null)
 
       // 1. Non-empty draft + `/检查` -> warns and refuses to overwrite draft
       await act(async () => {
-        typeIntoControl(ta, '已有正文 /检查')
-        ta.setSelectionRange(ta.value.length, ta.value.length)
+        setComposerText(ta, '已有正文 /检查')
+        setComposerSelection(ta, '已有正文 /检查'.length)
       })
       const options1 = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')]
       const match1 = options1.find((el) => (el.textContent ?? '').includes('发布前检查清单'))
@@ -904,14 +907,14 @@ describe('TemplateSlotComposer & starter integration', () => {
         match1.click()
       })
       assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null, 'non-empty draft must not enter template mode')
-      assert.equal(ta.value, '已有正文 /检查', 'non-empty draft must remain intact')
+      assert.equal(readComposerText(ta), '已有正文 /检查', 'non-empty draft must remain intact')
       assert.equal(store.getNotices().length, 1)
       assert.equal(store.getNotices()[0]!.level, 'warning')
 
       // 2. Clean draft typing `/发清` (Chinese subsequence fuzzy search) -> enters TemplateSlotComposer + stages nextTurnOverride
       await act(async () => {
-        typeIntoControl(ta, '/发清')
-        ta.setSelectionRange(ta.value.length, ta.value.length)
+        setComposerText(ta, '/发清')
+        setComposerSelection(ta, '/发清'.length)
       })
       const options2 = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')]
       const match2 = options2.find((el) => (el.textContent ?? '').includes('发布前检查清单'))
@@ -943,7 +946,6 @@ describe('TemplateSlotComposer & starter integration', () => {
 
   test('Composer `+` menu wraps templates in .composer-plus-menu-templates-scroll and quick `/` trigger inserts `/` at caret 1 on empty draft', { timeout: 60_000 }, async () => {
     stubMatchMediaFalse()
-    setComposerEditorMode('source')
     const conv = makeConv(52, { status: 'idle' })
     const globalTemplates: PromptTemplate[] = [
       {
@@ -963,7 +965,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     mounted = await mountDomRoot(
       e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
     )
-    const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const ta = await waitForComposerEditor(mounted.host)
     assert.ok(ta !== null)
 
     // 1. Empty draft: open `+` menu -> scroll container holds both groups, label row shows clickable `/` trigger.
@@ -999,16 +1001,18 @@ describe('TemplateSlotComposer & starter integration', () => {
     })
     await flushMacrotask(0)
     assert.ok(document.body.querySelector('.composer-plus-menu') === null, 'clicking slash trigger closes + menu')
-    assert.equal(ta.value, '/', 'clicking slash trigger inserts / into empty draft')
-    assert.equal(ta.selectionStart, 1, 'caret lands at 1 after /')
-    assert.equal(ta.selectionEnd, 1)
-    assert.ok(document.activeElement === ta, 'textarea receives focus after closing + menu via slash trigger')
+    assert.equal(readComposerText(ta), '/', 'clicking slash trigger inserts / into empty draft')
+    assert.ok(document.activeElement === ta, 'composer receives focus after closing + menu via slash trigger')
     assert.ok(document.body.querySelector('.composer-completion-popover') !== null, 'CommandPopover opens for /')
+    await act(async () => {
+      appendComposerText(ta, 'a')
+    })
+    assert.equal(readComposerText(ta), '/a', 'caret landed at 1 after /')
 
     // Close CommandPopover, type non-empty draft, re-open `+` menu -> renders non-clickable `.composer-plus-menu-slash-hint`.
     await act(async () => {
       dispatchKey(ta, 'Escape')
-      typeIntoControl(ta, 'existing draft')
+      setComposerText(ta, 'existing draft')
     })
     await act(async () => {
       window.dispatchEvent(
@@ -1026,7 +1030,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     await act(async () => {
       slashHint.click()
     })
-    assert.equal(ta.value, 'existing draft', 'clicking non-clickable hint does not mutate draft')
+    assert.equal(readComposerText(ta), 'existing draft', 'clicking non-clickable hint does not mutate draft')
   })
 
   test('ModelPickerControl presetScopeMode switches [会话 | 临时] immediately without re-picking model and keeps reset button on both tabs', { timeout: 60_000 }, async () => {
@@ -1216,7 +1220,6 @@ describe('TemplateSlotComposer & starter integration', () => {
 
   test('Composer session-scoped template makes zero network calls on pick, sends modelScope: session, and rolls back only fromTemplate presets on clear', { timeout: 60_000 }, async () => {
     stubMatchMediaFalse()
-    setComposerEditorMode('source')
     const twoModels = [
       ...defaultModels,
       { id: 'anthropic/claude-sonnet-4', provider: 'anthropic', modelId: 'claude-sonnet-4', available: true, thinkingLevels: ['off', 'high'] },
@@ -1258,12 +1261,12 @@ describe('TemplateSlotComposer & starter integration', () => {
       mounted = await mountDomRoot(
         e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
       )
-      const ta = mounted.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+      const ta = await waitForComposerEditor(mounted.host)
 
       // 1. Select session template via `/` -> zero network calls, shows 会话 badge
       await act(async () => {
-        typeIntoControl(ta, '/长程')
-        ta.setSelectionRange(ta.value.length, ta.value.length)
+        setComposerText(ta, '/长程')
+        setComposerSelection(ta, '/长程'.length)
       })
       const match1 = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')].find(
         (el) => (el.textContent ?? '').includes('长程会话预设'),
@@ -1285,10 +1288,10 @@ describe('TemplateSlotComposer & starter integration', () => {
 
       // 2. Pick template again, manually stage a Temp override via ModelPicker (`fromTemplate: false`), then clear template -> manual override stays!
       const host = mounted.host
-      const ta2 = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+      const ta2 = await waitForComposerEditor(host)
       await act(async () => {
-        typeIntoControl(ta2, '/长程')
-        ta2.setSelectionRange(ta2.value.length, ta2.value.length)
+        setComposerText(ta2, '/长程')
+        setComposerSelection(ta2, '/长程'.length)
       })
       await act(async () => {
         document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')[0]!.click()
@@ -1322,10 +1325,10 @@ describe('TemplateSlotComposer & starter integration', () => {
       })
 
       // 3. Pick session template again, fill slot, and submit -> sends { model, thinkingLevel, modelScope: 'session' }
-      const ta3 = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+      const ta3 = await waitForComposerEditor(host)
       await act(async () => {
-        typeIntoControl(ta3, '/长程')
-        ta3.setSelectionRange(ta3.value.length, ta3.value.length)
+        setComposerText(ta3, '/长程')
+        setComposerSelection(ta3, '/长程'.length)
       })
       await act(async () => {
         document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')[0]!.click()

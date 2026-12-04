@@ -5,6 +5,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import { waitForCondition } from './helpers/dom-harness.js'
+import { findVisibleComposerEditor, readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   createShortcutsAppHarness,
   dispatchWindowKey,
@@ -12,7 +13,6 @@ import {
   modInit,
 } from './helpers/shortcuts-harness.js'
 import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { isApplePlatform, type HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -28,11 +28,13 @@ describe('helmx-store-shortcuts-e2e', () => {
   }, { timeout: 60_000 })
 
   test('App end-to-end: Mod+Shift+O on multi-profile standby toggles profile picker, navigates with arrows/Enter, migrates draft, and replaces history', { timeout: 60_000 }, async () => {
-    setComposerEditorMode('source')
     await harness.mountApp(
       '#/a/assistant',
       () =>
-        harness.getHost()?.querySelector('[data-helmx-panel="primary"] .agent-standby-pane[data-agent="assistant"] textarea.helmx-md-source-textarea') !== null &&
+        findVisibleComposerEditor(
+          harness.getHost()!,
+          '[data-helmx-panel="primary"] .agent-standby-pane[data-agent="assistant"] .helmx-md-prosemirror[data-composer-draft-managed="true"]',
+        ) !== null &&
         harness.getHost()?.querySelector('button.agent-standby-profile-trigger') !== null,
       {
         profiles: [
@@ -45,32 +47,25 @@ describe('helmx-store-shortcuts-e2e', () => {
 
     const host = harness.getHost()!
     const primaryPane = host.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
-    const textarea = primaryPane.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-    assert.ok(textarea !== null)
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-      const tracker = (textarea as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-      const prev = tracker?.getValue() ?? ''
-      setter.call(textarea, 'keep draft across picker')
-      tracker?.setValue(prev)
-      textarea.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    assert.equal(textarea.value, 'keep draft across picker')
+    const editor = await waitForComposerEditor(primaryPane)
+    assert.ok(editor !== null)
+    await typeComposerText(editor, 'keep draft across picker')
+    assert.equal(readComposerText(editor), 'keep draft across picker')
 
     const historyLenBefore = window.history.length
 
-    const evOpen = dispatchWindowKey({ ...modInit('O'), shiftKey: true }, textarea)
+    const evOpen = dispatchWindowKey({ ...modInit('O'), shiftKey: true }, editor)
     assert.equal(evOpen.defaultPrevented, true)
     await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') !== null)
     assert.ok(document.querySelector('.agent-standby-profile-popover') !== null, 'Mod+Shift+O opens profile picker')
 
     const evClose = dispatchWindowKey({ ...modInit('O'), shiftKey: true }, document.activeElement ?? undefined)
     assert.equal(evClose.defaultPrevented, true)
-    await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') === null && document.activeElement === textarea)
+    await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') === null && document.activeElement === editor)
     assert.ok(document.querySelector('.agent-standby-profile-popover') === null, 'second Mod+Shift+O closes profile picker')
-    assert.ok(document.activeElement === textarea, 'closing profile picker returns focus to textarea')
+    assert.ok(document.activeElement === editor, 'closing profile picker returns focus to composer')
 
-    dispatchWindowKey({ ...modInit('O'), shiftKey: true }, textarea)
+    dispatchWindowKey({ ...modInit('O'), shiftKey: true }, editor)
     await waitForCondition(() => document.querySelector('.agent-standby-profile-popover') !== null)
     const popover = document.querySelector<HTMLElement>('.agent-standby-profile-popover')!
     assert.ok(popover !== null)
@@ -81,17 +76,23 @@ describe('helmx-store-shortcuts-e2e', () => {
       (document.activeElement ?? popover).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => {
-      const ta = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.helmx-md-source-textarea')
+      const ta = findVisibleComposerEditor(
+        primaryPane,
+        '.agent-standby-pane[data-agent="coder"] .helmx-md-prosemirror[data-composer-draft-managed="true"]',
+      )
       return document.querySelector('.agent-standby-profile-popover') === null && window.location.hash === '#/a/coder' && ta !== null && document.activeElement === ta
     })
 
     assert.ok(document.querySelector('.agent-standby-profile-popover') === null)
     assert.equal(window.location.hash, '#/a/coder')
     assert.equal(window.history.length, historyLenBefore, 'switching standby profile replaces history instead of pushing')
-    const coderTa = primaryPane.querySelector<HTMLTextAreaElement>('.agent-standby-pane[data-agent="coder"] textarea.helmx-md-source-textarea')!
-    assert.ok(coderTa !== null)
-    assert.equal(coderTa.value, 'keep draft across picker', 'draft migrates to coder standby')
-    assert.ok(document.activeElement === coderTa, 'focus lands in coder standby textarea')
+    const coderEditor = findVisibleComposerEditor(
+      primaryPane,
+      '.agent-standby-pane[data-agent="coder"] .helmx-md-prosemirror[data-composer-draft-managed="true"]',
+    )!
+    assert.ok(coderEditor !== null)
+    assert.equal(readComposerText(coderEditor), 'keep draft across picker', 'draft migrates to coder standby')
+    assert.ok(document.activeElement === coderEditor, 'focus lands in coder standby composer')
   })
 
   test('App end-to-end: Mod+I, New Topic focus, Chinese IME keyCode 229 and Ctrl+; across primary/split/drawer/standby (shared App)', { timeout: 60_000 }, async () => {

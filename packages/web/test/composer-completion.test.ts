@@ -31,7 +31,14 @@ import { groupUiContributions } from '../src/lib/types.js'
 import type { ArtifactMetadata } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { CommandPopover } from '../src/conversation/CommandPopover.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
+import {
+  appendComposerText,
+  findVisibleComposerEditor,
+  readComposerText,
+  setComposerSelection,
+  setComposerText,
+  waitForComposerEditor,
+} from './helpers/composer-editor-harness.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
   buildCompletionActionCall,
@@ -264,22 +271,11 @@ function makeStore(conversation: ConversationSummary, opts: LocalMountOptions = 
   }
 }
 
-function typeInto(ta: HTMLTextAreaElement, text: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-  const tracker = (ta as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-  const prev = tracker?.getValue() ?? ''
-  setter.call(ta, text)
-  tracker?.setValue(prev)
-  ta.dispatchEvent(new Event('input', { bubbles: true }))
-}
-
 async function mount(conversation: ConversationSummary, opts: LocalMountOptions) {
-  setComposerEditorMode('source')
   const made = makeStore(conversation, opts)
   const host = document.createElement('div')
   document.body.appendChild(host)
   let root: ReturnType<typeof createRoot> | undefined
-  let prefill: { text: string; tick: number; onlyIfEmpty?: boolean } | null = null
   const render = (p: { text: string; tick: number; onlyIfEmpty?: boolean } | null): void => {
     root = root ?? createRoot(host)
     const r = root
@@ -294,9 +290,14 @@ async function mount(conversation: ConversationSummary, opts: LocalMountOptions)
     })
   }
   render(null)
-  const ta = (): HTMLTextAreaElement => host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+  await waitForComposerEditor(host)
+  const ta = (): HTMLElement => {
+    const el = findVisibleComposerEditor(host)
+    if (el === null) throw new Error('the composer editor must exist')
+    return el
+  }
   const type = async (text: string): Promise<void> => {
-    await act(async () => { typeInto(ta(), text) })
+    await act(async () => { setComposerText(ta(), text) })
   }
   const key = async (k: string, init?: KeyboardEventInit): Promise<void> => {
     await act(async () => {
@@ -321,7 +322,6 @@ async function mount(conversation: ConversationSummary, opts: LocalMountOptions)
     unmount: () => {
       act(() => root?.unmount())
       host.remove()
-      setComposerEditorMode('wysiwyg')
     },
   }
 }
@@ -358,8 +358,9 @@ test('interaction: @ shows only plugin doc-source candidates, never host artifac
     // Pick the plugin candidate via keyboard: replaces only @; surrounding text stays
     await app.key('Enter')
     await act(async () => {})
-    assert.equal(app.ta().value, '请看 @记忆库 ')
-    assert.equal(app.ta().selectionStart, '请看 @记忆库 '.length, 'the caret lands after the inserted text')
+    assert.equal(readComposerText(app.ta()), '请看 @记忆库 ')
+    await act(async () => { appendComposerText(app.ta(), '!') })
+    assert.equal(readComposerText(app.ta()), '请看 @记忆库 !', 'the caret lands after the inserted text')
     assert.ok(app.completionPopover() === null, 'the popover closes after picking')
   } finally {
     app.unmount()
@@ -395,8 +396,9 @@ test('interaction: Enter with the @ popover open only picks the profile and keep
     assert.equal(ev.defaultPrevented, true, 'Enter is intercepted by the popover')
     assert.equal(propagationStopped, true, 'propagation stops so the textarea never sees it and sends')
     assert.equal(submitCalls, 0, 'picking a profile never calls submitInput to send directly')
-    assert.equal(app.ta().value, '@coder ', '角色保留在文本框内')
-    assert.equal(app.ta().selectionStart, '@coder '.length, 'the caret lands after the profile text')
+    assert.equal(readComposerText(app.ta()), '@coder ', '角色保留在文本框内')
+    await act(async () => { appendComposerText(app.ta(), '!') })
+    assert.equal(readComposerText(app.ta()), '@coder !', 'the caret lands after the profile text')
     assert.ok(app.completionPopover() === null, 'the popover is closed')
 
     // Only after typing the rest of the message and pressing Enter does the send actually fire
@@ -425,7 +427,7 @@ test('regression: with conversation artifacts but no registered @ sources, no po
     assert.equal(app.completionItems().length, 0, 'artifacts are not a built-in completion source')
     await app.type('@报告')
     assert.equal(app.completionItems().length, 0, 'searching never injects artifact candidates either')
-    assert.equal(app.ta().value, '@报告', 'the trigger and typed text stay')
+    assert.equal(readComposerText(app.ta()), '@报告', 'the trigger and typed text stay')
     // Without sources Enter is not swallowed by a popover: it takes the send branch
     // (unconditional preventDefault); the popover-intercept path never preventDefaults and
     // the popover is not even mounted.
@@ -509,7 +511,7 @@ test('interaction: request race — a late response after switching conversation
     await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
     const popover = app.completionPopover()
     assert.ok(popover === null, 'the late response never restores the popover')
-    assert.equal(app.ta().value, '@', 'the draft is unaffected by the late response')
+    assert.equal(readComposerText(app.ta()), '@', 'the draft is unaffected by the late response')
   } finally {
     app.unmount()
   }
@@ -531,7 +533,7 @@ test('interaction: with >12 candidates keyboard cycling stays within the visible
     for (let i = 0; i < 13; i++) await app.key('ArrowDown')
     await app.key('Enter')
     await act(async () => {})
-    assert.equal(app.ta().value, '@候选1 ', 'the keyboard index matches the visible candidates (cycling never escapes into invisible items)')
+    assert.equal(readComposerText(app.ta()), '@候选1 ', 'the keyboard index matches the visible candidates (cycling never escapes into invisible items)')
   } finally {
     app.unmount()
   }
@@ -545,9 +547,12 @@ test('interaction: Enter during IME composing picks no candidate and submits no 
   try {
     await app.type('@')
     await act(async () => {})
-    // happy-dom KeyboardEvent supports isComposing initialization
-    await app.key('Enter', { isComposing: true } as KeyboardEventInit)
-    assert.equal(app.ta().value, '@', 'Enter while composing picks no candidate')
+    await act(async () => {
+      app.ta().dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      app.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+      app.ta().dispatchEvent(new Event('compositionend', { bubbles: true }))
+    })
+    assert.equal(readComposerText(app.ta()), '@', 'Enter while composing picks no candidate')
     assert.notEqual(app.completionPopover(), null, 'the popover stays')
   } finally {
     app.unmount()
@@ -564,20 +569,15 @@ test('interaction: mid-caret trigger — replaces the pre-caret token; post-care
     await app.type('#旧 后面的')
     await act(async () => {
       const ta = app.ta()
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-      const tracker = (ta as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-      const prev = tracker?.getValue() ?? ''
-      setter.call(ta, '#词 后面的')
-      tracker?.setValue(prev)
-      ta.setSelectionRange(2, 2)
-      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      setComposerSelection(ta, 1, 2)
+      appendComposerText(ta, '词')
     })
     await act(async () => {})
-    assert.equal(app.ta().value, '#词 后面的')
+    assert.equal(readComposerText(app.ta()), '#词 后面的')
     assert.equal(app.completionPopover() !== null, true, 'the popover activates while the caret sits inside the # trigger word')
     await app.key('Enter')
     await act(async () => {})
-    assert.equal(app.ta().value, '#词语  后面的', 'only the pre-caret token is replaced; the text after it stays')
+    assert.equal(readComposerText(app.ta()), '#词语  后面的', 'only the pre-caret token is replaced; the text after it stays')
   } finally {
     app.unmount()
   }
@@ -589,17 +589,17 @@ test('interaction: prefill.onlyIfEmpty refuses with a warning on a non-empty dra
     await app.type('正在编辑的草稿')
     app.rerenderPrefill({ text: '引导词', tick: 1, onlyIfEmpty: true })
     await act(async () => {})
-    assert.equal(app.ta().value, '正在编辑的草稿', 'the draft is unchanged')
+    assert.equal(readComposerText(app.ta()), '正在编辑的草稿', 'the draft is unchanged')
     assert.ok(app.notices.some((n) => String(n.title).includes('Handle the current draft before picking a starter')), 'the warning notice is visible')
     // After clearing the draft, prefill is allowed
     await app.type('')
     app.rerenderPrefill({ text: '引导词', tick: 2, onlyIfEmpty: true })
     await act(async () => {})
-    assert.equal(app.ta().value, '引导词', 'the idle draft prefills successfully')
+    assert.equal(readComposerText(app.ta()), '引导词', 'the idle draft prefills successfully')
     // Default (onlyIfEmpty omitted): the existing editing behavior is unchanged — direct overwrite
     app.rerenderPrefill({ text: 'Edit and resend', tick: 3 })
     await act(async () => {})
-    assert.equal(app.ta().value, 'Edit and resend')
+    assert.equal(readComposerText(app.ta()), 'Edit and resend')
   } finally {
     app.unmount()
   }

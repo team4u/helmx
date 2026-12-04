@@ -761,16 +761,6 @@ button.attachment-chip:disabled {
   --helmx-md-max-height: 200px;
 }
 
-.composer-box .helmx-md-root--composer .helmx-md-toolbar {
-  padding: 4px 10px 4px;
-  margin-bottom: 0;
-  border-radius: 17px 17px 0 0;
-}
-
-.composer-box .helmx-md-root--composer .helmx-md-toolbar-mode {
-  display: none;
-}
-
 .composer-box .helmx-md-root--composer .helmx-md-surface,
 .composer-box .helmx-md-root--composer .helmx-md-host {
   min-height: 36px;
@@ -1075,28 +1065,6 @@ button.attachment-chip:disabled {
   gap: 4px;
   min-width: 0;
   line-height: normal;
-}
-.composer-toolbar-actions {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.composer-editor-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-.composer-format-toggle,
-.composer-mode-toggle {
-  color: var(--fg-muted);
-}
-.composer-format-toggle.is-active,
-.composer-mode-toggle.is-active {
-  color: var(--fg);
-  background: var(--bg-muted);
 }
 .composer-toolbar-right { justify-content: flex-end; }
 .composer-toolbar-left > button, .composer-extras, .composer-toolbar-right > button { flex-shrink: 0; }

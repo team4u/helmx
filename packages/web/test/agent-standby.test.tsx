@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import { describe, afterEach, test } from 'node:test'
 import { act } from 'react'
 import { ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { findVisibleComposerEditor, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   MAIN_LABEL,
   clickButton,
@@ -20,6 +21,7 @@ import {
   mountStandbyApp,
   mountStandbyPane,
   pressEnter,
+  readInputText,
   resetStandbyHarness,
   sendStandbySseEvent,
   settle,
@@ -103,7 +105,7 @@ describe('agent-standby', () => {
       assert.equal(window.location.hash, '#/c/9', 'navigates to the real conversation on success')
       assert.equal(replaces[replaces.length - 1], '#/c/9', 'draft -> real conversation uses replace without polluting the back stack')
       assert.ok(document.body.textContent?.includes('会话 9'), 'the real conversation pane renders (HTTP detail fallback, no SSE dependency)')
-      assert.ok(document.querySelector(`textarea[aria-label="${MAIN_LABEL}"]`) === null, 'the standby input unmounts')
+      assert.ok(findVisibleComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`) === null, 'the standby input unmounts')
     } finally {
       history.pushState = originalPush
       history.replaceState = originalReplace
@@ -121,7 +123,7 @@ describe('agent-standby', () => {
     const alert = document.querySelector('.agent-standby-error')
     assert.ok(alert, 'the explicit error banner shows')
     assert.ok(alert!.textContent?.includes('create failed'))
-    assert.equal(input.value, '第一条', 'the draft is preserved')
+    assert.equal(readInputText(input), '第一条', 'the draft is preserved')
     // Retry: the second create succeeds
     await act(async () => { pressEnter(input) })
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
@@ -140,7 +142,7 @@ describe('agent-standby', () => {
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 1)
     assert.ok(document.querySelector('.agent-standby-error'), 'the failure banner shows')
-    assert.equal(input.value, '会创建但发送失败', 'the draft is preserved')
+    assert.equal(readInputText(input), '会创建但发送失败', 'the draft is preserved')
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' }, 'no navigation without full-chain success')
     await act(async () => { pressEnter(input) })
     await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
@@ -178,11 +180,11 @@ describe('agent-standby', () => {
     act(() => { starterBtn!.click() })
     await settle()
     const input = textarea(MAIN_LABEL)
-    assert.equal(input.value, 'say hi', 'the empty draft prefills the starter')
+    assert.equal(readInputText(input), 'say hi', 'the empty draft prefills the starter')
     act(() => { typeInto(input, '我自己写的') })
     await act(async () => { starterBtn!.click() })
     await settle()
-    assert.equal(textarea(MAIN_LABEL).value, '我自己写的', 'a non-empty draft is not overwritten by the starter')
+    assert.equal(readInputText(textarea(MAIN_LABEL)), '我自己写的', 'a non-empty draft is not overwritten by the starter')
     assert.ok(hasNotice(store, 'Handle the current draft'), 'an explicit notice is given')
   })
 
@@ -212,8 +214,8 @@ describe('agent-standby', () => {
     assert.ok(split, 'the split standby input exists')
     act(() => { typeInto(main, '主屏草稿') })
     await settle()
-    assert.equal(textarea(MAIN_LABEL).value, '主屏草稿')
-    assert.equal(textarea('Type the first message to 编码专员').value, '', 'the split draft is unaffected by the primary panel')
+    assert.equal(readInputText(textarea(MAIN_LABEL)), '主屏草稿')
+    assert.equal(readInputText(textarea('Type the first message to 编码专员')), '', 'the split draft is unaffected by the primary panel')
   })
 
   test('switching away mid-wait: success never hijacks navigation; a notice announces the new conversation instead', { timeout: 60_000 }, async () => {
@@ -250,7 +252,7 @@ describe('agent-standby', () => {
   test('unavailable states shown honestly: plugin-disabled profile', { timeout: 60_000 }, async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'managed' })
     assert.ok(document.body.textContent?.includes('This profile does not support manual new conversations'), 'a profile managed by a disabled plugin reports explicit unavailability')
-    assert.equal(document.querySelectorAll('textarea').length, 0, 'no draft input renders')
+    assert.equal(document.querySelectorAll('.helmx-md-prosemirror[data-composer-draft-managed="true"]').length, 0, 'no draft input renders')
     assert.equal(state.createCalls.length, 0)
   })
 
@@ -268,7 +270,7 @@ describe('agent-standby', () => {
       state.assetsGate!.resolve()
       await refreshPromise
     })
-    await waitForCondition(() => document.querySelector(`textarea[aria-label="${MAIN_LABEL}"]`) !== null)
+    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
     assert.ok(textarea(MAIN_LABEL), 'the input renders once assets are ready')
   })
 
@@ -383,13 +385,13 @@ describe('agent-standby', () => {
     assert.ok(document.body.textContent?.includes('Profile info failed to load'), 'shows the real error')
     assert.ok(document.body.textContent?.includes('profiles down'), 'carries the error detail')
     assert.ok(!document.body.textContent?.includes('does not exist or was deleted'), 'must not mis-judge as missing')
-    assert.equal(document.querySelectorAll('textarea').length, 0, 'the error state renders no input')
+    assert.equal(document.querySelectorAll('.helmx-md-prosemirror[data-composer-draft-managed="true"]').length, 0, 'the error state renders no input')
     const retry = [...document.querySelectorAll<HTMLButtonElement>('button')]
       .find((btn) => btn.textContent?.trim() === 'Retry')
     assert.ok(retry, 'a retry button is offered')
     state.profilesFail = false
     await act(async () => { retry!.click() })
-    await waitForCondition(() => document.querySelector(`textarea[aria-label="${MAIN_LABEL}"]`) !== null)
+    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
     assert.ok(textarea(MAIN_LABEL), 'the input renders after a successful retry')
   })
 

@@ -4,12 +4,12 @@ import type { Root } from 'react-dom/client'
 import type { ConversationSummary, Profile } from '@helmx/protocol'
 import { jsonResponse } from '@helmx/test-kit'
 import type { ModelDescriptor } from '../../src/lib/api.js'
-import { setComposerEditorMode } from '../../src/conversation/composer-model.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
 import { resetStandbyDrafts, standbyDraftKey } from '../../src/conversation/standby-model.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { resetPluginClientCache } from '../../src/lib/plugin-client.js'
 import type { ResolvedTarget } from '../../src/lib/types.js'
+import { readComposerText, setComposerText, waitForComposerEditor } from './composer-editor-harness.js'
 import { flushMicrotasks, resetHappyDom, typeIntoControl, waitForCondition } from './dom-harness.js'
 import { hangingEventStream, type SseFrameSender } from './sse-stream.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
@@ -348,12 +348,10 @@ export function resetStandbyHarness(clearPluginCache = false): void {
   resetStandbyDrafts()
   resetCompletionQueryDebounceMs()
   if (clearPluginCache) resetPluginClientCache()
-  setComposerEditorMode('wysiwyg')
   resetHappyDom()
 }
 
 export async function mountStandbyApp(hash: string): Promise<void> {
-  setComposerEditorMode('source')
   const [{ createRoot }, { App }] = await Promise.all([
     import('react-dom/client'),
     import('../../src/App.js'),
@@ -373,6 +371,11 @@ export async function mountStandbyApp(hash: string): Promise<void> {
       (standbyState.profilesFail || !document.body.textContent?.includes('Loading profile info')),
   )
   await flushMicrotasks()
+  if (activeHost !== undefined) {
+    for (const host of activeHost.querySelectorAll('.composer-editor-host')) {
+      await waitForComposerEditor(host)
+    }
+  }
 }
 
 function toModelDescriptors(catalog: NonNullable<StandbyHarnessState['modelsOverride']>): ModelDescriptor[] {
@@ -389,7 +392,6 @@ export async function mountStandbyPane(
   primaryTarget: ResolvedTarget = { kind: 'agent', profileId: 'assistant' },
   overrides: TestStoreOverrides = {},
 ): Promise<HelmxExternalStore> {
-  setComposerEditorMode('source')
   const [
     { createRoot },
     { AgentStandbyPane },
@@ -465,6 +467,11 @@ export async function mountStandbyPane(
     activeRoot.render(e(HostStoreProviders, { value: store }, e(StandbyPaneTestHost)))
   })
   await flushMicrotasks()
+  if (activeHost !== undefined) {
+    for (const host of activeHost.querySelectorAll('.composer-editor-host')) {
+      await waitForComposerEditor(host)
+    }
+  }
   return store
 }
 
@@ -473,17 +480,32 @@ export async function settle(): Promise<void> {
 }
 
 export const MAIN_LABEL = 'Type the first message to 个人助理'
-export const typeInto = typeIntoControl
-
-export function textarea(label: string): HTMLTextAreaElement {
-  const el = document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)
-  if (!el) {
-    throw new Error(`the input must exist: ${label}`)
+export function typeInto(el: HTMLElement, text: string): void {
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    typeIntoControl(el, text)
+    return
   }
-  return el
+  setComposerText(el, text)
 }
 
-export function pressEnter(el: HTMLTextAreaElement): void {
+export function textarea(label: string): HTMLElement {
+  const candidates = document.querySelectorAll<HTMLElement>(`.helmx-md-prosemirror[aria-label="${label}"]`)
+  for (const el of candidates) {
+    if (el.closest('.helmx-md-host--hidden') === null) {
+      return el
+    }
+  }
+  throw new Error(`the input must exist: ${label}`)
+}
+
+export function readInputText(el: HTMLElement): string {
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    return el.value
+  }
+  return readComposerText(el)
+}
+
+export function pressEnter(el: HTMLElement): void {
   el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
 }
 

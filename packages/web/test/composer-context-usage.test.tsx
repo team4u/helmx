@@ -27,7 +27,7 @@ import {
   standbyDirtyDraftKeys,
   standbyDraftKey,
 } from '../src/conversation/standby-model.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
+import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { applySnapshot, emptyLiveState, mergeConversationDetail } from '../src/lib/live-state.js'
 import { resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { readHostStyles } from './helpers/host-styles.js'
@@ -59,7 +59,6 @@ function mountComposerCss(withThemeVars = false): () => void {
 }
 
 afterEach(() => {
-  setComposerEditorMode('wysiwyg')
   resetHappyDom()
 }, { timeout: 60_000 })
 
@@ -337,23 +336,15 @@ test('Composer localizes input aria, upload button and placeholder in zh-CN', { 
     })
     await waitForCondition(() => host.querySelector('.helmx-md-prosemirror[aria-label="输入消息"]') !== null)
     assert.ok(host.querySelector('button[aria-label="更多操作与附件"]') !== null)
-
-    const modeBtn = host.querySelector<HTMLButtonElement>('button.composer-mode-toggle')
-    assert.ok(modeBtn !== null)
-    await act(async () => { modeBtn.click() })
-    assert.ok(host.querySelector('textarea.helmx-md-source-textarea[aria-label="输入消息"]') !== null)
+    assert.ok(host.querySelector('.composer-mode-toggle') === null)
+    assert.ok(host.querySelector('.composer-format-toggle') === null)
 
     await act(async () => {
       storeZh.setLocale('en')
       root.render(e(HostStoreProviders, { value: storeZh }, e(Composer, { conversation, prefill: null })))
     })
-    assert.ok(host.querySelector('textarea.helmx-md-source-textarea[aria-label="Type a message"]') !== null)
-    assert.ok(host.querySelector('button[aria-label="More actions and attachments"]') !== null)
-
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('button.composer-mode-toggle')!.click()
-    })
     await waitForCondition(() => host.querySelector('.helmx-md-prosemirror[aria-label="Type a message"]') !== null)
+    assert.ok(host.querySelector('button[aria-label="More actions and attachments"]') !== null)
   } finally {
     localStorage.removeItem('helmx:locale')
     act(() => root.unmount())
@@ -763,7 +754,6 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     ],
   })
 
-  setComposerEditorMode('source')
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -780,11 +770,9 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     })
 
     // Seed draft text ending with @agent to verify non-slot plugin command preserves draft text.
-    const textarea = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const textarea = await waitForComposerEditor(host)
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
-      setter?.call(textarea, 'hello @helper')
-      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+      setComposerText(textarea, 'hello @helper')
     })
 
     await openPlusMenu(host)
@@ -807,7 +795,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     await act(async () => {
       refreshItem.click()
     })
-    assert.equal(textarea.value, 'hello @helper', 'menu plugin command must never strip trailing @mention text')
+    assert.equal(readComposerText(textarea), 'hello @helper', 'menu plugin command must never strip trailing @mention text')
     assert.ok(
       fetchCalls.some((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh' && c.method === 'POST'),
       'non-slot plugin command dispatches action POST',
@@ -822,7 +810,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
         }),
       )
     })
-    assert.equal(textarea.value, 'hello @helper')
+    assert.equal(readComposerText(textarea), 'hello @helper')
     assert.equal(
       fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length,
       refreshCallsBeforeConvShortcut + 1,
@@ -908,11 +896,9 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     )
     assert.deepEqual(standbyDirtyDraftKeys(), [], 'standby menu slot setDraftMeta must not mark empty draft dirty')
 
-    const standbyTextarea = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const standbyTextarea = await waitForComposerEditor(host)
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
-      setter?.call(standbyTextarea, 'standby @helper')
-      standbyTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+      setComposerText(standbyTextarea, 'standby @helper')
     })
     await openPlusMenu(host)
     const callsBeforeStandbyCmd = fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length
@@ -922,7 +908,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
     await act(async () => {
       standbyCmdItem.click()
     })
-    assert.equal(standbyTextarea.value, 'standby @helper', 'standby plusMenu command must preserve draft text')
+    assert.equal(readComposerText(standbyTextarea), 'standby @helper', 'standby plusMenu command must preserve draft text')
     assert.equal(
       fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length,
       callsBeforeStandbyCmd + 1,
@@ -947,7 +933,7 @@ test('Unified composer + menu opens Upload / COMPOSER_MENU_SLOT (with plugin ded
         }),
       )
     })
-    assert.equal(standbyTextarea.value, 'standby @helper')
+    assert.equal(readComposerText(standbyTextarea), 'standby @helper')
     assert.equal(
       fetchCalls.filter((c) => c.url === '/api/actions/builtin%3Aother-plugin/refresh').length,
       callsBeforeStandbyCmd + 2,
@@ -984,14 +970,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
   }
   seedPluginClientModule('builtin:plan', 'index.tsx', { PlanToolbarProbe: ConvPlanToolbarProbe })
 
-  const typeInto = (ta: HTMLTextAreaElement, text: string): void => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
-    const tracker = (ta as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-    const prev = tracker?.getValue() ?? ''
-    setter.call(ta, text)
-    tracker?.setValue(prev)
-    ta.dispatchEvent(new Event('input', { bubbles: true }))
-  }
+  const typeInto = setComposerText
 
   const planPlugin = {
     id: 'builtin:plan',
@@ -1033,7 +1012,6 @@ test('Composer /plan executes registered useComposerCommand handler without bann
   const subagentConv: ConversationSummary = { ...conv(undefined), id: 2, parentConversationId: 1 }
   const helmxConv: ConversationSummary = { ...conv(undefined), id: 3, ownedBy: 'helmx' }
 
-  setComposerEditorMode('source')
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1054,7 +1032,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
         ),
       )
     })
-    const input = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const input = await waitForComposerEditor(host)
     await act(async () => { typeInto(input, 'prefix /pl') })
     const popover = document.querySelector<HTMLElement>('.composer-popover')
     assert.ok(popover !== null && (popover.textContent ?? '').includes('/plan'), 'root human conversation shows /plan')
@@ -1063,7 +1041,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     assert.equal(toggleCount, 1)
-    assert.equal(input.value, 'prefix ')
+    assert.equal(readComposerText(input), 'prefix ')
     assert.equal(fetchCalls.some((c) => c.url.includes('/api/actions/builtin%3Aplan')), false)
     assert.ok(host.querySelector('.composer-command-banner') === null)
 
@@ -1076,7 +1054,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
     assert.equal(toggleCount, 2)
-    assert.equal(input.value, '')
+    assert.equal(readComposerText(input), '')
     assert.equal(fetchCalls.some((c) => c.url.includes('/api/actions/builtin%3Aplan')), false)
 
     // 2. Subagent conversation excludes /plan
@@ -1095,7 +1073,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
         ),
       )
     })
-    const subInput = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const subInput = await waitForComposerEditor(host)
     await act(async () => { typeInto(subInput, '/') })
     const subPopover = document.querySelector<HTMLElement>('.composer-popover')
     assert.ok(subPopover !== null)
@@ -1117,7 +1095,7 @@ test('Composer /plan executes registered useComposerCommand handler without bann
         ),
       )
     })
-    const helmxInput = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const helmxInput = await waitForComposerEditor(host)
     await act(async () => { typeInto(helmxInput, '/') })
     const helmxPopover = document.querySelector<HTMLElement>('.composer-popover')
     assert.ok(helmxPopover !== null)
@@ -1211,7 +1189,6 @@ test('ComposerInputShell + menu: Escape returns focus to .composer-plus-trigger;
     ],
   })
 
-  setComposerEditorMode('source')
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -1223,7 +1200,7 @@ test('ComposerInputShell + menu: Escape returns focus to .composer-plus-trigger;
     })
     const trigger = host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')
     assert.ok(trigger !== null, 'expected .composer-plus-trigger')
-    const textarea = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+    const textarea = await waitForComposerEditor(host)
     assert.ok(textarea !== null)
 
     const openMenu = async (): Promise<HTMLElement> => {

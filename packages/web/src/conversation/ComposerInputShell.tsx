@@ -42,7 +42,6 @@ import {
   registerComposerInputHandle,
   type ComposerInputHandle,
 } from './composer-controller.js'
-import { setComposerEditorMode, useComposerEditorMode, type ComposerEditorMode } from './composer-model.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import {
@@ -55,14 +54,13 @@ import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 
-function findActiveEditableElement(
-  hostEl: HTMLElement | null,
-  mode: ComposerEditorMode,
-): HTMLElement | null {
+function findActiveEditableElement(hostEl: HTMLElement | null): HTMLElement | null {
   if (hostEl === null) return null
-  return mode === 'source'
-    ? hostEl.querySelector<HTMLElement>('.helmx-md-source-textarea')
-    : hostEl.querySelector<HTMLElement>('.helmx-md-prosemirror')
+  const pm = hostEl.querySelector<HTMLElement>('.helmx-md-prosemirror')
+  if (pm !== null) {
+    return pm.closest('.helmx-md-host--hidden') === null ? pm : null
+  }
+  return hostEl.querySelector<HTMLElement>('.helmx-md-source-textarea')
 }
 
 function createSyntheticTextareaKeyEvent(
@@ -313,9 +311,7 @@ export function ComposerInputShell({
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
-  const [formatBarOpen, setFormatBarOpen] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
-  const editorMode = useComposerEditorMode()
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -435,8 +431,6 @@ export function ComposerInputShell({
     !startersDisabled
 
   const hasTemplateEditor = slots.templateEditor !== undefined
-  const editorModeRef = useRef<ComposerEditorMode>(editorMode)
-  editorModeRef.current = editorMode
   const draftRef = useRef(draft)
   draftRef.current = draft
 
@@ -453,11 +447,11 @@ export function ComposerInputShell({
 
   useEffect(() => {
     pendingExternalCursorSuppressRef.current = false
-  }, [draft.value, editorMode, hasTemplateEditor])
+  }, [draft.value, hasTemplateEditor])
 
   const syncActiveEditableElement = useCallback((): void => {
     const host = editorHostRef.current
-    const el = hasTemplateEditor ? null : findActiveEditableElement(host, editorModeRef.current)
+    const el = hasTemplateEditor ? null : findActiveEditableElement(host)
     if (el !== null) {
       if (el.getAttribute('data-composer-draft-managed') !== 'true') {
         el.setAttribute('data-composer-draft-managed', 'true')
@@ -484,37 +478,33 @@ export function ComposerInputShell({
     }
 
     const handle: ComposerInputHandle = {
-      getEditableElement: () => findActiveEditableElement(editorHostRef.current, editorModeRef.current),
+      getEditableElement: () => findActiveEditableElement(editorHostRef.current),
       getHostElement: () => editorHostRef.current,
       focus: (pos) => {
         editorRef.current?.focus(pos)
       },
       focusWithCaret: (caret) => {
-        if (editorModeRef.current === 'wysiwyg') {
-          editorRef.current?.focus('end')
-          if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(() => {
-              const host = editorHostRef.current
-              const active = typeof document !== 'undefined' ? document.activeElement : null
-              if (
-                host !== null &&
-                active !== null &&
-                !host.contains(active) &&
-                active !== document.body &&
-                active !== document.documentElement
-              ) {
-                return
-              }
-              editorRef.current?.focus('end')
-            })
-          }
+        const activeEditable = findActiveEditableElement(editorHostRef.current)
+        if (activeEditable instanceof HTMLTextAreaElement) {
+          focusWithCaret(activeEditable, caret)
           return
         }
-        const ta = findActiveEditableElement(editorHostRef.current, 'source')
-        if (ta !== null) {
-          focusWithCaret(ta, caret)
-        } else {
-          editorRef.current?.focus('end')
+        editorRef.current?.focus('end')
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            const host = editorHostRef.current
+            const active = typeof document !== 'undefined' ? document.activeElement : null
+            if (
+              host !== null &&
+              active !== null &&
+              !host.contains(active) &&
+              active !== document.body &&
+              active !== document.documentElement
+            ) {
+              return
+            }
+            editorRef.current?.focus('end')
+          })
         }
       },
       getCursorContext: () =>
@@ -546,30 +536,14 @@ export function ComposerInputShell({
       observer = new MutationObserver(() => {
         syncActiveEditableElement()
       })
-      observer.observe(host, { childList: true, subtree: true })
+      observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
     }
 
     return () => {
       observer?.disconnect()
       registerComposerInputHandle(textareaRef, null)
     }
-  }, [hasTemplateEditor, editorMode, syncActiveEditableElement, textareaRef])
-
-  const handleEditorModeChange = useCallback((nextMode: ComposerEditorMode): void => {
-    setComposerEditorMode(nextMode)
-  }, [])
-
-  const handleToggleEditorMode = useCallback((): void => {
-    const nextMode: ComposerEditorMode = editorModeRef.current === 'wysiwyg' ? 'source' : 'wysiwyg'
-    setComposerEditorMode(nextMode)
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        editorRef.current?.focus('end')
-      })
-    } else {
-      editorRef.current?.focus('end')
-    }
-  }, [])
+  }, [hasTemplateEditor, syncActiveEditableElement, textareaRef])
 
   const handleMarkdownChange = useCallback((nextValue: string): void => {
     lastUserValueRef.current = nextValue
@@ -593,7 +567,7 @@ export function ComposerInputShell({
     if (currentDraft.onEditorKeyDown !== undefined) {
       return currentDraft.onEditorKeyDown(event, ctx)
     }
-    const editable = findActiveEditableElement(editorHostRef.current, editorModeRef.current)
+    const editable = findActiveEditableElement(editorHostRef.current)
     const fallbackTarget =
       editable instanceof HTMLTextAreaElement
         ? editable
@@ -802,9 +776,8 @@ export function ComposerInputShell({
                   variant="composer"
                   promptSafe
                   hardBreakStyle="newline"
-                  mode={editorMode}
-                  onModeChange={handleEditorModeChange}
-                  toolbarVisible={editorMode === 'wysiwyg' && formatBarOpen}
+                  defaultMode="wysiwyg"
+                  toolbarVisible={false}
                   value={draft.value}
                   placeholder={draft.placeholder}
                   readOnly={draft.readOnly ?? false}
@@ -814,6 +787,7 @@ export function ComposerInputShell({
                   onChange={handleMarkdownChange}
                   onCursorContextChange={handleEditorCursorContextChange}
                   onEditorKeyDown={handleEditorKeyDown}
+                  onReady={syncActiveEditableElement}
                 />
               </div>
               {completions.slashOpen ? (
@@ -990,34 +964,7 @@ export function ComposerInputShell({
                 onChange={plusMenu.onFileInputChange}
               />
             </div>
-            <div className="composer-toolbar-actions">
-              {!hasTemplateEditor ? (
-                <div className="composer-editor-controls">
-                  <IconButton
-                    icon="edit-3"
-                    variant="ghost"
-                    size="sm"
-                    active={editorMode === 'wysiwyg' && formatBarOpen}
-                    disabled={editorMode !== 'wysiwyg'}
-                    className="composer-format-toggle"
-                    aria-label={t('composer.editor.toggleFormatBar')}
-                    title={t('composer.editor.toggleFormatBar')}
-                    onClick={() => setFormatBarOpen((open) => !open)}
-                  />
-                  <IconButton
-                    icon={editorMode === 'wysiwyg' ? 'code' : 'eye'}
-                    variant="ghost"
-                    size="sm"
-                    active={editorMode === 'source'}
-                    className="composer-mode-toggle"
-                    aria-label={editorMode === 'wysiwyg' ? t('composer.editor.switchToSource') : t('composer.editor.switchToWysiwyg')}
-                    title={editorMode === 'wysiwyg' ? t('composer.editor.switchToSource') : t('composer.editor.switchToWysiwyg')}
-                    onClick={handleToggleEditorMode}
-                  />
-                </div>
-              ) : null}
-              {slots.sendControls}
-            </div>
+            {slots.sendControls}
           </div>
         </div>
         {slots.statusRow !== undefined ? <ComposerStatusRow>{slots.statusRow}</ComposerStatusRow> : null}

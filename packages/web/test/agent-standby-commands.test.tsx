@@ -18,6 +18,7 @@ import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-com
 import { getStandbyDraft, standbyDraftKey } from '../src/conversation/standby-model.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   MAIN_LABEL,
   dropFiles,
@@ -26,6 +27,7 @@ import {
   mountStandbyApp,
   mountStandbyPane,
   pressEnter,
+  readInputText,
   resetStandbyHarness,
   settle,
   standbyState as state,
@@ -49,12 +51,12 @@ describe('agent-standby-commands', () => {
 
   test('real-conversation Composer /new: enters standby inheriting the environment, no reset, no create', { timeout: 60_000 }, async () => {
     await mountStandbyApp('#/c/1')
-    const composerInput = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Type a message"]')
+    const composerInput = await waitForComposerEditor(document, '.helmx-md-prosemirror[aria-label="Type a message"]')
     assert.ok(composerInput, 'the conversation input exists')
-    act(() => { typeInto(composerInput!, '/new') })
-    await act(async () => { pressEnter(composerInput!) })
+    act(() => { typeInto(composerInput, '/new') })
+    await act(async () => { pressEnter(composerInput) })
     await flushMacrotask(0)
-    await act(async () => { pressEnter(composerInput!) })
+    await act(async () => { pressEnter(composerInput) })
     await waitForCondition(() => window.location.hash.startsWith('#/a/assistant'))
     assert.equal(window.location.hash, `#/a/assistant?cwd=${encodeURIComponent('/tmp')}`, '/new enters standby inheriting the current directory')
     assert.equal(state.resetCalls.length, 0, '/new no longer resets the original conversation')
@@ -70,14 +72,14 @@ describe('agent-standby-commands', () => {
     await settle()
     assert.equal(state.createCalls.length, 0)
     assert.equal(state.submitCalls.length, 0)
-    assert.equal(input.value, '', '/new clears the draft text')
+    assert.equal(readInputText(input), '', '/new clears the draft text')
     act(() => { typeInto(input, '/clear') })
     await act(async () => { pressEnter(input) })
     await act(async () => { pressEnter(input) })
     await settle()
     assert.equal(state.createCalls.length, 0, '/clear creates no conversation')
     assert.equal(state.submitCalls.length, 0, '/clear is not sent as plain input')
-    assert.equal(input.value, '/clear', '/clear keeps the draft for the user to handle')
+    assert.equal(readInputText(input), '/clear', '/clear keeps the draft for the user to handle')
     assert.ok(hasNotice(store, 'requires an existing conversation'), 'explicitly notices that a conversation must be created first')
   })
 
@@ -92,8 +94,8 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-2', cwd: '/remote/work2' })
     })
     await settle()
-    const r2 = textarea(MAIN_LABEL)
-    assert.equal(r2.value, '', 'the r2-coordinate draft starts fresh, sharing none of the r1 text')
+    const r2 = await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    assert.equal(readInputText(r2), '', 'the r2-coordinate draft starts fresh, sharing none of the r1 text')
     act(() => { typeInto(r2, 'r2 草稿') })
     await act(async () => { pressEnter(r2) })
     await waitForCondition(() => state.createCalls.length === 1)
@@ -106,7 +108,8 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     })
     await settle()
-    assert.equal(textarea(MAIN_LABEL).value, 'r1 草稿', 'the old-coordinate draft is preserved')
+    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 草稿', 'the old-coordinate draft is preserved')
   })
 
   test('switching to another environment of the same Profile mid-send: no navigation hijack, no draft cross-talk; the response becomes a background notice', { timeout: 60_000 }, async () => {
@@ -119,8 +122,8 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-2', cwd: '/remote/work2' })
     })
     await settle()
-    const r2 = textarea(MAIN_LABEL)
-    assert.equal(r2.value, '', 'the r2 draft is unaffected by the r1 in-flight task')
+    const r2 = await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    assert.equal(readInputText(r2), '', 'the r2 draft is unaffected by the r1 in-flight task')
     await act(async () => { state.createGate!.resolve() })
     await waitForCondition(
       () => state.submitCalls.length === 1 && hasNotice(store, 'Sent and conversation created'),
@@ -143,12 +146,13 @@ describe('agent-standby-commands', () => {
     assert.ok(resetBtn, 'the restore-defaults button exists (URL-coordinate customized mode)')
     await act(async () => { resetBtn!.click() })
     await settle()
+    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
     assert.deepEqual(
       store.getPrimaryTarget(),
       { kind: 'agent', profileId: 'assistant' },
       'the sole navigation removes the inherited environment params; no revival on refresh',
     )
-    assert.equal(textarea(MAIN_LABEL).value, '跟随正文', 'the text moves with the coordinate')
+    assert.equal(readInputText(textarea(MAIN_LABEL)), '跟随正文', 'the text moves with the coordinate')
     assert.ok(document.body.textContent?.includes('Execution environment follows the profile default'), 'the environment returns to the default state')
   })
 
@@ -159,20 +163,23 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     })
     await settle()
-    assert.equal(textarea(MAIN_LABEL).value, '', 'the r1-coordinate draft is independent')
+    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    assert.equal(readInputText(textarea(MAIN_LABEL)), '', 'the r1-coordinate draft is independent')
     act(() => { typeInto(textarea(MAIN_LABEL), 'r1 正文') })
     const resetBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
       .find((btn) => btn.textContent?.trim() === 'Restore defaults')
     await act(async () => { resetBtn!.click() })
     await settle()
+    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
     assert.ok(hasNotice(store, 'The default environment already has another draft'), 'explicitly reports the non-overwrite')
-    assert.equal(textarea(MAIN_LABEL).value, '默认坐标已有草稿', 'the existing draft is never silently overwritten')
+    assert.equal(readInputText(textarea(MAIN_LABEL)), '默认坐标已有草稿', 'the existing draft is never silently overwritten')
     await act(async () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
     })
     await settle()
-    assert.equal(textarea(MAIN_LABEL).value, 'r1 正文', 'the source draft stays at its original coordinate')
+    await waitForComposerEditor(document, `.helmx-md-prosemirror[aria-label="${MAIN_LABEL}"]`)
+    assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 正文', 'the source draft stays at its original coordinate')
   })
 
   test('anchored configuration locking: model/environment immutable with a banner about the bound conversation; text and attachments stay editable for retry', { timeout: 60_000 }, async () => {
@@ -336,7 +343,7 @@ describe('agent-standby-commands', () => {
       store.actions.openTarget({ kind: 'agent', profileId: 'coder' })
     })
     await settle()
-    const coderInput = textarea('Type the first message to 编码专员')
+    const coderInput = await waitForComposerEditor(document, '.helmx-md-prosemirror[aria-label="Type the first message to 编码专员"]')
     act(() => { typeInto(coderInput, '/') })
     await settle()
     const coderPopover = document.querySelector<HTMLElement>('.agent-standby-pane .composer-popover')
@@ -364,14 +371,16 @@ describe('agent-standby-commands', () => {
     assert.doesNotMatch(popover!.textContent ?? '', /\/skill:tally/)
 
     await act(async () => {
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }))
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+      input.dispatchEvent(new Event('compositionend', { bubbles: true }))
     })
-    assert.equal(input.value, '请执行 /rev')
+    assert.equal(readInputText(input), '请执行 /rev')
     assert.ok(document.querySelector('.agent-standby-pane .composer-popover'), 'the popover stays during IME composing')
 
     await act(async () => { pressEnter(input) })
     await settle()
-    assert.equal(input.value, '请执行 /skill:review ', 'replaces only the /rev token, keeping the prefix text')
+    assert.equal(readInputText(input), '请执行 /skill:review ', 'replaces only the /rev token, keeping the prefix text')
     assert.ok(document.querySelector('.agent-standby-pane .composer-popover') === null, 'the popover closes after the pick write-back')
     assert.equal(state.createCalls.length, 0, 'writing back a skill creates no conversation early')
 
@@ -408,7 +417,7 @@ describe('agent-standby-commands', () => {
     assert.equal(state.actionCalls[0]!.actionId, 'ping')
     assert.deepEqual(state.actionCalls[0]!.body, { input: { source: 'standby' } }, 'no fabricated conversationId while unanchored')
     assert.ok(document.querySelector('.agent-standby-pane .composer-popover') === null, 'the popover closes after executing the plugin command')
-    assert.equal(input.value, '草稿前缀 ', 'consumes only the trigger token, keeping the rest of the draft')
+    assert.equal(readInputText(input), '草稿前缀 ', 'consumes only the trigger token, keeping the rest of the draft')
     assert.equal(state.createCalls.length, 0, 'executing a plugin command creates no conversation')
 
     state.actionError = 'plugin offline'
@@ -420,7 +429,7 @@ describe('agent-standby-commands', () => {
     await act(async () => { pressEnter(input) })
     await waitForCondition(() => state.actionCalls.length === 2)
     assert.equal(state.actionCalls.length, 2)
-    assert.equal(input.value, '/ping', 'a failed plugin command keeps the original draft')
+    assert.equal(readInputText(input), '/ping', 'a failed plugin command keeps the original draft')
     assert.ok(hasNotice(store, 'Command failed: /ping'), 'an explicit error notice')
     assert.equal(state.createCalls.length, 0)
   })
@@ -447,7 +456,7 @@ describe('agent-standby-commands', () => {
 
     await act(async () => { pressEnter(input) })
     await waitForCondition(() => state.actionCalls.length === 1)
-    assert.equal(input.value, '草稿前缀 ', 'partial token clears optimistically while in-flight')
+    assert.equal(readInputText(input), '草稿前缀 ', 'partial token clears optimistically while in-flight')
     const banner = document.querySelector('.agent-standby-pane .composer-command-banner')
     assert.ok(banner !== null, 'running banner shows while command is in-flight')
     assert.match(banner.textContent ?? '', /\/ping/)
@@ -466,12 +475,12 @@ describe('agent-standby-commands', () => {
     await settle()
     await act(async () => { pressEnter(input) })
     await waitForCondition(() => state.actionCalls.length === 2)
-    assert.equal(input.value, '保留前文 ', 'clears optimistically while pending')
+    assert.equal(readInputText(input), '保留前文 ', 'clears optimistically while pending')
     assert.ok(document.querySelector('.agent-standby-pane .composer-command-banner') !== null)
 
     failGate.resolve()
     await waitForCondition(() => document.querySelector('.agent-standby-pane .composer-command-banner') === null)
-    assert.equal(input.value, '保留前文 /pi', 'untouched draft rolls back after failure')
+    assert.equal(readInputText(input), '保留前文 /pi', 'untouched draft rolls back after failure')
   })
 
   // ---------------------------------------------------------------------------
@@ -546,7 +555,7 @@ describe('agent-standby-commands', () => {
 
     await act(async () => { pressEnter(input) })
     await settle()
-    assert.equal(input.value, '请帮我找 @coder ', 'replaces only the @co token, keeping the prefix')
+    assert.equal(readInputText(input), '请帮我找 @coder ', 'replaces only the @co token, keeping the prefix')
     assert.ok(document.querySelector('.composer-completion-popover') === null, 'the popover closes after the pick')
     assert.equal(state.createCalls.length, 0, 'picking an @ candidate creates no conversation early')
     assert.equal(state.submitCalls.length, 0)
@@ -589,7 +598,7 @@ describe('agent-standby-commands', () => {
     assert.match(hashPopover!.textContent ?? '', /#缺陷/)
     await act(async () => { pressEnter(input) })
     await settle()
-    assert.equal(input.value, '#缺陷 ')
+    assert.equal(readInputText(input), '#缺陷 ')
     assert.ok(document.querySelector('.composer-completion-popover') === null)
     assert.equal(state.createCalls.length, 0)
 
@@ -699,7 +708,7 @@ describe('agent-standby-commands', () => {
     await settle()
 
     const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
-    assert.equal(input.value, '草稿前缀 ', 'keeps prefix text and strips only /pl')
+    assert.equal(readInputText(input), '草稿前缀 ', 'keeps prefix text and strips only /pl')
     assert.deepEqual(getStandbyDraft(draftKey).inputMeta, { 'builtin:plan': { mode: 'planning' } })
     assert.ok(document.querySelector('.plan-standby-armed-probe') !== null, 'Plan pill renders immediately after /plan toggle')
     assert.equal(state.actionCalls.length, 0, 'zero HTTP action calls in standby')
@@ -715,7 +724,7 @@ describe('agent-standby-commands', () => {
     await act(async () => { pressEnter(input) })
     await settle()
 
-    assert.equal(input.value, '')
+    assert.equal(readInputText(input), '')
     assert.equal(getStandbyDraft(draftKey).inputMeta, undefined)
     assert.ok(document.querySelector('.plan-standby-armed-probe') === null)
     assert.equal(state.actionCalls.length, 0)

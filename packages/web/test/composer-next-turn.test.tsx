@@ -9,7 +9,13 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, ModelTierCatalogEntry } from '@helmx/protocol'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { ensureHappyDom, resetHappyDom, typeIntoControl } from './helpers/dom-harness.js'
+import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import {
+  findVisibleComposerEditor,
+  readComposerText,
+  setComposerText,
+  waitForComposerEditor,
+} from './helpers/composer-editor-harness.js'
 
 ensureHappyDom()
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -18,7 +24,6 @@ const { createRoot } = await import('react-dom/client')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { conversationsApi } = await import('../src/lib/api.js')
-const { setComposerEditorMode } = await import('../src/conversation/composer-model.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 
 const e = React.createElement
@@ -61,15 +66,14 @@ interface MountedHarness {
   host: HTMLElement
   store: HelmxExternalStore
   rerender: (nextConv: ConversationSummary, prefill?: React.ComponentProps<typeof Composer>['prefill']) => void
-  ta: () => HTMLTextAreaElement
+  ta: () => HTMLElement
   unmount: () => void
 }
 
-function mountComposerApp(
+async function mountComposerApp(
   initialConv: ConversationSummary,
   extraTiers: ModelTierCatalogEntry[] = [],
-): MountedHarness {
-  setComposerEditorMode('source')
+): Promise<MountedHarness> {
   const store = makeTestStore({
     conversations: [initialConv],
     models: BASE_MODELS,
@@ -85,11 +89,12 @@ function mountComposerApp(
     })
   }
   render(initialConv)
+  await waitForComposerEditor(host)
   return {
     host,
     store,
     rerender: (nextConv, prefill = null) => render(nextConv, prefill),
-    ta: () => host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!,
+    ta: () => findVisibleComposerEditor(host)!,
     unmount: () => {
       act(() => root.unmount())
       host.remove()
@@ -158,13 +163,12 @@ function stubComposerApis(opts?: { submitError?: Error }): {
 
 describe('Composer one-turn override & runtimeModelOverride', () => {
   afterEach(() => {
-    setComposerEditorMode('wysiwyg')
     resetHappyDom()
   }, { timeout: 60_000 })
 
   test('stages nextTurnMode in popover, allows X clear, forwards { model, thinkingLevel } on send, and clears on success', { timeout: 60_000 }, async () => {
     const api = stubComposerApis()
-    const h = mountComposerApp(makeConv(1, { modelOverride: 'faux/glm-4.6' }))
+    const h = await mountComposerApp(makeConv(1, { modelOverride: 'faux/glm-4.6' }))
     try {
       const popover = openModelPopover(h.host)
       selectNextTurnTab(popover)
@@ -198,7 +202,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const sonnetRow = findRow(popover2, 'anthropic/claude-3-7-sonnet')
       await act(async () => { sonnetRow.querySelector<HTMLButtonElement>('.composer-model-row-main')!.click() })
 
-      act(() => { typeIntoControl(h.ta(), '一轮临时模型测试') })
+      act(() => { setComposerText(h.ta(), '一轮临时模型测试') })
       await act(async () => {
         h.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
@@ -220,19 +224,19 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     const opts: { submitError?: Error } = { submitError: new Error('network glitch') }
     const api = stubComposerApis(opts)
     const conv1 = makeConv(1)
-    const h = mountComposerApp(conv1)
+    const h = await mountComposerApp(conv1)
     try {
       const popover = openModelPopover(h.host)
       selectNextTurnTab(popover)
       const opusRow = findRow(popover, 'anthropic/claude-opus-4-6')
       await act(async () => { findLevelChip(opusRow, 'medium').click() })
 
-      act(() => { typeIntoControl(h.ta(), '失败保留测试') })
+      act(() => { setComposerText(h.ta(), '失败保留测试') })
       await act(async () => {
         h.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
       assert.equal(api.submits.length, 1)
-      assert.equal(h.ta().value, '失败保留测试', 'draft rolls back on submit failure')
+      assert.equal(readComposerText(h.ta()), '失败保留测试', 'draft rolls back on submit failure')
       assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null, 'staged override survives submit failure')
 
       // Switching conversation on the same mounted Composer clears the staged override immediately
@@ -247,7 +251,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
 
   test('disables and clears staged nextTurnMode when busy, blocked, compacting, pendingAsk, or editing; allows ownedBy=helmx', { timeout: 60_000 }, async () => {
     const api = stubComposerApis()
-    const h = mountComposerApp(makeConv(1))
+    const h = await mountComposerApp(makeConv(1))
     try {
       // 1) Stage then transition to working -> clears staged override and disables Next turn tab
       const pop1 = openModelPopover(h.host)
@@ -269,7 +273,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       })
 
       // Sending steer while working never carries model/thinkingLevel
-      act(() => { typeIntoControl(h.ta(), '忙时引导') })
+      act(() => { setComposerText(h.ta(), '忙时引导') })
       await act(async () => {
         h.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
@@ -323,7 +327,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       act(() => { managedTab.click() })
       await act(async () => { findLevelChip(findRow(managedPop, 'anthropic/claude-opus-4-6'), 'max').click() })
       assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null, 'ownedBy=helmx stages one-turn badge')
-      act(() => { typeIntoControl(h.ta(), '介入子代理') })
+      act(() => { setComposerText(h.ta(), '介入子代理') })
       await act(async () => {
         h.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
@@ -341,7 +345,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
 
   test('displays runtimeModelOverride indicator with baseline, handles profile/global baseline, promotes running model via full PATCH, and renders tier modelOverride', { timeout: 60_000 }, async () => {
     const api = stubComposerApis()
-    const h = mountComposerApp(
+    const h = await mountComposerApp(
       makeConv(1, {
         model: 'anthropic/claude-opus-4-6',
         modelOverride: 'faux/glm-4.6',
@@ -404,8 +408,8 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('renders inherited effectiveModelRef tier label and shows Temp badge during runtimeModelOverride', { timeout: 60_000 }, () => {
-    const h = mountComposerApp(
+  test('renders inherited effectiveModelRef tier label and shows Temp badge during runtimeModelOverride', { timeout: 60_000 }, async () => {
+    const h = await mountComposerApp(
       makeConv(1, {
         model: 'anthropic/claude-3-7-sonnet',
         effectiveModelRef: 'tier/claude-auto',

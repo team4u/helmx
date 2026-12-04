@@ -21,12 +21,8 @@ import { ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-h
 import { readHostStyles } from './helpers/host-styles.js'
 import { makeTestStore } from './helpers/store.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import {
-  COMPOSER_EDITOR_MODE_STORAGE_KEY,
-  getComposerEditorMode,
-  setComposerEditorMode,
-} from '../src/conversation/composer-model.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
+import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 ensureHappyDom()
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -74,12 +70,7 @@ function dispatchPlainTextPaste(target: HTMLElement, text: string): void {
 }
 
 async function waitForWysiwyg(host: HTMLElement): Promise<HTMLElement> {
-  await waitForCondition(
-    () => host.querySelector('.helmx-md-prosemirror[data-composer-draft-managed="true"]') !== null,
-  )
-  const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror[data-composer-draft-managed="true"]')
-  assert.ok(pm !== null, 'ProseMirror composer editor must mount')
-  return pm
+  return waitForComposerEditor(host)
 }
 
 describe('Composer WYSIWYG integration (Phase 2C)', () => {
@@ -101,7 +92,6 @@ describe('Composer WYSIWYG integration (Phase 2C)', () => {
     conversationsApi.create = origCreate
     resetPluginClientCache()
     resetStandbyDrafts()
-    setComposerEditorMode('wysiwyg')
     resetHappyDom()
   }, { timeout: 60_000 })
 
@@ -124,7 +114,7 @@ describe('Composer WYSIWYG integration (Phase 2C)', () => {
     }
   }
 
-  test('defaults to WYSIWYG, SSR renders cleanly, persists mode in localStorage, toggles format bar, and enforces 15px / 1.55 typography', { timeout: 60_000 }, async () => {
+  test('pure WYSIWYG composer omits format/mode buttons and toolbar, enforces 15px / 1.55 typography, and focuses when clicking host padding', { timeout: 60_000 }, async () => {
     const conv = makeConv()
     const store = makeTestStore({
       locale: 'en',
@@ -137,21 +127,26 @@ describe('Composer WYSIWYG integration (Phase 2C)', () => {
       e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
     )
     assert.ok(ssrHtml.includes('helmx-md-root--composer'), 'SSR renders MarkdownEditor composer variant')
-    assert.equal(ssrHtml.includes('helmx-md-toolbar'), false, 'formatting toolbar stays hidden by default')
+    assert.equal(ssrHtml.includes('helmx-md-toolbar'), false, 'composer omits formatting toolbar in SSR')
+    assert.equal(ssrHtml.includes('composer-format-toggle'), false, 'composer omits format toggle button in SSR')
+    assert.equal(ssrHtml.includes('composer-mode-toggle'), false, 'composer omits mode toggle button in SSR')
+    assert.equal(ssrHtml.includes('composer-editor-controls'), false, 'composer omits editor controls wrapper in SSR')
 
     const styleEl = document.createElement('style')
     styleEl.textContent = readHostStyles()
     document.head.appendChild(styleEl)
 
     try {
-      assert.equal(getComposerEditorMode(), 'wysiwyg')
       const { host, unmount } = mount(
         e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
       )
       const pm = await waitForWysiwyg(host)
       assert.equal(pm.getAttribute('contenteditable'), 'true')
       assert.equal(pm.getAttribute('enterkeyhint'), 'send')
-      assert.ok(host.querySelector('.helmx-md-toolbar') === null, 'format bar is initially collapsed')
+      assert.ok(host.querySelector('.helmx-md-toolbar') === null, 'composer renders zero formatting toolbar')
+      assert.ok(host.querySelector('.composer-format-toggle') === null, 'composer renders zero format toggle button')
+      assert.ok(host.querySelector('.composer-mode-toggle') === null, 'composer renders zero mode toggle button')
+      assert.ok(host.querySelector('.composer-editor-controls') === null, 'composer renders zero editor controls container')
 
       const computed = window.getComputedStyle(pm)
       assert.equal(computed.fontSize, '15px', 'WYSIWYG composer enforces 15px font-size parity')
@@ -160,45 +155,30 @@ describe('Composer WYSIWYG integration (Phase 2C)', () => {
         `WYSIWYG composer enforces 1.55 line-height (got ${computed.lineHeight})`,
       )
 
-      const formatBtn = host.querySelector<HTMLButtonElement>('button.composer-format-toggle')
-      const modeBtn = host.querySelector<HTMLButtonElement>('button.composer-mode-toggle')
-      assert.ok(formatBtn !== null && modeBtn !== null)
-      assert.equal(formatBtn.getAttribute('aria-pressed'), 'false')
-      assert.equal(formatBtn.disabled, false)
-
-      await act(async () => {
-        formatBtn.click()
+      // Clicking .helmx-md-host padding after blur focuses the WYSIWYG editor.
+      pm.blur()
+      assert.ok(document.activeElement !== pm)
+      const editorHostEl = host.querySelector<HTMLElement>('.helmx-md-host')!
+      assert.ok(editorHostEl !== null)
+      act(() => {
+        editorHostEl.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       })
-      assert.equal(formatBtn.getAttribute('aria-pressed'), 'true')
-      assert.ok(host.querySelector('.composer-box .helmx-md-toolbar') !== null, 'toggles formatting bar open')
+      assert.ok(document.activeElement === pm, 'clicking .helmx-md-host padding focuses Composer ProseMirror')
 
-      await act(async () => {
-        modeBtn.click()
-      })
-      assert.equal(localStorage.getItem(COMPOSER_EDITOR_MODE_STORAGE_KEY), 'source')
-      assert.equal(getComposerEditorMode(), 'source')
-      assert.ok(host.querySelector('.composer-box .helmx-md-toolbar') === null, 'source mode hides WYSIWYG format bar')
-      assert.equal(formatBtn.disabled, true, 'format bar toggle disables in source mode')
-      const sourceTa = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea[data-composer-draft-managed="true"]')
-      assert.ok(sourceTa !== null)
-      const sourceComputed = window.getComputedStyle(sourceTa)
-      assert.equal(sourceComputed.fontSize, '15px', 'Source composer enforces 15px font-size parity')
-
-      // Unmount and remount verifies persisted 'source' mode survives across mounts (and StandbyComposer too).
       unmount()
       const standbyMounted = mount(
         e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant' })),
       )
-      assert.ok(
-        standbyMounted.host.querySelector('textarea.helmx-md-source-textarea[data-composer-draft-managed="true"]') !== null,
-        'persisted source mode restores cleanly on remount',
-      )
-
-      await act(async () => {
-        standbyMounted.host.querySelector<HTMLButtonElement>('button.composer-mode-toggle')!.click()
+      const standbyPm = await waitForWysiwyg(standbyMounted.host)
+      assert.ok(standbyMounted.host.querySelector('.helmx-md-toolbar') === null, 'standby omits formatting toolbar')
+      assert.ok(standbyMounted.host.querySelector('.composer-format-toggle') === null, 'standby omits format toggle button')
+      assert.ok(standbyMounted.host.querySelector('.composer-mode-toggle') === null, 'standby omits mode toggle button')
+      assert.ok(standbyMounted.host.querySelector('.composer-editor-controls') === null, 'standby omits editor controls')
+      standbyPm.blur()
+      act(() => {
+        standbyMounted.host.querySelector<HTMLElement>('.helmx-md-host')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       })
-      assert.equal(localStorage.getItem(COMPOSER_EDITOR_MODE_STORAGE_KEY), 'wysiwyg')
-      await waitForWysiwyg(standbyMounted.host)
+      assert.ok(document.activeElement === standbyPm, 'clicking .helmx-md-host padding focuses Standby ProseMirror')
     } finally {
       styleEl.remove()
     }
@@ -309,26 +289,6 @@ describe('Composer WYSIWYG integration (Phase 2C)', () => {
     await waitForCondition(() => submits.length === 4)
     assert.equal(createdCount, 1, 'Cmd+Enter inside standby bullet list sends')
     standby.unmount()
-
-    // 5. Source mode block-aware Enter (list item & fenced code block).
-    setComposerEditorMode('source')
-    const sourceApp = mount(
-      e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
-    )
-    const sourceTa = sourceApp.host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-    assert.ok(sourceTa !== null)
-    await act(async () => {
-      controller.setDraft('- source item')
-    })
-    await act(async () => {
-      sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(submits.length, 4, 'plain Enter inside source list item does not submit')
-    await act(async () => {
-      sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
-    })
-    assert.equal(submits.length, 5, 'Ctrl+Enter inside source list item submits')
-    assert.equal(submits[4]!.text, '- source item')
   })
 
   test('WYSIWYG `/` and `@` completions replace trigger token via replaceBeforeCursor and keep popover open on editor focus', { timeout: 60_000 }, async () => {

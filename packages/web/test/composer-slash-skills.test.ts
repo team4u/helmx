@@ -25,18 +25,8 @@ const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 import type { ConversationSummary, PluginSummary, Profile, SkillSummary } from '@helmx/protocol'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { slashMenuSkills, slashMenuSkillsWithScope } from '../src/conversation/slash-menu-skills.js'
-
-/** Real user typing path: native setter assignment + value tracker reset + input dispatch. */
-function typeInto(ta: HTMLTextAreaElement, text: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-  const tracker = (ta as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-  const prev = tracker?.getValue() ?? ''
-  setter.call(ta, text)
-  tracker?.setValue(prev)
-  ta.dispatchEvent(new Event('input', { bubbles: true }))
-}
+import { findVisibleComposerEditor, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 const conv = (id: number, profileId: string): ConversationSummary => ({
   id, title: `会话 ${id}`, profileId, tags: [], cwd: '/tmp', model: 'p/m',
@@ -168,7 +158,6 @@ async function mountComposer(
   conversation: ConversationSummary,
   opts: MountOptions,
 ): Promise<{ host: HTMLElement; unmount: () => Promise<void>; typeSlash: (text: string) => Promise<HTMLElement | null> }> {
-  setComposerEditorMode('source')
   const store = makeStore(conversation, opts)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -183,10 +172,11 @@ async function mountComposer(
       ),
     )
   })
+  await waitForComposerEditor(host)
   const typeSlash = async (text: string): Promise<HTMLElement | null> => {
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const ta = findVisibleComposerEditor(host)!
     await act(async () => {
-      typeInto(ta, text)
+      setComposerText(ta, text)
     })
     await act(async () => {})
     return host.querySelector<HTMLElement>('.composer-popover')
@@ -198,7 +188,6 @@ async function mountComposer(
         root?.unmount()
       })
       host.remove()
-      setComposerEditorMode('wysiwyg')
     },
     typeSlash,
   }

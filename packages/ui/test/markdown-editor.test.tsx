@@ -936,4 +936,78 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(currentValue, 'Mode {{mode:fast|deep}} {{input}}')
     assert.ok(host.querySelector('.helmx-md-quickpick') === null)
   })
+
+  test('clicking host padding focuses WYSIWYG editor and clicking surface while loading flushes deferred focus + onReady once visible', TIMEOUT, async () => {
+    let resolveLoader!: (runtime: MarkdownEditorRuntime) => void
+    const deferredLoader = createMarkdownEditorLoader(
+      () =>
+        new Promise<MarkdownEditorRuntime>((resolve) => {
+          resolveLoader = resolve
+        }),
+    )
+
+    let readyCalls = 0
+    let readyWhileHidden = false
+    let latestValue = 'Initial text'
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function FocusSurfaceHarness() {
+      const [val, setVal] = React.useState(latestValue)
+      latestValue = val
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="composer"
+          promptSafe
+          toolbarVisible={false}
+          value={val}
+          onChange={setVal}
+          loader={deferredLoader}
+          onReady={() => {
+            readyCalls += 1
+            const pm = document.querySelector<HTMLElement>('.helmx-md-prosemirror')
+            if (pm === null || pm.closest('.helmx-md-host--hidden') !== null) {
+              readyWhileHidden = true
+            }
+          }}
+        />
+      )
+    }
+
+    const { host } = mount(<FocusSurfaceHarness />)
+    const surface = host.querySelector<HTMLElement>('.helmx-md-surface')!
+    const hostEl = host.querySelector<HTMLElement>('.helmx-md-host')!
+    assert.ok(surface !== null && hostEl !== null)
+    assert.ok(hostEl.classList.contains('helmx-md-host--hidden'), 'host starts hidden while async runtime loads')
+    assert.equal(readyCalls, 0, 'onReady must not fire before Milkdown finishes loading')
+
+    // Click loading surface while runtime is still pending -> queues deferred focus('end').
+    const loadingBox = host.querySelector<HTMLElement>('.helmx-md-loading')!
+    act(() => {
+      loadingBox.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    const realRuntime = await preloadMarkdownEditorRuntime()
+    await act(async () => {
+      resolveLoader(realRuntime)
+      await Promise.resolve()
+    })
+    await waitForCondition(
+      () => readyCalls === 1 && host.querySelector('.helmx-md-prosemirror') !== null,
+      'deferred loader resolves and invokes onReady',
+    )
+
+    const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+    assert.equal(readyWhileHidden, false, 'onReady fires only after .helmx-md-host--hidden is removed')
+    assert.ok(hostEl.classList.contains('helmx-md-host--hidden') === false)
+    assert.ok(document.activeElement === pm, 'clicking loading surface focuses ProseMirror once ready')
+
+    // Blur, then click .helmx-md-host padding (outside .helmx-md-prosemirror) -> re-focuses ProseMirror.
+    pm.blur()
+    assert.ok(document.activeElement !== pm)
+    act(() => {
+      hostEl.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    assert.ok(document.activeElement === pm, 'clicking .helmx-md-host padding focuses ProseMirror')
+  })
 })

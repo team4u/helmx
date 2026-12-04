@@ -6,7 +6,8 @@ import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
-import { flushMicrotasks, typeIntoControl } from './helpers/dom-harness.js'
+import { flushMicrotasks } from './helpers/dom-harness.js'
+import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
@@ -27,7 +28,6 @@ const { ConversationPane } = await import('../src/conversation/ConversationPane.
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { HelmxExternalStoreContext, useHelmxStore } = await import('../src/lib/store-context.js')
-const { setComposerEditorMode } = await import('../src/conversation/composer-model.js')
 const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
 const { App: HelmxApp } = await import('../src/App.js')
 const e = React.createElement
@@ -121,7 +121,6 @@ function Harness({ limit }: { limit?: number }) {
 }
 
 async function mount(hash: string, options: { strictMode?: boolean; limit?: number } = {}): Promise<void> {
-  setComposerEditorMode('source')
   window.history.replaceState(null, '', hash)
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -133,10 +132,21 @@ async function mount(hash: string, options: { strictMode?: boolean; limit?: numb
     root.render(wrapped)
   })
   await settle()
+  if (host.querySelector('.composer-editor-host') !== null) {
+    await waitForVisiblePaneEditors()
+  }
 }
 
 async function settle(): Promise<void> {
   await flushMicrotasks()
+}
+
+async function waitForVisiblePaneEditors(): Promise<void> {
+  for (const pane of document.querySelectorAll<HTMLElement>('.helmx-pane')) {
+    if (pane.style.display !== 'none' && pane.querySelector('.composer-editor-host') !== null) {
+      await waitForComposerEditor(pane)
+    }
+  }
 }
 
 function findPane(conversationId: number): HTMLElement | null {
@@ -151,10 +161,10 @@ function paneScroller(pane: HTMLElement): HTMLElement {
   return scroller
 }
 
-function paneTextarea(pane: HTMLElement): HTMLTextAreaElement {
-  const textarea = pane.querySelector<HTMLTextAreaElement>('textarea')
-  assert.ok(textarea, '会话窗格应有 Composer 输入框')
-  return textarea
+function paneTextarea(pane: HTMLElement): HTMLElement {
+  const editor = findVisibleComposerEditor(pane)
+  assert.ok(editor, '会话窗格应有 Composer 输入框')
+  return editor
 }
 
 /** happy-dom 不做布局：给定固定滚动几何，并模拟真实浏览器隐藏后 scrollTop 被丢弃。 */
@@ -188,10 +198,13 @@ async function openConversation(conversationId: number): Promise<void> {
     navigateTo!({ kind: 'conversation', conversationId })
   })
   await settle()
+  const pane = findPane(conversationId)
+  if (pane !== null && pane.querySelector('.composer-editor-host') !== null) {
+    await waitForComposerEditor(pane)
+  }
 }
 
 async function mountRealApp(hash: string): Promise<void> {
-  setComposerEditorMode('source')
   window.history.replaceState(null, '', hash)
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -201,6 +214,9 @@ async function mountRealApp(hash: string): Promise<void> {
     root.render(e(HelmxApp))
   })
   await settle()
+  if (host.querySelector('.composer-editor-host') !== null) {
+    await waitForVisiblePaneEditors()
+  }
 }
 
 /** 经真实 App 的 hash 导航（hashchange -> applyExternalLocation 单一写回边界）驱动主屏切换。 */
@@ -210,10 +226,12 @@ async function navigateHash(hash: string): Promise<void> {
     window.dispatchEvent(new Event('hashchange'))
   })
   await settle()
+  if (host !== undefined) {
+    await waitForVisiblePaneEditors()
+  }
 }
 
 function reset(): void {
-  setComposerEditorMode('wysiwyg')
   if (root !== undefined) act(() => root?.unmount())
   root = undefined
   host?.remove()
@@ -246,9 +264,10 @@ describe("conversation-window-keepalive", () => {
     scrollUpTo(scrollerA, 300)
     assert.ok(scrollerA.scrollTop === 300, '上滑后应停在 300')
 
+    const editorHostA = paneA.querySelector('.composer-editor-host')
     const textareaA = paneTextarea(paneA)
-    await act(async () => { typeIntoControl(textareaA, 'keep-alive draft') })
-    assert.ok(textareaA.value === 'keep-alive draft')
+    await act(async () => { setComposerText(textareaA, 'keep-alive draft') })
+    assert.ok(readComposerText(textareaA) === 'keep-alive draft')
     assert.ok(getComposerDirtySummary().anyDirty === true, '草稿存在时版本刷新挂起判定应为脏')
     const detailFetchesForABefore = detailFetchLog.filter((id) => id === 1).length
 
@@ -268,14 +287,14 @@ describe("conversation-window-keepalive", () => {
     assert.ok(scrollerAAgain === scrollerA, '时间线滚动容器 DOM 实例应保留')
     assert.ok(scrollerA.scrollTop === 300, '唤醒应在 paint 前恢复阅读位置 300，而不是重置贴底')
     assert.ok(paneA.style.display !== 'none', '唤醒后 A 窗口应可见')
+    assert.ok(paneA.querySelector('.composer-editor-host') === editorHostA, 'Composer 宿主 DOM 实例应保留')
     const textareaAAgain = paneTextarea(paneA)
-    assert.ok(textareaAAgain === textareaA, 'Composer 输入框 DOM 实例应保留')
-    assert.ok(textareaA.value === 'keep-alive draft', 'Composer 草稿应保留')
+    assert.ok(readComposerText(textareaAAgain) === 'keep-alive draft', 'Composer 草稿应保留')
 
     const detailFetchesForAAfter = detailFetchLog.filter((id) => id === 1).length
     assert.ok(detailFetchesForAAfter > detailFetchesForABefore, '唤醒应静默刷新会话详情（隐藏窗口不在可见集内）')
 
-    await act(async () => { typeIntoControl(textareaA, '') })
+    await act(async () => { setComposerText(textareaAAgain, '') })
     assert.ok(getComposerDirtySummary().anyDirty === false, '清空草稿后脏判定应恢复干净')
   })
 
@@ -287,7 +306,7 @@ describe("conversation-window-keepalive", () => {
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 300)
     const textareaA = paneTextarea(paneA)
-    await act(async () => { typeIntoControl(textareaA, 'doomed draft') })
+    await act(async () => { setComposerText(textareaA, 'doomed draft') })
     assert.ok(getComposerDirtySummary().anyDirty === true)
 
     await openConversation(2)
@@ -301,7 +320,7 @@ describe("conversation-window-keepalive", () => {
     const paneANew = findPane(1)
     assert.ok(paneANew !== null && paneANew !== paneA, '重新打开的 A 应是全新实例')
     const textareaANew = paneTextarea(paneANew!)
-    assert.ok(textareaANew.value === '', '重新打开的 A 不应保留被淘汰实例的草稿')
+    assert.ok(readComposerText(textareaANew) === '', '重新打开的 A 不应保留被淘汰实例的草稿')
     assert.ok(windowCount() === 2, '重开 A 后 LRU 淘汰 B，窗口数仍为 2')
   })
 
@@ -313,14 +332,14 @@ describe("conversation-window-keepalive", () => {
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 260)
     const textareaA = paneTextarea(paneA)
-    await act(async () => { typeIntoControl(textareaA, 'strict draft') })
+    await act(async () => { setComposerText(textareaA, 'strict draft') })
 
     await openConversation(2)
     scrollerA.scrollTop = 0
     await openConversation(1)
     assert.ok(findPane(1) === paneA, 'StrictMode 下 A 窗口实例仍应保留')
     assert.ok(scrollerA.scrollTop === 260, 'StrictMode 下唤醒仍应恢复阅读位置')
-    assert.ok(textareaA.value === 'strict draft', 'StrictMode 下草稿仍应保留')
+    assert.ok(readComposerText(paneTextarea(paneA)) === 'strict draft', 'StrictMode 下草稿仍应保留')
   })
 
   test('survives switching to a non-conversation target and back', { timeout: 60_000 }, async () => {
@@ -331,7 +350,7 @@ describe("conversation-window-keepalive", () => {
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 320)
     const textareaA = paneTextarea(paneA)
-    await act(async () => { typeIntoControl(textareaA, 'screen round-trip') })
+    await act(async () => { setComposerText(textareaA, 'screen round-trip') })
 
     assert.ok(navigateTo)
     await act(async () => { navigateTo!({ kind: 'plugins' }) })
@@ -345,7 +364,7 @@ describe("conversation-window-keepalive", () => {
     await openConversation(1)
     assert.ok(stageElement().classList.contains('is-idle') === false, '返回会话后舞台应恢复')
     assert.ok(scrollerA.scrollTop === 320, '返回后阅读位置应恢复')
-    assert.ok(textareaA.value === 'screen round-trip', '返回后草稿应保留')
+    assert.ok(readComposerText(paneTextarea(paneA)) === 'screen round-trip', '返回后草稿应保留')
   })
 
   test('split pane instances stay separate from the primary window pool', { timeout: 60_000 }, async () => {
@@ -381,7 +400,7 @@ describe("conversation-window-keepalive", () => {
     const paneA = findPane(1)
     assert.ok(paneA)
     const textareaA = paneTextarea(paneA)
-    await act(async () => { typeIntoControl(textareaA, 'hidden doomed draft') })
+    await act(async () => { setComposerText(textareaA, 'hidden doomed draft') })
 
     await openConversation(2)
     assert.ok(paneA.isConnected === true, '隐藏窗口在删除前仍在缓存中')
@@ -403,7 +422,7 @@ describe("conversation-window-keepalive", () => {
     const paneA = findPane(1)
     assert.ok(paneA)
     const textareaA = paneTextarea(paneA)
-    await act(async () => { typeIntoControl(textareaA, 'logout draft') })
+    await act(async () => { setComposerText(textareaA, 'logout draft') })
     await openConversation(2)
     assert.ok(windowCount() === 2)
     assert.ok(getComposerDirtySummary().anyDirty === true)
@@ -426,14 +445,14 @@ describe("conversation-window-keepalive", () => {
 
     assert.ok(navigateTo)
     await act(async () => {
-      typeIntoControl(textareaA, 'instant switch')
+      setComposerText(textareaA, 'instant switch')
       navigateTo!({ kind: 'conversation', conversationId: 2 })
     })
     await settle()
     assert.ok(getComposerDirtySummary().anyDirty === true, '同拍切换也应经渲染期镜像保住脏判定')
 
     await openConversation(1)
-    assert.ok(textareaA.value === 'instant switch', '同拍切换不丢草稿')
+    assert.ok(readComposerText(paneTextarea(paneA)) === 'instant switch', '同拍切换不丢草稿')
   })
 
   test('real App shell keeps conversation windows alive across hash navigation', { timeout: 60_000 }, async () => {
@@ -475,30 +494,31 @@ describe("conversation-window-keepalive", () => {
     // 1. Trigger prefill -> send -> switch A -> B -> A -> textarea must stay empty.
     await act(async () => { editButton().click() })
     await settle()
-    assert.equal(textareaA.value, 'steer message', '点击编辑后应回填内容')
+    assert.equal(readComposerText(textareaA), 'steer message', '点击编辑后应回填内容')
     assert.ok(paneA.querySelector('.composer-edit-banner') !== null, '应进入历史编辑态')
 
     const sendButton = paneA.querySelector<HTMLButtonElement>('.btn-send')
     assert.ok(sendButton)
     await act(async () => { sendButton.click() })
     await settle()
-    assert.equal(textareaA.value, '', '发送后输入框应清空')
+    assert.equal(readComposerText(textareaA), '', '发送后输入框应清空')
 
     await openConversation(2)
     await openConversation(1)
-    assert.equal(textareaA.value, '', '切走再切回后，已发送的 prefill 不得复活到输入框')
+    const textareaAAgain = paneTextarea(paneA)
+    assert.equal(readComposerText(textareaAAgain), '', '切走再切回后，已发送的 prefill 不得复活到输入框')
     assert.ok(paneA.querySelector('.composer-edit-banner') === null, '切走再切回后不应复活编辑横幅')
 
     // 2. Trigger prefill again -> manually clear -> switch A -> B -> A -> textarea must stay empty.
     await act(async () => { editButton().click() })
     await settle()
-    assert.equal(textareaA.value, 'steer message', '再次点击编辑仍可正常回填')
-    await act(async () => { typeIntoControl(textareaA, '') })
-    assert.equal(textareaA.value, '', '手工清空输入框')
+    assert.equal(readComposerText(paneTextarea(paneA)), 'steer message', '再次点击编辑仍可正常回填')
+    await act(async () => { setComposerText(paneTextarea(paneA), '') })
+    assert.equal(readComposerText(paneTextarea(paneA)), '', '手工清空输入框')
 
     await openConversation(2)
     await openConversation(1)
-    assert.equal(textareaA.value, '', '手工清空后切走再切回，旧 prefill 仍不得重复出现')
+    assert.equal(readComposerText(paneTextarea(paneA)), '', '手工清空后切走再切回，旧 prefill 仍不得重复出现')
   })
 
   test('in-progress history edit mode survives A -> B -> A Activity wake', { timeout: 60_000 }, async () => {
@@ -514,12 +534,12 @@ describe("conversation-window-keepalive", () => {
 
     await act(async () => { editButton.click() })
     await settle()
-    assert.equal(textareaA.value, 'pending edit')
+    assert.equal(readComposerText(textareaA), 'pending edit')
     assert.ok(paneA.querySelector('.composer-edit-banner') !== null, '进入历史编辑态')
 
     await openConversation(2)
     await openConversation(1)
-    assert.equal(textareaA.value, 'pending edit', '唤醒后编辑草稿应保留')
+    assert.equal(readComposerText(paneTextarea(paneA)), 'pending edit', '唤醒后编辑草稿应保留')
     assert.ok(paneA.querySelector('.composer-edit-banner') !== null, '唤醒后历史编辑态横幅应保留')
   })
 
@@ -553,7 +573,7 @@ describe("conversation-window-keepalive", () => {
     assert.ok(sendBtnA)
 
     // 1. Send succeeds while conversation 1 is hidden -> busy guard must clear without revisiting conv 1.
-    await act(async () => { typeIntoControl(textareaA, 'in-flight ok') })
+    await act(async () => { setComposerText(textareaA, 'in-flight ok') })
     await act(async () => { sendBtnA.click() })
     await openConversation(2)
     assert.equal(getComposerDirtySummary().anyDirty, true, '发送在途切走期间应保持挂起保护')
@@ -567,7 +587,7 @@ describe("conversation-window-keepalive", () => {
 
     // 2. Send fails while conversation 1 is hidden -> restored draft must keep dirty guard active.
     await openConversation(1)
-    await act(async () => { typeIntoControl(textareaA, 'in-flight fail') })
+    await act(async () => { setComposerText(paneTextarea(paneA), 'in-flight fail') })
     await act(async () => { sendBtnA.click() })
     await openConversation(2)
     assert.equal(getComposerDirtySummary().anyDirty, true)

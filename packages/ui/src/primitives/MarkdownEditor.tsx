@@ -118,6 +118,7 @@ export interface MarkdownEditorProps {
   uploading?: boolean
   onEditorKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorKeyContext) => boolean | void
   onCursorContextChange?: (ctx: MarkdownEditorCursorContext) => void
+  onReady?: () => void
   registerEditorCleanup?: (cleanup: (() => void) | null) => void
   loader?: MarkdownEditorLoader
 }
@@ -277,6 +278,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       uploading: externalUploading = false,
       onEditorKeyDown,
       onCursorContextChange,
+      onReady,
       registerEditorCleanup,
       loader,
     },
@@ -324,6 +326,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const [fallbackError, setFallbackError] = useState<string | null>(null)
     const [editorLoading, setEditorLoading] = useState<boolean>(false)
+    const [editorReadySeq, setEditorReadySeq] = useState<number>(0)
     const [activeState, setActiveState] = useState<MarkdownEditorActiveState>(INITIAL_ACTIVE_STATE)
     const [linkOpen, setLinkOpen] = useState<boolean>(false)
     const [linkDraft, setLinkDraft] = useState<string>('')
@@ -352,6 +355,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const mountedLoaderRef = useRef<MarkdownEditorLoader | null>(null)
     const pendingFocusRef = useRef<{ pos?: 'start' | 'end' } | null>(null)
     const lastEmittedValueRef = useRef<string | null>(null)
+    const prevSyncedValueRef = useRef<string>(value)
+    const prevSyncedModeRef = useRef<MarkdownEditorMode>(effectiveMode)
 
     const valueRef = useRef(value)
     valueRef.current = value
@@ -377,6 +382,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     onEditorKeyDownRef.current = onEditorKeyDown
     const onCursorContextChangeRef = useRef(onCursorContextChange)
     onCursorContextChangeRef.current = onCursorContextChange
+    const onReadyRef = useRef(onReady)
+    onReadyRef.current = onReady
     const registerEditorCleanupRef = useRef(registerEditorCleanup)
     registerEditorCleanupRef.current = registerEditorCleanup
     const enableSlotInserterRef = useRef(enableTemplateSlotInserter)
@@ -733,12 +740,22 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     }, [resolvedControlId, resolvedAriaLabel, resolvedDescribedBy, resolvedInvalid, resolvedRequired])
 
     // Controlled `value` synchronization into live ProseMirror doc (e.g. Composer send -> "", starter prefill, rollback, recall).
+    // Imperative edits followed by a same-batch reset back to the previous `value` keep `value` equal across renders, so
+    // check `lastEmittedValueRef` on commit as well to reconcile optimistic clear + immediate rollback.
     useEffect(() => {
+      const valueChanged = value !== prevSyncedValueRef.current
+      const modeChanged = effectiveMode !== prevSyncedModeRef.current
+      const pendingEmitted = lastEmittedValueRef.current
+      if (!valueChanged && !modeChanged && pendingEmitted === null) {
+        return
+      }
+      prevSyncedValueRef.current = value
+      prevSyncedModeRef.current = effectiveMode
       if (effectiveMode !== 'wysiwyg') {
         lastEmittedValueRef.current = null
         return
       }
-      if (value === lastEmittedValueRef.current) {
+      if (pendingEmitted !== null && value === pendingEmitted) {
         lastEmittedValueRef.current = null
         return
       }
@@ -748,7 +765,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       if (value !== inst.getMarkdown()) {
         inst.setMarkdown(value)
       }
-    }, [effectiveMode, value])
+    })
 
     const runtimeSchemaKey = `${promptSafe ? 'prompt' : 'std'}:${effectiveHardBreakStyle}`
 
@@ -781,6 +798,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         }
         setActiveState(editorRef.current.getActiveState())
         setEditorLoading(false)
+        setEditorReadySeq((seq) => seq + 1)
         registerEditorCleanupRef.current?.(destroyLiveEditor)
         return () => {
           if (registerEditorCleanupRef.current === undefined) {
@@ -893,6 +911,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           registerEditorCleanupRef.current?.(destroyLiveEditor)
           setActiveState(instance.getActiveState())
           setEditorLoading(false)
+          setEditorReadySeq((seq) => seq + 1)
         } catch (err: unknown) {
           if (abortController.signal.aborted) return
           const message = err instanceof Error ? err.message : String(err)
@@ -927,15 +946,18 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [effectiveMode, runtimeSchemaKey, loader, destroyLiveEditor])
 
-    // Flush deferred focus only after `editorLoading` clears and `.helmx-md-host--hidden` is removed from DOM.
+    // Flush deferred focus and notify host once `editorLoading` clears and `.helmx-md-host--hidden` is removed from DOM.
     useEffect(() => {
       if (effectiveMode !== 'wysiwyg' || editorLoading) return
       const inst = editorRef.current
-      if (inst === null || pendingFocusRef.current === null) return
-      const pending = pendingFocusRef.current
-      pendingFocusRef.current = null
-      inst.focus(pending.pos)
-    }, [effectiveMode, editorLoading])
+      if (inst === null) return
+      if (pendingFocusRef.current !== null) {
+        const pending = pendingFocusRef.current
+        pendingFocusRef.current = null
+        inst.focus(pending.pos)
+      }
+      onReadyRef.current?.()
+    }, [effectiveMode, editorLoading, editorReadySeq])
 
     const handleModeSegmentedChange = useCallback(
       (next: string): void => {
@@ -1535,9 +1557,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             <div
               className="helmx-md-surface"
               onClick={(e) => {
-                if (e.target === e.currentTarget) {
-                  editorRef.current?.focus('end')
+                if (!canEdit) return
+                const target = e.target
+                if (!(target instanceof Element)) return
+                if (target.closest('.helmx-md-prosemirror, button, a, input, textarea, select, [role="button"]')) {
+                  return
                 }
+                focusEditor('end')
               }}
             >
               {editorLoading ? (

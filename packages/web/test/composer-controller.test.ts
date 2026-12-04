@@ -34,7 +34,14 @@ import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { usePluginContext } from '@helmx/plugin-client'
 import { groupUiContributions } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { busyEnterMode, setComposerEditorMode } from '../src/conversation/composer-model.js'
+import { busyEnterMode } from '../src/conversation/composer-model.js'
+import {
+  findVisibleComposerEditor,
+  readComposerText,
+  setComposerSelection,
+  setComposerText,
+  waitForComposerEditor,
+} from './helpers/composer-editor-harness.js'
 import {
   buildSlashMenuItems,
   commandActionPluginId,
@@ -49,16 +56,8 @@ import {
   replaceSlashToken,
 } from '../src/lib/commands-model.js'
 
-/** Real user typing path: native setter assignment + value tracker reset + input dispatch. */
-function typeInto(ta: HTMLTextAreaElement, text: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-  const tracker = (ta as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-  const prev = tracker?.getValue() ?? ''
-  setter.call(ta, text)
-  // Only after the tracker resets to the old value will react-dom see the value as changed and fire onChange
-  tracker?.setValue(prev)
-  ta.dispatchEvent(new Event('input', { bubbles: true }))
-}
+/** Wait helper + typing path for WYSIWYG Composer prose root. */
+const typeInto = setComposerText
 
 // ---------------------------------------------------------------------------
 // Pure functions: commands-model
@@ -361,13 +360,11 @@ function stubFetch(captured: CapturedRequest[], ok: boolean): () => void {
 
 const { Composer } = await import('../src/conversation/Composer.js')
 
-/** Mount the real Composer tree (real user-path assertions: textarea typing + keyboard/buttons + fetch capture). */
-function mountComposer(
+/** Mount the real Composer tree (real user-path assertions: WYSIWYG typing + keyboard/buttons + fetch capture). */
+async function mountComposer(
   conversation: ConversationSummary,
   ui: PluginUiContribution[],
-  editorMode: 'wysiwyg' | 'source' = 'source',
-): { host: HTMLElement; store: ReturnType<typeof makeStore>; unmount: () => void } {
-  setComposerEditorMode(editorMode)
+): Promise<{ host: HTMLElement; store: ReturnType<typeof makeStore>; unmount: () => void }> {
   const store = makeStore(conversation, ui)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -382,19 +379,19 @@ function mountComposer(
       ),
     )
   })
+  await waitForComposerEditor(host)
   return {
     host,
     store,
     unmount: () => {
       act(() => root?.unmount())
       host.remove()
-      setComposerEditorMode('wysiwyg')
     },
   }
 }
 
-const textareaOf = (host: HTMLElement): HTMLTextAreaElement => {
-  const el = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+const textareaOf = (host: HTMLElement): HTMLElement => {
+  const el = findVisibleComposerEditor(host)
   assert.ok(el !== null, 'the input must render')
   return el
 }
@@ -410,13 +407,13 @@ test('interaction: type a draft and submit; the draft clears and the request bod
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const conversation = summary(1, 'idle')
-  const { host, unmount } = mountComposer(conversation, [])
+  const { host, unmount } = await mountComposer(conversation, [])
   try {
     const ta = textareaOf(host)
     await act(async () => {
       typeInto(ta, '你好，世界')
     })
-    assert.equal(ta.value, '你好，世界')
+    assert.equal(readComposerText(ta), '你好，世界')
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
@@ -424,7 +421,7 @@ test('interaction: type a draft and submit; the draft clears and the request bod
     assert.equal(captured[0]!.path, '/api/conversations/1/input')
     assert.equal(captured[0]!.body.text, '你好，世界')
     assert.equal(captured[0]!.body.origin, 'human')
-    assert.equal(ta.value, '', 'the draft clears after submit')
+    assert.equal(readComposerText(ta), '', 'the draft clears after submit')
   } finally {
     unmount()
     restore()
@@ -435,7 +432,7 @@ test('interaction: draft restore on send failure (rollback after optimistic clea
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, false)
   const conversation = summary(2, 'idle')
-  const { host, unmount } = mountComposer(conversation, [])
+  const { host, unmount } = await mountComposer(conversation, [])
   try {
     const ta = textareaOf(host)
     await act(async () => {
@@ -446,7 +443,7 @@ test('interaction: draft restore on send failure (rollback after optimistic clea
     })
     await act(async () => {})
     assert.equal(captured.length, 1)
-    assert.equal(ta.value, '会失败的消息', 'the live draft was untouched by the user, so the restore rolls back')
+    assert.equal(readComposerText(ta), '会失败的消息', 'the live draft was untouched by the user, so the restore rolls back')
   } finally {
     unmount()
     restore()
@@ -457,7 +454,7 @@ test('interaction: busy conversation Enter steers (whenBusy=steer); ⌘Enter que
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const conversation = summary(3, 'working')
-  const { host, unmount } = mountComposer(conversation, [])
+  const { host, unmount } = await mountComposer(conversation, [])
   try {
     const ta = textareaOf(host)
     await act(async () => {
@@ -483,7 +480,7 @@ test('interaction: busy conversation Enter steers (whenBusy=steer); ⌘Enter que
 test('interaction: /new without a host callback neither resets nor lands input; /clear still resets the context immediately', { timeout: 60_000 }, async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
-  const { host, unmount } = mountComposer(summary(4, 'idle'), [])
+  const { host, unmount } = await mountComposer(summary(4, 'idle'), [])
   try {
     const ta = textareaOf(host)
     await act(async () => {
@@ -494,7 +491,7 @@ test('interaction: /new without a host callback neither resets nor lands input; 
     })
     // The first Enter is captured by the slash popover: it writes the picked '/new' back and closes
     await act(async () => {})
-    assert.equal(ta.value, '/new')
+    assert.equal(readComposerText(ta), '/new')
     // The second Enter submits: /new is the new-topic entry; without a host callback it notifies
     // explicitly — no reset of the original conversation and no input landing
     await act(async () => {
@@ -527,7 +524,7 @@ test('interaction: /new without a host callback neither resets nor lands input; 
 test('interaction: unknown slash words never swallow the draft; they submit as plain text', { timeout: 60_000 }, async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
-  const { host, unmount } = mountComposer(summary(5, 'idle'), [])
+  const { host, unmount } = await mountComposer(summary(5, 'idle'), [])
   try {
     const ta = textareaOf(host)
     await act(async () => {
@@ -580,7 +577,7 @@ const archiveCommandUi: PluginUiContribution[] = [
 test('interaction: a draft whose first token hits a plugin command executes the action (context carries the conversation id) and clears', { timeout: 60_000 }, async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
-  const { host, unmount } = mountComposer(summary(6, 'idle'), archiveCommandUi)
+  const { host, unmount } = await mountComposer(summary(6, 'idle'), archiveCommandUi)
   try {
     const ta = textareaOf(host)
     await act(async () => {
@@ -600,7 +597,7 @@ test('interaction: a draft whose first token hits a plugin command executes the 
     })
     await act(async () => {})
     assert.equal(captured.filter((c) => c.path.endsWith('/input')).length, 0, 'a plugin command hit never submits via input')
-    assert.equal(ta.value, '', 'the draft clears after picking the plugin command')
+    assert.equal(readComposerText(ta), '', 'the draft clears after picking the plugin command')
   } finally {
     unmount()
     restore()
@@ -620,7 +617,7 @@ test('action routing: actionPluginId cross-plugin routing + conversationId as th
 test('the slash popover merges plugin commands: typing /ar pops /archive; picking runs without write-back', { timeout: 60_000 }, async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
-  const { host, unmount } = mountComposer(summary(8, 'idle'), archiveCommandUi)
+  const { host, unmount } = await mountComposer(summary(8, 'idle'), archiveCommandUi)
   try {
     const ta = textareaOf(host)
     await act(async () => {
@@ -643,7 +640,7 @@ test('the slash popover merges plugin commands: typing /ar pops /archive; pickin
   }
 })
 
-function mountControllerProbe(conversation: ConversationSummary) {
+async function mountControllerProbe(conversation: ConversationSummary) {
   let controller: ComposerController | undefined
   function Probe(props: { composer: ComposerController }) {
     controller = usePluginContext().composer
@@ -651,7 +648,7 @@ function mountControllerProbe(conversation: ConversationSummary) {
     return React.createElement('span', null, 'controller probe')
   }
   seedPluginClientModule('test:controller', 'probe.tsx', { Probe })
-  const mounted = mountComposer(conversation, [{ pluginId: 'test:controller', surface: 'plugin.slot', spec: {
+  const mounted = await mountComposer(conversation, [{ pluginId: 'test:controller', surface: 'plugin.slot', spec: {
     id: 'probe', target: 'builtin:composer/dock', client: { module: 'probe.tsx', export: 'Probe' },
   } }])
   assert.ok(controller)
@@ -661,7 +658,7 @@ function mountControllerProbe(conversation: ConversationSummary) {
 test('controller real integration: setDraft then submit in the same event uses the newest draft; a reject busy policy never becomes steer', { timeout: 60_000 }, async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
-  const app = mountControllerProbe(summary(31, 'working'))
+  const app = await mountControllerProbe(summary(31, 'working'))
   try {
     await act(async () => {
       app.controller.setDraft('立即提交的新草稿')
@@ -677,29 +674,29 @@ test('controller real integration: setDraft then submit in the same event uses t
 test('controller real integration: failure rejects and restores the draft; explicit text consumes no draft; insertion replaces the selection', { timeout: 60_000 }, async () => {
   const captured: CapturedRequest[] = []
   let restore = stubFetch(captured, false)
-  const app = mountControllerProbe(summary(32))
+  const app = await mountControllerProbe(summary(32))
   try {
     await act(async () => {
       app.controller.setDraft('abcdef')
       await assert.rejects(app.controller.submit(), /服务端拒绝/)
     })
-    assert.equal(textareaOf(app.host).value, 'abcdef')
+    assert.equal(readComposerText(textareaOf(app.host)), 'abcdef')
     restore()
     restore = stubFetch(captured, true)
     await act(async () => { await app.controller.submit('独立消息') })
-    assert.equal(textareaOf(app.host).value, 'abcdef')
+    assert.equal(readComposerText(textareaOf(app.host)), 'abcdef')
     assert.equal(captured.at(-1)!.body.text, '独立消息')
     await act(async () => {
-      textareaOf(app.host).setSelectionRange(1, 4)
+      setComposerSelection(textareaOf(app.host), 1, 4)
       app.controller.insertText('X')
     })
-    assert.equal(textareaOf(app.host).value, 'aXef')
+    assert.equal(readComposerText(textareaOf(app.host)), 'aXef')
   } finally { app.unmount(); restore() }
 })
 
 test('a failing plugin slash keeps the original draft and diagnoses explicitly', { timeout: 60_000 }, async () => {
   const restore = stubFetch([], true)
-  const app = mountComposer(summary(33), [{ pluginId: 'test:slash', surface: 'commandPalette', spec: {
+  const app = await mountComposer(summary(33), [{ pluginId: 'test:slash', surface: 'commandPalette', spec: {
     id: 'archive', title: '归档', slash: 'archive', actionId: 'archive',
   } }])
   ;(app.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = async () => { throw new Error('action unavailable') }
@@ -708,14 +705,14 @@ test('a failing plugin slash keeps the original draft and diagnoses explicitly',
     await act(async () => {
       textareaOf(app.host).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    assert.equal(textareaOf(app.host).value, '/archive')
+    assert.equal(readComposerText(textareaOf(app.host)), '/archive')
     assert.ok(app.store.getNotices().some((notice: { title: string }) => String(notice.title).includes('Command failed')))
   } finally { app.unmount(); restore() }
 })
 
 test('plugin slash pick clears partial token optimistically, shows in-flight banner + spinner, and settles cleanly', { timeout: 60_000 }, async () => {
   const restore = stubFetch([], true)
-  const app = mountComposer(summary(34, 'idle'), archiveCommandUi)
+  const app = await mountComposer(summary(34, 'idle'), archiveCommandUi)
   let resolveAction!: () => void
   const actionPromise = new Promise<void>((r) => { resolveAction = r })
   ;(app.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => actionPromise
@@ -727,7 +724,7 @@ test('plugin slash pick clears partial token optimistically, shows in-flight ban
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    assert.equal(ta.value, '备注 ', 'partial /arch token is cleared immediately while action is in-flight')
+    assert.equal(readComposerText(ta), '备注 ', 'partial /arch token is cleared immediately while action is in-flight')
     assert.ok(app.host.querySelector('.composer-popover') === null, 'popover closes on pick')
     const banner = app.host.querySelector('.composer-command-banner')
     assert.ok(banner !== null, 'in-flight command banner renders while pending')
@@ -743,14 +740,14 @@ test('plugin slash pick clears partial token optimistically, shows in-flight ban
       await actionPromise
     })
     assert.ok(app.host.querySelector('.composer-command-banner') === null, 'banner clears on completion')
-    assert.equal(ta.value, '备注 ')
+    assert.equal(readComposerText(ta), '备注 ')
     assert.ok(app.store.getNotices().some((n: { level: string; body?: string }) => n.level === 'info' && String(n.body).includes('/archive')))
   } finally { app.unmount(); restore() }
 })
 
 test('failing plugin slash rolls back untouched draft but preserves user edits made during execution', { timeout: 60_000 }, async () => {
   const restore = stubFetch([], true)
-  const appA = mountComposer(summary(35, 'idle'), archiveCommandUi)
+  const appA = await mountComposer(summary(35, 'idle'), archiveCommandUi)
   let rejectA!: (err: Error) => void
   const promiseA = new Promise<void>((_res, rej) => { rejectA = rej })
   ;(appA.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => promiseA
@@ -760,18 +757,18 @@ test('failing plugin slash rolls back untouched draft but preserves user edits m
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    assert.equal(ta.value, '草稿前缀 ', 'clears optimistically while pending')
+    assert.equal(readComposerText(ta), '草稿前缀 ', 'clears optimistically while pending')
     assert.ok(appA.host.querySelector('.composer-command-banner') !== null)
     await act(async () => {
       rejectA(new Error('boom'))
       await promiseA.catch(() => {})
     })
-    assert.equal(ta.value, '草稿前缀 /arch', 'untouched draft rolls back on failure')
+    assert.equal(readComposerText(ta), '草稿前缀 /arch', 'untouched draft rolls back on failure')
     assert.ok(appA.host.querySelector('.composer-command-banner') === null, 'banner clears on failure')
   } finally { appA.unmount(); restore() }
 
   const restoreB = stubFetch([], true)
-  const appB = mountComposer(summary(36, 'idle'), archiveCommandUi)
+  const appB = await mountComposer(summary(36, 'idle'), archiveCommandUi)
   let rejectB!: (err: Error) => void
   const promiseB = new Promise<void>((_res, rej) => { rejectB = rej })
   ;(appB.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => promiseB
@@ -781,20 +778,20 @@ test('failing plugin slash rolls back untouched draft but preserves user edits m
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    assert.equal(ta.value, '')
+    assert.equal(readComposerText(ta), '')
     await act(async () => { typeInto(ta, '新内容') })
     await act(async () => {
       rejectB(new Error('boom'))
       await promiseB.catch(() => {})
     })
-    assert.equal(ta.value, '新内容', 'failure never overwrites user input typed while command ran')
+    assert.equal(readComposerText(ta), '新内容', 'failure never overwrites user input typed while command ran')
     assert.ok(appB.host.querySelector('.composer-command-banner') === null)
   } finally { appB.unmount(); restoreB() }
 })
 
 test('direct plugin slash Enter on working conversation clears optimistically, shows banner, and keeps abort button enabled', { timeout: 60_000 }, async () => {
   const restore = stubFetch([], true)
-  const app = mountComposer(summary(37, 'working'), archiveCommandUi)
+  const app = await mountComposer(summary(37, 'working'), archiveCommandUi)
   let resolveAction!: () => void
   const actionPromise = new Promise<void>((r) => { resolveAction = r })
   ;(app.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => actionPromise
@@ -807,7 +804,7 @@ test('direct plugin slash Enter on working conversation clears optimistically, s
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    assert.equal(ta.value, '', 'exact slash clears optimistically on Enter')
+    assert.equal(readComposerText(ta), '', 'exact slash clears optimistically on Enter')
     assert.ok(app.host.querySelector('.composer-command-banner') !== null)
     const abortBtn = app.host.querySelector<HTMLButtonElement>('.composer-abort-button')
     assert.ok(abortBtn !== null && !abortBtn.disabled, 'abort button remains enabled while plugin command runs')

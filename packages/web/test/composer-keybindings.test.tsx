@@ -45,8 +45,8 @@ import {
   isPlainArrowUpEvent,
   latestRecallableQueuedInput,
 } from '../src/conversation/keybindings-model.js'
-import { setComposerEditorMode } from '../src/conversation/composer-model.js'
 import { resolveStandbyEffectiveModel, resolveStandbyThinkingLevel, resetStandbyDrafts } from '../src/conversation/standby-model.js'
+import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 ensureHappyDom()
 
@@ -190,14 +190,13 @@ describe("composer-keybindings", () => {
       item.host.remove()
     }
     document.body.innerHTML = ''
-    setComposerEditorMode('wysiwyg')
     conversationsApi.patch = originalPatch
     conversationsApi.submitInput = originalSubmitInput
     conversationsApi.withdraw = originalWithdraw
     conversationsApi.abort = originalAbort
     window.matchMedia = originalMatchMedia
     resetStandbyDrafts()
-  })
+  }, { timeout: 60_000 })
 
   function makeConv(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
     return {
@@ -228,12 +227,10 @@ describe("composer-keybindings", () => {
     ]
   }
 
-  function mountTree(
+  async function mountTree(
     node: React.ReactNode,
     panel?: 'primary' | 'split',
-    editorMode: 'wysiwyg' | 'source' = 'source',
-  ): HTMLElement {
-    setComposerEditorMode(editorMode)
+  ): Promise<HTMLElement> {
     const host = document.createElement('div')
     if (panel !== undefined) host.setAttribute('data-helmx-panel', panel)
     document.body.appendChild(host)
@@ -242,17 +239,13 @@ describe("composer-keybindings", () => {
       root.render(node)
     })
     mountedRoots.push({ root, host })
+    if (host.querySelector('.composer-editor-host') !== null) {
+      await waitForComposerEditor(host)
+    }
     return host
   }
 
-  function typeInto(ta: HTMLTextAreaElement, text: string): void {
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
-    const tracker = (ta as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-    const prev = tracker?.getValue() ?? ''
-    setter.call(ta, text)
-    tracker?.setValue(prev)
-    ta.dispatchEvent(new Event('input', { bubbles: true }))
-  }
+  const typeInto = setComposerText
 
   function stubMatchMedia(isMobile: boolean): void {
     window.matchMedia = ((query: string) => ({
@@ -287,17 +280,17 @@ describe("composer-keybindings", () => {
       rightTarget: { kind: 'conversation', conversationId: 2 },
     })
 
-    const primaryHost = mountTree(
+    const primaryHost = await mountTree(
       e(HostStoreProviders, { value: store }, e(Composer, { conversation: primaryConv, prefill: null })),
       'primary',
     )
-    const splitHost = mountTree(
+    const splitHost = await mountTree(
       e(HostStoreProviders, { value: store }, e(Composer, { conversation: splitConv, prefill: null })),
       'split',
     )
 
-    const primaryTa = primaryHost.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
-    const splitTa = splitHost.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const primaryTa = findVisibleComposerEditor(primaryHost)!
+    const splitTa = findVisibleComposerEditor(splitHost)!
 
     // Ctrl+L on the textarea never calls stopPropagation to block the outer global listener
     let bubbledToWindow = false
@@ -465,8 +458,8 @@ describe("composer-keybindings", () => {
 
     const conv = makeConv({ id: 1, model: 'faux/m2', thinkingLevel: 'off' })
     const store = makeTestStore({ conversations: [conv], models: makeModels() })
-    const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
+    const ta = findVisibleComposerEditor(host)!
 
     const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
     await act(async () => {
@@ -520,8 +513,8 @@ describe("composer-keybindings", () => {
       conversationLives: { 7: live },
     })
 
-    const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
+    const ta = findVisibleComposerEditor(host)!
 
     // Alt+ArrowUp never triggers a withdrawal
     await act(async () => {
@@ -548,7 +541,7 @@ describe("composer-keybindings", () => {
     await act(async () => {})
 
     assert.deepEqual(withdrawCalls, [{ id: 7, subId: '22' }])
-    assert.equal(ta.value, '最新人类插话', 'the queued message text is prefilled')
+    assert.equal(readComposerText(ta), '最新人类插话', 'the queued message text is prefilled')
     assert.ok(host.textContent?.includes('spec.md'), 'the queued attachments prefill too')
     assert.ok(host.querySelector('.composer-edit-banner') === null, 'a queued withdrawal never triggers the history-rollback banner')
 
@@ -585,7 +578,7 @@ describe("composer-keybindings", () => {
       { id: 7, subId: '22' },
       { id: 7, subId: '23' },
     ])
-    assert.equal(ta.value, 'agent 后台指令', 'queued agent input is withdrawn and prefilled on ↑')
+    assert.equal(readComposerText(ta), 'agent 后台指令', 'queued agent input is withdrawn and prefilled on ↑')
   })
 
   test('↑ (no recallable queued input): falls back to editing the previous historical human message', { timeout: 60_000 }, async () => {
@@ -610,13 +603,13 @@ describe("composer-keybindings", () => {
       conversationDetails: { 8: detail },
       conversationLives: { 8: live },
     })
-    const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
+    const ta = findVisibleComposerEditor(host)!
 
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
     })
-    assert.equal(ta.value, '历史提问五')
+    assert.equal(readComposerText(ta), '历史提问五')
     assert.ok(host.querySelector('.composer-edit-banner') !== null, 'without human queued input it falls back to history editing and shows the banner')
   })
 
@@ -631,8 +624,8 @@ describe("composer-keybindings", () => {
       entries: [{ id: '2', kind: 'helmx.input', data: { text: '旧消息', origin: 'human' } }],
     }
     const store = makeTestStore({ conversations: [conv], conversationDetails: { 9: detail } })
-    const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
+    const ta = findVisibleComposerEditor(host)!
 
     let windowEscCount = 0
     const onWinEsc = (ev: KeyboardEvent): void => {
@@ -649,7 +642,7 @@ describe("composer-keybindings", () => {
         ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
       assert.ok(host.querySelector('.composer-edit-banner') === null, 'Esc exits history-edit mode')
-      assert.equal(ta.value, '')
+      assert.equal(readComposerText(ta), '')
       assert.equal(windowEscCount, 0, 'cancelling the edit stopPropagation: the outer double-Esc counter is untouched')
 
       // 2) Esc with the slash popover open: closes it and stopPropagation
@@ -750,7 +743,7 @@ describe("composer-keybindings", () => {
       sent.length = 0
       aborted = 0
 
-      const host = mountTree(
+      const host = await mountTree(
         e(HelmxExternalStoreContext.Provider, { value: makeTestStore() }, e(ComposerSendControls, {
           working: true,
           editingEntryId: null,
@@ -866,7 +859,7 @@ describe("composer-keybindings", () => {
         },
       })
 
-      const host = mountTree(
+      const host = await mountTree(
         e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant', isSplit: true })),
         'split',
       )
@@ -876,7 +869,7 @@ describe("composer-keybindings", () => {
       assert.match(modelBtn.textContent ?? '', /glm-5\.3/, 'first paint inherits the global default model short name')
       assert.match(modelBtn.textContent ?? '', /· max/, 'first paint inherits the global default thinking level')
 
-      const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+      const ta = findVisibleComposerEditor(host)!
       const reverseTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
       await act(async () => {
         ta.dispatchEvent(reverseTab)
@@ -918,7 +911,7 @@ describe("composer-keybindings", () => {
       await act(async () => {
         ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
-      assert.equal(ta.value, '/skill:review ', 'picking a skill writes back only the trigger word; no conversation created')
+      assert.equal(readComposerText(ta), '/skill:review ', 'picking a skill writes back only the trigger word; no conversation created')
 
       // The generic '@' completion popover also works on the standby pane (coexists with '/' skill completion and Ctrl+L)
       await act(async () => {
@@ -936,7 +929,7 @@ describe("composer-keybindings", () => {
       await act(async () => {
         ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
-      assert.equal(ta.value, '/skill:review @memory ', 'Enter picking an @ candidate completes only the trigger text; no conversation created')
+      assert.equal(readComposerText(ta), '/skill:review @memory ', 'Enter picking an @ candidate completes only the trigger text; no conversation created')
     } finally {
       globalThis.fetch = originalFetchA
     }
@@ -951,8 +944,8 @@ describe("composer-keybindings", () => {
 
     const conv = makeConv({ id: 20, status: 'working' })
     const store = makeTestStore({ conversations: [conv] })
-    const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
+    const ta = findVisibleComposerEditor(host)!
 
     // Shift+Enter and Alt+Enter never trigger a submit
     await act(async () => { typeInto(ta, '待验证') })
@@ -996,8 +989,8 @@ describe("composer-keybindings", () => {
       ],
       pluginDocs: { 'p1/cat': { items: [{ id: 'm1', label: '@记忆', insertText: '@记忆 ' }] } },
     })
-    const host = mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const host = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })))
+    const ta = findVisibleComposerEditor(host)!
 
     let leakedEsc = 0
     const spy = (ev: KeyboardEvent) => { if (ev.key === 'Escape') leakedEsc++ }
@@ -1043,7 +1036,7 @@ describe("composer-keybindings", () => {
     })
 
     try {
-      const host = mountTree(
+      const host = await mountTree(
         <HostStoreProviders value={store}>
           <ModelPickerControl
             effectiveModel="faux/enabled-model"
@@ -1112,7 +1105,7 @@ describe("composer-keybindings", () => {
         modelThinkingLevels: {},
       },
     })
-    const host = mountTree(
+    const host = await mountTree(
       e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'assistant' })),
     )
     await waitForCondition(() => host.querySelector<HTMLButtonElement>('button.composer-model-button')?.getAttribute('title')?.includes('magpie/auto/glm-5.3') === true)
@@ -1120,14 +1113,14 @@ describe("composer-keybindings", () => {
       host.textContent?.includes('发送第一条消息开始新话题；会话将在首次发送时创建'),
       'the intro hint renders the zh-CN copy',
     )
-    const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+    const ta = findVisibleComposerEditor(host)!
     assert.equal(
       ta.getAttribute('aria-label'),
       '向 个人助理 输入首条消息',
       'the textarea aria-label renders the zh-CN copy',
     )
     assert.equal(
-      ta.getAttribute('placeholder'),
+      ta.getAttribute('data-placeholder'),
       '输入消息开始新话题；/ 命令与技能，⌘V 粘贴附件',
       'the desktop placeholder renders the zh-CN copy',
     )
@@ -1160,7 +1153,7 @@ describe("composer-keybindings", () => {
     let aborted = 0
     const send = async (mode?: 'steer' | 'followUp' | 'reject') => { sent.push(mode) }
     const blocker = { blocked: false, reason: null }
-    const zhHost = mountTree(
+    const zhHost = await mountTree(
       e(HelmxExternalStoreContext.Provider, { value: makeTestStore({ locale: 'zh-CN' }) }, e(ComposerSendControls, {
         working: true,
         editingEntryId: null,
