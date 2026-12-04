@@ -35,6 +35,7 @@ import {
   activeRightStageFrame,
 } from './right-stage-model.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { isElementVisibleInDocument } from './dom-visibility.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
 import {
@@ -48,27 +49,52 @@ import {
 /**
  * Hand focus to the conversation opened by a navigation shortcut: dispatch the
  * composer focus ticket inside the user gesture, then again on the next frame /
- * after a short grace window so an asynchronously mounted composer still receives
- * it (retries stop as soon as any editable owns focus).
+ * after a short grace window only until the panel's visible editable owns
+ * focus (cancelling any leftover timers immediately so slow CPU ticks never
+ * yank focus back after the user moves elsewhere).
  */
-function focusComposerAfterNavigation(panel: FocusedPanel): void {
+function focusComposerAfterNavigation(panel: FocusedPanel): () => void {
   const dispatch = (): void => {
     window.dispatchEvent(
       new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'focus-composer', panel } }),
     )
   }
-  const editableHasFocus = (): boolean => isEditableShortcutTarget(document.activeElement)
+  const panelEditableHasFocus = (): boolean => {
+    const active = document.activeElement
+    if (!(active instanceof HTMLElement)) return false
+    if (!isEditableShortcutTarget(active) || !isElementVisibleInDocument(active)) return false
+    const ownerPanel = active.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
+    return ownerPanel === undefined || ownerPanel === null || ownerPanel === panel
+  }
+  let rafId: number | null = null
+  let timerId: number | null = null
+  const cancel = (): void => {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    if (timerId !== null) {
+      window.clearTimeout(timerId)
+      timerId = null
+    }
+  }
   dispatch()
-  requestAnimationFrame(() => {
-    if (!editableHasFocus()) dispatch()
+  if (panelEditableHasFocus()) return cancel
+  rafId = window.requestAnimationFrame(() => {
+    rafId = null
+    if (!panelEditableHasFocus()) dispatch()
+    if (panelEditableHasFocus()) cancel()
   })
-  window.setTimeout(() => {
-    if (!editableHasFocus()) dispatch()
+  timerId = window.setTimeout(() => {
+    timerId = null
+    if (!panelEditableHasFocus()) dispatch()
   }, 250)
+  return cancel
 }
 
 export function useGlobalShortcuts(store: HelmxExternalStore): void {
   useEffect(() => {
+    let cancelPendingFocusRetry: (() => void) | null = null
     const keydown = (event: KeyboardEvent) => {
       if (!store.getAuthenticated()) return
       if (isImeComposing(event, false)) return
@@ -301,7 +327,8 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         flushSync(() => {
           store.actions.openTarget({ kind: 'conversation', conversationId: nextConversationId }, split ? { split: true } : undefined)
         })
-        focusComposerAfterNavigation(panel)
+        cancelPendingFocusRetry?.()
+        cancelPendingFocusRetry = focusComposerAfterNavigation(panel)
         return
       }
 
@@ -344,6 +371,8 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
     window.addEventListener('keydown', keydown)
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => {
+      cancelPendingFocusRetry?.()
+      cancelPendingFocusRetry = null
       window.removeEventListener('keydown', keydown)
       window.removeEventListener('helmx:shortcut', onShortcut)
     }
