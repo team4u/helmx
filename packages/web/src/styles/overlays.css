@@ -33,21 +33,25 @@
   pointer-events: auto;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 11px 12px;
+  gap: 8px;
+  padding: 10px 12px;
+  position: relative;
   border-radius: var(--radius-md);
   background: var(--pop-bg);
   backdrop-filter: blur(12px) saturate(1.15);
   -webkit-backdrop-filter: blur(12px) saturate(1.15);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-toast);
   color: var(--fg);
   animation: helmxToastEnter var(--dur-normal) var(--ease-out);
 }
 
+/* 单行提示按内容自适应宽度；多行提示铺满浮层列宽 */
 .toast-item[data-compact='true'] {
   align-items: center;
-  padding: 9px 12px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 7px 10px;
 }
 
 .toast-item[data-level='warning'] {
@@ -58,26 +62,25 @@
   border-color: var(--err-border);
 }
 
-.toast-icon-badge {
-  width: 22px;
-  height: 22px;
+.toast-icon {
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
-  border-radius: 6px;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--accent-bg);
-  color: var(--accent);
+  margin-top: 2px;
+  color: var(--fg-muted);
 }
 
-.toast-item[data-level='warning'] .toast-icon-badge {
-  background: var(--warn-bg);
+.toast-item[data-level='warning'] .toast-icon {
   color: var(--warn);
 }
 
-.toast-item[data-level='error'] .toast-icon-badge {
-  background: var(--err-bg);
+.toast-item[data-level='error'] .toast-icon {
   color: var(--err);
+}
+
+.toast-item[data-compact='true'] .toast-icon {
+  margin-top: 0;
 }
 
 .toast-content {
@@ -85,18 +88,15 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding-top: 1px;
+  gap: 2px;
 }
 
-.toast-item[data-compact='true'] .toast-content {
-  padding-top: 0;
-}
-
+/* 首行为右上角绝对定位的关闭钮预留空间 */
 .toast-title {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.4;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  padding-right: 20px;
   color: var(--fg);
   word-break: break-word;
   overflow-wrap: anywhere;
@@ -105,7 +105,7 @@
 .toast-body {
   font-size: 12px;
   line-height: 1.5;
-  color: var(--fg-secondary);
+  color: var(--fg-muted);
   word-break: break-word;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -122,8 +122,8 @@
   margin-top: 4px;
 }
 
+/* 高度回到 size="xs" 的 --control-h-xs 档位 */
 .btn.toast-action-btn {
-  height: 24px;
   padding: 0 8px;
   gap: 4px;
   width: fit-content;
@@ -148,22 +148,32 @@
   }
 }
 
+/* 仅紧凑通知带动作按钮时渲染（关闭钮是卡片直属子元素，绝对定位在右上角） */
 .toast-trailing {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   flex-shrink: 0;
-  margin: -1px -3px 0 0;
+  /* 为右侧的关闭钮让位 */
+  margin-right: 22px;
 }
 
-.toast-item[data-compact='true'] .toast-trailing {
-  margin: 0 -3px 0 0;
+/* 动作按钮已隔开标题与关闭钮，标题无需再预留 */
+.toast-item[data-compact='true']:has(.toast-trailing) .toast-title {
+  padding-right: 0;
 }
 
+/* 关闭钮：桌面悬停 / 焦点进入时才出现，触屏恒可见 */
 .btn.toast-close-btn {
+  position: absolute;
+  top: 7px;
+  right: 7px;
   color: var(--fg-muted);
-  opacity: 0.72;
+  opacity: 0;
   transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.toast-item[data-compact='true'] .btn.toast-close-btn {
+  right: 5px;
 }
 
 .btn.toast-close-btn:focus-visible:not(:disabled) {
@@ -172,9 +182,15 @@
 }
 @media (hover: hover) {
   .toast-item:hover .btn.toast-close-btn,
+  .toast-item:focus-within .btn.toast-close-btn,
   .btn.toast-close-btn:hover:not(:disabled) {
     opacity: 1;
     color: var(--fg);
+  }
+}
+@media (hover: none) {
+  .btn.toast-close-btn {
+    opacity: 1;
   }
 }
 

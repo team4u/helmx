@@ -330,15 +330,16 @@ export function ComposerInputShell({
       requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number
       cancelIdleCallback?: (id: number) => void
     }
+    // Idle preload is only an optimization: a failed load is reported by the editor's own
+    // load path (source fallback callout), so the preload must not leave a floating rejection.
+    const preload = (): void => {
+      void preloadMarkdownEditorRuntime().catch(() => undefined)
+    }
     if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(() => {
-        void preloadMarkdownEditorRuntime()
-      }, { timeout: 1500 })
+      const id = win.requestIdleCallback(preload, { timeout: 1500 })
       return () => win.cancelIdleCallback?.(id)
     }
-    const timerId = window.setTimeout(() => {
-      void preloadMarkdownEditorRuntime()
-    }, 200)
+    const timerId = window.setTimeout(preload, 200)
     return () => window.clearTimeout(timerId)
   }, [])
 
