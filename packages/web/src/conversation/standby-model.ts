@@ -18,6 +18,7 @@ import { useSyncExternalStore } from 'react'
 import {
   formatModelShortName,
   type ArtifactMetadata,
+  type ContextReference,
   type ConversationInit,
   type ConversationSummary,
   type Profile,
@@ -30,11 +31,8 @@ import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
 import { envDraftError, parseCompactSlashCommand, type EnvDraft } from './composer-model.js'
+import { mergeContextReferences } from './context-references.js'
 import type { TemplateSessionState } from './template-slots-model.js'
-import {
-  composeTextWithWorkspaceFileRefs,
-  type WorkspaceFileReference,
-} from './workspace-file-refs.js'
 
 /** Attachments staged locally before sending (no conversation created, nothing uploaded). */
 export interface StandbyLocalFile {
@@ -60,8 +58,8 @@ export interface StandbyDraftState {
   text: string
   /** Active interactive starter template session; whenever set, `text` is derived from `renderTemplateText`. */
   templateSession?: TemplateSessionState
-  /** Structured workspace file references staged as removable capsules ahead of the prompt. */
-  fileRefs: WorkspaceFileReference[]
+  /** Structured context references staged as removable capsules ahead of the prompt. */
+  references: ContextReference[]
   localFiles: StandbyLocalFile[]
   uploaded: StandbyUploadedAttachment[]
   /** Explicit model selection; undefined = follow the Profile/global default
@@ -99,7 +97,7 @@ export interface StandbyDraftState {
 
 export const EMPTY_STANDBY_DRAFT: StandbyDraftState = {
   text: '',
-  fileRefs: [],
+  references: [],
   localFiles: [],
   uploaded: [],
   model: undefined,
@@ -211,7 +209,7 @@ function isStandbyDraftDirtyRecord(draft: StandbyDraftState): boolean {
   return (
     draft.text.trim() !== '' ||
     draft.templateSession !== undefined ||
-    draft.fileRefs.length > 0 ||
+    draft.references.length > 0 ||
     draft.localFiles.length > 0 ||
     draft.uploaded.length > 0 ||
     draft.sending
@@ -387,7 +385,7 @@ export function transferStandbyDraftOnProfileSwitch(
   if (
     from.text.trim() === '' &&
     from.templateSession === undefined &&
-    from.fileRefs.length === 0 &&
+    from.references.length === 0 &&
     from.localFiles.length === 0 &&
     !hasTransferableMeta
   ) {
@@ -398,7 +396,7 @@ export function transferStandbyDraftOnProfileSwitch(
     target !== undefined &&
     (target.text.trim() !== '' ||
       target.templateSession !== undefined ||
-      target.fileRefs.length > 0 ||
+      target.references.length > 0 ||
       target.localFiles.length > 0 ||
       target.uploaded.length > 0 ||
       target.sending ||
@@ -410,7 +408,7 @@ export function transferStandbyDraftOnProfileSwitch(
     ...EMPTY_STANDBY_DRAFT,
     text: from.text,
     ...(from.templateSession !== undefined ? { templateSession: from.templateSession } : {}),
-    fileRefs: from.fileRefs,
+    references: from.references,
     localFiles: from.localFiles,
     inputMeta: hasTransferableMeta ? from.inputMeta : undefined,
   })
@@ -681,6 +679,7 @@ export interface StandbySendDeps {
       thinkingLevel?: string
       meta?: Record<string, unknown>
       attachments?: string[]
+      references?: ContextReference[]
     },
   ) => Promise<unknown>
   notifyError: (title: string, err: unknown, conversationId?: number) => void
@@ -710,9 +709,10 @@ export async function executeStandbySend(
   t: WebMessageTranslator,
 ): Promise<StandbySendResult> {
   const record = getStandbyDraft(key)
-  const payload = composeTextWithWorkspaceFileRefs(record.text, record.fileRefs).trim()
+  const payload = record.text.trim()
+  const initialReferences = mergeContextReferences([], record.references).references
   const hasAttachments = record.localFiles.length > 0 || record.uploaded.length > 0
-  if (payload === '' && !hasAttachments) return 'invalid'
+  if (payload === '' && !hasAttachments && initialReferences.length === 0) return 'invalid'
   if (record.sending) return 'busy'
   const envError = standbyEnvError(record, t)
   if (envError !== null) {
@@ -750,6 +750,7 @@ export async function executeStandbySend(
     }
     const latestDraft = getStandbyDraft(key)
     const attachments = latestDraft.uploaded.map((item) => item.artifactId)
+    const references = mergeContextReferences([], latestDraft.references).references
     const liveMeta = latestDraft.inputMeta
     const nextTurnModel = latestDraft.nextTurnModel?.trim()
     const nextTurnThinkingLevel = latestDraft.nextTurnThinkingLevel?.trim()
@@ -762,6 +763,7 @@ export async function executeStandbySend(
         : {}),
       ...(liveMeta !== undefined && Object.keys(liveMeta).length > 0 ? { meta: { ...liveMeta } } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(references.length > 0 ? { references } : {}),
     })
     if (stale()) return 'stale'
     clearStandbyDraft(key)

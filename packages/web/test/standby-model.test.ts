@@ -54,7 +54,7 @@ describe("standby-model", () => {
     creates: Array<ConversationInit>
     patches: Array<{ id: number; thinkingLevel: string }>
     uploads: Array<{ id: number; name: string }>
-    submits: Array<{ id: number; payload: { text: string; model?: string; thinkingLevel?: string; attachments?: string[]; meta?: Record<string, unknown> } }>
+    submits: Array<{ id: number; payload: { text: string; model?: string; thinkingLevel?: string; attachments?: string[]; references?: unknown[]; meta?: Record<string, unknown> } }>
     errors: Array<{ title: string; conversationId?: number }>
     backgroundNotices: number[]
     navigations: number[]
@@ -248,7 +248,7 @@ describe("standby-model", () => {
     updateStandbyDraft(key, { text: '清理校验' })
     await run(key, 'assistant', makeDeps(log))
     assert.deepEqual(getStandbyDraft(key), {
-      text: '', fileRefs: [], localFiles: [], uploaded: [], model: undefined, thinkingLevel: undefined,
+      text: '', references: [], localFiles: [], uploaded: [], model: undefined, thinkingLevel: undefined,
       nextTurnModel: undefined, nextTurnThinkingLevel: undefined, inputMeta: undefined,
       envCustomized: false, envNodeId: undefined, envCwd: undefined,
       conversationId: undefined, sending: false, error: null,
@@ -960,48 +960,62 @@ describe("standby-model", () => {
     )
   })
 
-  test('fileRefs: marks draft dirty, transfers on profile switch, and composes on first send', { timeout: 60_000 }, async () => {
+  test('references: marks draft dirty, transfers on profile switch, and submits directly on first send', { timeout: 60_000 }, async () => {
     const keyA = standbyDraftKey({ panel: 'split', profileId: 'notes' })
     const keyB = standbyDraftKey({ panel: 'split', profileId: 'coder' })
+    const overviewRef = {
+      provider: 'core:workspace',
+      id: 'topics/overview.md',
+      label: 'Vault Overview',
+      hint: 'topics/overview.md',
+      icon: 'file-text',
+    }
+    const otherRef = {
+      provider: 'core:workspace',
+      id: 'topics/other.md',
+      label: 'Other',
+    }
+    const linkedRef = {
+      provider: 'plugin:docs',
+      id: 'topics/linked.md',
+      label: 'Linked',
+      hint: 'Docs · topics/linked.md',
+      icon: 'book-open',
+      target: 'screen:plugin:docs/view?path=topics%2Flinked.md',
+    }
 
     updateStandbyDraft(keyA, {
-      fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+      references: [overviewRef],
     })
-    assert.deepEqual(standbyDirtyDraftKeys(), [keyA], 'fileRefs alone mark standby draft dirty')
+    assert.deepEqual(standbyDirtyDraftKeys(), [keyA], 'references alone mark standby draft dirty')
 
-    // Occupied target with only fileRefs blocks overwrite
+    // Occupied target with only references blocks overwrite
     updateStandbyDraft(keyB, {
-      fileRefs: [{ path: 'topics/other.md', label: 'Other' }],
+      references: [otherRef],
     })
     assert.equal(transferStandbyDraftOnProfileSwitch(keyA, keyB), 'target-occupied')
 
     // Clear target and transfer cleanly
     clearStandbyDraft(keyB)
     assert.equal(transferStandbyDraftOnProfileSwitch(keyA, keyB), 'moved')
-    assert.deepEqual(getStandbyDraft(keyB).fileRefs, [
-      { path: 'topics/overview.md', label: 'Vault Overview' },
-    ])
-    assert.deepEqual(getStandbyDraft(keyA).fileRefs, [])
+    assert.deepEqual(getStandbyDraft(keyB).references, [overviewRef])
+    assert.deepEqual(getStandbyDraft(keyA).references, [])
 
-    // 1. Send with fileRefs only (empty body text)
+    // 1. Send with references only (empty body text)
     const log1 = makeLog()
     assert.equal(await run(keyB, 'coder', makeDeps(log1)), 'sent')
-    assert.equal(log1.submits[0]?.payload.text, '[Vault Overview](topics/overview.md)')
-    assert.deepEqual(getStandbyDraft(keyB).fileRefs, [])
+    assert.equal(log1.submits[0]?.payload.text, '')
+    assert.deepEqual(log1.submits[0]?.payload.references, [overviewRef])
+    assert.deepEqual(getStandbyDraft(keyB).references, [])
 
-    // 2. Send with /skill:<id> + prose + multiple fileRefs preserves /skill:<id> at index 0
+    // 2. Send with /skill:<id> + prose + multiple references keeps text verbatim and submits structured references
     updateStandbyDraft(keyA, {
       text: '/skill:notes-tidy 请汇总重点',
-      fileRefs: [
-        { path: 'topics/overview.md', label: 'Overview' },
-        { path: 'topics/linked.md', label: 'Linked', startLine: 10 },
-      ],
+      references: [overviewRef, linkedRef],
     })
     const log2 = makeLog()
     assert.equal(await run(keyA, 'notes', makeDeps(log2)), 'sent')
-    assert.equal(
-      log2.submits[0]?.payload.text,
-      '/skill:notes-tidy\n[Overview](topics/overview.md) [Linked](topics/linked.md#L10)\n\n请汇总重点',
-    )
+    assert.equal(log2.submits[0]?.payload.text, '/skill:notes-tidy 请汇总重点')
+    assert.deepEqual(log2.submits[0]?.payload.references, [overviewRef, linkedRef])
   })
 })

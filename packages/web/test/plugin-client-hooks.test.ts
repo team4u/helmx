@@ -394,20 +394,20 @@ test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等
     assert.equal(getStandbyFocusRequest()?.profileId, 'notes')
     assert.equal(getStandbyFocusRequest()?.caret, 'end')
 
-    // 1b. fileRefs stage & deduplicate structured references without mutating text
+    // 1b. references stage & deduplicate structured references without mutating text
     resetStandbyDrafts()
     const restoreFileRefsDesktop = installMatchMedia(false)
     try {
       const port = createPluginClientHostPort(makeStore({ rightTarget: null }))
       port.openAgentStandby('notes', {
         split: true,
-        fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+        references: [{ provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' }],
       })
       port.openAgentStandby('notes', {
         split: true,
-        fileRefs: [
-          { path: 'topics/overview.md', label: 'Duplicate Title Ignored' },
-          { path: 'topics/linked.md', label: 'Linked Note' },
+        references: [
+          { provider: 'core:workspace', id: 'topics/overview.md', label: 'Duplicate Title Ignored' },
+          { provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' },
         ],
       })
     } finally {
@@ -415,9 +415,9 @@ test('createPluginClientHostPort.openAgentStandby：分屏/窄屏退化、幂等
     }
     const stagedRefsDraft = getStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'notes' }))
     assert.equal(stagedRefsDraft.text, '')
-    assert.deepEqual(stagedRefsDraft.fileRefs, [
-      { path: 'topics/overview.md', label: 'Vault Overview' },
-      { path: 'topics/linked.md', label: 'Linked Note' },
+    assert.deepEqual(stagedRefsDraft.references, [
+      { provider: 'core:workspace', id: 'topics/overview.md', label: 'Vault Overview' },
+      { provider: 'core:workspace', id: 'topics/linked.md', label: 'Linked Note' },
     ])
 
     // 1c. Split standby first-send navigation replaces a:<profileId> with c:<conversationId> in place

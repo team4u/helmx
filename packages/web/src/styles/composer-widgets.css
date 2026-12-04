@@ -419,6 +419,23 @@
 .composer-completion-list > * {
   flex-shrink: 0;
 }
+.composer-completion-group {
+  display: flex;
+  flex-direction: column;
+}
+.composer-completion-group + .composer-completion-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-2);
+}
+.composer-completion-group-header {
+  padding: 4px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--fg-muted);
+  user-select: none;
+}
 .composer-completion-state {
   cursor: default;
   color: var(--fg-muted);

@@ -30,6 +30,7 @@ export interface ComposerSendControlsProps {
   envBlocker: SessionEnvBlocker
   text: string
   hasAttachments?: boolean
+  hasReferences?: boolean
   send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>
   abortTurn: () => Promise<void>
 }
@@ -43,13 +44,14 @@ export function ComposerSendControls({
   envBlocker,
   text,
   hasAttachments = false,
+  hasReferences = false,
   send,
   abortTurn,
 }: ComposerSendControlsProps) {
   const { t } = useWebLocale()
   const inFlight = sending || uploading > 0 || commandRunning
   const busyDisabled = inFlight || envBlocker.blocked
-  const hasContent = text.trim() !== '' || hasAttachments
+  const hasContent = text.trim() !== '' || hasAttachments || hasReferences
 
   return (
     <span className="composer-toolbar-right">

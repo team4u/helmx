@@ -6,6 +6,7 @@ import type {
   AskAnswers,
   AuthStatus,
   AuthToken,
+  ContextReference,
   ConversationCompactResponse,
   ConversationBulkDeleteResponse,
   ConversationDetail,
@@ -65,6 +66,7 @@ export interface SubmitInputPayload {
   whenPendingAsk?: WhenPendingAsk
   meta?: Record<string, unknown>
   attachments?: string[]
+  references?: ContextReference[]
   /** 历史编辑重发：覆盖该 entry 及其后全部条目（服务端执行 rewind 重放）。 */
   replaceFromEntryId?: number
   /** 模型覆写（默认单轮临时生效；传入 modelScope: 'session' 则持久切换会话模型）。 */

@@ -276,7 +276,7 @@ async function mount(conversation: ConversationSummary, opts: LocalMountOptions)
   const host = document.createElement('div')
   document.body.appendChild(host)
   let root: ReturnType<typeof createRoot> | undefined
-  const render = (p: { text: string; tick: number; onlyIfEmpty?: boolean } | null): void => {
+  const render = (p: { text: string; tick: number; onlyIfEmpty?: boolean; entryId?: number; references?: Array<{ provider: string; id: string; label: string; hint?: string; icon?: string; target?: string }> } | null): void => {
     root = root ?? createRoot(host)
     const r = root
     act(() => {
@@ -318,7 +318,7 @@ async function mount(conversation: ConversationSummary, opts: LocalMountOptions)
     ta,
     completionPopover,
     completionItems,
-    rerenderPrefill: (p: { text: string; tick: number; onlyIfEmpty?: boolean } | null) => { render(p) },
+    rerenderPrefill: (p: { text: string; tick: number; onlyIfEmpty?: boolean; entryId?: number; references?: Array<{ provider: string; id: string; label: string; hint?: string; icon?: string; target?: string }> } | null) => { render(p) },
     unmount: () => {
       act(() => root?.unmount())
       host.remove()
@@ -517,7 +517,7 @@ test('interaction: request race — a late response after switching conversation
   }
 })
 
-test('interaction: with >12 candidates keyboard cycling stays within the visible set; the truncation hint shows', { timeout: 60_000 }, async () => {
+test('interaction: with >15 candidates keyboard cycling stays within the visible set; the truncation hint shows', { timeout: 60_000 }, async () => {
   const items = Array.from({ length: 20 }, (_, i) => ({ id: `i${i}`, label: `@候选${i}`, insertText: `@候选${i} ` }))
   const app = await mount(conv(5), {
     ui: [docCompleter('p1', '@', 'big')],
@@ -527,14 +527,220 @@ test('interaction: with >12 candidates keyboard cycling stays within the visible
     await app.type('@')
     await act(async () => {})
     const visible = app.completionItems()
-    assert.equal(visible.length, COMPLETION_VISIBLE_LIMIT, 'only 12 items shown')
-    assert.match(app.completionPopover()!.textContent!, /showing the first 12/, 'the truncation hint is visible')
-    // 13 consecutive ArrowDowns should wrap back to index 1 (12-item cycle); Enter picks a visible item
-    for (let i = 0; i < 13; i++) await app.key('ArrowDown')
+    assert.equal(visible.length, COMPLETION_VISIBLE_LIMIT, 'only 15 items shown')
+    assert.match(app.completionPopover()!.textContent!, /showing the first 15/, 'the truncation hint is visible')
+    // 16 consecutive ArrowDowns should wrap back to index 1 (15-item cycle); Enter picks a visible item
+    for (let i = 0; i < COMPLETION_VISIBLE_LIMIT + 1; i++) await app.key('ArrowDown')
     await app.key('Enter')
     await act(async () => {})
     assert.equal(readComposerText(app.ta()), '@候选1 ', 'the keyboard index matches the visible candidates (cycling never escapes into invisible items)')
   } finally {
+    app.unmount()
+  }
+})
+
+test('interaction: grouped @ popover shows section headers, balanced 5/group quota, icons, and seamless cross-group keyboard nav', { timeout: 60_000 }, async () => {
+  const makeItems = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `${prefix}-${i}`,
+      label: `${prefix}-${i}`,
+      insertText: `@${prefix}-${i} `,
+      icon: 'file-code',
+    }))
+  const app = await mount(conv(11), {
+    ui: [
+      docCompleter('p-roles', '@', 'roles', { id: 'roles', label: { en: 'Role Mentions', 'zh-CN': '点名角色' }, priority: 100 }),
+      docCompleter('p-docs', '@', 'docs', { id: 'docs', label: { en: 'Docs', 'zh-CN': '文档库' }, priority: 80 }),
+      docCompleter('p-files', '@', 'files', { id: 'files', label: { en: 'Workspace Files', 'zh-CN': '工作区文件' }, priority: 60 }),
+    ],
+    docs: {
+      'p-roles/roles': { items: makeItems('role', 7) },
+      'p-docs/docs': { items: makeItems('doc', 7) },
+      'p-files/files': { items: makeItems('file', 7) },
+    },
+  })
+  try {
+    await app.type('@')
+    await act(async () => {})
+    const headers = [...app.completionPopover()!.querySelectorAll('.composer-completion-group-header')].map((el) => el.textContent?.trim())
+    assert.deepEqual(headers, ['Role Mentions', 'Docs', 'Workspace Files'])
+    const options = app.completionItems()
+    assert.equal(options.length, 15, 'balanced 5+5+5 = 15 items across all 3 groups')
+    assert.ok(options[0]!.querySelector('svg') !== null, 'each option renders a HelmxIcon svg')
+
+    // ArrowDown 5 times crosses from Group 1 (0..4) into Group 2's first item (index 5 = doc-0)
+    for (let i = 0; i < 5; i++) await app.key('ArrowDown')
+    assert.equal(app.completionItems()[5]?.getAttribute('aria-selected'), 'true')
+    await app.key('Enter')
+    await act(async () => {})
+    assert.equal(readComposerText(app.ta()), '@doc-0 ')
+  } finally {
+    app.unmount()
+  }
+})
+
+test('interaction: picking @ reference stages deduped capsules, previews on click, sends empty-body references, restores on error, and restores via prefill', { timeout: 60_000 }, async () => {
+  const wsRef = {
+    provider: 'core:workspace',
+    id: 'src/app.ts#L10-L20',
+    label: 'app.ts',
+    hint: 'src/app.ts',
+    icon: 'file-code',
+  }
+  const pluginRef = {
+    provider: 'plugin:docs',
+    id: 'guides/intro.md',
+    label: 'Intro Guide',
+    hint: 'Docs · guides/intro.md',
+    icon: 'book-open',
+    target: 'screen:plugin:docs/view?path=guides%2Fintro.md',
+  }
+  const app = await mount(conv(12), {
+    ui: [docCompleter('p-refs', '@', 'refs', { id: 'refs', label: 'References', priority: 90 })],
+    docs: {
+      'p-refs/refs': {
+        items: [
+          { id: 'app', label: 'app.ts', insertText: '', hint: 'src/app.ts', icon: 'file-code', reference: wsRef },
+          { id: 'intro', label: 'Intro Guide', insertText: '', hint: 'Docs · guides/intro.md', icon: 'book-open', reference: pluginRef },
+        ],
+      },
+    },
+  })
+  const previewCalls: Array<Record<string, unknown>> = []
+  const openTargetCalls: Array<{ target: unknown; opts: unknown }> = []
+  ;(app.store.actions as unknown as { openFilePreview: (req: Record<string, unknown>) => void }).openFilePreview = (req) => {
+    previewCalls.push(req)
+  }
+  ;(app.store.actions as unknown as { openTarget: (target: unknown, opts?: unknown) => void }).openTarget = (target, opts) => {
+    openTargetCalls.push({ target, opts })
+  }
+
+  const origSubmit = conversationsApi.submitInput
+  const submittedBodies: Array<{ text: string; references?: unknown[] }> = []
+  let failNextSubmit = false
+  conversationsApi.submitInput = (async (_id: number, body: { text: string; references?: unknown[] }) => {
+    submittedBodies.push(body)
+    if (failNextSubmit) {
+      failNextSubmit = false
+      throw new Error('network_boom')
+    }
+    return { submissionId: 'sub-1' } as any
+  }) as any
+
+  try {
+    // 1. Type prose + @app -> pick strips @app while keeping prose intact and stages capsule
+    await app.type('检查 @app')
+    await act(async () => {})
+    await app.key('Enter')
+    await act(async () => {})
+    assert.equal(readComposerText(app.ta()), '检查 ')
+    let chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
+    assert.equal(chips.length, 1)
+    assert.equal(chips[0]?.querySelector('.composer-file-ref-label')?.textContent, 'app.ts')
+    assert.equal(chips[0]?.getAttribute('title'), 'app.ts — src/app.ts')
+
+    // 2. Picking duplicate ref does not duplicate capsule
+    await app.type('检查 @app')
+    await act(async () => {})
+    await app.key('Enter')
+    await act(async () => {})
+    assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 1)
+
+    // 3. Stage second ref (plugin target) and clear prose to test empty-text send
+    await app.type('@intro')
+    await act(async () => {})
+    await app.key('Enter')
+    await act(async () => {})
+    assert.equal(readComposerText(app.ta()), '')
+    chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
+    assert.equal(chips.length, 2)
+
+    // 4. Clicking workspace capsule calls openFilePreview; clicking plugin capsule calls openTarget(..., { split: true })
+    await act(async () => {
+      chips[0]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview')!.click()
+    })
+    assert.deepEqual(previewCalls[0], { conversationId: 12, path: 'src/app.ts', startLine: 10, endLine: 20 })
+
+    await act(async () => {
+      chips[1]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview')!.click()
+    })
+    assert.deepEqual(openTargetCalls[0], {
+      target: 'screen:plugin:docs/view?path=guides%2Fintro.md',
+      opts: { split: true },
+    })
+
+    // 5. Failed send with empty text + references restores staged references
+    failNextSubmit = true
+    const sendBtn = app.host.querySelector<HTMLButtonElement>('button.btn-send')!
+    assert.equal(sendBtn.disabled, false, 'send button enabled with empty text when references are staged')
+    await act(async () => {
+      sendBtn.click()
+    })
+    await act(async () => {})
+    assert.equal(submittedBodies.length, 1)
+    assert.equal(submittedBodies[0]?.text, '')
+    assert.deepEqual(submittedBodies[0]?.references, [wsRef, pluginRef])
+    assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 2, 'failed send restores references')
+
+    // 6. Successful send clears staged references
+    await act(async () => {
+      sendBtn.click()
+    })
+    await act(async () => {})
+    assert.equal(submittedBodies.length, 2)
+    assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 0, 'successful send clears references')
+
+    // 7. History edit prefill restores references into staged capsules
+    app.rerenderPrefill({ text: '编辑正文', entryId: 55, references: [wsRef], tick: 1 })
+    await act(async () => {})
+    assert.equal(readComposerText(app.ta()), '编辑正文')
+    const restoredChips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
+    assert.equal(restoredChips.length, 1)
+    assert.equal(restoredChips[0]?.querySelector('.composer-file-ref-label')?.textContent, 'app.ts')
+
+    // 8. ArrowUp queued input withdraw restores queued references into staged capsules
+    const cancelBtn = app.host.querySelector<HTMLButtonElement>('.composer-edit-cancel')!
+    await act(async () => {
+      cancelBtn.click()
+    })
+    await act(async () => {})
+    assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 0)
+
+    const origWithdraw = conversationsApi.withdraw
+    const origGetLive = app.store.getConversationLive
+    conversationsApi.withdraw = (async () => ({ status: 'withdrawn' as const })) as typeof conversationsApi.withdraw
+    app.store.getConversationLive = ((id: number) =>
+      id === 12
+        ? {
+            queuedInputs: [
+              {
+                id: 'q-1',
+                submissionId: 'sub-q1',
+                text: '排队消息',
+                origin: 'human' as const,
+                mode: 'followUp' as const,
+                createdAt: 2000,
+                references: [pluginRef],
+              },
+            ],
+            tools: [],
+          }
+        : origGetLive(id)) as typeof app.store.getConversationLive
+    try {
+      await act(async () => {
+        app.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+      })
+      await act(async () => {})
+      assert.equal(readComposerText(app.ta()), '排队消息')
+      const queuedChips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
+      assert.equal(queuedChips.length, 1)
+      assert.equal(queuedChips[0]?.querySelector('.composer-file-ref-label')?.textContent, 'Intro Guide')
+    } finally {
+      conversationsApi.withdraw = origWithdraw
+      app.store.getConversationLive = origGetLive
+    }
+  } finally {
+    conversationsApi.submitInput = origSubmit
     app.unmount()
   }
 })

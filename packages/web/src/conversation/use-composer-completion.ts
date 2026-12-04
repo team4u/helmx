@@ -13,11 +13,12 @@
  * .ts Fast Refresh rule.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type {
-  ComposerCompleterSpec,
-  ComposerCompletionItem,
-  ConversationScopeTarget,
-  ConversationSummary,
+import {
+  resolveLocalizedText,
+  type ComposerCompleterSpec,
+  type ComposerCompletionItem,
+  type ConversationScopeTarget,
+  type ConversationSummary,
 } from '@helmx/protocol/browser'
 import {
   useCatalogActions,
@@ -35,7 +36,10 @@ import {
   getCompletionQueryDebounceMs,
   mergeCompletionItems,
   parseCompletionActionResult,
+  selectVisibleCompletionGroups,
   verifyCompletionActionManifest,
+  type CompletionGroup,
+  type CompletionSourceGroupInput,
   type CompletionToken,
   type MergedCompletionItem,
 } from './composer-completion-model.js'
@@ -50,9 +54,13 @@ export interface CompletionSourceSnapshot {
   /** Whether the current trigger has registered sources in the conversation
    * scope (false: the popover stays closed, input is never intercepted). */
   hasSources: boolean
-  /** Query-filtered merged candidates (stably ordered by source priority and
-   * deduplicated). */
+  /** Number of registered in-scope sources for the active trigger. */
+  sourceCount?: number
+  /** Query-filtered visible candidates (stably ordered by source priority,
+   * balanced across groups on empty query, and deduplicated). */
   items: MergedCompletionItem[]
+  /** Visible candidate groups preserving per-source labels for grouped rendering. */
+  groups?: CompletionGroup[]
   /** Filtered candidate total (excluding the merge-cap truncation). */
   total: number
   /** Hit the merge cap and was truncated (the popover must say so). */
@@ -63,7 +71,16 @@ export interface CompletionSourceSnapshot {
   errors: CompletionSourceError[]
 }
 
-const EMPTY_SNAPSHOT: CompletionSourceSnapshot = { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] }
+const EMPTY_SNAPSHOT: CompletionSourceSnapshot = {
+  hasSources: false,
+  sourceCount: 0,
+  items: [],
+  groups: [],
+  total: 0,
+  truncated: false,
+  loading: false,
+  errors: [],
+}
 
 interface ActionSourceState {
   loading: boolean
@@ -109,7 +126,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     getSessionDocState,
     invokePluginAction,
   } = useStoreActions()
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
   const trigger = token === null ? null : token.trigger
   const query = token?.query ?? ''
   // '/' goes through the existing slash popover's three-source logic; this
@@ -274,39 +291,64 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     }
   }, [sourceKey, query, contextKey, conversationId, profileId, invokePluginAction, actions, actionSources, t])
 
-  // ---- Merge (pure render-time computation): plugin sources in priority order ----
+  // ---- Merge (pure render-time computation): preserve priority order across all source kinds ----
   return useMemo(() => {
     if (token === null || !active) return EMPTY_SNAPSHOT
-    const groups: Array<{ pluginId: string; items: ComposerCompletionItem[] | null }> = []
+    const groups: CompletionSourceGroupInput[] = []
     const errors: CompletionSourceError[] = []
     let loading = false
 
-    for (const src of docSources) {
-      const source = src.spec.source as { kind: 'doc'; name: string; itemsField: string }
-      const key = `${src.pluginId}/${source.name}`
-      const label = `${src.pluginId}/${src.spec.id}`
-      if (Object.hasOwn(pluginDocs, key)) {
-        const extracted = extractCompletionItems(pluginDocs[key], source.itemsField, t)
-        if (extracted.error !== undefined) errors.push({ source: label, message: extracted.error })
-        if (extracted.items !== null) groups.push({ pluginId: src.pluginId, items: filterByQuery(extracted.items, query) })
-      } else {
-        const loadError = loadErrors[`doc:${key}`]
-        if (loadError !== undefined) errors.push({ source: label, message: t('composer.completion.docLoadFailed', { error: loadError }) })
-        else loading = true
-      }
+    const sessionStateByKey = new Map<string, { value?: unknown; hasValue: boolean; error?: string }>()
+    for (const entry of sessionStates) {
+      sessionStateByKey.set(
+        `${entry.tuple.pluginId}\u0000${entry.tuple.docName}`,
+        entry.state as { value?: unknown; hasValue: boolean; error?: string },
+      )
     }
 
-    if (conversationId === undefined) {
-      for (const src of sessionDocSources) {
-        errors.push({
-          source: `${src.pluginId}/${src.spec.id}`,
-          message: t('composer.completion.sessionDocNeedsConversation'),
-        })
+    for (const src of sources) {
+      const source = src.spec.source
+      const sourceId = `${src.pluginId}/${src.spec.id}`
+      const groupLabel = resolveLocalizedText(src.spec.label, locale).trim()
+
+      if (source.kind === 'doc') {
+        const key = `${src.pluginId}/${source.name}`
+        if (Object.hasOwn(pluginDocs, key)) {
+          const extracted = extractCompletionItems(pluginDocs[key], source.itemsField, t)
+          if (extracted.error !== undefined) errors.push({ source: sourceId, message: extracted.error })
+          if (extracted.items !== null) {
+            groups.push({
+              pluginId: src.pluginId,
+              specId: src.spec.id,
+              groupLabel,
+              items: filterByQuery(extracted.items, query),
+            })
+          }
+        } else {
+          const loadError = loadErrors[`doc:${key}`]
+          if (loadError !== undefined) {
+            errors.push({ source: sourceId, message: t('composer.completion.docLoadFailed', { error: loadError }) })
+          } else {
+            loading = true
+          }
+        }
+        continue
       }
-    } else {
-      for (const entry of sessionStates) {
-        const label = `${entry.tuple.pluginId}/${entry.tuple.docName}`
-        const state = entry.state as { value?: unknown; hasValue: boolean; error?: string }
+
+      if (source.kind === 'sessionDoc') {
+        if (conversationId === undefined) {
+          errors.push({
+            source: sourceId,
+            message: t('composer.completion.sessionDocNeedsConversation'),
+          })
+          continue
+        }
+        const label = `${src.pluginId}/${source.name}`
+        const state = sessionStateByKey.get(`${src.pluginId}\u0000${source.name}`)
+        if (state === undefined) {
+          loading = true
+          continue
+        }
         if (state.error !== undefined) {
           errors.push({ source: label, message: state.error })
           continue
@@ -315,43 +357,52 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
           loading = true
           continue
         }
-        const extracted = extractCompletionItems(state.value, itemsFieldOf(sessionDocSources, entry.tuple), t)
+        const extracted = extractCompletionItems(state.value, source.itemsField, t)
         if (extracted.error !== undefined) errors.push({ source: label, message: extracted.error })
-        if (extracted.items !== null) groups.push({ pluginId: entry.tuple.pluginId, items: filterByQuery(extracted.items, query) })
-      }
-    }
-
-    for (const src of actionSources) {
-      const key = `${src.pluginId}/${src.spec.id}`
-      const error = actionState.errors[key]
-      if (error !== undefined) {
-        errors.push({ source: key, message: error })
+        if (extracted.items !== null) {
+          groups.push({
+            pluginId: src.pluginId,
+            specId: src.spec.id,
+            groupLabel,
+            items: filterByQuery(extracted.items, query),
+          })
+        }
         continue
       }
-      const items = actionState.contextKey === contextKey ? actionState.results[key] : undefined
-      if (items !== undefined) {
-        // The server already filtered by query; the client does not filter
-        // again (preserving server-side fuzzy / pinyin matching semantics).
-        groups.push({ pluginId: src.pluginId, items })
-      } else if (actionState.loading) {
-        loading = true
+
+      if (source.kind === 'action') {
+        const error = actionState.errors[sourceId]
+        if (error !== undefined) {
+          errors.push({ source: sourceId, message: error })
+          continue
+        }
+        const items = actionState.contextKey === contextKey ? actionState.results[sourceId] : undefined
+        if (items !== undefined) {
+          // The server already filtered by query; the client does not filter
+          // again (preserving server-side fuzzy / pinyin matching semantics).
+          groups.push({
+            pluginId: src.pluginId,
+            specId: src.spec.id,
+            groupLabel,
+            items,
+          })
+        } else if (actionState.loading) {
+          loading = true
+        }
       }
     }
 
     const merged = mergeCompletionItems(groups)
-    return { hasSources, items: merged.items, total: merged.total, truncated: merged.truncated, loading, errors }
-  }, [token, active, query, conversationId, contextKey, hasSources, docSources, sessionDocSources, actionSources, pluginDocs, loadErrors, sessionStates, actionState, t])
-}
-
-function itemsFieldOf(
-  sources: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>,
-  tuple: SessionDocTuple,
-): string {
-  for (const src of sources) {
-    const source = src.spec.source as { kind: string; name: string; itemsField?: string }
-    if (source.kind === 'sessionDoc' && src.pluginId === tuple.pluginId && source.name === tuple.docName) {
-      return source.itemsField ?? ''
+    const visible = selectVisibleCompletionGroups(merged.groups, query)
+    return {
+      hasSources,
+      sourceCount: sources.length,
+      items: visible.items,
+      groups: visible.groups,
+      total: merged.total,
+      truncated: merged.truncated,
+      loading,
+      errors,
     }
-  }
-  return ''
+  }, [token, active, query, conversationId, contextKey, hasSources, sources, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
 }

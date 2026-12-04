@@ -3,6 +3,7 @@
  * plugin matcher arbitration, tool/artifact formatting, and view queries.
  */
 import type {
+  ContextReference,
   ConversationAttachmentRef,
   ConversationEntry,
   ConversationInputChannel,
@@ -12,6 +13,7 @@ import type {
   ToolViewProps,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { normalizeContextReference } from './context-references.js'
 import type {
   AssistantModelIdentity,
   AssistantSegment,
@@ -115,6 +117,16 @@ export function parseInputChannel(raw: unknown): ConversationInputChannel | unde
   }
 }
 
+export function parseContextReferences(raw: unknown): ContextReference[] {
+  if (!Array.isArray(raw)) return []
+  const out: ContextReference[] = []
+  for (const item of raw) {
+    const normalized = normalizeContextReference(item)
+    if (normalized !== null) out.push(normalized)
+  }
+  return out
+}
+
 export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) return undefined
   const d = data as Record<string, unknown>
@@ -126,6 +138,7 @@ export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
           a !== null && typeof a === 'object' && typeof (a as { id?: unknown }).id === 'string',
       )
     : []
+  const references = parseContextReferences(d.references)
   const channel = parseInputChannel(d.channel)
   return {
     ...(typeof d.id === 'string' && d.id !== '' ? { id: d.id } : {}),
@@ -137,6 +150,7 @@ export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
     ...(typeof d.createdAt === 'number' && Number.isFinite(d.createdAt) ? { createdAt: d.createdAt } : {}),
     ...(isStringRecord(d.meta) ? { meta: d.meta } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
+    ...(references.length > 0 ? { references } : {}),
     ...(channel !== undefined ? { channel } : {}),
   }
 }
@@ -185,16 +199,18 @@ export function lastEditableHumanInput(
     if (entry.kind === 'helmx.input') {
       const data = parseHelmxInputData(entry.data)
       const hasAttachments = data?.attachments !== undefined && data.attachments.length > 0
+      const hasReferences = data?.references !== undefined && data.references.length > 0
       if (
         data !== undefined &&
         data.origin === 'human' &&
-        (data.text.trim() !== '' || hasAttachments) &&
+        (data.text.trim() !== '' || hasAttachments || hasReferences) &&
         isSafePositiveInt(numericId)
       ) {
         return {
           text: data.text,
           entryId: numericId,
           ...(data.attachments !== undefined && data.attachments.length > 0 ? { attachments: data.attachments } : {}),
+          ...(data.references !== undefined && data.references.length > 0 ? { references: data.references } : {}),
         }
       }
       continue

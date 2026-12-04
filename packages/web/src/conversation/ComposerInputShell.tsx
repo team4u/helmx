@@ -61,9 +61,10 @@ export interface ComposerAttachmentItem {
   onRemove: () => void
 }
 
-export interface ComposerFileRefItem {
+export interface ComposerReferenceItem {
   key: string
   label: string
+  icon?: string
   title?: string
   onPreview?: () => void
   removeDisabled?: boolean
@@ -141,7 +142,7 @@ export interface ComposerShortcutScopeProps {
 
 export interface ComposerInputShellProps {
   attachments: ReadonlyArray<ComposerAttachmentItem>
-  fileRefs?: ReadonlyArray<ComposerFileRefItem>
+  references?: ReadonlyArray<ComposerReferenceItem>
   draft: ComposerDraftGroupProps
   dnd: ComposerDndGroupProps
   plusMenu: ComposerPlusMenuGroupProps
@@ -245,7 +246,7 @@ function ComposerStatusRow({ children }: { children: React.ReactNode }): React.J
 
 export function ComposerInputShell({
   attachments,
-  fileRefs,
+  references,
   draft,
   dnd,
   plusMenu,
@@ -474,9 +475,9 @@ export function ComposerInputShell({
           onDrop={dnd.onDrop}
         >
           {slots.boxBanner}
-          {(fileRefs !== undefined && fileRefs.length > 0) || attachments.length > 0 ? (
+          {(references !== undefined && references.length > 0) || attachments.length > 0 ? (
             <div className="composer-attachments">
-              {fileRefs?.map((ref) => (
+              {references?.map((ref) => (
                 <span key={ref.key} className="composer-file-ref-chip" title={ref.title ?? ref.label}>
                   {ref.onPreview !== undefined ? (
                     <button
@@ -484,12 +485,12 @@ export function ComposerInputShell({
                       className="composer-file-ref-preview"
                       onClick={ref.onPreview}
                     >
-                      <HelmxIcon name="file-text" size={11} />
+                      <HelmxIcon name={ref.icon ?? 'file-text'} size={11} />
                       <span className="composer-file-ref-label">{ref.label}</span>
                     </button>
                   ) : (
                     <>
-                      <HelmxIcon name="file-text" size={11} />
+                      <HelmxIcon name={ref.icon ?? 'file-text'} size={11} />
                       <span className="composer-file-ref-label">{ref.label}</span>
                     </>
                   )}

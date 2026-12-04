@@ -5,6 +5,7 @@
  * act on a stale render snapshot.
  */
 import { useCallback, useEffect, useRef } from 'react'
+import type { ContextReference } from '@helmx/protocol/browser'
 import { insertAtCaret, removeTokenBeforeCaret } from '../../lib/commands-model.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
@@ -16,9 +17,11 @@ import {
   attachmentsOfEditTarget,
   draftVersionOf,
   isHistoricalEdit,
+  referencesOfEditTarget,
   sameDraftVersion,
   type PendingAttachment,
 } from '../composer-model.js'
+import { mergeContextReferences, removeContextReference } from '../context-references.js'
 import { presetOfTemplate, type PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
 import {
@@ -40,6 +43,7 @@ export interface ComposerDraft {
   readonly text: string
   readonly templateSession: TemplateSessionState | undefined
   readonly attachments: PendingAttachment[]
+  readonly references: ContextReference[]
   readonly editingEntryId: number | null
   readonly recoverableDraft: RecoverableComposerDraft | null
   readonly restoreRecoverableDraft: () => void
@@ -61,6 +65,10 @@ export interface ComposerDraft {
   readonly clearTemplateSession: () => void
   /** Remove one pending attachment (synchronously advances the live draft version). */
   readonly removeAttachment: (artifactId: string) => void
+  /** Stage one structured context reference (deduped by provider + id). */
+  readonly stageReference: (reference: ContextReference) => void
+  /** Remove one staged context reference (synchronously advances the live draft version). */
+  readonly removeReference: (reference: Pick<ContextReference, 'provider' | 'id'>) => void
   /** ↑ history edit: wholesale replacement of text / anchor / attachments
    * (an empty attachment list clears the old draft). */
   readonly applyHistoryEdit: (target: EditRequestTarget) => void
@@ -81,14 +89,18 @@ export function useComposerDraft(
     text,
     templateSession,
     attachments,
+    references,
     editingEntryId,
     setText,
     setTemplateSession,
     templateSessionRef,
     setAttachments,
+    setReferences,
+    referencesRef,
     setEditingEntryId,
     liveDraftRef,
     syncLiveDraft,
+    syncLiveReferences,
     sendingRef,
     uploadingRef,
     commandPendingRef,
@@ -132,9 +144,10 @@ export function useComposerDraft(
       setText('')
       setTemplateSession(undefined)
       setAttachments([])
+      setReferences([])
       setEditingEntryId(null)
       setRunningCommand(null)
-      syncLiveDraft('', null, [])
+      syncLiveDraft('', null, [], [])
     }
     const pending = getRecoverableDraft(conversation.id)
     if (pending === null) return
@@ -143,7 +156,7 @@ export function useComposerDraft(
       !switched &&
       sameDraftVersion(
         live,
-        draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments),
+        draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? []),
       )
     ) {
       clearRecoverableDraft(conversation.id)
@@ -155,7 +168,8 @@ export function useComposerDraft(
         (live.text === '' &&
           templateSessionRef.current === undefined &&
           effectiveTarget === null &&
-          live.attachments.length === 0)) &&
+          live.attachments.length === 0 &&
+          live.references.length === 0)) &&
       !sendingRef.current &&
       uploadingRef.current === 0 &&
       !commandPendingRef.current
@@ -164,11 +178,13 @@ export function useComposerDraft(
     if (consumed === null) return
     const nextEditing = consumed.entryId ?? null
     const nextAttachments = [...consumed.attachments]
+    const nextReferences = [...(consumed.references ?? [])]
     setText(consumed.text)
     setTemplateSession(consumed.templateSession)
     setEditingEntryId(nextEditing)
     setAttachments(nextAttachments)
-    syncLiveDraft(consumed.text, nextEditing, nextAttachments)
+    setReferences(nextReferences)
+    syncLiveDraft(consumed.text, nextEditing, nextAttachments, nextReferences)
   }, [conversation.id])
 
   const commitStarterPrompt = useCallback(
@@ -288,6 +304,7 @@ export function useComposerDraft(
         live.text.trim() !== '' ||
         templateSessionRef.current !== undefined ||
         live.attachments.length > 0 ||
+        live.references.length > 0 ||
         live.targetEntryId !== null ||
         sendingRef.current ||
         uploadingRef.current > 0 ||
@@ -302,24 +319,32 @@ export function useComposerDraft(
         return
       }
     }
-    const target = { text: prefill.text, ...(prefill.entryId !== undefined ? { entryId: prefill.entryId } : {}), ...(prefill.attachments !== undefined ? { attachments: prefill.attachments } : {}) }
+    const target = {
+      text: prefill.text,
+      ...(prefill.entryId !== undefined ? { entryId: prefill.entryId } : {}),
+      ...(prefill.attachments !== undefined ? { attachments: prefill.attachments } : {}),
+      ...(prefill.references !== undefined ? { references: prefill.references } : {}),
+    }
     const nextEditing = isHistoricalEdit(target) ? prefill.entryId! : null
     const nextAttachments = attachmentsOfEditTarget(target)
+    const nextReferences = referencesOfEditTarget(target)
     setTemplateSession(undefined)
     setText(prefill.text)
     setEditingEntryId(nextEditing)
     setAttachments(nextAttachments)
-    syncLiveDraft(prefill.text, nextEditing, nextAttachments)
+    setReferences(nextReferences)
+    syncLiveDraft(prefill.text, nextEditing, nextAttachments, nextReferences)
     focusComposerInput(textareaRef, 'end')
-  }, [prefill, applyStarter, syncLiveDraft, setTemplateSession, t, pushNotice, conversation.id, textareaRef])
+  }, [prefill, applyStarter, setReferences, syncLiveDraft, setTemplateSession, t, pushNotice, conversation.id, textareaRef])
 
   const cancelEdit = useCallback((): void => {
     setEditingEntryId(null)
     setTemplateSession(undefined)
     setText('')
     setAttachments([])
-    syncLiveDraft('', null, [])
-  }, [setTemplateSession, syncLiveDraft])
+    setReferences([])
+    syncLiveDraft('', null, [], [])
+  }, [setReferences, setTemplateSession, syncLiveDraft])
 
   const setDraftState = useCallback((next: string): void => {
     if (templateSessionRef.current !== undefined) {
@@ -389,18 +414,36 @@ export function useComposerDraft(
     })
   }, [syncLiveDraft])
 
+  const stageReference = useCallback((reference: ContextReference): void => {
+    if (sendingRef.current) return
+    const merged = mergeContextReferences(referencesRef.current, [reference])
+    if (!merged.changed) return
+    setReferences(merged.references)
+    syncLiveReferences(merged.references)
+  }, [referencesRef, sendingRef, setReferences, syncLiveReferences])
+
+  const removeReference = useCallback((target: Pick<ContextReference, 'provider' | 'id'>): void => {
+    const next = removeContextReference(referencesRef.current, target)
+    if (next.length === referencesRef.current.length) return
+    setReferences(next)
+    syncLiveReferences(next)
+  }, [referencesRef, setReferences, syncLiveReferences])
+
   const applyHistoryEdit = useCallback((target: EditRequestTarget): void => {
+    const nextAttachments = attachmentsOfEditTarget(target)
+    const nextReferences = referencesOfEditTarget(target)
     setTemplateSession(undefined)
     setText(target.text)
     setEditingEntryId(target.entryId ?? null)
-    // Entering a history edit also wholly replaces attachments (an empty list
-    // clears the old draft).
-    setAttachments(attachmentsOfEditTarget(target))
-    syncLiveDraft(target.text, target.entryId ?? null, attachmentsOfEditTarget(target))
+    // Entering a history edit also wholly replaces attachments and references
+    // (an empty list clears the old draft).
+    setAttachments(nextAttachments)
+    setReferences(nextReferences)
+    syncLiveDraft(target.text, target.entryId ?? null, nextAttachments, nextReferences)
     requestAnimationFrame(() => {
       if (mountedRef.current) focusComposerInput(textareaRef, 'end')
     })
-  }, [setTemplateSession, syncLiveDraft, textareaRef])
+  }, [setReferences, setTemplateSession, syncLiveDraft, textareaRef])
 
   const readLiveDraft = useCallback((): string => liveDraftRef.current.text, [])
 
@@ -409,17 +452,19 @@ export function useComposerDraft(
     if (consumed === null) return
     const nextEditing = consumed.entryId ?? null
     const nextAttachments = [...consumed.attachments]
+    const nextReferences = [...(consumed.references ?? [])]
     setTemplateSession(consumed.templateSession)
     setText(consumed.text)
     setEditingEntryId(nextEditing)
     setAttachments(nextAttachments)
-    syncLiveDraft(consumed.text, nextEditing, nextAttachments)
+    setReferences(nextReferences)
+    syncLiveDraft(consumed.text, nextEditing, nextAttachments, nextReferences)
     if (consumed.templateSession === undefined) {
       requestAnimationFrame(() => {
         if (mountedRef.current) focusComposerInput(textareaRef, 'end')
       })
     }
-  }, [conversation.id, setTemplateSession, syncLiveDraft, textareaRef])
+  }, [conversation.id, setReferences, setTemplateSession, syncLiveDraft, textareaRef])
 
   const dismissRecoverableDraft = useCallback((): void => {
     clearRecoverableDraft(conversation.id)
@@ -429,6 +474,7 @@ export function useComposerDraft(
     text,
     templateSession,
     attachments,
+    references,
     editingEntryId,
     recoverableDraft,
     restoreRecoverableDraft,
@@ -441,6 +487,8 @@ export function useComposerDraft(
     exitTemplateToPlainText,
     clearTemplateSession,
     removeAttachment,
+    stageReference,
+    removeReference,
     applyHistoryEdit,
     cancelEdit,
     readLiveDraft,

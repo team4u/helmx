@@ -2,6 +2,7 @@
  * Render item, trace, and options types for the timeline model.
  */
 import type {
+  ContextReference,
   ConversationAttachmentRef,
   ConversationEntry,
   ConversationInputChannel,
@@ -33,6 +34,7 @@ export interface HelmxInputData {
   createdAt?: number
   meta?: Record<string, unknown>
   attachments?: ConversationAttachmentRef[]
+  references?: ContextReference[]
   channel?: ConversationInputChannel
 }
 
@@ -121,6 +123,7 @@ export interface HumanInputItem {
   origin: InputOrigin
   meta?: Record<string, unknown>
   attachments?: ConversationAttachmentRef[]
+  references?: ContextReference[]
   channel?: ConversationInputChannel
   inputId?: string
   queuedMode?: 'steer' | 'followUp'
@@ -159,6 +162,7 @@ export interface EditRequestTarget {
   text: string
   entryId?: number
   attachments?: ConversationAttachmentRef[]
+  references?: ContextReference[]
 }
 
 export interface BuildTimelineOptions {

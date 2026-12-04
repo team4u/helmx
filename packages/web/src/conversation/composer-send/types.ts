@@ -5,6 +5,7 @@
  */
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import type {
+  ContextReference,
   ConversationAttachmentRef,
   ConversationSummary,
   PromptModelScope,
@@ -25,6 +26,7 @@ export interface ComposerPrefill {
   text: string
   entryId?: number
   attachments?: ConversationAttachmentRef[]
+  references?: ContextReference[]
   tick: number
   /** When true, prefill only if the draft is fully idle (no text/attachments/
    * edit anchor/in-flight operation); otherwise warn and refuse. */
@@ -84,6 +86,7 @@ export interface ComposerSendApi {
   /** Active interactive starter template session; whenever set, `text` is derived from `renderTemplateText`. */
   templateSession: TemplateSessionState | undefined
   attachments: PendingAttachment[]
+  references: ContextReference[]
   editingEntryId: number | null
   sending: boolean
   uploading: number
@@ -123,6 +126,10 @@ export interface ComposerSendApi {
   uploadFiles: (files: ReadonlyArray<File>) => Promise<void>
   /** Remove one pending attachment (synchronously advances the live draft version). */
   removeAttachment: (artifactId: string) => void
+  /** Stage one structured context reference (deduped by provider + id). */
+  stageReference: (reference: ContextReference) => void
+  /** Remove one staged context reference (synchronously advances the live draft version). */
+  removeReference: (reference: Pick<ContextReference, 'provider' | 'id'>) => void
   /** ↑ history edit: wholesale replacement of text / anchor / attachments
    * (an empty attachment list clears the old draft). */
   applyHistoryEdit: (target: EditRequestTarget) => void

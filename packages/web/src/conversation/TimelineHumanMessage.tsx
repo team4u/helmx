@@ -2,17 +2,26 @@
  * Human / queued / external-origin input pill row for ConversationTimeline.
  */
 import { memo, useEffect, useId, useState } from 'react'
-import { parseLeadingSkillInvocation, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
+import {
+  CORE_WORKSPACE_REF_PROVIDER,
+  parseLeadingSkillInvocation,
+  resolveLocalizedText,
+  type ConversationSummary,
+} from '@helmx/protocol/browser'
 import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import {
-  useConversationTreeWorkspaces,
   useOptionalPlugins,
   useOptionalSkills,
   useStoreActions,
 } from '../lib/store-context.js'
+import {
+  contextReferenceKey,
+  contextReferenceTooltip,
+  parseWorkspaceReferenceTarget,
+} from './context-references.js'
 import { MarkdownView } from './MarkdownView.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineQueuedHead.js'
@@ -22,10 +31,6 @@ import {
   type EditRequestTarget,
   type HumanInputItem,
 } from './timeline-model.js'
-import {
-  parseLeadingWorkspaceFileRefs,
-  workspaceFileRefDisplayLabel,
-} from './workspace-file-refs.js'
 
 function originLabel(origin: string, t: WebMessageTranslator): string {
   if (origin === 'agent') return t('conv.origin.agentReport')
@@ -60,11 +65,10 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { openFilePreview, setActiveModal, pushNotice } = useStoreActions()
+  const { openFilePreview, openTarget, setActiveModal, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
   const skills = useOptionalSkills()
-  const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -103,22 +107,16 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         : leadingSkill.skillId
       : undefined
   const textAfterSkill = leadingSkill.kind === 'match' ? leadingSkill.remainder : item.text
-  const leadingFiles =
-    item.origin === 'human'
-      ? parseLeadingWorkspaceFileRefs(textAfterSkill, {
-          conversationId: conversation.id,
-          conversationCwd: conversation.cwd,
-          treeWorkspaces,
-        })
-      : ({ fileRefs: [], remainder: textAfterSkill } as const)
-  const displayBodyText = leadingFiles.remainder
+  const references = item.references ?? []
+  const displayBodyText = textAfterSkill
   const hasLeadingChips =
     (leadingSkill.kind === 'match' && leadingSkillLabel !== undefined) ||
-    leadingFiles.fileRefs.length > 0
+    references.length > 0
   const hasBodyText = displayBodyText.trim() !== ''
   const hasText = item.text.trim() !== ''
+  const hasReferences = references.length > 0
   const hasAttachments = item.attachments !== undefined && item.attachments.length > 0
-  const showPill = hasText || !hasAttachments
+  const showPill = hasText || hasReferences || !hasAttachments
 
   const [longOpen, setLongOpen] = useState(false)
   const queuedCollapse =
@@ -149,6 +147,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
     if (!canEdit) return
     const attachments =
       item.attachments !== undefined && item.attachments.length > 0 ? { attachments: item.attachments } : {}
+    const refs = references.length > 0 ? { references } : {}
     if (!isQueued) {
       const numericId = Number(item.entryId)
       if (!Number.isSafeInteger(numericId) || numericId <= 0) {
@@ -161,13 +160,13 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         })
         return
       }
-      onRequestEdit({ text: item.text, entryId: numericId, ...attachments })
+      onRequestEdit({ text: item.text, entryId: numericId, ...attachments, ...refs })
       return
     }
     const subId = queuedSubmissionId(item.entryId)
     setWithdrawing(true)
     try {
-      await onWithdrawQueuedEdit(subId, { text: item.text, ...attachments })
+      await onWithdrawQueuedEdit(subId, { text: item.text, ...attachments, ...refs })
     } finally {
       setWithdrawing(false)
     }
@@ -264,25 +263,60 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                   <span className="msg-human-skill-chip-label">{leadingSkillLabel}</span>
                 </button>
               ) : null}
-              {leadingFiles.fileRefs.map((ref, idx) => (
-                <button
-                  key={`${ref.conversationId}:${ref.path}:${ref.startLine ?? ''}:${ref.endLine ?? ''}:${idx}`}
-                  type="button"
-                  className="msg-human-file-chip"
-                  title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: ref.path })}
-                  onClick={() => {
-                    openFilePreview({
-                      conversationId: ref.conversationId,
-                      path: ref.path,
-                      ...(ref.startLine !== undefined ? { startLine: ref.startLine } : {}),
-                      ...(ref.endLine !== undefined ? { endLine: ref.endLine } : {}),
-                    })
-                  }}
-                >
-                  <HelmxIcon name="file-text" size={11} />
-                  <span className="msg-human-file-chip-label">{workspaceFileRefDisplayLabel(ref)}</span>
-                </button>
-              ))}
+              {references.map((ref, idx) => {
+                const tooltip = contextReferenceTooltip(ref)
+                const iconName = ref.icon ?? 'file-text'
+                const key = `${contextReferenceKey(ref)}:${idx}`
+                const workspaceTarget =
+                  ref.provider === CORE_WORKSPACE_REF_PROVIDER
+                    ? parseWorkspaceReferenceTarget(ref.id)
+                    : null
+                const targetUrl =
+                  ref.provider !== CORE_WORKSPACE_REF_PROVIDER &&
+                  ref.target !== undefined &&
+                  ref.target !== ''
+                    ? ref.target
+                    : undefined
+                const onClick =
+                  workspaceTarget !== null
+                    ? () => {
+                        openFilePreview({
+                          conversationId: conversation.id,
+                          path: workspaceTarget.path,
+                          ...(workspaceTarget.startLine !== undefined ? { startLine: workspaceTarget.startLine } : {}),
+                          ...(workspaceTarget.endLine !== undefined ? { endLine: workspaceTarget.endLine } : {}),
+                        })
+                      }
+                    : targetUrl !== undefined
+                      ? () => {
+                          openTarget(targetUrl, { split: true })
+                        }
+                      : undefined
+                if (onClick === undefined) {
+                  return (
+                    <span
+                      key={key}
+                      className="msg-human-file-chip msg-human-file-chip-static"
+                      title={tooltip}
+                    >
+                      <HelmxIcon name={iconName} size={11} />
+                      <span className="msg-human-file-chip-label">{ref.label}</span>
+                    </span>
+                  )
+                }
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className="msg-human-file-chip"
+                    title={tooltip}
+                    onClick={onClick}
+                  >
+                    <HelmxIcon name={iconName} size={11} />
+                    <span className="msg-human-file-chip-label">{ref.label}</span>
+                  </button>
+                )
+              })}
             </div>
           ) : null}
           {bodyContent}

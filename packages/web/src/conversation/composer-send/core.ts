@@ -16,6 +16,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react'
+import type { ContextReference } from '@helmx/protocol/browser'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
 import {
   draftVersionOf,
@@ -24,6 +25,7 @@ import {
   type PendingAttachment,
   type SessionEnvBlocker,
 } from '../composer-model.js'
+import { contextReferenceKey } from '../context-references.js'
 import type { ComposerDirtySnapshot } from '../composer-dirty.js'
 import type { TemplateSessionState } from '../template-slots-model.js'
 import type { ComposerSendInput } from './types.js'
@@ -38,15 +40,20 @@ export interface ComposerSendCore {
   readonly templateSessionRef: MutableRefObject<TemplateSessionState | undefined>
   readonly attachments: PendingAttachment[]
   readonly setAttachments: Dispatch<SetStateAction<PendingAttachment[]>>
+  readonly references: ContextReference[]
+  readonly setReferences: (next: ContextReference[]) => void
+  readonly referencesRef: MutableRefObject<ContextReference[]>
   readonly editingEntryId: number | null
   readonly setEditingEntryId: Dispatch<SetStateAction<number | null>>
-  /** Live draft version mirrored from the triple; read after awaits, never from stale closures. */
+  /** Live draft version mirrored from the draft state; read after awaits, never from stale closures. */
   readonly liveDraftRef: MutableRefObject<ComposerDraftVersion>
   readonly syncLiveDraft: (
     text: string,
     target: number | null,
     attachments: ReadonlyArray<PendingAttachment>,
+    references?: ReadonlyArray<ContextReference>,
   ) => void
+  readonly syncLiveReferences: (references: ReadonlyArray<ContextReference>) => void
   /** In-flight sentinels shared by send / upload / plugin commands. */
   readonly sending: boolean
   readonly setSending: Dispatch<SetStateAction<boolean>>
@@ -77,15 +84,21 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
   const [text, setText] = useState('')
   const [templateSession, setTemplateSessionState] = useState<TemplateSessionState | undefined>(undefined)
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
+  const [references, setReferencesState] = useState<ContextReference[]>([])
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sending, setSending] = useState(false)
   const [uploading, setUploading] = useState(0)
   const [runningCommand, setRunningCommand] = useState<QualifiedCommand | null>(null)
   const [envBlocker, setEnvBlocker] = useState<SessionEnvBlocker>(ENV_BLOCKER_CLEAR)
   const templateSessionRef = useRef<TemplateSessionState | undefined>(undefined)
+  const referencesRef = useRef<ContextReference[]>([])
   const setTemplateSession = useCallback((next: TemplateSessionState | undefined): void => {
     templateSessionRef.current = next
     setTemplateSessionState(next)
+  }, [])
+  const setReferences = useCallback((next: ContextReference[]): void => {
+    referencesRef.current = next
+    setReferencesState(next)
   }, [])
   const sendingRef = useRef(false)
   const uploadingRef = useRef(0)
@@ -103,7 +116,7 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
   // Live draft version: advanced by any change to text / edit target /
   // attachments; after a send failure it tells whether the user already
   // modified the draft.
-  const liveDraftRef = useRef<ComposerDraftVersion>(draftVersionOf('', null, []))
+  const liveDraftRef = useRef<ComposerDraftVersion>(draftVersionOf('', null, [], []))
   const dirtySinkRef = useRef(dirtySink)
   dirtySinkRef.current = dirtySink
   const publishHiddenDirty = useCallback((): void => {
@@ -114,6 +127,7 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
       hasDraftText: live.text.trim() !== '' || templateSessionRef.current !== undefined,
       editingEntry: live.targetEntryId !== null,
       hasAttachments: live.attachments.length > 0,
+      hasReferences: live.references.length > 0,
       busy: sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current,
     }
     sink.current = snap
@@ -122,9 +136,24 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
   // Instance refs only, no state closures: empty deps keep a constant
   // identity, serving as the stable dependency of downstream useCallbacks.
   const syncLiveDraft = useCallback(
-    (text: string, target: number | null, attachments: ReadonlyArray<PendingAttachment>): void => {
-      liveDraftRef.current = draftVersionOf(text, target, attachments)
+    (
+      text: string,
+      target: number | null,
+      attachments: ReadonlyArray<PendingAttachment>,
+      nextReferences?: ReadonlyArray<ContextReference>,
+    ): void => {
+      liveDraftRef.current = draftVersionOf(text, target, attachments, nextReferences ?? referencesRef.current)
       // Mirror synchronous draft edits before an immediate Activity hide skips child render.
+      publishHiddenDirty()
+    },
+    [publishHiddenDirty],
+  )
+  const syncLiveReferences = useCallback(
+    (nextReferences: ReadonlyArray<ContextReference>): void => {
+      liveDraftRef.current = {
+        ...liveDraftRef.current,
+        references: nextReferences.map((r) => contextReferenceKey(r)),
+      }
       publishHiddenDirty()
     },
     [publishHiddenDirty],
@@ -157,10 +186,14 @@ export function useComposerSendCore(input: ComposerSendInput): ComposerSendCore 
     templateSessionRef,
     attachments,
     setAttachments,
+    references,
+    setReferences,
+    referencesRef,
     editingEntryId,
     setEditingEntryId,
     liveDraftRef,
     syncLiveDraft,
+    syncLiveReferences,
     sending,
     setSending,
     sendingRef,

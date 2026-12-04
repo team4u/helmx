@@ -20,7 +20,7 @@
  *   read is highlighted (never every heading of the same assistant turn).
  */
 
-import type { ConversationEntry, InputOrigin } from '@helmx/protocol/browser'
+import type { ContextReference, ConversationEntry, InputOrigin } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { extractMarkdownFrontmatter } from './markdown-frontmatter-model.js'
 import {
@@ -177,7 +177,12 @@ function truncateLabel(text: string, maxChars: number): string {
  * Condense a multi-line body into a one-line outline label (shared by human inputs and assistant bodies):
  * take the first non-empty line, strip heading/quote/list prefixes and inline formatting; fall back to an attachment-count hint when the text is empty but attachments exist.
  */
-export function summarizeOutlineText(text: string, attachmentCount: number, t: WebMessageTranslator): string {
+export function summarizeOutlineText(
+  text: string,
+  attachmentCount: number,
+  t: WebMessageTranslator,
+  references?: ReadonlyArray<Pick<ContextReference, 'label'>>,
+): string {
   const lines = text.split(/\r?\n/)
   for (const rawLine of lines) {
     const cleaned = stripInlineMarkdown(
@@ -188,6 +193,15 @@ export function summarizeOutlineText(text: string, attachmentCount: number, t: W
     )
     if (cleaned !== '') {
       return truncateLabel(cleaned, OUTLINE_SUMMARY_MAX_CHARS)
+    }
+  }
+  if (references !== undefined && references.length > 0) {
+    const refSummary = references
+      .map((ref) => ref.label.trim())
+      .filter((label) => label !== '')
+      .join(' · ')
+    if (refSummary !== '') {
+      return truncateLabel(refSummary, OUTLINE_SUMMARY_MAX_CHARS)
     }
   }
   if (attachmentCount > 0) {
@@ -272,7 +286,7 @@ function buildHumanNode(item: HumanInputItem, turnIndex: number, tt: WebMessageT
     key: `outline:human:${item.key}`,
     entryId: item.entryId,
     turnIndex,
-    label: summarizeOutlineText(item.text, attachmentCount, tt),
+    label: summarizeOutlineText(item.text, attachmentCount, tt, item.references),
     fullText: item.text,
     origin: item.origin,
     ...(item.createdAt !== undefined ? { createdAt: item.createdAt } : {}),
@@ -343,10 +357,10 @@ function buildToolCardNode(
 export function summarizePluginCardEntry(entry: ConversationEntry, t: WebMessageTranslator): { label: string; searchText: string } {
   if (entry.kind === 'helmx.input') {
     const data = parseHelmxInputData(entry.data)
-    if (data !== undefined && data.text.trim() !== '') {
+    if (data !== undefined && (data.text.trim() !== '' || (data.references !== undefined && data.references.length > 0))) {
       return {
-        label: summarizeOutlineText(data.text, data.attachments?.length ?? 0, t),
-        searchText: data.text,
+        label: summarizeOutlineText(data.text, data.attachments?.length ?? 0, t, data.references),
+        searchText: data.text !== '' ? data.text : (data.references ?? []).map((r) => r.label).join(' '),
       }
     }
   }

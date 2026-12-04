@@ -24,12 +24,17 @@ import type {
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { matchesUiScope } from '../lib/types.js'
+import { normalizeContextReference } from './context-references.js'
 
 export type CompletionTrigger = '@' | '#' | ':'
 
 /** Visible candidate cap inside the popover: keyboard cycling also stays
- * within this list (fixes the old 12-shown/full-index mismatch). */
-export const COMPLETION_VISIBLE_LIMIT = 12
+ * within this list. */
+export const COMPLETION_VISIBLE_LIMIT = 15
+
+/** Per-group candidate cap when the query is empty and multiple groups have candidates,
+ * ensuring all sources remain visible together instead of one monopolizing the list. */
+export const COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT = 5
 
 /** Hard cap of the merge layer: a runaway source contributes at most this
  * many candidates; beyond that it is truncated and reported explicitly. */
@@ -119,8 +124,9 @@ export function completersForTrigger(
     .sort((a, b) => (b.spec.priority ?? 0) - (a.spec.priority ?? 0))
 }
 
-/** Single-candidate boundary validation: id/label/insertText must be
- * non-empty strings, hint/icon optional strings. */
+/** Single-candidate boundary validation: id/label must be non-empty strings,
+ * insertText must be a string, hint/icon optional strings, reference an optional
+ * valid ContextReference. */
 export function validateCompletionItem(entry: unknown): ComposerCompletionItem | null {
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null
   const e = entry as Record<string, unknown>
@@ -129,12 +135,19 @@ export function validateCompletionItem(entry: unknown): ComposerCompletionItem |
   if (typeof e['insertText'] !== 'string') return null
   if (e['hint'] !== undefined && typeof e['hint'] !== 'string') return null
   if (e['icon'] !== undefined && typeof e['icon'] !== 'string') return null
+  let reference: ComposerCompletionItem['reference']
+  if (e['reference'] !== undefined) {
+    const normalized = normalizeContextReference(e['reference'])
+    if (normalized === null) return null
+    reference = normalized
+  }
   return {
     id: e['id'],
     label: e['label'],
     insertText: e['insertText'],
     ...(e['hint'] !== undefined ? { hint: e['hint'] } : {}),
     ...(e['icon'] !== undefined ? { icon: e['icon'] } : {}),
+    ...(reference !== undefined ? { reference } : {}),
   }
 }
 
@@ -281,29 +294,110 @@ export function filterByQuery(
   })
 }
 
-export interface MergedCompletionItem {
-  /** `${pluginId}\u0000${item.id}`: stable key deduped within the plugin + source namespace. */
-  key: string
-  item: ComposerCompletionItem
+export interface CompletionSourceGroupInput {
+  pluginId: string
+  specId?: string
+  groupLabel?: string
+  items: ReadonlyArray<ComposerCompletionItem> | null
 }
 
-/** Merge candidates in source order: identical ids across plugins are not
- * deduped (namespace isolation); truncation past the limit is reported
- * faithfully. */
+export interface MergedCompletionItem {
+  /** Stable key deduped within the plugin + source namespace. */
+  key: string
+  item: ComposerCompletionItem
+  groupKey?: string
+  groupLabel?: string
+}
+
+export interface CompletionGroup {
+  key: string
+  pluginId: string
+  specId?: string
+  label: string
+  items: MergedCompletionItem[]
+}
+
+/** Merge candidates in source order: identical ids across plugins or distinct
+ * completer specs are not deduped (namespace isolation); truncation past the
+ * limit is reported faithfully while preserving group identity. */
 export function mergeCompletionItems(
-  groups: ReadonlyArray<{ pluginId: string; items: ReadonlyArray<ComposerCompletionItem> | null }>,
+  groups: ReadonlyArray<CompletionSourceGroupInput>,
   limit: number = COMPLETION_MERGE_LIMIT,
-): { items: MergedCompletionItem[]; total: number; truncated: boolean } {
+): { items: MergedCompletionItem[]; groups: CompletionGroup[]; total: number; truncated: boolean } {
   const seen = new Set<string>()
   const out: MergedCompletionItem[] = []
+  const mergedGroups: CompletionGroup[] = []
   for (const group of groups) {
     if (group.items === null) continue
+    const hasSpecId = group.specId !== undefined && group.specId !== ''
+    const namespace = hasSpecId ? `${group.pluginId}\u0000${group.specId}` : group.pluginId
+    const groupKey = hasSpecId ? `${group.pluginId}/${group.specId}` : group.pluginId
+    const groupLabel = group.groupLabel ?? ''
+    const groupItems: MergedCompletionItem[] = []
     for (const item of group.items) {
-      const key = `${group.pluginId}\u0000${item.id}`
+      const key = `${namespace}\u0000${item.id}`
       if (seen.has(key)) continue
       seen.add(key)
-      if (out.length < limit) out.push({ key, item })
+      if (out.length < limit) {
+        const entry: MergedCompletionItem = {
+          key,
+          item,
+          groupKey,
+          ...(groupLabel !== '' ? { groupLabel } : {}),
+        }
+        out.push(entry)
+        groupItems.push(entry)
+      }
+    }
+    if (groupItems.length > 0) {
+      mergedGroups.push({
+        key: groupKey,
+        pluginId: group.pluginId,
+        ...(hasSpecId ? { specId: group.specId } : {}),
+        label: groupLabel,
+        items: groupItems,
+      })
     }
   }
-  return { items: out, total: seen.size, truncated: seen.size > limit }
+  return { items: out, groups: mergedGroups, total: seen.size, truncated: seen.size > limit }
+}
+
+/**
+ * Select visible completion groups & flattened items for the popover:
+ * - When `query` is empty and multiple groups have candidates, allocate a balanced
+ *   per-group quota (up to `emptyQueryPerGroupLimit`, default 5) within `visibleLimit`
+ *   (default 15) so every source appears together instead of one monopolizing the list.
+ * - When `query` is non-empty (or only one group has candidates), take matching items
+ *   in group priority order up to `visibleLimit` total.
+ */
+export function selectVisibleCompletionGroups(
+  groups: ReadonlyArray<CompletionGroup>,
+  query: string,
+  visibleLimit: number = COMPLETION_VISIBLE_LIMIT,
+  emptyQueryPerGroupLimit: number = COMPLETION_EMPTY_QUERY_PER_GROUP_LIMIT,
+): { groups: CompletionGroup[]; items: MergedCompletionItem[] } {
+  const nonEmpty = groups.filter((group) => group.items.length > 0)
+  if (nonEmpty.length === 0 || visibleLimit <= 0) {
+    return { groups: [], items: [] }
+  }
+
+  const balanced = query.trim() === '' && nonEmpty.length > 1
+  const perGroupCap = balanced
+    ? Math.max(1, Math.min(emptyQueryPerGroupLimit, Math.floor(visibleLimit / nonEmpty.length)))
+    : visibleLimit
+
+  const visibleGroups: CompletionGroup[] = []
+  const flatItems: MergedCompletionItem[] = []
+
+  for (const group of nonEmpty) {
+    const remaining = visibleLimit - flatItems.length
+    if (remaining <= 0) break
+    const takeCount = Math.min(group.items.length, perGroupCap, remaining)
+    if (takeCount <= 0) continue
+    const slice = group.items.slice(0, takeCount)
+    visibleGroups.push({ ...group, items: slice })
+    flatItems.push(...slice)
+  }
+
+  return { groups: visibleGroups, items: flatItems }
 }
