@@ -72,6 +72,11 @@ export class TunnelTable {
     this.#pending.delete(tunnelId)
   }
 
+  /** Reject an in-flight entry explicitly (gateway lost its socket after auth); no-op when absent or already settled. */
+  rejectPending(tunnelId: string, error: HelmxError): void {
+    this.#pending.get(tunnelId)?.reject(error)
+  }
+
   /** Success settlement path: remove from pending, register active, and unregister on duplex close. */
   activate(tunnelId: string, nodeId: string, duplex: Duplex): void {
     this.#pending.delete(tunnelId)

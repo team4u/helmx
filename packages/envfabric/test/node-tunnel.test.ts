@@ -8,7 +8,9 @@
  * - fabric.nodeFetch port: rejects non-http(s) URLs, forwards arbitrary hosts to connection setup;
  *   local node delegates directly to globalThis.fetch; fabric.openTunnel connects directly for local;
  * - attachNodeTunnelGateway: non-JSON / non-hello first frame returns error frame and closes;
- *   valid hello with unknown tunnelId rejects immediately (registry reject path).
+ *   valid hello with unknown tunnelId rejects immediately (registry reject path); a socket that
+ *   closes while authentication is in flight rejects the pending tunnel explicitly (never `ok`,
+ *   never a dead active stream).
  * Real daemon end-to-end byte pass-through is covered in env-fabric.test.ts / node-tunnel-binary.test.ts.
  */
 import test from 'node:test'
@@ -25,6 +27,7 @@ import { HelmxError } from '@helmx/protocol'
 import { attachNodeTunnelGateway, createEnvFabric, NodeRegistry, type EnvFabric, type HubConnectionLocal, type NodeSideFunctions } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
 import { normalizeTunnelHelloFrame } from '../src/ws-tunnel-gateway.js'
+import { deferred } from '@helmx/test-kit'
 
 class FakeSocket extends EventEmitter {
   OPEN = 1
@@ -327,6 +330,56 @@ test('tunnel gateway: silent connection without hello closes after first-frame t
     const elapsed = Date.now() - startedAt
     assert.equal(closeCode, 4001, `silent connection should be closed by timeout (close code ${closeCode})`)
     assert.ok(elapsed >= 140 && elapsed < 5_000, `timeout should fire near threshold (actual ${elapsed}ms)`)
+  } finally {
+    await gateway.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await registry.close()
+  }
+})
+
+test('tunnel gateway: socket closed during async auth rejects the pending tunnel explicitly (no ok frame, no dead active stream)', { timeout: 60_000 }, async () => {
+  const authGate = deferred<void>()
+  // Registration authenticates immediately; only the gateway handshake below is held open.
+  let holdAuth = false
+  let tunnelId = ''
+  const registry = new NodeRegistry({
+    authenticate: async () => {
+      if (holdAuth) await authGate.promise
+      return true
+    },
+  })
+  const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
+  const gateway = attachNodeTunnelGateway(server, { registry })
+  try {
+    const socket = await registerFakeNode(registry, 'node-d', async (input) => {
+      tunnelId = input.tunnelId
+      return { ok: true, value: null }
+    })
+    const pending = registry.openTunnel('node-d', { port: 9200 })
+    await delay(20)
+    assert.equal(tunnelId.length > 0, true)
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    assert.ok(address !== null && typeof address === 'object')
+    holdAuth = true
+    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws/node-tunnel`)
+    const frames: string[] = []
+    ws.on('message', (raw) => { frames.push(raw.toString()) })
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()))
+    ws.send(JSON.stringify({ tunnelId, nodeId: 'node-d', token: 'node-d:secret' }))
+    // Client vanishes before the Hub finishes authenticating.
+    ws.terminate()
+    await delay(20)
+    authGate.resolve()
+
+    await assert.rejects(
+      pending,
+      (error: unknown) => error instanceof HelmxError && error.code === 'node_tunnel_connect_failed' && error.status === 502,
+    )
+    assert.deepEqual(frames, [], 'ok frame must never be sent over a socket that closed during auth')
+    assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 }, 'no dead stream may be registered as an active tunnel')
+    socket.close()
   } finally {
     await gateway.close()
     await new Promise<void>((resolve) => server.close(() => resolve()))

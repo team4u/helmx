@@ -572,6 +572,10 @@ export class NodeRegistry {
    * blocking rejection on network replies) and cleans up pending/active entries synchronously without leaking.
    */
   async openTunnel(nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal): Promise<Duplex> {
+    // An already-aborted signal never fires its event, so the request would otherwise open a tunnel nobody awaits.
+    if (signal?.aborted) {
+      throw new HelmxError('aborted', 'tunnel establishment cancelled', 499, { nodeId })
+    }
     const normalized = normalizeTunnelTarget(target)
     if (this.#closed) {
       throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot establish tunnel`, 409, { nodeId })
@@ -751,6 +755,11 @@ export class NodeRegistry {
     this.#tunnels.grant(tunnelId, duplex)
   }
 
+  /** Reject an in-flight tunnel explicitly (the gateway lost its socket while authentication was in flight); no-op once settled. */
+  rejectTunnel(tunnelId: string, error: HelmxError): void {
+    this.#tunnels.rejectPending(tunnelId, error)
+  }
+
   /**
    * Heartbeat handler: refreshes only when `nodeId` matches the sending socket's registered identity;
    * updates `conn.health` when a valid health snapshot is attached (invalid snapshots are ignored without
@@ -872,6 +881,11 @@ export class NodeRegistry {
     })
     this.#notifyNodeChanged(nodeId, false)
     this.#wakeWaiters(nodeId)
+    // No connection left to sweep: stop the interval instead of ticking on an empty map (registration restarts it).
+    if (this.#connections.size === 0 && this.#sweeper !== undefined) {
+      clearInterval(this.#sweeper)
+      this.#sweeper = undefined
+    }
   }
 
   #wakeWaiters(nodeId: string): void {

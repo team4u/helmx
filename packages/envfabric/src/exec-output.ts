@@ -3,6 +3,11 @@
  *
  * Each `RemoteExecutionEnv.exec` registers a handler before starting the RPC; when the node calls
  * `onEnvExecOutput`, the event is routed by `execId` and unsubscribed once `exec` finishes.
+ *
+ * Handler exceptions are not swallowed here: exactly one handler exists per `execId`, and the sink
+ * dispatcher that feeds this hub (the registry's per-node output fan-out) isolates sinks from each
+ * other and reports failures through its `onError` sink, so a throwing `onOutput` callback is logged
+ * instead of disappearing silently.
  */
 
 import type { EnvExecOutputEvent } from '@helmx/protocol'
@@ -14,13 +19,7 @@ export class ExecOutputHub {
   readonly onEnvExecOutput = (event: EnvExecOutputEvent): void => {
     if (event === null || typeof event !== 'object') return
     const handler = this.#handlers.get(event.execId)
-    if (handler !== undefined) {
-      try {
-        handler(event)
-      } catch {
-        // A single handler failure must not disrupt dispatching to others.
-      }
-    }
+    handler?.(event)
   }
 
   subscribe(execId: string, handler: (event: EnvExecOutputEvent) => void): void {
