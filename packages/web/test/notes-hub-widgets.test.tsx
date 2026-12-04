@@ -171,17 +171,26 @@ function makeSpyCtx(
 }
 
 function makeConversation(id = 42): ConversationSummary {
+  const now = Date.now()
   return {
     id,
     title: 'Architecture Review',
     profileId: 'default',
-    status: 'idle',
+    tags: [],
     ownedBy: 'human',
-    createdAt: Date.now() - 10_000,
-    updatedAt: Date.now(),
-    messageCount: 4,
-    totalTokens: 1200,
-  } as ConversationSummary
+    nodeId: 'local',
+    cwd: '/workspace/demo',
+    model: 'mock/model',
+    thinkingLevel: '',
+    status: 'idle',
+    stateChangeSeq: 1,
+    completionSeq: 1,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: now - 10_000,
+    updatedAt: now,
+  }
 }
 
 describe('notes-hub-widgets', () => {
