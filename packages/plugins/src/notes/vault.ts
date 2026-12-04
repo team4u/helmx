@@ -202,7 +202,7 @@ async function resolveExistingVaultFile(
  * Validate a target path for writing (existing ancestors must not escape Vault
  * via symlinks; an existing leaf must be a regular non-symlink file).
  */
-async function resolveWritableVaultFile(
+export async function resolveWritableVaultFile(
   vaultDir: string,
   rawPath: string,
 ): Promise<{ relPath: string; absPath: string; vaultReal: string }> {

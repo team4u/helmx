@@ -183,6 +183,7 @@ import {
   normalizeNoteRelPath,
   readVaultNote,
   resolveVaultRealRoot,
+  resolveWritableVaultFile,
   saveVaultNote,
   scanVaultNotes,
   sha256Hex,
@@ -871,6 +872,8 @@ export function createNotesPlugin(): PluginDefinition {
       /**
        * Atomically write a newly distilled full-Markdown note (preserving custom frontmatter
        * such as `source: helmx://conversation/<id>`) without overwriting existing files.
+       * Enforces `NOTES_MAX_FILE_BYTES` and pre-/in-lock `resolveWritableVaultFile` symlink
+       * containment matching `createVaultNote`.
        */
       const writeUniqueMarkdownNote = async (
         vaultDir: string,
@@ -880,21 +883,84 @@ export function createNotesPlugin(): PluginDefinition {
           fullContent: string
         },
       ): Promise<NoteReadResult> => {
-        const now = new Date()
-        const baseName = `${formatTimestampPrefix(now)}-${slugifyFilenameBase(options.title)}`
-        await mkdir(vaultDir, { recursive: true })
-        const vaultReal = await resolveVaultRealRoot(vaultDir)
-        if (vaultReal === undefined) {
-          throw new HelmxError('notes_vault_invalid', `Unable to resolve Vault directory: ${vaultDir}`, 500)
+        const byteSize = Buffer.byteLength(options.fullContent, 'utf-8')
+        if (byteSize > NOTES_MAX_FILE_BYTES) {
+          throw new HelmxError(
+            'notes_file_too_large',
+            `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
+            413,
+            { size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
+          )
         }
 
-        return ctx.host.withFileLock(vaultReal, async () => {
+        const now = new Date()
+        const baseName = `${formatTimestampPrefix(now)}-${slugifyFilenameBase(options.title)}`
+        const candidateRelPath = (attempt: number): string => {
+          const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`
+          return options.folder === '' ? fileName : `${options.folder}/${fileName}`
+        }
+        const initialCandidate = await resolveWritableVaultFile(vaultDir, candidateRelPath(1))
+
+        return ctx.host.withFileLock(initialCandidate.vaultReal, async () => {
           for (let attempt = 1; attempt <= 1000; attempt += 1) {
-            const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`
-            const relPath = normalizeNoteRelPath(
-              options.folder === '' ? fileName : `${options.folder}/${fileName}`,
-            )
-            const absPath = path.join(vaultReal, ...relPath.split('/'))
+            const { relPath, absPath } =
+              attempt === 1
+                ? initialCandidate
+                : await resolveWritableVaultFile(vaultDir, candidateRelPath(attempt))
+
+            const created = await ctx.host.withFileLock<NoteReadResult | null>(absPath, async () => {
+              // Re-verify ancestor & leaf symlink containment inside the lock to prevent TOCTOU swaps.
+              await resolveWritableVaultFile(vaultDir, relPath)
+              let exists = true
+              try {
+                await lstat(absPath)
+              } catch (err) {
+                if (isErrnoCode(err, 'ENOENT')) {
+                  exists = false
+                } else {
+                  throw err
+                }
+              }
+              if (exists) return null
+
+              const safeContent = ctx.host.redact(options.fullContent)
+              await mkdir(path.dirname(absPath), { recursive: true })
+              await ctx.host.atomicWriteFile(absPath, safeContent)
+              return readVaultNote(vaultDir, relPath)
+            })
+            if (created !== null) {
+              return created
+            }
+          }
+          throw new HelmxError('conflict', 'Unable to allocate a unique note filename', 409)
+        })
+      }
+
+      /**
+       * Create a note at an exact Vault-relative path for organizer `create`/`move` items,
+       * enforcing `NOTES_MAX_FILE_BYTES` and pre-/in-lock `resolveWritableVaultFile` symlink
+       * containment, and throwing `409 conflict` if the destination already exists.
+       */
+      const createExactPathNote = async (
+        vaultDir: string,
+        rawPath: string,
+        content: string,
+      ): Promise<{ path: string; sha256: string; modifiedAt: number; size: number }> => {
+        const byteSize = Buffer.byteLength(content, 'utf-8')
+        if (byteSize > NOTES_MAX_FILE_BYTES) {
+          throw new HelmxError(
+            'notes_file_too_large',
+            `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
+            413,
+            { path: rawPath, size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
+          )
+        }
+
+        const { relPath, absPath, vaultReal } = await resolveWritableVaultFile(vaultDir, rawPath)
+        return ctx.host.withFileLock(vaultReal, () =>
+          ctx.host.withFileLock(absPath, async () => {
+            // Re-verify ancestor & leaf symlink containment inside the lock to prevent TOCTOU swaps.
+            await resolveWritableVaultFile(vaultDir, relPath)
             let exists = true
             try {
               await lstat(absPath)
@@ -905,64 +971,26 @@ export function createNotesPlugin(): PluginDefinition {
                 throw err
               }
             }
-            if (exists) continue
-
-            const safeContent = ctx.host.redact(options.fullContent)
+            if (exists) {
+              throw new HelmxError(
+                'conflict',
+                `Destination note '${relPath}' already exists; skipped to avoid overwriting`,
+                409,
+                { path: relPath },
+              )
+            }
+            const safeContent = ctx.host.redact(content)
             await mkdir(path.dirname(absPath), { recursive: true })
             await ctx.host.atomicWriteFile(absPath, safeContent)
-            return readVaultNote(vaultDir, relPath)
-          }
-          throw new HelmxError('conflict', 'Unable to allocate a unique note filename', 409)
-        })
-      }
-
-      /**
-       * Create a note at an exact Vault-relative path for organizer `create`/`move` items,
-       * throwing `409 conflict` if the destination already exists.
-       */
-      const createExactPathNote = async (
-        vaultDir: string,
-        rawPath: string,
-        content: string,
-      ): Promise<{ path: string; sha256: string; modifiedAt: number; size: number }> => {
-        const relPath = normalizeNoteRelPath(rawPath)
-        await mkdir(vaultDir, { recursive: true })
-        const vaultReal = await resolveVaultRealRoot(vaultDir)
-        if (vaultReal === undefined) {
-          throw new HelmxError('notes_vault_invalid', `Unable to resolve Vault directory: ${vaultDir}`, 500)
-        }
-        const absPath = path.join(vaultReal, ...relPath.split('/'))
-        const saved = await ctx.host.withFileLock(vaultReal, async () => {
-          let exists = true
-          try {
-            await lstat(absPath)
-          } catch (err) {
-            if (isErrnoCode(err, 'ENOENT')) {
-              exists = false
-            } else {
-              throw err
+            const info = await stat(absPath)
+            return {
+              path: relPath,
+              sha256: sha256Hex(Buffer.from(safeContent, 'utf-8')),
+              modifiedAt: Math.round(info.mtimeMs),
+              size: info.size,
             }
-          }
-          if (exists) {
-            throw new HelmxError(
-              'conflict',
-              `Destination note '${relPath}' already exists; skipped to avoid overwriting`,
-              409,
-              { path: relPath },
-            )
-          }
-          const safeContent = ctx.host.redact(content)
-          await mkdir(path.dirname(absPath), { recursive: true })
-          await ctx.host.atomicWriteFile(absPath, safeContent)
-          const info = await stat(absPath)
-          return {
-            path: relPath,
-            sha256: sha256Hex(Buffer.from(safeContent, 'utf-8')),
-            modifiedAt: Math.round(info.mtimeMs),
-            size: info.size,
-          }
-        })
-        return saved
+          }),
+        )
       }
 
       ctx.service({
