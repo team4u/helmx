@@ -99,6 +99,7 @@ import {
   normalizeVaultIdParam,
   parseNoteReferenceId,
   readVaultSources,
+  resolveCanonicalPathBestEffort,
   resolveExistingVaultDirectory,
   validateAbsoluteLocalDirPath,
   validateExternalVaultId,
@@ -510,6 +511,20 @@ export function createNotesPlugin(): PluginDefinition {
             `path_outside_workspace: '${targetHostPath}' resolves outside conversation cwd '${normCwd}' (Profile.restrictToCwd)`,
             403,
             { path: targetHostPath, cwd: normCwd },
+          )
+        }
+
+        // Symlink hardening: once lexically inside `normCwd`, also verify canonical realpath containment.
+        const [realCwd, realTarget] = await Promise.all([
+          resolveCanonicalPathBestEffort(normCwd),
+          resolveCanonicalPathBestEffort(normTarget),
+        ])
+        if (!isPathInsideRoot(realCwd, realTarget)) {
+          throw new HelmxError(
+            'path_outside_workspace',
+            `path_outside_workspace: '${targetHostPath}' resolves via symlink to '${realTarget}' outside conversation cwd '${realCwd}' (Profile.restrictToCwd)`,
+            403,
+            { path: targetHostPath, cwd: realCwd },
           )
         }
       }

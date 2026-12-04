@@ -1261,6 +1261,35 @@ test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets
       'path_outside_workspace',
       403,
     )
+    // Symlinks inside caller cwd pointing outside cwd must also be blocked with 403 path_outside_workspace
+    const outsideEscapeDir = path.join(extRoot, 'outside-symlink-target')
+    await mkdir(outsideEscapeDir, { recursive: true })
+    const escapeDirLink = path.join(restrictedCwd, 'escape-dir-link')
+    const escapeFileLink = path.join(restrictedCwd, 'escape-file-link.png')
+    await symlink(outsideEscapeDir, escapeDirLink)
+    await symlink(outsideFile, escapeFileLink)
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(
+          NOTES_PLUGIN_ID,
+          'add_vault',
+          { path: escapeDirLink },
+          { conversationId: restrictedConv.id },
+        ),
+      'path_outside_workspace',
+      403,
+    )
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(
+          NOTES_PLUGIN_ID,
+          'import_asset',
+          { sourcePath: escapeFileLink },
+          { conversationId: restrictedConv.id },
+        ),
+      'path_outside_workspace',
+      403,
+    )
     // Inside caller cwd succeeds
     const insideVault = (await rt.kernel.plugins.invokeAction(
       NOTES_PLUGIN_ID,
