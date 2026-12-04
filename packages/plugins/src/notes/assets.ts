@@ -34,6 +34,7 @@ import {
 import path from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { extractNoteAssetReferences } from './asset-refs.js'
+import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
 import {
   isPathInsideRoot,
   normalizeNoteRelPath,
@@ -154,6 +155,7 @@ export interface NoteAssetSummary {
 }
 
 export interface ListVaultAssetsInput {
+  vault?: string
   notePath?: string
   includeReferences?: boolean
 }
@@ -183,6 +185,7 @@ export interface ReadVaultAssetResult extends NoteAssetSummary {
 }
 
 export interface ImportVaultAssetInput {
+  vault?: string
   sourcePath: string
   filename?: string
   notePath?: string
@@ -195,6 +198,7 @@ export interface DeleteVaultAssetResult {
 }
 
 export interface DeleteVaultAssetInput {
+  vault?: string
   path: string
   force?: boolean
 }
@@ -229,6 +233,7 @@ export const NOTE_ASSET_SUMMARY_SCHEMA = {
 export const LIST_ASSETS_INPUT_SCHEMA = {
   type: 'object',
   properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
     notePath: {
       type: 'string',
       minLength: 1,
@@ -265,6 +270,7 @@ export const IMPORT_ASSET_INPUT_SCHEMA = {
   required: ['sourcePath'],
   additionalProperties: false,
   properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
     sourcePath: {
       type: 'string',
       minLength: 1,
@@ -311,6 +317,7 @@ export const DELETE_ASSET_INPUT_SCHEMA = {
   required: ['path'],
   additionalProperties: false,
   properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
     path: {
       type: 'string',
       minLength: 1,
@@ -370,7 +377,10 @@ function assetTooLargeError(maxBytes: number, details?: Record<string, unknown>)
  * Strictly requires `assets/...` (POSIX relative, no `..`, no leading `/`, no `\`,
  * no NUL or control chars, no Windows drive prefix, no hidden segments, no `.md`).
  */
-export function normalizeAssetRelPath(rawPath: string): string {
+export function normalizeAssetRelPath(
+  rawPath: string,
+  options: { allowAnyVaultFolder?: boolean } = {},
+): string {
   if (typeof rawPath !== 'string') {
     throw new HelmxError('validation_error', 'Asset path must be a string', 400)
   }
@@ -392,7 +402,7 @@ export function normalizeAssetRelPath(rawPath: string): string {
   }
 
   const segments = trimmed.split('/')
-  if (segments.length < 2 || segments[0] !== NOTES_ASSET_DIR) {
+  if (options.allowAnyVaultFolder !== true && (segments.length < 2 || segments[0] !== NOTES_ASSET_DIR)) {
     throw new HelmxError(
       'validation_error',
       `Asset path must reside strictly under '${NOTES_ASSET_DIR}/': '${rawPath}'`,
@@ -1072,9 +1082,10 @@ export async function readAssetUploadStreamWithLimit(
 async function resolveExistingAssetFile(
   vaultDir: string,
   rawPath: string,
-  options: { rejectSymlinkLeaf?: boolean } = {},
-): Promise<{ relPath: string; absPath: string; vaultReal: string; assetsReal: string }> {
-  const relPath = normalizeAssetRelPath(rawPath)
+  options: { rejectSymlinkLeaf?: boolean; allowAnyVaultFolder?: boolean } = {},
+): Promise<{ relPath: string; absPath: string; vaultReal: string; assetsReal?: string }> {
+  const allowAnyVaultFolder = options.allowAnyVaultFolder === true
+  const relPath = normalizeAssetRelPath(rawPath, { allowAnyVaultFolder })
   const vaultReal = await resolveVaultRealRoot(vaultDir)
   if (vaultReal === undefined) {
     throw new HelmxError('not_found', `Asset '${relPath}' not found`, 404, { path: relPath })
@@ -1113,15 +1124,15 @@ async function resolveExistingAssetFile(
       if (!isPathInsideRoot(vaultReal, targetReal)) {
         throw assetEscapeError(relPath)
       }
-      if (assetsReal !== undefined && !isPathInsideRoot(assetsReal, targetReal)) {
+      if (!allowAnyVaultFolder && assetsReal !== undefined && !isPathInsideRoot(assetsReal, targetReal)) {
         throw assetEscapeError(relPath)
       }
       const targetRelParts = path.relative(vaultReal, targetReal).split(path.sep)
       if (targetRelParts.some((part) => part.startsWith('.'))) {
         throw assetEscapeError(relPath)
       }
-      if (i === 0) assetsReal = targetReal
-    } else if (i === 0) {
+      if (!allowAnyVaultFolder && i === 0) assetsReal = targetReal
+    } else if (!allowAnyVaultFolder && i === 0) {
       if (!st.isDirectory()) {
         throw new HelmxError('not_found', `Asset '${relPath}' not found`, 404, { path: relPath })
       }
@@ -1129,12 +1140,12 @@ async function resolveExistingAssetFile(
     }
   }
 
-  if (assetsReal === undefined) {
+  if (!allowAnyVaultFolder && assetsReal === undefined) {
     throw new HelmxError('not_found', `Asset '${relPath}' not found`, 404, { path: relPath })
   }
 
   const finalReal = await realpath(cursor)
-  if (!isPathInsideRoot(vaultReal, finalReal) || !isPathInsideRoot(assetsReal, finalReal)) {
+  if (!isPathInsideRoot(vaultReal, finalReal) || (!allowAnyVaultFolder && assetsReal !== undefined && !isPathInsideRoot(assetsReal, finalReal))) {
     throw assetEscapeError(relPath)
   }
   const finalRelParts = path.relative(vaultReal, finalReal).split(path.sep)
@@ -1151,7 +1162,7 @@ async function resolveExistingAssetFile(
       path: relPath,
     })
   }
-  return { relPath, absPath: cursor, vaultReal, assetsReal }
+  return { relPath, absPath: cursor, vaultReal, ...(assetsReal !== undefined ? { assetsReal } : {}) }
 }
 
 /**
@@ -1307,12 +1318,19 @@ export async function writeVaultAsset(
   })
 }
 
-/** Read and verify a single binary asset strictly under `assets/` inside the Vault. */
+/**
+ * Read and verify a single binary asset inside the Vault.
+ * Enforces strict `assets/` containment by default; pass `{ allowAnyVaultFolder: true }`
+ * for external vaults so relative non-`.md` media (e.g. `./images/foo.png`) previews safely.
+ */
 export async function readVaultAsset(
   vaultDir: string,
   rawPath: string,
+  options: { allowAnyVaultFolder?: boolean } = {},
 ): Promise<ReadVaultAssetResult> {
-  const { relPath, absPath } = await resolveExistingAssetFile(vaultDir, rawPath)
+  const { relPath, absPath } = await resolveExistingAssetFile(vaultDir, rawPath, {
+    allowAnyVaultFolder: options.allowAnyVaultFolder,
+  })
   const info = await stat(absPath)
   if (info.size > NOTES_MAX_ASSET_BYTES) {
     throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, { path: relPath, size: info.size })

@@ -7,11 +7,37 @@ import type { HelmxLocale } from '@helmx/protocol/browser'
 
 export const NOTES_CLIENT_PLUGIN_ID = 'builtin:notes' as const
 export const NOTES_CLIENT_PROFILE_ID = 'notes' as const
+export const NOTES_CLIENT_SCREEN_ID = 'library' as const
 export const NOTES_CLIENT_META_DOC = 'meta' as const
+export const NOTES_CLIENT_SOURCES_DOC = 'sources' as const
+export const NOTES_DEFAULT_VAULT_ID = 'default' as const
+export const NOTES_CLIENT_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
 export const NOTES_STREAM_BATCH_SIZE = 80
 export const NOTES_LIST_TAB_KEY = '__list__' as const
 export const MAX_PERSISTED_NOTE_TABS = 24
 export const MAX_PERSISTED_EXPANDED_DIRS = 128
+
+export interface NotesVaultSource {
+  id: string
+  label: string
+  path: string
+}
+
+export interface NotesSourcesDoc {
+  vaults?: NotesVaultSource[]
+}
+
+export interface NotesVaultInfo {
+  id: string
+  label: string
+  path: string
+  isDefault: boolean
+  exists: boolean
+}
+
+export interface NotesVaultsResult {
+  vaults: NotesVaultInfo[]
+}
 
 export interface NoteSummary {
   path: string
@@ -121,6 +147,79 @@ export function readMetaRev(doc: unknown): number {
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 0
   const rev = (doc as NotesMetaDoc).rev
   return typeof rev === 'number' && Number.isFinite(rev) ? rev : 0
+}
+
+export function normalizeClientVaultId(raw: string | undefined): string {
+  if (typeof raw !== 'string') return NOTES_DEFAULT_VAULT_ID
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed === NOTES_DEFAULT_VAULT_ID) return NOTES_DEFAULT_VAULT_ID
+  return NOTES_CLIENT_VAULT_ID_RE.test(trimmed) ? trimmed : NOTES_DEFAULT_VAULT_ID
+}
+
+export function parsePersistedVaultId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed === NOTES_DEFAULT_VAULT_ID) return NOTES_DEFAULT_VAULT_ID
+  return NOTES_CLIENT_VAULT_ID_RE.test(trimmed) ? trimmed : undefined
+}
+
+export function readClientVaultSources(doc: unknown): NotesVaultSource[] {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return []
+  const rawVaults = (doc as NotesSourcesDoc).vaults
+  if (!Array.isArray(rawVaults)) return []
+  const out: NotesVaultSource[] = []
+  const seen = new Set<string>()
+  for (const item of rawVaults) {
+    if (item === null || typeof item !== 'object') continue
+    const rec = item as Partial<NotesVaultSource>
+    const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+    const label = typeof rec.label === 'string' ? rec.label.trim() : ''
+    const p = typeof rec.path === 'string' ? rec.path.trim() : ''
+    if (
+      id === '' ||
+      id === NOTES_DEFAULT_VAULT_ID ||
+      !NOTES_CLIENT_VAULT_ID_RE.test(id) ||
+      seen.has(id) ||
+      label === '' ||
+      p === ''
+    ) {
+      continue
+    }
+    seen.add(id)
+    out.push({ id, label, path: p })
+  }
+  return out
+}
+
+export function makeNoteTabKey(vaultId: string, relPath: string): string {
+  if (relPath === '' || relPath === NOTES_LIST_TAB_KEY) return relPath
+  return vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultId}:${relPath}`
+}
+
+export function parseNoteTabKey(tabKey: string): { vaultId: string; relPath: string } {
+  const colonIdx = tabKey.indexOf(':')
+  if (colonIdx === -1) {
+    return { vaultId: NOTES_DEFAULT_VAULT_ID, relPath: tabKey }
+  }
+  const prefix = tabKey.slice(0, colonIdx)
+  if (NOTES_CLIENT_VAULT_ID_RE.test(prefix)) {
+    return { vaultId: prefix, relPath: tabKey.slice(colonIdx + 1) }
+  }
+  return { vaultId: NOTES_DEFAULT_VAULT_ID, relPath: tabKey }
+}
+
+export function formatClientNoteRefId(vaultId: string, relPath: string): string {
+  return vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultId}:${relPath}`
+}
+
+export function buildClientNoteDeepLinkTarget(
+  relPath: string,
+  vaultId: string = NOTES_DEFAULT_VAULT_ID,
+): string {
+  if (vaultId === NOTES_DEFAULT_VAULT_ID) {
+    return `screen:${NOTES_CLIENT_PLUGIN_ID}/${NOTES_CLIENT_SCREEN_ID}?path=${encodeURIComponent(relPath)}`
+  }
+  return `screen:${NOTES_CLIENT_PLUGIN_ID}/${NOTES_CLIENT_SCREEN_ID}?vault=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(relPath)}`
 }
 
 export function normalizeFolderParam(raw: string | undefined): string {

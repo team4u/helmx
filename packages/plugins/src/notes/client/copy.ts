@@ -112,7 +112,76 @@ export const NOTES_COPY = {
   pathCopied: { en: 'Copied path', 'zh-CN': '已复制路径' },
   copyPathFailed: { en: 'Failed to copy path', 'zh-CN': '复制路径失败' },
   reloadNote: { en: 'Reload from disk', 'zh-CN': '重新加载' },
+  defaultVaultLabel: { en: 'Default Vault', 'zh-CN': '默认笔记库' },
+  vaultSwitcherLabel: { en: 'Switch vault', 'zh-CN': '切换笔记库' },
+  vaultSwitcherHeading: { en: 'Vaults', 'zh-CN': '笔记库' },
+  linkLocalFolder: { en: 'Link local folder...', 'zh-CN': '关联本地文件夹…' },
+  manageVaults: { en: 'Manage vaults...', 'zh-CN': '管理笔记本…' },
+  linkVaultDrawerTitle: { en: 'Link Local Folder', 'zh-CN': '关联本地文件夹' },
+  linkVaultPathLabel: { en: 'Local Folder Path', 'zh-CN': '本地文件夹路径' },
+  linkVaultPathPlaceholder: { en: '/path/to/your/notes', 'zh-CN': '/path/to/your/notes' },
+  linkVaultPathHint: {
+    en: 'Existing Markdown files are mounted in place with full read/write support. No subdirectories or git repositories are auto-created.',
+    'zh-CN': '原位挂载本地文件夹并支持完整读写编辑，不会自动创建子目录或初始化 Git 仓库。',
+  },
+  linkVaultNameLabel: { en: 'Display Name (optional)', 'zh-CN': '显示名称（可选）' },
+  linkVaultNamePlaceholder: { en: 'Defaults to folder name', 'zh-CN': '留空默认使用文件夹名称' },
+  linkVaultSubmit: { en: 'Link Folder', 'zh-CN': '关联文件夹' },
+  manageVaultsDrawerTitle: { en: 'Manage Vaults', 'zh-CN': '管理笔记本' },
+  manageVaultsAddButton: { en: 'Link Folder', 'zh-CN': '关联文件夹' },
+  vaultBadgeDefault: { en: 'Default', 'zh-CN': '默认' },
+  vaultBadgeMissing: { en: 'Folder missing', 'zh-CN': '目录不存在' },
+  vaultRenameAction: { en: 'Rename', 'zh-CN': '重命名' },
+  vaultUnlinkAction: { en: 'Unlink', 'zh-CN': '取消关联' },
+  vaultUnlinkConfirmTitle: { en: 'Unlink vault?', 'zh-CN': '确认取消关联笔记本？' },
+  vaultUnlinkConfirmButton: { en: 'Unlink', 'zh-CN': '取消关联' },
+  vaultRenamePlaceholder: { en: 'Vault display name', 'zh-CN': '输入笔记本名称' },
+  vaultOpenAction: { en: 'Open', 'zh-CN': '切换至此' },
 } as const satisfies Record<string, LocalizedText>
+
+export function notesVaultLinkedNotice(label: string, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Linked vault "${label}"`,
+      'zh-CN': `已关联笔记本「${label}」`,
+    },
+    locale,
+  )
+}
+
+export function notesVaultRenamedNotice(label: string, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Renamed vault to "${label}"`,
+      'zh-CN': `已将笔记本重命名为「${label}」`,
+    },
+    locale,
+  )
+}
+
+export function notesVaultUnlinkedNotice(label: string, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Unlinked vault "${label}" (files on disk were kept intact)`,
+      'zh-CN': `已取消关联「${label}」（磁盘文件已完整保留）`,
+    },
+    locale,
+  )
+}
+
+export function notesVaultUnlinkConfirmBody(
+  label: string,
+  vaultPath: string,
+  locale: HelmxLocale,
+): string {
+  return resolveLocalizedText(
+    {
+      en: `Remove "${label}" (${vaultPath}) from the Notes Library? Your files on disk will NOT be deleted.`,
+      'zh-CN': `确认从笔记库移除「${label}」（${vaultPath}）的关联？磁盘上的所有文件都不会被删除。`,
+    },
+    locale,
+  )
+}
 
 export function notesConfirmDeleteBody(title: string, notePath: string, locale: HelmxLocale): string {
   return resolveLocalizedText(

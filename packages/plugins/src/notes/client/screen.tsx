@@ -35,12 +35,13 @@ import { usePluginTranslator } from '@helmx/plugin-client'
 import { NotesSidebar } from './NotesSidebar.tsx'
 import { NoteStreamView } from './NoteStreamView.tsx'
 import { NoteReaderPane } from './NoteReaderPane.tsx'
+import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
 import {
   isNoteSessionDirty,
   useNotesLibraryModel,
   type NotesLibraryScreenProps,
 } from './useNotesLibraryModel.ts'
-import { NOTES_LIST_TAB_KEY } from './models.ts'
+import { NOTES_LIST_TAB_KEY, parseNoteTabKey } from './models.ts'
 import {
   isNotesShortcutScopeActive,
   resolveNotesSingleKeyAction,
@@ -65,6 +66,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const t = usePluginTranslator()
   const { hosted: sidebarHosted } = useScreenSidebarHosted()
   const [foldersPopoverOpen, setFoldersPopoverOpen] = useState(false)
+  const [vaultDrawerMode, setVaultDrawerMode] = useState<VaultDrawerMode>(null)
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
   const workspaceRef = useRef<HTMLDivElement | null>(null)
   const assignWorkspaceRef = useCallback((el: HTMLDivElement | null): void => {
@@ -88,12 +90,17 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const sidebarProps = {
     locale: model.locale,
+    vaults: model.vaults,
+    activeVaultId: model.activeVaultId,
     tree: model.filteredTree,
     totalNoteCount: model.totalNoteCount,
     folder: model.folder,
     selectedPath: model.selectedPath,
     query: model.query,
     expandedDirs: model.expandedDirs,
+    onSelectVault: model.selectVault,
+    onOpenLinkFolder: () => setVaultDrawerMode('link'),
+    onOpenManageVaults: () => setVaultDrawerMode('manage'),
     onQueryChange: model.setQuery,
     onSelectAllNotes: model.selectAllNotes,
     onToggleDir: model.toggleDir,
@@ -106,23 +113,24 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const sidebarContent = <NotesSidebar {...sidebarProps} />
 
   const showTabStrip = model.tabItems.length > 1
-  const activeNotePath = model.selectedPath
+  const activeNoteTabKey =
+    model.activeTabKey === NOTES_LIST_TAB_KEY ? '' : model.activeTabKey
   const activeSession = model.activeSession
   const activeNote = activeSession?.note
   const savingActive = activeSession?.saving === true
   const completingActive = activeSession?.completing === true
 
   const shortcutStateRef = useRef({
-    activeNotePath,
-    hasActiveNote: activeNotePath !== '' && activeNote !== undefined,
+    activeNoteTabKey,
+    hasActiveNote: activeNoteTabKey !== '' && activeNote !== undefined,
     editing: activeSession?.editing === true,
     createNote: model.createNote,
     startEdit: model.startEdit,
     askAiForNote: model.askAiForNote,
   })
   shortcutStateRef.current = {
-    activeNotePath,
-    hasActiveNote: activeNotePath !== '' && activeNote !== undefined,
+    activeNoteTabKey,
+    hasActiveNote: activeNoteTabKey !== '' && activeNote !== undefined,
     editing: activeSession?.editing === true,
     createNote: model.createNote,
     startEdit: model.startEdit,
@@ -145,13 +153,13 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           void current.createNote()
           break
         case 'edit-note':
-          if (current.activeNotePath !== '') {
-            current.startEdit(current.activeNotePath, 'body')
+          if (current.activeNoteTabKey !== '') {
+            current.startEdit(current.activeNoteTabKey, 'body')
           }
           break
         case 'ask-ai':
-          if (current.activeNotePath !== '') {
-            current.askAiForNote(current.activeNotePath)
+          if (current.activeNoteTabKey !== '') {
+            current.askAiForNote(current.activeNoteTabKey)
           }
           break
       }
@@ -211,7 +219,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         : ''
 
   const tabStripTrailing =
-    activeNotePath !== '' && activeNote !== undefined ? (
+    activeNoteTabKey !== '' && activeNote !== undefined ? (
       <div className="notes-tabstrip-actions">
         {activeSession?.editing ? (
           <>
@@ -232,7 +240,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               aria-label={t(NOTES_COPY.done)}
               disabled={completingActive}
               pending={completingActive}
-              onClick={() => void model.completeEdit(activeNotePath)}
+              onClick={() => void model.completeEdit(activeNoteTabKey)}
             >
               {t(NOTES_COPY.done)}
             </Button>
@@ -245,7 +253,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               icon="sparkles"
               title={notesAskAiShortcutTitle(model.locale)}
               aria-label={t(NOTES_COPY.askAiTitle)}
-              onClick={() => model.askAiForNote(activeNotePath)}
+              onClick={() => model.askAiForNote(activeNoteTabKey)}
             >
               {t(NOTES_COPY.askAi)}
             </Button>
@@ -255,7 +263,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               icon="edit"
               title={notesEditShortcutTitle(model.locale)}
               aria-label={t(NOTES_COPY.edit)}
-              onClick={() => model.startEdit(activeNotePath, 'body')}
+              onClick={() => model.startEdit(activeNoteTabKey, 'body')}
             >
               {t(NOTES_COPY.edit)}
             </Button>
@@ -307,17 +315,21 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         />
       </Activity>
 
-      {model.keptAliveNotePaths.map((notePath) => {
-        const session = model.sessionsByPath[notePath]
+      {model.keptAliveNotePaths.map((tabKey) => {
+        const session = model.sessionsByPath[tabKey]
+        const parsedTab = parseNoteTabKey(tabKey)
+        const notePath = session?.path ?? parsedTab.relPath
+        const tabVaultId = session?.vaultId ?? parsedTab.vaultId
         const dirty = isNoteSessionDirty(session)
         return (
           <Activity
-            key={notePath}
-            mode={notePath === activeNotePath ? 'visible' : 'hidden'}
+            key={tabKey}
+            mode={tabKey === activeNoteTabKey ? 'visible' : 'hidden'}
           >
             <NoteReaderPane
               locale={model.locale}
               notePath={notePath}
+              sessionKey={tabKey}
               activeNote={session?.note}
               noteLoading={session?.loading ?? false}
               noteError={session?.error}
@@ -333,22 +345,26 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               portalContainer={portalContainer}
               onSelectFolder={model.selectFolder}
               onSelectTag={model.selectTagFromNote}
-              onAskAi={model.askAiForNote}
+              onAskAi={() => model.askAiForNote(tabKey)}
               onCopyPath={(p) => void model.copyNotePath(p)}
-              onRequestDelete={model.requestDelete}
-              onDraftChange={(value) => model.setDraftContent(notePath, value)}
-              onSaveEdit={() => void model.saveEdit(notePath)}
-              onCompleteEdit={() => void model.completeEdit(notePath)}
-              onRetryRead={() => model.reloadNote(notePath)}
-              onReloadFromDisk={() => model.reloadNote(notePath)}
-              onLinkClick={(href, event) =>
-                model.handleMarkdownLinkClick(notePath, href, event)
+              onRequestDelete={(target) =>
+                model.requestDelete({ ...target, vaultId: tabVaultId })
               }
-              resolveImage={model.getResolveImageForNote(notePath)}
-              onDownloadAsset={model.downloadAsset}
-              onUploadAsset={(file) => model.uploadAssetForNote(notePath, file)}
-              onStageRemoveAsset={(assetPath) => model.stageRemoveAssetForNote(notePath, assetPath)}
-              registerEditorCleanup={model.getRegisterEditorCleanup(notePath)}
+              onDraftChange={(value) => model.setDraftContent(tabKey, value)}
+              onSaveEdit={() => void model.saveEdit(tabKey)}
+              onCompleteEdit={() => void model.completeEdit(tabKey)}
+              onRetryRead={() => model.reloadNote(tabKey)}
+              onReloadFromDisk={() => model.reloadNote(tabKey)}
+              onLinkClick={(href, event) =>
+                model.handleMarkdownLinkClick(tabKey, href, event)
+              }
+              resolveImage={model.getResolveImageForNote(tabKey)}
+              onDownloadAsset={(assetPath, filename) =>
+                model.downloadAsset(assetPath, filename, tabVaultId)
+              }
+              onUploadAsset={(file) => model.uploadAssetForNote(tabKey, file)}
+              onStageRemoveAsset={(assetPath) => model.stageRemoveAssetForNote(tabKey, assetPath)}
+              registerEditorCleanup={model.getRegisterEditorCleanup(tabKey)}
               editorLoader={props.editorLoader}
             />
           </Activity>
@@ -534,6 +550,20 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           inline={props.inlineDrawer}
           onConfirm={model.confirmPendingClose}
           onCancel={model.cancelPendingClose}
+        />
+
+        <VaultManagerDrawer
+          mode={vaultDrawerMode}
+          locale={model.locale}
+          vaults={model.vaults}
+          activeVaultId={model.activeVaultId}
+          inline={props.inlineDrawer}
+          onClose={() => setVaultDrawerMode(null)}
+          onSwitchMode={setVaultDrawerMode}
+          onSelectVault={model.selectVault}
+          onAddVault={model.addVault}
+          onRenameVault={model.renameVault}
+          onRemoveVault={model.removeVault}
         />
       </div>
     </Screen>

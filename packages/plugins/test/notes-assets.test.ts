@@ -931,3 +931,74 @@ test('scanVaultAssetReferences, queryVaultAssets, deleteVaultAsset 409/force, an
     await cleanupDir(vaultDir)
   }
 })
+
+test('external vault assets: allowAnyVaultFolder read security + multi-vault VaultAssetBlobCache isolation', TIMEOUT, async () => {
+  const vaultDir = await makeTempDir('helmx-notes-ext-assets-')
+  const outsideDir = await makeTempDir('helmx-notes-ext-outside-')
+  try {
+    await mkdir(path.join(vaultDir, 'images'), { recursive: true })
+    await mkdir(path.join(vaultDir, '.hidden'), { recursive: true })
+    await writeFile(path.join(vaultDir, 'images', 'diagram.png'), PNG_BYTES)
+    await writeFile(path.join(vaultDir, '.hidden', 'secret.png'), PNG_BYTES)
+    await writeFile(path.join(vaultDir, 'images', 'note.md'), '# md', 'utf-8')
+    await writeFile(path.join(outsideDir, 'leak.png'), PNG_BYTES)
+    await symlink(path.join(outsideDir, 'leak.png'), path.join(vaultDir, 'images', 'escape.png'))
+
+    // Default strict mode rejects non-assets/ paths
+    await assertRejectsCode(() => readVaultAsset(vaultDir, 'images/diagram.png'), 'validation_error', 400)
+
+    // External vault mode reads relative non-.md image cleanly
+    const readExt = await readVaultAsset(vaultDir, 'images/diagram.png', { allowAnyVaultFolder: true })
+    assert.equal(readExt.path, 'images/diagram.png')
+    assert.equal(readExt.mime, 'image/png')
+    assert.equal(readExt.inlineSafe, true)
+
+    // Still blocks hidden segments, .md, and symlink escape
+    await assertRejectsCode(
+      () => readVaultAsset(vaultDir, '.hidden/secret.png', { allowAnyVaultFolder: true }),
+      'validation_error',
+      400,
+    )
+    await assertRejectsCode(
+      () => readVaultAsset(vaultDir, 'images/note.md', { allowAnyVaultFolder: true }),
+      'validation_error',
+      400,
+    )
+    await assertRejectsCode(
+      () => readVaultAsset(vaultDir, 'images/escape.png', { allowAnyVaultFolder: true }),
+      'notes_path_escape',
+      403,
+    )
+
+    // Client VaultAssetBlobCache isolates identical relative paths across different vaults
+    const requestedUrls: string[] = []
+    let urlSeq = 0
+    const cache = new VaultAssetBlobCache(
+      async (routePath) => {
+        requestedUrls.push(routePath)
+        return new Response(PNG_BYTES, {
+          status: 200,
+          headers: { 'content-type': 'image/png', 'content-disposition': 'inline; filename="diagram.png"' },
+        })
+      },
+      {
+        createObjectURL: () => `blob:test-${++urlSeq}`,
+        revokeObjectURL: () => {},
+      },
+    )
+    const defaultBlob = await cache.acquire('assets/2026-12/pic.png', undefined, 'default')
+    const extBlob = await cache.acquire('assets/2026-12/pic.png', undefined, 'work')
+    assert.ok(defaultBlob !== null && extBlob !== null)
+    assert.notEqual(defaultBlob.url, extBlob.url, 'same relative path in two vaults must not collide')
+    assert.deepEqual(requestedUrls, [
+      '/assets?path=assets%2F2026-12%2Fpic.png',
+      '/assets?path=assets%2F2026-12%2Fpic.png&vault=work',
+    ])
+    defaultBlob.release()
+    extBlob.release()
+    cache.disposeAll()
+  } finally {
+    await cleanupDir(vaultDir)
+    await cleanupDir(outsideDir)
+  }
+})

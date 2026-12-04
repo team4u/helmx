@@ -10,8 +10,22 @@ export const NOTES_PROFILE_ID = 'notes' as const
 export const NOTES_SKILL_ID = 'notes' as const
 export const NOTES_SCREEN_ID = 'library' as const
 export const NOTES_META_DOC = 'meta' as const
+export const NOTES_SOURCES_DOC = 'sources' as const
+export const NOTES_DEFAULT_VAULT_ID = 'default' as const
+export const NOTES_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
+export const NOTES_VAULT_LABEL_MAX_LENGTH = 80 as const
 
 export const NOTES_VAULT_SUBDIRS = ['inbox', 'topics', 'projects', 'assets'] as const
+export const NOTES_IGNORED_DIR_NAMES: ReadonlySet<string> = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  'vendor',
+  '__pycache__',
+  '.next',
+  'coverage',
+])
 export const NOTES_MAX_FILE_BYTES = 1 * 1024 * 1024
 export const NOTES_MAX_SCAN_FILES = 2000
 
@@ -21,6 +35,71 @@ export interface NotesPluginConfig {
 
 export interface NotesMetaDoc {
   rev: number
+}
+
+export interface NotesVaultSource {
+  id: string
+  label: string
+  path: string
+}
+
+export interface NotesSourcesDoc {
+  vaults: NotesVaultSource[]
+}
+
+export interface NotesVaultInfo {
+  id: string
+  label: string
+  path: string
+  isDefault: boolean
+  exists: boolean
+}
+
+export interface NotesVaultsResult {
+  vaults: NotesVaultInfo[]
+}
+
+export interface AddVaultInput {
+  path: string
+  id?: string
+  label?: string
+}
+
+export interface UpdateVaultInput {
+  id: string
+  label: string
+}
+
+export interface RemoveVaultInput {
+  id: string
+}
+
+export interface RemoveVaultResult {
+  id: string
+  removed: true
+}
+
+export interface IndexNotesInput {
+  vault?: string
+}
+
+export interface ReadNoteInput {
+  path: string
+  vault?: string
+}
+
+export interface SaveNoteInput {
+  path: string
+  content: string
+  expectedSha256?: string
+  vault?: string
+}
+
+export interface CompleteNotesInput {
+  query?: string
+  conversationId?: number
+  profileId?: string
+  limit?: number
 }
 
 export interface NoteSummary {
@@ -84,6 +163,7 @@ export interface NoteSaveResult {
 }
 
 export interface CreateNoteInput {
+  vault?: string
   folder?: string
   title?: string
   content?: string
@@ -111,6 +191,7 @@ export interface NoteDeleteResult {
 }
 
 export interface DeleteVaultNoteInput {
+  vault?: string
   path: string
   deleteOrphanAssets?: boolean
   excludeAssets?: string[]
@@ -161,9 +242,179 @@ export const NOTE_TAG_COUNT_SCHEMA = {
   },
 } as const
 
-export const INDEX_INPUT_SCHEMA = {
+export const VAULT_ID_PARAM_SCHEMA = {
+  type: 'string',
+  minLength: 1,
+  description: 'Optional Vault ID (defaults to "default")',
+} as const
+
+export const VAULT_INFO_SCHEMA = {
+  type: 'object',
+  required: ['id', 'label', 'path', 'isDefault', 'exists'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', description: 'Unique Vault identifier ("default" or external vault ID)' },
+    label: { type: 'string', description: 'Display name of the Vault' },
+    path: { type: 'string', description: 'Local absolute root directory path of the Vault' },
+    isDefault: { type: 'boolean', description: 'Whether this entry is the built-in primary Vault' },
+    exists: { type: 'boolean', description: 'Whether the local directory currently exists on disk' },
+  },
+} as const
+
+export const VAULTS_INPUT_SCHEMA = {
   type: 'object',
   properties: {},
+  additionalProperties: false,
+} as const
+
+export const VAULTS_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['vaults'],
+  additionalProperties: false,
+  properties: {
+    vaults: {
+      type: 'array',
+      items: VAULT_INFO_SCHEMA,
+      description: 'Default Vault followed by all registered external local folder vaults',
+    },
+  },
+} as const
+
+export const ADD_VAULT_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['path'],
+  additionalProperties: false,
+  properties: {
+    path: {
+      type: 'string',
+      minLength: 1,
+      description: 'Local absolute directory path to mount as an external Notes Vault',
+    },
+    id: {
+      type: 'string',
+      minLength: 2,
+      maxLength: 32,
+      description: 'Optional custom external Vault ID matching ^[a-z0-9][a-z0-9_-]{1,31}$ (auto-derived from folder basename when omitted)',
+    },
+    label: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 80,
+      description: 'Optional display name for the external Vault (defaults to folder basename)',
+    },
+  },
+} as const
+
+export const UPDATE_VAULT_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['id', 'label'],
+  additionalProperties: false,
+  properties: {
+    id: {
+      type: 'string',
+      minLength: 1,
+      description: 'External Vault ID to update',
+    },
+    label: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 80,
+      description: 'New display name for the external Vault',
+    },
+  },
+} as const
+
+export const REMOVE_VAULT_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['id'],
+  additionalProperties: false,
+  properties: {
+    id: {
+      type: 'string',
+      minLength: 1,
+      description: 'External Vault ID to unlink from the Notes Library without deleting disk files',
+    },
+  },
+} as const
+
+export const REMOVE_VAULT_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['id', 'removed'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', description: 'Removed external Vault ID' },
+    removed: { type: 'boolean', description: 'Always true on successful unlink' },
+  },
+} as const
+
+export const COMPLETE_NOTES_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    query: {
+      type: 'string',
+      description: 'Optional filter text matching note title, path, or tags across all available vaults',
+    },
+    conversationId: {
+      type: 'number',
+      description: 'Optional calling conversation ID passed by composer completion',
+    },
+    profileId: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional calling profile ID passed by standby composer completion',
+    },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 50,
+      description: 'Optional maximum number of completion items to return (defaults to 50)',
+    },
+  },
+} as const
+
+export const COMPLETE_NOTES_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['items'],
+  additionalProperties: false,
+  properties: {
+    items: {
+      type: 'array',
+      description: 'Matching notes across all available vaults formatted for composer @ completion',
+      items: {
+        type: 'object',
+        required: ['id', 'label', 'insertText', 'hint', 'icon', 'reference'],
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', description: 'Canonical note reference ID (path or vaultId:path)' },
+          label: { type: 'string', description: 'Note display title' },
+          insertText: { type: 'string', description: 'Empty string because selection attaches a structured ContextReference chip' },
+          hint: { type: 'string', description: 'Relative note path (prefixed with vault label for external vaults)' },
+          icon: { type: 'string', description: 'Display icon name' },
+          reference: {
+            type: 'object',
+            required: ['provider', 'id', 'label'],
+            additionalProperties: false,
+            properties: {
+              provider: { type: 'string', description: 'Context reference provider plugin ID' },
+              id: { type: 'string', description: 'Canonical note reference ID' },
+              label: { type: 'string', description: 'Note display title' },
+              hint: { type: 'string', description: 'Note path hint' },
+              icon: { type: 'string', description: 'Display icon name' },
+              target: { type: 'string', description: 'Deep-link screen target to open the note' },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const
+
+export const INDEX_INPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
+  },
   additionalProperties: false,
 } as const
 
@@ -196,6 +447,7 @@ export const READ_INPUT_SCHEMA = {
   required: ['path'],
   additionalProperties: false,
   properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
     path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to the Markdown note' },
   },
 } as const
@@ -243,6 +495,7 @@ export const SAVE_INPUT_SCHEMA = {
   required: ['path', 'content'],
   additionalProperties: false,
   properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
     path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to save' },
     content: { type: 'string', description: 'Full Markdown document text to persist' },
     expectedSha256: {
@@ -269,9 +522,10 @@ export const CREATE_INPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
     folder: {
       type: 'string',
-      description: 'Optional Vault-relative POSIX folder path (defaults to inbox/YYYY-MM when omitted or empty)',
+      description: 'Optional Vault-relative POSIX folder path (defaults to inbox/YYYY-MM in default vault, or vault root in external vaults)',
     },
     title: {
       type: 'string',
@@ -319,6 +573,7 @@ export const DELETE_INPUT_SCHEMA = {
   required: ['path'],
   additionalProperties: false,
   properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
     path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to delete' },
     deleteOrphanAssets: {
       type: 'boolean',

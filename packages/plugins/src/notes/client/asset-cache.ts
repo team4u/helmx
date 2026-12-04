@@ -65,10 +65,14 @@ function hasControlChar(value: string): boolean {
 
 /**
  * Resolve a Markdown link/image `href` relative to `currentNotePath` into a
- * normalized Vault-relative POSIX path strictly under `assets/` (non-`.md`),
- * or return `null` for external, escaping, hidden, `.md`, or non-`assets/` paths.
+ * normalized Vault-relative POSIX path (non-`.md`). Strictly requires `assets/`
+ * unless `options.allowAnyVaultFolder === true` (for external vaults).
  */
-export function resolveRelativeAssetPath(currentNotePath: string, rawHref: string): string | null {
+export function resolveRelativeAssetPath(
+  currentNotePath: string,
+  rawHref: string,
+  options: { allowAnyVaultFolder?: boolean } = {},
+): string | null {
   const trimmed = rawHref.trim()
   if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('/')) return null
   if (URI_SCHEME_RE.test(trimmed)) return null
@@ -107,8 +111,10 @@ export function resolveRelativeAssetPath(currentNotePath: string, rawHref: strin
     resolved.push(seg)
   }
 
-  if (resolved.length < 2) return null
-  if (resolved[0] !== 'assets') return null
+  if (resolved.length === 0) return null
+  if (options.allowAnyVaultFolder !== true && (resolved.length < 2 || resolved[0] !== 'assets')) {
+    return null
+  }
 
   const finalPath = resolved.join('/')
   if (MARKDOWN_EXT_RE.test(finalPath)) return null
@@ -466,12 +472,33 @@ function isPreviewableImageContentType(rawContentType: string | null): boolean {
 }
 
 interface CacheEntry {
+  cacheKey: string
   assetPath: string
   url: string
   mime: string
   refCount: number
   lastReleasedSeq: number
   generation: number
+}
+
+function buildAssetCacheKey(assetPath: string, vaultId?: string): string {
+  return vaultId === undefined || vaultId === '' || vaultId === 'default'
+    ? assetPath
+    : `${vaultId}\u0000${assetPath}`
+}
+
+function buildAssetRouteUrl(
+  assetPath: string,
+  options: { vaultId?: string; download?: boolean } = {},
+): string {
+  const parts = [`path=${encodeURIComponent(assetPath)}`]
+  if (options.vaultId !== undefined && options.vaultId !== '' && options.vaultId !== 'default') {
+    parts.push(`vault=${encodeURIComponent(options.vaultId)}`)
+  }
+  if (options.download === true) {
+    parts.push('download=1')
+  }
+  return `/assets?${parts.join('&')}`
 }
 
 interface InflightFetch {
@@ -498,16 +525,16 @@ export class VaultAssetBlobCache {
   }
 
   /** Increment ref-count on an already cached entry (returns false if absent). */
-  retain(assetPath: string): boolean {
-    const entry = this.entries.get(assetPath)
+  retain(assetPath: string, vaultId?: string): boolean {
+    const entry = this.entries.get(buildAssetCacheKey(assetPath, vaultId))
     if (entry === undefined) return false
     entry.refCount += 1
     return true
   }
 
   /** Decrement ref-count on a cached entry and run bounded idle LRU eviction. */
-  release(assetPath: string): void {
-    const entry = this.entries.get(assetPath)
+  release(assetPath: string, vaultId?: string): void {
+    const entry = this.entries.get(buildAssetCacheKey(assetPath, vaultId))
     if (entry === undefined) return
     if (entry.refCount > 0) {
       entry.refCount -= 1
@@ -520,31 +547,38 @@ export class VaultAssetBlobCache {
   }
 
   /**
-   * Acquire an authenticated preview `blob:` URL for an `assets/...` image.
+   * Acquire an authenticated preview `blob:` URL for a Vault image asset.
    * Deduplicates concurrent fetches, tracks per-caller ref-count via an
    * idempotent `release()` handle, and rejects non-inline-safe responses.
    */
-  async acquire(assetPath: string, signal?: AbortSignal): Promise<AcquiredAssetBlob | null> {
+  async acquire(
+    assetPath: string,
+    signal?: AbortSignal,
+    vaultId?: string,
+  ): Promise<AcquiredAssetBlob | null> {
     if (signal?.aborted) return null
     const epoch = this.generation
+    const cacheKey = buildAssetCacheKey(assetPath, vaultId)
 
-    const existing = this.entries.get(assetPath)
+    const existing = this.entries.get(cacheKey)
     if (existing !== undefined) {
       return this.checkoutEntry(existing)
     }
 
-    let flight = this.inflight.get(assetPath)
+    let flight = this.inflight.get(cacheKey)
     if (flight === undefined || flight.controller.signal.aborted) {
       const controller = new AbortController()
       let createdFlight: InflightFetch | undefined
-      const promise = this.loadEntry(assetPath, controller.signal, epoch).finally(() => {
-        if (createdFlight !== undefined && this.inflight.get(assetPath) === createdFlight) {
-          this.inflight.delete(assetPath)
-        }
-      })
+      const promise = this.loadEntry(cacheKey, assetPath, vaultId, controller.signal, epoch).finally(
+        () => {
+          if (createdFlight !== undefined && this.inflight.get(cacheKey) === createdFlight) {
+            this.inflight.delete(cacheKey)
+          }
+        },
+      )
       createdFlight = { controller, waiters: 0, promise }
       flight = createdFlight
-      this.inflight.set(assetPath, flight)
+      this.inflight.set(cacheKey, flight)
     }
 
     flight.waiters += 1
@@ -556,8 +590,8 @@ export class VaultAssetBlobCache {
       waiterDetached = true
       activeFlight.waiters -= 1
       if (activeFlight.waiters <= 0) {
-        if (this.inflight.get(assetPath) === activeFlight) {
-          this.inflight.delete(assetPath)
+        if (this.inflight.get(cacheKey) === activeFlight) {
+          this.inflight.delete(cacheKey)
         }
         activeFlight.controller.abort()
       }
@@ -617,15 +651,16 @@ export class VaultAssetBlobCache {
    * Immediately evict a deleted or invalidated `assetPath` from cache and abort
    * any in-flight fetch, revoking its `blob:` URL cleanly.
    */
-  evict(assetPath: string): void {
-    const flight = this.inflight.get(assetPath)
+  evict(assetPath: string, vaultId?: string): void {
+    const cacheKey = buildAssetCacheKey(assetPath, vaultId)
+    const flight = this.inflight.get(cacheKey)
     if (flight !== undefined) {
-      this.inflight.delete(assetPath)
+      this.inflight.delete(cacheKey)
       flight.controller.abort()
     }
-    const existing = this.entries.get(assetPath)
+    const existing = this.entries.get(cacheKey)
     if (existing !== undefined) {
-      this.entries.delete(assetPath)
+      this.entries.delete(cacheKey)
       try {
         this.revokeUrl(existing.url)
       } catch {
@@ -650,18 +685,33 @@ export class VaultAssetBlobCache {
         if (released) return
         released = true
         if (this.generation !== entryGeneration) return
-        this.release(entry.assetPath)
+        this.releaseByCacheKey(entry.cacheKey)
       },
     }
   }
 
+  private releaseByCacheKey(cacheKey: string): void {
+    const entry = this.entries.get(cacheKey)
+    if (entry === undefined) return
+    if (entry.refCount > 0) {
+      entry.refCount -= 1
+    }
+    if (entry.refCount === 0) {
+      this.releaseSeq += 1
+      entry.lastReleasedSeq = this.releaseSeq
+      this.evictIdleIfNeeded()
+    }
+  }
+
   private async loadEntry(
+    cacheKey: string,
     assetPath: string,
+    vaultId: string | undefined,
     signal: AbortSignal,
     epoch: number,
   ): Promise<CacheEntry | null> {
     if (this.generation !== epoch || signal.aborted) return null
-    const res = await this.fetchRoute(`/assets?path=${encodeURIComponent(assetPath)}`, {
+    const res = await this.fetchRoute(buildAssetRouteUrl(assetPath, { vaultId }), {
       method: 'GET',
       signal,
     })
@@ -684,6 +734,7 @@ export class VaultAssetBlobCache {
       return null
     }
     const entry: CacheEntry = {
+      cacheKey,
       assetPath,
       url,
       mime,
@@ -691,7 +742,7 @@ export class VaultAssetBlobCache {
       lastReleasedSeq: ++this.releaseSeq,
       generation: epoch,
     }
-    this.entries.set(assetPath, entry)
+    this.entries.set(cacheKey, entry)
     return entry
   }
 
@@ -706,7 +757,7 @@ export class VaultAssetBlobCache {
     const toEvict = idle.length - this.maxIdleEntries
     for (let i = 0; i < toEvict; i += 1) {
       const victim = idle[i]!
-      this.entries.delete(victim.assetPath)
+      this.entries.delete(victim.cacheKey)
       try {
         this.revokeUrl(victim.url)
       } catch {
@@ -725,8 +776,9 @@ export async function downloadVaultAsset(
   fetchRoute: PluginRouteFetcher,
   assetPath: string,
   fallbackFilename?: string,
+  vaultId?: string,
 ): Promise<void> {
-  const res = await fetchRoute(`/assets?path=${encodeURIComponent(assetPath)}&download=1`, {
+  const res = await fetchRoute(buildAssetRouteUrl(assetPath, { vaultId, download: true }), {
     method: 'GET',
   })
   if (!res.ok) {
@@ -779,11 +831,15 @@ export async function uploadVaultAssetFile(
   fetchRoute: PluginRouteFetcher,
   file: File,
   notePath?: string,
+  vaultId?: string,
 ): Promise<UploadedVaultAsset> {
   const filename = file.name && file.name.trim() !== '' ? file.name : 'pasted-image.png'
   const params = new URLSearchParams({ name: filename })
   if (notePath !== undefined && notePath.trim() !== '') {
     params.set('notePath', notePath)
+  }
+  if (vaultId !== undefined && vaultId !== '' && vaultId !== 'default') {
+    params.set('vault', vaultId)
   }
   const res = await fetchRoute(`/assets?${params.toString()}`, {
     method: 'POST',

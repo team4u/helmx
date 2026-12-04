@@ -20,17 +20,23 @@ import type { KeyboardEvent, ReactNode } from 'react'
 import { Button, EmptyState, HelmxIcon, SearchBox, useArrowItemNavigation } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type { NoteTreeNode } from './models.ts'
+import type { NotesVaultInfo, NoteTreeNode } from './models.ts'
+import { VaultSwitcher } from './VaultSwitcher.tsx'
 import { NOTES_COPY, notesToggleFolderLabel } from './copy.ts'
 
 export interface NotesSidebarProps {
   locale: HelmxLocale
+  vaults: readonly NotesVaultInfo[]
+  activeVaultId: string
   tree: readonly NoteTreeNode[]
   totalNoteCount: number
   folder: string
   selectedPath: string
   query: string
   expandedDirs: ReadonlySet<string>
+  onSelectVault: (vaultId: string) => void
+  onOpenLinkFolder: () => void
+  onOpenManageVaults: () => void
   onQueryChange: (query: string) => void
   onSelectAllNotes: () => void
   onToggleDir: (dirPath: string) => void
@@ -152,12 +158,17 @@ function renderTreeNodes(
 
 export function NotesSidebar({
   locale,
+  vaults,
+  activeVaultId,
   tree,
   totalNoteCount,
   folder,
   selectedPath,
   query,
   expandedDirs,
+  onSelectVault,
+  onOpenLinkFolder,
+  onOpenManageVaults,
   onQueryChange,
   onSelectAllNotes,
   onToggleDir,
@@ -177,6 +188,22 @@ export function NotesSidebar({
 
   return (
     <div className="notes-sidebar-inner">
+      <div className="notes-sidebar-vault">
+        <VaultSwitcher
+          vaults={vaults}
+          activeVaultId={activeVaultId}
+          onSelectVault={onSelectVault}
+          onOpenLinkFolder={() => {
+            onNavigate?.()
+            onOpenLinkFolder()
+          }}
+          onOpenManageVaults={() => {
+            onNavigate?.()
+            onOpenManageVaults()
+          }}
+        />
+      </div>
+
       <div className="notes-sidebar-search">
         <SearchBox
           surface="subtle"

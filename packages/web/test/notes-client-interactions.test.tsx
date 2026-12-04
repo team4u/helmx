@@ -3092,7 +3092,16 @@ describe('notes-client-interactions', () => {
           profileId: 'notes',
           options: {
             split: true,
-            fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+            references: [
+              {
+                provider: 'builtin:notes',
+                id: 'topics/overview.md',
+                label: 'Vault Overview',
+                hint: 'topics/overview.md',
+                icon: 'file-text',
+                target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+              },
+            ],
           },
         },
       ])
@@ -3143,7 +3152,16 @@ describe('notes-client-interactions', () => {
           profileId: 'notes',
           options: {
             split: true,
-            fileRefs: [{ path: specialPath, label: specialNote.title }],
+            references: [
+              {
+                provider: 'builtin:notes',
+                id: specialPath,
+                label: '架构 [v1] 草稿',
+                hint: specialPath,
+                icon: 'file-text',
+                target: `screen:builtin:notes/library?path=${encodeURIComponent(specialPath)}`,
+              },
+            ],
           },
         },
       ])
@@ -3226,7 +3244,16 @@ describe('notes-client-interactions', () => {
         profileId: 'notes',
         options: {
           split: true,
-          fileRefs: [{ path: 'topics/overview.md', label: 'Vault Overview' }],
+          references: [
+            {
+              provider: 'builtin:notes',
+              id: 'topics/overview.md',
+              label: 'Vault Overview',
+              hint: 'topics/overview.md',
+              icon: 'file-text',
+              target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+            },
+          ],
         },
       })
 
@@ -4357,6 +4384,269 @@ describe('notes-client-interactions', () => {
       mounted.unmount()
       URL.createObjectURL = origCreateObjectURL
       URL.revokeObjectURL = origRevokeObjectURL
+    }
+  })
+
+  test('Multi-Vault UI: Vault Switcher, persisted active vault & ?vault= sync, dirty flush before switch, README.md session isolation, Link Folder & Manage Vaults drawers, and external Ask AI reference', TIMEOUT, async () => {
+    const vaultsList = [
+      { id: 'default', label: 'Default Vault', path: '/vaults/default', isDefault: true, exists: true },
+      { id: 'work', label: 'Work Docs', path: '/vaults/work', isDefault: false, exists: true },
+    ]
+    const defaultReadme = {
+      path: 'README.md',
+      title: 'Default Readme',
+      content: '---\ntitle: "Default Readme"\n---\n\nDefault body.',
+      body: 'Default body.',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS,
+      size: 64,
+      sha256: 'sha-default-readme',
+    }
+    const workReadme = {
+      path: 'README.md',
+      title: 'Work Readme',
+      content: '---\ntitle: "Work Readme"\n---\n\nWork body.',
+      body: 'Work body.',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS + 1000,
+      size: 60,
+      sha256: 'sha-work-readme',
+    }
+    const savedCalls: Array<Record<string, unknown>> = []
+    const addedCalls: Array<Record<string, unknown>> = []
+    const updatedCalls: Array<Record<string, unknown>> = []
+    const removedCalls: Array<Record<string, unknown>> = []
+
+    setBuiltinClientStub({ docs: { meta: { rev: 0 }, sources: { vaults: [vaultsList[1]] } }, conversations: [] })
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        const vault = String(input['vault'] ?? 'default')
+        if (actionId === 'vaults') return { vaults: structuredClone(vaultsList) }
+        if (actionId === 'index') {
+          if (vault === 'work') {
+            return {
+              vaultDir: '/vaults/work',
+              notes: [{ path: 'README.md', title: 'Work Readme', excerpt: 'Work body.', tags: [], modifiedAt: workReadme.modifiedAt, size: 60, folder: '' }],
+              tree: [{ name: 'README.md', path: 'README.md', kind: 'file', title: 'Work Readme', modifiedAt: workReadme.modifiedAt }],
+              tags: [],
+            }
+          }
+          if (vault === 'personal') {
+            return { vaultDir: '/vaults/personal', notes: [], tree: [], tags: [] }
+          }
+          return {
+            vaultDir: '/vaults/default',
+            notes: [{ path: 'README.md', title: 'Default Readme', excerpt: 'Default body.', tags: [], modifiedAt: defaultReadme.modifiedAt, size: 64, folder: '' }],
+            tree: [{ name: 'README.md', path: 'README.md', kind: 'file', title: 'Default Readme', modifiedAt: defaultReadme.modifiedAt }],
+            tags: [],
+          }
+        }
+        if (actionId === 'read') {
+          return structuredClone(vault === 'work' ? workReadme : defaultReadme)
+        }
+        if (actionId === 'save') {
+          savedCalls.push(structuredClone(input))
+          const nextContent = String(input['content'] ?? '')
+          if (vault === 'work') {
+            workReadme.content = nextContent
+            workReadme.sha256 = 'sha-work-readme-2'
+            return { path: 'README.md', sha256: workReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
+          }
+          defaultReadme.content = nextContent
+          defaultReadme.sha256 = 'sha-default-readme-2'
+          return { path: 'README.md', sha256: defaultReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
+        }
+        if (actionId === 'add_vault') {
+          addedCalls.push(structuredClone(input))
+          const created = {
+            id: 'personal',
+            label: String(input['label'] ?? 'Personal'),
+            path: String(input['path']),
+            isDefault: false,
+            exists: true,
+          }
+          vaultsList.push(created)
+          return structuredClone(created)
+        }
+        if (actionId === 'update_vault') {
+          updatedCalls.push(structuredClone(input))
+          const target = vaultsList.find((v) => v.id === input['id'])!
+          target.label = String(input['label'])
+          return structuredClone(target)
+        }
+        if (actionId === 'remove_vault') {
+          removedCalls.push(structuredClone(input))
+          const idx = vaultsList.findIndex((v) => v.id === input['id'])
+          if (idx >= 0) vaultsList.splice(idx, 1)
+          return { id: String(input['id']), removed: true }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'README.md' })
+    try {
+      const { stageHost, sidebarSlot, getParams } = mounted
+      assert.ok(sidebarSlot !== null)
+      assert.ok((stageHost.textContent ?? '').includes('Default body.'))
+      assert.equal(EMOJI_RE.test(sidebarSlot.textContent ?? ''), false, 'Vault Switcher must contain zero Emoji')
+
+      // Enter Edit mode on default vault README.md and make it dirty
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+      assert.ok(pm !== null)
+      const titleInput = stageHost.querySelector('input.notes-title-input, input[aria-label]') as HTMLInputElement | null
+      assert.ok(titleInput !== null)
+      const valSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      await act(async () => {
+        valSetter?.call(titleInput, 'Default Readme Updated')
+        titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+
+      // Open Vault Switcher at top of NotesSidebar & switch to 'Work Docs' -> flushes dirty tab & updates ?vault=work
+      const switcherBtn = sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement | null
+      assert.ok(switcherBtn !== null, 'Vault Switcher trigger must render in NotesSidebar')
+      await act(async () => {
+        switcherBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const workItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Work Docs'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(workItem !== undefined, 'Work Docs option must appear in Vault Switcher popover')
+      await act(async () => {
+        workItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.equal(savedCalls.length, 1, 'switching vault must flush dirty active editor tab first')
+      assert.equal(savedCalls[0]!['vault'], undefined, 'flushed save targets default vault')
+      assert.equal(getParams()['vault'], 'work')
+
+      // Open same-named README.md in 'work' vault -> zero collision with default vault README.md
+      const workCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Work Readme'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(workCard !== undefined)
+      await act(async () => {
+        workCard.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Work body.'))
+
+      // Ask AI from external vault passes canonical `work:README.md` reference + deep link
+      await act(async () => {
+        buttonByText(stageHost, 'Ask AI').click()
+      })
+      assert.deepEqual(harness.logs.standbyCalls[0], {
+        profileId: 'notes',
+        options: {
+          split: true,
+          references: [
+            {
+              provider: 'builtin:notes',
+              id: 'work:README.md',
+              label: 'Work Readme',
+              hint: 'Work Docs · README.md',
+              icon: 'file-text',
+              target: 'screen:builtin:notes/library?vault=work&path=README.md',
+            },
+          ],
+        },
+      })
+
+      // Open Link Local Folder drawer via switcher menu and add '/vaults/personal'
+      await act(async () => {
+        ;(sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const linkItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Link local folder'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(linkItem !== undefined)
+      await act(async () => {
+        linkItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const pathInput = stageHost.querySelector('input[placeholder="/path/to/your/notes"]') as HTMLInputElement | null
+      const nameInput = stageHost.querySelector('input[placeholder="Defaults to folder name"]') as HTMLInputElement | null
+      assert.ok(pathInput !== null && nameInput !== null)
+      await act(async () => {
+        valSetter?.call(pathInput, '/vaults/personal')
+        pathInput.dispatchEvent(new Event('input', { bubbles: true }))
+        valSetter?.call(nameInput, 'Personal KB')
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Link Folder').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(addedCalls, [{ path: '/vaults/personal', label: 'Personal KB' }])
+      assert.equal(getParams()['vault'], 'personal')
+
+      // Open Manage Vaults drawer, rename 'Personal KB' -> 'My KB', then unlink via ConfirmDialog danger
+      await act(async () => {
+        ;(sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const manageItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Manage vaults'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(manageItem !== undefined)
+      await act(async () => {
+        manageItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const renameBtns = [...stageHost.querySelectorAll('button[aria-label="Rename"]')] as HTMLButtonElement[]
+      assert.equal(renameBtns.length, 2, 'only external vaults show Rename button')
+      await act(async () => {
+        renameBtns[1]!.click()
+      })
+      const renameInput = stageHost.querySelector('input[aria-label="Vault display name"]') as HTMLInputElement | null
+      assert.ok(renameInput !== null)
+      await act(async () => {
+        valSetter?.call(renameInput, 'My KB')
+        renameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(updatedCalls, [{ id: 'personal', label: 'My KB' }])
+
+      const unlinkBtns = [...stageHost.querySelectorAll('button[aria-label="Unlink"]')] as HTMLButtonElement[]
+      await act(async () => {
+        unlinkBtns[1]!.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('NOT be deleted'))
+      const confirmUnlinkBtn = buttonByText(stageHost, 'Unlink')
+      await act(async () => {
+        confirmUnlinkBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(removedCalls, [{ id: 'personal' }])
+      assert.equal(getParams()['vault'], undefined, 'unlinking active vault falls back cleanly to default')
+    } finally {
+      mounted.unmount()
     }
   })
 })

@@ -1418,3 +1418,76 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     await cleanupDir(outsideDir)
   }
 })
+
+test('builtin:notes helmx.search multi-vault: searches & suggests across default + external vaults with label subtitle, ?vault= target, ignored dirs, and cache invalidation', TIMEOUT, async () => {
+  const extVaultDir = await makeTempDir('helmx-omnibox-ext-vault-')
+  const env = await openTestApp()
+  try {
+    await mkdir(path.join(extVaultDir, 'guides'), { recursive: true })
+    await mkdir(path.join(extVaultDir, 'node_modules', 'dep'), { recursive: true })
+    const extNotePath = path.join(extVaultDir, 'guides', 'obsidian-sync.md')
+    await writeFile(
+      extNotePath,
+      '---\ntitle: "Obsidian Sync Guide"\ntags: ["sync"]\n---\n\nMulti-vault synchronization workflow.\n',
+      'utf-8',
+    )
+    await writeFile(
+      path.join(extVaultDir, 'node_modules', 'dep', 'obsidian-sync-ignored.md'),
+      '# Obsidian Sync Ignored\n',
+      'utf-8',
+    )
+
+    const defaultVaultDir = path.join(env.dataDir, 'notes')
+    await mkdir(path.join(defaultVaultDir, 'topics'), { recursive: true })
+    const defaultNotePath = path.join(defaultVaultDir, 'topics', 'local-note.md')
+    await writeFile(
+      defaultNotePath,
+      '---\ntitle: "Local Default Note"\ntags: ["local"]\n---\n\nDefault content.\n',
+      'utf-8',
+    )
+    await utimes(defaultNotePath, 1_700_001_000, 1_700_001_000)
+    await utimes(extNotePath, 1_700_005_000, 1_700_005_000)
+
+    await env.app.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      path: extVaultDir,
+      id: 'handbook',
+      label: 'Team Handbook',
+    })
+
+    const provider = findProvider(env.app, NOTES_PLUGIN_ID)!
+    const hits = await provider.search({ query: 'Obsidian Sync', limit: 8 }, new AbortController().signal)
+    assert.equal(hits.length, 1, 'node_modules note must be skipped')
+    const hit = hits[0]!
+    assert.equal(hit.id, 'note:handbook:guides/obsidian-sync.md')
+    assert.ok(hit.subtitle?.startsWith('Team Handbook · guides/obsidian-sync.md'))
+    assert.equal(
+      hit.target,
+      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?vault=handbook&path=${encodeURIComponent('guides/obsidian-sync.md')}`,
+    )
+
+    const suggested = await provider.suggest!(
+      { limit: 8, surface: { kind: 'screen', pluginId: NOTES_PLUGIN_ID, screenId: NOTES_SCREEN_ID } },
+      new AbortController().signal,
+    )
+    assert.deepEqual(
+      suggested.map((s) => s.id),
+      ['note:handbook:guides/obsidian-sync.md', 'note:topics/local-note.md'],
+    )
+
+    // Creating a new note invalidates scan cache immediately via meta.rev bump
+    await env.app.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      vault: 'handbook',
+      title: 'Fresh Runbook',
+      content: 'UniqueCacheInvalidationToken',
+    })
+    const afterCreate = await provider.search(
+      { query: 'UniqueCacheInvalidationToken', limit: 8 },
+      new AbortController().signal,
+    )
+    assert.equal(afterCreate.length, 1)
+    assert.equal(afterCreate[0]!.title, 'Fresh Runbook')
+  } finally {
+    await env.close()
+    await cleanupDir(extVaultDir)
+  }
+})
