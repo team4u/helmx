@@ -2,7 +2,7 @@
  * Auxiliary timeline rows extracted from ConversationTimeline:
  * ContextDivider, PluginCard, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
-import { useState } from 'react'
+import { useState, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Button, HelmxIcon } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
@@ -52,6 +52,63 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
           <MarkdownView text={expandable} conversationId={conversationId} />
         </div>
       ) : null}
+    </div>
+  )
+}
+
+export function ForkContextBoundary({
+  boundaryRef,
+  inheritedCount,
+  hasOlderHistory,
+  collapsible,
+  collapsed,
+  onToggle,
+}: {
+  boundaryRef?: RefObject<HTMLDivElement | null>
+  inheritedCount: number
+  hasOlderHistory: boolean
+  collapsible: boolean
+  collapsed: boolean
+  onToggle?: () => void
+}) {
+  const { t } = useWebLocale()
+  if (!collapsible) {
+    return (
+      <div
+        ref={boundaryRef}
+        className="fork-context-boundary"
+        data-fork-context-state="static"
+      >
+        <span className="context-divider-label">
+          <HelmxIcon name="git-fork" size={11} />
+          <span>{t('conv.forkContext.aboveLabel')}</span>
+        </span>
+      </div>
+    )
+  }
+  const label = collapsed
+    ? hasOlderHistory
+      ? t('conv.forkContext.collapsedMore', { count: inheritedCount })
+      : t('conv.forkContext.collapsed', { count: inheritedCount })
+    : hasOlderHistory
+      ? t('conv.forkContext.collapseMore', { count: inheritedCount })
+      : t('conv.forkContext.collapse', { count: inheritedCount })
+  return (
+    <div
+      ref={boundaryRef}
+      className="fork-context-boundary"
+      data-fork-context-state={collapsed ? 'collapsed' : 'expanded'}
+    >
+      <button
+        type="button"
+        className="fork-context-toggle"
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+      >
+        <HelmxIcon name={collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
+        <HelmxIcon name="git-fork" size={11} />
+        <span>{label}</span>
+      </button>
     </div>
   )
 }

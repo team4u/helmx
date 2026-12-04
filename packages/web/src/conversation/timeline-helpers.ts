@@ -165,24 +165,35 @@ export function extractUserMessageText(entry: ConversationEntry): string {
   return text
 }
 
-export function lastEditableHumanInput(entries: ReadonlyArray<ConversationEntry>): EditRequestTarget | undefined {
+export function lastEditableHumanInput(
+  entries: ReadonlyArray<ConversationEntry>,
+  options?: { readonly afterEntryId?: number },
+): EditRequestTarget | undefined {
   const active = filterRewoundEntries(entries)
+  const afterEntryId =
+    options?.afterEntryId !== undefined && isSafePositiveInt(options.afterEntryId)
+      ? options.afterEntryId
+      : undefined
   for (let i = active.length - 1; i >= 0; i--) {
     const entry = active[i]!
     if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
+    const numericId = Number(entry.id)
+    // Never walk past a fork anchor into inherited parent history when resolving the latest branch retry target.
+    if (afterEntryId !== undefined && isSafePositiveInt(numericId) && numericId <= afterEntryId) {
+      return undefined
+    }
     if (entry.kind === 'helmx.input') {
       const data = parseHelmxInputData(entry.data)
-      const entryId = Number(entry.id)
       const hasAttachments = data?.attachments !== undefined && data.attachments.length > 0
       if (
         data !== undefined &&
         data.origin === 'human' &&
         (data.text.trim() !== '' || hasAttachments) &&
-        isSafePositiveInt(entryId)
+        isSafePositiveInt(numericId)
       ) {
         return {
           text: data.text,
-          entryId,
+          entryId: numericId,
           ...(data.attachments !== undefined && data.attachments.length > 0 ? { attachments: data.attachments } : {}),
         }
       }
@@ -190,9 +201,8 @@ export function lastEditableHumanInput(entries: ReadonlyArray<ConversationEntry>
     }
     if (entry.kind === 'pi.user') {
       const text = extractUserMessageText(entry)
-      const entryId = Number(entry.id)
-      if (text.trim() !== '' && isSafePositiveInt(entryId)) {
-        return { text, entryId }
+      if (text.trim() !== '' && isSafePositiveInt(numericId)) {
+        return { text, entryId: numericId }
       }
     }
   }

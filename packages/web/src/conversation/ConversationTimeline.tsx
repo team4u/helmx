@@ -1,6 +1,7 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   ConversationEntry,
+  ConversationForkSource,
   ConversationLive,
   ConversationSummary,
   ProfileStarterPrompt,
@@ -18,11 +19,18 @@ import {
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
 import {
   ContextDivider,
+  ForkContextBoundary,
   PluginCard,
   QueuedIdleNotice,
   TimelineLiveWaitingRow,
   TurnErrorNotice,
 } from './TimelineAuxRows.js'
+import {
+  canCollapseForkContext,
+  defaultForkContextCollapsed,
+  isEntryInInheritedForkContext,
+  partitionForkTimelineItems,
+} from './fork-context-model.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
 import {
@@ -97,6 +105,11 @@ export interface ConversationTimelineProps {
   onRequestEdit: (target: EditRequestTarget) => void
   onRequestStarter?: (text: string, preset?: PromptTemplateModelPreset) => void
   starters?: ProfileStarterPrompt[]
+  /** Optional explicit fork provenance (falls back to `conversation.forkedFrom` / `detail.forkedFrom`). */
+  forkedFrom?: ConversationForkSource
+  /** Optional controlled collapsed state for inherited fork context (used by ConversationPane to sync Outline). */
+  forkContextCollapsed?: boolean
+  onForkContextCollapsedChange?: (collapsed: boolean) => void
 }
 
 export function ConversationTimeline({
@@ -112,6 +125,9 @@ export function ConversationTimeline({
   onRequestEdit,
   onRequestStarter,
   starters,
+  forkedFrom,
+  forkContextCollapsed,
+  onForkContextCollapsedChange,
 }: ConversationTimelineProps) {
   const groupedUi = useGroupedUi()
   const highlightedEntry = useHighlightedEntryForConversation(conversation.id)
@@ -121,9 +137,37 @@ export function ConversationTimeline({
   const { t } = useWebLocale()
   const entryActions = useTimelineEntryActions(conversation, onRequestEdit)
   const [processToggle, setProcessToggle] = useState<{ turnKey: string; command: ProcessShortcutCommand } | null>(null)
+  const [uncontrolledForkState, setUncontrolledForkState] = useState<{
+    conversationId: number
+    collapsed: boolean
+  }>(() => ({
+    conversationId: conversation.id,
+    collapsed: defaultForkContextCollapsed(conversation),
+  }))
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const forkBoundaryRef = useRef<HTMLDivElement | null>(null)
+  const pendingForkAnchorRef = useRef<{ conversationId: number; offsetTop: number } | null>(null)
   const processToggleSeqRef = useRef(0)
   const latestProcessTurnKeyRef = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    setUncontrolledForkState((prev) =>
+      prev.conversationId === conversation.id
+        ? prev
+        : { conversationId: conversation.id, collapsed: defaultForkContextCollapsed(conversation) },
+    )
+  }, [conversation.id])
+
+  const setForkCollapsed = useCallback(
+    (nextCollapsed: boolean): void => {
+      if (onForkContextCollapsedChange !== undefined) {
+        onForkContextCollapsedChange(nextCollapsed)
+        return
+      }
+      setUncontrolledForkState({ conversationId: conversation.id, collapsed: nextCollapsed })
+    },
+    [conversation.id, onForkContextCollapsedChange],
+  )
 
   const isWorking = conversation.status === 'working'
   const isCompacting = conversation.contextUsage?.compacting === true
@@ -149,6 +193,21 @@ export function ConversationTimeline({
     })
     return tail.length === 0 ? prefix.items : [...prefix.items, ...tail]
   }, [timelineItems, fallbackSettledPrefix, live, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews])
+
+  const resolvedForkedFrom = forkedFrom ?? conversation.forkedFrom ?? conversationDetail?.forkedFrom
+  const forkPartition = useMemo(
+    () => partitionForkTimelineItems(items, resolvedForkedFrom),
+    [items, resolvedForkedFrom],
+  )
+  const effectiveForkCollapsed =
+    forkContextCollapsed ??
+    (uncontrolledForkState.conversationId === conversation.id
+      ? uncontrolledForkState.collapsed
+      : defaultForkContextCollapsed(conversation))
+  const hasForkBoundary = forkPartition.anchorEntryId !== undefined && forkPartition.inheritedItems.length > 0
+  const canCollapseFork = canCollapseForkContext(forkPartition, { isWorking, sendingPending })
+  const isForkFolded = canCollapseFork && effectiveForkCollapsed
+  const visibleItems = isForkFolded ? forkPartition.branchItems : items
 
   const activeEntriesById = useMemo(() => buildActiveEntryIndex(detailEntries), [detailEntries])
   const hasLiveTurn = items.some((item) => item.kind === 'assistant' && item.live)
@@ -176,7 +235,7 @@ export function ConversationTimeline({
     return undefined
   }, [items])
 
-  const latestProcessTurnKey = useMemo(() => findLatestProcessTurnKey(items), [items])
+  const latestProcessTurnKey = useMemo(() => findLatestProcessTurnKey(visibleItems), [visibleItems])
   latestProcessTurnKeyRef.current = latestProcessTurnKey
 
   const lastHumanKey = useMemo(() => {
@@ -197,8 +256,31 @@ export function ConversationTimeline({
 
   const contentFingerprint = `${items.length}:${detailEntries.length}:${conversation.status}:${conversation.contextUsage?.compacting === true ? 1 : 0}:${lastTurnSummary}:${live?.updatedAt ?? 0}:${live?.thinking?.length ?? 0}:${live?.text.length ?? 0}:${live?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
   const detailsReady = conversationDetail !== undefined
-  const anchorSignature = useMemo(() => items.map((item) => timelineAnchorId(item)).join('\n'), [items])
+  const anchorSignature = useMemo(() => visibleItems.map((item) => timelineAnchorId(item)).join('\n'), [visibleItems])
   const clearProcessToggle = useCallback(() => setProcessToggle(null), [])
+
+  // Auto-expand collapsed inherited context whenever global search highlight or an outline jump targets an inherited entry.
+  useEffect(() => {
+    if (!isForkFolded || forkPartition.anchorEntryId === undefined) return
+    const highlightHitsInherited =
+      highlightedEntry !== null &&
+      highlightedEntry.conversationId === conversation.id &&
+      isEntryInInheritedForkContext(highlightedEntry.entryId, forkPartition.anchorEntryId)
+    const outlineHitsInherited =
+      outlineScrollRequest !== null &&
+      outlineScrollRequest !== undefined &&
+      isEntryInInheritedForkContext(outlineScrollRequest.entryId, forkPartition.anchorEntryId)
+    if (highlightHitsInherited || outlineHitsInherited) {
+      setForkCollapsed(false)
+    }
+  }, [
+    isForkFolded,
+    forkPartition.anchorEntryId,
+    highlightedEntry,
+    conversation.id,
+    outlineScrollRequest,
+    setForkCollapsed,
+  ])
 
   const {
     scrollRef,
@@ -288,13 +370,49 @@ export function ConversationTimeline({
     [releasedEntryIds, lastAssistantKey, charsPerLine],
   )
 
-  const latestRetryTarget = useMemo(() => lastEditableHumanInput(detailEntries), [detailEntries])
+  const handleToggleForkContext = useCallback((): void => {
+    const scroller = scrollRef.current
+    const boundary = forkBoundaryRef.current
+    if (scroller !== null && boundary !== null) {
+      pendingForkAnchorRef.current = {
+        conversationId: conversation.id,
+        offsetTop: boundary.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      }
+    }
+    setForkCollapsed(!isForkFolded)
+  }, [conversation.id, isForkFolded, scrollRef, setForkCollapsed])
+
+  // Preserve visual position of the fork boundary when expanding/collapsing inherited messages above the branch.
+  useIsomorphicLayoutEffect(() => {
+    const pending = pendingForkAnchorRef.current
+    if (pending === null) return
+    pendingForkAnchorRef.current = null
+    if (pending.conversationId !== conversation.id) return
+    const scroller = scrollRef.current
+    const boundary = forkBoundaryRef.current
+    if (scroller === null || boundary === null) return
+    const nextOffsetTop = boundary.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+    const delta = nextOffsetTop - pending.offsetTop
+    if (Math.abs(delta) > 0.5) {
+      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
+    }
+  }, [conversation.id, isForkFolded, scrollRef])
+
+  const latestRetryTarget = useMemo(
+    () =>
+      lastEditableHumanInput(
+        detailEntries,
+        forkPartition.anchorEntryId !== undefined ? { afterEntryId: forkPartition.anchorEntryId } : undefined,
+      ),
+    [detailEntries, forkPartition.anchorEntryId],
+  )
   const regenerateLatestTurn = useCallback(
     () => (latestRetryTarget !== undefined ? entryActions.regenerateTurn(latestRetryTarget) : Promise.resolve()),
     [entryActions.regenerateTurn, latestRetryTarget],
   )
   const loading = !detailsReady
   const hasOlderCursor = Boolean(conversationDetail?.nextCursor)
+  const showTopLoadOlder = hasOlderCursor && !isForkFolded
   const showEmptyState =
     !loading && !sendingPending && !isWorking && items.length === 0
   const visibleStarters = useMemo(() => selectEmptyPinnedStarters(starters), [starters])
@@ -320,7 +438,94 @@ export function ConversationTimeline({
     !sendingPending &&
     queuedCount > 0
   const hasLeadingCenterSlot =
-    hasOlderCursor || Boolean(historyError) || loading || showEmptyState || startersVisible
+    showTopLoadOlder || Boolean(historyError) || loading || showEmptyState || startersVisible
+
+  const renderTimelineItem = (item: TimelineItem): ReactNode => {
+    const cvClass = resolveContainmentClass(item, cvExclusions, containmentEnabled)
+    if (item.kind === 'human') {
+      const humanHighlight = highlightClass(item.entryId)
+      const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === String(editingEntryId)
+      return (
+        <div
+          key={item.key}
+          className={`timeline-human-wrap ${humanHighlight}${cvClass !== '' ? ` ${cvClass}` : ''}`}
+          ref={highlightScrollRef}
+          data-entry-id={item.entryId}
+        >
+          <TimelineHumanMessage
+            item={item}
+            conversation={conversation}
+            isEditing={isEditing}
+            isHighlighted={humanHighlight !== ''}
+            onRequestEdit={onRequestEdit}
+            onForkFromHere={entryActions.forkFromHere}
+            onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit}
+            onDiscardQueued={entryActions.discardQueued}
+            onPromoteQueued={entryActions.promoteQueued}
+          />
+        </div>
+      )
+    }
+    if (item.kind === 'divider') {
+      return (
+        <div
+          key={item.key}
+          className={`${highlightClass(item.entryId)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
+          ref={highlightScrollRef}
+          data-entry-id={item.entryId}
+        >
+          <ContextDivider item={item} conversationId={conversation.id} />
+        </div>
+      )
+    }
+    if (item.kind === 'plugin-card') {
+      const cardEntryIds = item.entries !== undefined && item.entries.length > 1 ? item.entries.map((e) => e.id) : undefined
+      return (
+        <div
+          key={item.key}
+          className={`${highlightClass(item.entryId, cardEntryIds)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
+          ref={highlightScrollRef}
+          data-entry-id={item.entryId}
+          data-entry-ids={cardEntryIds?.join(',')}
+        >
+          <PluginCard
+            item={item}
+            conversationId={conversation.id}
+            conversation={conversation}
+            onPromoteQueued={entryActions.promoteQueued}
+          />
+        </div>
+      )
+    }
+    const anchorId = timelineAnchorId(item)
+    const modelBoundary = modelBoundaries.get(item.key)
+    return (
+      <div
+        key={item.key}
+        className={`${highlightClass(anchorId)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
+        ref={highlightScrollRef}
+        data-entry-id={anchorId}
+        data-turn-tail-id={item.entryIds.at(-1)}
+        data-latest-process-turn={item.key === latestProcessTurnKey ? 'true' : undefined}
+      >
+        {modelBoundary !== undefined ? <AssistantModelBoundary model={modelBoundary} /> : null}
+        <AssistantTurnView
+          turn={item}
+          conversation={conversation}
+          anchorEntry={resolveAssistantAnchorEntry(item.entryIds, activeEntriesById)}
+          isLatestTurn={item.key === lastAssistantKey}
+          isTrailingTurn={item.key === trailingAssistantKey}
+          processShortcut={processToggle?.turnKey === item.key ? processToggle.command : undefined}
+          onForkFromHere={entryActions.forkFromHere}
+          onRegenerate={
+            item.key === lastAssistantKey && !isWorking && !sendingPending && latestRetryTarget !== undefined
+              ? regenerateLatestTurn
+              : undefined
+          }
+        />
+      </div>
+    )
+  }
 
   return (
     <div ref={rootRef} className="timeline-container">
@@ -334,7 +539,7 @@ export function ConversationTimeline({
       <div ref={scrollRef} className="timeline-scroll" tabIndex={0} role="region" aria-label={t('conv.timeline.regionLabel')}>
         {hasLeadingCenterSlot ? (
           <div className="timeline-center-slot">
-            {hasOlderCursor ? (
+            {showTopLoadOlder ? (
               <Button variant="ghost" size="sm" pending={loadingOlder} className="timeline-load-older-btn" onClick={loadEarlierEntries}>
                 {loadingOlder ? t('conv.timeline.loadingHistory') : t('conv.timeline.loadEarlier')}
               </Button>
@@ -378,92 +583,22 @@ export function ConversationTimeline({
         ) : null}
         <TimelineToolCallsContext.Provider value={toolCallsStore}>
           <div ref={innerRef} className="timeline-inner">
-            {items.map((item) => {
-              const cvClass = resolveContainmentClass(item, cvExclusions, containmentEnabled)
-              if (item.kind === 'human') {
-                const humanHighlight = highlightClass(item.entryId)
-                const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === String(editingEntryId)
-                return (
-                  <div
-                    key={item.key}
-                    className={`timeline-human-wrap ${humanHighlight}${cvClass !== '' ? ` ${cvClass}` : ''}`}
-                    ref={highlightScrollRef}
-                    data-entry-id={item.entryId}
-                  >
-                    <TimelineHumanMessage
-                      item={item}
-                      conversation={conversation}
-                      isEditing={isEditing}
-                      isHighlighted={humanHighlight !== ''}
-                      onRequestEdit={onRequestEdit}
-                      onForkFromHere={entryActions.forkFromHere}
-                      onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit}
-                      onDiscardQueued={entryActions.discardQueued}
-                      onPromoteQueued={entryActions.promoteQueued}
-                    />
-                  </div>
-                )
-              }
-              if (item.kind === 'divider') {
-                return (
-                  <div
-                    key={item.key}
-                    className={`${highlightClass(item.entryId)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
-                    ref={highlightScrollRef}
-                    data-entry-id={item.entryId}
-                  >
-                    <ContextDivider item={item} conversationId={conversation.id} />
-                  </div>
-                )
-              }
-              if (item.kind === 'plugin-card') {
-                const cardEntryIds = item.entries !== undefined && item.entries.length > 1 ? item.entries.map((e) => e.id) : undefined
-                return (
-                  <div
-                    key={item.key}
-                    className={`${highlightClass(item.entryId, cardEntryIds)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
-                    ref={highlightScrollRef}
-                    data-entry-id={item.entryId}
-                    data-entry-ids={cardEntryIds?.join(',')}
-                  >
-                    <PluginCard
-                      item={item}
-                      conversationId={conversation.id}
-                      conversation={conversation}
-                      onPromoteQueued={entryActions.promoteQueued}
-                    />
-                  </div>
-                )
-              }
-              const anchorId = timelineAnchorId(item)
-              const modelBoundary = modelBoundaries.get(item.key)
-              return (
-                <div
-                  key={item.key}
-                  className={`${highlightClass(anchorId)}${cvClass !== '' ? ` ${cvClass}` : ''}`.trim()}
-                  ref={highlightScrollRef}
-                  data-entry-id={anchorId}
-                  data-turn-tail-id={item.entryIds.at(-1)}
-                  data-latest-process-turn={item.key === latestProcessTurnKey ? 'true' : undefined}
-                >
-                  {modelBoundary !== undefined ? <AssistantModelBoundary model={modelBoundary} /> : null}
-                  <AssistantTurnView
-                    turn={item}
-                    conversation={conversation}
-                    anchorEntry={resolveAssistantAnchorEntry(item.entryIds, activeEntriesById)}
-                    isLatestTurn={item.key === lastAssistantKey}
-                    isTrailingTurn={item.key === trailingAssistantKey}
-                    processShortcut={processToggle?.turnKey === item.key ? processToggle.command : undefined}
-                    onForkFromHere={entryActions.forkFromHere}
-                    onRegenerate={
-                      item.key === lastAssistantKey && !isWorking && !sendingPending && latestRetryTarget !== undefined
-                        ? regenerateLatestTurn
-                        : undefined
-                    }
-                  />
-                </div>
-              )
-            })}
+            {hasForkBoundary ? (
+              <>
+                {!isForkFolded ? forkPartition.inheritedItems.map(renderTimelineItem) : null}
+                <ForkContextBoundary
+                  boundaryRef={forkBoundaryRef}
+                  inheritedCount={forkPartition.inheritedItems.length}
+                  hasOlderHistory={hasOlderCursor}
+                  collapsible={canCollapseFork}
+                  collapsed={isForkFolded}
+                  onToggle={handleToggleForkContext}
+                />
+                {forkPartition.branchItems.map(renderTimelineItem)}
+              </>
+            ) : (
+              items.map(renderTimelineItem)
+            )}
             {(isWorking && !hasLiveTurn) || (sendingPending && !isWorking) ? (
               <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} />
             ) : null}

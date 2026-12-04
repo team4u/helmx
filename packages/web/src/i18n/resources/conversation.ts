@@ -70,6 +70,26 @@ export const conversationMessages = {
   'conv.divider.compacted': { en: 'Context compacted', 'zh-CN': '上下文已精简' },
   'conv.divider.collapse': { en: 'Collapse {label}', 'zh-CN': '收起{label}' },
   'conv.divider.expand': { en: 'Expand {label}', 'zh-CN': '展开{label}' },
+  'conv.forkContext.collapsed': {
+    en: 'Inherited context ({count})',
+    'zh-CN': '已折叠继承上下文（{count} 条）',
+  },
+  'conv.forkContext.collapsedMore': {
+    en: 'Inherited context ({count}+)',
+    'zh-CN': '已折叠继承上下文（{count}+ 条）',
+  },
+  'conv.forkContext.collapse': {
+    en: 'Collapse inherited context ({count})',
+    'zh-CN': '收起继承上下文（{count} 条）',
+  },
+  'conv.forkContext.collapseMore': {
+    en: 'Collapse inherited context ({count}+)',
+    'zh-CN': '收起继承上下文（{count}+ 条）',
+  },
+  'conv.forkContext.aboveLabel': {
+    en: 'Inherited context above',
+    'zh-CN': '以上为分叉前上下文',
+  },
 
   // --- Resolved asks & ask_user tool body -------------------------------------
   'conv.ask.replied': { en: 'Replied', 'zh-CN': '已回复' },

@@ -3,7 +3,7 @@
  * and the destructive confirmations. Data normalization lives in the `conversation-pane/`
  * hooks; the top-bar pieces and dialogs are the sibling components under the same directory.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { isConversationArchived } from './archive-model.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
@@ -27,6 +27,11 @@ import { Composer } from './Composer.js'
 import { openStandbyWithFocus } from './standby-focus.js'
 import { sendingPendingVisible } from './composer-model.js'
 import { ConversationTimeline } from './ConversationTimeline.js'
+import {
+  canCollapseForkContext,
+  defaultForkContextCollapsed,
+  partitionForkTimelineItems,
+} from './fork-context-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { resolveActiveWorkbenchTab, summarizeWorkbenchBadge } from './workbench-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
@@ -109,8 +114,6 @@ export function ConversationPane({
     isWorking,
     isCompacting,
   )
-  const outline = useConversationPaneOutline(conversationId, timelineItems, hasEarlierHistory, conversation?.status)
-  const actions = useConversationPaneActions(conversationId, conversation)
   const [renaming, setRenaming] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [moreOpen, setMoreOpen] = useState(false)
@@ -118,8 +121,56 @@ export function ConversationPane({
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sendingInFlight, setSendingInFlight] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConversationConfirmAction | null>(null)
+  const [forkCollapseState, setForkCollapseState] = useState<{
+    conversationId: number
+    collapsed: boolean
+  } | null>(() =>
+    conversation !== undefined
+      ? { conversationId, collapsed: defaultForkContextCollapsed(conversation) }
+      : null,
+  )
   const prefillTickRef = useRef(0)
   const prevConversationIdRef = useRef(conversationId)
+
+  // Lock initial fork-context fold state once per conversationId (so in-place ownership promotion never snaps open).
+  useEffect(() => {
+    if (conversation === undefined) return
+    setForkCollapseState((prev) =>
+      prev !== null && prev.conversationId === conversationId
+        ? prev
+        : { conversationId, collapsed: defaultForkContextCollapsed(conversation) },
+    )
+  }, [conversationId, conversation])
+
+  const effectiveForkCollapsed =
+    forkCollapseState !== null && forkCollapseState.conversationId === conversationId
+      ? forkCollapseState.collapsed
+      : defaultForkContextCollapsed(conversation)
+
+  const handleForkCollapsedChange = useCallback(
+    (nextCollapsed: boolean): void => {
+      setForkCollapseState({ conversationId, collapsed: nextCollapsed })
+    },
+    [conversationId],
+  )
+
+  const sendingPending =
+    conversation !== undefined ? sendingPendingVisible(sendingInFlight, conversation.status) : false
+  const forkPartition = useMemo(
+    () => partitionForkTimelineItems(timelineItems, forkedFrom),
+    [timelineItems, forkedFrom],
+  )
+  const isForkFolded =
+    canCollapseForkContext(forkPartition, { isWorking, sendingPending }) && effectiveForkCollapsed
+  const outlineTimelineItems = isForkFolded ? forkPartition.branchItems : timelineItems
+  const outlineHasEarlierHistory = isForkFolded ? false : hasEarlierHistory
+  const outline = useConversationPaneOutline(
+    conversationId,
+    outlineTimelineItems,
+    outlineHasEarlierHistory,
+    conversation?.status,
+  )
+  const actions = useConversationPaneActions(conversationId, conversation)
 
   useEffect(() => {
     if (detail === undefined) {
@@ -286,12 +337,15 @@ export function ConversationPane({
         detailEntries={detailEntries}
         timelineItems={timelineItems}
         editingEntryId={editingEntryId}
-        sendingPending={sendingPendingVisible(sendingInFlight, conversation.status)}
+        sendingPending={sendingPending}
         outlineOpen={outline.open}
         outlineScrollRequest={outline.scrollRequest}
         onActiveOutlineChange={outline.onActiveAnchorChange}
         {...(live !== undefined ? { live } : {})}
         starters={profileStarters}
+        forkedFrom={forkedFrom}
+        forkContextCollapsed={effectiveForkCollapsed}
+        onForkContextCollapsedChange={handleForkCollapsedChange}
         onRequestEdit={requestEdit}
         onRequestStarter={requestStarter}
       />
@@ -339,7 +393,7 @@ export function ConversationPane({
           archived={archived}
           canManageArchive={canManageArchive}
           outline={outline}
-          timelineHasItems={timelineItems.length > 0}
+          timelineHasItems={outlineTimelineItems.length > 0}
           workbench={{
             tabs: workbenchTabs,
             badge: workbenchBadge,

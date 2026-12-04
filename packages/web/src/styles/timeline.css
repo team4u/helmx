@@ -924,6 +924,78 @@
   margin-bottom: 0;
 }
 
+/* 分叉继承上下文 26px 折叠 / 分界线（与 .context-divider 共享静默语言） */
+.fork-context-boundary {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  margin: 4px 0 6px;
+}
+
+.fork-context-boundary::before,
+.fork-context-boundary::after {
+  content: '';
+  flex: 1 1 0%;
+  min-width: 12px;
+  height: 1px;
+  background: var(--border-strong);
+  opacity: 0.7;
+}
+
+.fork-context-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 0 10px 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--fg-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.fork-context-toggle > svg {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+.fork-context-toggle > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fork-context-toggle:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+@media (hover: hover) {
+  .fork-context-toggle:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--fg);
+  }
+}
+
 /* 实际生成模型边界（相邻 assistant 回合模型不同；轻量化虚线区分于上下文分割线） */
 .model-boundary {
   height: 22px;
