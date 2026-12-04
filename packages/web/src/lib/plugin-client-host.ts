@@ -23,6 +23,13 @@ import { assetsApi, conversationsApi, getStoredToken, nodesApi } from './api.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { serverNow } from './server-clock.js'
 import { MarkdownView, CodeBlockView } from '../conversation/MarkdownView.js'
+import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import {
+  getStandbyDraft,
+  mergeStandbyDraftAppendText,
+  standbyDraftKey,
+  updateStandbyDraft,
+} from '../conversation/standby-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
@@ -39,6 +46,9 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     }
     return cachedTranslator
   }
+
+  const resolveEffectiveSplit = (preferSplit: boolean): boolean =>
+    preferSplit && !(store.getRightStage().tabs.length === 0 && isNarrowViewportForSplit())
 
   return {
     // ---- PluginClientAuthPort / PluginClientPrefsPort ----
@@ -136,12 +146,42 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     // ---- PluginClientNavigationPort ----
     openTarget: (target, options) => {
-      const preferSplit = options?.split === true
-      const narrowViewport =
-        preferSplit &&
-        store.getRightStage().tabs.length === 0 &&
-        isNarrowViewportForSplit()
-      return store.actions.openTarget(target, preferSplit && !narrowViewport ? { split: true } : undefined)
+      const effectiveSplit = resolveEffectiveSplit(options?.split === true)
+      return store.actions.openTarget(target, effectiveSplit ? { split: true } : undefined)
+    },
+    openAgentStandby: (profileId, options) => {
+      const trimmedProfileId = typeof profileId === 'string' ? profileId.trim() : ''
+      if (trimmedProfileId === '') {
+        throw new Error('openAgentStandby requires a non-empty profileId')
+      }
+      const effectiveSplit = resolveEffectiveSplit(options?.split === true)
+      const panel: 'primary' | 'split' = effectiveSplit ? 'split' : 'primary'
+      if (typeof options?.appendText === 'string' && options.appendText.trim() !== '') {
+        const draftKey = standbyDraftKey({ panel, profileId: trimmedProfileId })
+        const currentDraft = getStandbyDraft(draftKey)
+        if (!currentDraft.sending && currentDraft.conversationId === undefined) {
+          const merged = mergeStandbyDraftAppendText(
+            currentDraft.text,
+            options.appendText,
+            options.dedupeToken,
+          )
+          if (merged.changed) {
+            updateStandbyDraft(draftKey, {
+              text: merged.text,
+              templateSession: undefined,
+            })
+          }
+        }
+      }
+      openStandbyWithFocus(
+        { panel, profileId: trimmedProfileId, caret: 'end' },
+        () =>
+          store.actions.openTarget(
+            { kind: 'agent', profileId: trimmedProfileId },
+            effectiveSplit ? { split: true } : undefined,
+          ),
+        { flush: false },
+      )
     },
     openConversationDrawer: (conversationId) => store.actions.openRightConversation(conversationId),
     openArtifactPreview: (artifactId, conversationId) =>

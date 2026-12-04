@@ -69,6 +69,7 @@ describe("magpie-client-interactions", () => {
       submitInput: async () => {},
       openScreen: () => {},
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openConversationDrawer: () => {},
       openArtifact: () => {},
       openWorkbench: () => {},

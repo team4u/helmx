@@ -93,6 +93,7 @@ describe('port-forward-client-interactions', () => {
         screenCalls.push(target)
       },
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openConversationDrawer: () => {},
       openArtifact: () => {},
       openWorkbench: () => {},

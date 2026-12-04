@@ -119,6 +119,7 @@ describe('tiers-client-interactions', () => {
         openedScreens.push(target)
       },
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openConversationDrawer: () => {},
       openArtifact: () => {},
       openWorkbench: () => {},

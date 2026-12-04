@@ -228,6 +228,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
       submitInput: async () => {},
       openScreen: () => {},
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openConversationDrawer: () => {},
       openArtifact: () => {},
       openWorkbench: () => {},

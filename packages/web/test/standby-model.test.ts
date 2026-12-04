@@ -24,6 +24,7 @@ import {
   getStandbyFocusRequest,
   inheritedEnvOf,
   initialStandbyProfileActiveIndex,
+  mergeStandbyDraftAppendText,
   requestStandbyFocus,
   resetEnvStandbyDraft,
   resetStandbyDrafts,
@@ -862,13 +863,14 @@ describe("standby-model", () => {
   test('requestStandbyFocus: monotonic tickets, targeted clear, and resetStandbyDrafts cleanup', { timeout: 60_000 }, () => {
     assert.equal(getStandbyFocusRequest(), null)
     const seq1 = requestStandbyFocus({ panel: 'primary', profileId: 'assistant' })
-    const seq2 = requestStandbyFocus({ panel: 'split', profileId: 'coder', explicit: true })
+    const seq2 = requestStandbyFocus({ panel: 'split', profileId: 'coder', explicit: true, caret: 'end' })
     assert.ok(seq2 > seq1)
     assert.deepEqual(getStandbyFocusRequest(), {
       seq: seq2,
       panel: 'split',
       profileId: 'coder',
       explicit: true,
+      caret: 'end',
     })
 
     // Mismatched seq clear is a no-op
@@ -883,5 +885,57 @@ describe("standby-model", () => {
     requestStandbyFocus({ panel: 'primary', profileId: 'coder' })
     resetStandbyDrafts()
     assert.equal(getStandbyFocusRequest(), null)
+  })
+
+  test('mergeStandbyDraftAppendText: stages into empty draft, appends sequentially, and deduplicates by token', { timeout: 60_000 }, () => {
+    // Blank appendText is a no-op
+    assert.deepEqual(mergeStandbyDraftAppendText('existing', '   '), {
+      text: 'existing',
+      changed: false,
+    })
+
+    // Empty / whitespace-only draft receives appendText directly
+    assert.deepEqual(
+      mergeStandbyDraftAppendText('', '[Overview](topics/overview.md)\n', '(topics/overview.md)'),
+      { text: '[Overview](topics/overview.md)\n', changed: true },
+    )
+    assert.deepEqual(
+      mergeStandbyDraftAppendText('   \n  ', '[Overview](topics/overview.md)\n', '(topics/overview.md)'),
+      { text: '[Overview](topics/overview.md)\n', changed: true },
+    )
+
+    // Non-empty draft without trailing newline inserts newline before appending
+    assert.deepEqual(
+      mergeStandbyDraftAppendText('Compare these:', '[Overview](topics/overview.md)\n', '(topics/overview.md)'),
+      { text: 'Compare these:\n[Overview](topics/overview.md)\n', changed: true },
+    )
+
+    // Sequential multi-note append preserves existing newline separator
+    const afterFirst = '[Overview](topics/overview.md)\n'
+    const afterSecond = mergeStandbyDraftAppendText(
+      afterFirst,
+      '[Linked Guide](topics/linked.md)\n',
+      '(topics/linked.md)',
+    )
+    assert.deepEqual(afterSecond, {
+      text: '[Overview](topics/overview.md)\n[Linked Guide](topics/linked.md)\n',
+      changed: true,
+    })
+
+    // Repeated call with matching dedupeToken is idempotent
+    assert.deepEqual(
+      mergeStandbyDraftAppendText(
+        afterSecond.text,
+        '[Renamed Overview](topics/overview.md)\n',
+        '(topics/overview.md)',
+      ),
+      { text: afterSecond.text, changed: false },
+    )
+
+    // Without explicit dedupeToken, falls back to appendText.trim()
+    assert.deepEqual(
+      mergeStandbyDraftAppendText('Look at [A](a.md)\n', '[A](a.md)\n'),
+      { text: 'Look at [A](a.md)\n', changed: false },
+    )
   })
 })

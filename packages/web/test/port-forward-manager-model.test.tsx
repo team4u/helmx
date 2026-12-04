@@ -103,6 +103,7 @@ function makeSpyCtx(options: { callAction?: (actionId: string, input: unknown) =
     submitInput: async () => {},
     openScreen: () => {},
     openSplitScreen: () => {},
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifact: () => {},
     openWorkbench: () => {},

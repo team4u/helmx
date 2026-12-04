@@ -79,6 +79,7 @@ describe("triggers-client-interactions", () => {
         screenCalls.push(t)
       },
       openSplitScreen: () => {},
+      openAgentStandby: () => {},
       openConversationDrawer: (id) => {
         drawerCalls.push(id)
       },

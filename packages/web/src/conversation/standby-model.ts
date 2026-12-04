@@ -133,6 +133,7 @@ export interface StandbyFocusRequest {
   readonly panel: 'primary' | 'split'
   readonly profileId: string
   readonly explicit: boolean
+  readonly caret?: 'start' | 'end'
 }
 
 type DraftListener = () => void
@@ -167,6 +168,7 @@ export function requestStandbyFocus(input: {
   panel: 'primary' | 'split'
   profileId: string
   explicit?: boolean
+  caret?: 'start' | 'end'
 }): number {
   standbyFocusSeq += 1
   pendingStandbyFocus = {
@@ -174,6 +176,7 @@ export function requestStandbyFocus(input: {
     panel: input.panel,
     profileId: input.profileId,
     explicit: input.explicit !== false,
+    ...(input.caret !== undefined ? { caret: input.caret } : {}),
   }
   notifyFocusListeners()
   return standbyFocusSeq
@@ -271,6 +274,26 @@ export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState
   drafts.set(key, next)
   notifyListeners()
   return next
+}
+
+/**
+ * Idempotently append `appendText` to an existing standby draft without
+ * overwriting user text or duplicating an already staged `dedupeToken`.
+ */
+export function mergeStandbyDraftAppendText(
+  existingText: string,
+  appendText: string,
+  dedupeToken?: string,
+): { text: string; changed: boolean } {
+  if (appendText.trim() === '') return { text: existingText, changed: false }
+  const token =
+    dedupeToken !== undefined && dedupeToken.trim() !== ''
+      ? dedupeToken.trim()
+      : appendText.trim()
+  if (existingText.includes(token)) return { text: existingText, changed: false }
+  if (existingText.trim() === '') return { text: appendText, changed: true }
+  const sep = existingText.endsWith('\n') ? '' : '\n'
+  return { text: `${existingText}${sep}${appendText}`, changed: true }
 }
 
 const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype'])

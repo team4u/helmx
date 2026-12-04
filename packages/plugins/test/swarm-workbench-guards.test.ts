@@ -171,6 +171,7 @@ test('SwarmWorkbenchPanel: unmount and conversationId change guard stale abort_w
     submitInput: async () => {},
     openScreen: () => {},
     openSplitScreen: () => {},
+    openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifact: () => {},
     openWorkbench: () => {},

@@ -10,6 +10,8 @@ export const NOTES_COPY = {
   refresh: { en: 'Refresh', 'zh-CN': '刷新' },
   openAssistant: { en: 'Assistant', 'zh-CN': '笔记助手' },
   openAssistantTitle: { en: 'Open Notes Assistant', 'zh-CN': '唤出笔记助手' },
+  askAi: { en: 'Ask AI', 'zh-CN': '问 AI' },
+  askAiTitle: { en: 'Ask Notes Assistant about this note', 'zh-CN': '携带这篇笔记唤出笔记助手' },
   allNotes: { en: 'All Notes', 'zh-CN': '全部笔记' },
   sectionFolders: { en: 'Folders', 'zh-CN': '目录' },
   toggleSidebar: { en: 'Toggle folders', 'zh-CN': '切换目录导航' },

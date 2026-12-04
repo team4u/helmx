@@ -13,6 +13,7 @@ import { requestStandbyFocus } from './standby-model.js'
 export interface OpenStandbyFocusTarget {
   panel: 'primary' | 'split'
   profileId: string
+  caret?: 'start' | 'end'
 }
 
 export interface OpenStandbyFocusOptions {
@@ -30,6 +31,7 @@ export function openStandbyWithFocus(
     panel: target.panel,
     profileId: target.profileId,
     explicit: true,
+    ...(target.caret !== undefined ? { caret: target.caret } : {}),
   })
   if (opts?.flush === false || typeof document === 'undefined') {
     navigate()

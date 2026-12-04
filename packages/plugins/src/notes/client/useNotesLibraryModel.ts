@@ -52,6 +52,7 @@ import {
   NOTES_CLIENT_META_DOC,
   NOTES_CLIENT_PROFILE_ID,
   NOTES_LIST_TAB_KEY,
+  buildNoteStandbyReference,
   collectAllDirPaths,
   collectAncestorDirPaths,
   computeScopedTagCounts,
@@ -243,6 +244,7 @@ export interface NotesLibraryModel {
   cancelPendingClose: () => void
   refresh: () => void
   openAssistant: () => void
+  askAiForNote: (notePath: string) => void
   startEdit: (notePath: string) => void
   cancelEdit: (notePath: string) => void
   setDraftContent: (notePath: string, value: string) => void
@@ -1126,6 +1128,22 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [conversations, isSplit, ctx])
 
+  const askAiForNote = useCallback(
+    (notePath: string): void => {
+      const sess = sessionsRef.current[notePath]
+      if (sess?.editing === true) return
+      const title =
+        sess?.note?.title ?? allNotes.find((n) => n.path === notePath)?.title
+      const { appendText, dedupeToken } = buildNoteStandbyReference(notePath, title)
+      ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
+        split: true,
+        appendText,
+        dedupeToken,
+      })
+    },
+    [allNotes, ctx],
+  )
+
   const startEdit = useCallback((notePath: string): void => {
     const sess = sessionsRef.current[notePath]
     if (sess?.note === undefined) return
@@ -1454,6 +1472,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     cancelPendingClose,
     refresh,
     openAssistant,
+    askAiForNote,
     startEdit,
     cancelEdit,
     setDraftContent,
