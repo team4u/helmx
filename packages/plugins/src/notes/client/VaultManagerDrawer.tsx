@@ -1,14 +1,15 @@
 /**
- * Right-side `<DetailDrawer>` (`520~560px`) for linking external local folder
- * vaults (`mode="link"`) and managing mounted vaults (`mode="manage"`):
- * - Link mode: `<DirectoryInput mode="directory" nodeId="local" size="md" />`
+ * Right-side `<DetailDrawer>` (`520~560px`) for linking external local or remote
+ * folder vaults (`mode="link"`) and managing mounted vaults (`mode="manage"`):
+ * - Link mode: `32px` (`md`) Radix `<Select>` node picker (Local + registered remote
+ *   nodes via `useHostNodes()`) bound to `<DirectoryInput mode="directory" nodeId={...} size="md" />`
  *   plus optional display name `<Input size="md">`, `Cmd/Ctrl+Enter` submit;
- * - Manage mode: lists Default Vault + external vaults with mono path display,
- *   missing-folder badge, inline rename, and `<ConfirmDialog danger>` unlink
- *   (never deleting files on disk).
+ * - Manage mode: lists Default Vault + external vaults with mono `<nodeId> · <path>`
+ *   display, honest `Offline` / missing-folder badges, inline rename, and
+ *   `<ConfirmDialog danger>` unlink (never deleting files on disk).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -20,11 +21,13 @@ import {
   Input,
   List,
   ListRow,
+  Select,
   Stack,
+  type SelectOption,
 } from '@helmx/ui'
-import { DirectoryInput, usePluginTranslator } from '@helmx/plugin-client'
+import { DirectoryInput, useHostNodes, usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type { NotesVaultInfo } from './models.ts'
+import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
 import {
   NOTES_COPY,
   notesActionFailed,
@@ -42,7 +45,7 @@ export interface VaultManagerDrawerProps {
   onClose: () => void
   onSwitchMode: (mode: Exclude<VaultDrawerMode, null>) => void
   onSelectVault: (vaultId: string) => void
-  onAddVault: (input: { path: string; label?: string }) => Promise<NotesVaultInfo>
+  onAddVault: (input: { nodeId?: string; path: string; label?: string }) => Promise<NotesVaultInfo>
   onRenameVault: (id: string, label: string) => Promise<NotesVaultInfo>
   onRemoveVault: (id: string) => Promise<void>
 }
@@ -61,10 +64,40 @@ export function VaultManagerDrawer({
   onRemoveVault,
 }: VaultManagerDrawerProps): ReactNode {
   const t = usePluginTranslator()
+  const hostNodes = useHostNodes()
+  const [selectedNodeId, setSelectedNodeId] = useState('local')
   const [pathDraft, setPathDraft] = useState('')
   const [labelDraft, setLabelDraft] = useState('')
   const [submittingLink, setSubmittingLink] = useState(false)
   const [linkError, setLinkError] = useState<string | undefined>(undefined)
+
+  const nodeOptions = useMemo<SelectOption<string>[]>(() => {
+    const out: SelectOption<string>[] = [
+      {
+        value: 'local',
+        label: t(NOTES_COPY.linkVaultNodeLocal),
+        icon: 'folder',
+      },
+    ]
+    const seen = new Set<string>(['local'])
+    if (Array.isArray(hostNodes)) {
+      for (const node of hostNodes) {
+        if (node.id === 'local' || seen.has(node.id)) continue
+        seen.add(node.id)
+        const baseLabel =
+          typeof node.hostname === 'string' && node.hostname.trim() !== '' && node.hostname.trim() !== node.id
+            ? `${node.id} (${node.hostname.trim()})`
+            : node.id
+        out.push({
+          value: node.id,
+          label: node.online ? baseLabel : `${baseLabel} · ${t(NOTES_COPY.linkVaultNodeOfflineTag)}`,
+          icon: 'server',
+          ...(node.online ? {} : { meta: t(NOTES_COPY.linkVaultNodeOfflineTag) }),
+        })
+      }
+    }
+    return out
+  }, [hostNodes, t])
 
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -76,6 +109,7 @@ export function VaultManagerDrawer({
 
   useEffect(() => {
     if (mode === 'link') {
+      setSelectedNodeId('local')
       setPathDraft('')
       setLabelDraft('')
       setLinkError(undefined)
@@ -95,6 +129,7 @@ export function VaultManagerDrawer({
     try {
       const trimmedLabel = labelDraft.trim()
       await onAddVault({
+        ...(selectedNodeId !== 'local' ? { nodeId: selectedNodeId } : {}),
         path: trimmedPath,
         ...(trimmedLabel !== '' ? { label: trimmedLabel } : {}),
       })
@@ -190,6 +225,25 @@ export function VaultManagerDrawer({
             </Callout>
           ) : null}
 
+          <Field label={t(NOTES_COPY.linkVaultNodeLabel)}>
+            <Select
+              size="md"
+              value={selectedNodeId}
+              options={nodeOptions}
+              aria-label={t(NOTES_COPY.linkVaultNodeLabel)}
+              inline={inline}
+              disabled={submittingLink}
+              onChange={(event) => {
+                const nextNodeId = event.target.value || 'local'
+                if (nextNodeId !== selectedNodeId) {
+                  setSelectedNodeId(nextNodeId)
+                  setPathDraft('')
+                  setLinkError(undefined)
+                }
+              }}
+            />
+          </Field>
+
           <Field
             label={t(NOTES_COPY.linkVaultPathLabel)}
             hint={t(NOTES_COPY.linkVaultPathHint)}
@@ -197,7 +251,8 @@ export function VaultManagerDrawer({
           >
             <DirectoryInput
               mode="directory"
-              nodeId="local"
+              nodeId={selectedNodeId}
+              resetKey={selectedNodeId}
               size="md"
               value={pathDraft}
               onChange={setPathDraft}
@@ -330,15 +385,17 @@ export function VaultManagerDrawer({
                       {vault.isDefault ? (
                         <Badge tone="neutral">{t(NOTES_COPY.vaultBadgeDefault)}</Badge>
                       ) : null}
-                      {!vault.exists ? (
+                      {vault.online === false ? (
+                        <Badge tone="warn">{t(NOTES_COPY.vaultBadgeOffline)}</Badge>
+                      ) : !vault.exists ? (
                         <Badge tone="warn">{t(NOTES_COPY.vaultBadgeMissing)}</Badge>
                       ) : null}
                     </span>
                   )
                 }
                 meta={
-                  vault.path !== '' ? (
-                    <span className="mono break-word">{vault.path}</span>
+                  formatVaultMetaPath(vault) !== undefined ? (
+                    <span className="mono break-word">{formatVaultMetaPath(vault)}</span>
                   ) : undefined
                 }
                 trailing={

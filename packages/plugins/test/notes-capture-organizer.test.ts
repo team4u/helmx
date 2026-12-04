@@ -11,7 +11,9 @@ import {
   extractSourceConversationFromFields,
   formatSourceConversationUrl,
   parseCaptureArgs,
+  parseCaptureModelOutput,
   parseSourceConversationUrl,
+  prepareConversationTranscriptForCapture,
 } from '../src/notes/capture.js'
 import { parseNoteMarkdown } from '../src/notes/frontmatter.js'
 import {
@@ -20,6 +22,8 @@ import {
   ORGANIZER_PROPOSAL_ITEM_SCHEMA,
   applyOrganizerProposalItems,
   computeLineDiff,
+  parseOrganizerModelPlan,
+  updateNoteFrontmatterPreservingBody,
   validateOrganizerProposalItem,
   type OrganizerIoPort,
   type OrganizerProposalItem,
@@ -378,4 +382,219 @@ test('organizer: applyOrganizerProposalItems applies valid items and skips 409 C
   // Verify create and delete took effect.
   assert.equal(store.get('default:topics/index.md'), '# Index\n')
   assert.equal(store.has('default:inbox/delete-me.md'), false)
+})
+
+test('capture: prepareConversationTranscriptForCapture slices post-reset, strips trailing /capture, preserves >20 turns including middle conclusions under budget, and parseCaptureModelOutput validates JSON', TIMEOUT, () => {
+  const entries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'pre-reset ignored message', origin: 'human' } },
+    { id: '2', kind: 'pi.reset' },
+  ]
+  for (let i = 1; i <= 24; i += 1) {
+    const marker = i === 12 ? 'MIDDLE_KEY_DECISION_QUORUM_3' : `turn-${i}-payload`
+    entries.push({
+      id: String(i * 2 + 1),
+      kind: 'helmx.input',
+      data: { text: `Question ${i}: ${marker} token=TOP_SECRET ${'x'.repeat(80)}`, origin: 'human' },
+    })
+    entries.push({
+      id: String(i * 2 + 2),
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', content: [{ type: 'text', text: `Answer ${i}: confirmed ${marker}` }] }],
+    })
+  }
+  entries.push({ id: '100', kind: 'helmx.input', data: { text: '/capture focus on architecture', origin: 'human' } })
+
+  const full = prepareConversationTranscriptForCapture(entries, {
+    redact: (s) => s.replace(/TOP_SECRET/g, '[REDACTED]'),
+  })
+  assert.equal(full.turnCount, 48)
+  assert.equal(full.lastEntryId, 50)
+  assert.ok(!full.transcript.includes('pre-reset ignored'))
+  assert.ok(!full.transcript.includes('/capture focus'))
+  assert.ok(!full.transcript.includes('TOP_SECRET'))
+  assert.ok(full.transcript.includes('[REDACTED]'))
+  assert.ok(full.transcript.includes('MIDDLE_KEY_DECISION_QUORUM_3'))
+
+  // Tight budget still preserves head + middle + tail conclusions
+  const budgeted = prepareConversationTranscriptForCapture(entries, {
+    maxChars: 2400,
+    redact: (s) => s.replace(/TOP_SECRET/g, '[REDACTED]'),
+  })
+  assert.ok(budgeted.transcript.includes('Question 1:'), 'head turn preserved')
+  assert.ok(budgeted.transcript.includes('MIDDLE_KEY_DECISION_QUORUM_3'), 'middle conclusion preserved')
+  assert.ok(budgeted.transcript.includes('Answer 24:'), 'tail turn preserved')
+  assert.ok(budgeted.transcript.includes('turn(s) omitted'))
+
+  const parsedFenced = parseCaptureModelOutput(
+    '```json\n{"title":"Quorum Architecture","tags":["distributed","quorum","distributed"],"summaryBody":"## Key Decision\\n- Quorum size = 3"}\n```',
+  )
+  assert.equal(parsedFenced.title, 'Quorum Architecture')
+  assert.deepEqual(parsedFenced.tags, ['distributed', 'quorum'])
+  assert.ok(parsedFenced.summaryBody.includes('Quorum size = 3'))
+
+  for (const bad of ['', 'not json at all', '{"title":"Missing body"}', '{"title":"x","summaryBody":"y","tags":"bad"}']) {
+    assert.throws(
+      () => parseCaptureModelOutput(bad),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_model_output' && err.status === 502,
+    )
+  }
+})
+
+test('organizer: updateNoteFrontmatterPreservingBody keeps body & source verbatim, parseOrganizerModelPlan hydrates CAS, and atomic merge protects against partial deletion on conflict', TIMEOUT, async () => {
+  const original = [
+    '---',
+    'title: "Raw Inbox Note"',
+    'capturedAt: "2026-12-04T20:00:00+08:00"',
+    'source: "helmx://conversation/77"',
+    '---',
+    '',
+    'Exact verbatim body with code `const x = 1` and link [A](./a.md).',
+    '',
+  ].join('\n')
+
+  const updated = updateNoteFrontmatterPreservingBody(original, {
+    title: 'Clean Title',
+    tags: ['architecture', 'cache'],
+  })
+  assert.ok(updated.includes('title: "Clean Title"'))
+  assert.ok(updated.includes('tags: ["architecture","cache"]'))
+  assert.ok(updated.includes('source: "helmx://conversation/77"'))
+  assert.ok(updated.includes('capturedAt: "2026-12-04T20:00:00+08:00"'))
+  assert.ok(updated.endsWith('\nExact verbatim body with code `const x = 1` and link [A](./a.md).\n'))
+
+  const inboxA = '---\ntitle: "Cache A"\n---\n\nPoint A.\n'
+  const inboxB = '---\ntitle: "Cache B"\n---\n\nPoint B.\n'
+  const existingTarget = '---\ntitle: "Cache Guide"\nsource: "helmx://conversation/10"\n---\n\nExisting guide.\n'
+  const inboxMap = new Map([
+    [
+      'inbox/a.md',
+      {
+        vault: 'default',
+        path: 'inbox/a.md',
+        title: 'Cache A',
+        folder: 'inbox',
+        tags: [],
+        content: inboxA,
+        body: 'Point A.',
+        sha256: sha256Hex(inboxA),
+        modifiedAt: 1,
+        size: inboxA.length,
+      },
+    ],
+    [
+      'inbox/b.md',
+      {
+        vault: 'default',
+        path: 'inbox/b.md',
+        title: 'Cache B',
+        folder: 'inbox',
+        tags: [],
+        content: inboxB,
+        body: 'Point B.',
+        sha256: sha256Hex(inboxB),
+        modifiedAt: 2,
+        size: inboxB.length,
+      },
+    ],
+  ])
+
+  const parsedPlan = await parseOrganizerModelPlan(
+    JSON.stringify({
+      proposals: [
+        {
+          kind: 'merge',
+          summary: 'Merge Cache A and B into Cache Guide',
+          sourcePaths: ['inbox/a.md', 'inbox/b.md'],
+          targetPath: 'topics/cache-guide.md',
+          title: 'Cache Guide',
+          tags: ['cache'],
+          mergedBody: 'Existing guide.\n\n- Point A\n- Point B',
+        },
+      ],
+    }),
+    {
+      vaultId: 'default',
+      inboxNotes: inboxMap,
+      readExistingTarget: async (relPath) =>
+        relPath === 'topics/cache-guide.md'
+          ? {
+              vault: 'default',
+              path: relPath,
+              title: 'Cache Guide',
+              folder: 'topics',
+              tags: [],
+              content: existingTarget,
+              body: 'Existing guide.',
+              sha256: sha256Hex(existingTarget),
+              modifiedAt: 3,
+              size: existingTarget.length,
+            }
+          : undefined,
+    },
+  )
+
+  assert.equal(parsedPlan.length, 1)
+  const mergePlan = parsedPlan[0]!
+  assert.equal(mergePlan.kind, 'merge')
+  assert.equal(mergePlan.targetPath, 'topics/cache-guide.md')
+  assert.equal(mergePlan.expectedSha256, sha256Hex(existingTarget))
+  assert.equal(mergePlan.sourcePaths?.length, 2)
+  assert.ok(mergePlan.newContent?.includes('source: "helmx://conversation/10"'))
+
+  // 1) Source CAS mismatch MUST skip whole merge with ZERO target write and ZERO source deletions!
+  const storeConflict = new Map<string, string>([
+    ['default:inbox/a.md', inboxA],
+    ['default:inbox/b.md', '---\ntitle: "Cache B"\n---\n\nUser edited B concurrently!\n'],
+    ['default:topics/cache-guide.md', existingTarget],
+  ])
+  const makeIoPort = (store: Map<string, string>): OrganizerIoPort => ({
+    async read(vault, relPath) {
+      const content = store.get(`${vault}:${relPath}`)
+      if (content === undefined) throw new HelmxError('not_found', `Not found: ${relPath}`, 404)
+      return { content, sha256: sha256Hex(content) }
+    },
+    async save({ vault, path: relPath, content, expectedSha256 }) {
+      const key = `${vault}:${relPath}`
+      const cur = store.get(key)
+      if (expectedSha256 !== undefined && (cur === undefined || sha256Hex(cur) !== expectedSha256)) {
+        throw new HelmxError('conflict', `Conflict on ${relPath}`, 409)
+      }
+      store.set(key, content)
+      return { path: relPath, sha256: sha256Hex(content) }
+    },
+    async create({ vault, path: relPath, content }) {
+      const key = `${vault}:${relPath}`
+      if (store.has(key)) throw new HelmxError('conflict', `Exists: ${relPath}`, 409)
+      store.set(key, content)
+      return { path: relPath, sha256: sha256Hex(content) }
+    },
+    async delete({ vault, path: relPath }) {
+      const key = `${vault}:${relPath}`
+      if (!store.has(key)) throw new HelmxError('not_found', `Not found: ${relPath}`, 404)
+      store.delete(key)
+      return { path: relPath, deleted: true }
+    },
+  })
+
+  const conflictRes = await applyOrganizerProposalItems([mergePlan], makeIoPort(storeConflict))
+  assert.equal(conflictRes.applied.length, 0)
+  assert.deepEqual(conflictRes.skippedConflicts.map((c) => c.id), [mergePlan.id])
+  assert.equal(storeConflict.get('default:topics/cache-guide.md'), existingTarget, 'target must remain untouched')
+  assert.equal(storeConflict.has('default:inbox/a.md'), true, 'source A must NOT be deleted on conflict')
+  assert.equal(storeConflict.has('default:inbox/b.md'), true, 'source B must NOT be deleted on conflict')
+
+  // 2) Atomic merge happy path: writes target first, then deletes both absorbed inbox sources!
+  const storeOk = new Map<string, string>([
+    ['default:inbox/a.md', inboxA],
+    ['default:inbox/b.md', inboxB],
+    ['default:topics/cache-guide.md', existingTarget],
+  ])
+  const okRes = await applyOrganizerProposalItems([mergePlan], makeIoPort(storeOk))
+  assert.deepEqual(okRes.applied.map((a) => a.id), [mergePlan.id])
+  assert.equal(okRes.skippedConflicts.length, 0)
+  assert.equal(okRes.errors.length, 0)
+  assert.ok(storeOk.get('default:topics/cache-guide.md')?.includes('- Point A'))
+  assert.ok(storeOk.get('default:topics/cache-guide.md')?.includes('- Point B'))
+  assert.equal(storeOk.has('default:inbox/a.md'), false)
+  assert.equal(storeOk.has('default:inbox/b.md'), false)
 })

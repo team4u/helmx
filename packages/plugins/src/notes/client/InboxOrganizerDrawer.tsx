@@ -19,6 +19,7 @@ import {
   ConfirmDialog,
   DetailDrawer,
   EmptyState,
+  Input,
   LoadingState,
   Stack,
   resolveLocalizedText,
@@ -27,7 +28,12 @@ import {
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { computeTextLineDiff } from './selection-quote.ts'
 
-export type InboxOrganizerProposalKind = 'update' | 'create' | 'move' | 'delete'
+export type InboxOrganizerProposalKind = 'update' | 'create' | 'move' | 'delete' | 'merge'
+
+export interface InboxOrganizerMergeSource {
+  path: string
+  expectedSha256: string
+}
 
 export interface InboxOrganizerProposalItem {
   id: string
@@ -38,6 +44,7 @@ export interface InboxOrganizerProposalItem {
   targetVault?: string
   targetPath?: string
   expectedSha256?: string
+  sourcePaths?: InboxOrganizerMergeSource[]
   beforeContent?: string
   newContent?: string
 }
@@ -70,18 +77,23 @@ export interface InboxOrganizerDrawerProps {
   error?: string | null
   resultSummary?: InboxOrganizerResultSummary | null
   inline?: boolean
-  onGenerate: () => void
+  onGenerate: (hint?: string) => void
   onApply: (selectedIds: string[]) => void
 }
 
 const ORGANIZER_COPY = {
   drawerTitle: { en: 'Inbox Organizer', 'zh-CN': '整理收件箱' },
   close: { en: 'Close', 'zh-CN': '关闭' },
+  hintPlaceholder: {
+    en: 'Optional focus hint (e.g. group architecture decisions into topics/)',
+    'zh-CN': '可选整理要求（如：把架构决策归档到 topics/）',
+  },
+  hintAria: { en: 'Inbox organization hint', 'zh-CN': '收件箱整理要求' },
   loading: { en: 'Analyzing inbox notes...', 'zh-CN': '正在分析收件箱笔记...' },
   emptyTitle: { en: 'No organizer proposals yet', 'zh-CN': '暂无整理建议' },
   emptyDesc: {
-    en: 'Generate reviewable proposals to file, tag, or clean up notes in your inbox. Nothing is written until you approve.',
-    'zh-CN': '生成可审查的收件箱整理建议（归档、补全标签或清理）。所有改动需经你勾选确认后才会写入。',
+    en: 'Generate reviewable proposals to file, tag, merge, or clean up notes in your inbox. Nothing is written until you approve.',
+    'zh-CN': '生成可审查的收件箱整理建议（归档、补全标签、合并或清理）。所有改动需经你勾选确认后才会写入。',
   },
   generate: { en: 'Generate proposals', 'zh-CN': '生成整理建议' },
   regenerate: { en: 'Regenerate', 'zh-CN': '重新生成' },
@@ -94,6 +106,7 @@ const ORGANIZER_COPY = {
   kindCreate: { en: 'Create', 'zh-CN': '新建' },
   kindUpdate: { en: 'Update', 'zh-CN': '更新' },
   kindMove: { en: 'Move', 'zh-CN': '移动' },
+  kindMerge: { en: 'Merge', 'zh-CN': '合并' },
   kindDelete: { en: 'Delete', 'zh-CN': '删除' },
   confirmDeleteTitle: { en: 'Apply proposals including deletions?', 'zh-CN': '确认应用含删除项的整理建议？' },
   confirmDeleteConfirm: { en: 'Apply selected', 'zh-CN': '确认应用' },
@@ -111,6 +124,8 @@ function proposalKindMeta(kind: InboxOrganizerProposalKind): {
       return { tone: 'accent', label: ORGANIZER_COPY.kindUpdate }
     case 'move':
       return { tone: 'warn', label: ORGANIZER_COPY.kindMove }
+    case 'merge':
+      return { tone: 'accent', label: ORGANIZER_COPY.kindMerge }
     case 'delete':
       return { tone: 'err', label: ORGANIZER_COPY.kindDelete }
   }
@@ -214,6 +229,12 @@ export function InboxOrganizerDrawer({
   )
   const [expandedDiffIds, setExpandedDiffIds] = useState<ReadonlySet<string>>(() => new Set())
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [hintDraft, setHintDraft] = useState('')
+
+  const triggerGenerate = (): void => {
+    const cleanHint = hintDraft.trim()
+    onGenerate(cleanHint !== '' ? cleanHint : undefined)
+  }
 
   useEffect(() => {
     setSelectedIds(proposals.map((item) => item.id))
@@ -302,7 +323,7 @@ export function InboxOrganizerDrawer({
             icon="refresh-cw"
             pending={loading}
             disabled={loading || applying}
-            onClick={onGenerate}
+            onClick={triggerGenerate}
           >
             {t(ORGANIZER_COPY.regenerate)}
           </Button>
@@ -348,6 +369,21 @@ export function InboxOrganizerDrawer({
       }
     >
       <Stack gap="md">
+        <Input
+          size="sm"
+          value={hintDraft}
+          onChange={(event) => setHintDraft(event.target.value)}
+          placeholder={t(ORGANIZER_COPY.hintPlaceholder)}
+          aria-label={t(ORGANIZER_COPY.hintAria)}
+          disabled={loading || applying}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !loading && !applying) {
+              event.preventDefault()
+              triggerGenerate()
+            }
+          }}
+        />
+
         {error !== undefined && error !== null && error !== '' ? (
           <Callout tone="err">
             <div className="break-word">{error}</div>
@@ -395,7 +431,7 @@ export function InboxOrganizerDrawer({
                 size="sm"
                 icon="sparkles"
                 disabled={applying}
-                onClick={onGenerate}
+                onClick={triggerGenerate}
               >
                 {t(ORGANIZER_COPY.generate)}
               </Button>
@@ -431,9 +467,11 @@ export function InboxOrganizerDrawer({
                   item.beforeContent !== undefined || item.newContent !== undefined
                 const diffExpanded = expandedDiffIds.has(item.id)
                 const routeLabel =
-                  item.kind === 'move' && item.targetPath !== undefined && item.targetPath !== ''
-                    ? `${item.path} -> ${item.targetPath}`
-                    : item.path
+                  item.kind === 'merge' && item.targetPath !== undefined && item.targetPath !== ''
+                    ? `${(item.sourcePaths?.map((s) => s.path) ?? [item.path]).join(' + ')} -> ${item.targetPath}`
+                    : item.kind === 'move' && item.targetPath !== undefined && item.targetPath !== ''
+                      ? `${item.path} -> ${item.targetPath}`
+                      : item.path
 
                 return (
                   <div

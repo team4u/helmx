@@ -32,15 +32,24 @@ import {
   unlink,
 } from 'node:fs/promises'
 import path from 'node:path'
-import { HelmxError } from '@helmx/protocol'
+import {
+  HelmxError,
+  type EnvScanTreeOptions,
+  type EnvScanTreeResult,
+  type ScopedFsBinaryStreamResult,
+  type ScopedNodeFs,
+  type TargetPathRef,
+} from '@helmx/protocol'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
 import {
   isPathInsideRoot,
   normalizeNoteRelPath,
   readVaultNote,
+  readVaultNoteWithFs,
   resolveVaultRealRoot,
   scanVaultAssetReferences,
+  scanVaultAssetReferencesWithFs,
 } from './vault.js'
 
 export const NOTES_ASSET_DIR = 'assets' as const
@@ -1763,4 +1772,614 @@ export async function deleteVaultAsset(
 
     return deleteVaultAssetWithinVaultLock(vaultDir, relPath, deps)
   })
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Node ScopedNodeFs Asset Operations & Streaming Download
+// ---------------------------------------------------------------------------
+
+const ASSET_SNIFF_CONCURRENCY = 8
+
+export interface VaultAssetFsLockDeps {
+  withTargetLock<T>(
+    target: TargetPathRef,
+    fn: () => Promise<T>,
+    opts?: { signal?: AbortSignal },
+  ): Promise<T>
+  signal?: AbortSignal
+}
+
+export type ScanNodeTreeFn = (
+  nodeId: string,
+  rootPath: string,
+  opts?: EnvScanTreeOptions,
+  signal?: AbortSignal,
+) => Promise<EnvScanTreeResult>
+
+function mapScopedFsAssetError(err: unknown, relPath?: string): never {
+  if (err instanceof HelmxError) {
+    if (err.code === 'path_escape') {
+      throw new HelmxError(
+        'notes_path_escape',
+        err.message,
+        403,
+        { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) },
+      )
+    }
+    if (err.code === 'payload_too_large') {
+      throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, {
+        ...(err.details ?? {}),
+        ...(relPath !== undefined ? { path: relPath } : {}),
+      })
+    }
+    if (err.code === 'is_directory' || err.code === 'not_a_directory') {
+      throw new HelmxError(
+        'validation_error',
+        err.message,
+        400,
+        { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) },
+      )
+    }
+    throw err
+  }
+  throw err
+}
+
+/**
+ * Open a streaming binary reader for an existing Vault asset via `ScopedNodeFs.openBinaryStream`
+ * (`1 MiB` chunks, magic-byte MIME sniffed from headBytes, `noFollow: true` symlink rejection).
+ */
+export async function openVaultAssetStreamWithFs(
+  fs: ScopedNodeFs,
+  rawPath: string,
+  options: { allowAnyVaultFolder?: boolean; signal?: AbortSignal } = {},
+): Promise<{ relPath: string; streamRes: ScopedFsBinaryStreamResult }> {
+  const relPath = normalizeAssetRelPath(rawPath, {
+    allowAnyVaultFolder: options.allowAnyVaultFolder,
+  })
+  let streamRes: ScopedFsBinaryStreamResult
+  try {
+    streamRes = await fs.openBinaryStream(relPath, {
+      maxBytes: NOTES_MAX_ASSET_BYTES,
+      signal: options.signal,
+    })
+  } catch (err) {
+    mapScopedFsAssetError(err, relPath)
+  }
+  return { relPath, streamRes }
+}
+
+/**
+ * Construct a streaming HTTP `Response` from `ScopedFsBinaryStreamResult` with zero
+ * full-file heap buffering (uses strong `"<sha256>"` ETag when full file fits in
+ * `headBytes`, or streaming weak ETag for larger files; honors `If-None-Match` -> `304`
+ * and closes the underlying reader cleanly).
+ */
+export async function buildAssetStreamDownloadResponse(
+  streamRes: ScopedFsBinaryStreamResult,
+  relPath: string,
+  options: { download?: boolean; ifNoneMatch?: string | null } = {},
+): Promise<Response> {
+  const name = path.posix.basename(relPath)
+  const headHash = sha256HexBytes(streamRes.headBytes)
+  const etag =
+    streamRes.headBytes.byteLength === streamRes.size
+      ? `"${headHash}"`
+      : `W/"${streamRes.size}-${Math.round(streamRes.mtimeMs)}-${headHash.slice(0, 16)}"`
+
+  if (matchesIfNoneMatch(options.ifNoneMatch, etag)) {
+    await streamRes.close()
+    return new Response(null, {
+      status: 304,
+      headers: {
+        etag,
+        'cache-control': 'private, no-cache',
+        'x-content-type-options': 'nosniff',
+      },
+    })
+  }
+
+  const forceDownload =
+    options.download === true || !streamRes.inlineSafe || !isInlineSafeMime(streamRes.mimeType)
+  const contentType = forceDownload ? 'application/octet-stream' : streamRes.mimeType
+  const contentDisposition = buildAssetContentDisposition(name, !forceDownload)
+
+  return new Response(streamRes.stream, {
+    status: 200,
+    headers: {
+      'content-type': contentType,
+      'content-length': String(streamRes.size),
+      'content-disposition': contentDisposition,
+      etag,
+      'cache-control': 'private, no-cache',
+      'x-content-type-options': 'nosniff',
+    },
+  })
+}
+
+async function allocateAssetRelPathWithFs(
+  fs: ScopedNodeFs,
+  safeName: string,
+  now: Date,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { stem, ext } = splitFilenameStemAndExt(safeName)
+  const { monthFolder, timestampPrefix } = formatDateParts(now)
+  const baseDirRel = `${NOTES_ASSET_DIR}/${monthFolder}`
+
+  for (let attempt = 1; attempt <= MAX_COLLISION_ATTEMPTS; attempt += 1) {
+    const suffix = attempt === 1 ? '' : `-${attempt}`
+    const candidateRel = normalizeAssetRelPath(`${baseDirRel}/${timestampPrefix}-${stem}${suffix}${ext}`)
+    try {
+      await fs.stat(candidateRel, signal)
+      // Slot exists; try next suffix.
+    } catch (err) {
+      if (err instanceof HelmxError && err.code === 'not_found') {
+        return candidateRel
+      }
+      mapScopedFsAssetError(err, candidateRel)
+    }
+  }
+
+  const randomSuffix = randomUUID().slice(0, 8)
+  const fallbackRel = normalizeAssetRelPath(`${baseDirRel}/${timestampPrefix}-${stem}-${randomSuffix}${ext}`)
+  try {
+    await fs.stat(fallbackRel, signal)
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') {
+      return fallbackRel
+    }
+    mapScopedFsAssetError(err, fallbackRel)
+  }
+  throw new HelmxError('conflict', `Unable to allocate a free asset filename for '${safeName}'`, 409, {
+    filename: safeName,
+  })
+}
+
+/**
+ * Write a binary asset into `assets/YYYY-MM/YYYYMMDD-HHmmss-<safe-name>` on any local
+ * or remote Vault via `ScopedNodeFs.writeBinary` inside `withTargetLock`.
+ */
+export async function writeVaultAssetWithFs(
+  fs: ScopedNodeFs,
+  input: WriteVaultAssetInput,
+  deps: VaultAssetFsLockDeps,
+): Promise<WriteVaultAssetResult> {
+  if (!(input.bytes instanceof Uint8Array)) {
+    throw new HelmxError('validation_error', 'Asset bytes must be a Uint8Array', 400)
+  }
+  if (input.bytes.byteLength > NOTES_MAX_ASSET_BYTES) {
+    throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, { size: input.bytes.byteLength })
+  }
+
+  const safeName = sanitizeAssetFilename(input.filename)
+  const normalizedNotePath =
+    input.notePath !== undefined ? normalizeNoteRelPath(input.notePath) : undefined
+  const now = input.now ?? new Date()
+  const { monthFolder } = formatDateParts(now)
+
+  let canonRoot: string
+  try {
+    canonRoot = await fs.canonicalRoot(deps.signal)
+  } catch (err) {
+    mapScopedFsAssetError(err)
+  }
+
+  const monthLockKey = `${canonRoot}/${NOTES_ASSET_DIR}/${monthFolder}`
+  return deps.withTargetLock(
+    { nodeId: fs.nodeId, path: monthLockKey },
+    async () => {
+      const candidateRel = await allocateAssetRelPathWithFs(fs, safeName, now, deps.signal)
+      let written
+      try {
+        written = await fs.writeBinary(candidateRel, input.bytes, {
+          maxBytes: NOTES_MAX_ASSET_BYTES,
+          mkdirParents: true,
+          signal: deps.signal,
+        })
+      } catch (err) {
+        mapScopedFsAssetError(err, candidateRel)
+      }
+
+      const storedName = path.posix.basename(candidateRel)
+      const sniffed = sniffAssetMime(input.bytes, storedName)
+
+      let relativePath: string | undefined
+      let markdownLink: string | undefined
+      if (normalizedNotePath !== undefined) {
+        relativePath = computeRelativeAssetPath(normalizedNotePath, candidateRel)
+        const isSafeInlineImage = sniffed.inlineSafe && sniffed.mime.startsWith('image/')
+        markdownLink = buildRelativeAssetMarkdownLink(
+          normalizedNotePath,
+          candidateRel,
+          safeName,
+          isSafeInlineImage,
+        )
+      }
+
+      return {
+        path: candidateRel,
+        name: storedName,
+        mime: sniffed.mime,
+        inlineSafe: sniffed.inlineSafe,
+        size: written.size,
+        sha256: written.sha256,
+        modifiedAt: Math.round(written.mtimeMs),
+        ...(relativePath !== undefined ? { relativePath } : {}),
+        ...(markdownLink !== undefined ? { markdownLink } : {}),
+      }
+    },
+    { signal: deps.signal },
+  )
+}
+
+/**
+ * Import an existing local regular file into `assets/` of any local or remote Vault via `ScopedNodeFs`.
+ */
+export async function importVaultAssetWithFs(
+  fs: ScopedNodeFs,
+  input: ImportVaultAssetInput,
+  deps: VaultAssetFsLockDeps,
+): Promise<WriteVaultAssetResult> {
+  if (typeof input.sourcePath !== 'string') {
+    throw new HelmxError('validation_error', 'sourcePath must be a string', 400)
+  }
+  const trimmedSource = input.sourcePath.trim()
+  if (trimmedSource === '' || trimmedSource.includes('\0') || !path.isAbsolute(trimmedSource)) {
+    throw new HelmxError(
+      'validation_error',
+      `sourcePath must be an absolute local file path: '${input.sourcePath}'`,
+      400,
+      { sourcePath: input.sourcePath },
+    )
+  }
+
+  const sourceAbs = path.resolve(trimmedSource)
+  const sourceBase = path.basename(sourceAbs)
+  if (MARKDOWN_EXT_RE.test(sourceBase)) {
+    throw new HelmxError(
+      'validation_error',
+      `Markdown (.md) files cannot be imported as binary assets: '${sourceAbs}'`,
+      400,
+      { sourcePath: sourceAbs },
+    )
+  }
+
+  const effectiveFilename = input.filename !== undefined ? input.filename : sourceBase
+  sanitizeAssetFilename(effectiveFilename)
+
+  // Verify target node is online upfront before reading local disk.
+  try {
+    await fs.canonicalRoot(deps.signal)
+  } catch (err) {
+    mapScopedFsAssetError(err)
+  }
+
+  let info
+  try {
+    info = await stat(sourceAbs)
+  } catch (err) {
+    if (isErrnoCode(err, 'ENOENT') || isErrnoCode(err, 'ENOTDIR')) {
+      throw new HelmxError('not_found', `Source file not found: '${sourceAbs}'`, 404, {
+        sourcePath: sourceAbs,
+      })
+    }
+    throw err
+  }
+
+  if (!info.isFile()) {
+    throw new HelmxError(
+      'validation_error',
+      `Source path is not a regular file: '${sourceAbs}'`,
+      400,
+      { sourcePath: sourceAbs },
+    )
+  }
+  if (info.size > NOTES_MAX_ASSET_BYTES) {
+    throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, {
+      sourcePath: sourceAbs,
+      size: info.size,
+    })
+  }
+
+  const rawBuf = await readFile(sourceAbs)
+  if (rawBuf.byteLength > NOTES_MAX_ASSET_BYTES) {
+    throw assetTooLargeError(NOTES_MAX_ASSET_BYTES, {
+      sourcePath: sourceAbs,
+      size: rawBuf.byteLength,
+    })
+  }
+
+  const bytes = new Uint8Array(new ArrayBuffer(rawBuf.byteLength))
+  bytes.set(rawBuf)
+
+  return writeVaultAssetWithFs(
+    fs,
+    {
+      filename: effectiveFilename,
+      bytes,
+      ...(input.notePath !== undefined ? { notePath: input.notePath } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    },
+    deps,
+  )
+}
+
+async function sniffAssetSummaryWithFs(
+  fs: ScopedNodeFs,
+  relPath: string,
+  signal?: AbortSignal,
+): Promise<NoteAssetSummary | null> {
+  const name = path.posix.basename(relPath)
+  try {
+    const streamRes = await fs.openBinaryStream(relPath, {
+      maxBytes: NOTES_MAX_ASSET_BYTES,
+      chunkBytes: 4096,
+      signal,
+    })
+    await streamRes.close()
+    return {
+      path: relPath,
+      name,
+      mime: streamRes.mimeType,
+      inlineSafe: streamRes.inlineSafe,
+      size: streamRes.size,
+      modifiedAt: Math.round(streamRes.mtimeMs),
+    }
+  } catch (err) {
+    if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) {
+      throw err
+    }
+    return null
+  }
+}
+
+/**
+ * List visible non-Markdown assets under `assets/` in any local or remote Vault using
+ * `scanNodeTree` + head-only `openBinaryStream` MIME sniffing (zero full-file transfers!).
+ */
+export async function listVaultAssetsWithFs(
+  fs: ScopedNodeFs,
+  scanNodeTree: ScanNodeTreeFn,
+  options: { signal?: AbortSignal } = {},
+): Promise<NoteAssetSummary[]> {
+  const { signal } = options
+  if (signal?.aborted) return []
+
+  let assetsStat
+  try {
+    assetsStat = await fs.stat(NOTES_ASSET_DIR, signal)
+  } catch (err) {
+    if (err instanceof HelmxError && (err.code === 'not_found' || err.code === 'path_escape')) {
+      return []
+    }
+    mapScopedFsAssetError(err, NOTES_ASSET_DIR)
+  }
+  if (assetsStat.kind !== 'directory') return []
+
+  let tree
+  try {
+    tree = await scanNodeTree(
+      fs.nodeId,
+      assetsStat.path,
+      { ignoreHidden: true, maxEntries: NOTES_MAX_SCAN_ASSETS },
+      signal,
+    )
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') return []
+    mapScopedFsAssetError(err, NOTES_ASSET_DIR)
+  }
+  if (signal?.aborted) return []
+
+  const candidates = tree.entries
+    .map((entry) => ({
+      relPath: `${NOTES_ASSET_DIR}/${entry.relPath}`,
+      size: entry.size,
+    }))
+    .filter((entry) => {
+      if (entry.size > NOTES_MAX_ASSET_BYTES) return false
+      if (MARKDOWN_EXT_RE.test(entry.relPath)) return false
+      try {
+        normalizeAssetRelPath(entry.relPath)
+        return true
+      } catch {
+        return false
+      }
+    })
+
+  const results: NoteAssetSummary[] = []
+  let nextIdx = 0
+  const workerCount = Math.min(ASSET_SNIFF_CONCURRENCY, candidates.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < candidates.length) {
+        if (signal?.aborted) return
+        const idx = nextIdx
+        nextIdx += 1
+        const summary = await sniffAssetSummaryWithFs(fs, candidates[idx]!.relPath, signal)
+        if (summary !== null) results.push(summary)
+      }
+    }),
+  )
+  if (signal?.aborted) return []
+
+  results.sort((a, b) => {
+    if (b.modifiedAt !== a.modifiedAt) return b.modifiedAt - a.modifiedAt
+    return b.path.localeCompare(a.path)
+  })
+  return results
+}
+
+async function inspectReferencedAssetSummaryWithFs(
+  fs: ScopedNodeFs,
+  assetPath: string,
+  signal?: AbortSignal,
+): Promise<NoteAssetSummary> {
+  const name = assetPath.split('/').at(-1) ?? assetPath
+  try {
+    const relPath = normalizeAssetRelPath(assetPath)
+    const streamRes = await fs.openBinaryStream(relPath, {
+      maxBytes: NOTES_MAX_ASSET_BYTES,
+      chunkBytes: 4096,
+      signal,
+    })
+    await streamRes.close()
+    return {
+      path: relPath,
+      name,
+      mime: streamRes.mimeType,
+      inlineSafe: streamRes.inlineSafe,
+      size: streamRes.size,
+      modifiedAt: Math.round(streamRes.mtimeMs),
+      existsOnDisk: true,
+    }
+  } catch (err) {
+    if (
+      err instanceof HelmxError &&
+      (err.code === 'not_found' ||
+        err.code === 'path_escape' ||
+        err.code === 'notes_path_escape' ||
+        err.code === 'validation_error' ||
+        err.code === 'is_directory')
+    ) {
+      return {
+        path: assetPath,
+        name,
+        mime: 'application/octet-stream',
+        inlineSafe: false,
+        size: 0,
+        modifiedAt: 0,
+        existsOnDisk: false,
+      }
+    }
+    throw err
+  }
+}
+
+/** Query Vault binary assets on any local or remote Vault via `ScopedNodeFs`. */
+export async function queryVaultAssetsWithFs(
+  fs: ScopedNodeFs,
+  scanNodeTree: ScanNodeTreeFn,
+  options: ListVaultAssetsInput & { signal?: AbortSignal } = {},
+): Promise<NotesListAssetsResult> {
+  const { signal, notePath, includeReferences = false } = options
+  let assets: NoteAssetSummary[]
+
+  if (notePath !== undefined) {
+    const note = await readVaultNoteWithFs(fs, notePath, signal)
+    const combined =
+      note.rawRecord !== undefined && note.rawRecord !== ''
+        ? `${note.body}\n\n${note.rawRecord}`
+        : note.body
+    const refs = extractNoteAssetReferences(note.path, combined)
+    assets = await Promise.all(
+      refs.map((ref) => inspectReferencedAssetSummaryWithFs(fs, ref.assetPath, signal)),
+    )
+  } else {
+    assets = await listVaultAssetsWithFs(fs, scanNodeTree, { signal })
+  }
+
+  if (!includeReferences) {
+    return { vaultDir: fs.rootPath, assets }
+  }
+
+  const scan = await scanVaultAssetReferencesWithFs(fs, { signal })
+  return {
+    vaultDir: fs.rootPath,
+    assets: assets.map((item) => ({
+      ...item,
+      referencedBy: scan.referencesByAsset.get(item.path) ?? [],
+    })),
+    referenceScanComplete: scan.scanComplete,
+  }
+}
+
+/** Delete a single binary asset under `assets/` via `ScopedNodeFs.removeFile` (caller holds vault lock). */
+export async function deleteVaultAssetWithinVaultLockWithFs(
+  fs: ScopedNodeFs,
+  rawPath: string,
+  signal?: AbortSignal,
+): Promise<DeleteVaultAssetResult> {
+  const relPath = normalizeAssetRelPath(rawPath)
+  try {
+    await fs.removeFile(relPath, { rejectSymlink: true, signal })
+  } catch (err) {
+    mapScopedFsAssetError(err, relPath)
+  }
+  return { path: relPath, deleted: true }
+}
+
+/**
+ * Safely delete a single binary asset under `assets/` on any local or remote Vault via `ScopedNodeFs`,
+ * checking references unless `options.force === true`.
+ */
+export async function deleteVaultAssetWithFs(
+  fs: ScopedNodeFs,
+  rawPath: string,
+  deps: VaultAssetFsLockDeps,
+  options: { force?: boolean } = {},
+): Promise<DeleteVaultAssetResult> {
+  const relPath = normalizeAssetRelPath(rawPath)
+  let canonRoot: string
+  try {
+    canonRoot = await fs.canonicalRoot(deps.signal)
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') {
+      throw new HelmxError('not_found', `Asset '${relPath}' not found`, 404, { path: relPath })
+    }
+    mapScopedFsAssetError(err, relPath)
+  }
+
+  // Verify the asset exists and is not a symlink leaf before scanning references.
+  try {
+    const st = await fs.stat(relPath, deps.signal)
+    if (st.kind === 'symlink') {
+      throw assetEscapeError(relPath)
+    }
+    if (st.kind !== 'file') {
+      throw new HelmxError('validation_error', `Asset path '${relPath}' is not a regular file`, 400, {
+        path: relPath,
+      })
+    }
+  } catch (err) {
+    mapScopedFsAssetError(err, relPath)
+  }
+
+  return deps.withTargetLock(
+    { nodeId: fs.nodeId, path: canonRoot },
+    async () => {
+      if (options.force !== true) {
+        const scan = await scanVaultAssetReferencesWithFs(fs, { signal: deps.signal })
+        if (!scan.scanComplete) {
+          throw new HelmxError(
+            'notes_asset_in_use',
+            `Cannot safely verify references for '${relPath}' because the Vault scan was incomplete`,
+            409,
+            {
+              path: relPath,
+              reason: 'reference_scan_incomplete',
+              skippedNoteCount: scan.skippedNoteCount,
+              hitScanLimit: scan.hitScanLimit,
+            },
+          )
+        }
+        const refs = scan.referencesByAsset.get(relPath) ?? []
+        if (refs.length > 0) {
+          throw new HelmxError(
+            'notes_asset_in_use',
+            `Asset '${relPath}' is still referenced by ${refs.length} note(s): ${refs.join(', ')}`,
+            409,
+            {
+              path: relPath,
+              reason: 'referenced_by_notes',
+              referencedBy: refs,
+            },
+          )
+        }
+      }
+
+      return deleteVaultAssetWithinVaultLockWithFs(fs, relPath, deps.signal)
+    },
+    { signal: deps.signal },
+  )
 }

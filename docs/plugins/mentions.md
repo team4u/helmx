@@ -65,7 +65,7 @@ helmx mentions list_workspace_files --profile-id coder --query index --json
 
 通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `60` 的补全源 `workspace-files`，数据源绑定到本插件幂等动作 `list_workspace_files`：
 
-- **统一执行环境遍历与远端诚实性**：目标 `(nodeId, cwd)` 通过 `ctx.host.executionEnv(nodeId, cwd)` 做有界广度优先目录扫描（上限 `2500` 个文件，单工作区约 `3s` 短期内存缓存）；远端节点先校验 `ctx.host.nodeIpc.isOnline(nodeId)`，离线时直接返回 `409 node_offline`，绝不静默回退本机。
+- **统一单次 RPC 树快照遍历与远端诚实性**：目标 `(nodeId, cwd)` 经共享底座 `ctx.host.scanNodeTree` 扫描（本地走 `@helmx/env-io` 有界目录树扫描，远端节点通过 `envScanTree` 单次 RPC 完成整棵目录快照，旧版守护进程自动降级至有界并发 `listDir`；上限 `2500` 个文件，单工作区约 `3s` 短期内存缓存）；远端节点离线时 `0ms` 快速返回 `409 node_offline`，绝不静默回退本机。
 - **严格目录忽略**：自动跳过所有以 `.` 开头的隐藏目录以及 `.git`、`node_modules`、`dist`、`build`、`target`、`vendor`、`__pycache__`、`.next`、`coverage`、`.turbo`、`.helmx-worktrees`，不递归符号链接目录。
 - **跨平台路径与排序**：所有相对路径统一规范为 POSIX `/`；空查询返回最多 `30` 条（优先根目录与浅层文档及源码文件）；非空查询按空格分词进行大小写无关匹配，按「文件名精确/前缀命中 > 文件名子串命中 > 路径命中」排序，返回最多 `30` 条。
 - **结构化上下文引用输出**：每条候选返回 `insertText: ''`、`label: basename(relPath)`、`hint: relPath`、`icon`（`.md`/`.mdx`/`.txt`/`.rst` 为 `file-text`，其余为 `file-code`）以及 `reference: { provider: 'core:workspace', id: relPath, label, hint, icon }`。

@@ -7,6 +7,7 @@
  */
 import { useState, type ReactNode } from 'react'
 import {
+  Badge,
   HelmxIcon,
   Popover,
   PopoverContent,
@@ -15,7 +16,7 @@ import {
   PopoverTrigger,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
-import type { NotesVaultInfo } from './models.ts'
+import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
 import { NOTES_COPY } from './copy.ts'
 
 export interface VaultSwitcherProps {
@@ -44,6 +45,7 @@ export function VaultSwitcher({
     activeVault === undefined || activeVault.isDefault
       ? t(NOTES_COPY.defaultVaultLabel)
       : activeVault.label
+  const activeMetaPath = activeVault !== undefined ? formatVaultMetaPath(activeVault) : undefined
 
   return (
     <div className="notes-vault-switcher">
@@ -53,13 +55,22 @@ export function VaultSwitcher({
             type="button"
             className="notes-vault-switcher-trigger"
             aria-label={t(NOTES_COPY.vaultSwitcherLabel)}
-            title={activeVault?.path ? `${activeLabel} (${activeVault.path})` : activeLabel}
+            title={activeMetaPath ? `${activeLabel} (${activeMetaPath})` : activeLabel}
           >
             <HelmxIcon
-              name={activeVault?.isDefault !== false ? 'book-open' : 'folder'}
+              name={
+                activeVault?.nodeId !== undefined && activeVault.nodeId !== 'local'
+                  ? 'server'
+                  : activeVault?.isDefault !== false
+                    ? 'book-open'
+                    : 'folder'
+              }
               size={13}
             />
             <span className="notes-vault-switcher-label">{activeLabel}</span>
+            {activeVault?.online === false ? (
+              <Badge tone="warn">{t(NOTES_COPY.vaultBadgeOffline)}</Badge>
+            ) : null}
             <HelmxIcon
               name="chevrons-up-down"
               size={12}
@@ -79,15 +90,19 @@ export function VaultSwitcher({
                 ? t(NOTES_COPY.defaultVaultLabel)
                 : vault.label
               const selected = vault.id === activeVaultId
+              const isRemote = vault.nodeId !== 'local'
+              const isOffline = vault.online === false
               return (
                 <PopoverItem
                   key={vault.id}
                   active={selected}
                   selected={selected}
-                  icon={vault.isDefault ? 'book-open' : 'folder'}
-                  meta={vault.path || undefined}
+                  icon={isRemote ? 'server' : vault.isDefault ? 'book-open' : 'folder'}
+                  meta={formatVaultMetaPath(vault)}
                   trailing={
-                    !vault.exists ? (
+                    isOffline ? (
+                      <Badge tone="warn">{t(NOTES_COPY.vaultBadgeOffline)}</Badge>
+                    ) : !vault.exists ? (
                       <HelmxIcon
                         name="alert-triangle"
                         size={12}

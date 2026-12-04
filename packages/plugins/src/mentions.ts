@@ -70,6 +70,7 @@ export {
   type ScanWorkspaceFilesOptions,
   type WorkspaceFileCache,
   type WorkspaceFileCompletionItem,
+  type WorkspaceTreeScanner,
 } from './mentions/workspace-files.js'
 
 interface MentionsRuntimeHelpers {
@@ -372,11 +373,15 @@ export function createMentionsPlugin(): PluginDefinition {
 
           let files = workspaceCache.get(targetNodeId, targetCwd)
           if (files === undefined) {
-            const env = ctx.host.executionEnv(targetNodeId, targetCwd)
-            files = await scanWorkspaceFiles(env, targetNodeId, targetCwd, {
-              ...(context.signal !== undefined ? { signal: context.signal } : {}),
-              ...(typeof ctx.host.redact === 'function' ? { redact: (text: string) => ctx.host.redact(text) } : {}),
-            })
+            files = await scanWorkspaceFiles(
+              (nodeId, rootPath, opts, sig) => ctx.host.scanNodeTree(nodeId, rootPath, opts, sig),
+              targetNodeId,
+              targetCwd,
+              {
+                ...(context.signal !== undefined ? { signal: context.signal } : {}),
+                ...(typeof ctx.host.redact === 'function' ? { redact: (text: string) => ctx.host.redact(text) } : {}),
+              },
+            )
             workspaceCache.set(targetNodeId, targetCwd, files)
           }
 

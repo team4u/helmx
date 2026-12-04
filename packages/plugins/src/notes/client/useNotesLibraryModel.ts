@@ -43,6 +43,7 @@ import {
 } from '@helmx/ui'
 import {
   useConversations,
+  useHostNodes,
   usePluginAction,
   usePluginContext,
   usePluginDoc,
@@ -68,6 +69,7 @@ import {
   getNoteBasenameTitle,
   getParentFolder,
   isConflictError,
+  isNodeOfflineError,
   isNoteInFolder,
   makeNoteTabKey,
   matchesSearchQuery,
@@ -327,6 +329,8 @@ export interface NotesLibraryModel {
   vaults: ReadonlyArray<NotesVaultInfo>
   vaultLabels: Readonly<Record<string, string>>
   activeVaultId: string
+  activeVaultNodeId: string
+  activeVaultOffline: boolean
   folder: string
   tagFilter: string
   query: string
@@ -357,7 +361,7 @@ export interface NotesLibraryModel {
   setDeleteOrphanAssetsChecked: (checked: boolean) => void
   pendingClose: PendingTabCloseRequest | null
   selectVault: (vaultId: string) => void
-  addVault: (input: { path: string; label?: string }) => Promise<NotesVaultInfo>
+  addVault: (input: { nodeId?: string; path: string; label?: string }) => Promise<NotesVaultInfo>
   renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
   removeVault: (id: string) => Promise<void>
   setTagFilter: (tag: string) => void
@@ -417,7 +421,7 @@ export interface NotesLibraryModel {
     resultSummary: InboxOrganizerResultSummary | null
     openDrawer: () => void
     close: () => void
-    generate: () => void
+    generate: (hint?: string) => void
     apply: (selectedIds: string[]) => void
   }
   createNote: (overrideFolder?: string) => Promise<void>
@@ -446,6 +450,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const locale = usePluginLocale()
   const screenScope = useScreenParams()
   const conversations = useConversations()
+  const hostNodes = useHostNodes()
   const rawMetaDoc = usePluginDoc(NOTES_CLIENT_META_DOC)
   const rawSourcesDoc = usePluginDoc(NOTES_CLIENT_SOURCES_DOC)
   const metaRev = readMetaRev(rawMetaDoc)
@@ -582,30 +587,59 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const [initialLoading, setInitialLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [indexError, setIndexError] = useState<string | undefined>(undefined)
+  const [indexNodeOffline, setIndexNodeOffline] = useState(false)
 
   const vaults = useMemo<NotesVaultInfo[]>(() => {
-    if (vaultsState !== null && vaultsState.length > 0) return vaultsState
+    const nodeOnlineMap = new Map<string, boolean>()
+    if (Array.isArray(hostNodes)) {
+      for (const n of hostNodes) {
+        nodeOnlineMap.set(n.id, n.online)
+      }
+    }
+    const resolveOnline = (nodeId: string, fallbackOnline: boolean): boolean => {
+      if (nodeId === 'local') return true
+      const live = nodeOnlineMap.get(nodeId)
+      return live !== undefined ? live : fallbackOnline
+    }
+    if (vaultsState !== null && vaultsState.length > 0) {
+      return vaultsState.map((v) => {
+        const nodeId = typeof v.nodeId === 'string' && v.nodeId.trim() !== '' ? v.nodeId : 'local'
+        const online = resolveOnline(nodeId, v.online !== false)
+        return { ...v, nodeId, online }
+      })
+    }
     const defaultVaultPath =
       activeVaultId === NOTES_DEFAULT_VAULT_ID ? (index?.vaultDir ?? '') : ''
     return [
       {
         id: NOTES_DEFAULT_VAULT_ID,
         label: 'Default Vault',
+        nodeId: 'local',
         path: defaultVaultPath,
         isDefault: true,
         exists: true,
+        online: true,
       },
       ...docVaultSources.map((src) => ({
         id: src.id,
         label: src.label,
+        nodeId: src.nodeId,
         path: src.path,
         isDefault: false,
         exists: true,
+        online: resolveOnline(src.nodeId, true),
       })),
     ]
-  }, [vaultsState, docVaultSources, activeVaultId, index?.vaultDir])
+  }, [vaultsState, docVaultSources, activeVaultId, index?.vaultDir, hostNodes])
   const vaultsRef = useRef(vaults)
   vaultsRef.current = vaults
+  const activeVaultInfo = useMemo(
+    () => vaults.find((v) => v.id === activeVaultId),
+    [vaults, activeVaultId],
+  )
+  const activeVaultNodeId = activeVaultInfo?.nodeId ?? 'local'
+  const activeVaultOffline =
+    (activeVaultInfo !== undefined && activeVaultInfo.online === false) || indexNodeOffline
   const vaultLabels = useMemo<Readonly<Record<string, string>>>(() => {
     const map: Record<string, string> = {}
     for (const v of vaults) {
@@ -1065,6 +1099,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         if (reqId !== indexReqSeqRef.current || targetVaultId !== activeVaultIdRef.current) return
         setIndex(res)
         setIndexError(undefined)
+        setIndexNodeOffline(false)
         hasLoadedIndexRef.current = true
 
         // Prune tabs whose underlying notes were deleted on disk (protecting editing/dirty tabs),
@@ -1099,6 +1134,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       } catch (err) {
         if (reqId !== indexReqSeqRef.current || targetVaultId !== activeVaultIdRef.current) return
         const msg = err instanceof Error ? err.message : String(err)
+        setIndexNodeOffline(isNodeOfflineError(err))
         setIndexError(msg)
       } finally {
         if (reqId === indexReqSeqRef.current) {
@@ -1118,6 +1154,23 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   useEffect(() => {
     void fetchIndex({ vaultId: activeVaultId })
   }, [fetchIndex, activeVaultId])
+
+  // Auto-resume when an offline remote vault's node reconnects in `hostNodes`.
+  const prevActiveNodeOnlineRef = useRef<boolean | undefined>(undefined)
+  useEffect(() => {
+    if (activeVaultNodeId === 'local') {
+      prevActiveNodeOnlineRef.current = true
+      return
+    }
+    const isOnlineNow = activeVaultInfo?.online !== false
+    const wasOnline = prevActiveNodeOnlineRef.current
+    prevActiveNodeOnlineRef.current = isOnlineNow
+    if (wasOnline === false && isOnlineNow) {
+      setIndexNodeOffline(false)
+      void fetchVaults()
+      void fetchIndex({ vaultId: activeVaultId })
+    }
+  }, [activeVaultNodeId, activeVaultInfo?.online, activeVaultId, fetchVaults, fetchIndex])
 
   // Fall back cleanly to `'default'` if the active external vault was unlinked.
   useEffect(() => {
@@ -1514,6 +1567,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     setTabState(nextTabState)
     setIndex(undefined)
     setIndexError(undefined)
+    setIndexNodeOffline(false)
     hasLoadedIndexRef.current = false
   }, [activeVaultId, flushEditingTabIfDirty, isSplit, listTabLabel, resolveNoteLabel, selectedPath])
 
@@ -1547,9 +1601,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   )
 
   const addVault = useCallback(
-    async (input: { path: string; label?: string }): Promise<NotesVaultInfo> => {
+    async (input: { nodeId?: string; path: string; label?: string }): Promise<NotesVaultInfo> => {
+      const cleanNodeId = input.nodeId?.trim()
       const created = (await ctx.callAction('add_vault', {
         path: input.path,
+        ...(cleanNodeId !== undefined && cleanNodeId !== '' && cleanNodeId !== 'local'
+          ? { nodeId: cleanNodeId }
+          : {}),
         ...(input.label !== undefined && input.label.trim() !== ''
           ? { label: input.label.trim() }
           : {}),
@@ -2913,27 +2971,32 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     useState<InboxOrganizerResultSummary | null>(null)
   const organizerReqSeqRef = useRef(0)
 
-  const generateOrganizerProposals = useCallback((): void => {
-    const reqId = (organizerReqSeqRef.current += 1)
-    const vaultId = activeVaultIdRef.current
-    setOrganizerLoading(true)
-    setOrganizerError(null)
-    setOrganizerResultSummary(null)
-    void (async () => {
-      try {
-        const res = (await ctx.callAction('plan_inbox_cleanup', {
-          ...vaultActionParam(vaultId),
-        })) as PlanInboxCleanupResult
-        if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
-        setOrganizerProposals(Array.isArray(res?.proposals) ? res.proposals : [])
-        setOrganizerLoading(false)
-      } catch (err) {
-        if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
-        setOrganizerError(err instanceof Error ? err.message : String(err))
-        setOrganizerLoading(false)
-      }
-    })()
-  }, [ctx])
+  const generateOrganizerProposals = useCallback(
+    (hint?: string): void => {
+      const reqId = (organizerReqSeqRef.current += 1)
+      const vaultId = activeVaultIdRef.current
+      const cleanHint = typeof hint === 'string' ? hint.trim() : ''
+      setOrganizerLoading(true)
+      setOrganizerError(null)
+      setOrganizerResultSummary(null)
+      void (async () => {
+        try {
+          const res = (await ctx.callAction('plan_inbox_cleanup', {
+            ...vaultActionParam(vaultId),
+            ...(cleanHint !== '' ? { hint: cleanHint } : {}),
+          })) as PlanInboxCleanupResult
+          if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
+          setOrganizerProposals(Array.isArray(res?.proposals) ? res.proposals : [])
+          setOrganizerLoading(false)
+        } catch (err) {
+          if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
+          setOrganizerError(err instanceof Error ? err.message : String(err))
+          setOrganizerLoading(false)
+        }
+      })()
+    },
+    [ctx],
+  )
 
   const openOrganizer = useCallback((): void => {
     setOrganizerOpen(true)
@@ -2960,6 +3023,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           ...(item.targetVault !== undefined ? { targetVault: item.targetVault } : {}),
           ...(item.targetPath !== undefined ? { targetPath: item.targetPath } : {}),
           ...(item.expectedSha256 !== undefined ? { expectedSha256: item.expectedSha256 } : {}),
+          ...(item.sourcePaths !== undefined ? { sourcePaths: item.sourcePaths } : {}),
           ...(item.newContent !== undefined ? { newContent: item.newContent } : {}),
         }))
       if (items.length === 0) return
@@ -3019,6 +3083,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     vaults,
     vaultLabels,
     activeVaultId,
+    activeVaultNodeId,
+    activeVaultOffline,
     folder,
     tagFilter,
     query,

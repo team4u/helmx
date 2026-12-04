@@ -20,6 +20,7 @@ import {
   Callout,
   Checkbox,
   ConfirmDialog,
+  EmptyState,
   IconButton,
   LoadingState,
   Popover,
@@ -60,6 +61,7 @@ import {
   notesEditShortcutTitle,
   notesNewNoteShortcutTitle,
   notesOpenTabsCountLabel,
+  notesRemoteNodeOfflineHint,
 } from './copy.ts'
 
 export type { NotesLibraryScreenProps }
@@ -278,6 +280,19 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const stageBody = model.initialLoading ? (
     <div className="notes-stage-state">
       <LoadingState label={t(NOTES_COPY.loadingIndex)} />
+    </div>
+  ) : model.activeVaultOffline && model.index === undefined ? (
+    <div className="notes-stage-state">
+      <EmptyState
+        icon="server"
+        title={t(NOTES_COPY.remoteNodeOfflineTitle)}
+        hint={notesRemoteNodeOfflineHint(model.activeVaultNodeId, model.locale)}
+        action={
+          <Button variant="secondary" size="sm" icon="refresh-cw" onClick={model.refresh}>
+            {t(NOTES_COPY.retry)}
+          </Button>
+        }
+      />
     </div>
   ) : model.indexError !== undefined && model.index === undefined ? (
     <div className="notes-stage-state">

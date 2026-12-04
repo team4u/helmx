@@ -25,13 +25,29 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
+  createEnvFabric,
+  createLocalExecutionEnv,
+  createReadOnlyGitHistory,
+  createScopedNodeFs,
+  createTargetLock,
+  type EnvFabric,
+  type NodeMetadata,
+} from '@helmx/envfabric'
+import { KernelRuntime } from '@helmx/kernel'
+import { createPlatform } from '@helmx/platform'
+import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
+import {
   COMPOSER_MENU_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
+  HELMX_SEARCH_CAPABILITY_ID,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
+  HelmxError,
   parseSkillFrontmatter,
   type ComposerCompletionItem,
-  type HelmxError,
   type PluginContextResolver,
+  type PluginSearchProvider,
+  type ScopedFsTarget,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
 import { createHubHandler } from '@helmx/hub-http'
@@ -246,7 +262,7 @@ test('bootstrap & lifecycle: isolates default Vault in dataDir, registers manage
       assert.equal(profile.id, NOTES_PROFILE_ID)
       assert.equal(profile.name, 'Notes')
       assert.equal(profile.nodeId, 'local')
-      assert.equal(profile.restrictToCwd, true)
+      assert.notEqual(profile.restrictToCwd, true, 'default notes profile leaves restrictToCwd unset for cross-node/cross-dir Agent parity')
       assert.equal(profile.managedByPlugin, NOTES_PLUGIN_ID)
       assert.ok(profile.cwd !== undefined && sameRealPath(profile.cwd, expectedVaultDir))
       assert.equal(profile.starters?.length, 4)
@@ -686,23 +702,23 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     assert.ok(sameRealPath(cfgIndex.vaultDir, configVaultDir))
     assert.ok(cfgIndex.notes.some((n) => n.path === 'topics/cfg.md'))
 
-    // 6) Remote node honesty: profile bound to non-local node MUST fail explicitly (never silently read local)
+    // 6) Remote node honesty: offline non-local node MUST fail fast with 409 node_offline (never silently read local)
     const profile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!
     await rt.kernel.profiles.save({ ...profile, nodeId: 'remote-gpu-1', cwd: '/srv/remote-notes' })
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {}),
-      'notes_remote_node_unsupported',
-      501,
+      'node_offline',
+      409,
     )
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: 'topics/design.md' }),
-      'notes_remote_node_unsupported',
-      501,
+      'node_offline',
+      409,
     )
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', { title: 'Remote note' }),
-      'notes_remote_node_unsupported',
-      501,
+      'node_offline',
+      409,
     )
   } finally {
     await rt.close()
@@ -1028,7 +1044,7 @@ test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads
     })) as DeleteVaultAssetResult
     assert.deepEqual(forcedDel, { path: uploaded.path, deleted: true })
 
-    // 7) Remote node honesty on HTTP routes and asset actions (501 notes_remote_node_unsupported)
+    // 7) Remote node honesty on HTTP routes and asset actions (409 node_offline when offline)
     const profile = (await rt.kernel.profiles.get(NOTES_PROFILE_ID))!
     await rt.kernel.profiles.save({ ...profile, nodeId: 'remote-gpu-2', cwd: '/srv/remote-notes' })
 
@@ -1039,29 +1055,29 @@ test('attachments HTTP routes & actions: enforces Bearer auth, uploads/downloads
         body: PNG_1X1_BYTES,
       }),
     )
-    assert.equal(remotePost.status, 501)
-    assert.equal(((await remotePost.json()) as { error?: { code?: string } }).error?.code, 'notes_remote_node_unsupported')
+    assert.equal(remotePost.status, 409)
+    assert.equal(((await remotePost.json()) as { error?: { code?: string } }).error?.code, 'node_offline')
 
     const remoteGet = await hubHandler(
       new Request(`${routeBase}?path=${encodeURIComponent(uploaded.path)}`, { headers: authHeaders }),
     )
-    assert.equal(remoteGet.status, 501)
-    assert.equal(((await remoteGet.json()) as { error?: { code?: string } }).error?.code, 'notes_remote_node_unsupported')
+    assert.equal(remoteGet.status, 409)
+    assert.equal(((await remoteGet.json()) as { error?: { code?: string } }).error?.code, 'node_offline')
 
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'list_assets', {}),
-      'notes_remote_node_unsupported',
-      501,
+      'node_offline',
+      409,
     )
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'import_asset', { sourcePath: importSource }),
-      'notes_remote_node_unsupported',
-      501,
+      'node_offline',
+      409,
     )
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'delete_asset', { path: uploaded.path }),
-      'notes_remote_node_unsupported',
-      501,
+      'node_offline',
+      409,
     )
   } finally {
     await rt.close()
@@ -1440,7 +1456,13 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
   })
   rt.faux.setResponses([
     fauxAssistantMessage('Redis caching reduces p99 latency by 60% when TTL is tuned carefully.'),
-    fauxAssistantMessage('Concise rewritten passage preserving facts.'),
+    fauxAssistantMessage(
+      JSON.stringify({
+        title: 'Redis latency notes',
+        tags: ['redis', 'cache'],
+        summaryBody: 'Redis caching reduces p99 latency by 60% when TTL is tuned carefully.',
+      }),
+    ),
   ])
   try {
     const defaultVaultDir = path.join(rt.dataDir, 'notes')
@@ -1599,8 +1621,6 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
 
     await execFileAsync('git', ['config', 'user.email', 'test@helmx.local'], { cwd: extVaultDir })
     await execFileAsync('git', ['config', 'user.name', 'Helmx Tester'], { cwd: extVaultDir })
-    await execFileAsync('git', ['add', 'service-handbook.md'], { cwd: extVaultDir })
-    await execFileAsync('git', ['commit', '-m', 'Initial handbook'], { cwd: extVaultDir })
 
     const handbookRead1 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
       vault: 'handbook',
@@ -1622,6 +1642,7 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     assert.equal(gitHistory.gitAvailable, true)
     assert.equal(gitHistory.canInitGit, false)
     assert.equal(gitHistory.entries.length, 2)
+    assert.equal(gitHistory.entries[1]!.subject, 'notes: init vault baseline')
 
     const olderRev = gitHistory.entries[1]!.rev
     const revRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'revision', {
@@ -1631,12 +1652,34 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     })) as NoteRevisionResult
     assert.equal(revRead.content.includes('Second revision line.'), false)
 
-    // 5) Inbox organizer: plan_inbox_cleanup + apply_proposal with honest 409 CAS skip
+    // 5) Inbox organizer: plan_inbox_cleanup (AI-native JSON plan) + apply_proposal with honest 409 CAS skip
     const stubNote = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
       folder: 'inbox/2026-12',
       title: 'Empty Stub',
       content: '',
     })) as NoteReadResult
+    rt.faux.setResponses([
+      fauxAssistantMessage(
+        JSON.stringify({
+          proposals: [
+            {
+              kind: 'delete',
+              path: stubNote.path,
+              summary: 'Remove empty stub note',
+            },
+            {
+              kind: 'move',
+              path: captured.path,
+              targetPath: 'topics/redis-latency-notes.md',
+              title: 'Redis Latency Notes',
+              tags: ['redis', 'cache'],
+              summary: 'Archive Redis latency note into topics',
+            },
+          ],
+        }),
+      ),
+      fauxAssistantMessage('Concise rewritten passage preserving facts.'),
+    ])
     const plan = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'plan_inbox_cleanup', {})) as PlanInboxCleanupResult
     assert.ok(plan.scannedCount >= 2)
     const stubProposal = plan.proposals.find((p) => p.path === stubNote.path)
@@ -1749,5 +1792,991 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
   } finally {
     await rt.close()
     await cleanupDir(extVaultDir)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Phase 3: Cross-Node Remote Vaults, Agent Parity, Auto-Commit & AI-Native Flows
+// ---------------------------------------------------------------------------
+
+interface SimulatedRemoteNodeSpec {
+  readonly nodeId: string
+  readonly platform: string
+  /** Optional virtual root prefix -> real host directory (e.g. `D:\\Docs` -> tempDir for Windows remote tests). */
+  readonly pathMap?: ReadonlyArray<{ readonly virtualRoot: string; readonly backingDir: string }>
+  online: boolean
+}
+
+function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpec[]) {
+  const byId = new Map(specs.map((s) => [s.nodeId, s]))
+  const nodeListeners = new Set<(nodeId: string, online: boolean) => void>()
+
+  const translatePath = (nodeId: string, remotePath: string): string => {
+    const spec = byId.get(nodeId)
+    if (spec?.pathMap === undefined) return remotePath
+    const normalizedInput = remotePath.replace(/\\/g, '/')
+    for (const mapping of spec.pathMap) {
+      const normalizedVirtual = mapping.virtualRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+      if (normalizedInput.toLowerCase() === normalizedVirtual.toLowerCase()) {
+        return mapping.backingDir
+      }
+      if (normalizedInput.toLowerCase().startsWith(`${normalizedVirtual.toLowerCase()}/`)) {
+        const rel = normalizedInput.slice(normalizedVirtual.length + 1)
+        return path.join(mapping.backingDir, ...rel.split('/'))
+      }
+    }
+    return remotePath
+  }
+
+  const makeMeta = (spec: SimulatedRemoteNodeSpec): NodeMetadata =>
+    Object.freeze({
+      id: spec.nodeId,
+      name: spec.nodeId,
+      platform: spec.platform,
+      arch: 'x64',
+      hostname: `${spec.nodeId}.test`,
+      connectedAt: Date.now(),
+      lastHeartbeat: Date.now(),
+      capabilities: ['fs', 'exec', 'scan_tree'],
+    })
+
+  const factory = (opts?: Parameters<typeof createEnvFabric>[0]): EnvFabric => {
+    const base = createEnvFabric(opts)
+
+    const assertRemoteOnline = (nodeId: string): SimulatedRemoteNodeSpec | undefined => {
+      const spec = byId.get(nodeId)
+      if (spec === undefined) return undefined
+      if (!spec.online) {
+        throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409, { nodeId })
+      }
+      return spec
+    }
+
+    const withTargetLock = createTargetLock({
+      isOnline: (nodeId) => {
+        const spec = byId.get(nodeId)
+        return spec !== undefined ? spec.online : base.execution.isOnline(nodeId)
+      },
+      nodePlatformOf: (nodeId) => {
+        const spec = byId.get(nodeId)
+        return spec !== undefined ? (spec.online ? spec.platform : undefined) : base.execution.nodePlatformOf(nodeId)
+      },
+    })
+
+    const envForSim = (nodeId: string, cwd: string) => {
+      assertRemoteOnline(nodeId)
+      const spec = byId.get(nodeId)
+      const localEnv = createLocalExecutionEnv(translatePath(nodeId, cwd))
+      if (spec?.pathMap === undefined) return localEnv
+      const toHost = (p: string): string => translatePath(nodeId, p)
+      const toVirtual = (hostPath: string): string => {
+        const normHost = hostPath.replace(/\\/g, '/')
+        for (const m of spec.pathMap!) {
+          const normBacking = m.backingDir.replace(/\\/g, '/').replace(/\/+$/, '')
+          if (normHost === normBacking) return m.virtualRoot
+          if (normHost.startsWith(`${normBacking}/`)) {
+            const rel = normHost.slice(normBacking.length + 1).replace(/\//g, '\\')
+            return `${m.virtualRoot.replace(/[\\/]+$/, '')}\\${rel}`
+          }
+        }
+        return hostPath
+      }
+      const singlePathMethods = new Set([
+        'fileInfo',
+        'readFile',
+        'readTextFile',
+        'readBinaryFile',
+        'writeFile',
+        'writeTextFile',
+        'writeBinaryFile',
+        'openBinary',
+        'openBinaryReader',
+        'writeBinary',
+        'mkdir',
+        'delete',
+        'deleteFile',
+        'listDir',
+        'remove',
+      ])
+      return new Proxy(localEnv, {
+        get(target, prop, receiver) {
+          if (prop === 'canonicalPath') {
+            return async (p: string, ctx: unknown) => {
+              const res = await target.canonicalPath(toHost(p), ctx as never)
+              return res.ok ? { ok: true as const, value: toVirtual(res.value) } : res
+            }
+          }
+          if (prop === 'rename') {
+            return (from: string, to: string, ctx: unknown) =>
+              target.rename(toHost(from), toHost(to), ctx as never)
+          }
+          if (typeof prop === 'string' && singlePathMethods.has(prop)) {
+            const fn = Reflect.get(target, prop, target) as (...args: unknown[]) => unknown
+            return (p: string, ...rest: unknown[]) => fn.call(target, toHost(p), ...rest)
+          }
+          const value = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    }
+
+    const scopedFsForSim = (target: ScopedFsTarget) => {
+      if (!byId.has(target.nodeId)) {
+        return base.execution.scopedFs(target)
+      }
+      const delegated = createScopedNodeFs(
+        {
+          isOnline: (nid) => byId.get(nid)?.online ?? false,
+          nodePlatformOf: (nid) => {
+            const s = byId.get(nid)
+            return s?.online ? s.platform : undefined
+          },
+          envFor: (nid, cwd) => envForSim(nid, cwd),
+          scanTree: async (nid, rp, scanOpts, signal) => {
+            assertRemoteOnline(nid)
+            return base.execution.scanTree('local', translatePath(nid, rp), scanOpts, signal)
+          },
+          withTargetLock,
+        },
+        { nodeId: target.nodeId, rootPath: target.rootPath },
+      )
+      return {
+        nodeId: target.nodeId,
+        rootPath: target.rootPath,
+        canonicalRoot: (signal?: AbortSignal) => delegated.canonicalRoot(signal),
+        stat: (rel: string, signal?: AbortSignal) => delegated.stat(rel, signal),
+        readText: (rel: string, o?: Parameters<typeof delegated.readText>[1]) => delegated.readText(rel, o),
+        writeTextCas: (rel: string, content: string, o?: Parameters<typeof delegated.writeTextCas>[2]) =>
+          delegated.writeTextCas(rel, content, o),
+        createExclusive: (rel: string, content: string, o?: Parameters<typeof delegated.createExclusive>[2]) =>
+          delegated.createExclusive(rel, content, o),
+        writeBinary: (rel: string, bytes: Uint8Array, o?: Parameters<typeof delegated.writeBinary>[2]) =>
+          delegated.writeBinary(rel, bytes, o),
+        openBinaryStream: (rel: string, o?: Parameters<typeof delegated.openBinaryStream>[1]) =>
+          delegated.openBinaryStream(rel, o),
+        removeFile: (rel: string, o?: Parameters<typeof delegated.removeFile>[1]) => delegated.removeFile(rel, o),
+        listDir: (rel?: string, signal?: AbortSignal) => delegated.listDir(rel, signal),
+        scanTree: (o?: Parameters<typeof delegated.scanTree>[0], signal?: AbortSignal) =>
+          delegated.scanTree(o, signal),
+      }
+    }
+
+    const readOnlyGitHistory = createReadOnlyGitHistory({
+      isOnline: (nodeId) => {
+        const spec = byId.get(nodeId)
+        return spec !== undefined ? spec.online : base.execution.isOnline(nodeId)
+      },
+      nodePlatformOf: (nodeId) => {
+        const spec = byId.get(nodeId)
+        return spec !== undefined ? (spec.online ? spec.platform : undefined) : base.execution.nodePlatformOf(nodeId)
+      },
+      envFor: (nodeId, cwd) => (byId.has(nodeId) ? envForSim(nodeId, cwd) : base.execution.envFor(nodeId, cwd)),
+      scopedFs: scopedFsForSim,
+      withTargetLock,
+    })
+
+    const execution: EnvFabric['execution'] = {
+      ...base.execution,
+      isOnline(nodeId) {
+        const spec = byId.get(nodeId)
+        return spec !== undefined ? spec.online : base.execution.isOnline(nodeId)
+      },
+      nodePlatformOf(nodeId) {
+        const spec = byId.get(nodeId)
+        return spec !== undefined ? (spec.online ? spec.platform : undefined) : base.execution.nodePlatformOf(nodeId)
+      },
+      envFor(nodeId, cwd) {
+        return byId.has(nodeId) ? envForSim(nodeId, cwd) : base.execution.envFor(nodeId, cwd)
+      },
+      withTargetLock,
+      async scanTree(nodeId, rootPath, scanOpts, signal) {
+        if (!byId.has(nodeId)) {
+          return base.execution.scanTree(nodeId, rootPath, scanOpts, signal)
+        }
+        assertRemoteOnline(nodeId)
+        return base.execution.scanTree('local', translatePath(nodeId, rootPath), scanOpts, signal)
+      },
+      scopedFs: scopedFsForSim,
+      readOnlyGitHistory: {
+        detectRepo: (nodeId, repoRoot, signal) =>
+          byId.has(nodeId)
+            ? readOnlyGitHistory.detectRepo(nodeId, translatePath(nodeId, repoRoot), signal)
+            : base.execution.readOnlyGitHistory.detectRepo(nodeId, repoRoot, signal),
+        initRepo: (nodeId, repoRoot, signal) =>
+          byId.has(nodeId)
+            ? readOnlyGitHistory.initRepo(nodeId, translatePath(nodeId, repoRoot), signal)
+            : base.execution.readOnlyGitHistory.initRepo(nodeId, repoRoot, signal),
+        commitPaths: (nodeId, repoRoot, relPaths, message, optsCommit) =>
+          byId.has(nodeId)
+            ? readOnlyGitHistory.commitPaths(nodeId, translatePath(nodeId, repoRoot), relPaths, message, optsCommit)
+            : base.execution.readOnlyGitHistory.commitPaths(nodeId, repoRoot, relPaths, message, optsCommit),
+        listFileHistory: (nodeId, repoRoot, relPath, optsHist) =>
+          byId.has(nodeId)
+            ? readOnlyGitHistory.listFileHistory(nodeId, translatePath(nodeId, repoRoot), relPath, optsHist)
+            : base.execution.readOnlyGitHistory.listFileHistory(nodeId, repoRoot, relPath, optsHist),
+        readFileRevision: (nodeId, repoRoot, relPath, rev, optsRev) =>
+          byId.has(nodeId)
+            ? readOnlyGitHistory.readFileRevision(nodeId, translatePath(nodeId, repoRoot), relPath, rev, optsRev)
+            : base.execution.readOnlyGitHistory.readFileRevision(nodeId, repoRoot, relPath, rev, optsRev),
+      },
+    }
+
+    const control: EnvFabric['control'] = {
+      ...base.control,
+      get(nodeId) {
+        const spec = byId.get(nodeId)
+        if (spec !== undefined) return spec.online ? makeMeta(spec) : undefined
+        return base.control.get(nodeId)
+      },
+      list() {
+        const onlineSims = [...byId.values()].filter((s) => s.online).map(makeMeta)
+        return [...base.control.list(), ...onlineSims]
+      },
+      onNodeChanged(listener) {
+        nodeListeners.add(listener)
+        const unsubBase = base.control.onNodeChanged(listener)
+        return () => {
+          nodeListeners.delete(listener)
+          unsubBase()
+        }
+      },
+    }
+
+    return {
+      execution,
+      control,
+      debugBaseCount: () => base.debugBaseCount(),
+      debugBases: () => base.debugBases(),
+      dispose: () => base.dispose(),
+    }
+  }
+
+  return {
+    factory,
+    setOnline(nodeId: string, online: boolean): void {
+      const spec = byId.get(nodeId)
+      if (spec === undefined || spec.online === online) return
+      spec.online = online
+      for (const listener of nodeListeners) {
+        listener(nodeId, online)
+      }
+    },
+  }
+}
+
+test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git history, Windows remote path, overlap rules, offline 0ms 409 node_offline, FTS5 preservation, reconnect auto-sync, and non-blocking remote boot', TIMEOUT, async () => {
+  const root = await makeTempDir('helmx-notes-remote-e2e-')
+  const dataDir = path.join(root, 'data')
+  const remotePosixVault = path.join(root, 'remote-posix-vault')
+  const remoteWinVault = path.join(root, 'remote-win-vault')
+  const sharedPathDir = path.join(root, 'shared-same-path')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(path.join(remotePosixVault, 'topics'), { recursive: true })
+  await mkdir(path.join(remoteWinVault, 'specs'), { recursive: true })
+  await mkdir(sharedPathDir, { recursive: true })
+  await writeFile(
+    path.join(remotePosixVault, 'topics', 'cluster.md'),
+    '---\ntitle: "Remote Cluster Spec"\ntags: ["remote", "infra"]\n---\n\nCluster architecture on remote-box.\n',
+    'utf-8',
+  )
+  await writeFile(
+    path.join(remoteWinVault, 'specs', 'win-note.md'),
+    '---\ntitle: "Windows Remote Note"\n---\n\nStored on D:\\Docs.\n',
+    'utf-8',
+  )
+
+  const sim = createSimulatedRemoteFabricFactory([
+    { nodeId: 'remote-box', platform: 'linux', online: true },
+    {
+      nodeId: 'win-box',
+      platform: 'win32',
+      online: true,
+      pathMap: [{ virtualRoot: 'D:\\Docs', backingDir: remoteWinVault }],
+    },
+    { nodeId: 'offline-boot-box', platform: 'linux', online: false },
+  ])
+  const faux = fauxProvider()
+  const kernel = await KernelRuntime.open({
+    execution: sim.factory,
+    platform: createPlatform,
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    cwd: dataDir,
+    model: 'faux/faux-1',
+    providers: [faux.provider],
+    autoResume: false,
+  })
+  const cred = kernel.processTokens.createProcessToken()
+  try {
+    await kernel.nodes.issueNodeToken('remote-box')
+    await kernel.nodes.issueNodeToken('win-box')
+    await kernel.nodes.issueNodeToken('offline-boot-box')
+    await kernel.plugins.register(createNotesPlugin({ autoCommitDebounceMs: 50 }))
+    await kernel.start()
+
+    // 1) Mount remote POSIX vault + cross-OS Windows remote vault (`D:\Docs`)
+    const remoteVault = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      nodeId: 'remote-box',
+      path: remotePosixVault,
+      id: 'remote-kb',
+      label: 'Remote KB',
+    })) as NotesVaultInfo
+    assert.equal(remoteVault.id, 'remote-kb')
+    assert.equal(remoteVault.nodeId, 'remote-box')
+    assert.equal(remoteVault.online, true)
+    assert.equal(remoteVault.exists, true)
+
+    const winVault = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      nodeId: 'win-box',
+      path: 'D:\\Docs',
+      id: 'win-docs',
+      label: 'Win Docs',
+    })) as NotesVaultInfo
+    assert.equal(winVault.nodeId, 'win-box')
+    assert.equal(winVault.path, 'D:\\Docs')
+    const winRead = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      vault: 'win-docs',
+      path: 'specs/win-note.md',
+    })) as NoteReadResult
+    assert.equal(winRead.title, 'Windows Remote Note')
+
+    // 2) Same path on two DIFFERENT nodes is ALLOWED, while overlapping path on SAME nodeId is 409 notes_vault_overlap
+    await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      nodeId: 'local',
+      path: sharedPathDir,
+      id: 'shared-local',
+    })
+    await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      nodeId: 'remote-box',
+      path: sharedPathDir,
+      id: 'shared-remote',
+    })
+    await assertRejectsCode(
+      () =>
+        kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+          nodeId: 'remote-box',
+          path: path.join(remotePosixVault, 'topics'),
+        }),
+      'notes_vault_overlap',
+      409,
+    )
+
+    // 3) Full remote CRUD + CAS conflict
+    const remoteIndex = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {
+      vault: 'remote-kb',
+    })) as NotesIndexResult
+    assert.ok(remoteIndex.notes.some((n) => n.path === 'topics/cluster.md'))
+
+    const created = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      vault: 'remote-kb',
+      folder: 'topics',
+      title: 'Remote Runbook',
+      content: 'Initial runbook.',
+    })) as NoteReadResult
+    const saved = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'remote-kb',
+      path: created.path,
+      content: `${created.content}\nStep 2.\n`,
+      expectedSha256: created.sha256,
+    })) as NoteSaveResult
+    assert.notEqual(saved.sha256, created.sha256)
+    await assertRejectsCode(
+      () =>
+        kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+          vault: 'remote-kb',
+          path: created.path,
+          content: 'Stale write',
+          expectedSha256: created.sha256,
+        }),
+      'conflict',
+      409,
+    )
+
+    // 4) Remote streaming POST/GET /assets (ETag, 304, forced attachment on SVG)
+    const hubHandler = createHubHandler({
+      auth: {
+        verifyToken: async (token: string) => token === cred.token,
+        status: async () => ({ configured: true }),
+        setup: async () => {
+          throw new Error('unused')
+        },
+        login: async () => {
+          throw new Error('unused')
+        },
+      },
+      plugins: kernel.plugins,
+      stash: kernel.stash,
+    } as unknown as Parameters<typeof createHubHandler>[0])
+    const authHeaders = { authorization: `Bearer ${cred.token}` }
+    const routeBase = `http://localhost/api/plugins/${encodeURIComponent(NOTES_PLUGIN_ID)}/routes/assets`
+    const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>', 'utf-8')
+    const upRes = await hubHandler(
+      new Request(`${routeBase}?vault=remote-kb&name=diagram.svg`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'image/svg+xml' },
+        body: svgBytes,
+      }),
+    )
+    assert.equal(upRes.status, 201)
+    const uploaded = (await upRes.json()) as WriteVaultAssetResult
+    assert.ok(uploaded.path.startsWith('assets/'))
+
+    const getRes = await hubHandler(
+      new Request(`${routeBase}?vault=remote-kb&path=${encodeURIComponent(uploaded.path)}`, { headers: authHeaders }),
+    )
+    assert.equal(getRes.status, 200)
+    assert.ok(getRes.headers.get('content-disposition')?.startsWith('attachment;'), 'SVG must force attachment download')
+    const etag = getRes.headers.get('etag')
+    assert.ok(etag !== null && etag.length > 0)
+    assert.deepEqual(Buffer.from(await getRes.arrayBuffer()), svgBytes)
+
+    const notModRes = await hubHandler(
+      new Request(`${routeBase}?vault=remote-kb&path=${encodeURIComponent(uploaded.path)}`, {
+        headers: { ...authHeaders, 'if-none-match': etag },
+      }),
+    )
+    assert.equal(notModRes.status, 304)
+
+    // 5) Remote Git history + init_git baseline + revision
+    const initGit = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'init_git', {
+      vault: 'remote-kb',
+    })) as InitGitResult
+    assert.equal(initGit.initialized, true)
+    const hist = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      vault: 'remote-kb',
+      path: 'topics/cluster.md',
+    })) as NoteHistoryResult
+    assert.equal(hist.gitAvailable, true)
+    assert.equal(hist.entries.length, 1)
+    assert.equal(hist.entries[0]!.subject, 'notes: init vault baseline')
+    const rev = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'revision', {
+      vault: 'remote-kb',
+      path: 'topics/cluster.md',
+      rev: hist.entries[0]!.rev,
+    })) as NoteRevisionResult
+    assert.ok(rev.content.includes('Cluster architecture on remote-box.'))
+
+    // 6) Remote @ context-resolver & FTS5 search
+    const conv = await kernel.conversations.createConversation({ profileId: 'assistant', title: 'Remote Ref' })
+    const resolver = kernel.plugins
+      .consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+      .find((entry) => entry.pluginId === NOTES_PLUGIN_ID)!
+    const convSummary = kernel.conversations.getConversation(conv.id)
+    const resolvedOnline = await resolver.impl.resolve({
+      reference: { provider: NOTES_PLUGIN_ID, id: 'remote-kb:topics/cluster.md', label: 'Remote Cluster Spec' },
+      conversation: convSummary,
+      maxBytes: 24_576,
+    })
+    assert.ok(resolvedOnline.content.includes('Cluster architecture on remote-box.'))
+
+    // Index local note too so we can verify online vaults keep working while remote-box is offline
+    await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'topics',
+      title: 'Local Cluster Anchor',
+      content: 'Cluster architecture on local.',
+    })
+    const searchBeforeOffline = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+      query: 'Cluster architecture',
+    })) as SearchNotesResult
+    assert.ok(searchBeforeOffline.hits.some((h) => h.vault === 'remote-kb'))
+    assert.ok(searchBeforeOffline.hits.some((h) => h.vault === 'default'))
+
+    // 7) Toggle remote-box OFFLINE: 0ms 409 node_offline on single-vault ops & @ resolver,
+    //    complete_notes & search skip offline cleanly, FTS5 preserves rows until reconnect!
+    sim.setOnline('remote-box', false)
+
+    const vaultsOffline = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'vaults', {})) as NotesVaultsResult
+    assert.equal(vaultsOffline.vaults.find((v) => v.id === 'remote-kb')?.online, false)
+
+    const t0 = Date.now()
+    await assertRejectsCode(
+      () => kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { vault: 'remote-kb', path: 'topics/cluster.md' }),
+      'node_offline',
+      409,
+    )
+    assert.ok(Date.now() - t0 < 2_000, 'offline remote vault must fail fast in 0ms without waiting')
+    await assertRejectsCode(
+      () =>
+        resolver.impl.resolve({
+          reference: { provider: NOTES_PLUGIN_ID, id: 'remote-kb:topics/cluster.md', label: 'Remote Cluster Spec' },
+          conversation: convSummary,
+          maxBytes: 24_576,
+        }),
+      'node_offline',
+      409,
+    )
+    const offlineAssetRes = await hubHandler(
+      new Request(`${routeBase}?vault=remote-kb&path=${encodeURIComponent(uploaded.path)}`, { headers: authHeaders }),
+    )
+    assert.equal(offlineAssetRes.status, 409)
+
+    // complete_notes skips offline remote-box without blocking default or win-docs!
+    const completionOffline = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'complete_notes', {
+      query: 'Cluster',
+    })) as { items: ComposerCompletionItem[] }
+    assert.ok(completionOffline.items.some((i) => i.label === 'Local Cluster Anchor'))
+    assert.equal(completionOffline.items.some((i) => i.id.startsWith('remote-kb:')), false)
+
+    // Single-vault search targeting offline remote-kb fails fast with 409 node_offline
+    await assertRejectsCode(
+      () =>
+        kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+          vault: 'remote-kb',
+          query: 'Cluster architecture',
+        }),
+      'node_offline',
+      409,
+    )
+
+    // helmx.search (Omnibox) skips offline remote-box without blocking online vaults
+    const searchProvider = kernel.plugins
+      .consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)
+      .find((entry) => entry.pluginId === NOTES_PLUGIN_ID)!
+    const omniboxOffline = await searchProvider.impl.search(
+      { query: 'Cluster architecture', limit: 10 },
+      new AbortController().signal,
+    )
+    assert.ok(omniboxOffline.some((item) => item.title === 'Local Cluster Anchor'))
+    assert.equal(
+      omniboxOffline.some((item) => item.target.includes('vault=remote-kb')),
+      false,
+      'Omnibox helmx.search must skip offline remote vaults',
+    )
+
+    // All-vaults FTS5 index preserves offline remote-kb rows (NEVER wiped when temporarily offline!)
+    const ftsPreserved = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+      query: 'Cluster architecture',
+    })) as SearchNotesResult
+    assert.ok(ftsPreserved.hits.some((h) => h.vault === 'default'))
+    assert.ok(
+      ftsPreserved.hits.some((h) => h.vault === 'remote-kb' && h.path === 'topics/cluster.md'),
+      'FTS5 rows for temporarily offline remote vaults must be preserved (never wiped)',
+    )
+
+    // 8) Write a fresh file on remote-box while offline, then reconnect -> node.changed auto-syncs it!
+    await writeFile(
+      path.join(remotePosixVault, 'topics', 'reconnected.md'),
+      '---\ntitle: "Reconnected Sync Note"\n---\n\nArrived after reconnect.\n',
+      'utf-8',
+    )
+    sim.setOnline('remote-box', true)
+    await waitFor(
+      async () => {
+        const omniboxOnline = await searchProvider.impl.search(
+          { query: 'Reconnected Sync', limit: 10 },
+          new AbortController().signal,
+        )
+        return omniboxOnline.some((item) => item.title === 'Reconnected Sync Note')
+      },
+      { timeoutMs: 5_000, intervalMs: 25, label: 'node.changed reconnect must auto-sync remote-box into FTS5 & Omnibox' },
+    )
+
+    // 9) Non-blocking startup when default notes profile points to an OFFLINE remote node!
+    const notesProfile = (await kernel.profiles.get(NOTES_PROFILE_ID))!
+    await kernel.profiles.save({ ...notesProfile, nodeId: 'offline-boot-box', cwd: '/srv/offline-notes' })
+  } finally {
+    cred.dispose()
+    await kernel.close()
+  }
+
+  // Reopen runtime against same dataDir where notes profile points to offline-boot-box -> start() MUST NOT hang or throw!
+  const kernelReboot = await KernelRuntime.open({
+    execution: sim.factory,
+    platform: createPlatform,
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    cwd: dataDir,
+    model: 'faux/faux-1',
+    providers: [faux.provider],
+    autoResume: false,
+  })
+  try {
+    await kernelReboot.plugins.register(createNotesPlugin({ autoCommitDebounceMs: 50 }))
+    const bootStart = Date.now()
+    await kernelReboot.start()
+    assert.ok(Date.now() - bootStart < 5_000, 'Hub boot must never block on offline remote default vault')
+    await assertRejectsCode(
+      () => kernelReboot.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {}),
+      'node_offline',
+      409,
+    )
+  } finally {
+    await kernelReboot.close()
+    await cleanupDir(root)
+  }
+})
+
+test('agent parity & explicit Profile.restrictToCwd guard: unrestricted notes assistant mounts cross-node vaults while sandboxed profile blocks cross-node & out-of-cwd with 403 path_outside_workspace', TIMEOUT, async () => {
+  const root = await makeTempDir('helmx-notes-parity-')
+  const dataDir = path.join(root, 'data')
+  const sandboxCwd = path.join(root, 'sandbox')
+  const outsideLocalDir = path.join(root, 'outside-local')
+  const remoteDir = path.join(root, 'remote-notes')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(path.join(sandboxCwd, 'inside-vault'), { recursive: true })
+  await mkdir(outsideLocalDir, { recursive: true })
+  await mkdir(remoteDir, { recursive: true })
+
+  const sim = createSimulatedRemoteFabricFactory([{ nodeId: 'remote-dev', platform: 'linux', online: true }])
+  const faux = fauxProvider()
+  const kernel = await KernelRuntime.open({
+    execution: sim.factory,
+    platform: createPlatform,
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    cwd: dataDir,
+    model: 'faux/faux-1',
+    providers: [faux.provider],
+    autoResume: false,
+  })
+  try {
+    await kernel.nodes.issueNodeToken('remote-dev')
+    await kernel.plugins.register(createNotesPlugin())
+    await kernel.start()
+
+    // 1) Default bootstrapped `notes` profile has restrictToCwd unset -> full cross-dir & cross-node Agent parity!
+    const notesConv = await kernel.conversations.createConversation({
+      profileId: NOTES_PROFILE_ID,
+      title: 'Notes Agent Parity',
+    })
+    const mountedLocal = (await kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'add_vault',
+      { path: outsideLocalDir, id: 'outside-local' },
+      { conversationId: notesConv.id },
+    )) as NotesVaultInfo
+    assert.equal(mountedLocal.id, 'outside-local')
+
+    const mountedRemote = (await kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'add_vault',
+      { nodeId: 'remote-dev', path: remoteDir, id: 'remote-dev-kb' },
+      { conversationId: notesConv.id },
+    )) as NotesVaultInfo
+    assert.equal(mountedRemote.nodeId, 'remote-dev')
+
+    // 2) Explicitly sandboxed profile (`restrictToCwd: true`) strictly enforces BOTH same-node AND path containment!
+    await kernel.profiles.save({
+      id: 'sandboxed-worker',
+      name: 'Sandboxed Worker',
+      nodeId: 'local',
+      cwd: sandboxCwd,
+      restrictToCwd: true,
+    })
+    const sandboxConv = await kernel.conversations.createConversation({
+      profileId: 'sandboxed-worker',
+      nodeId: 'local',
+      cwd: sandboxCwd,
+    })
+
+    // Cross-node add_vault blocked with 403 path_outside_workspace
+    await assertRejectsCode(
+      () =>
+        kernel.plugins.invokeAction(
+          NOTES_PLUGIN_ID,
+          'add_vault',
+          { nodeId: 'remote-dev', path: remoteDir, id: 'blocked-remote' },
+          { conversationId: sandboxConv.id },
+        ),
+      'path_outside_workspace',
+      403,
+    )
+    // Out-of-cwd local add_vault blocked with 403 path_outside_workspace
+    await assertRejectsCode(
+      () =>
+        kernel.plugins.invokeAction(
+          NOTES_PLUGIN_ID,
+          'add_vault',
+          { path: root, id: 'blocked-parent' },
+          { conversationId: sandboxConv.id },
+        ),
+      'path_outside_workspace',
+      403,
+    )
+    // Inside-cwd same-node add_vault succeeds
+    const allowedInside = (await kernel.plugins.invokeAction(
+      NOTES_PLUGIN_ID,
+      'add_vault',
+      { path: path.join(sandboxCwd, 'inside-vault'), id: 'allowed-inside' },
+      { conversationId: sandboxConv.id },
+    )) as NotesVaultInfo
+    assert.equal(allowedInside.id, 'allowed-inside')
+  } finally {
+    await kernel.close()
+    await cleanupDir(root)
+  }
+})
+
+test('default vault .md-only autoCommit: debounced commits on default vault, never commits assets/ or external vaults, idle timer does not hold liveTasks, and autoCommit=false disables', TIMEOUT, async () => {
+  const extVaultDir = await makeTempDir('helmx-notes-autocommit-ext-')
+  const rt = await openMinimalRuntime([createNotesPlugin({ autoCommitDebounceMs: 40 })], {
+    prefix: 'helmx-notes-autocommit-',
+  })
+  const cred = rt.kernel.processTokens.createProcessToken()
+  try {
+    const defaultVaultDir = path.join(rt.dataDir, 'notes')
+
+    // 1) Default vault fresh bootstrap auto-initializes Git; creating a .md note auto-commits after 40ms debounce
+    const note = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'topics',
+      title: 'Auto Commit Note',
+      content: 'First version.',
+    })) as NoteReadResult
+
+    // Idle debounce timer MUST NOT hold liveTasks (plugin remains disable-eligible once idle)
+    await waitFor(
+      async () => {
+        const h = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+          path: note.path,
+        })) as NoteHistoryResult
+        return h.gitAvailable && h.entries.length >= 1
+      },
+      { timeoutMs: 5_000, intervalMs: 30, label: 'default vault .md write must auto-commit after debounce' },
+    )
+
+    // 2) Uploading an asset under assets/ MUST NEVER be auto-committed
+    const hubHandler = createHubHandler({
+      auth: {
+        verifyToken: async (token: string) => token === cred.token,
+        status: async () => ({ configured: true }),
+        setup: async () => {
+          throw new Error('unused')
+        },
+        login: async () => {
+          throw new Error('unused')
+        },
+      },
+      plugins: rt.kernel.plugins,
+      stash: rt.kernel.stash,
+    } as unknown as Parameters<typeof createHubHandler>[0])
+    const routeBase = `http://localhost/api/plugins/${encodeURIComponent(NOTES_PLUGIN_ID)}/routes/assets`
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    )
+    const upRes = await hubHandler(
+      new Request(`${routeBase}?name=shot.png`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${cred.token}`, 'content-type': 'image/png' },
+        body: pngBytes,
+      }),
+    )
+    assert.equal(upRes.status, 201)
+    const uploaded = (await upRes.json()) as WriteVaultAssetResult
+    // Trigger another .md edit to ensure even when auto-commit runs, assets/ stays untracked!
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: note.path,
+      content: `${note.content}\nSecond version referencing ![](${uploaded.path}).\n`,
+      expectedSha256: note.sha256,
+    })
+    await waitFor(
+      async () => {
+        const h = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+          path: note.path,
+        })) as NoteHistoryResult
+        return h.entries.length >= 2
+      },
+      { timeoutMs: 5_000, intervalMs: 30, label: 'second .md edit must auto-commit' },
+    )
+    const trackedFiles = (await execFileAsync('git', ['ls-files'], { cwd: defaultVaultDir })).stdout
+    assert.equal(trackedFiles.includes(uploaded.path), false, 'assets/ binary MUST NEVER be committed by autoCommit')
+
+    // 3) External vault NEVER auto-commits even when it has its own Git repo
+    await writeFile(path.join(extVaultDir, 'ext.md'), '# External\n', 'utf-8')
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', { path: extVaultDir, id: 'ext-git' })
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'init_git', { vault: 'ext-git' })
+    const extRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      vault: 'ext-git',
+      path: 'ext.md',
+    })) as NoteReadResult
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'ext-git',
+      path: 'ext.md',
+      content: '# External Updated\n',
+      expectedSha256: extRead.sha256,
+    })
+    await new Promise((r) => setTimeout(r, 150))
+    const extHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      vault: 'ext-git',
+      path: 'ext.md',
+    })) as NoteHistoryResult
+    assert.equal(extHist.entries.length, 1, 'external vault must NEVER auto-commit beyond init_git baseline')
+
+    // 4) Setting config.autoCommit = false disables default vault auto-commit
+    await rt.kernel.plugins.setConfig(NOTES_PLUGIN_ID, { autoCommit: false })
+    const beforeDisableHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      path: note.path,
+    })) as NoteHistoryResult
+    const latestNote = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: note.path,
+    })) as NoteReadResult
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: note.path,
+      content: `${latestNote.content}\nThird version while disabled.\n`,
+      expectedSha256: latestNote.sha256,
+    })
+    await new Promise((r) => setTimeout(r, 150))
+    const afterDisableHist = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      path: note.path,
+    })) as NoteHistoryResult
+    assert.equal(afterDisableHist.entries.length, beforeDisableHist.entries.length, 'autoCommit=false must not auto-commit')
+  } finally {
+    cred.dispose()
+    await rt.close()
+    await cleanupDir(extVaultDir)
+  }
+})
+
+test('AI-native capture_conversation & plan_inbox_cleanup: explicit 409 model_not_configured without silent fallback, >20-turn capture, and atomic merge with verbatim body preservation', TIMEOUT, async () => {
+  // 1) Explicit 409 model_not_configured when NO model is configured (no silent deterministic fallback!)
+  const noModelDir = await makeTempDir('helmx-notes-no-model-')
+  let seededConvId = 0
+  // First seed a real conversation turn + inbox note, then reopen with zero providers/models.
+  const seedRt = await openMinimalRuntime([createNotesPlugin()], { dataDir: noModelDir })
+  try {
+    seedRt.faux.setResponses([fauxAssistantMessage('Redis uses in-memory storage for sub-millisecond reads.')])
+    const seededConv = await seedRt.kernel.conversations.createConversation({ profileId: 'assistant', title: 'No Model' })
+    seededConvId = seededConv.id
+    await seedRt.kernel.conversations.submitInput(seededConv.id, 'Why is Redis fast?', { origin: 'human' })
+    await seedRt.kernel.conversations.waitForIdle(seededConv.id)
+    await seedRt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'inbox/2026-12',
+      title: 'Inbox Note',
+      content: 'Needs AI.',
+    })
+  } finally {
+    await seedRt.close()
+  }
+
+  const noModelKernel = await KernelRuntime.open({
+    execution: createEnvFabric,
+    platform: createPlatform,
+    buildProvider: createPluginBuildProvider(),
+    dataDir: noModelDir,
+    cwd: noModelDir,
+    providers: [],
+    autoResume: false,
+  })
+  try {
+    await noModelKernel.plugins.register(createNotesPlugin())
+    await noModelKernel.start()
+    await assertRejectsCode(
+      () => noModelKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', { conversationId: seededConvId }),
+      'model_not_configured',
+      409,
+    )
+    await assertRejectsCode(
+      () => noModelKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'plan_inbox_cleanup', {}),
+      'model_not_configured',
+      409,
+    )
+    await assertRejectsCode(
+      () => noModelKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', { text: 'hello', preset: 'concise' }),
+      'model_not_configured',
+      409,
+    )
+  } finally {
+    await noModelKernel.close()
+    await cleanupDir(noModelDir)
+  }
+
+  // 2) Full AI-native plan_inbox_cleanup with hint + atomic merge + verbatim body preservation on move
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-ai-native-' })
+  try {
+    const inbox1 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'inbox/2026-12',
+      title: 'Redis Part 1',
+      content: 'Use maxmemory-policy allkeys-lru.',
+    })) as NoteReadResult
+    const inbox2 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'inbox/2026-12',
+      title: 'Redis Part 2',
+      content: 'Avoid KEYS * in production.',
+    })) as NoteReadResult
+    const verbatimNote = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'inbox/2026-12',
+      title: 'Verbatim Check',
+      content: 'EXACT_BODY_LINE_WITH_CODE(`a === b`)',
+    })) as NoteReadResult
+
+    rt.faux.setResponses([
+      fauxAssistantMessage(
+        JSON.stringify({
+          proposals: [
+            {
+              kind: 'merge',
+              summary: 'Merge Redis Part 1 & 2 into topics/redis-best-practices.md',
+              sourcePaths: [inbox1.path, inbox2.path],
+              targetPath: 'topics/redis-best-practices.md',
+              title: 'Redis Best Practices',
+              tags: ['redis', 'ops'],
+              mergedBody: '- Use maxmemory-policy allkeys-lru.\n- Avoid KEYS * in production.',
+            },
+            {
+              kind: 'move',
+              summary: 'Move Verbatim Check to topics/verbatim-check.md',
+              path: verbatimNote.path,
+              targetPath: 'topics/verbatim-check.md',
+              title: 'Verbatim Archived',
+              tags: ['verified'],
+            },
+          ],
+        }),
+      ),
+    ])
+
+    const plan = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'plan_inbox_cleanup', {
+      hint: 'Merge related Redis notes into one guide',
+    })) as PlanInboxCleanupResult
+    assert.equal(plan.proposals.length, 2)
+    const mergeItem = plan.proposals.find((p) => p.kind === 'merge')
+    const moveItem = plan.proposals.find((p) => p.kind === 'move')
+    assert.ok(mergeItem !== undefined && mergeItem.sourcePaths?.length === 2)
+    assert.ok(moveItem !== undefined && moveItem.newContent?.includes('EXACT_BODY_LINE_WITH_CODE(`a === b`)'))
+
+    const applied = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'apply_proposal', {
+      items: plan.proposals.map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        summary: p.summary,
+        vault: p.vault,
+        path: p.path,
+        ...(p.targetVault !== undefined ? { targetVault: p.targetVault } : {}),
+        ...(p.targetPath !== undefined ? { targetPath: p.targetPath } : {}),
+        ...(p.expectedSha256 !== undefined ? { expectedSha256: p.expectedSha256 } : {}),
+        ...(p.sourcePaths !== undefined ? { sourcePaths: p.sourcePaths } : {}),
+        ...(p.newContent !== undefined ? { newContent: p.newContent } : {}),
+      })),
+    })) as ApplyOrganizerProposalResult
+    assert.equal(applied.applied.length, 2)
+    assert.equal(applied.errors.length, 0)
+
+    const mergedRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/redis-best-practices.md',
+    })) as NoteReadResult
+    assert.equal(mergedRead.title, 'Redis Best Practices')
+    assert.ok(mergedRead.body.includes('allkeys-lru'))
+    assert.ok(mergedRead.body.includes('Avoid KEYS *'))
+
+    // Both absorbed inbox notes were deleted atomically after target write succeeded
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: inbox1.path }),
+      'not_found',
+      404,
+    )
+    await assertRejectsCode(
+      () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', { path: inbox2.path }),
+      'not_found',
+      404,
+    )
+
+    // Moved note preserved exact disk body verbatim
+    const movedRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/verbatim-check.md',
+    })) as NoteReadResult
+    assert.equal(movedRead.title, 'Verbatim Archived')
+    assert.ok(movedRead.body.includes('EXACT_BODY_LINE_WITH_CODE(`a === b`)'))
+  } finally {
+    await rt.close()
   }
 })

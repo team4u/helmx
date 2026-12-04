@@ -55,7 +55,33 @@ const SOURCE_CONV_URL_RE = /^helmx:\/\/conversation\/([1-9]\d*)(?:#entry-([1-9]\
 const DEFAULT_MAX_TURNS = 12
 const DEFAULT_MAX_BODY_CHARS = 2_400
 const DEFAULT_MAX_RAW_CHARS = 2_400
+const DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS = 48_000
 const MAX_TITLE_CODE_POINTS = 60
+const TRAILING_CAPTURE_COMMAND_RE = /^\/capture(?:\s+[\s\S]*)?$/i
+
+export interface PreparedCaptureTranscript {
+  transcript: string
+  turnCount: number
+  lastEntryId?: number
+}
+
+export interface ParsedCaptureModelOutput {
+  title: string
+  tags: string[]
+  summaryBody: string
+}
+
+export const CAPTURE_DISTILL_SYSTEM_PROMPT = [
+  'You are a personal knowledge archivist distilling a conversation into a concise, high-signal Markdown note.',
+  'Return ONLY a valid JSON object matching this exact shape (no commentary before or after):',
+  '{"title":"Short specific title","tags":["tag1","tag2"],"summaryBody":"Clean Markdown body without YAML frontmatter"}',
+  'Rules:',
+  '- Match the primary language of the conversation.',
+  '- Keep concrete decisions, conclusions, commands, code snippets, file paths, and key facts from across the entire conversation (head, middle, and tail).',
+  '- Never include conversational filler, greetings, or boilerplate headings.',
+  '- If a Focus Hint is provided, prioritize and organize the note around that semantic focus.',
+  '- Use 1 to 5 concise tags.',
+].join('\n')
 
 const AI_FLUFF_PREFIX_PATTERNS: readonly RegExp[] = [
   /^(?:好的|当然|没问题|明白了|收到|很高兴为您解答|非常乐意)[，,！!。.\s]*/u,
@@ -434,5 +460,233 @@ export function extractDistilledConversationDraft(
     tags: ['capture'],
     turnCount: recentTurns.length,
     ...(lastEntryId !== undefined ? { lastEntryId } : {}),
+  }
+}
+
+function formatTranscriptTurn(turn: ExtractedTurn, index: number, maxTurnChars?: number): string {
+  const speaker = turn.role === 'user' ? 'User' : 'Assistant'
+  const body =
+    maxTurnChars !== undefined && turn.text.length > maxTurnChars
+      ? truncateCodePoints(turn.text, maxTurnChars)
+      : turn.text
+  return `[Turn ${index + 1} - ${speaker}]\n${body}`
+}
+
+/**
+ * Prepare a clean, redacted conversation transcript for AI-native `/capture`:
+ * - Slices strictly after the latest `pi.reset` (`/clear`);
+ * - Keeps human inputs + final assistant visible prose (strips tool noise & trailing `/capture` self-invocation);
+ * - Redacts every turn via `redact`;
+ * - Caps total budget (`maxChars`, default 48_000) preserving head + middle + tail turns
+ *   so 20+ turn middle conclusions are never dropped.
+ */
+export function prepareConversationTranscriptForCapture(
+  entries: ReadonlyArray<Pick<ConversationEntry, 'id' | 'kind' | 'data' | 'model'>>,
+  options: { redact?: (text: string) => string; maxChars?: number } = {},
+): PreparedCaptureTranscript {
+  const redact = options.redact ?? ((text: string) => text)
+  const maxChars = Math.max(
+    1_000,
+    Math.floor(options.maxChars ?? DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS),
+  )
+
+  let resetIdx = -1
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i]!.kind === 'pi.reset') {
+      resetIdx = i
+      break
+    }
+  }
+  const activeEntries = resetIdx >= 0 ? entries.slice(resetIdx + 1) : entries
+
+  const turns: ExtractedTurn[] = []
+  for (const entry of activeEntries) {
+    const entryId = parseOptionalNumericEntryId(entry.id)
+    if (entry.kind === 'helmx.input') {
+      if (!isPlainObject(entry.data)) continue
+      const rawText = typeof entry.data.text === 'string' ? entry.data.text : ''
+      const text = collapseWhitespace(redact(rawText))
+      if (text === '') continue
+      turns.push({ role: 'user', text, ...(entryId !== undefined ? { entryId } : {}) })
+      continue
+    }
+    if (entry.kind === 'pi.assistant') {
+      const assistantRaw = lastAssistantText([entry as ConversationEntry])
+      const text = collapseWhitespace(redact(assistantRaw))
+      if (text === '') continue
+      turns.push({ role: 'assistant', text, ...(entryId !== undefined ? { entryId } : {}) })
+    }
+  }
+
+  // Strip trailing `/capture ...` self-invocation(s) so the captured note doesn't summarize the slash command itself.
+  while (
+    turns.length > 0 &&
+    turns[turns.length - 1]!.role === 'user' &&
+    TRAILING_CAPTURE_COMMAND_RE.test(turns[turns.length - 1]!.text)
+  ) {
+    turns.pop()
+  }
+
+  if (turns.length === 0) {
+    return { transcript: '', turnCount: 0 }
+  }
+
+  const lastEntryId = [...turns].reverse().find((t) => t.entryId !== undefined)?.entryId
+  const fullBlocks = turns.map((turn, idx) => formatTranscriptTurn(turn, idx))
+  const fullJoined = fullBlocks.join('\n\n')
+  if (fullJoined.length <= maxChars) {
+    return {
+      transcript: fullJoined,
+      turnCount: turns.length,
+      ...(lastEntryId !== undefined ? { lastEntryId } : {}),
+    }
+  }
+
+  // Budgeted head + middle + tail selection so early context, middle conclusions, and final state are all preserved.
+  const perTurnCap = Math.max(400, Math.min(4_000, Math.floor(maxChars / 8)))
+  const clippedBlocks = turns.map((turn, idx) => formatTranscriptTurn(turn, idx, perTurnCap))
+  const selectedIndices = new Set<number>()
+  let usedChars = 0
+
+  const tryAdd = (idx: number, budgetLimit: number): boolean => {
+    if (idx < 0 || idx >= turns.length || selectedIndices.has(idx)) return false
+    const block = clippedBlocks[idx]!
+    const cost = block.length + (selectedIndices.size > 0 ? 2 : 0)
+    if (usedChars + cost > budgetLimit) return false
+    selectedIndices.add(idx)
+    usedChars += cost
+    return true
+  }
+
+  const reserveGap = 120
+  const effectiveBudget = Math.max(400, maxChars - reserveGap)
+  const headBudget = Math.floor(effectiveBudget * 0.25)
+  const tailBudget = Math.floor(effectiveBudget * 0.40)
+
+  // 1) Head turns (chronological from start)
+  for (let i = 0; i < turns.length; i += 1) {
+    if (!tryAdd(i, headBudget)) break
+  }
+
+  // 2) Tail turns (from end backward)
+  const tailLimit = usedChars + tailBudget
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (selectedIndices.has(i)) break
+    if (!tryAdd(i, tailLimit)) break
+  }
+
+  // 3) Middle turns (spread symmetrically from center outward across remaining unselected span)
+  const unselected: number[] = []
+  for (let i = 0; i < turns.length; i += 1) {
+    if (!selectedIndices.has(i)) unselected.push(i)
+  }
+  if (unselected.length > 0) {
+    const midCenter = Math.floor(unselected.length / 2)
+    const middleOrder: number[] = []
+    for (let offset = 0; offset <= unselected.length; offset += 1) {
+      const right = midCenter + offset
+      const left = midCenter - offset
+      if (right < unselected.length) middleOrder.push(unselected[right]!)
+      if (offset > 0 && left >= 0) middleOrder.push(unselected[left]!)
+    }
+    for (const idx of middleOrder) {
+      tryAdd(idx, effectiveBudget)
+    }
+  }
+
+  // Guarantee at least the final turn is present even if a single turn is huge.
+  if (selectedIndices.size === 0) {
+    return {
+      transcript: truncateCodePoints(fullBlocks[fullBlocks.length - 1]!, maxChars),
+      turnCount: turns.length,
+      ...(lastEntryId !== undefined ? { lastEntryId } : {}),
+    }
+  }
+
+  const ordered = [...selectedIndices].sort((a, b) => a - b)
+  const outParts: string[] = []
+  for (let i = 0; i < ordered.length; i += 1) {
+    const idx = ordered[i]!
+    if (i > 0 && idx > ordered[i - 1]! + 1) {
+      const skipped = idx - ordered[i - 1]! - 1
+      outParts.push(`[... ${skipped} turn(s) omitted ...]`)
+    }
+    outParts.push(clippedBlocks[idx]!)
+  }
+
+  return {
+    transcript: outParts.join('\n\n'),
+    turnCount: turns.length,
+    ...(lastEntryId !== undefined ? { lastEntryId } : {}),
+  }
+}
+
+function stripOuterJsonFence(raw: string): string {
+  const trimmed = raw.trim()
+  const match = /^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/.exec(trimmed)
+  if (match !== null) {
+    return match[1]!.trim()
+  }
+  return trimmed
+}
+
+/**
+ * Strictly parse AI-native `/capture` model JSON output (`{ title, tags, summaryBody }`).
+ * Strips optional markdown JSON code fences and throws `502 invalid_model_output` on invalid JSON/shape.
+ */
+export function parseCaptureModelOutput(rawText: string): ParsedCaptureModelOutput {
+  if (typeof rawText !== 'string' || rawText.trim() === '') {
+    throw new HelmxError(
+      'invalid_model_output',
+      'Model returned empty output for conversation capture',
+      502,
+    )
+  }
+  const unwrapped = stripOuterJsonFence(rawText)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(unwrapped)
+  } catch (err) {
+    throw new HelmxError(
+      'invalid_model_output',
+      `Model returned invalid JSON for conversation capture: ${err instanceof Error ? err.message : String(err)}`,
+      502,
+    )
+  }
+
+  if (!isPlainObject(parsed)) {
+    throw new HelmxError(
+      'invalid_model_output',
+      'Model output for conversation capture must be a JSON object',
+      502,
+    )
+  }
+
+  const rawTitle = typeof parsed.title === 'string' ? parsed.title.replace(/[\r\n]+/g, ' ').trim() : ''
+  const rawBody = typeof parsed.summaryBody === 'string' ? parsed.summaryBody.trim() : ''
+  if (rawTitle === '' || rawBody === '') {
+    throw new HelmxError(
+      'invalid_model_output',
+      'Model output for conversation capture requires non-empty "title" and "summaryBody" strings',
+      502,
+    )
+  }
+
+  let tags: string[] = []
+  if (parsed.tags !== undefined) {
+    if (!Array.isArray(parsed.tags) || !parsed.tags.every((item) => typeof item === 'string')) {
+      throw new HelmxError(
+        'invalid_model_output',
+        'Model output "tags" for conversation capture must be an array of strings',
+        502,
+      )
+    }
+    tags = dedupeCleanTags(parsed.tags)
+  }
+
+  return {
+    title: truncateCodePoints(rawTitle, MAX_TITLE_CODE_POINTS),
+    tags,
+    summaryBody: rawBody,
   }
 }

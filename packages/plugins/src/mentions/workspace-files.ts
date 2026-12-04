@@ -1,26 +1,24 @@
 /**
  * Workspace file scanning, short-lived caching, and query ranking for `builtin:mentions`.
  *
- * Uses `ExecutionEnv.listDir` with bounded breadth-first traversal so completion works
- * uniformly across POSIX, Windows, and remote nodes without requiring `rg` or shell tools.
+ * Uses the shared cross-node `scanNodeTree` primitive (`envScanTree` single-RPC snapshot
+ * on remote nodes with automatic legacy `listDir` fallback) so completion works uniformly
+ * across POSIX, Windows, and remote nodes without requiring `rg` or shell tools.
  */
-import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
-import type { ExecutionEnv, FileError, FileInfo } from '@earendil-works/pi-durable/env'
 import {
   CORE_WORKSPACE_REF_PROVIDER,
   HelmxError,
   cwdNotFoundError,
-  pathRulesForShape,
-  targetPathShape,
   type ComposerCompletionItem,
   type ContextReference,
+  type EnvScanTreeOptions,
+  type EnvScanTreeResult,
 } from '@helmx/protocol'
 
 export const WORKSPACE_FILES_MAX_SCAN = 2500
 export const WORKSPACE_FILES_MAX_RESULTS = 30
 export const WORKSPACE_FILES_CACHE_TTL_MS = 3000
 export const WORKSPACE_FILES_MAX_DEPTH = 12
-const WORKSPACE_SCAN_CONCURRENCY = 8
 const WORKSPACE_CACHE_MAX_ENTRIES = 64
 const MAX_REF_ID_LENGTH = 1024
 const MAX_REF_LABEL_LENGTH = 256
@@ -251,41 +249,59 @@ export function rankWorkspaceFiles(
 
 export interface ScanWorkspaceFilesOptions {
   maxFiles?: number
-  maxDepth?: number
   signal?: AbortSignal
   redact?: (text: string) => string
 }
 
-function mapRootListError(
-  error: FileError,
+export type WorkspaceTreeScanner = (
+  nodeId: string,
+  rootPath: string,
+  opts?: EnvScanTreeOptions,
+  signal?: AbortSignal,
+) => Promise<EnvScanTreeResult>
+
+function mapScanTreeError(
+  error: unknown,
   nodeId: string,
   cwd: string,
   redact: (text: string) => string,
 ): HelmxError {
-  if (error.code === 'aborted') {
-    return new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
-  }
-  const safeCwd = redact(cwd)
-  const safeMsg = redact(error.message ?? '')
-  if (error.code === 'not_found' || error.code === 'not_directory') {
-    return cwdNotFoundError(nodeId, cwd, {
-      ...(safeMsg ? { reason: safeMsg } : {}),
-      redact,
-    })
-  }
-  if (error.code === 'permission_denied') {
+  if (error instanceof HelmxError) {
+    if (error.code === 'aborted') {
+      return new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
+    }
+    if (error.code === 'node_offline' || error.code === 'cwd_not_found') {
+      return error
+    }
+    const safeCwd = redact(cwd)
+    const safeMsg = redact(error.message ?? '')
+    if (error.code === 'not_found' || error.code === 'not_a_directory') {
+      return cwdNotFoundError(nodeId, cwd, {
+        ...(safeMsg ? { reason: safeMsg } : {}),
+        redact,
+      })
+    }
+    if (error.code === 'permission_denied') {
+      return new HelmxError(
+        'permission_denied',
+        `permission denied listing workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`,
+        403,
+        { nodeId, cwd: safeCwd },
+      )
+    }
     return new HelmxError(
-      'permission_denied',
-      `permission denied listing workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`,
-      403,
+      'workspace_scan_failed',
+      `failed to list workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`,
+      502,
       { nodeId, cwd: safeCwd },
     )
   }
+  const detail = error instanceof Error ? error.message : String(error)
   return new HelmxError(
     'workspace_scan_failed',
-    `failed to list workspace '${safeCwd}' on node '${nodeId}': ${safeMsg}`,
+    `failed to list workspace '${redact(cwd)}' on node '${nodeId}': ${redact(detail)}`,
     502,
-    { nodeId, cwd: safeCwd },
+    { nodeId, cwd: redact(cwd) },
   )
 }
 
@@ -296,80 +312,41 @@ function assertNotAborted(signal: AbortSignal | undefined, nodeId: string): void
 }
 
 export async function scanWorkspaceFiles(
-  env: ExecutionEnv,
+  scanNodeTree: WorkspaceTreeScanner,
   nodeId: string,
   cwd: string,
   options: ScanWorkspaceFilesOptions = {},
 ): Promise<string[]> {
   const maxFiles = options.maxFiles ?? WORKSPACE_FILES_MAX_SCAN
-  const maxDepth = options.maxDepth ?? WORKSPACE_FILES_MAX_DEPTH
   const signal = options.signal
   const redact = options.redact ?? ((text: string) => text)
-  const execCtx = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT)
-  const rules = pathRulesForShape(targetPathShape(cwd))
+  assertNotAborted(signal, nodeId)
 
-  const listDirForRel = async (rel: string): Promise<FileInfo[]> => {
+  let scanned: EnvScanTreeResult
+  try {
+    scanned = await scanNodeTree(
+      nodeId,
+      cwd,
+      {
+        ignoreDirs: [...IGNORED_WORKSPACE_DIRS],
+        ignoreHidden: true,
+        maxEntries: maxFiles,
+      },
+      signal,
+    )
+  } catch (error) {
     assertNotAborted(signal, nodeId)
-    const dirPath = rel === '' ? cwd : rules.join(cwd, ...rel.split('/'))
-    let listed: Awaited<ReturnType<ExecutionEnv['listDir']>>
-    try {
-      listed = await env.listDir(dirPath, execCtx)
-    } catch (error) {
-      if (error instanceof HelmxError) throw error
-      assertNotAborted(signal, nodeId)
-      const detail = error instanceof Error ? error.message : String(error)
-      throw new HelmxError(
-        'workspace_scan_failed',
-        `failed to list workspace '${redact(cwd)}' on node '${nodeId}': ${redact(detail)}`,
-        502,
-        { nodeId, cwd: redact(cwd) },
-      )
-    }
-    if (!listed.ok) {
-      if (rel === '') {
-        throw mapRootListError(listed.error, nodeId, cwd, redact)
-      }
-      if (listed.error.code === 'aborted') {
-        throw new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
-      }
-      return []
-    }
-    return listed.value
+    throw mapScanTreeError(error, nodeId, cwd, redact)
   }
 
+  assertNotAborted(signal, nodeId)
   const files: string[] = []
-  let currentLevel: string[] = ['']
-  let depth = 0
-
-  while (currentLevel.length > 0 && files.length < maxFiles && depth <= maxDepth) {
-    const nextLevel: string[] = []
-    for (let offset = 0; offset < currentLevel.length && files.length < maxFiles; offset += WORKSPACE_SCAN_CONCURRENCY) {
-      const batch = currentLevel.slice(offset, offset + WORKSPACE_SCAN_CONCURRENCY)
-      const results = await Promise.all(batch.map((rel) => listDirForRel(rel)))
-      for (let i = 0; i < batch.length && files.length < maxFiles; i += 1) {
-        const rel = batch[i]!
-        const entries = [...results[i]!].sort((a, b) => compareStrings(a.name, b.name))
-        for (const entry of entries) {
-          if (entry.name === '' || entry.name === '.' || entry.name === '..') continue
-          const relPath = normalizeWorkspaceRelPath(rel === '' ? entry.name : `${rel}/${entry.name}`)
-          if (relPath === '') continue
-          if (entry.kind === 'file') {
-            if (isValidWorkspaceRelPath(relPath)) {
-              files.push(relPath)
-              if (files.length >= maxFiles) break
-            }
-          } else if (entry.kind === 'directory') {
-            if (depth < maxDepth && !isIgnoredWorkspaceDir(entry.name)) {
-              nextLevel.push(relPath)
-            }
-          }
-        }
-      }
-    }
-    currentLevel = nextLevel
-    depth += 1
+  for (const entry of scanned.entries) {
+    if (files.length >= maxFiles) break
+    const relPath = normalizeWorkspaceRelPath(entry.relPath)
+    if (relPath === '' || !isValidWorkspaceRelPath(relPath)) continue
+    files.push(relPath)
   }
-
   return files
 }
 

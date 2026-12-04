@@ -20,11 +20,13 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ExecutionEnv, FileInfo } from '@earendil-works/pi-durable/env'
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   CORE_WORKSPACE_REF_PROVIDER,
   HelmxError,
   type ConversationSummary,
+  type EnvScanTreeOptions,
+  type EnvScanTreeResult,
   type PluginDefinition,
   type Profile,
 } from '@helmx/protocol'
@@ -95,6 +97,12 @@ class MemorySessionDocStore {
 function makeControlledBackend(options: {
   onlineNodes?: Set<string>
   executionEnvImpl?: (nodeId: string, cwd: string) => ExecutionEnv
+  scanNodeTreeImpl?: (
+    nodeId: string,
+    rootPath: string,
+    opts?: EnvScanTreeOptions,
+    signal?: AbortSignal,
+  ) => Promise<EnvScanTreeResult>
 } = {}): ControlledBackend {
   const fabric = createEnvFabric({})
   const onlineNodes = options.onlineNodes
@@ -110,6 +118,10 @@ function makeControlledBackend(options: {
     },
     executionEnv: (nodeId, cwd) =>
       options.executionEnvImpl !== undefined ? options.executionEnvImpl(nodeId, cwd) : fabric.execution.envFor(nodeId, cwd),
+    scanNodeTree: (nodeId, rootPath, opts, signal) =>
+      options.scanNodeTreeImpl !== undefined
+        ? options.scanNodeTreeImpl(nodeId, rootPath, opts, signal)
+        : fabric.execution.scanTree(nodeId, rootPath, opts, signal),
     async dispatchTrigger() {},
     async deliverAgentReport() {},
     async createConversation(init) {
@@ -203,7 +215,16 @@ interface Env {
 async function makeEnv(
   extraPlugins: PluginDefinition[] = [],
   withSessionDocs = false,
-  backendOpts?: { onlineNodes?: Set<string>; executionEnvImpl?: (nodeId: string, cwd: string) => ExecutionEnv },
+  backendOpts?: {
+    onlineNodes?: Set<string>
+    executionEnvImpl?: (nodeId: string, cwd: string) => ExecutionEnv
+    scanNodeTreeImpl?: (
+      nodeId: string,
+      rootPath: string,
+      opts?: EnvScanTreeOptions,
+      signal?: AbortSignal,
+    ) => Promise<EnvScanTreeResult>
+  },
 ): Promise<Env> {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-profile-collab-'))
   const profiles = new ProfileService(dataDir)
@@ -1165,11 +1186,11 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
     writeFileSync(join(workspaceB, 'only-in-b.ts'), 'export const b = 1\n')
 
     const fabric = createEnvFabric({})
-    let envCalls = 0
+    let scanCalls = 0
     const env = await makeEnv([], false, {
-      executionEnvImpl: (nodeId, cwd) => {
-        envCalls += 1
-        return fabric.execution.envFor(nodeId, cwd)
+      scanNodeTreeImpl: (nodeId, rootPath, opts, signal) => {
+        scanCalls += 1
+        return fabric.execution.scanTree(nodeId, rootPath, opts, signal)
       },
     })
     try {
@@ -1206,7 +1227,7 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
       }
       const idsA = resA.items.map((i) => i.id)
       assert.deepEqual(idsA, ['README.md', 'package.json', 'docs/guide.mdx', 'src/mentions.ts', 'src/mentions/catalog.ts'])
-      assert.equal(envCalls, 1)
+      assert.equal(scanCalls, 1)
 
       const readme = resA.items[0]!
       assert.deepEqual(readme, {
@@ -1236,7 +1257,7 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
         { conversationId: 1 },
       )) as { items: Array<{ id: string }> }
       assert.deepEqual(queried.items.map((i) => i.id), ['src/mentions.ts', 'src/mentions/catalog.ts'])
-      assert.equal(envCalls, 1, '3s 缓存命中应复用已扫描文件列表')
+      assert.equal(scanCalls, 1, '3s 缓存命中应复用已扫描文件列表')
 
       // 3. 无 context 时使用 input.conversationId
       const byConv = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {
@@ -1268,10 +1289,13 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
         (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
       )
 
-      // 5. scanWorkspaceFiles 严格遵守 maxFiles 上限（BFS 浅层优先）
-      const capped = await scanWorkspaceFiles(fabric.execution.envFor('local', workspaceA), 'local', workspaceA, {
-        maxFiles: 2,
-      })
+      // 5. scanWorkspaceFiles 严格遵守 maxFiles 上限（单次 scanNodeTree 边界裁剪）
+      const capped = await scanWorkspaceFiles(
+        (nodeId, rootPath, opts, sig) => fabric.execution.scanTree(nodeId, rootPath, opts, sig),
+        'local',
+        workspaceA,
+        { maxFiles: 2 },
+      )
       assert.equal(capped.length, 2)
       assert.deepEqual(capped, ['README.md', 'package.json'])
     } finally {
@@ -1283,38 +1307,19 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
   }
 })
 
-test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 绝不回退本机；在线支持 Windows 路径规范化）', { timeout: 60_000 }, async () => {
-  const remoteTree = new Map<string, FileInfo[]>([
-    [
-      'C:\\repo\\app',
-      [
-        { name: 'README.md', path: 'C:\\repo\\app\\README.md', kind: 'file', size: 10, mtimeMs: 1 },
-        { name: 'src', path: 'C:\\repo\\app\\src', kind: 'directory', size: 0, mtimeMs: 1 },
-        { name: 'node_modules', path: 'C:\\repo\\app\\node_modules', kind: 'directory', size: 0, mtimeMs: 1 },
-      ],
-    ],
-    [
-      'C:\\repo\\app\\src',
-      [
-        { name: 'main.ts', path: 'C:\\repo\\app\\src\\main.ts', kind: 'file', size: 20, mtimeMs: 1 },
-      ],
-    ],
-  ])
-
-  const envCalls: Array<{ nodeId: string; cwd: string }> = []
+test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 绝不回退本机；在线单次 scanNodeTree 支持 Windows 路径规范化）', { timeout: 60_000 }, async () => {
+  const scanCalls: Array<{ nodeId: string; cwd: string }> = []
   const env = await makeEnv([], false, {
     onlineNodes: new Set(['remote-win']),
-    executionEnvImpl: (nodeId, cwd) => {
-      envCalls.push({ nodeId, cwd })
+    scanNodeTreeImpl: async (nodeId, rootPath) => {
+      scanCalls.push({ nodeId, cwd: rootPath })
       return {
-        async listDir(dirPath: string) {
-          const entries = remoteTree.get(dirPath)
-          if (entries === undefined) {
-            return { ok: false, error: { code: 'not_found', message: `missing: ${dirPath}`, path: dirPath } }
-          }
-          return { ok: true, value: entries }
-        },
-      } as unknown as ExecutionEnv
+        entries: [
+          { relPath: 'README.md', size: 10, mtimeMs: 1 },
+          { relPath: 'src/main.ts', size: 20, mtimeMs: 1 },
+        ],
+        truncated: false,
+      }
     },
   })
 
@@ -1328,7 +1333,7 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 
       cwd: '/srv/project',
     })
 
-    // 离线远端会话 → 409 node_offline，绝不调用 executionEnv 或回退 local
+    // 离线远端会话 → 409 node_offline，绝不调用 scanNodeTree 或回退 local
     await assert.rejects(
       () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 10 }),
       (err: unknown) =>
@@ -1342,13 +1347,13 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 
       () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', { profileId: 'remote-standby' }),
       (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
     )
-    assert.equal(envCalls.length, 0, '离线节点绝不得调用 executionEnv 或静默回退本机')
+    assert.equal(scanCalls.length, 0, '离线节点绝不得调用 scanNodeTree 或静默回退本机')
 
-    // 在线远端 Windows 节点 → 经 executionEnv 遍历并输出 POSIX 相对路径
+    // 在线远端 Windows 节点 → 单次 scanNodeTree 并输出 POSIX 相对路径
     const online = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 11 })) as {
       items: Array<{ id: string; label: string; hint: string; icon: string; reference: { provider: string; id: string } }>
     }
-    assert.deepEqual(envCalls, [{ nodeId: 'remote-win', cwd: 'C:\\repo\\app' }])
+    assert.deepEqual(scanCalls, [{ nodeId: 'remote-win', cwd: 'C:\\repo\\app' }])
     assert.deepEqual(
       online.items.map((i) => ({ id: i.id, label: i.label, icon: i.icon, provider: i.reference.provider })),
       [
