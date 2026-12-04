@@ -1,10 +1,10 @@
 /**
  * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`),
- * mounted inside `NoteReaderPane` with dual-mode Headless Milkdown WYSIWYG + Source editing.
- * Preserves native text double-click selection in reading mode (zero double-click-to-edit).
+ * mounted inside `NoteReaderPane` with dual-mode Headless Milkdown WYSIWYG + Source editing,
+ * reading-mode `SelectionAskBar`, double-click prose-to-edit, and quiet `NoteBacklinksSection`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -18,14 +18,22 @@ import {
 } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import { stripLeadingDuplicateH1, type NoteReadResult } from './models.ts'
+import { NOTES_DEFAULT_VAULT_ID, stripLeadingDuplicateH1, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
-import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
+import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
+import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
+import { NoteWysiwygEditor, type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
+import { SelectionAskBar, type SelectionAnchorRect } from './SelectionAskBar.tsx'
 import { NOTES_COPY, notesPropertiesToggleLabel } from './copy.ts'
+
+const PROSE_DBLCLICK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, blockquote'
+const PROSE_DBLCLICK_IGNORE_SELECTOR = 'a, button, pre, code, input, textarea'
 
 export interface NoteBodySurfaceProps {
   locale: HelmxLocale
+  vaultId?: string
+  vaultLabels?: Readonly<Record<string, string>>
   notePath: string
   sessionKey?: string
   note: NoteReadResult | undefined
@@ -46,6 +54,12 @@ export interface NoteBodySurfaceProps {
   onRetryRead: () => void
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  onOpenNoteTarget?: (vaultId: string, relPath: string) => void
+  onAskSelection?: (selectionText: string) => void
+  onCopySelectionQuote?: (selectionText: string) => void
+  onDoubleClickParagraph?: () => void
+  onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
+  onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   resolveImage?: MarkdownViewProps['resolveImage']
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
@@ -56,6 +70,8 @@ export interface NoteBodySurfaceProps {
 
 export function NoteBodySurface({
   locale,
+  vaultId = NOTES_DEFAULT_VAULT_ID,
+  vaultLabels,
   notePath,
   sessionKey,
   note,
@@ -76,6 +92,12 @@ export function NoteBodySurface({
   onRetryRead,
   onReloadFromDisk,
   onLinkClick,
+  onOpenNoteTarget,
+  onAskSelection,
+  onCopySelectionQuote,
+  onDoubleClickParagraph,
+  onSearchNotes,
+  onRewriteSelection,
   resolveImage,
   onDownloadAsset,
   onUploadAsset,
@@ -86,11 +108,76 @@ export function NoteBodySurface({
   const t = usePluginTranslator()
   const [propsOpen, setPropsOpen] = useState(false)
   const [rawOpen, setRawOpen] = useState(false)
+  const [selectionState, setSelectionState] = useState<{
+    text: string
+    anchorRect: SelectionAnchorRect | null
+  }>({ text: '', anchorRect: null })
+  const readerProseRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setPropsOpen(false)
     setRawOpen(false)
-  }, [sessionKey, note?.path])
+    setSelectionState({ text: '', anchorRect: null })
+  }, [sessionKey, note?.path, editing])
+
+  const syncReadingSelection = useCallback((): void => {
+    if (editing || typeof window === 'undefined') {
+      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+      return
+    }
+    const container = readerProseRef.current
+    if (container === null) return
+    const sel = window.getSelection?.()
+    if (sel === null || sel === undefined || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+      return
+    }
+    const range = sel.getRangeAt(0)
+    if (!container.contains(range.commonAncestorContainer)) {
+      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+      return
+    }
+    const text = sel.toString().trim()
+    if (text === '') {
+      setSelectionState((prev) => (prev.text === '' ? prev : { text: '', anchorRect: null }))
+      return
+    }
+    const rect = range.getBoundingClientRect?.()
+    const anchorRect: SelectionAnchorRect | null =
+      rect !== undefined && (rect.top !== 0 || rect.left !== 0 || rect.width !== 0)
+        ? {
+            top: Math.max(8, rect.top - 40),
+            left: Math.max(8, rect.left),
+            width: rect.width,
+            height: rect.height,
+          }
+        : null
+    setSelectionState({ text, anchorRect })
+  }, [editing])
+
+  useEffect(() => {
+    if (editing || typeof document === 'undefined') return
+    const handleSelectionChange = (): void => {
+      syncReadingSelection()
+    }
+    document.addEventListener('selectionchange', handleSelectionChange)
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange)
+    }
+  }, [editing, syncReadingSelection])
+
+  const handleProseDoubleClick = useCallback(
+    (event: MouseEvent<HTMLDivElement>): void => {
+      if (editing || onDoubleClickParagraph === undefined) return
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (target.closest(PROSE_DBLCLICK_IGNORE_SELECTOR) !== null) return
+      if (target.closest(PROSE_DBLCLICK_SELECTOR) === null) return
+      setSelectionState({ text: '', anchorRect: null })
+      onDoubleClickParagraph()
+    },
+    [editing, onDoubleClickParagraph],
+  )
 
   const attachmentLinks = useMemo(() => {
     if (note === undefined) return []
@@ -158,6 +245,7 @@ export function NoteBodySurface({
         ) : null}
         <NoteWysiwygEditor
           key={sessionKey ?? note.path}
+          vaultId={vaultId}
           notePath={notePath}
           noteTitle={note.title}
           originalContent={note.content}
@@ -174,6 +262,8 @@ export function NoteBodySurface({
           resolveImageSrc={resolveImage}
           onUploadAsset={onUploadAsset}
           onStageRemoveAsset={onStageRemoveAsset}
+          onSearchNotes={onSearchNotes}
+          onRewriteSelection={onRewriteSelection}
           registerEditorCleanup={registerEditorCleanup}
           loader={editorLoader}
         />
@@ -185,14 +275,39 @@ export function NoteBodySurface({
 
   return (
     <div className="notes-reader-wrap">
-      {note.body.trim() === '' ? (
-        <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
-      ) : displayBody !== '' ? (
-        <MarkdownView
-          text={displayBody}
-          className="notes-markdown-body"
-          onLinkClick={onLinkClick}
-          resolveImage={resolveImage}
+      <div
+        ref={readerProseRef}
+        className="notes-reader-prose-host"
+        onMouseUp={syncReadingSelection}
+        onDoubleClick={handleProseDoubleClick}
+      >
+        {note.body.trim() === '' ? (
+          <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
+        ) : displayBody !== '' ? (
+          <MarkdownView
+            text={displayBody}
+            className="notes-markdown-body"
+            onLinkClick={onLinkClick}
+            resolveImage={resolveImage}
+          />
+        ) : null}
+      </div>
+
+      {onAskSelection !== undefined && onCopySelectionQuote !== undefined ? (
+        <SelectionAskBar
+          open={selectionState.text !== ''}
+          selectionText={selectionState.text}
+          anchorRect={selectionState.anchorRect}
+          locale={locale}
+          onAskSelection={(selected) => {
+            setSelectionState({ text: '', anchorRect: null })
+            onAskSelection(selected)
+          }}
+          onCopyQuote={(selected) => {
+            setSelectionState({ text: '', anchorRect: null })
+            onCopySelectionQuote(selected)
+          }}
+          onDismiss={() => setSelectionState({ text: '', anchorRect: null })}
         />
       ) : null}
 
@@ -270,6 +385,16 @@ export function NoteBodySurface({
         items={attachmentLinks}
         onDownload={onDownloadAsset}
       />
+
+      {onOpenNoteTarget !== undefined && (note.backlinks?.length ?? 0) > 0 ? (
+        <NoteBacklinksSection
+          locale={locale}
+          backlinks={note.backlinks ?? []}
+          vaultLabels={vaultLabels}
+          currentVaultId={vaultId}
+          onOpenNote={onOpenNoteTarget}
+        />
+      ) : null}
     </div>
   )
 }

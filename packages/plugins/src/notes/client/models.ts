@@ -78,6 +78,18 @@ export interface NoteMetadataField {
   items?: string[]
 }
 
+export interface NoteBacklink {
+  vault: string
+  path: string
+  title: string
+  excerpt?: string
+}
+
+export interface NoteSourceConversation {
+  conversationId: number
+  entryId?: number
+}
+
 export interface NoteReadResult {
   path: string
   title: string
@@ -87,9 +99,99 @@ export interface NoteReadResult {
   tags: string[]
   capturedAt?: string
   extraFields?: NoteMetadataField[]
+  backlinks?: NoteBacklink[]
+  sourceConversation?: NoteSourceConversation
   modifiedAt: number
   size: number
   sha256: string
+}
+
+export interface NoteSearchHit {
+  vault: string
+  path: string
+  title: string
+  tags: string[]
+  excerpt: string
+  snippet: string
+  modifiedAt: number
+  score: number
+  sourceConversationId?: number
+}
+
+export interface NotesSearchResult {
+  hits: NoteSearchHit[]
+}
+
+export interface NoteHistoryEntry {
+  rev: string
+  shortRev: string
+  date: string
+  timestamp: number
+  author: string
+  subject: string
+}
+
+export interface NoteHistoryResult {
+  gitAvailable: boolean
+  canInitGit: boolean
+  entries: NoteHistoryEntry[]
+}
+
+export interface NoteRevisionResult {
+  rev: string
+  path: string
+  content: string
+}
+
+export interface PlanInboxProposalItem {
+  id: string
+  kind: 'update' | 'create' | 'move' | 'delete'
+  summary: string
+  vault: string
+  path: string
+  targetVault?: string
+  targetPath?: string
+  expectedSha256?: string
+  beforeContent?: string
+  newContent?: string
+}
+
+export interface PlanInboxCleanupResult {
+  vault: string
+  scannedCount: number
+  proposals: PlanInboxProposalItem[]
+}
+
+export interface ApplyProposalResult {
+  applied: Array<{
+    id: string
+    kind: 'update' | 'create' | 'move' | 'delete'
+    vault: string
+    path: string
+    targetVault?: string
+    targetPath?: string
+    sha256?: string
+  }>
+  skippedConflicts: Array<{
+    id: string
+    kind: 'update' | 'create' | 'move' | 'delete'
+    vault: string
+    path: string
+    reason: string
+  }>
+  errors: Array<{
+    id: string
+    kind: 'update' | 'create' | 'move' | 'delete'
+    vault: string
+    path: string
+    code: string
+    message: string
+  }>
+}
+
+export interface RewriteSelectionResult {
+  proposedText: string
+  model?: string
 }
 
 export interface NoteSaveResult {
@@ -461,6 +563,79 @@ export function resolveRelativeNotePath(currentNotePath: string, rawHref: string
   const finalPath = resolved.join('/')
   if (!/\.md$/i.test(finalPath)) return null
   return finalPath
+}
+
+/**
+ * Parse a cross-vault Notes Library deep-link href
+ * (`screen:builtin:notes/library?vault=...&path=...`) into `{ vaultId, relPath }`.
+ */
+export function parseNotesDeepLinkHref(rawHref: string): { vaultId: string; relPath: string } | null {
+  const trimmed = rawHref.trim()
+  const prefix = `screen:${NOTES_CLIENT_PLUGIN_ID}/${NOTES_CLIENT_SCREEN_ID}?`
+  if (!trimmed.startsWith(prefix)) return null
+  try {
+    const params = new URLSearchParams(trimmed.slice(prefix.length))
+    const rawPath = params.get('path')?.trim() ?? ''
+    if (rawPath === '' || !/\.md$/i.test(rawPath) || rawPath.includes('\\') || rawPath.includes('..')) {
+      return null
+    }
+    const vaultId = normalizeClientVaultId(params.get('vault') ?? undefined)
+    return { vaultId, relPath: rawPath }
+  } catch {
+    return null
+  }
+}
+
+function escapeMarkdownLinkLabel(label: string): string {
+  return label
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .trim()
+}
+
+function encodePosixRelativeHref(relPosix: string): string {
+  return relPosix
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')
+}
+
+/**
+ * Build a pure standard Markdown link (NEVER `[[WikiLink]]`) from one note to another:
+ * - Same vault: `[escapedLabel](encodedRelPath.md)`
+ * - Cross vault: `[escapedLabel](screen:builtin:notes/library?vault=...&path=...)`
+ */
+export function buildClientNoteMarkdownLink(
+  fromVaultId: string,
+  fromRelPath: string,
+  toVaultId: string,
+  toRelPath: string,
+  label: string,
+): string {
+  const safeLabel = escapeMarkdownLinkLabel(label) || getNoteBasenameTitle(toRelPath)
+  const normFromVault = normalizeClientVaultId(fromVaultId)
+  const normToVault = normalizeClientVaultId(toVaultId)
+  if (normFromVault !== normToVault) {
+    return `[${safeLabel}](${buildClientNoteDeepLinkTarget(toRelPath, normToVault)})`
+  }
+
+  const fromDirs = fromRelPath.split('/').slice(0, -1)
+  const toParts = toRelPath.split('/')
+  const toDirs = toParts.slice(0, -1)
+  const toFile = toParts[toParts.length - 1] ?? toRelPath
+
+  let common = 0
+  while (common < fromDirs.length && common < toDirs.length && fromDirs[common] === toDirs[common]) {
+    common += 1
+  }
+  const ups = fromDirs.length - common
+  const relSegments: string[] = []
+  for (let i = 0; i < ups; i += 1) relSegments.push('..')
+  relSegments.push(...toDirs.slice(common), toFile)
+  const relHref = encodePosixRelativeHref(relSegments.join('/'))
+  return `[${safeLabel}](${relHref})`
 }
 
 function formatEpochMs(ms: number, _locale: HelmxLocale): string {

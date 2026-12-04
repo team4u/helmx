@@ -4649,4 +4649,260 @@ describe('notes-client-interactions', () => {
       mounted.unmount()
     }
   })
+
+  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, sourceConversation chip, Outline popover, Backlinks, History CAS restore, Inbox Organizer, and double-click prose edit', { timeout: 60_000 }, async () => {
+    const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
+    assert.equal(typeof clientMod['NotesLibraryScreen'], 'function', 'client.tsx must export NotesLibraryScreen')
+    assert.equal(typeof clientMod['ComposerCaptureMenuItem'], 'function', 'client.tsx must export ComposerCaptureMenuItem')
+
+    const noteContent = [
+      '---',
+      'title: "Architecture Spec"',
+      'tags: ["arch"]',
+      'source: "helmx://conversation/42"',
+      '---',
+      '',
+      '## Overview',
+      '',
+      'Core architecture paragraph for reading and editing.',
+      '',
+      '## Details',
+      '',
+      'Detailed design notes.',
+    ].join('\n')
+
+    const saveCalls: Array<Record<string, unknown>> = []
+    const applyProposalCalls: Array<Record<string, unknown>> = []
+    const harness = createHarness({
+      onAction(actionId, input) {
+        if (actionId === 'vaults') {
+          return {
+            vaults: [
+              { id: 'default', label: 'Default Vault', path: '/vaults/default', isDefault: true, exists: true },
+            ],
+          }
+        }
+        if (actionId === 'index') {
+          return {
+            vaultDir: '/vaults/default',
+            notes: [
+              {
+                path: 'topics/overview.md',
+                title: 'Architecture Spec',
+                excerpt: 'Core architecture paragraph.',
+                tags: ['arch'],
+                modifiedAt: 1_710_000_000_000,
+                size: noteContent.length,
+                folder: 'topics',
+              },
+              {
+                path: 'topics/linked.md',
+                title: 'Linked Reference',
+                excerpt: 'Mentions Architecture Spec.',
+                tags: [],
+                modifiedAt: 1_709_000_000_000,
+                size: 64,
+                folder: 'topics',
+              },
+            ],
+            tree: [
+              {
+                name: 'topics',
+                path: 'topics',
+                kind: 'dir',
+                count: 2,
+                children: [
+                  { name: 'overview.md', path: 'topics/overview.md', kind: 'file', title: 'Architecture Spec', modifiedAt: 1_710_000_000_000 },
+                  { name: 'linked.md', path: 'topics/linked.md', kind: 'file', title: 'Linked Reference', modifiedAt: 1_709_000_000_000 },
+                ],
+              },
+            ],
+            tags: [{ tag: 'arch', count: 1 }],
+          }
+        }
+        if (actionId === 'read' && input['path'] === 'topics/overview.md') {
+          return {
+            path: 'topics/overview.md',
+            title: 'Architecture Spec',
+            content: noteContent,
+            body: '## Overview\n\nCore architecture paragraph for reading and editing.\n\n## Details\n\nDetailed design notes.',
+            tags: ['arch'],
+            modifiedAt: 1_710_000_000_000,
+            size: noteContent.length,
+            sha256: 'sha-current-v2',
+            sourceConversation: { conversationId: 42 },
+            backlinks: [
+              {
+                vault: 'default',
+                path: 'topics/linked.md',
+                title: 'Linked Reference',
+                excerpt: 'Mentions Architecture Spec.',
+              },
+            ],
+          }
+        }
+        if (actionId === 'history') {
+          return {
+            gitAvailable: true,
+            canInitGit: false,
+            entries: [
+              {
+                rev: 'aaaaaaa111111111111111111111111111111111',
+                shortRev: 'aaaaaaa',
+                date: '2026-12-04T10:00:00Z',
+                timestamp: 1_710_000_000_000,
+                author: 'Tester',
+                subject: 'Initial architecture spec',
+              },
+            ],
+          }
+        }
+        if (actionId === 'revision') {
+          return {
+            rev: String(input['rev'] ?? ''),
+            path: String(input['path'] ?? ''),
+            content: '---\ntitle: "Architecture Spec"\n---\n\nOld historical version.\n',
+          }
+        }
+        if (actionId === 'save') {
+          saveCalls.push(structuredClone(input))
+          return {
+            path: String(input['path'] ?? ''),
+            sha256: 'sha-restored-v3',
+            modifiedAt: Date.now(),
+            size: String(input['content'] ?? '').length,
+          }
+        }
+        if (actionId === 'plan_inbox_cleanup') {
+          return {
+            vault: 'default',
+            scannedCount: 1,
+            proposals: [
+              {
+                id: 'move:inbox/2026-04/20260410-1000-idea.md',
+                kind: 'move',
+                summary: 'Archive Quick Architecture Idea to topics/quick-architecture-idea.md',
+                vault: 'default',
+                path: 'inbox/2026-04/20260410-1000-idea.md',
+                targetVault: 'default',
+                targetPath: 'topics/quick-architecture-idea.md',
+                expectedSha256: 'sha-idea-1',
+                beforeContent: 'Old inbox content',
+                newContent: 'Archived topic content',
+              },
+            ],
+          }
+        }
+        if (actionId === 'apply_proposal') {
+          applyProposalCalls.push(structuredClone(input))
+          return {
+            applied: [
+              {
+                id: 'move:inbox/2026-04/20260410-1000-idea.md',
+                kind: 'move',
+                vault: 'default',
+                path: 'inbox/2026-04/20260410-1000-idea.md',
+                targetVault: 'default',
+                targetPath: 'topics/quick-architecture-idea.md',
+              },
+            ],
+            skippedConflicts: [],
+            errors: [],
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    const { stageHost } = mounted
+    try {
+      await flushMacrotask()
+      await act(async () => {})
+
+      // 1) Clickable sourceConversation chip opens conversation:42 in split screen
+      const sourceChip = stageHost.querySelector('.notes-source-conv-chip') as HTMLButtonElement | null
+      assert.ok(sourceChip !== null, 'sourceConversation chip must render in reading metadata line')
+      assert.ok((sourceChip.textContent ?? '').includes('#42'))
+      await act(async () => {
+        sourceChip.click()
+      })
+      assert.equal(harness.logs.splitScreens.at(-1), 'conversation:42')
+
+      // 2) Compact Outline Popover button renders in reading header (>= 2 headings)
+      const outlineBtn = [...stageHost.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Outline'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(outlineBtn !== undefined, 'Outline Popover trigger button must render for >= 2 headings')
+
+      // 3) Backlinks section renders at bottom of reading view and opens linked note
+      const backlinksSection = stageHost.querySelector('.notes-backlinks-section')
+      assert.ok(backlinksSection !== null, 'NoteBacklinksSection must render when backlinks exist')
+      assert.ok((backlinksSection.textContent ?? '').includes('Mentioned by (1)'))
+      assert.ok((backlinksSection.textContent ?? '').includes('Linked Reference'))
+
+      // 4) Document `...` menu contains Version History -> opens NoteHistoryDrawer -> CAS restore via save
+      const docMenuTrigger = stageHost.querySelector('.notes-doc-menu-trigger') as HTMLButtonElement | null
+      assert.ok(docMenuTrigger !== null)
+      await openDropdownMenu(docMenuTrigger)
+      await clickMenuItemByText(stageHost, 'Version History')
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Initial architecture spec'))
+
+      const restoreBtn = buttonByText(stageHost, 'Restore this version')
+      await act(async () => {
+        restoreBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const confirmRestoreBtn = buttonByText(stageHost, 'Restore version')
+      await act(async () => {
+        confirmRestoreBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(saveCalls.length, 1, 'History restore must call save action')
+      assert.equal(saveCalls[0]!['expectedSha256'], 'sha-current-v2', 'History restore must send expectedSha256 CAS lock')
+
+      // 5) Organize Inbox button opens InboxOrganizerDrawer -> plan_inbox_cleanup -> apply_proposal
+      const organizeBtn = buttonByText(stageHost, 'Organize Inbox')
+      await act(async () => {
+        organizeBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Archive Quick Architecture Idea'))
+      const applyBtn = buttonByText(stageHost, 'Apply selected')
+      await act(async () => {
+        applyBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(applyProposalCalls.length, 1, 'InboxOrganizerDrawer must invoke apply_proposal')
+
+      // Close organizer drawer before testing double-click prose-to-edit
+      const closeDrawerBtn = stageHost.querySelector('button[aria-label="Close"]') as HTMLButtonElement | null
+      if (closeDrawerBtn !== null) {
+        await act(async () => {
+          closeDrawerBtn.click()
+        })
+      }
+
+      // 6) Double-clicking a reading prose paragraph enters edit mode
+      const mdBody = stageHost.querySelector('.notes-markdown-body') as HTMLElement | null
+      assert.ok(mdBody !== null, 'reading view must render markdown body')
+      const prosePara = document.createElement('p')
+      prosePara.textContent = 'Core architecture paragraph for reading and editing.'
+      mdBody.appendChild(prosePara)
+      await act(async () => {
+        prosePara.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'double-clicking prose paragraph must enter edit mode')
+    } finally {
+      mounted.unmount()
+    }
+  })
 })

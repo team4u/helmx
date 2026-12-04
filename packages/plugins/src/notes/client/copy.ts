@@ -137,7 +137,44 @@ export const NOTES_COPY = {
   vaultUnlinkConfirmButton: { en: 'Unlink', 'zh-CN': '取消关联' },
   vaultRenamePlaceholder: { en: 'Vault display name', 'zh-CN': '输入笔记本名称' },
   vaultOpenAction: { en: 'Open', 'zh-CN': '切换至此' },
+  versionHistory: { en: 'Version History', 'zh-CN': '历史版本' },
+  organizeInbox: { en: 'Organize Inbox', 'zh-CN': '整理收件箱' },
+  organizeInboxTitle: { en: 'Review AI organizer proposals for inbox notes', 'zh-CN': '生成并审查收件箱整理建议' },
+  quoteCopied: { en: 'Copied quote', 'zh-CN': '已复制引用' },
+  copyQuoteFailed: { en: 'Failed to copy quote', 'zh-CN': '复制引用失败' },
+  rewriteSelection: { en: 'AI Rewrite', 'zh-CN': 'AI 改写' },
+  rewriteSelectionTitle: { en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)', 'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)' },
 } as const satisfies Record<string, LocalizedText>
+
+export function notesSourceConversationLabel(conversationId: number, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `From conversation #${conversationId}`,
+      'zh-CN': `来自对话 #${conversationId}`,
+    },
+    locale,
+  )
+}
+
+export function notesHistoryRestoredNotice(shortRev: string, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Restored note to revision ${shortRev}`,
+      'zh-CN': `已将笔记恢复至版本 ${shortRev}`,
+    },
+    locale,
+  )
+}
+
+export function notesGitInitializedNotice(locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: 'Initialized local Git repository for this vault',
+      'zh-CN': '已为当前笔记库初始化本地 Git 仓库',
+    },
+    locale,
+  )
+}
 
 export function notesVaultLinkedNotice(label: string, locale: HelmxLocale): string {
   return resolveLocalizedText(

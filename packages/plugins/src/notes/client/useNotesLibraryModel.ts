@@ -74,6 +74,7 @@ import {
   normalizeClientVaultId,
   normalizeFolderParam,
   parseNoteTabKey,
+  parseNotesDeepLinkHref,
   parsePersistedExpandedNoteDirs,
   parsePersistedNoteSearchQuery,
   parsePersistedPinnedNoteTabs,
@@ -84,17 +85,29 @@ import {
   sanitizeExpandedNoteDirs,
   sanitizePinnedNoteTabs,
   stringArraysEqual,
+  type ApplyProposalResult,
   type NoteDeleteResult,
+  type NoteHistoryEntry,
+  type NoteHistoryResult,
   type NoteReadResult,
+  type NoteRevisionResult,
   type NoteSaveResult,
   type NotesIndexResult,
   type NotesListAssetsResult,
+  type NotesSearchResult,
   type NotesVaultInfo,
   type NotesVaultsResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
+  type PlanInboxCleanupResult,
+  type PlanInboxProposalItem,
+  type RewriteSelectionResult,
 } from './models.ts'
+import { formatSelectionQuote, locateSelectionLineRange } from './selection-quote.ts'
+import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
+import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
+import type { InboxOrganizerResultSummary } from './InboxOrganizerDrawer.tsx'
 import { splitNoteSegments } from './note-segments.ts'
 import {
   VaultAssetBlobCache,
@@ -110,6 +123,8 @@ import {
   notesAssetDownloadFailed,
   notesAssetUploadFailed,
   notesDeletedNotice,
+  notesGitInitializedNotice,
+  notesHistoryRestoredNotice,
   notesSavedNotice,
   notesVaultLinkedNotice,
   notesVaultRenamedNotice,
@@ -310,6 +325,7 @@ export interface NotesLibraryModel {
   locale: HelmxLocale
   isSplit: boolean
   vaults: ReadonlyArray<NotesVaultInfo>
+  vaultLabels: Readonly<Record<string, string>>
   activeVaultId: string
   folder: string
   tagFilter: string
@@ -364,7 +380,46 @@ export interface NotesLibraryModel {
   cancelPendingClose: () => void
   refresh: () => void
   openAssistant: () => void
+  openSourceConversation: (conversationId: number) => void
+  openNoteTarget: (vaultId: string, relPath: string) => void
   askAiForNote: (tabKey: string) => void
+  askAiForSelection: (tabKey: string, selectionText: string) => void
+  copySelectionQuote: (tabKey: string, selectionText: string) => Promise<void>
+  searchNotesForLink: (query: string) => Promise<NoteLinkCompleterItem[]>
+  rewriteSelectionForNote: (tabKey: string, request: NoteRewriteRequest) => Promise<string>
+  historyDrawer: {
+    open: boolean
+    noteTitle: string
+    notePath: string
+    gitAvailable: boolean
+    canInitGit: boolean
+    initializingGit: boolean
+    entries: readonly NoteHistoryEntry[]
+    selectedRev: string | null
+    selectedContent: string | null
+    currentContent: string
+    loadingHistory: boolean
+    loadingRevision: boolean
+    restoring: boolean
+    error: string | null
+    openForTab: (tabKey: string) => void
+    close: () => void
+    selectRev: (rev: string) => void
+    initGit: () => void
+    restore: (rev: string) => void
+  }
+  organizerDrawer: {
+    open: boolean
+    proposals: readonly PlanInboxProposalItem[]
+    loading: boolean
+    applying: boolean
+    error: string | null
+    resultSummary: InboxOrganizerResultSummary | null
+    openDrawer: () => void
+    close: () => void
+    generate: () => void
+    apply: (selectedIds: string[]) => void
+  }
   createNote: (overrideFolder?: string) => Promise<void>
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
   completeEdit: (tabKey: string) => Promise<void>
@@ -551,6 +606,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [vaultsState, docVaultSources, activeVaultId, index?.vaultDir])
   const vaultsRef = useRef(vaults)
   vaultsRef.current = vaults
+  const vaultLabels = useMemo<Readonly<Record<string, string>>>(() => {
+    const map: Record<string, string> = {}
+    for (const v of vaults) {
+      map[v.id] = v.isDefault ? resolveLocalizedText(NOTES_COPY.defaultVaultLabel, locale) : v.label
+    }
+    return map
+  }, [vaults, locale])
 
   const [tabState, setTabState] = useState<TabStripState>(() =>
     buildInitialTabState(activeVaultId, selectedPath, listTabLabel, isSplit, persistedPinnedTabs),
@@ -2498,6 +2560,27 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const handleMarkdownLinkClick = useCallback(
     (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
+      const deepLink = parseNotesDeepLinkHref(href)
+      if (deepLink !== null) {
+        event.preventDefault()
+        if (deepLink.vaultId === activeVaultIdRef.current) {
+          if (deepLink.relPath === parseNoteTabKey(tabKey).relPath) return
+          openNoteInternal(deepLink.relPath, 'preview', { push: true })
+        } else {
+          flushEditingTabIfDirty(tabStateRef.current.activeKey)
+          updateParams(
+            {
+              vault: deepLink.vaultId === NOTES_DEFAULT_VAULT_ID ? undefined : deepLink.vaultId,
+              folder: undefined,
+              tag: undefined,
+              path: deepLink.relPath,
+            },
+            { push: true },
+          )
+        }
+        return
+      }
+
       const { vaultId, relPath } = parseNoteTabKey(tabKey)
       const resolvedNote = resolveRelativeNotePath(relPath, href)
       if (resolvedNote !== null) {
@@ -2515,8 +2598,413 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         void downloadAsset(resolvedAsset, undefined, vaultId)
       }
     },
-    [openNoteInternal, downloadAsset],
+    [openNoteInternal, downloadAsset, flushEditingTabIfDirty, updateParams],
   )
+
+  const openSourceConversation = useCallback(
+    (conversationId: number): void => {
+      ctx.openSplitScreen(`conversation:${conversationId}`)
+    },
+    [ctx],
+  )
+
+  const openNoteTarget = useCallback(
+    (targetVaultId: string, targetPath: string): void => {
+      if (targetVaultId === activeVaultIdRef.current) {
+        openNoteInternal(targetPath, 'preview', { push: true })
+        return
+      }
+      flushEditingTabIfDirty(tabStateRef.current.activeKey)
+      updateParams(
+        {
+          vault: targetVaultId === NOTES_DEFAULT_VAULT_ID ? undefined : targetVaultId,
+          folder: undefined,
+          tag: undefined,
+          path: targetPath,
+        },
+        { push: true },
+      )
+    },
+    [openNoteInternal, flushEditingTabIfDirty, updateParams],
+  )
+
+  const askAiForSelection = useCallback(
+    (tabKey: string, selectionText: string): void => {
+      const sess = sessionsRef.current[tabKey]
+      const note = sess?.note
+      if (note === undefined) return
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const cleanLabel = (note.title || '')
+        .replace(/[\x00-\x1f\x7f]+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+        .slice(0, 256)
+      const label = cleanLabel !== '' ? cleanLabel : getNoteBasenameTitle(relPath)
+      const vaultInfo = vaultsRef.current.find((v) => v.id === vaultId)
+      const vaultLabel = vaultInfo?.label ?? vaultId
+      const baseRefId = formatClientNoteRefId(vaultId, relPath)
+      const baseHint = vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultLabel} · ${relPath}`
+      const target = buildClientNoteDeepLinkTarget(relPath, vaultId)
+
+      const located = locateSelectionLineRange(note.content, selectionText)
+      if (located.kind === 'exact') {
+        const rangeSuffix =
+          located.startLine === located.endLine
+            ? `#L${located.startLine}`
+            : `#L${located.startLine}-L${located.endLine}`
+        const noteRef: ContextReference = {
+          provider: NOTES_CLIENT_PLUGIN_ID,
+          id: `${baseRefId}${rangeSuffix}`,
+          label: `${label} (${rangeSuffix.slice(1)})`,
+          hint: `${baseHint}${rangeSuffix}`,
+          icon: 'file-text',
+          target,
+        }
+        ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
+          split: true,
+          references: [noteRef],
+        })
+        return
+      }
+
+      const noteRef: ContextReference = {
+        provider: NOTES_CLIENT_PLUGIN_ID,
+        id: baseRefId,
+        label,
+        hint: baseHint,
+        icon: 'file-text',
+        target,
+      }
+      ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
+        split: true,
+        references: [noteRef],
+        appendText: `${formatSelectionQuote(located.excerpt)}\n\n`,
+      })
+    },
+    [ctx],
+  )
+
+  const copySelectionQuote = useCallback(
+    async (tabKey: string, selectionText: string): Promise<void> => {
+      const sess = sessionsRef.current[tabKey]
+      const quote = formatSelectionQuote(selectionText, sess?.note?.title)
+      const ok = await copyToClipboard(quote)
+      if (ok) {
+        ctx.notify(resolveLocalizedText(NOTES_COPY.quoteCopied, locale), 'info')
+      } else {
+        ctx.notify(resolveLocalizedText(NOTES_COPY.copyQuoteFailed, locale), 'error')
+      }
+    },
+    [ctx, locale],
+  )
+
+  const searchNotesForLink = useCallback(
+    async (searchQuery: string): Promise<NoteLinkCompleterItem[]> => {
+      const res = (await ctx.callAction('search', {
+        query: searchQuery,
+        limit: 15,
+      })) as NotesSearchResult
+      const hits = Array.isArray(res?.hits) ? res.hits : []
+      return hits.map((hit) => {
+        const vInfo = vaultsRef.current.find((v) => v.id === hit.vault)
+        return {
+          vault: hit.vault,
+          vaultLabel: vInfo?.label ?? hit.vault,
+          path: hit.path,
+          title: hit.title,
+        }
+      })
+    },
+    [ctx],
+  )
+
+  const rewriteSelectionForNote = useCallback(
+    async (tabKey: string, request: NoteRewriteRequest): Promise<string> => {
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const res = (await ctx.callAction('rewrite_selection', {
+        text: request.text,
+        ...(request.preset !== undefined ? { preset: request.preset } : {}),
+        ...(request.instruction !== undefined ? { instruction: request.instruction } : {}),
+        notePath: relPath,
+        ...vaultActionParam(vaultId),
+      })) as RewriteSelectionResult
+      return res.proposedText
+    },
+    [ctx],
+  )
+
+  // --- Git Version History Drawer state ---
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyTabKey, setHistoryTabKey] = useState<string>('')
+  const [historyGitAvailable, setHistoryGitAvailable] = useState(false)
+  const [historyCanInitGit, setHistoryCanInitGit] = useState(false)
+  const [historyInitializingGit, setHistoryInitializingGit] = useState(false)
+  const [historyEntries, setHistoryEntries] = useState<NoteHistoryEntry[]>([])
+  const [historySelectedRev, setHistorySelectedRev] = useState<string | null>(null)
+  const [historySelectedContent, setHistorySelectedContent] = useState<string | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyLoadingRevision, setHistoryLoadingRevision] = useState(false)
+  const [historyRestoring, setHistoryRestoring] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const historyReqSeqRef = useRef(0)
+  const revisionReqSeqRef = useRef(0)
+
+  const loadHistoryRevision = useCallback(
+    async (tabKey: string, rev: string): Promise<void> => {
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const reqId = (revisionReqSeqRef.current += 1)
+      setHistorySelectedRev(rev)
+      setHistorySelectedContent(null)
+      setHistoryLoadingRevision(true)
+      setHistoryError(null)
+      try {
+        const res = (await ctx.callAction('revision', {
+          ...vaultActionParam(vaultId),
+          path: relPath,
+          rev,
+        })) as NoteRevisionResult
+        if (!mountedRef.current || revisionReqSeqRef.current !== reqId) return
+        setHistorySelectedContent(res.content)
+        setHistoryLoadingRevision(false)
+      } catch (err) {
+        if (!mountedRef.current || revisionReqSeqRef.current !== reqId) return
+        setHistoryError(err instanceof Error ? err.message : String(err))
+        setHistoryLoadingRevision(false)
+      }
+    },
+    [ctx],
+  )
+
+  const loadHistoryForTab = useCallback(
+    async (tabKey: string): Promise<void> => {
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const reqId = (historyReqSeqRef.current += 1)
+      setHistoryLoading(true)
+      setHistoryError(null)
+      setHistoryEntries([])
+      setHistorySelectedRev(null)
+      setHistorySelectedContent(null)
+      try {
+        const res = (await ctx.callAction('history', {
+          ...vaultActionParam(vaultId),
+          path: relPath,
+          limit: 50,
+        })) as NoteHistoryResult
+        if (!mountedRef.current || historyReqSeqRef.current !== reqId) return
+        setHistoryGitAvailable(res.gitAvailable)
+        setHistoryCanInitGit(res.canInitGit)
+        setHistoryEntries(res.entries)
+        setHistoryLoading(false)
+        if (res.entries.length > 0) {
+          void loadHistoryRevision(tabKey, res.entries[0]!.rev)
+        }
+      } catch (err) {
+        if (!mountedRef.current || historyReqSeqRef.current !== reqId) return
+        setHistoryError(err instanceof Error ? err.message : String(err))
+        setHistoryLoading(false)
+      }
+    },
+    [ctx, loadHistoryRevision],
+  )
+
+  const openHistoryForTab = useCallback(
+    (tabKey: string): void => {
+      setHistoryTabKey(tabKey)
+      setHistoryOpen(true)
+      void loadHistoryForTab(tabKey)
+    },
+    [loadHistoryForTab],
+  )
+
+  const closeHistory = useCallback((): void => {
+    historyReqSeqRef.current += 1
+    revisionReqSeqRef.current += 1
+    setHistoryOpen(false)
+  }, [])
+
+  const selectHistoryRev = useCallback(
+    (rev: string): void => {
+      if (historyTabKey === '') return
+      void loadHistoryRevision(historyTabKey, rev)
+    },
+    [historyTabKey, loadHistoryRevision],
+  )
+
+  const initHistoryGit = useCallback((): void => {
+    if (historyTabKey === '' || historyInitializingGit) return
+    const { vaultId } = parseNoteTabKey(historyTabKey)
+    setHistoryInitializingGit(true)
+    setHistoryError(null)
+    void (async () => {
+      try {
+        await ctx.callAction('init_git', { ...vaultActionParam(vaultId) })
+        if (!mountedRef.current) return
+        ctx.notify(notesGitInitializedNotice(locale), 'info')
+        setHistoryInitializingGit(false)
+        await loadHistoryForTab(historyTabKey)
+      } catch (err) {
+        if (!mountedRef.current) return
+        setHistoryError(err instanceof Error ? err.message : String(err))
+        setHistoryInitializingGit(false)
+      }
+    })()
+  }, [ctx, historyInitializingGit, historyTabKey, loadHistoryForTab, locale])
+
+  const restoreHistoryRev = useCallback(
+    (rev: string): void => {
+      if (historyTabKey === '' || historyRestoring) return
+      const { vaultId, relPath } = parseNoteTabKey(historyTabKey)
+      const currentSession = sessionsRef.current[historyTabKey]
+      const currentSha = currentSession?.note?.sha256
+      setHistoryRestoring(true)
+      setHistoryError(null)
+      void (async () => {
+        try {
+          const contentToRestore =
+            historySelectedRev === rev && historySelectedContent !== null
+              ? historySelectedContent
+              : ((await ctx.callAction('revision', {
+                  ...vaultActionParam(vaultId),
+                  path: relPath,
+                  rev,
+                })) as NoteRevisionResult).content
+          await ctx.callAction('save', {
+            ...vaultActionParam(vaultId),
+            path: relPath,
+            content: contentToRestore,
+            ...(currentSha !== undefined ? { expectedSha256: currentSha } : {}),
+          })
+          if (!mountedRef.current) return
+          const matchedEntry = historyEntries.find((e) => e.rev === rev)
+          ctx.notify(notesHistoryRestoredNotice(matchedEntry?.shortRev ?? rev.slice(0, 7), locale), 'info')
+          setHistoryRestoring(false)
+          setHistoryOpen(false)
+          await Promise.all([
+            fetchNote(historyTabKey, { forceResetDraft: true }),
+            fetchIndex({ silent: true, vaultId }),
+          ])
+        } catch (err) {
+          if (!mountedRef.current) return
+          setHistoryError(err instanceof Error ? err.message : String(err))
+          setHistoryRestoring(false)
+        }
+      })()
+    },
+    [
+      ctx,
+      fetchIndex,
+      fetchNote,
+      historyEntries,
+      historyRestoring,
+      historySelectedContent,
+      historySelectedRev,
+      historyTabKey,
+      locale,
+    ],
+  )
+
+  // --- Inbox Organizer Drawer state ---
+  const [organizerOpen, setOrganizerOpen] = useState(false)
+  const [organizerProposals, setOrganizerProposals] = useState<PlanInboxProposalItem[]>([])
+  const [organizerLoading, setOrganizerLoading] = useState(false)
+  const [organizerApplying, setOrganizerApplying] = useState(false)
+  const [organizerError, setOrganizerError] = useState<string | null>(null)
+  const [organizerResultSummary, setOrganizerResultSummary] =
+    useState<InboxOrganizerResultSummary | null>(null)
+  const organizerReqSeqRef = useRef(0)
+
+  const generateOrganizerProposals = useCallback((): void => {
+    const reqId = (organizerReqSeqRef.current += 1)
+    const vaultId = activeVaultIdRef.current
+    setOrganizerLoading(true)
+    setOrganizerError(null)
+    setOrganizerResultSummary(null)
+    void (async () => {
+      try {
+        const res = (await ctx.callAction('plan_inbox_cleanup', {
+          ...vaultActionParam(vaultId),
+        })) as PlanInboxCleanupResult
+        if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
+        setOrganizerProposals(Array.isArray(res?.proposals) ? res.proposals : [])
+        setOrganizerLoading(false)
+      } catch (err) {
+        if (!mountedRef.current || organizerReqSeqRef.current !== reqId) return
+        setOrganizerError(err instanceof Error ? err.message : String(err))
+        setOrganizerLoading(false)
+      }
+    })()
+  }, [ctx])
+
+  const openOrganizer = useCallback((): void => {
+    setOrganizerOpen(true)
+    generateOrganizerProposals()
+  }, [generateOrganizerProposals])
+
+  const closeOrganizer = useCallback((): void => {
+    organizerReqSeqRef.current += 1
+    setOrganizerOpen(false)
+  }, [])
+
+  const applyOrganizerProposals = useCallback(
+    (selectedIds: string[]): void => {
+      if (organizerApplying || selectedIds.length === 0) return
+      const selectedSet = new Set(selectedIds)
+      const items = organizerProposals
+        .filter((item) => selectedSet.has(item.id))
+        .map((item) => ({
+          id: item.id,
+          kind: item.kind,
+          summary: item.summary,
+          vault: item.vault,
+          path: item.path,
+          ...(item.targetVault !== undefined ? { targetVault: item.targetVault } : {}),
+          ...(item.targetPath !== undefined ? { targetPath: item.targetPath } : {}),
+          ...(item.expectedSha256 !== undefined ? { expectedSha256: item.expectedSha256 } : {}),
+          ...(item.newContent !== undefined ? { newContent: item.newContent } : {}),
+        }))
+      if (items.length === 0) return
+
+      setOrganizerApplying(true)
+      setOrganizerError(null)
+      void (async () => {
+        try {
+          const res = (await ctx.callAction('apply_proposal', { items })) as ApplyProposalResult
+          if (!mountedRef.current) return
+          const appliedIds = new Set(res.applied.map((a) => a.id))
+          setOrganizerProposals((prev) => prev.filter((p) => !appliedIds.has(p.id)))
+          setOrganizerResultSummary({
+            applied: res.applied.map((a) => a.id),
+            skippedConflicts: res.skippedConflicts.map((c) => ({
+              id: c.id,
+              path: c.path,
+              reason: c.reason,
+            })),
+            errors: res.errors.map((e) => ({
+              id: e.id,
+              path: e.path,
+              message: e.message,
+            })),
+          })
+          setOrganizerApplying(false)
+          if (res.applied.length > 0) {
+            void fetchIndex({ silent: true, vaultId: activeVaultIdRef.current })
+          }
+        } catch (err) {
+          if (!mountedRef.current) return
+          setOrganizerError(err instanceof Error ? err.message : String(err))
+          setOrganizerApplying(false)
+        }
+      })()
+    },
+    [ctx, fetchIndex, organizerApplying, organizerProposals],
+  )
+
+  const historySession = historyTabKey !== '' ? sessionsByPath[historyTabKey] : undefined
+  const historyNotePath =
+    historyTabKey !== '' ? parseNoteTabKey(historyTabKey).relPath : ''
+  const historyNoteTitle =
+    historySession?.note?.title ?? (historyNotePath !== '' ? getNoteBasenameTitle(historyNotePath) : '')
+  const historyCurrentContent = historySession?.note?.content ?? ''
 
   const activeTabKey = tabState.activeKey
   const activeNotePath =
@@ -2529,6 +3017,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     locale,
     isSplit,
     vaults,
+    vaultLabels,
     activeVaultId,
     folder,
     tagFilter,
@@ -2583,7 +3072,46 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     cancelPendingClose,
     refresh,
     openAssistant,
+    openSourceConversation,
+    openNoteTarget,
     askAiForNote,
+    askAiForSelection,
+    copySelectionQuote,
+    searchNotesForLink,
+    rewriteSelectionForNote,
+    historyDrawer: {
+      open: historyOpen,
+      noteTitle: historyNoteTitle,
+      notePath: historyNotePath,
+      gitAvailable: historyGitAvailable,
+      canInitGit: historyCanInitGit,
+      initializingGit: historyInitializingGit,
+      entries: historyEntries,
+      selectedRev: historySelectedRev,
+      selectedContent: historySelectedContent,
+      currentContent: historyCurrentContent,
+      loadingHistory: historyLoading,
+      loadingRevision: historyLoadingRevision,
+      restoring: historyRestoring,
+      error: historyError,
+      openForTab: openHistoryForTab,
+      close: closeHistory,
+      selectRev: selectHistoryRev,
+      initGit: initHistoryGit,
+      restore: restoreHistoryRev,
+    },
+    organizerDrawer: {
+      open: organizerOpen,
+      proposals: organizerProposals,
+      loading: organizerLoading,
+      applying: organizerApplying,
+      error: organizerError,
+      resultSummary: organizerResultSummary,
+      openDrawer: openOrganizer,
+      close: closeOrganizer,
+      generate: generateOrganizerProposals,
+      apply: applyOrganizerProposals,
+    },
     createNote,
     startEdit,
     completeEdit,

@@ -9,7 +9,9 @@
 - **多笔记本（Multi-Vault）平权挂载与无侵入语义**：除默认笔记库（`id: 'default'`）外，支持通过侧栏顶部「笔记本切换器」或 `helmx notes add-vault` 原位关联任意本地文件夹（如 Obsidian 库、项目文档目录），享受 100% 同等读写、新建、编辑、删除与附件能力；挂载绝不自动创建 `inbox/topics/projects/assets` 子目录或执行 `git init`，取消关联仅移除注册记录、绝不删除磁盘文件，并自动拒绝重复及父子目录嵌套重叠（`409 notes_vault_overlap`）；外挂库空目录新建直写库根，预览相对图片支持库内任意非 `.md` 路径（仍强制魔数 MIME 嗅探、realpath 边界与非安全类型附件下载），上传与孤儿清理严格限定 `assets/`。
 - **统一 `@` 笔记引用补全与上下文解析**：在对话输入框输入 `@` 即可跨全部可用笔记本实时补全笔记（注册 `note-references` 补全源与 `helmx.context-resolver` 能力），选中即附着结构化 `ContextReference` 胶囊，发送时由内核预算内解析注入；阅读态点击「问 AI（`A`）」同样携带结构化笔记引用唤出待命页。
 - **附件闭环与 `assets/` 边界**：支持阅读态相对图片认证预览 + Lightbox、非 `.md` 附件拦截下载与文末附件条，以及编辑态工具栏选择 / 剪贴板粘贴 / 拖拽上传（自动落盘至 `assets/YYYY-MM/` 并插入相对 Markdown 链接）；底层强制魔数嗅探 MIME 与安全边界 containment，SVG/HTML 等非安全类型强制 `application/octet-stream` + `attachment` 下载。
-- **零模型工具税与三端平权可达**：`vaults` / `add_vault` / `update_vault` / `remove_vault` / `index` / `read` / `create` / `save` / `delete` / `list_assets` / `import_asset` / `delete_asset` / `complete_notes` 十三个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
+- **零模型工具税与三端平权可达**：`vaults` / `add_vault` / `update_vault` / `remove_vault` / `index` / `search` / `read` / `create` / `save` / `delete` / `capture_conversation` / `history` / `revision` / `init_git` / `plan_inbox_cleanup` / `apply_proposal` / `rewrite_selection` / `list_assets` / `import_asset` / `delete_asset` / `complete_notes` 共二十一个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
+- **插件隔离 SQLite FTS5 全文检索与标准 Markdown 反向链接**：索引完全隔离在插件自有数据目录 `<ctx.dataDir>/notes-index.sqlite`（绝不污染内核 `state.sqlite`，磁盘 `.md` 仍是唯一真源，损坏或版本变更自动重建）。采用混合检索（`>=3` 码点走 FTS5 `trigram`，`1~2` 码点短中文词走参数化 `LIKE`）统一驱动 `notes.search`、`Mod+K` Omnibox 与 `@` 补全；仅解析纯标准 Markdown 链接（同库相对 `.md` 与跨库 `screen:builtin:notes/library?vault=...&path=...`，零 `[[WikiLink]]` 负担），阅读态底部安静呈现「提及此篇的笔记 (N)」，编辑态输入 `[[` 仅作为触发器插入标准 Markdown 链接。
+- **静默对话沉淀（`/capture`）、选区问 AI 与 AI 改写、只读 Git 历史与收件箱整理**：对话输入框提供 `/capture` 斜杠命令与 `+` 菜单「沉淀到笔记」，无弹窗将对话提炼为带 `source: helmx://conversation/<id>` 溯源的笔记并在阅读头显示可点击「来自对话 #ID」芯片；阅读态提供紧凑 `28px` 大纲浮层（不占右侧栏）、划词浮条「问 AI」（唯一命中时注入 `#L<start>-L<end>` 精确行片上下文，否则回退引用摘录）与双击段落原地进入编辑；编辑态支持选区「AI 改写」预览 diff，仅点击「采纳」才以单次可撤销事务写入草稿；文档 `...` 菜单提供只读 Git「历史版本」抽屉（`git show` + `expectedSha256` CAS 恢复，绝不执行 `git checkout`/`reset`），顶栏提供可审查「整理收件箱」抽屉（每项独立 CAS 防覆盖并发编辑）。
 
 ## 快速上手
 
@@ -68,7 +70,7 @@
 
 ### 公开动作、认证附件路由与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露直投模型工具，以下 13 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
+本插件不暴露直投模型工具，以下 21 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量）：
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -77,14 +79,22 @@
 | `update_vault` | `helmx notes update-vault <id> --label <label>` | 否 | 重命名外挂笔记本显示名称并递增 `meta.rev` |
 | `remove_vault` | `helmx notes remove-vault <id>` | 否 | 取消关联外挂笔记本（仅移除注册项、绝不删除磁盘文件）并递增 `meta.rev` |
 | `index` | `helmx notes index [--vault <id>]` | 是 | 扫描指定本地 Vault，返回 `{ vaultDir, notes, tree, tags }`（`notes` 按 `modifiedAt` 倒序，`tree` 为非空可见目录树，`tags` 按出现次数倒序汇总） |
-| `read` | `helmx notes read <path> [--vault <id>]` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, modifiedAt, size, sha256 }` |
-| `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]` | 否 | 免覆盖原子新建 `.md` 笔记（冲突自动追加 `-2`/`-3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）并递增 `meta.rev` |
-| `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘并递增 `meta.rev` |
-| `delete` | `helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]` | 否 | 安全删除单篇 `.md` 并递增 `meta.rev`；显式传入 `deleteOrphanAssets` 时仅检查/清理 `assets/` 内确认无其他引用的孤儿附件，返回 `deletedAssets` 与 `retainedAssets` |
+| `search` | `helmx notes search <query> [--vault <id>] [--tag <tag>] [--limit <n>]` | 是 | 基于插件隔离 `<ctx.dataDir>/notes-index.sqlite` 执行混合 FTS5 `trigram` + 短词 `LIKE` 跨库全文检索，返回带片段与相关度分数的 `{ hits }` |
+| `read` | `helmx notes read <path> [--vault <id>]` | 是 | 读取单篇 `.md`，返回 `{ path, title, content, body, rawRecord?, tags, capturedAt?, backlinks?, sourceConversation?, modifiedAt, size, sha256 }` |
+| `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]` | 否 | 免覆盖原子新建 `.md` 笔记（冲突自动追加 `-2`/`-3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并递增 `meta.rev` |
+| `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并递增 `meta.rev` |
+| `delete` | `helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]` | 否 | 安全删除单篇 `.md`、移除索引并递增 `meta.rev`；显式传入 `deleteOrphanAssets` 时仅检查/清理 `assets/` 内确认无其他引用的孤儿附件，返回 `deletedAssets` 与 `retainedAssets` |
+| `capture_conversation` | `helmx notes capture [--conversation-id <id>] [--vault <id>] [--hint <text>]` | 否 | 静默提炼指定对话为 `inbox/YYYY-MM/`（或外挂库根）下的 Markdown 笔记，写入 `source: helmx://conversation/<id>` 溯源并更新索引 |
+| `history` | `helmx notes history <path> [--vault <id>] [--limit <n>]` | 是 | 只读查询单篇笔记的 Git 提交历史（返回 `gitAvailable`、`canInitGit` 与提交列表） |
+| `revision` | `helmx notes revision <path> --rev <sha> [--vault <id>]` | 是 | 经只读 `git show` 读取指定十六进制提交 SHA 对应的笔记历史正文（严禁修改工作区，恢复走 `save` + `expectedSha256`） |
+| `init_git` | `helmx notes init-git [--vault <id>]` | 否 | 当目标 Vault 尚未位于任何 Git 仓库内时初始化本地 Git 仓库（已在仓库内拒以 `409 notes_git_already_initialized`） |
+| `plan_inbox_cleanup` | `helmx notes plan-inbox [--vault <id>] [--limit <n>]` | 是 | 扫描 `inbox/` 笔记并生成带 `beforeContent`、`newContent` 与 `expectedSha256` 的可审查整理建议（零落盘副作用） |
+| `apply_proposal` | `helmx notes apply-proposal` | 否 | 按序执行用户勾选的整理建议（`update`/`create`/`move`/`delete`），单项遇 `409 conflict` 诚实跳过并回报，绝不静默覆盖并发编辑 |
+| `rewrite_selection` | `helmx notes rewrite` | 是 | 复用宿主 `completeText` 为所选 Markdown 片段生成改写建议（支持 `concise`/`polish`/`bullets` 或自定义要求），不写磁盘；未配置模型时诚实报错 |
 | `list_assets` | `helmx notes assets [--vault <id>] [--note-path <path>] [--include-references]` | 是 | 列出目标 Vault `assets/` 下全部可见附件或指定笔记引用的附件（含磁盘存在状态与全库引用方及 `referenceScanComplete` 标志） |
 | `import_asset` | `helmx notes import-asset <sourcePath> [--vault <id>] [--filename <name>] [--note-path <path>]` | 否 | 导入本地常规文件（`<= 20 MiB`，禁 `.md`，受限会话校验 `403 path_outside_workspace`）到目标 Vault `assets/YYYY-MM/` 并递增 `meta.rev` |
 | `delete_asset` | `helmx notes delete-asset <path> [--vault <id>] [--force]` | 否 | 安全删除目标 Vault `assets/` 下单个附件（拒绝符号链接叶节点）并递增 `meta.rev`；非 `force` 模式下先检查全库引用，若仍被引用或扫描不完整则报 `409 notes_asset_in_use` |
-| `complete_notes` | `helmx notes complete_notes [--query <q>] [--limit <n>]` | 是 | 跨全部可用笔记本检索笔记并返回带结构化 `ContextReference` 的 `@` 输入框补全项（空查询按最近修改时间倒序返回最多 50 项） |
+| `complete_notes` | `helmx notes complete_notes [--query <q>] [--limit <n>]` | 是 | 基于 `NotesSearchIndex` 跨全部可用笔记本检索笔记并返回带结构化 `ContextReference` 的 `@` 输入框补全项（空查询按最近修改时间倒序返回最多 50 项） |
 
 此外插件挂载两条默认 Bearer 认证保护（`public: false`）的二进制附件路由（`/api/plugins/builtin%3Anotes/routes/assets`）：
 
@@ -95,8 +105,9 @@
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
 - **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，左侧栏顶部内置 `28px` 笔记本切换器及右侧 `<DetailDrawer>` 关联/重命名/取消关联管理抽屉，通过 `usePersistedState` 持久活跃笔记本并与 `?vault=` URL 协同；按 `vault` 隔离编辑器会话与标签页避免同名相对路径冲突，切库前自动刷盘脏草稿；阅读态「问 AI」携带 `ContextReference` 唤出待命页）。
-- **输入框 `@` 补全与上下文解析**：注册 `ctx.ui.composerCompleter`（`id: 'note-references'`，`trigger: '@'`，`priority: 80`，动作源 `complete_notes`）与 `ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)`；默认库引用 ID 为 `<relPath>`，外挂库为 `<vaultId>:<relPath>`，附带深链与截断时的 `builtin:notes.read` 续读提示。
-- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）与 `create-note`（「新建笔记」，指向 `screen:builtin:notes/library?create=1`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
+- **输入框 `@` 补全与上下文解析**：注册 `ctx.ui.composerCompleter`（`id: 'note-references'`，`trigger: '@'`，`priority: 80`，动作源 `complete_notes`）与 `ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)`；默认库引用 ID 为 `<relPath>`，外挂库为 `<vaultId>:<relPath>`，并支持可选 `#L<start>(-L?<end>)?` 行片截取（供阅读态划词「问 AI」精确注入上下文），附带深链与截断时的 `builtin:notes.read` 续读提示。
+- **对话 `+` 菜单与 `/capture` 斜杠命令**：注册 `COMPOSER_MENU_SLOT`（`notes-capture-menu-item`，导出自 `client.tsx` `ComposerCaptureMenuItem`）与会话命令 `/capture`（`id: 'capture-conversation'`，`surfaces: ['conversation']`，动作 `capture_conversation`），支持静默提炼对话入库并分屏直达新笔记。
+- **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）与 `create-note`（「新建笔记」，指向 `screen:builtin:notes/library?create=1`），会话命令 `capture-conversation`（`/capture`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
 - **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——跨全部可用笔记本检索与推荐，外挂库副标题带笔记本名称前缀，命中深链在非默认库携带 `?vault=<enc>&path=<enc>`，停用即时释放。
 
 ## 配置、数据边界与停用语义
