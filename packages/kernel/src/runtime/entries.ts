@@ -322,6 +322,14 @@ export function entryModelText(entry: { model?: ReadonlyArray<unknown> }): strin
   const first = entry.model?.[0]
   const content =
     first !== null && typeof first === 'object' ? (first as { content?: unknown }).content : undefined
+  return textContentOf(content)
+}
+
+/**
+ * Plain text of an SDK message `content` (string as-is, text blocks joined by newline; anything else is empty).
+ * Single source for system-prompt projection and model text extraction so both read transcripts identically.
+ */
+export function textContentOf(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return (content as Array<{ type?: string; text?: string }>)

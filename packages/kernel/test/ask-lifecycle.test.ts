@@ -644,6 +644,25 @@ describe('Ask CAS semantics preservation', { timeout: 60_000 }, () => {
         () => ctx.service.answerAsk('corrupt-1', { x: 'v' }),
         (err: unknown) => err instanceof HelmxError && err.code === 'store_data_corrupted',
       )
+
+      // Service reads reuse the store validator: a spec whose status disagrees with its row (or whose
+      // conversationId disagrees) is rejected exactly like on load/write instead of being served as-is.
+      const validSpec = {
+        id: 'skew-1',
+        conversationId: 1,
+        title: 'skewed',
+        status: 'answered',
+        createdAt: 1,
+        fields: [],
+      }
+      for (const specJson of [JSON.stringify(validSpec), JSON.stringify({ ...validSpec, status: 'pending', conversationId: 2 })]) {
+        asksMap.set('skew-1', { id: 'skew-1', conversationId: 1, specJson, status: 'pending', createdAt: 1 })
+        assert.throws(
+          () => ctx.service.getAsk('skew-1'),
+          (err: unknown) => err instanceof HelmxError && err.code === 'store_data_corrupted',
+        )
+      }
+      asksMap.delete('skew-1')
     } finally {
       await ctx.close()
     }

@@ -37,6 +37,25 @@ export function assertValidProviderShape(pluginId: string, provider: Provider): 
 }
 
 /**
+ * Unregisters entries in reverse mount order (shared by registration rollback and normal teardown): each handle is
+ * nullified before awaiting so an entry can never be unmounted twice, and every failure is collected as JSON-safe info.
+ */
+async function unregisterReverse(entries: readonly ProviderEntry[]): Promise<Array<{ providerId: string; error: JsonSafeErrorInfo }>> {
+  const errors: Array<{ providerId: string; error: JsonSafeErrorInfo }> = [];
+  for (const entry of [...entries].reverse()) {
+    const unregister = entry.unregister;
+    entry.unregister = null;
+    if (!unregister) continue;
+    try {
+      await unregister();
+    } catch (err) {
+      errors.push({ providerId: entry.provider.id, error: toJsonSafeError(err) });
+    }
+  }
+  return errors;
+}
+
+/**
  * Mounts all providers declared in this enable cycle before service startup:
  * - Throws 501 if `port` is missing while providers are declared (never silently drops);
  * - Rolls back mounted providers in reverse order on failure and aggregates unregister errors.
@@ -59,18 +78,7 @@ export async function registerProviders(state: PluginState, port?: PluginProvide
       mounted.push(entry);
     }
   } catch (err) {
-    const rollbackErrors: Array<{ providerId: string; error: JsonSafeErrorInfo }> = [];
-    for (const entry of mounted.reverse()) {
-      const providerId = entry.provider.id;
-      const unregister = entry.unregister;
-      entry.unregister = null;
-      if (!unregister) continue;
-      try {
-        await unregister();
-      } catch (unregisterErr) {
-        rollbackErrors.push({ providerId, error: toJsonSafeError(unregisterErr) });
-      }
-    }
+    const rollbackErrors = await unregisterReverse(mounted);
     if (err instanceof HelmxError) {
       throw rollbackErrors.length > 0
         ? new HelmxError(err.code, err.message, err.status, {
@@ -93,18 +101,7 @@ export async function registerProviders(state: PluginState, port?: PluginProvide
  * unregistering to prevent duplicate unmounts and aggregates all failures explicitly.
  */
 export async function unregisterProviders(state: PluginState): Promise<void> {
-  const errors: Array<{ providerId: string; error: JsonSafeErrorInfo }> = [];
-  for (const entry of [...state.providers].reverse()) {
-    const providerId = entry.provider.id;
-    const unregister = entry.unregister;
-    entry.unregister = null;
-    if (!unregister) continue;
-    try {
-      await unregister();
-    } catch (err) {
-      errors.push({ providerId, error: toJsonSafeError(err) });
-    }
-  }
+  const errors = await unregisterReverse(state.providers);
   if (errors.length > 0) {
     throw new HelmxError(
       'plugin_provider_unregister_failed',

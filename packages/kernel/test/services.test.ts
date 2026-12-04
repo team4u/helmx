@@ -1612,6 +1612,12 @@ test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; Secret
   const res = await artifacts.readSlice(uploaded.id, 4, 6)
   assert.equal(res.totalSize, 16)
   assert.equal(Buffer.from(res.slice).toString('utf8'), '456789')
+  // Sliced reads share the full-read open path: a vanished file is reported as 404 artifact_file_missing, not a raw ENOENT.
+  await rm(join(dataDir, uploaded.path))
+  await assert.rejects(
+    () => artifacts.readSlice(uploaded.id, 0, 4),
+    (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'artifact_file_missing',
+  )
 })
 
 test('tsx cli is resolvable and runnable', { timeout: 60_000 }, () => {

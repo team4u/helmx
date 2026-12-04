@@ -178,13 +178,13 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
       if (empty) throw invalid(pluginId, `missing required field '${key}'`)
     }
 
-    // Persist first, then update mirror (failures propagate cleanly without polluting the in-memory view).
+    // Persist, then sync the mirror after each committed step: a failure in a later step (e.g. a secret write)
+    // propagates without ever leaving the in-memory view behind what already reached disk.
     // Read-modify-write executes inside the config store's file lock callback applying only this patch's keys
     // so concurrent disk edits to other fields or plugins are preserved cleanly.
     const plainTouched = Object.keys(writePlain).length > 0 || removePlain.length > 0
-    let committedPlain: Record<string, unknown> | undefined
     if (plainTouched) {
-      await this.configService.updateBy((current) => {
+      const committed = await this.configService.updateBy((current) => {
         const plugins = current['plugins']
         if (plugins !== undefined && !isJsonObject(plugins)) {
           throw corrupt('plugins', `expected object, got ${typeof plugins}`)
@@ -192,34 +192,37 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
         const merged = isJsonObject(plugins) ? plugins : {}
         const bucket = { ...(isJsonObject(merged[pluginId]) ? (merged[pluginId] as Record<string, unknown>) : {}), ...writePlain }
         for (const key of removePlain) delete bucket[key]
-        if (Object.keys(bucket).length === 0) {
-          delete merged[pluginId]
-          committedPlain = undefined
-        } else {
-          merged[pluginId] = bucket
-          committedPlain = clonePlainBucket(bucket)
-        }
+        if (Object.keys(bucket).length === 0) delete merged[pluginId]
+        else merged[pluginId] = bucket
         return { ...current, plugins: merged }
       })
+      // `updateBy` returns the persisted document, so the mirror reflects the real committed bucket, not a prediction.
+      const committedBucket = (committed['plugins'] as Record<string, unknown> | undefined)?.[pluginId]
+      if (isJsonObject(committedBucket)) this.mirror.plain.set(pluginId, clonePlainBucket(committedBucket))
+      else this.mirror.plain.delete(pluginId)
     }
     for (const [key, secret] of Object.entries(value)) {
       if (secret === null) continue
       const field = schema[key]
       if (field?.secret === true && typeof secret === 'string') {
         await this.secrets.setPluginSecret(pluginId, key, secret)
+        this.setMirrorSecret(pluginId, key, secret)
       }
     }
     for (const key of removeSecrets) {
       await this.secrets.deletePluginSecret(pluginId, key)
+      this.deleteMirrorSecret(pluginId, key)
     }
+  }
 
-    // Sync in-memory mirror to match committed disk state (write merges + null deletes; empty buckets removed).
-    if (plainTouched) {
-      if (committedPlain === undefined) this.mirror.plain.delete(pluginId)
-      else this.mirror.plain.set(pluginId, committedPlain)
-    }
-    if (Object.keys(nextSecrets).length === 0) this.mirror.secrets.delete(pluginId)
-    else this.mirror.secrets.set(pluginId, { ...nextSecrets })
+  private setMirrorSecret(pluginId: string, key: string, value: string): void {
+    this.mirror.secrets.set(pluginId, { ...(this.mirror.secrets.get(pluginId) ?? {}), [key]: value })
+  }
+
+  private deleteMirrorSecret(pluginId: string, key: string): void {
+    const { [key]: _removed, ...rest } = this.mirror.secrets.get(pluginId) ?? {}
+    if (Object.keys(rest).length === 0) this.mirror.secrets.delete(pluginId)
+    else this.mirror.secrets.set(pluginId, rest)
   }
 
   /** Read plugin enabled state (synchronous cache; `undefined` = never persisted). */

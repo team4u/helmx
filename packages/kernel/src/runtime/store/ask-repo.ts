@@ -1,9 +1,19 @@
 /**
  * `AskRepo`: table-scoped mirror, per-conversation secondary index, and structural validators
  * (`parseStoredAskSpec`, `parseStoredAskResult`) for `helmx_asks`.
+ *
+ * `parseStoredAskSpec` is the single validator for persisted AskSpec JSON: it runs on every write (`put`) and on
+ * mirror load, and `AskService` reuses it when projecting rows, so write-time and read-time acceptance can never drift.
  */
 
-import { HelmxError, isPlainObject, parseLocalizedText, parseNonEmptyLocalizedText, type AskAnswers } from '@helmx/protocol'
+import {
+  HelmxError,
+  isPlainObject,
+  parseLocalizedText,
+  parseNonEmptyLocalizedText,
+  type AskAnswers,
+  type AskSpec,
+} from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { addConvIndex, parseStoredJson, removeConvIndex } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
@@ -193,11 +203,16 @@ function isValidAskStatus(value: unknown): value is AskRow['status'] {
   return value === 'pending' || value === 'answered' || value === 'cancelled' || value === 'superseded'
 }
 
+/**
+ * Validate a persisted AskSpec JSON document against its `helmx_asks` row: every `AskSpec` field required by the
+ * protocol contract (`conversationId`, `createdAt`) must be present, and `id` / `status` / `conversationId` must match
+ * the owning row. Returns the typed spec; never repairs or defaults missing data.
+ */
 export function parseStoredAskSpec(
   what: string,
   raw: string,
   expected: { id: string; conversationId: number; status: AskRow['status']; expectedStateSeq?: number },
-): Record<string, unknown> {
+): AskSpec {
   const parsed = parseStoredJson<unknown>(what, raw)
   const corrupted = (reason: string): HelmxError =>
     new HelmxError(
@@ -214,13 +229,13 @@ export function parseStoredAskSpec(
   if (parsed.status !== expected.status) {
     throw corrupted(`spec.status '${parsed.status}' does not match row status '${expected.status}'`)
   }
-  if (parsed.conversationId !== undefined) {
-    if (!Number.isInteger(parsed.conversationId) || parsed.conversationId !== expected.conversationId) {
-      throw corrupted(`spec.conversationId '${String(parsed.conversationId)}' does not match row conversationId ${expected.conversationId}`)
-    }
+  if (!Number.isInteger(parsed.conversationId) || parsed.conversationId !== expected.conversationId) {
+    throw corrupted(
+      `spec.conversationId '${String(parsed.conversationId)}' is missing or does not match row conversationId ${expected.conversationId}`,
+    )
   }
-  if (parsed.createdAt !== undefined && (typeof parsed.createdAt !== 'number' || !Number.isFinite(parsed.createdAt))) {
-    throw corrupted('invalid spec.createdAt')
+  if (typeof parsed.createdAt !== 'number' || !Number.isFinite(parsed.createdAt)) {
+    throw corrupted('missing or invalid spec.createdAt')
   }
   if (expected.expectedStateSeq !== undefined) {
     if (
@@ -348,7 +363,8 @@ export function parseStoredAskSpec(
       }
     }
   }
-  return parsed
+  // Every AskSpec member has been checked member-by-member above; the cast only narrows `unknown` to the protocol type.
+  return parsed as unknown as AskSpec
 }
 
 export function parseStoredAskResult(what: string, raw: string): AskAnswers {

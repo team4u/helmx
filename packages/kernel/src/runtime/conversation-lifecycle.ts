@@ -628,15 +628,14 @@ export class ConversationLifecycleService {
     guard: GuardedMutationExpectation,
     opts: { allowActive?: boolean },
   ): Promise<void> {
-    return this.deleteConversationGuardedInternal(id, guard, opts)
+    return this.deleteConversationGuardedInternal(id, guard, opts, new Set())
   }
 
   private async deleteConversationGuardedInternal(
     id: number,
     guard: GuardedMutationExpectation,
     opts: { allowActive?: boolean },
-    requestedSet?: ReadonlySet<number>,
-    settled?: Set<number>,
+    settled: Set<number>,
   ): Promise<void> {
     const subtree = await this.reserveDeletionSubtree(id, 'guarded', {
       guard,
@@ -654,7 +653,7 @@ export class ConversationLifecycleService {
           })
         assertTargetOwned()
         await this.deleteOneConversation(target, assertTargetOwned)
-        if (requestedSet?.has(target)) settled?.add(target)
+        settled.add(target)
       }
     } finally {
       this.host.unmarkDeleting(subtree)
@@ -666,33 +665,33 @@ export class ConversationLifecycleService {
     guard: GuardedMutationExpectation,
     opts: { allowActive?: boolean } = {},
   ): Promise<ConversationBulkDeleteResponse> {
-    const requested = [...new Set(ids)]
-    const requestedSet = new Set(requested)
-    const settled = new Set<number>()
-    const deleted: number[] = []
-    const failures: ConversationBulkDeleteFailure[] = []
-    for (const id of requested) {
-      if (settled.has(id)) {
-        deleted.push(id)
-        continue
-      }
-      try {
-        await this.deleteConversationGuardedInternal(id, guard, opts, requestedSet, settled)
-        deleted.push(id)
-      } catch (err) {
-        failures.push({
-          id,
-          code: err instanceof HelmxError ? err.code : 'internal_error',
-          message: err instanceof Error ? err.message : String(err),
-        })
-      }
-    }
-    return { deleted, failures }
+    return this.bulkDelete(ids, (id, settled) => this.deleteConversationGuardedInternal(id, guard, opts, settled))
   }
 
   async deleteConversations(ids: readonly number[]): Promise<ConversationBulkDeleteResponse> {
+    return this.bulkDelete(ids, async (id, settled) => {
+      const subtree = await this.reserveDeletionSubtree(id, 'unguarded')
+      try {
+        for (const target of subtree) {
+          await this.deleteOneConversation(target)
+          settled.add(target)
+        }
+      } finally {
+        this.host.unmarkDeleting(subtree)
+      }
+    })
+  }
+
+  /**
+   * Shared bulk-delete loop (guarded and unguarded variants differ only in `deleteOne`): requests are deduped, every
+   * deleted subtree member (including children removed transitively) is recorded in `settled` so a later request for it
+   * reports success instead of a bogus not_found, and each failing id is reported honestly without aborting the batch.
+   */
+  private async bulkDelete(
+    ids: readonly number[],
+    deleteOne: (id: number, settled: Set<number>) => Promise<void>,
+  ): Promise<ConversationBulkDeleteResponse> {
     const requested = [...new Set(ids)]
-    const requestedSet = new Set(requested)
     const settled = new Set<number>()
     const deleted: number[] = []
     const failures: ConversationBulkDeleteFailure[] = []
@@ -702,15 +701,7 @@ export class ConversationLifecycleService {
         continue
       }
       try {
-        const subtree = await this.reserveDeletionSubtree(id, 'unguarded')
-        try {
-          for (const target of subtree) {
-            await this.deleteOneConversation(target)
-            if (requestedSet.has(target)) settled.add(target)
-          }
-        } finally {
-          this.host.unmarkDeleting(subtree)
-        }
+        await deleteOne(id, settled)
         deleted.push(id)
       } catch (err) {
         failures.push({

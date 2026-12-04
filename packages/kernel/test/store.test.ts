@@ -246,13 +246,13 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     store.putAsk({
       id: 'ask-1',
       conversationId: 3,
-      specJson: JSON.stringify({ id: 'ask-1', title: 't', status: 'pending', fields: [] }),
+      specJson: JSON.stringify({ id: 'ask-1', conversationId: 3, title: 't', status: 'pending', createdAt: 1, fields: [] }),
       status: 'pending',
       createdAt: 100,
     })
     await store.flushPublic()
     // Settlement: spec contains terminal status; UPSERT must persist spec back to DB too.
-    const settledSpec = JSON.stringify({ id: 'ask-1', title: 't', status: 'answered', fields: [] })
+    const settledSpec = JSON.stringify({ id: 'ask-1', conversationId: 3, title: 't', status: 'answered', createdAt: 1, fields: [] })
     store.putAsk({
       id: 'ask-1',
       conversationId: 3,
@@ -371,7 +371,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
     store.putAsk({
       id: 'ask-del',
       conversationId: 11,
-      specJson: JSON.stringify({ id: 'ask-del', title: 'del', status: 'pending', fields: [] }),
+      specJson: JSON.stringify({ id: 'ask-del', conversationId: 11, title: 'del', status: 'pending', createdAt: 1, fields: [] }),
       status: 'pending',
       createdAt: 50,
     })
@@ -487,7 +487,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       },
       {
         name: 'asks.status = invalid',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'pending', fields: [] })}', 'bogus', 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', createdAt: 1, fields: [] })}', 'bogus', 1)`,
       },
       {
         name: 'asks.spec = null',
@@ -499,35 +499,47 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       },
       {
         name: 'asks.spec = mismatched id',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'other', title: 't', status: 'pending', fields: [] })}', 'pending', 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'other', conversationId: 1, title: 't', status: 'pending', createdAt: 1, fields: [] })}', 'pending', 1)`,
       },
       {
         name: 'asks.spec = non-array fields',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'pending', fields: 'bad' })}', 'pending', 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', createdAt: 1, fields: 'bad' })}', 'pending', 1)`,
       },
       {
         name: 'asks.spec = invalid field type',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'pending', fields: [{ name: 'x', label: 'X', type: 'bogus' }] })}', 'pending', 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', createdAt: 1, fields: [{ name: 'x', label: 'X', type: 'bogus' }] })}', 'pending', 1)`,
       },
       {
         name: 'asks.result = array',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, result, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'answered', fields: [] })}', 'answered', '[]', 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, result, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'answered', createdAt: 1, fields: [] })}', 'answered', '[]', 1)`,
       },
       {
         name: 'asks.result = non-string value',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, result, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'answered', fields: [] })}', 'answered', '{"x":42}', 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, result, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'answered', createdAt: 1, fields: [] })}', 'answered', '{"x":42}', 1)`,
       },
       {
         name: 'asks.expected_state_seq below spec.expectedStateSeq',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, expected_state_seq, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'pending', expectedStateSeq: 5, fields: [] })}', 'pending', 4, 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, expected_state_seq, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', createdAt: 1, expectedStateSeq: 5, fields: [] })}', 'pending', 4, 1)`,
       },
       {
         name: 'asks.expected_state_seq present without spec.expectedStateSeq',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, expected_state_seq, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'pending', fields: [] })}', 'pending', 5, 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, expected_state_seq, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', createdAt: 1, fields: [] })}', 'pending', 5, 1)`,
+      },
+      {
+        name: 'asks.spec missing conversationId',
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'pending', createdAt: 1, fields: [] })}', 'pending', 1)`,
+      },
+      {
+        name: 'asks.spec conversationId mismatches row',
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 2, title: 't', status: 'pending', createdAt: 1, fields: [] })}', 'pending', 1)`,
+      },
+      {
+        name: 'asks.spec missing createdAt',
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', fields: [] })}', 'pending', 1)`,
       },
       {
         name: 'asks.spec.expectedStateSeq missing from expected_state_seq column',
-        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, expected_state_seq, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', title: 't', status: 'pending', expectedStateSeq: 5, fields: [] })}', 'pending', NULL, 1)`,
+        sql: `INSERT INTO helmx_asks (id, conversation_id, spec, status, expected_state_seq, created_at) VALUES ('a1', 1, '${JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', createdAt: 1, expectedStateSeq: 5, fields: [] })}', 'pending', NULL, 1)`,
       },
     ]
 
@@ -579,7 +591,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
           store.putAsk({
             id: 'bad-res',
             conversationId: 1,
-            specJson: JSON.stringify({ id: 'bad-res', title: 't', status: 'answered', fields: [] }),
+            specJson: JSON.stringify({ id: 'bad-res', conversationId: 1, title: 't', status: 'answered', createdAt: 1, fields: [] }),
             status: 'answered',
             resultJson: '{"x":123}',
             createdAt: 1,
@@ -587,6 +599,18 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
         (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted',
       )
       assert.equal(store.getAsk('bad-res'), undefined)
+      // Write and read share one validator: a spec whose conversationId disagrees with its row (or lacks createdAt)
+      // is rejected at the write boundary exactly like on load, never polluting the mirror.
+      for (const specJson of [
+        JSON.stringify({ id: 'bad-conv', conversationId: 2, title: 't', status: 'pending', createdAt: 1, fields: [] }),
+        JSON.stringify({ id: 'bad-conv', conversationId: 1, title: 't', status: 'pending', fields: [] }),
+      ]) {
+        assert.throws(
+          () => store.putAsk({ id: 'bad-conv', conversationId: 1, specJson, status: 'pending', createdAt: 1 }),
+          (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted',
+        )
+        assert.equal(store.getAsk('bad-conv'), undefined)
+      }
     } finally {
       await store.close()
       await database.close()
@@ -1228,14 +1252,14 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       store.putAsk({
         id: 'ask-other',
         conversationId: 31,
-        specJson: JSON.stringify({ id: 'ask-other', title: 'other', status: 'pending', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-other', conversationId: 31, title: 'other', status: 'pending', createdAt: 1, fields: [] }),
         status: 'pending',
         createdAt: 100,
       })
       store.putAsk({
         id: 'ask-settled',
         conversationId: 30,
-        specJson: JSON.stringify({ id: 'ask-settled', title: 'done', status: 'answered', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-settled', conversationId: 30, title: 'done', status: 'answered', createdAt: 1, fields: [] }),
         status: 'answered',
         createdAt: 150,
         settledAt: 160,
@@ -1243,14 +1267,14 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       store.putAsk({
         id: 'ask-late',
         conversationId: 30,
-        specJson: JSON.stringify({ id: 'ask-late', title: 'late', status: 'pending', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-late', conversationId: 30, title: 'late', status: 'pending', createdAt: 1, fields: [] }),
         status: 'pending',
         createdAt: 500,
       })
       store.putAsk({
         id: 'ask-early',
         conversationId: 30,
-        specJson: JSON.stringify({ id: 'ask-early', title: 'early', status: 'pending', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-early', conversationId: 30, title: 'early', status: 'pending', createdAt: 1, fields: [] }),
         status: 'pending',
         createdAt: 300,
       })
@@ -1283,7 +1307,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       store.putAsk({
         id: 'ask-early',
         conversationId: 30,
-        specJson: JSON.stringify({ id: 'ask-early', title: 'early', status: 'answered', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-early', conversationId: 30, title: 'early', status: 'answered', createdAt: 1, fields: [] }),
         status: 'answered',
         createdAt: 300,
         settledAt: 600,
@@ -1386,7 +1410,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
       store.putAsk({
         id: 'ask-77',
         conversationId: 77,
-        specJson: JSON.stringify({ id: 'ask-77', title: 'q', status: 'pending', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-77', conversationId: 77, title: 'q', status: 'pending', createdAt: 1, fields: [] }),
         status: 'pending',
         createdAt: 100,
       })
@@ -1538,16 +1562,18 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
         (e: unknown) => e instanceof HelmxError && e.code === 'store_closed',
       )
 
-      const validSpec = JSON.stringify({ id: 'a1', title: 'Approve', status: 'pending', fields: [] })
+      const validSpec = JSON.stringify({ id: 'a1', conversationId: 1, title: 'Approve', status: 'pending', createdAt: 1, fields: [] })
       assert.equal(
         parseStoredAskSpec('spec', validSpec, { id: 'a1', conversationId: 1, status: 'pending' }).id,
         'a1',
       )
       const localizedSpec = JSON.stringify({
         id: 'a2',
+        conversationId: 1,
         title: { en: 'Approve', 'zh-CN': '审批' },
         description: { en: 'Desc', 'zh-CN': '描述' },
         status: 'pending',
+        createdAt: 1,
         fields: [
           {
             name: 'decision',
@@ -1573,8 +1599,10 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
             'spec',
             JSON.stringify({
               id: 'a-bad-thinking',
+              conversationId: 1,
               title: 'Bad',
               status: 'pending',
+              createdAt: 1,
               fields: [{ name: 'x', label: 'X', type: 'text', thinkingLevelField: 'lvl' }],
             }),
             { id: 'a-bad-thinking', conversationId: 1, status: 'pending' },
@@ -1585,7 +1613,7 @@ describe('HelmxStore durability layer (real SQLite)', { timeout: 60_000 }, () =>
         () =>
           parseStoredAskSpec(
             'spec',
-            JSON.stringify({ id: 'a3', title: { fr: 'Oui' }, status: 'pending', fields: [] }),
+            JSON.stringify({ id: 'a3', conversationId: 1, title: { fr: 'Oui' }, status: 'pending', createdAt: 1, fields: [] }),
             { id: 'a3', conversationId: 1, status: 'pending' },
           ),
         (e: unknown) => e instanceof HelmxError && e.code === 'store_data_corrupted',

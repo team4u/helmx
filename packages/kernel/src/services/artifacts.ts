@@ -176,6 +176,18 @@ function artifactReadOpenFlags(): number {
   return fsConstants.O_RDONLY
 }
 
+/** Map a vanished artifact path/file to 404 `artifact_file_missing`; any other failure (e.g. EACCES) propagates untouched. */
+function mapArtifactFileMissing(metadata: ArtifactMetadata): (error: unknown) => never {
+  return (error: unknown): never => {
+    if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new HelmxError('artifact_file_missing', `artifact file missing: ${metadata.id}`, 404, {
+        artifactId: metadata.id,
+      })
+    }
+    throw error
+  }
+}
+
 export class ArtifactService {
   constructor(
     private readonly dataDir: string,
@@ -537,14 +549,7 @@ export class ArtifactService {
   private async resolveStoredPath(metadata: ArtifactMetadata): Promise<string> {
     this.assertMetadataShape(metadata)
     const fileSegment = metadata.path.split('/')[2]!
-    const mapMissing = (error: unknown): never => {
-      if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new HelmxError('artifact_file_missing', `artifact file missing: ${metadata.id}`, 404, {
-          artifactId: metadata.id,
-        })
-      }
-      throw error
-    }
+    const mapMissing = mapArtifactFileMissing(metadata)
     const dataRoot = await realpath(this.dataDir).catch(mapMissing)
     const artifactsRoot = await realpath(join(dataRoot, 'artifacts')).catch(mapMissing)
     if (!artifactsRoot.startsWith(dataRoot + sep)) {
@@ -565,24 +570,31 @@ export class ArtifactService {
     return filePath
   }
 
-  private async readOpenedBytesForMetadata(metadata: ArtifactMetadata): Promise<Uint8Array> {
-    const targetReal = await this.resolveStoredPath(metadata)
-    let fh: Awaited<ReturnType<typeof open>>
-    try {
-      fh = await open(targetReal, artifactReadOpenFlags())
-    } catch (error) {
-      if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new HelmxError('artifact_file_missing', `artifact file missing: ${metadata.id}`, 404, {
-          artifactId: metadata.id,
-        })
-      }
-      throw error
-    }
+  /**
+   * Open a resolved artifact path with `O_NOFOLLOW` and verify it is a regular file; the handle is closed on any
+   * failure so callers own a ready-to-read handle plus its size (single source for full and sliced reads).
+   */
+  private async openRegularArtifactFile(
+    metadata: ArtifactMetadata,
+    targetReal: string,
+  ): Promise<{ fh: Awaited<ReturnType<typeof open>>; size: number }> {
+    const fh = await open(targetReal, artifactReadOpenFlags()).catch(mapArtifactFileMissing(metadata))
     try {
       const info = await fh.stat()
       if (!info.isFile()) {
         throw new HelmxError('artifact_path_illegal', `artifact path is not a regular file: ${metadata.id}`, 500)
       }
+      return { fh, size: info.size }
+    } catch (error) {
+      await fh.close()
+      throw error
+    }
+  }
+
+  private async readOpenedBytesForMetadata(metadata: ArtifactMetadata): Promise<Uint8Array> {
+    const targetReal = await this.resolveStoredPath(metadata)
+    const { fh } = await this.openRegularArtifactFile(metadata, targetReal)
+    try {
       const buffer = await fh.readFile()
       return new Uint8Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength))
     } finally {
@@ -618,23 +630,8 @@ export class ArtifactService {
   async readSlice(id: string, offset: number, maxBytes: number): Promise<{ slice: Buffer; totalSize: number }> {
     const metadata = await this.get(id)
     const targetReal = await this.resolveStoredPath(metadata)
-    let fh: Awaited<ReturnType<typeof open>>
+    const { fh, size: totalSize } = await this.openRegularArtifactFile(metadata, targetReal)
     try {
-      fh = await open(targetReal, artifactReadOpenFlags())
-    } catch (error) {
-      if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new HelmxError('artifact_file_missing', `artifact file missing: ${metadata.id}`, 404, {
-          artifactId: metadata.id,
-        })
-      }
-      throw error
-    }
-    try {
-      const info = await fh.stat()
-      if (!info.isFile()) {
-        throw new HelmxError('artifact_path_illegal', `artifact path is not a regular file: ${metadata.id}`, 500)
-      }
-      const totalSize = info.size
       if (offset >= totalSize || maxBytes <= 0) {
         return { slice: Buffer.alloc(0), totalSize }
       }

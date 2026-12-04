@@ -3,6 +3,7 @@
  */
 import type { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
+import { textContentOf } from './entries.js'
 
 /** Extract currently effective system sections from model messages (combining leading declaration and subsequent patches). */
 export function systemSectionsOf(messages: ReadonlyArray<{ role?: string; sections?: unknown }>): Array<{ id: string; text: string }> {
@@ -89,7 +90,7 @@ export function assertSafeMessageSurgery(
   if (original.length === 0 || original[0]!['role'] !== 'system') {
     throw fail('original request is missing a leading system message (unexpected kernel state; rewrite rejected)')
   }
-  if (contentTextOf(original[0]!) !== contentTextOf(lead)) {
+  if (textContentOf(original[0]!) !== textContentOf(lead)) {
     throw fail('leading system message base content was overwritten (base formatting and body are immutable; update sections/tools via declarations)')
   }
   // Preserve history: the subsequence starting at the first non-system message must appear verbatim in replacement (prefix aligned).
@@ -107,16 +108,6 @@ export function assertSafeMessageSurgery(
   return replacement as Array<Record<string, unknown>>
 }
 
-/** Base text content of a system message (string or concatenated text blocks, matching SDK replay extraction). */
-function contentTextOf(message: Record<string, unknown>): string {
-  const content = message['content']
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return (content as Array<{ type?: string; text?: string }>)
-    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
-    .map((b) => b.text as string)
-    .join('\n')
-}
 
 export function sectionsEqual(a: Array<{ id: string; text: string }>, b: Array<{ id: string; text: string }>): boolean {
   if (a.length !== b.length) return false

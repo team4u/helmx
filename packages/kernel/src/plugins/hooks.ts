@@ -51,6 +51,17 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+/** Host `HelmxError`s pass through untouched; any other handler exception becomes `hook_execution_failed` naming the plugin and hook point. */
+function wrapHookError(pluginId: string, name: HookName, err: unknown): HelmxError {
+  if (err instanceof HelmxError) return err;
+  return new HelmxError(
+    'hook_execution_failed',
+    `Plugin ${pluginId} ${name} hook threw an error: ${err instanceof Error ? err.message : String(err)}`,
+    500,
+    { pluginId, hook: name },
+  );
+}
+
 function reqString(o: Record<string, unknown>, k: string): string | null {
   return typeof o[k] === 'string' && (o[k] as string).length > 0 ? null : `field ${k} must be a non-empty string`;
 }
@@ -226,18 +237,7 @@ export class HookPipeline<K extends HookName> {
     const isolate = this.name === 'turn_settled';
     const isolatedErrors: IsolatedHookError[] = [];
     const isolateError = (hook: RegisteredHook<K>, err: unknown): void => {
-      isolatedErrors.push({
-        pluginId: hook.pluginId,
-        error:
-          err instanceof HelmxError
-            ? err
-            : new HelmxError(
-                'hook_execution_failed',
-                `Plugin ${hook.pluginId} ${this.name} hook threw an error: ${err instanceof Error ? err.message : String(err)}`,
-                500,
-                { pluginId: hook.pluginId, hook: this.name },
-              ),
-      });
+      isolatedErrors.push({ pluginId: hook.pluginId, error: wrapHookError(hook.pluginId, this.name, err) });
     };
     let current = payload;
     for (const hook of this.entries()) {
@@ -246,15 +246,7 @@ export class HookPipeline<K extends HookName> {
       try {
         result = await (hook.handler as (payload: HookPayloadMap[K]) => unknown)(current) as HookResult<HookPayloadMap[K]> | void;
       } catch (err) {
-        if (!isolate) {
-          if (err instanceof HelmxError) throw err;
-          throw new HelmxError(
-            'hook_execution_failed',
-            `Plugin ${hook.pluginId} ${this.name} hook threw an error: ${err instanceof Error ? err.message : String(err)}`,
-            500,
-            { pluginId: hook.pluginId, hook: this.name },
-          );
-        }
+        if (!isolate) throw wrapHookError(hook.pluginId, this.name, err);
         isolateError(hook, err);
         continue;
       }
@@ -389,13 +381,7 @@ export class HookPipeline<K extends HookName> {
         } catch (err) {
           // Join background nextPromise before rethrowing handler error so downstream completes cleanly once.
           if (nextPromise !== undefined) await nextPromise.then(() => undefined, () => undefined);
-          if (err instanceof HelmxError) throw err;
-          throw new HelmxError(
-            'hook_execution_failed',
-            `Plugin ${hook.pluginId} ${this.name} hook threw an error: ${err instanceof Error ? err.message : String(err)}`,
-            500,
-            { pluginId: hook.pluginId, hook: this.name },
-          );
+          throw wrapHookError(hook.pluginId, this.name, err);
         } finally {
           closed = true;
         }

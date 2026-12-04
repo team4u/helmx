@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js';
+import type { PluginSecretStore } from '../src/platform-ports.js';
 import { HelmxError, type PluginDefinition, type PluginSummary } from '@helmx/protocol';
 import {
   PluginHost,
@@ -409,6 +410,48 @@ test('HelmxPluginConfigStore setEnabled: non-boolean argument fails 400 validati
     (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
   );
   assert.equal(existsSync(join(dataDir, 'config.json')), false);
+});
+
+test('HelmxPluginConfigStore set: a failing secret step never leaves the mirror behind what already reached disk', { timeout: 60_000 }, async () => {
+  const credentialsDir = join(dataDir, 'cred');
+  mkdirSync(credentialsDir, { recursive: true });
+  const credentials = new CredentialService(credentialsDir);
+  let failSecretWrites = true;
+  // Real credential store with an injected failure on the secret step only (plain config keeps committing).
+  const secrets: PluginSecretStore = {
+    listPluginSecrets: () => credentials.listPluginSecrets(),
+    getPluginSecret: (pluginId, key) => credentials.getPluginSecret(pluginId, key),
+    setPluginSecret: async (pluginId, key, value) => {
+      if (failSecretWrites) throw new Error('credentials store offline');
+      await credentials.setPluginSecret(pluginId, key, value);
+    },
+    deletePluginSecret: async (pluginId, key) => {
+      if (failSecretWrites) throw new Error('credentials store offline');
+      await credentials.deletePluginSecret(pluginId, key);
+    },
+    deletePluginSecrets: (pluginId) => credentials.deletePluginSecrets(pluginId),
+  };
+  const configPath = join(dataDir, 'config.json');
+  const store = new HelmxPluginConfigStore({ config: new JsonConfigFile(configPath), secrets });
+  await store.load();
+  const schema = { endpoint: { type: 'string' as const }, apiKey: { type: 'string' as const, secret: true as const } };
+
+  // Plain field commits before the secret step fails: reads must already serve the committed plain value.
+  await assert.rejects(store.set('p:x', { endpoint: 'https://new.example', apiKey: 'k-1' }, schema), /credentials store offline/);
+  const onDisk = JSON.parse(readFileSync(configPath, 'utf8')) as { plugins: Record<string, Record<string, unknown>> };
+  assert.equal(onDisk.plugins['p:x']?.endpoint, 'https://new.example');
+  assert.equal(store.get('p:x').endpoint, 'https://new.example', 'mirror must match the committed plain value, not the pre-patch one');
+
+  // Deleting a secret that fails leaves both disk and mirror untouched (the secret is still readable).
+  failSecretWrites = false;
+  await store.set('p:x', { endpoint: 'https://new.example', apiKey: 'k-1' }, schema);
+  assert.equal(store.get('p:x').apiKey, 'k-1');
+  failSecretWrites = true;
+  await assert.rejects(store.set('p:x', { apiKey: null }, schema), /credentials store offline/);
+  assert.equal(store.get('p:x').apiKey, 'k-1');
+  failSecretWrites = false;
+  await store.set('p:x', { apiKey: null }, schema);
+  assert.equal(store.get('p:x').apiKey, undefined);
 });
 
 // ---------------------------------------------------------------------------

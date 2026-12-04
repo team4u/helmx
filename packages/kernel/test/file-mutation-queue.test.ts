@@ -787,7 +787,13 @@ describe('error semantics and reentrant nesting', { timeout: 60_000 }, () => {
     const t2End = events.indexOf('t2:end')
     const t3Start = events.indexOf('t3:start')
     assert.ok(t2Start > events.indexOf('t1:swapped'))
-    assert.ok(t3Start > t2End, `redirected Task 2 and Task 3 must not overlap: ${JSON.stringify(events)}`)
+    // Task 3 is queued ~5ms after the swap releases Task 1; which of redirected Task 2 / Task 3 wins the b.txt lock
+    // first is scheduling-dependent under load, so the invariant is strict non-overlap in either order (the loser waits).
+    const t3End = events.indexOf('t3:end')
+    assert.ok(
+      t3Start > t2End || t2Start > t3End,
+      `redirected Task 2 and Task 3 must not overlap: ${JSON.stringify(events)}`,
+    )
 
     // Max redirect guard: constantly rotating canonicalPath throws instead of livelocking.
     let counter = 0

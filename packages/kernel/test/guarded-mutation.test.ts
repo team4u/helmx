@@ -880,6 +880,33 @@ test('guarded delete: flipping ownership to human inside deleteOneConversation a
   }
 })
 
+test('guarded bulk delete: same-batch parent+descendant ids collapse to deleted; human-owned and missing ids fail per item', { timeout: 60_000 }, async () => {
+  const dir = join(root, 't-guarded-bulk-delete-collapse')
+  const kernel = await openRuntime(dir)
+  try {
+    const parent = await kernel.conversations.createConversation({ title: 'bulk parent', ownedBy: 'helmx' })
+    const child = await kernel.conversations.createConversation({ parentConversationId: parent.id, title: 'bulk child', ownedBy: 'helmx' })
+    const grandchild = await kernel.conversations.createConversation({ parentConversationId: child.id, title: 'bulk grandchild', ownedBy: 'helmx' })
+    const human = await kernel.conversations.createConversation({ title: 'bulk human' })
+
+    // Children listed after their parent were already cascaded away with it: they count as deleted, never not_found.
+    const result = await kernel.conversations.deleteConversationsGuarded(
+      [parent.id, child.id, grandchild.id, human.id, 999999],
+      { expectedOwnership: 'helmx' },
+    )
+    assert.deepEqual([...result.deleted].sort((a, b) => a - b), [parent.id, child.id, grandchild.id].sort((a, b) => a - b))
+    assert.deepEqual(
+      Object.fromEntries(result.failures.map((f) => [f.id, f.code])),
+      { [human.id]: 'ownership_conflict', 999999: 'not_found' },
+    )
+    const remaining = new Set(kernel.conversations.listConversations().map((c) => c.id))
+    assert.equal(remaining.has(parent.id) || remaining.has(child.id) || remaining.has(grandchild.id), false)
+    assert.equal(remaining.has(human.id), true)
+  } finally {
+    await kernel.close().catch(() => {})
+  }
+})
+
 test('guarded submit with expectedStateSeq on untitled conversation succeeds without self-conflict and derives title only after commit', { timeout: 60_000 }, async () => {
   const dir = join(root, 't-guarded-untitled-cas')
   const kernel = await openRuntime(dir)

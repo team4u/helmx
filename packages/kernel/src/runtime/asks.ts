@@ -29,9 +29,10 @@ import type {
   AskSpec,
   LocalizedText,
 } from '@helmx/protocol'
-import { HelmxError, isPlainObject, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
+import { HelmxError, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 
+import { parseStoredAskSpec, type AskRow } from './store/ask-repo.js'
 import type { HelmxStore } from './store.js'
 
 interface AskSettled {
@@ -469,109 +470,17 @@ export class AskService {
   }
 }
 
-function isValidAskFieldRow(f: unknown): boolean {
-  if (
-    !isPlainObject(f) ||
-    typeof f.name !== 'string' ||
-    f.name.length === 0 ||
-    parseLocalizedText(f.label) === undefined
-  ) {
-    return false
-  }
-  if (f.type !== 'text' && f.type !== 'select' && f.type !== 'confirm' && f.type !== 'choice' && f.type !== 'model') {
-    return false
-  }
-  if (f.required !== undefined && typeof f.required !== 'boolean') return false
-  if (f.multiple !== undefined && (f.type !== 'choice' || typeof f.multiple !== 'boolean')) return false
-  if (f.allowCustom !== undefined && (f.type !== 'choice' || typeof f.allowCustom !== 'boolean')) return false
-  if (f.multiline !== undefined && (f.type !== 'text' || typeof f.multiline !== 'boolean')) return false
-  if (f.placeholder !== undefined) {
-    if (f.type !== 'text' && !(f.type === 'choice' && f.allowCustom === true)) return false
-    if (parseLocalizedText(f.placeholder) === undefined) return false
-  }
-  if (f.confirmLabel !== undefined && (f.type !== 'confirm' || parseNonEmptyLocalizedText(f.confirmLabel) === undefined)) {
-    return false
-  }
-  if (f.rejectLabel !== undefined && (f.type !== 'confirm' || parseNonEmptyLocalizedText(f.rejectLabel) === undefined)) {
-    return false
-  }
-  if (f.defaultValue !== undefined) {
-    if (f.type === 'choice' && f.multiple === true) {
-      if (
-        !Array.isArray(f.defaultValue) ||
-        f.defaultValue.some((item) => typeof item !== 'string' || item.trim() === '')
-      ) {
-        return false
-      }
-    } else if (typeof f.defaultValue !== 'string') {
-      return false
-    }
-  }
-  if (
-    f.thinkingLevelField !== undefined &&
-    (f.type !== 'model' || typeof f.thinkingLevelField !== 'string' || f.thinkingLevelField.trim() === '')
-  ) {
-    return false
-  }
-  if (f.type === 'select' || f.type === 'choice') {
-    if (
-      !Array.isArray(f.options) ||
-      f.options.some(
-        (o) =>
-          !isPlainObject(o) ||
-          typeof o.value !== 'string' ||
-          o.value.length === 0 ||
-          (o.label !== undefined && parseLocalizedText(o.label) === undefined) ||
-          (o.description !== undefined && parseLocalizedText(o.description) === undefined) ||
-          (o.recommended !== undefined && typeof o.recommended !== 'boolean'),
-      )
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-/** Parse and structurally validate a persisted AskRow specJson (fails loudly with store_data_corrupted instead of raw SyntaxError/TypeError). */
-function parseAskSpecRow(row: { id: string; specJson: string }): AskSpec {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(row.specJson)
-  } catch (cause) {
-    throw new HelmxError(
-      'store_data_corrupted',
-      `Persisted AskDoc spec corrupted (ask ${row.id}): JSON parse failed: ${String(cause)}`,
-      500,
-      { askId: row.id, cause: String(cause) },
-    )
-  }
-  if (
-    !isPlainObject(parsed) ||
-    typeof parsed.id !== 'string' ||
-    parsed.id.length === 0 ||
-    !Number.isInteger(parsed.conversationId) ||
-    (parsed.conversationId as number) <= 0 ||
-    (parsed.kind !== undefined && parsed.kind !== 'question' && parsed.kind !== 'approval') ||
-    parseLocalizedText(parsed.title) === undefined ||
-    (parsed.description !== undefined && parseLocalizedText(parsed.description) === undefined) ||
-    (parsed.hint !== undefined && parseLocalizedText(parsed.hint) === undefined) ||
-    (parsed.status !== 'pending' &&
-      parsed.status !== 'answered' &&
-      parsed.status !== 'cancelled' &&
-      parsed.status !== 'superseded') ||
-    typeof parsed.createdAt !== 'number' ||
-    !Number.isFinite(parsed.createdAt) ||
-    !Array.isArray(parsed.fields) ||
-    parsed.fields.some((f) => !isValidAskFieldRow(f))
-  ) {
-    throw new HelmxError(
-      'store_data_corrupted',
-      `Persisted AskDoc spec corrupted (ask ${row.id}): invalid AskSpec structure`,
-      500,
-      { askId: row.id },
-    )
-  }
-  return parsed as unknown as AskSpec
+/**
+ * Project a mirrored AskRow to its typed spec through the single persisted-spec validator (`store/ask-repo`):
+ * reads reject exactly the shapes writes reject (id/status/conversationId must match the owning row).
+ */
+function parseAskSpecRow(row: AskRow): AskSpec {
+  return parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.specJson, {
+    id: row.id,
+    conversationId: row.conversationId,
+    status: row.status,
+    expectedStateSeq: row.expectedStateSeq,
+  })
 }
 
 /** Field types accepted by `AskFieldSpec.type` (validation and error wording share this single list). */

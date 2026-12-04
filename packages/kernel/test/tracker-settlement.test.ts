@@ -453,7 +453,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
       store.putAsk({
         id: 'ask-t1',
         conversationId,
-        specJson: JSON.stringify({ id: 'ask-t1', title: 'first', status: 'pending', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-t1', conversationId, title: 'first', status: 'pending', createdAt: 10_000, fields: [] }),
         status: 'pending',
         createdAt: 10_000,
       })
@@ -474,7 +474,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
       store.putAsk({
         id: 'ask-t1',
         conversationId,
-        specJson: JSON.stringify({ id: 'ask-t1', title: 'first', status: 'answered', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-t1', conversationId, title: 'first', status: 'answered', createdAt: 10_000, fields: [] }),
         status: 'answered',
         createdAt: 10_000,
         settledAt: 19_000,
@@ -482,7 +482,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', { time
       store.putAsk({
         id: 'ask-t2',
         conversationId,
-        specJson: JSON.stringify({ id: 'ask-t2', title: 'second', status: 'pending', fields: [] }),
+        specJson: JSON.stringify({ id: 'ask-t2', conversationId, title: 'second', status: 'pending', createdAt: 20_000, fields: [] }),
         status: 'pending',
         createdAt: 20_000,
       })
