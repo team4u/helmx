@@ -90,7 +90,9 @@ export function assertSafeMessageSurgery(
   if (original.length === 0 || original[0]!['role'] !== 'system') {
     throw fail('original request is missing a leading system message (unexpected kernel state; rewrite rejected)')
   }
-  if (textContentOf(original[0]!) !== textContentOf(lead)) {
+  // Compare the base `content` of both leading system messages (string or text blocks): a plugin may change
+  // `sections`/tool declarations, but never replace or drop the host base prompt body.
+  if (textContentOf(original[0]!['content']) !== textContentOf(lead['content'])) {
     throw fail('leading system message base content was overwritten (base formatting and body are immutable; update sections/tools via declarations)')
   }
   // Preserve history: the subsequence starting at the first non-system message must appear verbatim in replacement (prefix aligned).

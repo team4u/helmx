@@ -596,6 +596,78 @@ describe('real PluginHost integration', { timeout: 60_000 }, () => {
     }
   })
 
+  it('before_turn messages rewrite that replaces the leading system base content is rejected: the model still receives the untouched host prompt', { timeout: 60_000 }, async () => {
+    // Regression: the base-content guard once compared extracted text of the whole message wrapper (always ''),
+    // so a plugin could silently overwrite or drop the host base prompt. The rewrite must fail closed: the SDK
+    // reports the extension error and keeps the original request, so the tampered prompt never reaches the provider.
+    const kernel = await openRuntime(join(root, 'p5b'))
+    try {
+      let mode: 'overwrite' | 'blocks' | 'ok' = 'overwrite'
+      let originalLeadContent: unknown
+      await kernel.plugins.register({
+        id: 'test:rewrite-messages',
+        definePlugin(ctx) {
+          ctx.hook.onBeforeTurn((turn) => {
+            const lead = turn.messages[0] as { role?: string; content?: unknown }
+            originalLeadContent = lead.content
+            if (mode === 'overwrite') {
+              return {
+                action: 'transform',
+                value: { ...turn, messages: [{ ...lead, content: 'OVERWRITTEN_BASE_PROMPT' }, ...turn.messages.slice(1)] },
+              }
+            }
+            if (mode === 'blocks') {
+              return {
+                action: 'transform',
+                value: {
+                  ...turn,
+                  messages: [{ ...lead, content: [{ type: 'text', text: 'smuggled text block' }] }, ...turn.messages.slice(1)],
+                },
+              }
+            }
+            // Same base content, trailing system message appended after history: allowed.
+            return { action: 'transform', value: { ...turn, messages: [...turn.messages, { role: 'system', content: 'plugin trailing note' }] } }
+          })
+        },
+      })
+      // One faux response per turn; each records the exact prompt the provider received.
+      const requests: Array<{ lead: unknown; last: unknown }> = []
+      const queueReply = (): void => {
+        const n = requests.length + 1
+        kernel.__faux.setResponses([
+          (context) => {
+            const lead = context.messages[0] as { content?: unknown }
+            const last = context.messages[context.messages.length - 1] as { content?: unknown }
+            requests.push({ lead: lead.content, last: last.content })
+            return fauxAssistantMessage(`reply ${n}`)
+          },
+        ])
+      }
+      for (const rejected of ['overwrite', 'blocks'] as const) {
+        mode = rejected
+        queueReply()
+        await kernel.conversations.submitInput(1, `try ${rejected}`)
+        await kernel.conversations.waitForIdle(1)
+        const seen = requests[requests.length - 1]!
+        assert.equal(requests.length, 1 + (rejected === 'blocks' ? 1 : 0), `rejected ${rejected} turn still runs to completion`)
+        assert.equal(seen.lead, originalLeadContent, `rejected ${rejected} rewrite must not alter the prompt sent to the model`)
+        assert.equal(await kernel.conversations.getLastAssistantText(1), `reply ${requests.length}`)
+      }
+
+      mode = 'ok'
+      queueReply()
+      await kernel.conversations.submitInput(1, 'allowed rewrite')
+      await kernel.conversations.waitForIdle(1)
+      const allowed = requests[requests.length - 1]!
+      assert.equal(requests.length, 3)
+      assert.equal(allowed.lead, originalLeadContent, 'allowed rewrite keeps the base content')
+      assert.equal(allowed.last, 'plugin trailing note', 'appended trailing system message reaches the model')
+      assert.equal(await kernel.conversations.getLastAssistantText(1), 'reply 3')
+    } finally {
+      await kernel.close()
+    }
+  })
+
   it('input hook transform takes effect while host-stamped origin and id are immutable (mutations reject with invalid_hook_result)', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 'p6'))
     try {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { systemSectionsOf, withSections, withToolDeclarations } from '../src/runtime/hook-projection.js'
+import { HelmxError } from '@helmx/protocol'
+import { assertSafeMessageSurgery, systemSectionsOf, withSections, withToolDeclarations } from '../src/runtime/hook-projection.js'
 
 test('final sections replacement clears trailing system patches so deactivated action references cannot leak back via fallback', { timeout: 60_000 }, () => {
   const history = { role: 'user', content: 'continue' }
@@ -69,3 +70,59 @@ test('withToolDeclarations clears trailing system tool deltas so mid-transcript 
   assert.equal(rewritten[2]!['toolsRemoved'], undefined)
   assert.equal(JSON.stringify(messages), original, 'does not mutate original messages')
 })
+
+test('assertSafeMessageSurgery: leading system base content is immutable while sections, tool declarations, and appended history stay writable', { timeout: 60_000 }, () => {
+  const isRewriteOutOfBounds = (detail: string) => (err: unknown) =>
+    err instanceof HelmxError && err.code === 'invalid_hook_result' && err.status === 500 && err.message.includes(detail)
+  const history = { role: 'user', content: 'hi' }
+  const original = [
+    { role: 'system', content: 'host base', sections: { 'profile.system': 'SYS' } },
+    history,
+  ]
+
+  // Accepted: identical base content with rewritten sections / tool declarations and messages appended after history.
+  const accepted = assertSafeMessageSurgery(original, [
+    { role: 'system', content: 'host base', sections: { 'plugin.context': 'ctx' }, toolsRemoved: ['read'] },
+    history,
+    { role: 'system', content: 'plugin note' },
+  ])
+  assert.equal(accepted[1], history, 'preserved history keeps object identity')
+
+  // Rejected: replacing or dropping the leading system base content, in string and text-block forms alike.
+  for (const content of [
+    'overwritten base',
+    '',
+    undefined,
+    [{ type: 'text', text: 'overwritten base' }],
+    [{ type: 'text', text: 'host base' }, { type: 'text', text: 'smuggled tail' }],
+  ]) {
+    assert.throws(
+      () => assertSafeMessageSurgery(original, [{ role: 'system', content, sections: { 'profile.system': 'SYS' } }, history]),
+      isRewriteOutOfBounds('base content was overwritten'),
+      `leading system content ${JSON.stringify(content)} must be rejected`,
+    )
+  }
+
+  // Text-block base content is compared by extracted text (block identity is irrelevant), never by object equality.
+  const blockOriginal = [{ role: 'system', content: [{ type: 'text', text: 'line 1' }, { type: 'text', text: 'line 2' }] }]
+  const blockAccepted = assertSafeMessageSurgery(blockOriginal, [
+    { role: 'system', content: [{ type: 'text', text: 'line 1' }, { type: 'text', text: 'line 2' }], sections: { 'x.y': 'z' } },
+  ])
+  assert.deepEqual(blockAccepted[0]!['sections'], { 'x.y': 'z' })
+  assert.throws(
+    () => assertSafeMessageSurgery(blockOriginal, [{ role: 'system', content: [{ type: 'text', text: 'line 2' }] }]),
+    isRewriteOutOfBounds('base content was overwritten'),
+  )
+
+  // Structural rejections: no leading system message, empty replacement, truncated history.
+  assert.throws(() => assertSafeMessageSurgery(original, []), isRewriteOutOfBounds('non-empty message array'))
+  assert.throws(
+    () => assertSafeMessageSurgery(original, [history, original[0]!]),
+    isRewriteOutOfBounds('first message must remain system'),
+  )
+  assert.throws(
+    () => assertSafeMessageSurgery(original, [original[0]!, { role: 'user', content: 'fabricated' }]),
+    isRewriteOutOfBounds('only be appended after'),
+  )
+})
+
