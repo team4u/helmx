@@ -488,6 +488,17 @@ test('enriched UI specs: screens, settingsPanels, and navigation commands pass P
     assert.deepEqual(notesAssistantCmd['screenIds'], [NOTES_SCREEN_ID])
     assertNoEmoji('notes open-assistant.keywords', notesAssistantCmd['keywords'])
 
+    const notesCaptureCmd = findUi(NOTES_PLUGIN_ID, 'commandPalette', 'capture-conversation')
+    assert.ok(notesCaptureCmd, 'builtin:notes capture-conversation command should register')
+    assertBilingualMetadata('notes capture-conversation.title', notesCaptureCmd['title'])
+    assertBilingualMetadata('notes capture-conversation.description', notesCaptureCmd['description'])
+    assert.equal(notesCaptureCmd['slash'], 'capture')
+    assert.equal(notesCaptureCmd['actionId'], 'capture_conversation')
+    assert.equal(notesCaptureCmd['acceptsArgs'], true)
+    assert.equal(notesCaptureCmd['argField'], 'hint')
+    assert.deepEqual(notesCaptureCmd['surfaces'], ['conversation'])
+    assertNoEmoji('notes capture-conversation.keywords', notesCaptureCmd['keywords'])
+
     // 8) All 5 built-in helmx.search providers declare bilingual meta (and domain surfaces where applicable)
     const expectedMeta: ReadonlyArray<{
       pluginId: string
@@ -1252,6 +1263,11 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     // Unified search keywords match across all Vault folders (all 4 notes carry keyword '速记')
     const captureKeywordHits = await provider.search({ query: '速记', limit: 10 }, new AbortController().signal)
     assert.equal(captureKeywordHits.length, 4)
+
+    // 2-char CJK body/tag search via NotesSearchIndex hybrid LIKE
+    const cjkTwoCharHits = await provider.search({ query: '调优', limit: 8 }, new AbortController().signal)
+    assert.equal(cjkTwoCharHits.length, 1)
+    assert.equal(cjkTwoCharHits[0]!.id, 'note:topics/sqlite-wal.md')
 
     // Secret redaction: searching secret yields 0 hits and hits never contain secret
     assert.deepEqual(await provider.search({ query: noteSecret, limit: 8 }, new AbortController().signal), [])

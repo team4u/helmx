@@ -21,8 +21,11 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import {
+  COMPOSER_MENU_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   parseSkillFrontmatter,
@@ -48,15 +51,23 @@ import {
   normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
   parseNoteMarkdown,
+  type ApplyOrganizerProposalResult,
+  type CaptureConversationResult,
   type DeleteVaultAssetResult,
+  type InitGitResult,
   type NoteDeleteResult,
+  type NoteHistoryResult,
   type NoteReadResult,
+  type NoteRevisionResult,
   type NoteSaveResult,
   type NotesIndexResult,
   type NotesListAssetsResult,
   type NotesMetaDoc,
   type NotesVaultInfo,
   type NotesVaultsResult,
+  type PlanInboxCleanupResult,
+  type RewriteSelectionResult,
+  type SearchNotesResult,
   type WriteVaultAssetResult,
 } from '../src/notes.js'
 import { createVaultNote } from '../src/notes/vault.js'
@@ -385,22 +396,30 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     await utimes(newerPath, tiedMtime, tiedMtime)
     await utimes(designPath, newestMtime, newestMtime)
 
-    // All 13 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
+    // All 21 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
     assert.deepEqual(
       manifests.map((m) => m.id).sort(),
       [
         'add_vault',
+        'apply_proposal',
+        'capture_conversation',
         'complete_notes',
         'create',
         'delete',
         'delete_asset',
+        'history',
         'import_asset',
         'index',
+        'init_git',
         'list_assets',
+        'plan_inbox_cleanup',
         'read',
         'remove_vault',
+        'revision',
+        'rewrite_selection',
         'save',
+        'search',
         'update_vault',
         'vaults',
       ],
@@ -423,10 +442,18 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       ],
       ['complete_notes', { idempotent: true, command: ['notes', 'complete_notes'], positional: undefined }],
       ['index', { idempotent: true, command: ['notes', 'index'], positional: undefined }],
+      ['search', { idempotent: true, command: ['notes', 'search'], positional: [{ field: 'query', required: true }] }],
       ['read', { idempotent: true, command: ['notes', 'read'], positional: [{ field: 'path', required: true }] }],
       ['create', { idempotent: false, command: ['notes', 'create'], positional: undefined }],
       ['save', { idempotent: false, command: ['notes', 'save'], positional: [{ field: 'path', required: true }] }],
       ['delete', { idempotent: false, command: ['notes', 'delete'], positional: [{ field: 'path', required: true }] }],
+      ['capture_conversation', { idempotent: false, command: ['notes', 'capture'], positional: undefined }],
+      ['history', { idempotent: true, command: ['notes', 'history'], positional: [{ field: 'path', required: true }] }],
+      ['revision', { idempotent: true, command: ['notes', 'revision'], positional: [{ field: 'path', required: true }] }],
+      ['init_git', { idempotent: false, command: ['notes', 'init-git'], positional: undefined }],
+      ['plan_inbox_cleanup', { idempotent: true, command: ['notes', 'plan-inbox'], positional: undefined }],
+      ['apply_proposal', { idempotent: false, command: ['notes', 'apply-proposal'], positional: undefined }],
+      ['rewrite_selection', { idempotent: true, command: ['notes', 'rewrite'], positional: undefined }],
       ['list_assets', { idempotent: true, command: ['notes', 'assets'], positional: undefined }],
       [
         'import_asset',
@@ -1401,5 +1428,268 @@ test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets
     cred.dispose()
     await rt.close()
     await cleanupDir(extRoot)
+  }
+})
+
+const execFileAsync = promisify(execFile)
+
+test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs, /capture, Git history/CAS restore, inbox organizer, and AI selection rewrite', TIMEOUT, async () => {
+  const extVaultDir = await makeTempDir('helmx-notes-hub-ext-')
+  const rt = await openMinimalRuntime([createNotesPlugin()], {
+    prefix: 'helmx-notes-hub-wire-',
+  })
+  rt.faux.setResponses([
+    fauxAssistantMessage('Redis caching reduces p99 latency by 60% when TTL is tuned carefully.'),
+    fauxAssistantMessage('Concise rewritten passage preserving facts.'),
+  ])
+  try {
+    const defaultVaultDir = path.join(rt.dataDir, 'notes')
+    // 0) Verify /capture slash command & COMPOSER_MENU_SLOT UI contributions
+    const uiList = rt.kernel.plugins.listUi().filter((u) => u.pluginId === NOTES_PLUGIN_ID)
+    const captureCmd = uiList.find(
+      (u) => u.surface === 'commandPalette' && (u.spec as Record<string, unknown>)['id'] === 'capture-conversation',
+    )?.spec as Record<string, unknown> | undefined
+    assert.ok(captureCmd !== undefined, '/capture command must be registered')
+    assert.equal(captureCmd['slash'], 'capture')
+    assert.equal(captureCmd['acceptsArgs'], true)
+    assert.equal(captureCmd['argField'], 'hint')
+    assert.equal(captureCmd['actionId'], 'capture_conversation')
+    assert.deepEqual(captureCmd['surfaces'], ['conversation'])
+
+    const captureSlot = uiList.find(
+      (u) => u.surface === 'plugin.slot' && (u.spec as Record<string, unknown>)['id'] === 'notes-capture-menu-item',
+    )?.spec as Record<string, unknown> | undefined
+    assert.ok(captureSlot !== undefined, 'COMPOSER_MENU_SLOT capture item must be registered')
+    assert.equal(captureSlot['target'], COMPOSER_MENU_SLOT)
+    assert.deepEqual(captureSlot['client'], { module: 'client.tsx', export: 'ComposerCaptureMenuItem' })
+
+    // 1) Cross-vault FTS5 search (2-char CJK + ASCII) & backlinks on `read`
+    await mkdir(path.join(defaultVaultDir, 'topics'), { recursive: true })
+    await writeFile(
+      path.join(defaultVaultDir, 'topics', 'cache-architecture.md'),
+      [
+        '---',
+        'title: "缓存架构指南"',
+        'tags: ["缓存", "架构"]',
+        '---',
+        '',
+        'Line 6: First architecture paragraph.',
+        'Line 7: Second architecture paragraph about Redis.',
+        'Line 8: Third architecture paragraph.',
+        '',
+      ].join('\n'),
+      'utf-8',
+    )
+    await writeFile(
+      path.join(defaultVaultDir, 'topics', 'gateway-notes.md'),
+      '---\ntitle: "网关鉴权设计"\ntags: ["鉴权"]\n---\n\n参见 [缓存架构指南](./cache-architecture.md)。\n',
+      'utf-8',
+    )
+    await writeFile(
+      path.join(extVaultDir, 'service-handbook.md'),
+      '---\ntitle: "Service Handbook"\ntags: ["ops"]\n---\n\nSee [Cache Guide](screen:builtin:notes/library?path=topics%2Fcache-architecture.md).\n',
+      'utf-8',
+    )
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'add_vault', {
+      path: extVaultDir,
+      id: 'handbook',
+      label: 'Handbook',
+    })
+
+    // 2-char CJK search works via hybrid LIKE + trigram
+    const cjkSearch = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+      query: '缓存',
+    })) as SearchNotesResult
+    assert.ok(cjkSearch.hits.some((h) => h.path === 'topics/cache-architecture.md'))
+
+    const tagFiltered = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+      query: '鉴权',
+      tag: '鉴权',
+    })) as SearchNotesResult
+    assert.deepEqual(tagFiltered.hits.map((h) => h.path), ['topics/gateway-notes.md'])
+
+    // `read` returns both same-vault and cross-vault backlinks
+    const readWithBacklinks = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/cache-architecture.md',
+    })) as NoteReadResult
+    assert.ok(Array.isArray(readWithBacklinks.backlinks))
+    const backlinkKeys = readWithBacklinks.backlinks!.map((b) => `${b.vault}:${b.path}`).sort()
+    assert.deepEqual(backlinkKeys, ['default:topics/gateway-notes.md', 'handbook:service-handbook.md'])
+
+    // 2) Context resolver supports #L<start>-L<end> line slicing (default & external vaults)
+    const conv = await rt.kernel.conversations.createConversation({
+      profileId: 'assistant',
+      title: 'Redis Caching Discussion',
+    })
+    await rt.kernel.conversations.submitInput(conv.id, 'Summarize Redis caching best practices.', {
+      origin: 'human',
+    })
+    await rt.kernel.conversations.waitForIdle(conv.id)
+
+    const resolverEntry = rt.kernel.plugins
+      .consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+      .find((entry) => entry.pluginId === NOTES_PLUGIN_ID)!
+    const convSummary = rt.kernel.conversations.getConversation(conv.id)
+    const sliced = await resolverEntry.impl.resolve({
+      reference: {
+        provider: NOTES_PLUGIN_ID,
+        id: 'topics/cache-architecture.md#L6-L7',
+        label: '缓存架构指南 (L6-L7)',
+      },
+      conversation: convSummary,
+      maxBytes: 24_576,
+    })
+    assert.equal(
+      sliced.content,
+      'Line 6: First architecture paragraph.\nLine 7: Second architecture paragraph about Redis.',
+    )
+    assert.ok(sliced.readMoreHint?.includes('L6-L7'))
+
+    await assertRejectsCode(
+      () =>
+        resolverEntry.impl.resolve({
+          reference: {
+            provider: NOTES_PLUGIN_ID,
+            id: 'topics/cache-architecture.md#L10-L5',
+            label: 'Bad Range',
+          },
+          conversation: convSummary,
+          maxBytes: 24_576,
+        }),
+      'validation_error',
+      400,
+    )
+
+    // 3) Silent `capture_conversation`: creates inbox note with source: helmx://conversation/<id>
+    const revBeforeCapture = (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc).rev
+    const captured = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', {
+      conversationId: conv.id,
+      hint: 'Redis latency notes',
+    })) as CaptureConversationResult
+    assert.equal(captured.vault, 'default')
+    assert.equal(captured.conversationId, conv.id)
+    assert.ok(captured.path.startsWith('inbox/'))
+    assert.ok(captured.target.startsWith('screen:builtin:notes/library?path='))
+    const revAfterCapture = (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc).rev
+    assert.ok(revAfterCapture > revBeforeCapture, 'capture_conversation must bump meta.rev')
+
+    const capturedRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: captured.path,
+    })) as NoteReadResult
+    assert.equal(capturedRead.sourceConversation?.conversationId, conv.id)
+
+    // Search index updated immediately on capture
+    const captureSearch = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+      query: 'p99 latency',
+    })) as SearchNotesResult
+    assert.ok(captureSearch.hits.some((h) => h.path === captured.path))
+
+    // 4) Git history / init_git / read-only revision / CAS restore on external vault
+    const initialHistory = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      vault: 'handbook',
+      path: 'service-handbook.md',
+    })) as NoteHistoryResult
+    assert.equal(initialHistory.gitAvailable, false)
+    assert.equal(initialHistory.canInitGit, true)
+
+    const gitInitRes = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'init_git', {
+      vault: 'handbook',
+    })) as InitGitResult
+    assert.equal(gitInitRes.initialized, true)
+
+    await execFileAsync('git', ['config', 'user.email', 'test@helmx.local'], { cwd: extVaultDir })
+    await execFileAsync('git', ['config', 'user.name', 'Helmx Tester'], { cwd: extVaultDir })
+    await execFileAsync('git', ['add', 'service-handbook.md'], { cwd: extVaultDir })
+    await execFileAsync('git', ['commit', '-m', 'Initial handbook'], { cwd: extVaultDir })
+
+    const handbookRead1 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      vault: 'handbook',
+      path: 'service-handbook.md',
+    })) as NoteReadResult
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      vault: 'handbook',
+      path: 'service-handbook.md',
+      content: `${handbookRead1.content}\nSecond revision line.\n`,
+      expectedSha256: handbookRead1.sha256,
+    })
+    await execFileAsync('git', ['add', 'service-handbook.md'], { cwd: extVaultDir })
+    await execFileAsync('git', ['commit', '-m', 'Update handbook'], { cwd: extVaultDir })
+
+    const gitHistory = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'history', {
+      vault: 'handbook',
+      path: 'service-handbook.md',
+    })) as NoteHistoryResult
+    assert.equal(gitHistory.gitAvailable, true)
+    assert.equal(gitHistory.canInitGit, false)
+    assert.equal(gitHistory.entries.length, 2)
+
+    const olderRev = gitHistory.entries[1]!.rev
+    const revRead = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'revision', {
+      vault: 'handbook',
+      path: 'service-handbook.md',
+      rev: olderRev,
+    })) as NoteRevisionResult
+    assert.equal(revRead.content.includes('Second revision line.'), false)
+
+    // 5) Inbox organizer: plan_inbox_cleanup + apply_proposal with honest 409 CAS skip
+    const stubNote = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'inbox/2026-12',
+      title: 'Empty Stub',
+      content: '',
+    })) as NoteReadResult
+    const plan = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'plan_inbox_cleanup', {})) as PlanInboxCleanupResult
+    assert.ok(plan.scannedCount >= 2)
+    const stubProposal = plan.proposals.find((p) => p.path === stubNote.path)
+    assert.ok(stubProposal !== undefined && stubProposal.kind === 'delete')
+    const capturedProposal = plan.proposals.find((p) => p.path === captured.path)
+    assert.ok(capturedProposal !== undefined && capturedProposal.expectedSha256 === capturedRead.sha256)
+
+    // Simulate concurrent user edit on captured note so its CAS hash becomes stale
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: captured.path,
+      content: `${capturedRead.content}\nUser concurrent edit.`,
+      expectedSha256: capturedRead.sha256,
+    })
+
+    const applied = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'apply_proposal', {
+      items: [
+        {
+          id: stubProposal.id,
+          kind: stubProposal.kind,
+          summary: stubProposal.summary,
+          vault: stubProposal.vault,
+          path: stubProposal.path,
+          expectedSha256: stubProposal.expectedSha256,
+        },
+        {
+          id: capturedProposal.id,
+          kind: capturedProposal.kind,
+          summary: capturedProposal.summary,
+          vault: capturedProposal.vault,
+          path: capturedProposal.path,
+          ...(capturedProposal.targetVault ? { targetVault: capturedProposal.targetVault } : {}),
+          ...(capturedProposal.targetPath ? { targetPath: capturedProposal.targetPath } : {}),
+          expectedSha256: capturedProposal.expectedSha256,
+          ...(capturedProposal.newContent ? { newContent: capturedProposal.newContent } : {}),
+        },
+      ],
+    })) as ApplyOrganizerProposalResult
+    assert.deepEqual(applied.applied.map((a) => a.id), [stubProposal.id])
+    assert.deepEqual(applied.skippedConflicts.map((c) => c.id), [capturedProposal.id])
+    assert.equal(applied.errors.length, 0)
+
+    // 6) `rewrite_selection`: produces { proposedText } via host completeText without mutating disk
+    const beforeRewriteDisk = await readFile(path.join(defaultVaultDir, 'topics', 'cache-architecture.md'), 'utf-8')
+    const rewritten = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', {
+      text: 'This is a verbose paragraph with lots of extra filler words.',
+      preset: 'concise',
+      notePath: 'topics/cache-architecture.md',
+    })) as RewriteSelectionResult
+    assert.equal(rewritten.proposedText, 'Concise rewritten passage preserving facts.')
+    const afterRewriteDisk = await readFile(path.join(defaultVaultDir, 'topics', 'cache-architecture.md'), 'utf-8')
+    assert.equal(afterRewriteDisk, beforeRewriteDisk, 'rewrite_selection must NEVER modify disk')
+  } finally {
+    await rt.close()
+    await cleanupDir(extVaultDir)
   }
 })

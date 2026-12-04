@@ -141,6 +141,18 @@ export interface NoteMetadataField {
   items?: string[]
 }
 
+export interface NoteBacklink {
+  vault: string
+  path: string
+  title: string
+  excerpt?: string
+}
+
+export interface NoteSourceConversation {
+  conversationId: number
+  entryId?: number
+}
+
 export interface NoteReadResult {
   path: string
   title: string
@@ -150,6 +162,8 @@ export interface NoteReadResult {
   tags: string[]
   capturedAt?: string
   extraFields?: NoteMetadataField[]
+  backlinks?: NoteBacklink[]
+  sourceConversation?: NoteSourceConversation
   modifiedAt: number
   size: number
   sha256: string
@@ -195,6 +209,126 @@ export interface DeleteVaultNoteInput {
   path: string
   deleteOrphanAssets?: boolean
   excludeAssets?: string[]
+}
+
+export interface SearchNotesInput {
+  query: string
+  vault?: string
+  tag?: string
+  limit?: number
+}
+
+export interface SearchNoteHit {
+  vault: string
+  path: string
+  title: string
+  tags: string[]
+  excerpt: string
+  snippet: string
+  modifiedAt: number
+  score: number
+  sourceConversationId?: number
+}
+
+export interface SearchNotesResult {
+  hits: SearchNoteHit[]
+}
+
+export interface CaptureConversationInput {
+  conversationId?: number
+  vault?: string
+  hint?: string
+}
+
+export interface CaptureConversationResult {
+  vault: string
+  path: string
+  title: string
+  target: string
+  conversationId: number
+}
+
+export interface NoteHistoryInput {
+  path: string
+  vault?: string
+  limit?: number
+}
+
+export interface NoteHistoryEntryItem {
+  rev: string
+  shortRev: string
+  date: string
+  timestamp: number
+  author: string
+  subject: string
+}
+
+export interface NoteHistoryResult {
+  gitAvailable: boolean
+  canInitGit: boolean
+  entries: NoteHistoryEntryItem[]
+}
+
+export interface NoteRevisionInput {
+  path: string
+  rev: string
+  vault?: string
+}
+
+export interface NoteRevisionResult {
+  rev: string
+  path: string
+  content: string
+}
+
+export interface InitGitInput {
+  vault?: string
+}
+
+export interface InitGitResult {
+  initialized: true
+  repoRoot: string
+}
+
+export interface PlanInboxCleanupInput {
+  vault?: string
+  limit?: number
+}
+
+export interface PlanInboxProposalItem {
+  id: string
+  kind: 'update' | 'create' | 'move' | 'delete'
+  summary: string
+  vault: string
+  path: string
+  targetVault?: string
+  targetPath?: string
+  expectedSha256?: string
+  beforeContent?: string
+  newContent?: string
+}
+
+export interface PlanInboxCleanupResult {
+  vault: string
+  scannedCount: number
+  proposals: PlanInboxProposalItem[]
+}
+
+export type RewriteSelectionPreset = 'concise' | 'polish' | 'bullets'
+
+export interface RewriteSelectionInput {
+  text: string
+  instruction?: string
+  preset?: RewriteSelectionPreset
+  notePath?: string
+  vault?: string
+  conversationId?: number
+  model?: string
+}
+
+export interface RewriteSelectionResult {
+  proposedText: string
+  model?: string
 }
 
 export const NOTE_SUMMARY_SCHEMA = {
@@ -467,6 +601,36 @@ export const NOTE_METADATA_FIELD_SCHEMA = {
   },
 } as const
 
+export const NOTE_BACKLINK_SCHEMA = {
+  type: 'object',
+  required: ['vault', 'path', 'title'],
+  additionalProperties: false,
+  properties: {
+    vault: { type: 'string', description: 'Source Vault ID of the referencing note' },
+    path: { type: 'string', description: 'Vault-relative POSIX path of the referencing note' },
+    title: { type: 'string', description: 'Display title of the referencing note' },
+    excerpt: { type: 'string', description: 'Optional plain-text excerpt of the referencing note' },
+  },
+} as const
+
+export const NOTE_SOURCE_CONVERSATION_SCHEMA = {
+  type: 'object',
+  required: ['conversationId'],
+  additionalProperties: false,
+  properties: {
+    conversationId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Originating conversation ID parsed from frontmatter source URL',
+    },
+    entryId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Optional originating conversation entry ID',
+    },
+  },
+} as const
+
 export const READ_OUTPUT_SCHEMA = {
   type: 'object',
   required: ['path', 'title', 'content', 'body', 'tags', 'modifiedAt', 'size', 'sha256'],
@@ -484,6 +648,12 @@ export const READ_OUTPUT_SCHEMA = {
       items: NOTE_METADATA_FIELD_SCHEMA,
       description: 'Optional custom frontmatter metadata fields beyond title, tags, and capturedAt',
     },
+    backlinks: {
+      type: 'array',
+      items: NOTE_BACKLINK_SCHEMA,
+      description: 'Notes across mounted Vaults that link to this note via standard Markdown links',
+    },
+    sourceConversation: NOTE_SOURCE_CONVERSATION_SCHEMA,
     modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
     size: { type: 'integer', description: 'File size in UTF-8 bytes' },
     sha256: { type: 'string', description: 'SHA-256 content digest for optimistic CAS saving' },
@@ -603,6 +773,288 @@ export const DELETE_OUTPUT_SCHEMA = {
       type: 'array',
       items: NOTE_RETAINED_ASSET_SCHEMA,
       description: 'Referenced assets kept on disk alongside the retention reason',
+    },
+  },
+} as const
+
+export const SEARCH_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['query'],
+  additionalProperties: false,
+  properties: {
+    query: {
+      type: 'string',
+      description: 'Search query text matching note title, tags, path, or body content',
+    },
+    vault: VAULT_ID_PARAM_SCHEMA,
+    tag: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional tag filter applied to indexed notes',
+    },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 100,
+      description: 'Optional maximum number of search hits to return (defaults to 20)',
+    },
+  },
+} as const
+
+export const SEARCH_NOTE_HIT_SCHEMA = {
+  type: 'object',
+  required: ['vault', 'path', 'title', 'tags', 'excerpt', 'snippet', 'modifiedAt', 'score'],
+  additionalProperties: false,
+  properties: {
+    vault: { type: 'string', description: 'Vault ID containing the matching note' },
+    path: { type: 'string', description: 'Vault-relative POSIX path of the matching note' },
+    title: { type: 'string', description: 'Resolved display title of the matching note' },
+    tags: { type: 'array', items: { type: 'string' }, description: 'Normalized frontmatter tags' },
+    excerpt: { type: 'string', description: 'Plain-text note excerpt' },
+    snippet: { type: 'string', description: 'Plain-text snippet centered around the first matching term' },
+    modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
+    score: { type: 'number', description: 'Deterministic relevance ranking score' },
+    sourceConversationId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Optional originating conversation ID parsed from frontmatter source URL',
+    },
+  },
+} as const
+
+export const SEARCH_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['hits'],
+  additionalProperties: false,
+  properties: {
+    hits: {
+      type: 'array',
+      items: SEARCH_NOTE_HIT_SCHEMA,
+      description: 'Ranked full-text search hits across mounted Notes Vaults',
+    },
+  },
+} as const
+
+export const CAPTURE_CONVERSATION_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    conversationId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Target conversation ID to distill into a note (defaults to current conversation context)',
+    },
+    vault: VAULT_ID_PARAM_SCHEMA,
+    hint: {
+      type: 'string',
+      description: 'Optional focus hint or vault prefix for conversation distillation',
+    },
+  },
+} as const
+
+export const CAPTURE_CONVERSATION_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['vault', 'path', 'title', 'target', 'conversationId'],
+  additionalProperties: false,
+  properties: {
+    vault: { type: 'string', description: 'Target Vault ID where the captured note was saved' },
+    path: { type: 'string', description: 'Vault-relative POSIX path of the newly created note' },
+    title: { type: 'string', description: 'Resolved display title of the captured note' },
+    target: { type: 'string', description: 'Deep-link screen target to open the captured note' },
+    conversationId: { type: 'integer', minimum: 1, description: 'Source conversation ID recorded in frontmatter' },
+  },
+} as const
+
+export const HISTORY_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['path'],
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to the Markdown note' },
+    vault: VAULT_ID_PARAM_SCHEMA,
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 200,
+      description: 'Optional maximum number of Git commits to return (defaults to 30)',
+    },
+  },
+} as const
+
+export const HISTORY_ENTRY_SCHEMA = {
+  type: 'object',
+  required: ['rev', 'shortRev', 'date', 'timestamp', 'author', 'subject'],
+  additionalProperties: false,
+  properties: {
+    rev: { type: 'string', description: 'Full Git commit SHA' },
+    shortRev: { type: 'string', description: 'Abbreviated Git commit SHA' },
+    date: { type: 'string', description: 'ISO author timestamp of the commit' },
+    timestamp: { type: 'number', description: 'Commit timestamp in epoch milliseconds' },
+    author: { type: 'string', description: 'Commit author name' },
+    subject: { type: 'string', description: 'Commit subject line' },
+  },
+} as const
+
+export const HISTORY_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['gitAvailable', 'canInitGit', 'entries'],
+  additionalProperties: false,
+  properties: {
+    gitAvailable: { type: 'boolean', description: 'Whether the Vault resides inside an accessible Git repository' },
+    canInitGit: { type: 'boolean', description: 'Whether a new Git repository can safely be initialized in this Vault' },
+    entries: {
+      type: 'array',
+      items: HISTORY_ENTRY_SCHEMA,
+      description: 'Reverse-chronological Git commits touching this note',
+    },
+  },
+} as const
+
+export const REVISION_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['path', 'rev'],
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to the Markdown note' },
+    rev: {
+      type: 'string',
+      minLength: 7,
+      maxLength: 40,
+      description: 'Hexadecimal Git commit SHA to read via read-only git show',
+    },
+    vault: VAULT_ID_PARAM_SCHEMA,
+  },
+} as const
+
+export const REVISION_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['rev', 'path', 'content'],
+  additionalProperties: false,
+  properties: {
+    rev: { type: 'string', description: 'Resolved Git commit SHA' },
+    path: { type: 'string', description: 'Vault-relative POSIX path of the note' },
+    content: { type: 'string', description: 'Full historical Markdown text at the requested revision' },
+  },
+} as const
+
+export const INIT_GIT_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
+  },
+} as const
+
+export const INIT_GIT_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['initialized', 'repoRoot'],
+  additionalProperties: false,
+  properties: {
+    initialized: { type: 'boolean', description: 'Always true when Git initialization succeeds' },
+    repoRoot: { type: 'string', description: 'Canonical root path of the newly initialized Git repository' },
+  },
+} as const
+
+export const PLAN_INBOX_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 100,
+      description: 'Optional maximum number of inbox notes to analyze (defaults to 30)',
+    },
+  },
+} as const
+
+export const PLAN_INBOX_PROPOSAL_ITEM_SCHEMA = {
+  type: 'object',
+  required: ['id', 'kind', 'summary', 'vault', 'path'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', minLength: 1, description: 'Unique proposal identifier' },
+    kind: {
+      type: 'string',
+      enum: ['update', 'create', 'move', 'delete'],
+      description: 'Proposed organizer operation kind',
+    },
+    summary: { type: 'string', minLength: 1, description: 'Concise human-readable description of the proposal' },
+    vault: { type: 'string', minLength: 1, description: 'Source Vault ID' },
+    path: { type: 'string', minLength: 1, description: 'Source Vault-relative POSIX note path' },
+    targetVault: { type: 'string', minLength: 1, description: 'Optional destination Vault ID for move operations' },
+    targetPath: { type: 'string', minLength: 1, description: 'Optional destination path for move operations' },
+    expectedSha256: { type: 'string', minLength: 1, description: 'Current SHA-256 digest for CAS protection' },
+    beforeContent: { type: 'string', description: 'Original Markdown content for diff preview' },
+    newContent: { type: 'string', description: 'Proposed Markdown content for diff preview and application' },
+  },
+} as const
+
+export const PLAN_INBOX_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['vault', 'scannedCount', 'proposals'],
+  additionalProperties: false,
+  properties: {
+    vault: { type: 'string', description: 'Target Vault ID analyzed for inbox cleanup' },
+    scannedCount: { type: 'integer', description: 'Number of inbox notes inspected' },
+    proposals: {
+      type: 'array',
+      items: PLAN_INBOX_PROPOSAL_ITEM_SCHEMA,
+      description: 'Reviewable CAS-guarded organizer proposals with before and after previews',
+    },
+  },
+} as const
+
+export const REWRITE_SELECTION_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['text'],
+  additionalProperties: false,
+  properties: {
+    text: {
+      type: 'string',
+      minLength: 1,
+      description: 'Selected Markdown passage to rewrite without mutating disk files',
+    },
+    instruction: {
+      type: 'string',
+      description: 'Custom rewrite instruction text',
+    },
+    preset: {
+      type: 'string',
+      enum: ['concise', 'polish', 'bullets'],
+      description: 'Optional built-in rewrite preset identifier',
+    },
+    notePath: {
+      type: 'string',
+      description: 'Optional note path providing brief context for the rewrite',
+    },
+    vault: VAULT_ID_PARAM_SCHEMA,
+    conversationId: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Optional conversation ID whose effective model should be used for rewriting',
+    },
+    model: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional explicit model or tier reference override',
+    },
+  },
+} as const
+
+export const REWRITE_SELECTION_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['proposedText'],
+  additionalProperties: false,
+  properties: {
+    proposedText: {
+      type: 'string',
+      description: 'AI-proposed replacement Markdown text for user review before acceptance',
+    },
+    model: {
+      type: 'string',
+      description: 'Optional effective model identifier used for the rewrite',
     },
   },
 } as const

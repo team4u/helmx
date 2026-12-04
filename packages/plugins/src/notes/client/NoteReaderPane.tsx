@@ -14,7 +14,7 @@
  *   Attachments strip, and attachment uploads) to `NoteBodySurface`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useRef, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,21 +30,29 @@ import {
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
+  NOTES_DEFAULT_VAULT_ID,
   formatCapturedTimestamp,
   formatModifiedTimestamp,
   formatNoteShortTimestamp,
   getParentFolder,
   isDifferentCalendarDay,
   splitFolderSegments,
+  stripLeadingDuplicateH1,
   type NoteReadResult,
 } from './models.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import type { PendingDeleteTarget } from './useNotesLibraryModel.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
-import { NOTES_COPY } from './copy.ts'
+import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
+import { NoteOutlinePopover } from './NoteOutlinePopover.tsx'
+import { type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
+import { extractMarkdownHeadings } from './toc.ts'
+import { NOTES_COPY, notesSourceConversationLabel } from './copy.ts'
 
 export interface NoteReaderPaneProps {
   locale: HelmxLocale
+  vaultId?: string
+  vaultLabels?: Readonly<Record<string, string>>
   notePath: string
   sessionKey?: string
   activeNote: NoteReadResult | undefined
@@ -63,7 +71,15 @@ export interface NoteReaderPaneProps {
   onSelectFolder: (dirPath: string) => void
   onSelectTag: (tag: string) => void
   onAskAi: (notePath: string) => void
+  onAskSelection?: (selectionText: string) => void
+  onCopySelectionQuote?: (selectionText: string) => void
   onCopyPath: (notePath: string) => void
+  onOpenHistory?: () => void
+  onOpenSourceConversation?: (conversationId: number) => void
+  onOpenNoteTarget?: (vaultId: string, relPath: string) => void
+  onDoubleClickToEdit?: () => void
+  onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
+  onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   onRequestDelete: (target: PendingDeleteTarget) => void
   onDraftChange: (value: string) => void
   onSaveEdit: () => void
@@ -81,6 +97,8 @@ export interface NoteReaderPaneProps {
 
 export function NoteReaderPane({
   locale,
+  vaultId = NOTES_DEFAULT_VAULT_ID,
+  vaultLabels,
   notePath,
   sessionKey,
   activeNote,
@@ -99,7 +117,15 @@ export function NoteReaderPane({
   onSelectFolder,
   onSelectTag,
   onAskAi,
+  onAskSelection,
+  onCopySelectionQuote,
   onCopyPath,
+  onOpenHistory,
+  onOpenSourceConversation,
+  onOpenNoteTarget,
+  onDoubleClickToEdit,
+  onSearchNotes,
+  onRewriteSelection,
   onRequestDelete,
   onDraftChange,
   onSaveEdit,
@@ -116,6 +142,44 @@ export function NoteReaderPane({
 }: NoteReaderPaneProps): ReactNode {
   const t = usePluginTranslator()
   const focusTransferredRef = useRef(false)
+  const readerBodyRef = useRef<HTMLDivElement | null>(null)
+  const pendingScrollTopRef = useRef<number | null>(null)
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null)
+
+  const headings = useMemo(() => {
+    if (activeNote === undefined) return []
+    const displayBody = stripLeadingDuplicateH1(activeNote.body, activeNote.title)
+    return extractMarkdownHeadings(displayBody)
+  }, [activeNote])
+
+  useEffect(() => {
+    setActiveHeadingId(headings[0]?.id ?? null)
+  }, [sessionKey, activeNote?.path, headings])
+
+  useEffect(() => {
+    if (!editing || pendingScrollTopRef.current === null) return
+    const savedScrollTop = pendingScrollTopRef.current
+    pendingScrollTopRef.current = null
+    const container = readerBodyRef.current
+    if (container === null) return
+    const restore = (): void => {
+      if (readerBodyRef.current !== null) {
+        readerBodyRef.current.scrollTop = savedScrollTop
+      }
+    }
+    restore()
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(restore)
+    }
+  }, [editing])
+
+  const handleDoubleClickParagraph = useCallback((): void => {
+    if (onDoubleClickToEdit === undefined) return
+    if (readerBodyRef.current !== null) {
+      pendingScrollTopRef.current = readerBodyRef.current.scrollTop
+    }
+    onDoubleClickToEdit()
+  }, [onDoubleClickToEdit])
   const parentFolder = getParentFolder(notePath)
   const parentSegments = splitFolderSegments(parentFolder)
   const fullModifiedTs =
@@ -140,14 +204,16 @@ export function NoteReaderPane({
   }
   const timeTitle = timeTitleParts.join(' · ')
 
+  const sourceConvId = activeNote?.sourceConversation?.conversationId
   const hasMetaRow =
     parentSegments.length > 0 ||
     shortModifiedTs !== '' ||
+    sourceConvId !== undefined ||
     (activeNote !== undefined && activeNote.tags.length > 0)
 
   return (
     <div className="notes-reader-surface">
-      <div className="notes-reader-body">
+      <div ref={readerBodyRef} className="notes-reader-body">
         <div className="notes-reader-paper">
           {!editing ? (
             <header className="notes-doc-header">
@@ -157,66 +223,87 @@ export function NoteReaderPane({
                 </h1>
 
                 {activeNote !== undefined ? (
-                  <DropdownMenu
-                    onOpenChange={(open) => {
-                      if (open) focusTransferredRef.current = false
-                    }}
-                  >
-                    <DropdownMenuTrigger asChild>
-                      <IconButton
-                        variant="ghost"
-                        size="xs"
-                        icon="more-horizontal"
-                        className="notes-doc-menu-trigger"
-                        label={t(NOTES_COPY.noteActions)}
-                      />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuPortal container={portalContainer ?? undefined}>
-                      <DropdownMenuContent
-                        portalled={false}
-                        align="end"
-                        sideOffset={4}
-                        onCloseAutoFocus={(event) => {
-                          if (focusTransferredRef.current) {
-                            focusTransferredRef.current = false
-                            event.preventDefault()
-                          }
-                        }}
-                      >
-                        <DropdownMenuItem
-                          icon="sparkles"
-                          shortcut={<Kbd size="sm" desktopOnly>A</Kbd>}
-                          onSelect={() => {
-                            focusTransferredRef.current = true
-                            onAskAi(activeNote.path)
+                  <div className="notes-doc-header-controls">
+                    <NoteOutlinePopover
+                      headings={headings}
+                      activeHeadingId={activeHeadingId}
+                      locale={locale}
+                      containerRef={readerBodyRef}
+                      portalContainer={portalContainer}
+                      onSelectHeading={(heading) => setActiveHeadingId(heading.id)}
+                    />
+                    <DropdownMenu
+                      onOpenChange={(open) => {
+                        if (open) focusTransferredRef.current = false
+                      }}
+                    >
+                      <DropdownMenuTrigger asChild>
+                        <IconButton
+                          variant="ghost"
+                          size="xs"
+                          icon="more-horizontal"
+                          className="notes-doc-menu-trigger"
+                          label={t(NOTES_COPY.noteActions)}
+                        />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuPortal container={portalContainer ?? undefined}>
+                        <DropdownMenuContent
+                          portalled={false}
+                          align="end"
+                          sideOffset={4}
+                          onCloseAutoFocus={(event) => {
+                            if (focusTransferredRef.current) {
+                              focusTransferredRef.current = false
+                              event.preventDefault()
+                            }
                           }}
                         >
-                          {t(NOTES_COPY.askAi)}
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          icon="copy"
-                          onSelect={() => onCopyPath(activeNote.path)}
-                        >
-                          {t(NOTES_COPY.copyPath)}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem icon="refresh-cw" onSelect={onReloadFromDisk}>
-                          {t(NOTES_COPY.reloadNote)}
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          icon="trash-2"
-                          danger
-                          disabled={deleting}
-                          onSelect={() =>
-                            onRequestDelete({ path: activeNote.path, title: activeNote.title })
-                          }
-                        >
-                          {t(NOTES_COPY.delete)}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenuPortal>
-                  </DropdownMenu>
+                          <DropdownMenuItem
+                            icon="sparkles"
+                            shortcut={<Kbd size="sm" desktopOnly>A</Kbd>}
+                            onSelect={() => {
+                              focusTransferredRef.current = true
+                              onAskAi(activeNote.path)
+                            }}
+                          >
+                            {t(NOTES_COPY.askAi)}
+                          </DropdownMenuItem>
+                          {onOpenHistory !== undefined ? (
+                            <DropdownMenuItem
+                              icon="history"
+                              onSelect={() => {
+                                focusTransferredRef.current = true
+                                onOpenHistory()
+                              }}
+                            >
+                              {t(NOTES_COPY.versionHistory)}
+                            </DropdownMenuItem>
+                          ) : null}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            icon="copy"
+                            onSelect={() => onCopyPath(activeNote.path)}
+                          >
+                            {t(NOTES_COPY.copyPath)}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem icon="refresh-cw" onSelect={onReloadFromDisk}>
+                            {t(NOTES_COPY.reloadNote)}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            icon="trash-2"
+                            danger
+                            disabled={deleting}
+                            onSelect={() =>
+                              onRequestDelete({ path: activeNote.path, title: activeNote.title })
+                            }
+                          >
+                            {t(NOTES_COPY.delete)}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenuPortal>
+                    </DropdownMenu>
+                  </div>
                 ) : null}
               </div>
 
@@ -262,6 +349,17 @@ export function NoteReaderPane({
                     </span>
                   ) : null}
 
+                  {sourceConvId !== undefined ? (
+                    <button
+                      type="button"
+                      className="notes-source-conv-chip tabular-nums"
+                      onClick={() => onOpenSourceConversation?.(sourceConvId)}
+                    >
+                      <HelmxIcon name="message-square" size={11} />
+                      <span>{notesSourceConversationLabel(sourceConvId, locale)}</span>
+                    </button>
+                  ) : null}
+
                   {activeNote !== undefined && activeNote.tags.length > 0 ? (
                     <div className="notes-reader-tags">
                       {activeNote.tags.map((tag) => (
@@ -283,6 +381,8 @@ export function NoteReaderPane({
 
           <NoteBodySurface
             locale={locale}
+            vaultId={vaultId}
+            vaultLabels={vaultLabels}
             notePath={notePath}
             sessionKey={sessionKey}
             note={activeNote}
@@ -303,6 +403,12 @@ export function NoteReaderPane({
             onRetryRead={onRetryRead}
             onReloadFromDisk={onReloadFromDisk}
             onLinkClick={onLinkClick}
+            onOpenNoteTarget={onOpenNoteTarget}
+            onAskSelection={onAskSelection}
+            onCopySelectionQuote={onCopySelectionQuote}
+            onDoubleClickParagraph={handleDoubleClickParagraph}
+            onSearchNotes={onSearchNotes}
+            onRewriteSelection={onRewriteSelection}
             resolveImage={resolveImage}
             onDownloadAsset={onDownloadAsset}
             onUploadAsset={onUploadAsset}

@@ -1145,6 +1145,48 @@
   min-width: 0;
 }
 
+.notes-doc-header-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.notes-source-conv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.notes-source-conv-chip:focus-visible {
+  outline: none;
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+
+@media (hover: hover) {
+  .notes-source-conv-chip:hover {
+    background: var(--bg-muted);
+    color: var(--fg);
+    border-color: var(--border-strong);
+  }
+}
+
+.notes-reader-prose-host {
+  min-width: 0;
+}
+
 /* ---- Narrow / 50% split-screen (<= 680px) ---- */
 @container (max-width: 680px) {
   .notes-stream-stage {

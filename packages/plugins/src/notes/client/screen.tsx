@@ -13,6 +13,7 @@
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './styles.css'
+import './hub-widgets.css'
 import { Activity, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
@@ -35,6 +36,8 @@ import { usePluginTranslator } from '@helmx/plugin-client'
 import { NotesSidebar } from './NotesSidebar.tsx'
 import { NoteStreamView } from './NoteStreamView.tsx'
 import { NoteReaderPane } from './NoteReaderPane.tsx'
+import { NoteHistoryDrawer } from './NoteHistoryDrawer.tsx'
+import { InboxOrganizerDrawer } from './InboxOrganizerDrawer.tsx'
 import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
 import {
   isNoteSessionDirty,
@@ -328,6 +331,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           >
             <NoteReaderPane
               locale={model.locale}
+              vaultId={tabVaultId}
+              vaultLabels={model.vaultLabels}
               notePath={notePath}
               sessionKey={tabKey}
               activeNote={session?.note}
@@ -346,7 +351,17 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               onSelectFolder={model.selectFolder}
               onSelectTag={model.selectTagFromNote}
               onAskAi={() => model.askAiForNote(tabKey)}
+              onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
+              onCopySelectionQuote={(selectedText) =>
+                void model.copySelectionQuote(tabKey, selectedText)
+              }
               onCopyPath={(p) => void model.copyNotePath(p)}
+              onOpenHistory={() => model.historyDrawer.openForTab(tabKey)}
+              onOpenSourceConversation={model.openSourceConversation}
+              onOpenNoteTarget={model.openNoteTarget}
+              onDoubleClickToEdit={() => model.startEdit(tabKey, 'body')}
+              onSearchNotes={model.searchNotesForLink}
+              onRewriteSelection={(request) => model.rewriteSelectionForNote(tabKey, request)}
               onRequestDelete={(target) =>
                 model.requestDelete({ ...target, vaultId: tabVaultId })
               }
@@ -390,6 +405,16 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             pending={model.refreshing}
             onClick={model.refresh}
           />
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="sparkles"
+            title={t(NOTES_COPY.organizeInboxTitle)}
+            aria-label={t(NOTES_COPY.organizeInboxTitle)}
+            onClick={model.organizerDrawer.openDrawer}
+          >
+            <span className="pane-action-label">{t(NOTES_COPY.organizeInbox)}</span>
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -564,6 +589,43 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onAddVault={model.addVault}
           onRenameVault={model.renameVault}
           onRemoveVault={model.removeVault}
+        />
+
+        <NoteHistoryDrawer
+          open={model.historyDrawer.open}
+          onClose={model.historyDrawer.close}
+          locale={model.locale}
+          noteTitle={model.historyDrawer.noteTitle}
+          notePath={model.historyDrawer.notePath}
+          gitAvailable={model.historyDrawer.gitAvailable}
+          canInitGit={model.historyDrawer.canInitGit}
+          initializingGit={model.historyDrawer.initializingGit}
+          entries={model.historyDrawer.entries}
+          selectedRev={model.historyDrawer.selectedRev}
+          selectedContent={model.historyDrawer.selectedContent}
+          currentContent={model.historyDrawer.currentContent}
+          loadingHistory={model.historyDrawer.loadingHistory}
+          loadingRevision={model.historyDrawer.loadingRevision}
+          restoring={model.historyDrawer.restoring}
+          error={model.historyDrawer.error}
+          inline={props.inlineDrawer}
+          onSelectRev={model.historyDrawer.selectRev}
+          onInitGit={model.historyDrawer.initGit}
+          onRestore={model.historyDrawer.restore}
+        />
+
+        <InboxOrganizerDrawer
+          open={model.organizerDrawer.open}
+          onClose={model.organizerDrawer.close}
+          locale={model.locale}
+          proposals={model.organizerDrawer.proposals}
+          loading={model.organizerDrawer.loading}
+          applying={model.organizerDrawer.applying}
+          error={model.organizerDrawer.error}
+          resultSummary={model.organizerDrawer.resultSummary}
+          inline={props.inlineDrawer}
+          onGenerate={model.organizerDrawer.generate}
+          onApply={model.organizerDrawer.apply}
         />
       </div>
     </Screen>
