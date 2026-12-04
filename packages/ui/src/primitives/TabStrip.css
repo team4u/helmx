@@ -166,49 +166,9 @@
   font-style: italic;
 }
 
-/* Status indicator dot */
+/* Status indicator slot (dot shape/color/pulse live in StatusLight.css) */
 .helmx-tab-strip-status {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
   flex-shrink: 0;
-}
-
-.helmx-tab-strip-status-neutral {
-  background: var(--fg-muted);
-}
-
-.helmx-tab-strip-status-accent {
-  background: var(--accent);
-}
-
-.helmx-tab-strip-status-ok {
-  background: var(--ok);
-}
-
-.helmx-tab-strip-status-warn {
-  background: var(--warn);
-}
-
-.helmx-tab-strip-status-err {
-  background: var(--err);
-}
-
-.helmx-tab-strip-status.is-pulsing {
-  animation: helmx-tab-strip-pulse 1.8s ease-in-out infinite;
-}
-
-@keyframes helmx-tab-strip-pulse {
-  0%,
-  100% {
-    opacity: 0.55;
-    transform: scale(0.92);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.12);
-  }
 }
 
 /* Dirty indicator dot */
@@ -486,11 +446,5 @@
 
   .helmx-tab-strip-item {
     max-width: 160px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .helmx-tab-strip-status.is-pulsing {
-    animation: none;
   }
 }

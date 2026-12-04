@@ -24,9 +24,17 @@ import {
   type StatusLightTone,
 } from './status-light-model.js'
 
+export type StatusLightSize = 'sm' | 'md'
+
 interface StatusLightBaseProps {
   /** Extra classes on the wrapper (layout tweaks only, never tone overrides). */
   className?: string
+  /** Dot size tier (`'md'` = 8px default; `'sm'` = 6px for compact rows/tabs). */
+  size?: StatusLightSize
+  /** Optional native hover tooltip. */
+  title?: string
+  /** Semantic ARIA role for standalone lights (`'img'` default; `'status'` for live status slots). */
+  role?: 'img' | 'status'
 }
 
 export type StatusLightProps = StatusLightBaseProps &
@@ -35,6 +43,7 @@ export type StatusLightProps = StatusLightBaseProps &
         /** Raw status word (running/completed/aborted/skipped/offline/...); normalized internally. */
         status: string
         tone?: never
+        decorative?: false
         /** Accessible name for screen readers (localized status word); never rendered visibly. */
         label?: ReactNode
         'aria-label'?: string
@@ -43,6 +52,7 @@ export type StatusLightProps = StatusLightBaseProps &
         /** Explicit semantic tone; skips raw status alias guessing. */
         tone: StatusLightTone
         status?: never
+        decorative?: false
         /** Plain-text accessible name for screen readers (localized status word); never rendered visibly. */
         label: string
         'aria-label'?: string
@@ -51,8 +61,17 @@ export type StatusLightProps = StatusLightBaseProps &
         /** Explicit semantic tone with an explicit aria-label accessible name. */
         tone: StatusLightTone
         status?: never
+        decorative?: false
         label?: ReactNode
         'aria-label': string
+      }
+    | {
+        /** Decorative visual-only dot inside an interactive control whose own label/title carries status. */
+        tone: StatusLightTone
+        status?: never
+        decorative: true
+        label?: never
+        'aria-label'?: never
       }
   )
 
@@ -82,7 +101,24 @@ export function StatusLight(props: StatusLightProps): ReactNode {
   const srLabelId = useId()
   const tone: StatusLightTone =
     props.tone !== undefined ? props.tone : normalizeStatusLightTone(props.status)
-  const className = joinClass('helmx-status-light', `helmx-status-light-${tone}`, props.className)
+  const className = joinClass(
+    'helmx-status-light',
+    props.size === 'sm' ? 'helmx-status-light-sm' : undefined,
+    `helmx-status-light-${tone}`,
+    props.className,
+  )
+  if (props.decorative === true) {
+    return (
+      <span
+        className={className}
+        data-tone={tone}
+        title={props.title}
+        aria-hidden="true"
+      >
+        <span className={statusLightDotClass(tone)} />
+      </span>
+    )
+  }
   const textLabel = labelToText(props.label)
   const hasRichLabel =
     textLabel === undefined &&
@@ -106,7 +142,8 @@ export function StatusLight(props: StatusLightProps): ReactNode {
     <span
       className={className}
       data-tone={tone}
-      role="img"
+      role={props.role ?? 'img'}
+      title={props.title}
       {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
       {...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {})}
     >

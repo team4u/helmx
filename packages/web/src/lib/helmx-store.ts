@@ -206,6 +206,7 @@ export class HelmxExternalStore {
       getHomeLandingPending: this.getHomeLandingPending,
       getPrimaryTarget: this.getPrimaryTarget,
       getConversations: this.getConversations,
+      getConversationBackgroundSlice: this.getConversationBackgroundSlice,
       getPlugins: this.getPlugins,
       getGroupedUi: this.getGroupedUi,
       getProfilesSlice: this.getProfilesSlice,

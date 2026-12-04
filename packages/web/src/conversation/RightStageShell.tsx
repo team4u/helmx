@@ -41,6 +41,7 @@ import {
 } from '../lib/right-stage-model.js'
 import {
   useConversationArtifacts,
+  useConversationBackgroundSlice,
   useConversationDetail,
   useConversations,
   useConversationSummary,
@@ -302,6 +303,7 @@ export function RightStageShell({
   const { rightOpen } = useLocationTargets()
   const rightMaximized = useRightMaximized()
   const conversations = useConversations()
+  const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
   const { locale, t } = useWebLocale()
   const {
@@ -350,6 +352,7 @@ export function RightStageShell({
       buildRightStageTabStripItems({
         rightStage,
         conversations,
+        background: backgroundSnapshot.byConversation,
         activeConversationDetailTitle: activeConvDetail?.title,
         primaryConversationId: activeConversationId,
         artifactNames,
@@ -357,7 +360,7 @@ export function RightStageShell({
         locale,
         t,
       }),
-    [rightStage, conversations, activeConvDetail, activeConversationId, artifactNames, groupedUi, locale, t],
+    [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, groupedUi, locale, t],
   )
 
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage), [rightStage])

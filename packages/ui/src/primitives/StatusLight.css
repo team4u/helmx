@@ -65,13 +65,15 @@
 }
 
 .helmx-status-light {
+  position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0;
   min-width: 0;
   max-width: 100%;
   flex-shrink: 0;
-  overflow: hidden;
+  overflow: visible;
   line-height: 1;
   vertical-align: middle;
 }
@@ -79,6 +81,11 @@
 .helmx-status-light .status-dot {
   width: 8px;
   height: 8px;
+}
+
+.helmx-status-light-sm .status-dot {
+  width: 6px;
+  height: 6px;
 }
 
 /* 屏幕阅读器专用文本：视觉隐藏但不依赖 title/hover */

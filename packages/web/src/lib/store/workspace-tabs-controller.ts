@@ -50,12 +50,13 @@ import {
   type ResolvedTarget,
 } from '../types.js'
 import { emptyPlan } from './helpers.js'
-import type { NotifyPlan, ProfilesSlice, StoreDomainKey } from './types.js'
+import type { ConversationBackgroundSlice, NotifyPlan, ProfilesSlice, StoreDomainKey } from './types.js'
 
 const WORKSPACE_TAB_RECONCILE_DOMAINS: ReadonlyArray<StoreDomainKey> = [
   'primaryTarget',
   'homeLanding',
   'conversations',
+  'conversationBackground',
   'plugins',
   'groupedUi',
   'profiles',
@@ -74,6 +75,7 @@ export interface StoreWorkspaceTabsDeps {
   readonly getHomeLandingPending: () => boolean
   readonly getPrimaryTarget: () => ResolvedTarget
   readonly getConversations: () => ReadonlyArray<ConversationSummary>
+  readonly getConversationBackgroundSlice: () => ConversationBackgroundSlice
   readonly getPlugins: () => ReadonlyArray<PluginSummary>
   readonly getGroupedUi: () => GroupedUiSpecs
   readonly getProfilesSlice: () => ProfilesSlice
@@ -143,6 +145,7 @@ export class StoreWorkspaceTabsController {
     return {
       conversations,
       conversationsLoaded: this.conversationsLoaded,
+      background: this.deps.getConversationBackgroundSlice().snapshot.byConversation,
       plugins,
       pluginsLoaded: this.pluginsLoaded,
       groupedUi: this.deps.getGroupedUi(),

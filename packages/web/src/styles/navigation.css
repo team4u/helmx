@@ -610,10 +610,6 @@
   display: inline-flex;
 }
 
-.activity-rail-brand .activity-rail-status-light .helmx-status-light {
-  overflow: visible;
-}
-
 .activity-rail-brand .activity-rail-status-light .status-dot {
   width: 6px;
   height: 6px;

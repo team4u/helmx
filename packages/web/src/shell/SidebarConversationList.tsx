@@ -45,9 +45,9 @@ import { useAuthConnection, useProfilesSlice, useStoreActions } from '../lib/sto
 import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
-  ConversationStatusLight,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
+import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   batchModeToggleLabel,
   batchToggleLabel,
@@ -577,7 +577,13 @@ const SidebarWorkingSetDescendantRow = memo(
               />
             )}
             <SidebarPaneTag paneTag={presence.paneTag} />
-            <ConversationStatusLight indication={status} className="sidebar-status-slot" />
+            <ConversationStatusLight
+              conv={status.conv}
+              background={status.background}
+              aggregate={status.aggregate}
+              showDone={status.showDone}
+              slotClassName="sidebar-status-slot"
+            />
           </span>
         )}
       </div>

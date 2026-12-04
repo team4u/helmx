@@ -351,12 +351,14 @@ test('StatusLight: without a label the raw status word becomes the accessible-na
   assert.equal(statusLightDotClass('failed'), 'status-dot status-dot-error')
 })
 
-test('normalizeStatusLightTone: alias families collapse into the seven honest tones', { timeout: 60_000 }, () => {
+test('normalizeStatusLightTone: alias families collapse into the eight honest tones', { timeout: 60_000 }, () => {
   assert.equal(normalizeStatusLightTone('RUNNING'), 'working')
+  assert.equal(normalizeStatusLightTone('background'), 'background')
   assert.equal(normalizeStatusLightTone('superseded'), 'aborted')
   assert.equal(normalizeStatusLightTone('queued'), 'pending')
   assert.equal(normalizeStatusLightTone(undefined), 'pending')
   assert.equal(normalizeStatusLightTone(''), 'pending')
+  assert.equal(statusLightDotClass('background'), 'status-dot status-dot-background')
 })
 
 test('Screen: layout defaults to contained, supports full-bleed, and stamps data-plugin-id inside UiScope only', { timeout: 60_000 }, () => {
@@ -380,7 +382,7 @@ test('Screen: layout defaults to contained, supports full-bleed, and stamps data
 })
 
 test('StatusLight: explicit tone mode, connection aliases, pure exports, and prototype-safe predicate', { timeout: 60_000 }, () => {
-  assert.deepEqual([...STATUS_LIGHT_TONES], ['working', 'blocked', 'done', 'failed', 'aborted', 'pending', 'idle'])
+  assert.deepEqual([...STATUS_LIGHT_TONES], ['working', 'background', 'blocked', 'done', 'failed', 'aborted', 'pending', 'idle'])
   assert.equal(HelmxUi.STATUS_LIGHT_TONES, STATUS_LIGHT_TONES)
   assert.equal(HelmxUi.normalizeStatusLightTone, normalizeStatusLightTone)
   assert.equal(HelmxUi.isKnownStatusLightStatus, isKnownStatusLightStatus)
@@ -391,10 +393,41 @@ test('StatusLight: explicit tone mode, connection aliases, pure exports, and pro
   assert.equal(normalizeStatusLightTone('toString'), 'pending')
   assert.equal(isKnownStatusLightStatus('connected'), true)
   assert.equal(isKnownStatusLightStatus('RUNNING'), true)
+  assert.equal(isKnownStatusLightStatus('background'), true)
   assert.equal(isKnownStatusLightStatus('weird-state'), false)
   assert.equal(isKnownStatusLightStatus('constructor'), false)
   assert.equal(isKnownStatusLightStatus(''), false)
   assert.equal(isKnownStatusLightStatus(undefined), false)
+
+  const bgStatusHtml = renderToString(
+    e(StatusLight, {
+      tone: 'background',
+      size: 'sm',
+      role: 'status',
+      title: 'Idle · background task: 1 running',
+      'aria-label': 'Idle · background task: 1 running',
+    }),
+  )
+  assert.match(bgStatusHtml, /helmx-status-light helmx-status-light-sm helmx-status-light-background/)
+  assert.match(bgStatusHtml, /status-dot status-dot-background/)
+  assert.match(bgStatusHtml, /role="status"/)
+  assert.match(bgStatusHtml, /title="Idle · background task: 1 running"/)
+  assert.match(bgStatusHtml, /aria-label="Idle · background task: 1 running"/)
+
+  const bgDecorativeHtml = renderToString(
+    e(StatusLight, {
+      tone: 'background',
+      size: 'sm',
+      decorative: true,
+      title: 'Idle · background task: 1 running',
+    }),
+  )
+  assert.match(bgDecorativeHtml, /helmx-status-light helmx-status-light-sm helmx-status-light-background/)
+  assert.match(bgDecorativeHtml, /status-dot status-dot-background/)
+  assert.match(bgDecorativeHtml, /aria-hidden="true"/)
+  assert.match(bgDecorativeHtml, /title="Idle · background task: 1 running"/)
+  assert.doesNotMatch(bgDecorativeHtml, /role=/)
+  assert.doesNotMatch(bgDecorativeHtml, /helmx-sr-only/)
 
   const withLabel = renderToString(e(StatusLight, { tone: 'done', label: 'Connected' }))
   assert.match(withLabel, /data-tone="done"/)

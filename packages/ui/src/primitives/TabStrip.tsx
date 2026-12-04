@@ -44,9 +44,10 @@ import {
   PopoverItem,
   PopoverTrigger,
 } from './Popover.js'
-import type { TabStripItem, TabStripTone } from './tab-strip-model.js'
+import type { TabStripItem } from './tab-strip-model.js'
+import { StatusLight } from './StatusLight.js'
 
-export type { TabStripItem, TabStripTone }
+export type { TabStripItem }
 
 export type TabStripVariant = 'workspace' | 'panel'
 
@@ -109,14 +110,6 @@ const DEFAULT_LABELS: ResolvedTabStripLabels = {
 const VARIANT_CLASS: Record<TabStripVariant, string> = {
   workspace: 'helmx-tab-strip-workspace',
   panel: 'helmx-tab-strip-panel',
-}
-
-const STATUS_TONE_CLASS: Record<TabStripTone, string> = {
-  neutral: 'helmx-tab-strip-status-neutral',
-  accent: 'helmx-tab-strip-status-accent',
-  ok: 'helmx-tab-strip-status-ok',
-  warn: 'helmx-tab-strip-status-warn',
-  err: 'helmx-tab-strip-status-err',
 }
 
 interface MenuCallbacks {
@@ -610,13 +603,12 @@ export function TabStrip({
                 }}
               >
                 {item.statusTone !== undefined && (
-                  <span
-                    className={joinClass(
-                      'helmx-tab-strip-status',
-                      STATUS_TONE_CLASS[item.statusTone],
-                      item.statusPulse ? 'is-pulsing' : undefined,
-                    )}
-                    aria-hidden="true"
+                  <StatusLight
+                    tone={item.statusTone}
+                    size="sm"
+                    decorative
+                    title={item.statusLabel}
+                    className="helmx-tab-strip-status"
                   />
                 )}
                 {item.icon !== undefined && (
@@ -689,13 +681,12 @@ export function TabStrip({
                         item.statusTone !== undefined || item.icon !== undefined ? (
                           <span className="helmx-tab-strip-popover-leading">
                             {item.statusTone !== undefined && (
-                              <span
-                                className={joinClass(
-                                  'helmx-tab-strip-status',
-                                  STATUS_TONE_CLASS[item.statusTone],
-                                  item.statusPulse ? 'is-pulsing' : undefined,
-                                )}
-                                aria-hidden="true"
+                              <StatusLight
+                                tone={item.statusTone}
+                                size="sm"
+                                decorative
+                                title={item.statusLabel}
+                                className="helmx-tab-strip-status"
                               />
                             )}
                             {item.icon !== undefined && <HelmxIcon name={item.icon} size={13} />}

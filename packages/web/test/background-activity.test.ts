@@ -40,6 +40,8 @@ import {
 import {
   backgroundAwareStatusTooltip,
   collectBackgroundBadgeDocs,
+  resolveConversationStatusLight,
+  resolveConversationSubtreeBackground,
   resolveStandingStatusIndicator,
   resolveStatusLight,
   summarizeConversationBackgroundActivity,
@@ -350,6 +352,76 @@ test('tooltip composition: an exclusive status light states only the main turn; 
   assert.equal(
     backgroundAwareStatusTooltip({ status: 'error', lastError: 'model_error: x', backgroundActive: false, t: enT }),
     'Error: model_error: x',
+  )
+})
+
+test('resolveConversationStatusLight & resolveConversationSubtreeBackground unify 5-state + background precedence', { timeout: 60_000 }, () => {
+  assert.equal(
+    resolveConversationStatusLight({ conv: conv({ id: 1, status: 'error', pendingAskCount: 2 }), t: enT }).tone,
+    'failed',
+  )
+  assert.equal(
+    resolveConversationStatusLight({ conv: conv({ id: 1, status: 'working', pendingAskCount: 1 }), t: enT }).tone,
+    'blocked',
+  )
+  assert.equal(
+    resolveConversationStatusLight({
+      conv: conv({ id: 1, status: 'working', doing: 'Thinking' }),
+      background: { active: true, summary: '2 Running' },
+      t: enT,
+    }).tone,
+    'working',
+  )
+  const bgIdle = resolveConversationStatusLight({
+    conv: conv({ id: 1, status: 'idle', contextUsage: { tokens: 1000, compacting: true } }),
+    background: { active: true, summary: '2 Running' },
+    t: enT,
+  })
+  assert.deepEqual(bgIdle, {
+    tone: 'background',
+    background: true,
+    tooltip: 'Idle · background task: 2 Running · Compacting context',
+  })
+  const bgDoneRead = resolveConversationStatusLight({
+    conv: conv({ id: 1, status: 'done', unread: true }),
+    background: { active: true, summary: '1 Running' },
+    showDone: false,
+    t: enT,
+  })
+  assert.deepEqual(bgDoneRead, {
+    tone: 'background',
+    background: true,
+    tooltip: 'Completed · background task: 1 Running',
+  })
+  assert.equal(
+    resolveConversationStatusLight({
+      conv: conv({ id: 1, status: 'done', unread: true }),
+      showDone: false,
+      t: enT,
+    }).tone,
+    null,
+  )
+
+  const treeConvs = [
+    conv({ id: 1, status: 'idle' }),
+    conv({ id: 2, parentConversationId: 1, status: 'idle' }),
+    conv({ id: 3, parentConversationId: 2, status: 'idle' }),
+  ]
+  const bgIndex: ConversationBackgroundIndex = new Map([
+    [2, { active: true, summary: '1 Running · Compacting context' }],
+    [3, { active: true, summary: '1 Running · 1 Subagent' }],
+  ])
+  assert.deepEqual(resolveConversationSubtreeBackground(1, bgIndex, treeConvs), {
+    active: true,
+    summary: '1 Running · Compacting context · 1 Subagent',
+  })
+  const cyclic = [
+    conv({ id: 10, parentConversationId: 11 }),
+    conv({ id: 11, parentConversationId: 10 }),
+  ]
+  assert.deepEqual(
+    resolveConversationSubtreeBackground(10, new Map([[11, { active: true, summary: 'Loop' }]]), cyclic),
+    { active: true, summary: 'Loop' },
   )
 })
 
@@ -810,8 +882,11 @@ test('Sidebar DOM update: flipping a conversation compacting false -> true light
     }))
   })
   const ring = container.querySelector('.status-dot-background')
+  const light = ring?.closest('.helmx-status-light-background') ?? null
   assert.ok(ring !== null, 'after the conversations update with compacting=true, the hollow ring lights immediately')
-  assert.equal(ring.getAttribute('title'), 'Idle · background task: Compacting context')
+  assert.ok(light !== null, 'the hollow ring sits inside .helmx-status-light-background')
+  assert.equal(light.getAttribute('role'), 'status')
+  assert.equal(light.getAttribute('title'), 'Idle · background task: Compacting context')
 
   await act(async () => {
     root?.unmount()

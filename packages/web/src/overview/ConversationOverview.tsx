@@ -73,9 +73,9 @@ import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
-  ConversationStatusLight,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
+import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
@@ -358,7 +358,12 @@ const OverviewCardView = memo(function OverviewCardView({
                   onOpenConversation(descendant.conv.id)
                 }}
               >
-                <ConversationStatusLight indication={descendantModel.status} />
+                <ConversationStatusLight
+                  conv={descendantModel.status.conv}
+                  background={descendantModel.status.background}
+                  aggregate={descendantModel.status.aggregate}
+                  showDone={descendantModel.status.showDone}
+                />
                 <span className="overview-chip-label">{descendantModel.titleText}</span>
                 {(descendant.subtreeDescendantCount ?? 0) > 0 ? (
                   <span className="overview-chip-elapsed tabular-nums" title={t('shell.sidebar.overviewDirectSubBadge', { count: descendant.subtreeDescendantCount ?? 0 })}>

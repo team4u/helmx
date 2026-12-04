@@ -26,9 +26,9 @@ import {
   pruneTabs,
   updateTabMeta,
   type HelmxIconName,
+  type StatusLightTone,
   type TabStripItem,
   type TabStripState,
-  type TabStripTone,
 } from '@helmx/ui'
 import {
   resolveLocalizedText,
@@ -54,7 +54,16 @@ import {
   type GroupedUiSpecs,
   type ResolvedTarget,
 } from '../lib/types.js'
-import { collectEnabledPluginIds, isHumanSelectableProfile, isProfileVisible } from './conversation-status-model.js'
+import {
+  resolveConversationStatusLight,
+  resolveConversationSubtreeBackground,
+} from './background-activity-model.js'
+import {
+  collectEnabledPluginIds,
+  isHumanSelectableProfile,
+  isProfileVisible,
+  type ConversationBackgroundIndex,
+} from './conversation-status-model.js'
 
 export const WORKSPACE_TABS_STORAGE_KEY = 'helmx:workspace-tabs:v1'
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
@@ -110,6 +119,8 @@ export interface WorkspaceTabsCatalog {
   conversations: ReadonlyArray<ConversationSummary>
   /** True once an authoritative conversation catalog has been loaded this session. */
   conversationsLoaded: boolean
+  /** Optional background in-flight index (workflow/plan/swarm accent badges + compaction). */
+  background?: ConversationBackgroundIndex
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   /** True once an authoritative plugin catalog has been loaded this session. */
   pluginsLoaded: boolean
@@ -140,8 +151,8 @@ export interface WorkspaceTabsControllerState {
 }
 
 export interface ConversationTabStatus {
-  statusTone?: TabStripTone
-  statusPulse?: boolean
+  statusTone?: StatusLightTone
+  statusLabel?: string
 }
 
 export interface ResolvePrimaryNewTopicProfileInput {
@@ -295,25 +306,32 @@ export function resolveWorkspaceTabTarget(
 // Live Status Dots, Labels & Auto-Pin Predicates
 // ---------------------------------------------------------------------------
 
-/** Derive live status indicator dot props for a conversation tab (`error > blocked > working > unread`). */
+/** Derive live status light props for a conversation tab (`error > blocked > working > background > unread`). */
 export function resolveConversationTabStatus(
-  conv: Pick<ConversationSummary, 'status' | 'pendingAskCount' | 'unread'> | undefined,
+  conv:
+    | Pick<
+        ConversationSummary,
+        'id' | 'status' | 'pendingAskCount' | 'unread' | 'doing' | 'lastError' | 'contextUsage'
+      >
+    | undefined,
   isActive: boolean,
+  background?: ConversationBackgroundIndex,
+  conversations?: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId'>>,
+  t?: WebMessageTranslator,
 ): ConversationTabStatus {
   if (conv === undefined) return {}
-  if (conv.status === 'error') {
-    return { statusTone: 'err' }
+  const subtreeBackground = resolveConversationSubtreeBackground(conv.id, background, conversations)
+  const resolved = resolveConversationStatusLight({
+    conv,
+    background: subtreeBackground,
+    showDone: conv.unread === true && !isActive,
+    t,
+  })
+  if (resolved.tone === null) return {}
+  return {
+    statusTone: resolved.tone,
+    ...(resolved.tooltip !== '' ? { statusLabel: resolved.tooltip } : {}),
   }
-  if (conv.status === 'blocked' || conv.pendingAskCount > 0) {
-    return { statusTone: 'warn' }
-  }
-  if (conv.status === 'working') {
-    return { statusTone: 'accent', statusPulse: true }
-  }
-  if (conv.unread === true && !isActive) {
-    return { statusTone: 'ok' }
-  }
-  return {}
 }
 
 /** Whether a conversation is actively running or awaiting confirmation/input. */
@@ -355,7 +373,7 @@ function resolveAgentProfileLabel(profileId: string, catalog: WorkspaceTabsCatal
   return profile?.name?.trim() || profileId
 }
 
-/** Build display metadata (`label`, `icon`, `statusTone`, `statusPulse`, `title`) for a canonical tab key. */
+/** Build display metadata (`label`, `icon`, `statusTone`, `statusLabel`, `title`) for a canonical tab key. */
 export function buildWorkspaceTabItem(
   key: string,
   catalog: WorkspaceTabsCatalog,
@@ -374,14 +392,20 @@ export function buildWorkspaceTabItem(
         : persistedLabel !== undefined && persistedLabel.trim() !== ''
           ? persistedLabel.trim()
           : fallback
-    const status = resolveConversationTabStatus(conv, isActive)
+    const status = resolveConversationTabStatus(
+      conv,
+      isActive,
+      catalog.background,
+      catalog.conversations,
+      catalog.t,
+    )
     return {
       key,
       label,
       icon: 'message-square',
       title: label,
       ...(status.statusTone !== undefined ? { statusTone: status.statusTone } : {}),
-      ...(status.statusPulse !== undefined ? { statusPulse: status.statusPulse } : {}),
+      ...(status.statusLabel !== undefined ? { statusLabel: status.statusLabel } : {}),
     }
   }
 
@@ -981,7 +1005,7 @@ function refreshAllTabMetadata(
       icon: fresh.icon,
       title: fresh.title,
       statusTone: fresh.statusTone,
-      statusPulse: fresh.statusPulse,
+      statusLabel: fresh.statusLabel,
     })
   }
   return nextStrip
@@ -1068,7 +1092,7 @@ export function syncWorkspacePrimaryTarget(
  * Reconcile open tabs against live `conversations`, `plugins`, `groupedUi`, `profiles`, and `locale`:
  * - prunes deleted conversations (once `conversationsLoaded` is true) and disabled plugin screens;
  * - promotes preview conversation tabs to pinned when `working`, `blocked`, or `completionSeq`/`updatedAt` advances;
- * - updates labels, icons, and live conversation status dots (`err`, `warn`, pulsing `accent` working, inactive `ok` unread).
+ * - updates labels, icons, and live conversation status lights (`failed`, `blocked`, `working`, `background`, inactive `done` unread).
  */
 export function reconcileWorkspaceTabsCatalog(
   state: WorkspaceTabsControllerState,

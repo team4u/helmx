@@ -10,31 +10,8 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Checkbox } from '@helmx/ui'
 import type { ConversationStatusIndication } from '../overview/conversation-item-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { ConversationStatusDot } from '../shell/SidebarPrimitives.js'
+import { ConversationStatusLight } from './ConversationStatusLight.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from './ConversationRowActionsMenu.js'
-
-/**
- * 单灯位：`hasLight` 为 false 时零占位；给定 `className` 时包成状态槽位 span
- * （总览卡片槽位与侧栏行槽位共用），否则直接渲染灯点（总览后代芯片）。
- */
-export function ConversationStatusLight({
-  indication,
-  className,
-}: {
-  indication: ConversationStatusIndication
-  className?: string
-}): ReactNode {
-  if (!indication.hasLight) return null
-  const dot = (
-    <ConversationStatusDot
-      conv={indication.conv}
-      background={indication.background}
-      aggregate={indication.aggregate}
-      showDone={indication.showDone}
-    />
-  )
-  return className === undefined ? dot : <span className={className}>{dot}</span>
-}
 
 /**
  * 行尾动作菜单：以「在右侧打开」为通用前置视图动作（指向卡片直达目标会话），
@@ -114,7 +91,15 @@ export function ConversationItemHeadMeta({
   return (
     <span className={`${className}${actionsOnly ? ` ${actionsOnlyClassName}` : ''}`}>
       {leading}
-      <ConversationStatusLight indication={status} className={statusSlotClassName} />
+      {status.hasLight && (
+        <ConversationStatusLight
+          conv={status.conv}
+          background={status.background}
+          aggregate={status.aggregate}
+          showDone={status.showDone}
+          slotClassName={statusSlotClassName}
+        />
+      )}
       {hasActions && (
         <span className={actionsClassName} onClick={(e) => e.stopPropagation()}>
           {actions}

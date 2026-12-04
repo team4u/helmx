@@ -12,8 +12,7 @@
  *   protected tabs.
  */
 import type { HelmxIconName } from '../icons.js'
-
-export type TabStripTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'err'
+import type { StatusLightTone } from './status-light-model.js'
 
 export interface TabStripItem {
   key: string
@@ -25,10 +24,10 @@ export interface TabStripItem {
   preview?: boolean
   /** Unsaved edits indicator (`●`). */
   dirty?: boolean
-  /** Live status dot (e.g. conversation working/blocked/unread). */
-  statusTone?: TabStripTone
-  /** Pulsing indicator for active background work (e.g. working conversation). */
-  statusPulse?: boolean
+  /** Live status light tone (shared with `@helmx/ui` `<StatusLight>`). */
+  statusTone?: StatusLightTone
+  /** Optional localized hover tooltip for the live status light. */
+  statusLabel?: string
   title?: string
 }
 
@@ -57,7 +56,7 @@ export interface PruneTabsOptions {
 }
 
 export type TabStripItemMetaPatch = Partial<
-  Pick<TabStripItem, 'label' | 'icon' | 'dirty' | 'statusTone' | 'statusPulse' | 'title'>
+  Pick<TabStripItem, 'label' | 'icon' | 'dirty' | 'statusTone' | 'statusLabel' | 'title'>
 >
 
 export interface KeepAliveOptions {
@@ -186,7 +185,7 @@ export function openTab(
       preview: nextPreview,
       ...(nextDirty !== undefined ? { dirty: nextDirty } : {}),
       ...(item.statusTone !== undefined ? { statusTone: item.statusTone } : {}),
-      ...(item.statusPulse !== undefined ? { statusPulse: item.statusPulse } : {}),
+      ...(item.statusLabel !== undefined ? { statusLabel: item.statusLabel } : {}),
       ...(item.title !== undefined ? { title: item.title } : {}),
     }
 
@@ -422,7 +421,7 @@ export function updateTabMeta(
   const nextIcon = 'icon' in patch ? patch.icon : current.icon
   const nextDirty = 'dirty' in patch ? patch.dirty : current.dirty
   const nextStatusTone = 'statusTone' in patch ? patch.statusTone : current.statusTone
-  const nextStatusPulse = 'statusPulse' in patch ? patch.statusPulse : current.statusPulse
+  const nextStatusLabel = 'statusLabel' in patch ? patch.statusLabel : current.statusLabel
   const nextTitle = 'title' in patch ? patch.title : current.title
   const nextPreview = nextDirty === true ? false : current.preview
 
@@ -431,7 +430,7 @@ export function updateTabMeta(
     nextIcon === current.icon &&
     nextDirty === current.dirty &&
     nextStatusTone === current.statusTone &&
-    nextStatusPulse === current.statusPulse &&
+    nextStatusLabel === current.statusLabel &&
     nextTitle === current.title &&
     nextPreview === current.preview
   ) {
@@ -446,7 +445,7 @@ export function updateTabMeta(
     ...(nextPreview !== undefined ? { preview: nextPreview } : {}),
     ...(nextDirty !== undefined ? { dirty: nextDirty } : {}),
     ...(nextStatusTone !== undefined ? { statusTone: nextStatusTone } : {}),
-    ...(nextStatusPulse !== undefined ? { statusPulse: nextStatusPulse } : {}),
+    ...(nextStatusLabel !== undefined ? { statusLabel: nextStatusLabel } : {}),
     ...(nextTitle !== undefined ? { title: nextTitle } : {}),
   }
 

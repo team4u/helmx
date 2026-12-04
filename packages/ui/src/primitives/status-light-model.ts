@@ -2,10 +2,11 @@
  * Tone model for the shared StatusLight primitive (pure functions, zero
  * React/DOM dependencies): normalizes the zoo of raw status words used across
  * the host and plugins (running/completed/error/aborted/skipped/offline/...)
- * into the seven honest presentation tones behind a single status light.
+ * into the eight honest presentation tones behind a single status light.
  *
  * Tone semantics (shape + color + accessible name, never color alone):
  * - working: in flight (accent dot, soft pulse);
+ * - background: parent idle/done while background work is in flight (hollow accent ring, soft pulse);
  * - blocked: waiting for approval/input (solid warn dot);
  * - done: settled successfully / online / connected (solid ok dot);
  * - failed: settled with error (solid err dot);
@@ -15,9 +16,10 @@
  * - idle: offline / disconnected / disabled / resting (small muted dot).
  */
 
-/** Canonical list of the seven presentation tones of the unified status light. */
+/** Canonical list of the eight presentation tones of the unified status light. */
 export const STATUS_LIGHT_TONES = [
   'working',
+  'background',
   'blocked',
   'done',
   'failed',
@@ -26,7 +28,7 @@ export const STATUS_LIGHT_TONES = [
   'idle',
 ] as const
 
-/** The seven presentation tones of the unified status light. */
+/** The eight presentation tones of the unified status light. */
 export type StatusLightTone = (typeof STATUS_LIGHT_TONES)[number]
 
 /** Raw status word aliases collected from host + plugin card surfaces. */
@@ -37,6 +39,7 @@ const TONE_ALIASES: Readonly<Record<string, StatusLightTone>> = {
   active: 'working',
   streaming: 'working',
   executing: 'working',
+  background: 'background',
   // awaiting decision
   blocked: 'blocked',
   waiting: 'blocked',

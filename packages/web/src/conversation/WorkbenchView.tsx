@@ -490,6 +490,7 @@ export function WorkbenchView(props: WorkbenchViewProps) {
               {tab.count > 0 && tab.tone !== 'neutral' ? (
                 <StatusLight
                   tone={tab.tone === 'warn' ? 'blocked' : 'working'}
+                  size="sm"
                   aria-label={tab.label}
                   className="workbench-tab-status"
                 />

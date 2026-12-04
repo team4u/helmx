@@ -121,10 +121,10 @@ test('tab-strip-model: openTab preview slot replacement, dirty preview promotion
   assert.deepEqual(s3.mru, ['c', 'b'])
 
   // Re-opening an already-pinned tab in preview mode focuses it without demoting it back to preview.
-  const s3b = openTab(s3, { key: 'c', label: 'Note C (updated)', statusTone: 'ok' }, { mode: 'preview' })
+  const s3b = openTab(s3, { key: 'c', label: 'Note C (updated)', statusTone: 'done' }, { mode: 'preview' })
   assert.equal(s3b.tabs.find((t) => t.key === 'c')?.preview, false)
   assert.equal(s3b.tabs.find((t) => t.key === 'c')?.label, 'Note C (updated)')
-  assert.equal(s3b.tabs.find((t) => t.key === 'c')?.statusTone, 'ok')
+  assert.equal(s3b.tabs.find((t) => t.key === 'c')?.statusTone, 'done')
 
   // Re-opening an existing preview tab in pinned mode promotes it to pinned (`preview: false`).
   const s4 = openTab(s3, { key: 'b', label: 'Note B' }, { mode: 'pinned' })
@@ -247,7 +247,7 @@ test('tab-strip-model: updateTabMeta auto-promotes dirty preview and computeKept
   const initial: TabStripState = {
     tabs: [
       { key: 'recent', label: 'Recent', fixed: true },
-      { key: 'a', label: 'Draft', preview: true, statusTone: 'accent', statusPulse: true },
+      { key: 'a', label: 'Draft', preview: true, statusTone: 'working', statusLabel: 'Running' },
       { key: 'b', label: 'Clean 1' },
       { key: 'c', label: 'Clean 2' },
       { key: 'd', label: 'Clean 3' },
@@ -265,10 +265,10 @@ test('tab-strip-model: updateTabMeta auto-promotes dirty preview and computeKept
   assert.equal(tabA.label, 'Draft *')
 
   // Clearing optional metadata with explicit undefined works cleanly.
-  const cleared = updateTabMeta(dirtied, 'a', { statusTone: undefined, statusPulse: false })
+  const cleared = updateTabMeta(dirtied, 'a', { statusTone: undefined, statusLabel: undefined })
   const clearedA = cleared.tabs.find((t) => t.key === 'a')!
   assert.equal(clearedA.statusTone, undefined)
-  assert.equal(clearedA.statusPulse, false)
+  assert.equal(clearedA.statusLabel, undefined)
   assert.equal(updateTabMeta(cleared, 'a', { statusTone: undefined }), cleared)
 
   // computeKeptAliveKeys keeps fixed (recent) + active (b) + dirty (a) + open protectedKeys (e) + top 1 clean from mru (c); evicts d and ignores closed protected key.
@@ -289,8 +289,8 @@ test('tab-strip-model: updateTabMeta auto-promotes dirty preview and computeKept
 test('TabStrip SSR renderToString renders both workspace and panel variants cleanly', { timeout: 60_000 }, () => {
   const items: TabStripItem[] = [
     { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
-    { key: 'n1', label: 'Architecture', icon: 'file-text', preview: true },
-    { key: 'n2', label: 'Sprint Plan', icon: 'message-square', dirty: true, statusTone: 'accent', statusPulse: true },
+    { key: 'n1', label: 'Architecture', icon: 'file-text', preview: true, statusTone: 'background', statusLabel: 'Background running' },
+    { key: 'n2', label: 'Sprint Plan', icon: 'message-square', dirty: true, statusTone: 'working', statusLabel: 'Running' },
   ]
 
   const workspaceHtml = renderToString(
@@ -311,8 +311,14 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
   assert.match(workspaceHtml, /aria-selected="true"/)
   assert.match(workspaceHtml, /is-preview/)
   assert.match(workspaceHtml, /helmx-tab-strip-dirty/)
-  assert.match(workspaceHtml, /helmx-tab-strip-status-accent/)
-  assert.match(workspaceHtml, /is-pulsing/)
+  assert.match(workspaceHtml, /helmx-status-light-sm/)
+  assert.match(workspaceHtml, /helmx-status-light-background/)
+  assert.match(workspaceHtml, /status-dot-background/)
+  assert.match(workspaceHtml, /title="Background running"/)
+  assert.match(workspaceHtml, /helmx-status-light-working/)
+  assert.match(workspaceHtml, /status-dot-working/)
+  assert.match(workspaceHtml, /title="Running"/)
+  assert.doesNotMatch(workspaceHtml, /helmx-sr-only/, 'decorative StatusLight inside tab button must not inject sr-only text')
   assert.match(workspaceHtml, /helmx-tab-strip-trailing/)
   assert.doesNotMatch(workspaceHtml, /Close Recent/, 'fixed tab must not render a close button')
 
@@ -342,7 +348,7 @@ test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, cli
   const items: TabStripItem[] = [
     { key: 'recent', label: 'Recent', fixed: true },
     { key: 'preview-1', label: 'Preview Note', preview: true },
-    { key: 'dirty-1', label: 'Editing Note', dirty: true, statusTone: 'warn' },
+    { key: 'dirty-1', label: 'Editing Note', dirty: true, statusTone: 'blocked' },
   ]
 
   const divProto = Object.getPrototypeOf(host) as { scrollIntoView?: unknown }
@@ -521,7 +527,7 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
   const items: TabStripItem[] = [
     { key: 'recent', label: 'Recent', fixed: true },
     { key: 't1', label: 'Alpha', preview: true },
-    { key: 't2', label: 'Beta', dirty: true, statusTone: 'ok' },
+    { key: 't2', label: 'Beta', dirty: true, statusTone: 'done', statusLabel: 'Completed' },
     { key: 't3', label: 'Gamma' },
   ]
 
@@ -613,7 +619,7 @@ test('TabStrip DOM: right-click context menu and overflow "All open tabs" popove
     const popover = document.body.querySelector<HTMLElement>('.helmx-tab-strip-popover')!
     assert.ok(popover !== null, 'overflow popover should open')
     assert.ok(popover.textContent?.includes('共 4 个页签'))
-    assert.ok(popover.querySelector('.helmx-tab-strip-status-ok') !== null)
+    assert.ok(popover.querySelector('.helmx-status-light-done .status-dot-done') !== null)
     assert.ok(popover.querySelector('.helmx-tab-strip-dirty') !== null)
 
     // Ensure zero nested <button> inside the popover too.

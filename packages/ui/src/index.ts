@@ -99,7 +99,6 @@ export {
   computeKeptAliveKeys,
 } from './primitives/tab-strip-model.js'
 export type {
-  TabStripTone,
   TabStripItem,
   TabStripState,
   OpenTabOptions,
@@ -257,7 +256,7 @@ export type {
 export { ViewBoundary } from './primitives/ViewBoundary.js'
 export type { ViewBoundaryProps } from './primitives/ViewBoundary.js'
 export { StatusLight } from './primitives/StatusLight.js'
-export type { StatusLightProps } from './primitives/StatusLight.js'
+export type { StatusLightProps, StatusLightSize } from './primitives/StatusLight.js'
 export {
   STATUS_LIGHT_TONES,
   normalizeStatusLightTone,

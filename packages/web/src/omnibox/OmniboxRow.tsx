@@ -1,7 +1,7 @@
 import { Fragment, type MouseEvent } from 'react'
 import { Badge, Button, HelmxIcon, Kbd } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { ConversationStatusDot } from '../shell/SidebarPrimitives.js'
+import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { resolveSnippetHighlightSegments, resolveTitleHighlightSegments } from './matcher.js'
@@ -100,7 +100,7 @@ export function OmniboxRow({
         {showConvStatusDot ? (
           <span className="nav-status-slot">
             {item.conv !== undefined ? (
-              <ConversationStatusDot conv={item.conv} background={background.get(item.conv.id)} />
+              <ConversationStatusLight conv={item.conv} background={background.get(item.conv.id)} />
             ) : (
               <HelmxIcon name="message-square" size={14} />
             )}

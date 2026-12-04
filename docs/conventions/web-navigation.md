@@ -102,7 +102,7 @@ flowchart LR
    - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%）；并与 `ModalDockStageSlot` 保持双向互斥；
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
 3. **平级标签条（`<RightStageTabBar>`）、无损收起与清晰动作分区**：
-   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 `<TabStrip variant="panel">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、右键/溢出菜单关闭当前/其他/右侧/全部标签；右侧会话标签同时复用主工作区状态灯规范（`error > blocked > working > unread`）；
+   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 `<TabStrip variant="panel">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、右键/溢出菜单关闭当前/其他/右侧/全部标签；右侧会话标签同时复用主工作区状态灯规范（`error > blocked > working > background > unread`）；
    - 尾部显式区分三组职责：**`[面板 ▾]` 工作台面板选择器**（展示各面板实时计数与当前已打开勾选 `checked`）、**放大/还原（`rightMaximized`，放大时左侧显式显示 `[← 退出放大]` 按钮，且支持 `Esc` 优先还原）** 与 **`[⇥ 收起]`（`collapseRightStage` / `Mod+J` / `[工作台]`）**——收起仅设置 `rightCollapsed: true`（`rightOpen = false`），完整保留后台标签组，彻底区分于标签级 `×` 与菜单「全部关闭」；
    - `WorkspaceFileSurface` 与 `ArtifactPreviewSurface` 采用紧凑 `34px` `.preview-surface-toolbar` 次级工具栏，不再额外重复渲染第二个 `46px` `.pane-topbar`；
    - 右侧会话/视图不再内置 `.right-conv-surface-bar` 或顶栏 `SplitToggleButton` / `CloseSplitButton`，右侧打开入口收敛为侧栏、总览卡片单条「在右侧打开」菜单与工作区标签右键操作；激活的右侧会话/视图通过标签右键或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图。

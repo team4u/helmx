@@ -709,8 +709,9 @@ test('ConversationOverview card semantics: #id sits left of title, status light 
 
     const workingMeta = workingCard.querySelector('.overview-card-head-meta')
     const workingSlot = workingMeta?.querySelector('.overview-card-status-slot')
-    const workingLight = workingSlot?.querySelector('.status-dot-working[role="status"][aria-label]')
+    const workingLight = workingSlot?.querySelector('.helmx-status-light-working[role="status"][aria-label]')
     assert.ok(workingLight !== null && workingLight !== undefined, 'working card renders trailing status light with readable label')
+    assert.ok(workingLight.querySelector('.status-dot-working') !== null, 'working StatusLight renders working dot')
     assert.ok((workingLight.getAttribute('aria-label') ?? '').length > 0)
     assert.equal(workingMeta?.classList.contains('overview-card-head-meta-actions-only'), false)
     assert.ok(workingCard.querySelector('.overview-card-peek-btn') === null, 'standalone peek button is removed in favor of the menu')

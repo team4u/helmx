@@ -33,6 +33,7 @@
  */
 
 import type { ConversationSummary, HelmxLocale, WorkbenchPanelSpec } from '@helmx/protocol/browser'
+import type { StatusLightTone } from '@helmx/ui'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { matchesUiScope } from '../lib/types.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -235,27 +236,184 @@ export function resolveStatusLight(
 
 /** Resolve effective status from a conversation and optional subtree aggregate counts. */
 export function resolveAggregateConversationStatus(
-  conv: Pick<ConversationSummary, 'status'>,
+  conv: Pick<ConversationSummary, 'status'> & { pendingAskCount?: number },
   aggregate?: StatusAggregateCounts,
 ): ConversationSummary['status'] {
   if (conv.status === 'error' || (aggregate?.errorCount ?? 0) > 0) return 'error'
-  if (conv.status === 'blocked' || (aggregate?.waitingCount ?? 0) > 0) return 'blocked'
+  if (
+    conv.status === 'blocked' ||
+    (conv.pendingAskCount ?? 0) > 0 ||
+    (aggregate?.waitingCount ?? 0) > 0
+  ) {
+    return 'blocked'
+  }
   if (conv.status === 'working' || (aggregate?.activeCount ?? 0) > 0) return 'working'
   return conv.status
 }
 
+/**
+ * Aggregate background in-flight activity for a conversation and its surviving
+ * descendant subtree (BFS with cycle guard). Returns `undefined` when nothing in
+ * the subtree has active background work.
+ */
+export function resolveConversationSubtreeBackground(
+  conversationId: number,
+  background: ConversationBackgroundIndex | undefined,
+  conversations?: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId'>>,
+): ConversationBackgroundActivity | undefined {
+  if (background === undefined || background.size === 0) return undefined
+  if (conversations === undefined || conversations.length === 0) {
+    return background.get(conversationId)
+  }
+
+  const childrenByParent = new Map<number, number[]>()
+  for (const conv of conversations) {
+    if (conv.parentConversationId === undefined) continue
+    let list = childrenByParent.get(conv.parentConversationId)
+    if (list === undefined) {
+      list = []
+      childrenByParent.set(conv.parentConversationId, list)
+    }
+    list.push(conv.id)
+  }
+
+  let active = false
+  const parts: string[] = []
+  const visited = new Set<number>()
+  const queue: number[] = [conversationId]
+
+  for (let head = 0; head < queue.length; head++) {
+    const currentId = queue[head]!
+    if (visited.has(currentId)) continue
+    visited.add(currentId)
+
+    const activity = background.get(currentId)
+    if (activity?.active === true) {
+      active = true
+      const raw = activity.summary.trim()
+      if (raw !== '') {
+        for (const fragment of raw.split(SUMMARY_SEPARATOR)) {
+          const text = fragment.trim()
+          if (text !== '' && !parts.includes(text)) {
+            parts.push(text)
+          }
+        }
+      }
+    }
+
+    const children = childrenByParent.get(currentId)
+    if (children !== undefined) {
+      for (const childId of children) {
+        if (!visited.has(childId)) {
+          queue.push(childId)
+        }
+      }
+    }
+  }
+
+  if (!active) return undefined
+  return { active: true, summary: parts.join(SUMMARY_SEPARATOR) }
+}
+
+export interface ResolvedConversationStatusLight {
+  tone: StatusLightTone | null
+  background: boolean
+  tooltip: string
+}
+
+export interface ResolveConversationStatusLightInput {
+  conv: Pick<ConversationSummary, 'status'> & {
+    pendingAskCount?: number
+    doing?: string
+    lastError?: string
+    contextUsage?: ConversationSummary['contextUsage']
+  }
+  background?: ConversationBackgroundActivity
+  aggregate?: StatusAggregateCounts
+  showDone?: boolean
+  t?: WebMessageTranslator
+}
+
+const CONVERSATION_STATUS_LIGHT_TONES: Record<ConversationSummary['status'], StatusLightTone | null> = {
+  error: 'failed',
+  blocked: 'blocked',
+  working: 'working',
+  done: 'done',
+  idle: null,
+}
+
+/**
+ * Single source of truth for conversation status lights across sidebar rows,
+ * overview cards/chips, Omnibox hits, workspace tabs, and right-stage tabs:
+ * `error ('failed') > blocked/pendingAsk ('blocked') > working ('working') > background/compacting ('background') > done & showDone ('done') > null`.
+ */
+export function resolveConversationStatusLight(
+  input: ResolveConversationStatusLightInput,
+): ResolvedConversationStatusLight {
+  const showDone = input.showDone ?? true
+  const effectiveStatus = resolveAggregateConversationStatus(input.conv, input.aggregate)
+  const compacting = input.conv.contextUsage?.compacting === true
+  const isExclusiveMain =
+    effectiveStatus === 'error' ||
+    effectiveStatus === 'blocked' ||
+    effectiveStatus === 'working'
+  const backgroundActive =
+    !isExclusiveMain && (input.background?.active === true || compacting)
+
+  if (effectiveStatus === 'done' && !showDone && !backgroundActive) {
+    return { tone: null, background: false, tooltip: '' }
+  }
+
+  const tone: StatusLightTone | null = backgroundActive
+    ? 'background'
+    : CONVERSATION_STATUS_LIGHT_TONES[effectiveStatus]
+
+  if (tone === null) {
+    return { tone: null, background: false, tooltip: '' }
+  }
+
+  let summary = input.background?.active === true ? input.background.summary.trim() : ''
+  if (compacting && input.t !== undefined) {
+    const compactingText = input.t('shell.background.compacting').trim()
+    if (compactingText !== '') {
+      const parts = summary === '' ? [] : summary.split(SUMMARY_SEPARATOR)
+      if (!parts.includes(compactingText)) {
+        parts.push(compactingText)
+      }
+      summary = parts.join(SUMMARY_SEPARATOR)
+    }
+  }
+
+  const tooltip =
+    input.t !== undefined
+      ? backgroundAwareStatusTooltip({
+          status: effectiveStatus,
+          doing: input.conv.doing,
+          lastError: input.conv.lastError,
+          backgroundActive,
+          backgroundSummary: summary,
+          t: input.t,
+        })
+      : ''
+
+  return {
+    tone,
+    background: backgroundActive,
+    tooltip,
+  }
+}
+
 /** Return whether a conversation indicator slot should render (idle / read-done with no background work omits the slot). */
 export function hasConversationStatusLight(input: {
-  conv: Pick<ConversationSummary, 'status'>
+  conv: Pick<ConversationSummary, 'status'> & {
+    pendingAskCount?: number
+    contextUsage?: ConversationSummary['contextUsage']
+  }
   background?: ConversationBackgroundActivity
   showDone?: boolean
   aggregate?: StatusAggregateCounts
 }): boolean {
-  const showDone = input.showDone ?? true
-  const aggregateStatus = resolveAggregateConversationStatus(input.conv, input.aggregate)
-  const backgroundActive = input.background?.active === true && aggregateStatus !== 'working'
-  if (aggregateStatus === 'done' && !showDone && !backgroundActive) return false
-  return resolveStatusLight(aggregateStatus, backgroundActive).dotClass !== null
+  return resolveConversationStatusLight(input).tone !== null
 }
 
 /**

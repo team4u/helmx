@@ -24,6 +24,7 @@ import {
 } from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
 import { COMPACT_WORKBENCH_SPLIT_RATIO, DEFAULT_SPLIT_RATIO } from '../shell/split-ratio-model.js'
+import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { resolveConversationTabStatus } from '../shell/workspace-tabs-model.js'
 
 export interface ResolvedWorkbenchPanelMeta {
@@ -242,6 +243,7 @@ export function resolveRightFrameTitle(input: {
 export function buildRightStageTabStripItems(input: {
   rightStage: RightStageState
   conversations: ReadonlyArray<ConversationSummary>
+  background?: ConversationBackgroundIndex
   activeConversationDetailTitle?: string
   primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>
@@ -252,6 +254,7 @@ export function buildRightStageTabStripItems(input: {
   const {
     rightStage,
     conversations,
+    background,
     activeConversationDetailTitle,
     primaryConversationId,
     artifactNames,
@@ -277,6 +280,9 @@ export function buildRightStageTabStripItems(input: {
         ? resolveConversationTabStatus(
             conversations.find((c) => c.id === frame.conversationId),
             isActive,
+            background,
+            conversations,
+            t,
           )
         : undefined
     return {
@@ -286,7 +292,7 @@ export function buildRightStageTabStripItems(input: {
       preview: rightStage.previewKey === key,
       title: resolveRightFrameTitle({ frame, label }),
       ...(status?.statusTone !== undefined ? { statusTone: status.statusTone } : {}),
-      ...(status?.statusPulse !== undefined ? { statusPulse: status.statusPulse } : {}),
+      ...(status?.statusLabel !== undefined ? { statusLabel: status.statusLabel } : {}),
     }
   })
 }

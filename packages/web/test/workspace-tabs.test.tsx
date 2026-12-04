@@ -3,7 +3,7 @@
  * - Canonical stable tab keys & per-tab `sp.*` / draft-env / center-drawer memory (`screen:<pluginId>/<screenId>`);
  * - VS Code-style preview vs pinned rules (anti-tab-explosion, double-click/menu pin, `working`/`blocked` auto-pin,
  *   `completionSeq`/`updatedAt` advancement auto-pin, standby-to-conversation atomic replacement);
- * - Live conversation status dots (`err` on error, `warn` on blocked/pendingAsk, pulsing `accent` on working, inactive `ok` on unread);
+ * - Live conversation status lights (`failed` on error, `blocked` on blocked/pendingAsk, `working` on working, `background` hollow ring on background/compacting, inactive `done` on unread);
  * - `localStorage` persistence under `helmx:workspace-tabs:v1` (pinned existing tabs only, strict schema validation,
  *   corrupt JSON & storage-throw resilience, zero URL-hash leakage of background tabs);
  * - Automatic pruning on conversation deletion (after catalog load) and plugin disable;
@@ -20,7 +20,7 @@ import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conv
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
-import { formatLocationHash } from '../src/lib/url-hash-model.js'
+import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
 import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
 import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
@@ -64,7 +64,9 @@ const { renderToString } = await import('react-dom/server')
 const { TooltipProvider } = await import('@helmx/ui')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+import { formatLocationHash } from '../src/lib/url-hash-model.js'
+import { HostStoreProviders } from './helpers/host-store.js'
+const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { App } = await import('../src/App.js')
 
@@ -297,33 +299,85 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(state.strip.activeKey, 'c/99')
   })
 
-  test('live conversation status dots: err on error, warn on blocked/ask, pulsing accent on working, ok on inactive unread only', { timeout: 60_000 }, () => {
+  test('live conversation status lights: failed on error, blocked on blocked/ask, working on working, background hollow ring on background/compacting, done on inactive unread only', { timeout: 60_000 }, () => {
+    const enT = createWebTranslator('en')
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'error', pendingAskCount: 2, unread: true }), true),
-      { statusTone: 'err' },
+      { statusTone: 'failed' },
       'error takes precedence over pendingAskCount/blocked/working/unread',
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'blocked', pendingAskCount: 0 }), true),
-      { statusTone: 'warn' },
+      { statusTone: 'blocked' },
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'working', pendingAskCount: 2 }), true),
-      { statusTone: 'warn' },
-      'pendingAskCount > 0 takes warn precedence over working',
+      { statusTone: 'blocked' },
+      'pendingAskCount > 0 takes blocked precedence over working',
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'working', pendingAskCount: 0 }), false),
-      { statusTone: 'accent', statusPulse: true },
+      { statusTone: 'working' },
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'done', unread: true }), false),
-      { statusTone: 'ok' },
+      { statusTone: 'done' },
     )
     assert.deepEqual(
       resolveConversationTabStatus(makeConv(1, { status: 'done', unread: true }), true),
       {},
-      'active tab suppresses unread ok dot immediately',
+      'active tab suppresses unread done dot immediately',
+    )
+
+    const bgIndex: ConversationBackgroundIndex = new Map([
+      [1, { active: true, summary: '2 running' }],
+      [12, { active: true, summary: '1 running' }],
+    ])
+    assert.deepEqual(
+      resolveConversationTabStatus(makeConv(1, { status: 'idle' }), false, bgIndex, undefined, enT),
+      { statusTone: 'background', statusLabel: 'Idle · background task: 2 running' },
+    )
+    assert.deepEqual(
+      resolveConversationTabStatus(makeConv(1, { status: 'done', unread: true }), false, bgIndex, undefined, enT),
+      { statusTone: 'background', statusLabel: 'Completed · background task: 2 running' },
+      'background hollow ring overrides unread green dot',
+    )
+    assert.deepEqual(
+      resolveConversationTabStatus(makeConv(1, { status: 'idle' }), true, bgIndex, undefined, enT),
+      { statusTone: 'background', statusLabel: 'Idle · background task: 2 running' },
+      'active tab preserves background hollow ring',
+    )
+    assert.deepEqual(
+      resolveConversationTabStatus(makeConv(1, { status: 'working', doing: 'Coding' }), false, bgIndex, undefined, enT),
+      { statusTone: 'working', statusLabel: 'Running: Coding' },
+      'working status remains exclusive even with background activity',
+    )
+    assert.deepEqual(
+      resolveConversationTabStatus(makeConv(1, { status: 'blocked' }), false, bgIndex, undefined, enT),
+      { statusTone: 'blocked', statusLabel: 'Awaiting confirmation' },
+    )
+    assert.deepEqual(
+      resolveConversationTabStatus(makeConv(1, { status: 'error', lastError: 'boom' }), false, bgIndex, undefined, enT),
+      { statusTone: 'failed', statusLabel: 'Error: boom' },
+    )
+    assert.deepEqual(
+      resolveConversationTabStatus(
+        makeConv(2, { status: 'idle', contextUsage: { tokens: 1000, compacting: true } }),
+        true,
+        undefined,
+        undefined,
+        enT,
+      ),
+      { statusTone: 'background', statusLabel: 'Idle · background task: Compacting context' },
+    )
+    const treeConvs = [
+      makeConv(10, { status: 'idle' }),
+      makeConv(12, { parentConversationId: 10, status: 'idle' }),
+    ]
+    assert.deepEqual(
+      resolveConversationTabStatus(treeConvs[0], false, bgIndex, treeConvs, enT),
+      { statusTone: 'background', statusLabel: 'Idle · background task: 1 running' },
+      'descendant background activity surfaces onto parent conversation tab',
     )
 
     // Verify status dot clears cleanly when transitioning from working -> done/read.
@@ -337,39 +391,42 @@ describe('workspace-tabs-model (pure controller)', () => {
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 1 }, workingCatalog)
     state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 2 }, workingCatalog)
     state = pinWorkspaceTab(state, 'c/2')
-    // Active is c/2: c/1 is working (accent + pulse), c/2 is active so unread dot is hidden.
-    assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusTone, 'accent')
-    assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusPulse, true)
+    // Active is c/2: c/1 is working, c/2 is active so unread dot is hidden.
+    assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusTone, 'working')
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, undefined)
 
-    // Activate c/1 while c/2 is still unread -> c/2 lights up ok (green) dot!
+    // Activate c/1 while c/2 is still unread -> c/2 lights up done (green) dot!
     state = activateWorkspaceTab(state, 'c/1', workingCatalog)
-    assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, 'ok')
+    assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, 'done')
 
-    // Right-stage conversation tabs mirror the exact same status semantics
+    // Right-stage conversation tabs mirror the exact same status semantics (including background hollow ring)
     const rightItems = buildRightStageTabStripItems({
       rightStage: {
         tabs: [
           { kind: 'conversation', conversationId: 1 },
           { kind: 'conversation', conversationId: 2 },
+          { kind: 'conversation', conversationId: 3 },
         ],
         activeKey: 'c:2',
-        mru: ['c:2', 'c:1'],
+        mru: ['c:2', 'c:1', 'c:3'],
       },
       conversations: [
         makeConv(1, { status: 'working' }),
         makeConv(2, { status: 'done', unread: true }),
+        makeConv(3, { status: 'idle' }),
       ],
+      background: new Map([[3, { active: true, summary: '1 running' }]]),
       primaryConversationId: 99,
       groupedUi: groupUiContributions([]),
       locale: 'en',
-      t: createWebTranslator('en'),
+      t: enT,
     })
-    assert.equal(rightItems.find((i) => i.key === 'c:1')?.statusTone, 'accent')
-    assert.equal(rightItems.find((i) => i.key === 'c:1')?.statusPulse, true)
+    assert.equal(rightItems.find((i) => i.key === 'c:1')?.statusTone, 'working')
     assert.equal(rightItems.find((i) => i.key === 'c:2')?.statusTone, undefined)
+    assert.equal(rightItems.find((i) => i.key === 'c:3')?.statusTone, 'background')
+    assert.equal(rightItems.find((i) => i.key === 'c:3')?.statusLabel, 'Idle · background task: 1 running')
 
-    // Now c/1 finishes working (idle/done, read) -> statusTone and statusPulse clear completely.
+    // Now c/1 finishes working (idle/done, read) -> statusTone and statusLabel clear completely.
     const settledCatalog = makeCatalog({
       conversations: [
         makeConv(1, { status: 'done', unread: false }),
@@ -378,7 +435,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     })
     state = reconcileWorkspaceTabsCatalog(state, settledCatalog)
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusTone, undefined)
-    assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusPulse, undefined)
+    assert.equal(state.strip.tabs.find((t) => t.key === 'c/1')?.statusLabel, undefined)
     assert.equal(state.strip.tabs.find((t) => t.key === 'c/2')?.statusTone, undefined)
   })
 
@@ -849,8 +906,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
       assert.ok(
-        host.querySelector('[data-tab-key="c/2"] .helmx-tab-strip-status-ok') !== null,
-        'inactive unread conversation tab renders ok (green) status dot',
+        host.querySelector('[data-tab-key="c/2"] .helmx-status-light-done .status-dot-done') !== null,
+        'inactive unread conversation tab renders done (green) status dot',
       )
 
       await act(async () => {
@@ -920,7 +977,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const committedEl = host.querySelector<HTMLElement>('[data-tab-key="c/99"]')
       assert.ok(committedEl !== null, 'committed conversation tab c/99 mounted')
       assert.equal(committedEl.getAttribute('data-preview'), null, 'committed conversation tab is pinned')
-      assert.ok(committedEl.querySelector('.helmx-tab-strip-status-accent.is-pulsing') !== null)
+      assert.ok(committedEl.querySelector('.helmx-status-light-working .status-dot-working') !== null)
 
       // 7. Closing active tab c/99 navigates to neighbor and NEVER deletes conversation 99!
       const closeBtn99 = committedEl.querySelector<HTMLButtonElement>('.helmx-tab-strip-close')!
@@ -1824,5 +1881,125 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const conv9Tab = tabs.find((t) => t.key === 'c/9')
     assert.ok(conv9Tab !== undefined, 'c/9 mounted after SSE arrival')
     assert.equal(conv9Tab.preview, false, 'committed c/9 is pinned')
+  })
+
+  test('WorkspaceTabBar & RightStageTabBar live-sync hollow blue background ring from pluginDocs and contextUsage.compacting', { timeout: 60_000 }, async () => {
+    const workflowPanel = {
+      pluginId: 'builtin:workflow',
+      surface: 'workbench.panel' as const,
+      spec: {
+        id: 'tasks',
+        label: 'Tasks',
+        badge: { doc: 'run-badges', byConversationField: 'byConversation' },
+      },
+    }
+    const conv1 = makeConv(1, { title: 'Primary Idle', status: 'idle' })
+    const conv2 = makeConv(2, { title: 'Split Idle', status: 'idle' })
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      rightStage: {
+        tabs: [{ kind: 'conversation', conversationId: 2 }],
+        activeKey: 'c:2',
+        mru: ['c:2'],
+      },
+      rightCollapsed: false,
+      conversations: [conv1, conv2],
+      uiContributions: [workflowPanel],
+      pluginDocs: {},
+      profiles: DEFAULT_PROFILES,
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+
+    try {
+      await act(async () => {
+        root.render(
+          e(
+            HostStoreProviders,
+            { value: store },
+            e(
+              React.Fragment,
+              null,
+              e(WorkspaceTabBar),
+              e(RightStageShell, {
+                inline: true,
+                activeConversationId: 1,
+                renderTargetPane: () => null,
+              }),
+            ),
+          ),
+        )
+      })
+
+      assert.ok(host.querySelector('[data-tab-key="c/1"] .helmx-status-light-background') === null)
+      assert.ok(host.querySelector('[data-tab-key="c:2"] .helmx-status-light-background') === null)
+
+      // Update ONLY pluginDocs (conversations unchanged) -> both workspace tab and right-stage tab light up hollow blue!
+      await act(async () => {
+        store.updateLive((s) => ({
+          ...s,
+          pluginDocs: {
+            ...s.pluginDocs,
+            'builtin:workflow/run-badges': {
+              byConversation: {
+                '1': { count: 2, tone: 'accent', footerText: '2 running' },
+                '2': { count: 1, tone: 'accent', footerText: '1 running' },
+              },
+            },
+          },
+        }))
+      })
+
+      const wsLight = host.querySelector<HTMLElement>('[data-tab-key="c/1"] .helmx-status-light-background')
+      assert.ok(wsLight !== null, 'active workspace tab renders hollow blue background light')
+      assert.ok(wsLight.querySelector('.status-dot-background') !== null)
+      assert.equal(wsLight.getAttribute('title'), 'Idle · background task: 2 running')
+
+      const rsLight = host.querySelector<HTMLElement>('[data-tab-key="c:2"] .helmx-status-light-background')
+      assert.ok(rsLight !== null, 'right-stage tab renders hollow blue background light')
+      assert.ok(rsLight.querySelector('.status-dot-background') !== null)
+      assert.equal(rsLight.getAttribute('title'), 'Idle · background task: 1 running')
+
+      // Settling badge to neutral clears hollow blue ring on both tab bars immediately.
+      await act(async () => {
+        store.updateLive((s) => ({
+          ...s,
+          pluginDocs: {
+            ...s.pluginDocs,
+            'builtin:workflow/run-badges': {
+              byConversation: {
+                '1': { count: 2, tone: 'neutral' },
+                '2': { count: 1, tone: 'neutral' },
+              },
+            },
+          },
+        }))
+      })
+      assert.ok(host.querySelector('[data-tab-key="c/1"] .helmx-status-light-background') === null)
+      assert.ok(host.querySelector('[data-tab-key="c:2"] .helmx-status-light-background') === null)
+
+      // Flipping contextUsage.compacting -> true lights hollow blue ring on workspace tab immediately.
+      await act(async () => {
+        store.updateLive((s) => ({
+          ...s,
+          conversations: [
+            { ...conv1, contextUsage: { tokens: 2500, compacting: true } },
+            conv2,
+          ],
+        }))
+      })
+      const compactingLight = host.querySelector<HTMLElement>('[data-tab-key="c/1"] .helmx-status-light-background')
+      assert.ok(compactingLight !== null, 'compacting conversation lights hollow blue ring on workspace tab')
+      assert.ok(compactingLight.querySelector('.status-dot-background') !== null)
+      assert.equal(compactingLight.getAttribute('title'), 'Idle · background task: Compacting context')
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      host.remove()
+    }
   })
 })
