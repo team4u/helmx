@@ -2448,25 +2448,29 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
   it('unawaited env.exec cancels and drains the pending execution channel on script error', timeout, async () => {
     const sentinelFile = join(dataDir, `sentinel-${Date.now()}.txt`)
     const abortObserved = deferred<void>()
+    // 泄漏命令只在测试显式放行时才"完成"，不依赖墙钟：磁盘快慢不能决定用例结果。
+    // 被取消的命令永久解除武装；没被取消的泄漏命令会在放行时写下哨兵。
+    let releaseLeak: (() => void) | undefined
     const baseHost = makeServiceHost()
     const host: WorkflowServiceHost = {
       ...baseHost,
       execEnv: async (req, signal) => {
         const cmd = Array.isArray(req.command) ? req.command.join(' ') : req.command
         return new Promise<EnvExecResponse>((resolve) => {
-          let timer: ReturnType<typeof setTimeout> | undefined
-          if (cmd.includes('delay-write')) {
-            timer = setTimeout(() => {
+          if (cmd.includes('leak-write')) {
+            releaseLeak = () => {
               writeFileSync(sentinelFile, 'executed', 'utf-8')
               resolve({ ok: true, exitCode: 0, output: 'written', timedOut: false })
-            }, 180)
+            }
           } else {
             resolve({ ok: true, exitCode: 0, output: 'fast-done', timedOut: false })
           }
 
           signal?.addEventListener('abort', () => {
-            if (timer) clearTimeout(timer)
-            if (cmd.includes('delay-write')) abortObserved.resolve()
+            if (cmd.includes('leak-write')) {
+              releaseLeak = undefined
+              abortObserved.resolve()
+            }
             resolve({ ok: false, exitCode: null, output: 'aborted', timedOut: false })
           }, { once: true })
         })
@@ -2480,7 +2484,7 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
       script:
         META('unawaited-exec-leak') +
         `
-        action("env.exec", { command: "delay-write" })
+        action("env.exec", { command: "leak-write" })
         await action("env.exec", { command: "fast-check" })
         throw new Error("early crash")
       `,
@@ -2490,8 +2494,8 @@ describe('WorkflowService', { concurrency: 4, timeout: 60_000 }, () => {
     assert.equal(run.status, 'failed')
 
     await abortObserved.promise
-    await new Promise((r) => setTimeout(r, 240))
-
+    // 现在让泄漏命令"跑到完成"：只有没取消它的 run 才会写下哨兵。
+    releaseLeak?.()
     assert.equal(existsSync(sentinelFile), false, 'sentinel file must not be written by unawaited leaked command')
 
     await service.close()
