@@ -872,7 +872,7 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
       const linkItem = [...document.querySelectorAll('.popover-item')].find((el) =>
-        (el.textContent ?? '').includes('Link local folder'),
+        (el.textContent ?? '').includes('Link folder'),
       ) as HTMLButtonElement | undefined
       assert.ok(linkItem !== undefined)
       await act(async () => {
@@ -1203,6 +1203,164 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'double-clicking prose paragraph must enter edit mode')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Remote-node Vault UI: node Select picker, <nodeId> · <path> prefix + Offline badge, and clean offline EmptyState', TIMEOUT, async () => {
+    const addedCalls: Array<Record<string, unknown>> = []
+    const vaultsList = [
+      { id: 'default', label: 'My Notes', nodeId: 'local', path: '/vaults/default', isDefault: true, exists: true, online: true },
+      { id: 'remote-kb', label: 'Remote KB', nodeId: 'gpu-box', path: '/srv/kb', isDefault: false, exists: true, online: true },
+      { id: 'offline-kb', label: 'Offline KB', nodeId: 'mac-mini', path: '/Users/dev/kb', isDefault: false, exists: false, online: false },
+    ]
+    setBuiltinClientStub({
+      docs: { meta: { rev: 0 }, sources: { vaults: vaultsList.slice(1) } },
+      conversations: [],
+      hostNodes: [
+        { id: 'local', kind: 'local', online: true },
+        { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-box.lan' },
+        { id: 'mac-mini', kind: 'byom', online: false, hostname: 'mac-mini.lan' },
+      ],
+    })
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        const vault = String(input['vault'] ?? 'default')
+        if (actionId === 'vaults') return { vaults: structuredClone(vaultsList) }
+        if (actionId === 'index') {
+          if (vault === 'offline-kb') {
+            throw Object.assign(new Error("Node 'mac-mini' is offline"), { code: 'node_offline', status: 409 })
+          }
+          return {
+            vaultDir: vault === 'remote-kb' ? '/srv/kb' : '/vaults/default',
+            notes: [
+              {
+                path: 'README.md',
+                title: vault === 'remote-kb' ? 'Remote Readme' : 'Local Readme',
+                excerpt: 'Body',
+                tags: [],
+                modifiedAt: Date.now(),
+                size: 20,
+                folder: '',
+              },
+            ],
+            tree: [
+              {
+                name: 'README.md',
+                path: 'README.md',
+                kind: 'file',
+                title: vault === 'remote-kb' ? 'Remote Readme' : 'Local Readme',
+                modifiedAt: Date.now(),
+              },
+            ],
+            tags: [],
+          }
+        }
+        if (actionId === 'add_vault') {
+          addedCalls.push(structuredClone(input))
+          const created = {
+            id: 'remote-docs',
+            label: String(input['label'] ?? 'Remote Docs'),
+            nodeId: String(input['nodeId'] ?? 'local'),
+            path: String(input['path']),
+            isDefault: false,
+            exists: true,
+            online: true,
+          }
+          vaultsList.push(created)
+          return structuredClone(created)
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      const { stageHost, sidebarSlot } = mounted
+      assert.ok(sidebarSlot !== null)
+
+      // 1) VaultSwitcher shows remote node prefix (`gpu-box · /srv/kb`) and `Offline` badge for offline remote vault
+      await act(async () => {
+        ;(sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const popoverText = document.body.textContent ?? ''
+      assert.ok(popoverText.includes('gpu-box · /srv/kb'), 'remote vault shows <nodeId> · <path>')
+      assert.ok(popoverText.includes('mac-mini · /Users/dev/kb'), 'offline remote vault shows <nodeId> · <path>')
+      assert.ok(popoverText.includes('Offline'), 'offline remote vault shows Offline badge')
+
+      // 2) Switch to offline remote vault -> renders honest offline EmptyState without error crash
+      const offlineItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Offline KB'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(offlineItem !== undefined)
+      await act(async () => {
+        offlineItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const offlineStageText = stageHost.textContent ?? ''
+      assert.ok(offlineStageText.includes('Remote node is offline'), 'active offline vault renders offline EmptyState title')
+      assert.ok(offlineStageText.includes('mac-mini'), 'offline EmptyState names the offline node')
+      assert.equal(EMOJI_RE.test(offlineStageText), false, 'offline EmptyState must contain zero Emoji')
+
+      // 3) Open Link Folder drawer -> Select node picker renders Local + remote nodes (no native <select>) and submits nodeId
+      await act(async () => {
+        ;(sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement).click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const linkItem = [...document.querySelectorAll('.popover-item')].find((el) =>
+        (el.textContent ?? '').includes('Link folder'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(linkItem !== undefined)
+      await act(async () => {
+        linkItem.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.equal(stageHost.querySelectorAll('select').length, 0, 'Link Folder drawer must never use native <select>')
+      const nodeSelectTrigger = stageHost.querySelector('[role="combobox"], button.ui-select-trigger, [data-select-trigger]') as HTMLButtonElement | null
+      assert.ok(nodeSelectTrigger !== null, 'Link Folder drawer must render Radix Select node picker')
+      await act(async () => {
+        nodeSelectTrigger.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const gpuOption = [...document.querySelectorAll('[role="option"]')].find((el) =>
+        (el.textContent ?? '').includes('gpu-box'),
+      ) as HTMLElement | undefined
+      assert.ok(gpuOption !== undefined, 'node picker must list registered remote node gpu-box')
+      await act(async () => {
+        gpuOption.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const valSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      const pathInput = stageHost.querySelector('input[placeholder="/path/to/your/notes"]') as HTMLInputElement | null
+      const nameInput = stageHost.querySelector('input[placeholder="Defaults to folder name"]') as HTMLInputElement | null
+      assert.ok(pathInput !== null && nameInput !== null)
+      await act(async () => {
+        valSetter?.call(pathInput, '/srv/remote-docs')
+        pathInput.dispatchEvent(new Event('input', { bubbles: true }))
+        valSetter?.call(nameInput, 'Remote Docs')
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Link Folder').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(addedCalls, [{ nodeId: 'gpu-box', path: '/srv/remote-docs', label: 'Remote Docs' }])
     } finally {
       mounted.unmount()
     }

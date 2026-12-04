@@ -10,7 +10,16 @@
 import type { Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { Duplex } from 'node:stream'
-import type { NodePathUsage, NodeTunnelTarget } from '@helmx/protocol'
+import type {
+  EnvScanTreeOptions,
+  EnvScanTreeResult,
+  HelmxHostReadOnlyGitHistoryApi,
+  NodePathUsage,
+  NodeTunnelTarget,
+  ScopedFsTarget,
+  ScopedNodeFs,
+  TargetPathRef,
+} from '@helmx/protocol'
 import type { EnvTarget, ScopedExecutionEnv } from '@helmx/envfabric'
 
 export interface ExecutionTargetPort {
@@ -39,6 +48,14 @@ export interface ExecutionTargetPort {
   openTunnel(nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal): Promise<Duplex>
   /** Processes occupying a path on the target node (pre-deletion diagnostics); remote scans never fall back to local. */
   inspectPathUsage(nodeId: string, path: string, signal?: AbortSignal): Promise<NodePathUsage>
+  /** Single-RPC bounded directory tree snapshot on `nodeId` (0ms `409 node_offline` when offline). */
+  scanTree(nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal): Promise<EnvScanTreeResult>
+  /** Cross-node logical resource lock keyed by `(nodeId, canonical-or-normalized-path)`. */
+  withTargetLock<T>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
+  /** Construct a generic cross-node `ScopedNodeFs` handle rooted at `(nodeId, rootPath)`. */
+  scopedFs(target: ScopedFsTarget): ScopedNodeFs
+  /** Generic cross-node read-only Git history inspection + safe opt-in `initRepo`. */
+  readonly readOnlyGitHistory: HelmxHostReadOnlyGitHistoryApi
   /** Drop cached conversation targets (entries only; in-flight commands keep their references and finish). */
   evictConversation(conversationId: number): void
 }

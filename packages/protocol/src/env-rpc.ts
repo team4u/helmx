@@ -318,6 +318,41 @@ export interface RpcFileInfo {
   mtimeMs: number
 }
 
+/** Optional filters and entry cap for bounded directory tree snapshots (`envScanTree` / `scanTree`). */
+export interface EnvScanTreeOptions {
+  /** Directory basenames to skip descending into (e.g. `['node_modules', '.git']`). */
+  ignoreDirs?: string[]
+  /** Skip hidden files and directories starting with `.` (defaults to `true`). */
+  ignoreHidden?: boolean
+  /** Optional case-insensitive file extension allowlist (e.g. `['.md', '.txt']`). */
+  extensions?: string[]
+  /** Maximum matching file entries to return (defaults to `5000`). */
+  maxEntries?: number
+}
+
+/** Input for the single-RPC bounded directory tree snapshot (`envScanTree`). */
+export interface EnvScanTreeRequest extends EnvScanTreeOptions {
+  /** Target directory path on the node. */
+  path: string
+}
+
+/** Single regular file entry returned by `envScanTree` / `scanTree`. */
+export interface EnvScanTreeEntry {
+  /** POSIX `/`-normalized relative path from the scanned root directory. */
+  relPath: string
+  /** File size in bytes. */
+  size: number
+  /** Last modified timestamp (ms since epoch). */
+  mtimeMs: number
+}
+
+/** Result of a bounded directory tree snapshot (`envScanTree` / `scanTree`). */
+export interface EnvScanTreeResult {
+  entries: EnvScanTreeEntry[]
+  /** True when the scan hit `maxEntries` and remaining files were omitted. */
+  truncated: boolean
+}
+
 /**
  * Process facts for a single referencing path (a pre-deletion snapshot; locating
  * information only). Deliberately excludes cmdline / environ / argv — command
@@ -492,6 +527,12 @@ export interface NodeEnvRpcFunctions {
     path: string
     cwd?: string
   }): Promise<RpcResult<{ entries: { path: string; kind: RpcFileKind }[]; truncated: boolean }>>
+  /**
+   * Single-RPC bounded directory tree snapshot executed locally on the node (ignores hidden entries
+   * when `ignoreHidden !== false`, skips `ignoreDirs` and symlinks safely, normalizes `relPath` to POSIX `/`).
+   * Optional on older daemons: callers fall back cleanly to bounded concurrent `listDir` walks.
+   */
+  envScanTree?(input: EnvScanTreeRequest): Promise<RpcResult<EnvScanTreeResult>>
   envCanonicalPath(input: { path: string; cwd?: string }): Promise<RpcResult<string>>
   envExists(input: { path: string; cwd?: string }): Promise<RpcResult<boolean>>
 

@@ -44,10 +44,18 @@ import type { KitSyncScope } from './skill-kits.js'
 import type {
   EnvExecRequest,
   EnvExecResponse,
+  EnvScanTreeOptions,
+  EnvScanTreeResult,
   NodeInfo,
   NodePathUsage,
   NodeTunnelTarget,
 } from './env-rpc.js'
+import type {
+  HelmxHostReadOnlyGitHistoryApi,
+  ScopedFsTarget,
+  ScopedNodeFs,
+  TargetPathRef,
+} from './scoped-fs.js'
 import type { HostEventEmitPayload, HostEventMap } from './events.js'
 import type { ConversationSearchOptions, ConversationWithdrawResponse, SearchHit } from './http.js'
 import type { PluginUiContribution, PluginUiRegistry } from './ui.js'
@@ -687,12 +695,13 @@ export interface HelmxHostCoreApi {
    */
   redact(text: string): string
   /**
-   * 通用无工具单次文本补全（机制，无业务策略）：未传 `model` 时按会话解析生效模型
-   * （会话覆盖 > profile.model > 全局），显式传入非空 `model` 时覆盖本次调用模型；
+   * 通用无工具单次文本补全（机制，无业务策略）：
+   * - 传入 `conversationId` 时按会话解析生效模型（显式 `model` > 会话覆盖 > profile.model > 全局）；
+   * - 省略 `conversationId` 时执行无状态单次补全（显式 `model` > 全局 `defaultModel`，均未配置则抛 409 `model_not_configured`）；
    * 输入输出均过全局脱敏；stopReason 非成功终态显式拒绝，不返回部分文本。
    */
   completeText(input: {
-    conversationId: number
+    conversationId?: number
     model?: string
     systemPrompt: string
     text: string
@@ -1204,6 +1213,35 @@ export interface HelmxHostEnvApi {
   withFileLock<T>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }): Promise<T>
   /** 原子写文件（临时文件 + rename；通用机制，失败显式拒绝）。 */
   atomicWriteFile(path: string, content: string): Promise<void>
+  /**
+   * Cross-node logical resource lock keyed by `(nodeId, canonical-or-normalized-path)`.
+   * Works for both local and remote POSIX/Windows paths without running local `fs.realpath` on remote paths.
+   */
+  withTargetLock<T>(
+    target: TargetPathRef,
+    fn: () => Promise<T>,
+    opts?: { signal?: AbortSignal },
+  ): Promise<T>
+  /**
+   * Single-RPC bounded directory tree snapshot on `nodeId` (0ms `409 node_offline` when offline;
+   * falls back cleanly to bounded `listDir` walk on older daemons lacking `envScanTree`).
+   */
+  scanNodeTree(
+    nodeId: string,
+    rootPath: string,
+    opts?: EnvScanTreeOptions,
+    signal?: AbortSignal,
+  ): Promise<EnvScanTreeResult>
+  /**
+   * Construct a generic cross-node scoped filesystem handle rooted at `(nodeId, rootPath)` with
+   * 0ms offline fail-fast, cross-OS path rules, symlink containment, CAS writes, and chunked binary streams.
+   */
+  scopedFs(target: ScopedFsTarget): ScopedNodeFs
+  /**
+   * Generic cross-node read-only Git history inspection (`detectRepo`, `listFileHistory`,
+   * `readFileRevision`) and safe opt-in `initRepo`. Never runs `git checkout` or `git reset`.
+   */
+  readonly readOnlyGitHistory: HelmxHostReadOnlyGitHistoryApi
   /**
    * 目标节点进程占用快照（删除前诊断面，通用机制、零业务语义）。
    */

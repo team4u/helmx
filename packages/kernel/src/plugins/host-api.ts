@@ -15,6 +15,8 @@ import {
   type PluginActionContext,
   type PluginSummary,
   type PluginUiContribution,
+  type ScopedNodeFs,
+  type TargetPathRef,
 } from '@helmx/protocol';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { redactJsonValue } from '../redact.js';
@@ -82,6 +84,33 @@ function createControlledExecutionEnv(
       return wrapped;
     },
   });
+}
+
+function createControlledScopedNodeFs(
+  state: PluginState,
+  epoch: number,
+  fs: ScopedNodeFs,
+  deps: Pick<HostApiDependencies, 'assertContextUsable' | 'tracker'>,
+): ScopedNodeFs {
+  const pluginId = state.definition.id;
+  const run = <T>(name: string, op: () => Promise<T>): Promise<T> => {
+    deps.assertContextUsable(state, epoch, `host.scopedFs.${name}`);
+    return deps.tracker.withTask(pluginId, `host.scopedFs.${name}`, op);
+  };
+  return {
+    nodeId: fs.nodeId,
+    rootPath: fs.rootPath,
+    canonicalRoot: (signal) => run('canonicalRoot', () => fs.canonicalRoot(signal)),
+    stat: (relPath, signal) => run('stat', () => fs.stat(relPath, signal)),
+    readText: (relPath, opts) => run('readText', () => fs.readText(relPath, opts)),
+    writeTextCas: (relPath, content, opts) => run('writeTextCas', () => fs.writeTextCas(relPath, content, opts)),
+    createExclusive: (relPath, content, opts) => run('createExclusive', () => fs.createExclusive(relPath, content, opts)),
+    writeBinary: (relPath, bytes, opts) => run('writeBinary', () => fs.writeBinary(relPath, bytes, opts)),
+    openBinaryStream: (relPath, opts) => run('openBinaryStream', () => fs.openBinaryStream(relPath, opts)),
+    removeFile: (relPath, opts) => run('removeFile', () => fs.removeFile(relPath, opts)),
+    listDir: (relDirPath, signal) => run('listDir', () => fs.listDir(relDirPath, signal)),
+    scanTree: (opts, signal) => run('scanTree', () => fs.scanTree(opts, signal)),
+  };
 }
 
 /**
@@ -577,6 +606,117 @@ export function wrapHostApi(
       );
     },
     atomicWriteFile: (path, content) => tracked('host.atomicWriteFile', () => backend.atomicWriteFile(path, content)),
+    withTargetLock: <T,>(target: TargetPathRef, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) => {
+      guard('host.withTargetLock');
+      const port = backend.withTargetLock;
+      if (port === undefined) {
+        throw new HelmxError(
+          'not_supported',
+          'Current host has not wired cross-node target locking (host.withTargetLock)',
+          501,
+          { nodeId: target.nodeId },
+        );
+      }
+      return deps.tracker.withTask(pluginId, 'host.withTargetLock', () =>
+        port(target, async () => {
+          guard('host.withTargetLock.fn');
+          return fn();
+        }, opts),
+      );
+    },
+    scanNodeTree: (nodeId, rootPath, opts, signal) =>
+      tracked('host.scanNodeTree', () => {
+        const port = backend.scanNodeTree;
+        if (port === undefined) {
+          throw new HelmxError(
+            'not_supported',
+            'Current host has not wired node tree scanning (host.scanNodeTree)',
+            501,
+            { nodeId },
+          );
+        }
+        return port(nodeId, rootPath, opts, signal);
+      }),
+    scopedFs: (target) => {
+      guard('host.scopedFs');
+      const port = backend.scopedFs;
+      if (port === undefined) {
+        throw new HelmxError(
+          'not_supported',
+          'Current host has not wired scoped cross-node filesystem (host.scopedFs)',
+          501,
+          { nodeId: target.nodeId },
+        );
+      }
+      return createControlledScopedNodeFs(state, epoch, port(target), deps);
+    },
+    readOnlyGitHistory: {
+      detectRepo: (nodeId, rootPath, signal) =>
+        tracked('host.readOnlyGitHistory.detectRepo', () => {
+          const port = backend.readOnlyGitHistory;
+          if (port === undefined) {
+            throw new HelmxError(
+              'not_supported',
+              'Current host has not wired read-only Git history (host.readOnlyGitHistory.detectRepo)',
+              501,
+              { nodeId },
+            );
+          }
+          return port.detectRepo(nodeId, rootPath, signal);
+        }),
+      listFileHistory: (nodeId, rootPath, relPath, opts) =>
+        tracked('host.readOnlyGitHistory.listFileHistory', () => {
+          const port = backend.readOnlyGitHistory;
+          if (port === undefined) {
+            throw new HelmxError(
+              'not_supported',
+              'Current host has not wired read-only Git history (host.readOnlyGitHistory.listFileHistory)',
+              501,
+              { nodeId },
+            );
+          }
+          return port.listFileHistory(nodeId, rootPath, relPath, opts);
+        }),
+      readFileRevision: (nodeId, rootPath, relPath, rev, opts) =>
+        tracked('host.readOnlyGitHistory.readFileRevision', () => {
+          const port = backend.readOnlyGitHistory;
+          if (port === undefined) {
+            throw new HelmxError(
+              'not_supported',
+              'Current host has not wired read-only Git history (host.readOnlyGitHistory.readFileRevision)',
+              501,
+              { nodeId },
+            );
+          }
+          return port.readFileRevision(nodeId, rootPath, relPath, rev, opts);
+        }),
+      initRepo: (nodeId, rootPath, signal) =>
+        tracked('host.readOnlyGitHistory.initRepo', () => {
+          const port = backend.readOnlyGitHistory;
+          if (port === undefined) {
+            throw new HelmxError(
+              'not_supported',
+              'Current host has not wired read-only Git history (host.readOnlyGitHistory.initRepo)',
+              501,
+              { nodeId },
+            );
+          }
+          return port.initRepo(nodeId, rootPath, signal);
+        }),
+      commitPaths: (nodeId, rootPath, relPaths, message, opts) =>
+        tracked('host.readOnlyGitHistory.commitPaths', () => {
+          const port = backend.readOnlyGitHistory;
+          if (port === undefined) {
+            throw new HelmxError(
+              'not_supported',
+              'Current host has not wired read-only Git history (host.readOnlyGitHistory.commitPaths)',
+              501,
+              { nodeId },
+            );
+          }
+          return port.commitPaths(nodeId, rootPath, relPaths, message, opts);
+        }),
+    },
     inspectNodePathUsage: (input) => tracked('host.inspectNodePathUsage', () => backend.inspectNodePathUsage(input)),
   };
 }

@@ -1,10 +1,16 @@
 /**
- * Multi-Vault source validation, overlap detection, canonical note reference ID
- * helpers, and bounded per-vault in-memory scan cache for `builtin:notes`.
+ * Multi-Vault source validation, cross-node/cross-OS overlap detection, canonical
+ * note reference ID helpers, and bounded per-vault in-memory scan cache for `builtin:notes`.
  */
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { HelmxError } from '@helmx/protocol'
+import {
+  HelmxError,
+  normalizeTargetPath,
+  pathRulesForShape,
+  targetPathShape,
+  targetPlatformOf,
+} from '@helmx/protocol'
 import {
   NOTES_DEFAULT_VAULT_ID,
   NOTES_PLUGIN_ID,
@@ -34,6 +40,63 @@ function hasControlChar(value: string): boolean {
 
 function isErrnoCode(err: unknown, code: string): boolean {
   return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
+}
+
+/** Strip trailing non-root separators while preserving `/`, `C:\`, and `\\server\share\`. */
+export function stripNonRootTrailingSeparator(targetPath: string, shape: 'posix' | 'win32'): string {
+  if (shape === 'posix') {
+    if (targetPath === '/') return '/'
+    const trimmed = targetPath.replace(/\/+$/, '')
+    return trimmed === '' ? '/' : trimmed
+  }
+  if (targetPath === '\\') return '\\'
+  if (/^[A-Za-z]:[\\/]?$/.test(targetPath)) {
+    return `${targetPath[0]!.toUpperCase()}:\\`
+  }
+  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(targetPath)) {
+    return `${targetPath.replace(/[\\/]+$/, '')}\\`
+  }
+  const trimmed = targetPath.replace(/[\\/]+$/, '')
+  return trimmed === '' ? '\\' : trimmed
+}
+
+/** Extract folder basename across both POSIX (`/a/b`) and Windows (`D:\Work\Docs`) paths. */
+export function crossOsBasename(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '')
+  if (trimmed === '') return ''
+  const parts = trimmed.split(/[\\/]/).filter((seg) => seg !== '')
+  return parts[parts.length - 1] ?? ''
+}
+
+/** Resolve target OS path shape from reported node platform or path syntax hint. */
+export function resolveVaultPathShape(
+  nodeId: string,
+  pathHint: string,
+  nodePlatform?: string,
+): 'posix' | 'win32' {
+  if (nodePlatform !== undefined && nodePlatform.trim() !== '') {
+    return targetPlatformOf(nodePlatform)
+  }
+  const detected = targetPathShape(pathHint)
+  if (detected !== undefined) return detected
+  if (nodeId === 'local') {
+    return process.platform === 'win32' ? 'win32' : 'posix'
+  }
+  return 'posix'
+}
+
+/** Normalize an optional `nodeId` parameter to `'local'` or a validated non-empty node ID. */
+export function normalizeNodeIdParam(raw?: string): string {
+  if (raw === undefined) return 'local'
+  if (typeof raw !== 'string') {
+    throw new HelmxError('validation_error', 'Node ID must be a string', 400)
+  }
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed === 'local') return 'local'
+  if (hasControlChar(trimmed) || /\s/.test(trimmed) || trimmed.length > 128) {
+    throw new HelmxError('validation_error', `Invalid node ID: '${raw}'`, 400, { nodeId: raw })
+  }
+  return trimmed
 }
 
 /**
@@ -85,12 +148,12 @@ export function validateExternalVaultId(raw: string): string {
   return trimmed
 }
 
-/** Derive a unique external vault ID matching `NOTES_VAULT_ID_RE` from a folder basename. */
+/** Derive a unique external vault ID matching `NOTES_VAULT_ID_RE` from a folder basename (POSIX or Windows). */
 export function deriveVaultIdFromPath(
   dirPath: string,
   existingIds: ReadonlySet<string>,
 ): string {
-  const baseName = path.basename(dirPath)
+  const baseName = crossOsBasename(dirPath)
   let slug = baseName
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
@@ -106,9 +169,10 @@ export function deriveVaultIdFromPath(
     slug = `vault-${slug}`
   }
   const boundedBase = slug.slice(0, 32).replace(/[-_]+$/, '')
-  const safeBase = NOTES_VAULT_ID_RE.test(boundedBase) && boundedBase !== NOTES_DEFAULT_VAULT_ID
-    ? boundedBase
-    : 'vault'
+  const safeBase =
+    NOTES_VAULT_ID_RE.test(boundedBase) && boundedBase !== NOTES_DEFAULT_VAULT_ID
+      ? boundedBase
+      : 'vault'
 
   if (!existingIds.has(safeBase)) {
     return safeBase
@@ -133,7 +197,7 @@ export function deriveVaultIdFromPath(
 /** Validate and normalize a Vault display label (`1..80` chars, single-line, defaults to folder basename). */
 export function validateVaultLabel(raw: string | undefined, fallbackDirPath?: string): string {
   if (raw === undefined) {
-    const fallback = fallbackDirPath !== undefined ? path.basename(fallbackDirPath).trim() : ''
+    const fallback = fallbackDirPath !== undefined ? crossOsBasename(fallbackDirPath).trim() : ''
     const chosen = fallback !== '' ? fallback : (fallbackDirPath?.trim() || 'Vault')
     const chars = Array.from(chosen)
     return chars.length > NOTES_VAULT_LABEL_MAX_LENGTH
@@ -163,21 +227,46 @@ export function validateVaultLabel(raw: string | undefined, fallbackDirPath?: st
   return trimmed
 }
 
-/** Validate a local absolute directory path string before any filesystem IO. */
-export function validateAbsoluteLocalDirPath(rawPath: string): string {
+/**
+ * Validate an absolute directory path for `nodeId` using cross-OS path rules
+ * (NEVER calls local `path.resolve` on remote Windows paths).
+ */
+export function validateAbsoluteDirPathForNode(
+  rawPath: string,
+  nodeId: string,
+  nodePlatform?: string,
+): { normalizedPath: string; shape: 'posix' | 'win32' } {
   if (typeof rawPath !== 'string') {
     throw new HelmxError('validation_error', 'Vault path must be a string', 400)
   }
   const trimmed = rawPath.trim()
-  if (trimmed === '' || hasControlChar(trimmed) || !path.isAbsolute(trimmed)) {
+  if (trimmed === '' || hasControlChar(trimmed)) {
     throw new HelmxError(
       'validation_error',
-      `Vault path must be a local absolute directory path: '${rawPath}'`,
+      `Vault path must be an absolute directory path on node '${nodeId}': '${rawPath}'`,
       400,
-      { path: rawPath },
+      { nodeId, path: rawPath },
     )
   }
-  return path.resolve(trimmed)
+  const shape = resolveVaultPathShape(nodeId, trimmed, nodePlatform)
+  const res = normalizeTargetPath(trimmed, shape)
+  if (!res.ok) {
+    throw new HelmxError(
+      'validation_error',
+      `Vault path must be an absolute directory path on node '${nodeId}': '${rawPath}'`,
+      400,
+      { nodeId, path: rawPath, reason: res.reason },
+    )
+  }
+  return {
+    normalizedPath: stripNonRootTrailingSeparator(res.path, shape),
+    shape,
+  }
+}
+
+/** Validate a local absolute directory path string before any filesystem IO. */
+export function validateAbsoluteLocalDirPath(rawPath: string): string {
+  return validateAbsoluteDirPathForNode(rawPath, 'local', process.platform).normalizedPath
 }
 
 /**
@@ -205,7 +294,7 @@ export async function resolveCanonicalPathBestEffort(targetPath: string): Promis
   }
 }
 
-/** Verify an external vault directory exists on disk and is a real directory, returning its realpath. */
+/** Verify a local external vault directory exists on disk and is a real directory, returning its realpath. */
 export async function resolveExistingVaultDirectory(absPath: string): Promise<string> {
   let real: string
   try {
@@ -232,38 +321,100 @@ export async function resolveExistingVaultDirectory(absPath: string): Promise<st
   return real
 }
 
-/** True iff two canonical paths are identical or one is a parent/child of the other. */
+/** Cross-OS containment check (`candidate` equal to or nested inside `root`, case-insensitive on `win32`). */
+export function isCrossOsPathInsideRoot(
+  rootAbs: string,
+  candidateAbs: string,
+  shape: 'posix' | 'win32',
+): boolean {
+  const rules = pathRulesForShape(shape)
+  const normRoot = stripNonRootTrailingSeparator(rules.normalize(rootAbs), shape)
+  const normCand = stripNonRootTrailingSeparator(rules.normalize(candidateAbs), shape)
+  const r = shape === 'win32' ? normRoot.toLowerCase() : normRoot
+  const c = shape === 'win32' ? normCand.toLowerCase() : normCand
+  if (c === r) return true
+  const sep = shape === 'win32' ? '\\' : '/'
+  const prefix = r.endsWith(sep) ? r : `${r}${sep}`
+  return c.startsWith(prefix)
+}
+
+/** True iff two canonical paths on the same OS shape are identical or one is a parent/child of the other. */
+export function vaultsOverlapCrossOs(
+  canonA: string,
+  canonB: string,
+  shape: 'posix' | 'win32',
+): boolean {
+  return (
+    isCrossOsPathInsideRoot(canonA, canonB, shape) ||
+    isCrossOsPathInsideRoot(canonB, canonA, shape)
+  )
+}
+
+/** True iff two local canonical paths are identical or one is a parent/child of the other. */
 export function vaultsOverlap(realA: string, realB: string): boolean {
   return isPathInsideRoot(realA, realB) || isPathInsideRoot(realB, realA)
 }
 
 /**
  * Reject duplicates or parent/child directory nesting against all existing vaults
- * (including `'default'` and all external mounted vaults) with `409 notes_vault_overlap`.
+ * on the **same `nodeId`** (same path on two different nodes is allowed!).
  */
-export async function assertNoVaultOverlap(
-  candidateReal: string,
-  existingVaults: ReadonlyArray<{ id: string; path: string }>,
+export async function assertNoVaultOverlapOnNode(
+  candidate: { nodeId: string; canonicalPath: string; shape: 'posix' | 'win32' },
+  existingVaults: ReadonlyArray<{ id: string; nodeId: string; path: string }>,
+  resolveCanonical?: (nodeId: string, dirPath: string) => Promise<string | undefined>,
 ): Promise<void> {
   for (const existing of existingVaults) {
-    if (existing.path.trim() === '') continue
-    const existingReal = await resolveCanonicalPathBestEffort(existing.path)
-    if (vaultsOverlap(candidateReal, existingReal)) {
+    if (existing.nodeId !== candidate.nodeId) continue
+    const trimmed = existing.path.trim()
+    if (trimmed === '') continue
+    let existingCanon: string | undefined
+    if (resolveCanonical !== undefined) {
+      try {
+        existingCanon = await resolveCanonical(existing.nodeId, trimmed)
+      } catch {
+        existingCanon = undefined
+      }
+    }
+    if (existingCanon === undefined) {
+      const normalized = normalizeTargetPath(trimmed, candidate.shape)
+      existingCanon = normalized.ok
+        ? stripNonRootTrailingSeparator(normalized.path, candidate.shape)
+        : stripNonRootTrailingSeparator(pathRulesForShape(candidate.shape).normalize(trimmed), candidate.shape)
+    }
+    if (vaultsOverlapCrossOs(candidate.canonicalPath, existingCanon, candidate.shape)) {
       throw new HelmxError(
         'notes_vault_overlap',
-        `Directory '${candidateReal}' overlaps with existing Notes Vault '${existing.id}' (${existingReal})`,
+        `Directory '${candidate.canonicalPath}' on node '${candidate.nodeId}' overlaps with existing Notes Vault '${existing.id}' (${existingCanon})`,
         409,
         {
-          path: candidateReal,
+          nodeId: candidate.nodeId,
+          path: candidate.canonicalPath,
           conflictingVaultId: existing.id,
-          conflictingPath: existingReal,
+          conflictingPath: existingCanon,
         },
       )
     }
   }
 }
 
-/** Safely read normalized external vaults from the durable `sources` plugin doc. */
+/**
+ * Reject duplicates or parent/child directory nesting against all existing local vaults
+ * (including `'default'` and all external mounted vaults) with `409 notes_vault_overlap`.
+ */
+export async function assertNoVaultOverlap(
+  candidateReal: string,
+  existingVaults: ReadonlyArray<{ id: string; path: string }>,
+): Promise<void> {
+  const localShape: 'posix' | 'win32' = process.platform === 'win32' ? 'win32' : 'posix'
+  await assertNoVaultOverlapOnNode(
+    { nodeId: 'local', canonicalPath: candidateReal, shape: localShape },
+    existingVaults.map((v) => ({ id: v.id, nodeId: 'local', path: v.path })),
+    (_nodeId, dirPath) => resolveCanonicalPathBestEffort(dirPath),
+  )
+}
+
+/** Safely read normalized external vaults (local or remote POSIX/Windows) from the durable `sources` plugin doc. */
 export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSource[] {
   if (doc === undefined || !Array.isArray(doc.vaults)) return []
   const out: NotesVaultSource[] = []
@@ -272,6 +423,10 @@ export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSo
     if (raw === null || typeof raw !== 'object') continue
     const id = typeof raw.id === 'string' ? raw.id.trim() : ''
     const label = typeof raw.label === 'string' ? raw.label.trim() : ''
+    const rawNodeId = typeof (raw as Partial<NotesVaultSource>).nodeId === 'string'
+      ? (raw as Partial<NotesVaultSource>).nodeId!.trim()
+      : ''
+    const nodeId = rawNodeId !== '' ? rawNodeId : 'local'
     const p = typeof raw.path === 'string' ? raw.path.trim() : ''
     if (
       id === '' ||
@@ -280,12 +435,15 @@ export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSo
       seen.has(id) ||
       label === '' ||
       p === '' ||
-      !path.isAbsolute(p)
+      hasControlChar(nodeId) ||
+      /\s/.test(nodeId) ||
+      hasControlChar(p) ||
+      targetPathShape(p) === undefined
     ) {
       continue
     }
     seen.add(id)
-    out.push({ id, label, path: p })
+    out.push({ id, label, nodeId, path: p })
   }
   return out
 }

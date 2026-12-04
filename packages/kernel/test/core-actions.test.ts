@@ -194,7 +194,6 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
         'core:credentials.delete',
         'core:providers.set',
         'core:nodes.issue',
-        'core:nodes.dirs',
         'core:env.exec',
       ]) {
         assert.equal(qualifiedIds.has(forbidden), false, `forbidden action ${forbidden} must not be registered`)
@@ -215,6 +214,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', { t
       assert.ok(listedIds.has('core:models.default_get'), 'core:models.default_get should be discoverable and idempotent')
       assert.ok(listedIds.has('core:plugins.config_get'))
       assert.ok(listedIds.has('core:nodes.endpoints'), 'core:nodes.endpoints should be discoverable and idempotent')
+      assert.ok(listedIds.has('core:nodes.dirs'), 'core:nodes.dirs should be discoverable and idempotent')
       assert.ok(listedIds.has('core:nodes.remove'), 'session should see core:nodes.remove')
       const defaultGetMeta = items.find((i) => i.actionId === 'core:models.default_get')!
       assert.equal(defaultGetMeta.idempotent, true)

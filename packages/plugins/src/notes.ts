@@ -1,27 +1,32 @@
 /**
  * `builtin:notes`: personal AI-Native Knowledge Hub & Quick Captures assistant,
- * managed `notes` profile and skill bootstrap, plugin-isolated SQLite FTS5 +
- * backlinks search index, read-only Git history & CAS restore, silent `/capture`
- * conversation distillation, reviewable inbox organizer proposals, transient
- * AI selection rewrite, and `Mod+K` Omnibox note search.
+ * managed `notes` profile and skill bootstrap, full cross-node local & remote
+ * Vaults via `ScopedNodeFs` / `scanNodeTree` / `readOnlyGitHistory`, plugin-isolated
+ * SQLite FTS5 + backlinks search index with offline preservation, debounced `.md`-only
+ * auto-commit on default own-repo vaults, AI-native silent `/capture` distillation,
+ * AI-native reviewable inbox organizer proposals (including atomic `merge`),
+ * stateless transient AI selection rewrite, and `Mod+K` Omnibox note search.
  */
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, stat } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { promisify } from 'node:util'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
   COMPOSER_MENU_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
+  normalizeTargetPath,
+  pathRulesForShape,
   type ComposerCompletionItem,
   type ContextReference,
+  type ConversationEntry,
   type HelmxHostProfilesPort,
   type PluginContextResolver,
   type PluginDefinition,
   type PluginSearchItem,
   type PluginSearchProvider,
+  type ScopedNodeFs,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import {
@@ -111,6 +116,7 @@ import {
   type NoteTreeNode,
   type PlanInboxCleanupInput,
   type PlanInboxCleanupResult,
+  type PlanInboxMergeSource,
   type PlanInboxProposalItem,
   type ReadNoteInput,
   type RemoveVaultInput,
@@ -130,18 +136,27 @@ import {
   DEFAULT_NOTES_SYSTEM_MD,
 } from './notes/defaults.js'
 import {
+  CAPTURE_DISTILL_SYSTEM_PROMPT,
   buildCapturedNoteMarkdown,
   extractDistilledConversationDraft,
   extractSourceConversationFromFields,
   formatSourceConversationUrl,
   parseCaptureArgs,
+  parseCaptureModelOutput,
   parseSourceConversationUrl,
+  prepareConversationTranscriptForCapture,
+  type ParsedCaptureModelOutput,
+  type PreparedCaptureTranscript,
 } from './notes/capture.js'
 import {
   detectVaultGitRepo,
+  detectVaultGitRepoViaHost,
   initVaultGitRepo,
+  initVaultGitRepoViaHost,
   listNoteGitHistory,
+  listNoteGitHistoryViaHost,
   readNoteGitRevision,
+  readNoteGitRevisionViaHost,
 } from './notes/git-history.js'
 import {
   buildRelativeNoteMarkdownLink,
@@ -150,43 +165,50 @@ import {
 import {
   APPLY_PROPOSAL_INPUT_SCHEMA,
   APPLY_PROPOSAL_OUTPUT_SCHEMA,
+  ORGANIZER_PLAN_SYSTEM_PROMPT,
   applyOrganizerProposalItems,
   computeLineDiff,
+  parseOrganizerModelPlan,
+  updateNoteFrontmatterPreservingBody,
   type ApplyOrganizerProposalResult,
+  type OrganizerMergeSource,
   type OrganizerProposalItem,
 } from './notes/organizer.js'
 import {
   NOTES_SEARCH_INDEX_FILENAME,
   NotesSearchIndex,
   resolveNotesIndexDbPath,
+  type NotesIndexScanCandidate,
+  type NotesIndexVaultSyncTarget,
   type NotesSearchHit,
 } from './notes/search-index.js'
 import {
-  assertNoVaultOverlap,
+  assertNoVaultOverlapOnNode,
   buildNoteDeepLinkTarget,
   deriveVaultIdFromPath,
   formatNoteReferenceId,
+  isCrossOsPathInsideRoot,
+  normalizeNodeIdParam,
   normalizeVaultIdParam,
   parseNoteReferenceId,
   readVaultSources,
   resolveCanonicalPathBestEffort,
-  resolveExistingVaultDirectory,
-  validateAbsoluteLocalDirPath,
+  resolveVaultPathShape,
+  stripNonRootTrailingSeparator,
+  validateAbsoluteDirPathForNode,
   validateExternalVaultId,
   validateVaultLabel,
 } from './notes/sources.js'
 import {
-  createVaultNote,
-  deleteVaultNote,
-  isPathInsideRoot,
+  createExactPathNoteWithFs,
+  createVaultNoteWithFs,
+  deleteVaultNoteWithFs,
   normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
-  readVaultNote,
-  resolveVaultRealRoot,
-  resolveWritableVaultFile,
-  saveVaultNote,
-  scanVaultNotes,
-  sha256Hex,
+  readVaultNoteWithFs,
+  saveVaultNoteWithFs,
+  scanVaultNotesWithFs,
+  writeUniqueMarkdownNoteWithFs,
 } from './notes/vault.js'
 import {
   DELETE_ASSET_INPUT_SCHEMA,
@@ -200,19 +222,20 @@ import {
   NOTES_MAX_SCAN_ASSETS,
   buildAssetContentDisposition,
   buildAssetDownloadResponse,
+  buildAssetStreamDownloadResponse,
   buildRelativeAssetMarkdownLink,
   computeRelativeAssetPath,
-  deleteVaultAsset,
-  deleteVaultAssetWithinVaultLock,
-  importVaultAsset,
+  deleteVaultAssetWithFs,
+  deleteVaultAssetWithinVaultLockWithFs,
+  importVaultAssetWithFs,
   isInlineSafeMime,
   normalizeAssetRelPath,
-  queryVaultAssets,
+  openVaultAssetStreamWithFs,
+  queryVaultAssetsWithFs,
   readAssetUploadStreamWithLimit,
-  readVaultAsset,
   sanitizeAssetFilename,
   sniffAssetMime,
-  writeVaultAsset,
+  writeVaultAssetWithFs,
   type DeleteVaultAssetInput,
   type DeleteVaultAssetResult,
   type ImportVaultAssetInput,
@@ -231,6 +254,7 @@ export {
   APPLY_PROPOSAL_OUTPUT_SCHEMA,
   CAPTURE_CONVERSATION_INPUT_SCHEMA,
   CAPTURE_CONVERSATION_OUTPUT_SCHEMA,
+  CAPTURE_DISTILL_SYSTEM_PROMPT,
   CREATE_INPUT_SCHEMA,
   DEFAULT_NOTES_PROFILE_NAME,
   DEFAULT_NOTES_STARTERS,
@@ -256,6 +280,7 @@ export {
   NOTES_VAULT_ID_RE,
   NOTES_VAULT_LABEL_MAX_LENGTH,
   NOTES_VAULT_SUBDIRS,
+  ORGANIZER_PLAN_SYSTEM_PROMPT,
   PLAN_INBOX_INPUT_SCHEMA,
   PLAN_INBOX_OUTPUT_SCHEMA,
   REVISION_INPUT_SCHEMA,
@@ -268,6 +293,7 @@ export {
   applyOrganizerProposalItems,
   buildAssetContentDisposition,
   buildAssetDownloadResponse,
+  buildAssetStreamDownloadResponse,
   buildCapturedNoteMarkdown,
   buildNoteDeepLinkTarget,
   buildRelativeAssetMarkdownLink,
@@ -284,14 +310,19 @@ export {
   isInlineSafeMime,
   listNoteGitHistory,
   normalizeAssetRelPath,
+  normalizeNodeIdParam,
   normalizeVaultIdParam,
   parseCaptureArgs,
+  parseCaptureModelOutput,
   parseNoteReferenceId,
+  parseOrganizerModelPlan,
   parseSourceConversationUrl,
+  prepareConversationTranscriptForCapture,
   readNoteGitRevision,
   resolveNotesIndexDbPath,
   sanitizeAssetFilename,
   sniffAssetMime,
+  updateNoteFrontmatterPreservingBody,
   type AddVaultInput,
   type ApplyOrganizerProposalResult,
   type CaptureConversationInput,
@@ -328,10 +359,14 @@ export {
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
+  type OrganizerMergeSource,
   type OrganizerProposalItem,
+  type ParsedCaptureModelOutput,
   type PlanInboxCleanupInput,
   type PlanInboxCleanupResult,
+  type PlanInboxMergeSource,
   type PlanInboxProposalItem,
+  type PreparedCaptureTranscript,
   type ReadNoteInput,
   type ReadVaultAssetResult,
   type RemoveVaultInput,
@@ -351,7 +386,14 @@ export {
 export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/frontmatter.js'
 export { normalizeNoteFolderRelPath, normalizeNoteRelPath }
 
-const execFileAsync = promisify(execFile)
+export interface CreateNotesPluginOptions {
+  /** Override auto-commit debounce delay in ms (defaults to 15_000 ms; useful for deterministic unit tests). */
+  autoCommitDebounceMs?: number
+}
+
+const DEFAULT_AUTO_COMMIT_DEBOUNCE_MS = 15_000
+const STOP_FLUSH_TIMEOUT_MS = 3_000
+const REMOTE_VAULT_SYNC_TTL_MS = 5_000
 
 const NOTE_OMNIBOX_KEYWORDS: ReadonlySet<string> = new Set([
   'note',
@@ -368,6 +410,11 @@ const NOTE_OMNIBOX_KEYWORDS: ReadonlySet<string> = new Set([
 const NOTE_LINE_FRAGMENT_RE = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/
 const REWRITE_MAX_INPUT_CHARS = 32_000
 const REWRITE_MAX_TOKENS = 2_048
+const CAPTURE_MAX_TOKENS = 4_096
+const ORGANIZER_MAX_TOKENS = 4_096
+const ORGANIZER_MAX_NOTE_PREVIEW_CHARS = 4_000
+const ORGANIZER_MAX_CATALOG_ITEMS = 120
+
 const REWRITE_SYSTEM_PROMPT = [
   'You are a precise Markdown editor helping a user revise a selected passage inside their personal notes.',
   'Return ONLY the rewritten Markdown replacement text for the selected passage.',
@@ -380,21 +427,6 @@ const REWRITE_PRESET_INSTRUCTIONS: Readonly<Record<RewriteSelectionPreset, strin
   polish: 'Polish this passage into clear, natural, direct prose with zero AI cliches or marketing fluff.',
   bullets: 'Restructure this passage into a clean, scannable Markdown bullet list preserving all key points.',
 }
-
-const PROJECT_HINT_TAGS: ReadonlySet<string> = new Set([
-  'project',
-  'projects',
-  'adr',
-  'spec',
-  'rfc',
-  'design',
-  'roadmap',
-  'plan',
-  '项目',
-  '方案',
-  '设计',
-  '决策',
-])
 
 export interface ParsedNoteReferenceWithLines {
   vaultId: string
@@ -500,53 +532,16 @@ async function resolveDefaultVaultDir(
   return path.join(ctxDataDir, 'notes')
 }
 
-async function ensureVaultSubdirs(vaultDir: string): Promise<void> {
+async function ensureLocalVaultSubdirs(vaultDir: string): Promise<void> {
   await mkdir(vaultDir, { recursive: true })
   await Promise.all(
     NOTES_VAULT_SUBDIRS.map((sub) => mkdir(path.join(vaultDir, sub), { recursive: true })),
   )
 }
 
-async function trySilentGitInit(vaultDir: string): Promise<void> {
-  if (existsSync(path.join(vaultDir, '.git'))) return
-  try {
-    await execFileAsync('git', ['init'], {
-      cwd: vaultDir,
-      timeout: 5_000,
-      windowsHide: true,
-    })
-  } catch {
-    // Best-effort only: missing git or init failure must never block plugin startup.
-  }
-}
-
-function isErrnoCode(err: unknown, code: string): boolean {
-  return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
-}
-
 function formatDefaultInboxFolder(date: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0')
   return `inbox/${date.getFullYear()}-${pad(date.getMonth() + 1)}`
-}
-
-function formatTimestampPrefix(date: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return (
-    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
-    `-${pad(date.getHours())}${pad(date.getMinutes())}`
-  )
-}
-
-function slugifyFilenameBase(rawTitle: string): string {
-  const cleaned = rawTitle
-    .trim()
-    .replace(/[\s<>:"/\\|?*\x00-\x1f]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .replace(/^[\-.]+|-+$/g, '')
-  if (cleaned === '') return 'note'
-  const chars = Array.from(cleaned)
-  const bounded = chars.length > 48 ? chars.slice(0, 48).join('').replace(/-+$/, '') : cleaned
-  return bounded === '' || bounded.startsWith('.') ? 'note' : bounded
 }
 
 function parentFolderOf(relPath: string): string {
@@ -589,33 +584,18 @@ function resolveRewriteInstruction(input: RewriteSelectionInput): string {
   )
 }
 
-function ensureFrontmatterTag(rawContent: string, title: string, fallbackTag: string): string {
-  const normalized = rawContent.replace(/\r\n?/g, '\n')
-  if (!normalized.startsWith('---\n')) {
-    const fm = [
-      '---',
-      `title: ${JSON.stringify(title)}`,
-      `tags: ${JSON.stringify([fallbackTag])}`,
-      '---',
-    ].join('\n')
-    return `${fm}\n\n${normalized.trimStart()}`
-  }
-  const closeIdx = normalized.indexOf('\n---', 4)
-  if (closeIdx === -1) return rawContent
-  const fmBody = normalized.slice(4, closeIdx)
-  if (/^tags\s*:/im.test(fmBody)) return rawContent
-  const updatedFm = `${fmBody}\ntags: ${JSON.stringify([fallbackTag])}`
-  return `---\n${updatedFm}${normalized.slice(closeIdx)}`
-}
-
 function buildSearchSubtitleFromHit(
   hit: NotesSearchHit,
-  vaultInfo: { label: string; isDefault: boolean },
+  vaultInfo: { label: string; isDefault: boolean; nodeId?: string },
   redact: (text: string) => string,
 ): string | undefined {
   const parts: string[] = []
   if (!vaultInfo.isDefault) {
-    parts.push(vaultInfo.label)
+    parts.push(
+      vaultInfo.nodeId !== undefined && vaultInfo.nodeId !== 'local'
+        ? `${vaultInfo.label} (${vaultInfo.nodeId})`
+        : vaultInfo.label,
+    )
   }
   parts.push(hit.path)
   if (hit.tags.length > 0) {
@@ -628,17 +608,37 @@ function buildSearchSubtitleFromHit(
   return compactOneLine(redact(parts.join(' · ')), 160)
 }
 
-export function createNotesPlugin(): PluginDefinition {
+function formatAutoCommitMessage(paths: readonly string[]): string {
+  if (paths.length === 1) {
+    return `notes: update ${paths[0]}`
+  }
+  return `notes: update ${paths.length} notes`
+}
+
+interface ResolvedVaultTarget {
+  id: string
+  label: string
+  nodeId: string
+  vaultDir: string
+  isDefault: boolean
+  fs: ScopedNodeFs
+}
+
+export function createNotesPlugin(options: CreateNotesPluginOptions = {}): PluginDefinition {
+  const autoCommitDebounceMs = Math.max(
+    10,
+    Math.floor(options.autoCommitDebounceMs ?? DEFAULT_AUTO_COMMIT_DEBOUNCE_MS),
+  )
   const assets = resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing')
   return {
     id: NOTES_PLUGIN_ID,
     name: { en: 'Notes', 'zh-CN': '笔记与速记' },
     description: {
-      en: 'Built-in personal Notes & Quick Captures assistant with a Markdown Vault library view, full-text FTS5 search, backlinks, Git history, and silent conversation capture.',
-      'zh-CN': '内置个人笔记与速记助手，配套 Markdown 笔记库视图、全文 FTS5 检索、反向链接、Git 版本历史与静默对话沉淀。',
+      en: 'Built-in personal Notes & Quick Captures assistant with cross-node Markdown Vaults, full-text FTS5 search, backlinks, Git history, and AI-native conversation capture.',
+      'zh-CN': '内置个人笔记与速记助手，支持跨节点 Markdown 笔记库、全文 FTS5 检索、反向链接、Git 版本历史与 AI 原生对话沉淀。',
     },
     icon: 'notebook-pen',
-    version: '0.2.0',
+    version: '0.3.0',
     ...assets,
     definePlugin(ctx) {
       ctx.configSchema({
@@ -649,6 +649,15 @@ export function createNotesPlugin(): PluginDefinition {
           description: {
             en: 'Optional absolute path override for the default local Notes Vault directory (leave empty to use <dataDir>/notes; an existing Notes profile cwd takes precedence).',
             'zh-CN': '默认本地笔记库目录的可选绝对路径覆写（留空使用 <dataDir>/notes；若 Notes 角色已配置自定义 cwd，则以角色目录为准）。',
+          },
+        },
+        autoCommit: {
+          type: 'boolean',
+          default: true,
+          label: { en: 'Auto-commit default Vault notes', 'zh-CN': '默认笔记库自动提交版本' },
+          description: {
+            en: 'Automatically create debounced Git snapshot commits for Markdown (.md) changes in the default Vault when it is its own Git repository (never commits assets or external vaults).',
+            'zh-CN': '当默认笔记库自身为独立 Git 仓库时，对 Markdown（.md）改动防抖自动提交版本快照（绝不提交附件或外挂笔记库）。',
           },
         },
       })
@@ -662,6 +671,16 @@ export function createNotesPlugin(): PluginDefinition {
 
       let searchIndex: NotesSearchIndex | null = null
       let stopped = false
+      let unsubNodeChanged: (() => void) | null = null
+
+      // Per-vault remote sync TTL tracker (zero background polling).
+      const lastVaultSyncMs = new Map<string, number>()
+
+      // Debounced default-vault `.md`-only auto-commit state.
+      const dirtyDefaultMdPaths = new Set<string>()
+      let autoCommitTimer: ReturnType<typeof setTimeout> | null = null
+      let activeAutoCommits = 0
+      let autoCommitChain: Promise<void> = Promise.resolve()
 
       const getSearchIndex = (): NotesSearchIndex => {
         if (searchIndex === null) {
@@ -681,35 +700,91 @@ export function createNotesPlugin(): PluginDefinition {
         return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
       }
 
-      const resolveEffectiveDefaultVaultDir = async (): Promise<string> => {
-        const profile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
-        const nodeId = profile?.nodeId?.trim() || 'local'
-        if (nodeId !== 'local') {
-          throw new HelmxError(
-            'notes_remote_node_unsupported',
-            `Notes profile '${NOTES_PROFILE_ID}' is bound to remote node '${nodeId}'; browsing or editing a remote Vault from the Notes Library is not supported yet`,
-            501,
-            { nodeId, profileId: NOTES_PROFILE_ID },
-          )
-        }
-        const profileCwd = profile?.cwd?.trim()
-        if (profileCwd !== undefined && profileCwd !== '') {
-          return path.resolve(profileCwd)
-        }
-        return resolveDefaultVaultDir(ctx.dataDir, ctx.host.profiles, getConfiguredVaultDir())
+      const isAutoCommitEnabled = (): boolean => {
+        const raw = (ctx.getConfig() as NotesPluginConfig).autoCommit
+        return raw !== false
       }
 
-      const resolveVaultTarget = async (
-        rawVault?: string,
-      ): Promise<{ id: string; label: string; vaultDir: string; isDefault: boolean }> => {
+      const isNodeOnline = (nodeId: string): boolean => {
+        if (nodeId === 'local') return true
+        return ctx.host.nodeIpc.isOnline(nodeId)
+      }
+
+      const assertNodeOnline = (nodeId: string): void => {
+        if (!isNodeOnline(nodeId)) {
+          throw new HelmxError(
+            'node_offline',
+            `Node '${nodeId}' is offline; cannot access Notes Vault`,
+            409,
+            { nodeId },
+          )
+        }
+      }
+
+      const resolveDefaultVaultCoordinates = async (): Promise<{ nodeId: string; vaultDir: string }> => {
+        const profile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
+        const nodeId = profile?.nodeId?.trim() || 'local'
+        const profileCwd = profile?.cwd?.trim()
+        if (nodeId !== 'local') {
+          if (profileCwd === undefined || profileCwd === '') {
+            throw new HelmxError(
+              'validation_error',
+              `Notes profile '${NOTES_PROFILE_ID}' on remote node '${nodeId}' has no cwd configured`,
+              400,
+              { nodeId, profileId: NOTES_PROFILE_ID },
+            )
+          }
+          const nodePlatform = ctx.host.nodeIpc.nodePlatform?.(nodeId)
+          const { normalizedPath } = validateAbsoluteDirPathForNode(profileCwd, nodeId, nodePlatform)
+          return { nodeId, vaultDir: normalizedPath }
+        }
+        if (profileCwd !== undefined && profileCwd !== '') {
+          return { nodeId: 'local', vaultDir: path.resolve(profileCwd) }
+        }
+        const fallbackDir = await resolveDefaultVaultDir(
+          ctx.dataDir,
+          ctx.host.profiles,
+          getConfiguredVaultDir(),
+        )
+        return { nodeId: 'local', vaultDir: fallbackDir }
+      }
+
+      /** Lazily ensure the default vault root & subdirs exist when its host node is online. */
+      const ensureDefaultVaultSubdirsIfOnline = async (
+        nodeId: string,
+        vaultDir: string,
+        signal?: AbortSignal,
+      ): Promise<void> => {
+        if (!isNodeOnline(nodeId)) return
+        if (nodeId === 'local') {
+          await ensureLocalVaultSubdirs(vaultDir)
+          return
+        }
+        const env = ctx.host.executionEnv(nodeId, vaultDir)
+        const execCtx =
+          signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
+        const shape = resolveVaultPathShape(nodeId, vaultDir, ctx.host.nodeIpc.nodePlatform?.(nodeId))
+        const rules = pathRulesForShape(shape)
+        await env.createDir(vaultDir, { recursive: true }, execCtx)
+        await Promise.all(
+          NOTES_VAULT_SUBDIRS.map((sub) =>
+            env.createDir(rules.join(vaultDir, sub), { recursive: true }, execCtx),
+          ),
+        )
+      }
+
+      const resolveVaultTarget = async (rawVault?: string): Promise<ResolvedVaultTarget> => {
         const vaultId = normalizeVaultIdParam(rawVault)
         if (vaultId === NOTES_DEFAULT_VAULT_ID) {
-          const vaultDir = await resolveEffectiveDefaultVaultDir()
+          const { nodeId, vaultDir } = await resolveDefaultVaultCoordinates()
+          assertNodeOnline(nodeId)
           return {
             id: NOTES_DEFAULT_VAULT_ID,
             label: 'Default Vault',
+            nodeId,
             vaultDir,
             isDefault: true,
+            fs: ctx.host.scopedFs({ nodeId, rootPath: vaultDir }),
           }
         }
         const external = readVaultSources(sourcesDoc.get()).find((v) => v.id === vaultId)
@@ -721,53 +796,67 @@ export function createNotesPlugin(): PluginDefinition {
             { vault: vaultId },
           )
         }
+        assertNodeOnline(external.nodeId)
         return {
           id: external.id,
           label: external.label,
+          nodeId: external.nodeId,
           vaultDir: external.path,
           isDefault: false,
+          fs: ctx.host.scopedFs({ nodeId: external.nodeId, rootPath: external.path }),
         }
       }
 
-      const listAllVaults = async (): Promise<NotesVaultInfo[]> => {
+      const probeVaultExistsWhenOnline = async (
+        nodeId: string,
+        vaultDir: string,
+        signal?: AbortSignal,
+      ): Promise<{ online: boolean; exists: boolean }> => {
+        const online = isNodeOnline(nodeId)
+        if (!online || vaultDir.trim() === '') {
+          return { online, exists: false }
+        }
+        try {
+          await ctx.host.scopedFs({ nodeId, rootPath: vaultDir }).canonicalRoot(signal)
+          return { online: true, exists: true }
+        } catch {
+          return { online: true, exists: false }
+        }
+      }
+
+      const listAllVaults = async (signal?: AbortSignal): Promise<NotesVaultInfo[]> => {
         const profile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
-        const nodeId = profile?.nodeId?.trim() || 'local'
-        let defaultEntry: NotesVaultInfo
-        if (nodeId !== 'local') {
-          defaultEntry = {
-            id: NOTES_DEFAULT_VAULT_ID,
-            label: 'Default Vault',
-            path: profile?.cwd?.trim() ?? '',
-            isDefault: true,
-            exists: false,
-          }
+        const defaultNodeId = profile?.nodeId?.trim() || 'local'
+        let defaultPath = ''
+        if (defaultNodeId !== 'local') {
+          defaultPath = profile?.cwd?.trim() ?? ''
         } else {
-          const defaultDir = await resolveEffectiveDefaultVaultDir()
-          const exists = (await resolveVaultRealRoot(defaultDir)) !== undefined
-          defaultEntry = {
-            id: NOTES_DEFAULT_VAULT_ID,
-            label: 'Default Vault',
-            path: defaultDir,
-            isDefault: true,
-            exists,
-          }
+          const coords = await resolveDefaultVaultCoordinates()
+          defaultPath = coords.vaultDir
+        }
+        const defaultProbe = await probeVaultExistsWhenOnline(defaultNodeId, defaultPath, signal)
+        const defaultEntry: NotesVaultInfo = {
+          id: NOTES_DEFAULT_VAULT_ID,
+          label: 'Default Vault',
+          nodeId: defaultNodeId,
+          path: defaultPath,
+          isDefault: true,
+          exists: defaultProbe.exists,
+          online: defaultProbe.online,
         }
 
         const externalSources = readVaultSources(sourcesDoc.get())
         const externalEntries = await Promise.all(
           externalSources.map(async (src): Promise<NotesVaultInfo> => {
-            let exists = false
-            try {
-              exists = (await resolveVaultRealRoot(src.path)) !== undefined
-            } catch {
-              exists = false
-            }
+            const probe = await probeVaultExistsWhenOnline(src.nodeId, src.path, signal)
             return {
               id: src.id,
               label: src.label,
+              nodeId: src.nodeId,
               path: src.path,
               isDefault: false,
-              exists,
+              exists: probe.exists,
+              online: probe.online,
             }
           }),
         )
@@ -775,17 +864,204 @@ export function createNotesPlugin(): PluginDefinition {
         return [defaultEntry, ...externalEntries]
       }
 
+      const makeSyncTargetForVault = (
+        vault: { id: string; nodeId: string; path: string },
+        signal?: AbortSignal,
+      ): NotesIndexVaultSyncTarget => {
+        const fs = ctx.host.scopedFs({ nodeId: vault.nodeId, rootPath: vault.path })
+        return {
+          id: vault.id,
+          root: vault.path,
+          async listCandidates(): Promise<ReadonlyArray<NotesIndexScanCandidate>> {
+            let tree
+            try {
+              tree = await fs.scanTree(
+                {
+                  ignoreDirs: [...NOTES_IGNORED_DIR_NAMES],
+                  ignoreHidden: true,
+                  extensions: ['.md'],
+                  maxEntries: NOTES_MAX_SCAN_FILES,
+                },
+                signal,
+              )
+            } catch (err) {
+              if (err instanceof HelmxError && err.code === 'not_found') return []
+              throw err
+            }
+            const out: NotesIndexScanCandidate[] = []
+            for (const entry of tree.entries) {
+              if (entry.size > NOTES_MAX_FILE_BYTES) continue
+              try {
+                const relPath = normalizeNoteRelPath(entry.relPath)
+                out.push({
+                  path: relPath,
+                  modifiedAt: Math.round(entry.mtimeMs),
+                  mtimeMs: Math.round(entry.mtimeMs),
+                  size: entry.size,
+                })
+              } catch {
+                // Ignore invalid/hidden paths.
+              }
+            }
+            return out
+          },
+          async readNote(relPath: string) {
+            try {
+              const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+              return {
+                content: read.content,
+                size: read.size,
+                modifiedAt: Math.round(read.mtimeMs),
+                sha256: read.sha256,
+              }
+            } catch {
+              return null
+            }
+          },
+        }
+      }
+
       const syncSearchIndexAllVaults = async (
         signal?: AbortSignal,
+        opts: { force?: boolean } = {},
       ): Promise<NotesVaultInfo[]> => {
         if (signal?.aborted || stopped) return []
-        const vaults = await listAllVaults()
+        const vaults = await listAllVaults(signal)
         if (signal?.aborted || stopped) return vaults
-        const targets = vaults
-          .filter((v) => v.exists && v.path !== '')
-          .map((v) => ({ id: v.id, root: v.path }))
-        await getSearchIndex().syncAllVaults(targets)
+
+        const now = Date.now()
+        const onlineTargets: NotesIndexVaultSyncTarget[] = []
+        const preserveVaultIds: string[] = []
+
+        for (const v of vaults) {
+          if (!v.online) {
+            // Temporarily offline remote vault: NEVER delete cached FTS5/backlink rows!
+            preserveVaultIds.push(v.id)
+            continue
+          }
+          if (!v.exists || v.path === '') {
+            continue
+          }
+          if (v.nodeId !== 'local' && opts.force !== true) {
+            const lastSync = lastVaultSyncMs.get(v.id)
+            if (lastSync !== undefined && now - lastSync < REMOTE_VAULT_SYNC_TTL_MS) {
+              preserveVaultIds.push(v.id)
+              continue
+            }
+          }
+          onlineTargets.push(makeSyncTargetForVault(v, signal))
+        }
+
+        await getSearchIndex().syncAllVaults(onlineTargets, { preserveVaultIds })
+        const syncedAt = Date.now()
+        for (const t of onlineTargets) {
+          lastVaultSyncMs.set(t.id, syncedAt)
+        }
         return vaults
+      }
+
+      const commitVaultMarkdownBaseline = async (
+        nodeId: string,
+        vaultDir: string,
+        signal?: AbortSignal,
+      ): Promise<void> => {
+        if (!isNodeOnline(nodeId)) return
+        try {
+          const fs = ctx.host.scopedFs({ nodeId, rootPath: vaultDir })
+          const tree = await fs.scanTree(
+            {
+              ignoreDirs: [...NOTES_IGNORED_DIR_NAMES],
+              ignoreHidden: true,
+              extensions: ['.md'],
+              maxEntries: NOTES_MAX_SCAN_FILES,
+            },
+            signal,
+          )
+          const mdPaths = tree.entries
+            .map((e) => e.relPath)
+            .filter((relPath) => {
+              try {
+                normalizeNoteRelPath(relPath)
+                return true
+              } catch {
+                return false
+              }
+            })
+          if (mdPaths.length === 0) return
+          await ctx.host.readOnlyGitHistory.commitPaths(
+            nodeId,
+            vaultDir,
+            mdPaths,
+            'notes: init vault baseline',
+            { signal },
+          )
+        } catch (err) {
+          console.warn(
+            `[builtin:notes] baseline git commit skipped for (${nodeId}, ${vaultDir}): ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+      }
+
+      const flushDefaultAutoCommit = (signal?: AbortSignal): Promise<void> => {
+        if (dirtyDefaultMdPaths.size === 0) return autoCommitChain
+        const batch = [...dirtyDefaultMdPaths].sort()
+        dirtyDefaultMdPaths.clear()
+
+        const run = async (): Promise<void> => {
+          if (!isAutoCommitEnabled()) return
+          activeAutoCommits += 1
+          try {
+            const { nodeId, vaultDir } = await resolveDefaultVaultCoordinates()
+            if (!isNodeOnline(nodeId)) return
+            const repo = await ctx.host.readOnlyGitHistory.detectRepo(nodeId, vaultDir, signal)
+            if (!repo.gitAvailable || !repo.isOwnRepo) return
+            await ctx.host.readOnlyGitHistory.commitPaths(
+              nodeId,
+              vaultDir,
+              batch,
+              formatAutoCommitMessage(batch),
+              { signal },
+            )
+          } catch (err) {
+            if (!stopped) {
+              console.warn(
+                `[builtin:notes] auto-commit skipped: ${err instanceof Error ? err.message : String(err)}`,
+              )
+            }
+          } finally {
+            activeAutoCommits = Math.max(0, activeAutoCommits - 1)
+          }
+        }
+
+        autoCommitChain = autoCommitChain.then(run, run)
+        return autoCommitChain
+      }
+
+      const scheduleDefaultVaultAutoCommit = (vaultId: string, relPaths: readonly string[]): void => {
+        if (stopped || vaultId !== NOTES_DEFAULT_VAULT_ID || !isAutoCommitEnabled()) return
+        let added = false
+        for (const rawPath of relPaths) {
+          if (!/\.md$/i.test(rawPath)) continue
+          try {
+            dirtyDefaultMdPaths.add(normalizeNoteRelPath(rawPath))
+            added = true
+          } catch {
+            // Never queue invalid or non-markdown paths.
+          }
+        }
+        if (!added) return
+
+        if (autoCommitTimer !== null) {
+          clearTimeout(autoCommitTimer)
+        }
+        // Idle timer MUST NOT hold liveTasks; only active commitPaths execution is tracked.
+        autoCommitTimer = setTimeout(() => {
+          autoCommitTimer = null
+          if (!stopped) {
+            void flushDefaultAutoCommit()
+          }
+        }, autoCommitDebounceMs)
+        autoCommitTimer.unref?.()
       }
 
       const redactSearchHit = (hit: NotesSearchHit): SearchNoteHit => ({
@@ -803,13 +1079,15 @@ export function createNotesPlugin(): PluginDefinition {
       })
 
       /**
-       * Enforce `Profile.restrictToCwd === true` lexical + canonical containment inside
-       * the caller's `(local, conversation.cwd)` BEFORE any filesystem IO on `add_vault`
-       * and `import_asset`.
+       * Enforce `Profile.restrictToCwd === true` cross-node + lexical + canonical containment
+       * inside the caller's `(conversation.nodeId, conversation.cwd)` BEFORE any filesystem IO.
+       * Unrestricted profiles (including default `notes` and `assistant`) pass freely.
        */
       const assertConversationCwdGuard = async (
-        targetHostPath: string,
+        targetNodeId: string,
+        targetPath: string,
         conversationId: number | undefined,
+        signal?: AbortSignal,
       ): Promise<void> => {
         if (conversationId === undefined) return
         const conv = getConversationOrUndefined(ctx.host, conversationId)
@@ -818,179 +1096,112 @@ export function createNotesPlugin(): PluginDefinition {
             'path_outside_workspace',
             `path_outside_workspace: unable to verify workspace boundary for conversation ${conversationId}`,
             403,
-            { path: targetHostPath, conversationId },
+            { nodeId: targetNodeId, path: targetPath, conversationId },
           )
         }
         const profile = await ctx.host.profiles.get(conv.profileId)
         if (profile?.restrictToCwd !== true) return
 
-        const effectiveNodeId = conv.nodeId?.trim() || 'local'
-        if (effectiveNodeId !== 'local') {
+        const convNodeId = conv.nodeId?.trim() || 'local'
+        if (targetNodeId !== convNodeId) {
           throw new HelmxError(
             'path_outside_workspace',
-            `path_outside_workspace: conversation ${conversationId} is bound to node '${effectiveNodeId}' and cannot access local host path '${targetHostPath}' (Profile.restrictToCwd)`,
+            `path_outside_workspace: conversation ${conversationId} is restricted to node '${convNodeId}' and cannot access node '${targetNodeId}' path '${targetPath}' (Profile.restrictToCwd)`,
             403,
-            { path: targetHostPath, nodeId: effectiveNodeId },
+            { nodeId: targetNodeId, expectedNodeId: convNodeId, path: targetPath },
           )
         }
 
         const rawCwd = conv.cwd?.trim()
-        if (rawCwd === undefined || rawCwd === '' || !path.isAbsolute(rawCwd)) {
+        const shape = resolveVaultPathShape(
+          convNodeId,
+          rawCwd ?? targetPath,
+          ctx.host.nodeIpc.nodePlatform?.(convNodeId),
+        )
+        const normCwdRes =
+          rawCwd !== undefined && rawCwd !== '' ? normalizeTargetPath(rawCwd, shape) : { ok: false as const, reason: 'empty cwd' }
+        const normTargetRes = normalizeTargetPath(targetPath, shape)
+        if (!normCwdRes.ok || !normTargetRes.ok) {
           throw new HelmxError(
             'path_outside_workspace',
-            `path_outside_workspace: conversation ${conversationId} has no valid local working directory (Profile.restrictToCwd)`,
+            `path_outside_workspace: conversation ${conversationId} has no valid working directory on node '${convNodeId}' (Profile.restrictToCwd)`,
             403,
-            { path: targetHostPath },
+            { nodeId: targetNodeId, path: targetPath },
           )
         }
 
-        const normCwd = path.resolve(rawCwd)
-        const normTarget = path.resolve(targetHostPath)
-        if (!isPathInsideRoot(normCwd, normTarget)) {
+        const normCwd = stripNonRootTrailingSeparator(normCwdRes.path, shape)
+        const normTarget = stripNonRootTrailingSeparator(normTargetRes.path, shape)
+        if (!isCrossOsPathInsideRoot(normCwd, normTarget, shape)) {
           throw new HelmxError(
             'path_outside_workspace',
-            `path_outside_workspace: '${targetHostPath}' resolves outside conversation cwd '${normCwd}' (Profile.restrictToCwd)`,
+            `path_outside_workspace: '${targetPath}' resolves outside conversation cwd '${normCwd}' on node '${convNodeId}' (Profile.restrictToCwd)`,
             403,
-            { path: targetHostPath, cwd: normCwd },
+            { nodeId: targetNodeId, path: targetPath, cwd: normCwd },
           )
         }
 
-        const [realCwd, realTarget] = await Promise.all([
-          resolveCanonicalPathBestEffort(normCwd),
-          resolveCanonicalPathBestEffort(normTarget),
-        ])
-        if (!isPathInsideRoot(realCwd, realTarget)) {
-          throw new HelmxError(
-            'path_outside_workspace',
-            `path_outside_workspace: '${targetHostPath}' resolves via symlink to '${realTarget}' outside conversation cwd '${realCwd}' (Profile.restrictToCwd)`,
-            403,
-            { path: targetHostPath, cwd: realCwd },
-          )
-        }
-      }
-
-      /**
-       * Atomically write a newly distilled full-Markdown note (preserving custom frontmatter
-       * such as `source: helmx://conversation/<id>`) without overwriting existing files.
-       * Enforces `NOTES_MAX_FILE_BYTES` and pre-/in-lock `resolveWritableVaultFile` symlink
-       * containment matching `createVaultNote`.
-       */
-      const writeUniqueMarkdownNote = async (
-        vaultDir: string,
-        options: {
-          folder: string
-          title: string
-          fullContent: string
-        },
-      ): Promise<NoteReadResult> => {
-        const byteSize = Buffer.byteLength(options.fullContent, 'utf-8')
-        if (byteSize > NOTES_MAX_FILE_BYTES) {
-          throw new HelmxError(
-            'notes_file_too_large',
-            `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
-            413,
-            { size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
-          )
-        }
-
-        const now = new Date()
-        const baseName = `${formatTimestampPrefix(now)}-${slugifyFilenameBase(options.title)}`
-        const candidateRelPath = (attempt: number): string => {
-          const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`
-          return options.folder === '' ? fileName : `${options.folder}/${fileName}`
-        }
-        const initialCandidate = await resolveWritableVaultFile(vaultDir, candidateRelPath(1))
-
-        return ctx.host.withFileLock(initialCandidate.vaultReal, async () => {
-          for (let attempt = 1; attempt <= 1000; attempt += 1) {
-            const { relPath, absPath } =
-              attempt === 1
-                ? initialCandidate
-                : await resolveWritableVaultFile(vaultDir, candidateRelPath(attempt))
-
-            const created = await ctx.host.withFileLock<NoteReadResult | null>(absPath, async () => {
-              // Re-verify ancestor & leaf symlink containment inside the lock to prevent TOCTOU swaps.
-              await resolveWritableVaultFile(vaultDir, relPath)
-              let exists = true
-              try {
-                await lstat(absPath)
-              } catch (err) {
-                if (isErrnoCode(err, 'ENOENT')) {
-                  exists = false
-                } else {
-                  throw err
-                }
-              }
-              if (exists) return null
-
-              const safeContent = ctx.host.redact(options.fullContent)
-              await mkdir(path.dirname(absPath), { recursive: true })
-              await ctx.host.atomicWriteFile(absPath, safeContent)
-              return readVaultNote(vaultDir, relPath)
-            })
-            if (created !== null) {
-              return created
-            }
+        // Canonical containment verification (symlink escape protection) without ever running local fs.realpath on remote paths!
+        if (convNodeId === 'local') {
+          const [realCwd, realTarget] = await Promise.all([
+            resolveCanonicalPathBestEffort(normCwd),
+            resolveCanonicalPathBestEffort(normTarget),
+          ])
+          if (!isCrossOsPathInsideRoot(realCwd, realTarget, shape)) {
+            throw new HelmxError(
+              'path_outside_workspace',
+              `path_outside_workspace: '${targetPath}' resolves via symlink to '${realTarget}' outside conversation cwd '${realCwd}' (Profile.restrictToCwd)`,
+              403,
+              { nodeId: targetNodeId, path: targetPath, cwd: realCwd },
+            )
           }
-          throw new HelmxError('conflict', 'Unable to allocate a unique note filename', 409)
-        })
-      }
-
-      /**
-       * Create a note at an exact Vault-relative path for organizer `create`/`move` items,
-       * enforcing `NOTES_MAX_FILE_BYTES` and pre-/in-lock `resolveWritableVaultFile` symlink
-       * containment, and throwing `409 conflict` if the destination already exists.
-       */
-      const createExactPathNote = async (
-        vaultDir: string,
-        rawPath: string,
-        content: string,
-      ): Promise<{ path: string; sha256: string; modifiedAt: number; size: number }> => {
-        const byteSize = Buffer.byteLength(content, 'utf-8')
-        if (byteSize > NOTES_MAX_FILE_BYTES) {
-          throw new HelmxError(
-            'notes_file_too_large',
-            `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
-            413,
-            { path: rawPath, size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
-          )
-        }
-
-        const { relPath, absPath, vaultReal } = await resolveWritableVaultFile(vaultDir, rawPath)
-        return ctx.host.withFileLock(vaultReal, () =>
-          ctx.host.withFileLock(absPath, async () => {
-            // Re-verify ancestor & leaf symlink containment inside the lock to prevent TOCTOU swaps.
-            await resolveWritableVaultFile(vaultDir, relPath)
-            let exists = true
-            try {
-              await lstat(absPath)
-            } catch (err) {
-              if (isErrnoCode(err, 'ENOENT')) {
-                exists = false
-              } else {
-                throw err
-              }
-            }
-            if (exists) {
+        } else if (isNodeOnline(convNodeId)) {
+          const env = ctx.host.executionEnv(convNodeId, normCwd)
+          const execCtx =
+            signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
+          const [cwdCanon, targetCanon] = await Promise.all([
+            env.canonicalPath(normCwd, execCtx),
+            env.canonicalPath(normTarget, execCtx),
+          ])
+          if (cwdCanon.ok && targetCanon.ok) {
+            const effShape = resolveVaultPathShape(
+              convNodeId,
+              cwdCanon.value,
+              ctx.host.nodeIpc.nodePlatform?.(convNodeId),
+            )
+            if (!isCrossOsPathInsideRoot(cwdCanon.value, targetCanon.value, effShape)) {
               throw new HelmxError(
-                'conflict',
-                `Destination note '${relPath}' already exists; skipped to avoid overwriting`,
-                409,
-                { path: relPath },
+                'path_outside_workspace',
+                `path_outside_workspace: '${targetPath}' resolves via symlink to '${targetCanon.value}' outside conversation cwd '${cwdCanon.value}' on node '${convNodeId}' (Profile.restrictToCwd)`,
+                403,
+                { nodeId: targetNodeId, path: targetPath, cwd: cwdCanon.value },
               )
             }
-            const safeContent = ctx.host.redact(content)
-            await mkdir(path.dirname(absPath), { recursive: true })
-            await ctx.host.atomicWriteFile(absPath, safeContent)
-            const info = await stat(absPath)
-            return {
-              path: relPath,
-              sha256: sha256Hex(Buffer.from(safeContent, 'utf-8')),
-              modifiedAt: Math.round(info.mtimeMs),
-              size: info.size,
-            }
-          }),
-        )
+          }
+        }
+      }
+
+      const verifyNodeRegisteredAndOnline = (nodeId: string): void => {
+        if (nodeId === 'local') return
+        const listedNodes = ctx.host.nodeIpc.listNodes?.()
+        if (listedNodes !== undefined) {
+          const found = listedNodes.find((n) => n.id === nodeId)
+          if (found === undefined) {
+            throw new HelmxError('not_found', `Compute node '${nodeId}' is not registered`, 404, {
+              nodeId,
+            })
+          }
+          if (!found.online || !ctx.host.nodeIpc.isOnline(nodeId)) {
+            throw new HelmxError(
+              'node_offline',
+              `Compute node '${nodeId}' is offline; cannot mount Notes Vault`,
+              409,
+              { nodeId },
+            )
+          }
+          return
+        }
+        assertNodeOnline(nodeId)
       }
 
       ctx.service({
@@ -1008,28 +1219,43 @@ export function createNotesPlugin(): PluginDefinition {
 
           if (existing === undefined) {
             const isBrandNewDir = !existsSync(defaultVaultDir)
-            await ensureVaultSubdirs(defaultVaultDir)
+            await ensureLocalVaultSubdirs(defaultVaultDir)
             if (isBrandNewDir) {
-              await trySilentGitInit(defaultVaultDir)
+              try {
+                await ctx.host.readOnlyGitHistory.initRepo('local', defaultVaultDir)
+                await commitVaultMarkdownBaseline('local', defaultVaultDir)
+              } catch {
+                // Best-effort only: missing git or init failure must never block plugin startup.
+              }
             }
+            // Leave restrictToCwd unset/false (same as assistant) for full cross-directory & cross-node parity.
             await ctx.host.profiles.save({
               id: NOTES_PROFILE_ID,
               name: DEFAULT_NOTES_PROFILE_NAME,
               nodeId: 'local',
               cwd: defaultVaultDir,
-              restrictToCwd: true,
               managedByPlugin: NOTES_PLUGIN_ID,
               starters: DEFAULT_NOTES_STARTERS.map((s) => ({ ...s })),
               system: DEFAULT_NOTES_SYSTEM_MD,
             })
           } else if (existing.managedByPlugin === NOTES_PLUGIN_ID) {
+            const existingNodeId = existing.nodeId?.trim() || 'local'
             const effectiveCwd = existing.cwd?.trim()
-            if (
-              effectiveCwd === undefined ||
-              effectiveCwd === '' ||
-              path.resolve(effectiveCwd) === path.resolve(defaultVaultDir)
-            ) {
-              await ensureVaultSubdirs(defaultVaultDir)
+            if (existingNodeId === 'local') {
+              if (
+                effectiveCwd === undefined ||
+                effectiveCwd === '' ||
+                path.resolve(effectiveCwd) === path.resolve(defaultVaultDir)
+              ) {
+                await ensureLocalVaultSubdirs(defaultVaultDir)
+              }
+            } else if (effectiveCwd !== undefined && effectiveCwd !== '' && isNodeOnline(existingNodeId)) {
+              // Non-blocking startup: only ensure remote subdirs when the remote node is already online.
+              try {
+                await ensureDefaultVaultSubdirsIfOnline(existingNodeId, effectiveCwd)
+              } catch {
+                // Best-effort: never fail Hub boot on remote subdir check.
+              }
             }
           } else {
             // Anti-preemption guard: never overwrite a user-created custom profile named 'notes'.
@@ -1048,26 +1274,94 @@ export function createNotesPlugin(): PluginDefinition {
             }
           }
 
-          // Initialize and warm plugin-isolated SQLite FTS5 + backlinks index.
+          // Initialize and warm plugin-isolated SQLite FTS5 + backlinks index (skips offline remote vaults cleanly).
           getSearchIndex()
           try {
-            await syncSearchIndexAllVaults()
+            await syncSearchIndexAllVaults(undefined, { force: true })
           } catch {
             // Never block plugin startup if a mounted vault is temporarily unreachable.
           }
+
+          // Event-driven reconnect sync (zero background polling): when a remote node comes online,
+          // refresh any vaults hosted on that node and notify the UI via meta.rev.
+          unsubNodeChanged = ctx.host.onEvent('node.changed', async (event) => {
+            if (stopped || event.removed === true || event.node.online !== true) return
+            const reconnectedNodeId = event.node.id
+            if (reconnectedNodeId === 'local') return
+
+            const profile = await ctx.host.profiles.get(NOTES_PROFILE_ID).catch(() => undefined)
+            const defaultNodeId = profile?.nodeId?.trim() || 'local'
+            const externalSources = readVaultSources(sourcesDoc.get())
+            const affectedIds: string[] = []
+            if (defaultNodeId === reconnectedNodeId) {
+              affectedIds.push(NOTES_DEFAULT_VAULT_ID)
+              const defaultCwd = profile?.cwd?.trim()
+              if (defaultCwd !== undefined && defaultCwd !== '') {
+                await ensureDefaultVaultSubdirsIfOnline(reconnectedNodeId, defaultCwd).catch(() => undefined)
+              }
+            }
+            for (const src of externalSources) {
+              if (src.nodeId === reconnectedNodeId) {
+                affectedIds.push(src.id)
+              }
+            }
+            if (affectedIds.length === 0) return
+
+            for (const vid of affectedIds) {
+              lastVaultSyncMs.delete(vid)
+            }
+            try {
+              await syncSearchIndexAllVaults(undefined, { force: true })
+            } catch {
+              // Best-effort sync on reconnect.
+            }
+            if (!stopped) {
+              bumpMetaRev()
+            }
+          })
         },
-        stop() {
+        async stop() {
           stopped = true
+          if (unsubNodeChanged !== null) {
+            unsubNodeChanged()
+            unsubNodeChanged = null
+          }
+          if (autoCommitTimer !== null) {
+            clearTimeout(autoCommitTimer)
+            autoCommitTimer = null
+          }
+          if (dirtyDefaultMdPaths.size > 0 || activeAutoCommits > 0) {
+            const ac = new AbortController()
+            const timer = setTimeout(() => ac.abort(), STOP_FLUSH_TIMEOUT_MS)
+            timer.unref?.()
+            try {
+              const pending = dirtyDefaultMdPaths.size > 0 ? flushDefaultAutoCommit(ac.signal) : autoCommitChain
+              await Promise.race([
+                pending,
+                new Promise<void>((resolve) => {
+                  ac.signal.addEventListener('abort', () => resolve(), { once: true })
+                }),
+              ])
+            } catch {
+              // Best-effort bounded flush on shutdown.
+            } finally {
+              clearTimeout(timer)
+            }
+          }
           if (searchIndex !== null) {
             searchIndex.close()
             searchIndex = null
           }
         },
         liveTasks() {
-          return ctx.host
+          const convTasks = ctx.host
             .listConversations({ profileId: NOTES_PROFILE_ID })
             .filter((conv) => conv.status === 'working' || conv.status === 'blocked')
             .map((conv) => `notes:conversation:${conv.id}`)
+          if (activeAutoCommits > 0) {
+            convTasks.push('notes:auto-commit')
+          }
+          return convTasks
         },
         inUse() {
           const conversations = ctx.host.listConversations({ profileId: NOTES_PROFILE_ID })
@@ -1091,7 +1385,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<Record<string, never>, NotesVaultsResult>({
         id: 'vaults',
-        description: 'List the default Notes Vault and all mounted external local folder vaults',
+        description: 'List the default Notes Vault and all mounted external local or remote folder vaults',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -1099,16 +1393,16 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: VAULTS_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'vaults'],
-          description: 'List the default Notes Vault and all mounted external local folder vaults',
+          description: 'List the default Notes Vault and all mounted external folder vaults',
         },
-        async handler() {
-          return { vaults: await listAllVaults() }
+        async handler(_input, context) {
+          return { vaults: await listAllVaults(context.signal) }
         },
       })
 
       ctx.action<AddVaultInput, NotesVaultInfo>({
         id: 'add_vault',
-        description: 'Mount an existing local directory as an equal-footing external Notes Vault without modifying files on disk',
+        description: 'Mount an existing local or remote node directory as an equal-footing external Notes Vault without modifying files on disk',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1116,18 +1410,42 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: VAULT_INFO_SCHEMA,
         cli: {
           command: ['notes', 'add-vault'],
-          description: 'Mount an existing local directory as an external Notes Vault',
+          description: 'Mount an existing local or remote node directory as an external Notes Vault',
           positional: [{ field: 'path', required: true }],
         },
         async handler(input, context) {
-          const absPath = validateAbsoluteLocalDirPath(input.path)
-          await assertConversationCwdGuard(absPath, context.conversationId)
+          const nodeId = normalizeNodeIdParam(input.nodeId)
+          const nodePlatform = ctx.host.nodeIpc.nodePlatform?.(nodeId)
+          const { normalizedPath, shape } = validateAbsoluteDirPathForNode(
+            input.path,
+            nodeId,
+            nodePlatform,
+          )
+          await assertConversationCwdGuard(nodeId, normalizedPath, context.conversationId, context.signal)
 
           const requestedId =
             input.id !== undefined ? validateExternalVaultId(input.id) : undefined
-          const label = validateVaultLabel(input.label, absPath)
-          const realDir = await resolveExistingVaultDirectory(absPath)
+          const label = validateVaultLabel(input.label, normalizedPath)
 
+          verifyNodeRegisteredAndOnline(nodeId)
+
+          const fs = ctx.host.scopedFs({ nodeId, rootPath: normalizedPath })
+          let canonDir: string
+          try {
+            canonDir = await fs.canonicalRoot(context.signal)
+          } catch (err) {
+            if (err instanceof HelmxError && err.code === 'not_a_directory') {
+              throw new HelmxError(
+                'validation_error',
+                `Path is not a directory on node '${nodeId}': '${normalizedPath}'`,
+                400,
+                { nodeId, path: normalizedPath },
+              )
+            }
+            throw err
+          }
+
+          const effectiveShape = resolveVaultPathShape(nodeId, canonDir, nodePlatform)
           const existingSources = readVaultSources(sourcesDoc.get())
           const existingIds = new Set(existingSources.map((v) => v.id))
           if (requestedId !== undefined && existingIds.has(requestedId)) {
@@ -1139,31 +1457,63 @@ export function createNotesPlugin(): PluginDefinition {
             )
           }
 
-          const overlapTargets: Array<{ id: string; path: string }> = existingSources.map((v) => ({
-            id: v.id,
-            path: v.path,
-          }))
+          const overlapTargets: Array<{ id: string; nodeId: string; path: string }> =
+            existingSources.map((v) => ({
+              id: v.id,
+              nodeId: v.nodeId,
+              path: v.path,
+            }))
           const profile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
           const defaultNodeId = profile?.nodeId?.trim() || 'local'
+          let defaultPath = ''
           if (defaultNodeId === 'local') {
-            const defaultDir = await resolveEffectiveDefaultVaultDir()
-            overlapTargets.unshift({ id: NOTES_DEFAULT_VAULT_ID, path: defaultDir })
+            const coords = await resolveDefaultVaultCoordinates()
+            defaultPath = coords.vaultDir
+          } else {
+            defaultPath = profile?.cwd?.trim() ?? ''
           }
-          await assertNoVaultOverlap(realDir, overlapTargets)
+          if (defaultPath !== '') {
+            overlapTargets.unshift({
+              id: NOTES_DEFAULT_VAULT_ID,
+              nodeId: defaultNodeId,
+              path: defaultPath,
+            })
+          }
 
-          const id = requestedId ?? deriveVaultIdFromPath(absPath, existingIds)
-          const newSource: NotesVaultSource = { id, label, path: realDir }
+          await assertNoVaultOverlapOnNode(
+            { nodeId, canonicalPath: canonDir, shape: effectiveShape || shape },
+            overlapTargets,
+            async (targetNode, dirPath) => {
+              if (!isNodeOnline(targetNode)) return undefined
+              try {
+                return await ctx.host.scopedFs({ nodeId: targetNode, rootPath: dirPath }).canonicalRoot(context.signal)
+              } catch {
+                return targetNode === 'local' ? resolveCanonicalPathBestEffort(dirPath) : undefined
+              }
+            },
+          )
+
+          const id = requestedId ?? deriveVaultIdFromPath(normalizedPath, existingIds)
+          const newSource: NotesVaultSource = { id, label, nodeId, path: canonDir }
           sourcesDoc.update((prev) => ({
             vaults: [...readVaultSources(prev), newSource],
           }))
-          await getSearchIndex().syncVault(id, realDir)
+
+          const syncTarget = makeSyncTargetForVault(newSource, context.signal)
+          await getSearchIndex().syncVault(id, canonDir, undefined, {
+            listCandidates: syncTarget.listCandidates,
+            readNote: syncTarget.readNote,
+          })
+          lastVaultSyncMs.set(id, Date.now())
           bumpMetaRev()
           return {
             id,
             label,
-            path: realDir,
+            nodeId,
+            path: canonDir,
             isDefault: false,
             exists: true,
+            online: true,
           }
         },
       })
@@ -1181,7 +1531,7 @@ export function createNotesPlugin(): PluginDefinition {
           description: 'Rename the display label of a mounted external Notes Vault',
           positional: [{ field: 'id', required: true }],
         },
-        async handler(input) {
+        async handler(input, context) {
           const id = validateExternalVaultId(input.id)
           const label = validateVaultLabel(input.label)
           const existingSources = readVaultSources(sourcesDoc.get())
@@ -1193,18 +1543,15 @@ export function createNotesPlugin(): PluginDefinition {
             vaults: readVaultSources(prev).map((v) => (v.id === id ? { ...v, label } : v)),
           }))
           bumpMetaRev()
-          let exists = false
-          try {
-            exists = (await resolveVaultRealRoot(target.path)) !== undefined
-          } catch {
-            exists = false
-          }
+          const probe = await probeVaultExistsWhenOnline(target.nodeId, target.path, context.signal)
           return {
             id,
             label,
+            nodeId: target.nodeId,
             path: target.path,
             isDefault: false,
-            exists,
+            exists: probe.exists,
+            online: probe.online,
           }
         },
       })
@@ -1231,6 +1578,7 @@ export function createNotesPlugin(): PluginDefinition {
           sourcesDoc.update((prev) => ({
             vaults: readVaultSources(prev).filter((v) => v.id !== id),
           }))
+          lastVaultSyncMs.delete(id)
           getSearchIndex().removeVault(id)
           bumpMetaRev()
           return { id, removed: true }
@@ -1239,7 +1587,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<IndexNotesInput, NotesIndexResult>({
         id: 'index',
-        description: 'Scan a local Notes Vault and return all visible notes, directory tree, and tag counts',
+        description: 'Scan a local or remote Notes Vault and return all visible notes, directory tree, and tag counts',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -1247,11 +1595,50 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: INDEX_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'index'],
-          description: 'Scan a local Notes Vault (all visible notes, directory tree, and tag counts)',
+          description: 'Scan a Notes Vault (all visible notes, directory tree, and tag counts)',
         },
         async handler(input, context) {
           const target = await resolveVaultTarget(input?.vault)
-          const scanned = await scanVaultNotes(target.vaultDir, { signal: context.signal })
+          const scanned = await scanVaultNotesWithFs(target.fs, { signal: context.signal })
+          // Refresh search index for this vault opportunistically when scanning (zero extra RPCs on remote!).
+          if (!context.signal?.aborted) {
+            try {
+              await getSearchIndex().syncVault(
+                target.id,
+                target.vaultDir,
+                scanned.allNotes.map((n) => ({
+                  path: n.path,
+                  title: n.title,
+                  tags: n.tags,
+                  excerpt: n.excerpt,
+                  modifiedAt: n.modifiedAt,
+                  mtimeMs: n.modifiedAt,
+                  size: n.size,
+                })),
+                {
+                  readNote: async (relPath) => {
+                    try {
+                      const r = await target.fs.readText(relPath, {
+                        maxBytes: NOTES_MAX_FILE_BYTES,
+                        signal: context.signal,
+                      })
+                      return {
+                        content: r.content,
+                        size: r.size,
+                        modifiedAt: Math.round(r.mtimeMs),
+                        sha256: r.sha256,
+                      }
+                    } catch {
+                      return null
+                    }
+                  },
+                },
+              )
+              lastVaultSyncMs.set(target.id, Date.now())
+            } catch {
+              // Never fail index response if background FTS update encounters a transient issue.
+            }
+          }
           return {
             vaultDir: scanned.vaultDir,
             notes: scanned.notes,
@@ -1296,7 +1683,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<ReadNoteInput, NoteReadResult>({
         id: 'read',
-        description: 'Read and parse a single Markdown note from a local Notes Vault including backlinks and source conversation metadata',
+        description: 'Read and parse a single Markdown note from a local or remote Notes Vault including backlinks and source conversation metadata',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -1304,12 +1691,12 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: READ_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'read'],
-          description: 'Read and parse a single Markdown note from a local Notes Vault',
+          description: 'Read and parse a single Markdown note from a Notes Vault',
           positional: [{ field: 'path', required: true }],
         },
         async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
-          const note = await readVaultNote(target.vaultDir, input.path)
+          const note = await readVaultNoteWithFs(target.fs, input.path, context.signal)
           let backlinks: NoteBacklink[] = []
           try {
             await syncSearchIndexAllVaults(context.signal)
@@ -1335,7 +1722,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<CreateNoteInput, NoteReadResult>({
         id: 'create',
-        description: 'Create a new Markdown note inside a local Notes Vault without overwriting existing files',
+        description: 'Create a new Markdown note inside a local or remote Notes Vault without overwriting existing files',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1343,15 +1730,17 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: READ_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'create'],
-          description: 'Create a new Markdown note inside a local Notes Vault',
+          description: 'Create a new Markdown note inside a Notes Vault',
         },
-        async handler(input) {
+        async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
-          const result = await createVaultNote(target.vaultDir, input, {
-            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
-            atomicWriteFile: (p, c) => ctx.host.atomicWriteFile(p, c),
+          if (target.isDefault) {
+            await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
+          }
+          const result = await createVaultNoteWithFs(target.fs, input, {
             redact: (t) => ctx.host.redact(t),
             defaultToRoot: !target.isDefault,
+            signal: context.signal,
           })
           getSearchIndex().upsertSingleNote(target.id, {
             path: result.path,
@@ -1363,6 +1752,7 @@ export function createNotesPlugin(): PluginDefinition {
             modifiedAt: result.modifiedAt,
             size: result.size,
           })
+          scheduleDefaultVaultAutoCommit(target.id, [result.path])
           bumpMetaRev()
           return { ...result, backlinks: [] }
         },
@@ -1370,7 +1760,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<SaveNoteInput, NoteSaveResult>({
         id: 'save',
-        description: 'Atomically save a Markdown note inside a local Notes Vault with optional CAS digest check',
+        description: 'Atomically save a Markdown note inside a local or remote Notes Vault with optional CAS digest check',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1378,15 +1768,17 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: SAVE_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'save'],
-          description: 'Atomically save a Markdown note inside a local Notes Vault with optional CAS digest check',
+          description: 'Atomically save a Markdown note inside a Notes Vault with optional CAS digest check',
           positional: [{ field: 'path', required: true }],
         },
-        async handler(input) {
+        async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
-          const result = await saveVaultNote(target.vaultDir, input, {
-            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
-            atomicWriteFile: (p, c) => ctx.host.atomicWriteFile(p, c),
+          if (target.isDefault) {
+            await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
+          }
+          const result = await saveVaultNoteWithFs(target.fs, input, {
             redact: (t) => ctx.host.redact(t),
+            signal: context.signal,
           })
           getSearchIndex().upsertSingleNote(target.id, {
             path: result.path,
@@ -1395,6 +1787,7 @@ export function createNotesPlugin(): PluginDefinition {
             modifiedAt: result.modifiedAt,
             size: result.size,
           })
+          scheduleDefaultVaultAutoCommit(target.id, [result.path])
           bumpMetaRev()
           return result
         },
@@ -1402,7 +1795,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<DeleteVaultNoteInput, NoteDeleteResult>({
         id: 'delete',
-        description: 'Delete a single Markdown note from a local Notes Vault (optionally removing orphan assets under assets/)',
+        description: 'Delete a single Markdown note from a local or remote Notes Vault (optionally removing orphan assets under assets/)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1410,18 +1803,20 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: DELETE_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'delete'],
-          description: 'Delete a single Markdown note from a local Notes Vault',
+          description: 'Delete a single Markdown note from a Notes Vault',
           positional: [{ field: 'path', required: true }],
         },
-        async handler(input) {
+        async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
-          const result = await deleteVaultNote(
-            target.vaultDir,
+          const result = await deleteVaultNoteWithFs(
+            target.fs,
             input.path,
             {
-              withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
-              deleteAsset: deleteVaultAssetWithinVaultLock,
+              withTargetLock: (ref, fn, opts) => ctx.host.withTargetLock(ref, fn, opts),
+              deleteAsset: (assetRelPath) =>
+                deleteVaultAssetWithinVaultLockWithFs(target.fs, assetRelPath, context.signal),
               normalizeAssetPath: normalizeAssetRelPath,
+              signal: context.signal,
             },
             {
               deleteOrphanAssets: input.deleteOrphanAssets,
@@ -1429,6 +1824,7 @@ export function createNotesPlugin(): PluginDefinition {
             },
           )
           getSearchIndex().removeSingleNote(target.id, result.path)
+          scheduleDefaultVaultAutoCommit(target.id, [result.path])
           bumpMetaRev()
           return result
         },
@@ -1436,7 +1832,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<CaptureConversationInput, CaptureConversationResult>({
         id: 'capture_conversation',
-        description: 'Silently distill a conversation into a Markdown note with source conversation provenance (--conversation-id or --current)',
+        description: 'Silently distill a conversation into a Markdown note with source conversation provenance using AI completion (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1456,14 +1852,27 @@ export function createNotesPlugin(): PluginDefinition {
           const target = await resolveVaultTarget(effectiveVault)
 
           const conv = ctx.host.getConversation(conversationId)
-          const detail = await ctx.host.getConversationDetail(conversationId, { limit: 200 })
-          const draft = extractDistilledConversationDraft(
-            detail.entries,
-            conv.title,
-            parsedArgs.hint,
-            { redact: (t) => ctx.host.redact(t) },
-          )
-          if (draft.turnCount === 0) {
+          const pages: ConversationEntry[][] = []
+          let cursor: string | undefined
+          let totalFetched = 0
+          const maxCaptureEntries = 2_000
+          while (totalFetched < maxCaptureEntries) {
+            const pageLimit = Math.min(500, maxCaptureEntries - totalFetched)
+            const detail = await ctx.host.getConversationDetail(conversationId, {
+              limit: pageLimit,
+              ...(cursor !== undefined ? { cursor } : {}),
+            })
+            pages.push(detail.entries)
+            totalFetched += detail.entries.length
+            if (detail.entries.some((e) => e.kind === 'pi.reset')) break
+            if (!detail.nextCursor || detail.entries.length === 0) break
+            cursor = detail.nextCursor
+          }
+          const allEntries = pages.reverse().flat()
+          const prepared = prepareConversationTranscriptForCapture(allEntries, {
+            redact: (t) => ctx.host.redact(t),
+          })
+          if (prepared.turnCount === 0) {
             throw new HelmxError(
               'notes_capture_empty',
               `Conversation ${conversationId} has no messages to capture into a note yet`,
@@ -1472,23 +1881,61 @@ export function createNotesPlugin(): PluginDefinition {
             )
           }
 
-          const fullContent = buildCapturedNoteMarkdown({
-            title: draft.title,
+          const cleanConvTitle =
+            typeof conv.title === 'string' && conv.title.trim() !== ''
+              ? ctx.host.redact(conv.title.trim())
+              : ''
+          const cleanHint =
+            parsedArgs.hint !== undefined && parsedArgs.hint.trim() !== ''
+              ? ctx.host.redact(parsedArgs.hint.trim())
+              : ''
+
+          const userPromptParts: string[] = []
+          if (cleanConvTitle !== '') {
+            userPromptParts.push(`Conversation title: ${cleanConvTitle}`)
+          }
+          if (cleanHint !== '') {
+            userPromptParts.push(`Focus Hint (prioritize this semantic focus): ${cleanHint}`)
+          }
+          userPromptParts.push('', 'Conversation transcript:', prepared.transcript)
+
+          const requestedModel = input?.model?.trim() || undefined
+          const rawCompletion = await ctx.host.completeText({
             conversationId,
-            ...(draft.lastEntryId !== undefined ? { entryId: draft.lastEntryId } : {}),
-            summaryBody: draft.summaryBody,
-            ...(draft.rawTranscriptExcerpt !== ''
-              ? { rawTranscriptExcerpt: draft.rawTranscriptExcerpt }
-              : {}),
-            tags: draft.tags,
+            ...(requestedModel !== undefined ? { model: requestedModel } : {}),
+            systemPrompt: CAPTURE_DISTILL_SYSTEM_PROMPT,
+            text: userPromptParts.join('\n'),
+            maxTokens: CAPTURE_MAX_TOKENS,
+            signal: context.signal,
           })
 
-          const targetFolder = target.isDefault ? formatDefaultInboxFolder(new Date()) : ''
-          const created = await writeUniqueMarkdownNote(target.vaultDir, {
-            folder: targetFolder,
-            title: draft.title,
-            fullContent,
+          const distilled = parseCaptureModelOutput(ctx.host.redact(rawCompletion))
+
+          const fullContent = buildCapturedNoteMarkdown({
+            title: distilled.title,
+            conversationId,
+            ...(prepared.lastEntryId !== undefined ? { entryId: prepared.lastEntryId } : {}),
+            summaryBody: distilled.summaryBody,
+            tags: distilled.tags,
           })
+
+          if (target.isDefault) {
+            await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
+          }
+          const targetFolder = target.isDefault ? formatDefaultInboxFolder(new Date()) : ''
+          const created = await writeUniqueMarkdownNoteWithFs(
+            target.fs,
+            {
+              folder: targetFolder,
+              title: distilled.title,
+              fullContent,
+              emptySlugFallback: 'note',
+            },
+            {
+              redact: (t) => ctx.host.redact(t),
+              signal: context.signal,
+            },
+          )
 
           getSearchIndex().upsertSingleNote(target.id, {
             path: created.path,
@@ -1500,6 +1947,7 @@ export function createNotesPlugin(): PluginDefinition {
             modifiedAt: created.modifiedAt,
             size: created.size,
           })
+          scheduleDefaultVaultAutoCommit(target.id, [created.path])
           bumpMetaRev()
 
           return {
@@ -1525,11 +1973,23 @@ export function createNotesPlugin(): PluginDefinition {
           description: 'List read-only Git version history for a note',
           positional: [{ field: 'path', required: true }],
         },
-        async handler(input) {
+        async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
           const [repoInfo, history] = await Promise.all([
-            detectVaultGitRepo(target.vaultDir),
-            listNoteGitHistory(target.vaultDir, input.path, input.limit),
+            detectVaultGitRepoViaHost(
+              ctx.host.readOnlyGitHistory,
+              target.nodeId,
+              target.vaultDir,
+              context.signal,
+            ),
+            listNoteGitHistoryViaHost(
+              ctx.host.readOnlyGitHistory,
+              target.nodeId,
+              target.vaultDir,
+              input.path,
+              input.limit,
+              context.signal,
+            ),
           ])
           return {
             gitAvailable: repoInfo.gitAvailable && repoInfo.repoRoot !== undefined,
@@ -1552,15 +2012,22 @@ export function createNotesPlugin(): PluginDefinition {
           description: 'Read a historical Git revision of a note without modifying disk',
           positional: [{ field: 'path', required: true }],
         },
-        async handler(input) {
+        async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
-          return readNoteGitRevision(target.vaultDir, input.path, input.rev)
+          return readNoteGitRevisionViaHost(
+            ctx.host.readOnlyGitHistory,
+            target.nodeId,
+            target.vaultDir,
+            input.path,
+            input.rev,
+            context.signal,
+          )
         },
       })
 
       ctx.action<InitGitInput, InitGitResult>({
         id: 'init_git',
-        description: 'Initialize a new local Git repository in a Notes Vault directory when not already inside a Git repository',
+        description: 'Initialize a new Git repository in a Notes Vault directory when not already inside a Git repository and commit initial Markdown baseline',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1568,17 +2035,24 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: INIT_GIT_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'init-git'],
-          description: 'Initialize a local Git repository inside a Notes Vault',
+          description: 'Initialize a Git repository inside a Notes Vault',
         },
-        async handler(input) {
+        async handler(input, context) {
           const target = await resolveVaultTarget(input?.vault)
-          return initVaultGitRepo(target.vaultDir)
+          const initRes = await initVaultGitRepoViaHost(
+            ctx.host.readOnlyGitHistory,
+            target.nodeId,
+            target.vaultDir,
+            context.signal,
+          )
+          await commitVaultMarkdownBaseline(target.nodeId, target.vaultDir, context.signal)
+          return initRes
         },
       })
 
       ctx.action<PlanInboxCleanupInput, PlanInboxCleanupResult>({
         id: 'plan_inbox_cleanup',
-        description: 'Scan inbox notes in a Vault and generate reviewable CAS-guarded organizer proposals without mutating disk',
+        description: 'Analyze inbox notes with AI completion and generate reviewable CAS-guarded organizer proposals without mutating disk',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -1586,99 +2060,126 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: PLAN_INBOX_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'plan-inbox'],
-          description: 'Generate reviewable CAS-guarded organizer proposals for inbox notes',
+          description: 'Generate reviewable AI organizer proposals for inbox notes',
         },
         async handler(input, context) {
           const target = await resolveVaultTarget(input?.vault)
           const limit = Math.min(100, Math.max(1, Math.floor(input?.limit ?? 30)))
-          const scanned = await scanVaultNotes(target.vaultDir, { signal: context.signal })
-          const existingPaths = new Set(scanned.notes.map((n) => n.path.toLowerCase()))
+          const scanned = await scanVaultNotesWithFs(target.fs, { signal: context.signal })
           const inboxSummaries = scanned.notes
             .filter((n) => n.folder === 'inbox' || n.folder.startsWith('inbox/'))
             .slice(0, limit)
 
-          const proposals: PlanInboxProposalItem[] = []
-          const reservedDestPaths = new Set<string>(existingPaths)
-
-          const allocateUniqueDestPath = (dir: string, slug: string): string => {
-            for (let attempt = 1; attempt <= 200; attempt += 1) {
-              const candidate = attempt === 1 ? `${dir}/${slug}.md` : `${dir}/${slug}-${attempt}.md`
-              if (!reservedDestPaths.has(candidate.toLowerCase())) {
-                reservedDestPaths.add(candidate.toLowerCase())
-                return candidate
-              }
+          if (inboxSummaries.length === 0) {
+            return {
+              vault: target.id,
+              scannedCount: 0,
+              proposals: [],
             }
-            return `${dir}/${slug}-${Date.now()}.md`
           }
 
+          const inboxNotes = new Map<string, NoteReadResult>()
           for (const summary of inboxSummaries) {
             if (context.signal?.aborted) break
-            let note: NoteReadResult
             try {
-              note = await readVaultNote(target.vaultDir, summary.path)
+              const note = await readVaultNoteWithFs(target.fs, summary.path, context.signal)
+              inboxNotes.set(note.path, note)
             } catch {
               continue
             }
+          }
 
-            const bodyTrimmed = note.body.trim()
-            if (bodyTrimmed === '' && (note.rawRecord === undefined || note.rawRecord.trim() === '')) {
-              proposals.push({
-                id: `delete:${note.path}`,
-                kind: 'delete',
-                summary: `Remove empty inbox stub "${note.title || note.path}"`,
-                vault: target.id,
-                path: note.path,
-                expectedSha256: note.sha256,
-                beforeContent: note.content,
-              })
-              continue
-            }
-
-            const lowerTags = note.tags.map((tag) => tag.toLowerCase())
-            const isProject = lowerTags.some((tag) => PROJECT_HINT_TAGS.has(tag))
-            const hasStructure = /^##\s+/m.test(bodyTrimmed) || bodyTrimmed.length >= 120
-
-            if (isProject || hasStructure || note.tags.length > 0) {
-              const destFolder = isProject ? 'projects' : 'topics'
-              const slug = slugifyFilenameBase(note.title || path.posix.basename(note.path, '.md'))
-              const targetPath = allocateUniqueDestPath(destFolder, slug)
-              const nextContent =
-                note.tags.length === 0
-                  ? ensureFrontmatterTag(note.content, note.title, isProject ? 'project' : 'topic')
-                  : note.content
-              proposals.push({
-                id: `move:${note.path}`,
-                kind: 'move',
-                summary: `Archive "${note.title || note.path}" to ${targetPath}`,
-                vault: target.id,
-                path: note.path,
-                targetVault: target.id,
-                targetPath,
-                expectedSha256: note.sha256,
-                beforeContent: note.content,
-                newContent: nextContent,
-              })
-              continue
-            }
-
-            const normalizedContent = ensureFrontmatterTag(note.content, note.title, 'inbox')
-            if (normalizedContent !== note.content) {
-              proposals.push({
-                id: `update:${note.path}`,
-                kind: 'update',
-                summary: `Add baseline frontmatter tag to "${note.title || note.path}"`,
-                vault: target.id,
-                path: note.path,
-                expectedSha256: note.sha256,
-                beforeContent: note.content,
-                newContent: normalizedContent,
-              })
+          if (inboxNotes.size === 0) {
+            return {
+              vault: target.id,
+              scannedCount: 0,
+              proposals: [],
             }
           }
 
+          const notesProfile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
+          const requestedModel = input?.model?.trim() || undefined
+          const profileModel = notesProfile?.model?.trim() || undefined
+          const effectiveModel = requestedModel ?? profileModel
+
+          const folderSet = new Set<string>()
+          const nonInboxCatalog: Array<{
+            path: string
+            title: string
+            tags: string[]
+            excerpt: string
+          }> = []
+          for (const n of scanned.notes) {
+            if (n.folder !== '') folderSet.add(n.folder)
+            if (n.folder !== 'inbox' && !n.folder.startsWith('inbox/')) {
+              if (nonInboxCatalog.length < ORGANIZER_MAX_CATALOG_ITEMS) {
+                nonInboxCatalog.push({
+                  path: n.path,
+                  title: ctx.host.redact(n.title),
+                  tags: n.tags.map((t) => ctx.host.redact(t)),
+                  excerpt: ctx.host.redact(n.excerpt),
+                })
+              }
+            }
+          }
+
+          const topTags = scanned.tags.slice(0, 40).map((t) => `#${ctx.host.redact(t.tag)} (${t.count})`)
+          const inboxPayload = [...inboxNotes.values()].map((note) => {
+            const redactedBody = ctx.host.redact(note.body)
+            const boundedBody =
+              redactedBody.length > ORGANIZER_MAX_NOTE_PREVIEW_CHARS
+                ? `${redactedBody.slice(0, ORGANIZER_MAX_NOTE_PREVIEW_CHARS)}…`
+                : redactedBody
+            return {
+              path: note.path,
+              title: ctx.host.redact(note.title),
+              tags: note.tags.map((t) => ctx.host.redact(t)),
+              ...(note.capturedAt !== undefined ? { capturedAt: note.capturedAt } : {}),
+              body: boundedBody,
+            }
+          })
+
+          const cleanHint =
+            typeof input?.hint === 'string' && input.hint.trim() !== ''
+              ? ctx.host.redact(input.hint.trim())
+              : ''
+
+          const promptSections = [
+            ...(cleanHint !== '' ? [`User organization hint: ${cleanHint}`, ''] : []),
+            `Existing folders: ${JSON.stringify([...folderSet].sort())}`,
+            `Top tags: ${topTags.length > 0 ? topTags.join(', ') : '(none)'}`,
+            '',
+            `Existing non-inbox notes catalog (${nonInboxCatalog.length}):`,
+            JSON.stringify(nonInboxCatalog, null, 2),
+            '',
+            `Inbox notes to organize (${inboxPayload.length}):`,
+            JSON.stringify(inboxPayload, null, 2),
+          ]
+
+          const rawCompletion = await ctx.host.completeText({
+            ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
+            systemPrompt: ORGANIZER_PLAN_SYSTEM_PROMPT,
+            text: promptSections.join('\n'),
+            maxTokens: ORGANIZER_MAX_TOKENS,
+            signal: context.signal,
+          })
+
+          const proposals = await parseOrganizerModelPlan(ctx.host.redact(rawCompletion), {
+            vaultId: target.id,
+            inboxNotes,
+            readExistingTarget: async (relPath) => {
+              try {
+                return await readVaultNoteWithFs(target.fs, relPath, context.signal)
+              } catch (err) {
+                if (err instanceof HelmxError && err.code === 'not_found') return undefined
+                throw err
+              }
+            },
+          })
+
           return {
             vault: target.id,
-            scannedCount: inboxSummaries.length,
+            scannedCount: inboxNotes.size,
             proposals,
           }
         },
@@ -1686,7 +2187,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<{ items: OrganizerProposalItem[] }, ApplyOrganizerProposalResult>({
         id: 'apply_proposal',
-        description: 'Sequentially apply selected CAS-guarded organizer proposals, skipping concurrent edit conflicts honestly',
+        description: 'Sequentially apply selected CAS-guarded organizer proposals (including atomic merges), skipping concurrent edit conflicts honestly',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1696,17 +2197,21 @@ export function createNotesPlugin(): PluginDefinition {
           command: ['notes', 'apply-proposal'],
           description: 'Apply selected CAS-guarded organizer proposals',
         },
-        async handler(input) {
+        async handler(input, context) {
+          const touchedDefaultMdPaths: string[] = []
           const result = await applyOrganizerProposalItems(input.items, {
             async read(vaultId, relPath) {
               const target = await resolveVaultTarget(vaultId)
-              const note = await readVaultNote(target.vaultDir, relPath)
+              const note = await readVaultNoteWithFs(target.fs, relPath, context.signal)
               return { content: note.content, sha256: note.sha256 }
             },
             async save(saveInput) {
               const target = await resolveVaultTarget(saveInput.vault)
-              const saved = await saveVaultNote(
-                target.vaultDir,
+              if (target.isDefault) {
+                await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
+              }
+              const saved = await saveVaultNoteWithFs(
+                target.fs,
                 {
                   path: saveInput.path,
                   content: saveInput.content,
@@ -1715,9 +2220,8 @@ export function createNotesPlugin(): PluginDefinition {
                     : {}),
                 },
                 {
-                  withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
-                  atomicWriteFile: (p, c) => ctx.host.atomicWriteFile(p, c),
                   redact: (t) => ctx.host.redact(t),
+                  signal: context.signal,
                 },
               )
               getSearchIndex().upsertSingleNote(target.id, {
@@ -1727,14 +2231,22 @@ export function createNotesPlugin(): PluginDefinition {
                 modifiedAt: saved.modifiedAt,
                 size: saved.size,
               })
+              if (target.isDefault) touchedDefaultMdPaths.push(saved.path)
               return { path: saved.path, sha256: saved.sha256 }
             },
             async create(createInput) {
               const target = await resolveVaultTarget(createInput.vault)
-              const created = await createExactPathNote(
-                target.vaultDir,
+              if (target.isDefault) {
+                await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
+              }
+              const created = await createExactPathNoteWithFs(
+                target.fs,
                 createInput.path,
                 createInput.content,
+                {
+                  redact: (t) => ctx.host.redact(t),
+                  signal: context.signal,
+                },
               )
               getSearchIndex().upsertSingleNote(target.id, {
                 path: created.path,
@@ -1743,20 +2255,27 @@ export function createNotesPlugin(): PluginDefinition {
                 modifiedAt: created.modifiedAt,
                 size: created.size,
               })
+              if (target.isDefault) touchedDefaultMdPaths.push(created.path)
               return { path: created.path, sha256: created.sha256 }
             },
             async delete(deleteInput) {
               const target = await resolveVaultTarget(deleteInput.vault)
-              const deleted = await deleteVaultNote(target.vaultDir, deleteInput.path, {
-                withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
-                deleteAsset: deleteVaultAssetWithinVaultLock,
+              const deleted = await deleteVaultNoteWithFs(target.fs, deleteInput.path, {
+                withTargetLock: (ref, fn, opts) => ctx.host.withTargetLock(ref, fn, opts),
+                deleteAsset: (assetRelPath) =>
+                  deleteVaultAssetWithinVaultLockWithFs(target.fs, assetRelPath, context.signal),
                 normalizeAssetPath: normalizeAssetRelPath,
+                signal: context.signal,
               })
               getSearchIndex().removeSingleNote(target.id, deleted.path)
+              if (target.isDefault) touchedDefaultMdPaths.push(deleted.path)
               return { path: deleted.path, deleted: true }
             },
           })
 
+          if (touchedDefaultMdPaths.length > 0) {
+            scheduleDefaultVaultAutoCommit(NOTES_DEFAULT_VAULT_ID, touchedDefaultMdPaths)
+          }
           if (result.applied.length > 0) {
             bumpMetaRev()
           }
@@ -1766,7 +2285,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<RewriteSelectionInput, RewriteSelectionResult>({
         id: 'rewrite_selection',
-        description: 'Generate an AI rewrite proposal for a selected Markdown passage using the host text-completion primitive without modifying disk',
+        description: 'Generate an AI rewrite proposal for a selected Markdown passage using stateless host text completion without modifying disk',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -1790,44 +2309,8 @@ export function createNotesPlugin(): PluginDefinition {
           const notesProfile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
           const requestedModel = input.model?.trim() || undefined
           const profileModel = notesProfile?.model?.trim() || undefined
-
-          let targetConversationId = input.conversationId ?? context.conversationId
-          let ephemeralConversationId: number | undefined
-          let effectiveModel = requestedModel ?? profileModel
-
-          if (targetConversationId === undefined) {
-            const notesConvs = ctx.host.listConversations({ profileId: NOTES_PROFILE_ID })
-            const existingConv = notesConvs[0] ?? ctx.host.listConversations()[0]
-            if (existingConv !== undefined) {
-              targetConversationId = existingConv.id
-            } else {
-              if (effectiveModel === undefined) {
-                let catalogDefault: string | undefined
-                try {
-                  const catalog = await ctx.host.listModels()
-                  catalogDefault = catalog.defaultModel?.trim() || undefined
-                } catch (err) {
-                  if (err instanceof HelmxError) throw err
-                }
-                effectiveModel = catalogDefault
-              }
-              if (effectiveModel === undefined) {
-                throw new HelmxError(
-                  'model_not_configured',
-                  'No model is configured for selection rewrite; configure a default model or Notes profile model first',
-                  409,
-                )
-              }
-              const tempConv = await ctx.host.createConversation({
-                profileId: NOTES_PROFILE_ID,
-                title: 'Notes selection rewrite',
-                ownedBy: 'helmx',
-                model: effectiveModel,
-              })
-              ephemeralConversationId = tempConv.id
-              targetConversationId = tempConv.id
-            }
-          }
+          const effectiveModel = requestedModel ?? profileModel
+          const convId = input.conversationId ?? context.conversationId
 
           const contextHeader =
             typeof input.notePath === 'string' && input.notePath.trim() !== ''
@@ -1843,46 +2326,32 @@ export function createNotesPlugin(): PluginDefinition {
             .filter((part) => part !== '')
             .join('\n')
 
-          try {
-            const rawCompletion = await ctx.host.completeText({
-              conversationId: targetConversationId,
-              ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-              systemPrompt: REWRITE_SYSTEM_PROMPT,
-              text: userPrompt,
-              maxTokens: REWRITE_MAX_TOKENS,
-              signal: context.signal,
-            })
-            const proposedText = stripAccidentalOuterMarkdownFence(ctx.host.redact(rawCompletion))
-            if (proposedText === '') {
-              throw new HelmxError(
-                'model_completion_unavailable',
-                'Model returned an empty rewrite proposal',
-                502,
-              )
-            }
-            return {
-              proposedText,
-              ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-            }
-          } finally {
-            if (ephemeralConversationId !== undefined) {
-              try {
-                await ctx.host.deleteConversationGuarded(
-                  ephemeralConversationId,
-                  { expectedOwnership: 'helmx' },
-                  { allowActive: true },
-                )
-              } catch {
-                // Best-effort cleanup of ephemeral helmx-owned conversation.
-              }
-            }
+          const rawCompletion = await ctx.host.completeText({
+            ...(convId !== undefined ? { conversationId: convId } : {}),
+            ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
+            systemPrompt: REWRITE_SYSTEM_PROMPT,
+            text: userPrompt,
+            maxTokens: REWRITE_MAX_TOKENS,
+            signal: context.signal,
+          })
+          const proposedText = stripAccidentalOuterMarkdownFence(ctx.host.redact(rawCompletion))
+          if (proposedText === '') {
+            throw new HelmxError(
+              'model_completion_unavailable',
+              'Model returned an empty rewrite proposal',
+              502,
+            )
+          }
+          return {
+            proposedText,
+            ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
           }
         },
       })
 
       ctx.action<ListVaultAssetsInput, NotesListAssetsResult>({
         id: 'list_assets',
-        description: 'List visible binary assets stored under assets/ in a local Notes Vault',
+        description: 'List visible binary assets stored under assets/ in a local or remote Notes Vault',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -1890,21 +2359,25 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: LIST_ASSETS_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'assets'],
-          description: 'List binary assets stored under assets/ in a local Notes Vault',
+          description: 'List binary assets stored under assets/ in a Notes Vault',
         },
         async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
-          return queryVaultAssets(target.vaultDir, {
-            signal: context.signal,
-            notePath: input.notePath,
-            includeReferences: input.includeReferences,
-          })
+          return queryVaultAssetsWithFs(
+            target.fs,
+            (nodeId, rootPath, opts, sig) => ctx.host.scanNodeTree(nodeId, rootPath, opts, sig),
+            {
+              signal: context.signal,
+              notePath: input.notePath,
+              includeReferences: input.includeReferences,
+            },
+          )
         },
       })
 
       ctx.action<ImportVaultAssetInput, WriteVaultAssetResult>({
         id: 'import_asset',
-        description: 'Import a local file into assets/ inside a local Notes Vault',
+        description: 'Import a local file into assets/ inside a local or remote Notes Vault',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1912,7 +2385,7 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: IMPORT_ASSET_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'import-asset'],
-          description: 'Import a local file into assets/ inside a local Notes Vault',
+          description: 'Import a local file into assets/ inside a Notes Vault',
           positional: [{ field: 'sourcePath', required: true }],
         },
         async handler(input, context) {
@@ -1925,11 +2398,20 @@ export function createNotesPlugin(): PluginDefinition {
               { sourcePath: input.sourcePath },
             )
           }
-          await assertConversationCwdGuard(path.resolve(trimmedSource), context.conversationId)
+          await assertConversationCwdGuard(
+            'local',
+            path.resolve(trimmedSource),
+            context.conversationId,
+            context.signal,
+          )
 
           const target = await resolveVaultTarget(input.vault)
-          const result = await importVaultAsset(target.vaultDir, input, {
-            withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+          if (target.isDefault) {
+            await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
+          }
+          const result = await importVaultAssetWithFs(target.fs, input, {
+            withTargetLock: (ref, fn, opts) => ctx.host.withTargetLock(ref, fn, opts),
+            signal: context.signal,
           })
           bumpMetaRev()
           return result
@@ -1938,7 +2420,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<DeleteVaultAssetInput, DeleteVaultAssetResult>({
         id: 'delete_asset',
-        description: 'Delete a single binary asset stored under assets/ in a local Notes Vault',
+        description: 'Delete a single binary asset stored under assets/ in a local or remote Notes Vault',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -1946,15 +2428,18 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: DELETE_ASSET_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'delete-asset'],
-          description: 'Delete a single binary asset stored under assets/ in a local Notes Vault',
+          description: 'Delete a single binary asset stored under assets/ in a Notes Vault',
           positional: [{ field: 'path', required: true }],
         },
-        async handler(input) {
+        async handler(input, context) {
           const target = await resolveVaultTarget(input.vault)
-          const result = await deleteVaultAsset(
-            target.vaultDir,
+          const result = await deleteVaultAssetWithFs(
+            target.fs,
             input.path,
-            { withFileLock: (p, fn) => ctx.host.withFileLock(p, fn) },
+            {
+              withTargetLock: (ref, fn, opts) => ctx.host.withTargetLock(ref, fn, opts),
+              signal: context.signal,
+            },
             { force: input.force },
           )
           bumpMetaRev()
@@ -1980,7 +2465,7 @@ export function createNotesPlugin(): PluginDefinition {
             rawNotePath !== null && rawNotePath.trim() !== '' ? rawNotePath.trim() : undefined
           const rawVault = url.searchParams.get('vault') ?? undefined
 
-          // Fail fast on remote-node profiles, unknown vaults, or invalid parameters before reading the stream.
+          // Fail fast on offline remote nodes, unknown vaults, or invalid parameters before reading the stream.
           const target = await resolveVaultTarget(rawVault)
           sanitizeAssetFilename(rawName)
           if (notePath !== undefined) {
@@ -1988,15 +2473,19 @@ export function createNotesPlugin(): PluginDefinition {
           }
 
           const bytes = await readAssetUploadStreamWithLimit(req, NOTES_MAX_ASSET_BYTES)
-          const result = await writeVaultAsset(
-            target.vaultDir,
+          if (target.isDefault) {
+            await ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, req.signal)
+          }
+          const result = await writeVaultAssetWithFs(
+            target.fs,
             {
               filename: rawName,
               bytes,
               ...(notePath !== undefined ? { notePath } : {}),
             },
             {
-              withFileLock: (p, fn) => ctx.host.withFileLock(p, fn),
+              withTargetLock: (ref, fn, opts) => ctx.host.withTargetLock(ref, fn, opts),
+              signal: req.signal,
             },
           )
           bumpMetaRev()
@@ -2027,10 +2516,11 @@ export function createNotesPlugin(): PluginDefinition {
           const download = downloadParam === '1' || downloadParam === 'true'
           const rawVault = url.searchParams.get('vault') ?? undefined
           const target = await resolveVaultTarget(rawVault)
-          const asset = await readVaultAsset(target.vaultDir, rawPath, {
+          const { relPath, streamRes } = await openVaultAssetStreamWithFs(target.fs, rawPath, {
             allowAnyVaultFolder: !target.isDefault,
+            signal: req.signal,
           })
-          return buildAssetDownloadResponse(asset, {
+          return buildAssetStreamDownloadResponse(streamRes, relPath, {
             download,
             ifNoneMatch: req.headers.get('if-none-match'),
           })
@@ -2074,6 +2564,7 @@ export function createNotesPlugin(): PluginDefinition {
         const vaultInfo = vaultMap.get(hit.vault) ?? {
           label: hit.vault,
           isDefault: hit.vault === NOTES_DEFAULT_VAULT_ID,
+          nodeId: 'local',
         }
         const title = compactOneLine(ctx.host.redact(hit.title)) ?? ctx.host.redact(hit.path)
         const subtitle = buildSearchSubtitleFromHit(hit, vaultInfo, (t) => ctx.host.redact(t))
@@ -2105,6 +2596,8 @@ export function createNotesPlugin(): PluginDefinition {
 
           const vaults = await syncSearchIndexAllVaults(signal)
           if (signal.aborted) return []
+          const onlineVaultIds = vaults.filter((v) => v.online).map((v) => v.id)
+          if (onlineVaultIds.length === 0) return []
           const vaultMap = new Map(vaults.map((v) => [v.id, v]))
 
           const tokens = rawQuery.split(/\s+/).filter(Boolean)
@@ -2115,6 +2608,7 @@ export function createNotesPlugin(): PluginDefinition {
 
           const rawHits = getSearchIndex().search({
             query: effectiveQuery,
+            vaultIds: onlineVaultIds,
             limit: overfetch,
           })
           if (signal.aborted) return []
@@ -2152,9 +2646,15 @@ export function createNotesPlugin(): PluginDefinition {
           if (maxResults === 0) return []
           const vaults = await syncSearchIndexAllVaults(signal)
           if (signal.aborted) return []
+          const onlineVaultIds = vaults.filter((v) => v.online).map((v) => v.id)
+          if (onlineVaultIds.length === 0) return []
           const vaultMap = new Map(vaults.map((v) => [v.id, v]))
 
-          const allHits = getSearchIndex().search({ query: '', limit: 100 })
+          const allHits = getSearchIndex().search({
+            query: '',
+            vaultIds: onlineVaultIds,
+            limit: 100,
+          })
           if (signal.aborted) return []
 
           const scopePriority = (hit: NotesSearchHit): number =>
@@ -2214,7 +2714,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.action<CompleteNotesInput, { items: ComposerCompletionItem[] }>({
         id: 'complete_notes',
-        description: 'Query notes across all available Notes Vaults for composer @ reference completion',
+        description: 'Query notes across all online Notes Vaults for composer @ reference completion',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -2222,7 +2722,7 @@ export function createNotesPlugin(): PluginDefinition {
         outputSchema: COMPLETE_NOTES_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'complete_notes'],
-          description: 'Query notes across all available Notes Vaults for @ reference completion',
+          description: 'Query notes across all online Notes Vaults for @ reference completion',
         },
         async handler(input, context) {
           const limit = Math.min(50, Math.max(1, Math.floor(input?.limit ?? 50)))
@@ -2232,8 +2732,14 @@ export function createNotesPlugin(): PluginDefinition {
           }
           const vaults = await syncSearchIndexAllVaults(context.signal)
           if (context.signal?.aborted) return { items: [] }
+          const onlineVaultIds = vaults.filter((v) => v.online).map((v) => v.id)
+          if (onlineVaultIds.length === 0) return { items: [] }
           const vaultMap = new Map(vaults.map((v) => [v.id, v]))
-          const hits = getSearchIndex().search({ query, limit })
+          const hits = getSearchIndex().search({
+            query,
+            vaultIds: onlineVaultIds,
+            limit,
+          })
           return {
             items: hits.map((hit) => toCompletionItemFromHit(hit, vaultMap)),
           }
@@ -2247,7 +2753,7 @@ export function createNotesPlugin(): PluginDefinition {
           }
           const { vaultId, relPath, lineRange } = parseNoteReferenceIdWithLines(reference.id)
           const target = await resolveVaultTarget(vaultId)
-          const note = await readVaultNote(target.vaultDir, relPath)
+          const note = await readVaultNoteWithFs(target.fs, relPath, signal)
           if (lineRange === undefined) {
             return {
               content: note.content,

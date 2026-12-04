@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type ScopedNodeFs, type TargetPathRef } from '@helmx/protocol'
 import {
   NOTES_IGNORED_DIR_NAMES,
   NOTES_MAX_FILE_BYTES,
@@ -1026,4 +1026,648 @@ export async function deleteVaultNote(
       retainedAssets,
     }
   })
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Node ScopedNodeFs Note Operations (Local + Remote POSIX/Windows)
+// ---------------------------------------------------------------------------
+
+const FS_CONCURRENT_READS = 8
+
+/** Map generic `ScopedNodeFs` errors to `builtin:notes` contract error codes while preserving `node_offline`/`conflict`/`not_found`. */
+export function mapScopedFsNoteError(err: unknown, relPath?: string): never {
+  if (err instanceof HelmxError) {
+    if (err.code === 'path_escape') {
+      throw new HelmxError(
+        'notes_path_escape',
+        err.message,
+        403,
+        { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) },
+      )
+    }
+    if (err.code === 'payload_too_large') {
+      throw new HelmxError(
+        'notes_file_too_large',
+        err.message,
+        413,
+        { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) },
+      )
+    }
+    if (err.code === 'is_directory' || err.code === 'not_a_directory') {
+      throw new HelmxError(
+        'validation_error',
+        err.message,
+        400,
+        { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) },
+      )
+    }
+    throw err
+  }
+  throw err
+}
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  signal: AbortSignal | undefined,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length)
+  let nextIdx = 0
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIdx < items.length) {
+      if (signal?.aborted) return
+      const idx = nextIdx
+      nextIdx += 1
+      results[idx] = await fn(items[idx]!)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+/**
+ * Scan visible `.md` notes inside any local or remote Vault using `ScopedNodeFs.scanTree`
+ * (single RPC on remote nodes) + bounded concurrent `ScopedNodeFs.readText`.
+ */
+export async function scanVaultNotesWithFs(
+  fs: ScopedNodeFs,
+  options: { signal?: AbortSignal; includeBody?: boolean; maxSearchBodyChars?: number } = {},
+): Promise<ScannedVaultResult> {
+  const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
+  const empty: ScannedVaultResult = {
+    vaultDir: fs.rootPath,
+    notes: [],
+    tree: [],
+    tags: [],
+    allNotes: [],
+  }
+  if (signal?.aborted) return empty
+
+  let treeResult
+  try {
+    treeResult = await fs.scanTree(
+      {
+        ignoreDirs: [...NOTES_IGNORED_DIR_NAMES],
+        ignoreHidden: true,
+        extensions: ['.md'],
+        maxEntries: NOTES_MAX_SCAN_FILES,
+      },
+      signal,
+    )
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') return empty
+    mapScopedFsNoteError(err)
+  }
+  if (signal?.aborted) return empty
+
+  const validEntries = treeResult.entries.filter((entry) => {
+    if (entry.size > NOTES_MAX_FILE_BYTES) return false
+    try {
+      normalizeNoteRelPath(entry.relPath)
+      return true
+    } catch {
+      return false
+    }
+  })
+
+  const allNotes: ScannedNoteRecord[] = []
+  await runWithConcurrency(validEntries, FS_CONCURRENT_READS, signal, async (entry) => {
+    if (signal?.aborted) return
+    let read
+    try {
+      read = await fs.readText(entry.relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+    } catch (err) {
+      if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) {
+        throw err
+      }
+      return
+    }
+    const parsed = parseNoteMarkdown(read.content, entry.relPath)
+    const slashIdx = entry.relPath.lastIndexOf('/')
+    const folder = slashIdx === -1 ? '' : entry.relPath.slice(0, slashIdx)
+    allNotes.push({
+      path: entry.relPath,
+      title: parsed.title,
+      excerpt: parsed.excerpt,
+      tags: parsed.tags,
+      ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
+      modifiedAt: Math.round(read.mtimeMs),
+      size: read.size,
+      folder,
+      ...(includeBody
+        ? {
+            searchBody:
+              parsed.body.length > maxSearchBodyChars
+                ? parsed.body.slice(0, maxSearchBodyChars)
+                : parsed.body,
+          }
+        : {}),
+    })
+  })
+  if (signal?.aborted) return empty
+
+  const toSummary = (item: ScannedNoteRecord): NoteSummary => ({
+    path: item.path,
+    title: item.title,
+    excerpt: item.excerpt,
+    tags: item.tags,
+    ...(item.capturedAt !== undefined ? { capturedAt: item.capturedAt } : {}),
+    modifiedAt: item.modifiedAt,
+    size: item.size,
+    folder: item.folder,
+  })
+
+  const notes = allNotes
+    .map(toSummary)
+    .sort((a, b) => {
+      if (b.modifiedAt !== a.modifiedAt) return b.modifiedAt - a.modifiedAt
+      return a.path.localeCompare(b.path)
+    })
+
+  const tree = buildVaultTree(notes)
+  const tagCounts = new Map<string, number>()
+  for (const note of allNotes) {
+    for (const tag of note.tags) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+    }
+  }
+  const tags: NoteTagCount[] = [...tagCounts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+
+  return {
+    vaultDir: fs.rootPath,
+    notes,
+    tree,
+    tags,
+    allNotes,
+  }
+}
+
+/**
+ * Scan all visible Markdown notes in a local or remote Vault via `ScopedNodeFs` to
+ * build a deterministic map from normalized `assets/...` paths to referencing note paths.
+ */
+export async function scanVaultAssetReferencesWithFs(
+  fs: ScopedNodeFs,
+  options: { excludeNotePath?: string; signal?: AbortSignal } = {},
+): Promise<VaultAssetReferenceScanResult> {
+  const referencesByAsset = new Map<string, string[]>()
+  const { signal, excludeNotePath } = options
+  if (signal?.aborted) {
+    return {
+      referencesByAsset,
+      scanComplete: false,
+      scannedNoteCount: 0,
+      skippedNoteCount: 0,
+      hitScanLimit: false,
+    }
+  }
+
+  let treeResult
+  try {
+    treeResult = await fs.scanTree(
+      {
+        ignoreDirs: [...NOTES_IGNORED_DIR_NAMES],
+        ignoreHidden: true,
+        extensions: ['.md'],
+        maxEntries: NOTES_MAX_SCAN_FILES,
+      },
+      signal,
+    )
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') {
+      return {
+        referencesByAsset,
+        scanComplete: true,
+        scannedNoteCount: 0,
+        skippedNoteCount: 0,
+        hitScanLimit: false,
+      }
+    }
+    mapScopedFsNoteError(err)
+  }
+
+  let scannedNoteCount = 0
+  let skippedNoteCount = 0
+  const candidates = treeResult.entries.filter((entry) => {
+    if (excludeNotePath !== undefined && entry.relPath === excludeNotePath) return false
+    try {
+      normalizeNoteRelPath(entry.relPath)
+      return true
+    } catch {
+      return false
+    }
+  })
+
+  await runWithConcurrency(candidates, FS_CONCURRENT_READS, signal, async (entry) => {
+    if (signal?.aborted) return
+    if (entry.size > NOTES_MAX_FILE_BYTES) {
+      skippedNoteCount += 1
+      return
+    }
+    let read
+    try {
+      read = await fs.readText(entry.relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+    } catch (err) {
+      if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) {
+        throw err
+      }
+      skippedNoteCount += 1
+      return
+    }
+    scannedNoteCount += 1
+    const parsed = parseNoteMarkdown(read.content, entry.relPath)
+    const combined =
+      parsed.rawRecord !== undefined && parsed.rawRecord !== ''
+        ? `${parsed.body}\n\n${parsed.rawRecord}`
+        : parsed.body
+    const refs = extractNoteAssetReferences(entry.relPath, combined)
+    for (const ref of refs) {
+      let holders = referencesByAsset.get(ref.assetPath)
+      if (holders === undefined) {
+        holders = []
+        referencesByAsset.set(ref.assetPath, holders)
+      }
+      holders.push(entry.relPath)
+    }
+  })
+
+  for (const holders of referencesByAsset.values()) {
+    holders.sort((a, b) => a.localeCompare(b))
+  }
+
+  return {
+    referencesByAsset,
+    scanComplete: !treeResult.truncated && skippedNoteCount === 0 && signal?.aborted !== true,
+    scannedNoteCount,
+    skippedNoteCount,
+    hitScanLimit: treeResult.truncated,
+  }
+}
+
+/** Read and parse a single Markdown note inside any local or remote Vault via `ScopedNodeFs`. */
+export async function readVaultNoteWithFs(
+  fs: ScopedNodeFs,
+  rawPath: string,
+  signal?: AbortSignal,
+): Promise<NoteReadResult> {
+  const relPath = normalizeNoteRelPath(rawPath)
+  let read
+  try {
+    read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+  } catch (err) {
+    mapScopedFsNoteError(err, relPath)
+  }
+  const parsed = parseNoteMarkdown(read.content, relPath)
+  return {
+    path: relPath,
+    title: parsed.title,
+    content: read.content,
+    body: parsed.body,
+    ...(parsed.rawRecord !== undefined ? { rawRecord: parsed.rawRecord } : {}),
+    tags: parsed.tags,
+    ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
+    ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
+    modifiedAt: Math.round(read.mtimeMs),
+    size: read.size,
+    sha256: read.sha256,
+  }
+}
+
+/** Atomically save a Markdown note inside any local or remote Vault via `ScopedNodeFs.writeTextCas`. */
+export async function saveVaultNoteWithFs(
+  fs: ScopedNodeFs,
+  input: { path: string; content: string; expectedSha256?: string },
+  deps: { redact: (text: string) => string; signal?: AbortSignal },
+): Promise<NoteSaveResult> {
+  const relPath = normalizeNoteRelPath(input.path)
+  const byteSize = Buffer.byteLength(input.content, 'utf-8')
+  if (byteSize > NOTES_MAX_FILE_BYTES) {
+    throw new HelmxError(
+      'notes_file_too_large',
+      `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
+      413,
+      { path: relPath, size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
+    )
+  }
+  const safeContent = deps.redact(input.content)
+  let written
+  try {
+    written = await fs.writeTextCas(relPath, safeContent, {
+      ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
+      maxBytes: NOTES_MAX_FILE_BYTES,
+      mkdirParents: true,
+      signal: deps.signal,
+    })
+  } catch (err) {
+    mapScopedFsNoteError(err, relPath)
+  }
+  return {
+    path: relPath,
+    sha256: written.sha256,
+    modifiedAt: Math.round(written.mtimeMs),
+    size: written.size,
+  }
+}
+
+/** Atomically create a brand-new Markdown note at an exact Vault-relative path (`409 conflict` if it already exists). */
+export async function createExactPathNoteWithFs(
+  fs: ScopedNodeFs,
+  rawPath: string,
+  content: string,
+  deps: { redact: (text: string) => string; signal?: AbortSignal },
+): Promise<NoteSaveResult> {
+  const relPath = normalizeNoteRelPath(rawPath)
+  const byteSize = Buffer.byteLength(content, 'utf-8')
+  if (byteSize > NOTES_MAX_FILE_BYTES) {
+    throw new HelmxError(
+      'notes_file_too_large',
+      `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
+      413,
+      { path: relPath, size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
+    )
+  }
+  const safeContent = deps.redact(content)
+  let written
+  try {
+    written = await fs.createExclusive(relPath, safeContent, {
+      maxBytes: NOTES_MAX_FILE_BYTES,
+      mkdirParents: true,
+      signal: deps.signal,
+    })
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'already_exists') {
+      throw new HelmxError(
+        'conflict',
+        `Destination note '${relPath}' already exists; skipped to avoid overwriting`,
+        409,
+        { path: relPath },
+      )
+    }
+    mapScopedFsNoteError(err, relPath)
+  }
+  return {
+    path: relPath,
+    sha256: written.sha256,
+    modifiedAt: Math.round(written.mtimeMs),
+    size: written.size,
+  }
+}
+
+/**
+ * Atomically write a newly generated full-Markdown note into a folder without overwriting
+ * existing files (auto-suffixing `-2`, `-3`, ... on collision) via `ScopedNodeFs.createExclusive`.
+ */
+export async function writeUniqueMarkdownNoteWithFs(
+  fs: ScopedNodeFs,
+  options: {
+    folder: string
+    title: string
+    fullContent: string
+    now?: Date
+    emptySlugFallback?: string
+  },
+  deps: { redact: (text: string) => string; signal?: AbortSignal },
+): Promise<NoteReadResult> {
+  const byteSize = Buffer.byteLength(options.fullContent, 'utf-8')
+  if (byteSize > NOTES_MAX_FILE_BYTES) {
+    throw new HelmxError(
+      'notes_file_too_large',
+      `Note content exceeds the ${NOTES_MAX_FILE_BYTES}-byte limit (${byteSize} bytes)`,
+      413,
+      { size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
+    )
+  }
+  const folder = options.folder === '' ? '' : normalizeNoteFolderRelPath(options.folder)
+  const now = options.now ?? new Date()
+  const slug =
+    options.title.trim() === '' && options.emptySlugFallback !== undefined
+      ? options.emptySlugFallback
+      : slugifyNoteFilename(options.title)
+  const baseName = `${formatTimestampPrefix(now)}-${slug}`
+  const safeContent = deps.redact(options.fullContent)
+
+  for (let attempt = 1; attempt <= 1000; attempt += 1) {
+    const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`
+    const relPath = normalizeNoteRelPath(folder === '' ? fileName : `${folder}/${fileName}`)
+    try {
+      const written = await fs.createExclusive(relPath, safeContent, {
+        maxBytes: NOTES_MAX_FILE_BYTES,
+        mkdirParents: true,
+        signal: deps.signal,
+      })
+      const parsed = parseNoteMarkdown(safeContent, relPath)
+      return {
+        path: relPath,
+        title: parsed.title,
+        content: safeContent,
+        body: parsed.body,
+        ...(parsed.rawRecord !== undefined ? { rawRecord: parsed.rawRecord } : {}),
+        tags: parsed.tags,
+        ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
+        ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
+        modifiedAt: Math.round(written.mtimeMs),
+        size: written.size,
+        sha256: written.sha256,
+      }
+    } catch (err) {
+      if (err instanceof HelmxError && err.code === 'already_exists') {
+        continue
+      }
+      mapScopedFsNoteError(err, relPath)
+    }
+  }
+
+  throw new HelmxError(
+    'conflict',
+    `Unable to allocate a unique note filename in '${folder}' after 1000 attempts`,
+    409,
+    { folder },
+  )
+}
+
+/**
+ * Atomically create a brand-new Markdown note inside any local or remote Vault via `ScopedNodeFs`.
+ */
+export async function createVaultNoteWithFs(
+  fs: ScopedNodeFs,
+  input: CreateNoteInput,
+  deps: {
+    redact: (text: string) => string
+    now?: () => Date
+    defaultToRoot?: boolean
+    signal?: AbortSignal
+  },
+): Promise<NoteReadResult> {
+  const now = deps.now ? deps.now() : new Date()
+  const requestedFolder =
+    input.folder !== undefined ? normalizeNoteFolderRelPath(input.folder) : ''
+  const targetFolder =
+    requestedFolder !== ''
+      ? requestedFolder
+      : deps.defaultToRoot === true
+        ? ''
+        : formatDefaultInboxFolder(now)
+
+  const cleanTitle = typeof input.title === 'string' ? input.title.trim() : ''
+  const cleanTags: string[] = []
+  if (Array.isArray(input.tags)) {
+    const seen = new Set<string>()
+    for (const rawTag of input.tags) {
+      if (typeof rawTag !== 'string') continue
+      const trimmed = rawTag.trim()
+      if (trimmed === '' || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      cleanTags.push(trimmed)
+    }
+  }
+  const capturedAt = formatLocalIsoTimestamp(now)
+  const fmLines = [
+    '---',
+    `title: ${JSON.stringify(cleanTitle)}`,
+    ...(cleanTags.length > 0 ? [`tags: ${JSON.stringify(cleanTags)}`] : []),
+    `captured_at: ${JSON.stringify(capturedAt)}`,
+    '---',
+  ]
+  const initialBody = typeof input.content === 'string' ? input.content : ''
+  const rawContent =
+    initialBody === '' ? `${fmLines.join('\n')}\n\n` : `${fmLines.join('\n')}\n\n${initialBody}`
+
+  return writeUniqueMarkdownNoteWithFs(
+    fs,
+    {
+      folder: targetFolder,
+      title: cleanTitle,
+      fullContent: rawContent,
+      now,
+      emptySlugFallback: 'untitled',
+    },
+    deps,
+  )
+}
+
+export interface DeleteVaultNoteWithFsDeps {
+  withTargetLock<T>(
+    target: TargetPathRef,
+    fn: () => Promise<T>,
+    opts?: { signal?: AbortSignal },
+  ): Promise<T>
+  deleteAsset: (assetRelPath: string) => Promise<{ path: string; deleted: true }>
+  normalizeAssetPath: (rawPath: string) => string
+  signal?: AbortSignal
+}
+
+/**
+ * Safely delete a single Markdown note inside any local or remote Vault via `ScopedNodeFs`,
+ * optionally removing unreferenced orphan assets under `assets/`.
+ */
+export async function deleteVaultNoteWithFs(
+  fs: ScopedNodeFs,
+  rawPath: string,
+  deps: DeleteVaultNoteWithFsDeps,
+  options: DeleteVaultNoteOptions = {},
+): Promise<NoteDeleteResult> {
+  const relPath = normalizeNoteRelPath(rawPath)
+  const excludeSet = new Set<string>()
+  if (options.excludeAssets !== undefined && options.excludeAssets.length > 0) {
+    for (const rawAsset of options.excludeAssets) {
+      excludeSet.add(deps.normalizeAssetPath(rawAsset))
+    }
+  }
+
+  let canonRoot: string
+  try {
+    canonRoot = await fs.canonicalRoot(deps.signal)
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'not_found') {
+      throw new HelmxError('not_found', `Note '${relPath}' not found`, 404, { path: relPath })
+    }
+    mapScopedFsNoteError(err, relPath)
+  }
+
+  return deps.withTargetLock(
+    { nodeId: fs.nodeId, path: canonRoot },
+    async () => {
+      let candidateAssets: string[] = []
+      let noteScanSkipped = false
+
+      if (options.deleteOrphanAssets === true) {
+        try {
+          const read = await fs.readText(relPath, {
+            maxBytes: NOTES_MAX_FILE_BYTES,
+            signal: deps.signal,
+          })
+          const parsed = parseNoteMarkdown(read.content, relPath)
+          const combined =
+            parsed.rawRecord !== undefined && parsed.rawRecord !== ''
+              ? `${parsed.body}\n\n${parsed.rawRecord}`
+              : parsed.body
+          candidateAssets = extractNoteAssetReferences(relPath, combined).map(
+            (ref) => ref.assetPath,
+          )
+        } catch (err) {
+          if (err instanceof HelmxError && err.code === 'payload_too_large') {
+            noteScanSkipped = true
+          } else {
+            mapScopedFsNoteError(err, relPath)
+          }
+        }
+      }
+
+      try {
+        await fs.removeFile(relPath, { rejectSymlink: true, signal: deps.signal })
+      } catch (err) {
+        mapScopedFsNoteError(err, relPath)
+      }
+
+      if (options.deleteOrphanAssets !== true || candidateAssets.length === 0) {
+        return { path: relPath, deleted: true, deletedAssets: [], retainedAssets: [] }
+      }
+
+      const scan = await scanVaultAssetReferencesWithFs(fs, { signal: deps.signal })
+      const deletedAssets: string[] = []
+      const retainedAssets: NoteRetainedAsset[] = []
+
+      for (const assetPath of candidateAssets) {
+        if (excludeSet.has(assetPath)) {
+          retainedAssets.push({ path: assetPath, reason: 'excluded' })
+          continue
+        }
+        if (!scan.scanComplete || noteScanSkipped) {
+          retainedAssets.push({ path: assetPath, reason: 'reference_scan_incomplete' })
+          continue
+        }
+        const refs = scan.referencesByAsset.get(assetPath)
+        if (refs !== undefined && refs.length > 0) {
+          retainedAssets.push({
+            path: assetPath,
+            reason: 'referenced_by_other_notes',
+            referencedBy: refs,
+          })
+          continue
+        }
+        try {
+          await deps.deleteAsset(assetPath)
+          deletedAssets.push(assetPath)
+        } catch (err) {
+          if (err instanceof HelmxError && err.code === 'not_found') {
+            retainedAssets.push({ path: assetPath, reason: 'not_found' })
+          } else {
+            retainedAssets.push({ path: assetPath, reason: 'delete_failed' })
+          }
+        }
+      }
+
+      return {
+        path: relPath,
+        deleted: true,
+        deletedAssets,
+        retainedAssets,
+      }
+    },
+    { signal: deps.signal },
+  )
 }

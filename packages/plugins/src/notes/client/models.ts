@@ -20,6 +20,7 @@ export const MAX_PERSISTED_EXPANDED_DIRS = 128
 export interface NotesVaultSource {
   id: string
   label: string
+  nodeId: string
   path: string
 }
 
@@ -30,9 +31,11 @@ export interface NotesSourcesDoc {
 export interface NotesVaultInfo {
   id: string
   label: string
+  nodeId: string
   path: string
   isDefault: boolean
   exists: boolean
+  online: boolean
 }
 
 export interface NotesVaultsResult {
@@ -143,15 +146,21 @@ export interface NoteRevisionResult {
   content: string
 }
 
+export interface PlanInboxMergeSource {
+  path: string
+  expectedSha256: string
+}
+
 export interface PlanInboxProposalItem {
   id: string
-  kind: 'update' | 'create' | 'move' | 'delete'
+  kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
   summary: string
   vault: string
   path: string
   targetVault?: string
   targetPath?: string
   expectedSha256?: string
+  sourcePaths?: PlanInboxMergeSource[]
   beforeContent?: string
   newContent?: string
 }
@@ -165,7 +174,7 @@ export interface PlanInboxCleanupResult {
 export interface ApplyProposalResult {
   applied: Array<{
     id: string
-    kind: 'update' | 'create' | 'move' | 'delete'
+    kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
     vault: string
     path: string
     targetVault?: string
@@ -174,14 +183,14 @@ export interface ApplyProposalResult {
   }>
   skippedConflicts: Array<{
     id: string
-    kind: 'update' | 'create' | 'move' | 'delete'
+    kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
     vault: string
     path: string
     reason: string
   }>
   errors: Array<{
     id: string
-    kind: 'update' | 'create' | 'move' | 'delete'
+    kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
     vault: string
     path: string
     code: string
@@ -276,6 +285,8 @@ export function readClientVaultSources(doc: unknown): NotesVaultSource[] {
     const rec = item as Partial<NotesVaultSource>
     const id = typeof rec.id === 'string' ? rec.id.trim() : ''
     const label = typeof rec.label === 'string' ? rec.label.trim() : ''
+    const rawNodeId = typeof rec.nodeId === 'string' ? rec.nodeId.trim() : ''
+    const nodeId = rawNodeId !== '' ? rawNodeId : 'local'
     const p = typeof rec.path === 'string' ? rec.path.trim() : ''
     if (
       id === '' ||
@@ -288,9 +299,32 @@ export function readClientVaultSources(doc: unknown): NotesVaultSource[] {
       continue
     }
     seen.add(id)
-    out.push({ id, label, path: p })
+    out.push({ id, label, nodeId, path: p })
   }
   return out
+}
+
+export function formatVaultMetaPath(
+  vault: Pick<NotesVaultInfo, 'nodeId' | 'path'>,
+): string | undefined {
+  const cleanPath = vault.path.trim()
+  const cleanNode = vault.nodeId.trim() || 'local'
+  if (cleanNode !== 'local') {
+    return cleanPath !== '' ? `${cleanNode} · ${cleanPath}` : cleanNode
+  }
+  return cleanPath !== '' ? cleanPath : undefined
+}
+
+export function isNodeOfflineError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') {
+    return typeof err === 'string' && /node_offline|is offline/i.test(err)
+  }
+  const rec = err as { code?: unknown; message?: unknown; error?: { code?: unknown } }
+  if (rec.code === 'node_offline' || rec.error?.code === 'node_offline') return true
+  if (typeof rec.message === 'string' && /node_offline|is offline/i.test(rec.message)) {
+    return true
+  }
+  return false
 }
 
 export function makeNoteTabKey(vaultId: string, relPath: string): string {

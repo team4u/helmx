@@ -17,7 +17,7 @@ import { execFile } from 'node:child_process'
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type HelmxHostReadOnlyGitHistoryApi } from '@helmx/protocol'
 import { NOTES_MAX_FILE_BYTES } from './contracts.js'
 import { isPathInsideRoot, normalizeNoteRelPath, resolveVaultRealRoot } from './vault.js'
 
@@ -513,5 +513,111 @@ export async function initVaultGitRepo(
       500,
       { vaultRoot: vaultReal },
     )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cross-Node Host `readOnlyGitHistory` Adapters (Local + Remote POSIX/Windows)
+// ---------------------------------------------------------------------------
+
+function mapHostGitError(err: unknown, relPath?: string): never {
+  if (err instanceof HelmxError) {
+    if (err.code === 'path_escape') {
+      throw new HelmxError('notes_path_escape', err.message, 403, {
+        ...(err.details ?? {}),
+        ...(relPath !== undefined ? { path: relPath } : {}),
+      })
+    }
+    if (err.code === 'payload_too_large') {
+      throw new HelmxError('notes_file_too_large', err.message, 413, {
+        ...(err.details ?? {}),
+        ...(relPath !== undefined ? { path: relPath } : {}),
+      })
+    }
+    if (err.code === 'git_unavailable') {
+      throw new HelmxError('notes_git_unavailable', err.message, 501, err.details)
+    }
+    if (err.code === 'git_already_initialized') {
+      throw new HelmxError('notes_git_already_initialized', err.message, 409, err.details)
+    }
+    if (err.code === 'git_error') {
+      throw new HelmxError('notes_git_error', err.message, 500, err.details)
+    }
+    throw err
+  }
+  throw err
+}
+
+/** Detect Git repo status for a local or remote Vault via `ctx.host.readOnlyGitHistory.detectRepo`. */
+export async function detectVaultGitRepoViaHost(
+  git: HelmxHostReadOnlyGitHistoryApi,
+  nodeId: string,
+  vaultRoot: string,
+  signal?: AbortSignal,
+): Promise<VaultGitRepoInfo> {
+  try {
+    const info = await git.detectRepo(nodeId, vaultRoot, signal)
+    return {
+      gitAvailable: info.gitAvailable,
+      ...(info.repoRoot !== undefined ? { repoRoot: info.repoRoot } : {}),
+      isVaultOwnRepo: info.isOwnRepo,
+      canInitGit: info.canInitGit,
+    }
+  } catch (err) {
+    mapHostGitError(err)
+  }
+}
+
+/** List read-only Git history for a single Vault note via `ctx.host.readOnlyGitHistory.listFileHistory`. */
+export async function listNoteGitHistoryViaHost(
+  git: HelmxHostReadOnlyGitHistoryApi,
+  nodeId: string,
+  vaultRoot: string,
+  relPath: string,
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<NoteGitHistoryResult> {
+  const normalizedRelPath = normalizeNoteRelPath(relPath)
+  try {
+    return await git.listFileHistory(nodeId, vaultRoot, normalizedRelPath, {
+      ...(limit !== undefined ? { limit } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    })
+  } catch (err) {
+    mapHostGitError(err, normalizedRelPath)
+  }
+}
+
+/** Read a historical Git revision for a single Vault note via `ctx.host.readOnlyGitHistory.readFileRevision`. */
+export async function readNoteGitRevisionViaHost(
+  git: HelmxHostReadOnlyGitHistoryApi,
+  nodeId: string,
+  vaultRoot: string,
+  relPath: string,
+  rev: string,
+  signal?: AbortSignal,
+): Promise<NoteGitRevisionResult> {
+  const normalizedRelPath = normalizeNoteRelPath(relPath)
+  try {
+    return await git.readFileRevision(nodeId, vaultRoot, normalizedRelPath, rev, {
+      maxBytes: NOTES_MAX_FILE_BYTES,
+      ...(signal !== undefined ? { signal } : {}),
+    })
+  } catch (err) {
+    mapHostGitError(err, normalizedRelPath)
+  }
+}
+
+/** Initialize a Git repo in a local or remote Vault via `ctx.host.readOnlyGitHistory.initRepo`. */
+export async function initVaultGitRepoViaHost(
+  git: HelmxHostReadOnlyGitHistoryApi,
+  nodeId: string,
+  vaultRoot: string,
+  signal?: AbortSignal,
+): Promise<InitVaultGitResult> {
+  try {
+    return await git.initRepo(nodeId, vaultRoot, signal)
+  } catch (err) {
+    mapHostGitError(err)
   }
 }

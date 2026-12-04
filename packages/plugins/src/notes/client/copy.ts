@@ -115,14 +115,17 @@ export const NOTES_COPY = {
   defaultVaultLabel: { en: 'Default Vault', 'zh-CN': '默认笔记库' },
   vaultSwitcherLabel: { en: 'Switch vault', 'zh-CN': '切换笔记库' },
   vaultSwitcherHeading: { en: 'Vaults', 'zh-CN': '笔记库' },
-  linkLocalFolder: { en: 'Link local folder...', 'zh-CN': '关联本地文件夹…' },
+  linkLocalFolder: { en: 'Link folder...', 'zh-CN': '关联文件夹…' },
   manageVaults: { en: 'Manage vaults...', 'zh-CN': '管理笔记本…' },
-  linkVaultDrawerTitle: { en: 'Link Local Folder', 'zh-CN': '关联本地文件夹' },
-  linkVaultPathLabel: { en: 'Local Folder Path', 'zh-CN': '本地文件夹路径' },
+  linkVaultDrawerTitle: { en: 'Link Folder', 'zh-CN': '关联文件夹' },
+  linkVaultNodeLabel: { en: 'Compute Node', 'zh-CN': '所在节点' },
+  linkVaultNodeLocal: { en: 'Local', 'zh-CN': '本机 (local)' },
+  linkVaultNodeOfflineTag: { en: 'Offline', 'zh-CN': '离线' },
+  linkVaultPathLabel: { en: 'Folder Path', 'zh-CN': '文件夹路径' },
   linkVaultPathPlaceholder: { en: '/path/to/your/notes', 'zh-CN': '/path/to/your/notes' },
   linkVaultPathHint: {
-    en: 'Existing Markdown files are mounted in place with full read/write support. No subdirectories or git repositories are auto-created.',
-    'zh-CN': '原位挂载本地文件夹并支持完整读写编辑，不会自动创建子目录或初始化 Git 仓库。',
+    en: 'Existing Markdown files on local or remote nodes are mounted in place with full read/write support. No subdirectories or git repositories are auto-created.',
+    'zh-CN': '原位挂载本地或远端节点文件夹并支持完整读写编辑，不会自动创建子目录或初始化 Git 仓库。',
   },
   linkVaultNameLabel: { en: 'Display Name (optional)', 'zh-CN': '显示名称（可选）' },
   linkVaultNamePlaceholder: { en: 'Defaults to folder name', 'zh-CN': '留空默认使用文件夹名称' },
@@ -131,6 +134,8 @@ export const NOTES_COPY = {
   manageVaultsAddButton: { en: 'Link Folder', 'zh-CN': '关联文件夹' },
   vaultBadgeDefault: { en: 'Default', 'zh-CN': '默认' },
   vaultBadgeMissing: { en: 'Folder missing', 'zh-CN': '目录不存在' },
+  vaultBadgeOffline: { en: 'Offline', 'zh-CN': '离线' },
+  remoteNodeOfflineTitle: { en: 'Remote node is offline', 'zh-CN': '远端节点已离线' },
   vaultRenameAction: { en: 'Rename', 'zh-CN': '重命名' },
   vaultUnlinkAction: { en: 'Unlink', 'zh-CN': '取消关联' },
   vaultUnlinkConfirmTitle: { en: 'Unlink vault?', 'zh-CN': '确认取消关联笔记本？' },
@@ -145,6 +150,16 @@ export const NOTES_COPY = {
   rewriteSelection: { en: 'AI Rewrite', 'zh-CN': 'AI 改写' },
   rewriteSelectionTitle: { en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)', 'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)' },
 } as const satisfies Record<string, LocalizedText>
+
+export function notesRemoteNodeOfflineHint(nodeId: string, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    {
+      en: `Node "${nodeId}" is currently offline. Notes in this vault will resume automatically as soon as the node reconnects.`,
+      'zh-CN': `节点「${nodeId}」当前处于离线状态。节点重新上线后，该笔记库将自动恢复访问。`,
+    },
+    locale,
+  )
+}
 
 export function notesSourceConversationLabel(conversationId: number, locale: HelmxLocale): string {
   return resolveLocalizedText(

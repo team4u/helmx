@@ -61,10 +61,24 @@ export interface NotesIndexScanCandidate {
   searchBody?: string
 }
 
-export interface NotesIndexVaultSyncTarget {
+export interface NotesIndexVaultSyncHooks {
+  /** Cross-node candidate lister (e.g. via `ScopedNodeFs.scanTree`), bypassing local `node:fs`. */
+  listCandidates?: () => Promise<ReadonlyArray<NotesIndexScanCandidate>>
+  /** Cross-node note reader (e.g. via `ScopedNodeFs.readText`), bypassing local `node:fs`. */
+  readNote?: (
+    relPath: string,
+  ) => Promise<{ content: string; size: number; modifiedAt: number; sha256: string } | null>
+}
+
+export interface NotesIndexVaultSyncTarget extends NotesIndexVaultSyncHooks {
   id: string
   root: string
   scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>
+}
+
+export interface NotesSyncAllVaultsOptions {
+  /** Mounted vault IDs whose host node is currently offline; their cached FTS5/backlink rows MUST be preserved. */
+  preserveVaultIds?: Iterable<string>
 }
 
 export interface NotesVaultSyncSummary {
@@ -98,6 +112,8 @@ export interface UpsertSingleNoteInput {
 export interface NotesSearchQuery {
   query: string
   vault?: string
+  /** Optional whitelist of online Vault IDs (empty array returns `[]` immediately). */
+  vaultIds?: ReadonlyArray<string>
   tag?: string
   limit?: number
 }
@@ -849,17 +865,24 @@ export class NotesSearchIndex {
     vaultId: string,
     vaultRoot: string,
     scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>,
+    hooks?: NotesIndexVaultSyncHooks,
   ): Promise<NotesVaultSyncSummary> {
     this.assertOpen()
     const normVault = normalizeVaultIdParam(vaultId)
-    const vaultReal = vaultRoot.trim() !== '' ? await resolveVaultRealRoot(vaultRoot) : undefined
+    const useRemoteHooks = hooks?.listCandidates !== undefined || hooks?.readNote !== undefined
+    const vaultReal =
+      !useRemoteHooks && vaultRoot.trim() !== ''
+        ? await resolveVaultRealRoot(vaultRoot)
+        : undefined
 
     const candidates: ReadonlyArray<NotesIndexScanCandidate> =
       scannedNotes !== undefined
         ? scannedNotes
-        : vaultReal !== undefined
-          ? await statWalkVaultMarkdown(vaultReal)
-          : []
+        : hooks?.listCandidates !== undefined
+          ? await hooks.listCandidates()
+          : vaultReal !== undefined
+            ? await statWalkVaultMarkdown(vaultReal)
+            : []
 
     const existingRows = this.db
       .prepare('SELECT rel_path, mtime_ms, size FROM note_files WHERE vault_id = ?')
@@ -907,7 +930,21 @@ export class NotesSearchIndex {
         continue
       }
 
-      if (vaultReal !== undefined) {
+      if (hooks?.readNote !== undefined) {
+        const remoteFile = await hooks.readNote(relPath)
+        if (remoteFile !== null) {
+          toUpsert.push(
+            prepareNoteRow(normVault, relPath, {
+              content: remoteFile.content,
+              sha256: remoteFile.sha256,
+              modifiedAt: remoteFile.modifiedAt,
+              mtimeMs: candidate.mtimeMs ?? remoteFile.modifiedAt,
+              size: remoteFile.size,
+            }),
+          )
+          continue
+        }
+      } else if (vaultReal !== undefined) {
         const diskFile = await readContainedVaultMarkdown(vaultReal, relPath)
         if (diskFile !== null) {
           toUpsert.push(
@@ -966,24 +1003,45 @@ export class NotesSearchIndex {
   }
 
   /**
-   * Incrementally sync all mounted Vaults and prune any previously indexed Vaults
-   * that are no longer mounted.
+   * Incrementally sync all online mounted Vaults and prune ONLY unmounted Vaults.
+   * Any Vault ID passed in `options.preserveVaultIds` (temporarily offline mounted
+   * remote vaults) keeps all cached FTS5 / metadata / backlink rows intact!
    */
   async syncAllVaults(
     vaults: ReadonlyArray<NotesIndexVaultSyncTarget>,
+    options: NotesSyncAllVaultsOptions = {},
   ): Promise<NotesAllVaultsSyncSummary> {
     this.assertOpen()
-    const mountedIds = new Set<string>()
+    const syncedIds = new Set<string>()
+    const keepIds = new Set<string>()
     let updatedNotes = 0
     let skippedNotes = 0
     let removedNotes = 0
 
     for (const vault of vaults) {
-      const summary = await this.syncVault(vault.id, vault.root, vault.scannedNotes)
-      mountedIds.add(summary.vaultId)
+      const hooks =
+        vault.listCandidates !== undefined || vault.readNote !== undefined
+          ? {
+              ...(vault.listCandidates !== undefined ? { listCandidates: vault.listCandidates } : {}),
+              ...(vault.readNote !== undefined ? { readNote: vault.readNote } : {}),
+            }
+          : undefined
+      const summary = await this.syncVault(vault.id, vault.root, vault.scannedNotes, hooks)
+      syncedIds.add(summary.vaultId)
+      keepIds.add(summary.vaultId)
       updatedNotes += summary.updated
       skippedNotes += summary.skipped
       removedNotes += summary.removed
+    }
+
+    if (options.preserveVaultIds !== undefined) {
+      for (const rawPreserveId of options.preserveVaultIds) {
+        try {
+          keepIds.add(normalizeVaultIdParam(rawPreserveId))
+        } catch {
+          // Ignore invalid vault IDs in preserve list.
+        }
+      }
     }
 
     const indexedVaultRows = this.db
@@ -991,7 +1049,7 @@ export class NotesSearchIndex {
       .all() as Array<{ vault_id: string }>
     const staleVaults = indexedVaultRows
       .map((row) => row.vault_id)
-      .filter((id) => !mountedIds.has(id))
+      .filter((id) => !keepIds.has(id))
 
     if (staleVaults.length > 0) {
       this.runInTransaction(() => {
@@ -1004,7 +1062,7 @@ export class NotesSearchIndex {
     }
 
     return {
-      syncedVaults: mountedIds.size,
+      syncedVaults: syncedIds.size,
       updatedNotes,
       skippedNotes,
       removedNotes,
@@ -1077,6 +1135,11 @@ export class NotesSearchIndex {
     if (vaultFilter !== undefined) {
       filterClauses.push('AND nf.vault_id = ?')
       filterParams.push(vaultFilter)
+    } else if (options.vaultIds !== undefined) {
+      const normalizedIds = [...new Set(options.vaultIds.map((id) => normalizeVaultIdParam(id)))]
+      if (normalizedIds.length === 0) return []
+      filterClauses.push(`AND nf.vault_id IN (${normalizedIds.map(() => '?').join(', ')})`)
+      filterParams.push(...normalizedIds)
     }
     if (tagFilter !== undefined) {
       filterClauses.push(

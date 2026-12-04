@@ -806,7 +806,7 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('ComposerCaptureMenuItem hides when conversation is undefined and silently captures + opens split screen on click', TIMEOUT, async () => {
+  test('ComposerCaptureMenuItem hides when conversation is undefined and silently captures with notification only (no split screen)', TIMEOUT, async () => {
     const ctx = makeSpyCtx({
       locale: 'zh-CN',
       callAction: async () => ({
@@ -836,7 +836,7 @@ describe('notes-hub-widgets', () => {
     assert.ok(standbyMount.host.querySelector('[data-notes-capture-menu-item="true"]') === null)
     standbyMount.unmount()
 
-    // 2. Active conversation -> invokes capture_conversation silently, closes menu, notifies & opens split screen
+    // 2. Active conversation -> invokes capture_conversation silently, closes menu, notifies title & path WITHOUT splitting screen
     let menuClosed = 0
     const mounted = mountIntoDom(
       e(
@@ -878,9 +878,81 @@ describe('notes-hub-widgets', () => {
       assert.equal(ctx.notifyCalls.length, 1)
       assert.equal(ctx.notifyCalls[0]!.tone, 'info')
       assert.ok(ctx.notifyCalls[0]!.message.includes('Architecture Review'))
-      assert.deepEqual(ctx.splitScreenCalls, [
-        'screen:builtin:notes/library?path=inbox%2F2026-12%2Farchitecture-review.md',
-      ])
+      assert.ok(ctx.notifyCalls[0]!.message.includes('inbox/2026-12/architecture-review.md'))
+      assert.deepEqual(ctx.splitScreenCalls, [], 'silent capture must NOT open split screen')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('InboxOrganizerDrawer supports optional hint input and renders atomic merge proposal as a single checkbox', TIMEOUT, async () => {
+    const generatedHints: Array<string | undefined> = []
+    const appliedBatches: string[][] = []
+    const mounted = mountIntoDom(
+      e(
+        UiLocaleProvider,
+        { locale: 'en' },
+        e(mods.InboxOrganizerDrawer, {
+          open: true,
+          inline: true,
+          locale: 'en',
+          loading: false,
+          applying: false,
+          onClose: () => {},
+          onGenerate: (hint?: string) => generatedHints.push(hint),
+          onApply: (ids: string[]) => appliedBatches.push(ids),
+          proposals: [
+            {
+              id: 'merge:1:topics/architecture.md',
+              kind: 'merge',
+              summary: 'Merge 2 architecture notes into topics/architecture.md',
+              vault: 'default',
+              path: 'inbox/a.md',
+              targetVault: 'default',
+              targetPath: 'topics/architecture.md',
+              sourcePaths: [
+                { path: 'inbox/a.md', expectedSha256: 'sha-a' },
+                { path: 'inbox/b.md', expectedSha256: 'sha-b' },
+              ],
+              beforeContent: '',
+              newContent: '---\ntitle: "Architecture"\n---\n\nMerged content\n',
+            },
+          ],
+        }),
+      ),
+    )
+
+    try {
+      const mergeRow = mounted.host.querySelector('[data-proposal-kind="merge"]')
+      assert.ok(mergeRow !== null, 'merge proposal should render with data-proposal-kind="merge"')
+      assert.ok((mergeRow.textContent ?? '').includes('Merge'))
+      assert.ok((mergeRow.textContent ?? '').includes('inbox/a.md + inbox/b.md -> topics/architecture.md'))
+      assert.equal(mounted.host.querySelectorAll('button[role="checkbox"]').length, 1, 'merge renders as 1 atomic checkbox')
+
+      const hintInput = mounted.host.querySelector('input[aria-label="Inbox organization hint"]') as HTMLInputElement | null
+      assert.ok(hintInput !== null, 'optional hint input should render inside InboxOrganizerDrawer')
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      act(() => {
+        setter?.call(hintInput, 'group architecture decisions')
+        hintInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      const regenBtn = [...mounted.host.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Regenerate'),
+      )
+      assert.ok(regenBtn !== undefined)
+      act(() => {
+        regenBtn.click()
+      })
+      assert.deepEqual(generatedHints, ['group architecture decisions'])
+
+      const applyBtn = [...mounted.host.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Apply selected (1)'),
+      )
+      assert.ok(applyBtn !== undefined)
+      act(() => {
+        applyBtn.click()
+      })
+      assert.deepEqual(appliedBatches, [['merge:1:topics/architecture.md']])
     } finally {
       mounted.unmount()
     }

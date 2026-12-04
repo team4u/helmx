@@ -226,6 +226,7 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     envFileInfo: guardRpc(files.envFileInfo),
     envListDir: guardRpc(files.envListDir),
     envListFiles: guardRpc(files.envListFiles),
+    envScanTree: guardRpc(files.envScanTree),
     envCanonicalPath: guardRpc(files.envCanonicalPath),
     envExists: guardRpc(files.envExists),
     envPathUsage: guardRpc(files.envPathUsage),

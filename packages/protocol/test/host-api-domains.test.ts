@@ -91,7 +91,16 @@ type SliceOwnership = [
   >,
   Equal<
     keyof HelmxHostEnvApi,
-    'nodeIpc' | 'openTunnel' | 'executionEnv' | 'withFileLock' | 'atomicWriteFile' | 'inspectNodePathUsage'
+    | 'nodeIpc'
+    | 'openTunnel'
+    | 'executionEnv'
+    | 'withFileLock'
+    | 'atomicWriteFile'
+    | 'withTargetLock'
+    | 'scanNodeTree'
+    | 'scopedFs'
+    | 'readOnlyGitHistory'
+    | 'inspectNodePathUsage'
   >,
 ]
 

@@ -405,3 +405,69 @@ test('search-index: incremental syncVault/syncAllVaults skips unchanged files, p
     await cleanupDir(rootDir)
   }
 })
+
+test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVaultIds and supports vaultIds filter', TIMEOUT, async () => {
+  const rootDir = await makeTempDir('helmx-notes-index-offline-preserve-')
+  try {
+    const dataDir = path.join(rootDir, 'data')
+    const defaultVault = path.join(rootDir, 'vault-default')
+    const remoteVault = path.join(rootDir, 'vault-remote')
+    await mkdir(path.join(defaultVault, 'topics'), { recursive: true })
+    await mkdir(path.join(remoteVault, 'specs'), { recursive: true })
+
+    await writeFile(
+      path.join(defaultVault, 'topics', 'local.md'),
+      '---\ntitle: "Local Cache"\n---\n\nLocal Redis notes.\n',
+    )
+    await writeFile(
+      path.join(remoteVault, 'specs', 'remote.md'),
+      '---\ntitle: "Remote Cluster"\n---\n\nRemote Redis cluster linking [Local](screen:builtin:notes/library?path=topics%2Flocal.md).\n',
+    )
+
+    const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
+    try {
+      const scanDefault = await scanVaultNotes(defaultVault)
+      const scanRemote = await scanVaultNotes(remoteVault)
+
+      // Both vaults online initially
+      await idx.syncAllVaults([
+        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
+        { id: 'remote-box', root: remoteVault, scannedNotes: scanRemote.allNotes },
+      ])
+      assert.equal(idx.search({ query: 'Redis' }).length, 2)
+      assert.equal(idx.getBacklinks('default', 'topics/local.md').length, 1)
+
+      // Remote vault goes offline -> syncAllVaults preserves its FTS5 & backlink rows!
+      const offlineSync = await idx.syncAllVaults(
+        [{ id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes }],
+        { preserveVaultIds: ['remote-box'] },
+      )
+      assert.equal(offlineSync.removedVaults, 0)
+      assert.equal(idx.search({ query: 'Redis' }).length, 2, 'offline vault rows must remain in FTS5')
+      assert.equal(idx.getBacklinks('default', 'topics/local.md').length, 1, 'offline vault backlinks must remain')
+
+      // Online-only search (e.g. Omnibox / complete_notes) filters via vaultIds whitelist cleanly
+      const onlineOnly = idx.search({ query: 'Redis', vaultIds: ['default'] })
+      assert.deepEqual(
+        onlineOnly.map((h) => `${h.vault}:${h.path}`),
+        ['default:topics/local.md'],
+      )
+      assert.deepEqual(idx.search({ query: 'Redis', vaultIds: [] }), [])
+
+      // Explicitly unmounting remote-box omits it from preserveVaultIds -> purges its rows cleanly
+      const unmountedSync = await idx.syncAllVaults([
+        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
+      ])
+      assert.equal(unmountedSync.removedVaults, 1)
+      assert.deepEqual(
+        idx.search({ query: 'Redis' }).map((h) => `${h.vault}:${h.path}`),
+        ['default:topics/local.md'],
+      )
+      assert.deepEqual(idx.getBacklinks('default', 'topics/local.md'), [])
+    } finally {
+      idx.close()
+    }
+  } finally {
+    await cleanupDir(rootDir)
+  }
+})

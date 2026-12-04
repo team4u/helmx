@@ -5,9 +5,8 @@
  * - Hidden when `conversation === undefined` (standby drafts have no saved
  *   conversation entries yet);
  * - On click: closes the menu immediately and invokes `capture_conversation`
- *   silently (zero blocking confirmation modal!), notifies the user with concise
- *   feedback, and opens the captured note in split view via
- *   `ctx.openSplitScreen(result.target)` when `target` is returned.
+ *   silently (zero blocking confirmation modal and zero split-screen interruption!),
+ *   notifying the user with the captured note's title and path.
  *
  * Fast Refresh compliant: exports only React components and TS types.
  */
@@ -48,8 +47,15 @@ function parseCaptureResult(raw: unknown): CaptureConversationResult {
 }
 
 function formatCapturedNotice(result: CaptureConversationResult, locale: HelmxLocale): string {
-  const label = result.title?.trim() || result.path?.trim()
-  if (label === undefined || label === '') {
+  const title = result.title?.trim() ?? ''
+  const notePath = result.path?.trim() ?? ''
+  if (title !== '' && notePath !== '') {
+    return locale === 'zh-CN'
+      ? `已沉淀到笔记：${title} (${notePath})`
+      : `Captured to notes: ${title} (${notePath})`
+  }
+  const label = title || notePath
+  if (label === '') {
     return resolveLocalizedText(CAPTURE_MENU_COPY.capturedFallback, locale)
   }
   return locale === 'zh-CN' ? `已沉淀到笔记：${label}` : `Captured to notes: ${label}`
@@ -92,9 +98,6 @@ export function ComposerCaptureMenuItem(props: ComposerCaptureMenuItemProps): Re
       )
       const result = parseCaptureResult(raw)
       ctx.notify(formatCapturedNotice(result, locale), 'info')
-      if (result.target !== undefined && result.target.trim() !== '') {
-        ctx.openSplitScreen(result.target)
-      }
       onCaptured?.(result)
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err)

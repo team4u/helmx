@@ -31,6 +31,7 @@ export const NOTES_MAX_SCAN_FILES = 2000
 
 export interface NotesPluginConfig {
   vaultDir?: string
+  autoCommit?: boolean
 }
 
 export interface NotesMetaDoc {
@@ -40,6 +41,7 @@ export interface NotesMetaDoc {
 export interface NotesVaultSource {
   id: string
   label: string
+  nodeId: string
   path: string
 }
 
@@ -50,9 +52,11 @@ export interface NotesSourcesDoc {
 export interface NotesVaultInfo {
   id: string
   label: string
+  nodeId: string
   path: string
   isDefault: boolean
   exists: boolean
+  online: boolean
 }
 
 export interface NotesVaultsResult {
@@ -61,6 +65,7 @@ export interface NotesVaultsResult {
 
 export interface AddVaultInput {
   path: string
+  nodeId?: string
   id?: string
   label?: string
 }
@@ -238,6 +243,7 @@ export interface CaptureConversationInput {
   conversationId?: number
   vault?: string
   hint?: string
+  model?: string
 }
 
 export interface CaptureConversationResult {
@@ -293,17 +299,25 @@ export interface InitGitResult {
 export interface PlanInboxCleanupInput {
   vault?: string
   limit?: number
+  hint?: string
+  model?: string
+}
+
+export interface PlanInboxMergeSource {
+  path: string
+  expectedSha256: string
 }
 
 export interface PlanInboxProposalItem {
   id: string
-  kind: 'update' | 'create' | 'move' | 'delete'
+  kind: 'update' | 'create' | 'move' | 'delete' | 'merge'
   summary: string
   vault: string
   path: string
   targetVault?: string
   targetPath?: string
   expectedSha256?: string
+  sourcePaths?: PlanInboxMergeSource[]
   beforeContent?: string
   newContent?: string
 }
@@ -384,14 +398,16 @@ export const VAULT_ID_PARAM_SCHEMA = {
 
 export const VAULT_INFO_SCHEMA = {
   type: 'object',
-  required: ['id', 'label', 'path', 'isDefault', 'exists'],
+  required: ['id', 'label', 'nodeId', 'path', 'isDefault', 'exists', 'online'],
   additionalProperties: false,
   properties: {
     id: { type: 'string', description: 'Unique Vault identifier ("default" or external vault ID)' },
     label: { type: 'string', description: 'Display name of the Vault' },
-    path: { type: 'string', description: 'Local absolute root directory path of the Vault' },
+    nodeId: { type: 'string', description: 'Compute node ID hosting this Vault ("local" or registered remote node ID)' },
+    path: { type: 'string', description: 'Absolute root directory path of the Vault on its host node' },
     isDefault: { type: 'boolean', description: 'Whether this entry is the built-in primary Vault' },
-    exists: { type: 'boolean', description: 'Whether the local directory currently exists on disk' },
+    exists: { type: 'boolean', description: 'Whether the directory currently exists on its host node when online' },
+    online: { type: 'boolean', description: 'Whether the host compute node for this Vault is currently online' },
   },
 } as const
 
@@ -409,7 +425,7 @@ export const VAULTS_OUTPUT_SCHEMA = {
     vaults: {
       type: 'array',
       items: VAULT_INFO_SCHEMA,
-      description: 'Default Vault followed by all registered external local folder vaults',
+      description: 'Default Vault followed by all registered external local or remote folder vaults',
     },
   },
 } as const
@@ -422,7 +438,12 @@ export const ADD_VAULT_INPUT_SCHEMA = {
     path: {
       type: 'string',
       minLength: 1,
-      description: 'Local absolute directory path to mount as an external Notes Vault',
+      description: 'Absolute directory path on the target node to mount as an external Notes Vault',
+    },
+    nodeId: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional target compute node ID hosting the directory (defaults to "local")',
     },
     id: {
       type: 'string',
@@ -849,6 +870,11 @@ export const CAPTURE_CONVERSATION_INPUT_SCHEMA = {
       type: 'string',
       description: 'Optional focus hint or vault prefix for conversation distillation',
     },
+    model: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional explicit model or tier reference override for conversation distillation',
+    },
   },
 } as const
 
@@ -966,6 +992,33 @@ export const PLAN_INBOX_INPUT_SCHEMA = {
       maximum: 100,
       description: 'Optional maximum number of inbox notes to analyze (defaults to 30)',
     },
+    hint: {
+      type: 'string',
+      description: 'Optional focus instruction or organization guidance for inbox cleanup planning',
+    },
+    model: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional explicit model or tier reference override for inbox cleanup planning',
+    },
+  },
+} as const
+
+export const PLAN_INBOX_MERGE_SOURCE_SCHEMA = {
+  type: 'object',
+  required: ['path', 'expectedSha256'],
+  additionalProperties: false,
+  properties: {
+    path: {
+      type: 'string',
+      minLength: 1,
+      description: 'Vault-relative POSIX path of an inbox source note absorbed by a merge proposal',
+    },
+    expectedSha256: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optimistic CAS SHA-256 digest of the source note before merge',
+    },
   },
 } as const
 
@@ -977,15 +1030,21 @@ export const PLAN_INBOX_PROPOSAL_ITEM_SCHEMA = {
     id: { type: 'string', minLength: 1, description: 'Unique proposal identifier' },
     kind: {
       type: 'string',
-      enum: ['update', 'create', 'move', 'delete'],
+      enum: ['update', 'create', 'move', 'delete', 'merge'],
       description: 'Proposed organizer operation kind',
     },
     summary: { type: 'string', minLength: 1, description: 'Concise human-readable description of the proposal' },
     vault: { type: 'string', minLength: 1, description: 'Source Vault ID' },
     path: { type: 'string', minLength: 1, description: 'Source Vault-relative POSIX note path' },
-    targetVault: { type: 'string', minLength: 1, description: 'Optional destination Vault ID for move operations' },
-    targetPath: { type: 'string', minLength: 1, description: 'Optional destination path for move operations' },
+    targetVault: { type: 'string', minLength: 1, description: 'Optional destination Vault ID for move or merge operations' },
+    targetPath: { type: 'string', minLength: 1, description: 'Optional destination path for move or merge operations' },
     expectedSha256: { type: 'string', minLength: 1, description: 'Current SHA-256 digest for CAS protection' },
+    sourcePaths: {
+      type: 'array',
+      minItems: 1,
+      items: PLAN_INBOX_MERGE_SOURCE_SCHEMA,
+      description: 'Source inbox notes with CAS digests absorbed atomically by a merge proposal',
+    },
     beforeContent: { type: 'string', description: 'Original Markdown content for diff preview' },
     newContent: { type: 'string', description: 'Proposed Markdown content for diff preview and application' },
   },
