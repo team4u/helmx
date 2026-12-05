@@ -7,6 +7,8 @@
  * - Dual-tier persistence via `UiStateStore` (`workspace-scene-model.ts`: `sessionStorage` exact scene +
  *   `localStorage` pinned-only durable baseline, strict schema validation, corrupt JSON & storage-throw resilience);
  * - Automatic pruning on conversation deletion (after catalog load) and plugin disable;
+ * - Guard-evaluated batch close (`closeWorkspaceTabSet`: fixed protection, neighbor / `fallbackActiveKey`
+ *   activation, `recentlyClosed` LIFO push with companion right stage) and store close-guard veto semantics;
  * - Placement directly inside `main.helmx-main-stage` above `.helmx-panes` (spanning primary & right stage),
  *   SSR `renderToString` safety, close neighbor navigation without deleting conversations, and `en` / `zh-CN` i18n.
  */
@@ -19,6 +21,7 @@ import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protoco
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
+import type { RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
@@ -28,16 +31,12 @@ import {
   MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
   activateWorkspaceTab,
   buildWorkspaceTabItem,
-  closeAllWorkspaceTabs,
-  closeOtherWorkspaceTabs,
-  closeWorkspaceTab,
-  closeWorkspaceTabsToRight,
+  closeWorkspaceTabSet,
   commitWorkspaceStandbyTab,
   createEmptyWorkspaceTabsState,
   isPersistableWorkspaceTabKey,
   parseScreenTabKey,
   parseWorkspaceTabKeyToTarget,
-  peekReopenableWorkspaceTab,
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
   rekeyPreCatalogScreenTabs,
@@ -51,6 +50,7 @@ import {
   syncWorkspacePrimaryTarget,
   targetToWorkspaceTabKey,
   type WorkspaceTabsCatalog,
+  type WorkspaceTabsControllerState,
 } from '../src/shell/workspace-tabs-model.js'
 import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
@@ -217,7 +217,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     })
 
     // Closing Notes Library drops its stale remembered params.
-    state = closeWorkspaceTab(state, 'screen:builtin:notes/library', catalog)
+    state = closeWorkspaceTabSet(state, new Set(['screen:builtin:notes/library']), catalog)
     assert.equal(Object.hasOwn(state.targetByKey, 'screen:builtin:notes/library'), false)
     assert.deepEqual(parseWorkspaceTabKeyToTarget('screen:builtin:notes/library'), {
       kind: 'screen',
@@ -672,21 +672,29 @@ describe('workspace-tabs-model (pure controller)', () => {
     state = reconcileWorkspaceTabsCatalog(state, afterPluginDisable)
     assert.deepEqual(state.strip.tabs.map((t) => t.key), ['c/1', 'overview'])
 
-    // Batch close helpers (closeTabsToRight, closeOtherTabs, closeAllWorkspaceTabs)
+    // Guard-approved batch close with the candidate sets the store hands to closeWorkspaceTabSet:
+    // closeTabsToRight(pivot) / closeOtherTabs(keep) pass fallbackActiveKey, closeAllTabs passes every non-fixed key.
     state = syncWorkspacePrimaryTarget(state, { kind: 'profiles' }, afterPluginDisable)
     state = pinWorkspaceTab(state, 'settings:profiles')
     assert.deepEqual(state.strip.tabs.map((t) => t.key), ['c/1', 'overview', 'settings:profiles'])
 
-    const closedRight = closeWorkspaceTabsToRight(state, 'overview', afterPluginDisable)
+    const closedRight = closeWorkspaceTabSet(state, new Set(['settings:profiles']), afterPluginDisable, undefined, undefined, 'overview')
     assert.deepEqual(closedRight.strip.tabs.map((t) => t.key), ['c/1', 'overview'])
     assert.equal(closedRight.strip.activeKey, 'overview')
 
-    const closedOthers = closeOtherWorkspaceTabs(state, 'c/1', afterPluginDisable)
+    const closedOthers = closeWorkspaceTabSet(
+      state,
+      new Set(['overview', 'settings:profiles']),
+      afterPluginDisable,
+      undefined,
+      undefined,
+      'c/1',
+    )
     assert.deepEqual(closedOthers.strip.tabs.map((t) => t.key), ['c/1'])
     assert.equal(closedOthers.strip.activeKey, 'c/1')
     assert.equal(closedOthers.strip.tabs[0]!.fixed, false, 'sole non-standby tab remains closable')
 
-    const closedAll = closeAllWorkspaceTabs(state, afterPluginDisable)
+    const closedAll = closeWorkspaceTabSet(state, new Set(['c/1', 'overview', 'settings:profiles']), afterPluginDisable)
     assert.equal(closedAll.strip.tabs.length, 0)
 
     // Sole standby tab invariant: fixed: true & preview: false when alone; fixed: false once 2+ tabs exist.
@@ -698,7 +706,11 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(standbyOnly.strip.tabs.length, 1)
     assert.equal(standbyOnly.strip.tabs[0]!.fixed, true)
     assert.equal(standbyOnly.strip.tabs[0]!.preview, false)
-    assert.equal(closeWorkspaceTab(standbyOnly, 'agent:assistant', afterPluginDisable), standbyOnly)
+    assert.equal(
+      closeWorkspaceTabSet(standbyOnly, new Set(['agent:assistant']), afterPluginDisable),
+      standbyOnly,
+      'fixed sole standby tab is protected from close',
+    )
 
     const withSecondTab = syncWorkspacePrimaryTarget(
       standbyOnly,
@@ -709,7 +721,7 @@ describe('workspace-tabs-model (pure controller)', () => {
     assert.equal(withSecondTab.strip.tabs[0]!.fixed, false)
     assert.equal(withSecondTab.strip.tabs[1]!.fixed, false)
 
-    const backToSoleStandby = closeWorkspaceTab(withSecondTab, 'c/1', afterPluginDisable)
+    const backToSoleStandby = closeWorkspaceTabSet(withSecondTab, new Set(['c/1']), afterPluginDisable)
     assert.equal(backToSoleStandby.strip.tabs.length, 1)
     assert.equal(backToSoleStandby.strip.tabs[0]!.key, 'agent:assistant')
     assert.equal(backToSoleStandby.strip.tabs[0]!.fixed, true)
@@ -721,6 +733,110 @@ describe('workspace-tabs-model (pure controller)', () => {
     const seededConv = seedSinglePreviewWorkspaceTab({ kind: 'conversation', conversationId: 1 }, afterPluginDisable)
     assert.equal(seededConv.strip.tabs[0]!.fixed, false)
     assert.equal(seededConv.strip.tabs[0]!.preview, true)
+  })
+
+  test('closeWorkspaceTabSet: fixed/unknown candidates no-op, active close picks neighbor or fallbackActiveKey, recentlyClosed stacks newest-first with companion right stage', { timeout: 60_000 }, () => {
+    const catalog = makeCatalog()
+    const openThreePinned = (): WorkspaceTabsControllerState => {
+      let state = syncWorkspacePrimaryTarget(
+        createEmptyWorkspaceTabsState(),
+        { kind: 'conversation', conversationId: 1 },
+        catalog,
+        { mode: 'pinned' },
+      )
+      state = syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 2 }, catalog, { mode: 'pinned' })
+      return syncWorkspacePrimaryTarget(state, { kind: 'conversation', conversationId: 3 }, catalog, { mode: 'pinned' })
+    }
+    const base = openThreePinned()
+    assert.deepEqual(base.strip.tabs.map((t) => t.key), ['c/1', 'c/2', 'c/3'])
+    assert.equal(base.strip.activeKey, 'c/3')
+
+    // 1. Nothing closable returns the identical state object: empty set, keys that are not open, and fixed tabs.
+    assert.equal(closeWorkspaceTabSet(base, new Set(), catalog), base, 'empty candidate set is a no-op')
+    assert.equal(
+      closeWorkspaceTabSet(base, new Set(['c/999', 'overview']), catalog),
+      base,
+      'unknown or not-open keys are a no-op',
+    )
+    const soleStandby = seedSinglePreviewWorkspaceTab({ kind: 'agent', profileId: 'assistant' }, catalog)
+    assert.equal(
+      closeWorkspaceTabSet(soleStandby, new Set(['agent:assistant']), catalog),
+      soleStandby,
+      'fixed tab is never closed',
+    )
+    // Defensive contract: a fixed key inside a mixed candidate set stays open while the rest close.
+    const withFixed: WorkspaceTabsControllerState = {
+      ...base,
+      strip: {
+        ...base.strip,
+        tabs: base.strip.tabs.map((tab) => (tab.key === 'c/1' ? { ...tab, fixed: true } : tab)),
+      },
+    }
+    const keptFixed = closeWorkspaceTabSet(withFixed, new Set(['c/1', 'c/2']), catalog)
+    assert.deepEqual(keptFixed.strip.tabs.map((t) => t.key), ['c/1', 'c/3'], 'fixed candidate stays open while the closable one closes')
+    assert.deepEqual(keptFixed.recentlyClosed.map((entry) => entry.key), ['c/2'], 'fixed tabs never enter recentlyClosed')
+    assert.equal(keptFixed.strip.tabs[0]?.fixed, false, 'fixed flag relaxes once the strip holds more than one tab')
+    assert.equal(keptFixed.strip.activeKey, 'c/3', 'unclosed active tab stays active')
+
+    // 2. Closing the active tab reconciles to the surviving neighbor, drops its per-tab memory, and pushes recentlyClosed.
+    const closedActive = closeWorkspaceTabSet(base, new Set(['c/3']), catalog)
+    assert.equal(closedActive.strip.activeKey, 'c/2', 'active close falls back to the left neighbor when no right neighbor survives')
+    assert.deepEqual(closedActive.strip.mru, ['c/2', 'c/1'])
+    assert.equal(Object.hasOwn(closedActive.targetByKey, 'c/3'), false, 'remembered target params drop with the closed tab')
+    assert.equal(
+      Object.hasOwn(closedActive.conversationBaselines, 3),
+      false,
+      'conversation activity baseline drops with the closed tab',
+    )
+    assert.deepEqual(closedActive.recentlyClosed, [
+      { key: 'c/3', target: { kind: 'conversation', conversationId: 3 }, label: 'Topic 3' },
+    ])
+    const closedInactive = closeWorkspaceTabSet(closedActive, new Set(['c/1']), catalog)
+    assert.equal(closedInactive.strip.activeKey, 'c/2', 'closing an inactive tab keeps the active tab')
+    assert.deepEqual(
+      closedInactive.recentlyClosed.map((entry) => entry.key),
+      ['c/1', 'c/3'],
+      'newly closed tabs stack newest-first',
+    )
+
+    // 3. fallbackActiveKey (closeOtherTabs keep / closeTabsToRight pivot) only applies when the active tab is closed and the fallback survives.
+    const fallbackWins = closeWorkspaceTabSet(base, new Set(['c/3']), catalog, undefined, undefined, 'c/1')
+    assert.equal(fallbackWins.strip.activeKey, 'c/1', 'surviving fallback key wins over neighbor reconciliation')
+    assert.deepEqual(fallbackWins.strip.mru, ['c/1', 'c/2'])
+    const fallbackIgnored = closeWorkspaceTabSet(base, new Set(['c/2']), catalog, undefined, undefined, 'c/1')
+    assert.equal(fallbackIgnored.strip.activeKey, 'c/3', 'fallback is ignored while the active tab stays open')
+    const fallbackClosed = closeWorkspaceTabSet(base, new Set(['c/1', 'c/3']), catalog, undefined, undefined, 'c/3')
+    assert.equal(fallbackClosed.strip.activeKey, 'c/2', 'fallback key that was itself closed falls back to neighbor reconciliation')
+
+    // 4. Companion right stages travel into recentlyClosed (omitted when empty) and closing every tab empties the strip.
+    const rightC2: RememberedTabRightStage = {
+      stage: { tabs: [{ kind: 'conversation', conversationId: 3 }], activeKey: 'c:3', mru: ['c:3'] },
+      collapsed: true,
+      maximized: false,
+    }
+    const withRight = closeWorkspaceTabSet(
+      base,
+      new Set(['c/1', 'c/2']),
+      catalog,
+      new Map<string, RememberedTabRightStage>([
+        ['c/1', { stage: { tabs: [], activeKey: '', mru: [] }, collapsed: false, maximized: false }],
+        ['c/2', rightC2],
+      ]),
+    )
+    assert.deepEqual(withRight.recentlyClosed.map((entry) => entry.key), ['c/2', 'c/1'])
+    assert.equal(withRight.recentlyClosed[0]?.right, rightC2, 'remembered right stage is carried into recentlyClosed')
+    assert.equal(Object.hasOwn(withRight.recentlyClosed[1]!, 'right'), false, 'empty right stage is not remembered')
+
+    const activeFirst = activateWorkspaceTab(base, 'c/1', catalog)
+    const closedAll = closeWorkspaceTabSet(activeFirst, new Set(['c/1', 'c/2', 'c/3']), catalog)
+    assert.deepEqual(closedAll.strip, { tabs: [], activeKey: '', mru: [] })
+    assert.deepEqual(closedAll.targetByKey, {})
+    assert.deepEqual(closedAll.conversationBaselines, {})
+    assert.deepEqual(
+      closedAll.recentlyClosed.map((entry) => entry.key),
+      ['c/1', 'c/3', 'c/2'],
+      'formerly active tab lands at the reopen head, then LIFO',
+    )
   })
 
   test('resolvePrimaryNewTopicProfileId prefers active human-selectable profile and falls back cleanly', { timeout: 60_000 }, () => {
@@ -1425,19 +1541,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     )
 
     // Close standby tab first -> never recorded in recentlyClosed
-    state = closeWorkspaceTab(state, 'agent:assistant', catalog)
+    state = closeWorkspaceTabSet(state, new Set(['agent:assistant']), catalog)
     assert.equal(state.recentlyClosed.some((entry) => entry.key === 'agent:assistant'), false)
 
     // Close 11 conversations + 1 screen -> recentlyClosed caps at MAX_RECENTLY_CLOSED_WORKSPACE_TABS (10) in LIFO order
     for (let id = 2; id <= 12; id++) {
-      state = closeWorkspaceTab(state, `c/${id}`, catalog)
+      state = closeWorkspaceTabSet(state, new Set([`c/${id}`]), catalog)
     }
-    state = closeWorkspaceTab(state, 'screen:builtin:notes/library', catalog)
+    state = closeWorkspaceTabSet(state, new Set(['screen:builtin:notes/library']), catalog)
 
     assert.equal(state.recentlyClosed.length, MAX_RECENTLY_CLOSED_WORKSPACE_TABS)
     assert.equal(state.recentlyClosed[0]?.key, 'screen:builtin:notes/library')
     assert.equal(state.recentlyClosed[1]?.key, 'c/12')
-    assert.equal(peekReopenableWorkspaceTab(state, catalog)?.key, 'screen:builtin:notes/library')
 
     // Reopen screen -> preserves sp.* params & opens pinned
     const reopenedScreen = reopenLastClosedWorkspaceTab(state, catalog)
@@ -1460,7 +1575,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
     state = reconcileWorkspaceTabsCatalog(state, prunedCatalog)
     assert.equal(state.recentlyClosed.some((entry) => entry.key === 'c/12'), false)
-    assert.equal(peekReopenableWorkspaceTab(state, prunedCatalog)?.key, 'c/11')
+    // The omnibox reopen entry (recentlyClosed head) and the real reopen both skip pruned c/12 and disabled notes.
+    assert.equal(state.recentlyClosed[0]?.key, 'c/11')
+    assert.equal(reopenLastClosedWorkspaceTab(state, prunedCatalog).reopened?.key, 'c/11')
   })
 
   test('store-owned workspaceTabs: composer-dirty auto-pins without TabStrip dirty dot & logout() clears memory + UiStateStore', { timeout: 60_000 }, () => {
@@ -1521,6 +1638,57 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       )
     } finally {
       clearComposerDirty('composer-1')
+    }
+  })
+
+  test('store close guards: a fully vetoed candidate set closes nothing and auto-activates the vetoed tab; force close bypasses guards', { timeout: 60_000 }, () => {
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1), makeConv(2), makeConv(3)],
+      profiles: DEFAULT_PROFILES,
+    })
+    try {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' })
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['c/1', 'c/2', 'c/3'])
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')
+
+      let guardCalls = 0
+      for (const key of ['c/1', 'c/2', 'c/3']) {
+        store.registerWorkspaceTabCloseGuard(key, () => {
+          guardCalls += 1
+          return false
+        })
+      }
+      store.actions.closeAllWorkspaceTabs()
+      assert.equal(guardCalls, 3, 'every candidate consults its registered guard')
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['c/1', 'c/2', 'c/3'],
+        'fully vetoed close keeps every tab open',
+      )
+      assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [], 'vetoed tabs never enter recentlyClosed')
+      assert.equal(
+        store.getWorkspaceTabs().strip.activeKey,
+        'c/1',
+        'first vetoed tab auto-activates so its confirm UI is visible',
+      )
+
+      // `force: true` (confirm-discard) skips guard evaluation entirely and lands on the sole fixed standby fallback.
+      store.actions.closeAllWorkspaceTabs({ force: true })
+      assert.equal(guardCalls, 3, 'force close never calls guards')
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.fixed === true]),
+        [['agent:assistant', true]],
+      )
+      assert.deepEqual(
+        store.getWorkspaceTabs().recentlyClosed.map((entry) => entry.key),
+        ['c/1', 'c/3', 'c/2'],
+        'formerly active tab reopens first',
+      )
+    } finally {
+      store.dispose()
     }
   })
 
