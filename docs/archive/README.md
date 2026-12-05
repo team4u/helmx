@@ -56,6 +56,7 @@
 | [20261117 SuperAgent融合看板协同与对等交接设计文档.md](./20261117%20SuperAgent融合看板协同与对等交接设计文档.md) | 设计 | 对等协同黑板方案推演与最终架构收敛（Option A）：保持 `builtin:superagent` 单一职责零改动，将扁平对等单真源黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、两态合入收尾与自适应流转看板落地为默认启用的独立内置插件 `builtin:swarm`（含内核 `forkConversation` 可选干净锚点与 `builtin:workflow` `ManagedWorktreeHold`） |
 | [20261202 外部编程代理ACP接入与协同增强设计文档.md](./20261202%20外部编程代理ACP接入与协同增强设计文档.md) | 设计 | 以原生接入 `agy`（`agy acp --stdio`）为牵引的外部编程代理底座方案：内核外部会话驱动槽位与 `builtin:acp` 插件、`@helmx/node` 长驻进程断线保活与本机回环 `MCP` 反向桥接、全渠道工具审批闭环，附 `DockTray` 防跳、汇报折叠卡、`inspect_worktree` 基线落后检测与 `changes` 行内评论直发黑板 `review` 四项协同增强；尚未实现 |
 | [20261205 跨节点持久终端插件builtin-terminal设计文档.md](./20261205%20跨节点持久终端插件builtin-terminal设计文档.md) | 设计 | 跨节点持久终端内置插件 `builtin:terminal` 方案：零原生依赖的独立 `/ws/node-pipe` 双向管道（含 5B 帧协议、背压与节点升级 `busy/drain` 同步改造）+ 按 `ownerId` 隔离的 `tmux -L helmx-<ownerId> -C` 进程保活、传输中立 `ctx.channel`（WS `Origin` 校验 + 资源绑定单次 Ticket）、Hub 单例 Actor 尽力水合与三轴正交状态模型、轻量全局 `summary` 文档、单插件声明式 Preset 与桌面/移动端体验设计；尚未实现 |
+| [20261206 子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md](./20261206%20子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md) | 设计 | 子代理与 Swarm 运行中动态切模型（内核 `updateConversation` 串行锁与 `rejectIfPendingAsk` 原子门禁、`spawn.ts` 人工中止状态修正、`swarm_switch_worker_model` 热切/`restart: true`、新增 `workflow_switch_model` 与单子代理同 `runId` 原地重启）、Swarm `maxWorkersPerGroup` 静动分离前置透出、真实 `thinkingLevel` 全链路投影，以及基于 `<TimelineRow>` / `<DockTray>` 补齐的 `@helmx/ui` `<ModelBadge>` + `<ExecutionCard>` 统一外观/布局/按钮与移动端防误触方案；尚未实现 |
 
 ### Web 界面与交互
 
@@ -80,7 +81,7 @@
 
 ## 按时间索引
 
-全部 24 篇归档按日期升序排列（时间跨度 2026-11-06 至 2026-12-05），更详细的说明见上方主题索引：
+全部 25 篇归档按日期升序排列（时间跨度 2026-11-06 至 2026-12-06），更详细的说明见上方主题索引：
 
 | 归档日期 | 类型 | 文档 |
 | :--- | :--- | :--- |
@@ -108,6 +109,7 @@
 | 2026-12-02 | 设计 | [20261202 外部编程代理ACP接入与协同增强设计文档.md](./20261202%20外部编程代理ACP接入与协同增强设计文档.md) |
 | 2026-12-03 | 设计 | [20261203 Skill伴生套件分享与同步更新设计文档.md](./20261203%20Skill伴生套件分享与同步更新设计文档.md) |
 | 2026-12-05 | 设计 | [20261205 跨节点持久终端插件builtin-terminal设计文档.md](./20261205%20跨节点持久终端插件builtin-terminal设计文档.md) |
+| 2026-12-06 | 设计 | [20261206 子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md](./20261206%20子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md) |
 
 ## 维护原则
 
