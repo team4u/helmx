@@ -4,7 +4,6 @@
  * Extracted from `runtime.ts`. Bridges `before_turn` into `PluginHost.runHook` and enforces the single
  * outbound tool-result boundary (schema validation, redaction, and artifact spill) on `ToolTask.afterTool`.
  */
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
 import type { Message } from '@earendil-works/pi-ai'
 import {
