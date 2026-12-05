@@ -156,6 +156,8 @@ export interface GuardedMutationExpectation {
   expectedOwnership?: 'helmx'
   /** Authoritative watermark at authorization time (stateChangeSeq); when provided, the current value must be equal (CAS). */
   expectedStateSeq?: number
+  /** When true, atomically rejects with `409 ask_pending` if the conversation currently has any pending AskDoc. */
+  rejectIfPendingAsk?: boolean
 }
 
 // ---------------------------------------------------------------------------

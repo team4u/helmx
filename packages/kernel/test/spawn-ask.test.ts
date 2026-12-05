@@ -455,6 +455,51 @@ describe('spawn abort: signal wired to SDK', { timeout: 60_000 }, () => {
       await th.close()
     }
   })
+
+  it('direct child conversation.abort (without request.signal) settles with HelmxError aborted (499) instead of subagent_failed', { timeout: 60_000 }, async () => {
+    const th = await openSpawnHarness()
+    try {
+      let childId: number | undefined
+      let startedResolve!: () => void
+      const started = new Promise<void>((r) => {
+        startedResolve = r
+      })
+      let release!: () => void
+      const gate = new Promise<void>((r) => {
+        release = r
+      })
+      th.faux.setResponses([
+        () => {
+          startedResolve()
+          return gate.then(() => fauxAssistantMessage('delayed answer')) as never
+        },
+      ])
+      const promise = runNativeSpawn(th.deps, {
+        parentConversationId: 1,
+        prompt: 'direct child abort task',
+        agentId: 'direct-abort-1',
+        onResolved: (info: { conversationId?: number }) => {
+          childId = info.conversationId
+        },
+      } as never)
+      await started
+      assert.ok(childId !== undefined)
+      const conv = await th.harness.conversation(childId as never, BACKGROUND_CONTEXT)
+      assert.ok(conv)
+      const abortPromise = conv.abort(BACKGROUND_CONTEXT)
+      release()
+      await abortPromise
+      const err = await promise.then(
+        () => assert.fail('must reject with aborted after direct child abort'),
+        (e: unknown) => e as HelmxError,
+      )
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'aborted')
+      assert.equal(err.status, 499)
+    } finally {
+      await th.close()
+    }
+  })
 })
 
 // ---------------------------------------------------------------------------

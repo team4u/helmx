@@ -737,11 +737,11 @@ export class ConversationService {
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationSummary> {
     this.assertWritable()
-    const run = () =>
+    return this.withMutationGate(id, () =>
       this.profileAlignment.withConversationChange(id, () =>
         this.lifecycle.updateConversationConfiguration(id, patch, undefined, extra?.assertBeforeCommit),
-      )
-    return extra?.assertBeforeCommit !== undefined ? this.withMutationGate(id, run) : run()
+      ),
+    )
   }
 
   async updateConversationGuarded(

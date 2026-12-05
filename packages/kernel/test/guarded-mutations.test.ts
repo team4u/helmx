@@ -23,11 +23,12 @@ import {
 
 const timeout = { timeout: 60_000 } as const
 
-function makeHost(options: { ownership: 'human' | 'helmx'; seq?: number; deleted?: boolean }) {
+function makeHost(options: { ownership: 'human' | 'helmx'; seq?: number; deleted?: boolean; pendingAsks?: number }) {
   const meta = { stateChangeSeq: options.seq ?? 7 } as ConvMeta
   const store = {
     getConv: () => (options.seq === undefined ? undefined : meta),
     isDeleted: () => options.deleted === true,
+    countAsksByConversation: () => options.pendingAsks ?? 0,
   } as unknown as HelmxStore
   return { store, ownershipOf: () => options.ownership }
 }
@@ -145,4 +146,37 @@ test('deletion action names the verb and the requested conversation for derived 
   )
   assert.ok(root.code === 'state_seq_conflict' && root.status === 409)
   assert.deepEqual(root.details, { conversationId: 5, currentSeq: 9, expectedSeq: 4 })
+})
+
+test('rejectIfPendingAsk validates boolean shape (400) and atomically rejects with 409 ask_pending when pending asks exist', timeout, () => {
+  const malformed = capture(() => assertGuardShape({ rejectIfPendingAsk: 'yes' as unknown as boolean }))
+  assert.ok(malformed.code === 'validation_error' && malformed.status === 400)
+
+  const blocked = capture(() =>
+    assertGuardedMutationTarget(
+      makeHost({ ownership: 'helmx', seq: 4, pendingAsks: 1 }),
+      8,
+      { expectedOwnership: 'helmx', rejectIfPendingAsk: true },
+      { action: 'mutation' },
+    ),
+  )
+  assert.ok(blocked.code === 'ask_pending' && blocked.status === 409)
+  assert.deepEqual(blocked.details, { conversationId: 8 })
+
+  assert.doesNotThrow(() =>
+    assertGuardedMutationTarget(
+      makeHost({ ownership: 'helmx', seq: 4, pendingAsks: 0 }),
+      8,
+      { expectedOwnership: 'helmx', rejectIfPendingAsk: true },
+      { action: 'mutation' },
+    ),
+  )
+  assert.doesNotThrow(() =>
+    assertGuardedMutationTarget(
+      makeHost({ ownership: 'helmx', seq: 4, pendingAsks: 2 }),
+      8,
+      { expectedOwnership: 'helmx' },
+      { action: 'mutation' },
+    ),
+  )
 })

@@ -49,6 +49,14 @@ export function assertGuardShape(guard: GuardedMutationExpectation): void {
       { expectedStateSeq: guard.expectedStateSeq },
     )
   }
+  if (guard.rejectIfPendingAsk !== undefined && typeof guard.rejectIfPendingAsk !== 'boolean') {
+    throw new HelmxError(
+      'validation_error',
+      `rejectIfPendingAsk must be a boolean: got ${String(guard.rejectIfPendingAsk)}`,
+      400,
+      { rejectIfPendingAsk: guard.rejectIfPendingAsk },
+    )
+  }
 }
 
 /**
@@ -93,5 +101,13 @@ export function assertGuardedMutationTarget(
         { conversationId: id, currentSeq: meta.stateChangeSeq, expectedSeq: guard.expectedStateSeq },
       )
     }
+  }
+  if (guard.rejectIfPendingAsk === true && host.store.countAsksByConversation(id, 'pending') > 0) {
+    throw new HelmxError(
+      'ask_pending',
+      `Cannot mutate conversation ${id} while an ask is pending`,
+      409,
+      { conversationId: id },
+    )
   }
 }
