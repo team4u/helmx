@@ -49,7 +49,7 @@ import type {
   TurnOutcome,
 } from '@helmx/protocol'
 import type { KernelDiagnosticSink } from './diagnostics.js'
-import { TrackerCore, type TrackerCoreOptions, type TrackerEvents, type TurnSettledListener } from './tracker/tracker-core.js'
+import { TrackerCore, type TrackerCoreOptions, type TrackerEvents } from './tracker/tracker-core.js'
 import { TrackerInputs } from './tracker/tracker-inputs.js'
 import { TrackerLive } from './tracker/tracker-live.js'
 import { TrackerActivity } from './tracker/tracker-activity.js'
@@ -58,10 +58,8 @@ import { TrackerCompaction } from './tracker/tracker-compaction.js'
 import { TrackerSettlement } from './tracker/tracker-settlement.js'
 import { TrackerObserver } from './tracker/tracker-observer.js'
 
-export { deriveTitle } from './conversation-tracker-helpers.js'
-export { isContinuedRun, type RunIdentityShape } from './tracker/tracker-observer.js'
-export type { TrackerEvents, TurnSettledListener }
-export type { LiveStateShape } from './conversation-mirror.js'
+export { isContinuedRun } from './tracker/tracker-observer.js'
+export type { TrackerEvents }
 
 export class ConversationTracker {
   /** @internal Shared registries (mirrors, lastEntryIds) and diagnostic sink; see tracker/tracker-core.ts. */

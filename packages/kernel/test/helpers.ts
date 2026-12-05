@@ -113,9 +113,7 @@ export class MemoryConfigStore implements PluginConfigStore {
 export {
   MemoryDocStore,
   PluginHostBackendFixtureBase,
-  completeBackend,
   createPluginHostBackendFixture,
-  hostBackendStub,
 } from '../src/testing.js'
 
 /** Builds a Models instance with `fauxProvider` already registered and returns both instances. */

@@ -630,5 +630,3 @@ export async function prepareToolResultWith(
   if (!spill.artifact) return safe
   return { ...safe, output: [{ type: 'text', text: spill.text }, ...output.filter((block) => block.type !== 'text')] }
 }
-
-export { BACKGROUND_CONTEXT }

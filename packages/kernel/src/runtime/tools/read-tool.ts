@@ -396,8 +396,6 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
         throwIfToolAborted(ctx.abortSignal)
         const msg = error instanceof Error ? error.message : String(error)
         return readFailureResult(`read_failed: ${deps.redact(msg)}`)
-      } finally {
-        await acquired.dispose()
       }
     },
   })

@@ -6,8 +6,8 @@
  *   paths with Hub host rules;
  * - Checks `Profile.restrictToCwd` consistently via `isCwdRestricted` / `checkCwdScope`;
  * - Acquires a single `ExecutionEnv` via `acquireNodeFileEnv` (explicit remote pre-guard, never falling
- *   back to Hub disk; local reuses `api.env`, `envFabric.envFor('local', base)`, or an ephemeral
- *   `LocalHostExecutionEnv` cleaned up via `dispose()`).
+ *   back to Hub disk; the env is always owned by the SDK api or the execution port, so there is nothing
+ *   to release here — readers / locks / queues opened against it clean up at their own call sites).
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
@@ -31,12 +31,6 @@ interface ToolTarget<TAgent extends { cwd?: string } = { cwd?: string }> {
   base: string
   platform: TargetPlatform | undefined
   agent: TAgent
-}
-
-/** Acquired `ExecutionEnv` for node file operations with lifecycle cleanup for ephemeral local envs. */
-export interface AcquiredNodeFileEnv {
-  readonly env: ExecutionEnv
-  dispose(): Promise<void>
 }
 
 /** Resolve conversation target; returns `{ error }` when `cwd` is not absolute (tools surface this with `*_failed`). */
@@ -78,8 +72,9 @@ export async function checkCwdScope(
 }
 
 /**
- * Acquire a unified `ExecutionEnv` for `read`/`write`/`edit`/`register_artifact`:
- * - Remote (`nodeId !== 'local'`): enforces `requireRemoteEnv` (`env_fabric_missing`/`node_offline`), never falls back locally;
+ * Acquire a unified `ExecutionEnv` for `read`/`write`/`edit`/`register_artifact` (no ownership: the returned
+ * env is the SDK-injected `api.env` or a port-owned env, so callers never dispose it):
+ * - Remote (`nodeId !== 'local'`): enforces `requireRemoteEnv` (`node_offline`), never falls back locally;
  * - Local (`nodeId === 'local'`): prefers injected `api.env`, then the execution port's `envFor('local', base)`
  *   (the substrate is always injected; no ephemeral fallback).
  */
@@ -89,23 +84,12 @@ export function acquireNodeFileEnv(
   nodeId: string,
   base: string,
   action: FileOpAction,
-): { error: string } | AcquiredNodeFileEnv {
+): { error: string } | { env: ExecutionEnv } {
   if (nodeId !== 'local') {
     const remote = requireRemoteEnv(deps.envFabric, nodeId, base, action)
     if ('error' in remote) return { error: remote.error }
-    return {
-      env: api.env ?? remote.env,
-      dispose: async () => undefined,
-    }
+    return { env: api.env ?? remote.env }
   }
-  if (api.env !== undefined) {
-    return {
-      env: api.env,
-      dispose: async () => undefined,
-    }
-  }
-  return {
-    env: deps.envFabric.envFor('local', base),
-    dispose: async () => undefined,
-  }
+  if (api.env !== undefined) return { env: api.env }
+  return { env: deps.envFabric.envFor('local', base) }
 }

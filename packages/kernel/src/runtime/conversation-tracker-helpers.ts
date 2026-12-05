@@ -3,20 +3,17 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { EntryRecord, Harness } from '@earendil-works/pi-durable'
-import {
-  deriveConversationTitle,
-  type ConversationInput,
-  type ConversationStatus,
-  type ConversationSummary,
-  type TurnOutcome,
+import type {
+  ConversationInput,
+  ConversationStatus,
+  ConversationSummary,
+  TurnOutcome,
 } from '@helmx/protocol'
 import { assistantTextOfEntry, type EntryRecordLike } from './entries.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-rewind.js'
 import { inputFromMeta, type HelmxInputMeta, type LiveStateShape } from './conversation-mirror.js'
 import { asConversationId, getSdkConversation, getSdkSubmission, readSdkEntryPage, scanSdkEntriesSince } from './sdk-ids.js'
 import type { ConvMeta } from './store.js'
-
-export { deriveConversationTitle as deriveTitle }
 
 export function statusNow(meta: ConvMeta, outcome: TurnOutcome): ConversationStatus {
   if (outcome === 'failed') return 'error'

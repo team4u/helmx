@@ -24,13 +24,13 @@ import type {
   WhenBusy,
   WhenPendingAsk,
 } from '@helmx/protocol'
-import { HelmxError, isPlainObject } from '@helmx/protocol'
+import { HelmxError, deriveConversationTitle, isPlainObject } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 import { redactJsonValue } from '../redact.js'
 import { conversationInputViolation } from '../shared/conversation-shape.js'
 import type { SecretStash } from '../services/index.js'
 import { redactAndDedupeContextReferences } from './context-references.js'
-import { deriveTitle, type ConversationTracker } from './conversations.js'
+import type { ConversationTracker } from './conversations.js'
 import { asConversationId, getSdkSubmission } from './sdk-ids.js'
 import type { PromptContent } from './conversation-attachments.js'
 import type { ConvMeta, HelmxStore } from './store.js'
@@ -469,7 +469,7 @@ export class ConversationInputPipeline {
         : (attachmentNames?.find((name) => name.trim() !== '')
           ?? referenceLabels?.find((label) => label.trim() !== '')
           ?? '')
-    const title = deriveTitle(titleSource)
+    const title = deriveConversationTitle(titleSource)
     this.host.store.upsertConv({ ...meta, title, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
   }
 
