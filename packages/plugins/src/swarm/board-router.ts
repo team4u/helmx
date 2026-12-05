@@ -13,7 +13,6 @@ import {
 export const MAX_BOARD_VIEW_POST_BODY_CHARS = 4_000
 export const MAX_BOARD_VIEW_DOC_BYTES = 1_536 * 1024
 export const MAX_RECEIPT_POSTS = 20
-export const MAX_RECEIPT_POST_BODY_CHARS = MAX_BOARD_VIEW_POST_BODY_CHARS
 
 export const ANTI_ECHO_RULE_FOOTER =
   'Anti-echo rule: If this batch is purely informational and requires no concrete action, end your turn immediately without posting pure acknowledgments or thank-yous; while activeWorkingMembers is non-empty, you may still act on individual requests or start reviewing completed slices, but never treat partial member completion as full-group completion or close the group.'
@@ -251,8 +250,8 @@ export function buildReceiptPostSnapshots(
   const truncatedPostsCount = Math.max(0, posts.length - MAX_RECEIPT_POSTS)
   const tail = truncatedPostsCount > 0 ? posts.slice(-MAX_RECEIPT_POSTS) : posts
   const snapshots: BoardReceiptPost[] = tail.map((post) => {
-    const bodyTruncated = post.body.length > MAX_RECEIPT_POST_BODY_CHARS
-    const body = bodyTruncated ? truncate(post.body, MAX_RECEIPT_POST_BODY_CHARS) : post.body
+    const bodyTruncated = post.body.length > MAX_BOARD_VIEW_POST_BODY_CHARS
+    const body = bodyTruncated ? truncate(post.body, MAX_BOARD_VIEW_POST_BODY_CHARS) : post.body
     const worktreeSnapshot = slimWorktreeSnapshot(post.worktreeSnapshot)
     return {
       seq: post.seq,

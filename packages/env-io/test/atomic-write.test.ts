@@ -380,7 +380,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       assert.equal(await fsp.readFile(danglingDest, 'utf8'), 'dangling-content')
 
       // Sync variant with followSymlinks + preserve
-      atomicWriteFileSync(existingLink, 'after-sync', { preserveMode: true, followSymlinks: true })
+      atomicWriteFileSync(existingLink, 'after-sync', { mode: 'preserve', followSymlinks: true })
       assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true)
       assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-sync')
 

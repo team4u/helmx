@@ -138,7 +138,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   registerTool({
     id: 'update_group', cli: ['update-group', 'Update swarm collaboration group metadata'],
     description: 'Update the active swarm collaboration group title or objective.',
-    scope: COORDINATOR_SCOPE, inputSchema: Schemas.updateGroupInputSchema, outputSchema: Schemas.updateGroupOutputSchema,
+    scope: COORDINATOR_SCOPE, inputSchema: Schemas.updateGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
     handler: (input: Parameters<typeof updateGroup>[0], c) => updateGroup(input, c.conversationId),
     formatOutput: (_i, r) => `Updated swarm group "${r.group.title}" (${r.groupId}).`,
     projectPresentationMeta: (_i, r) => groupMeta(r.groupId, r.group.title),

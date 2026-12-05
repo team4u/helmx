@@ -74,7 +74,7 @@ import {
   resolveSwarmToolFacts,
 } from '../src/swarm/client/model-tool-view.ts'
 import {
-  MAX_RECEIPT_POST_BODY_CHARS,
+  MAX_BOARD_VIEW_POST_BODY_CHARS,
   formatCoordinatorReportEnvelope,
   formatWorkerWakeupEnvelope,
   selectPostsForMemberWakeup,
@@ -3086,7 +3086,7 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
       kind: 'handoff',
       refs: seq > 1 ? [seq - 1] : [],
       idempotencyKey: `idem-${seq}`,
-      body: seq === 25 ? 'x'.repeat(MAX_RECEIPT_POST_BODY_CHARS + 120) : `Post body #${seq}`,
+      body: seq === 25 ? 'x'.repeat(MAX_BOARD_VIEW_POST_BODY_CHARS + 120) : `Post body #${seq}`,
       ...(seq === 24
         ? {
             worktreeSnapshot: {
@@ -3111,7 +3111,7 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
   assert.equal('idempotencyKey' in snapped.posts[0]!, false)
   assert.equal(snapped.posts[0]!.bodyTruncated, undefined)
   assert.equal(snapped.posts.at(-1)!.bodyTruncated, true)
-  assert.ok(snapped.posts.at(-1)!.body.length <= MAX_RECEIPT_POST_BODY_CHARS)
+  assert.ok(snapped.posts.at(-1)!.body.length <= MAX_BOARD_VIEW_POST_BODY_CHARS)
   const wtPost = snapped.posts.find((p) => p.seq === 24)!
   assert.equal(wtPost.worktreeSnapshot?.changedFilesPreview.length, 20)
   assert.ok(wtPost.worktreeSnapshot!.changedFilesPreview.every((f) => f.length <= 240))

@@ -1,14 +1,13 @@
 /**
  * runs/cancellation.ts — Subtree boundary cancellation tracker.
  *
- * Critical bugfix over legacy cancellation-tracker.ts:
- * - Strictly separates `boundarySeeds` (conversations entering `cancellingCounts`) from `aborted` runs:
- *   `abort(runId)` ONLY marks `activeRun.childConversations` (and dynamically added child conversations
- *   of matched runs), NEVER marking `activeRun.conversationId` (the parent conversation)!
- *   Sibling background tasks under the parent conversation therefore keep delivering reports and
- *   new sibling spawns are never falsely rejected during `abort(runId)`.
- * - `cancelRunsUnderConversation(convId)` explicitly passes `[convId]` as `boundarySeeds` so the
- *   aborted parent conversation and its entire descendant tree are cleanly sealed.
+ * Strictly separates `boundarySeeds` (conversations entering `cancellingCounts`) from `aborted` runs:
+ * - `abort(runId)` (run-coordinator.ts) seeds ONLY `activeRun.childConversations`, so the tracker
+ *   NEVER marks `activeRun.conversationId` (the parent conversation). Sibling background tasks under
+ *   the parent conversation therefore keep delivering reports and new sibling spawns are never
+ *   falsely rejected during `abort(runId)`.
+ * - `cancelRunsUnderConversation(convId)` (run-coordinator.ts) explicitly passes `[convId]` as
+ *   `boundarySeeds` so the aborted parent conversation and its entire descendant tree are cleanly sealed.
  */
 import { HelmxError } from '@helmx/protocol'
 import type { ActiveRun } from './types.js'

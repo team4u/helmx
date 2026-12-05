@@ -16,7 +16,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 import type { PluginDefinition, PluginKvHandle, PluginKvListOptions, PluginKvListResult } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { KernelRuntime, type KernelRuntimeOptions, type PluginConfigStore, type PluginDocStore, type PluginKvRawEntry, type PluginKvStore } from '@helmx/kernel'
+import { KernelRuntime, type KernelRuntimeOptions, type PluginConfigStore, type PluginDocStore, type PluginKvRawEntry, type PluginKvStore, type PluginSessionDocStore } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -127,6 +127,47 @@ export class MemoryDocStore implements PluginDocStore {
 
 function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
+}
+
+/**
+ * 内存版 `PluginSessionDocStore`：键语义与真实 `state.sqlite` 持久层一致（`${pluginId}\0${name}\0${conversationId}`），
+ * `store` / `writes` 供测试断言零持久写入；`flush` 恒成功。
+ */
+export class MemorySessionDocStore implements PluginSessionDocStore {
+  readonly store = new Map<string, string>()
+  readonly writes: string[] = []
+
+  get(pluginId: string, name: string, conversationId: number): string | undefined {
+    return this.store.get(`${pluginId}\0${name}\0${conversationId}`)
+  }
+
+  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
+    this.store.set(`${pluginId}\0${name}\0${conversationId}`, valueJson)
+    this.writes.push(`${pluginId}:${name}:${conversationId}`)
+  }
+
+  delete(pluginId: string, name: string, conversationId: number): void {
+    this.store.delete(`${pluginId}\0${name}\0${conversationId}`)
+  }
+
+  deletePlugin(pluginId: string): void {
+    const prefix = `${pluginId}\0`
+    for (const key of [...this.store.keys()]) {
+      if (key.startsWith(prefix)) this.store.delete(key)
+    }
+  }
+
+  listConversationIds(pluginId: string, name: string): number[] {
+    const out: number[] = []
+    for (const key of this.store.keys()) {
+      if (!key.startsWith(`${pluginId}\0${name}\0`)) continue
+      const id = Number(key.split('\0')[2])
+      if (Number.isSafeInteger(id) && id > 0) out.push(id)
+    }
+    return out.sort((a, b) => a - b)
+  }
+
+  async flush(): Promise<void> {}
 }
 
 /**

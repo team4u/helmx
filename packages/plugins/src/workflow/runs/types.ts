@@ -68,7 +68,7 @@ export interface WorkflowServiceHost {
   isHostClosing?(): boolean
 }
 
-/** Explicit run lifecycle phase replacing legacy 3-boolean combinations (`suspendedCleanly`/`pendingChildCleanup`/`status`). */
+/** Persisted run lifecycle phase; whether an ActiveRun is currently suspended stays a transient runtime flag, never part of RunHeader. */
 export type RunPhase = 'running' | 'suspended' | 'cleanup_pending' | 'settled'
 
 /** Sanitized single-subagent spawn specification (stored in RunDetail for restart reattach & explicit resume). */
