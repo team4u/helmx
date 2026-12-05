@@ -7,6 +7,7 @@
  * - 单卡 Resume 防连点、传 { resumeFromRunId, conversationId } 且 resumedByRunId 接管后隐藏。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -433,14 +434,23 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     assert.equal(wtBadge.textContent?.trim(), '', '托管生成分支名不得占据单行正文宽度')
     assert.match(wtBadge.getAttribute('title') ?? '', /helmx\/spawn-ef72f001/, '悬停提示须保留完整分支名')
     assert.match(wtBadge.getAttribute('title') ?? '', /\/repo\/\.helmx-worktrees\/ef72f001/, '悬停提示须保留路径')
-    assert.equal(
-      managedToolUi.container.querySelectorAll('.helmx-timeline-row-actions button:not(.chg-compact-slot-btn)').length,
-      0,
-      'replaceRow=true 可导航行右侧不得重复挂载第二枚展开按钮',
-    )
+    const injectedActions = managedToolUi.container.querySelectorAll('.helmx-timeline-row-actions button')
+    assert.equal(injectedActions.length, 1, 'replaceRow=true 可导航行右侧只挂载注入的检视按钮，不重复挂载展开按钮')
     assert.ok(
-      managedToolUi.container.querySelector('.helmx-timeline-row-actions .chg-compact-slot-btn') !== null,
-      '托管 worktree 行右侧应保留只读检视图标按钮',
+      injectedActions[0]?.closest('.helmx-timeline-row-action') !== null,
+      '注入的检视按钮必须落在公共 TimelineRowAction 容器内，统一尺寸与热区',
+    )
+    const bodyBtn = managedToolUi.container.querySelector('.helmx-timeline-row button.helmx-timeline-row-body')
+    assert.ok(bodyBtn !== null, '标题所在的 body 是导航按钮')
+    const disclosureBtn = managedToolUi.container.querySelector('.helmx-timeline-row button.helmx-timeline-row-disclosure')
+    // 宿主未注入 disclosure 时只保留导航按钮；注入时二者必须是兄弟（禁止嵌套）
+    assert.equal(disclosureBtn === null, true, '未注入 disclosure 时不渲染折叠按钮')
+    assert.equal(
+      [...managedToolUi.container.querySelectorAll('.helmx-timeline-row button')].some((btn) =>
+        [...managedToolUi.container.querySelectorAll('.helmx-timeline-row button')].some((other) => other !== btn && btn.contains(other)),
+      ),
+      false,
+      '行内任何按钮都不得嵌套另一个按钮',
     )
   } finally {
     managedToolUi.unmount()
@@ -460,6 +470,19 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     const wtBadge = customToolUi.container.querySelector('.wf-wt-badge')
     assert.ok(wtBadge !== null && !wtBadge.classList.contains('wf-wt-badge-compact'))
     assert.equal(wtBadge.querySelector('.wf-wt-branch')?.textContent, 'feat/oauth-flow')
+    // 公共 TimelineRow 契约：行内只有 summary 可省略。插件层在 .helmx-timeline-row-secondary 内让出
+    // ExecutionNodeRow（工作台执行树）的 108px 封顶与分支名省略号，徽标在时间线行内完整可见。
+    assert.ok(wtBadge.closest('.helmx-timeline-row-secondary') !== null, 'worktree 徽标位于行内 secondary 区')
+    const workflowCss = readFileSync(new URL('../src/workflow/client/styles.css', import.meta.url), 'utf8')
+    const workflowCssNoComments = workflowCss.replace(/\/\*[\s\S]*?\*\//g, '')
+    assert.match(workflowCssNoComments, /\.helmx-timeline-row-secondary \.wf-wt-badge \{\s*max-width: 100%;\s*white-space: normal;\s*flex-wrap: wrap;\s*\}/, '时间线行内解除 worktree 徽标 108px 封顶（改为受区域约束）并允许换行')
+    assert.match(workflowCss, /\.helmx-timeline-row-secondary \.wf-wt-branch \{\s*overflow: visible;\s*text-overflow: clip;\s*white-space: normal;\s*overflow-wrap: anywhere;\s*\}/, '时间线行内分支名不省略、超长 token 在任意位置断行完整显示')
+    // 公共 @helmx/ui 样式不得认识插件私有类名；分支名的换行处理只在插件 CSS 中
+    const uiRowCss = readFileSync(new URL('../../ui/src/primitives/TimelineRow.css', import.meta.url), 'utf8')
+    assert.doesNotMatch(uiRowCss, /\.wf-/, '@helmx/ui TimelineRow 样式不含 workflow 私有类')
+    // 工作台执行树（非时间线行）保留原有截断契约，不受影响
+    assert.match(workflowCss, /\.wf-wt-badge \{[^}]*max-width: 108px;/, 'ExecutionNodeRow 的 worktree 徽章封顶保持不变')
+    assert.match(workflowCss, /\.wf-wt-branch \{[^}]*text-overflow: ellipsis;/, 'ExecutionNodeRow 的分支名省略号保持不变')
   } finally {
     customToolUi.unmount()
   }

@@ -381,7 +381,7 @@ export function CounterScreen(): ReactNode {
 
 - **Priority & multi-panel rules**: \`timelineRenderer\`, \`markdownCodeBlock\`, \`toolView\`, and \`composerCompleter\` adjudicate by descending \`priority\` (default \`0\`; ties keep registration order). A plugin may declare multiple \`settingsPanel\` blocks ordered by \`order\`. \`markdownCodeBlock\` claims Markdown fences by \`languages\` and falls back to plain code blocks when unmatched.
 - **\`toolView\` & \`ToolViewProps\`**: bounded UI replay metadata arrives on \`props.presentationMeta\` (\`undefined\` when absent; no \`structuredOutput\` or \`siblingCalls\`). Read \`props.presentationMeta\` directly and fall back to \`ToolCallDetails\` or plain error \`props.result\` instead of parsing model text as JSON. Subscribe via \`useTimelineToolCalls(toolName)\` (returns \`TimelineToolCallSummary[]\`) when sibling calls are needed for folding or deduplication.
-- **Single-line timeline cards use \`TimelineRow\`**: every \`toolView\` (with or without \`replaceRow\`) and every \`timelineRenderer\` header renders \`<TimelineRow>\` from \`@helmx/ui\`. Never hand-assemble the row with \`.trace-row*\`, \`trace-group-summary\`, or private chevron / icon / badge CSS — the shared row owns chevron, icon, title, summary, status and action geometry for desktop, narrow panes and touch. With \`replaceRow: true\`, pass the host-owned \`props.disclosure\` straight through (\`disclosure={props.disclosure}\`): it is the only way the host input/output panel opens, and the host still owns the raw input, output, truncation and running diagnostics. With \`replaceRow\` omitted, the host draws its own default row above your inline view; do not draw a second one.
+- **Single-line timeline cards use \`TimelineRow\`**: every \`toolView\` (with or without \`replaceRow\`) and every \`timelineRenderer\` header renders \`<TimelineRow>\` from \`@helmx/ui\`. Never hand-assemble the row with \`.trace-row*\`, \`trace-group-summary\`, or private chevron / icon / badge CSS — the shared row owns a four-zone layout (Leading / Content / Result / Actions) and all geometry for desktop, narrow panes (\`<= 450px\` containers switch to two lines: title + badges + result first, summary second) and touch. Slots only supply semantic content: the tool name (\`title\`), secondary metadata (\`secondary\`) and elapsed time (\`trailing\`) never shrink, clip or hide (over-long tokens wrap anywhere), \`status\` badges stay complete, only \`summary\` may ellipsize; in narrow panes (\`<= 450px\` containers) \`secondary\` takes its own complete line. Jump targets go through \`navigation\` (never a bare external-link button in \`actions\`); copy and slot-injected actions are named buttons each wrapped in \`<TimelineRowAction>\` inside \`actions\`. With \`replaceRow: true\`, pass the host-owned \`props.disclosure\` straight through (\`disclosure={props.disclosure}\`): it is the only way the host input/output panel opens, and the host still owns the raw input, output, truncation and running diagnostics. With \`replaceRow\` omitted, the host draws its own default row above your inline view; do not draw a second one.
 
 Minimal \`toolView\` registration and row (real \`builtin:steps\` shape):
 
@@ -427,12 +427,15 @@ Real \`timelineRenderer\` row with its own expansion plus an independent action 
 \`\`\`tsx
 import { useId, useState, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
-import { Badge, IconButton, TimelineRow } from '@helmx/ui'
+import { Badge, CopyButton, TimelineRow, TimelineRowAction } from '@helmx/ui'
 
 export function BoardReceiptCard(props: TimelineRendererProps): ReactNode {
+  const ctx = usePluginContext()
   const [open, setOpen] = useState(false)
   const bodyId = useId()
   const disclosure = { open, controls: bodyId, label: 'Toggle board message', onToggle: () => setOpen((v) => !v) }
+  // Jump targets are navigation (sibling of disclosure), never a bare external-link button in actions.
+  const navigation = { label: 'Board message — open swarm workbench', onClick: () => ctx.openWorkbench('groups') }
   return (
     <div>
       <TimelineRow
@@ -441,8 +444,9 @@ export function BoardReceiptCard(props: TimelineRendererProps): ReactNode {
         badges={<Badge tone="ok">Delivered</Badge>}
         summary="Ready for review"
         disclosure={disclosure}
+        navigation={navigation}
         actions={(
-          <IconButton variant="ghost" size="xs" icon="external-link" label="Open workbench" onClick={() => undefined} />
+          <TimelineRowAction><CopyButton text={String(props.entry.data.text ?? '')} /></TimelineRowAction>
         )}
       />
       <div id={bodyId} hidden={!open}>{open ? <PostBody entry={props.entry} /> : null}</div>
@@ -451,7 +455,7 @@ export function BoardReceiptCard(props: TimelineRendererProps): ReactNode {
 }
 \`\`\`
 
-\`TimelineRow\` props: \`title\` (required), \`icon\` (HelmxIcon name, \`12px\`), \`spinning\`, \`error\` (tints icon + summary through a row-level attribute), \`summary\` (single line, ellipsis), \`badges\` (next to the title), \`secondary\` (yielding context such as \`#id\`; hidden in narrow panes), \`status\` (result badges / \`StatusLight\`), \`trailing\` (elapsed time), \`actions\` (independent named buttons — copy, open, \`PluginSlot\`), \`disclosure\`, \`navigation\`, \`tooltip\`. Pass \`disclosure\` for expansion, \`navigation\` for a jump target; passing both renders two sibling buttons (disclosure owns chevron + icon, navigation owns the title onwards) — never nest buttons yourself. The accessible name is composed from the real title, summary, status and elapsed nodes (so a \`StatusLight label\` or badge text is read out); \`disclosure.label\` / \`navigation.label\` become the hover \`title\`, and \`aria-describedby\` is left free for \`tooltip\`. \`timelineRenderer\` cards own their expansion state and pass a local \`disclosure\` object; \`toolView\` rows pass \`props.disclosure\` verbatim.
+\`TimelineRow\` props map to four zones: **Leading** \`icon\` (HelmxIcon name, \`12px\`) + \`spinning\` (the chevron is owned by the row); **Content** \`title\` (required, primary identifier, never truncated — may wrap), \`badges\` (next to the title), \`secondary\` (context such as \`#id\` or \`@profile\`; never clipped or hidden — wraps to its own complete line in narrow panes), \`summary\` (single line, the only ellipsis zone); **Result** \`status\` (outcome badges / progress / \`StatusLight\`, always complete) and \`trailing\` (fact data such as elapsed time, never hidden or capped); **Actions** \`actions\` (independent named controls — copy, open, \`PluginSlot\` — each wrapped in \`<TimelineRowAction>\` so they share one size, hit area and focus ring). \`error\` tints icon + summary through a row-level attribute. Pass \`disclosure\` for expansion, \`navigation\` for a jump target; passing both renders two sibling buttons (disclosure owns chevron + icon, navigation owns the title onwards) — never nest buttons yourself. The accessible name is composed from the real title, summary, status and elapsed nodes (so a \`StatusLight label\` or badge text is read out); \`disclosure.label\` / \`navigation.label\` become the hover \`title\` of their own button, and \`aria-describedby\` is left free for \`tooltip\`. \`timelineRenderer\` cards own their expansion state and pass a local \`disclosure\` object; \`toolView\` rows pass \`props.disclosure\` verbatim.
 - **\`screen\` & URL-hash navigation**: \`sp.<key>\` (main pane) and \`ssp.<key>\` (split pane) namespaces keep multiple instances isolated. \`setParams\` replaces by default; pass \`{ push: true }\` to push history. Never build parallel routing or call \`history.*\` directly. For right-side \`DetailDrawer\` navigation, use \`useScreenDrawer\`.
 - **\`command\` slash trigger**: declaring \`slash\` derives a \`/\` completion item; reserved words ({{RESERVED_SLASH_COMMANDS}}) and the \`skill:\` prefix cannot be claimed; names must not collide across active plugins and must bind to this plugin's \`actionId\` (or \`actionPluginId\` cross-plugin).
 - **\`composerCompleter\`**: declares pure-data reference completion for \`@ / # :\` (\`/\` is reserved for commands/skills). \`source\` must be \`{ kind: 'action', actionId, actionPluginId? }\` (input \`{ query, conversationId?, profileId? }\`, output \`{ items: [{ id, label, insertText, hint?, icon? }] }\`, \`idempotent: true\`) or \`{ kind: 'doc' | 'sessionDoc', name, itemsField }\` (top-level array field on this plugin's own public doc/sessionDoc — never guess \`docs[0]\`). Inserts text only; never submits.

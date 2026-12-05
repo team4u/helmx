@@ -792,11 +792,16 @@ describe('swarm-client-interactions', () => {
       assert.ok(reportMount.host.querySelector('.sw-receipt-pill') === null, '已淘汰旧 .sw-receipt-pill')
       assert.ok(reportMount.host.querySelector('.helmx-timeline-row[data-error]') === null, 'done 卡片不挂错误态')
 
-      const toggleBtn = reportMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
+      const toggleBtn = reportMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
       assert.ok(toggleBtn !== null, '左侧存在折叠按钮')
       assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false', '默认折叠')
-      const firstSvg = toggleBtn.querySelector('.helmx-timeline-row-content')?.firstElementChild ?? null
-      assert.ok(firstSvg !== null && firstSvg.classList.contains('helmx-timeline-row-chevron') && firstSvg.classList.contains('lucide-chevron-right'), '行首左侧首位为 chevron-right')
+      const firstSvg = toggleBtn.querySelector('.helmx-timeline-row-leading')?.firstElementChild ?? null
+      assert.ok(firstSvg !== null && firstSvg.classList.contains('helmx-timeline-row-chevron') && firstSvg.classList.contains('lucide-chevron-right'), '折叠按钮 leading 区首位为 chevron-right')
+      const navBtn = reportMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+      assert.ok(navBtn !== null, '折叠与导航是兄弟按钮：标题所在 body 是独立导航按钮')
+      assert.equal(navBtn.getAttribute('aria-expanded'), null, '导航按钮不声明折叠语义')
+      assert.equal(toggleBtn.contains(navBtn) || navBtn.contains(toggleBtn), false, '禁止嵌套按钮')
+      assert.ok(reportMount.host.querySelector('.helmx-timeline-row-actions') === null, '工作台跳转进入公共导航语言，不再以裸按钮塞进 actions')
 
       const bodyId = toggleBtn.getAttribute('aria-controls')!
       assert.ok(bodyId.length > 0)
@@ -822,8 +827,8 @@ describe('swarm-client-interactions', () => {
       assert.match(expanded.querySelector('.sw-receipt-active-footer')?.textContent ?? '', /Still working: @slow/, '展开态底部展示仍在执行成员')
       assert.doesNotMatch(expanded.textContent ?? '', /No wake|Woke/, '默认 wake=true 的 done 不渲染多余 wake 标签')
 
-      const openBtn = reportMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button[aria-label]')!
-      assert.ok(openBtn !== null && openBtn.querySelector('.lucide-external-link') !== null, '右侧存在 external-link 工作台按钮')
+      const openBtn = navBtn
+      assert.ok(openBtn.querySelector('.lucide-external-link') !== null, '导航按钮携带 external-link 固定提示')
       await act(async () => {
         openBtn.click()
       })
@@ -872,7 +877,7 @@ describe('swarm-client-interactions', () => {
       assert.doesNotMatch(text, /协同汇总/, 'zh-CN 淘汰旧协同汇总')
       assert.match(text, /审阅/, 'zh-CN review 徽章')
       await act(async () => {
-        zhMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!.click()
+        zhMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!.click()
       })
       assert.match(zhMount.host.querySelector('.sw-receipt-active-footer')?.textContent ?? '', /仍在执行：@slow/)
     } finally {
@@ -925,10 +930,10 @@ describe('swarm-client-interactions', () => {
     )
     try {
       assert.ok(blockerMount.host.querySelector('.helmx-timeline-row[data-error]') !== null, 'blocker 挂错误态')
-      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
+      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'blocker 默认展开')
-      assert.match(toggle.textContent ?? '', /受阻/, '主帖优先挑选 blocker')
-      assert.match(toggle.textContent ?? '', /@author/, '主帖发帖人不被后续 comment 覆盖')
+      assert.match(blockerMount.host.querySelector('.helmx-timeline-row-badges')?.textContent ?? '', /受阻/, '主帖优先挑选 blocker')
+      assert.match(blockerMount.host.querySelector('.helmx-timeline-row-secondary')?.textContent ?? '', /@author/, '主帖发帖人不被后续 comment 覆盖')
       assert.match(blockerMount.host.textContent ?? '', /2 条/, '多条消息显示紧凑计数')
       assert.match(blockerMount.host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /Integration DB unreachable\./)
     } finally {
@@ -967,7 +972,7 @@ describe('swarm-client-interactions', () => {
       }),
     )
     try {
-      assert.equal(stallMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true', 'stall 默认展开')
+      assert.equal(stallMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'true', 'stall 默认展开')
       assert.ok(stallMount.host.querySelector('.helmx-timeline-row[data-error]') === null, 'stall 不挂错误红态')
     } finally {
       stallMount.unmount()
@@ -1013,7 +1018,7 @@ describe('swarm-client-interactions', () => {
       assert.match(headerText, /全员空闲/, 'idleCatchup 使用全员空闲标题')
       assert.match(headerText, /22 条/, '展示总条数')
       await act(async () => {
-        truncMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!.click()
+        truncMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!.click()
       })
       const expText = truncMount.host.querySelector('.sw-receipt-expanded')?.textContent ?? ''
       assert.match(expText, /已省略更早的 2 条消息，可打开工作台查看完整记录/)
@@ -1036,7 +1041,7 @@ describe('swarm-client-interactions', () => {
     )
     try {
       await act(async () => {
-        emptyMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!.click()
+        emptyMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!.click()
       })
       assert.match(emptyMount.host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /No board post details recorded\./)
     } finally {
@@ -1101,7 +1106,7 @@ describe('swarm-client-interactions', () => {
       assert.match(headerText, /@author -> @verifier/, '头部展示路由方向')
       assert.match(headerText, /2 posts/)
       assert.ok(wakeupMount.host.querySelector('.sw-receipt-pill') === null)
-      const toggle = wakeupMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
+      const toggle = wakeupMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false')
       await act(async () => {
         toggle.click()
@@ -1117,7 +1122,7 @@ describe('swarm-client-interactions', () => {
       assert.match(postEls[1]!.querySelector('.sw-receipt-post-head')?.textContent ?? '', /Woke/, 'comment(wake=true) 显示 Woke 偏离徽章')
 
       await act(async () => {
-        wakeupMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button[aria-label]')!.click()
+        wakeupMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!.click()
       })
       assert.deepEqual(wakeupSpy.workbenchCalls, ['groups'])
       assert.deepEqual(wakeupSpy.workbenchParamCalls, [{ groupId: 'grp-live', postSeq: 3 }])
@@ -1199,7 +1204,7 @@ describe('swarm-client-interactions', () => {
       }),
     )
     try {
-      const toggle = aggMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
+      const toggle = aggMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false', '无 blocker/stall 时默认折叠')
       const speakers = [...aggMount.host.querySelectorAll('.helmx-timeline-row-secondary .badge')].map((el) => el.textContent ?? '')
       assert.deepEqual(speakers, ['@author', '@verifier'])
@@ -1257,7 +1262,7 @@ describe('swarm-client-interactions', () => {
       }),
     )
     try {
-      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
+      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'true', '合并包含 blocker 时默认展开')
       assert.ok(blockerMount.host.querySelector('.helmx-timeline-row[data-error]') !== null)
       const firstKind = blockerMount.host.querySelector('.helmx-timeline-row-badges .badge')
@@ -1290,7 +1295,7 @@ describe('swarm-client-interactions', () => {
       e(h.components.SwarmSilentExitNudgeCard, { conversationId: 51, entry: nudgeEntry }),
     )
     try {
-      const toggle = mounted.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
+      const toggle = mounted.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false')
       assert.match(mounted.host.textContent ?? '', /看板回帖提醒/)
       assert.match(mounted.host.textContent ?? '', /@author/)
@@ -1304,7 +1309,7 @@ describe('swarm-client-interactions', () => {
       assert.match(mounted.host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /swarm_board_post/)
       assert.doesNotMatch(mounted.host.textContent ?? '', /<swarm_silent_exit_nudge/)
 
-      const openBtn = mounted.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button[aria-label]')!
+      const openBtn = mounted.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
       await act(async () => {
         openBtn.click()
       })

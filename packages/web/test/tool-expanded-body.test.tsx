@@ -12,10 +12,14 @@
  *    入口，插件视图不被内置体替换；单行统计 +N −N / N 行；运行中行
  *    右侧仅实时耗时秒表（startedAt 锚点，无锚点留空不编造）；摘要完整渲染
  *    命令首行、不按字符数截断（宽度裁剪交给 CSS 省略）；折叠 chevron 统一在
- *    左侧首位（右侧只放耗时/徽标），replaceRow 卡的 IO 开关同为行首 chevron 形态。
+ *    左侧首位（右侧只放耗时/徽标），replaceRow 卡的 IO 开关同为行首 chevron 形态；
+ * 7. 时间线小卡片结构回归（四区 Leading / Content / Result / Actions）：完整工具名、
+ *    完整耗时、仅摘要可省略、窄栏双层不隐藏耗时、普通行 / 子代理内部行 / replaceRow
+ *    插件行同契约，disclosure 与 navigation 为兄弟按钮且永不嵌套。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import * as React from 'react'
 import { ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
@@ -24,7 +28,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { makeTestStore } from './helpers/store.js'
 import { readHostStyles } from './helpers/host-styles.js'
-import type { ConversationEntry, ConversationLive } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, ToolViewProps } from '@helmx/protocol'
 import type { FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
 
 const e = React.createElement
@@ -35,6 +39,7 @@ ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { useTimelineToolCalls } = await import('@helmx/plugin-client')
+const { StatusLight, TimelineRow, TimelineRowAction } = await import('@helmx/ui')
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { TraceRow, StepGroup } = await import('../src/conversation/TimelineRows.js')
@@ -866,17 +871,29 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
     assert.equal(summary.textContent, longCommand, '摘要 = 命令首行全文，不手动拼 …')
     assert.equal(name.textContent, 'bash')
 
-    // 工具名在窄屏长摘要下优先保留；摘要让出空间并省略
+    // 工具名是主标识：永不收缩、永不省略（窄屏长摘要下完整显示 bash 而非 b...），允许换行；
+    // 摘要是唯一可让出空间并以省略号裁剪的节点。
     const leftStyle = getComputedStyle(left)
     const nameStyle = getComputedStyle(name)
     const summaryStyle = getComputedStyle(summary)
-    assert.equal(nameStyle.whiteSpace, 'nowrap')
-    assert.notEqual(summaryStyle.flexShrink, '0', '摘要可收缩')
-    assert.equal(summaryStyle.flexGrow, '0', '摘要不抢占剩余空间')
+    assert.equal(nameStyle.flexShrink, '0', '工具名永不收缩')
+    assert.notEqual(nameStyle.textOverflow, 'ellipsis', '工具名永不省略号')
+    assert.notEqual(nameStyle.whiteSpace, 'nowrap', '工具名允许换行而非截断')
+    assert.ok(nameStyle.maxWidth === '100%' , '工具名最多占满内容区，不被 max-width 截断')
+    // 单行省略模式 flex: 1 1 0：basis 0 让摘要永不触发布局换行，grow 1 填满剩余宽度后以省略号裁剪
+    assert.ok(summaryStyle.flexShrink === '1', '摘要可收缩')
+    assert.ok(summaryStyle.flexGrow === '1', '摘要以 basis 0 + grow 1 填满剩余空间（不按内容宽触发换行）')
+    assert.ok(summaryStyle.flexBasis === '0px' || summaryStyle.flexBasis === '0%', '摘要 flex-basis 为 0')
     assert.ok(summaryStyle.minWidth === '0' || summaryStyle.minWidth === '0px')
     assert.equal(summaryStyle.textOverflow, 'ellipsis')
     assert.ok(leftStyle.minWidth === '0' || leftStyle.minWidth === '0px')
-    assert.equal(leftStyle.overflow, 'hidden')
+    // 祖先（body / content）不再 overflow:hidden 裁切；行内唯一裁切点是 summary 自身的省略号
+    assert.ok(['', 'visible'].includes(leftStyle.overflow), 'content 不裁切子元素')
+    assert.ok(['', 'visible'].includes(getComputedStyle(left.closest('.helmx-timeline-row-body')!).overflow), 'body 不裁切子元素')
+    assert.equal(summaryStyle.overflow, 'hidden', 'summary 自身是唯一裁切点')
+    // 宿主样式表不含任何隐藏 / 封顶耗时与状态的规则（窄栏同样完整）
+    assert.doesNotMatch(readHostStyles(), /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/)
+    assert.doesNotMatch(readHostStyles(), /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/)
   } finally {
     m.unmount()
     style.remove()
@@ -887,7 +904,7 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
 // TraceRow 左侧 chevron 折叠指示器与 StepGroup 折叠错误徽标 / 总耗时
 // ---------------------------------------------------------------------------
 
-test('TraceRow：公共行由真实按钮承接，chevron 位于内容区首位并随展开切换，右侧只放耗时文本', { timeout: 60_000 }, async () => {
+test('TraceRow：公共行由真实按钮承接，四区顺序固定，chevron 位于 leading 区首位并随展开切换，result 区只放耗时文本', { timeout: 60_000 }, async () => {
   const m = createMount()
   try {
     await m.render(
@@ -897,23 +914,30 @@ test('TraceRow：公共行由真实按钮承接，chevron 位于内容区首位�
     assert.ok(row !== null, '公共行主体是真实按钮')
     assert.equal(row.tagName, 'BUTTON')
     assert.equal(row.getAttribute('aria-expanded'), 'false')
-    const leftEl = row.querySelector('.helmx-timeline-row-content')
-    assert.ok(leftEl !== null, '左侧内容区存在')
-    const chevronCollapsed = leftEl?.firstElementChild
-    assert.ok(chevronCollapsed?.classList.contains('helmx-timeline-row-chevron') === true, 'chevron 是内容区的首个子元素')
+    // 四区顺序：leading（chevron + 图标）→ content（标题）→ result（耗时）
+    assert.deepEqual(
+      [...row.children].map((el) => el.classList[0]),
+      ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'],
+      'body 子元素按 leading / content / result 排列',
+    )
+    const leadingEl = row.querySelector('.helmx-timeline-row-leading')
+    const chevronCollapsed = leadingEl?.firstElementChild
+    assert.ok(chevronCollapsed?.classList.contains('helmx-timeline-row-chevron') === true, 'chevron 是 leading 区首个子元素')
     assert.ok(chevronCollapsed?.classList.contains('lucide-chevron-right') === true, '收起态为 chevron-right')
-    assert.ok(leftEl?.children[1]?.classList.contains('helmx-timeline-row-icon') === true, 'chevron 之后紧跟状态图标')
-    assert.ok(leftEl?.children[1]?.querySelector('.lucide-check') !== null, 'done → check')
+    assert.ok(leadingEl?.children[1]?.classList.contains('helmx-timeline-row-icon') === true, 'chevron 之后紧跟状态图标')
+    assert.ok(leadingEl?.children[1]?.querySelector('.lucide-check') !== null, 'done → check')
+    assert.equal(row.querySelector('.helmx-timeline-row-content')?.firstElementChild?.classList.contains('helmx-timeline-row-title'), true, 'content 区以工具名开头')
     const rightEl = row.querySelector('.helmx-timeline-row-trailing')
     assert.equal(rightEl?.textContent, '120ms', '右侧纯耗时文本')
     assert.equal(rightEl?.children.length, 0, '右侧只保留耗时文本')
+    assert.ok(rightEl?.parentElement?.classList.contains('helmx-timeline-row-result'), '耗时位于 result 区')
 
     await act(async () => {
       row.click()
     })
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.equal(rightEl?.textContent, '120ms')
-    const chevronExpanded = leftEl?.firstElementChild
+    const chevronExpanded = leadingEl?.firstElementChild
     assert.ok(chevronExpanded?.classList.contains('lucide-chevron-down') === true, '展开态切换为 chevron-down')
 
     // right 为空串（unknown 状态且无耗时）：右侧不渲染任何子节点，chevron 仍留在左侧
@@ -921,14 +945,16 @@ test('TraceRow：公共行由真实按钮承接，chevron 位于内容区首位�
     const unknownRight = m.host.querySelector('.helmx-timeline-row-trailing')
     assert.ok(unknownRight === null, '无耗时不渲染右侧区')
     const unknownLeft = m.host.querySelector('.helmx-timeline-row-content')
-    assert.ok(unknownLeft?.firstElementChild?.classList.contains('helmx-timeline-row-chevron') === true)
-    assert.ok(unknownLeft?.children[1]?.querySelector('.lucide-circle') !== null, 'unknown 状态图标 circle 同样紧随 chevron')
+    assert.ok(unknownLeft?.querySelector('.helmx-timeline-row-title')?.textContent === 'bash', '工具名完整保留')
+    const unknownLeading = m.host.querySelector('.helmx-timeline-row-leading')
+    assert.ok(unknownLeading?.firstElementChild?.classList.contains('helmx-timeline-row-chevron') === true)
+    assert.ok(unknownLeading?.children[1]?.querySelector('.lucide-circle') !== null, 'unknown 状态图标 circle 同样紧随 chevron')
   } finally {
     m.unmount()
   }
 })
 
-test('ask_user 行：chevron 同样位于内容区首位，右侧仅问题摘要之外的结果徽标', { timeout: 60_000 }, async () => {
+test('ask_user 行：chevron 同样位于 leading 区首位，结果徽标进 result 区', { timeout: 60_000 }, async () => {
   const m = createMount()
   try {
     await m.render(
@@ -947,9 +973,10 @@ test('ask_user 行：chevron 同样位于内容区首位，右侧仅问题摘要
     const nameParts = (row.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
     assert.deepEqual(nameParts, ['Question', '继续采用方案 A 吗？', 'Replied'])
     const leftEl = row.querySelector('.helmx-timeline-row-content')
-    assert.ok(leftEl?.firstElementChild?.classList.contains('helmx-timeline-row-chevron') === true, 'chevron 在左侧首位')
-    assert.ok(leftEl?.firstElementChild?.classList.contains('lucide-chevron-right') === true)
-    assert.match(leftEl?.textContent ?? '', /继续采用方案 A 吗？/, '问题摘要仍在左侧')
+    const leadingEl = row.querySelector('.helmx-timeline-row-leading')
+    assert.ok(leadingEl?.firstElementChild?.classList.contains('helmx-timeline-row-chevron') === true, 'chevron 在 leading 区首位')
+    assert.ok(leadingEl?.firstElementChild?.classList.contains('lucide-chevron-right') === true)
+    assert.match(leftEl?.textContent ?? '', /继续采用方案 A 吗？/, '问题摘要仍在左侧内容区')
     const rightEl = row.querySelector('.helmx-timeline-row-status')
     assert.ok(rightEl !== null)
     assert.ok(rightEl?.querySelector('.helmx-timeline-row-chevron') === null, '右侧不再出现 chevron')
@@ -958,7 +985,7 @@ test('ask_user 行：chevron 同样位于内容区首位，右侧仅问题摘要
       row.click()
     })
     assert.equal(row.getAttribute('aria-expanded'), 'true')
-    assert.ok(leftEl?.firstElementChild?.classList.contains('lucide-chevron-down') === true, '展开后切换为 chevron-down')
+    assert.ok(leadingEl?.firstElementChild?.classList.contains('lucide-chevron-down') === true, '展开后切换为 chevron-down')
   } finally {
     m.unmount()
   }
@@ -985,7 +1012,7 @@ test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；�
     ]
     await m.render(stepGroupUi(steps, false))
 
-    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
+    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.ok(summaryBtn !== null)
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
     const summaryRoot = summaryBtn.closest('.helmx-timeline-row') as HTMLElement
@@ -1035,7 +1062,7 @@ test('StepGroup: one total with localized timing details on hover and keyboard f
     await m.render(e(HostStoreProviders, { value: localeStore }, e(StepGroup, {
       steps, active: false, conversationId: 1,
     })))
-    const summaryBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')!
+    const summaryBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
     assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '13.2s')
     assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
     assert.doesNotMatch(summaryBtn.textContent ?? '', /Model|Tools/)
@@ -1089,7 +1116,7 @@ test('StepGroup：进行中（active=true）不显示总耗时，单思考步委
       },
     ]
     await m.render(stepGroupUi(steps, true))
-    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
+    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'true')
     assert.match(summaryBtn.textContent ?? '', /Thinking and executing \(2 steps\)…/)
     assert.ok(summaryBtn.querySelector('.helmx-timeline-row-trailing') === null, '进行中不显示总耗时')
@@ -1113,18 +1140,280 @@ test('StepGroup：进行中（active=true）不显示总耗时，单思考步委
         false,
       ),
     )
-    const settledBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')!
+    const settledBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
     assert.equal(settledBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(settledBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '500ms')
 
     // 单步 thinking 保持早退 ThinkingRow，不出现 "(1 步)" 或组徽标
     await m.render(stepGroupUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
-    const singleBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
+    const singleBtn = m.host.querySelector('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.equal(singleBtn.querySelector('.helmx-timeline-row-title')?.textContent, 'Thinking')
     assert.ok(singleBtn.querySelector('.helmx-timeline-row-status') === null)
     assert.ok(singleBtn.querySelector('.helmx-timeline-row-trailing') === null)
   } finally {
     m.unmount()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 时间线小卡片结构回归：完整工具名 / 完整耗时 / 仅摘要可省略 / 窄栏双层 / 兄弟按钮
+// 普通工具行与子代理会话内部工具行走同一个 TraceRow，结构断言对两者一致生效。
+// ---------------------------------------------------------------------------
+
+/** 断言一行公共 TimelineRow 的四区结构契约（普通行 / replaceRow 行 / 子代理内部行共用）。 */
+function assertRowStructure(host: HTMLElement, expected: { title: string; elapsed: string; summary: string }): void {
+  const row = host.querySelector<HTMLElement>('.helmx-timeline-row')
+  assert.ok(row !== null, '渲染公共 TimelineRow')
+  // 容器边界由公共组件 wrapper 自建：行按自身可用宽度触发窄栏双层，不依赖宿主 container-type 祖先
+  const wrapper = row.parentElement
+  assert.ok(wrapper?.classList.contains('helmx-timeline-row-container'), '行外层是公共容器 wrapper')
+  assert.ok(getComputedStyle(wrapper!).containerType === 'inline-size', 'wrapper 是容器查询边界')
+  assert.notEqual(getComputedStyle(row).containerType, 'inline-size', '行自身不是自己的容器（容器不是自己的后代）')
+  const body = row.querySelector<HTMLElement>('.helmx-timeline-row-body')
+  assert.ok(body !== null, '行体存在')
+  assert.deepEqual(
+    [...body.children].map((el) => el.classList[0]),
+    ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'],
+    '四区顺序：leading → content → result',
+  )
+  assert.ok(body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') !== null, 'leading 区含折叠 chevron')
+  const title = body.querySelector<HTMLElement>('.helmx-timeline-row-title')
+  assert.ok(title?.textContent === expected.title, `工具名完整显示（${expected.title}），不得被截成首字母`)
+  assert.ok(title?.getAttribute('title') === null, '工具名不依赖 title 属性补全，正文即完整')
+  const summary = body.querySelector<HTMLElement>('.helmx-timeline-row-summary')
+  assert.ok(summary?.textContent === expected.summary, '摘要完整写入 DOM，裁剪只交给 CSS')
+  const trailing = body.querySelector<HTMLElement>('.helmx-timeline-row-result .helmx-timeline-row-trailing')
+  assert.ok(trailing?.textContent === expected.elapsed, `耗时完整显示（${expected.elapsed}），不得省略或截断`)
+  assert.ok([...trailing!.querySelectorAll('*')].every((el) => el.classList.contains('tabular-nums')), '耗时区只含等宽数字包裹，不被其他语义挤占')
+  // 仅 summary 可省略：title / trailing 既不收缩也不省略号；宿主样式表不得隐藏或封顶耗时与状态
+  const titleStyle = getComputedStyle(title!)
+  const trailingStyle = getComputedStyle(trailing!)
+  const summaryStyle = getComputedStyle(summary!)
+  assert.ok(titleStyle.flexShrink === '0', '工具名 flex-shrink: 0')
+  assert.ok(titleStyle.textOverflow !== 'ellipsis', '工具名无省略号')
+  assert.ok(trailingStyle.flexShrink === '0', '耗时 flex-shrink: 0')
+  assert.ok(trailingStyle.whiteSpace === 'nowrap', '耗时不换行')
+  assert.ok(summaryStyle.textOverflow === 'ellipsis', '摘要是唯一省略号节点')
+  assert.ok(summaryStyle.flexShrink !== '0', '摘要可收缩让出空间')
+  // secondary 永不省略 / 裁剪 / 封顶 / 隐藏（桌面 flex:none 完整显示，窄栏整体换到独立行）；行样式表只允许 summary 一条 ellipsis
+  const rowCss = readUiRowCss()
+  assert.equal((rowCss.match(/text-overflow:\s*ellipsis/g) ?? []).length, 1, '行样式表仅 summary 使用 ellipsis')
+  const desktopSecondary = /\n\.helmx-timeline-row-secondary \{([^}]*)\}/.exec(rowCss)?.[1] ?? ''
+  assert.match(desktopSecondary, /\s*flex: none;/, '桌面 secondary 不收缩')
+  assert.match(desktopSecondary, /white-space: normal;\s*overflow-wrap: anywhere;/, '桌面 secondary 超长 token 在任意位置断行完整显示')
+  assert.doesNotMatch(desktopSecondary, /max-width:|overflow:|text-overflow:/, '桌面 secondary 不封顶、不裁剪、不省略')
+  assert.doesNotMatch(rowCss, /\.helmx-timeline-row-secondary[^}]*\{[^}]*display:\s*none/, 'secondary 永不隐藏（桌面与窄栏）')
+  // hover 反馈由公共行提供（hygiene 要求位于 @media (hover: hover) 内）
+  assert.match(rowCss, /@media \(hover: hover\) \{\s*\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, '行 hover 高亮')
+  assert.match(rowCss, /@media \(hover: hover\) \{[\s\S]*?\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'hover 提升 chevron / link 不透明度')
+  // 结果 / 徽标区覆盖全局 .badge 的 max-width 与内 span 省略号，状态 / 进度 / 结果徽标完整可见
+  assert.match(rowCss, /\.helmx-timeline-row :is\(\.helmx-timeline-row-badges, \.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge \{[^}]*max-width: 100%;[^}]*overflow: visible;[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/, '行内徽标受区域约束、不裁剪、超长 token 在任意位置断行')
+  assert.match(rowCss, /\.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge > span \{\s*min-width: 0;\s*overflow: visible;\s*text-overflow: clip;\s*white-space: normal;\s*overflow-wrap: anywhere;/, '徽标内 span 在行内不省略、超长 token 在任意位置断行')
+  // 标题不被 content 的 overflow:hidden 裁掉：标题允许换行且 content 高度随内容增长
+  assert.ok(titleStyle.whiteSpace === 'normal', '标题可换行而非截断')
+  const hostCss = readHostStyles()
+  assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/, '耗时在任何容器宽度下都不隐藏')
+  assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/, '耗时不受 max-width 封顶')
+  assert.doesNotMatch(hostCss, /\.helmx-timeline-row-status\s*\{[^}]*max-inline-size/, '状态徽标不受 max-width 封顶')
+  assert.doesNotMatch(hostCss, /\.helmx-timeline-row-title\s*\{[^}]*text-overflow:\s*ellipsis/, '工具名永不由样式表省略')
+  // 窄栏堆叠契约：content 扁平化；secondary 完整换到独立行，summary 再下一行且仍是唯一 ellipsis；任何时间线内容都不隐藏
+  const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(readUiRowCss())?.[1]
+  assert.ok(narrow !== undefined, '存在 450px 容器查询堆叠布局')
+  assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content 扁平化，secondary / summary 可离开首行')
+  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;/, 'secondary 完整换到独立行')
+  assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 3;\s*flex: 1 0 100%;/, '摘要独占再下一行并可省略')
+  assert.match(narrow, /\.helmx-timeline-row-result \{ order: 1; margin-inline-start: auto; \}/, '结果区留在首行')
+  assert.doesNotMatch(narrow, /display:\s*none/, '窄栏不隐藏任何时间线内容（耗时 / 状态 / secondary）')
+  assert.match(readUiRowCss(), /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, '触屏动作热区为真实 32px，不靠伪元素')
+  // 兄弟按钮：disclosure 与 navigation 永不嵌套
+  const buttons = [...row.querySelectorAll('button')]
+  for (const a of buttons) for (const b of buttons) assert.ok(a === b || a.contains(b) === false, '禁止嵌套 button')
+}
+
+function readUiRowCss(): string {
+  return readFileSync(new URL('../../ui/src/primitives/TimelineRow.css', import.meta.url), 'utf8')
+}
+
+test('TraceRow 结构回归：普通 bash 行完整显示工具名与耗时，仅摘要可省略，窄栏双层不隐藏耗时', { timeout: 60_000 }, async () => {
+  const style = document.createElement('style')
+  style.textContent = readHostStyles()
+  document.head.appendChild(style)
+  const m = createMount()
+  try {
+    const longCommand = 'cd /root/code/helm && (ls -l /proc/[0-9]*/cwd 2>/dev/null | rg -c helm) && pnpm --filter @helmx/web build && echo done'
+    await m.render(rowUi(trace({ toolName: 'bash', status: 'done', durationMs: 1500, input: { command: longCommand }, resultText: 'ok' })))
+    assertRowStructure(m.host, { title: 'bash', elapsed: '1.5s', summary: longCommand })
+    // 可访问名称保留完整文本：标题 + 摘要 + 耗时均指向真实节点
+    const body = m.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    const nameParts = (body.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
+    assert.deepEqual(nameParts, ['bash', longCommand, '1.5s'])
+    // 折叠按钮与 IO 面板：点击独立于任何导航，展开后耗时仍完整
+    await act(async () => {
+      body.click()
+    })
+    assert.ok(body.getAttribute('aria-expanded') === 'true')
+    assert.ok(body.querySelector('.helmx-timeline-row-trailing')?.textContent === '1.5s', '展开后耗时仍完整')
+    // 运行中：实时秒表同样落在 result 区，不被省略（2 分钟锚点对渲染毫秒级延迟不敏感）
+    resetServerClock()
+    await m.render(rowUi(trace({ toolName: 'bash', status: 'running', startedAt: Date.now() - 120_000, input: { command: 'sleep 1' } })))
+    assertRowStructure(m.host, { title: 'bash', elapsed: '2m00s', summary: 'sleep 1' })
+  } finally {
+    m.unmount()
+    style.remove()
+  }
+})
+
+test('TraceRow 结构回归：子代理会话内部工具行与普通行同契约（bash 完整、耗时完整、无嵌套按钮）', { timeout: 60_000 }, async () => {
+  const style = document.createElement('style')
+  style.textContent = readHostStyles()
+  document.head.appendChild(style)
+  const m = createMount()
+  try {
+    // 子代理会话（parentConversationId 非空、ownedBy=helmx）打开后其时间线走同一个 TraceRow；
+    // 嵌套在 StepGroup 内部时行结构不变，只是多一层 .trace-group-steps 容器。
+    const subagentTool = trace({
+      key: 'sub-bash',
+      toolName: 'bash',
+      status: 'done',
+      durationMs: 2340,
+      input: { command: 'rg -n "b\.\.\." packages/web/src && echo truncated-name-bug' },
+      resultText: 'ok',
+    })
+    await m.render(
+      stepGroupUi(
+        [
+          { kind: 'thinking', thinking: { key: 'sub-think', text: '子代理先检查截断根因' } },
+          { kind: 'tool', tool: subagentTool },
+        ],
+        false,
+      ),
+    )
+    const groupBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
+    await act(async () => {
+      groupBtn.click()
+    })
+    const stepsHost = m.host.querySelector<HTMLElement>('.trace-group-steps')!
+    assert.ok(stepsHost !== null, '展开步骤组后渲染子代理内部行')
+    // 步骤组内含 thinking 行与 bash 行：按工具名定位 bash 行（thinking 行无 result 区）
+    const innerRow = [...stepsHost.querySelectorAll<HTMLElement>('.helmx-timeline-row')].find(
+      (r) => r.querySelector('.helmx-timeline-row-title')?.textContent === 'bash',
+    )!
+    assert.ok(innerRow !== undefined, '子代理内部 bash 行存在且工具名完整为 bash（不是 b...）')
+    // wrapper 之内是行（四区），展开体是 wrapper 的兄弟，由外层 TraceRow 容器持有
+    const wrapper = innerRow.parentElement!
+    const traceHost = wrapper.parentElement!
+    assertRowStructure(wrapper, { title: 'bash', elapsed: '2.3s', summary: 'rg -n "b\.\.\." packages/web/src && echo truncated-name-bug' })
+    // 嵌套行同样按自身容器宽度触发：wrapper 是最近的 inline-size 容器
+    assert.equal(getComputedStyle(wrapper).containerType, 'inline-size', '嵌套子代理内部行的 wrapper 也是容器边界')
+    assert.ok(innerRow.querySelector('.helmx-timeline-row-actions') === null, '普通工具行无动作区')
+    const innerBody = innerRow.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    assert.ok(innerBody.getAttribute('aria-expanded') === 'false', '子代理内部行默认折叠')
+    assert.ok(innerBody.getAttribute('data-outline-card-id') === null, '工具行本身不带大纲锚点（锚点在外层容器）')
+    await act(async () => {
+      innerBody.click()
+    })
+    assert.ok(traceHost.querySelector('.trace-expanded-body') !== null, '子代理内部行可展开内置体')
+    assert.ok(innerBody.querySelector('.helmx-timeline-row-trailing')?.textContent === '2.3s')
+  } finally {
+    m.unmount()
+    style.remove()
+  }
+})
+
+test('TraceRow 结构回归：replaceRow 插件行经宿主 disclosure 桥保留 IO 面板、outline 锚点与兄弟按钮，导航不吞折叠', { timeout: 60_000 }, async () => {
+  const style = document.createElement('style')
+  style.textContent = readHostStyles()
+  document.head.appendChild(style)
+  seedPluginClientModule('demo:replace-row', 'index.tsx', {
+    PluginToolRow: (props: Record<string, unknown>) => {
+      // 插件只提供语义内容；disclosure 透传宿主桥，几何完全交给公共行。
+      const disclosure = props['disclosure'] as ToolViewProps['disclosure']
+      return e(TimelineRow, {
+        title: String(props['toolName']),
+        icon: 'bot',
+        summary: 'worker prompt excerpt',
+        status: e(StatusLight, { tone: 'done', label: 'Done' }),
+        trailing: '3.21s',
+        disclosure,
+        navigation: { label: 'Open child conversation #77', onClick: () => {} },
+        actions: e(TimelineRowAction, null, e('button', { type: 'button', 'aria-label': 'Copy' }, 'copy')),
+      })
+    },
+  })
+  const replaceRowStore = makeTestStore({
+    plugins: [{
+      id: 'demo:replace-row',
+      name: 'Demo ReplaceRow',
+      version: '1.0.0',
+      enabled: true,
+      status: 'active',
+      hooks: [],
+      actions: [],
+      tools: [],
+      clientHashes: { 'index.tsx': 'seeded' },
+    }],
+  })
+  const m = createMount()
+  try {
+    await m.render(
+      e(HostStoreProviders, { value: replaceRowStore }, e(TraceRow, {
+        tool: trace({
+          key: 'sub-1',
+          toolName: 'subagent',
+          status: 'done',
+          durationMs: 3210,
+          input: { prompt: 'worker prompt excerpt' },
+          toolView: {
+            pluginId: 'demo:replace-row',
+            spec: { id: 'demo-rr', toolNames: ['subagent'], replaceRow: true, foldable: true, client: { module: 'index.tsx', export: 'PluginToolRow' } },
+          },
+        }),
+        conversationId: 7,
+        defaultOpen: false,
+      })),
+    )
+    const row = m.host.querySelector<HTMLElement>('.helmx-timeline-row')!
+    assert.ok(row !== null, 'replaceRow=true 时宿主只渲染插件行（无重复默认行）')
+    assert.ok(m.host.querySelectorAll('.helmx-timeline-row').length === 1, '仅一行')
+    const disclosureBtn = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')
+    const navBody = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+    assert.ok(disclosureBtn !== null && navBody !== null, 'disclosure 与 navigation 渲染为两个兄弟按钮')
+    assert.ok(disclosureBtn.compareDocumentPosition(navBody) & Node.DOCUMENT_POSITION_FOLLOWING, 'disclosure 在前')
+    assert.ok(disclosureBtn.contains(navBody) === false && navBody.contains(disclosureBtn) === false, '禁止嵌套 button')
+    assert.ok(disclosureBtn.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') !== null, 'chevron + 图标在 disclosure 内，几何稳定')
+    assert.ok(navBody.querySelector('.helmx-timeline-row-leading') === null, '导航 body 不重复 chevron / 图标')
+    assert.ok(navBody.getAttribute('aria-expanded') === null, '导航按钮不声明折叠语义')
+    assert.ok(navBody.getAttribute('title') === 'Open child conversation #77', '导航悬停提示说明去哪')
+    assert.ok(navBody.querySelector('.helmx-timeline-row-link.lucide-external-link') !== null, 'external-link 固定提示由公共行提供')
+    assert.ok(navBody.querySelector('.helmx-timeline-row-trailing')?.textContent === '3.21s', 'replaceRow 行耗时完整')
+    assert.ok(navBody.querySelector('.helmx-timeline-row-title')?.textContent === 'subagent', 'replaceRow 行工具名完整')
+    const actionBtn = row.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button')
+    assert.ok(actionBtn?.closest('.helmx-timeline-row-action') !== null, '复制动作落在公共 TimelineRowAction 容器内')
+    assert.ok(row.querySelector('.helmx-timeline-row-actions .lucide-external-link') === null, '动作区无裸 external-link 图标按钮')
+    // 动作区真正统一尺寸：由容器覆盖 height/padding/font-size，icon-only 为方形（不靠 min-*）
+    const actionCss = readUiRowCss()
+    assert.match(actionCss, /\.helmx-timeline-row-actions :is\(button, a\) \{\s*height: var\(--timeline-row-action-target\);/, '动作容器显式覆盖 height')
+    assert.match(actionCss, /\.helmx-timeline-row-actions :is\(button, a\):not\(:has\(> \.btn-label\)\) \{\s*width: var\(--timeline-row-action-target\);/, 'icon-only 动作强制方形')
+    assert.ok(getComputedStyle(actionBtn!).height === '22px' && getComputedStyle(actionBtn!).width === '22px', '桌面动作按钮为 22x22 方形')
+    // 宿主 disclosure 桥：插件行的 disclosure 打开宿主 IO 面板（ToolIoBody），outline 锚点保留在外层容器
+    const controls = disclosureBtn.getAttribute('aria-controls')
+    assert.ok(controls !== null && controls.length > 0, 'disclosure 指向宿主 IO 面板')
+    const panel = document.getElementById(controls!)
+    assert.ok(panel !== null && panel.hasAttribute('hidden'), '折叠态 IO 面板 hidden')
+    await act(async () => {
+      navBody.click()
+    })
+    assert.ok(disclosureBtn.getAttribute('aria-expanded') === 'false', '点击导航不触发折叠')
+    await act(async () => {
+      disclosureBtn.click()
+    })
+    assert.ok(disclosureBtn.getAttribute('aria-expanded') === 'true', '点击 disclosure 展开 IO 面板')
+    assert.ok(panel.hasAttribute('hidden') === false, 'IO 面板显示')
+    // foldable=true 的工具行归入 StepGroup 折叠组而非独立大纲条目：外层容器不带大纲锚点（既有契约不变）
+    assert.ok(m.host.querySelector('[data-outline-card-id]') === null, 'foldable 工具行不挤占会话大纲条目')
+  } finally {
+    m.unmount()
+    style.remove()
   }
 })
 

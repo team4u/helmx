@@ -3,8 +3,9 @@
  * (`builtin:workflow` and `builtin:swarm`):
  * - WorkflowWorktreeInspectSlot (`builtin:workflow/worktree-inspect`): compact `file-diff`
  *   icon button in ExecutionCard header actions (switches to Workbench `Changes` tab or split fallback);
- * - WorktreeTraceInspectSlot (`builtin:workflow/worktree-trace-inspect`): compact `file-diff`
- *   icon button inside timeline SubagentToolView rows;
+ * - WorktreeTraceInspectSlot (`builtin:workflow/worktree-trace-inspect`): named `file-diff`
+ *   icon button injected into the timeline SubagentToolView actions zone (geometry is
+ *   owned by the host TimelineRow action container, so it carries no private sizing class);
  * - SwarmWorktreeActionsSlot (`builtin:swarm/worktree-actions`): compact `file-diff`
  *   icon button on member, retained-branch, and snapshot rows.
  * Exports only React components and TS types (Fast Refresh compliant).
@@ -64,13 +65,14 @@ function renderCompactWorktreeInspectButton(
   ctx: PluginClientContext,
   worktreeId: string,
   label: string,
+  className?: string,
 ): ReactNode {
   return (
     <IconButton
       variant="ghost"
       size="xs"
       icon="file-diff"
-      className="chg-compact-slot-btn"
+      className={className}
       label={label}
       title={label}
       onClick={(e: MouseEvent<HTMLButtonElement>) => {
@@ -88,7 +90,7 @@ export function WorkflowWorktreeInspectSlot(props: WorkflowWorktreeInspectSlotPr
   if (worktree === undefined) return null
   const resolvedWtId = resolveWorktreeTargetId(worktree, nodeId)
   const label = chgInspectTitle(worktree.branch, locale)
-  return renderCompactWorktreeInspectButton(ctx, resolvedWtId, label)
+  return renderCompactWorktreeInspectButton(ctx, resolvedWtId, label, 'chg-compact-slot-btn')
 }
 
 export function WorktreeTraceInspectSlot(props: WorktreeTraceInspectSlotProps): ReactNode {
@@ -98,6 +100,8 @@ export function WorktreeTraceInspectSlot(props: WorktreeTraceInspectSlotProps): 
   if (worktree === undefined) return null
   const resolvedWtId = resolveWorktreeTargetId(worktree, nodeId)
   const label = chgInspectTitle(worktree.branch, locale)
+
+  // 几何由宿主 TimelineRow 的公共动作容器统一约束（经 TimelineRowAction 包裹注入），不再带私有尺寸类。
   return renderCompactWorktreeInspectButton(ctx, resolvedWtId, label)
 }
 
@@ -110,5 +114,5 @@ export function SwarmWorktreeActionsSlot(props: SwarmWorktreeActionsSlotProps): 
   if (resolvedWtId === undefined) return null
 
   const inspectLabel = chgInspectTitle(branch ?? resolvedWtId, locale)
-  return renderCompactWorktreeInspectButton(ctx, resolvedWtId, inspectLabel)
+  return renderCompactWorktreeInspectButton(ctx, resolvedWtId, inspectLabel, 'chg-compact-slot-btn')
 }

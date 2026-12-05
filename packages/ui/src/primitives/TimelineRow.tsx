@@ -1,5 +1,16 @@
+/**
+ * Timeline small-card row primitive shared by the host Web timeline and plugin
+ * `toolView` / `timelineRenderer` cards.
+ *
+ * Four-zone layout language — Leading / Content / Result / Actions — is owned by
+ * this component and its CSS; slots only supply semantic content and can never
+ * decide outer geometry. Narrow containers switch to a two-line layout where only
+ * the summary yields space: the title (tool name), elapsed time and status badges
+ * always stay complete.
+ */
 import { useId, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
+import { joinClass } from '../join-class.js'
 import { Tooltip } from './Tooltip.js'
 
 export interface TimelineRowDisclosure {
@@ -9,27 +20,50 @@ export interface TimelineRowDisclosure {
   onToggle: () => void
 }
 
+export interface TimelineRowNavigation {
+  /** Accessible hint for the jump target; becomes the hover title of the navigation button. */
+  label: string
+  onClick: () => void
+}
+
 export interface TimelineRowProps {
+  /** Primary identifier (tool / card name). Never truncated: wraps instead of clipping. */
   title: string
   icon?: string
   spinning?: boolean
   error?: boolean
+  /** One-line detail (command, path, digest). The only zone allowed to yield space with an ellipsis. */
   summary?: string
-  /** Badges next to the title, such as the kind of a board message. */
+  /** Result badges next to the title (outcome, kind, counts). */
   badges?: ReactNode
-  /** Optional context beside the title. It can yield space in narrow panes. */
+  /** Secondary metadata beside the title (IDs, profiles). May move to the result line or hide in narrow panes. */
   secondary?: ReactNode
-  /** Result badges and status indicators. */
+  /** Result line: status lights and progress badges. Always complete. */
   status?: ReactNode
-  /** Secondary right-aligned metadata, such as elapsed time. */
+  /** Fact metadata such as elapsed time. Never clipped or hidden. */
   trailing?: ReactNode
-  /** Independent controls such as copy and open. Render named buttons here. */
+  /** Independent named controls (copy, open, `PluginSlot`). Each must be wrapped in `TimelineRowAction`. */
   actions?: ReactNode
   disclosure?: TimelineRowDisclosure
-  navigation?: { label: string; onClick: () => void }
+  navigation?: TimelineRowNavigation
   /** Supplementary explanation for the elapsed time or other metadata. */
   tooltip?: string
   'data-process-toggle'?: 'root'
+}
+
+/**
+ * Shared action wrapper: locks the row action size, touch hit area, focus ring and
+ * hover look. Any `button` / `a` child inherits the geometry, so `IconButton`,
+ * `CopyButton` and slot-injected buttons share one visual tier inside the row
+ * regardless of the size they would pick on their own.
+ */
+export interface TimelineRowActionProps {
+  children: ReactNode
+  className?: string
+}
+
+export function TimelineRowAction({ children, className }: TimelineRowActionProps): ReactNode {
+  return <span className={joinClass('helmx-timeline-row-action', className)}>{children}</span>
 }
 
 export function TimelineRow({
@@ -53,67 +87,86 @@ export function TimelineRow({
     <HelmxIcon name={disclosure.open ? 'chevron-down' : 'chevron-right'} size={11} className="helmx-timeline-row-chevron" />
   ) : null
   const leading = (
-    <>
+    <span className="helmx-timeline-row-leading">
       {chevron}
       {icon !== undefined ? (
         <span className="helmx-timeline-row-icon">
           <HelmxIcon name={icon} size={12} className={spinning ? 'spin-slow' : undefined} />
         </span>
       ) : null}
+    </span>
+  )
+  const content = (
+    <>
+      <span className="helmx-timeline-row-title" id={titleId}>{title}</span>
+      {badges != null ? <span className="helmx-timeline-row-badges">{badges}</span> : null}
+      {secondary != null ? <span className="helmx-timeline-row-secondary">{secondary}</span> : null}
+      {summary ? <span className="helmx-timeline-row-summary" id={summaryId} title={summary}>{summary}</span> : null}
     </>
   )
-  const body = (
-    <>
-      <span className="helmx-timeline-row-content">
-        {!split ? leading : null}
-        <span className="helmx-timeline-row-title" id={titleId} title={title}>{title}</span>
-        {badges != null ? <span className="helmx-timeline-row-badges">{badges}</span> : null}
-        {secondary != null ? <span className="helmx-timeline-row-secondary">{secondary}</span> : null}
-        {summary ? <span className="helmx-timeline-row-summary" id={summaryId} title={summary}>{summary}</span> : null}
-      </span>
+  const result = status != null || trailing != null ? (
+    <span className="helmx-timeline-row-result">
       {status != null ? <span className="helmx-timeline-row-status" id={statusId}>{status}</span> : null}
       {trailing != null ? <span className="helmx-timeline-row-trailing tabular-nums" id={trailingId}>{trailing}</span> : null}
-      {navigation !== undefined ? <HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" /> : null}
-    </>
-  )
-  // 可访问名称 = 标题 + 摘要 + 状态 + 耗时（真实节点）；展开语义交给 aria-expanded，
-  // 跳转由 external-link 固定提示。aria-describedby 留给调用方的 Tooltip，不再占用。
-  const hoverTitle = disclosure !== undefined && navigation === undefined ? disclosure.label : undefined
-  const main = navigation !== undefined || disclosure !== undefined ? (
-    <button
-      type="button"
-      className="helmx-timeline-row-body"
-      aria-labelledby={labelledBy}
-      title={hoverTitle}
-      aria-expanded={split ? undefined : disclosure?.open}
-      aria-controls={split ? undefined : disclosure?.controls}
-      data-process-toggle={split ? undefined : processToggle}
-      onClick={navigation?.onClick ?? disclosure?.onToggle}
-    >
-      {body}
-    </button>
-  ) : <div className="helmx-timeline-row-body" aria-labelledby={labelledBy} role="group">{body}</div>
+    </span>
+  ) : null
+  const link = navigation !== undefined ? (
+    <HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" />
+  ) : null
+  // 可访问名称 = 标题 + 摘要 + 状态 + 耗时（真实节点）；展开语义交给 aria-expanded。
+  // 两个兄弟按钮各自说明自己的动作：disclosure 用 disclosure.label，导航 body 用 navigation.label
+  // （external-link 只暗示"跳转"，悬停提示说明"去哪"）。aria-describedby 留给调用方的 Tooltip。
+  const hoverTitle = navigation !== undefined ? navigation.label : disclosure?.label
+  const main =
+    navigation !== undefined || disclosure !== undefined ? (
+      <button
+        type="button"
+        className="helmx-timeline-row-body"
+        aria-labelledby={labelledBy}
+        title={hoverTitle}
+        aria-expanded={split ? undefined : disclosure?.open}
+        aria-controls={split ? undefined : disclosure?.controls}
+        data-process-toggle={split ? undefined : processToggle}
+        onClick={navigation?.onClick ?? disclosure?.onToggle}
+      >
+        {split ? null : leading}
+        <span className="helmx-timeline-row-content">{content}</span>
+        {result}
+        {link}
+      </button>
+    ) : (
+      <div className="helmx-timeline-row-body" aria-labelledby={labelledBy} role="group">
+        {leading}
+        <span className="helmx-timeline-row-content">{content}</span>
+        {result}
+      </div>
+    )
 
+  // 公共 wrapper 是容器查询边界：行自身不能做自己的容器（容器不是自己的后代），
+  // 所以由组件统一输出 wrapper，让所有入口（宿主、插件、Portal 抽屉、嵌套步骤组）
+  // 都按自身可用宽度触发窄栏双层布局，而不依赖宿主恰好提供 container-type 祖先。
   return (
-    <div className="helmx-timeline-row" data-error={error ? '' : undefined}>
-      {split ? (
-        <button
-          type="button"
-          className="helmx-timeline-row-disclosure"
-          aria-expanded={disclosure.open}
-          aria-controls={disclosure.controls}
-          aria-labelledby={labelledBy}
-          title={disclosure.label}
-          data-process-toggle={processToggle}
-          onClick={disclosure.onToggle}
-        >
-          {leading}
-        </button>
-      ) : null}
-      {tooltip && (navigation !== undefined || disclosure !== undefined) ? (
-        <Tooltip content={tooltip} className="helmx-timeline-row-tooltip">{main}</Tooltip>
-      ) : main}
-      {actions != null ? <div className="helmx-timeline-row-actions">{actions}</div> : null}
+    <div className="helmx-timeline-row-container">
+      <div className="helmx-timeline-row" data-error={error ? '' : undefined} data-split={split ? '' : undefined}>
+        {split ? (
+          <button
+            type="button"
+            className="helmx-timeline-row-disclosure"
+            aria-expanded={disclosure.open}
+            aria-controls={disclosure.controls}
+            aria-labelledby={labelledBy}
+            title={disclosure.label}
+            data-process-toggle={processToggle}
+            onClick={disclosure.onToggle}
+          >
+            {leading}
+          </button>
+        ) : null}
+        {tooltip && (navigation !== undefined || disclosure !== undefined) ? (
+          <Tooltip content={tooltip} className="helmx-timeline-row-tooltip">{main}</Tooltip>
+        ) : main}
+        {actions != null ? <div className="helmx-timeline-row-actions">{actions}</div> : null}
+      </div>
     </div>
   )
 }

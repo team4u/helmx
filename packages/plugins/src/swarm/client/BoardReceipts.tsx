@@ -194,6 +194,8 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const countLabel = displayPostCount !== undefined && displayPostCount > 1 ? C.swReceiptCountCompact(displayPostCount, locale) : undefined
   const trailing = [headerSummary.seqRange, countLabel].filter(Boolean).join(' · ')
 
+  const openWorkbenchLabel = resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)
+
   return (
     <div>
       <TimelineRow
@@ -205,15 +207,7 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
         summary={digest}
         trailing={trailing || undefined}
         disclosure={{ open, controls: bodyId, label: toggleLabel, onToggle: () => setOpen((value) => !value) }}
-        actions={(
-          <IconButton
-            variant="ghost"
-            size="xs"
-            icon="external-link"
-            label={resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}
-            onClick={() => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams)}
-          />
-        )}
+        navigation={{ label: `${title} — ${openWorkbenchLabel}`, onClick: () => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams) }}
       />
 
       <div id={bodyId} hidden={!open}>
@@ -301,6 +295,8 @@ export function SwarmSilentExitNudgeCard(props: TimelineRendererProps): ReactNod
     ...(meta.groupId !== undefined ? [{ key: resolveLocalizedText(C.SW_NUDGE_KV_GROUP, locale), value: <span className="mono">{meta.groupId}</span> }] : []),
   ]
 
+  const openWorkbenchLabel = resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)
+
   return (
     <div>
       <TimelineRow
@@ -311,15 +307,10 @@ export function SwarmSilentExitNudgeCard(props: TimelineRendererProps): ReactNod
         summary={summary}
         trailing={meta.taskSeq !== undefined ? `#${meta.taskSeq}` : undefined}
         disclosure={{ open, controls: bodyId, label: toggleLabel, onToggle: () => setOpen((value) => !value) }}
-        actions={openParams !== undefined ? (
-          <IconButton
-            variant="ghost"
-            size="xs"
-            icon="external-link"
-            label={resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}
-            onClick={() => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams)}
-          />
-        ) : undefined}
+        navigation={openParams !== undefined ? {
+          label: `${title} — ${openWorkbenchLabel}`,
+          onClick: () => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams),
+        } : undefined}
       />
 
       <div id={bodyId} hidden={!open}>
