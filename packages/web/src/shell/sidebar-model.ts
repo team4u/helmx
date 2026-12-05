@@ -25,11 +25,9 @@ import {
   type HelmxStoreValue,
   type QualifiedUiSpec,
   type ResolvedTarget,
-  type SpaceMemoryKey,
 } from '../lib/types.js'
 import {
   resolveWorkspaceTabTarget,
-  screenBaseKey,
   targetToWorkspaceTabKey,
   type WorkspaceTabsControllerState,
 } from './workspace-tabs-model.js'
@@ -641,21 +639,18 @@ export function isPinnedOpenClickEvent(
 }
 
 /**
- * Resolve the target to open when clicking a sidebar view (`screen`) or settings
- * center: if that tab is already open in `workspaceTabs`, restore its saved
- * `TabScene` target (keeping `sp.*` params, center sub-tab, or open drawer);
- * otherwise for `quickEntry` screens whose preview workspace tab was replaced
- * (e.g. on mobile), fall back to `spaceMemory` so clicking the rail entry
- * returns to the last visited route params.
+ * Resolve the target to open when clicking a sidebar view (`screen`, including
+ * `quickEntry` screens) or settings center: look up matching currently open tabs
+ * in `workspaceTabs` (preferring `strip.mru` order for screens) and restore its
+ * saved `TabScene` target (keeping `sp.*` params, center sub-tab, or open drawer);
+ * when no matching tab is open, return the clean `baseTarget`.
  */
 export function resolveSidebarTabTarget(
   baseTarget: ResolvedTarget,
   workspaceTabs: WorkspaceTabsControllerState | undefined,
-  spaceMemory?: Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>>,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
 ): ResolvedTarget {
   if (baseTarget.kind === 'screen') {
-    const baseKey = screenBaseKey(baseTarget.pluginId, baseTarget.screenId)
     // Prefer the most recently used open tab matching this screen (handles multi-doc screens
     // like Notes where clicking the rail icon returns to the latest open document tab).
     if (workspaceTabs !== undefined && workspaceTabs.strip.tabs.length > 0) {
@@ -679,12 +674,6 @@ export function resolveSidebarTabTarget(
         if (saved !== null && matchesScreenEntryTarget(saved, baseTarget)) {
           return saved
         }
-      }
-    }
-    if (spaceMemory !== undefined) {
-      const remembered = spaceMemory[baseKey]
-      if (remembered !== undefined && matchesScreenEntryTarget(remembered, baseTarget)) {
-        return remembered
       }
     }
     return baseTarget

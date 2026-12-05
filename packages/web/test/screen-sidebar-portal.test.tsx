@@ -540,6 +540,11 @@ describe('screen-sidebar-portal', () => {
       params: { folder: 'inbox', path: 'inbox/welcome.md' },
     })
 
+    // Pin the Notes tab so it remains open across space switches, then click Views rail button
+    await act(async () => {
+      store.actions.pinWorkspaceTab('screen:ext:notes/library')
+    })
+
     // Clicking Views rail button switches out of Notes to the default regular view & shows ViewNavGroup
     await act(async () => {
       viewsRailBtn.click()
@@ -557,7 +562,7 @@ describe('screen-sidebar-portal', () => {
     assert.ok(!quickBtn.classList.contains('rail-btn-active'))
     assert.equal(quickBtn.getAttribute('aria-current'), null)
 
-    // Clicking quickEntry returns to Notes and restores its sidebar, exclusive highlight, AND remembered sp.* params
+    // Clicking quickEntry returns to the open pinned Notes tab and restores its sidebar, exclusive highlight, AND sp.* params
     await act(async () => {
       quickBtn.click()
     })

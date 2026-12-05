@@ -2,12 +2,12 @@
  * Pure domain model & dual-tier persistence codec for unified workspace scenes (`WorkspaceScene`):
  * - Unifies primary workspace tabs (full `ResolvedTarget` tokens incl. `sp.*`, env, center sub-tabs),
  *   per-tab companion right stages (`tabs`, `activeKey`, `mru`, `previewKey`, `collapsed`, `maximized`),
- *   sidebar `spaceMemory`, and `recentlyClosed` tabs (with their companion right stages).
+ *   and `recentlyClosed` tabs (with their companion right stages).
  * - Persists over `@helmx/ui`'s `UiStateStore` (`owner: 'host'`, `key: 'workspace-scene'`):
  *   - `tier: 'session'` (`sessionStorage`): exact active browser-tab scene (including `preview: true`
  *     tabs and `agent:*` standby tabs) so F5 refresh restores losslessly without cross-tab clobbering;
  *   - `tier: 'local'` (`localStorage`): durable baseline (pinned persistable tabs, persistable `activeKey`,
- *     companion right stages, `spaceMemory`, `recentlyClosed`) for brand-new tabs;
+ *     companion right stages, `recentlyClosed`) for brand-new tabs;
  *   - `loadWorkspaceScene` reads `tier: 'hybrid'` (`sessionStorage` first, `localStorage` fallback).
  * - Provides pure URL-vs-Scene merge helpers for both explicit URL refreshes and bare `#/` cold boots.
  */
@@ -26,7 +26,6 @@ import {
   parseScreenTabKey,
   parseWorkspaceTabKeyToTarget,
   resolveWorkspaceTabTarget,
-  screenBaseKey,
   targetToWorkspaceTabKey,
   type ClosedWorkspaceTabEntry,
   type ConversationActivityBaseline,
@@ -54,8 +53,6 @@ import {
   isSameResolvedTarget,
   type QualifiedUiSpec,
   type ResolvedTarget,
-  type SidebarSpace,
-  type SpaceMemoryKey,
 } from './types.js'
 import {
   formatResolvedTargetToken,
@@ -73,15 +70,6 @@ export const WORKSPACE_SCENE_ADDRESS = Object.freeze({
 })
 
 const MAX_LABEL_LENGTH = 256
-const MAX_QUICK_ENTRY_SPACE_MEMORY = 16
-const VALID_SIDEBAR_SPACES: readonly SidebarSpace[] = ['conversations', 'views', 'settings']
-const VALID_SIDEBAR_SPACE_SET = new Set<string>(VALID_SIDEBAR_SPACES)
-
-function isQuickEntrySpaceMemoryKey(key: string): key is `screen:${string}` {
-  if (!key.startsWith('screen:') || isPrototypeParamKey(key)) return false
-  const parsed = parseScreenTabKey(key)
-  return parsed !== null && parsed.params === undefined
-}
 
 /**
  * Structural pre-catalog validation for a persisted tab key vs its parsed `targetToken`:
@@ -137,7 +125,6 @@ export interface WorkspaceSceneSnapshot {
   activeKey: string
   tabs: PersistedTabScene[]
   mru: string[]
-  spaceMemory: Partial<Record<SpaceMemoryKey, string>>
   recentlyClosed: PersistedClosedTabScene[]
 }
 
@@ -146,7 +133,6 @@ export interface SerializeWorkspaceSceneInput {
   readonly tabRightMemory: ReadonlyMap<string, RememberedTabRightStage>
   readonly activePrimaryTarget?: ResolvedTarget
   readonly activeRightStage?: RememberedTabRightStage
-  readonly spaceMemory: Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>>
   readonly screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
 }
 
@@ -156,7 +142,6 @@ export interface BootSceneResolution {
   readonly rightCollapsed: boolean
   readonly rightMaximized: boolean
   readonly tabRightMemory: Map<string, RememberedTabRightStage>
-  readonly spaceMemory: Partial<Record<SpaceMemoryKey, ResolvedTarget>>
 }
 
 export interface HomeLandingSceneCandidate {
@@ -332,31 +317,6 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
   const rawActiveKey = typeof raw['activeKey'] === 'string' ? raw['activeKey'] : ''
   const activeKey = seenTabKeys.has(rawActiveKey) ? rawActiveKey : (mru[0] ?? tabs[0]?.key ?? '')
 
-  const spaceMemory: Partial<Record<SpaceMemoryKey, string>> = {}
-  const rawSpace = raw['spaceMemory']
-  if (isPlainRecord(rawSpace)) {
-    for (const space of VALID_SIDEBAR_SPACES) {
-      if (!Object.hasOwn(rawSpace, space)) continue
-      const token = rawSpace[space]
-      if (typeof token !== 'string' || token === '') continue
-      const parsed = parseResolvedTargetToken(token)
-      if (parsed === null) continue
-      spaceMemory[space] = formatResolvedTargetToken(parsed)
-    }
-    let quickCount = 0
-    for (const [key, token] of Object.entries(rawSpace)) {
-      if (VALID_SIDEBAR_SPACE_SET.has(key)) continue
-      if (quickCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
-      if (!isQuickEntrySpaceMemoryKey(key)) continue
-      if (typeof token !== 'string' || token === '') continue
-      const parsed = parseResolvedTargetToken(token)
-      if (parsed === null || parsed.kind !== 'screen') continue
-      if (screenBaseKey(parsed.pluginId, parsed.screenId) !== key) continue
-      spaceMemory[key] = formatResolvedTargetToken(parsed)
-      quickCount += 1
-    }
-  }
-
   const recentlyClosed: PersistedClosedTabScene[] = []
   const seenClosed = new Set<string>()
   if (Array.isArray(raw['recentlyClosed'])) {
@@ -386,7 +346,6 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
     activeKey,
     tabs,
     mru,
-    spaceMemory,
     recentlyClosed,
   }
 }
@@ -394,7 +353,6 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
 export function isWorkspaceSceneEmpty(snapshot: WorkspaceSceneSnapshot): boolean {
   return (
     snapshot.tabs.length === 0 &&
-    Object.keys(snapshot.spaceMemory).length === 0 &&
     snapshot.recentlyClosed.length === 0
   )
 }
@@ -413,7 +371,6 @@ function fitSnapshotToMaxBytes(
     activeKey: snapshot.activeKey,
     tabs: snapshot.tabs.map((tab) => ({ ...tab })),
     mru: [...snapshot.mru],
-    spaceMemory: { ...snapshot.spaceMemory },
     recentlyClosed: snapshot.recentlyClosed.map((item) => ({ ...item })),
   }
   while (copy.recentlyClosed.length > 0 && jsonUtf8Bytes(copy) > budget) {
@@ -435,7 +392,7 @@ export function serializeWorkspaceSceneSnapshot(
   input: SerializeWorkspaceSceneInput,
   mode: 'session' | 'local' = 'session',
 ): WorkspaceSceneSnapshot {
-  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, spaceMemory, screens } =
+  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, screens } =
     input
   const activePrimaryKey =
     activePrimaryTarget !== undefined
@@ -487,23 +444,6 @@ export function serializeWorkspaceSceneSnapshot(
       : workspaceTabs.strip.activeKey
   const activeKey = includedKeys.has(preferredActive) ? preferredActive : (mru[0] ?? tabs[0]?.key ?? '')
 
-  const serializedSpaceMemory: Partial<Record<SpaceMemoryKey, string>> = {}
-  for (const space of VALID_SIDEBAR_SPACES) {
-    const remembered = spaceMemory[space]
-    if (remembered !== undefined) {
-      serializedSpaceMemory[space] = formatResolvedTargetToken(remembered)
-    }
-  }
-  let quickSerializedCount = 0
-  for (const [key, remembered] of Object.entries(spaceMemory)) {
-    if (VALID_SIDEBAR_SPACE_SET.has(key) || remembered === undefined) continue
-    if (quickSerializedCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
-    if (!isQuickEntrySpaceMemoryKey(key)) continue
-    if (remembered.kind !== 'screen' || screenBaseKey(remembered.pluginId, remembered.screenId) !== key) continue
-    serializedSpaceMemory[key] = formatResolvedTargetToken(remembered)
-    quickSerializedCount += 1
-  }
-
   const recentlyClosed: PersistedClosedTabScene[] = []
   const seenClosed = new Set<string>()
   for (const entry of workspaceTabs.recentlyClosed) {
@@ -526,7 +466,6 @@ export function serializeWorkspaceSceneSnapshot(
     activeKey,
     tabs,
     mru,
-    spaceMemory: serializedSpaceMemory,
     recentlyClosed,
   })
 }
@@ -549,7 +488,7 @@ export function loadWorkspaceScene(uiState: UiStateStore): WorkspaceSceneSnapsho
 
 /**
  * Dual-tier write of workspace scene:
- * 1. Writes durable baseline (pinned persistable tabs + right stages + spaceMemory + recentlyClosed)
+ * 1. Writes durable baseline (pinned persistable tabs + right stages + recentlyClosed)
  *    to `tier: 'local'` (`localStorage`) synchronously;
  * 2. Writes exact active-window scene (including preview tabs & standby) to `tier: 'session'` (`sessionStorage`)
  *    synchronously so the in-memory `UiStateStore` cache reflects the active window.
@@ -589,33 +528,6 @@ export function clearWorkspaceScene(uiState: UiStateStore): void {
 // ---------------------------------------------------------------------------
 // Hydration & URL-vs-Scene Merge Helpers
 // ---------------------------------------------------------------------------
-
-export function hydrateSpaceMemoryFromScene(
-  snapshot: WorkspaceSceneSnapshot | undefined,
-): Partial<Record<SpaceMemoryKey, ResolvedTarget>> {
-  const memory: Partial<Record<SpaceMemoryKey, ResolvedTarget>> = {}
-  if (snapshot === undefined) return memory
-  for (const space of VALID_SIDEBAR_SPACES) {
-    const token = snapshot.spaceMemory[space]
-    if (token === undefined) continue
-    const parsed = parseResolvedTargetToken(token)
-    if (parsed !== null) {
-      memory[space] = parsed
-    }
-  }
-  let quickCount = 0
-  for (const [key, token] of Object.entries(snapshot.spaceMemory)) {
-    if (VALID_SIDEBAR_SPACE_SET.has(key) || token === undefined) continue
-    if (quickCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
-    if (!isQuickEntrySpaceMemoryKey(key)) continue
-    const parsed = parseResolvedTargetToken(token)
-    if (parsed !== null && parsed.kind === 'screen' && screenBaseKey(parsed.pluginId, parsed.screenId) === key) {
-      memory[key] = parsed
-      quickCount += 1
-    }
-  }
-  return memory
-}
 
 export function hydrateTabRightMemoryFromScene(
   snapshot: WorkspaceSceneSnapshot | undefined,
@@ -751,7 +663,7 @@ export function hydrateWorkspaceTabsFromScene(
 /**
  * Pure URL-vs-Scene merge for explicit URL boot / page refresh (`!needsHomeLanding`):
  * - URL `primaryTarget` always wins as active primary.
- * - Restores all background tabs' right stages and `spaceMemory` from `snapshot`.
+ * - Restores all background tabs' right stages from `snapshot`.
  * - For the active primary tab's right stage:
  *   - URL HAS `?right=<frame>`: start from saved right stage for that `tabKey`, merge/activate
  *     URL's `frame` via `openRightStageTab`, set `rightCollapsed = false`.
@@ -784,7 +696,6 @@ export function resolveBootSceneFromUrl(
     }
   }
   const tabRightMemory = hydrateTabRightMemoryFromScene(snapshot)
-  const spaceMemory = hydrateSpaceMemoryFromScene(snapshot)
 
   const savedRight = tabRightMemory.get(activeTabKey)
   const sanitizedSavedStage =
@@ -823,7 +734,6 @@ export function resolveBootSceneFromUrl(
     rightCollapsed,
     rightMaximized,
     tabRightMemory,
-    spaceMemory,
   }
 }
 

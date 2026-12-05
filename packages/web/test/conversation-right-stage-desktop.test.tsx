@@ -226,9 +226,9 @@ describe('conversation-right-stage-desktop', () => {
       await settle()
       assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
 
-      // 3. 切往设置页后经 openSpace('conversations') 返回 #1，仍自动恢复记忆右舞台标签组
+      // 3. 切往设置页后经 openSpace('conversations') 返回已固定的 #1，仍自动恢复记忆右舞台标签组
       await act(async () => {
-        storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 })
+        storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 }, { tabMode: 'pinned' })
       })
       await settle()
       await act(async () => {

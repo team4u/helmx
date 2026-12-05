@@ -1,9 +1,8 @@
 /**
  * Wave-2 Track 3 (`plugins-state`) end-to-end client persistence tests across all five
  * built-in plugins migrated onto `@helmx/ui`'s universal `usePersistedState` + `<UiStateScope>`:
- * - `builtin:notes`: `pinned-tabs` & `expanded-dirs` (`local`), `search-query` (`session`),
- *   split isolation, unsaved editing drafts kept strictly in-memory (not persisted), and
- *   zero legacy `helmx:notes-tabs:v1` localStorage reads/writes;
+ * - `builtin:notes`: `expanded-dirs` & `active-vault` (`local`), `search-query` (`session`),
+ *   split isolation, and unsaved editing drafts kept strictly in-memory (not persisted);
  * - `builtin:changes`: per-conversation `workbench-selection` (`session`) & `workbench-search`
  *   (`session`) persistence across remount, explicit deep-link `props.params` precedence,
  *   and `evictScope('conv:<id>')` cleanup;
@@ -71,7 +70,6 @@ const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
 
 const TIMEOUT = { timeout: 60_000 } as const
-const LEGACY_NOTES_TABS_KEY = 'helmx:notes-tabs:v1'
 
 const CLIENT_ROOTS = {
   notes: fileURLToPath(new URL('../../plugins/src/notes/client', import.meta.url)),
@@ -363,7 +361,7 @@ describe('plugins-view-state-persistence', () => {
     window.sessionStorage.clear()
   }, TIMEOUT)
 
-  test('builtin:notes: pinned tabs & expandedDirs (local), search query (session), split isolation, in-memory-only drafts, zero legacy localStorage key', TIMEOUT, async () => {
+  test('builtin:notes: expandedDirs & active-vault (local), search query (session), split isolation, in-memory-only drafts', TIMEOUT, async () => {
     const localStorage = createMemoryStorage()
     const sessionStorage = createMemoryStorage()
 
@@ -581,8 +579,6 @@ describe('plugins-view-state-persistence', () => {
         setNativeInputValue(searchInput, 'Quick')
       })
 
-      assert.equal(window.localStorage.getItem(LEGACY_NOTES_TABS_KEY), null)
-      assert.equal(localStorage.getItem(LEGACY_NOTES_TABS_KEY), null)
       assert.equal(
         [...localStorage.data.keys()].some((k) => k.includes('edit-draft')),
         false,
@@ -593,18 +589,23 @@ describe('plugins-view-state-persistence', () => {
       store1.dispose()
     }
 
-    // 2. Split pane (`isSplit: true`) must NOT read or clobber primary persisted state
+    // 2. Split pane (`isSplit: true`) must NOT read or clobber primary persisted state (including active-vault)
     const storeSplit = new UiStateStore({ localStorage, sessionStorage, autoBindUnload: false })
-    const mSplit = await mountNotes({ store: storeSplit, isSplit: true })
+    const mSplit = await mountNotes({ store: storeSplit, isSplit: true, initialParams: { vault: 'work' } })
     try {
       assert.ok(mSplit.stageHost.querySelector('.notes-tabstrip') === null)
+      assert.equal(
+        storeSplit.get<string>({ owner: 'plugin:builtin:notes', key: 'active-vault' }, 'default', { tier: 'local' }),
+        'default',
+        'split pane must NOT persist active-vault',
+      )
     } finally {
       mSplit.unmount()
       storeSplit.dispose()
     }
 
     // 3. Same-tab reload (same sessionStorage + localStorage):
-    //    restores pinned tab, expandedDirs (`local`), and search query (`session`),
+    //    restores expandedDirs (`local`) and search query (`session`),
     //    while opening the note cleanly in read mode (drafts not persisted)
     const store2 = new UiStateStore({ localStorage, sessionStorage, autoBindUnload: false })
     const m2 = await mountNotes({ store: store2, initialParams: { path: 'topics/overview.md' } })
@@ -613,14 +614,6 @@ describe('plugins-view-state-persistence', () => {
       assert.match(m2.stageHost.textContent ?? '', /Original server body\./)
       const searchInput = m2.sidebarSlot!.querySelector<HTMLInputElement>('input')!
       assert.equal(searchInput.value, 'Quick', 'session search query restored across F5')
-      const tabItems = [...m2.stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      const overviewTab = tabItems.find((el) => (el.textContent ?? '').includes('Vault Overview'))
-      assert.ok(overviewTab !== undefined)
-      assert.equal(
-        overviewTab.classList.contains('is-preview'),
-        false,
-        'pinned tab restored as pinned',
-      )
       assert.ok(
         store2
           .get<string[]>({ owner: 'plugin:builtin:notes', key: 'expanded-dirs' }, [], { tier: 'local' })
@@ -632,7 +625,20 @@ describe('plugins-view-state-persistence', () => {
     }
 
     // 4. Fresh browser session (empty sessionStorage, SAME localStorage):
-    //    session search query resets to '', while local pinned tabs + expandedDirs survive
+    //    session search query resets to '', while local expandedDirs + active-vault survive
+    const storeVault = new UiStateStore({ localStorage, sessionStorage, autoBindUnload: false })
+    const mVault = await mountNotes({ store: storeVault, initialParams: { vault: 'work' } })
+    try {
+      assert.equal(
+        storeVault.get<string>({ owner: 'plugin:builtin:notes', key: 'active-vault' }, 'default', { tier: 'local' }),
+        'work',
+        'primary mount persists explicit active-vault to local tier',
+      )
+    } finally {
+      mVault.unmount()
+      storeVault.dispose()
+    }
+
     const store3 = new UiStateStore({
       localStorage,
       sessionStorage: createMemoryStorage(),
@@ -645,16 +651,16 @@ describe('plugins-view-state-persistence', () => {
         '',
         'session-tier search query clears on fresh browser session',
       )
-      const tabLabels = [...m3.stageHost.querySelectorAll('.helmx-tab-strip-item')].map(
-        (el) => el.textContent ?? '',
-      )
-      assert.ok(tabLabels.some((lbl) => lbl.includes('Vault Overview')))
       assert.ok(
         store3
           .get<string[]>({ owner: 'plugin:builtin:notes', key: 'expanded-dirs' }, [], { tier: 'local' })
           .includes('inbox'),
       )
-      assert.equal(window.localStorage.getItem(LEGACY_NOTES_TABS_KEY), null)
+      assert.equal(
+        store3.get<string>({ owner: 'plugin:builtin:notes', key: 'active-vault' }, 'default', { tier: 'local' }),
+        'work',
+        'local-tier active-vault survives fresh browser session',
+      )
     } finally {
       m3.unmount()
       store3.dispose()

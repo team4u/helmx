@@ -34,7 +34,6 @@ import {
   parseRightFrameToken,
 } from '../src/lib/url-hash-model.js'
 import {
-  hydrateSpaceMemoryFromScene,
   loadWorkspaceScene,
   parseWorkspaceSceneSnapshot,
   resolveBootSceneFromUrl,
@@ -372,12 +371,6 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
         { "key": "c/1", "label": "Dup", "targetToken": "c/1" }
       ],
       "mru": ["c/1", "nonexistent"],
-      "spaceMemory": {
-        "__proto__": "c/9",
-        "conversations": "c/1",
-        "views": "views/notes/library?sp.note=a.md",
-        "settings": "bad/token"
-      },
       "recentlyClosed": [
         { "key": "agent:coder", "label": "Standby", "targetToken": "a/coder" },
         { "key": "c/1", "label": "Already open", "targetToken": "c/1" },
@@ -393,10 +386,6 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     assert.deepEqual(parsed.tabs[0]!.right?.tabs, ['wb@1/artifacts', 'views/notes/library?ssp.note=a.md'])
     assert.equal(parsed.tabs[0]!.right?.collapsed, true)
     assert.equal(parsed.tabs[0]!.right?.maximized, false)
-    assert.deepEqual(parsed.spaceMemory, {
-      conversations: 'c/1',
-      views: 'views/notes/library?sp.note=a.md',
-    })
     assert.equal(parsed.recentlyClosed.length, 1)
     assert.equal(parsed.recentlyClosed[0]!.key, 'c/2')
     assert.deepEqual(parsed.recentlyClosed[0]!.right?.tabs, ['wb@2/files'])
@@ -439,7 +428,6 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
         tabRightMemory,
         activePrimaryTarget: { kind: 'conversation', conversationId: 1 },
         activeRightStage: tabRightMemory.get('c/1'),
-        spaceMemory: {},
       },
       'session',
     )
@@ -477,7 +465,6 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
         },
       ],
       mru: ['c/1'],
-      spaceMemory: { views: 'views/notes/library?sp.note=main.md' },
       recentlyClosed: [],
     })!
 
@@ -486,12 +473,6 @@ describe('WorkspaceScene pure codec, schema safety, and URL-vs-Scene resolution'
     assert.equal(withoutRight.rightStage.tabs.length, 2)
     assert.equal(withoutRight.rightCollapsed, true)
     assert.equal(withoutRight.rightMaximized, false)
-    assert.deepEqual(withoutRight.spaceMemory.views, {
-      kind: 'screen',
-      pluginId: 'notes',
-      screenId: 'library',
-      params: { note: 'main.md' },
-    })
 
     // Explicit URL WITH ?right=: merges into saved right tabs & expands.
     const withRight = resolveBootSceneFromUrl(
@@ -891,7 +872,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
       'b.ts',
     )
 
-    // Deleting c/1 prunes c/1 from tabs/right stages/spaceMemory AND evicts conv:1 scope in uiState!
+    // Deleting c/1 prunes c/1 from tabs/right stages AND evicts conv:1 scope in uiState!
     store.pruneDeletedConversation(1)
     store.updateLive((prev) => ({
       ...prev,
@@ -1263,7 +1244,6 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
       },
       tabRightMemory: new Map(),
       activePrimaryTarget: { kind: 'conversation', conversationId: 2 },
-      spaceMemory: { conversations: { kind: 'conversation', conversationId: 1 } },
     })
 
     // Fresh store reading session+local gets exact session scene (with preview c/2)
@@ -1293,46 +1273,6 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     assert.equal(rightStageFrameKey({ kind: 'workbench', conversationId: 1, tab: 'artifacts' }), 'wb:1:artifacts')
   })
 
-  it('persists, hydrates, and prunes quickEntry screen spaceMemory entries alongside base spaces', { timeout: 60_000 }, () => {
-    const local = createMemoryUiStateStorage()
-    const session = createMemoryUiStateStorage()
-    const uiState = new UiStateStore({
-      localStorage: local,
-      sessionStorage: session,
-      autoBindUnload: false,
-    })
-
-    saveWorkspaceScene(uiState, {
-      workspaceTabs: createEmptyWorkspaceTabsState(),
-      tabRightMemory: new Map(),
-      spaceMemory: {
-        views: { kind: 'screen', pluginId: 'plan', screenId: 'board' },
-        'screen:notes/library': {
-          kind: 'screen',
-          pluginId: 'notes',
-          screenId: 'library',
-          params: { vault: 'work', path: 'spec.md' },
-        },
-      },
-    })
-
-    const fresh = new UiStateStore({
-      localStorage: local,
-      sessionStorage: createMemoryUiStateStorage(),
-      autoBindUnload: false,
-    })
-    const loaded = loadWorkspaceScene(fresh)
-    assert.equal(loaded?.spaceMemory['screen:notes/library'], 'views/notes/library?sp.path=spec.md&sp.vault=work')
-    const hydrated = hydrateSpaceMemoryFromScene(loaded)
-    assert.deepEqual(hydrated['screen:notes/library'], {
-      kind: 'screen',
-      pluginId: 'notes',
-      screenId: 'library',
-      params: { path: 'spec.md', vault: 'work' },
-    })
-    assert.deepEqual(hydrated.views, { kind: 'screen', pluginId: 'plan', screenId: 'board' })
-  })
-
   it('validates and restores multi-doc screen tab keys and companion right stages before screens catalog loads', { timeout: 60_000 }, () => {
     const docKey = 'screen:notes/library?path=inbox%2Fwelcome.md&vault=work'
     const rawSnapshot = {
@@ -1359,9 +1299,6 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
         },
       ],
       mru: [docKey],
-      spaceMemory: {
-        'screen:notes/library': 'views/notes/library?sp.path=inbox%2Fwelcome.md&sp.vault=work',
-      },
       recentlyClosed: [
         {
           key: 'screen:notes/library?path=closed.md&vault=work',

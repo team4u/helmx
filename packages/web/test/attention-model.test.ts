@@ -532,9 +532,9 @@ test('Sidebar omits the topbar overview button and renders the numberless attent
   assert.ok(!expandedConvHtml.includes('attention-row'), 'no legacy attention row residue')
 })
 
-test('interaction: conversations rail icon shows numberless dot outside conversations space and restores remembered #/overview on click', { timeout: 60_000 }, async () => {
+test('interaction: conversations rail icon shows numberless dot outside conversations space and restores open #/overview tab on click', { timeout: 60_000 }, async () => {
   const store = attentionScenarioStore()
-  store.actions.openTarget({ kind: 'overview' })
+  store.actions.openTarget({ kind: 'overview' }, { tabMode: 'pinned' })
   store.actions.openSpace('settings')
   const container = document.createElement('div')
   document.body.appendChild(container)

@@ -12,7 +12,6 @@ import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import {
   CAPTURED_IDEA_ISO,
   EMOJI_RE,
-  LEGACY_NOTES_TABS_STORAGE_KEY,
   MODIFIED_BOOK_MS,
   MODIFIED_IDEA_MS,
   MODIFIED_LINKED_MS,
@@ -30,8 +29,6 @@ import {
   getNotesComponents,
   loadNotesComponents,
   makeNotesConv,
-  readPersistedPinnedTabs,
-  seedPersistedPinnedTabs,
   setInputValue,
   setTextareaValue,
   openDropdownMenu,

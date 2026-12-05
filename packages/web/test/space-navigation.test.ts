@@ -268,54 +268,77 @@ test('space-navigation: enabled=true 且 status=failed 的插件托管 Profile �
   )
 })
 
-test('resolveSpaceSwitch: same space no-op; valid memory first; stale memory cleared with a default fallback or unavailable', { timeout: 60_000 }, () => {
+test('resolveSpaceSwitch: same space no-op; first available open workspace tab in MRU order wins; otherwise falls back to default or unavailable', { timeout: 60_000 }, () => {
   const input = makeInput({
-    conversations: [makeConversation({ id: 1, profileId: 'assistant', updatedAt: 10 })],
+    conversations: [
+      makeConversation({ id: 1, profileId: 'assistant', updatedAt: 10 }),
+      makeConversation({ id: 2, profileId: 'assistant', updatedAt: 20 }),
+    ],
     profiles: [makeProfile('assistant')],
   })
 
   // already in the target space: no-op
   assert.deepEqual(
-    resolveSpaceSwitch('conversations', { kind: 'conversation', conversationId: 1 }, {}, input),
+    resolveSpaceSwitch('conversations', { kind: 'conversation', conversationId: 1 }, [], input),
     { kind: 'already-in-space' },
   )
 
-  // 主屏停在总览：总览归属对话空间，同空间点击 no-op；切去设置再点回对话时可从记忆恢复总览。
+  // overview belongs to the conversations space: same-space click is no-op; returning from settings picks open overview tab by MRU
   assert.deepEqual(
-    resolveSpaceSwitch('conversations', { kind: 'overview' }, { conversations: { kind: 'conversation', conversationId: 1 } }, input),
+    resolveSpaceSwitch('conversations', { kind: 'overview' }, [{ kind: 'conversation', conversationId: 1 }], input),
     { kind: 'already-in-space' },
   )
   assert.deepEqual(
-    resolveSpaceSwitch('conversations', { kind: 'profiles' }, { conversations: { kind: 'overview' } }, input),
-    { kind: 'navigate', target: { kind: 'overview' }, clearStaleMemory: false },
+    resolveSpaceSwitch(
+      'conversations',
+      { kind: 'profiles' },
+      [{ kind: 'profiles' }, { kind: 'overview' }, { kind: 'conversation', conversationId: 1 }],
+      input,
+    ),
+    { kind: 'navigate', target: { kind: 'overview' } },
   )
 
-  // a valid memory hits
+  // first available MRU open tab in space wins, skipping unavailable targets and other spaces
   assert.deepEqual(
-    resolveSpaceSwitch('conversations', { kind: 'profiles' }, { conversations: { kind: 'conversation', conversationId: 1 } }, input),
-    { kind: 'navigate', target: { kind: 'conversation', conversationId: 1 }, clearStaleMemory: false },
+    resolveSpaceSwitch(
+      'conversations',
+      { kind: 'profiles' },
+      [
+        { kind: 'profiles' },
+        { kind: 'conversation', conversationId: 999 },
+        { kind: 'conversation', conversationId: 2 },
+        { kind: 'conversation', conversationId: 1 },
+      ],
+      input,
+    ),
+    { kind: 'navigate', target: { kind: 'conversation', conversationId: 2 } },
   )
 
-  // stale memory (conversation deleted) -> marked for cleanup, falling back to the space default
+  // no available open tab in space (deleted or closed) -> falls back cleanly to defaultSpaceTarget
   assert.deepEqual(
-    resolveSpaceSwitch('conversations', { kind: 'profiles' }, { conversations: { kind: 'conversation', conversationId: 999 } }, input),
-    { kind: 'navigate', target: { kind: 'agent', profileId: 'assistant' }, clearStaleMemory: true },
+    resolveSpaceSwitch(
+      'conversations',
+      { kind: 'profiles' },
+      [{ kind: 'profiles' }, { kind: 'conversation', conversationId: 999 }],
+      input,
+    ),
+    { kind: 'navigate', target: { kind: 'agent', profileId: 'assistant' } },
   )
 
-  // views with no memory and no usable view -> unavailable, nothing to clear
+  // views with no open tab and no usable view -> unavailable
   assert.deepEqual(
-    resolveSpaceSwitch('views', { kind: 'profiles' }, {}, input),
-    { kind: 'unavailable', clearStaleMemory: false },
+    resolveSpaceSwitch('views', { kind: 'profiles' }, [{ kind: 'profiles' }], input),
+    { kind: 'unavailable' },
   )
 
-  // views with stale memory and no usable view either -> unavailable and the stale memory is cleared
+  // views with only unavailable open tab and no usable view -> unavailable
   assert.deepEqual(
-    resolveSpaceSwitch('views', { kind: 'profiles' }, { views: { kind: 'screen', pluginId: 'gone', screenId: 'view' } }, input),
-    { kind: 'unavailable', clearStaleMemory: true },
+    resolveSpaceSwitch('views', { kind: 'profiles' }, [{ kind: 'screen', pluginId: 'gone', screenId: 'view' }], input),
+    { kind: 'unavailable' },
   )
 })
 
-test('quickEntry screen classification, space memory isolation and views switching', { timeout: 60_000 }, () => {
+test('quickEntry screen classification, space isolation and views switching', { timeout: 60_000 }, () => {
   const plugins = [
     { id: 'builtin:notes', enabled: true, status: 'active' as const },
     { id: 'builtin:triggers', enabled: true, status: 'active' as const },
@@ -369,18 +392,18 @@ test('quickEntry screen classification, space memory isolation and views switchi
 
   // Clicking 'views' from a quickEntry screen (with or without sp.* params) leaves quickEntry cleanly
   assert.deepEqual(
-    resolveSpaceSwitch('views', notesWithParams, {}, input),
-    { kind: 'navigate', target: triggersScreen, clearStaleMemory: false },
+    resolveSpaceSwitch('views', notesWithParams, [notesWithParams], input),
+    { kind: 'navigate', target: triggersScreen },
   )
 
-  // Cold-booting onto a quickEntry before snapshot could record it in memory.views: treat as stale and fall back
+  // Open quickEntry tabs are ignored when resolving the 'views' space
   assert.deepEqual(
-    resolveSpaceSwitch('views', notesWithParams, { views: notesWithParams }, input),
-    { kind: 'navigate', target: triggersScreen, clearStaleMemory: true },
+    resolveSpaceSwitch('views', notesWithParams, [notesWithParams, triggersScreen], input),
+    { kind: 'navigate', target: triggersScreen },
   )
   assert.deepEqual(
-    resolveSpaceSwitch('views', notesWithParams, { views: notesRoot }, makeInput({ plugins, grouped: notesOnlyGrouped })),
-    { kind: 'unavailable', clearStaleMemory: true },
+    resolveSpaceSwitch('views', notesWithParams, [notesRoot], makeInput({ plugins, grouped: notesOnlyGrouped })),
+    { kind: 'unavailable' },
   )
 })
 

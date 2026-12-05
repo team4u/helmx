@@ -529,6 +529,7 @@ test('Sidebar overview & rail dot contract: no topbar overview button, archived 
     assert.ok(convSpaceBtn?.querySelector('.rail-space-dot') === null, 'expanded conversations rail omits duplicate dot')
 
     await act(async () => {
+      store.actions.pinWorkspaceTab('overview')
       store.actions.openSpace('settings')
     })
     assert.equal(store.getPrimaryTarget().kind, 'profiles')

@@ -1,6 +1,6 @@
 /**
  * 侧栏空间切换、工作集快速切换与双语交互测试（happy-dom + 真实 React 事件）：
- * - Activity Rail 对话/视图/设置三空间切换与总览空间记忆归属（顶栏不设常驻会话总览按钮）；
+ * - Activity Rail 对话/视图/设置三空间切换与工作区标签 MRU 归属（顶栏不设常驻会话总览按钮）；
  * - 分组栏「新话题」按钮（单/多角色、空态引导、移动端防误关）；
  * - 工作集：活跃全量 + 近期截断（SIDEBAR_RECENT_QUIET_LIMIT）+ 在场保底 + 底部「查看全部」与「已归档会话」入口；
  * - 侧栏搜索：突破近期上限、搜索防藏匿自动展开分节与命中后代、Esc 两段清空/收起、带 ?sp.q 跳转总览（含仅已归档可查兜底）；
@@ -112,7 +112,7 @@ function render(store: HelmxExternalStore, element: React.ReactElement): void {
   })
 }
 
-test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空间各自独立渲染且记住总览目标', { timeout: 60_000 }, async () => {
+test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空间各自独立渲染且按工作区标签 MRU 恢复已固定总览', { timeout: 60_000 }, async () => {
   const store = makeStore()
   render(store, e(LiveSidebar))
   await act(async () => {})
@@ -124,9 +124,9 @@ test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空�
   assert.ok(body.querySelector('.sidebar-overview-group'), '对话空间渲染工作集')
   assert.ok(!body.textContent!.includes('Herdr 终端'), '默认不渲染视图空间项')
 
-  // 进入 #/overview 后，对话空间 Rail 按钮保持激活高亮
+  // 固定打开 #/overview 后，对话空间 Rail 按钮保持激活高亮
   await act(async () => {
-    store.actions.openTarget({ kind: 'overview' })
+    store.actions.openTarget({ kind: 'overview' }, { tabMode: 'pinned' })
   })
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   const convSpaceBtn = body.querySelector<HTMLButtonElement>('button[aria-label="Conversations space"]')!
@@ -140,11 +140,11 @@ test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空�
   assert.ok(body.textContent!.includes('Herdr 终端'), '视图空间渲染 screen 贡献')
   assert.ok(body.querySelector('.sidebar-overview-group') === null, '视图空间不渲染工作集')
 
-  // 再切回对话空间：直接回到刚才停留的 #/overview
+  // 再切回对话空间：按工作区标签 MRU 恢复已固定的 #/overview
   await act(async () => {
     convSpaceBtn.click()
   })
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' }, '从视图切回对话空间恢复总览记忆')
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' }, '从视图切回对话空间恢复已打开的总览标签')
 })
 
 test('Sidebar 设置空间：点击设置空间按钮切换列表，点击插件中心调用 openTarget', { timeout: 60_000 }, async () => {

@@ -52,7 +52,6 @@ import {
   type LocalePreference,
   type ResolvedTarget,
   type SearchFocusAnchor,
-  type SpaceMemoryKey,
   type ThemeMode,
   type ThemePreference,
   type ToastNotice,
@@ -264,10 +263,7 @@ export class HelmxExternalStore {
         setTabRightStage: this.workspaceTabs.setTabRightStage,
         clearTabRightStage: this.workspaceTabs.clearTabRightStage,
         pruneConversationFromTabRightMemory: this.workspaceTabs.pruneConversationFromTabRightMemory,
-        getSpaceMemory: this.workspaceTabs.getSpaceMemory,
-        rememberSpaceMemory: this.workspaceTabs.rememberSpaceTarget,
-        deleteSpaceMemory: this.workspaceTabs.deleteSpaceMemory,
-        resetSpaceMemory: this.workspaceTabs.resetSpaceMemory,
+        getOpenTargetsByMru: this.workspaceTabs.getOpenTargetsByMru,
         resolveHomeLandingCandidate: this.workspaceTabs.resolveHomeLandingCandidate,
         getNavSlice: this.getNavSlice,
         getLocationState: this.getLocationState,
@@ -288,9 +284,6 @@ export class HelmxExternalStore {
       { escAbortWindowMs: options?.escAbortWindowMs ?? ESC_ABORT_WINDOW_MS },
     )
 
-    if (!needsHomeLanding) {
-      this.navActions.rememberSpaceTarget(bootLocation.primaryTarget)
-    }
     if (bootLocation.primaryTarget.kind === 'conversation') {
       this.cache.touchDetailAccessOrder(bootLocation.primaryTarget.conversationId)
     }
@@ -476,8 +469,6 @@ export class HelmxExternalStore {
   getLoadErrorsMap = (): Record<string, string> => this.cache.getLoadErrorsMap()
   getNavSlice = (): NavSlice => this.nav.getNavSlice()
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.workspaceTabs.getState()
-  getSpaceMemory = (): Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>> =>
-    this.workspaceTabs.getSpaceMemory()
   pruneDeletedConversation = (conversationId: number): void => {
     this.workspaceTabs.pruneDeletedConversation(conversationId)
   }

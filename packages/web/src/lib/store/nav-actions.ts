@@ -1,9 +1,9 @@
 /**
- * Navigation, space memory, unified right-stage stack, search-highlight, and double-Esc
+ * Navigation, unified right-stage stack, search-highlight, and double-Esc
  * abort state machine for HelmxExternalStore.
  *
  * Delegates all per-tab companion right-stage memory (`tabRightMemory` across all 5 primary
- * tab kinds) and `spaceMemory` to the store's single workspace-scene owner
+ * tab kinds) and open-tab MRU lookup to the store's single workspace-scene owner
  * (`StoreWorkspaceTabsController`).
  */
 import type { ConversationSummary, LocalizedText } from '@helmx/protocol/browser'
@@ -14,7 +14,7 @@ import {
 } from '../../shell/shortcuts-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import { conversationsApi } from '../api.js'
-import { screenBaseKey, targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
+import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-model.js'
 import {
   activateRightStageTab,
@@ -46,11 +46,8 @@ import { errorText } from '../error-text.js'
 import { entryMatchesReference, type LiveState } from '../live-state.js'
 import type { StoreRequestManager } from '../request-manager.js'
 import {
-  activeBaseSpaceForTarget,
   applyScreenParamsPatch,
-  collectQuickEntryScreenKeys,
   defaultSpaceTarget,
-  isQuickEntryScreenTarget,
   partitionScreenParamsPatch,
   resolveSpaceSwitch,
   type SpaceTargetInput,
@@ -64,7 +61,6 @@ import {
   type GroupedUiSpecs,
   type ResolvedTarget,
   type SidebarSpace,
-  type SpaceMemoryKey,
   type ToastNotice,
 } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
@@ -82,10 +78,7 @@ export interface StoreNavHost {
   setTabRightStage(tabKey: string, stage: RightStageState, collapsed?: boolean, maximized?: boolean): void
   clearTabRightStage(tabKey: string): void
   pruneConversationFromTabRightMemory(conversationId: number): void
-  getSpaceMemory(): Partial<Record<SpaceMemoryKey, ResolvedTarget>>
-  rememberSpaceMemory(space: SpaceMemoryKey, target: ResolvedTarget): void
-  deleteSpaceMemory(space: SpaceMemoryKey, persistNow?: boolean): void
-  resetSpaceMemory(initial?: Partial<Record<SpaceMemoryKey, ResolvedTarget>>): void
+  getOpenTargetsByMru(): ResolvedTarget[]
   resolveHomeLandingCandidate(spaceInput: SpaceTargetInput, inlineDesktop: boolean): HomeLandingSceneCandidate | null
   getNavSlice(): NavSlice
   getLocationState(): WorkspaceLocationState
@@ -105,8 +98,6 @@ export interface StoreNavHost {
 }
 
 export interface StoreNavActions {
-  rememberSpaceTarget: (target: ResolvedTarget) => void
-  resetSpaceMemory: (initial?: Partial<Record<SpaceMemoryKey, ResolvedTarget>>) => void
   clearEscTimer: () => void
   reconcileEscAbort: (plan: NotifyPlan) => void
   applyPrimaryTarget: (target: ResolvedTarget) => void
@@ -153,7 +144,6 @@ export interface StoreNavActions {
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
       committedFromStandbyProfileId?: string
-      skipRememberOutgoing?: boolean
     },
   ) => void
   openSpace: (space: SidebarSpace) => void
@@ -206,39 +196,6 @@ export function createStoreNavActions(
     targetToWorkspaceTabKey(target, host.getGroupedUi().screens)
 
   /**
-   * 空间记忆写入的唯一入口：boot 初始化、程序导航与 hashchange 同步全部经此收敛；
-   * `#/overview` 归属 conversations 空间，切去设置/视图再点回对话可原地恢复总览；
-   * 独立 `quickEntry` 视图单独记录在自身 `screen:<pluginId>/<screenId>` 基础键下（不受文档参数污染），
-   * 既不污染 `views` 空间记忆，也能在移动端或工作区预览标签被顶替后通过侧栏原地恢复。
-   */
-  const rememberSpaceTarget = (target: ResolvedTarget): void => {
-    const live = host.getLiveState()
-    const quickKeys = collectQuickEntryScreenKeys(host.getGroupedUi(), live.conversations, live.plugins)
-    const space = activeBaseSpaceForTarget(target, quickKeys)
-    if (space !== null) {
-      host.rememberSpaceMemory(space, target)
-      return
-    }
-    if (target.kind === 'screen' && isQuickEntryScreenTarget(target, quickKeys)) {
-      host.rememberSpaceMemory(screenBaseKey(target.pluginId, target.screenId), target)
-    }
-  }
-
-  /** Capture outgoing `quickEntry` screen params before slot swap (covers cold-boot quickEntry). */
-  const rememberOutgoingQuickEntry = (outgoing: ResolvedTarget): void => {
-    if (outgoing.kind !== 'screen') return
-    const live = host.getLiveState()
-    const quickKeys = collectQuickEntryScreenKeys(host.getGroupedUi(), live.conversations, live.plugins)
-    if (isQuickEntryScreenTarget(outgoing, quickKeys)) {
-      host.rememberSpaceMemory(screenBaseKey(outgoing.pluginId, outgoing.screenId), outgoing)
-    }
-  }
-
-  const resetSpaceMemory = (initial: Partial<Record<SpaceMemoryKey, ResolvedTarget>> = {}): void => {
-    host.resetSpaceMemory(initial)
-  }
-
-  /**
    * Sync the active primary tab's companion right stage into the single tab-scene memory
    * for ALL 5 primary tab kinds (`c/<id>`, `overview`, `screen:*`, `settings:*`, `agent:*`),
    * regardless of viewport width.
@@ -289,7 +246,6 @@ export function createStoreNavActions(
   }
 
   const applyPrimaryTarget = (target: ResolvedTarget): void => {
-    rememberSpaceTarget(target)
     host.patchNav({ primaryTarget: target })
   }
 
@@ -434,8 +390,6 @@ export function createStoreNavActions(
         host.clearTabRightStage(outgoingTabKey)
       }
     }
-
-    rememberSpaceTarget(nextPrimary)
 
     let nextRightStage = EMPTY_RIGHT_STAGE
     let nextRightCollapsed = false
@@ -719,10 +673,6 @@ export function createStoreNavActions(
       if (primaryChanged) {
         patch.workbenchParams = null
       }
-      if (primarySlotChanged && opts?.skipRememberOutgoing !== true) {
-        rememberOutgoingQuickEntry(nav.primaryTarget)
-      }
-      rememberSpaceTarget(resolved)
       patch.primaryTarget = resolved
       if (primarySlotChanged) {
         const isStandbyCommit =
@@ -804,13 +754,10 @@ export function createStoreNavActions(
     const resolution = resolveSpaceSwitch(
       space,
       host.getNavSlice().primaryTarget,
-      host.getSpaceMemory(),
+      host.getOpenTargetsByMru(),
       buildSpaceTargetInput(),
     )
     if (resolution.kind === 'already-in-space') return
-    if (resolution.clearStaleMemory) {
-      host.deleteSpaceMemory(space, resolution.kind === 'unavailable')
-    }
     if (resolution.kind === 'unavailable') {
       host.pushNotice({
         type: 'notification',
@@ -855,8 +802,6 @@ export function createStoreNavActions(
       const outgoingTabKey = tabKeyOf(nav.primaryTarget)
       const incomingTabKey = tabKeyOf(nextPrimary)
       if (outgoingTabKey !== incomingTabKey) {
-        rememberOutgoingQuickEntry(nav.primaryTarget)
-        rememberSpaceTarget(nextPrimary)
         if (nav.rightStage.tabs.length > 0) {
           host.setTabRightStage(
             outgoingTabKey,
@@ -902,7 +847,6 @@ export function createStoreNavActions(
     const samePrimarySlot = outgoingTabKey === incomingTabKey
 
     if (!samePrimarySlot) {
-      rememberOutgoingQuickEntry(nav.primaryTarget)
       if (nav.rightStage.tabs.length > 0) {
         host.setTabRightStage(
           outgoingTabKey,
@@ -914,7 +858,6 @@ export function createStoreNavActions(
         host.clearTabRightStage(outgoingTabKey)
       }
     }
-    rememberSpaceTarget(parsed.primaryTarget)
 
     let nextRightStage: RightStageState
     let nextRightCollapsed = false
@@ -983,7 +926,6 @@ export function createStoreNavActions(
     if (restored !== null) {
       host.setPendingHistoryMode('replace')
       clearStandbyFocusRequest()
-      rememberSpaceTarget(restored.target)
       if (restored.rightStage.tabs.length > 0) {
         host.setTabRightStage(
           restored.tabKey,
@@ -1100,8 +1042,6 @@ export function createStoreNavActions(
   }
 
   return {
-    rememberSpaceTarget,
-    resetSpaceMemory,
     clearEscTimer,
     reconcileEscAbort,
     applyPrimaryTarget,

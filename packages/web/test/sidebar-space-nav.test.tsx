@@ -6,9 +6,9 @@
  * - Hash 只表达唯一主舞台目标，全程不出现 sidebar / sidebarSpace 查询参数（无双前缀形态）；
  * - 规范路径：`#/c/<id>`、`#/a/<profile>`、`#/views/<plugin>/<screen>`、
  *   `#/settings/profiles[/<id>]`、`#/settings/models[/<provider>]` 等设置中心同理；
- * - Rail 点击经 `store.openSpace(space)` 整体切换工作空间：主屏切到该空间记忆的最近目标
- *   （会话级记忆）；views 未访问过时落到首个可用 screen 侧栏项；settings 缺省 profiles；
- * - 打开 settings 项 / agent / screen 分别更新所在空间的记忆；
+ * - Rail 点击经 `store.openSpace(space)` 整体切换工作空间：只认当前打开的工作区标签 MRU，
+ *   有匹配打开标签时精准恢复，无打开标签（显式关闭或未固定斜体预览被顶替）时落回默认页；
+ *   views 无打开标签时落到首个可用 screen 侧栏项；settings 缺省 profiles；
  * - 浏览器后退 / 前进经真实 popstate 还原位置。
  */
 import './helpers/register-happy-dom.js'
@@ -105,7 +105,9 @@ interface ProbeSnapshot {
 interface Mount {
   probe: () => ProbeSnapshot
   rail: (space: SidebarSpace) => void
-  openTarget: (target: ResolvedTarget) => void
+  openTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
+  pinTab: (key: string) => void
+  closeTab: (key: string) => void
   openSidebarEntry: (target: ResolvedTarget) => void
   settle: () => Promise<void>
   unmount: () => void
@@ -137,7 +139,9 @@ function assertNoSidebarParam(hash: string): void {
 function mountApp(): Mount {
   let captured: ProbeSnapshot = { target: '', hash: '', historyLength: 0 }
   let railFn: ((space: SidebarSpace) => void) | undefined
-  let openTargetFn: ((target: ResolvedTarget) => void) | undefined
+  let openTargetFn: ((target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void) | undefined
+  let pinTabFn: ((key: string) => void) | undefined
+  let closeTabFn: ((key: string) => void) | undefined
   let openSidebarEntryFn: ((target: ResolvedTarget) => void) | undefined
 
   function App(): React.ReactNode {
@@ -149,12 +153,14 @@ function mountApp(): Mount {
       historyLength: window.history.length,
     }
     railFn = (space) => store.openSpace(space)
-    openTargetFn = (target) => store.openTarget(target)
+    openTargetFn = (target, opts) => store.openTarget(target, opts)
+    pinTabFn = (key) => store.pinWorkspaceTab(key)
+    closeTabFn = (key) => store.closeWorkspaceTab(key)
     openSidebarEntryFn = (target) => {
       const resolved = resolveSidebarTabTarget(
         target,
         externalStore?.getWorkspaceTabs(),
-        externalStore?.getSpaceMemory(),
+        externalStore?.getGroupedUi().screens,
       )
       store.openTarget(resolved)
     }
@@ -171,7 +177,9 @@ function mountApp(): Mount {
   return {
     probe: () => ({ ...captured, hash: window.location.hash, historyLength: window.history.length }),
     rail: (space) => railFn!(space),
-    openTarget: (target) => openTargetFn!(target),
+    openTarget: (target, opts) => openTargetFn!(target, opts),
+    pinTab: (key) => pinTabFn!(key),
+    closeTab: (key) => closeTabFn!(key),
     openSidebarEntry: (target) => openSidebarEntryFn!(target),
     settle: async () => {
       await act(async () => {
@@ -192,10 +200,10 @@ function resetLocation(hash: string): void {
 
 // ---------------------------------------------------------------------------
 
-test('空间导航：深链恢复、Rail 切换整空间入栈、后退/前进还原、地址栏始终无 sidebar 参数', { timeout: 60_000 }, async (t) => {
+test('空间导航：深链恢复、固定标签跨空间切回精准恢复、后退/前进还原、地址栏始终无 sidebar 参数', { timeout: 60_000 }, async (t) => {
   stubFetch()
   t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
-  // 1) conversation 深链：刷新 / 复制链接直达，主屏恢复该会话
+  // 1) conversation 深链：刷新 / 复制链接直达，主屏恢复该会话；固定该标签以便跨空间保留
   resetLocation('#/c/1')
   const app = mountApp()
   const observed: string[] = []
@@ -211,7 +219,11 @@ test('空间导航：深链恢复、Rail 切换整空间入栈、后退/前进�
     assert.equal(current.target, 'c/1', '深链恢复主屏会话')
     assert.equal(current.hash, '#/c/1')
 
-    // 2) 点击设置 Rail：主屏直接切到设置空间目标（缺省角色中心）并 push 入栈
+    await act(async () => {
+      app.pinTab('c/1')
+    })
+
+    // 2) 点击设置 Rail：无已打开设置标签时直达角色中心（settings 缺省目标）并 push 入栈
     let before = snap()
     await act(async () => {
       app.rail('settings')
@@ -222,33 +234,37 @@ test('空间导航：深链恢复、Rail 切换整空间入栈、后退/前进�
     assert.equal(current.hash, '#/settings/profiles')
     assert.equal(current.historyLength, before.historyLength + 1, 'Rail 切换必须 push 入栈')
 
-    // 3) 从设置去 views：未访问过视图空间，直达首个可用 screen 侧栏项
+    await act(async () => {
+      app.pinTab('settings:profiles')
+    })
+
+    // 3) 从设置去 views：无打开视图标签，直达首个可用 screen 侧栏项
     before = snap()
     await act(async () => {
       app.rail('views')
     })
     await app.settle()
     current = snap()
-    assert.equal(current.target, 'views/test:nav/overview', '未访问过的 views 落到首个可用侧栏视图项')
+    assert.equal(current.target, 'views/test:nav/overview', '未打开视图标签时 views 落到首个可用侧栏视图项')
     assert.equal(current.hash, '#/views/test:nav/overview')
     assert.equal(current.historyLength, before.historyLength + 1)
 
-    // 4) 返回设置：恢复该空间记忆的原 settings 目标
+    // 4) 返回设置：恢复已固定的 settings 标签
     await act(async () => {
       app.rail('settings')
     })
     await app.settle()
     current = snap()
-    assert.equal(current.target, 'settings/profiles', '返回设置恢复原 settings 目标')
+    assert.equal(current.target, 'settings/profiles', '返回设置恢复已打开的 settings 标签')
     assert.equal(current.hash, '#/settings/profiles')
 
-    // 5) 点击对话 Rail：从空间记忆恢复此前停留的会话
+    // 5) 点击对话 Rail：从已固定的工作区标签 MRU 恢复此前停留的会话
     await act(async () => {
       app.rail('conversations')
     })
     await app.settle()
     current = snap()
-    assert.equal(current.target, 'c/1', '对话空间从记忆恢复深链会话')
+    assert.equal(current.target, 'c/1', '对话空间从打开的标签恢复深链会话')
     assert.equal(current.hash, '#/c/1')
 
     // 6) 浏览器后退 / 前进：经真实 popstate 还原位置（空间随主屏目标一并还原）
@@ -280,7 +296,7 @@ test('空间导航：深链恢复、Rail 切换整空间入栈、后退/前进�
   }
 })
 
-test('空间记忆：打开 settings 项 / agent / screen 分别更新所在空间的最近目标', { timeout: 60_000 }, async (t) => {
+test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显式关闭后不再复活、未固定预览被顶替后落回默认页', { timeout: 60_000 }, async (t) => {
   stubFetch()
   t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
   resetLocation('#/c/1')
@@ -293,64 +309,108 @@ test('空间记忆：打开 settings 项 / agent / screen 分别更新所在空�
   try {
     await app.settle()
     assert.equal(snap().target, 'c/1')
+    await act(async () => {
+      app.pinTab('c/1')
+    })
 
-    // 打开 settings 项（模型中心）：settings 空间记忆更新
+    // 1) 固定打开各空间目标：跨空间切换均按 WorkspaceTabs MRU 精准恢复
+    await act(async () => {
+      app.openTarget({ kind: 'models' }, { tabMode: 'pinned' })
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/settings/models')
+
+    await act(async () => {
+      app.rail('conversations')
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/c/1', '对话空间恢复已固定的会话标签')
+
+    await act(async () => {
+      app.openTarget({ kind: 'agent', profileId: 'assistant' }, { tabMode: 'pinned' })
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/a/assistant')
+
+    await act(async () => {
+      app.rail('settings')
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/settings/models', '设置空间恢复已固定的模型中心')
+
+    await act(async () => {
+      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' }, { tabMode: 'pinned' })
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/views/test:nav/detail')
+
+    await act(async () => {
+      app.rail('conversations')
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/a/assistant', '对话空间按 MRU 恢复最近激活的 agent 待命标签')
+    await act(async () => {
+      app.rail('views')
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/views/test:nav/detail', '视图空间恢复已固定的 detail 屏')
+    await act(async () => {
+      app.rail('settings')
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/settings/models', '设置空间恢复已固定的模型中心')
+
+    // 2) 显式关闭标签后不再复活：关闭 detail 与 models 后点 Rail 均落回干净默认页
+    await act(async () => {
+      app.closeTab('screen:test:nav/detail')
+    })
+    await app.settle()
+    await act(async () => {
+      app.rail('views')
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/views/test:nav/overview', '显式关闭 detail 后点视图 Rail 落回默认 overview 而非复活 detail')
+
+    await act(async () => {
+      app.closeTab('settings:models')
+    })
+    await app.settle()
+    await act(async () => {
+      app.rail('settings')
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/settings/profiles', '显式关闭模型中心后点设置 Rail 落回默认 profiles')
+
+    // 3) 未固定斜体预览被顶替后落回默认页：以 preview 打开 detail，再打开 settings/models 顶替预览槽
+    await act(async () => {
+      app.closeTab('views:unused') // no-op safety
+      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' })
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/views/test:nav/detail')
     await act(async () => {
       app.openTarget({ kind: 'models' })
     })
     await app.settle()
     assert.equal(snap().hash, '#/settings/models')
-
-    // 回对话空间后打开 agent 待命页：conversations 空间记忆更新
-    await act(async () => {
-      app.rail('conversations')
-    })
-    await app.settle()
-    assert.equal(snap().hash, '#/c/1', '对话空间先恢复记忆的会话')
-    await act(async () => {
-      app.openTarget({ kind: 'agent', profileId: 'assistant' })
-    })
-    await app.settle()
-    assert.equal(snap().hash, '#/a/assistant')
-
-    // 去设置恢复记忆目标，再打开非首个 screen：views 空间记忆更新
-    await act(async () => {
-      app.rail('settings')
-    })
-    await app.settle()
-    assert.equal(snap().hash, '#/settings/models', '设置空间恢复记忆的模型中心')
-    await act(async () => {
-      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' })
-    })
-    await app.settle()
-    assert.equal(snap().hash, '#/views/test:nav/detail')
-
-    // 三空间往返：全部从各自记忆恢复（views 恢复 detail 而非首个 overview，证明是记忆而非回退）
-    await act(async () => {
-      app.rail('conversations')
-    })
-    await app.settle()
-    assert.equal(snap().hash, '#/a/assistant', '对话空间恢复 agent 待命页')
     await act(async () => {
       app.rail('views')
     })
     await app.settle()
-    assert.equal(snap().hash, '#/views/test:nav/detail', '视图空间恢复记忆的 detail 屏')
-    await act(async () => {
-      app.rail('settings')
-    })
-    await app.settle()
-    assert.equal(snap().hash, '#/settings/models', '设置空间恢复记忆的模型中心')
+    assert.equal(
+      snap().hash,
+      '#/views/test:nav/overview',
+      '未固定的斜体预览 detail 被顶替后点视图 Rail 落回默认 overview',
+    )
   } finally {
     app.unmount()
   }
 })
 
-test('总览属于对话空间一级目的地：切空间保留记忆，同空间点「对话」原地保持不变', { timeout: 60_000 }, async (t) => {
+test('总览属于对话空间一级目的地：固定总览标签跨空间切回精准恢复，同空间点「对话」原地保持不变', { timeout: 60_000 }, async (t) => {
   stubFetch()
   t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
-  // 1) 刷新直达 #/overview：overview 属于 conversations 空间并写入对话空间记忆；
-  // 同空间点「对话」为 no-op，切去设置空间再点「对话」回到 #/overview。
+  // 1) 刷新直达 #/overview：同空间点「对话」为 no-op；固定后切去设置再点「对话」恢复 #/overview
   resetLocation('#/overview')
   const app = mountApp()
   try {
@@ -365,6 +425,9 @@ test('总览属于对话空间一级目的地：切空间保留记忆，同空�
     assert.equal(app.probe().historyLength, beforeSameSpaceClick, '同空间点击不额外 push 历史')
 
     await act(async () => {
+      app.pinTab('overview')
+    })
+    await act(async () => {
       app.rail('settings')
     })
     await app.settle()
@@ -374,11 +437,11 @@ test('总览属于对话空间一级目的地：切空间保留记忆，同空�
       app.rail('conversations')
     })
     await app.settle()
-    assert.equal(app.probe().target, 'overview', '切去设置再回「对话」恢复被记忆的 #/overview')
+    assert.equal(app.probe().target, 'overview', '切去设置再回「对话」恢复已固定的 #/overview')
 
-    // 2) 进入真实会话后切空间记忆 c/1；再进入总览后切空间记忆更新为 overview。
+    // 2) 固定打开真实会话后，c/1 成为对话空间 MRU；再激活总览，overview 回到 MRU 首位
     await act(async () => {
-      app.openTarget({ kind: 'conversation', conversationId: 1 })
+      app.openTarget({ kind: 'conversation', conversationId: 1 }, { tabMode: 'pinned' })
     })
     await app.settle()
     assert.equal(app.probe().target, 'c/1')
@@ -390,13 +453,13 @@ test('总览属于对话空间一级目的地：切空间保留记忆，同空�
       app.rail('conversations')
     })
     await app.settle()
-    assert.equal(app.probe().target, 'c/1', '离开会话后回「对话」恢复 c/1')
+    assert.equal(app.probe().target, 'c/1', '离开会话后回「对话」按 MRU 恢复 c/1')
 
     await act(async () => {
       app.openTarget({ kind: 'overview' })
     })
     await app.settle()
-    assert.equal(app.probe().target, 'overview', '会话内经侧栏入口进总览')
+    assert.equal(app.probe().target, 'overview', '激活已固定的总览标签')
     await act(async () => {
       app.rail('settings')
     })
@@ -405,9 +468,9 @@ test('总览属于对话空间一级目的地：切空间保留记忆，同空�
       app.rail('conversations')
     })
     await app.settle()
-    assert.equal(app.probe().target, 'overview', '进入总览后切空间再回「对话」恢复总览')
+    assert.equal(app.probe().target, 'overview', '激活总览后切空间再回「对话」按 MRU 恢复总览')
 
-    // 3) hashchange 外部同步（浏览器前进/后退）进总览同样更新对话空间记忆。
+    // 3) hashchange 外部同步（浏览器前进/后退）激活已固定总览同样更新 MRU
     await act(async () => {
       app.openTarget({ kind: 'conversation', conversationId: 1 })
     })
@@ -424,17 +487,17 @@ test('总览属于对话空间一级目的地：切空间保留记忆，同空�
       app.rail('conversations')
     })
     await app.settle()
-    assert.equal(app.probe().target, 'overview', '外部同步进总览后跨空间返回恢复总览')
+    assert.equal(app.probe().target, 'overview', '外部同步进已固定总览后跨空间返回恢复总览')
   } finally {
     app.unmount()
   }
 })
 
-test('quickEntry 独立空间与视图空间记忆严格隔离：切入笔记不污染 views 记忆，在笔记页点「视图」离开笔记', { timeout: 60_000 }, async (t) => {
+test('quickEntry 独立入口与视图空间严格隔离：固定标签跨空间恢复，预览被顶替或关闭后落回干净基页', { timeout: 60_000 }, async (t) => {
   const quickEntrySnapshot = {
     ...snapshotPayload,
     ui: [
-      // quickEntry order 故意排在最前（5），验证 views 默认落点与记忆均跳过 quickEntry
+      // quickEntry order 故意排在最前（5），验证 views 默认落点与 MRU 均跳过 quickEntry
       { pluginId: 'test:notes', surface: 'sidebar.item', spec: { id: 'notes-lib', label: '笔记库', icon: 'book-open', target: 'screen:test:notes/library', order: 5, quickEntry: true } },
       { pluginId: 'test:notes', surface: 'screen', spec: { id: 'library', label: '笔记库', icon: 'book-open' } },
       ...snapshotPayload.ui,
@@ -443,43 +506,50 @@ test('quickEntry 独立空间与视图空间记忆严格隔离：切入笔记不
   stubFetch(quickEntrySnapshot)
   t.after(() => (globalThis.fetch as unknown as { restore: () => void }).restore())
 
-  // 1) 访问 detail 更新 views 记忆，再打开 quickEntry（含 sp.path 参数）-> 切去对话再点 views 仍恢复 detail
+  // 1) 固定打开 detail，再固定打开 quickEntry（含 sp.path 参数）-> 点 views 仍恢复 detail，不互相污染
   resetLocation('#/c/1')
   const app = mountApp()
   try {
     await app.settle()
     await act(async () => {
-      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' })
+      app.pinTab('c/1')
+      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' }, { tabMode: 'pinned' })
     })
     await app.settle()
     assert.equal(app.probe().hash, '#/views/test:nav/detail')
 
     await act(async () => {
-      app.openTarget({
-        kind: 'screen',
-        pluginId: 'test:notes',
-        screenId: 'library',
-        params: { path: 'inbox/a.md' },
-      })
+      app.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'test:notes',
+          screenId: 'library',
+          params: { path: 'inbox/a.md' },
+        },
+        { tabMode: 'pinned' },
+      )
     })
     await app.settle()
     assert.equal(app.probe().target, 'views/test:notes/library')
 
-    // 停留在携带参数的 quickEntry 时点「视图」Rail -> 直接离开笔记回到记忆的 detail
+    // 停留在携带参数的 quickEntry 时点「视图」Rail -> 直接离开笔记回到已固定的 detail
     await act(async () => {
       app.rail('views')
     })
     await app.settle()
-    assert.equal(app.probe().hash, '#/views/test:nav/detail', '在 quickEntry 页点 views 切出笔记并恢复原视图')
+    assert.equal(app.probe().hash, '#/views/test:nav/detail', '在 quickEntry 页点 views 切出笔记并恢复已打开视图')
 
-    // 再次进入 quickEntry 后经 conversations 绕行再点 views -> views 记忆仍为 detail
+    // 经 conversations 绕行再点 views -> views 依然按打开标签 MRU 恢复 detail
     await act(async () => {
-      app.openTarget({
-        kind: 'screen',
-        pluginId: 'test:notes',
-        screenId: 'library',
-        params: { folder: 'inbox', path: 'inbox/a.md' },
-      })
+      app.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'test:notes',
+          screenId: 'library',
+          params: { folder: 'inbox', path: 'inbox/a.md' },
+        },
+        { tabMode: 'pinned' },
+      )
     })
     await app.settle()
     await act(async () => {
@@ -491,13 +561,38 @@ test('quickEntry 独立空间与视图空间记忆严格隔离：切入笔记不
       app.rail('views')
     })
     await app.settle()
-    assert.equal(app.probe().hash, '#/views/test:nav/detail', 'quickEntry 未污染 views 空间记忆')
+    assert.equal(app.probe().hash, '#/views/test:nav/detail', 'quickEntry 未污染 views 空间标签选择')
+
+    // 点 quickEntry 恢复仍在工作区标签中固定打开的笔记及 sp.* 参数
+    await act(async () => {
+      app.openSidebarEntry({ kind: 'screen', pluginId: 'test:notes', screenId: 'library' })
+    })
+    await app.settle()
+    assert.equal(
+      app.probe().hash,
+      '#/views/test:notes/library?sp.folder=inbox&sp.path=inbox%2Fa.md',
+      '点左侧 quickEntry 恢复仍固定打开的笔记标签及 sp.* 参数',
+    )
+
+    // 显式关闭该笔记标签后再点 quickEntry -> 落回干净基页而非复活已关闭笔记
+    await act(async () => {
+      app.closeTab('screen:test:notes/library')
+    })
+    await app.settle()
+    await act(async () => {
+      app.openSidebarEntry({ kind: 'screen', pluginId: 'test:notes', screenId: 'library' })
+    })
+    await app.settle()
+    assert.equal(
+      app.probe().hash,
+      '#/views/test:notes/library',
+      '显式关闭笔记标签后再点 quickEntry 落回干净基页',
+    )
   } finally {
     app.unmount()
   }
 
-  // 2) 冷启动深链直达 quickEntry 后，snapshot 到来后点 views Rail 干净落入首个普通视图 overview；
-  //    再点回 quickEntry 入口时，即使工作区预览标签已被 views 顶替，仍能从 quickEntry 空间记忆还原原 sp.path
+  // 2) 冷启动深链直达未固定 quickEntry 预览后，点 views Rail 顶替预览槽 -> 再点 quickEntry 落回干净基页
   resetLocation('#/views/test:notes/library?sp.path=inbox%2Fa.md')
   const coldApp = mountApp()
   try {
@@ -515,8 +610,8 @@ test('quickEntry 独立空间与视图空间记忆严格隔离：切入笔记不
     await coldApp.settle()
     assert.equal(
       coldApp.probe().hash,
-      '#/views/test:notes/library?sp.path=inbox%2Fa.md',
-      '点左侧 quickEntry 回到笔记库时应从空间记忆恢复离开前的 sp.path',
+      '#/views/test:notes/library',
+      '未固定 quickEntry 预览标签被顶替后，再点 quickEntry 落回干净基页',
     )
   } finally {
     coldApp.unmount()

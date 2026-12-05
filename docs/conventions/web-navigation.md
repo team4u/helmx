@@ -7,7 +7,7 @@
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
 >   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
 >   - **统一单层多文档标签、双舞台 `<Activity>` 保活与移动端 `[N]` 标签切换**：插件页面可通过 `ScreenSpec.workspaceTabs` 声明式将文档子路由扁平化为顶层平级工作区标签；`ConversationWindowStage` 与 `ScreenWindowStage` 分别用 React `<Activity>` 有界保活并恢复 `scrollTop`；移动端（`<= 860px`）通过顶栏右侧 `[N]` `<TabCountButton>` 与 `<TabSwitcherDialog>` 统一管理 MRU 混合标签，窄屏 `<TabStrip variant="panel">` 自动折叠为单触发器打开同款切换器。
->   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：全部 5 类主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签、`spaceMemory` 及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
+>   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：全部 5 类主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
 
 ---
 
@@ -110,7 +110,7 @@ flowchart LR
 1. **顶层工作区标签栏与齐平顶栏**：
    - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tab-bar`）均以 `46px` 单层顶栏齐平对齐；
    - 工作区标签与各标签场景统一由 `HelmxExternalStore` 单源持有，支持未发送草稿或 `dirty` 文档自动防顶替固定（不与保活池耦合）、侧栏显式固定打开（双击 / `Mod+Click` / 中键 / 行尾菜单）以及最近关闭标签页恢复（标签动作菜单 `···` 与 Omnibox）；
-   - 在侧栏点击已在工作区标签打开的视图（`screen`）或设置中心时，直接激活并恢复该标签（多文档 Screen 优先按 MRU 恢复最近打开的文档标签或 `spaceMemory` 记录的完整 `target`），避免裸路径覆盖工作上下文。
+   - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签（含显式关闭全部标签或未固定预览标签被顶替后）时落回该入口的干净默认页，不再维护独立旁路记忆。
 2. **声明式多文档平级工作区标签（`ScreenSpec.workspaceTabs`）**：
    - 任意插件 Screen 可在 `ScreenSpec` 上声明 `workspaceTabs: { keyParams, requiredKeyParams?, itemIcon?, titleParam? }`（零插件 ID 硬编码，由内核 `validateScreenSpec` 强校验），将其文档子路由直接扁平化为宿主顶层平级工作区标签，URL Hash 保持 `#/views/<pluginId>/<screenId>?sp.<k>=<v>` 不变；
    - 规范标签键：未配 `workspaceTabs` 或缺少 `requiredKeyParams` 时为基页标签 `screen:<pluginId>/<screenId>`；所有 `requiredKeyParams` 均非空时为文档标签 `screen:<pluginId>/<screenId>?<k1>=<encV1>&<k2>=<encV2>`（按 `keyParams` 中存在的非空键字典序 `encodeURIComponent` 编码）；冷启动目录尚未就绪前通过结构化解析并在目录到达后执行 `rekeyPreCatalogScreenTabs` 无损重键；
@@ -139,15 +139,15 @@ flowchart LR
 
 ### 5.3 `WorkspaceScene` 双层持久化与目录裁剪
 
-`WorkspaceSceneSnapshot`（`owner: 'host'`、`key: 'workspace-scene'`，上限 128 KiB，带严格 Schema 校验与原型污染防护）通过 `UiStateStore` 统一持久化 `activeKey`、`tabs`（含 `targetToken`、`preview` 与伴随 `right` 舞台）、`mru`、`spaceMemory` 与 `recentlyClosed`：
+`WorkspaceSceneSnapshot`（`owner: 'host'`、`key: 'workspace-scene'`，上限 128 KiB，带严格 Schema 校验与原型污染防护）通过 `UiStateStore` 统一持久化 `activeKey`、`tabs`（含 `targetToken`、`preview` 与伴随 `right` 舞台）、`mru` 与 `recentlyClosed`：
 
 | 存储层 | 写入内容 | 生命周期与读取优先级 |
 | :--- | :--- | :--- |
 | **`sessionStorage`**（当前浏览器标签页精确场景） | 当前窗口完整实时场景（含斜体 `preview: true` 预览标签与打开中的 `agent:*` 待命标签） | 随当前浏览器标签页存活；F5 刷新优先读取，实现原样还原且多浏览器标签页互不踩踏 |
-| **`localStorage`**（冷启动基线） | 已固定且可持久化标签（`c/<id>`、`overview`、`screen:*`、`settings:*`）、各自伴随右侧舞台、`spaceMemory` 与 `recentlyClosed` | 跨浏览器会话保留；仅在 `sessionStorage` 无有效快照（新开浏览器标签页冷启动）时回落读取 |
+| **`localStorage`**（冷启动基线） | 已固定且可持久化标签（`c/<id>`、`overview`、`screen:*`、`settings:*`）、各自伴随右侧舞台与 `recentlyClosed` | 跨浏览器会话保留；仅在 `sessionStorage` 无有效快照（新开浏览器标签页冷启动）时回落读取 |
 
 目录变更时由 Store 自动执行级联裁剪：
-- **会话删除**：从所有工作区标签、各标签的伴随右侧舞台、`spaceMemory` 与 `recentlyClosed` 中移除目标会话，并调用 `store.uiState.evictScope('conv:<id>')` 清除全部会话级客户端状态；
+- **会话删除**：从所有工作区标签、各标签的伴随右侧舞台与 `recentlyClosed` 中移除目标会话，并调用 `store.uiState.evictScope('conv:<id>')` 清除全部会话级客户端状态；
 - **插件停用**：同步裁剪该插件贡献的 `screen` 与 `workbench`（`plugin:<id>/...`）帧，防止残留失效标签。
 
 ### 5.4 通用客户端 UI 状态基座（`@helmx/ui` `UiStateStore` / `usePersistedState`）

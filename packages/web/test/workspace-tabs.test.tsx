@@ -483,7 +483,6 @@ describe('workspace-tabs-model (pure controller)', () => {
       {
         workspaceTabs: state,
         tabRightMemory: new Map(),
-        spaceMemory: {},
       },
       'local',
     )
@@ -499,7 +498,6 @@ describe('workspace-tabs-model (pure controller)', () => {
         },
       ],
       mru: ['screen:builtin:notes/library', 'c/1'],
-      spaceMemory: {},
       recentlyClosed: [],
     })
 
@@ -514,7 +512,6 @@ describe('workspace-tabs-model (pure controller)', () => {
     saveWorkspaceScene(uiStateA, {
       workspaceTabs: state,
       tabRightMemory: new Map(),
-      spaceMemory: {},
     })
     const bootCatalog = makeCatalog({
       conversations: [],
@@ -579,7 +576,6 @@ describe('workspace-tabs-model (pure controller)', () => {
       saveWorkspaceScene(throwingUiState, {
         workspaceTabs: state,
         tabRightMemory: new Map(),
-        spaceMemory: {},
       })
     })
     uiStateA.dispose()
@@ -2219,7 +2215,6 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const resolvedRail = resolveSidebarTabTarget(
       { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
       tabState,
-      undefined,
       screens,
     )
     assert.deepEqual(resolvedRail, noteBTarget, 'sidebar rail click restores MRU open multi-doc tab')
@@ -2252,7 +2247,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     store.dispose()
   })
 
-  test('clears quickEntry spaceMemory when note tabs are explicitly closed while preserving it on preview replacement', { timeout: 60_000 }, () => {
+  test('Activity Rail uses WorkspaceTabs MRU exclusively: restores pinned tabs by MRU and falls back cleanly when tabs are closed or preview-replaced', { timeout: 60_000 }, () => {
     const multiDocUi: HelmxStoreValue['uiContributions'] = [
       {
         pluginId: 'builtin:notes',
@@ -2290,7 +2285,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const store = makeTestStore({
       locale: 'en',
       primaryTarget: { kind: 'conversation', conversationId: 1 },
-      conversations: [makeConv(1)],
+      conversations: [makeConv(1), makeConv(2)],
       profiles: DEFAULT_PROFILES,
       plugins: [makePlugin('builtin:notes')],
       uiContributions: multiDocUi,
@@ -2298,42 +2293,62 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     try {
       const screens = store.getGroupedUi().screens
       const resolveNotesEntry = () =>
-        resolveSidebarTabTarget(baseEntry, store.getWorkspaceTabs(), store.getSpaceMemory(), screens)
+        resolveSidebarTabTarget(baseEntry, store.getWorkspaceTabs(), screens)
 
-      // 1. Open Note A and Note B (both pinned); closing Note B demotes spaceMemory to surviving Note A
+      // 1. Open Note A and Note B (both pinned); MRU returns Note B, closing Note B falls back to surviving Note A
       store.actions.openTarget(noteATarget, { tabMode: 'pinned' })
       store.actions.openTarget(noteBTarget, { tabMode: 'pinned' })
-      assert.deepEqual(store.getSpaceMemory()['screen:builtin:notes/library'], noteBTarget)
+      assert.deepEqual(resolveNotesEntry(), noteBTarget)
 
       store.actions.closeWorkspaceTab('screen:builtin:notes/library?path=b.md')
-      assert.deepEqual(store.getSpaceMemory()['screen:builtin:notes/library'], noteATarget)
       assert.deepEqual(resolveNotesEntry(), noteATarget)
 
-      // 2. Closing all workspace tabs clears quickEntry spaceMemory (not resurrected by standby fallback)
+      // 2. Closing all workspace tabs -> clicking Notes rail lands cleanly on All Notes base view
       store.actions.closeAllWorkspaceTabs()
-      assert.equal(store.getSpaceMemory()['screen:builtin:notes/library'], undefined)
       assert.deepEqual(
         resolveNotesEntry(),
         baseEntry,
         'clicking sidebar Notes entry after closing all tabs opens clean All Notes list instead of last closed note',
       )
 
-      // 3. Preview tab replaced by navigating away (NOT explicitly closed) STILL preserves quickEntry spaceMemory
+      // 3. Unpinned preview Note C replaced by navigating to c/1 -> clicking Notes rail opens clean All Notes base view
       store.actions.openTarget(noteCTarget)
-      assert.deepEqual(store.getSpaceMemory()['screen:builtin:notes/library'], noteCTarget)
+      assert.deepEqual(resolveNotesEntry(), noteCTarget)
       store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
       assert.deepEqual(
         resolveNotesEntry(),
-        noteCTarget,
-        'preview replacement without explicit close still restores last visited note via quickEntry spaceMemory',
+        baseEntry,
+        'once preview Note C is replaced, clicking Notes rail opens clean base view',
       )
 
-      // 4. Re-opening Note C as pinned, switching to c/1, then closing Note C in background clears spaceMemory
+      // 4. Pinned Note C closed in background while viewing pinned c/1 -> clicking Notes rail opens clean base view
       store.actions.openTarget(noteCTarget, { tabMode: 'pinned' })
       store.actions.openTarget({ kind: 'conversation', conversationId: 1 }, { tabMode: 'pinned' })
       store.actions.closeWorkspaceTab('screen:builtin:notes/library?path=c.md')
-      assert.equal(store.getSpaceMemory()['screen:builtin:notes/library'], undefined)
       assert.deepEqual(resolveNotesEntry(), baseEntry)
+
+      // 5. Conversations space Rail follows the same WorkspaceTabs MRU contract
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+      store.actions.openTarget({ kind: 'profiles' }, { tabMode: 'pinned' })
+      store.actions.openSpace('conversations')
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 }, 'restores MRU pinned conversation c/2')
+
+      // Closing c/2 and returning from settings falls back to surviving pinned c/1
+      store.actions.closeWorkspaceTab('c/2')
+      store.actions.openSpace('settings')
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'profiles' })
+      store.actions.openSpace('conversations')
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 }, 'falls back to surviving pinned conversation c/1')
+
+      // Closing all conversation tabs while in settings -> openSpace('conversations') lands on clean agent standby
+      store.actions.openSpace('settings')
+      store.actions.closeWorkspaceTab('c/1')
+      store.actions.openSpace('conversations')
+      assert.deepEqual(
+        store.getPrimaryTarget(),
+        { kind: 'agent', profileId: 'assistant' },
+        'after closing all conversation tabs, clicking conversations rail opens clean standby default',
+      )
     } finally {
       store.dispose()
     }

@@ -59,23 +59,15 @@ import {
   normalizeClientVaultId,
   normalizeFolderParam,
   parseNoteTabKey,
-  parsePersistedPinnedNoteTabs,
-  parsePersistedSessionNoteTabs,
   parsePersistedVaultId,
   readMetaRev,
-  sanitizePinnedNoteTabs,
-  sanitizeSessionNoteTabs,
-  sessionNoteTabsEqual,
-  stringArraysEqual,
   vaultActionParam,
-  vaultTabsScopeKey,
   type NoteReadResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
   type NotesIndexResult,
   type NotesVaultInfo,
-  type PersistedNotesSessionTabs,
 } from './models.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
@@ -112,8 +104,6 @@ export type NotesLibraryScreenProps = Partial<ScreenProps> & {
   autoSaveDelayMs?: number
 }
 
-const EMPTY_STRING_ARRAY: string[] = []
-
 function createEmptySession(tabKey: string): NoteTabSession {
   const { vaultId, relPath } = parseNoteTabKey(tabKey)
   return {
@@ -138,81 +128,24 @@ function createEmptySession(tabKey: string): NoteTabSession {
 function buildInitialTabState(
   vaultId: string,
   initialPath: string,
-  hasExplicitListScope: boolean,
-  isSplit: boolean,
-  multiDocHosted: boolean,
-  persistedSessionTabs: PersistedNotesSessionTabs | null,
-  persistedPinnedTabs: readonly string[],
 ): TabStripState {
-  let state: TabStripState = {
+  const empty: TabStripState = {
     tabs: [],
     activeKey: '',
     mru: [],
   }
-
-  if (!isSplit && !multiDocHosted) {
-    if (persistedSessionTabs !== null && persistedSessionTabs.tabs.length > 0) {
-      for (const entry of persistedSessionTabs.tabs) {
-        const { vaultId: entryVaultId, relPath } = parseNoteTabKey(entry.key)
-        if (entryVaultId !== vaultId) continue
-        state = openTab(
-          state,
-          {
-            key: entry.key,
-            label: getNoteBasenameTitle(relPath),
-            icon: 'file-text',
-            title: relPath,
-          },
-          { mode: entry.preview === true ? 'preview' : 'pinned', insertAfterActive: false },
-        )
-      }
-      if (
-        !hasExplicitListScope &&
-        persistedSessionTabs.activeKey !== '' &&
-        state.tabs.some((t) => t.key === persistedSessionTabs.activeKey)
-      ) {
-        state = activateTab(state, persistedSessionTabs.activeKey)
-      } else {
-        state = { ...state, activeKey: '' }
-      }
-    } else if (persistedPinnedTabs.length > 0) {
-      for (const tabKey of persistedPinnedTabs) {
-        const { vaultId: entryVaultId, relPath } = parseNoteTabKey(tabKey)
-        if (entryVaultId !== vaultId) continue
-        state = openTab(
-          state,
-          {
-            key: tabKey,
-            label: getNoteBasenameTitle(relPath),
-            icon: 'file-text',
-            title: relPath,
-          },
-          { mode: 'pinned', insertAfterActive: false },
-        )
-      }
-      state = { ...state, activeKey: '' }
-    }
-  }
-
-  if (initialPath !== '') {
-    const initialTabKey = makeNoteTabKey(vaultId, initialPath)
-    if (state.tabs.some((t) => t.key === initialTabKey)) {
-      state = activateTab(state, initialTabKey)
-    } else {
-      state = openTab(
-        state,
-        {
-          key: initialTabKey,
-          label: getNoteBasenameTitle(initialPath),
-          icon: 'file-text',
-          title: initialPath,
-        },
-        { mode: 'pinned' },
-      )
-    }
-  }
-
-  return state
+  if (initialPath === '') return empty
+  const initialTabKey = makeNoteTabKey(vaultId, initialPath)
+  return openTab(
+    empty,
+    {
+      key: initialTabKey,
+      label: getNoteBasenameTitle(initialPath),
+      icon: 'file-text',
+      title: initialPath,
+    },
+    { mode: 'pinned' },
+  )
 }
 
 export interface NotesLibraryModel {
@@ -415,43 +348,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const autoSaveDelayMs = Math.max(0, props.autoSaveDelayMs ?? NOTES_AUTOSAVE_DELAY_MS)
 
   // --- Tab strip state primitive ---
-  const vaultScopeKey = vaultTabsScopeKey(activeVaultId)
-  const hasExplicitListScope = folder !== '' || tagFilter !== ''
-
-  const [persistedSessionTabs, setPersistedSessionTabs, clearPersistedSessionTabs] =
-    usePersistedState<PersistedNotesSessionTabs | null>('open-tabs', null, {
-      tier: 'session',
-      scopeKey: vaultScopeKey,
-      enabled: !isSplit && !multiDocHosted,
-      parse: parsePersistedSessionNoteTabs,
-    })
-  const persistedSessionTabsRef = useRef(persistedSessionTabs)
-  persistedSessionTabsRef.current = persistedSessionTabs
-
-  const [persistedPinnedTabs, setPersistedPinnedTabs, clearPersistedPinnedTabs] =
-    usePersistedState<string[]>('pinned-tabs', EMPTY_STRING_ARRAY, {
-      tier: 'local',
-      scopeKey: vaultScopeKey,
-      enabled: !isSplit && !multiDocHosted,
-      parse: parsePersistedPinnedNoteTabs,
-    })
-  const persistedPinnedTabsRef = useRef(persistedPinnedTabs)
-  persistedPinnedTabsRef.current = persistedPinnedTabs
-
   const [tabState, setTabState] = useState<TabStripState>(() =>
-    buildInitialTabState(
-      activeVaultId,
-      selectedPath,
-      hasExplicitListScope,
-      isSplit,
-      multiDocHosted,
-      persistedSessionTabs,
-      persistedPinnedTabs,
-    ),
+    buildInitialTabState(activeVaultId, selectedPath),
   )
   const tabStateByVaultRef = useRef<Map<string, TabStripState>>(new Map())
   const prevVaultIdRef = useRef(activeVaultId)
-  const tabStateVaultRef = useRef(activeVaultId)
   const tabStateRef = useRef(tabState)
   tabStateRef.current = tabState
 
@@ -807,54 +708,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     return getNoteBasenameTitle(relPath)
   }, [])
 
-  // Dual-tier per-vault tab persistence via shared `@helmx/ui` `usePersistedState`:
-  // - `tier: 'session'` (`open-tabs`): full live tab strip (incl. preview + activeKey) for lossless in-tab round-trips;
-  // - `tier: 'local'` (`pinned-tabs`): durable pinned baseline for brand-new browser tabs across all vaults.
-  // Disabled in `multiDocHosted` mode because host `WorkspaceTabs` owns tab persistence.
-  useEffect(() => {
-    if (isSplit || multiDocHosted || tabStateVaultRef.current !== activeVaultId) return
-
-    const pinnedPaths = sanitizePinnedNoteTabs(
-      tabState.tabs
-        .filter((t) => t.fixed !== true && t.preview !== true)
-        .map((t) => t.key),
-    )
-    if (!stringArraysEqual(pinnedPaths, persistedPinnedTabsRef.current)) {
-      persistedPinnedTabsRef.current = pinnedPaths
-      if (pinnedPaths.length === 0) {
-        clearPersistedPinnedTabs()
-      } else {
-        setPersistedPinnedTabs(pinnedPaths)
-      }
-    }
-
-    const sessionSnap = sanitizeSessionNoteTabs(
-      tabState.tabs
-        .filter((t) => t.fixed !== true)
-        .map((t) => (t.preview === true ? { key: t.key, preview: true } : { key: t.key })),
-      tabState.activeKey,
-    )
-    const nextSession = sessionSnap.tabs.length > 0 ? sessionSnap : null
-    if (!sessionNoteTabsEqual(nextSession, persistedSessionTabsRef.current)) {
-      persistedSessionTabsRef.current = nextSession
-      if (nextSession === null) {
-        clearPersistedSessionTabs()
-      } else {
-        setPersistedSessionTabs(nextSession)
-      }
-    }
-  }, [
-    isSplit,
-    multiDocHosted,
-    activeVaultId,
-    tabState.tabs,
-    tabState.activeKey,
-    setPersistedPinnedTabs,
-    clearPersistedPinnedTabs,
-    setPersistedSessionTabs,
-    clearPersistedSessionTabs,
-  ])
-
   // --- Bounded `<Activity>` keep-alive ---
   // Protected keys: all tabs currently editing or dirty.
   const protectedKeepAliveKeys = useMemo<ReadonlySet<string>>(() => {
@@ -1122,20 +975,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     fetchIndex,
   })
 
-  // Sync initial session-restored active note back into URL `?path` when entering bare screen URL
-  // (skipped in `multiDocHosted` mode where host workspace tabs own tab restoration).
-  const initialSessionPathSyncedRef = useRef(false)
-  useEffect(() => {
-    if (multiDocHosted || initialSessionPathSyncedRef.current) return
-    initialSessionPathSyncedRef.current = true
-    if (selectedPath === '' && tabStateRef.current.activeKey !== '') {
-      const restoredRelPath = parseNoteTabKey(tabStateRef.current.activeKey).relPath
-      if (restoredRelPath !== '') {
-        syncUrlPath(restoredRelPath)
-      }
-    }
-  }, [multiDocHosted, selectedPath, syncUrlPath])
-
   // Sync external URL `path` changes (initial mount deep link, browser Back/Forward, Mod+K).
   useEffect(() => {
     const selectedTabKey =
@@ -1217,7 +1056,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     updateTabState,
   ])
 
-  // Ensure the active note tab has loaded content (e.g. restored tab from persisted state).
+  // Ensure the active note tab has loaded content.
   useEffect(() => {
     const activeKey = tabState.activeKey
     if (activeKey === '') return
@@ -1298,17 +1137,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     const restored = tabStateByVaultRef.current.get(activeVaultId)
     const targetTabKey =
       selectedPath !== '' ? makeNoteTabKey(activeVaultId, selectedPath) : ''
-    let nextTabState =
-      restored ??
-      buildInitialTabState(
-        activeVaultId,
-        selectedPath,
-        hasExplicitListScope,
-        isSplit,
-        multiDocHosted,
-        persistedSessionTabsRef.current,
-        persistedPinnedTabsRef.current,
-      )
+    let nextTabState = restored ?? buildInitialTabState(activeVaultId, selectedPath)
     if (targetTabKey !== '') {
       if (nextTabState.tabs.some((t) => t.key === targetTabKey)) {
         nextTabState = activateTab(nextTabState, targetTabKey)
@@ -1328,24 +1157,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       nextTabState = { ...nextTabState, activeKey: '' }
     }
 
-    tabStateVaultRef.current = activeVaultId
     const nextActivePath =
       nextTabState.activeKey === '' ? '' : parseNoteTabKey(nextTabState.activeKey).relPath
     lastSyncedPathRef.current = nextActivePath
     tabStateRef.current = nextTabState
     setTabState(nextTabState)
-    if (!multiDocHosted && selectedPath === '' && nextActivePath !== '') {
-      syncUrlPath(nextActivePath)
-    }
   }, [
     activeVaultId,
     flushEditingTabIfDirty,
-    hasExplicitListScope,
-    isSplit,
-    multiDocHosted,
     resolveNoteLabel,
     selectedPath,
-    syncUrlPath,
   ])
 
   // --- Per-note editing lifecycle ---

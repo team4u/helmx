@@ -45,76 +45,7 @@ export const e = React.createElement
 
 export const TIMEOUT = { timeout: 60_000 } as const
 export const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
-export const LEGACY_NOTES_TABS_STORAGE_KEY = 'helmx:notes-tabs:v1'
 export const NOTES_UI_STATE_OWNER = 'plugin:builtin:notes'
-
-export function readPersistedPinnedTabs(scopeKey?: string): string[] {
-  const probe = new UiStateStore({ autoBindUnload: false })
-  try {
-    return probe.get<string[]>(
-      scopeKey !== undefined
-        ? { owner: NOTES_UI_STATE_OWNER, key: 'pinned-tabs', scopeKey }
-        : { owner: NOTES_UI_STATE_OWNER, key: 'pinned-tabs' },
-      [],
-      { tier: 'local' },
-    )
-  } finally {
-    probe.dispose()
-  }
-}
-
-export function seedPersistedPinnedTabs(paths: string[], scopeKey?: string): void {
-  const seed = new UiStateStore({ autoBindUnload: false })
-  try {
-    seed.set(
-      scopeKey !== undefined
-        ? { owner: NOTES_UI_STATE_OWNER, key: 'pinned-tabs', scopeKey }
-        : { owner: NOTES_UI_STATE_OWNER, key: 'pinned-tabs' },
-      paths,
-      { tier: 'local' },
-    )
-  } finally {
-    seed.dispose()
-  }
-}
-
-export interface PersistedNotesSessionSnapshot {
-  tabs: Array<{ key: string; preview?: boolean }>
-  activeKey: string
-}
-
-export function readPersistedSessionTabs(scopeKey?: string): PersistedNotesSessionSnapshot | null {
-  const probe = new UiStateStore({ autoBindUnload: false })
-  try {
-    return probe.get<PersistedNotesSessionSnapshot | null>(
-      scopeKey !== undefined
-        ? { owner: NOTES_UI_STATE_OWNER, key: 'open-tabs', scopeKey }
-        : { owner: NOTES_UI_STATE_OWNER, key: 'open-tabs' },
-      null,
-      { tier: 'session' },
-    )
-  } finally {
-    probe.dispose()
-  }
-}
-
-export function seedPersistedSessionTabs(
-  snapshot: PersistedNotesSessionSnapshot,
-  scopeKey?: string,
-): void {
-  const seed = new UiStateStore({ autoBindUnload: false })
-  try {
-    seed.set(
-      scopeKey !== undefined
-        ? { owner: NOTES_UI_STATE_OWNER, key: 'open-tabs', scopeKey }
-        : { owner: NOTES_UI_STATE_OWNER, key: 'open-tabs' },
-      snapshot,
-      { tier: 'session' },
-    )
-  } finally {
-    seed.dispose()
-  }
-}
 
 export interface NotesClientComponents {
   NotesLibraryScreen: (

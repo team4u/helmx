@@ -13,7 +13,6 @@ export const NOTES_CLIENT_SOURCES_DOC = 'sources' as const
 export const NOTES_DEFAULT_VAULT_ID = 'default' as const
 export const NOTES_CLIENT_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
 export const NOTES_STREAM_BATCH_SIZE = 80
-export const MAX_PERSISTED_NOTE_TABS = 24
 export const MAX_PERSISTED_EXPANDED_DIRS = 128
 
 export interface NotesVaultSource {
@@ -469,24 +468,6 @@ export function getNoteBasenameTitle(notePath: string): string {
   return base.replace(/\.md$/i, '') || notePath
 }
 
-export interface PersistedNoteSessionTab {
-  key: string
-  preview?: boolean
-}
-
-export interface PersistedNotesSessionTabs {
-  tabs: PersistedNoteSessionTab[]
-  activeKey: string
-}
-
-/**
- * Per-vault `UiStateStore` `scopeKey`: default vault uses `undefined` (preserving the
- * unscoped top-level address), while mounted vaults isolate under `vault:<id>`.
- */
-export function vaultTabsScopeKey(vaultId: string): string | undefined {
-  return vaultId === NOTES_DEFAULT_VAULT_ID ? undefined : `vault:${vaultId}`
-}
-
 /**
  * Desktop persistent sidebar tree supports single-click preview + double-click pin.
  * Mobile off-canvas drawers (`<= 860px`) close on first tap and coarse touch devices
@@ -496,83 +477,6 @@ export function shouldUseSidebarPreviewTab(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
   if (window.matchMedia('(max-width: 860px)').matches) return false
   if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) return false
-  return true
-}
-
-export function sanitizePinnedNoteTabs(paths: readonly string[]): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const p of paths) {
-    const trimmed = p.trim()
-    if (trimmed === '' || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-    if (out.length >= MAX_PERSISTED_NOTE_TABS) break
-  }
-  return out
-}
-
-export function parsePersistedPinnedNoteTabs(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const candidates: string[] = []
-  for (const item of raw) {
-    if (typeof item === 'string') candidates.push(item)
-  }
-  return sanitizePinnedNoteTabs(candidates)
-}
-
-export function sanitizeSessionNoteTabs(
-  tabs: readonly PersistedNoteSessionTab[],
-  activeKey: string,
-): PersistedNotesSessionTabs {
-  const out: PersistedNoteSessionTab[] = []
-  const seen = new Set<string>()
-  let hasPreview = false
-  for (const item of tabs) {
-    const trimmed = item.key.trim()
-    if (trimmed === '' || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    const preview = item.preview === true && !hasPreview
-    if (preview) hasPreview = true
-    out.push(preview ? { key: trimmed, preview: true } : { key: trimmed })
-    if (out.length >= MAX_PERSISTED_NOTE_TABS) break
-  }
-  const cleanActive = activeKey.trim()
-  return {
-    tabs: out,
-    activeKey: cleanActive !== '' && seen.has(cleanActive) ? cleanActive : '',
-  }
-}
-
-export function parsePersistedSessionNoteTabs(raw: unknown): PersistedNotesSessionTabs | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const rec = raw as Record<string, unknown>
-  if (!Array.isArray(rec['tabs'])) return undefined
-  const candidates: PersistedNoteSessionTab[] = []
-  for (const entry of rec['tabs']) {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const e = entry as Record<string, unknown>
-    if (typeof e['key'] !== 'string') continue
-    candidates.push(e['preview'] === true ? { key: e['key'], preview: true } : { key: e['key'] })
-  }
-  const activeKey = typeof rec['activeKey'] === 'string' ? rec['activeKey'] : ''
-  return sanitizeSessionNoteTabs(candidates, activeKey)
-}
-
-export function sessionNoteTabsEqual(
-  a: PersistedNotesSessionTabs | null,
-  b: PersistedNotesSessionTabs | null,
-): boolean {
-  if (a === b) return true
-  if (a === null || b === null) return false
-  if (a.activeKey !== b.activeKey || a.tabs.length !== b.tabs.length) return false
-  for (let i = 0; i < a.tabs.length; i++) {
-    const left = a.tabs[i]!
-    const right = b.tabs[i]!
-    if (left.key !== right.key || (left.preview === true) !== (right.preview === true)) {
-      return false
-    }
-  }
   return true
 }
 

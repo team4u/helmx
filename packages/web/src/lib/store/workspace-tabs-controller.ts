@@ -1,12 +1,12 @@
 /**
  * Store-owned unified workspace scene & multi-tab controller for HelmxExternalStore:
- * - Single owner of `WorkspaceTabsControllerState`, per-tab companion right-stage
+ * - Single owner of `WorkspaceTabsControllerState` and per-tab companion right-stage
  *   memory (`tabRightMemory` keyed by canonical `tabKey`, covering all 5 primary
- *   tab kinds), and sidebar `spaceMemory`;
+ *   tab kinds);
  * - Dual-tier persistence (`sessionStorage` + `localStorage`) via `@helmx/ui`'s
  *   `UiStateStore` (`workspace-scene-model.ts`), with zero legacy `helmx:workspace-tabs:v1` I/O;
  * - Reconciles deleted conversations (calling `uiState.evictScope('conv:<id>')`)
- *   and disabled plugins across tabs, companion right stages, `spaceMemory`, and `recentlyClosed`;
+ *   and disabled plugins across tabs, companion right stages, and `recentlyClosed`;
  * - Subscribes to `composer-dirty` solely to promote active preview conversation
  *   tabs to pinned when unsubmitted input exists.
  */
@@ -60,7 +60,6 @@ import {
 } from '../right-stage-model.js'
 import {
   defaultSpaceTarget,
-  matchesScreenEntryTarget,
   type SpaceTargetInput,
 } from '../space-navigation.js'
 import {
@@ -69,10 +68,8 @@ import {
   resolveTargetString,
   type GroupedUiSpecs,
   type ResolvedTarget,
-  type SpaceMemoryKey,
 } from '../types.js'
 import {
-  hydrateSpaceMemoryFromScene,
   hydrateTabRightMemoryFromScene,
   hydrateWorkspaceTabsFromScene,
   resolveHomeLandingFromScene,
@@ -133,7 +130,6 @@ export interface StoreWorkspaceTabsDeps {
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
       committedFromStandbyProfileId?: string
-      skipRememberOutgoing?: boolean
     },
   ) => void
   readonly runInBatch: <T>(fn: () => T) => T
@@ -148,7 +144,6 @@ export class StoreWorkspaceTabsController {
   private readonly dynamicMetaByKey = new Map<string, ScreenTabMetaUpdate>()
   private readonly closeGuardsByKey = new Map<string, ScreenBeforeTabCloseHandler>()
   private readonly inFlightCloseGuardKeys = new Set<string>()
-  private spaceMemory: Partial<Record<SpaceMemoryKey, ResolvedTarget>>
   private disposed = false
   private hydratedFromStorage = false
   private hydratedConversationsReconciled = false
@@ -171,10 +166,6 @@ export class StoreWorkspaceTabsController {
       deps.bootResolution !== undefined
         ? deps.bootResolution.tabRightMemory
         : hydrateTabRightMemoryFromScene(deps.bootScene)
-    this.spaceMemory =
-      deps.bootResolution !== undefined
-        ? deps.bootResolution.spaceMemory
-        : hydrateSpaceMemoryFromScene(deps.bootScene)
     this.composerDirtyUnsubscribe = subscribeComposerDirty(() => {
       this.autoPinDirtyConversations()
     })
@@ -262,25 +253,26 @@ export class StoreWorkspaceTabsController {
     }
   }
 
-  getSpaceMemory = (): Partial<Record<SpaceMemoryKey, ResolvedTarget>> => this.spaceMemory
-
-  rememberSpaceTarget = (space: SpaceMemoryKey, target: ResolvedTarget): void => {
-    const prev = this.spaceMemory[space]
-    if (prev !== undefined && isSameResolvedTarget(prev, target)) return
-    this.spaceMemory[space] = target
-    this.sceneDirty = true
-  }
-
-  deleteSpaceMemory = (space: SpaceMemoryKey, persistNow = false): void => {
-    if (!Object.hasOwn(this.spaceMemory, space)) return
-    delete this.spaceMemory[space]
-    this.sceneDirty = true
-    if (persistNow) this.persistScene()
-  }
-
-  resetSpaceMemory = (initial: Partial<Record<SpaceMemoryKey, ResolvedTarget>> = {}): void => {
-    this.spaceMemory = { ...initial }
-    this.sceneDirty = false
+  /** Return currently open workspace tabs' resolved targets ordered by MRU (then remaining tab order). */
+  getOpenTargetsByMru = (): ResolvedTarget[] => {
+    const { tabs, mru } = this.state.strip
+    if (tabs.length === 0) return []
+    const openKeySet = new Set(tabs.map((tab) => tab.key))
+    const seen = new Set<string>()
+    const targets: ResolvedTarget[] = []
+    const pushKey = (key: string): void => {
+      if (seen.has(key) || !openKeySet.has(key)) return
+      seen.add(key)
+      const target = resolveWorkspaceTabTarget(this.state, key)
+      if (target !== null) targets.push(target)
+    }
+    for (const key of mru) {
+      pushKey(key)
+    }
+    for (const tab of tabs) {
+      pushKey(tab.key)
+    }
+    return targets
   }
 
   resolveHomeLandingCandidate = (
@@ -295,7 +287,7 @@ export class StoreWorkspaceTabsController {
 
   /**
    * Prune a deleted conversation from all scene structures (live rightStage, tabRightMemory,
-   * spaceMemory, recentlyClosed + closed companion right stages) and evict its `conv:<id>` scope
+   * recentlyClosed + closed companion right stages) and evict its `conv:<id>` scope
    * from `UiStateStore`.
    */
   pruneDeletedConversation = (
@@ -332,14 +324,6 @@ export class StoreWorkspaceTabsController {
         nextMaximized,
       )
       changed = true
-    }
-
-    for (const space of Object.keys(this.spaceMemory) as SpaceMemoryKey[]) {
-      const target = this.spaceMemory[space]
-      if (target?.kind === 'conversation' && target.conversationId === conversationId) {
-        delete this.spaceMemory[space]
-        changed = true
-      }
     }
 
     let closedChanged = false
@@ -403,7 +387,6 @@ export class StoreWorkspaceTabsController {
       tabRightMemory: this.tabRightMemory,
       activePrimaryTarget: nav.primaryTarget,
       activeRightStage: activeRight,
-      spaceMemory: this.spaceMemory,
       screens: this.deps.getGroupedUi().screens,
     })
   }
@@ -575,14 +558,6 @@ export class StoreWorkspaceTabsController {
           nextMaximized,
         )
         changed = true
-      }
-
-      for (const space of Object.keys(this.spaceMemory) as SpaceMemoryKey[]) {
-        const remembered = this.spaceMemory[space]
-        if (remembered !== undefined && isWorkspaceTargetPruned(remembered, catalog)) {
-          delete this.spaceMemory[space]
-          changed = true
-        }
       }
     }
 
@@ -795,75 +770,13 @@ export class StoreWorkspaceTabsController {
     }
   }
 
-  /**
-   * When the user explicitly closes workspace tab(s), never let `spaceMemory` keep
-   * pointing at a closed document tab (otherwise clicking a quickEntry rail icon
-   * after closing all note tabs resurrects the last closed note instead of opening
-   * the clean base view such as "All Notes").
-   */
-  private reconcileSpaceMemoryAfterClose(
-    closedKeys: ReadonlySet<string>,
-    next: WorkspaceTabsControllerState,
-    catalog: WorkspaceTabsCatalog,
-  ): void {
-    const screens = catalog.groupedUi.screens
-    const openKeySet = new Set(next.strip.tabs.map((tab) => tab.key))
-    const orderedKeys: string[] = []
-    const seen = new Set<string>()
-    for (const key of next.strip.mru) {
-      if (openKeySet.has(key) && !seen.has(key)) {
-        seen.add(key)
-        orderedKeys.push(key)
-      }
-    }
-    for (const tab of next.strip.tabs) {
-      if (!seen.has(tab.key)) {
-        seen.add(tab.key)
-        orderedKeys.push(tab.key)
-      }
-    }
-
-    for (const spaceKey of Object.keys(this.spaceMemory) as SpaceMemoryKey[]) {
-      if (!spaceKey.startsWith('screen:') && spaceKey !== 'views') continue
-      const remembered = this.spaceMemory[spaceKey]
-      if (remembered === undefined || remembered.kind !== 'screen') continue
-      const rememberedTabKey = targetToWorkspaceTabKey(remembered, screens)
-      if (!closedKeys.has(rememberedTabKey)) continue
-
-      const baseTarget: ResolvedTarget = {
-        kind: 'screen',
-        pluginId: remembered.pluginId,
-        screenId: remembered.screenId,
-      }
-      let replacement: ResolvedTarget | undefined
-      for (const key of orderedKeys) {
-        const candidate = resolveWorkspaceTabTarget(next, key)
-        if (candidate !== null && matchesScreenEntryTarget(candidate, baseTarget)) {
-          replacement = candidate
-          break
-        }
-      }
-      if (replacement !== undefined) {
-        this.spaceMemory[spaceKey] = replacement
-      } else if (spaceKey.startsWith('screen:')) {
-        delete this.spaceMemory[spaceKey]
-      } else if (remembered.params !== undefined) {
-        this.spaceMemory[spaceKey] = baseTarget
-      }
-      this.sceneDirty = true
-    }
-  }
-
   private commitAfterClose(
     prevActiveKey: string,
     next: WorkspaceTabsControllerState,
     catalog: WorkspaceTabsCatalog,
-    closedKeys: ReadonlySet<string>,
   ): void {
     const primaryTarget = this.deps.getPrimaryTarget()
-    const navOpts = closedKeys.has(prevActiveKey)
-      ? ({ history: 'replace', skipRememberOutgoing: true } as const)
-      : ({ history: 'replace' } as const)
+    const navOpts = { history: 'replace' } as const
     if (next.strip.tabs.length > 0) {
       this.emitWorkspaceTabsState(next)
       if (next.strip.activeKey !== '' && next.strip.activeKey !== prevActiveKey) {
@@ -938,8 +851,7 @@ export class StoreWorkspaceTabsController {
           fallbackActiveKey,
         )
         if (next !== this.state) {
-          this.reconcileSpaceMemoryAfterClose(allowedKeys, next, catalog)
-          this.commitAfterClose(prevActiveKey, next, catalog, allowedKeys)
+          this.commitAfterClose(prevActiveKey, next, catalog)
         }
       }
       const firstVetoed = vetoedKeys.find((k) =>
@@ -1135,7 +1047,6 @@ export class StoreWorkspaceTabsController {
     this.dynamicMetaByKey.clear()
     this.closeGuardsByKey.clear()
     this.inFlightCloseGuardKeys.clear()
-    this.spaceMemory = {}
     this.sceneDirty = false
   }
 
@@ -1151,7 +1062,6 @@ export class StoreWorkspaceTabsController {
     this.dynamicMetaByKey.clear()
     this.closeGuardsByKey.clear()
     this.inFlightCloseGuardKeys.clear()
-    this.spaceMemory = { settings: { kind: 'profiles' } }
     this.sceneDirty = false
     if (hadState) {
       plan.domains.add('workspaceTabs')

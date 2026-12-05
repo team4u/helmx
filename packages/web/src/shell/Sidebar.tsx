@@ -678,7 +678,6 @@ export function Sidebar({
       const resolved = resolveSidebarTabTarget(
         target,
         externalStore?.getWorkspaceTabs(),
-        externalStore?.getSpaceMemory(),
         groupedUi.screens,
       )
       openTarget(resolved, opts)

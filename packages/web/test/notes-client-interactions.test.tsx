@@ -15,7 +15,6 @@ import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import {
   CAPTURED_IDEA_ISO,
   EMOJI_RE,
-  LEGACY_NOTES_TABS_STORAGE_KEY,
   MODIFIED_BOOK_MS,
   MODIFIED_IDEA_MS,
   MODIFIED_LINKED_MS,
@@ -33,10 +32,6 @@ import {
   getNotesComponents,
   loadNotesComponents,
   makeNotesConv,
-  readPersistedPinnedTabs,
-  readPersistedSessionTabs,
-  seedPersistedPinnedTabs,
-  seedPersistedSessionTabs,
   setInputValue,
   setTextareaValue,
   openDropdownMenu,
@@ -418,20 +413,13 @@ describe('notes-client-interactions', () => {
       assert.equal(tabItems.length, 1, 'desktop sidebar single-click replaces existing clean preview slot')
       assert.ok((tabItems[0]!.textContent ?? '').includes('Linked Guide'))
       assert.ok(tabItems[0]!.classList.contains('is-preview'))
-      assert.deepEqual(readPersistedSessionTabs(), {
-        tabs: [{ key: 'topics/linked.md', preview: true }],
-        activeKey: 'topics/linked.md',
-      })
-      assert.deepEqual(readPersistedPinnedTabs(), [])
 
-      // Double-click on preview tab pins it (`is-preview` cleared) and persists pinned path via UiStateStore
+      // Double-click on preview tab pins it (`is-preview` cleared)
       const linkedTabTrigger = tabItems[0]!.querySelector('.helmx-tab-strip-trigger') as HTMLButtonElement
       await act(async () => {
         linkedTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
       })
       assert.equal(tabItems[0]!.classList.contains('is-preview'), false, 'double-click pins preview tab')
-      assert.deepEqual(readPersistedPinnedTabs(), ['topics/linked.md'])
-      assert.equal(window.localStorage.getItem(LEGACY_NOTES_TABS_STORAGE_KEY), null)
 
       // 2. Single-click Vault Overview now opens a SECOND dynamic tab (preview); clicking Edit pins it
       const overviewSidebarBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
@@ -450,10 +438,10 @@ describe('notes-client-interactions', () => {
       })
       await waitForProseMirror(stageHost)
       assert.equal(editorCounters.mounts, 1)
-      assert.deepEqual(
-        readPersistedPinnedTabs(),
-        ['topics/linked.md', 'topics/overview.md'],
-      )
+      const overviewTabAfterEdit = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      )!
+      assert.equal(overviewTabAfterEdit.classList.contains('is-preview'), false, 'entering Edit mode auto-pins tab')
 
       // Mutate in WYSIWYG via Bold button -> marks tab dirty & arms beforeunload guard
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
@@ -556,54 +544,7 @@ describe('notes-client-interactions', () => {
       mounted.unmount()
     }
 
-    // 6. Primary remount restores persisted pinned tabs & prunes deleted paths after index load;
-    //    split mount (`isSplit: true`) NEVER reads or overwrites primary persisted tabs!
-    seedPersistedPinnedTabs(['topics/overview.md', 'topics/deleted-on-disk.md'])
-
-    const splitHarness = createHarness({
-      locale: 'en',
-      isSplit: true,
-      hostedSidebar: false,
-      onAction: (actionId) => (actionId === 'index' ? structuredClone(indexData) : {}),
-    })
-    const mountedSplit = await splitHarness.mount({})
-    try {
-      assert.ok(
-        mountedSplit.stageHost.querySelector('.notes-tabstrip') === null,
-        'split pane must NOT restore primary persisted tabs',
-      )
-      assert.deepEqual(
-        readPersistedPinnedTabs(),
-        ['topics/overview.md', 'topics/deleted-on-disk.md'],
-        'split pane must NOT overwrite primary persisted tabs',
-      )
-    } finally {
-      mountedSplit.unmount()
-    }
-
-    const restoredHarness = createHarness({
-      locale: 'en',
-      hostedSidebar: true,
-      onAction: (actionId) => (actionId === 'index' ? structuredClone(indexData) : {}),
-    })
-    const mountedRestored = await restoredHarness.mount({})
-    try {
-      const restoredLabels = [...mountedRestored.stageHost.querySelectorAll('.helmx-tab-strip-item')].map(
-        (el) => el.textContent ?? '',
-      )
-      assert.equal(restoredLabels.length, 1, 'deleted note path must be pruned after index load')
-      assert.ok(restoredLabels[0]!.includes('Vault Overview'), 'surviving restored tab title refreshed from index')
-      assert.deepEqual(
-        readPersistedPinnedTabs(),
-        ['topics/overview.md'],
-        'pruned tab list persisted back via UiStateStore',
-      )
-      assert.equal(window.localStorage.getItem(LEGACY_NOTES_TABS_STORAGE_KEY), null)
-    } finally {
-      mountedRestored.unmount()
-    }
-
-    // 7. Pruning after index refresh protects a dirty tab even if removed on disk
+    // 6. Pruning after index refresh protects a dirty tab even if removed on disk
     indexData = {
       ...structuredClone(SAMPLE_INDEX),
       notes: SAMPLE_INDEX.notes.filter((n) => n.path !== 'topics/overview.md'),
@@ -1520,7 +1461,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Card clicks & mobile sidebar taps open pinned tabs; session persistence restores preview/active/multi-vault tabs across remounts', TIMEOUT, async () => {
+  test('Card clicks & mobile sidebar taps open pinned tabs; standalone remount builds pure in-memory tabs from initialPath', TIMEOUT, async () => {
     setBuiltinClientStub({
       docs: {
         meta: { rev: 1 },
@@ -1614,7 +1555,7 @@ describe('notes-client-interactions', () => {
       assert.ok(labels.some((t) => t.includes('Vault Overview')))
       assert.ok(labels.some((t) => t.includes('Quick Architecture Idea')))
 
-      // Also open a desktop sidebar preview tab on Linked Guide -> session persists preview + activeKey
+      // Also open a desktop sidebar preview tab on Linked Guide -> 3rd tab is italic preview in-memory
       const linkedSidebarBtn = [...m1.sidebarSlot!.querySelectorAll('.notes-tree-file')].find((el) =>
         (el.textContent ?? '').includes('Linked Guide'),
       ) as HTMLButtonElement
@@ -1623,70 +1564,40 @@ describe('notes-client-interactions', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      assert.deepEqual(readPersistedSessionTabs(), {
-        tabs: [
-          { key: 'topics/overview.md' },
-          { key: 'inbox/2026-04/20260412-1030-idea.md' },
-          { key: 'topics/linked.md', preview: true },
-        ],
-        activeKey: 'topics/linked.md',
-      })
+      const items = [...m1.stageHost.querySelectorAll('.helmx-tab-strip-item')]
+      assert.equal(items.length, 3)
+      assert.ok(items[2]!.classList.contains('is-preview'))
     } finally {
       m1.unmount()
     }
 
-    // 2. Unmount -> remount with bare params `{}` restores full session tabs (incl. preview) + active tab!
+    // 2. Unmount -> remount with bare params `{}` starts cleanly on list view (no standalone tab persistence)
     const h2 = createHarness({ locale: 'en', hostedSidebar: true, onAction: handleAction })
     const m2 = await h2.mount({})
     try {
       await flushMacrotask()
       await act(async () => {})
-      const items = [...m2.stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      assert.equal(items.length, 3, 'remount restores all session tabs including preview tab')
-      assert.ok(items[2]!.classList.contains('is-preview'), 'preview flag survives session remount')
-      assert.equal(m2.getParams()['path'], 'topics/linked.md', 'bare remount syncs restored active note back to URL path')
+      assert.equal(m2.stageHost.querySelectorAll('.helmx-tab-strip-item').length, 0)
+      assert.equal(m2.getParams()['path'], undefined)
     } finally {
       m2.unmount()
     }
 
-    // 3. Remount with explicit folder list scope (`?folder=inbox`) keeps session tabs open while landing on list view
+    // 3. Remount with explicit initialPath opens that note tab directly in-memory
     const h3 = createHarness({ locale: 'en', hostedSidebar: true, onAction: handleAction })
-    const m3 = await h3.mount({ folder: 'inbox' })
+    const m3 = await h3.mount({ vault: 'work', path: 'spec.md' })
     try {
       await flushMacrotask()
       await act(async () => {})
-      assert.equal(m3.stageHost.querySelectorAll('.helmx-tab-strip-item').length, 3)
-      assert.equal(m3.getParams()['path'], undefined, 'explicit ?folder list scope stays on list canvas')
-      const listBtn = m3.stageHost.querySelector('.notes-list-tab-btn') as HTMLButtonElement
-      assert.equal(listBtn.getAttribute('aria-pressed'), 'true')
+      const workItems = [...m3.stageHost.querySelectorAll('.helmx-tab-strip-item')]
+      assert.equal(workItems.length, 1)
+      assert.ok((workItems[0]!.textContent ?? '').includes('Work Spec'))
+      assert.equal(workItems[0]!.classList.contains('is-preview'), false)
     } finally {
       m3.unmount()
     }
 
-    // 4. Mounted vault tabs persist under vault-isolated scope without clobbering default vault
-    const hWork = createHarness({ locale: 'en', hostedSidebar: true, onAction: handleAction })
-    const mWork = await hWork.mount({ vault: 'work' })
-    try {
-      const workCard = [...mWork.stageHost.querySelectorAll('.notes-card-main')].find((el) =>
-        (el.textContent ?? '').includes('Work Spec'),
-      ) as HTMLButtonElement
-      await act(async () => {
-        workCard.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.deepEqual(readPersistedPinnedTabs('vault:work'), ['work:spec.md'])
-      assert.deepEqual(readPersistedSessionTabs('vault:work'), {
-        tabs: [{ key: 'work:spec.md' }],
-        activeKey: 'work:spec.md',
-      })
-      // Default vault persisted tabs remained untouched
-      assert.deepEqual(readPersistedPinnedTabs(), ['topics/overview.md', 'inbox/2026-04/20260412-1030-idea.md'])
-    } finally {
-      mWork.unmount()
-    }
-
-    // 5. Mobile (`<= 860px`) sidebar tap opens pinned tab directly (no unreachable double-tap)
+    // 4. Mobile (`<= 860px`) sidebar tap opens pinned tab directly (no unreachable double-tap)
     const origMatchMedia = window.matchMedia
     window.matchMedia = ((query: string) => ({
       matches: query.includes('max-width: 860px'),
@@ -1729,7 +1640,6 @@ describe('notes-client-interactions', () => {
         assert.equal(mobileTabs.length, 2, 'mobile sidebar taps must NOT replace previous note tab')
         assert.equal(mobileTabs[0]!.classList.contains('is-preview'), false)
         assert.equal(mobileTabs[1]!.classList.contains('is-preview'), false)
-        seedPersistedSessionTabs({ tabs: [{ key: 'topics/overview.md' }], activeKey: 'topics/overview.md' })
       } finally {
         mMobile.unmount()
       }

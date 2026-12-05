@@ -1,6 +1,6 @@
 /**
- * Pure functions for sidebar space-memory verdicts, default jump-back targets,
- * delete fallbacks and Screen route-param patching (zero React dependencies).
+ * Pure functions for sidebar space switching (via open workspace tabs MRU), default
+ * fallback targets, delete fallbacks and Screen route-param patching (zero React dependencies).
  */
 import type { ConversationSummary, Profile, ScreenSpec, SidebarItemSpec } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -14,7 +14,6 @@ import {
   type QualifiedUiSpec,
   type ResolvedTarget,
   type SidebarSpace,
-  type SpaceMemoryKey,
 } from './types.js'
 
 /** Live snapshot input for openSpace's space jump-back target verdict. */
@@ -59,7 +58,7 @@ export function isSpaceTargetAvailable(target: ResolvedTarget, input: SpaceTarge
  * Collect the `${pluginId}/${screenId}` keys of active `quickEntry: true`
  * screen items. These entries surface directly as independent top-level
  * Activity Rail items and are excluded from the Views space highlight,
- * Views space memory, and the `ViewNavGroup` list.
+ * Views space switching, and the `ViewNavGroup` list.
  */
 export function collectQuickEntryScreenKeys(
   grouped: {
@@ -134,7 +133,7 @@ export function matchesScreenEntryTarget(
   return Object.entries(required).every(([k, v]) => actual[k] === v)
 }
 
-/** The default target of a space (when the space has no memory yet): settings
+/** The default target of a space (when the space has no open workspace tab): settings
  * -> profile center; conversations -> the standby entry of the agent owning the
  * latest root conversation (falling back to the first usable profile when there
  * are none); views -> the first non-quickEntry sidebar item resolvable to an
@@ -187,39 +186,36 @@ export function defaultSpaceTarget(space: SidebarSpace, input: SpaceTargetInput)
 
 export type SpaceSwitchResolution =
   | { kind: 'already-in-space' }
-  | { kind: 'navigate'; target: ResolvedTarget; clearStaleMemory: boolean }
-  | { kind: 'unavailable'; clearStaleMemory: boolean }
+  | { kind: 'navigate'; target: ResolvedTarget }
+  | { kind: 'unavailable' }
 
 /** Resolve the target decision for an Activity Rail space click: same space no-op;
- * valid memory first; stale memory marked for cleanup with a fallback to the default.
- * The overview stage belongs to the conversations space (same spatial contract as
- * views/settings — switching away and clicking conversations jumps back cleanly). */
+ * otherwise return the first available open workspace tab (in MRU order) belonging to
+ * `space`, falling back to `defaultSpaceTarget(space, input)` when none is open.
+ * The overview stage belongs to the conversations space. */
 export function resolveSpaceSwitch(
   space: SidebarSpace,
   currentPrimary: ResolvedTarget,
-  memory: Partial<Record<SpaceMemoryKey, ResolvedTarget>>,
+  openTargets: ReadonlyArray<ResolvedTarget>,
   input: SpaceTargetInput,
 ): SpaceSwitchResolution {
   const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins)
   if (activeBaseSpaceForTarget(currentPrimary, quickKeys) === space) {
     return { kind: 'already-in-space' }
   }
-  let clearStaleMemory = false
-  const remembered = memory[space]
-  if (remembered !== undefined) {
-    const rememberedValid =
-      isSpaceTargetAvailable(remembered, input) &&
-      (space !== 'views' || !isQuickEntryScreenTarget(remembered, quickKeys))
-    if (rememberedValid) {
-      return { kind: 'navigate', target: remembered, clearStaleMemory: false }
+  for (const candidate of openTargets) {
+    if (
+      activeBaseSpaceForTarget(candidate, quickKeys) === space &&
+      isSpaceTargetAvailable(candidate, input)
+    ) {
+      return { kind: 'navigate', target: candidate }
     }
-    clearStaleMemory = true
   }
   const fallback = defaultSpaceTarget(space, input)
   if (fallback === null) {
-    return { kind: 'unavailable', clearStaleMemory }
+    return { kind: 'unavailable' }
   }
-  return { kind: 'navigate', target: fallback, clearStaleMemory }
+  return { kind: 'navigate', target: fallback }
 }
 
 /**

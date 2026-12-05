@@ -379,13 +379,6 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
  * store.openSpace. */
 export type SidebarSpace = 'conversations' | 'views' | 'settings'
 
-/**
- * Valid key in `spaceMemory`: either one of the three base Activity Rail spaces
- * (`conversations` / `views` / `settings`) or a top-level `quickEntry` screen
- * coordinate (`screen:<pluginId>/<screenId>`).
- */
-export type SpaceMemoryKey = SidebarSpace | `screen:${string}`
-
 /** System center target keys (shared by the settings-space vertical list and sidebar-space derivation). */
 export const CENTER_TARGETS = ['profiles', 'models', 'skills', 'nodes', 'plugins'] as const
 
@@ -639,7 +632,7 @@ export interface HelmxStoreValue {
   setRightMaximized(maximized: boolean): void
   /** Toggle desktop inline right-stage maximization. */
   toggleRightMaximized(): void
-  /** Activity Rail space switch: navigates the primary pane to the space's most recent target (space default when none remembered), pushing history. */
+  /** Activity Rail space switch: navigates the primary pane to the most recently used open workspace tab in that space (or the space default when none is open), pushing history. */
   openSpace(space: SidebarSpace): void
   setActiveModal(modal: ActiveModal): void
   /** Requests a brief Quiet Surface focus highlight on `[data-search-anchor="<anchorId>"]` after Omnibox navigation. */
