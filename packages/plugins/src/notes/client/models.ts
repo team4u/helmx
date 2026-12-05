@@ -151,6 +151,8 @@ export interface RewriteSelectionResult {
 
 export interface NoteSaveResult {
   path: string
+  /** Server-side normalized (title-source contract) and redacted content actually written to disk. */
+  content: string
   sha256: string
   modifiedAt: number
   size: number
@@ -684,23 +686,7 @@ export function isDifferentCalendarDay(msA: number, msB: number): boolean {
   )
 }
 
-const LEADING_H1_LINE_RE = /^[ ]{0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/
 const ANY_H1_LINE_RE = /^[ ]{0,3}#[ \t]+\S/
-
-export function stripLeadingDuplicateH1(body: string, title: string): string {
-  const cleanTitle = title.trim()
-  if (body === '' || cleanTitle === '') return body
-  const lines = body.split('\n')
-  const firstNonEmptyIdx = lines.findIndex((line) => line.trim() !== '')
-  if (firstNonEmptyIdx === -1) return body
-  const firstLine = lines[firstNonEmptyIdx]!.replace(/\r$/, '')
-  const match = LEADING_H1_LINE_RE.exec(firstLine)
-  if (match === null || match[1]!.trim() !== cleanTitle) return body
-  return lines
-    .slice(firstNonEmptyIdx + 1)
-    .join('\n')
-    .replace(/^\n+/, '')
-}
 
 export function startsWithMarkdownH1(body: string): boolean {
   if (body === '') return false

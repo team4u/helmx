@@ -9,6 +9,11 @@
  *   multi-line `- item` lists;
  * - Splits trailing `\n---\n\n### 原始记录\n` into pure Markdown `body` and
  *   optional `rawRecord` (no raw `<details>` HTML).
+ *
+ * Title source contract (`normalizeNoteTitleSource`): frontmatter `title` is the
+ * single source of truth for a note's title. Every Notes write boundary drops the
+ * first non-empty body line only when it is an ATX H1 whose text equals that
+ * title exactly; anything else is preserved byte-for-byte.
  */
 
 import type { NoteMetadataField } from './contracts.js'
@@ -322,6 +327,80 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
     extraFields,
     rest,
   }
+}
+
+const ATX_H1_LINE_RE = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/
+
+function lineEndIndex(text: string, start: number): number {
+  const idx = text.indexOf('\n', start)
+  return idx === -1 ? text.length : idx
+}
+
+function nextLineStart(text: string, lineEnd: number): number {
+  return lineEnd >= text.length ? text.length : lineEnd + 1
+}
+
+/**
+ * Byte offset of the first line after a closed leading `---` / `...` frontmatter block,
+ * or `-1` when the text carries no closed frontmatter. Line splitting mirrors
+ * `extractFrontmatter` so both agree on the same boundary (BOM already stripped, CRLF tolerant).
+ */
+function locateFrontmatterBodyStart(text: string): number {
+  if (!text.startsWith('---')) return -1
+  const firstLineEnd = lineEndIndex(text, 0)
+  if (text.slice(0, firstLineEnd).trim() !== '---') return -1
+  let cursor = nextLineStart(text, firstLineEnd)
+  while (cursor < text.length) {
+    const lineEnd = lineEndIndex(text, cursor)
+    const trimmed = text.slice(cursor, lineEnd).trim()
+    if (trimmed === '---' || trimmed === '...') return nextLineStart(text, lineEnd)
+    if (lineEnd >= text.length) break
+    cursor = nextLineStart(text, lineEnd)
+  }
+  return -1
+}
+
+function skipBlankLines(text: string, start: number): number {
+  let cursor = start
+  while (cursor < text.length) {
+    const lineEnd = lineEndIndex(text, cursor)
+    if (text.slice(cursor, lineEnd).trim() !== '') return cursor
+    if (lineEnd >= text.length) return text.length
+    cursor = nextLineStart(text, lineEnd)
+  }
+  return cursor
+}
+
+/**
+ * Enforce the title source contract on content about to be written: when the frontmatter
+ * declares a non-empty `title`, remove the first non-empty body line iff it is an ATX H1
+ * reading exactly that title (plus the blank lines that immediately follow it). BOM, CRLF,
+ * the frontmatter block, every other H1, and any H1 under a missing frontmatter title are
+ * preserved byte-for-byte. Pure function: never throws, never rewrites unrelated bytes.
+ */
+export function normalizeNoteTitleSource(rawContent: string): string {
+  if (rawContent === '') return rawContent
+  const bom = rawContent.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const text = bom === '' ? rawContent : rawContent.slice(1)
+  const bodyStart = locateFrontmatterBodyStart(text)
+  if (bodyStart === -1) return rawContent
+  const title = extractFrontmatter(text.replace(/\r\n?/g, '\n')).title?.trim()
+  if (title === undefined || title === '') return rawContent
+
+  let cursor = bodyStart
+  while (cursor < text.length) {
+    const lineEnd = lineEndIndex(text, cursor)
+    const line = text.slice(cursor, lineEnd)
+    if (line.trim() === '') {
+      if (lineEnd >= text.length) return rawContent
+      cursor = nextLineStart(text, lineEnd)
+      continue
+    }
+    const match = ATX_H1_LINE_RE.exec(line.replace(/\r$/, ''))
+    if (match === null || match[1]!.trim() !== title) return rawContent
+    return bom + text.slice(0, cursor) + text.slice(skipBlankLines(text, nextLineStart(text, lineEnd)))
+  }
+  return rawContent
 }
 
 function splitRawRecord(bodyRaw: string): { body: string; rawRecord?: string } {

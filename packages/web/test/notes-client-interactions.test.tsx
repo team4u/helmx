@@ -364,7 +364,7 @@ describe('notes-client-interactions', () => {
           }
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
-          return { path: p, sha256: 'sha-saved-tab', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+          return { path: p, content, sha256: 'sha-saved-tab', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
         return {}
       },
@@ -679,7 +679,7 @@ describe('notes-client-interactions', () => {
             body: content,
             sha256: 'sha-idea-2',
           }
-          return { path: p, sha256: 'sha-idea-2', modifiedAt: 1775999000000, size: content.length }
+          return { path: p, content, sha256: 'sha-idea-2', modifiedAt: 1775999000000, size: content.length }
         }
         if (actionId === 'delete') {
           const p = String(input['path'] ?? '')
@@ -724,12 +724,13 @@ describe('notes-client-interactions', () => {
       assert.equal((tabStripTrailing.textContent ?? '').includes('Delete'), false, 'Delete must not appear permanently in TabStrip trailing')
       assert.ok(stageHost.querySelector('h1.notes-doc-title')?.textContent?.includes('Vault Overview'))
 
-      // Leading H1 matching note title is stripped in reading body, while preserved in Source mode!
+      // Title-source contract: frontmatter `title` is the only title source and is only normalized
+      // on write; this fixture has no frontmatter title, so its leading H1 stays in the reading body.
       const mdBody = stageHost.querySelector('.notes-markdown-body') as HTMLElement
       assert.equal(
         (mdBody.textContent ?? '').includes('# Vault Overview'),
-        false,
-        'leading duplicate # H1 must be hidden in reading view',
+        true,
+        'H1 without a frontmatter title must be preserved in reading view (no display compensation)',
       )
       assert.ok((mdBody.textContent ?? '').includes('See Linked Guide'))
 
@@ -1289,6 +1290,7 @@ describe('notes-client-interactions', () => {
           const content = String(input['content'] ?? '')
           return {
             path: String(input['path'] ?? ''),
+            content,
             sha256: 'sha-overview-2',
             modifiedAt: MODIFIED_OVERVIEW_MS + 1000,
             size: content.length,

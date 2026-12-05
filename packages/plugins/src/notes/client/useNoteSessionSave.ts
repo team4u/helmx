@@ -145,14 +145,17 @@ export function useNoteSessionSave(input: UseNoteSessionSaveInput): NoteSessionS
                 }
 
                 selfSaveAckTimestampsRef.current.push(Date.now())
-                const nextTitle = deriveSavedNoteTitle(snapshotContent, targetNote.path)
-                const savedSegments = splitNoteSegments(snapshotContent)
+                // The server owns the title-source contract: adopt the normalized content it
+                // actually wrote so the next autosave never re-persists a duplicate H1.
+                const savedContent = res.content
+                const nextTitle = deriveSavedNoteTitle(savedContent, targetNote.path)
+                const savedSegments = splitNoteSegments(savedContent)
                 const stillDirty =
                   currentAfter.editing && currentAfter.draftContent !== snapshotContent
                 const { rawRecord: _prevRawRecord, ...noteBase } = currentAfter.note
                 const updatedNote: NoteReadResult = {
                   ...noteBase,
-                  content: snapshotContent,
+                  content: savedContent,
                   body: savedSegments.body,
                   ...(savedSegments.rawRecord !== undefined
                     ? { rawRecord: savedSegments.rawRecord }
@@ -165,6 +168,12 @@ export function useNoteSessionSave(input: UseNoteSessionSaveInput): NoteSessionS
                 patchSession(notePath, (existing) => ({
                   ...existing,
                   note: updatedNote,
+                  // Only sync the draft when the user did not type during the in-flight save;
+                  // a newer draft must never be clobbered (its own save re-normalizes).
+                  draftContent:
+                    existing.editing && existing.draftContent !== snapshotContent
+                      ? existing.draftContent
+                      : savedContent,
                   saving: false,
                   saveConflict: false,
                   saveError: undefined,

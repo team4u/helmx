@@ -308,7 +308,7 @@ describe('notes-client-vault-attachments', () => {
               sha256: nextSha,
             }
           }
-          return { path: p, sha256: nextSha, modifiedAt: Date.now(), size: content.length }
+          return { path: p, content, sha256: nextSha, modifiedAt: Date.now(), size: content.length }
         }
         if (actionId === 'delete_asset') {
           const assetPath = String(input['path'] ?? '')
@@ -750,11 +750,11 @@ describe('notes-client-vault-attachments', () => {
           if (vault === 'work') {
             workReadme.content = nextContent
             workReadme.sha256 = 'sha-work-readme-2'
-            return { path: 'README.md', sha256: workReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
+            return { path: 'README.md', content: nextContent, sha256: workReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
           }
           defaultReadme.content = nextContent
           defaultReadme.sha256 = 'sha-default-readme-2'
-          return { path: 'README.md', sha256: defaultReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
+          return { path: 'README.md', content: nextContent, sha256: defaultReadme.sha256, modifiedAt: Date.now(), size: nextContent.length }
         }
         if (actionId === 'add_vault') {
           addedCalls.push(structuredClone(input))
@@ -1063,6 +1063,7 @@ describe('notes-client-vault-attachments', () => {
           saveCalls.push(structuredClone(input))
           return {
             path: String(input['path'] ?? ''),
+            content: String(input['content'] ?? ''),
             sha256: 'sha-restored-v3',
             modifiedAt: Date.now(),
             size: String(input['content'] ?? '').length,

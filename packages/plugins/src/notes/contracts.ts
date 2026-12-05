@@ -176,6 +176,8 @@ export interface NoteReadResult {
 
 export interface NoteSaveResult {
   path: string
+  /** Server-side normalized (title-source contract) and redacted content actually written to disk. */
+  content: string
   sha256: string
   modifiedAt: number
   size: number
@@ -665,12 +667,20 @@ export const SAVE_INPUT_SCHEMA = {
   },
 } as const
 
+// Title source contract: the frontmatter `title` is the single source of truth. On every
+// write (`create`, `save`, `capture`), the first non-empty body H1 equal to that title is
+// removed; `save` responds with the normalized `content` so callers replace their local draft.
 export const SAVE_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['path', 'sha256', 'modifiedAt', 'size'],
+  required: ['path', 'content', 'sha256', 'modifiedAt', 'size'],
   additionalProperties: false,
   properties: {
     path: { type: 'string', description: 'Saved Vault-relative POSIX path' },
+    content: {
+      type: 'string',
+      description:
+        'Normalized full Markdown actually persisted: the first body H1 is dropped when it equals the frontmatter title',
+    },
     sha256: { type: 'string', description: 'Updated SHA-256 content digest' },
     modifiedAt: { type: 'number', description: 'Updated modified timestamp in epoch milliseconds' },
     size: { type: 'integer', description: 'Saved file size in UTF-8 bytes' },

@@ -16,7 +16,7 @@ Inside a `notes` profile conversation (cwd bound to the default Vault), manage M
 - `builtin:notes.search` (`helmx notes search <query> [--vault <id>] [--tag <tag>] [--limit <n>]`): run hybrid full-text FTS5 `trigram` + short-term `LIKE` search across mounted Vaults with ranked snippets (`idempotent: true`).
 - `builtin:notes.read` (`helmx notes read <path> [--vault <id>]`): read and parse a single Vault-relative `.md` note including `title`, `body`, `rawRecord`, `tags`, `backlinks`, optional `sourceConversation`, and `sha256` (`idempotent: true`).
 - `builtin:notes.create` (`helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]`): atomically create a brand-new `.md` note inside a local or remote Vault without overwriting existing files (auto-suffixes `-2`, `-3` on collision; empty `--folder` defaults to `inbox/YYYY-MM/` in the default Vault or the vault root in external vaults).
-- `builtin:notes.save` (`helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction.
+- `builtin:notes.save` (`helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction; the response `content` is the normalized text actually written (a leading body H1 equal to the frontmatter `title` is removed) — always use it to replace your local copy.
 - `builtin:notes.delete` (`helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]`): safely delete a single `.md` note inside a Vault, optionally deleting unreferenced orphan assets strictly under `assets/` (retaining shared assets or on incomplete scan, never touching non-`assets/` files).
 - `builtin:notes.capture_conversation` (`helmx notes capture [--conversation-id <id>] [--vault <id>] [--hint <text>] [--model <model>]`): silently distill a conversation (post-`/clear`, head+middle+tail budgeted) via AI completion into a concise Markdown note in `inbox/YYYY-MM/` (or external vault root) with `source: helmx://conversation/<id>` frontmatter provenance (`409 model_not_configured` if no model is configured).
 - `builtin:notes.history` (`helmx notes history <path> [--vault <id>] [--limit <n>]`): list read-only Git commit history for a single note across local or remote Vaults (`gitAvailable`, `canInitGit`, `entries`; `idempotent: true`).
@@ -50,8 +50,9 @@ Ignore hidden directories such as `.git/` or `.obsidian/`.
    captured_at: "2026-04-12T10:30:00+08:00"
    ---
    ```
-3. **Preserve short notes faithfully**: if the user's input is `<= 40` characters (a quick thought, quote, reminder) or a pure code/command snippet, NEVER expand it into verbose boilerplate sections ("背景 / 核心要点 / 行动建议"). Keep it crisp and faithful, fixing only obvious typos if helpful.
-4. **Preserve raw input on long reorganizations**: when restructuring long spoken notes, clippings, or rambling thoughts into clear Markdown prose, append a trailing raw-record block in pure Markdown (NEVER raw HTML `<details>`):
+3. **Single title source (frontmatter `title` only)**: the frontmatter `title` is the ONLY title of a note. NEVER start the body with an H1 that repeats the title (the Notes write boundary silently drops such a leading `# <title>` line on `create` / `save` / `capture`); use H1 in the body only for genuinely different section titles. Notes without a frontmatter title keep their H1 untouched — do not inject a title into them either.
+4. **Preserve short notes faithfully**: if the user's input is `<= 40` characters (a quick thought, quote, reminder) or a pure code/command snippet, NEVER expand it into verbose boilerplate sections ("背景 / 核心要点 / 行动建议"). Keep it crisp and faithful, fixing only obvious typos if helpful.
+5. **Preserve raw input on long reorganizations**: when restructuring long spoken notes, clippings, or rambling thoughts into clear Markdown prose, append a trailing raw-record block in pure Markdown (NEVER raw HTML `<details>`):
    ```markdown
    ---
 
@@ -59,7 +60,7 @@ Ignore hidden directories such as `.git/` or `.obsidian/`.
 
    <用户原始输入原文>
    ```
-5. **Standard Markdown links only**: ALWAYS link between notes using pure standard Markdown links (`[标题](../topics/spec.md)` within the same vault or `[标题](screen:builtin:notes/library?vault=<id>&path=<encoded>)` across vaults) — NEVER write `[[WikiLink]]` syntax.
+6. **Standard Markdown links only**: ALWAYS link between notes using pure standard Markdown links (`[标题](../topics/spec.md)` within the same vault or `[标题](screen:builtin:notes/library?vault=<id>&path=<encoded>)` across vaults) — NEVER write `[[WikiLink]]` syntax.
 
 ## Organizing & Deduplicating `topics/` and `projects/`
 

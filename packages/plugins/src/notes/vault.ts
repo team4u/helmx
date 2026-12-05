@@ -29,7 +29,7 @@ import {
   type NoteTreeNode,
 } from './contracts.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
-import { parseNoteMarkdown } from './frontmatter.js'
+import { normalizeNoteTitleSource, parseNoteMarkdown } from './frontmatter.js'
 
 const MAX_REL_PATH_LENGTH = 512
 
@@ -721,15 +721,16 @@ export interface SaveVaultNoteDeps {
 
 /**
  * Atomically persist a Markdown note inside the Vault under `withFileLock`
- * with optional `expectedSha256` optimistic CAS verification (`409 conflict`)
- * and `SecretStash` redaction.
+ * with optional `expectedSha256` optimistic CAS verification (`409 conflict`),
+ * title-source normalization, and `SecretStash` redaction.
  */
 export async function saveVaultNote(
   vaultDir: string,
   input: { path: string; content: string; expectedSha256?: string },
   deps: SaveVaultNoteDeps,
 ): Promise<NoteSaveResult> {
-  const byteSize = Buffer.byteLength(input.content, 'utf-8')
+  const normalizedContent = normalizeNoteTitleSource(input.content)
+  const byteSize = Buffer.byteLength(normalizedContent, 'utf-8')
   if (byteSize > NOTES_MAX_FILE_BYTES) {
     throw new HelmxError(
       'notes_file_too_large',
@@ -772,13 +773,14 @@ export async function saveVaultNote(
       }
     }
 
-    const safeContent = deps.redact(input.content)
+    const safeContent = deps.redact(normalizedContent)
     await mkdir(path.dirname(absPath), { recursive: true })
     await deps.atomicWriteFile(absPath, safeContent)
     const writtenBuf = Buffer.from(safeContent, 'utf-8')
       const info = await stat(absPath)
       return {
         path: relPath,
+        content: safeContent,
         sha256: sha256Hex(writtenBuf),
         modifiedAt: Math.round(info.mtimeMs),
         size: info.size,
@@ -833,8 +835,9 @@ export async function createVaultNote(
     '---',
   ]
   const initialBody = typeof input.content === 'string' ? input.content : ''
-  const rawContent =
-    initialBody === '' ? `${fmLines.join('\n')}\n\n` : `${fmLines.join('\n')}\n\n${initialBody}`
+  const rawContent = normalizeNoteTitleSource(
+    initialBody === '' ? `${fmLines.join('\n')}\n\n` : `${fmLines.join('\n')}\n\n${initialBody}`,
+  )
 
   const byteSize = Buffer.byteLength(rawContent, 'utf-8')
   if (byteSize > NOTES_MAX_FILE_BYTES) {
@@ -1345,7 +1348,8 @@ export async function saveVaultNoteWithFs(
   deps: { redact: (text: string) => string; signal?: AbortSignal },
 ): Promise<NoteSaveResult> {
   const relPath = normalizeNoteRelPath(input.path)
-  const byteSize = Buffer.byteLength(input.content, 'utf-8')
+  const normalizedContent = normalizeNoteTitleSource(input.content)
+  const byteSize = Buffer.byteLength(normalizedContent, 'utf-8')
   if (byteSize > NOTES_MAX_FILE_BYTES) {
     throw new HelmxError(
       'notes_file_too_large',
@@ -1354,7 +1358,7 @@ export async function saveVaultNoteWithFs(
       { path: relPath, size: byteSize, maxBytes: NOTES_MAX_FILE_BYTES },
     )
   }
-  const safeContent = deps.redact(input.content)
+  const safeContent = deps.redact(normalizedContent)
   let written
   try {
     written = await fs.writeTextCas(relPath, safeContent, {
@@ -1368,6 +1372,7 @@ export async function saveVaultNoteWithFs(
   }
   return {
     path: relPath,
+    content: safeContent,
     sha256: written.sha256,
     modifiedAt: Math.round(written.mtimeMs),
     size: written.size,
@@ -1389,7 +1394,8 @@ export async function writeUniqueMarkdownNoteWithFs(
   },
   deps: { redact: (text: string) => string; signal?: AbortSignal },
 ): Promise<NoteReadResult> {
-  const byteSize = Buffer.byteLength(options.fullContent, 'utf-8')
+  const fullContent = normalizeNoteTitleSource(options.fullContent)
+  const byteSize = Buffer.byteLength(fullContent, 'utf-8')
   if (byteSize > NOTES_MAX_FILE_BYTES) {
     throw new HelmxError(
       'notes_file_too_large',
@@ -1405,7 +1411,7 @@ export async function writeUniqueMarkdownNoteWithFs(
       ? options.emptySlugFallback
       : slugifyNoteFilename(options.title)
   const baseName = `${formatTimestampPrefix(now)}-${slug}`
-  const safeContent = deps.redact(options.fullContent)
+  const safeContent = deps.redact(fullContent)
 
   for (let attempt = 1; attempt <= 1000; attempt += 1) {
     const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`

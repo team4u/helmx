@@ -58,7 +58,7 @@ import {
   type NotesListAssetsResult,
   type WriteVaultAssetResult,
 } from '../src/notes/assets.js'
-import { parseNoteMarkdown } from '../src/notes/frontmatter.js'
+import { normalizeNoteTitleSource, parseNoteMarkdown } from '../src/notes/frontmatter.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
   NOTES_META_DOC,
@@ -87,6 +87,7 @@ import {
   createVaultNote,
   normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
+  saveVaultNote,
 } from '../src/notes/vault.js'
 import {
   assertRejectsCode,
@@ -185,6 +186,61 @@ test('frontmatter parser: parses double-quoted/unquoted colons, inline & multili
     { key: 'reviewers', items: ['alice', 'bob'] },
     { key: 'summary', value: '第一点\n第二点' },
   ])
+})
+
+test('normalizeNoteTitleSource: frontmatter title is the single title source (drop only the first exactly-equal H1, preserve everything else byte-for-byte)', TIMEOUT, () => {
+  // 1) Same-title leading H1 is dropped together with its trailing blank line
+  const dup = '---\ntitle: "架构评审"\ntags: ["架构"]\n---\n\n# 架构评审\n\n正文第一段。\n\n# 架构评审\n'
+  assert.equal(
+    normalizeNoteTitleSource(dup),
+    '---\ntitle: "架构评审"\ntags: ["架构"]\n---\n\n正文第一段。\n\n# 架构评审\n',
+    'only the FIRST non-empty H1 equal to the frontmatter title is removed; later same-title H1s stay',
+  )
+
+  // 2) Different H1 is preserved
+  const different = '---\ntitle: "架构评审"\n---\n\n# 另一个主题\n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(different), different, 'a different H1 must be preserved verbatim')
+
+  // 3) No frontmatter title -> H1 is never touched (single quotes, empty title, missing key)
+  const singleQuoted = "---\ntitle: '纯标题'\n---\n\n# 纯标题\n\n正文。\n"
+  assert.equal(normalizeNoteTitleSource(singleQuoted), "---\ntitle: '纯标题'\n---\n\n正文。\n")
+  const emptyTitle = '---\ntitle: ""\n---\n\n# 空标题\n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(emptyTitle), emptyTitle, 'empty frontmatter title must not strip H1')
+  const noTitleKey = '---\ntags: ["x"]\n---\n\n# 无标题键\n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(noTitleKey), noTitleKey, 'missing frontmatter title must not strip H1')
+  const noFrontmatter = '# 纯 Markdown\n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(noFrontmatter), noFrontmatter, 'no frontmatter at all must be untouched')
+
+  // 4) Not an exact match (substring / case / extra text) -> preserved
+  const partial = '---\ntitle: "架构"\n---\n\n# 架构评审\n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(partial), partial, 'partial match must be preserved')
+  const suffixText = '---\ntitle: "架构评审"\n---\n\n# 架构评审（草稿）\n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(suffixText), suffixText, 'H1 with extra text must be preserved')
+
+  // 5) Closing sequence and indentation (<= 3 spaces) are tolerated for the H1 text comparison
+  const closingSeq = '---\ntitle: "标题"\n---\n\n   # 标题 ##   \n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(closingSeq), '---\ntitle: "标题"\n---\n\n正文。\n')
+  const indentedCode = '---\ntitle: "标题"\n---\n\n    # 标题\n\n正文。\n'
+  assert.equal(normalizeNoteTitleSource(indentedCode), indentedCode, '4-space indented line is a code block, not an H1')
+
+  // 6) BOM and CRLF are preserved byte-for-byte around the removed line
+  const crlfBom = '\uFEFF---\r\ntitle: "CRLF 标题"\r\n---\r\n\r\n# CRLF 标题\r\n\r\n正文。\r\n'
+  assert.equal(
+    normalizeNoteTitleSource(crlfBom),
+    '\uFEFF---\r\ntitle: "CRLF 标题"\r\n---\r\n\r\n正文。\r\n',
+    'BOM and CRLF line endings must survive normalization',
+  )
+
+  // 7) First non-empty line must be the H1: a paragraph before it blocks removal
+  const paragraphFirst = '---\ntitle: "标题"\n---\n\n先来一段。\n\n# 标题\n'
+  assert.equal(normalizeNoteTitleSource(paragraphFirst), paragraphFirst, 'H1 that is not the first non-empty line must stay')
+
+  // 8) Degenerate inputs pass through unchanged (same reference or equal text)
+  for (const raw of ['', '---\n', '---\ntitle: "x"\n', '---\ntitle: "x"\n---', 'plain text without frontmatter']) {
+    assert.equal(normalizeNoteTitleSource(raw), raw)
+  }
+  // H1 as the very last line without trailing newline
+  assert.equal(normalizeNoteTitleSource('---\ntitle: "x"\n---\n\n# x'), '---\ntitle: "x"\n---\n\n')
 })
 
 test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 24 code points, and SYSTEM.md summary <= 100 code points', TIMEOUT, () => {
@@ -599,6 +655,47 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
     assert.equal(revAfterSave, revBeforeSave + 1)
 
+    // 3b) Title-source contract at the save boundary (ScopedNodeFs writer): the first body H1 equal to
+    // the frontmatter title is dropped, `content` in the response carries the normalized text actually
+    // written, a different H1 survives, and no frontmatter title means the H1 is never touched.
+    const savedDup = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: 'inbox/2026-04/20260412-1100-newer.md',
+      content: '---\ntitle: "重复标题"\n---\n\n# 重复标题\n\n正文保留。\n\n# 重复标题\n',
+      expectedSha256: saved.sha256,
+    })) as NoteSaveResult
+    assert.equal(
+      savedDup.content,
+      '---\ntitle: "重复标题"\n---\n\n正文保留。\n\n# 重复标题\n',
+      'save must return the normalized content (first duplicate H1 removed, later H1 kept)',
+    )
+    assert.equal(
+      await readFile(path.join(vaultDir, 'inbox', '2026-04', '20260412-1100-newer.md'), 'utf-8'),
+      savedDup.content,
+      'on-disk bytes must equal the returned normalized content',
+    )
+    const readDup = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'inbox/2026-04/20260412-1100-newer.md',
+    })) as NoteReadResult
+    assert.equal(readDup.title, '重复标题')
+    assert.equal(readDup.body, '正文保留。\n\n# 重复标题')
+
+    const savedNoFmTitle = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: 'inbox/2026-04/20260412-1100-newer.md',
+      content: '# 没有 Frontmatter 标题\n\n正文。\n',
+      expectedSha256: savedDup.sha256,
+    })) as NoteSaveResult
+    assert.equal(savedNoFmTitle.content, '# 没有 Frontmatter 标题\n\n正文。\n', 'H1 without frontmatter title must survive save')
+
+    const savedOtherH1 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
+      path: 'inbox/2026-04/20260412-1100-newer.md',
+      content: '---\ntitle: "甲"\n---\n\n# 乙\n\n正文。\n',
+      expectedSha256: savedNoFmTitle.sha256,
+    })) as NoteSaveResult
+    assert.equal(savedOtherH1.content, '---\ntitle: "甲"\n---\n\n# 乙\n\n正文。\n', 'different H1 must survive save')
+    const revAfterNormalizeSaves =
+      (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
+    assert.equal(revAfterNormalizeSaves, revAfterSave + 3, 'each normalized save bumps meta.rev exactly once')
+
     await assertRejectsCode(
       () =>
         rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
@@ -627,7 +724,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     assert.equal(existsSync(path.join(vaultDir, 'inbox', '2026-04', '20260410-0900-older.md')), false)
     const revAfterDelete =
       (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc)?.rev ?? 0
-    assert.equal(revAfterDelete, revAfterSave + 1)
+    assert.equal(revAfterDelete, revAfterNormalizeSaves + 1)
 
     // 4.5) create: defaults to inbox/YYYY-MM, honors explicit folder/title/tags/content, redacts secrets,
     //      auto-suffixes collisions (-2, -3) without overwriting, bumps meta.rev, and blocks folder escapes
@@ -655,6 +752,20 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     assert.deepEqual(createdCustom.tags, ['arch', 'design'])
     assert.equal(createdCustom.content.includes(secretValue), false, 'created note must redact registered secrets')
 
+    // create: body starting with an H1 equal to the title is normalized (the ONLY title source is frontmatter)
+    const createdDupH1 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', {
+      folder: 'topics/notes',
+      title: 'Dup H1 Draft',
+      content: '# Dup H1 Draft\n\nBody stays.',
+    })) as NoteReadResult
+    assert.equal(createdDupH1.title, 'Dup H1 Draft')
+    assert.equal(
+      createdDupH1.content,
+      `---\ntitle: "Dup H1 Draft"\ncaptured_at: ${JSON.stringify(createdDupH1.capturedAt)}\n---\n\nBody stays.`,
+      'create must drop the leading H1 equal to the frontmatter title',
+    )
+    assert.equal(createdDupH1.body, 'Body stays.')
+
     // Deterministic collision suffixing (-2, -3) via createVaultNote
     const fixedClock = (): Date => new Date(2026, 11, 4, 9, 30, 0)
     const collisionDeps = {
@@ -669,6 +780,20 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     assert.equal(c1.path, 'projects/20261204-0930-Same-Title.md')
     assert.equal(c2.path, 'projects/20261204-0930-Same-Title-2.md')
     assert.equal(c3.path, 'projects/20261204-0930-Same-Title-3.md')
+
+    // createVaultNote (local direct writer) enforces the same title-source contract
+    const cDup = await createVaultNote(vaultDir, { folder: 'projects', title: 'Local Dup', content: '# Local Dup\n\nBody.' }, collisionDeps)
+    assert.equal(cDup.body, 'Body.', 'local createVaultNote must drop the duplicate leading H1')
+    assert.equal(cDup.content.includes('# Local Dup'), false)
+
+    // saveVaultNote (local direct CAS writer) enforces the same contract and returns the normalized content
+    const sDup = await saveVaultNote(
+      vaultDir,
+      { path: cDup.path, content: '---\ntitle: "Local Dup"\n---\n\n# Local Dup\n\nSaved body.\n' },
+      collisionDeps,
+    )
+    assert.equal(sDup.content, '---\ntitle: "Local Dup"\n---\n\nSaved body.\n')
+    assert.equal(await readFile(path.join(vaultDir, cDup.path), 'utf-8'), sDup.content)
 
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', { folder: '../escape' }),
@@ -1457,7 +1582,8 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
       JSON.stringify({
         title: 'Redis latency notes',
         tags: ['redis', 'cache'],
-        summaryBody: 'Redis caching reduces p99 latency by 60% when TTL is tuned carefully.',
+        // Models often echo the title as a leading H1; capture must drop it at the write boundary.
+        summaryBody: '# Redis latency notes\n\nRedis caching reduces p99 latency by 60% when TTL is tuned carefully.',
       }),
     ),
   ])
@@ -1607,6 +1733,9 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
       path: captured.path,
     })) as NoteReadResult
     assert.equal(capturedRead.sourceConversation?.conversationId, conv.id)
+    assert.equal(capturedRead.title, 'Redis latency notes')
+    assert.equal(capturedRead.body, 'Redis caching reduces p99 latency by 60% when TTL is tuned carefully.', 'capture must drop the leading H1 duplicating the frontmatter title')
+    assert.equal(capturedRead.content.includes('# Redis latency notes'), false)
 
     // Search index updated immediately on capture
     const captureSearch = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
@@ -2043,15 +2172,22 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
       vault: 'remote-kb',
       folder: 'topics',
       title: 'Remote Runbook',
-      content: 'Initial runbook.',
+      content: '# Remote Runbook\n\nInitial runbook.',
     })) as NoteReadResult
+    assert.equal(created.body, 'Initial runbook.', 'remote create must drop the leading H1 equal to the frontmatter title')
     const saved = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
       vault: 'remote-kb',
       path: created.path,
-      content: `${created.content}\nStep 2.\n`,
+      content: `---\ntitle: "Remote Runbook"\n---\n\n# Remote Runbook\n\nStep 2.\n`,
       expectedSha256: created.sha256,
     })) as NoteSaveResult
     assert.notEqual(saved.sha256, created.sha256)
+    assert.equal(
+      await readFile(path.join(remotePosixVault, created.path), 'utf-8'),
+      saved.content,
+      'remote save must persist exactly the returned normalized content',
+    )
+    assert.equal(saved.content, '---\ntitle: "Remote Runbook"\n---\n\nStep 2.\n', 'remote save must drop the duplicate H1 and keep the rest')
     await assertRejectsCode(
       () =>
         kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {

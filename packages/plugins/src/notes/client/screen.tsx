@@ -57,7 +57,6 @@ import {
 import {
   getNoteBasenameTitle,
   parseNoteTabKey,
-  stripLeadingDuplicateH1,
 } from './models.ts'
 import { extractMarkdownHeadings } from './toc.ts'
 import {
@@ -168,7 +167,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     if (activeNoteTabKey === '' || activeSession?.editing === true || activeNote === undefined) {
       return []
     }
-    return extractMarkdownHeadings(stripLeadingDuplicateH1(activeNote.body, activeNote.title))
+    return extractMarkdownHeadings(activeNote.body)
   }, [activeNoteTabKey, activeSession?.editing, activeNote])
 
   const shortcutStateRef = useRef({

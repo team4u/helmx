@@ -729,6 +729,7 @@ describe('notes-client-multidoc', () => {
           }
           return {
             path: String(input['path'] ?? ''),
+            content: String(input['content'] ?? ''),
             sha256: 'sha-saved-2',
             modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
             size: String(input['content'] ?? '').length,
@@ -915,6 +916,7 @@ describe('notes-client-multidoc', () => {
         if (actionId === 'save') {
           return {
             path: String(input['path'] ?? ''),
+            content: String(input['content'] ?? ''),
             sha256: 'sha-flushed-on-hide',
             modifiedAt: MODIFIED_OVERVIEW_MS + 3000,
             size: String(input['content'] ?? '').length,
@@ -1003,6 +1005,7 @@ describe('notes-client-multidoc', () => {
           }
           return {
             path: String(input['path'] ?? ''),
+            content: String(input['content'] ?? ''),
             sha256: `sha-activity-${saveCalls}`,
             modifiedAt: MODIFIED_OVERVIEW_MS + saveCalls * 1000,
             size: String(input['content'] ?? '').length,

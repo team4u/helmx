@@ -763,7 +763,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           })
           indexSync.get().upsertSingleNote(target.id, {
             path: result.path,
-            content: redact(input.content),
+            content: result.content,
             sha256: result.sha256,
             modifiedAt: result.modifiedAt,
             size: result.size,

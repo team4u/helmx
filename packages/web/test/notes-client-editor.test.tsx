@@ -97,7 +97,7 @@ describe('notes-client-editor', () => {
             title: 'Refined Architecture Idea',
             sha256: 'sha-idea-saved',
           }
-          return { path: p, sha256: 'sha-idea-saved', modifiedAt: MODIFIED_IDEA_MS + 1000, size: content.length }
+          return { path: p, content, sha256: 'sha-idea-saved', modifiedAt: MODIFIED_IDEA_MS + 1000, size: content.length }
         }
         return {}
       },
@@ -200,6 +200,108 @@ describe('notes-client-editor', () => {
     }
   })
 
+  test('Server-normalized save content is adopted by the session draft so the next save never re-persists a duplicate title H1', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    // Legacy-style note: frontmatter title + an identical leading H1 in the body.
+    const dupContent = '---\ntitle: "Dup Draft"\n---\n\n# Dup Draft\n\nBody before edit.'
+    const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {
+      ...structuredClone(SAMPLE_NOTES),
+      'topics/dup.md': {
+        path: 'topics/dup.md',
+        title: 'Dup Draft',
+        content: dupContent,
+        body: '# Dup Draft\n\nBody before edit.',
+        tags: [],
+        modifiedAt: MODIFIED_OVERVIEW_MS,
+        size: dupContent.length,
+        sha256: 'sha-dup-1',
+      },
+    }
+    const customIndex = {
+      ...structuredClone(SAMPLE_INDEX),
+      notes: [
+        ...structuredClone(SAMPLE_INDEX.notes),
+        { path: 'topics/dup.md', title: 'Dup Draft', excerpt: 'Body before edit.', tags: [], modifiedAt: MODIFIED_OVERVIEW_MS, size: dupContent.length, folder: 'topics' },
+      ],
+    }
+    let saveSeq = 0
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(customIndex)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const raw = String(input['content'] ?? '')
+          // Server-side title-source normalization: drop the first body H1 equal to the frontmatter title.
+          const fmTitle = /\ntitle: "([^"]*)"/.exec(raw)?.[1]
+          const normalized =
+            fmTitle !== undefined && fmTitle !== ''
+              ? raw.replace(/\n\n# [^\n]*\n\n/, (m) => (m.includes(`# ${fmTitle}`) ? '\n\n' : m))
+              : raw
+          const sha = `sha-dup-${++saveSeq}`
+          noteStore[p] = { ...noteStore[p]!, content: normalized, body: normalized, sha256: sha }
+          return { path: p, content: normalized, sha256: sha, modifiedAt: MODIFIED_OVERVIEW_MS + saveSeq * 1000, size: normalized.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/dup.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      await switchEditorMode(stageHost, 'Source')
+      const editor = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(editor, '---\ntitle: "Dup Draft"\n---\n\n# Dup Draft\n\nBody after edit.')
+      })
+      await act(async () => {
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      // Save #1 sent the raw draft (with the duplicate H1); the server normalized it.
+      const saves = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saves.length, 1)
+      assert.ok(String(saves[0]!.input['content']).includes('# Dup Draft'), 'first save still carries the duplicate H1')
+
+      // The session adopted the server-normalized content: draft no longer contains the duplicate H1...
+      // (`Saved` label and the draft replacement land in the same patchSession, so waiting on the label is race-free.)
+      await waitForCondition(() => (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
+      const draftAfterSave = (stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement).value
+      assert.equal(draftAfterSave, '---\ntitle: "Dup Draft"\n---\n\nBody after edit.', 'draft must be replaced by the normalized server content')
+      assert.equal((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'), true)
+
+      // ...so the next save never writes the duplicate H1 back.
+      await act(async () => {
+        setTextareaValue(stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement, '---\ntitle: "Dup Draft"\n---\n\nBody after edit. More.')
+      })
+      await act(async () => {
+        ;(stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement).dispatchEvent(
+          new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }),
+        )
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const saves2 = harness.logs.actions.filter((a) => a.actionId === 'save')
+      assert.equal(saves2.length, 2)
+      assert.equal(
+        String(saves2[1]!.input['content']),
+        '---\ntitle: "Dup Draft"\n---\n\nBody after edit. More.',
+        'second save must not re-persist the duplicate H1',
+      )
+    } finally {
+      mounted.unmount()
+    }
+  })
+
   test('Lossless edit boundary for notes without frontmatter title', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const plainContent = 'Just a raw plain note without frontmatter or H1.'
@@ -243,7 +345,7 @@ describe('notes-client-editor', () => {
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
           customNotes[p] = { ...customNotes[p]!, content, body: content, sha256: 'sha-saved-no-fm' }
-          return { path: p, sha256: 'sha-saved-no-fm', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+          return { path: p, content, sha256: 'sha-saved-no-fm', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
         return {}
       },
@@ -407,7 +509,7 @@ describe('notes-client-editor', () => {
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
           noteStore[p] = { ...noteStore[p]!, content, body: content, sha256: 'sha-fallback-2' }
-          return { path: p, sha256: 'sha-fallback-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+          return { path: p, content, sha256: 'sha-fallback-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
         return {}
       },
@@ -1066,7 +1168,7 @@ describe('notes-client-editor', () => {
             content,
             sha256: sha,
           }
-          return { path: p, sha256: sha, modifiedAt: MODIFIED_IDEA_MS + saveSeq * 1000, size: content.length }
+          return { path: p, content, sha256: sha, modifiedAt: MODIFIED_IDEA_MS + saveSeq * 1000, size: content.length }
         }
         return {}
       },
@@ -1258,7 +1360,7 @@ describe('notes-client-editor', () => {
             body: content,
             sha256: `sha-enter-${saveCount}`,
           }
-          return { path: p, sha256: `sha-enter-${saveCount}`, modifiedAt: MODIFIED_IDEA_MS + saveCount * 1000, size: content.length }
+          return { path: p, content, sha256: `sha-enter-${saveCount}`, modifiedAt: MODIFIED_IDEA_MS + saveCount * 1000, size: content.length }
         }
         return {}
       },

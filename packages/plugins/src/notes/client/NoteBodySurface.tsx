@@ -28,7 +28,7 @@ import {
 } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import { NOTES_DEFAULT_VAULT_ID, stripLeadingDuplicateH1, type NoteReadResult } from './models.ts'
+import { NOTES_DEFAULT_VAULT_ID, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
@@ -317,11 +317,6 @@ export function NoteBodySurface({
     return extractNoteAssetLinks(note.path, combined)
   }, [note])
 
-  const displayBody = useMemo(
-    () => (note !== undefined ? stripLeadingDuplicateH1(note.body, note.title) : ''),
-    [note],
-  )
-
   if (loading && note === undefined) {
     return (
       <div className="notes-surface-state">
@@ -414,14 +409,14 @@ export function NoteBodySurface({
       >
         {note.body.trim() === '' ? (
           <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
-        ) : displayBody !== '' ? (
+        ) : (
           <MarkdownView
-            text={displayBody}
+            text={note.body}
             className="notes-markdown-body"
             onLinkClick={onLinkClick}
             resolveImage={resolveImage}
           />
-        ) : null}
+        )}
       </div>
 
       {onAskSelection !== undefined && onCopySelectionQuote !== undefined ? (
