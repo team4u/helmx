@@ -81,7 +81,7 @@
 
 .helmx-timeline-row-icon { display: flex; flex: none; }
 
-/* Content: title never shrinks; secondary yields; summary is the only ellipsis zone. */
+/* Content: title and secondary never shrink (secondary may wrap to its own line); summary is the only ellipsis zone. */
 .helmx-timeline-row-content,
 .helmx-timeline-row-result,
 .helmx-timeline-row-badges,
@@ -229,8 +229,8 @@
   .helmx-timeline-row button:hover :is(.helmx-timeline-row-chevron, .helmx-timeline-row-link) { opacity: 1; }
 }
 
-/* Narrow pane (<= 450px of the row's own container): two lines. Content flattens so the summary
-   can take its own full-width line; secondary hides as a whole before anything else yields. */
+/* Narrow pane (<= 450px of the row's own container): stacked lines. Content flattens so secondary
+   stays complete on its own line and the summary takes the next full-width line as the only ellipsis zone. */
 @container (max-width: 450px) {
   .helmx-timeline-row {
     --timeline-row-inset: 6px;
