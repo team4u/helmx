@@ -1,7 +1,7 @@
 /**
  * dsl/meta.ts — Comment-safe pure-literal `export const meta = { ... }` extraction.
  *
- * Improvements over legacy meta.ts:
+ * Guarantees:
  * - Scans JS tokens outside comments/strings/regex to find the real `export const meta =`
  *   declaration (never fooled by `/* export const meta = ... *\/` doc comments);
  * - Requires `{` immediately after `=` (skipping whitespace/comments only; never skips over

@@ -55,11 +55,6 @@ export interface AtomicWriteOptions {
    */
   mode?: number | 'preserve'
   /**
-   * When true, preserve an existing target's POSIX mode (`stat.mode & 0o7777`) when overwriting;
-   * for newly created files falls back to numeric `mode` if provided or default umask (`0o666`).
-   */
-  preserveMode?: boolean
-  /**
    * When true, resolve symlink chains (including dangling symlinks) before creating the sibling temp
    * file so atomic replacement updates the symlink's target rather than replacing the symlink itself.
    */
@@ -249,7 +244,7 @@ interface ResolvedWriteMode {
 }
 
 async function resolveAtomicMode(resolvedTarget: string, opts?: AtomicWriteOptions): Promise<ResolvedWriteMode> {
-  const preserve = opts?.preserveMode === true || opts?.mode === 'preserve'
+  const preserve = opts?.mode === 'preserve'
   if (!preserve) {
     return { openMode: typeof opts?.mode === 'number' ? opts.mode : 0o600, forceChmod: true }
   }
@@ -270,7 +265,7 @@ async function resolveAtomicMode(resolvedTarget: string, opts?: AtomicWriteOptio
 }
 
 function resolveAtomicModeSync(resolvedTarget: string, opts?: AtomicWriteOptions): ResolvedWriteMode {
-  const preserve = opts?.preserveMode === true || opts?.mode === 'preserve'
+  const preserve = opts?.mode === 'preserve'
   if (!preserve) {
     return { openMode: typeof opts?.mode === 'number' ? opts.mode : 0o600, forceChmod: true }
   }

@@ -1,9 +1,8 @@
 /**
  * 会话血统纯函数（builtin 插件共享；零插件代码互相 import）。
  *
- * builtin:workflow 的 steer 与 builtin:herdr 的 steer 动作都需要沿真实会话
- * 父链证明「caller 是目标会话的自身或祖先」；把该纯函数抽到本共享模块，
- * 两侧各自独立校验（herdr 直调路径不因 workflow 委托而豁免授权）。
+ * 当前唯一消费者是 builtin:workflow 的 steer（workflow/steer.ts）：caller → run 发起会话、
+ * run → 目标子会话两处都需要沿真实会话父链证明「自身或祖先」关系。
  */
 
 /**

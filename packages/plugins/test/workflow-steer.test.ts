@@ -31,7 +31,7 @@ import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'
 import { PluginHost } from '@helmx/kernel'
 import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, MemoryKvStore, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 const timeout = { timeout: 60_000 } as const
 
@@ -537,35 +537,6 @@ class SteerFakeBackend extends PluginHostBackendFixtureBase {
   }
 
   emitEvent(): MaybePromise<void> {}
-}
-
-class MemorySessionDocStore {
-  private store = new Map<string, string>()
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.store.get(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    this.store.set(`${pluginId}\0${name}\0${conversationId}`, valueJson)
-  }
-  delete(pluginId: string, name: string, conversationId: number): void {
-    this.store.delete(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}\0`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix)) this.store.delete(key)
-    }
-  }
-  listConversationIds(pluginId: string, name: string): number[] {
-    const out: number[] = []
-    for (const key of [...this.store.keys()]) {
-      if (!key.startsWith(`${pluginId}\0${name}\0`)) continue
-      const id = Number(key.split('\0')[2])
-      if (Number.isSafeInteger(id) && id > 0) out.push(id)
-    }
-    return out.sort((a, b) => a - b)
-  }
-  async flush(): Promise<void> {}
 }
 
 describe('workflow 插件 steer 动作（端到端）', () => {

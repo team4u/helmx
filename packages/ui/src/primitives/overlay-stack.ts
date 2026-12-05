@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 
 export interface OverlayLayer {
   overlayZIndex: number
@@ -9,7 +10,6 @@ export const OverlayLayerContext = React.createContext<OverlayLayer | null>(null
 
 const overlayStack = new Set<symbol>()
 const overlayStackListeners = new Set<() => void>()
-const useOverlayStackEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect
 
 export function subscribeOverlayStack(listener: () => void): () => void {
   overlayStackListeners.add(listener)
@@ -52,7 +52,7 @@ export function useOverlayLayer(open: boolean): OverlayLayer | null {
   const getServerSnapshot = React.useCallback(() => -1, [])
   const index = React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 
-  useOverlayStackEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!open) return
     overlayStack.add(id)
     notifyOverlayStack()

@@ -183,7 +183,6 @@ const boardMemberViewSchema = S.obj(
 )
 
 export const createGroupOutputSchema = S.obj({ groupId: S.str(), group: groupViewInfoSchema }, ['groupId', 'group'])
-export const updateGroupOutputSchema = createGroupOutputSchema
 export const dispatchWorkerOutputSchema = S.obj(
   { workerConversationId: S.num(), groupId: S.str(), name: S.str(), worktreeId: S.str(), postSeq: S.num() },
   ['workerConversationId', 'groupId', 'name', 'postSeq'],

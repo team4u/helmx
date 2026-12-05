@@ -2,9 +2,9 @@
  * dsl/journal.ts — Serialized WAL JournalWriter, conservative readJournal, stable canonical
  * key fingerprints, and scoped prefix JournalReplay (unified from journal + journal-entry + replay).
  *
- * Key guarantees & bugfixes:
+ * Key guarantees:
  * - Guaranteed `"type"` first key on every serialized JSONL row so AGENT_LINE_PREFIX genuinely
- *   matches real truncated agent rows (fixes legacy key-order bug);
+ *   matches real truncated agent rows (key order must not depend on entry spread order);
  * - Promise-serialized write/close queue eliminates parallel JSONL interleaving and FD leaks;
  * - Fixed `poisoned` guard rejects ALL subsequent appends (agent & action);
  * - 1-byte stat+read tail newline check replaces full-file readFileSync on in-place resume;

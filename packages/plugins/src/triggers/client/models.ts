@@ -2,9 +2,10 @@
  * Pure data models for the builtin:triggers client.tsx (no component exports,
  * Fast Refresh friendly).
  *
- * Doc shapes mirror the server-side triggers/cron.ts and triggers/webhook.ts
- * contracts; run history is projected directly from live store conversations
- * tagged `cron:<id>` / `webhook:<id>` (zero double-writing in plugin docs).
+ * Row shapes mirror the server-side contracts: `CronJob` (triggers/cron/contracts.ts,
+ * public doc 'crons') and `WebhookMeta` (triggers/contracts.ts, public doc 'webhooks'),
+ * display field subset. Run history is projected directly from live store conversations
+ * tagged `cron:<id>` / `webhook:<id>` (triggerSourceTag; zero double-writing in plugin docs).
  */
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'

@@ -31,7 +31,7 @@ import {
 } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { extractMeta, runWorkflow, type WorkflowHost } from '../src/workflow/dsl/index.js'
-import { MemoryDocStore, MemoryKvStore, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
+import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
 
 const timeout = { timeout: 60_000 } as const
 const META = (name: string) => `export const meta = { name: ${JSON.stringify(name)}, description: "standalone test" }\n`
@@ -174,29 +174,6 @@ class StandaloneFakeBackend implements PluginHostBackend {
     }
   }
   emitEvent(): void {}
-}
-
-class MemorySessionDocStore {
-  store = new Map<string, string>()
-  writes: string[] = []
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.store.get(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    this.store.set(`${pluginId}\0${name}\0${conversationId}`, valueJson)
-    this.writes.push(`${pluginId}:${name}:${conversationId}`)
-  }
-  delete(pluginId: string, name: string, conversationId: number): void {
-    this.store.delete(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}\0`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix)) this.store.delete(key)
-    }
-  }
-  listConversationIds(): number[] { return [] }
-  async flush(): Promise<void> {}
 }
 
 let dataDir: string

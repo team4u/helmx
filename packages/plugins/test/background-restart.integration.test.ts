@@ -498,7 +498,7 @@ test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 r
 // 用例 4：同步/CLI 工作流（notifyParentOnSettle 未设）在 SIGKILL 与 close() 后全覆盖收敛
 // ---------------------------------------------------------------------------
 
-test('同步工作流全覆盖收敛：SIGKILL 与 graceful close() 均回收遗留原生子会话、清 pendingChildCleanup 且绝不通知父会话', { timeout: 60_000 }, async (t) => {
+test('同步工作流全覆盖收敛：SIGKILL 与 graceful close() 均回收遗留原生子会话、run phase 收敛为 settled 且绝不通知父会话', { timeout: 60_000 }, async (t) => {
   // ---- A) SIGKILL 中断同步工作流 ----
   const runSigkillSync = async (): Promise<void> => {
     const sigkillDir = mkdtempSync(join(tmpdir(), 'helmx-sync-sigkill-'))
