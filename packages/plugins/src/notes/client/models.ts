@@ -310,6 +310,27 @@ export function buildClientNoteDeepLinkTarget(
   return `screen:${NOTES_CLIENT_PLUGIN_ID}/${NOTES_CLIENT_SCREEN_ID}?vault=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(relPath)}`
 }
 
+export function buildClientNotesListTarget(
+  vaultId: string = NOTES_DEFAULT_VAULT_ID,
+  options?: { folder?: string; tag?: string },
+): string {
+  const parts: string[] = []
+  const normalizedVaultId = normalizeClientVaultId(vaultId)
+  if (normalizedVaultId !== NOTES_DEFAULT_VAULT_ID) {
+    parts.push(`vault=${encodeURIComponent(normalizedVaultId)}`)
+  }
+  const cleanFolder = normalizeFolderParam(options?.folder)
+  if (cleanFolder !== '') {
+    parts.push(`folder=${encodeURIComponent(cleanFolder)}`)
+  }
+  const cleanTag = options?.tag?.trim() ?? ''
+  if (cleanTag !== '') {
+    parts.push(`tag=${encodeURIComponent(cleanTag)}`)
+  }
+  const base = `screen:${NOTES_CLIENT_PLUGIN_ID}/${NOTES_CLIENT_SCREEN_ID}`
+  return parts.length > 0 ? `${base}?${parts.join('&')}` : base
+}
+
 export function normalizeFolderParam(raw: string | undefined): string {
   if (raw === undefined) return ''
   return raw

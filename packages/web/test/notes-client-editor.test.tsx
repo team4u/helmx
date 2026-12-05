@@ -7,7 +7,7 @@ import { before, beforeEach, describe, test } from 'node:test'
 import * as React from 'react'
 import { act } from 'react'
 import { preloadMarkdownEditorRuntime, type MarkdownEditorActiveState, type MarkdownEditorLoader } from '@helmx/ui'
-import { setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
 import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import {
   CAPTURED_IDEA_ISO,
@@ -41,13 +41,18 @@ import {
 } from './helpers/notes-client-harness.js'
 
 describe('notes-client-editor', () => {
+  let resetNotesCacheForTests: () => void = () => {}
+
   before(async () => {
     await loadNotesComponents()
+    const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
+    resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
   }, { timeout: 60_000 })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
+    resetNotesCacheForTests()
   }, { timeout: 60_000 })
 
   test('WYSIWYG editor integration: inline frontmatter title Input, single rawRecord preview, Mod+S single-fire save preserving extraFields & rawRecord, and unclosed YAML guard', TIMEOUT, async () => {

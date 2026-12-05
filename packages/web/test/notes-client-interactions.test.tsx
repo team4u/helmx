@@ -10,7 +10,7 @@ import { renderToString } from 'react-dom/server'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { UiStateProvider, UiStateStore } from '@helmx/ui'
 import { PluginClientContext, PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
-import { setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
 import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import {
   CAPTURED_IDEA_ISO,
@@ -46,13 +46,18 @@ import {
 } from './helpers/notes-client-harness.js'
 
 describe('notes-client-interactions', () => {
+  let resetNotesCacheForTests: () => void = () => {}
+
   before(async () => {
     await loadNotesComponents()
+    const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
+    resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
   }, { timeout: 60_000 })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
+    resetNotesCacheForTests()
   }, { timeout: 60_000 })
 
   test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, on-demand TabStrip, compact dates, relative folder hide, and Tags Popover', TIMEOUT, async () => {

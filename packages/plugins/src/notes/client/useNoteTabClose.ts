@@ -26,6 +26,8 @@ export type PendingTabCloseRequest =
   | { kind: 'all'; dirtyCount: number }
 
 export interface UseNoteTabCloseInput {
+  multiDocHosted: boolean
+  closeHostTab?: (options?: { force?: boolean }) => void
   applyTabStateAndSyncUrl: (next: TabStripState, options?: { push?: boolean }) => void
   tabStateRef: RefObject<TabStripState>
   sessionsRef: RefObject<Record<string, NoteTabSession>>
@@ -50,10 +52,13 @@ export interface NoteTabCloseApi {
   requestCloseAllTabs: () => void
   confirmPendingClose: () => void
   cancelPendingClose: () => void
+  handleBeforeHostTabClose: () => Promise<boolean>
 }
 
 export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
   const {
+    multiDocHosted,
+    closeHostTab,
     applyTabStateAndSyncUrl,
     tabStateRef,
     sessionsRef,
@@ -68,6 +73,62 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
   } = input
 
   const [pendingClose, setPendingClose] = useState<PendingTabCloseRequest | null>(null)
+
+  const collectAssetsToReclaimForTab = useCallback(
+    (tabKey: string): string[] => {
+      const stagedRemoved = consumeAssetPathsFromSessionMap(
+        stagedRemovedAssetsByPathRef.current,
+        tabKey,
+      )
+      const uploaded = consumeAssetPathsFromSessionMap(
+        sessionUploadedAssetsByPathRef.current,
+        tabKey,
+      )
+      const candidates = [...new Set([...stagedRemoved, ...uploaded])]
+      if (candidates.length === 0) return []
+      const cur = sessionsRef.current[tabKey]
+      if (cur?.note === undefined) return candidates
+      const savedSegments = splitNoteSegments(cur.note.content)
+      const combinedSaved =
+        savedSegments.rawRecord !== undefined && savedSegments.rawRecord !== ''
+          ? `${savedSegments.body}\n\n${savedSegments.rawRecord}`
+          : savedSegments.body
+      const stillReferenced = new Set(
+        extractAllNoteAssetPaths(parseNoteTabKey(tabKey).relPath, combinedSaved),
+      )
+      return candidates.filter((p) => !stillReferenced.has(p))
+    },
+    [sessionUploadedAssetsByPathRef, sessionsRef, stagedRemovedAssetsByPathRef],
+  )
+
+  const resetClosedSessions = useCallback(
+    (closedPaths: readonly string[]): void => {
+      if (closedPaths.length === 0) return
+      const nextSessions = { ...sessionsRef.current }
+      let changed = false
+      for (const closedPath of closedPaths) {
+        const cur = nextSessions[closedPath]
+        if (cur !== undefined && (cur.editing || cur.draftContent !== (cur.note?.content ?? ''))) {
+          nextSessions[closedPath] = {
+            ...cur,
+            editing: false,
+            draftContent: cur.note?.content ?? '',
+            saving: false,
+            completing: false,
+            saveConflict: false,
+            saveError: undefined,
+            initialEditFocus: null,
+          }
+          changed = true
+        }
+      }
+      if (changed) {
+        sessionsRef.current = nextSessions
+        setSessionsByPath(nextSessions)
+      }
+    },
+    [sessionsRef, setSessionsByPath],
+  )
 
   const executeTabClose = useCallback(
     (req: PendingTabCloseRequest): void => {
@@ -98,59 +159,13 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
           closedPaths.push(tab.key)
           clearAutoSaveTimer(tab.key)
           destroyEditorForPath(tab.key)
-          const stagedRemoved = consumeAssetPathsFromSessionMap(
-            stagedRemovedAssetsByPathRef.current,
-            tab.key,
-          )
-          const uploaded = consumeAssetPathsFromSessionMap(
-            sessionUploadedAssetsByPathRef.current,
-            tab.key,
-          )
-          const candidates = [...new Set([...stagedRemoved, ...uploaded])]
-          if (candidates.length > 0) {
-            const cur = sessionsRef.current[tab.key]
-            let filtered = candidates
-            if (cur?.note !== undefined) {
-              const savedSegments = splitNoteSegments(cur.note.content)
-              const combinedSaved =
-                savedSegments.rawRecord !== undefined && savedSegments.rawRecord !== ''
-                  ? `${savedSegments.body}\n\n${savedSegments.rawRecord}`
-                  : savedSegments.body
-              const stillReferenced = new Set(
-                extractAllNoteAssetPaths(parseNoteTabKey(tab.key).relPath, combinedSaved),
-              )
-              filtered = candidates.filter((p) => !stillReferenced.has(p))
-            }
-            if (filtered.length > 0) {
-              assetsToReclaim.push({ notePath: tab.key, paths: filtered })
-            }
+          const filtered = collectAssetsToReclaimForTab(tab.key)
+          if (filtered.length > 0) {
+            assetsToReclaim.push({ notePath: tab.key, paths: filtered })
           }
         }
       }
-      if (closedPaths.length > 0) {
-        const nextSessions = { ...sessionsRef.current }
-        let changed = false
-        for (const closedPath of closedPaths) {
-          const cur = nextSessions[closedPath]
-          if (cur !== undefined && (cur.editing || cur.draftContent !== (cur.note?.content ?? ''))) {
-            nextSessions[closedPath] = {
-              ...cur,
-              editing: false,
-              draftContent: cur.note?.content ?? '',
-              saving: false,
-              completing: false,
-              saveConflict: false,
-              saveError: undefined,
-              initialEditFocus: null,
-            }
-            changed = true
-          }
-        }
-        if (changed) {
-          sessionsRef.current = nextSessions
-          setSessionsByPath(nextSessions)
-        }
-      }
+      resetClosedSessions(closedPaths)
       applyTabStateAndSyncUrl(next)
       for (const item of assetsToReclaim) {
         void cleanupUnusedAssetsSilently(item.paths, item.notePath)
@@ -159,12 +174,10 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     [
       applyTabStateAndSyncUrl,
       clearAutoSaveTimer,
+      collectAssetsToReclaimForTab,
       destroyEditorForPath,
       cleanupUnusedAssetsSilently,
-      sessionsRef,
-      sessionUploadedAssetsByPathRef,
-      setSessionsByPath,
-      stagedRemovedAssetsByPathRef,
+      resetClosedSessions,
       tabStateRef,
     ],
   )
@@ -199,6 +212,49 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     },
     [executeTabClose, flushSave, mountedRef, sessionsRef, tabStateRef],
   )
+
+  const handleBeforeHostTabClose = useCallback(async (): Promise<boolean> => {
+    if (!multiDocHosted) return true
+    const tabKey = tabStateRef.current.activeKey
+    if (tabKey === '') return true
+    const sess = sessionsRef.current[tabKey]
+    const dirty = isNoteSessionDirty(sess)
+    if (!dirty) {
+      clearAutoSaveTimer(tabKey)
+      const assetsToReclaim = collectAssetsToReclaimForTab(tabKey)
+      if (assetsToReclaim.length > 0) {
+        void cleanupUnusedAssetsSilently(assetsToReclaim, tabKey)
+      }
+      return true
+    }
+    const hasKnownFailure = sess?.saveConflict === true || sess?.saveError !== undefined
+    if (hasKnownFailure) {
+      setPendingClose({ kind: 'single', key: tabKey, dirtyCount: 1 })
+      return false
+    }
+    const ok = await flushSave(tabKey)
+    if (!mountedRef.current) return true
+    const latest = sessionsRef.current[tabKey]
+    if (ok && !isNoteSessionDirty(latest)) {
+      clearAutoSaveTimer(tabKey)
+      const assetsToReclaim = collectAssetsToReclaimForTab(tabKey)
+      if (assetsToReclaim.length > 0) {
+        void cleanupUnusedAssetsSilently(assetsToReclaim, tabKey)
+      }
+      return true
+    }
+    setPendingClose({ kind: 'single', key: tabKey, dirtyCount: 1 })
+    return false
+  }, [
+    cleanupUnusedAssetsSilently,
+    clearAutoSaveTimer,
+    collectAssetsToReclaimForTab,
+    flushSave,
+    mountedRef,
+    multiDocHosted,
+    sessionsRef,
+    tabStateRef,
+  ])
 
   const requestCloseTab = useCallback(
     (key: string): void => {
@@ -265,8 +321,29 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     const req = pendingClose
     setPendingClose(null)
     if (req === null) return
+    if (multiDocHosted && req.kind === 'single') {
+      clearAutoSaveTimer(req.key)
+      destroyEditorForPath(req.key)
+      const assetsToReclaim = collectAssetsToReclaimForTab(req.key)
+      resetClosedSessions([req.key])
+      if (assetsToReclaim.length > 0) {
+        void cleanupUnusedAssetsSilently(assetsToReclaim, req.key)
+      }
+      closeHostTab?.({ force: true })
+      return
+    }
     executeTabClose(req)
-  }, [pendingClose, executeTabClose])
+  }, [
+    cleanupUnusedAssetsSilently,
+    clearAutoSaveTimer,
+    closeHostTab,
+    collectAssetsToReclaimForTab,
+    destroyEditorForPath,
+    executeTabClose,
+    multiDocHosted,
+    pendingClose,
+    resetClosedSessions,
+  ])
 
   const cancelPendingClose = useCallback((): void => {
     setPendingClose(null)
@@ -280,5 +357,6 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     requestCloseAllTabs,
     confirmPendingClose,
     cancelPendingClose,
+    handleBeforeHostTabClose,
   }
 }

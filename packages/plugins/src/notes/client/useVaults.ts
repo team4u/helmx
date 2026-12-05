@@ -5,7 +5,14 @@
  * the add / rename / remove mutations. Switching the active vault (`selectVault`) stays
  * in `useNotesLibraryModel` because it owns the persisted + URL-derived `activeVaultId`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react'
 import { resolveLocalizedText, type TabStripState } from '@helmx/ui'
 import type { HelmxLocale, PluginClientContext } from '@helmx/protocol/browser'
 import { useHostNodes, usePluginDoc } from '@helmx/plugin-client'
@@ -14,14 +21,21 @@ import {
   NOTES_DEFAULT_VAULT_ID,
   readClientVaultSources,
   type NotesVaultInfo,
-  type NotesVaultsResult,
 } from './models.ts'
 import { NOTES_COPY, notesVaultLinkedNotice, notesVaultRenamedNotice, notesVaultUnlinkedNotice } from './copy.ts'
+import {
+  ensureNotesVaults,
+  getCachedVaultsSnapshot,
+  getNotesCacheVersion,
+  invalidateNotesVaultIndex,
+  subscribeNotesCache,
+} from './notes-cache.ts'
 
 export interface UseVaultsInput {
   ctx: PluginClientContext
   locale: HelmxLocale
   mountedRef: RefObject<boolean>
+  metaRev: number
   activeVaultId: string
   activeVaultIdRef: RefObject<string>
   /** `index.vaultDir` of the default vault; only used for the pre-load fallback entry. */
@@ -43,7 +57,7 @@ export interface VaultsApi {
   activeVaultInfo: NotesVaultInfo | undefined
   activeVaultNodeId: string
   activeVaultOffline: boolean
-  fetchVaults: () => Promise<void>
+  fetchVaults: (opts?: { force?: boolean }) => Promise<void>
   addVault: (input: { nodeId?: string; path: string; label?: string }) => Promise<NotesVaultInfo>
   renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
   removeVault: (id: string) => Promise<void>
@@ -54,6 +68,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
     ctx,
     locale,
     mountedRef,
+    metaRev,
     activeVaultId,
     activeVaultIdRef,
     defaultVaultDir,
@@ -67,10 +82,24 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
   const hostNodes = useHostNodes()
   const rawSourcesDoc = usePluginDoc(NOTES_CLIENT_SOURCES_DOC)
   const docVaultSources = useMemo(() => readClientVaultSources(rawSourcesDoc), [rawSourcesDoc])
+  const sourcesKey = useMemo(() => JSON.stringify(docVaultSources), [docVaultSources])
 
-  const [vaultsState, setVaultsState] = useState<NotesVaultInfo[] | null>(null)
-  const vaultsLoadedRef = useRef(false)
-  const vaultsReqSeqRef = useRef(0)
+  const metaRevRef = useRef(metaRev)
+  metaRevRef.current = metaRev
+  const sourcesKeyRef = useRef(sourcesKey)
+  sourcesKeyRef.current = sourcesKey
+
+  const cacheVersion = useSyncExternalStore(
+    subscribeNotesCache,
+    getNotesCacheVersion,
+    getNotesCacheVersion,
+  )
+  const cachedVaults = useMemo(() => {
+    void cacheVersion
+    return getCachedVaultsSnapshot()
+  }, [cacheVersion])
+  const vaultsState = cachedVaults.vaults
+  const vaultsLoaded = cachedVaults.loaded
 
   const vaults = useMemo<NotesVaultInfo[]>(() => {
     const nodeOnlineMap = new Map<string, boolean>()
@@ -131,28 +160,25 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
     return map
   }, [vaults, locale])
 
-  const fetchVaults = useCallback(async (): Promise<void> => {
-    const reqId = (vaultsReqSeqRef.current += 1)
-    try {
-      const res = (await ctx.callAction('vaults', {})) as Partial<NotesVaultsResult> | undefined
-      if (reqId !== vaultsReqSeqRef.current || !mountedRef.current) return
-      if (res !== undefined && Array.isArray(res.vaults) && res.vaults.length > 0) {
-        vaultsLoadedRef.current = true
-        setVaultsState(res.vaults)
-      }
-    } catch {
-      // Gracefully keep doc-derived fallback when running in isolated harnesses without `vaults` mock.
-    }
-  }, [ctx, mountedRef])
+  const fetchVaults = useCallback(
+    async (opts?: { force?: boolean }): Promise<void> => {
+      await ensureNotesVaults(ctx, {
+        metaRev: metaRevRef.current,
+        sourcesKey: sourcesKeyRef.current,
+        force: opts?.force === true,
+      })
+    },
+    [ctx],
+  )
 
   // Initial Vault list load (+ re-fetch when linked sources doc changes).
   useEffect(() => {
     void fetchVaults()
-  }, [fetchVaults, rawSourcesDoc])
+  }, [fetchVaults, sourcesKey])
 
   // Fall back cleanly to `'default'` if the active external vault was unlinked.
   useEffect(() => {
-    if (!vaultsLoadedRef.current || activeVaultId === NOTES_DEFAULT_VAULT_ID) return
+    if (!vaultsLoaded || activeVaultId === NOTES_DEFAULT_VAULT_ID) return
     if (vaults.some((v) => v.id === activeVaultId)) return
     clearPersistedVaultId()
     updateParams({
@@ -161,7 +187,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
       tag: undefined,
       path: undefined,
     })
-  }, [vaults, activeVaultId, clearPersistedVaultId, updateParams])
+  }, [vaults, vaultsLoaded, activeVaultId, clearPersistedVaultId, updateParams])
 
   const addVault = useCallback(
     async (input: { nodeId?: string; path: string; label?: string }): Promise<NotesVaultInfo> => {
@@ -175,7 +201,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
           ? { label: input.label.trim() }
           : {}),
       })) as NotesVaultInfo
-      await fetchVaults()
+      await fetchVaults({ force: true })
       if (mountedRef.current) {
         ctx.notify(notesVaultLinkedNotice(created.label, locale), 'info')
         selectVault(created.id)
@@ -188,7 +214,7 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
   const renameVault = useCallback(
     async (id: string, label: string): Promise<NotesVaultInfo> => {
       const updated = (await ctx.callAction('update_vault', { id, label })) as NotesVaultInfo
-      await fetchVaults()
+      await fetchVaults({ force: true })
       if (mountedRef.current) {
         ctx.notify(notesVaultRenamedNotice(updated.label, locale), 'info')
       }
@@ -201,11 +227,12 @@ export function useVaults(input: UseVaultsInput): VaultsApi {
     async (id: string): Promise<void> => {
       const existing = vaultsRef.current.find((v) => v.id === id)
       await ctx.callAction('remove_vault', { id })
+      invalidateNotesVaultIndex(id)
       tabStateByVaultRef.current.delete(id)
       if (activeVaultIdRef.current === id) {
         selectVault(NOTES_DEFAULT_VAULT_ID)
       }
-      await fetchVaults()
+      await fetchVaults({ force: true })
       if (mountedRef.current) {
         ctx.notify(notesVaultUnlinkedNotice(existing?.label ?? id, locale), 'info')
       }

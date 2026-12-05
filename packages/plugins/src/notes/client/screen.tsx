@@ -21,8 +21,12 @@ import {
   Callout,
   Checkbox,
   ConfirmDialog,
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuPortal,
   DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
   IconButton,
   Kbd,
@@ -51,6 +55,7 @@ import {
   type NotesLibraryScreenProps,
 } from './useNotesLibraryModel.ts'
 import {
+  getNoteBasenameTitle,
   parseNoteTabKey,
   stripLeadingDuplicateH1,
 } from './models.ts'
@@ -125,12 +130,21 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const sidebarContent = <NotesSidebar {...sidebarProps} />
 
-  const showTabStrip = model.tabItems.length > 0
+  const isMultiDocNoteTab = model.multiDocHosted && model.selectedPath !== ''
+  const isMultiDocListTab = model.multiDocHosted && model.selectedPath === ''
+  const showTabStrip = !model.multiDocHosted && model.tabItems.length > 0
   const activeNoteTabKey = model.activeTabKey
   const activeSession = model.activeSession
   const activeNote = activeSession?.note
   const savingActive = activeSession?.saving === true
   const completingActive = activeSession?.completing === true
+  const activeSummaryTitle = useMemo(() => {
+    if (!isMultiDocNoteTab || model.index === undefined) return undefined
+    return model.index.notes.find((n) => n.path === model.selectedPath)?.title
+  }, [isMultiDocNoteTab, model.index, model.selectedPath])
+  const hostDocTabTitle = isMultiDocNoteTab
+    ? activeNote?.title || activeSummaryTitle || getNoteBasenameTitle(model.selectedPath)
+    : undefined
 
   const activeNoteTabKeyRef = useRef(activeNoteTabKey)
   activeNoteTabKeyRef.current = activeNoteTabKey
@@ -158,6 +172,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   }, [activeNoteTabKey, activeSession?.editing, activeNote])
 
   const shortcutStateRef = useRef({
+    hostTabActive: model.hostTabActive,
     activeNoteTabKey,
     hasActiveNote: activeNoteTabKey !== '' && activeNote !== undefined,
     editing: activeSession?.editing === true,
@@ -166,6 +181,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     askAiForNote: model.askAiForNote,
   })
   shortcutStateRef.current = {
+    hostTabActive: model.hostTabActive,
     activeNoteTabKey,
     hasActiveNote: activeNoteTabKey !== '' && activeNote !== undefined,
     editing: activeSession?.editing === true,
@@ -175,10 +191,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   }
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (!model.hostTabActive || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!isNotesShortcutScopeActive(workspaceRef.current)) return
       const current = shortcutStateRef.current
+      if (!current.hostTabActive) return
+      if (!isNotesShortcutScopeActive(workspaceRef.current)) return
       const action = resolveNotesSingleKeyAction(event, {
         hasActiveNote: current.hasActiveNote,
         editing: current.editing,
@@ -203,7 +220,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [model.hostTabActive])
 
   const foldersPopover = !sidebarHosted ? (
     <Popover open={foldersPopoverOpen} onOpenChange={setFoldersPopoverOpen}>
@@ -386,7 +403,249 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       </div>
     ) : null
 
-  const stageBody = model.initialLoading ? (
+  const renderNoteReaderPane = (tabKey: string, isActiveTab: boolean): ReactNode => {
+    const session = model.sessionsByPath[tabKey]
+    const parsedTab = parseNoteTabKey(tabKey)
+    const notePath = session?.path ?? parsedTab.relPath
+    const tabVaultId = session?.vaultId ?? parsedTab.vaultId
+    const dirty = isNoteSessionDirty(session)
+    return (
+      <NoteReaderPane
+        locale={model.locale}
+        vaultId={tabVaultId}
+        vaultLabels={model.vaultLabels}
+        notePath={notePath}
+        sessionKey={tabKey}
+        activeNote={session?.note}
+        noteLoading={session?.loading ?? false}
+        noteError={session?.error}
+        editing={session?.editing ?? false}
+        isActiveTab={isActiveTab}
+        draftContent={session?.draftContent ?? ''}
+        isDirty={dirty}
+        saving={session?.saving === true}
+        saveConflict={session?.saveConflict ?? false}
+        saveError={session?.saveError}
+        reloadSeq={session?.reloadSeq ?? 0}
+        initialFocus={session?.initialEditFocus ?? null}
+        portalContainer={portalContainer}
+        onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
+        onSelectFolder={model.selectFolder}
+        onSelectTag={model.selectTagFromNote}
+        onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
+        onCopySelectionQuote={(selectedText) =>
+          void model.copySelectionQuote(tabKey, selectedText)
+        }
+        onOpenSourceConversation={model.openSourceConversation}
+        onOpenNoteTarget={model.openNoteTarget}
+        onDoubleClickToEdit={() => model.startEdit(tabKey, 'body')}
+        onSearchNotes={model.searchNotesForLink}
+        onRewriteSelection={(request) => model.rewriteSelectionForNote(tabKey, request)}
+        onDraftChange={(value) => model.setDraftContent(tabKey, value)}
+        onSaveEdit={() => void model.saveEdit(tabKey)}
+        onCompleteEdit={() => void model.completeEdit(tabKey)}
+        onRetryRead={() => model.reloadNote(tabKey)}
+        onReloadFromDisk={() => model.reloadNote(tabKey)}
+        onLinkClick={(href, event) =>
+          model.handleMarkdownLinkClick(tabKey, href, event)
+        }
+        resolveImage={model.getResolveImageForNote(tabKey)}
+        onDownloadAsset={(assetPath, filename) =>
+          model.downloadAsset(assetPath, filename, tabVaultId)
+        }
+        onUploadAsset={(file) => model.uploadAssetForNote(tabKey, file)}
+        onStageRemoveAsset={(assetPath) => model.stageRemoveAssetForNote(tabKey, assetPath)}
+        registerEditorCleanup={model.getRegisterEditorCleanup(tabKey)}
+        editorLoader={props.editorLoader}
+      />
+    )
+  }
+
+  const listTopbarActions = (
+    <>
+      <IconButton
+        variant="ghost"
+        size="sm"
+        icon="refresh-cw"
+        label={t(NOTES_COPY.refresh)}
+        pending={model.refreshing}
+        onClick={model.refresh}
+      />
+      <Button
+        variant="secondary"
+        size="sm"
+        icon="notebook-pen"
+        title={t(NOTES_COPY.openAssistantTitle)}
+        aria-label={t(NOTES_COPY.openAssistantTitle)}
+        onClick={model.openAssistant}
+      >
+        <span className="pane-action-label">{t(NOTES_COPY.openAssistant)}</span>
+      </Button>
+      <Button
+        variant="primary"
+        size="sm"
+        icon="plus"
+        title={notesNewNoteShortcutTitle(model.locale)}
+        aria-label={t(NOTES_COPY.newNote)}
+        pending={model.creating}
+        disabled={model.creating}
+        onClick={() => void model.createNote()}
+      >
+        <span className="pane-action-label">{t(NOTES_COPY.newNote)}</span>
+      </Button>
+    </>
+  )
+
+  const docNotePath = activeNote?.path ?? model.selectedPath
+  const docNoteTitle = activeNote?.title ?? hostDocTabTitle ?? model.selectedPath
+  const docVaultId = activeSession?.vaultId ?? model.activeVaultId
+  const docEditing = activeSession?.editing === true
+
+  const docTopbarActions = isMultiDocNoteTab ? (
+    <>
+      {docEditing ? (
+        <>
+          {autoSaveStatusLabel !== null ? (
+            <span
+              className={`notes-autosave-status${autoSaveStatusToneClass}`}
+              role="status"
+              aria-live="polite"
+            >
+              {autoSaveStatusLabel}
+            </span>
+          ) : null}
+          <Button
+            variant="primary"
+            size="sm"
+            icon="check"
+            title={notesDoneShortcutTitle(model.locale)}
+            aria-label={t(NOTES_COPY.done)}
+            disabled={completingActive}
+            pending={completingActive}
+            onClick={() => void model.completeEdit(activeNoteTabKey)}
+          >
+            <span className="pane-action-label">{t(NOTES_COPY.done)}</span>
+          </Button>
+        </>
+      ) : (
+        <>
+          {activeNote !== undefined ? (
+            <NoteOutlinePopover
+              key={activeNoteTabKey}
+              headings={activeHeadings}
+              documentTitle={activeNote.title}
+              locale={model.locale}
+              containerRef={activeReaderContainerRef}
+              portalContainer={portalContainer}
+              align="end"
+            />
+          ) : null}
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="edit"
+            title={notesEditShortcutTitle(model.locale)}
+            aria-label={t(NOTES_COPY.edit)}
+            disabled={activeNote === undefined}
+            onClick={() => model.startEdit(activeNoteTabKey, 'body')}
+          >
+            <span className="pane-action-label">{t(NOTES_COPY.edit)}</span>
+          </Button>
+        </>
+      )}
+
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton
+            variant="ghost"
+            size="sm"
+            icon="more-horizontal"
+            label={t(NOTES_COPY.noteActions)}
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal container={portalContainer ?? undefined}>
+          <DropdownMenuContent align="end" sideOffset={4}>
+            {!docEditing ? (
+              <DropdownMenuItem
+                icon="sparkles"
+                shortcut={<Kbd size="sm" desktopOnly>A</Kbd>}
+                disabled={activeNote === undefined}
+                onSelect={() => model.askAiForNote(activeNoteTabKey)}
+              >
+                {t(NOTES_COPY.askAi)}
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem
+              icon="history"
+              disabled={activeNote === undefined}
+              onSelect={() => model.historyDrawer.openForTab(activeNoteTabKey)}
+            >
+              {t(NOTES_COPY.versionHistory)}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              icon="copy"
+              onSelect={() => void model.copyNotePath(docNotePath)}
+            >
+              {t(NOTES_COPY.copyPath)}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              icon="refresh-cw"
+              onSelect={() => model.reloadNote(activeNoteTabKey)}
+            >
+              {t(NOTES_COPY.reloadNote)}
+            </DropdownMenuItem>
+            {!docEditing ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  icon="plus"
+                  shortcut={<Kbd size="sm" desktopOnly>N</Kbd>}
+                  disabled={model.creating}
+                  onSelect={() => void model.createNote()}
+                >
+                  {t(NOTES_COPY.newNote)}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  icon="notebook-pen"
+                  onSelect={model.openAssistant}
+                >
+                  {t(NOTES_COPY.openAssistantTitle)}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  icon="book-open"
+                  onSelect={model.selectAllNotes}
+                >
+                  {t(NOTES_COPY.allNotes)}
+                </DropdownMenuItem>
+              </>
+            ) : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              icon="trash-2"
+              danger
+              disabled={activeNote === undefined || model.deleting}
+              onSelect={() =>
+                model.requestDelete({
+                  path: docNotePath,
+                  title: docNoteTitle,
+                  vaultId: docVaultId,
+                })
+              }
+            >
+              {t(NOTES_COPY.delete)}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenu>
+    </>
+  ) : null
+
+  const stageBody = isMultiDocNoteTab ? (
+    <div className="notes-stage-body">
+      {renderNoteReaderPane(activeNoteTabKey, model.hostTabActive)}
+    </div>
+  ) : model.initialLoading ? (
     <div className="notes-stage-state">
       <LoadingState label={t(NOTES_COPY.loadingIndex)} />
     </div>
@@ -413,6 +672,31 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           </Button>
         </Stack>
       </Callout>
+    </div>
+  ) : isMultiDocListTab ? (
+    <div className="notes-stage-body">
+      <NoteStreamView
+        locale={model.locale}
+        folder={model.folder}
+        totalNoteCount={model.totalNoteCount}
+        scopedNoteCount={model.scopedNoteCount}
+        notes={model.filteredNotes}
+        tags={model.scopedTags}
+        tagFilter={model.tagFilter}
+        query={model.query}
+        globalSearchMatchCount={model.globalSearchMatchCount}
+        creating={model.creating}
+        portalContainer={portalContainer}
+        foldersTrigger={foldersPopover ?? undefined}
+        onSelectTag={model.setTagFilter}
+        onSelectFolder={model.selectFolder}
+        onSelectAllNotes={model.selectAllNotes}
+        onOpenNotePinned={model.openNotePinned}
+        onResetFilters={model.resetFilters}
+        onRescueSearchInAllNotes={model.rescueSearchInAllNotes}
+        onCreateNote={() => void model.createNote()}
+        onOpenAssistant={model.openAssistant}
+      />
     </div>
   ) : (
     <div className="notes-stage-body">
@@ -441,68 +725,14 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         />
       </Activity>
 
-      {model.keptAliveNotePaths.map((tabKey) => {
-        const session = model.sessionsByPath[tabKey]
-        const parsedTab = parseNoteTabKey(tabKey)
-        const notePath = session?.path ?? parsedTab.relPath
-        const tabVaultId = session?.vaultId ?? parsedTab.vaultId
-        const dirty = isNoteSessionDirty(session)
-        return (
-          <Activity
-            key={tabKey}
-            mode={tabKey === activeNoteTabKey ? 'visible' : 'hidden'}
-          >
-            <NoteReaderPane
-              locale={model.locale}
-              vaultId={tabVaultId}
-              vaultLabels={model.vaultLabels}
-              notePath={notePath}
-              sessionKey={tabKey}
-              activeNote={session?.note}
-              noteLoading={session?.loading ?? false}
-              noteError={session?.error}
-              editing={session?.editing ?? false}
-              isActiveTab={tabKey === activeNoteTabKey}
-              draftContent={session?.draftContent ?? ''}
-              isDirty={dirty}
-              saving={session?.saving === true}
-              saveConflict={session?.saveConflict ?? false}
-              saveError={session?.saveError}
-              reloadSeq={session?.reloadSeq ?? 0}
-              initialFocus={session?.initialEditFocus ?? null}
-              portalContainer={portalContainer}
-              onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
-              onSelectFolder={model.selectFolder}
-              onSelectTag={model.selectTagFromNote}
-              onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
-              onCopySelectionQuote={(selectedText) =>
-                void model.copySelectionQuote(tabKey, selectedText)
-              }
-              onOpenSourceConversation={model.openSourceConversation}
-              onOpenNoteTarget={model.openNoteTarget}
-              onDoubleClickToEdit={() => model.startEdit(tabKey, 'body')}
-              onSearchNotes={model.searchNotesForLink}
-              onRewriteSelection={(request) => model.rewriteSelectionForNote(tabKey, request)}
-              onDraftChange={(value) => model.setDraftContent(tabKey, value)}
-              onSaveEdit={() => void model.saveEdit(tabKey)}
-              onCompleteEdit={() => void model.completeEdit(tabKey)}
-              onRetryRead={() => model.reloadNote(tabKey)}
-              onReloadFromDisk={() => model.reloadNote(tabKey)}
-              onLinkClick={(href, event) =>
-                model.handleMarkdownLinkClick(tabKey, href, event)
-              }
-              resolveImage={model.getResolveImageForNote(tabKey)}
-              onDownloadAsset={(assetPath, filename) =>
-                model.downloadAsset(assetPath, filename, tabVaultId)
-              }
-              onUploadAsset={(file) => model.uploadAssetForNote(tabKey, file)}
-              onStageRemoveAsset={(assetPath) => model.stageRemoveAssetForNote(tabKey, assetPath)}
-              registerEditorCleanup={model.getRegisterEditorCleanup(tabKey)}
-              editorLoader={props.editorLoader}
-            />
-          </Activity>
-        )
-      })}
+      {model.keptAliveNotePaths.map((tabKey) => (
+        <Activity
+          key={tabKey}
+          mode={tabKey === activeNoteTabKey ? 'visible' : 'hidden'}
+        >
+          {renderNoteReaderPane(tabKey, tabKey === activeNoteTabKey)}
+        </Activity>
+      ))}
     </div>
   )
 
@@ -513,40 +743,12 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       title={t(NOTES_COPY.screenTitle)}
       sidebar={sidebarContent}
       sidebarTitle={t(NOTES_COPY.screenTitle)}
-      actions={
-        <>
-          <IconButton
-            variant="ghost"
-            size="sm"
-            icon="refresh-cw"
-            label={t(NOTES_COPY.refresh)}
-            pending={model.refreshing}
-            onClick={model.refresh}
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="notebook-pen"
-            title={t(NOTES_COPY.openAssistantTitle)}
-            aria-label={t(NOTES_COPY.openAssistantTitle)}
-            onClick={model.openAssistant}
-          >
-            <span className="pane-action-label">{t(NOTES_COPY.openAssistant)}</span>
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="plus"
-            title={notesNewNoteShortcutTitle(model.locale)}
-            aria-label={t(NOTES_COPY.newNote)}
-            pending={model.creating}
-            disabled={model.creating}
-            onClick={() => void model.createNote()}
-          >
-            <span className="pane-action-label">{t(NOTES_COPY.newNote)}</span>
-          </Button>
-        </>
-      }
+      tabTitle={isMultiDocNoteTab ? hostDocTabTitle : undefined}
+      tabIcon={isMultiDocNoteTab ? 'file-text' : isMultiDocListTab ? 'book-open' : undefined}
+      tabTooltip={isMultiDocNoteTab ? model.selectedPath : undefined}
+      tabDirty={isMultiDocNoteTab ? model.activeIsDirty : undefined}
+      onBeforeTabClose={isMultiDocNoteTab ? model.handleBeforeHostTabClose : undefined}
+      actions={isMultiDocNoteTab ? docTopbarActions : listTopbarActions}
     >
       <div ref={assignWorkspaceRef} className="notes-workspace">
         {showTabStrip ? (
@@ -587,7 +789,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           />
         ) : null}
 
-        {model.indexError !== undefined && model.index !== undefined ? (
+        {!isMultiDocNoteTab && model.indexError !== undefined && model.index !== undefined ? (
           <div className="notes-inline-banner">
             <Callout tone="warn">
               <span className="break-word">{model.indexError}</span>

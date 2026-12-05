@@ -41,13 +41,18 @@ import {
 } from './helpers/notes-client-harness.js'
 
 describe('notes-client-vault-attachments', () => {
+  let resetNotesCacheForTests: () => void = () => {}
+
   before(async () => {
     await loadNotesComponents()
+    const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
+    resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
   }, { timeout: 60_000 })
 
   beforeEach(() => {
     window.localStorage.clear()
     window.sessionStorage.clear()
+    resetNotesCacheForTests()
   }, { timeout: 60_000 })
 
   test('New Note entries: Topbar CTA (honors folder filter), empty Vault/Folder CTAs, and ?create=1 StrictMode-safe deep link', TIMEOUT, async () => {
