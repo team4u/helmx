@@ -53,7 +53,3 @@ export declare function runSequentiallyDetailed(
   commands: ManagedCommand[],
   opts: { cwd: string; env?: NodeJS.ProcessEnv; timings?: KillTimings },
 ): Promise<SequentialRunResult>
-export declare function runSequentially(
-  commands: ManagedCommand[],
-  opts: { cwd: string; env?: NodeJS.ProcessEnv; timings?: KillTimings },
-): Promise<number>

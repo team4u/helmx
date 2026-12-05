@@ -167,7 +167,7 @@ export async function installDomShardPreload() {
     const origRegister = GlobalRegistrator.register.bind(GlobalRegistrator);
     // Register happy-dom eagerly before ANY test module loads in a `dom-shared` worker so
     // packages like `@radix-ui/react-use-layout-effect` never cache `canUseDOM = false`
-    // when an SSR-only React test happens to run ahead of interactive DOM tests in the shard.
+    // when a `renderToString`-only React test happens to run ahead of interactive DOM tests in the shard.
     if (!GlobalRegistrator.isRegistered) {
       origRegister();
     }

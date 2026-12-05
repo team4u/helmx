@@ -49,7 +49,6 @@ export declare function analyzeTestSourcePurity(
   resolveHelper?: (fromFile: string, specifier: string) => { path: string; source: string } | null,
   visited?: Set<string>,
 ): PurityAnalysis
-export declare function analyzeTestFilePurity(tsModule: typeof ts, absFilePath: string): PurityAnalysis
 export declare function classifyTestFilePool(
   tsOrNull: typeof ts | null,
   absFilePath: string,
@@ -73,18 +72,6 @@ export declare function balanceShardsLpt(
   shardCount: number,
   weightFn: (relPath: string) => number,
 ): Array<{ files: string[]; weight: number }>
-export declare function partitionFilesForSharding(input: {
-  ts: typeof ts
-  repoRoot: string
-  files: string[]
-  cpus: number
-  filesPerShard?: number
-  weightFn: (relPath: string) => number
-}): {
-  pureFiles: string[]
-  isolatedFiles: string[]
-  shards: string[][]
-}
 export declare function planFourPoolSchedule(input: {
   ts?: typeof ts | null
   getTs?: () => typeof ts
