@@ -626,6 +626,11 @@ test('disable gate plugin_in_use rejection leaves state enabled+idle so subseque
     // Gate rejection is not terminal: plugin keeps serving
     const out = await host.invokeAction('p:inuse', 'ping', {});
     assert.deepEqual(out, { pong: true });
+    // `skipInUse` is an unregister-only flag: a structurally-typed options object carrying it must not
+    // bypass the disable probe (only `force` does).
+    const unregisterOnlyOptions: { force?: boolean; skipInUse?: boolean } = { skipInUse: true };
+    await assertRejectsCode(() => host.disable('p:inuse', unregisterOnlyOptions), 'plugin_in_use', 409);
+    assert.equal(host.get('p:inuse')?.enabled, true);
     await host.disable('p:inuse', { force: true });
     assert.equal(host.get('p:inuse')?.enabled, false);
   } finally {

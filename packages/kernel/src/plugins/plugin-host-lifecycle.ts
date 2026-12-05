@@ -202,17 +202,16 @@ export async function runRegisterTransaction(
 }
 
 /**
- * Probe persistent resource usages of an enabled plugin and reject with `409 plugin_in_use` when any is declared,
- * unless the caller forces the mutation (`force`) or already holds its own usage guarantee (`skipInUse`, unregister only).
+ * Probe persistent resource usages of an enabled plugin and reject with `409 plugin_in_use` when any is
+ * declared (`verb` names the rejected mutation in the message). Each caller decides whether a probe is needed
+ * and awaits this only then, so forced / skipped paths stay fully synchronous between the two idle checks.
  */
 async function assertPluginNotInUse(
   pluginId: string,
   state: PluginState,
-  options: { force?: boolean; skipInUse?: boolean },
   ctx: PluginLifecycleContext,
   verb: 'unregistering' | 'disabling',
 ): Promise<void> {
-  if (options.force === true || options.skipInUse === true) return;
   const usages = await collectPluginInUse(pluginId, state, {
     plugins: ctx.plugins,
     host: ctx.host,
@@ -242,7 +241,9 @@ export async function runUnregisterTransaction(
   }
   assertPluginIdle(pluginId, state, ctx);
   // `skipInUse`: uninstall flows already hold their own usage guarantee and skip the probe entirely.
-  await assertPluginNotInUse(pluginId, state, options, ctx, 'unregistering')
+  if (options.force !== true && options.skipInUse !== true) {
+    await assertPluginNotInUse(pluginId, state, ctx, 'unregistering');
+  }
   // Re-check idle synchronously after async in-use probes and mark deactivating before stopping.
   assertPluginIdle(pluginId, state, ctx);
   state.phase = 'deactivating';
@@ -310,7 +311,9 @@ export async function runDisableTransaction(
   const state = requirePlugin(ctx.plugins, pluginId);
   if (!state.enabled) return;
   assertPluginIdle(pluginId, state, ctx);
-  await assertPluginNotInUse(pluginId, state, options, ctx, 'disabling');
+  if (options.force !== true) {
+    await assertPluginNotInUse(pluginId, state, ctx, 'disabling');
+  }
   // Re-check idle after async in-use probes and mark deactivating synchronously to prevent TOCTOU races.
   assertPluginIdle(pluginId, state, ctx);
   state.phase = 'deactivating';
