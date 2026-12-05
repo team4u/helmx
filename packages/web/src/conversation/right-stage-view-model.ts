@@ -170,6 +170,7 @@ export function resolveRightFrameLabel(input: {
   activeConversationDetailTitle?: string
   primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>
+  dirtyTabKeys?: ReadonlySet<string>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
   locale: HelmxLocale
   t: WebMessageTranslator
@@ -256,6 +257,7 @@ export function buildRightStageTabStripItems(input: {
   activeConversationDetailTitle?: string
   primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>
+  dirtyTabKeys?: ReadonlySet<string>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>
   locale: HelmxLocale
   t: WebMessageTranslator
@@ -267,6 +269,7 @@ export function buildRightStageTabStripItems(input: {
     activeConversationDetailTitle,
     primaryConversationId,
     artifactNames,
+    dirtyTabKeys,
     groupedUi,
     locale,
     t,
@@ -300,6 +303,7 @@ export function buildRightStageTabStripItems(input: {
       icon: resolveRightFrameIcon(frame, groupedUi),
       preview: rightStage.previewKey === key,
       title: resolveRightFrameTitle({ frame, label }),
+      ...(dirtyTabKeys?.has(key) === true ? { dirty: true } : {}),
       ...(status?.statusTone !== undefined ? { statusTone: status.statusTone } : {}),
       ...(status?.statusLabel !== undefined ? { statusLabel: status.statusLabel } : {}),
     }

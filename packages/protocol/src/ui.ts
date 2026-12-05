@@ -824,6 +824,8 @@ export interface WorkbenchPanelProps {
   conversation: ConversationSummary
   /** Optional transient focus/deep-link parameters passed via `ctx.openWorkbench(panelId, params)`. */
   params?: Readonly<Record<string, unknown>>
+  /** Optional callback reporting whether this panel currently holds unsaved local edits (persists across `<Activity mode="hidden">`; cleared on frame unmount). */
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 // ---------------------------------------------------------------------------

@@ -289,6 +289,82 @@ test('HubUpdateCard keeps polling across transient network errors during switch 
   assert.match(mounted.host.textContent ?? '', /1\.2\.0/)
 })
 
+test('HubUpdateCard triggers version probe on switched, uses WebView-safe reloadNow, and yields when VersionBannerSlot is active', { timeout: 60_000 }, async (t) => {
+  const { mountDomRoot } = await import('./helpers/dom-harness.js')
+  const { createVersionBannerBus, VersionBannerContext } = await import('../src/shell/version-banner-bus.js')
+
+  let stage: 'staged' | 'online' = 'staged'
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input)
+    if (path === '/api/hub-update/apply') {
+      stage = 'online'
+      return Response.json({ ok: true, switching: true, targetVersion: '1.4.0' }, { status: 202 })
+    }
+    if (path === '/api/hub-update/status') {
+      if (stage === 'staged') {
+        return Response.json({ active: true, currentVersion: '1.3.0', readyVersion: '1.4.0', lastError: null, blocked: null })
+      }
+      return Response.json({ active: true, currentVersion: '1.4.0', readyVersion: null, lastError: null, blocked: null })
+    }
+    return Response.json({})
+  }) as typeof fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  let probeCalls = 0
+  let reloadCalls = 0
+  const bus = createVersionBannerBus()
+  bus.probeNowRef.current = () => {
+    probeCalls += 1
+  }
+  bus.publish({
+    updateAvailable: false,
+    deferReason: null,
+    reloadNow: () => {
+      reloadCalls += 1
+    },
+  })
+
+  const mounted = await mountDomRoot(
+    React.createElement(
+      VersionBannerContext.Provider,
+      { value: bus },
+      React.createElement(HubUpdateCard, { pollMs: 5_000, switchPollMs: 10, switchTimeoutMs: 5_000 }),
+    ),
+  )
+  t.after(mounted.unmount, { timeout: 60_000 })
+  await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
+
+  const applyBtn = mounted.host.querySelector('.hub-update-card-action') as HTMLButtonElement
+  await act(async () => {
+    applyBtn.click()
+  })
+
+  await waitForCondition(() => mounted.host.querySelector('.hub-update-card-switched') !== null)
+  assert.equal(probeCalls, 1, 'entering switched state triggers an immediate version probe')
+
+  // Backend-only upgrade (updateAvailable=false): switched card stays visible and calls bus reloadNow
+  const reloadBtn = mounted.host.querySelector('.hub-update-card-action') as HTMLButtonElement
+  await act(async () => {
+    reloadBtn.click()
+  })
+  assert.equal(reloadCalls, 1, 'reload button delegates to VersionBannerBus reloadNow')
+
+  // Frontend upgrade deferred by local unsaved work (updateAvailable=true): HubUpdateCard yields to VersionBannerSlot
+  await act(async () => {
+    bus.publish({
+      updateAvailable: true,
+      deferReason: 'draft',
+      reloadNow: () => {
+        reloadCalls += 1
+      },
+    })
+  })
+  assert.ok(mounted.host.querySelector('.hub-update-card-switched') === null, 'yields when VersionBannerSlot already renders')
+})
+
 test('HubUpgradedNotice dismiss hides immediately without waiting for parent rerender and shares status polling with HubUpdateCard', { timeout: 60_000 }, async (t) => {
   const { HubUpgradedNotice } = await import('../src/shell/HubUpgradedNotice.js')
   const { mountDomRoot } = await import('./helpers/dom-harness.js')

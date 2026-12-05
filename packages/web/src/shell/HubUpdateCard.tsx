@@ -19,6 +19,7 @@ import {
   publishHubUpdateStatus,
   useHubUpdateStatusPoll,
 } from './hub-update-status.js'
+import { useVersionBanner } from './version-banner-bus.js'
 
 type Phase = 'idle' | 'switching' | 'switched' | 'error'
 
@@ -36,6 +37,7 @@ export function HubUpdateCard(props: HubUpdateCardProps): ReactNode | null {
   const switchPollMs = props.switchPollMs ?? SWITCH_POLL_MS
   const switchTimeoutMs = props.switchTimeoutMs ?? SWITCH_TIMEOUT_MS
   const { t } = useWebLocale()
+  const versionBanner = useVersionBanner()
   const [status, setStatus] = useHubUpdateStatusPoll(pollMs)
   const [phase, setPhase] = useState<Phase>('idle')
   const [phaseDetail, setPhaseDetail] = useState<string | null>(null)
@@ -43,6 +45,14 @@ export function HubUpdateCard(props: HubUpdateCardProps): ReactNode | null {
   const [applying, setApplying] = useState(false)
   const targetRef = useRef<string | null>(null)
   const startedAtRef = useRef<number>(0)
+
+  // Trigger an immediate frontend build-signature probe as soon as Hub switch completes
+  // so clean pages auto-refresh right away instead of waiting for SSE reconnect / 60s poll.
+  useEffect(() => {
+    if (phase === 'switched') {
+      versionBanner.probeNow()
+    }
+  }, [phase, versionBanner.probeNow])
 
   // Switching watch: poll across transient restart errors until the new version serves
   // or the timeout budget expires honestly.
@@ -122,6 +132,9 @@ export function HubUpdateCard(props: HubUpdateCardProps): ReactNode | null {
   const targetOrCurrentVersion = targetRef.current ?? status?.currentVersion ?? ''
 
   if (phase === 'switched') {
+    // When VersionBannerSlot already reports a newer frontend build (deferred by local
+    // unsaved work or an open modal), yield to that single banner instead of stacking two.
+    if (versionBanner.updateAvailable) return null
     return (
       <Card variant="subtle" className="hub-update-card hub-update-card-switched" role="status">
         <Stack direction="horizontal" gap="sm" align="center" wrap>
@@ -129,7 +142,7 @@ export function HubUpdateCard(props: HubUpdateCardProps): ReactNode | null {
           <span className="hub-update-card-text">
             {t('shell.hubUpdate.switched', { version: targetOrCurrentVersion })}
           </span>
-          <Button size="sm" className="hub-update-card-action" onClick={() => window.location.reload()}>
+          <Button size="sm" className="hub-update-card-action" onClick={versionBanner.reloadNow}>
             {t('shell.hubUpdate.reload')}
           </Button>
         </Stack>

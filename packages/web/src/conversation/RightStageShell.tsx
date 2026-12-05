@@ -6,7 +6,7 @@
  * - Hosts conversation frames (`c:<id>`), flattened per-panel workbenches (`wb:<conv|primary>:<tab>`),
  *   file/artifact preview frames (`file:` / `artifact:`), and secondary center/screen targets.
  */
-import { Activity, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Activity, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -25,6 +25,7 @@ import {
   IconButton,
   TabStrip,
   Tooltip,
+  type ScreenTabMetaUpdate,
   type TabStripItem,
   type TabStripLabels,
   type TabSwitcherSection,
@@ -58,6 +59,15 @@ import { MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { RightStageContext, type RightStageContextValue } from '../ui/right-stage-context.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { ConversationPane } from './ConversationPane.js'
+import { ConversationDirtySinkContext } from './conversation-window-model.js'
+import {
+  clearRightStageTabDirty,
+  EMPTY_RIGHT_STAGE_DIRTY_KEYS,
+  getRightStageDirtyKeys,
+  setRightStageTabDirty,
+  subscribeRightStageDirty,
+} from './right-stage-dirty.js'
+import { useActivityFrameLifecycle } from './use-activity-frame-lifecycle.js'
 import { WorkspaceFileSurface } from './WorkspaceFileSurface.js'
 import { WorkbenchSurfaceBody } from './WorkbenchView.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
@@ -67,12 +77,19 @@ import {
   resolveRightWorkbenchPanelIcon,
 } from './right-stage-view-model.js'
 
+export interface RightStageTargetRenderOptions {
+  visible?: boolean
+  tabKey?: string
+  onTabMetaChange?: (meta: ScreenTabMetaUpdate) => void
+}
+
 export interface RightStageShellProps {
   /** True when mounted inline inside `.helmx-right-pane` (>= 1024px); false renders a modal overlay dialog. */
   inline: boolean
   activeConversationId: number | undefined
   renderTargetPane: (
     target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
+    options?: RightStageTargetRenderOptions,
   ) => ReactNode
   /** Skip Radix portal in happy-dom / inline DOM tests when overlay mode is active. */
   disablePortal?: boolean
@@ -324,11 +341,13 @@ function FlattenedWorkbenchFrame({
   primaryConversationId,
   isActive,
   onResetInvalidTab,
+  onDirtyChange,
 }: {
   frame: Extract<RightStageFrame, { kind: 'workbench' }>
   primaryConversationId: number | undefined
   isActive: boolean
   onResetInvalidTab: (tab: string) => void
+  onDirtyChange: (dirty: boolean) => void
 }) {
   const convId = resolveRightWorkbenchConversationId(frame, primaryConversationId)
   const summary = useConversationSummary(convId)
@@ -347,10 +366,156 @@ function FlattenedWorkbenchFrame({
           tabs={tabs}
           params={workbenchParams}
           onResetInvalidTab={onResetInvalidTab}
+          onDirtyChange={onDirtyChange}
           active={isActive}
         />
       </div>
     </div>
+  )
+}
+
+function RightStageConversationFrameHost({
+  frameKey,
+  conversationId,
+  isActive,
+  onPromoteToPrimary,
+}: {
+  frameKey: string
+  conversationId: number
+  isActive: boolean
+  onPromoteToPrimary: () => void
+}): ReactNode {
+  const { loadConversationDetail } = useStoreActions()
+  const dirtySink = useActivityFrameLifecycle({
+    frameDirtyKey: `right-stage:${frameKey}`,
+    conversationId,
+    visible: isActive,
+    loadConversationDetail,
+  })
+
+  return (
+    <ConversationDirtySinkContext.Provider value={dirtySink}>
+      <Activity mode={isActive ? 'visible' : 'hidden'}>
+        <div
+          className="right-stage-frame"
+          data-right-frame-visible={isActive ? 'true' : 'false'}
+          hidden={!isActive}
+          aria-hidden={!isActive || undefined}
+        >
+          <div className="right-stage-conv-frame">
+            <ConversationPane
+              conversationId={conversationId}
+              isSplit
+              onPromoteToPrimary={onPromoteToPrimary}
+              staged={isActive}
+            />
+          </div>
+        </div>
+      </Activity>
+    </ConversationDirtySinkContext.Provider>
+  )
+}
+
+function RightStageAuxiliaryFrameHost({
+  frameKey,
+  frame,
+  isActive,
+  primaryConversationId,
+  onResetInvalidTab,
+  renderTargetPane,
+}: {
+  frameKey: string
+  frame: Exclude<RightStageFrame, { kind: 'conversation' }>
+  isActive: boolean
+  primaryConversationId: number | undefined
+  onResetInvalidTab: (tab: string) => void
+  renderTargetPane: (
+    target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
+    options?: RightStageTargetRenderOptions,
+  ) => ReactNode
+}): ReactNode {
+  // Lives outside `<Activity>` so tab dirty state survives `<Activity mode="hidden">`
+  // effect cleanups and clears only on real frame unmount.
+  const dirtyRef = useRef(false)
+  const handleDirtyChange = useCallback(
+    (dirty: boolean) => {
+      dirtyRef.current = dirty
+      setRightStageTabDirty(frameKey, dirty)
+    },
+    [frameKey],
+  )
+  const handleTabMetaChange = useCallback(
+    (meta: ScreenTabMetaUpdate) => {
+      const dirty = meta.dirty === true
+      dirtyRef.current = dirty
+      setRightStageTabDirty(frameKey, dirty)
+    },
+    [frameKey],
+  )
+  useEffect(() => {
+    if (dirtyRef.current) setRightStageTabDirty(frameKey, true)
+    return () => {
+      clearRightStageTabDirty(frameKey)
+    }
+  }, [frameKey])
+
+  return (
+    <Activity mode={isActive ? 'visible' : 'hidden'}>
+      <div
+        className="right-stage-frame"
+        data-right-frame-visible={isActive ? 'true' : 'false'}
+        hidden={!isActive}
+        aria-hidden={!isActive || undefined}
+      >
+        {frame.kind === 'workbench' ? (
+          <FlattenedWorkbenchFrame
+            frame={frame}
+            primaryConversationId={primaryConversationId}
+            isActive={isActive}
+            onResetInvalidTab={onResetInvalidTab}
+            onDirtyChange={handleDirtyChange}
+          />
+        ) : frame.kind === 'file' ? (
+          <div
+            className="right-stage-target-frame"
+            data-right-frame-kind="file"
+            data-conversation-id={frame.conversationId}
+            data-file-path={frame.path}
+            data-start-line={frame.startLine}
+            data-end-line={frame.endLine}
+          >
+            <WorkspaceFileSurface
+              conversationId={frame.conversationId}
+              path={frame.path}
+              startLine={frame.startLine}
+              endLine={frame.endLine}
+              active={isActive}
+            />
+          </div>
+        ) : frame.kind === 'artifact' ? (
+          <div
+            className="right-stage-target-frame"
+            data-right-frame-kind="artifact"
+            data-artifact-id={frame.artifactId}
+            data-conversation-id={frame.conversationId}
+          >
+            <ArtifactPreviewSurface
+              artifactId={frame.artifactId}
+              conversationId={frame.conversationId}
+              active={isActive}
+            />
+          </div>
+        ) : (
+          <div className="right-stage-target-frame">
+            {renderTargetPane(frame, {
+              visible: isActive,
+              tabKey: frameKey,
+              onTabMetaChange: handleTabMetaChange,
+            })}
+          </div>
+        )}
+      </div>
+    </Activity>
   )
 }
 
@@ -408,6 +573,13 @@ export function RightStageShell({
     return names
   }, [scopedArtifacts, primaryArtifacts])
 
+  const rightDirtyKeys = useSyncExternalStore(
+    subscribeRightStageDirty,
+    getRightStageDirtyKeys,
+    () => EMPTY_RIGHT_STAGE_DIRTY_KEYS,
+  )
+  const dirtyTabKeySet = useMemo(() => new Set(rightDirtyKeys), [rightDirtyKeys])
+
   const tabItems = useMemo(
     () =>
       buildRightStageTabStripItems({
@@ -417,11 +589,12 @@ export function RightStageShell({
         activeConversationDetailTitle: activeConvDetail?.title,
         primaryConversationId: activeConversationId,
         artifactNames,
+        dirtyTabKeys: dirtyTabKeySet,
         groupedUi,
         locale,
         t,
       }),
-    [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, groupedUi, locale, t],
+    [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, groupedUi, locale, t],
   )
 
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage), [rightStage])
@@ -464,67 +637,27 @@ export function RightStageShell({
         const key = rightStageFrameKey(frame)
         if (!keptAliveKeys.has(key)) return null
         const isActive = isVisibleStage && key === rightStage.activeKey
+        if (frame.kind === 'conversation') {
+          return (
+            <RightStageConversationFrameHost
+              key={key}
+              frameKey={key}
+              conversationId={frame.conversationId}
+              isActive={isActive}
+              onPromoteToPrimary={() => promoteRightTargetToPrimary(key)}
+            />
+          )
+        }
         return (
-          <Activity key={key} mode={isActive ? 'visible' : 'hidden'}>
-            <div
-              className="right-stage-frame"
-              data-right-frame-visible={isActive ? 'true' : 'false'}
-              hidden={!isActive}
-              aria-hidden={!isActive || undefined}
-            >
-              {frame.kind === 'conversation' ? (
-                <div className="right-stage-conv-frame">
-                  <ConversationPane
-                    conversationId={frame.conversationId}
-                    isSplit
-                    onPromoteToPrimary={() => promoteRightTargetToPrimary(key)}
-                    staged={isActive}
-                  />
-                </div>
-              ) : frame.kind === 'workbench' ? (
-                <FlattenedWorkbenchFrame
-                  frame={frame}
-                  primaryConversationId={activeConversationId}
-                  isActive={isActive}
-                  onResetInvalidTab={setWorkbenchTab}
-                />
-              ) : frame.kind === 'file' ? (
-                <div
-                  className="right-stage-target-frame"
-                  data-right-frame-kind="file"
-                  data-conversation-id={frame.conversationId}
-                  data-file-path={frame.path}
-                  data-start-line={frame.startLine}
-                  data-end-line={frame.endLine}
-                >
-                  <WorkspaceFileSurface
-                    conversationId={frame.conversationId}
-                    path={frame.path}
-                    startLine={frame.startLine}
-                    endLine={frame.endLine}
-                    active={isActive}
-                  />
-                </div>
-              ) : frame.kind === 'artifact' ? (
-                <div
-                  className="right-stage-target-frame"
-                  data-right-frame-kind="artifact"
-                  data-artifact-id={frame.artifactId}
-                  data-conversation-id={frame.conversationId}
-                >
-                  <ArtifactPreviewSurface
-                    artifactId={frame.artifactId}
-                    conversationId={frame.conversationId}
-                    active={isActive}
-                  />
-                </div>
-              ) : (
-                <div className="right-stage-target-frame">
-                  {renderTargetPane(frame)}
-                </div>
-              )}
-            </div>
-          </Activity>
+          <RightStageAuxiliaryFrameHost
+            key={key}
+            frameKey={key}
+            frame={frame}
+            isActive={isActive}
+            primaryConversationId={activeConversationId}
+            onResetInvalidTab={setWorkbenchTab}
+            renderTargetPane={renderTargetPane}
+          />
         )
       })}
     </div>

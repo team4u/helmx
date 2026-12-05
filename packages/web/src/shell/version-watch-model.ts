@@ -2,11 +2,15 @@
  * Pure version-awareness and auto-refresh logic for the Web frontend
  * (no React, no DOM side effects):
  *
- * - Version fingerprint = the hashed `/assets/<name>` path of the production
- *   entry module script. No Vite config change, no version.json, no kernel HTTP
+ * - Version fingerprint = the production initial asset signature of `index.html`:
+ *   the unique hashed `/assets/<name>.js` module entry script plus any initial
+ *   `/assets/*.css` stylesheets and `/assets/*.js` modulepreload links in `<head>`
+ *   (captured in `main.tsx` before any dynamic chunk preload can append runtime
+ *   `<link>` tags). No Vite config change, no version.json, no kernel HTTP
  *   change: static hosting always serves index.html with no-cache, so
- *   re-fetching the page entry (/index.html) with `cache: 'no-store'` plus a
- *   uniquified URL yields the latest fingerprint;
+ *   re-fetching `/index.html` with `cache: 'no-store'` plus a uniquified URL
+ *   yields the latest build signature — catching CSS-only and vendor-chunk
+ *   upgrades as well as entry JS upgrades;
  * - The current page fingerprint is read from the document exactly once at
  *   startup (a unique `/assets/` module script counts as a production entry);
  *   Vite dev's `/src/main.tsx`, unit-test/SSR documents have no production
@@ -23,8 +27,11 @@ export const INDEX_PROBE_URL = '/index.html'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { tryReadStorageItem, writeStorageItem } from '../lib/storage.js'
 
-/** Production-entry fingerprint: same-origin absolute path `/assets/<name>.js` (the default Vite base '/' build shape). */
+/** Production-entry script fingerprint: same-origin absolute path `/assets/<name>.js` (the default Vite base '/' build shape). */
 const PRODUCTION_ENTRY_PATTERN = /^\/assets\/[A-Za-z0-9_.@-]+\.js$/
+
+/** Production stylesheet asset path: same-origin absolute path `/assets/<name>.css`. */
+const PRODUCTION_STYLE_PATTERN = /^\/assets\/[A-Za-z0-9_.@-]+\.css$/
 
 /**
  * Collect production-entry candidates from the document: a deduplicated list of
@@ -55,15 +62,48 @@ export function productionEntryCandidates(doc: Document): string[] {
   return sources
 }
 
+function collectInitialAssetLinks(doc: Document): { styles: string[]; preloads: string[] } {
+  const root: ParentNode = doc.head ?? doc
+  const styleSet = new Set<string>()
+  const preloadSet = new Set<string>()
+  let links: NodeListOf<HTMLLinkElement>
+  try {
+    links = root.querySelectorAll<HTMLLinkElement>('link[rel][href]')
+  } catch {
+    return { styles: [], preloads: [] }
+  }
+  for (const link of Array.from(links)) {
+    const rel = (link.getAttribute('rel') ?? '').trim().toLowerCase()
+    const href = link.getAttribute('href')
+    if (href === null) continue
+    const path = href.split(/[?#]/, 1)[0]!
+    if (rel === 'stylesheet' && PRODUCTION_STYLE_PATTERN.test(path)) {
+      styleSet.add(path)
+    } else if (rel === 'modulepreload' && PRODUCTION_ENTRY_PATTERN.test(path)) {
+      preloadSet.add(path)
+    }
+  }
+  return {
+    styles: Array.from(styleSet).sort(),
+    preloads: Array.from(preloadSet).sort(),
+  }
+}
+
 /**
- * Detect the production-entry fingerprint of the current document.
- * Returns the fingerprint only when the candidate is unique; 0 candidates
- * (dev `/src/main.tsx`, unit tests, SSR) or several (structure cannot confirm
- * the host entry) return null — the probe sleeps and never guesses.
+ * Detect the production build fingerprint of a document:
+ * requires a unique `/assets/*.js` module entry script (0 or multiple returns
+ * null so dev `/src/main.tsx`, unit tests, SSR, and ambiguous markup sleep),
+ * then folds in any initial `/assets/*.css` stylesheet and `/assets/*.js`
+ * modulepreload links from `<head>` so CSS-only and vendor-chunk upgrades are
+ * detected without Vite build plugins.
  */
 export function detectDocumentProductionEntry(doc: Document): string | null {
   const candidates = productionEntryCandidates(doc)
-  return candidates.length === 1 ? candidates[0]! : null
+  if (candidates.length !== 1) return null
+  const entry = candidates[0]!
+  const { styles, preloads } = collectInitialAssetLinks(doc)
+  if (styles.length === 0 && preloads.length === 0) return entry
+  return [entry, ...styles, ...preloads].join('|')
 }
 
 /**

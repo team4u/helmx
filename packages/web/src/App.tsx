@@ -30,7 +30,7 @@ import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationPane } from './conversation/ConversationPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
 import { standbyDraftKey } from './conversation/standby-model.js'
-import { RightStageShell } from './conversation/RightStageShell.js'
+import { RightStageShell, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
 import { isElementVisibleInDocument } from './lib/dom-visibility.js'
@@ -56,7 +56,13 @@ import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
 import { Sidebar } from './shell/Sidebar.js'
 import { ToastOverlay } from './shell/ToastOverlay.js'
 import { useQuietNotifier } from './shell/use-quiet-notifier.js'
-import { useVersionWatcher, type VersionDeferReason } from './shell/use-version-watcher.js'
+import { useVersionWatcher } from './shell/use-version-watcher.js'
+import {
+  createVersionBannerBus,
+  useVersionBanner,
+  VersionBannerContext,
+  type VersionBannerBus,
+} from './shell/version-banner-bus.js'
 import { versionDeferHint } from './shell/version-watch-model.js'
 import { useGlobalAttention } from './shell/use-attention-indicator.js'
 import { composeAttentionSummary } from './shell/attention-model.js'
@@ -236,9 +242,9 @@ const SkillPreviewModal = lazyWithRetry(
 
 function renderPaneTarget(
   target: ResolvedTarget,
-  options: { panel: 'primary' | 'split' },
+  options: { panel: 'primary' | 'split' } & RightStageTargetRenderOptions,
 ): ReactNode {
-  const { panel } = options
+  const { panel, visible, tabKey, onTabMetaChange } = options
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
 
   switch (target.kind) {
@@ -270,6 +276,9 @@ function renderPaneTarget(
           key={`${panel}-screen-${target.pluginId}-${target.screenId}`}
           pluginId={target.pluginId}
           screenId={target.screenId}
+          visible={visible}
+          tabKey={tabKey}
+          onTabMetaChange={onTabMetaChange}
           {...splitProps}
         />
       )
@@ -293,56 +302,16 @@ function QuietNotifierMount() {
   return null
 }
 
-interface VersionBannerSnapshot {
-  updateAvailable: boolean
-  deferReason: VersionDeferReason
-  reloadNow: () => void
-}
-
-interface VersionBannerBus {
-  getSnapshot: () => VersionBannerSnapshot
-  subscribe: (listener: () => void) => () => void
-  publish: (next: VersionBannerSnapshot) => void
-  clearPreloadErrorRef: { current: (() => void) | null }
-}
-
-const DEFAULT_VERSION_BANNER_SNAPSHOT: VersionBannerSnapshot = {
-  updateAvailable: false,
-  deferReason: null,
-  reloadNow: () => {},
-}
-
-const VersionBannerContext = createContext<VersionBannerBus | null>(null)
-
-function createVersionBannerBus(): VersionBannerBus {
-  let snapshot = DEFAULT_VERSION_BANNER_SNAPSHOT
-  const listeners = new Set<() => void>()
-  return {
-    getSnapshot: () => snapshot,
-    subscribe: (listener) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    publish: (next) => {
-      if (
-        snapshot.updateAvailable === next.updateAvailable &&
-        snapshot.deferReason === next.deferReason &&
-        snapshot.reloadNow === next.reloadNow
-      ) {
-        return
-      }
-      snapshot = next
-      for (const listener of listeners) listener()
-    },
-    clearPreloadErrorRef: { current: null },
-  }
-}
-
 /** Leaf watcher mount: isolates draft/focus/version state subscriptions from `HelmxShellInner`. */
-function VersionWatcherMount({ bus }: { bus: VersionBannerBus }) {
-  const versionWatch = useVersionWatcher()
+function VersionWatcherMount({
+  bus,
+  initialEntry,
+}: {
+  bus: VersionBannerBus
+  initialEntry?: string | null
+}) {
+  const versionWatch = useVersionWatcher(initialEntry !== undefined ? { initialEntry } : {})
+  bus.probeNowRef.current = versionWatch.probeNow
   bus.clearPreloadErrorRef.current = versionWatch.clearPreloadError
   useEffect(() => {
     bus.publish({
@@ -355,17 +324,8 @@ function VersionWatcherMount({ bus }: { bus: VersionBannerBus }) {
 }
 
 function VersionBannerSlot() {
-  const bus = useContext(VersionBannerContext)
   const { t } = useWebLocale()
-  const subscribe = useCallback(
-    (listener: () => void) => (bus !== null ? bus.subscribe(listener) : () => {}),
-    [bus],
-  )
-  const getSnapshot = useCallback(
-    () => (bus !== null ? bus.getSnapshot() : DEFAULT_VERSION_BANNER_SNAPSHOT),
-    [bus],
-  )
-  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const snap = useVersionBanner()
   if (!snap.updateAvailable) return null
   return (
     <div className="version-banner" role="status">
@@ -523,9 +483,10 @@ function HelmxShellInner({
   const renderRightTargetPane = useCallback(
     (
       target: Exclude<ResolvedTarget, { kind: 'conversation' }>,
+      options?: RightStageTargetRenderOptions,
     ) => (
       <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-        {renderPaneTarget(target, { panel: 'split' })}
+        {renderPaneTarget(target, { panel: 'split', ...options })}
       </Suspense>
     ),
     [t],
@@ -867,9 +828,11 @@ function HelmxShellInner({
 export interface AppProps {
   connectionBannerDelayMs?: number
   escAbortWindowMs?: number
+  /** Pre-captured initial production build signature (from `main.tsx`). */
+  initialProductionEntry?: string | null
 }
 
-export function App({ connectionBannerDelayMs, escAbortWindowMs }: AppProps) {
+export function App({ connectionBannerDelayMs, escAbortWindowMs, initialProductionEntry }: AppProps) {
   const versionBusRef = useRef<VersionBannerBus | null>(null)
   if (versionBusRef.current === null) {
     versionBusRef.current = createVersionBannerBus()
@@ -886,7 +849,7 @@ export function App({ connectionBannerDelayMs, escAbortWindowMs }: AppProps) {
           <LazyRetryContext.Provider value={clearPreloadError}>
             <ScreenSidebarSlotProvider>
               <QuietNotifierMount />
-              <VersionWatcherMount bus={versionBus} />
+              <VersionWatcherMount bus={versionBus} initialEntry={initialProductionEntry} />
               <HelmxShellInner {...(connectionBannerDelayMs !== undefined ? { connectionBannerDelayMs } : {})} />
             </ScreenSidebarSlotProvider>
           </LazyRetryContext.Provider>

@@ -5,7 +5,13 @@
  * - silently refreshes the conversation detail once a hidden keep-alive frame wakes up.
  */
 import { useEffect, useRef } from 'react'
-import { clearComposerDirty, isComposerDirtySnapshot, setComposerDirty } from './composer-dirty.js'
+import {
+  clearComposerDirty,
+  clearConversationFormDirty,
+  isComposerDirtySnapshot,
+  setComposerDirty,
+  setConversationFormDirty,
+} from './composer-dirty.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
 
 export function useActivityFrameLifecycle({
@@ -35,9 +41,10 @@ export function useActivityFrameLifecycle({
 
   const dirtySinkRef = useRef<ConversationDirtySink | null>(null)
   if (dirtySinkRef.current === null) {
-    dirtySinkRef.current = { current: null }
+    dirtySinkRef.current = { current: null, forms: new Map(), isHidden: !visible }
   }
   const dirtySink = dirtySinkRef.current
+  dirtySink.isHidden = !visible
   dirtySink.publish = (snapshot) => {
     if (!mountedRef.current || visibleRef.current) return
     if (isComposerDirtySnapshot(snapshot)) setComposerDirty(frameDirtyKey, snapshot, conversationId)
@@ -45,10 +52,12 @@ export function useActivityFrameLifecycle({
   }
 
   const wasVisibleRef = useRef(visible)
+  const formFrameDirtyKey = `${frameDirtyKey}:forms`
 
   useEffect(() => {
     if (visible) {
       clearComposerDirty(frameDirtyKey)
+      clearConversationFormDirty(formFrameDirtyKey)
       return
     }
     const snapshot = dirtySink.current
@@ -57,8 +66,17 @@ export function useActivityFrameLifecycle({
     } else {
       clearComposerDirty(frameDirtyKey)
     }
-    return () => clearComposerDirty(frameDirtyKey)
-  }, [visible, frameDirtyKey, conversationId, dirtySink])
+    const hasDirtyForm = dirtySink.forms !== undefined && Array.from(dirtySink.forms.values()).some(Boolean)
+    if (hasDirtyForm) {
+      setConversationFormDirty(formFrameDirtyKey, true, conversationId)
+    } else {
+      clearConversationFormDirty(formFrameDirtyKey)
+    }
+    return () => {
+      clearComposerDirty(frameDirtyKey)
+      clearConversationFormDirty(formFrameDirtyKey)
+    }
+  }, [visible, frameDirtyKey, formFrameDirtyKey, conversationId, dirtySink])
 
   useEffect(() => {
     const wasVisible = wasVisibleRef.current

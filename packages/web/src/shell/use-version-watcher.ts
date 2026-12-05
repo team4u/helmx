@@ -46,14 +46,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useHasOpenOverlay } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { collectRightStageConversationIds } from '../lib/right-stage-model.js'
-import { useActiveModal, useAuthConnection, useLocationTargets, useRightStage, useStoreActions } from '../lib/store-context.js'
-import { isInlineRightStageViewport } from '../lib/types.js'
+import { activeRightStageFrame } from '../lib/right-stage-model.js'
+import {
+  useActiveModal,
+  useAuthConnection,
+  useLocationTargets,
+  useRightStage,
+  useStoreActions,
+  useWorkspaceTabs,
+} from '../lib/store-context.js'
+import { RIGHT_STAGE_INLINE_MIN_WIDTH } from '../lib/types.js'
+import { useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import {
   EMPTY_COMPOSER_DIRTY_SUMMARY,
   getComposerDirtySummary,
   subscribeComposerDirty,
 } from '../conversation/composer-dirty.js'
+import {
+  EMPTY_RIGHT_STAGE_DIRTY_KEYS,
+  getRightStageDirtyKeys,
+  subscribeRightStageDirty,
+} from '../conversation/right-stage-dirty.js'
 import {
   EMPTY_STANDBY_DIRTY_KEYS,
   standbyDirtyDraftKeys,
@@ -93,6 +106,9 @@ function safeSessionStorage(): Storage | null {
 }
 
 export interface VersionWatcherOptions {
+  /** Pre-captured initial production build signature (from `main.tsx` before dynamic imports run).
+   *  When omitted (e.g. unit tests mounting the hook directly), detected from `document` on mount. */
+  initialEntry?: string | null
   /** 刷新导航完全接管（缺省 WebView-safe location.replace 阶梯；测试注入）。
    *  注入后不注册升级重试——调用方自持导航语义与计数。 */
   reload?: () => void
@@ -111,6 +127,8 @@ export interface VersionWatcherView {
   /** 横幅「立即刷新」动作：显式手动刷新，不受自动闸门/名额/跨页防环约束，
    *  可重复触发（WebView 吞掉前次导航后再次点击仍会发起导航）。 */
   reloadNow: () => void
+  /** 立即触发一次版本探测（如 Hub 主动切换完成后即时检查新资产）。 */
+  probeNow: () => void
   /** 弱网等瞬时原因导致懒加载 chunk 失败但服务端指纹未变时为 true（不强刷整页，供用户/lazy 边界重试）。 */
   preloadError: boolean
   /** 用户或 lazy 边界重试时复位瞬态 preloadError 状态。 */
@@ -119,10 +137,12 @@ export interface VersionWatcherView {
 
 export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionWatcherView {
   const { kernelBootId } = useAuthConnection()
-  const { primaryTarget, rightTarget } = useLocationTargets()
+  const { primaryTarget, rightTarget, rightOpen, rightMaximized } = useLocationTargets()
   const rightStage = useRightStage()
+  const workspaceTabs = useWorkspaceTabs()
   const activeModal = useActiveModal()
   const { pushNotice } = useStoreActions()
+  const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
   // 本地未提交草稿现场（外部 store 聚合快照；getSnapshot 引用稳定）。
   const composerSummary = useSyncExternalStore(
     subscribeComposerDirty,
@@ -134,29 +154,54 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     standbyDirtyDraftKeys,
     () => EMPTY_STANDBY_DIRTY_KEYS,
   )
+  const rightStageDirtyKeys = useSyncExternalStore(
+    subscribeRightStageDirty,
+    getRightStageDirtyKeys,
+    () => EMPTY_RIGHT_STAGE_DIRTY_KEYS,
+  )
+  const primaryVisible = !(rightOpen && isInlineRightStage && rightMaximized)
   const visibleConversationIds = useMemo(() => {
     const ids = new Set<number>()
-    if (primaryTarget.kind === 'conversation') ids.add(primaryTarget.conversationId)
-    for (const id of collectRightStageConversationIds(rightStage)) ids.add(id)
+    if (primaryVisible && primaryTarget.kind === 'conversation') ids.add(primaryTarget.conversationId)
+    if (rightOpen) {
+      const activeRight = activeRightStageFrame(rightStage)
+      if (activeRight?.kind === 'conversation') ids.add(activeRight.conversationId)
+    }
     return ids
-  }, [primaryTarget, rightStage])
+  }, [primaryVisible, primaryTarget, rightOpen, rightStage])
   const visibleStandbyKeys = useMemo(() => {
     const keys = new Set<string>()
-    if (primaryTarget.kind === 'agent') keys.add(standbyDraftKey({ panel: 'primary', ...primaryTarget }))
-    if (rightTarget?.kind === 'agent') keys.add(standbyDraftKey({ panel: 'split', ...rightTarget }))
+    if (primaryVisible && primaryTarget.kind === 'agent') {
+      keys.add(standbyDraftKey({ panel: 'primary', ...primaryTarget }))
+    }
+    if (rightOpen && rightTarget?.kind === 'agent') {
+      keys.add(standbyDraftKey({ panel: 'split', ...rightTarget }))
+    }
     return keys
-  }, [primaryTarget, rightTarget])
+  }, [primaryVisible, primaryTarget, rightOpen, rightTarget])
+  const dirtyPrimaryTabKeys = useMemo(
+    () => workspaceTabs.strip.tabs.filter((tab) => tab.dirty === true).map((tab) => tab.key),
+    [workspaceTabs.strip.tabs],
+  )
   const hasForegroundComposerDirty =
     composerSummary.hasUnscopedDirty ||
     composerSummary.conversationIds.some((id) => visibleConversationIds.has(id))
   const hasForegroundStandbyDirty = standbyDirtyKeys.some((key) => visibleStandbyKeys.has(key))
+  const hasForegroundPrimaryTabDirty =
+    primaryVisible && dirtyPrimaryTabKeys.includes(workspaceTabs.strip.activeKey)
+  const hasForegroundRightTabDirty =
+    rightOpen && rightStageDirtyKeys.includes(rightStage.activeKey)
   const hasOpenOverlay = useHasOpenOverlay()
   const { t } = useWebLocale()
   const tRef = useRef(t)
   tRef.current = t
-  const draftDirty = composerSummary.anyDirty || standbyDirtyKeys.length > 0
-  // 弹窗/窄屏覆盖右舞台现场：任意 activeModal、非内联右舞台弹窗或 @helmx/ui 浮层都挂起自动刷新。
-  const modalOpen = activeModal !== null || (rightStage.tabs.length > 0 && !isInlineRightStageViewport()) || hasOpenOverlay
+  const draftDirty =
+    composerSummary.anyDirty ||
+    standbyDirtyKeys.length > 0 ||
+    dirtyPrimaryTabKeys.length > 0 ||
+    rightStageDirtyKeys.length > 0
+  // 弹窗/窄屏覆盖右舞台现场：任意 activeModal、实际展开中的非内联右舞台或 @helmx/ui 浮层都挂起自动刷新。
+  const modalOpen = activeModal !== null || (rightOpen && !isInlineRightStage) || hasOpenOverlay
   // 焦点输入保护：仅当聚焦在可见、非托管的可编辑文本框内且相对聚焦初值确实发生了修改
   // （或正处于 IME 组合输入态）时才置脏；卸载/隐藏时自动自愈，空框聚焦不误拦。
   const focusBaselineRef = useRef<WeakMap<Element, string>>(new WeakMap())
@@ -193,10 +238,11 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     return next
   }, [evaluateFocusedInputDirty])
 
-  // 启用门控：当前页面生产入口指纹（惰性一次性读取；null = 探测器休眠）。
-  const [currentEntry] = useState<string | null>(() =>
-    typeof document === 'undefined' ? null : detectDocumentProductionEntry(document),
-  )
+  // 启用门控：当前页面生产入口指纹（优先使用 main.tsx 在动态预加载前捕获的初始签名；null = 探测器休眠）。
+  const [currentEntry] = useState<string | null>(() => {
+    if (options.initialEntry !== undefined) return options.initialEntry
+    return typeof document === 'undefined' ? null : detectDocumentProductionEntry(document)
+  })
 
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [preloadError, setPreloadError] = useState(false)
@@ -309,7 +355,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     // 时 fail-closed 拒绝自动刷新（禁 storage 的 WebView + 回吐旧缓存 =
     // 跨页无限刷新），只保留横幅与手动。
     if (claimFingerprintAutoReload(safeSessionStorage(), stateRef.current.latestEntry)) autoReloadOnce()
-  }, [autoReloadOnce])
+  }, [autoReloadOnce, syncFocusedInputDirty])
 
   const runProbe = useCallback(async (): Promise<void> => {
     if (currentEntry === null) return
@@ -476,7 +522,12 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
   // 会话 Composer 脏状态由各组件实例自行上报与清除（composer-dirty 桥接），
   // 本 hook 只订阅聚合结果，无需额外清理。
 
-  const foregroundDraft = hasForegroundComposerDirty || hasForegroundStandbyDirty || focusedInputDirty
+  const foregroundDraft =
+    hasForegroundComposerDirty ||
+    hasForegroundStandbyDirty ||
+    hasForegroundPrimaryTabDirty ||
+    hasForegroundRightTabDirty ||
+    focusedInputDirty
   const backgroundDraft = !foregroundDraft && draftDirty
   const deferReason: VersionDeferReason = resolveVersionDeferReason({
     foregroundDraft,
@@ -486,6 +537,9 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
   const clearPreloadError = useCallback((): void => {
     setPreloadError(false)
   }, [])
+  const probeNow = useCallback((): void => {
+    void runProbe()
+  }, [runProbe])
 
   return {
     updateAvailable: currentEntry !== null && updateAvailable,
@@ -493,6 +547,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     // 手动动作直发导航：不被自动闸门/名额短路，WebView 吞掉前次导航后
     // 再次点击自动升到带 buster 的尝试。
     reloadNow: issueReloadNavigation,
+    probeNow,
     preloadError: currentEntry !== null && preloadError,
     clearPreloadError,
   }

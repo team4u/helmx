@@ -36,9 +36,11 @@ import {
 } from '../src/shell/version-watch-model.js'
 import {
   clearComposerDirty,
+  clearConversationFormDirty,
   getComposerDirtySummary,
   isComposerDirtySnapshot,
   setComposerDirty,
+  setConversationFormDirty,
   subscribeComposerDirty,
   type ComposerDirtySnapshot,
 } from '../src/conversation/composer-dirty.js'
@@ -82,14 +84,43 @@ describe("version-watch-model", () => {
   // Entry detection (current document)
   // ---------------------------------------------------------------------------
 
-  test('production entry detection: a unique /assets/ module script (crossorigin build shape included) is the fingerprint', { timeout: 60_000 }, () => {
+  test('production entry detection: combines unique /assets/ module script with initial CSS and modulepreload links', { timeout: 60_000 }, () => {
     const doc = docOf(builtIndexHtml('/assets/index-BE2B9fA8.js'))
-    assert.equal(detectDocumentProductionEntry(doc), '/assets/index-BE2B9fA8.js')
+    assert.equal(detectDocumentProductionEntry(doc), '/assets/index-BE2B9fA8.js|/assets/index-CssHash.css')
+
+    const withPreloads = docOf(
+      '<!doctype html><html><head>' +
+        '<script type="module" crossorigin src="/assets/index-BE2B9fA8.js"></script>' +
+        '<link rel="modulepreload" crossorigin href="/assets/vendor-z-1.js">' +
+        '<link rel="modulepreload" crossorigin href="/assets/vendor-a-2.js">' +
+        '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css">' +
+        '</head><body></body></html>',
+    )
+    assert.equal(
+      detectDocumentProductionEntry(withPreloads),
+      '/assets/index-BE2B9fA8.js|/assets/index-CssHash.css|/assets/vendor-a-2.js|/assets/vendor-z-1.js',
+      'stylesheets and modulepreload chunks are deduplicated and sorted canonically',
+    )
+
+    // CSS-only and vendor-only upgrades produce distinct signatures even when entry JS is unchanged
+    const cssOnlyUpgrade = docOf(
+      builtIndexHtml('/assets/index-BE2B9fA8.js').replace('/assets/index-CssHash.css', '/assets/index-NewCssHash.css'),
+    )
+    assert.notEqual(detectDocumentProductionEntry(doc), detectDocumentProductionEntry(cssOnlyUpgrade))
   })
 
-  test('the entry fingerprint ignores src query/fragment params: deploy-pipeline cache-busters never change the fingerprint', { timeout: 60_000 }, () => {
-    const doc = docOf(builtIndexHtml('/assets/index-Q.js?v=2&x=1#frag'))
-    assert.equal(detectDocumentProductionEntry(doc), '/assets/index-Q.js', 'the fingerprint takes only the path part')
+  test('the entry fingerprint ignores src/href query/fragment params: deploy-pipeline cache-busters never change the fingerprint', { timeout: 60_000 }, () => {
+    const doc = docOf(
+      builtIndexHtml('/assets/index-Q.js?v=2&x=1#frag').replace(
+        '/assets/index-CssHash.css',
+        '/assets/index-CssHash.css?v=9#s',
+      ),
+    )
+    assert.equal(
+      detectDocumentProductionEntry(doc),
+      '/assets/index-Q.js|/assets/index-CssHash.css',
+      'the fingerprint takes only the path part for script and link assets',
+    )
     // the same path with or without params is the same build: no second candidate (ambiguity sleeps)
     const two = docOf(
       '<html><head>' +
@@ -167,7 +198,7 @@ describe("version-watch-model", () => {
   test('probe success: fetches /index.html with a uniquified URL, no-store + Accept: text/html + a unique production entry', { timeout: 60_000 }, async () => {
     const stub = makeProbeStub(() => htmlResponse(builtIndexHtml('/assets/index-NEW.js')))
     const entry = await probeLatestIndexEntry({ ...stub.deps, nonce: () => 'n-1' })
-    assert.equal(entry, '/assets/index-NEW.js')
+    assert.equal(entry, '/assets/index-NEW.js|/assets/index-CssHash.css')
     assert.equal(stub.calls.length, 1)
     assert.equal(stub.calls[0]!.url, '/index.html?helmxv=n-1', 'the URL carries a cache-busting unique param (for cache layers that may ignore no-store)')
     assert.equal(stub.calls[0]!.init.cache, 'no-store')
@@ -477,5 +508,17 @@ describe("version-watch-model", () => {
       conversationIds: [42],
       hasUnscopedDirty: false,
     })
+  })
+
+  test('Conversation form dirty bridge: AskCard / non-composer forms aggregate per conversation and clear cleanly', { timeout: 60_000 }, () => {
+    setConversationFormDirty('ask-card:test-1', true, 17)
+    assert.deepEqual(getComposerDirtySummary(), {
+      anyDirty: true,
+      conversationIds: [17],
+      hasUnscopedDirty: false,
+    })
+    setConversationFormDirty('ask-card:test-1', false, 17)
+    assert.equal(getComposerDirtySummary().anyDirty, false)
+    clearConversationFormDirty('ask-card:test-1')
   })
 })

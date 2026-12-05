@@ -2054,4 +2054,40 @@ describe("ask-dock", () => {
     assert.ok(document.activeElement !== sourceBtn)
     assert.ok(document.activeElement !== snapshotBtn)
   })
+
+  test('AskCard reports dirty state to conversation form bridge on unsubmitted edits and clears on unmount', { timeout: 60_000 }, async () => {
+    const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
+    const draftAsk: AskSpec = {
+      id: 'ask-dirty-bridge',
+      conversationId: 1,
+      kind: 'question',
+      title: 'Provide note',
+      fields: [{ name: 'note', label: 'Note', type: 'text', required: true }],
+      status: 'pending',
+      createdAt: 300,
+    }
+    await renderAskDock(makeStore({ pendingAsks: [draftAsk] }), 1)
+    assert.equal(getComposerDirtySummary().anyDirty, false, 'clean untouched AskCard is not dirty')
+
+    const input = document.querySelector<HTMLInputElement>('.ask-dock-field input')!
+    assert.ok(input !== null)
+    await act(async () => {
+      setInputValue(input, 'halfway typed answer')
+    })
+    // Blur away to simulate scrolling/reading elsewhere while draft stays unsubmitted
+    await act(async () => {
+      input.blur()
+    })
+    assert.deepEqual(getComposerDirtySummary(), {
+      anyDirty: true,
+      conversationIds: [1],
+      hasUnscopedDirty: false,
+    })
+
+    // Clearing text back to baseline restores clean state
+    await act(async () => {
+      setInputValue(input, '')
+    })
+    assert.equal(getComposerDirtySummary().anyDirty, false, 'reverting to baseline clears dirty flag')
+  })
 })

@@ -39,7 +39,14 @@ import {
   resetVersionWatchTimings,
   type VersionReloadLocation,
 } from '../src/shell/version-watch-model.js'
-import { clearComposerDirty, setComposerDirty, type ComposerDirtySnapshot } from '../src/conversation/composer-dirty.js'
+import {
+  clearComposerDirty,
+  clearConversationFormDirty,
+  setComposerDirty,
+  setConversationFormDirty,
+  type ComposerDirtySnapshot,
+} from '../src/conversation/composer-dirty.js'
+import { resetRightStageDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
 import { useComposerSend, type ComposerSendApi } from '../src/conversation/composer-send.js'
 import type { ConversationSummary } from '@helmx/protocol'
 import {
@@ -111,7 +118,16 @@ function makeStubLocation(base: { pathname?: string; search?: string; hash?: str
 
 /** 挂载 hook（经 makeTestStore 提供上下文）；/index.html 响应体可运行时切换。
  *  缺省注入计数 reload；传 nav.location 时改用 location.replace 阶梯（观察真实导航 URL）。 */
-function mountWatcher(initialHtml = builtIndexHtml(CURRENT_ENTRY), nav: { location?: VersionReloadLocation } = {}): Harness {
+function mountWatcher(
+  initialHtml = builtIndexHtml(CURRENT_ENTRY),
+  nav: {
+    location?: VersionReloadLocation
+    initialEntry?: string | null
+    authenticated?: boolean
+    plugins?: HelmxStoreValue['plugins']
+    uiContributions?: HelmxStoreValue['uiContributions']
+  } = {},
+): Harness {
   const fetchCalls: Array<{ url: string; init: RequestInit }> = []
   let buildResponse = (): Response | Promise<Response> =>
     new Response(initialHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
@@ -137,14 +153,20 @@ function mountWatcher(initialHtml = builtIndexHtml(CURRENT_ENTRY), nav: { locati
   }
   let currentView: VersionWatcherView | null = null
   const WatcherProbe = (): React.ReactNode => {
-    currentView = useVersionWatcher(
-      wrappedLocation !== undefined
+    currentView = useVersionWatcher({
+      ...(nav.initialEntry !== undefined ? { initialEntry: nav.initialEntry } : {}),
+      ...(wrappedLocation !== undefined
         ? { location: wrappedLocation }
-        : { reload: () => { reloadCount += 1 } },
-    )
+        : { reload: () => { reloadCount += 1 } }),
+    })
     return null
   }
-  const store = makeTestStore({ kernelBootId: null })
+  const store = makeTestStore({
+    kernelBootId: null,
+    ...(nav.authenticated !== undefined ? { authenticated: nav.authenticated } : {}),
+    ...(nav.plugins !== undefined ? { plugins: nav.plugins } : {}),
+    ...(nav.uiContributions !== undefined ? { uiContributions: nav.uiContributions } : {}),
+  })
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root: Root = createRoot(host)
@@ -1581,5 +1603,206 @@ describe("use-version-watcher", () => {
       globalThis.fetch = originalFetch
       host.remove()
     }
+  })
+
+  test('窄屏收起右舞台（rightOpen=false 但保留 rightStage.tabs）不再误判 modalOpen，可正常自动刷新', { timeout: 60_000 }, async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent() { return false },
+    })) as typeof window.matchMedia
+    try {
+      entryCleanup = installProductionEntry(CURRENT_ENTRY)
+      harness = mountWatcher()
+      const h = harness
+      h.renderStore('boot-1', {
+        rightStage: { tabs: [{ kind: 'conversation', conversationId: 9 }], activeKey: 'c:9', mru: ['c:9'] },
+      })
+      await flush()
+
+      // 窄屏下展开右舞台：确实处于 modal 覆盖态
+      h.respond(() => htmlOf(NEW_ENTRY))
+      h.renderStore('boot-2')
+      await flush()
+      assert.equal(h.view().updateAvailable, true)
+      assert.equal(h.view().deferReason, 'modal', '窄屏展开右舞台应按 modal 挂起')
+      assert.equal(h.reloads(), 0)
+
+      // 收起右舞台（rightStage.tabs 仍非空，但 rightOpen 变为 false）：立即解除挂起并自动补刷
+      act(() => {
+        h.store().actions.collapseRightStage()
+      })
+      await flush()
+      assert.equal(h.store().getRightStage().tabs.length, 1, 'tabs 仍保留以便随时展开')
+      assert.equal(h.store().getRightOpen(), false)
+      assert.equal(h.view().deferReason, null, '收起后不再误判为打开窗口')
+      assert.equal(h.reloads(), 1, '收起右舞台后立即补刷')
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  })
+
+  test('主舞台多文档脏标签与右舞台脏标签（含收起保活与右舞台最大化）均能挂起并在清除后自动补刷', { timeout: 60_000 }, async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(min-width: 1024px)',
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent() { return false },
+    })) as typeof window.matchMedia
+    try {
+      entryCleanup = installProductionEntry(CURRENT_ENTRY)
+      harness = mountWatcher(undefined, {
+        authenticated: true,
+        plugins: [{ id: 'notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+        uiContributions: [
+          {
+            pluginId: 'notes',
+            surface: 'screen',
+            spec: {
+              id: 'notes',
+              label: { en: 'Notes', 'zh-CN': '笔记' },
+              workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path'], titleParam: 'path' },
+              client: { module: 'client.tsx', export: 'NotesScreen' },
+            },
+          },
+        ],
+      })
+      const h = harness
+      act(() => {
+        h.store().actions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'notes', params: { path: 'a.md' } })
+      })
+      const primaryTabKey = h.store().getWorkspaceTabs().strip.activeKey
+      assert.ok(primaryTabKey !== '', 'expected active primary workspace tab key')
+      act(() => {
+        h.store().setWorkspaceTabDynamicMeta(primaryTabKey, { dirty: true })
+      })
+
+      h.renderStore('boot-1')
+      await flush()
+      h.respond(() => htmlOf(NEW_ENTRY))
+      h.renderStore('boot-2')
+      await flush()
+      assert.equal(h.view().deferReason, 'draft', '前台脏标签挂起自动刷新')
+      assert.equal(h.reloads(), 0)
+
+      // 打开宽屏右舞台并最大化 -> 主舞台被隐藏，原前台脏标签转为后台脏标签提示
+      act(() => {
+        h.store().actions.openRightWorkbench({ tab: 'plugin:plan/plan', conversationId: 1 })
+        h.store().actions.toggleRightMaximized()
+      })
+      await flush()
+      assert.equal(h.view().deferReason, 'background-draft', '右舞台最大化时主舞台脏标签归类为后台')
+
+      // 同时右舞台激活标签自身置脏 -> 归类回前台 draft
+      const rightTabKey = h.store().getRightStage().activeKey
+      act(() => {
+        setRightStageTabDirty(rightTabKey, true)
+      })
+      await flush()
+      assert.equal(h.view().deferReason, 'draft', '右舞台激活脏标签归类为前台')
+
+      // 清掉主舞台脏标签，并收起右舞台（右舞台帧内脏态仍在） -> 归类为后台 draft，仍不刷新
+      act(() => {
+        h.store().setWorkspaceTabDynamicMeta(primaryTabKey, { dirty: false })
+        h.store().actions.collapseRightStage()
+      })
+      await flush()
+      assert.equal(h.view().deferReason, 'background-draft', '收起的右舞台脏标签继续挂起并归类为后台')
+      assert.equal(h.reloads(), 0)
+
+      // 清掉右舞台脏标签 -> 全部干净，立即自动补刷
+      act(() => {
+        resetRightStageDirty()
+      })
+      await flush()
+      assert.equal(h.view().deferReason, null)
+      assert.equal(h.reloads(), 1)
+    } finally {
+      resetRightStageDirty()
+      window.matchMedia = origMatchMedia
+    }
+  })
+
+  test('纯 CSS 变更与 pre-captured initialEntry：运行期动态注入 link 不误报，CSS hash 变更触发刷新', { timeout: 60_000 }, async () => {
+    const initialHtml =
+      `<!doctype html><html><head>` +
+      `<script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-css-v1.css">` +
+      `</head><body></body></html>`
+    const cssUpgradedHtml =
+      `<!doctype html><html><head>` +
+      `<script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-css-v2.css">` +
+      `</head><body></body></html>`
+
+    document.head.innerHTML =
+      `<script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
+      `<link rel="stylesheet" crossorigin href="/assets/index-css-v1.css">`
+    entryCleanup = () => {
+      document.head.innerHTML = ''
+    }
+    const preCaptured = `${CURRENT_ENTRY}|/assets/index-css-v1.css`
+    // 模拟 preloadWebLocale / lazy chunk 在 App 挂载前动态插入的 <link>
+    const runtimeLink = document.createElement('link')
+    runtimeLink.setAttribute('rel', 'stylesheet')
+    runtimeLink.setAttribute('href', '/assets/LazyChunk-999.css')
+    document.head.appendChild(runtimeLink)
+
+    harness = mountWatcher(initialHtml, { initialEntry: preCaptured })
+    const h = harness
+    h.renderStore('boot-1')
+    await flush()
+
+    // 探测返回原始 /index.html（无运行期 LazyChunk link）：因使用 preCaptured，不误报升级
+    act(() => {
+      h.view().probeNow()
+    })
+    await flush()
+    assert.equal(h.view().updateAvailable, false, '动态注入的运行期 link 不引发误报')
+    assert.equal(h.reloads(), 0)
+
+    // 仅 CSS hash 变化（主入口 JS 完全不变）：probeNow 立即识别并自动刷新
+    h.respond(() => new Response(cssUpgradedHtml, { status: 200, headers: { 'content-type': 'text/html' } }))
+    act(() => {
+      h.view().probeNow()
+    })
+    await flush()
+    assert.equal(h.view().updateAvailable, true, '纯 CSS 变更必须识别为新版本')
+    assert.equal(h.reloads(), 1, 'clean 状态下纯 CSS 升级立即自动刷新')
+  })
+
+  test('会话内非 Composer 表单脏态（如 AskCard 未提交草稿）在失焦后仍挂起，清空后补刷', { timeout: 60_000 }, async () => {
+    entryCleanup = installProductionEntry(CURRENT_ENTRY)
+    harness = mountWatcher()
+    const h = harness
+    act(() => {
+      h.store().actions.openTarget({ kind: 'conversation', conversationId: 5 })
+      setConversationFormDirty('ask-card:conv-5', true, 5)
+    })
+    h.renderStore('boot-1')
+    await flush()
+    h.respond(() => htmlOf(NEW_ENTRY))
+    h.renderStore('boot-2')
+    await flush()
+    assert.equal(h.view().deferReason, 'draft')
+    assert.equal(h.reloads(), 0)
+
+    act(() => {
+      clearConversationFormDirty('ask-card:conv-5')
+    })
+    await flush()
+    assert.equal(h.view().deferReason, null)
+    assert.equal(h.reloads(), 1)
   })
 })

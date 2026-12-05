@@ -67,7 +67,13 @@ function parsePersistedPlanViewMode(raw: unknown): PlanViewMode | undefined {
   return raw === 'preview' || raw === 'diff' ? raw : undefined
 }
 
-function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number }): ReactNode {
+function PlanWorkbenchPanelInner({
+  conversationId,
+  onDirtyChange,
+}: {
+  conversationId: number
+  onDirtyChange?: (dirty: boolean) => void
+}): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const markdownFieldId = useId()
@@ -97,6 +103,14 @@ function PlanWorkbenchPanelInner({ conversationId }: { conversationId: number })
   useEffect(() => {
     setEditing(null)
   }, [conversationId])
+
+  const isEditing = editing !== null
+  useEffect(() => {
+    onDirtyChange?.(isEditing)
+    // Do NOT clear dirty in cleanup: `<Activity mode="hidden">` runs effect cleanups while
+    // the kept-alive workbench frame still holds unsaved draft edits; the host frame clears
+    // its dirty flag on real unmount.
+  }, [onDirtyChange, isEditing])
 
   useEffect(() => {
     setPendingView((prev) =>
@@ -543,5 +557,5 @@ export function PlanWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): ReactN
     )
   }
 
-  return <PlanWorkbenchPanelInner conversationId={conversationId} />
+  return <PlanWorkbenchPanelInner conversationId={conversationId} onDirtyChange={props?.onDirtyChange} />
 }

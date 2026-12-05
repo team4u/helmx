@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -260,6 +260,7 @@ function WorkbenchPluginTabPane({
   isTabActive,
   fullBleed,
   label,
+  onDirtyChange,
 }: {
   tab: WorkbenchTab
   conversationId: number
@@ -268,14 +269,22 @@ function WorkbenchPluginTabPane({
   isTabActive: boolean
   fullBleed: boolean
   label: string
+  onDirtyChange?: (tabId: string, dirty: boolean) => void
 }) {
+  const handleDirtyChange = useCallback(
+    (dirty: boolean) => {
+      onDirtyChange?.(tab.id, dirty)
+    },
+    [onDirtyChange, tab.id],
+  )
   const slotProps = useMemo(() => {
-    if (conversation === undefined && params === undefined) return undefined
+    if (conversation === undefined && params === undefined && onDirtyChange === undefined) return undefined
     return {
       ...(conversation !== undefined ? { conversation } : {}),
       ...(params !== undefined ? { params } : {}),
+      ...(onDirtyChange !== undefined ? { onDirtyChange: handleDirtyChange } : {}),
     }
-  }, [conversation, params])
+  }, [conversation, params, onDirtyChange, handleDirtyChange])
 
   return (
     <div
@@ -302,6 +311,7 @@ export interface WorkbenchSurfaceBodyProps {
   params?: WorkbenchParamsState | null
   showFooter?: boolean
   onResetInvalidTab?: (validTab: string) => void
+  onDirtyChange?: (dirty: boolean) => void
   active?: boolean
 }
 
@@ -317,10 +327,27 @@ export function WorkbenchSurfaceBody({
   params = null,
   showFooter = true,
   onResetInvalidTab,
+  onDirtyChange,
   active = true,
 }: WorkbenchSurfaceBodyProps) {
   const sseConnected = useSseConnected()
   const { t } = useWebLocale()
+  const dirtyTabsRef = useRef<Map<string, boolean>>(new Map())
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  onDirtyChangeRef.current = onDirtyChange
+  const lastConvIdRef = useRef(conversationId)
+  if (lastConvIdRef.current !== conversationId) {
+    lastConvIdRef.current = conversationId
+    dirtyTabsRef.current.clear()
+  }
+  const handlePanelDirtyChange = useCallback((tabId: string, dirty: boolean) => {
+    if (dirty) dirtyTabsRef.current.set(tabId, true)
+    else dirtyTabsRef.current.delete(tabId)
+    onDirtyChangeRef.current?.(dirtyTabsRef.current.size > 0)
+  }, [])
+  useEffect(() => {
+    onDirtyChangeRef.current?.(dirtyTabsRef.current.size > 0)
+  }, [conversationId])
   const effectiveTab = resolveActiveWorkbenchTab(currentTab, tabs)
   const activePanel = tabs.find((tab) => tab.id === effectiveTab && tab.pluginId !== undefined)
   const activeLayout = activePanel?.spec?.layout ?? 'padded'
@@ -401,6 +428,7 @@ export function WorkbenchSurfaceBody({
                   isTabActive={isTabActive}
                   fullBleed={tab.spec?.layout === 'full-bleed'}
                   label={t('conv.workbench.panelLabel', { label: tab.label })}
+                  onDirtyChange={onDirtyChange !== undefined ? handlePanelDirtyChange : undefined}
                 />
               )
             })}

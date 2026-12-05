@@ -44,7 +44,13 @@ interface ComposerDirtyReport {
   conversationId?: number
 }
 
+interface ConversationFormDirtyReport {
+  dirty: boolean
+  conversationId?: number
+}
+
 const reports = new Map<string, ComposerDirtyReport>()
+const formReports = new Map<string, ConversationFormDirtyReport>()
 const listeners = new Set<() => void>()
 let cachedSummary: ComposerDirtySummary = EMPTY_COMPOSER_DIRTY_SUMMARY
 
@@ -54,6 +60,12 @@ function computeSummary(): ComposerDirtySummary {
   let hasUnscopedDirty = false
   for (const report of reports.values()) {
     if (!isComposerDirtySnapshot(report.snapshot)) continue
+    anyDirty = true
+    if (report.conversationId !== undefined) idSet.add(report.conversationId)
+    else hasUnscopedDirty = true
+  }
+  for (const report of formReports.values()) {
+    if (!report.dirty) continue
     anyDirty = true
     if (report.conversationId !== undefined) idSet.add(report.conversationId)
     else hasUnscopedDirty = true
@@ -102,6 +114,23 @@ export function setComposerDirty(key: string, snapshot: ComposerDirtySnapshot, c
 export function clearComposerDirty(key: string): void {
   if (!reports.has(key)) return
   reports.delete(key)
+  syncSummaryAndNotify()
+}
+
+/** Report (or update) one non-Composer conversation-scoped form (e.g. AskCard) dirty state. */
+export function setConversationFormDirty(key: string, dirty: boolean, conversationId?: number): void {
+  if (!dirty) {
+    clearConversationFormDirty(key)
+    return
+  }
+  formReports.set(key, conversationId !== undefined ? { dirty: true, conversationId } : { dirty: true })
+  syncSummaryAndNotify()
+}
+
+/** Clear one non-Composer conversation-scoped form dirty report (component unmount). */
+export function clearConversationFormDirty(key: string): void {
+  if (!formReports.has(key)) return
+  formReports.delete(key)
   syncSummaryAndNotify()
 }
 

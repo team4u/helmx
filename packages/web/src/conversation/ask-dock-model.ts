@@ -214,3 +214,32 @@ export function composeMultiChoiceValues(
   }
   return out
 }
+
+function normalizeEmptyAskAnswer(value: unknown): unknown {
+  if (value === undefined || value === '') return undefined
+  if (Array.isArray(value) && value.length === 0) return undefined
+  return value
+}
+
+function sameAskAnswerValue(rawA: unknown, rawB: unknown): boolean {
+  const a = normalizeEmptyAskAnswer(rawA)
+  const b = normalizeEmptyAskAnswer(rawB)
+  if (a === b) return true
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false
+    }
+    return true
+  }
+  return false
+}
+
+/** Whether two AskAnswers maps hold the exact same field values (used to detect unsaved user edits). */
+export function areAskAnswersEqual(a: AskAnswers, b: AskAnswers): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  for (const key of keys) {
+    if (!sameAskAnswerValue(a[key], b[key])) return false
+  }
+  return true
+}

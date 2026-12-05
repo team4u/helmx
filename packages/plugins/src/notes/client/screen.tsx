@@ -745,7 +745,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       tabTitle={isMultiDocNoteTab ? hostDocTabTitle : undefined}
       tabIcon={isMultiDocNoteTab ? 'file-text' : isMultiDocListTab ? 'book-open' : undefined}
       tabTooltip={isMultiDocNoteTab ? model.selectedPath : undefined}
-      tabDirty={isMultiDocNoteTab ? model.activeIsDirty : undefined}
+      tabDirty={isMultiDocNoteTab ? model.activeIsDirty : model.hasAnyDirtyTab}
       onBeforeTabClose={isMultiDocNoteTab ? model.handleBeforeHostTabClose : undefined}
       actions={isMultiDocNoteTab ? docTopbarActions : listTopbarActions}
     >

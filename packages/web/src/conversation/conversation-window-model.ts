@@ -72,6 +72,10 @@ export function pruneConversationWindows(
 export type ConversationDirtySink = {
   current: ComposerDirtySnapshot | null
   publish?: (snapshot: ComposerDirtySnapshot) => void
+  /** Per-form dirty state (e.g. AskCard instances) mirrored across `<Activity mode="hidden">`. */
+  forms?: Map<string, boolean>
+  /** True while the enclosing keep-alive frame is hidden inside `<Activity mode="hidden">`. */
+  isHidden?: boolean
 }
 
 /** Null outside a keep-alive window (split panes, drawers keep their standalone behavior). */

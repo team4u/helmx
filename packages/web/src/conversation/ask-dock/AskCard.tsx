@@ -1,10 +1,13 @@
-import { useMemo, useId, useRef, useState } from 'react'
-import { resolveLocalizedText, type AskSpec } from '@helmx/protocol/browser'
+import { useEffect, useMemo, useId, useRef, useState } from 'react'
+import type { AskSpec } from '@helmx/protocol/browser'
+import { resolveLocalizedText } from '@helmx/protocol/browser'
 import { Callout, HelperText } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useStoreActions } from '../../lib/store-context.js'
 import {
+  areAskAnswersEqual,
   extractTerminalSnapshot,
+  initialAskAnswers,
   isMultiChoiceField,
   isSingleQuickChoiceQuestion,
   isSingleRequiredConfirm,
@@ -14,6 +17,8 @@ import {
   shouldPromoteFieldLabelToHeader,
   shouldUseQuestionStepper,
 } from '../ask-dock-model.js'
+import { clearConversationFormDirty, setConversationFormDirty } from '../composer-dirty.js'
+import { useConversationDirtySink } from '../conversation-window-model.js'
 import { AskCardFieldList } from './AskCardFieldList.js'
 import { AskCardFooter } from './AskCardFooter.js'
 import { AskCardHeader, type AskSourceInfo } from './AskCardHeader.js'
@@ -120,6 +125,30 @@ export function AskCard({
     advanceOrSubmitFromStep,
     setActiveStep,
   })
+
+  const dirtySink = useConversationDirtySink()
+  const baselineAnswers = useMemo(() => initialAskAnswers(ask.fields), [ask.fields])
+  const isDraftDirty = submitting !== null || !areAskAnswersEqual(answers, baselineAnswers)
+  const formDirtyKey = `ask-card:${formId}`
+
+  if (dirtySink?.forms !== undefined) {
+    if (isDraftDirty) dirtySink.forms.set(formDirtyKey, true)
+    else dirtySink.forms.delete(formDirtyKey)
+  }
+
+  useEffect(() => {
+    setConversationFormDirty(formDirtyKey, isDraftDirty, hostConversationId)
+  }, [formDirtyKey, isDraftDirty, hostConversationId])
+
+  useEffect(() => {
+    return () => {
+      clearConversationFormDirty(formDirtyKey)
+      // Preserve form dirtiness across `<Activity mode="hidden">`; real unmounts clear it.
+      if (dirtySink?.isHidden !== true) {
+        dirtySink?.forms?.delete(formDirtyKey)
+      }
+    }
+  }, [formDirtyKey, dirtySink])
 
   const missingRequired = useMemo(() => missingRequiredFields(ask, answers), [ask, answers])
 

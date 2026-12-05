@@ -7,10 +7,14 @@ import { preloadWebLocale } from './i18n/catalog.js'
 import { preloadAuthStatus } from './lib/api.js'
 import { registerBrowserNotificationServiceWorker } from './lib/browser-notification.js'
 import { resolveInitialLocale } from './lib/theme-preferences.js'
+import { detectDocumentProductionEntry } from './shell/version-watch-model.js'
 import { ViewBoundary } from '@helmx/ui'
 
 const container = document.getElementById('root')
 if (container) {
+  // Capture the pristine initial HTML build signature synchronously before any
+  // dynamic import (such as locale chunks) can append runtime `<link>` tags.
+  const initialProductionEntry = detectDocumentProductionEntry(document)
   void registerBrowserNotificationServiceWorker()
   preloadAuthStatus()
   const initialLocale = resolveInitialLocale()
@@ -21,7 +25,9 @@ if (container) {
     .finally(() => {
       createRoot(container).render(
         <StrictMode>
-          <ViewBoundary label="Helmx Console"><App /></ViewBoundary>
+          <ViewBoundary label="Helmx Console">
+            <App initialProductionEntry={initialProductionEntry} />
+          </ViewBoundary>
         </StrictMode>,
       )
     })

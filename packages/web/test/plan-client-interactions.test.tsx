@@ -1118,9 +1118,15 @@ describe('plan-client-interactions', () => {
         value: { mode: 'normal', awaitingApproval: false },
       },
     })
+    const dirtyStates: boolean[] = []
     const mounted = await mountWithSessionHost(
       spy,
-      e(components.PlanWorkbenchPanel, { conversation: makeConv(30) }),
+      e(components.PlanWorkbenchPanel, {
+        conversation: makeConv(30),
+        onDirtyChange: (dirty: boolean) => {
+          dirtyStates.push(dirty)
+        },
+      }),
       harness,
     )
     try {
@@ -1174,6 +1180,7 @@ describe('plan-client-interactions', () => {
       })
       const editorForm = mounted.host.querySelector<HTMLFormElement>('form.plan-editor')
       assert.ok(editorForm !== null, 'clicking Edit should open inline editor')
+      assert.equal(dirtyStates.at(-1), true, 'entering inline editor reports dirty=true via onDirtyChange')
 
       // External draft update v5 while human is editing v4 -> shows stale warning & Load latest action
       await act(async () => {
@@ -1248,6 +1255,7 @@ describe('plan-client-interactions', () => {
         },
         options: { conversationId: 30 },
       })
+      assert.equal(dirtyStates.at(-1), false, 'saving and exiting editor reports dirty=false via onDirtyChange')
 
       // Approved artifact info populated
       await act(async () => {
