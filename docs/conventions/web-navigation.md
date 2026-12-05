@@ -6,6 +6,7 @@
 > - **核心速览**：
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
 >   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
+>   - **统一单层多文档标签、双舞台 `<Activity>` 保活与移动端 `[N]` 标签切换**：插件页面可通过 `ScreenSpec.workspaceTabs` 声明式将文档子路由扁平化为顶层平级工作区标签；`ConversationWindowStage` 与 `ScreenWindowStage` 分别用 React `<Activity>` 有界保活并恢复 `scrollTop`；移动端（`<= 860px`）通过顶栏右侧 `[N]` `<TabCountButton>` 与 `<TabSwitcherDialog>` 统一管理 MRU 混合标签，窄屏 `<TabStrip variant="panel">` 自动折叠为单触发器打开同款切换器。
 >   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：全部 5 类主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签、`spaceMemory` 及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
 
 ---
@@ -104,14 +105,25 @@ flowchart LR
 
 [App.tsx](../../packages/web/src/App.tsx)、[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts)、[workspace-scene-model.ts](../../packages/web/src/lib/workspace-scene-model.ts) 与 [RightStageShell.tsx](../../packages/web/src/conversation/RightStageShell.tsx) 统一承载桌面工作区场景、全主标签伴随右侧舞台与持久化契约，彻底消除分屏套抽屉、多层页签与状态孤岛：
 
-### 5.1 桌面工作区标签栏与全主标签独立右侧舞台
+### 5.1 桌面工作区标签栏、多文档 `ScreenSpec.workspaceTabs`、`ScreenWindowStage` 保活与移动端 `[N]` 切换器
 
 1. **顶层工作区标签栏与齐平顶栏**：
    - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tab-bar`）均以 `46px` 单层顶栏齐平对齐；
-   - 工作区标签与各标签场景统一由 `HelmxExternalStore` 单源持有，支持未发送草稿自动防顶替固定（不与 `ConversationWindowStage` 10 槽保活池耦合）、侧栏显式固定打开（双击 / `Mod+Click` / 中键 / 行尾菜单）以及最近关闭标签页恢复（标签动作菜单 `···` 与 Omnibox）；
-   - 在侧栏点击已在工作区标签打开的视图（`screen`）或设置中心时，直接激活并恢复该标签已存的完整 `target`（保留其 `sp.*` 查询参数、子页签或抽屉），避免裸路径覆盖工作上下文。
-2. **全部 5 类主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
-   - 导航状态统一以主标签键 `tabKey: string` 为索引（有界 LRU 默认上限 40），为**全部 5 类主标签**——会话（`c/<id>`）、多智能体总览（`overview`）、插件页面（`screen:*`）、设置中心（`settings:*`）与新建待命页（`agent:*`）——保存并恢复各自的 `{ stage, collapsed, maximized }`；
+   - 工作区标签与各标签场景统一由 `HelmxExternalStore` 单源持有，支持未发送草稿或 `dirty` 文档自动防顶替固定（不与保活池耦合）、侧栏显式固定打开（双击 / `Mod+Click` / 中键 / 行尾菜单）以及最近关闭标签页恢复（标签动作菜单 `···` 与 Omnibox）；
+   - 在侧栏点击已在工作区标签打开的视图（`screen`）或设置中心时，直接激活并恢复该标签（多文档 Screen 优先按 MRU 恢复最近打开的文档标签或 `spaceMemory` 记录的完整 `target`），避免裸路径覆盖工作上下文。
+2. **声明式多文档平级工作区标签（`ScreenSpec.workspaceTabs`）**：
+   - 任意插件 Screen 可在 `ScreenSpec` 上声明 `workspaceTabs: { keyParams, requiredKeyParams?, itemIcon?, titleParam? }`（零插件 ID 硬编码，由内核 `validateScreenSpec` 强校验），将其文档子路由直接扁平化为宿主顶层平级工作区标签，URL Hash 保持 `#/views/<pluginId>/<screenId>?sp.<k>=<v>` 不变；
+   - 规范标签键：未配 `workspaceTabs` 或缺少 `requiredKeyParams` 时为基页标签 `screen:<pluginId>/<screenId>`；所有 `requiredKeyParams` 均非空时为文档标签 `screen:<pluginId>/<screenId>?<k1>=<encV1>&<k2>=<encV2>`（按 `keyParams` 中存在的非空键字典序 `encodeURIComponent` 编码）；冷启动目录尚未就绪前通过结构化解析并在目录到达后执行 `rekeyPreCatalogScreenTabs` 无损重键；
+   - 插件在 `multiDocHosted === true` 模式下通过 `<Screen tabTitle tabIcon tabTooltip tabDirty onBeforeTabClose>` 与 `useScreenTabHost()`（`{ multiDocHosted, active, pinTab, closeTab }`）及 `ctx.openScreen(target, { tabMode, history })` / `ctx.closeScreen(target, { force })` 与宿主单层标签栏协同，不再渲染嵌套内部 `<TabStrip>`；右侧分屏（`isSplit === true`）保持单槽 `views:<pluginId>/<screenId>`，不生成主工作区标签。
+3. **`ScreenWindowStage` `<Activity>` 有界保活与 `scrollTop` 恢复**：
+   - [ScreenWindowStage.tsx](../../packages/web/src/screens/ScreenWindowStage.tsx) 与 [screen-window-model.ts](../../packages/web/src/screens/screen-window-model.ts) 参照 `ConversationWindowStage` 为主舞台插件 Screen 维护有界 LRU 保活池（默认上限 8，永不淘汰当前激活或 `dirty` 标签，标签关闭、插件停用或登出时立即裁剪），切换标签时仅在 React `<Activity mode="visible" | "hidden">` 间切换而不卸载子树；
+   - **元数据与关闭守卫隔离在 `<Activity>` 外层**：每个帧的 `onTabMetaChange` 与异步 `setBeforeTabClose` 登记在 `<ScreenWindowFrame>` 外层，跨 `<Activity mode="hidden">` 副作用回收保持有效（仅真卸载时清理）；关闭脏标签触发 `beforeClose` 否决时自动激活该后台标签以无遮挡展示确认对话框；
+   - **滚动位置保真与侧栏声明原子交接**：通过捕获阶段被动 `scroll` 监听记录各滚动容器 `scrollTop`/`scrollLeft`，在 `hidden -> visible` 切回时经布局副作用与 rAF 同步恢复；`<ScreenHost>` 在 `useIsomorphicLayoutEffect` 内按 `visible` 原子切换宿主侧栏 slot 声明，防止隐藏标签抢占侧栏或误触发快捷键。
+4. **移动端 `[N]` `<TabCountButton>` 与 `<TabSwitcherDialog>`**：
+   - 移动端（`<= 860px`，`isNarrowViewportForSplit()`）默认以 `pinned` 打开新标签避免预览态静默顶替；隐藏桌面顶层 `<WorkspaceTabBar />`，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 向全部主舞台顶栏（`ScreenFrame`、`ConversationPaneActions`、`AgentStandbyPane`，分屏传 `null` 屏蔽）尾部注入统一的 `28px` `[N]` `<TabCountButton>`（自动聚合后台标签最高优先级状态灯）；
+   - 点击 `[N]` 弹出共享 `<TabSwitcherDialog>`（`<= 680px` 底部抽屉、`> 680px` 居中弹层），按 MRU 顺序混合展示会话与多文档 Screen 标签及副标题，标签数 `>= 6` 时显示无边框 `<SearchBox surface="frameless">`（移动端不自动聚焦以免弹出软键盘），提供 `+ 新话题`、恢复最近关闭、关闭其他与关闭全部动作。
+5. **全部 5 类主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
+   - 导航状态统一以主标签键 `tabKey: string` 为索引（有界 LRU 默认上限 40），为**全部 5 类主标签**——会话（`c/<id>`）、多智能体总览（`overview`）、插件页面（`screen:*` 及多文档 `screen:<id>?...`）、设置中心（`settings:*`）与新建待命页（`agent:*`）——保存并恢复各自的 `{ stage, collapsed, maximized }`；
    - 跨所有视口宽度一致保存，在 `openTarget`、`activateWorkspaceTab`、`promoteRightTargetToPrimary`、`reopenLastClosedWorkspaceTab` 与 `applyExternalLocation` 往返切换时自动切换对应的伴随右侧舞台与展开/收起/放大态。
 
 ### 5.2 响应式视口切换与同标签收起保活
@@ -120,7 +132,7 @@ flowchart LR
    - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%），并与 `ModalDockStageSlot` 保持双向互斥；
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
 2. **平级标签条（`<RightStageTabBar>`）、无损收起与同标签收起保活**：
-   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 `<TabStrip variant="panel">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、经标签动作菜单（`···`）关闭当前/其他/右侧/全部标签及溢出弹层快速切换；右侧会话标签复用主工作区状态灯规范（`error > blocked > working > background > unread`）；
+   - 无论内联模式还是窄屏覆盖对话框，`RightStageShell` 顶部始终挂载单一 `<TabStrip variant="panel">` 标签栏（`.right-stage-tab-bar`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、经标签动作菜单（`···`）关闭当前/其他/右侧/全部标签及溢出弹层快速切换；在移动端视口（`@media (max-width: 680px)`）或极窄容器（`@container (max-width: 420px)`）下，`<TabStrip variant="panel">` 自动折叠为单触发器紧凑模式（`[状态/图标 当前标题 ▾]` + `[···]`），点击打开共享 `<TabSwitcherDialog>` 按 MRU 切换，而桌面端 `>= 1024px` 右侧分栏（`421–680px+`）始终保持横向标签条展示；右侧会话标签复用主工作区状态灯规范（`error > blocked > working > background > unread`）；
    - 尾部显式区分三组职责：**`[面板 ▾]` 工作台面板选择器**（展示各面板实时计数与当前已打开勾选 `checked`）、**放大/还原（`rightMaximized`，放大时左侧显式显示 `[← 退出放大]` 按钮，且支持 `Esc` 优先还原）** 与 **`[⇥ 收起]`（`collapseRightStage` / `Mod+J` / `[工作台]`）**——收起仅设置 `rightCollapsed: true`（`rightOpen = false`），完整保留后台标签组，彻底区分于标签级 `×` 与菜单「全部关闭」；
    - **同标签收起态保活**：桌面端内联模式下（`>= 1024px`），当 `rightStage.tabs.length > 0` 且 `rightCollapsed === true` 时，`RightStageShell` 保持挂载但处于隐藏态（移除 `.helmx-panes.has-right` 与拖拽分割条以便主舞台占满 100% 宽度，并对隐藏帧设置 `hidden` / `aria-hidden`），使同标签下反复收起与展开保留 DOM 滚动位置和面板本地状态而免于重挂；
    - `WorkspaceFileSurface` 与 `ArtifactPreviewSurface` 采用紧凑 `34px` `.preview-surface-toolbar` 次级工具栏，不再额外重复渲染第二个 `46px` `.pane-topbar`；右侧会话/视图通过标签动作菜单（`···`）或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图。

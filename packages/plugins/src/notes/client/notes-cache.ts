@@ -147,7 +147,8 @@ export async function ensureNotesVaults(
   }
 
   const reqSeq = (store.vaultsReqSeq += 1)
-  const promise = (async (): Promise<NotesVaultInfo[] | null> => {
+  let promise: Promise<NotesVaultInfo[] | null> | null = null
+  promise = (async (): Promise<NotesVaultInfo[] | null> => {
     try {
       const res = (await ctx.callAction('vaults', {})) as Partial<NotesVaultsResult> | undefined
       if (reqSeq !== store.vaultsReqSeq) return store.vaults
@@ -200,7 +201,8 @@ export async function ensureNotesVaultIndex(
   const reqSeq = (store.indexReqSeqByVault.get(vaultId) ?? 0) + 1
   store.indexReqSeqByVault.set(vaultId, reqSeq)
 
-  const promise = (async (): Promise<CachedVaultIndexEntry> => {
+  let promise: Promise<CachedVaultIndexEntry> | null = null
+  promise = (async (): Promise<CachedVaultIndexEntry> => {
     try {
       const res = (await ctx.callAction(
         'index',
