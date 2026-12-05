@@ -24,6 +24,7 @@ import {
   type MarkdownCodeBlockSpec,
   type PluginSlotContributionSpec,
   type ScreenSpec,
+  type ScreenWorkspaceTabsSpec,
   type SettingsPanelSpec,
   type SidebarItemBadgeSpec,
   type SidebarItemSpec,
@@ -47,6 +48,7 @@ export const UI_SPEC_PATTERNS = Object.freeze({
   completerItemsField: /^[A-Za-z0-9_$][A-Za-z0-9_$-]{0,127}$/,
   slotOwnerPluginId: /^[A-Za-z0-9:_-]+$/,
   slotName: /^[A-Za-z0-9._-]+$/,
+  screenParamKey: /^[A-Za-z0-9._-]+$/,
 })
 
 const NonEmptyString = Type.String({ minLength: 1 })
@@ -79,6 +81,17 @@ const CommandScreenIdsSchema = Type.Array(CommandScreenIdSchema, { minItems: 1 }
 const MarkdownLanguageSchema = Type.String({ pattern: UI_SPEC_PATTERNS.markdownLanguage.source })
 const CompleterDocNameSchema = Type.String({ pattern: UI_SPEC_PATTERNS.completerDocName.source })
 const CompleterItemsFieldSchema = Type.String({ pattern: UI_SPEC_PATTERNS.completerItemsField.source })
+const ScreenParamKeySchema = Type.String({ minLength: 1, pattern: UI_SPEC_PATTERNS.screenParamKey.source })
+
+const ScreenWorkspaceTabsSchema = Type.Object(
+  {
+    keyParams: Type.Array(ScreenParamKeySchema, { minItems: 1 }),
+    requiredKeyParams: Type.Optional(Type.Array(ScreenParamKeySchema, { minItems: 1 })),
+    itemIcon: Type.Optional(SearchKeywordSchema),
+    titleParam: Type.Optional(ScreenParamKeySchema),
+  },
+  { additionalProperties: false },
+)
 
 const CommandPaletteSpecSchema = Type.Object({
   slash: Type.Optional(CommandSlashSchema),
@@ -95,6 +108,7 @@ const CommandPaletteSpecSchema = Type.Object({
 
 const ScreenSpecSchema = Type.Object({
   keywords: Type.Optional(KeywordsSchema),
+  workspaceTabs: Type.Optional(ScreenWorkspaceTabsSchema),
 })
 
 const SettingsPanelSpecSchema = Type.Object({
@@ -222,7 +236,8 @@ const _uiSchemaParityLocks: [
     Static<typeof CommandPaletteSpecSchema>,
     Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>
   >,
-  AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords'>>,
+  AssertExact<Static<typeof ScreenWorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
+  AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs'>>,
   AssertExact<Static<typeof SettingsPanelSpecSchema>, Pick<SettingsPanelSpec, 'keywords'>>,
   AssertExact<Static<typeof PluginSlotTargetSchema>, Pick<PluginSlotContributionSpec, 'target'>>,
   AssertExact<Static<typeof TimelineRendererMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
@@ -237,6 +252,6 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
 ] = [
-  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
 ]
 void _uiSchemaParityLocks

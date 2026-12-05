@@ -45,7 +45,12 @@ import { StatusLight } from './StatusLight.js'
 import type { TabStripItem } from './tab-strip-model.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 
+/** Alias for a tab item rendered inside `<TabSwitcherDialog>` (carries optional `subtitle`). */
+export type TabSwitcherItem = TabStripItem
+
 export interface TabSwitcherDialogLabels {
+  /** Optional fallback dialog title when `title` prop is omitted. */
+  title?: string
   /** Close dialog button label (defaults to localized `uiCopy.close`). */
   close?: string
   /** Prefix for each tab row's close button accessible name (defaults to `close`). */
@@ -69,8 +74,8 @@ export interface TabSwitcherDialogProps {
   open: boolean
   /** Open state transition callback. */
   onOpenChange: (open: boolean) => void
-  /** Dialog heading rendered in `DialogTitle`. */
-  title: ReactNode
+  /** Dialog heading rendered in `DialogTitle` (falls back to `labels.title` or localized default). */
+  title?: ReactNode
   /** Open tabs to display in the switcher. */
   items: ReadonlyArray<TabStripItem>
   /** Currently active tab key. */
@@ -185,6 +190,7 @@ export function TabSwitcherDialog({
     }
   }, [open])
 
+  const resolvedTitle = hasRenderable(title) ? title : (labels?.title ?? t(uiCopy.openTabs))
   const closeLabel = labels?.close ?? t(uiCopy.close)
   const closeTabLabel = labels?.closeTab ?? closeLabel
   const pinLabel = labels?.pin ?? t(uiCopy.keepTabOpen)
@@ -298,7 +304,7 @@ export function TabSwitcherDialog({
             <div className="helmx-tab-switcher-header">
               <div className="helmx-tab-switcher-heading">
                 <DialogTitle className="helmx-modal-title helmx-tab-switcher-title">
-                  {title}
+                  {resolvedTitle}
                 </DialogTitle>
                 <span className="helmx-tab-switcher-count tabular-nums">{countLabel}</span>
               </div>

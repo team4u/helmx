@@ -13,11 +13,11 @@
  *   Fast Refresh rule). `ScreenFrame` is the pane skeleton shared with the web
  *   `ScreenHost` (host-only, not part of plugin-facing `UI_SHARED_EXPORTS`).
  */
-import { Children, Fragment, isValidElement, useEffect, useId, useState, type AriaRole, type HTMLAttributes, type ReactElement, type ReactNode } from 'react'
+import { Children, Fragment, isValidElement, useEffect, useId, useRef, useState, type AriaRole, type HTMLAttributes, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useUiTranslator } from './ui-locale-context.js'
-import { HelmxIcon } from './icons.js'
-import { useScreenHost } from './screen-host.js'
+import { HelmxIcon, type HelmxIconName } from './icons.js'
+import { useScreenHost, useScreenTopbarTrailing, type ScreenBeforeTabCloseHandler } from './screen-host.js'
 import { uiCopy } from './ui-copy.js'
 import { EmptyState } from './primitives/EmptyState.js'
 import { LoadingState } from './primitives/LoadingState.js'
@@ -67,6 +67,12 @@ export interface ScreenFrameProps {
   actions?: ReactNode
   /** Trailing content at the far right of `.pane-actions` (split toggle / close-split button). */
   topbarEnd?: ReactNode
+  /**
+   * Optional explicit trailing slot after `topbarEnd` (e.g. mobile `[N]` tab button).
+   * When omitted, automatically reads `useScreenTopbarTrailing()` from `ScreenTopbarTrailingContext`.
+   * Pass `null` to explicitly suppress inherited trailing controls (e.g. inside split panes).
+   */
+  topbarTrailing?: ReactNode
   /** Custom node rendered in place of the standard `.pane-topbar` composition. */
   topbar?: ReactNode
   /** Rendered verbatim between the topbar and the scroll stage (toolbar bar or host toolbar slot). */
@@ -97,6 +103,7 @@ export function ScreenFrame(props: ScreenFrameProps): ReactNode {
     subtitle,
     actions,
     topbarEnd,
+    topbarTrailing,
     topbar,
     toolbar,
     bodyId,
@@ -105,10 +112,13 @@ export function ScreenFrame(props: ScreenFrameProps): ReactNode {
     children,
   } = props
   const pluginScopeId = useUiScopeId()
+  const hostTopbarTrailing = useScreenTopbarTrailing()
+  const resolvedTopbarTrailing = topbarTrailing !== undefined ? topbarTrailing : hostTopbarTrailing
   const hasTitle = hasRenderable(title)
   const hasSubtitle = hasRenderable(subtitle)
   const hasActions = hasRenderable(actions)
   const hasTopbarEnd = hasRenderable(topbarEnd)
+  const hasTopbarTrailing = hasRenderable(resolvedTopbarTrailing)
 
   return (
     <div
@@ -123,10 +133,11 @@ export function ScreenFrame(props: ScreenFrameProps): ReactNode {
             {hasTitle && <span className="pane-title">{title}</span>}
             {hasSubtitle && <span className="screen-subtitle">{subtitle}</span>}
           </div>
-          {(hasActions || hasTopbarEnd) && (
+          {(hasActions || hasTopbarEnd || hasTopbarTrailing) && (
             <div className="pane-actions">
               {actions}
               {topbarEnd}
+              {hasTopbarTrailing && resolvedTopbarTrailing}
             </div>
           )}
         </div>
@@ -209,6 +220,21 @@ export interface ScreenProps {
    * (defaults to `title` when `title` is a string).
    */
   sidebarTitle?: string
+  /** Dynamic title reported to the enclosing host workspace tab & topbar (hosted mode). */
+  tabTitle?: string
+  /** Dynamic icon reported to the enclosing host workspace tab & topbar (hosted mode). */
+  tabIcon?: HelmxIconName
+  /** Dynamic tooltip reported to the enclosing host workspace tab (hosted mode). */
+  tabTooltip?: string
+  /** Dirty indicator reported to the enclosing host workspace tab (hosted mode). */
+  tabDirty?: boolean
+  /**
+   * Optional async close guard registered on the enclosing host workspace tab.
+   * Return `false` (or a Promise resolving to `false`) to veto closing the tab (e.g. while
+   * confirming unsaved edits). Persists across React `<Activity mode="hidden">` transitions
+   * and is cleaned up when the enclosing tab frame actually unmounts.
+   */
+  onBeforeTabClose?: ScreenBeforeTabCloseHandler
   /** Optional overlays (DetailDrawer, Dialog, ConfirmDialog) rendered outside the scroll body. */
   overlays?: ReactNode
   /** Optional `data-view` attribute stamped on the outer root element. */
@@ -248,6 +274,11 @@ export function Screen(props: ScreenProps): ReactNode {
     banner,
     sidebar,
     sidebarTitle,
+    tabTitle,
+    tabIcon,
+    tabTooltip,
+    tabDirty,
+    onBeforeTabClose,
     overlays,
     dataView,
     bodyId,
@@ -257,28 +288,79 @@ export function Screen(props: ScreenProps): ReactNode {
   const pluginScopeId = useUiScopeId()
   const {
     hosted,
+    active,
     headerActionsSlot,
     toolbarSlot,
     sidebarSlot,
     sidebarPluginId,
     onSidebarClaimChange,
+    onTabMetaChange,
+    setBeforeTabClose,
   } = useScreenHost()
   const hasToolbar = hasRenderable(toolbar)
   const hasBanner = hasRenderable(banner)
   const hasSidebar = hasRenderable(sidebar)
   const hasOverlays = hasRenderable(overlays)
   const topbarMode = topbar !== undefined && topbar !== false
-  const sidebarInHostSlot = !topbarMode && hosted && sidebarSlot != null && hasSidebar
+  const isHostActive = active !== false
+  const sidebarInHostSlot = !topbarMode && hosted && isHostActive && sidebarSlot != null && hasSidebar
   const resolvedSidebarLabel =
     sidebarTitle ?? (typeof title === 'string' ? title : undefined)
 
   useEffect(() => {
     if (topbarMode || !hosted || onSidebarClaimChange === undefined) return
+    if (!isHostActive) {
+      onSidebarClaimChange(false)
+      return
+    }
     onSidebarClaimChange(hasSidebar, hasSidebar ? resolvedSidebarLabel : undefined)
     return () => {
       onSidebarClaimChange(false)
     }
-  }, [topbarMode, hosted, onSidebarClaimChange, hasSidebar, resolvedSidebarLabel])
+  }, [topbarMode, hosted, isHostActive, onSidebarClaimChange, hasSidebar, resolvedSidebarLabel])
+
+  const hasPushedTabMetaRef = useRef(false)
+  useEffect(() => {
+    if (topbarMode || !hosted || onTabMetaChange === undefined) return
+    const hasAnyMeta =
+      tabTitle !== undefined ||
+      tabIcon !== undefined ||
+      tabTooltip !== undefined ||
+      tabDirty !== undefined
+    if (!hasAnyMeta && !hasPushedTabMetaRef.current) return
+    hasPushedTabMetaRef.current = true
+    onTabMetaChange({
+      title: tabTitle,
+      icon: tabIcon,
+      tooltip: tabTooltip,
+      dirty: tabDirty,
+    })
+    // CRITICAL: Do NOT clear tab metadata in cleanup — React `<Activity mode="hidden">`
+    // runs effect cleanups while the kept-alive tab is still open and potentially dirty.
+    // The host ScreenWindowFrame (outside `<Activity>`) clears metadata on real unmount.
+  }, [topbarMode, hosted, onTabMetaChange, tabTitle, tabIcon, tabTooltip, tabDirty])
+
+  const beforeTabCloseRef = useRef<ScreenBeforeTabCloseHandler | undefined>(onBeforeTabClose)
+  beforeTabCloseRef.current = onBeforeTabClose
+  const hasRegisteredBeforeCloseRef = useRef(false)
+  const hasBeforeTabClose = onBeforeTabClose !== undefined
+
+  useEffect(() => {
+    if (topbarMode || !hosted || setBeforeTabClose === undefined) return
+    if (hasBeforeTabClose) {
+      hasRegisteredBeforeCloseRef.current = true
+      setBeforeTabClose(() => {
+        const handler = beforeTabCloseRef.current
+        return handler !== undefined ? handler() : true
+      })
+    } else if (hasRegisteredBeforeCloseRef.current) {
+      hasRegisteredBeforeCloseRef.current = false
+      setBeforeTabClose(null)
+    }
+    // CRITICAL: Do NOT unregister in cleanup — React `<Activity mode="hidden">`
+    // runs effect cleanups while the tab stays open and must remain guarded!
+    // The host ScreenWindowFrame (outside `<Activity>`) unregisters on real unmount.
+  }, [topbarMode, hosted, setBeforeTabClose, hasBeforeTabClose])
   // Hosted with a toolbar slot: the bar portals above the host `.screen-host-body`;
   // without a slot (standalone / SSR) it falls back to the sticky inline bar.
   const toolbarInHostSlot = hosted && toolbarSlot != null && hasToolbar

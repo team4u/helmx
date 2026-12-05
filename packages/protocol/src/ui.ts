@@ -120,6 +120,19 @@ export interface SidebarItemSpec extends UiSpecBase {
 }
 
 // 2. screen (full-screen custom view, supports left/right split view side by side)
+
+/** Declarative multi-document workspace tab flattening spec for a plugin screen. */
+export interface ScreenWorkspaceTabsSpec {
+  /** Ordered non-empty unique `sp.*` param keys forming a document tab identity (e.g. `['vault', 'path']`). */
+  keyParams: string[]
+  /** Non-empty unique subset of `keyParams` that MUST be present & non-empty to spawn a document tab instead of the screen's base/index tab (e.g. `['path']`). Defaults to all `keyParams`. */
+  requiredKeyParams?: string[]
+  /** Default HelmxIcon name for document tabs before the screen reports a dynamic `tabIcon` (e.g. `'file-text'`). */
+  itemIcon?: string
+  /** Optional key in `keyParams` whose basename is used as immediate fallback tab label before dynamic `tabTitle` arrives (e.g. `'path'`). */
+  titleParam?: string
+}
+
 export interface ScreenSpec extends UiSpecBase {
   label: LocalizedText
   icon?: string
@@ -127,6 +140,8 @@ export interface ScreenSpec extends UiSpecBase {
   description?: LocalizedText
   /** Optional search keywords for Omnibox indexing (trimmed non-empty strings). */
   keywords?: string[]
+  /** Opt-in: flatten document sub-routes of this screen into peer host workspace tabs. */
+  workspaceTabs?: ScreenWorkspaceTabsSpec
 }
 
 // 3. timeline.renderer (take over timeline entries by entry kind / metadata)
@@ -829,6 +844,18 @@ export interface CallActionOptions {
   conversationId?: number
 }
 
+export interface OpenScreenOptions {
+  /** Workspace tab open mode (`'preview'` replaces clean preview slot; `'pinned'` keeps open). */
+  tabMode?: 'preview' | 'pinned'
+  /** Browser history entry behavior (`'push'` default or `'replace'`). */
+  history?: 'push' | 'replace'
+}
+
+export interface CloseScreenOptions {
+  /** Bypass any registered `onBeforeTabClose` guard (e.g. after confirming discard or deleting the resource). */
+  force?: boolean
+}
+
 export interface OpenAgentStandbyOptions {
   /** Open in the right stage pane (split view; degrades to primary on narrow viewports with an empty right stage). */
   split?: boolean
@@ -861,7 +888,9 @@ export interface PluginClientContext {
   /** Submits input to the target or current conversation; explicitly rejects when there is none. */
   submitInput(text: string, options?: { conversationId?: number; whenBusy?: WhenBusy }): Promise<void>
   /** Opens a target on the main screen (conversation:<id> / screen:<pluginId>/<screenId> etc.). */
-  openScreen(target: string): void
+  openScreen(target: string, options?: OpenScreenOptions): void
+  /** Closes a matching primary workspace tab by target string (e.g. after deleting a background document). */
+  closeScreen?(target: string, options?: CloseScreenOptions): void
   /** Opens a target in the right stage pane (split / right-stage view). */
   openSplitScreen(target: string): void
   /** Opens an agent's standby composer (`agent:<profileId>`), optionally staging text into the unsent draft and focusing the caret at the end. */
@@ -1169,6 +1198,7 @@ export const UI_SHARED_EXPORTS = [
   'LoadingState',
   'Screen',
   'useScreenSidebarHosted',
+  'useScreenTabHost',
   'ScreenSection',
   'ScreenToolbar',
   'MasterDetail',

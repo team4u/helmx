@@ -225,7 +225,10 @@ export function createPluginClientContext(
         ...(options?.whenBusy !== undefined ? { whenBusy: options.whenBusy } : {}),
       })
     },
-    openScreen: (target) => port.openTarget(target),
+    openScreen: (target, options) => port.openTarget(target, options),
+    ...(port.closeTarget !== undefined
+      ? { closeScreen: (target, options) => port.closeTarget!(target, options) }
+      : {}),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
     openAgentStandby: (profileId, options) => {
       const trimmed = typeof profileId === 'string' ? profileId.trim() : ''

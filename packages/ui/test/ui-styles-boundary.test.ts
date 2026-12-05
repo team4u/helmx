@@ -37,6 +37,8 @@ const UI_HOST_EXPORTS = [
   'UiLocaleContext',
   'ScreenHostContext',
   'useScreenHost',
+  'ScreenTopbarTrailingContext',
+  'useScreenTopbarTrailing',
   'ScreenFrame',
   'TabCountButton',
   'TabSwitcherDialog',

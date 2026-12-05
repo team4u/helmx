@@ -14,13 +14,28 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import React from 'react'
+import React, { Activity } from 'react'
+import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { renderToString } = await import('react-dom/server')
-const { TabCountButton, TabSwitcherDialog, Button } = await import('../src/index.js')
-import type { TabStripItem } from '../src/index.js'
+const {
+  TabCountButton,
+  TabSwitcherDialog,
+  Button,
+  Screen,
+  ScreenFrame,
+  ScreenHostContext,
+  ScreenTopbarTrailingContext,
+  useScreenTabHost,
+  useScreenSidebarHosted,
+} = await import('../src/index.js')
+import type {
+  TabStripItem,
+  ScreenTabMetaUpdate,
+  ScreenBeforeTabCloseHandler,
+} from '../src/index.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -342,5 +357,220 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
     restoreViewport()
     act(() => root.unmount())
     host.remove()
+  }
+})
+
+test('ScreenFrame renders ScreenTopbarTrailingContext control in .pane-actions and allows explicit suppression', { timeout: 60_000 }, () => {
+  // Even when ScreenFrame has zero actions and zero topbarEnd, inherited topbarTrailing renders in .pane-actions.
+  const html = renderToString(
+    e(
+      ScreenTopbarTrailingContext.Provider,
+      {
+        value: e(TabCountButton, {
+          count: 3,
+          ariaLabel: '3 open tabs',
+        }),
+      },
+      e(ScreenFrame, { title: 'Empty Center' }, e('div', null, 'Body')),
+    ),
+  )
+  assert.match(html, /pane-actions/)
+  assert.match(html, /helmx-tab-count-btn/)
+  assert.match(html, /aria-label="3 open tabs"/)
+
+  // Explicit `topbarTrailing={null}` suppresses inherited trailing controls (e.g. split panes).
+  const suppressedHtml = renderToString(
+    e(
+      ScreenTopbarTrailingContext.Provider,
+      {
+        value: e(TabCountButton, {
+          count: 3,
+          ariaLabel: '3 open tabs',
+        }),
+      },
+      e(ScreenFrame, { title: 'Split Pane', topbarTrailing: null }, e('div', null, 'Body')),
+    ),
+  )
+  assert.doesNotMatch(suppressedHtml, /helmx-tab-count-btn/)
+  assert.doesNotMatch(suppressedHtml, /pane-actions/)
+})
+
+test('Screen tab bridge: useScreenTabHost, dynamic tab meta & beforeClose survive <Activity mode="hidden"> while sidebar claim releases', { timeout: 60_000 }, async () => {
+  assert.ok(
+    (UI_SHARED_EXPORTS as readonly string[]).includes('useScreenTabHost'),
+    'UI_SHARED_EXPORTS must include useScreenTabHost',
+  )
+
+  const host = document.createElement('div')
+  const sidebarSlot = document.createElement('div')
+  document.body.appendChild(host)
+  document.body.appendChild(sidebarSlot)
+  const root = createRoot(host)
+
+  const metaUpdates: ScreenTabMetaUpdate[] = []
+  const guardEvents: Array<'registered' | 'cleared'> = []
+  const state: {
+    activeGuard: ScreenBeforeTabCloseHandler | null
+    capturedTabHost: ReturnType<typeof useScreenTabHost> | null
+    capturedSidebarHosted: boolean
+  } = {
+    activeGuard: null,
+    capturedTabHost: null,
+    capturedSidebarHosted: false,
+  }
+  const sidebarClaims: Array<{ claimed: boolean; label?: string }> = []
+  let pinCalls = 0
+  const closeCalls: Array<{ force?: boolean } | undefined> = []
+
+  function DemoDocScreen({
+    title,
+    dirty,
+    guardEnabled,
+    guardResult,
+  }: {
+    title: string
+    dirty: boolean
+    guardEnabled: boolean
+    guardResult: boolean
+  }) {
+    state.capturedTabHost = useScreenTabHost()
+    state.capturedSidebarHosted = useScreenSidebarHosted().hosted
+    return e(
+      Screen,
+      {
+        title: 'Notes',
+        tabTitle: title,
+        tabIcon: 'file-text',
+        tabTooltip: `docs/${title}.md`,
+        tabDirty: dirty,
+        onBeforeTabClose: guardEnabled ? () => guardResult : undefined,
+        sidebar: e('div', { className: 'demo-sidebar-tree' }, 'Tree'),
+      },
+      e('div', null, title),
+    )
+  }
+
+  function renderHost({
+    mode,
+    active,
+    title,
+    dirty,
+    guardEnabled,
+    guardResult,
+  }: {
+    mode: 'visible' | 'hidden'
+    active: boolean
+    title: string
+    dirty: boolean
+    guardEnabled: boolean
+    guardResult: boolean
+  }) {
+    return (
+      <ScreenHostContext.Provider
+        value={{
+          hosted: true,
+          multiDocHosted: true,
+          active,
+          sidebarSlot: active ? sidebarSlot : null,
+          onSidebarClaimChange: (claimed, label) => sidebarClaims.push({ claimed, label }),
+          onTabMetaChange: (meta) => metaUpdates.push(meta),
+          setBeforeTabClose: (handler) => {
+            state.activeGuard = handler
+            guardEvents.push(handler !== null ? 'registered' : 'cleared')
+          },
+          onPinTab: () => {
+            pinCalls += 1
+          },
+          onCloseTab: (opts) => {
+            closeCalls.push(opts)
+          },
+        }}
+      >
+        <Activity mode={mode}>
+          <DemoDocScreen
+            title={title}
+            dirty={dirty}
+            guardEnabled={guardEnabled}
+            guardResult={guardResult}
+          />
+        </Activity>
+      </ScreenHostContext.Provider>
+    )
+  }
+
+  try {
+    // 1. Visible mount: pushes tab meta, registers close guard, claims sidebar, exposes pinTab/closeTab.
+    await act(async () => {
+      root.render(
+        renderHost({
+          mode: 'visible',
+          active: true,
+          title: 'Spec',
+          dirty: true,
+          guardEnabled: true,
+          guardResult: false,
+        }),
+      )
+    })
+
+    assert.equal(state.capturedTabHost?.multiDocHosted, true)
+    assert.equal(state.capturedTabHost?.active, true)
+    assert.equal(state.capturedSidebarHosted, true)
+    assert.deepEqual(metaUpdates, [
+      { title: 'Spec', icon: 'file-text', tooltip: 'docs/Spec.md', dirty: true },
+    ])
+    assert.deepEqual(guardEvents, ['registered'])
+    assert.equal(await state.activeGuard?.(), false)
+    assert.deepEqual(sidebarClaims, [{ claimed: true, label: 'Notes' }])
+    assert.ok(sidebarSlot.querySelector('.demo-sidebar-tree') !== null)
+
+    state.capturedTabHost?.pinTab?.()
+    state.capturedTabHost?.closeTab?.({ force: true })
+    assert.equal(pinCalls, 1)
+    assert.deepEqual(closeCalls, [{ force: true }])
+
+    // 2. Transition to <Activity mode="hidden"> + active=false:
+    //    - Sidebar claim MUST be released;
+    //    - tabMeta and beforeClose guard MUST NOT be cleared by effect cleanup!
+    await act(async () => {
+      root.render(
+        renderHost({
+          mode: 'hidden',
+          active: false,
+          title: 'Spec',
+          dirty: true,
+          guardEnabled: true,
+          guardResult: false,
+        }),
+      )
+    })
+
+    assert.equal(sidebarClaims[sidebarClaims.length - 1]?.claimed, false, 'hiding Activity releases sidebar claim')
+    assert.equal(metaUpdates.length, 1, 'hiding Activity must NOT clear tabMeta in cleanup')
+    assert.deepEqual(guardEvents, ['registered'], 'hiding Activity must NOT unregister beforeClose guard')
+    assert.equal(await state.activeGuard?.(), false, 'hidden dirty tab close guard still vetoes close')
+
+    // 3. Return to visible and explicitly remove onBeforeTabClose -> clears guard cleanly.
+    await act(async () => {
+      root.render(
+        renderHost({
+          mode: 'visible',
+          active: true,
+          title: 'Spec v2',
+          dirty: false,
+          guardEnabled: false,
+          guardResult: true,
+        }),
+      )
+    })
+
+    assert.equal(metaUpdates[metaUpdates.length - 1]?.title, 'Spec v2')
+    assert.equal(metaUpdates[metaUpdates.length - 1]?.dirty, false)
+    assert.equal(state.activeGuard, null, 'explicitly passing onBeforeTabClose=undefined clears close guard')
+    assert.equal(guardEvents[guardEvents.length - 1], 'cleared')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    sidebarSlot.remove()
   }
 })

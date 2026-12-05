@@ -68,8 +68,21 @@ export type {
 } from './ui-locale-context.js'
 export { UiLocaleProvider } from './UiLocaleProvider.js'
 export type { UiLocaleProviderProps } from './UiLocaleProvider.js'
-export { ScreenHostContext, useScreenHost, useScreenSidebarHosted } from './screen-host.js'
-export type { ScreenHostState, ScreenSidebarHostedState } from './screen-host.js'
+export {
+  ScreenHostContext,
+  useScreenHost,
+  useScreenSidebarHosted,
+  useScreenTabHost,
+  ScreenTopbarTrailingContext,
+  useScreenTopbarTrailing,
+} from './screen-host.js'
+export type {
+  ScreenHostState,
+  ScreenSidebarHostedState,
+  ScreenTabHostState,
+  ScreenTabMetaUpdate,
+  ScreenBeforeTabCloseHandler,
+} from './screen-host.js'
 export {
   FieldContext,
   useFieldContext,
@@ -119,6 +132,7 @@ export { TabCountButton } from './primitives/TabCountButton.js'
 export type { TabCountButtonProps } from './primitives/TabCountButton.js'
 export { TabSwitcherDialog } from './primitives/TabSwitcherDialog.js'
 export type {
+  TabSwitcherItem,
   TabSwitcherDialogProps,
   TabSwitcherDialogLabels,
 } from './primitives/TabSwitcherDialog.js'

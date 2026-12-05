@@ -29,6 +29,8 @@ export interface TabCountButtonProps
   active?: boolean
   /** Accessible name used as `aria-label` (and default `title` when omitted). */
   label?: string
+  /** Optional camelCase alias for `aria-label` (mirrors `SearchBoxProps.ariaLabel`). */
+  ariaLabel?: string
 }
 
 function formatTabCount(count: number): { text: string; overflow: boolean } {
@@ -56,6 +58,7 @@ export const TabCountButton = React.forwardRef<HTMLButtonElement, TabCountButton
       statusLabel,
       active,
       label,
+      ariaLabel: camelAriaLabel,
       title,
       type = 'button',
       'aria-label': ariaLabel,
@@ -67,7 +70,7 @@ export const TabCountButton = React.forwardRef<HTMLButtonElement, TabCountButton
   ) {
     const t = useUiTranslator()
     const { text, overflow } = formatTabCount(count)
-    const resolvedAriaLabel = nonBlankString(ariaLabel)
+    const resolvedAriaLabel = nonBlankString(ariaLabel) ?? nonBlankString(camelAriaLabel)
     const resolvedLabel = nonBlankString(label)
     const fallbackName = `${t(uiCopy.openTabs)} (${text})`
     const accessibleName = resolvedAriaLabel ?? resolvedLabel ?? fallbackName

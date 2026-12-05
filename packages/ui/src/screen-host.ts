@@ -10,7 +10,19 @@
  * controls (same place the Web centers put their header actions) instead of an
  * extra row below it.
  */
-import { createContext, useContext, useMemo } from 'react'
+import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import type { HelmxIconName } from './icons.js'
+
+/** Dynamic metadata pushed by a hosted `<Screen>` up to its enclosing workspace tab & topbar. */
+export interface ScreenTabMetaUpdate {
+  readonly title?: string
+  readonly icon?: HelmxIconName
+  readonly tooltip?: string
+  readonly dirty?: boolean
+}
+
+/** Async-capable close guard registered by a hosted `<Screen>` (`false` vetoes closing the tab). */
+export type ScreenBeforeTabCloseHandler = () => boolean | Promise<boolean>
 
 export interface ScreenHostState {
   readonly hosted: boolean
@@ -43,7 +55,7 @@ export interface ScreenHostState {
   readonly sidebarPluginId?: string
   /**
    * Invoked by `<Screen>` when it claims or releases the host sidebar slot
-   * (cleaned up with `false` on unmount).
+   * (cleaned up with `false` on unmount or `<Activity mode="hidden">`).
    */
   readonly onSidebarClaimChange?: (claimed: boolean, label?: string) => void
   /**
@@ -51,6 +63,18 @@ export interface ScreenHostState {
    * sidebar is selected (items may also set `data-sidebar-nav-close="true"`).
    */
   readonly closeMobileSidebar?: () => void
+  /** True when mounted in primary `ScreenWindowStage` for a screen declaring `workspaceTabs`. */
+  readonly multiDocHosted?: boolean
+  /** True when visible (`false` while hidden inside React `<Activity>`). Defaults to `true`. */
+  readonly active?: boolean
+  /** Report dynamic tab/topbar title, icon, tooltip, and dirty state. */
+  readonly onTabMetaChange?: (meta: ScreenTabMetaUpdate) => void
+  /** Register/clear async close guard (persists across `<Activity mode="hidden">`; cleared on frame unmount). */
+  readonly setBeforeTabClose?: (handler: ScreenBeforeTabCloseHandler | null) => void
+  /** Pin enclosing workspace tab (`preview` -> `pinned`). */
+  readonly onPinTab?: () => void
+  /** Programmatically close enclosing workspace tab (`force: true` bypasses `beforeClose` guard). */
+  readonly onCloseTab?: (options?: { force?: boolean }) => void
 }
 
 export interface ScreenSidebarHostedState {
@@ -60,30 +84,73 @@ export interface ScreenSidebarHostedState {
   readonly closeMobileSidebar?: () => void
 }
 
+export interface ScreenTabHostState {
+  /** True when mounted in primary `ScreenWindowStage` for a screen declaring `workspaceTabs`. */
+  readonly multiDocHosted: boolean
+  /** True when visible (`false` while hidden inside React `<Activity>`). Defaults to `true`. */
+  readonly active: boolean
+  /** Pin enclosing workspace tab (`preview` -> `pinned`). */
+  readonly pinTab?: () => void
+  /** Programmatically close enclosing workspace tab (`force: true` bypasses `beforeClose` guard). */
+  readonly closeTab?: (options?: { force?: boolean }) => void
+}
+
 const DEFAULT_SCREEN_HOST_STATE: ScreenHostState = Object.freeze({ hosted: false })
 
 /** Provided by the host ScreenHost only (never part of plugin-facing UI_SHARED_EXPORTS). */
 export const ScreenHostContext = createContext<ScreenHostState>(DEFAULT_SCREEN_HOST_STATE)
 
-/** Read the host screen shell state (hosted flag + optional top bar / toolbar / sidebar slots). */
+/** Read the host screen shell state (hosted flag + optional top bar / toolbar / sidebar / tab slots). */
 export function useScreenHost(): ScreenHostState {
   return useContext(ScreenHostContext)
 }
 
 /**
+ * Host-only context injecting trailing mobile topbar controls (such as the browser-style
+ * `[N]` `<TabCountButton>`) once around `.helmx-primary-pane` so every primary `ScreenFrame`
+ * renders it automatically without prop-drilling or leaking into split panes.
+ */
+export const ScreenTopbarTrailingContext = createContext<ReactNode>(null)
+
+/** Read the host-injected trailing topbar control (null outside primary pane or on desktop). */
+export function useScreenTopbarTrailing(): ReactNode {
+  return useContext(ScreenTopbarTrailingContext)
+}
+
+/**
  * Reports whether the enclosing `<Screen>` has an active host left-sidebar portal slot
- * (true on primary screen mounts; false in split-pane, standalone, or SSR).
+ * (true on visible primary screen mounts; false in hidden `<Activity>`, split-pane, standalone, or SSR).
  * Lets tree-based plugin screens omit their inline fallback sidebar when portalled
  * into the host sidebar.
  */
 export function useScreenSidebarHosted(): ScreenSidebarHostedState {
-  const { hosted, sidebarSlot, closeMobileSidebar } = useScreenHost()
-  const sidebarHosted = hosted && sidebarSlot != null
+  const { hosted, active, sidebarSlot, closeMobileSidebar } = useScreenHost()
+  const sidebarHosted = hosted && active !== false && sidebarSlot != null
   return useMemo<ScreenSidebarHostedState>(
     () =>
       closeMobileSidebar !== undefined
         ? { hosted: sidebarHosted, closeMobileSidebar }
         : { hosted: sidebarHosted },
     [sidebarHosted, closeMobileSidebar],
+  )
+}
+
+/**
+ * Plugin-facing workspace tab host hook: exposes whether the enclosing screen is flattened
+ * into primary multi-doc workspace tabs (`multiDocHosted`), whether its kept-alive frame is
+ * currently visible (`active`), and tab lifecycle handles (`pinTab` / `closeTab`).
+ */
+export function useScreenTabHost(): ScreenTabHostState {
+  const { hosted, multiDocHosted, active, onPinTab, onCloseTab } = useScreenHost()
+  const isMultiDoc = hosted && multiDocHosted === true
+  const isActive = active !== false
+  return useMemo<ScreenTabHostState>(
+    () => ({
+      multiDocHosted: isMultiDoc,
+      active: isActive,
+      ...(onPinTab !== undefined ? { pinTab: onPinTab } : {}),
+      ...(onCloseTab !== undefined ? { closeTab: onCloseTab } : {}),
+    }),
+    [isMultiDoc, isActive, onPinTab, onCloseTab],
   )
 }

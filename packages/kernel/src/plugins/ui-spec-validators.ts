@@ -600,10 +600,109 @@ const SCREEN_CHECKER = Compile(UI_SPEC_SCHEMAS.screen);
 function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
   validateOptionalDescription(spec, id, ctx);
-  runCompiledUiSchema(SCREEN_CHECKER, spec, id, ctx, () => ({
-    message: `plugin ${pluginId} ui.screen keywords must be an array of non-empty trimmed strings`,
-    details: { pluginId, id },
-  }));
+  if (spec['workspaceTabs'] !== undefined && !isPlainObject(spec['workspaceTabs'])) {
+    throw new HelmxError(
+      'invalid_ui_spec',
+      `plugin ${pluginId} ui.screen workspaceTabs must be a plain object { keyParams, requiredKeyParams?, itemIcon?, titleParam? }`,
+      400,
+      { pluginId, id },
+    );
+  }
+  runCompiledUiSchema(SCREEN_CHECKER, spec, id, ctx, (errors) => {
+    const err = findErrorByPathPrefix(errors, [
+      '/keywords',
+      '/workspaceTabs/keyParams',
+      '/workspaceTabs/requiredKeyParams',
+      '/workspaceTabs/itemIcon',
+      '/workspaceTabs/titleParam',
+      '/workspaceTabs',
+    ]);
+    const p = err?.instancePath ?? '';
+    if (p.startsWith('/workspaceTabs/keyParams')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.keyParams must be a non-empty array of valid param keys (/^[A-Za-z0-9._-]+$/)`,
+        details: { pluginId, id },
+      };
+    }
+    if (p.startsWith('/workspaceTabs/requiredKeyParams')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.requiredKeyParams must be a non-empty array of valid param keys (/^[A-Za-z0-9._-]+$/)`,
+        details: { pluginId, id },
+      };
+    }
+    if (p.startsWith('/workspaceTabs/itemIcon')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.itemIcon must be a non-empty trimmed string`,
+        details: { pluginId, id },
+      };
+    }
+    if (p.startsWith('/workspaceTabs/titleParam')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs.titleParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`,
+        details: { pluginId, id },
+      };
+    }
+    if (p.startsWith('/workspaceTabs')) {
+      return {
+        message: `plugin ${pluginId} ui.screen workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam? }`,
+        details: { pluginId, id },
+      };
+    }
+    return {
+      message: `plugin ${pluginId} ui.screen keywords must be an array of non-empty trimmed strings`,
+      details: { pluginId, id },
+    };
+  });
+
+  const workspaceTabs = spec['workspaceTabs'] as Record<string, unknown> | undefined;
+  if (workspaceTabs === undefined) return;
+
+  const keyParams = workspaceTabs['keyParams'] as string[];
+  assertUniqueStrings(keyParams, pluginId, 'ui.screen workspaceTabs.keyParams contains duplicate items', {
+    pluginId,
+    id,
+  });
+  for (const key of keyParams) {
+    if (UNSAFE_TOP_LEVEL_KEYS.has(key)) {
+      throw new HelmxError(
+        'invalid_ui_spec',
+        `plugin ${pluginId} ui.screen workspaceTabs.keyParams "${key}" is forbidden (prototype key)`,
+        400,
+        { pluginId, id, key },
+      );
+    }
+  }
+  const keyParamSet = new Set(keyParams);
+
+  const requiredKeyParams = workspaceTabs['requiredKeyParams'] as string[] | undefined;
+  if (requiredKeyParams !== undefined) {
+    assertUniqueStrings(
+      requiredKeyParams,
+      pluginId,
+      'ui.screen workspaceTabs.requiredKeyParams contains duplicate items',
+      { pluginId, id },
+    );
+    for (const key of requiredKeyParams) {
+      if (!keyParamSet.has(key)) {
+        throw new HelmxError(
+          'invalid_ui_spec',
+          `plugin ${pluginId} ui.screen workspaceTabs.requiredKeyParams "${key}" must be declared in workspaceTabs.keyParams`,
+          400,
+          { pluginId, id, key },
+        );
+      }
+    }
+  }
+
+  const titleParam = workspaceTabs['titleParam'] as string | undefined;
+  if (titleParam !== undefined && !keyParamSet.has(titleParam)) {
+    throw new HelmxError(
+      'invalid_ui_spec',
+      `plugin ${pluginId} ui.screen workspaceTabs.titleParam "${titleParam}" must be declared in workspaceTabs.keyParams`,
+      400,
+      { pluginId, id, titleParam },
+    );
+  }
 }
 
 const SETTINGS_PANEL_CHECKER = Compile(UI_SPEC_SCHEMAS['settings.panel']);

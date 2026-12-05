@@ -805,6 +805,7 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
 
   ctx.openScreen('conversation:1')
   ctx.openSplitScreen('screen:builtin:herdr/overview')
+  assert.equal(ctx.closeScreen, undefined, 'closeScreen is omitted when host port does not implement closeTarget')
   const sampleRef: SDK.ContextReference = {
     provider: 'core:workspace',
     id: 'topics/overview.md#L10-L25',
@@ -838,6 +839,39 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
   ctx.openArtifact('art-1')
   ctx.openWorkbench('plugin:builtin:memory/main')
   ctx.openWorkbench('tasks')
+
+  // openScreen forwards tabMode/history options and closeScreen forwards target/force when closeTarget is wired.
+  const navCalls: Array<{ op: 'open' | 'close'; target: string; options?: unknown }> = []
+  const ctxWithTabNav = SDK.createPluginClientContext(
+    {
+      ...port,
+      openTarget: (target, options) => {
+        navCalls.push({ op: 'open', target, options })
+      },
+      closeTarget: (target, options) => {
+        navCalls.push({ op: 'close', target, options })
+      },
+    },
+    'builtin:notes',
+    undefined,
+  )
+  ctxWithTabNav.openScreen('screen:builtin:notes/library?path=a.md', {
+    tabMode: 'preview',
+    history: 'push',
+  })
+  ctxWithTabNav.closeScreen?.('screen:builtin:notes/library?path=a.md', { force: true })
+  assert.deepEqual(navCalls, [
+    {
+      op: 'open',
+      target: 'screen:builtin:notes/library?path=a.md',
+      options: { tabMode: 'preview', history: 'push' },
+    },
+    {
+      op: 'close',
+      target: 'screen:builtin:notes/library?path=a.md',
+      options: { force: true },
+    },
+  ])
   ctx.openWorkbench('artifacts')
   ctx.closeWorkbench()
   assert.deepEqual(log.drawers, [3])

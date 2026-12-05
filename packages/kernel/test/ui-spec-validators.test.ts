@@ -475,3 +475,153 @@ test('commandPalette: acceptsArgs & argField validation', { timeout: 60_000 }, (
   }
 });
 
+test('screen: workspaceTabs declarative multi-doc spec accepts valid config and rejects malformed/duplicate/subset/prototype inputs', { timeout: 60_000 }, () => {
+  const ctx = makeCtx('screen');
+
+  // Valid full declaration
+  validateUiSpecLate(
+    'screen',
+    {
+      id: 'library',
+      label: 'Notes',
+      workspaceTabs: {
+        keyParams: ['vault', 'path'],
+        requiredKeyParams: ['path'],
+        itemIcon: 'file-text',
+        titleParam: 'path',
+      },
+    },
+    'library',
+    ctx,
+  );
+
+  // Valid minimal declaration (keyParams only)
+  validateUiSpecLate(
+    'screen',
+    {
+      id: 'docs',
+      label: 'Docs',
+      workspaceTabs: {
+        keyParams: ['doc.id'],
+      },
+    },
+    'docs',
+    ctx,
+  );
+
+  // Non-object workspaceTabs rejects
+  expectThrow(
+    () => validateUiSpecLate('screen', { id: 'bad', workspaceTabs: 'vault' }, 'bad', ctx),
+    'invalid_ui_spec',
+    'workspaceTabs must be a plain object',
+  );
+
+  // Unknown property on workspaceTabs rejects
+  expectThrow(
+    () =>
+      validateUiSpecLate(
+        'screen',
+        { id: 'bad-extra', workspaceTabs: { keyParams: ['path'], extra: true } },
+        'bad-extra',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'workspaceTabs only allows',
+  );
+
+  // Empty or invalid keyParams rejects
+  expectThrow(
+    () => validateUiSpecLate('screen', { id: 'empty', workspaceTabs: { keyParams: [] } }, 'empty', ctx),
+    'invalid_ui_spec',
+    'workspaceTabs.keyParams',
+  );
+  expectThrow(
+    () => validateUiSpecLate('screen', { id: 'bad-key', workspaceTabs: { keyParams: ['bad key'] } }, 'bad-key', ctx),
+    'invalid_ui_spec',
+    'workspaceTabs.keyParams',
+  );
+  expectThrow(
+    () => validateUiSpecLate('screen', { id: 'dup', workspaceTabs: { keyParams: ['path', 'path'] } }, 'dup', ctx),
+    'invalid_ui_spec',
+    'keyParams contains duplicate items',
+  );
+
+  // Prototype keys rejected
+  for (const unsafeKey of ['__proto__', 'constructor', 'prototype']) {
+    expectThrow(
+      () =>
+        validateUiSpecLate(
+          'screen',
+          { id: 'unsafe', workspaceTabs: { keyParams: [unsafeKey] } },
+          'unsafe',
+          ctx,
+        ),
+      'invalid_ui_spec',
+      'prototype key',
+    );
+  }
+
+  // requiredKeyParams must be non-empty, unique, and a subset of keyParams
+  expectThrow(
+    () =>
+      validateUiSpecLate(
+        'screen',
+        { id: 'req-empty', workspaceTabs: { keyParams: ['path'], requiredKeyParams: [] } },
+        'req-empty',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'workspaceTabs.requiredKeyParams',
+  );
+  expectThrow(
+    () =>
+      validateUiSpecLate(
+        'screen',
+        { id: 'req-dup', workspaceTabs: { keyParams: ['path'], requiredKeyParams: ['path', 'path'] } },
+        'req-dup',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'requiredKeyParams contains duplicate items',
+  );
+  expectThrow(
+    () =>
+      validateUiSpecLate(
+        'screen',
+        { id: 'req-subset', workspaceTabs: { keyParams: ['vault'], requiredKeyParams: ['path'] } },
+        'req-subset',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'must be declared in workspaceTabs.keyParams',
+  );
+
+  // titleParam must be in keyParams
+  expectThrow(
+    () =>
+      validateUiSpecLate(
+        'screen',
+        { id: 'title-subset', workspaceTabs: { keyParams: ['vault'], titleParam: 'path' } },
+        'title-subset',
+        ctx,
+      ),
+    'invalid_ui_spec',
+    'workspaceTabs.titleParam',
+  );
+
+  // itemIcon must be non-empty trimmed string
+  for (const badIcon of ['', '   ', ' file-text', 'file-text ']) {
+    expectThrow(
+      () =>
+        validateUiSpecLate(
+          'screen',
+          { id: 'bad-icon', workspaceTabs: { keyParams: ['path'], itemIcon: badIcon } },
+          'bad-icon',
+          ctx,
+        ),
+      'invalid_ui_spec',
+      'workspaceTabs.itemIcon',
+    );
+  }
+});
+

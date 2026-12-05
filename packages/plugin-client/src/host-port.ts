@@ -25,6 +25,7 @@ import { createContext, useContext } from 'react'
 import type { ComponentType, MouseEvent, ReactNode } from 'react'
 import type {
   AskSpec,
+  CloseScreenOptions,
   ComposerController,
   ConversationDetail,
   ConversationLive,
@@ -37,6 +38,7 @@ import type {
   LocaleTranslator,
   NodeDirectoryListing,
   OpenAgentStandbyOptions,
+  OpenScreenOptions,
   PluginSlotContributionSpec,
   UsePluginsResult,
   WhenBusy,
@@ -278,7 +280,9 @@ export interface PluginClientActionPort {
 
 /** Navigation targets, drawer / artifact / workbench opening and notifications. */
 export interface PluginClientNavigationPort {
-  openTarget(target: string, options?: { split?: boolean }): void
+  openTarget(target: string, options?: ({ split?: boolean } & OpenScreenOptions)): void
+  /** Optional: closes a matching primary workspace tab by target string (e.g. after deleting a background document). */
+  closeTarget?(target: string, options?: CloseScreenOptions): void
   openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void
   openConversationDrawer(conversationId: number): void
   openArtifactPreview(artifactId: string, conversationId?: number): void
