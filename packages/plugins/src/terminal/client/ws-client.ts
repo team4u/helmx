@@ -20,7 +20,7 @@ import {
 } from './types.ts'
 
 export const TERMINAL_TICKET_ENDPOINT = `/api/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/channels/${encodeURIComponent(TERMINAL_CHANNEL_ID)}/ticket`
-export const TERMINAL_WS_PATH = `/ws/plugins/${TERMINAL_PLUGIN_ID}/${TERMINAL_CHANNEL_ID}`
+export const TERMINAL_WS_PATH = `/ws/plugins/${encodeURIComponent(TERMINAL_PLUGIN_ID)}/${encodeURIComponent(TERMINAL_CHANNEL_ID)}`
 
 export const DEFAULT_RECONNECT_DELAYS_MS: readonly number[] = [1000, 2000, 5000, 15000]
 

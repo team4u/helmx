@@ -650,12 +650,13 @@ describe('builtin:terminal client frontend', () => {
     assert.equal((fetchCalls[0]!.init?.headers as Record<string, string>)['Authorization'], 'Bearer user-token-xyz')
     assert.equal(fetchCalls[0]!.init?.body, JSON.stringify({ terminalId: 'term-1' }))
 
-    // 2. WS URL has zero token/ticket query params
-    assert.equal(sockets.length, 1)
-    const ws1 = sockets[0]!
-    assert.equal(ws1.url, `ws://localhost:3202${TERMINAL_WS_PATH}`)
-    assert.ok(!ws1.url.includes('tkt-secret-1'))
-    assert.ok(!ws1.url.includes('user-token-xyz'))
+      // 2. WS URL uses encoded segments and has zero token/ticket query params
+      assert.equal(sockets.length, 1)
+      const ws1 = sockets[0]!
+      assert.equal(ws1.url, `ws://localhost:3202${TERMINAL_WS_PATH}`)
+      assert.ok(ws1.url.endsWith('/ws/plugins/builtin%3Aterminal/attach'))
+      assert.ok(!ws1.url.includes('tkt-secret-1'))
+      assert.ok(!ws1.url.includes('user-token-xyz'))
 
     // 3. Open sends auth first frame with ticket ONLY (never terminalId)
     ws1.emitOpen()
@@ -1016,6 +1017,40 @@ describe('builtin:terminal client frontend', () => {
       // DirectoryInput rendered with browse button
       assert.ok(mountedCreate.container.querySelector('.cwd-picker-row') !== null)
 
+      // Typing custom cwd + title and then selecting a different preset MUST preserve nodeId, cwd, and title
+      const cwdInput = mountedCreate.container.querySelector(
+        '.cwd-picker-row input[type="text"]',
+      ) as HTMLInputElement | null
+      assert.ok(cwdInput !== null)
+      const titleInput = mountedCreate.container.querySelector(
+        'input[placeholder="留空则按预设与目录自动命名"]',
+      ) as HTMLInputElement | null
+      assert.ok(titleInput !== null)
+
+      const nativeInputSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value',
+      )?.set
+      await act(async () => {
+        nativeInputSetter?.call(cwdInput, '/workspace/custom-dir')
+        cwdInput.dispatchEvent(new Event('input', { bubbles: true }))
+        nativeInputSetter?.call(titleInput, 'My Custom Session')
+        titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      assert.equal(cwdInput.value, '/workspace/custom-dir')
+      assert.equal(titleInput.value, 'My Custom Session')
+
+      // Click the `agy` preset row and verify cwd + title were NOT wiped
+      const agyPresetRow = [...mountedCreate.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Antigravity (agy)'),
+      )
+      assert.ok(agyPresetRow !== undefined)
+      await act(async () => {
+        agyPresetRow.click()
+      })
+      assert.equal(cwdInput.value, '/workspace/custom-dir')
+      assert.equal(titleInput.value, 'My Custom Session')
+
       const createBtn = [...mountedCreate.container.querySelectorAll('button')].find(
         (b) => (b.textContent ?? '').trim() === '创建',
       )
@@ -1024,7 +1059,13 @@ describe('builtin:terminal client frontend', () => {
         createBtn.click()
         await Promise.resolve()
       })
-      assert.ok(harness.actionCalls.some((c) => c.actionId === 'create'))
+      const createCall = harness.actionCalls.find((c) => c.actionId === 'create')
+      assert.ok(createCall !== undefined)
+      const createInput = createCall.input as { nodeId?: string; cwd?: string; title?: string; presetId?: string }
+      assert.equal(createInput.nodeId, 'local')
+      assert.equal(createInput.cwd, '/workspace/custom-dir')
+      assert.equal(createInput.title, 'My Custom Session')
+      assert.equal(createInput.presetId, 'agy')
       assert.deepEqual(createdIds, ['term-new-1'])
     } finally {
       await mountedCreate.unmount()

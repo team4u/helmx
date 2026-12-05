@@ -252,6 +252,8 @@ export function TerminalViewport({
   const wsClientRef = useRef<TerminalWsClient | null>(null)
   const ctrlLatchedRef = useRef(ctrlLatched)
   ctrlLatchedRef.current = ctrlLatched
+  const selectModeRef = useRef(selectMode)
+  selectModeRef.current = selectMode
   const onRuntimeUpdateRef = useRef(onRuntimeUpdate)
   onRuntimeUpdateRef.current = onRuntimeUpdate
   const activeRef = useRef(active)
@@ -323,7 +325,7 @@ export function TerminalViewport({
     const detachTouch = attachTouchInertiaScroll({
       container,
       getWheelTarget: () => container.querySelector('.xterm-screen'),
-      disabled: () => selectMode,
+      disabled: () => selectModeRef.current,
     })
 
     return () => {

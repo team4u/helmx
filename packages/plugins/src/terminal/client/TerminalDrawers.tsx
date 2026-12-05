@@ -6,7 +6,7 @@
  *   gated with `<ConfirmDialog danger />`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -94,16 +94,28 @@ export function CreateTerminalDrawer({
   const [probeResult, setProbeResult] = useState<TerminalProbeNodeResult | null>(null)
   const [probeError, setProbeError] = useState<string | null>(null)
 
+  const prevOpenRef = useRef(false)
+
+  // Reset form fields strictly on the closed -> open transition so selecting a preset
+  // or receiving catalog updates never wipes the user's nodeId, cwd, or title.
   useEffect(() => {
-    if (!open) return
+    const justOpened = open && !prevOpenRef.current
+    prevOpenRef.current = open
+    if (!justOpened) return
     setNodeId(defaultNodeId)
     setCwd(initialCwd ?? '')
     setTitle('')
     setSubmitError(null)
+    setPresetId(presets[0]?.id ?? 'shell')
+  }, [open, defaultNodeId, initialCwd, presets])
+
+  // Keep presetId valid if the presets list changes while open, without resetting other fields.
+  useEffect(() => {
+    if (!open || presets.length === 0) return
     if (!presets.some((p) => p.id === presetId)) {
-      setPresetId(presets[0]?.id ?? 'shell')
+      setPresetId(presets[0]!.id)
     }
-  }, [open, defaultNodeId, initialCwd, presets, presetId])
+  }, [open, presets, presetId])
 
   const runProbe = useCallback(
     async (targetNodeId: string): Promise<void> => {
