@@ -24,7 +24,7 @@ import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type Conve
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/contracts.js'
 import { steerBackgroundSubagent } from '../src/workflow/steer.js'
-import { isAncestorOrSelf } from '../src/lineage.js'
+import { isAncestorOrSelf } from '../src/workflow/lineage.js'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createHelmx } from '../../hub/src/app.js'
 import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'

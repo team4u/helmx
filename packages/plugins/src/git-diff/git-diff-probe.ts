@@ -22,6 +22,7 @@ import {
   parseUnifiedDiffHunks,
   validateGitCommitSha,
   validateRelativeGitPath,
+  type ParsedPorcelainV2,
 } from './git-diff-parser.js'
 import type {
   GitDiffCommitEntry,
@@ -359,6 +360,28 @@ function resolveWorkspaceDiffTarget(params: {
   }
 }
 
+/** Resolve the diff target for either probe mode from the parsed porcelain status and scope params. */
+function resolveProbeDiffTarget(
+  options: ProbeSummaryOptions | ProbeFileOptions,
+  status: ParsedPorcelainV2,
+): ResolvedDiffTarget {
+  return options.mode === 'worktree'
+    ? resolveWorktreeDiffTarget({
+        scope: options.scope,
+        headOid: status.oid,
+        baseCommit: options.baseCommit,
+        commit: options.commit,
+      })
+    : resolveWorkspaceDiffTarget({
+        scope: options.scope,
+        headOid: status.oid,
+        upstream: status.upstream,
+        ahead: status.ahead,
+        commit: options.commit,
+        baseCommit: options.baseCommit,
+      })
+}
+
 export type ProbeSummaryOptions =
   | {
       mode: 'worktree'
@@ -397,22 +420,7 @@ export async function probeGitSummary(ports: GitDiffNodePorts, options: ProbeSum
     throw probeError(ports, nodeId, repoRoot, 'status', `invalid branch.oid ${status.oid}`)
   }
 
-  const target =
-    options.mode === 'worktree'
-      ? resolveWorktreeDiffTarget({
-          scope: options.scope,
-          headOid: status.oid,
-          baseCommit: options.baseCommit,
-          commit: options.commit,
-        })
-      : resolveWorkspaceDiffTarget({
-          scope: options.scope,
-          headOid: status.oid,
-          upstream: status.upstream,
-          ahead: status.ahead,
-          commit: options.commit,
-          baseCommit: options.baseCommit,
-        })
+  const target = resolveProbeDiffTarget(options, status)
 
   const maxCommits = options.mode === 'worktree' ? MAX_WORKTREE_COMMITS : MAX_WORKSPACE_COMMITS
   const logRange =
@@ -626,22 +634,7 @@ export async function probeGitFileDiff(ports: GitDiffNodePorts, options: ProbeFi
     signal,
   )
   const status = parsePorcelainV2Z(statusOut)
-  const target =
-    options.mode === 'worktree'
-      ? resolveWorktreeDiffTarget({
-          scope: options.scope,
-          headOid: status.oid,
-          baseCommit: options.baseCommit,
-          commit: options.commit,
-        })
-      : resolveWorkspaceDiffTarget({
-          scope: options.scope,
-          headOid: status.oid,
-          upstream: status.upstream,
-          ahead: status.ahead,
-          commit: options.commit,
-          baseCommit: options.baseCommit,
-        })
+  const target = resolveProbeDiffTarget(options, status)
 
   if (target.includeUntracked && status.untrackedPaths.includes(filePath)) {
     return probeUntrackedFile(ports, nodeId, repoRoot, filePath)

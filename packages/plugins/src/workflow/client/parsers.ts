@@ -247,7 +247,8 @@ function extractEntryCreatedAt(entry: ConversationEntry, data: Record<string, un
   return undefined
 }
 
-function invalidReport(entry: ConversationEntry): BackgroundReportInvalidView {
+/** Shared invalid-shape fallback for report / steer entries: raw text plus the entry's own createdAt only. */
+function invalidTraceEntry(entry: ConversationEntry): BackgroundReportInvalidView {
   const rec = asPlainRecord(entry.data)
   const text = typeof rec?.['text'] === 'string' ? rec['text'] : ''
   const createdAt = extractEntryCreatedAt(entry, rec)
@@ -260,41 +261,41 @@ function invalidReport(entry: ConversationEntry): BackgroundReportInvalidView {
 
 export function parseBackgroundReportEntry(entry: ConversationEntry): BackgroundReportParse {
   const d = asPlainRecord(entry.data)
-  if (d === undefined || typeof d['text'] !== 'string') return invalidReport(entry)
+  if (d === undefined || typeof d['text'] !== 'string') return invalidTraceEntry(entry)
   const createdAt = extractEntryCreatedAt(entry, d)
   const m = asPlainRecord(d['meta'])
-  if (m === undefined) return invalidReport(entry)
+  if (m === undefined) return invalidTraceEntry(entry)
   const kind: BackgroundReportKind | undefined =
     m['kind'] === 'subagent_report' || m['kind'] === 'workflow_report' ? m['kind'] : undefined
   const backgroundRunId = inspectString(m, 'backgroundRunId')
-  if (kind === undefined || backgroundRunId === undefined) return invalidReport(entry)
+  if (kind === undefined || backgroundRunId === undefined) return invalidTraceEntry(entry)
 
   const r = asPlainRecord(m['report'])
-  if (r === undefined) return invalidReport(entry)
-  if (r['runId'] !== backgroundRunId) return invalidReport(entry)
-  if (typeof r['status'] !== 'string' || !TERMINAL_STATUSES.has(r['status'])) return invalidReport(entry)
-  if (r['name'] !== undefined && typeof r['name'] !== 'string') return invalidReport(entry)
-  if (r['error'] !== undefined && typeof r['error'] !== 'string') return invalidReport(entry)
+  if (r === undefined) return invalidTraceEntry(entry)
+  if (r['runId'] !== backgroundRunId) return invalidTraceEntry(entry)
+  if (typeof r['status'] !== 'string' || !TERMINAL_STATUSES.has(r['status'])) return invalidTraceEntry(entry)
+  if (r['name'] !== undefined && typeof r['name'] !== 'string') return invalidTraceEntry(entry)
+  if (r['error'] !== undefined && typeof r['error'] !== 'string') return invalidTraceEntry(entry)
   const rawName = typeof r['name'] === 'string' ? r['name'].trim() : ''
   const name = rawName !== '' && !isPlaceholderRunName(rawName, backgroundRunId) ? rawName : undefined
 
   let executionConversationId: number | undefined
   if (r['execution'] !== undefined) {
     const exec = asPlainRecord(r['execution'])
-    if (exec === undefined) return invalidReport(entry)
+    if (exec === undefined) return invalidTraceEntry(entry)
     if (exec['conversationId'] !== undefined) {
-      if (!isSafePositiveInt(exec['conversationId'])) return invalidReport(entry)
+      if (!isSafePositiveInt(exec['conversationId'])) return invalidTraceEntry(entry)
       executionConversationId = exec['conversationId']
     }
   }
 
   const otherRunningTasks: BackgroundReportOtherTask[] = []
   if (r['otherRunningTasks'] !== undefined) {
-    if (!Array.isArray(r['otherRunningTasks'])) return invalidReport(entry)
+    if (!Array.isArray(r['otherRunningTasks'])) return invalidTraceEntry(entry)
     for (const item of r['otherRunningTasks']) {
       const t = asPlainRecord(item)
       if (t === undefined || typeof t['runId'] !== 'string' || typeof t['name'] !== 'string' || typeof t['kind'] !== 'string') {
-        return invalidReport(entry)
+        return invalidTraceEntry(entry)
       }
       otherRunningTasks.push({ runId: t['runId'], name: t['name'], kind: t['kind'] })
     }
@@ -350,37 +351,26 @@ export interface SubagentSteerInvalidView {
 
 export type SubagentSteerParse = SubagentSteerView | SubagentSteerInvalidView
 
-function invalidSteer(entry: ConversationEntry): SubagentSteerInvalidView {
-  const rec = asPlainRecord(entry.data)
-  const text = typeof rec?.['text'] === 'string' ? rec['text'] : ''
-  const createdAt = extractEntryCreatedAt(entry, rec)
-  return {
-    invalid: true,
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    rawText: text,
-  }
-}
-
 export function parseSubagentSteerEntry(entry: ConversationEntry): SubagentSteerParse {
   const d = asPlainRecord(entry.data)
-  if (d === undefined || typeof d['text'] !== 'string') return invalidSteer(entry)
+  if (d === undefined || typeof d['text'] !== 'string') return invalidTraceEntry(entry)
   const createdAt = extractEntryCreatedAt(entry, d)
   const m = asPlainRecord(d['meta'])
-  if (m === undefined || m['kind'] !== 'subagent_steer') return invalidSteer(entry)
+  if (m === undefined || m['kind'] !== 'subagent_steer') return invalidTraceEntry(entry)
   const runId = inspectString(m, 'runId')
   const steer = asPlainRecord(m['steer'])
-  if (runId === undefined || steer === undefined || steer['runId'] !== runId) return invalidSteer(entry)
+  if (runId === undefined || steer === undefined || steer['runId'] !== runId) return invalidTraceEntry(entry)
   const guidance = inspectString(steer, 'guidance')
-  if (guidance === undefined) return invalidSteer(entry)
+  if (guidance === undefined) return invalidTraceEntry(entry)
 
   let parentConversationId: number | undefined
   if (steer['parentConversationId'] !== undefined) {
-    if (!isSafePositiveInt(steer['parentConversationId'])) return invalidSteer(entry)
+    if (!isSafePositiveInt(steer['parentConversationId'])) return invalidTraceEntry(entry)
     parentConversationId = steer['parentConversationId']
   }
   let callerConversationId: number | undefined
   if (steer['callerConversationId'] !== undefined) {
-    if (!isSafePositiveInt(steer['callerConversationId'])) return invalidSteer(entry)
+    if (!isSafePositiveInt(steer['callerConversationId'])) return invalidTraceEntry(entry)
     callerConversationId = steer['callerConversationId']
   }
 

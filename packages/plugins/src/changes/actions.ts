@@ -37,6 +37,21 @@ function normalizeWorkspaceScope(raw: unknown): WorkspaceDiffScope {
   return raw as WorkspaceDiffScope
 }
 
+/** Parse the shared `scope` / `commit` / `baseCommit` request params (`since` requires `baseCommit`). */
+function parseWorkspaceScopeParams(input: Record<string, unknown>): {
+  scope: WorkspaceDiffScope
+  commit: string | undefined
+  baseCommit: string | undefined
+} {
+  const scope = normalizeWorkspaceScope(input['scope'])
+  const commit = input['commit'] !== undefined ? validateGitCommitSha(input['commit'], 'commit') : undefined
+  const baseCommit = input['baseCommit'] !== undefined ? validateGitCommitSha(input['baseCommit'], 'baseCommit') : undefined
+  if (scope === 'since' && baseCommit === undefined) {
+    throw new HelmxError('validation_error', 'baseCommit is required when scope is "since"', 400)
+  }
+  return { scope, commit, baseCommit }
+}
+
 function buildDiffPorts(ctx: HelmxPluginContext): GitDiffNodePorts {
   return {
     exec: (nodeId, cwd, args, options) =>
@@ -145,12 +160,7 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
       description: 'Read-only Git change summary for a conversation workspace',
     },
     async handler(input, context) {
-      const scope = normalizeWorkspaceScope(input['scope'])
-      const commit = input['commit'] !== undefined ? validateGitCommitSha(input['commit'], 'commit') : undefined
-      const baseCommit = input['baseCommit'] !== undefined ? validateGitCommitSha(input['baseCommit'], 'baseCommit') : undefined
-      if (scope === 'since' && baseCommit === undefined) {
-        throw new HelmxError('validation_error', 'baseCommit is required when scope is "since"', 400)
-      }
+      const { scope, commit, baseCommit } = parseWorkspaceScopeParams(input)
 
       const { nodeId, cwd } = resolveConversationCoords(ctx, input, context)
       const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)
@@ -248,12 +258,7 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
       description: 'Read-only single-file Git diff or bounded untracked preview for a conversation workspace',
     },
     async handler(input, context) {
-      const scope = normalizeWorkspaceScope(input['scope'])
-      const commit = input['commit'] !== undefined ? validateGitCommitSha(input['commit'], 'commit') : undefined
-      const baseCommit = input['baseCommit'] !== undefined ? validateGitCommitSha(input['baseCommit'], 'baseCommit') : undefined
-      if (scope === 'since' && baseCommit === undefined) {
-        throw new HelmxError('validation_error', 'baseCommit is required when scope is "since"', 400)
-      }
+      const { scope, commit, baseCommit } = parseWorkspaceScopeParams(input)
 
       const { nodeId, cwd } = resolveConversationCoords(ctx, input, context)
       const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)

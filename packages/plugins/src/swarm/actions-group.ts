@@ -328,19 +328,26 @@ async function abortOrRejectBusyMembers(
   const toWait: Array<{ member: GroupMemberState; minCompletionSeq?: number }> = []
   const deferredMembers: GroupMemberState[] = []
 
+  const abortOpts = (): { signal?: AbortSignal; skipPreDrain: true } => ({
+    ...(closing.signal ? { signal: closing.signal } : {}),
+    skipPreDrain: true,
+  })
+  // Synchronous on purpose: record the aborted member's completion floor before any other task can run,
+  // so the next member is inspected against the same snapshot the original loop saw.
+  const recordAbortedMember = (m: GroupMemberState, res: AbortAttemptResult): void => {
+    if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
+    const after = readConversationOrUndefined(m.conversationId)
+    const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
+    toWait.push({ member: m, ...(minSeq !== undefined ? { minCompletionSeq: minSeq } : {}) })
+  }
+
   // Phase 1a: Abort every currently working/blocked member immediately so siblings cannot post new wakeups.
   for (const m of busyMembers) {
     const s = readConversationOrUndefined(m.conversationId)
     if (!s) continue
     if (s.status === 'working' || s.status === 'blocked') {
-      const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, {
-        ...(closing.signal ? { signal: closing.signal } : {}),
-        skipPreDrain: true,
-      })
-      if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
-      const after = readConversationOrUndefined(m.conversationId)
-      const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
-      toWait.push({ member: m, ...(minSeq !== undefined ? { minCompletionSeq: minSeq } : {}) })
+      const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, abortOpts())
+      recordAbortedMember(m, res)
     } else {
       deferredMembers.push(m)
     }
@@ -357,14 +364,8 @@ async function abortOrRejectBusyMembers(
       const s = readConversationOrUndefined(m.conversationId)
       if (!s) continue
       if (s.status === 'working' || s.status === 'blocked') {
-        const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, {
-          ...(closing.signal ? { signal: closing.signal } : {}),
-          skipPreDrain: true,
-        })
-        if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
-        const after = readConversationOrUndefined(m.conversationId)
-        const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
-        toWait.push({ member: m, ...(minSeq !== undefined ? { minCompletionSeq: minSeq } : {}) })
+        const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, abortOpts())
+        recordAbortedMember(m, res)
       } else {
         toWait.push({ member: m })
       }

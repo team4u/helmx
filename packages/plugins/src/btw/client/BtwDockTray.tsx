@@ -53,12 +53,44 @@ import {
   type BtwSessionState,
 } from './types.ts'
 
+/**
+ * Shared `/btw <question>` ask for both dock branches: fires `BTW_ACTION_ASK` and opens the
+ * spawned `#btw` thread in the right-stage drawer once it resolves.
+ */
+function useBtwAsk(conversationId: number): { ask: (question: string) => void; pending: boolean } {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const askCtl = usePluginAction({
+    notifyError: true,
+    formatError: (err) =>
+      btwActionFailedNotice('ask', err instanceof Error ? err.message : String(err), locale),
+  })
+  const ask = useCallback(
+    (question: string): void => {
+      void askCtl.run(
+        BTW_ACTION_ASK,
+        { question, conversationId, keepOpen: true, wait: false },
+        {
+          conversationId,
+          onSuccess: (res) => {
+            const nextId = extractBtwConversationId(res)
+            if (nextId !== undefined) {
+              ctx.openConversationDrawer(nextId)
+            }
+          },
+        },
+      )
+    },
+    [askCtl, conversationId, ctx],
+  )
+  return { ask, pending: askCtl.pending }
+}
+
 function BtwSessionStrip({
   conversationId,
 }: {
   conversationId: number
 }): ReactNode {
-  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }): string => resolveLocalizedText(text, locale)
 
@@ -66,11 +98,7 @@ function BtwSessionStrip({
   const sessionState = parseBtwSessionState(docState.data)
   const readOnly = sessionState?.readOnly === true
 
-  const askCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) =>
-      btwActionFailedNotice('ask', err instanceof Error ? err.message : String(err), locale),
-  })
+  const { ask, pending: askPending } = useBtwAsk(conversationId)
   const keepCtl = usePluginAction({
     notifyError: true,
     formatError: (err) =>
@@ -86,25 +114,13 @@ function BtwSessionStrip({
     (meta?: ComposerCommandInvokeMeta): boolean | void => {
       const args = meta?.args?.trim() ?? ''
       if (args !== '') {
-        if (askCtl.pending) return
-        void askCtl.run(
-          BTW_ACTION_ASK,
-          { question: args, conversationId, keepOpen: true, wait: false },
-          {
-            conversationId,
-            onSuccess: (res) => {
-              const nextId = extractBtwConversationId(res)
-              if (nextId !== undefined) {
-                ctx.openConversationDrawer(nextId)
-              }
-            },
-          },
-        )
+        if (askPending) return
+        ask(args)
         return
       }
       return false
     },
-    [askCtl, conversationId, ctx],
+    [ask, askPending],
   )
 
   useComposerCommand(BTW_COMMAND_ID, handleCommand)
@@ -293,7 +309,6 @@ function BtwParentDock({
   conversationId: number
 }): ReactNode {
   const ctx = usePluginContext()
-  const locale = usePluginLocale()
 
   const docState = usePluginSessionDocState<unknown>(BTW_SESSION_DOC, { conversationId })
   const pointer = parseBtwParentPointer(docState.data, conversationId)
@@ -306,30 +321,14 @@ function BtwParentDock({
     btwConv.summary ??
     (pointer !== null ? conversations.find((c) => c.id === pointer.btwConversationId) : undefined)
 
-  const askCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) =>
-      btwActionFailedNotice('ask', err instanceof Error ? err.message : String(err), locale),
-  })
+  const { ask, pending: askPending } = useBtwAsk(conversationId)
 
   const handleCommand = useCallback(
     (meta?: ComposerCommandInvokeMeta): boolean | void => {
       const args = meta?.args?.trim() ?? ''
       if (args !== '') {
-        if (askCtl.pending) return
-        void askCtl.run(
-          BTW_ACTION_ASK,
-          { question: args, conversationId, keepOpen: true, wait: false },
-          {
-            conversationId,
-            onSuccess: (res) => {
-              const nextId = extractBtwConversationId(res)
-              if (nextId !== undefined) {
-                ctx.openConversationDrawer(nextId)
-              }
-            },
-          },
-        )
+        if (askPending) return
+        ask(args)
         return
       }
 
@@ -341,7 +340,7 @@ function BtwParentDock({
       // Yield back to the host's unified `/btw ` slash-prefix prefill pipeline.
       return false
     },
-    [askCtl, btwSummary, conversationId, ctx, pointer],
+    [ask, askPending, btwSummary, ctx, pointer],
   )
 
   useComposerCommand(BTW_COMMAND_ID, handleCommand)

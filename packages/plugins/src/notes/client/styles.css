@@ -674,22 +674,32 @@
   padding: 0 10px 12px;
 }
 
-.notes-card-folder {
+/* Shared quiet-chip base for folder / tag chips on note cards and reader meta lines. */
+.notes-card-folder,
+.notes-card-tag,
+.notes-reader-tag {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   height: 20px;
-  max-width: 100%;
   padding: 0 5px;
   border: none;
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 11.5px;
   line-height: 1;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
+}
+
+.notes-card-folder,
+.notes-card-tag {
+  font-size: 11.5px;
+}
+
+.notes-card-folder {
+  gap: 4px;
+  max-width: 100%;
 }
 
 .notes-card-folder > .mono {
@@ -698,49 +708,24 @@
   white-space: nowrap;
 }
 
-.notes-card-folder:focus-visible {
-  outline: none;
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
-}
-
-@media (hover: hover) {
-  .notes-card-folder:hover {
-    background: var(--bg-muted);
-    color: var(--fg);
-  }
-}
-
-.notes-card-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 5px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--fg-muted);
-  font: inherit;
-  font-size: 11.5px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
 .notes-card-tag.is-active {
   background: var(--bg-muted);
   color: var(--fg);
   font-weight: 500;
 }
 
-.notes-card-tag:focus-visible {
+.notes-card-folder:focus-visible,
+.notes-card-tag:focus-visible,
+.notes-reader-tag:focus-visible {
   outline: none;
   color: var(--fg);
   box-shadow: inset 0 0 0 1.5px var(--border-focus);
 }
 
 @media (hover: hover) {
-  .notes-card-tag:hover {
+  .notes-card-folder:hover,
+  .notes-card-tag:hover,
+  .notes-reader-tag:hover {
     background: var(--bg-muted);
     color: var(--fg);
   }
@@ -845,33 +830,9 @@
   gap: 2px;
 }
 
+/* Reader meta chips share the card chip base (see `.notes-card-folder`) at the reader's 12px scale. */
 .notes-reader-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 5px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--fg-muted);
-  font: inherit;
   font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.notes-reader-tag:focus-visible {
-  outline: none;
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
-}
-
-@media (hover: hover) {
-  .notes-reader-tag:hover {
-    background: var(--bg-muted);
-    color: var(--fg);
-  }
 }
 
 /* ---- Shared note reader / editor surface ---- */
@@ -895,7 +856,9 @@
   gap: 8px;
 }
 
-.notes-extra-meta-toggle {
+/* Shared quiet disclosure toggle for the reader's collapsible metadata / raw record sections. */
+.notes-extra-meta-toggle,
+.notes-raw-record-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -911,14 +874,16 @@
   cursor: pointer;
 }
 
-.notes-extra-meta-toggle:focus-visible {
+.notes-extra-meta-toggle:focus-visible,
+.notes-raw-record-toggle:focus-visible {
   outline: none;
   color: var(--fg);
   box-shadow: inset 0 0 0 1.5px var(--border-focus);
 }
 
 @media (hover: hover) {
-  .notes-extra-meta-toggle:hover {
+  .notes-extra-meta-toggle:hover,
+  .notes-raw-record-toggle:hover {
     background: var(--bg-hover);
     color: var(--fg);
   }
@@ -980,35 +945,6 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.notes-raw-record-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 3px 6px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--fg-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.notes-raw-record-toggle:focus-visible {
-  outline: none;
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
-}
-
-@media (hover: hover) {
-  .notes-raw-record-toggle:hover {
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
 }
 
 .notes-raw-record-body {
