@@ -146,14 +146,13 @@ export function createMentionsPlugin(): PluginDefinition {
       const workspaceCache = createWorkspaceFileCache()
 
       // Shared @-completion context for both actions: the host conversation wins, then the explicit
-      // conversation id; only an explicit role needs an async lookup, so conversation targets keep
-      // being read synchronously before any other task can interleave.
+      // conversation id. Resolution stays synchronous at every call site (callers `await profiles.get`
+      // themselves) so the read → list / scan order is unchanged from the pre-extraction handlers.
       const resolveMentionConversationId = (
         input: { conversationId?: number },
         context: { conversationId?: number },
       ): number | undefined => context.conversationId ?? input.conversationId
-      const requireMentionProfile = async (profileId: string): Promise<Profile> => {
-        const profile = await profiles.get(profileId)
+      const requireMentionProfile = (profile: Profile | undefined, profileId: string): Profile => {
         if (profile === undefined) {
           throw new HelmxError('not_found', `profile does not exist: ${profileId}`, 404, { profileId })
         }
@@ -239,12 +238,14 @@ export function createMentionsPlugin(): PluginDefinition {
         idempotent: true,
         async handler(input, context) {
           const conversationId = resolveMentionConversationId(input, context)
-          const targetProfileId =
-            conversationId !== undefined
-              ? ctx.host.getConversation(conversationId).profileId
-              : input.profileId !== undefined
-                ? (await requireMentionProfile(input.profileId)).id
-                : rejectMissingMentionContext()
+          let targetProfileId: string
+          if (conversationId !== undefined) {
+            targetProfileId = ctx.host.getConversation(conversationId).profileId
+          } else if (input.profileId !== undefined) {
+            targetProfileId = requireMentionProfile(await profiles.get(input.profileId), input.profileId).id
+          } else {
+            return rejectMissingMentionContext()
+          }
           const query = (input.query ?? '').trim().toLowerCase()
           const entries = await helpers.computeCatalog(targetProfileId)
           const items = entries
@@ -346,7 +347,7 @@ export function createMentionsPlugin(): PluginDefinition {
             targetNodeId = (conv.nodeId ?? '').trim() || 'local'
             targetCwd = conv.cwd.trim()
           } else if (input.profileId !== undefined) {
-            const profile = await requireMentionProfile(input.profileId)
+            const profile = requireMentionProfile(await profiles.get(input.profileId), input.profileId)
             targetNodeId = (profile.nodeId ?? '').trim() || 'local'
             targetCwd = (profile.cwd ?? '').trim()
           } else {
