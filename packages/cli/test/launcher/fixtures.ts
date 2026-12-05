@@ -35,7 +35,7 @@ import { defaultHubUpdateCore, type HubUpdateCore } from '@helmx/env-io/hub-payl
 import * as tar from 'tar';
 import { UsageError, type LauncherIo } from '../../src/launcher/io.js';
 import { readPidRecord, removePidFileIfMatch } from '../../src/launcher/records.js';
-import { stopHub } from '../../src/launcher/process.js';
+import { stopHubGraceful } from '../../src/launcher/process.js';
 
 export type FakePayloadMode =
   | 'ok' // normal startup: log lines, listen, banner
@@ -558,15 +558,16 @@ export function cleanupPid(pid: number | undefined): void {
 /**
  * Stop a fixture hub the launcher started and assert the platform's stop contract.
  *
- * `stopHub` only signals a pid whose Linux `/proc` start time still matches its record. Elsewhere
- * (macOS/Windows) the record carries no proof and the fixture payload exposes no control channel,
- * so the launcher must refuse (`hub_identity_unverifiable`) and leave the process untouched; the
- * helper then does what the refusal advises (stop it directly, drop the record) so later starts
- * are not blocked. Both paths end with the process dead and no pid record left behind.
+ * The fixture payload exposes no control channel, so `stopHubGraceful` always lands in its
+ * pid-proof fallback, which only signals a pid whose Linux `/proc` start time still matches its
+ * record. Elsewhere (macOS/Windows) the record carries no proof and the launcher must refuse
+ * (`hub_identity_unverifiable`) and leave the process untouched; the helper then does what the
+ * refusal advises (stop it directly, drop the record) so later starts are not blocked. Both paths
+ * end with the process dead and no pid record left behind.
  */
 export async function stopStartedFixtureHub(root: string, io: LauncherIo, pid: number): Promise<void> {
   if (process.platform === 'linux') {
-    const stopped = await stopHub(root, io);
+    const stopped = await stopHubGraceful(root, io);
     assert.equal(stopped.wasRunning, true);
     assert.equal(stopped.escalated, false);
     assert.equal(stopped.pid, pid);
@@ -574,7 +575,7 @@ export async function stopStartedFixtureHub(root: string, io: LauncherIo, pid: n
     assert.equal(await readPidRecord(root), null);
     return;
   }
-  await assert.rejects(stopHub(root, io), (error: unknown) => {
+  await assert.rejects(stopHubGraceful(root, io), (error: unknown) => {
     assert.ok(error instanceof UsageError);
     assert.equal(error.code, 'hub_identity_unverifiable');
     return true;

@@ -20,7 +20,7 @@ import {
   writeCurrentRelease,
 } from '@helmx/env-io';
 import { readLaunchConfig, readPidRecord, readProcessStartTime, writePidRecord } from '../../src/launcher/records.js';
-import { readRunningHub, startHub, stopHub, stopHubGraceful, withLifecycleLock } from '../../src/launcher/process.js';
+import { readRunningHub, startHub, stopHubGraceful, withLifecycleLock } from '../../src/launcher/process.js';
 import { UsageError } from '../../src/launcher/io.js';
 import {
   captureIo,
@@ -155,7 +155,7 @@ test('start rejects a data directory nested inside the install root (and vice ve
 test('stop is a clean no-op when nothing runs and cleans dead pid records', { timeout: 60_000 }, async (t) => {
   const root = useTempDir(t, 'helmx-launcher-stopnoop-');
   const { io } = captureIo(sanitizedHostEnv());
-  const stopped = await stopHub(root, io);
+  const stopped = await stopHubGraceful(root, io);
   assert.equal(stopped.wasRunning, false);
   assert.equal(stopped.cleanedStalePid, false);
 
@@ -168,7 +168,7 @@ test('stop is a clean no-op when nothing runs and cleans dead pid records', { ti
     port: 3999,
     startedAt: new Date().toISOString(),
   });
-  const cleaned = await stopHub(root, io);
+  const cleaned = await stopHubGraceful(root, io);
   assert.equal(cleaned.wasRunning, false);
   assert.equal(cleaned.cleanedStalePid, true);
   assert.equal(await readPidRecord(root), null);
@@ -186,7 +186,7 @@ test('stop refuses to signal a live pid whose health endpoint is unreachable', {
     port: 3999,
     startedAt: new Date().toISOString(),
   });
-  await assert.rejects(stopHub(root, io), (error: unknown) => {
+  await assert.rejects(stopHubGraceful(root, io), (error: unknown) => {
     assert.ok(error instanceof UsageError);
     assert.equal(error.code, 'hub_identity_unverifiable');
     return true;
@@ -213,7 +213,7 @@ test('stop refuses a live pid whose recorded start time no longer matches (pid r
   // Health answers fine, but a tampered/stale start time proves the pid is not the recorded hub:
   // signalling must be refused even though the port serves hub-shaped responses.
   await writePidRecord(h.root, { ...record, startTime: record.startTime! + 1 });
-  await assert.rejects(stopHub(h.root, io), (error: unknown) => {
+  await assert.rejects(stopHubGraceful(h.root, io), (error: unknown) => {
     assert.ok(error instanceof UsageError);
     assert.equal(error.code, 'hub_identity_unverifiable');
     assert.match(error.message, /no longer matches the recorded process start time/);
@@ -224,7 +224,7 @@ test('stop refuses a live pid whose recorded start time no longer matches (pid r
 
   // The honest record stops normally (proof by start time outranks the health probe).
   await writePidRecord(h.root, record);
-  const stopped = await stopHub(h.root, io);
+  const stopped = await stopHubGraceful(h.root, io);
   assert.equal(stopped.wasRunning, true);
   await waitUntilDead(started.pid);
 });
@@ -232,14 +232,15 @@ test('stop refuses a live pid whose recorded start time no longer matches (pid r
 test('stop escalates to process-tree termination when SIGTERM is ignored', {
   timeout: 60_000,
   // Ignoring SIGTERM and the escalation both need POSIX signals plus the /proc start-time proof
-  // that `stopHub` requires before signalling; other platforms refuse unverifiable pids instead.
+  // that the pid-proof fallback of `stopHubGraceful` requires before signalling; other platforms
+  // refuse unverifiable pids instead.
   skip: process.platform !== 'linux' ? 'SIGTERM escalation requires POSIX signals and Linux /proc pid proof' : false,
 }, async (t) => {
   const h = await setupInstalledRelease(t, useTempDir(t, 'helmx-launcher-life-'), { mode: 'ignore-signal' });
   const { io } = captureIo(sanitizedHostEnv());
   const started = await startHub(h.root, io, { flags: { port: h.port }, pollMs: 25 });
   t.after(() => cleanupPid(started.pid));
-  const stopped = await stopHub(h.root, io, { stopTimeoutMs: 250, escalationWaitMs: 5_000 });
+  const stopped = await stopHubGraceful(h.root, io, { stopTimeoutMs: 250, escalationWaitMs: 5_000 });
   assert.equal(stopped.wasRunning, true);
   assert.equal(stopped.escalated, true);
   await waitUntilDead(started.pid);
@@ -309,7 +310,7 @@ test('lifecycle lock excludes concurrent lifecycle operations', { timeout: 60_00
       assert.equal(error.code, 'lifecycle_lock_busy');
       return true;
     });
-    await assert.rejects(stopHub(h.root, io), (error: unknown) => {
+    await assert.rejects(stopHubGraceful(h.root, io), (error: unknown) => {
       assert.ok(error instanceof UsageError);
       assert.equal(error.code, 'lifecycle_lock_busy');
       return true;

@@ -330,17 +330,13 @@ async function stopVerifiedHub(root: string, record: HubPidRecord, io: LauncherI
 }
 
 /**
- * Stop the recorded Hub by pid-record identity proof. Unlocked body of `stopHub`; nothing recorded
- * or a dead record means nothing was running (the dead record is removed).
+ * Stop the recorded Hub by pid-record identity proof: the unlocked fallback of `stopHubGraceful`
+ * for when the control channel is unavailable or rejected. Nothing recorded or a dead record means
+ * nothing was running (the dead record is removed).
  */
 export async function stopHubLocked(root: string, io: LauncherIo, options?: StopHubOptions): Promise<StopHubResult> {
   const { record, cleanedStalePid } = await settleRecordedHub(root, isAliveOf(io));
   return record === null ? notRunning(cleanedStalePid) : stopVerifiedHub(root, record, io, options);
-}
-
-/** Public stop: one atomic lifecycle-lock section. */
-export function stopHub(root: string, io: LauncherIo, options?: StopHubOptions): Promise<StopHubResult> {
-  return withLifecycleLock(root, () => stopHubLocked(root, io, options));
 }
 
 export interface GracefulStopResult extends StopHubResult {
