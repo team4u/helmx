@@ -513,26 +513,95 @@ export async function scanVaultAssetReferencesWithFs(
   }
 }
 
+/**
+ * Split Markdown text into 1-based physical lines (stripping `\r\n`, `\n`, `\r` terminators).
+ * - Empty string `""` -> `[]` (`totalLines = 0`).
+ * - A single trailing newline terminates the last line rather than adding a phantom empty line
+ *   (e.g. `"a\nb\n"` -> `['a', 'b']`, `"a\nb\n\n"` -> `['a', 'b', '']`, `"\n"` -> `['']`).
+ */
+export function splitNoteLines(text: string): string[] {
+  if (text === '') return []
+  const normalized = text.replace(/\r\n?/g, '\n')
+  const lines = normalized.split('\n')
+  if (normalized.endsWith('\n')) {
+    lines.pop()
+  }
+  return lines
+}
+
+function validatePositiveIntParam(name: 'offset' | 'limit', value: unknown): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid '${name}' parameter: expected an integer >= 1`,
+      400,
+      { [name]: value },
+    )
+  }
+  return value
+}
+
+export interface ReadVaultNoteOptions {
+  offset?: number
+  limit?: number
+  signal?: AbortSignal
+}
+
 /** Read and parse a single Markdown note inside any local or remote Vault via `ScopedNodeFs`. */
 export async function readVaultNoteWithFs(
   fs: ScopedNodeFs,
   rawPath: string,
-  signal?: AbortSignal,
+  options: ReadVaultNoteOptions = {},
 ): Promise<NoteReadResult> {
   const relPath = normalizeNoteRelPath(rawPath)
+  const offset = validatePositiveIntParam('offset', options.offset)
+  const limit = validatePositiveIntParam('limit', options.limit)
   let read
   try {
-    read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+    read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: options.signal })
   } catch (err) {
     mapScopedFsNoteError(err, relPath)
   }
   const parsed = parseNoteMarkdown(read.content, relPath)
+  const lines = splitNoteLines(read.content)
+  const totalLines = lines.length
+
+  let content: string
+  let startLine: number
+  let endLine: number
+  let hasMore: boolean
+
+  if (offset === undefined && limit === undefined) {
+    content = read.content
+    startLine = totalLines === 0 ? 0 : 1
+    endLine = totalLines
+    hasMore = false
+  } else {
+    const effectiveOffset = offset ?? 1
+    if (totalLines === 0 || effectiveOffset > totalLines) {
+      content = ''
+      startLine = 0
+      endLine = 0
+      hasMore = false
+    } else {
+      const startIdx = effectiveOffset - 1
+      const endIdx = limit !== undefined ? Math.min(totalLines, startIdx + limit) : totalLines
+      content = lines.slice(startIdx, endIdx).join('\n')
+      startLine = effectiveOffset
+      endLine = endIdx
+      hasMore = endLine < totalLines && endLine > 0
+    }
+  }
+
   return {
     path: relPath,
     title: parsed.title,
-    content: read.content,
-    body: parsed.body,
-    ...(parsed.rawRecord !== undefined ? { rawRecord: parsed.rawRecord } : {}),
+    content,
+    totalLines,
+    startLine,
+    endLine,
+    hasMore,
     tags: parsed.tags,
     ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
     ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
@@ -624,12 +693,15 @@ export async function writeUniqueMarkdownNoteWithFs(
         signal: deps.signal,
       })
       const parsed = parseNoteMarkdown(safeContent, relPath)
+      const totalLines = splitNoteLines(safeContent).length
       return {
         path: relPath,
         title: parsed.title,
         content: safeContent,
-        body: parsed.body,
-        ...(parsed.rawRecord !== undefined ? { rawRecord: parsed.rawRecord } : {}),
+        totalLines,
+        startLine: totalLines === 0 ? 0 : 1,
+        endLine: totalLines,
+        hasMore: false,
         tags: parsed.tags,
         ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
         ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),

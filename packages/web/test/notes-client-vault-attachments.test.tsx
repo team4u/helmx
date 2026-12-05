@@ -29,6 +29,7 @@ import {
   getNotesComponents,
   loadNotesComponents,
   makeNotesConv,
+  noteLineMeta,
   setInputValue,
   setTextareaValue,
   openDropdownMenu,
@@ -84,7 +85,7 @@ describe('notes-client-vault-attachments', () => {
               path: newPath,
               title: `note-${seq}`,
               content,
-              body: '',
+              ...noteLineMeta(content),
               tags: [],
               modifiedAt: MODIFIED_OVERVIEW_MS + seq * 1000,
               size: content.length,
@@ -151,7 +152,7 @@ describe('notes-client-vault-attachments', () => {
             path: newPath,
             title: `note-${seq}`,
             content,
-            body: '',
+            ...noteLineMeta(content),
             tags: [],
             modifiedAt: MODIFIED_OVERVIEW_MS + seq * 1000,
             size: content.length,
@@ -201,13 +202,24 @@ describe('notes-client-vault-attachments', () => {
     const sharedSavedAsset = 'assets/2026-12/shared-saved.png'
     const sharedDraftAsset = 'assets/2026-12/shared-draft.png'
 
+    const guideAContent =
+      `# Guide A\n\n` +
+      `![Solo](../${soloAsset})\n\n` +
+      `![SharedSaved](../${sharedSavedAsset})\n\n` +
+      `![SharedDraft](../${sharedDraftAsset})`
+    const draftBContent = '# Draft B\n\nInitial text.'
+    const noteCContent = `# Note C\n\n![Solo](../${soloAsset})`
+
     const notesDb: Record<
       string,
       {
         path: string
         title: string
         content: string
-        body: string
+        totalLines: number
+        startLine: number
+        endLine: number
+        hasMore: boolean
         tags: string[]
         modifiedAt: number
         size: number
@@ -217,16 +229,8 @@ describe('notes-client-vault-attachments', () => {
       [noteAPath]: {
         path: noteAPath,
         title: 'Guide A',
-        content:
-          `# Guide A\n\n` +
-          `![Solo](../${soloAsset})\n\n` +
-          `![SharedSaved](../${sharedSavedAsset})\n\n` +
-          `![SharedDraft](../${sharedDraftAsset})`,
-        body:
-          `# Guide A\n\n` +
-          `![Solo](../${soloAsset})\n\n` +
-          `![SharedSaved](../${sharedSavedAsset})\n\n` +
-          `![SharedDraft](../${sharedDraftAsset})`,
+        content: guideAContent,
+        ...noteLineMeta(guideAContent),
         tags: [],
         modifiedAt: MODIFIED_OVERVIEW_MS,
         size: 160,
@@ -235,8 +239,8 @@ describe('notes-client-vault-attachments', () => {
       [noteBPath]: {
         path: noteBPath,
         title: 'Draft B',
-        content: '# Draft B\n\nInitial text.',
-        body: '# Draft B\n\nInitial text.',
+        content: draftBContent,
+        ...noteLineMeta(draftBContent),
         tags: [],
         modifiedAt: MODIFIED_LINKED_MS,
         size: 64,
@@ -245,8 +249,8 @@ describe('notes-client-vault-attachments', () => {
       [noteCPath]: {
         path: noteCPath,
         title: 'Note C',
-        content: `# Note C\n\n![Solo](../${soloAsset})`,
-        body: `# Note C\n\n![Solo](../${soloAsset})`,
+        content: noteCContent,
+        ...noteLineMeta(noteCContent),
         tags: [],
         modifiedAt: MODIFIED_LINKED_MS - 1000,
         size: 64,
@@ -304,7 +308,7 @@ describe('notes-client-vault-attachments', () => {
             notesDb[p] = {
               ...notesDb[p],
               content,
-              body: content,
+              ...noteLineMeta(content),
               sha256: nextSha,
             }
           }
@@ -560,10 +564,11 @@ describe('notes-client-vault-attachments', () => {
 
       // 5. Delete Note confirmation dialog: gates while inspect loads, defaults Checkbox to checked, allows opt-out & cascade
       // Prepare note with refs for delete inspection
+      const updatedGuideA = `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`
       notesDb[noteAPath] = {
         ...notesDb[noteAPath]!,
-        content: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
-        body: `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`,
+        content: updatedGuideA,
+        ...noteLineMeta(updatedGuideA),
       }
       // Reload via unified TabStrip menu so session reflects updated note body
       const tabMenu = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
@@ -689,21 +694,23 @@ describe('notes-client-vault-attachments', () => {
       { id: 'default', label: 'Default Vault', path: '/vaults/default', isDefault: true, exists: true },
       { id: 'work', label: 'Work Docs', path: '/vaults/work', isDefault: false, exists: true },
     ]
+    const defaultReadmeContent = '---\ntitle: "Default Readme"\n---\n\nDefault body.'
     const defaultReadme = {
       path: 'README.md',
       title: 'Default Readme',
-      content: '---\ntitle: "Default Readme"\n---\n\nDefault body.',
-      body: 'Default body.',
+      content: defaultReadmeContent,
+      ...noteLineMeta(defaultReadmeContent),
       tags: [],
       modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 64,
       sha256: 'sha-default-readme',
     }
+    const workReadmeContent = '---\ntitle: "Work Readme"\n---\n\nWork body.'
     const workReadme = {
       path: 'README.md',
       title: 'Work Readme',
-      content: '---\ntitle: "Work Readme"\n---\n\nWork body.',
-      body: 'Work body.',
+      content: workReadmeContent,
+      ...noteLineMeta(workReadmeContent),
       tags: [],
       modifiedAt: MODIFIED_OVERVIEW_MS + 1000,
       size: 60,
@@ -1020,7 +1027,7 @@ describe('notes-client-vault-attachments', () => {
             path: 'topics/overview.md',
             title: 'Architecture Spec',
             content: noteContent,
-            body: '## Overview\n\nCore architecture paragraph for reading and editing.\n\n## Details\n\nDetailed design notes.',
+            ...noteLineMeta(noteContent),
             tags: ['arch'],
             modifiedAt: 1_710_000_000_000,
             size: noteContent.length,
@@ -1314,21 +1321,23 @@ describe('notes-client-vault-attachments', () => {
   })
 
   test('Sticky TabStrip Outline stays isolated to the active visible tab across <Activity> multi-tab switches', TIMEOUT, async () => {
+    const noteAContent = '---\ntitle: "Alpha Doc"\n---\n\n## Shared Section\n\nAlpha part 1.\n\n## Alpha Deep\n\nAlpha part 2.'
     const noteA = {
       path: 'topics/alpha.md',
       title: 'Alpha Doc',
-      content: '---\ntitle: "Alpha Doc"\n---\n\n## Shared Section\n\nAlpha part 1.\n\n## Alpha Deep\n\nAlpha part 2.',
-      body: '## Shared Section\n\nAlpha part 1.\n\n## Alpha Deep\n\nAlpha part 2.',
+      content: noteAContent,
+      ...noteLineMeta(noteAContent),
       tags: [],
       modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 120,
       sha256: 'sha-alpha',
     }
+    const noteBContent = '---\ntitle: "Beta Doc"\n---\n\n## Shared Section\n\nBeta part 1.\n\n## Beta Deep\n\nBeta part 2.'
     const noteB = {
       path: 'topics/beta.md',
       title: 'Beta Doc',
-      content: '---\ntitle: "Beta Doc"\n---\n\n## Shared Section\n\nBeta part 1.\n\n## Beta Deep\n\nBeta part 2.',
-      body: '## Shared Section\n\nBeta part 1.\n\n## Beta Deep\n\nBeta part 2.',
+      content: noteBContent,
+      ...noteLineMeta(noteBContent),
       tags: [],
       modifiedAt: MODIFIED_LINKED_MS,
       size: 120,

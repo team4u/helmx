@@ -31,6 +31,10 @@ import {
   CREATE_INPUT_SCHEMA,
   DELETE_INPUT_SCHEMA,
   DELETE_OUTPUT_SCHEMA,
+  EDIT_INPUT_SCHEMA,
+  EDIT_OUTPUT_SCHEMA,
+  GREP_INPUT_SCHEMA,
+  GREP_OUTPUT_SCHEMA,
   HISTORY_INPUT_SCHEMA,
   HISTORY_OUTPUT_SCHEMA,
   INDEX_INPUT_SCHEMA,
@@ -66,6 +70,10 @@ import {
   type CompleteNotesInput,
   type CreateNoteInput,
   type DeleteVaultNoteInput,
+  type EditNoteInput,
+  type EditNoteResult,
+  type GrepNoteInput,
+  type GrepNoteResult,
   type IndexNotesInput,
   type InitGitInput,
   type InitGitResult,
@@ -131,8 +139,16 @@ import {
   readVaultNoteWithFs,
   saveVaultNoteWithFs,
   scanVaultNotesWithFs,
+  splitNoteLines,
   writeUniqueMarkdownNoteWithFs,
 } from './notes/vault.js'
+import { editVaultNoteWithFs } from './notes/edit.js'
+import { grepVaultNoteWithFs } from './notes/grep.js'
+import {
+  extractRawMarkdownHeadings,
+  formatRemainingSectionsOutline,
+  truncateLinesToUtf8Budget,
+} from './notes/markdown-headings.js'
 import {
   DELETE_ASSET_INPUT_SCHEMA,
   DELETE_ASSET_OUTPUT_SCHEMA,
@@ -646,7 +662,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       ctx.action<ReadNoteInput, NoteReadResult>({
         id: 'read',
-        description: 'Read and parse a single Markdown note from a local or remote Notes Vault including backlinks and source conversation metadata',
+        description: 'Read and parse a single Markdown note from a local or remote Notes Vault with optional 1-based line pagination (offset/limit), backlinks, and source conversation metadata',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
@@ -654,12 +670,16 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         outputSchema: READ_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'read'],
-          description: 'Read and parse a single Markdown note from a Notes Vault',
+          description: 'Read and parse a single Markdown note from a Notes Vault (supports --offset and --limit)',
           positional: [{ field: 'path', required: true }],
         },
         async handler(input, context) {
           const target = await registry.resolveVaultTarget(input.vault)
-          const note = await readVaultNoteWithFs(target.fs, input.path, context.signal)
+          const note = await readVaultNoteWithFs(target.fs, input.path, {
+            ...(input.offset !== undefined ? { offset: input.offset } : {}),
+            ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(context.signal !== undefined ? { signal: context.signal } : {}),
+          })
           let backlinks: NoteBacklink[] = []
           try {
             await indexSync.syncAllVaults(context.signal)
@@ -679,6 +699,71 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             ...note,
             backlinks,
             ...(sourceConversation !== undefined ? { sourceConversation } : {}),
+          }
+        },
+      })
+
+      ctx.action<GrepNoteInput, GrepNoteResult>({
+        id: 'grep',
+        description: 'Search literal keyword(s) inside a single Markdown note and return exact 1-based line numbers with optional context lines',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: GREP_INPUT_SCHEMA,
+        outputSchema: GREP_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'grep'],
+          description: 'Search literal keyword(s) inside a single Markdown note with 1-based line numbers',
+          positional: [
+            { field: 'path', required: true },
+            { field: 'query', required: false },
+          ],
+        },
+        async handler(input, context) {
+          const target = await registry.resolveVaultTarget(input.vault)
+          return grepVaultNoteWithFs(target.fs, input, {
+            redact,
+            ...(context.signal !== undefined ? { signal: context.signal } : {}),
+          })
+        },
+      })
+
+      ctx.action<EditNoteInput, EditNoteResult>({
+        id: 'edit',
+        description: 'Apply targeted exact unique replacement(s) or three-segment-aware body-end append to a Markdown note with optimistic CAS protection',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: EDIT_INPUT_SCHEMA,
+        outputSchema: EDIT_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'edit'],
+          description: 'Apply targeted replacement(s) or body-end append to a Markdown note',
+          positional: [{ field: 'path', required: true }],
+        },
+        async handler(input, context) {
+          const target = await registry.resolveVaultTarget(input.vault)
+          const result = await editVaultNoteWithFs(target.fs, input, {
+            redact,
+            withTargetLock: (ref, fn, opts) => ctx.host.withTargetLock(ref, fn, opts),
+            ...(context.signal !== undefined ? { signal: context.signal } : {}),
+          })
+          indexSync.get().upsertSingleNote(target.id, {
+            path: result.path,
+            content: result.content,
+            sha256: result.sha256,
+            modifiedAt: result.modifiedAt,
+            size: result.size,
+          })
+          autoCommit.schedule(target.id, [result.path])
+          bumpMetaRev()
+          return {
+            path: result.path,
+            sha256: result.sha256,
+            modifiedAt: result.modifiedAt,
+            size: result.size,
+            totalLines: result.totalLines,
+            appliedEdits: result.appliedEdits,
           }
         },
       })
@@ -709,7 +794,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             path: result.path,
             title: result.title,
             tags: result.tags,
-            body: result.body,
             content: result.content,
             sha256: result.sha256,
             modifiedAt: result.modifiedAt,
@@ -904,7 +988,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             path: created.path,
             title: created.title,
             tags: created.tags,
-            body: created.body,
             content: created.content,
             sha256: created.sha256,
             modifiedAt: created.modifiedAt,
@@ -1357,32 +1440,108 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
       })
 
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-        async resolve({ reference, signal }) {
+        async resolve({ reference, maxBytes, signal }) {
           if (signal?.aborted) {
             throw new HelmxError('aborted', 'Context reference resolution aborted', 499)
           }
           const { vaultId, relPath, lineRange } = parseNoteReferenceIdWithLines(reference.id)
           const target = await registry.resolveVaultTarget(vaultId)
-          const note = await readVaultNoteWithFs(target.fs, relPath, signal)
+          const note = await readVaultNoteWithFs(target.fs, relPath, { signal })
+          const rawLines = splitNoteLines(note.content)
+          const totalLines = rawLines.length
+          const toolsSuffix = '(also builtin:notes.grep to locate lines, builtin:notes.edit for targeted edits)'
+
           if (lineRange === undefined) {
+            const fallbackReadMoreHint = `Use run_action with builtin:notes.read ${JSON.stringify({ vault: vaultId, path: relPath })} to read the full note.`
+            const contentBytes = Buffer.byteLength(note.content, 'utf-8')
+            if (contentBytes <= maxBytes) {
+              return {
+                content: note.content,
+                totalBytes: note.size,
+                readMoreHint: fallbackReadMoreHint,
+              }
+            }
+            const truncated = truncateLinesToUtf8Budget(rawLines, maxBytes, 1)
+            if (truncated.fittedAll && !truncated.partialFirstLine) {
+              return {
+                content: truncated.content,
+                totalBytes: Buffer.byteLength(truncated.content, 'utf-8'),
+                readMoreHint: fallbackReadMoreHint,
+              }
+            }
+            const headings = extractRawMarkdownHeadings(note.content, { minLevel: 1, maxLevel: 3 })
+            const outline = formatRemainingSectionsOutline(headings, truncated.endLine)
+            const readCmd = JSON.stringify({
+              vault: vaultId,
+              path: relPath,
+              offset: truncated.nextOffset,
+              limit: 200,
+            })
+            const intro = truncated.partialFirstLine
+              ? `Injected partial line 1 of ${totalLines}.`
+              : `Injected lines 1-${truncated.endLine} of ${totalLines}.`
+            const baseHint = `${intro} Use run_action with builtin:notes.read ${readCmd} to continue reading ${toolsSuffix}.`
             return {
-              content: note.content,
+              content: truncated.content,
               totalBytes: note.size,
-              readMoreHint: `Use run_action with builtin:notes.read ${JSON.stringify({ vault: vaultId, path: relPath })} to read the full note.`,
+              readMoreHint: outline !== '' ? `${baseHint} ${outline}` : baseHint,
             }
           }
-          const lines = note.content.replace(/\r\n?/g, '\n').split('\n')
+
           const startIdx = Math.max(0, lineRange.startLine - 1)
-          const endIdx = Math.min(lines.length, lineRange.endLine)
-          const sliced = startIdx >= lines.length ? '' : lines.slice(startIdx, endIdx).join('\n')
+          const endIdx = Math.min(totalLines, lineRange.endLine)
+          const slicedLines = startIdx >= totalLines ? [] : rawLines.slice(startIdx, endIdx)
+          const sliced = slicedLines.join('\n')
+          const actualStart = slicedLines.length > 0 ? lineRange.startLine : 0
+          const actualEnd = slicedLines.length > 0 ? endIdx : 0
+          const fullExcerptBytes = Buffer.byteLength(sliced, 'utf-8')
           const rangeTag =
             lineRange.startLine === lineRange.endLine
               ? `L${lineRange.startLine}`
               : `L${lineRange.startLine}-L${lineRange.endLine}`
+
+          if (fullExcerptBytes > maxBytes) {
+            const truncated = truncateLinesToUtf8Budget(slicedLines, maxBytes, actualStart)
+            const readCmd = JSON.stringify({
+              vault: vaultId,
+              path: relPath,
+              offset: truncated.nextOffset,
+              limit: 200,
+            })
+            const intro = truncated.partialFirstLine
+              ? `Injected partial line ${actualStart} of excerpt ${rangeTag} (${totalLines} total lines).`
+              : `Injected lines ${actualStart}-${truncated.endLine} of excerpt ${rangeTag} (${totalLines} total lines).`
+            return {
+              content: truncated.content,
+              totalBytes: fullExcerptBytes,
+              readMoreHint: `${intro} Use run_action with builtin:notes.read ${readCmd} to continue reading ${toolsSuffix}.`,
+            }
+          }
+
+          const isProperSubset =
+            totalLines > 0 && (actualStart === 0 || actualStart > 1 || actualEnd < totalLines)
+          const suggestedOffset =
+            actualStart === 0
+              ? 1
+              : actualStart > 1
+                ? Math.max(1, actualStart - 20)
+                : Math.min(totalLines, actualEnd + 1)
+          const readCmd = JSON.stringify({
+            vault: vaultId,
+            path: relPath,
+            offset: suggestedOffset,
+            limit: 200,
+          })
+
           return {
             content: sliced,
-            totalBytes: Buffer.byteLength(sliced, 'utf-8'),
-            readMoreHint: `Excerpt ${rangeTag} from ${relPath}. Use run_action with builtin:notes.read ${JSON.stringify({ vault: vaultId, path: relPath })} to read the full note.`,
+            totalBytes: fullExcerptBytes,
+            readMoreHint: `Excerpt ${rangeTag} of ${totalLines} lines from ${relPath}. Use run_action with builtin:notes.read ${readCmd} to read more ${toolsSuffix}.`,
+            ...(isProperSubset
+              ? {
+                  contextHint: `Excerpt ${rangeTag} of ${totalLines} lines from ${relPath}. Call run_action with builtin:notes.read ${readCmd} only if surrounding context is needed ${toolsSuffix}.`,
+                }
+              : {}),
           }
         },
       })

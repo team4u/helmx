@@ -19,6 +19,14 @@ import { splitNoteSegments } from './note-segments.ts'
 import { notesActionFailed } from './copy.ts'
 import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
 
+function countSavedNoteLines(content: string): number {
+  if (content === '') return 0
+  const normalized = content.replace(/\r\n?/g, '\n')
+  const lines = normalized.split('\n')
+  if (normalized.endsWith('\n')) lines.pop()
+  return lines.length
+}
+
 function deriveSavedNoteTitle(content: string, notePath: string): string {
   const segments = splitNoteSegments(content)
   const fmTitle = segments.frontmatterTitle?.trim()
@@ -149,17 +157,16 @@ export function useNoteSessionSave(input: UseNoteSessionSaveInput): NoteSessionS
                 // actually wrote so the next autosave never re-persists a duplicate H1.
                 const savedContent = res.content
                 const nextTitle = deriveSavedNoteTitle(savedContent, targetNote.path)
-                const savedSegments = splitNoteSegments(savedContent)
+                const lineCount = countSavedNoteLines(savedContent)
                 const stillDirty =
                   currentAfter.editing && currentAfter.draftContent !== snapshotContent
-                const { rawRecord: _prevRawRecord, ...noteBase } = currentAfter.note
                 const updatedNote: NoteReadResult = {
-                  ...noteBase,
+                  ...currentAfter.note,
                   content: savedContent,
-                  body: savedSegments.body,
-                  ...(savedSegments.rawRecord !== undefined
-                    ? { rawRecord: savedSegments.rawRecord }
-                    : {}),
+                  totalLines: lineCount,
+                  startLine: lineCount === 0 ? 0 : 1,
+                  endLine: lineCount,
+                  hasMore: false,
                   title: nextTitle,
                   sha256: res.sha256,
                   modifiedAt: res.modifiedAt,

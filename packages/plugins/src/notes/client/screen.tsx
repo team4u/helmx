@@ -59,6 +59,7 @@ import {
   parseNoteTabKey,
 } from './models.ts'
 import { extractMarkdownHeadings } from './toc.ts'
+import { splitNoteSegments } from './note-segments.ts'
 import {
   isNotesShortcutScopeActive,
   readActiveProseSelection,
@@ -168,7 +169,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     if (activeNoteTabKey === '' || activeSession?.editing === true || activeNote === undefined) {
       return []
     }
-    return extractMarkdownHeadings(activeNote.body)
+    return extractMarkdownHeadings(splitNoteSegments(activeNote.content).body)
   }, [activeNoteTabKey, activeSession?.editing, activeNote])
 
   const shortcutStateRef = useRef({

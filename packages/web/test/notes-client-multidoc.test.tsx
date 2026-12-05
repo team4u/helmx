@@ -54,6 +54,7 @@ import {
   e,
   getNotesComponents,
   loadNotesComponents,
+  noteLineMeta,
   openDropdownMenu,
   setTextareaValue,
   switchEditorMode,
@@ -369,11 +370,12 @@ describe('notes-client-multidoc', () => {
 
   test('multiDocHosted Base List Tab: omits inner TabStrip, opens peer note tabs via ctx.openScreen, updates folders/tags in-tab, and + New Note seeds one-shot edit mode', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const freshContent = '---\ntitle: ""\n---\n\n'
     const createdDoc = {
       path: 'inbox/2026-12/fresh-note.md',
       title: 'fresh-note',
-      content: '---\ntitle: ""\n---\n\n',
-      body: '',
+      content: freshContent,
+      ...noteLineMeta(freshContent),
       tags: [],
       modifiedAt: MODIFIED_OVERVIEW_MS + 5000,
       size: 20,
@@ -548,10 +550,12 @@ describe('notes-client-multidoc', () => {
   test('multiDocHosted Document Tab: non-blocking immediate note read, tabMeta bridge, compact docTopbarActions, pinTab on edit, peer navigation, and delete closes host tab', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const deferredIndex = createDeferred<typeof SAMPLE_INDEX>()
+    const richOverviewContent =
+      '# Vault Overview\n\n## Architecture\n\nSee [Linked Guide](./linked.md).\n\n## Roadmap\n\nNext steps.'
     const richOverview = {
       ...SAMPLE_NOTES['topics/overview.md']!,
-      body: '# Vault Overview\n\n## Architecture\n\nSee [Linked Guide](./linked.md).\n\n## Roadmap\n\nNext steps.',
-      content: '# Vault Overview\n\n## Architecture\n\nSee [Linked Guide](./linked.md).\n\n## Roadmap\n\nNext steps.',
+      content: richOverviewContent,
+      ...noteLineMeta(richOverviewContent),
     }
 
     const harness = createMultiDocHarness({

@@ -29,6 +29,7 @@ import {
   getNotesComponents,
   loadNotesComponents,
   makeNotesConv,
+  noteLineMeta,
   setInputValue,
   setTextareaValue,
   openDropdownMenu,
@@ -210,7 +211,7 @@ describe('notes-client-editor', () => {
         path: 'topics/dup.md',
         title: 'Dup Draft',
         content: dupContent,
-        body: '# Dup Draft\n\nBody before edit.',
+        ...noteLineMeta(dupContent),
         tags: [],
         modifiedAt: MODIFIED_OVERVIEW_MS,
         size: dupContent.length,
@@ -242,7 +243,7 @@ describe('notes-client-editor', () => {
               ? raw.replace(/\n\n# [^\n]*\n\n/, (m) => (m.includes(`# ${fmTitle}`) ? '\n\n' : m))
               : raw
           const sha = `sha-dup-${++saveSeq}`
-          noteStore[p] = { ...noteStore[p]!, content: normalized, body: normalized, sha256: sha }
+          noteStore[p] = { ...noteStore[p]!, content: normalized, ...noteLineMeta(normalized), sha256: sha }
           return { path: p, content: normalized, sha256: sha, modifiedAt: MODIFIED_OVERVIEW_MS + saveSeq * 1000, size: normalized.length }
         }
         return {}
@@ -311,7 +312,7 @@ describe('notes-client-editor', () => {
         path: 'topics/plain.md',
         title: 'plain',
         content: plainContent,
-        body: plainContent,
+        ...noteLineMeta(plainContent),
         tags: [],
         modifiedAt: MODIFIED_OVERVIEW_MS,
         size: plainContent.length,
@@ -344,7 +345,7 @@ describe('notes-client-editor', () => {
         if (actionId === 'save') {
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
-          customNotes[p] = { ...customNotes[p]!, content, body: content, sha256: 'sha-saved-no-fm' }
+          customNotes[p] = { ...customNotes[p]!, content, ...noteLineMeta(content), sha256: 'sha-saved-no-fm' }
           return { path: p, content, sha256: 'sha-saved-no-fm', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
         return {}
@@ -508,7 +509,7 @@ describe('notes-client-editor', () => {
         if (actionId === 'save') {
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
-          noteStore[p] = { ...noteStore[p]!, content, body: content, sha256: 'sha-fallback-2' }
+          noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: 'sha-fallback-2' }
           return { path: p, content, sha256: 'sha-fallback-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
         return {}
@@ -654,11 +655,12 @@ describe('notes-client-editor', () => {
     }
 
     const notePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const strictContent = '---\ntitle: "StrictMode Image Note"\n---\n\n![系统架构图](../../assets/2026-04/arch-demo.png)'
     const strictNote = {
       ...SAMPLE_NOTES[notePath]!,
       title: 'StrictMode Image Note',
-      content: '---\ntitle: "StrictMode Image Note"\n---\n\n![系统架构图](../../assets/2026-04/arch-demo.png)',
-      body: '![系统架构图](../../assets/2026-04/arch-demo.png)',
+      content: strictContent,
+      ...noteLineMeta(strictContent),
     }
 
     try {
@@ -734,11 +736,12 @@ describe('notes-client-editor', () => {
 
   test('Ask AI shortcut: available in reading mode tabstrip & menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', TIMEOUT, async () => {
     const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
+    const specialContent = '# 架构 [v1] 草稿\n\nBody.'
     const specialNote = {
       path: specialPath,
       title: '架构 [v1]\n草稿',
-      content: '# 架构 [v1] 草稿\n\nBody.',
-      body: '# 架构 [v1] 草稿\n\nBody.',
+      content: specialContent,
+      ...noteLineMeta(specialContent),
       tags: [],
       modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 64,
@@ -909,7 +912,7 @@ describe('notes-client-editor', () => {
             path: newPath,
             title: `20261204-0953-untitled-${createSeq}`,
             content,
-            body: '',
+            ...noteLineMeta(content),
             tags: [],
             capturedAt: '2026-12-04T09:53:00+08:00',
             modifiedAt: MODIFIED_OVERVIEW_MS + 5000,
@@ -1051,11 +1054,12 @@ describe('notes-client-editor', () => {
         if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
         if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
         if (actionId === 'create') {
+          const emptyContent = '---\ntitle: ""\n---\n\n'
           return {
             path: 'inbox/2026-12/should-not-create.md',
             title: 'Should Not Create',
-            content: '---\ntitle: ""\n---\n\n',
-            body: '',
+            content: emptyContent,
+            ...noteLineMeta(emptyContent),
             tags: [],
             modifiedAt: MODIFIED_OVERVIEW_MS,
             size: 20,
@@ -1170,8 +1174,7 @@ describe('notes-client-editor', () => {
     noteStore['inbox/2026-04/20260412-1030-idea.md'] = {
       ...noteStore['inbox/2026-04/20260412-1030-idea.md']!,
       content: richIdea,
-      body: 'First body.',
-      rawRecord: 'Raw ramble preserved.',
+      ...noteLineMeta(richIdea),
       sha256: 'sha-1',
     }
 
@@ -1393,7 +1396,7 @@ describe('notes-client-editor', () => {
           noteStore[p] = {
             ...noteStore[p]!,
             content,
-            body: content,
+            ...noteLineMeta(content),
             sha256: `sha-enter-${saveCount}`,
           }
           return { path: p, content, sha256: `sha-enter-${saveCount}`, modifiedAt: MODIFIED_IDEA_MS + saveCount * 1000, size: content.length }

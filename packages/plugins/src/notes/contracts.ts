@@ -28,6 +28,14 @@ export const NOTES_IGNORED_DIR_NAMES: ReadonlySet<string> = new Set([
 ])
 export const NOTES_MAX_FILE_BYTES = 1 * 1024 * 1024
 export const NOTES_MAX_SCAN_FILES = 2000
+export const NOTES_GREP_MAX_QUERIES = 16 as const
+export const NOTES_GREP_MAX_CONTEXT_LINES = 10 as const
+export const NOTES_GREP_DEFAULT_CONTEXT_LINES = 2 as const
+export const NOTES_GREP_MAX_MATCHES = 100 as const
+export const NOTES_GREP_DEFAULT_MATCHES = 30 as const
+export const NOTES_GREP_MAX_LINE_CHARS = 500 as const
+export const NOTES_GREP_MAX_OUTPUT_BYTES = 32 * 1024
+export const NOTES_EDIT_MAX_BATCH_EDITS = 50 as const
 
 export interface NotesPluginConfig {
   vaultDir?: string
@@ -91,6 +99,56 @@ export interface IndexNotesInput {
 export interface ReadNoteInput {
   path: string
   vault?: string
+  offset?: number
+  limit?: number
+}
+
+export interface GrepNoteInput {
+  path: string
+  vault?: string
+  query?: string
+  queries?: string[]
+  ignoreCase?: boolean
+  contextLines?: number
+  maxMatches?: number
+}
+
+export interface GrepNoteMatch {
+  line: number
+  text: string
+  before?: string[]
+  after?: string[]
+}
+
+export interface GrepNoteResult {
+  path: string
+  totalLines: number
+  matches: GrepNoteMatch[]
+  truncated: boolean
+}
+
+export interface NoteTextEdit {
+  oldText: string
+  newText: string
+}
+
+export interface EditNoteInput {
+  path: string
+  vault?: string
+  oldText?: string
+  newText?: string
+  edits?: NoteTextEdit[]
+  append?: string
+  expectedSha256?: string
+}
+
+export interface EditNoteResult {
+  path: string
+  sha256: string
+  modifiedAt: number
+  size: number
+  totalLines: number
+  appliedEdits: number
 }
 
 export interface SaveNoteInput {
@@ -162,8 +220,10 @@ export interface NoteReadResult {
   path: string
   title: string
   content: string
-  body: string
-  rawRecord?: string
+  totalLines: number
+  startLine: number
+  endLine: number
+  hasMore: boolean
   tags: string[]
   capturedAt?: string
   extraFields?: NoteMetadataField[]
@@ -574,6 +634,16 @@ export const READ_INPUT_SCHEMA = {
   properties: {
     vault: VAULT_ID_PARAM_SCHEMA,
     path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to the Markdown note' },
+    offset: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Optional 1-based starting line number in the raw Markdown file (including YAML frontmatter)',
+    },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Optional maximum number of lines to return starting from offset (defaults to line 1)',
+    },
   },
 } as const
 
@@ -624,14 +694,46 @@ export const NOTE_SOURCE_CONVERSATION_SCHEMA = {
 
 export const READ_OUTPUT_SCHEMA = {
   type: 'object',
-  required: ['path', 'title', 'content', 'body', 'tags', 'modifiedAt', 'size', 'sha256'],
+  required: [
+    'path',
+    'title',
+    'content',
+    'totalLines',
+    'startLine',
+    'endLine',
+    'hasMore',
+    'tags',
+    'modifiedAt',
+    'size',
+    'sha256',
+  ],
   additionalProperties: false,
   properties: {
     path: { type: 'string', description: 'Vault-relative POSIX path' },
     title: { type: 'string', description: 'Resolved note display title' },
-    content: { type: 'string', description: 'Full raw Markdown source including frontmatter' },
-    body: { type: 'string', description: 'Markdown body without frontmatter or trailing raw record' },
-    rawRecord: { type: 'string', description: 'Optional preserved raw record section extracted from the trailing block' },
+    content: {
+      type: 'string',
+      description: 'Raw Markdown source (verbatim full file when offset and limit are omitted, or 1-based line slice)',
+    },
+    totalLines: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Total number of lines in the full raw Markdown file',
+    },
+    startLine: {
+      type: 'integer',
+      minimum: 0,
+      description: '1-based starting line number of returned content (0 when empty or out of range)',
+    },
+    endLine: {
+      type: 'integer',
+      minimum: 0,
+      description: '1-based inclusive ending line number of returned content (0 when empty or out of range)',
+    },
+    hasMore: {
+      type: 'boolean',
+      description: 'Whether additional lines remain in the note after endLine',
+    },
     tags: { type: 'array', items: { type: 'string' }, description: 'Normalized frontmatter tags' },
     capturedAt: { type: 'string', description: 'Optional ISO capture timestamp from frontmatter' },
     extraFields: {
@@ -646,8 +748,143 @@ export const READ_OUTPUT_SCHEMA = {
     },
     sourceConversation: NOTE_SOURCE_CONVERSATION_SCHEMA,
     modifiedAt: { type: 'number', description: 'Last modified timestamp in epoch milliseconds' },
-    size: { type: 'integer', description: 'File size in UTF-8 bytes' },
-    sha256: { type: 'string', description: 'SHA-256 content digest for optimistic CAS saving' },
+    size: { type: 'integer', description: 'Full file size in UTF-8 bytes' },
+    sha256: { type: 'string', description: 'SHA-256 content digest of the full file for optimistic CAS saving' },
+  },
+} as const
+
+export const GREP_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['path'],
+  additionalProperties: false,
+  properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
+    path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to the Markdown note' },
+    query: {
+      type: 'string',
+      minLength: 1,
+      description: 'Literal substring to match inside the note (mutually exclusive with queries)',
+    },
+    queries: {
+      type: 'array',
+      minItems: 1,
+      maxItems: NOTES_GREP_MAX_QUERIES,
+      items: { type: 'string', minLength: 1 },
+      description: 'Literal substrings matched with OR semantics inside the note (1-16 items; mutually exclusive with query)',
+    },
+    ignoreCase: {
+      type: 'boolean',
+      description: 'Whether literal matching ignores letter case (defaults to true)',
+    },
+    contextLines: {
+      type: 'integer',
+      minimum: 0,
+      maximum: NOTES_GREP_MAX_CONTEXT_LINES,
+      description: 'Number of surrounding lines before and after each match (0-10, defaults to 2)',
+    },
+    maxMatches: {
+      type: 'integer',
+      minimum: 1,
+      maximum: NOTES_GREP_MAX_MATCHES,
+      description: 'Maximum number of matching lines to return (1-100, defaults to 30)',
+    },
+  },
+} as const
+
+export const GREP_MATCH_SCHEMA = {
+  type: 'object',
+  required: ['line', 'text'],
+  additionalProperties: false,
+  properties: {
+    line: { type: 'integer', minimum: 1, description: '1-based line number in the raw Markdown file (including frontmatter)' },
+    text: { type: 'string', description: 'Redacted matching line text (bounded to 500 characters)' },
+    before: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional redacted context lines immediately preceding the match',
+    },
+    after: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Optional redacted context lines immediately following the match',
+    },
+  },
+} as const
+
+export const GREP_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['path', 'totalLines', 'matches', 'truncated'],
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', description: 'Vault-relative POSIX path of the searched note' },
+    totalLines: { type: 'integer', minimum: 0, description: 'Total number of lines in the raw Markdown file' },
+    matches: {
+      type: 'array',
+      items: GREP_MATCH_SCHEMA,
+      description: 'Matching lines in document order with exact 1-based line numbers',
+    },
+    truncated: {
+      type: 'boolean',
+      description: 'Whether additional matching lines were omitted due to maxMatches or the 32 KiB output budget',
+    },
+  },
+} as const
+
+export const EDIT_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['path'],
+  additionalProperties: false,
+  properties: {
+    vault: VAULT_ID_PARAM_SCHEMA,
+    path: { type: 'string', minLength: 1, description: 'Vault-relative POSIX path to the Markdown note' },
+    oldText: {
+      type: 'string',
+      minLength: 1,
+      description: 'Exact unique text to replace in single-edit mode (requires newText; mutually exclusive with edits and append)',
+    },
+    newText: {
+      type: 'string',
+      description: 'Replacement text in single-edit mode (requires oldText; must differ from oldText)',
+    },
+    edits: {
+      type: 'array',
+      minItems: 1,
+      maxItems: NOTES_EDIT_MAX_BATCH_EDITS,
+      items: {
+        type: 'object',
+        required: ['oldText', 'newText'],
+        additionalProperties: false,
+        properties: {
+          oldText: { type: 'string', minLength: 1, description: 'Exact unique text to replace' },
+          newText: { type: 'string', description: 'Replacement text (must differ from oldText)' },
+        },
+      },
+      description: 'Atomic ordered list of exact unique text replacements (1-50 items; mutually exclusive with oldText/newText and append)',
+    },
+    append: {
+      type: 'string',
+      minLength: 1,
+      description: 'Markdown text to append at the end of the note body before any trailing raw record block (mutually exclusive with oldText/newText and edits)',
+    },
+    expectedSha256: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional SHA-256 digest of the previous file content for optimistic CAS conflict checks',
+    },
+  },
+} as const
+
+export const EDIT_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['path', 'sha256', 'modifiedAt', 'size', 'totalLines', 'appliedEdits'],
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', description: 'Edited Vault-relative POSIX path' },
+    sha256: { type: 'string', description: 'Updated SHA-256 content digest' },
+    modifiedAt: { type: 'number', description: 'Updated modified timestamp in epoch milliseconds' },
+    size: { type: 'integer', description: 'Updated file size in UTF-8 bytes' },
+    totalLines: { type: 'integer', minimum: 0, description: 'Total number of lines in the updated note file' },
+    appliedEdits: { type: 'integer', minimum: 1, description: 'Number of applied replacements or append operations' },
   },
 } as const
 

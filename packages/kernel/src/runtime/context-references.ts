@@ -26,6 +26,9 @@ import type { ConversationFileContent } from './workspace-files.js'
 
 const WORKSPACE_LINE_RANGE_RE = /^(.*)#L(\d+)(?:-L?(\d+))?$/
 
+/** Hard UTF-8 byte cap for a single rendered XML comment hint (`readMoreHint` or `contextHint`). */
+export const CONTEXT_REF_MAX_HINT_BYTES = 1024 as const
+
 export interface ParsedWorkspaceReferenceId {
   readonly path: string
   readonly startLine?: number
@@ -140,6 +143,12 @@ function sanitizeXmlComment(text: string): string {
   return text.replace(/--/g, '- -').replace(/[\r\n]+/g, ' ').trim()
 }
 
+function formatBoundedHintComment(raw: string, redact: (text: string) => string): string {
+  const sanitized = sanitizeXmlComment(redact(raw))
+  if (sanitized === '') return ''
+  return truncateUtf8Safe(sanitized, CONTEXT_REF_MAX_HINT_BYTES).trim()
+}
+
 function sliceOneBasedLines(text: string, startLine: number, endLine: number): string {
   const lines = text.split(/\r?\n/)
   return lines.slice(startLine - 1, endLine).join('\n')
@@ -169,9 +178,10 @@ function formatContextReferenceXml(entry: {
   content: string
   truncated: boolean
   readMoreHint?: string
+  contextHint?: string
   redact: (text: string) => string
 }): string {
-  const { reference, content, truncated, readMoreHint, redact } = entry
+  const { reference, content, truncated, readMoreHint, contextHint, redact } = entry
   const openTag =
     `<context_reference provider="${escapeXmlAttr(reference.provider)}"` +
     ` id="${escapeXmlAttr(redact(reference.id))}"` +
@@ -180,7 +190,10 @@ function formatContextReferenceXml(entry: {
   const bodyLines: string[] = []
   if (content !== '') bodyLines.push(content)
   if (truncated && readMoreHint !== undefined) {
-    const safeHint = sanitizeXmlComment(readMoreHint)
+    const safeHint = formatBoundedHintComment(readMoreHint, redact)
+    if (safeHint !== '') bodyLines.push(`<!-- ${safeHint} -->`)
+  } else if (!truncated && contextHint !== undefined) {
+    const safeHint = formatBoundedHintComment(contextHint, redact)
     if (safeHint !== '') bodyLines.push(`<!-- ${safeHint} -->`)
   }
   if (bodyLines.length === 0) {
@@ -229,10 +242,20 @@ function assertValidResolvedContent(
       { provider, id },
     )
   }
+  const contextHint = obj['contextHint']
+  if (contextHint !== undefined && typeof contextHint !== 'string') {
+    throw new HelmxError(
+      'invalid_context_reference_result',
+      `context resolver '${provider}' returned non-string contextHint for '${id}'`,
+      500,
+      { provider, id },
+    )
+  }
   return {
     content: obj['content'],
     ...(totalBytes !== undefined ? { totalBytes } : {}),
     ...(readMoreHint !== undefined ? { readMoreHint } : {}),
+    ...(contextHint !== undefined ? { contextHint } : {}),
   }
 }
 
@@ -376,6 +399,7 @@ export async function resolveContextReferencesBlock(
           ? redactedHint
           : deps.redact(`Content truncated to ${itemBudget} bytes; inspect '${ref.id}' via '${ref.provider}' for more.`))
       : undefined
+    const effectiveContextHint = !truncated ? resolved.contextHint : undefined
 
     renderedBlocks.push(
       formatContextReferenceXml({
@@ -383,6 +407,7 @@ export async function resolveContextReferencesBlock(
         content: finalContent,
         truncated,
         ...(effectiveHint !== undefined ? { readMoreHint: effectiveHint } : {}),
+        ...(effectiveContextHint !== undefined ? { contextHint: effectiveContextHint } : {}),
         redact: deps.redact,
       }),
     )

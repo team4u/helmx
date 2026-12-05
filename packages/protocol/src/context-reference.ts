@@ -45,6 +45,8 @@ export interface ResolvedContextReferenceContent {
   totalBytes?: number
   /** Optional guidance telling the agent how to inspect the remainder when truncated. */
   readMoreHint?: string
+  /** Optional neutral context annotation emitted when not truncated (e.g. excerpt line range). */
+  contextHint?: string
 }
 
 /** Input passed to `PluginContextResolver.resolve`. */

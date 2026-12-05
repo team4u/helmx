@@ -95,8 +95,10 @@ export interface NoteReadResult {
   path: string
   title: string
   content: string
-  body: string
-  rawRecord?: string
+  totalLines: number
+  startLine: number
+  endLine: number
+  hasMore: boolean
   tags: string[]
   capturedAt?: string
   extraFields?: NoteMetadataField[]

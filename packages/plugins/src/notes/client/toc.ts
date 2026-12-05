@@ -62,7 +62,8 @@ export function slugifyHeadingText(text: string): string {
  */
 function findFrontmatterEndLine(lines: readonly string[]): number {
   if (lines.length < 2) return 0
-  if (!/^---[ \t]*$/.test(lines[0] ?? '')) return 0
+  const firstLine = (lines[0] ?? '').replace(/^\uFEFF/, '')
+  if (!/^---[ \t]*$/.test(firstLine)) return 0
   for (let i = 1; i < lines.length; i += 1) {
     const line = lines[i] ?? ''
     if (/^(?:---|\.\.\.)[ \t]*$/.test(line)) {
