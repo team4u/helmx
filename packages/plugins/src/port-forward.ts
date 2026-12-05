@@ -69,6 +69,15 @@ export {
   type PortForwardViewItem,
 }
 
+/** Locate a persisted rule by trimmed id or fail with the shared 404. */
+function requireRuleIndex(items: PortForwardRule[], id: string): number {
+  const index = items.findIndex((r) => r.id === id)
+  if (index === -1) {
+    throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
+  }
+  return index
+}
+
 function readPortForwardSkillAsset() {
   return loadManagedSkillAsset({
     pluginId: PORT_FORWARD_PLUGIN_ID,
@@ -370,10 +379,7 @@ export function createPortForwardPlugin(): PluginDefinition {
           enqueueWrite(async () => {
             const id = input.id.trim()
             const items = readRules()
-            const index = items.findIndex((r) => r.id === id)
-            if (index === -1) {
-              throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
-            }
+            const index = requireRuleIndex(items, id)
             const prevRule = items[index]!
 
             const nodeId = input.nodeId !== undefined ? normalizeNodeId(input.nodeId) : prevRule.nodeId
@@ -493,10 +499,7 @@ export function createPortForwardPlugin(): PluginDefinition {
           enqueueWrite(async () => {
             const id = input.id.trim()
             const items = readRules()
-            const index = items.findIndex((r) => r.id === id)
-            if (index === -1) {
-              throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
-            }
+            const index = requireRuleIndex(items, id)
             const rule = items[index]!
             assertListenHostAllowed(rule.listenHost, getAllowPublicBind())
             assertNoListenConflict(rule, items, rule.id)
@@ -528,10 +531,7 @@ export function createPortForwardPlugin(): PluginDefinition {
           enqueueWrite(async () => {
             const id = input.id.trim()
             const items = readRules()
-            const index = items.findIndex((r) => r.id === id)
-            if (index === -1) {
-              throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
-            }
+            const index = requireRuleIndex(items, id)
             const rule = items[index]!
             await manager.stopRule(id)
             const nextRule: PortForwardRule = rule.enabled

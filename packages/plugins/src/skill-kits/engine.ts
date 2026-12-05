@@ -226,6 +226,50 @@ function presetsEqual(
   return canonicalKitJson(a ?? {}) === canonicalKitJson(b ?? {})
 }
 
+/**
+ * Shared Profile / Template reconcile verdict against the kit's last-synced base record.
+ * `localPresent` / digests / presets describe the local copy; `missingTier` blocks preset sync.
+ */
+function deriveKitAssetStatus(input: {
+  baseRec: { baseDigest: string; baseModelPreset?: PortableProfileModelPreset | PortableTemplateModelPreset } | undefined
+  localPresent: boolean
+  localDigest: string | undefined
+  upstreamDigest: string
+  upstreamPreset: PortableProfileModelPreset | PortableTemplateModelPreset | undefined
+  localPreset: PortableProfileModelPreset | PortableTemplateModelPreset | undefined
+  missingTier: string | undefined
+}): { status: SkillKitAssetStatus; modelPresetSyncable: boolean } {
+  const { baseRec, localPresent, localDigest, upstreamDigest, upstreamPreset, localPreset, missingTier } = input
+  if (baseRec === undefined) {
+    if (!localPresent) {
+      return {
+        status: 'uninstalled',
+        modelPresetSyncable: upstreamPreset !== undefined && missingTier === undefined,
+      }
+    }
+    return { status: 'unmanaged_collision', modelPresetSyncable: false }
+  }
+  if (!localPresent) return { status: 'deleted_locally', modelPresetSyncable: false }
+
+  const localChanged = localDigest !== baseRec.baseDigest
+  const upstreamChanged = upstreamDigest !== baseRec.baseDigest
+  const presetChanged = !presetsEqual(upstreamPreset, baseRec.baseModelPreset)
+  const localPresetUnmodified = presetsEqual(localPreset, baseRec.baseModelPreset)
+  const modelPresetSyncable = upstreamPreset !== undefined && missingTier === undefined && localPresetUnmodified
+
+  let status: SkillKitAssetStatus
+  if (!localChanged && !upstreamChanged) {
+    status = presetChanged && modelPresetSyncable ? 'clean_update' : 'up_to_date'
+  } else if (localChanged && !upstreamChanged) {
+    status = 'local_ahead'
+  } else if (!localChanged && upstreamChanged) {
+    status = 'clean_update'
+  } else {
+    status = 'conflict'
+  }
+  return { status, modelPresetSyncable }
+}
+
 // ---------------------------------------------------------------------------
 // Local filesystem containment & safe readers
 // ---------------------------------------------------------------------------
@@ -1457,38 +1501,15 @@ export class KitSyncEngine {
           localModelPreset = extractLocalProfileModelPreset(localProfile)
         }
 
-        let status: SkillKitAssetStatus
-        let modelPresetSyncable = false
-
-        if (baseRec === undefined) {
-          if (localProfile === undefined) {
-            status = 'uninstalled'
-            modelPresetSyncable = upstream.modelPreset !== undefined && missingTier === undefined
-          } else {
-            status = 'unmanaged_collision'
-          }
-        } else if (localProfile === undefined) {
-          status = 'deleted_locally'
-        } else {
-          const localChanged = localDigest !== baseRec.baseDigest
-          const upstreamChanged = upstream.digest !== baseRec.baseDigest
-          const presetChanged = !presetsEqual(upstream.modelPreset, baseRec.baseModelPreset)
-          const localPresetUnmodified = presetsEqual(localModelPreset, baseRec.baseModelPreset)
-          modelPresetSyncable =
-            upstream.modelPreset !== undefined &&
-            missingTier === undefined &&
-            localPresetUnmodified
-
-          if (!localChanged && !upstreamChanged) {
-            status = presetChanged && modelPresetSyncable ? 'clean_update' : 'up_to_date'
-          } else if (localChanged && !upstreamChanged) {
-            status = 'local_ahead'
-          } else if (!localChanged && upstreamChanged) {
-            status = 'clean_update'
-          } else {
-            status = 'conflict'
-          }
-        }
+        const { status, modelPresetSyncable } = deriveKitAssetStatus({
+          baseRec,
+          localPresent: localProfile !== undefined,
+          localDigest,
+          upstreamDigest: upstream.digest,
+          upstreamPreset: upstream.modelPreset,
+          localPreset: localModelPreset,
+          missingTier,
+        })
 
         profileItems.push({
           id: upstream.id,
@@ -1538,38 +1559,15 @@ export class KitSyncEngine {
           localModelPreset = extractLocalTemplateModelPreset(localTemplate)
         }
 
-        let status: SkillKitAssetStatus
-        let modelPresetSyncable = false
-
-        if (baseRec === undefined) {
-          if (localTemplate === undefined) {
-            status = 'uninstalled'
-            modelPresetSyncable = upstream.modelPreset !== undefined && missingTier === undefined
-          } else {
-            status = 'unmanaged_collision'
-          }
-        } else if (localTemplate === undefined) {
-          status = 'deleted_locally'
-        } else {
-          const localChanged = localDigest !== baseRec.baseDigest
-          const upstreamChanged = upstream.digest !== baseRec.baseDigest
-          const presetChanged = !presetsEqual(upstream.modelPreset, baseRec.baseModelPreset)
-          const localPresetUnmodified = presetsEqual(localModelPreset, baseRec.baseModelPreset)
-          modelPresetSyncable =
-            upstream.modelPreset !== undefined &&
-            missingTier === undefined &&
-            localPresetUnmodified
-
-          if (!localChanged && !upstreamChanged) {
-            status = presetChanged && modelPresetSyncable ? 'clean_update' : 'up_to_date'
-          } else if (localChanged && !upstreamChanged) {
-            status = 'local_ahead'
-          } else if (!localChanged && upstreamChanged) {
-            status = 'clean_update'
-          } else {
-            status = 'conflict'
-          }
-        }
+        const { status, modelPresetSyncable } = deriveKitAssetStatus({
+          baseRec,
+          localPresent: localTemplate !== undefined,
+          localDigest,
+          upstreamDigest: upstream.digest,
+          upstreamPreset: upstream.modelPreset,
+          localPreset: localModelPreset,
+          missingTier,
+        })
 
         templateItems.push({
           id: upstream.id,

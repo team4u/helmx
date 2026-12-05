@@ -14,6 +14,7 @@ import {
   type DispatchToolsCapability,
   type HelmxPluginContext,
   type PluginDefinition,
+  type Profile,
 } from '@helmx/protocol'
 import { DISPATCH_TOOLS_CAPABILITY_ID } from './contracts.js'
 import {
@@ -141,8 +142,32 @@ export function createMentionsPlugin(): PluginDefinition {
     version: '0.1.0',
     definePlugin(ctx) {
       const { profiles } = ctx.host
+
       const helpers = createMentionsRuntimeHelpers(ctx)
       const workspaceCache = createWorkspaceFileCache()
+
+      // Shared @-completion context: host conversation wins, then explicit conversation, then an explicit role.
+      const resolveMentionTarget = async (
+        input: { conversationId?: number; profileId?: string },
+        context: { conversationId?: number },
+      ): Promise<{ conversationId: number } | { profile: Profile }> => {
+        if (context.conversationId !== undefined) return { conversationId: context.conversationId }
+        if (input.conversationId !== undefined) return { conversationId: input.conversationId }
+        if (input.profileId !== undefined) {
+          const profile = await profiles.get(input.profileId)
+          if (profile === undefined) {
+            throw new HelmxError('not_found', `profile does not exist: ${input.profileId}`, 404, {
+              profileId: input.profileId,
+            })
+          }
+          return { profile }
+        }
+        throw new HelmxError(
+          'validation_error',
+          'Missing conversation or role context: Web completion carries it automatically; in the CLI, use --current or specify --conversation-id / --profile-id explicitly',
+          400,
+        )
+      }
 
       ctx.hook.onBeforeTurn(
         async (turn) => {
@@ -215,26 +240,9 @@ export function createMentionsPlugin(): PluginDefinition {
         exposeToPrompt: false,
         idempotent: true,
         async handler(input, context) {
-          let targetProfileId: string
-          if (context.conversationId !== undefined) {
-            targetProfileId = ctx.host.getConversation(context.conversationId).profileId
-          } else if (input.conversationId !== undefined) {
-            targetProfileId = ctx.host.getConversation(input.conversationId).profileId
-          } else if (input.profileId !== undefined) {
-            const profile = await profiles.get(input.profileId)
-            if (profile === undefined) {
-              throw new HelmxError('not_found', `profile does not exist: ${input.profileId}`, 404, {
-                profileId: input.profileId,
-              })
-            }
-            targetProfileId = profile.id
-          } else {
-            throw new HelmxError(
-              'validation_error',
-              'Missing conversation or role context: Web completion carries it automatically; in the CLI, use --current or specify --conversation-id / --profile-id explicitly',
-              400,
-            )
-          }
+          const target = await resolveMentionTarget(input, context)
+          const targetProfileId =
+            'profile' in target ? target.profile.id : ctx.host.getConversation(target.conversationId).profileId
           const query = (input.query ?? '').trim().toLowerCase()
           const entries = await helpers.computeCatalog(targetProfileId)
           const items = entries
@@ -328,36 +336,18 @@ export function createMentionsPlugin(): PluginDefinition {
         exposeToPrompt: false,
         idempotent: true,
         async handler(input, context) {
+          const target = await resolveMentionTarget(input, context)
+          // A standby role without an explicit cwd has nothing to list; conversations always carry one.
           let targetNodeId: string
           let targetCwd: string
-          if (context.conversationId !== undefined) {
-            const conv = ctx.host.getConversation(context.conversationId)
-            targetNodeId = (conv.nodeId ?? '').trim() || 'local'
-            targetCwd = conv.cwd.trim()
-          } else if (input.conversationId !== undefined) {
-            const conv = ctx.host.getConversation(input.conversationId)
-            targetNodeId = (conv.nodeId ?? '').trim() || 'local'
-            targetCwd = conv.cwd.trim()
-          } else if (input.profileId !== undefined) {
-            const profile = await profiles.get(input.profileId)
-            if (profile === undefined) {
-              throw new HelmxError('not_found', `profile does not exist: ${input.profileId}`, 404, {
-                profileId: input.profileId,
-              })
-            }
-            targetNodeId = (profile.nodeId ?? '').trim() || 'local'
-            targetCwd = (profile.cwd ?? '').trim()
-            if (targetCwd === '') {
-              return { items: [] }
-            }
+          if ('profile' in target) {
+            targetNodeId = (target.profile.nodeId ?? '').trim() || 'local'
+            targetCwd = (target.profile.cwd ?? '').trim()
           } else {
-            throw new HelmxError(
-              'validation_error',
-              'Missing conversation or role context: Web completion carries it automatically; in the CLI, use --current or specify --conversation-id / --profile-id explicitly',
-              400,
-            )
+            const conv = ctx.host.getConversation(target.conversationId)
+            targetNodeId = (conv.nodeId ?? '').trim() || 'local'
+            targetCwd = conv.cwd.trim()
           }
-
           if (targetCwd === '') {
             return { items: [] }
           }
