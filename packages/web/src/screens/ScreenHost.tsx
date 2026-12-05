@@ -88,6 +88,14 @@ export function ScreenHost({
   const isVisible = visible !== false
   const isVisibleRef = useRef(isVisible)
   isVisibleRef.current = isVisible
+  // Synchronously flip isVisibleRef on React 19 <Activity mode="hidden"> commit
+  // (before deferred OffscreenLane re-renders) so async callbacks cannot leak setParams.
+  useIsomorphicLayoutEffect(() => {
+    isVisibleRef.current = isVisible
+    return () => {
+      isVisibleRef.current = false
+    }
+  }, [isVisible])
   const canHostSidebar = isSplit !== true && isVisible && sidebarSlotCtx !== null && matched !== undefined
   const setOwnedClaim = sidebarSlotCtx?.setOwnedClaim
   const spec = matched !== undefined ? (matched.spec as ScreenSpec) : undefined
