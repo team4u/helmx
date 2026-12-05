@@ -549,9 +549,6 @@ importers:
       cron-parser:
         specifier: ^5.10.4
         version: 5.10.4
-      typebox:
-        specifier: ^1.0.0
-        version: 1.4.4
     devDependencies:
       '@happy-dom/global-registrator':
         specifier: ^21.0.4
@@ -630,9 +627,6 @@ importers:
         specifier: ^7.23.1
         version: 7.23.1(supports-color@7.2.0)
       '@milkdown/plugin-history':
-        specifier: ^7.23.1
-        version: 7.23.1(supports-color@7.2.0)
-      '@milkdown/plugin-listener':
         specifier: ^7.23.1
         version: 7.23.1(supports-color@7.2.0)
       '@milkdown/preset-commonmark':
@@ -1402,9 +1396,6 @@ packages:
 
   '@milkdown/plugin-history@7.23.1':
     resolution: {integrity: sha512-/j298OkZeOytcRRou9kjWvOc2oDd4kkC9uW6dKPZi32eb7AA/09XLVi2WkLpc0ax/Z5jQSEnVZRNW13NNqpGhA==}
-
-  '@milkdown/plugin-listener@7.23.1':
-    resolution: {integrity: sha512-RaumxasDzAUgRAcNFFwav5xLuuYjVaAsROcTBKXL4IYC/RZMC4gPMKPCVspwmZSE/r3wTnp6u0cksqODLyAkfQ==}
 
   '@milkdown/preset-commonmark@7.23.1':
     resolution: {integrity: sha512-UW87tv8kqIV74Trm+zb6C6OwhceKaqHgxgmPsv/Jug3f/JiYr1hYyD+gpMg4S/FZp3xw/1uOFro0H0NlJ4FmGA==}
@@ -2229,12 +2220,6 @@ packages:
 
   '@types/hast@3.0.5':
     resolution: {integrity: sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g==}
-
-  '@types/lodash-es@4.17.12':
-    resolution: {integrity: sha512-0NgftHUcV4v34VhXm8QBSftKVXtbkBG3ViCjs6+eJ5a6y6Mi/jiFGPc1sC7QK+9BFhWrURE3EOggmWaSxL9OzQ==}
-
-  '@types/lodash@4.17.28':
-    resolution: {integrity: sha512-2iP9dTMtHQOGZq086o7CyIVz5h3hCS7xqG1dZg3hfbxqcB5/ZaFD+vOp9ebR8YlbCQr84OQjBiv/qgITjHSrYA==}
 
   '@types/mdast@4.0.4':
     resolution: {integrity: sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==}
@@ -4069,16 +4054,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@milkdown/plugin-listener@7.23.1(supports-color@7.2.0)':
-    dependencies:
-      '@milkdown/core': 7.23.1(supports-color@7.2.0)
-      '@milkdown/ctx': 7.23.1
-      '@milkdown/prose': 7.23.1
-      '@types/lodash-es': 4.17.12
-      lodash-es: 4.18.1
-    transitivePeerDependencies:
-      - supports-color
-
   '@milkdown/preset-commonmark@7.23.1(supports-color@7.2.0)':
     dependencies:
       '@milkdown/core': 7.23.1(supports-color@7.2.0)
@@ -4878,12 +4853,6 @@ snapshots:
   '@types/hast@3.0.5':
     dependencies:
       '@types/unist': 3.0.3
-
-  '@types/lodash-es@4.17.12':
-    dependencies:
-      '@types/lodash': 4.17.28
-
-  '@types/lodash@4.17.28': {}
 
   '@types/mdast@4.0.4':
     dependencies:

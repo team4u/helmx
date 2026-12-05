@@ -21,7 +21,6 @@
     "@helmx/protocol": "workspace:*",
     "@milkdown/core": "^7.23.1",
     "@milkdown/plugin-history": "^7.23.1",
-    "@milkdown/plugin-listener": "^7.23.1",
     "@milkdown/preset-commonmark": "^7.23.1",
     "@milkdown/preset-gfm": "^7.23.1",
     "@milkdown/prose": "^7.23.1",

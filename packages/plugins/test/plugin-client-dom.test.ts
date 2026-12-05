@@ -350,13 +350,13 @@ test('端到端执行：编译产物在 Node 环境通过 __helmx_import_chunk �
 
     const loaderModUrl = `data:text/javascript;base64,${Buffer.from(loaderResult.code, 'utf8').toString('base64')}`
     const loaderMod = (await import(loaderModUrl)) as {
-      loadMermaid: () => Promise<typeof import('mermaid').default>
+      createMermaidLoader: () => { load: () => Promise<typeof import('mermaid').default> }
     }
-    assert.equal(typeof loaderMod.loadMermaid, 'function', 'mermaid-loader.ts 必须导出 loadMermaid')
+    assert.equal(typeof loaderMod.createMermaidLoader, 'function', 'mermaid-loader.ts 必须导出 createMermaidLoader')
     assert.equal(loadedChunks.length, 0, '导入 mermaid-loader 不得提前触发 chunk 加载')
 
-    const mermaid = await loaderMod.loadMermaid()
-    assert.ok(loadedChunks.some((name) => name.includes('mermaid.esm.min')), 'loadMermaid 必须按需触发 mermaid.esm.min chunk 加载')
+    const mermaid = await loaderMod.createMermaidLoader().load()
+    assert.ok(loadedChunks.some((name) => name.includes('mermaid.esm.min')), 'loader.load() 必须按需触发 mermaid.esm.min chunk 加载')
 
     mermaid.initialize({ startOnLoad: false, securityLevel: 'loose' })
 

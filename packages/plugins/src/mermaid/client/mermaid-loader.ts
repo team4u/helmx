@@ -65,10 +65,6 @@ export function createMermaidLoader(importer: MermaidImporter = importDefaultMer
 
 const defaultMermaidLoader = createMermaidLoader()
 
-export function loadMermaid(): Promise<Mermaid> {
-  return defaultMermaidLoader.load()
-}
-
 export function renderMermaidSvg(options: {
   theme: 'light' | 'dark'
   id: string

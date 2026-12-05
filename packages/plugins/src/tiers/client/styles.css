@@ -36,11 +36,6 @@
   flex-shrink: 0;
 }
 
-.tiers-model-arrow {
-  color: var(--fg-subtle);
-  flex-shrink: 0;
-}
-
 @media (hover: hover) {
   .tiers-row-delete-btn:hover:not(:disabled) {
     color: var(--err);
