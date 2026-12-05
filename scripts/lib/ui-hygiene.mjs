@@ -7,6 +7,7 @@
  *   no-search-input        `<input type="search">` is forbidden (use `<SearchBox>` or `<Input type="text">`);
  *   no-ui-emoji            UI Emoji in JSX text or string/template literals (excluding comments & imports) is forbidden;
  *   no-raw-control-class   raw `.btn` / `.btn-*` / `.input` / `.input-sm` and retired legacy container/modal/tab/kbd
+ *                         classes plus retired hand-assembled timeline row heads (use @helmx/ui <TimelineRow>)
  *                          class tokens (`section-flat`, `form-grid`, `kv-list`, `tabs-bar`, `tab-btn`, the whole legacy
  *                          `modal` / `modal-*` vocabulary — `modal-backdrop`, `modal-confirm`, `modal-header`, `modal-title`,
  *                          `modal-body`, `modal-footer`, `modal-fullscreen` —, `dropdown-panel`, `kbd-hint`, `card`)
@@ -36,7 +37,7 @@ export const UI_EMOJI_PATTERN =
  * domain classes must carry their own prefix (e.g. `preview-modal-body`, `mermaid-modal-header`).
  */
 const RAW_CONTROL_CLASS_TOKEN_RE =
-  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal(?:-[a-z0-9_-]+)?|dropdown-panel|kbd-hint|card)$/;
+  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal(?:-[a-z0-9_-]+)?|dropdown-panel|kbd-hint|card|trace-row(?:-left|-right|-chevron|-link|-error)?|trace-entry(?:-error)?|trace-tool-name|trace-tool-summary|trace-io-toggle(?:-open)?|trace-block(?:-head|-view)?|trace-group-summary(?:-multi|-error)?|trace-group-(?:leading|title|badge|badge-error|meta))$/;
 
 const CLASS_HELPER_NAMES = new Set(['clsx', 'cx', 'cn', 'joinClass', 'joinClasses', 'classNames']);
 
@@ -280,7 +281,7 @@ export function analyzeUiSource(ts, filePath, source, existingSourceFile = undef
               file: filePath,
               line: firstLine,
               rule: 'no-raw-control-class',
-              message: `raw/legacy UI class token(s) [${[...badTokens].join(', ')}] on intrinsic <${tag}> bypass @helmx/ui primitives (use <Button>, <IconButton>, <Input>, <Card>, <Field>, <KvGrid>, <Tabs>, <ModalDialog>, <DropdownMenu>, or <Kbd>)`,
+              message: `raw/legacy UI class token(s) [${[...badTokens].join(', ')}] on intrinsic <${tag}> bypass @helmx/ui primitives (use <Button>, <IconButton>, <Input>, <Card>, <Field>, <KvGrid>, <Tabs>, <ModalDialog>, <DropdownMenu>, <Kbd>, or <TimelineRow> for timeline cards)`,
             });
           }
         }

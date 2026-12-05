@@ -435,3 +435,5 @@ export {
   resolveConversationTiming,
 } from './format.js'
 export type { ConversationTimingInput, ConversationTimingSnapshot } from './format.js'
+
+export { TimelineRow, type TimelineRowProps, type TimelineRowDisclosure } from './primitives/TimelineRow.js'

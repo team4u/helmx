@@ -966,3 +966,40 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
   )
 }
 ```
+
+## 7. Single-Line Timeline Cards with `TimelineRow`
+
+Use for every `toolView` row and every `timelineRenderer` header. The shared row owns chevron, icon, title, summary, status and action geometry across desktop, narrow panes and touch; plugins only declare content. With `replaceRow: true`, forward the host disclosure verbatim — the host still owns raw input, output, truncation and running diagnostics.
+
+```tsx
+import type { ReactNode } from 'react'
+import type { ToolViewProps } from '@helmx/protocol/browser'
+import { Badge, StatusLight, TimelineRow, formatDurationMs } from '@helmx/ui'
+
+export function StepsToolRow(props: ToolViewProps): ReactNode {
+  const running = props.status === 'running'
+  const failed = props.status === 'error' || props.isError === true
+  return (
+    <TimelineRow
+      title="Update steps"
+      icon={running ? 'loader' : 'check-square'}
+      spinning={running}
+      error={failed}
+      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'}
+      disclosure={props.disclosure}
+      status={(
+        <>
+          <Badge tone="accent" mono>2/3</Badge>
+          <StatusLight tone={failed ? 'failed' : running ? 'working' : 'done'} label={failed ? 'Failed' : running ? 'Running' : 'Done'} />
+        </>
+      )}
+      trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
+    />
+  )
+}
+```
+
+- `timelineRenderer` cards own their expansion: keep `open` in `useState`, build `const disclosure = { open, controls: bodyId, label, onToggle }`, pass `disclosure={disclosure}`, and render the body in `<div id={bodyId} hidden={!open}>` right after the row. Independent copy / open actions go in `actions` as named `IconButton`s.
+- `navigation` (`{ label, onClick }`) marks a jump target. Passing both `disclosure` and `navigation` renders two sibling buttons: the disclosure button wraps chevron + business icon (whole left side clickable, fixed geometry), the navigation button owns title onwards. Never nest buttons yourself.
+- The accessible name is composed from the real title / summary / status / elapsed nodes, so `StatusLight label` and badge text are announced; `disclosure.label` becomes the hover `title`; `aria-describedby` stays free for `tooltip`.
+- `badges` sit next to the title; `secondary` (IDs) yields space in narrow panes; `trailing` is elapsed time. Keep `summary` to one line — CSS clips it.

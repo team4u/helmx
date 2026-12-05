@@ -253,7 +253,9 @@ test('StepGroup: a known model duration renders once in the group summary', { ti
     ),
   )
   assert.match(html, /Thinking \(1 steps\)/)
-  assert.match(html, /trace-group-meta[^>]*>3\.2s<\/span>/)
+  assert.match(html, /helmx-timeline-row-trailing[^>]*>3\.2s<\/span>/)
+  // 可访问名称引用标题与耗时节点；耗时明细经 Tooltip 单独提供，不进入名称
+  assert.match(html, /aria-labelledby="[^"]*-title [^"]*-trailing"/)
   assert.doesNotMatch(html, /Model |Tools /)
   assert.doesNotMatch(html, /role="tooltip"/)
   assert.doesNotMatch(html, /Thinking3\.2s/)
@@ -276,8 +278,8 @@ test('StepGroup: model and parallel tool durations contribute to one cumulative 
       }),
     ),
   )
-  assert.match(html, /trace-group-meta[^>]*>13\.2s<\/span>/)
-  assert.doesNotMatch(html, /Model |Tools /)
+  assert.match(html, /helmx-timeline-row-trailing[^>]*>13\.2s<\/span>/)
+  assert.doesNotMatch(html.replace(/aria-label="[^"]*"/g, ''), /Model |Tools /)
   assert.doesNotMatch(html, /role="tooltip"/)
 })
 
@@ -298,7 +300,7 @@ test('折叠组耗时契约：进行中（active）不展示耗时徽标；缺�
   )
   assert.doesNotMatch(activeHtml, /Model /)
   assert.doesNotMatch(activeHtml, /Tools /)
-  assert.doesNotMatch(activeHtml, /trace-group-meta/)
+  assert.doesNotMatch(activeHtml, /helmx-timeline-row-trailing/)
 
   // 无任何已知耗时：不显示徽标，也不显示占位
   const idleHtml = renderToString(
@@ -317,5 +319,5 @@ test('折叠组耗时契约：进行中（active）不展示耗时徽标；缺�
   )
   assert.doesNotMatch(idleHtml, /Model /)
   assert.doesNotMatch(idleHtml, /Tools /)
-  assert.doesNotMatch(idleHtml, /trace-group-meta/)
+  assert.doesNotMatch(idleHtml, /helmx-timeline-row-trailing/)
 })

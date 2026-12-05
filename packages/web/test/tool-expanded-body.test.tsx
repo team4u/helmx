@@ -734,14 +734,15 @@ test('TraceRow：无插件接管时点击展开内置展开体，再点击收起
   const m = createMount()
   try {
     await m.render(rowUi(trace({ toolName: 'bash', input: { command: 'ls' }, resultText: 'a\nb' })))
-    const row = m.host.querySelector('.trace-row') as HTMLElement
-    assert.equal(row.getAttribute('role'), 'button')
+    const row = m.host.querySelector('button.helmx-timeline-row-body') as HTMLButtonElement
+    assert.equal(row.tagName, 'BUTTON', '公共 TimelineRow 用真实按钮承接折叠，不再用 div[role=button]')
     await act(async () => {
       row.click()
     })
     assert.ok(m.host.querySelector('.trace-expanded-body'), '展开内置体')
     assert.match(m.host.textContent ?? '', /Raw data/)
     await act(async () => {
+      row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
       row.click()
     })
     assert.ok(m.host.querySelector('.trace-expanded-body') === null, '再次点击收起')
@@ -756,20 +757,20 @@ test('TraceRow：运行中行右侧仅显示实时耗时秒表，无锚点留空
   try {
     // 2 分钟锚点：分钟档取整对渲染毫秒级延迟不敏感（120.0s~120.9s 均为 2m0s）
     await m.render(rowUi(trace({ status: 'running', startedAt: Date.now() - 120_000 })))
-    const right = m.host.querySelector('.trace-row-right')
-    assert.ok(right, '运行中行右侧状态区存在')
+    const right = m.host.querySelector('.helmx-timeline-row-trailing')
+    assert.ok(right, '运行中行右侧耗时区存在')
     // 左侧转圈已表意运行中：右侧不再重复状态文案，只显示秒表
     assert.match(right!.textContent ?? '', /^\d+m\d+s$/, '仅实时耗时')
     assert.ok(right!.querySelector('.tabular-nums'), '耗时使用等宽数字防抖宽')
 
     // entry 未到达的短暂窗口：无 startedAt 时不编造起点，右侧留空
     await m.render(rowUi(trace({ status: 'running' })))
-    const noAnchor = m.host.querySelector('.trace-row-right')
+    const noAnchor = m.host.querySelector('.helmx-timeline-row-trailing')
     assert.equal(noAnchor?.textContent ?? '', '')
 
     // 工具落定后回退为累计耗时
     await m.render(rowUi(trace({ status: 'done', durationMs: 1500 })))
-    const settled = m.host.querySelector('.trace-row-right')
+    const settled = m.host.querySelector('.helmx-timeline-row-trailing')
     assert.match(settled?.textContent ?? '', /1\.5s/)
   } finally {
     m.unmount()
@@ -789,9 +790,9 @@ test('TraceRow：tool.view inline 保留原始数据入口，不提供宿主专�
         }),
       ),
     )
-    const row = m.host.querySelector('.trace-row') as HTMLElement
+    const row = m.host.querySelector('button.helmx-timeline-row-body') as HTMLButtonElement
     assert.ok(row)
-    assert.equal(row.getAttribute('role'), 'button', '保留原有可展开工具行')
+    assert.equal(row.tagName, 'BUTTON', '保留原有可展开工具行（公共 TimelineRow）')
     assert.ok(m.host.querySelector('.trace-toolview'), '插件视图仍在行下方渲染')
     await act(async () => {
       row.click()
@@ -858,21 +859,20 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
     const longCommand = 'cd /root/code/helm && (ls -l /proc/[0-9]*/cwd 2>/dev/null | rg -c helm) && echo done'
     assert.ok(longCommand.length > 60, 'fixture must exceed the retired 60-char cap')
     await m.render(rowUi(trace({ toolName: 'bash', input: { command: `${longCommand}\n# 说明行不进摘要` } })))
-    const left = m.host.querySelector<HTMLElement>('.trace-row-left')
-    const name = m.host.querySelector<HTMLElement>('.trace-tool-name')
-    const summary = m.host.querySelector<HTMLElement>('.trace-tool-summary')
+    const left = m.host.querySelector<HTMLElement>('.helmx-timeline-row-content')
+    const name = m.host.querySelector<HTMLElement>('.helmx-timeline-row-title')
+    const summary = m.host.querySelector<HTMLElement>('.helmx-timeline-row-summary')
     assert.ok(left !== null && name !== null && summary !== null)
     assert.equal(summary.textContent, longCommand, '摘要 = 命令首行全文，不手动拼 …')
     assert.equal(name.textContent, 'bash')
 
-    // action/工具名在窄屏长摘要下严禁参与 flex 收缩或触发省略号（避免 bash -> ba...）
+    // 工具名在窄屏长摘要下优先保留；摘要让出空间并省略
     const leftStyle = getComputedStyle(left)
     const nameStyle = getComputedStyle(name)
     const summaryStyle = getComputedStyle(summary)
-    assert.equal(nameStyle.flexShrink, '0', '.trace-tool-name 不可收缩')
     assert.equal(nameStyle.whiteSpace, 'nowrap')
-    assert.notEqual(nameStyle.textOverflow, 'ellipsis', '.trace-tool-name 不得截断出省略号')
-    assert.equal(summaryStyle.flexShrink, '1')
+    assert.notEqual(summaryStyle.flexShrink, '0', '摘要可收缩')
+    assert.equal(summaryStyle.flexGrow, '0', '摘要不抢占剩余空间')
     assert.ok(summaryStyle.minWidth === '0' || summaryStyle.minWidth === '0px')
     assert.equal(summaryStyle.textOverflow, 'ellipsis')
     assert.ok(leftStyle.minWidth === '0' || leftStyle.minWidth === '0px')
@@ -887,25 +887,26 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
 // TraceRow 左侧 chevron 折叠指示器与 StepGroup 折叠错误徽标 / 总耗时
 // ---------------------------------------------------------------------------
 
-test('TraceRow：外层保持 div.trace-row[role="button"]，chevron 位于 .trace-row-left 首位并随展开切换，右侧只放耗时文本', { timeout: 60_000 }, async () => {
+test('TraceRow：公共行由真实按钮承接，chevron 位于内容区首位并随展开切换，右侧只放耗时文本', { timeout: 60_000 }, async () => {
   const m = createMount()
   try {
     await m.render(
       rowUi(trace({ toolName: 'bash', status: 'done', durationMs: 120, input: { command: 'ls' }, resultText: 'ok' })),
     )
-    const row = m.host.querySelector('div.trace-row') as HTMLElement
-    assert.ok(row !== null, '外层可点击元素必须保持 div.trace-row')
-    assert.equal(row.getAttribute('role'), 'button')
+    const row = m.host.querySelector('button.helmx-timeline-row-body') as HTMLButtonElement
+    assert.ok(row !== null, '公共行主体是真实按钮')
+    assert.equal(row.tagName, 'BUTTON')
     assert.equal(row.getAttribute('aria-expanded'), 'false')
-    const leftEl = row.querySelector('.trace-row-left')
-    assert.ok(leftEl !== null, '左侧区存在')
+    const leftEl = row.querySelector('.helmx-timeline-row-content')
+    assert.ok(leftEl !== null, '左侧内容区存在')
     const chevronCollapsed = leftEl?.firstElementChild
-    assert.ok(chevronCollapsed?.classList.contains('trace-row-chevron') === true, 'chevron 是 .trace-row-left 的首个子元素')
+    assert.ok(chevronCollapsed?.classList.contains('helmx-timeline-row-chevron') === true, 'chevron 是内容区的首个子元素')
     assert.ok(chevronCollapsed?.classList.contains('lucide-chevron-right') === true, '收起态为 chevron-right')
-    assert.ok(leftEl?.children[1]?.classList.contains('lucide-check') === true, 'chevron 之后紧跟状态图标（done → check）')
-    const rightEl = row.querySelector('.trace-row-right')
+    assert.ok(leftEl?.children[1]?.classList.contains('helmx-timeline-row-icon') === true, 'chevron 之后紧跟状态图标')
+    assert.ok(leftEl?.children[1]?.querySelector('.lucide-check') !== null, 'done → check')
+    const rightEl = row.querySelector('.helmx-timeline-row-trailing')
     assert.equal(rightEl?.textContent, '120ms', '右侧纯耗时文本')
-    assert.equal(rightEl?.children.length, 1, '右侧只保留耗时 span，不再出现 chevron')
+    assert.equal(rightEl?.children.length, 0, '右侧只保留耗时文本')
 
     await act(async () => {
       row.click()
@@ -917,18 +918,17 @@ test('TraceRow：外层保持 div.trace-row[role="button"]，chevron 位于 .tra
 
     // right 为空串（unknown 状态且无耗时）：右侧不渲染任何子节点，chevron 仍留在左侧
     await m.render(rowUi(trace({ toolName: 'bash', status: 'unknown', isError: false })))
-    const unknownRight = m.host.querySelector('.trace-row-right')
-    assert.equal(unknownRight?.textContent, '')
-    assert.equal(unknownRight?.children.length, 0)
-    const unknownLeft = m.host.querySelector('.trace-row-left')
-    assert.ok(unknownLeft?.firstElementChild?.classList.contains('trace-row-chevron') === true)
-    assert.ok(unknownLeft?.children[1]?.classList.contains('lucide-circle') === true, 'unknown 状态图标 circle 同样紧随 chevron')
+    const unknownRight = m.host.querySelector('.helmx-timeline-row-trailing')
+    assert.ok(unknownRight === null, '无耗时不渲染右侧区')
+    const unknownLeft = m.host.querySelector('.helmx-timeline-row-content')
+    assert.ok(unknownLeft?.firstElementChild?.classList.contains('helmx-timeline-row-chevron') === true)
+    assert.ok(unknownLeft?.children[1]?.querySelector('.lucide-circle') !== null, 'unknown 状态图标 circle 同样紧随 chevron')
   } finally {
     m.unmount()
   }
 })
 
-test('ask_user 行：chevron 同样位于 .trace-row-left 首位，右侧仅问题摘要之外的结果徽标', { timeout: 60_000 }, async () => {
+test('ask_user 行：chevron 同样位于内容区首位，右侧仅问题摘要之外的结果徽标', { timeout: 60_000 }, async () => {
   const m = createMount()
   try {
     await m.render(
@@ -939,17 +939,20 @@ test('ask_user 行：chevron 同样位于 .trace-row-left 首位，右侧仅问�
         presentationMeta: { title: '继续采用方案 A 吗？', questionCount: 1, outcome: 'answered' },
       })),
     )
-    const row = m.host.querySelector('div.trace-row') as HTMLElement | null
-    assert.ok(row !== null, 'ask_user 行复用 div.trace-row[role="button"]')
-    assert.equal(row.getAttribute('role'), 'button')
+    const row = m.host.querySelector('button.helmx-timeline-row-body') as HTMLButtonElement | null
+    assert.ok(row !== null, 'ask_user 行复用公共 TimelineRow')
+    assert.equal(row.tagName, 'BUTTON')
     assert.equal(row.getAttribute('aria-expanded'), 'false')
-    const leftEl = row.querySelector('.trace-row-left')
-    assert.ok(leftEl?.firstElementChild?.classList.contains('trace-row-chevron') === true, 'chevron 在左侧首位')
+    // 可访问名称引用真实节点：标题、问题摘要与回答结果徽标（读屏可读出「问题 · 问题正文 · 已回复」）
+    const nameParts = (row.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
+    assert.deepEqual(nameParts, ['Question', '继续采用方案 A 吗？', 'Replied'])
+    const leftEl = row.querySelector('.helmx-timeline-row-content')
+    assert.ok(leftEl?.firstElementChild?.classList.contains('helmx-timeline-row-chevron') === true, 'chevron 在左侧首位')
     assert.ok(leftEl?.firstElementChild?.classList.contains('lucide-chevron-right') === true)
     assert.match(leftEl?.textContent ?? '', /继续采用方案 A 吗？/, '问题摘要仍在左侧')
-    const rightEl = row.querySelector('.trace-row-right')
+    const rightEl = row.querySelector('.helmx-timeline-row-status')
     assert.ok(rightEl !== null)
-    assert.ok(rightEl?.querySelector('.trace-row-chevron') === null, '右侧不再出现 chevron')
+    assert.ok(rightEl?.querySelector('.helmx-timeline-row-chevron') === null, '右侧不再出现 chevron')
     assert.ok(rightEl?.querySelector('.badge') !== null, '右侧保留结果徽标')
     await act(async () => {
       row.click()
@@ -982,36 +985,39 @@ test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；�
     ]
     await m.render(stepGroupUi(steps, false))
 
-    const summaryBtn = m.host.querySelector('button.trace-group-summary') as HTMLButtonElement
+    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.ok(summaryBtn !== null)
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
-    assert.equal(summaryBtn.classList.contains('trace-group-summary-error'), true, '收起且含失败时加错误修饰类')
+    const summaryRoot = summaryBtn.closest('.helmx-timeline-row') as HTMLElement
+    assert.equal(summaryRoot.hasAttribute('data-error'), true, '收起且含失败时加错误修饰')
     assert.match(summaryBtn.textContent ?? '', /Thinking and execution \(3 steps\)/)
+    const nameParts = (summaryBtn.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
+    assert.deepEqual(nameParts, ['Thinking and execution (3 steps)', '1 failed', '1.5s'], '可访问名称含步数、失败数与总耗时')
 
-    const errorBadge = summaryBtn.querySelector('.trace-group-badge.trace-group-badge-error')
+    const errorBadge = summaryBtn.querySelector('.helmx-timeline-row-status .badge')
     assert.equal(errorBadge?.textContent, '1 failed')
-    const meta = summaryBtn.querySelector('.trace-group-meta.tabular-nums')
+    const meta = summaryBtn.querySelector('.helmx-timeline-row-trailing.tabular-nums')
     assert.equal(meta?.textContent, '1.5s')
-    assert.equal(summaryBtn.querySelectorAll('.trace-group-meta').length, 1)
+    assert.equal(summaryBtn.querySelectorAll('.helmx-timeline-row-trailing').length, 1)
     assert.doesNotMatch(summaryBtn.textContent ?? '', /Model|Tools/)
 
-    // 展开后：隐藏组级失败徽标与错误修饰类（组内失败行直接标红），保留总耗时
+    // 展开后：隐藏组级失败徽标与错误修饰（组内失败行直接标红），保留总耗时
     await act(async () => {
       summaryBtn.click()
     })
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'true')
-    assert.equal(summaryBtn.classList.contains('trace-group-summary-error'), false)
-    assert.ok(summaryBtn.querySelector('.trace-group-badge-error') === null, '展开后隐藏失败徽标')
-    assert.equal(summaryBtn.querySelector('.trace-group-meta')?.textContent, '1.5s', 'The cumulative total remains visible when expanded')
-    assert.ok(m.host.querySelector('.trace-group-steps .trace-row.trace-row-error') !== null)
+    assert.equal(summaryRoot.hasAttribute('data-error'), false)
+    assert.ok(summaryBtn.querySelector('.helmx-timeline-row-status') === null, '展开后隐藏失败徽标')
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '1.5s', 'The cumulative total remains visible when expanded')
+    assert.ok(m.host.querySelector('.trace-group-steps .helmx-timeline-row[data-error]') !== null)
 
-    // 再次收起：恢复错误徽标与修饰类
+    // 再次收起：恢复错误徽标与修饰
     await act(async () => {
       summaryBtn.click()
     })
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
-    assert.equal(summaryBtn.classList.contains('trace-group-summary-error'), true)
-    assert.equal(summaryBtn.querySelector('.trace-group-badge-error')?.textContent, '1 failed')
+    assert.equal(summaryRoot.hasAttribute('data-error'), true)
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
   } finally {
     m.unmount()
   }
@@ -1029,9 +1035,9 @@ test('StepGroup: one total with localized timing details on hover and keyboard f
     await m.render(e(HostStoreProviders, { value: localeStore }, e(StepGroup, {
       steps, active: false, conversationId: 1,
     })))
-    const summaryBtn = m.host.querySelector<HTMLButtonElement>('button.trace-group-summary')!
-    assert.equal(summaryBtn.querySelector('.trace-group-meta')?.textContent, '13.2s')
-    assert.equal(summaryBtn.querySelector('.trace-group-badge-error')?.textContent, '1 failed')
+    const summaryBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')!
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '13.2s')
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
     assert.doesNotMatch(summaryBtn.textContent ?? '', /Model|Tools/)
     assert.equal(summaryBtn.querySelectorAll('button').length, 0)
     assert.ok(document.querySelector('[role="tooltip"]') === null)
@@ -1048,8 +1054,8 @@ test('StepGroup: one total with localized timing details on hover and keyboard f
     assert.equal(summaryBtn.getAttribute('aria-describedby'), details.id)
 
     await act(async () => { localeStore.setLocale('zh-CN') })
-    assert.equal(summaryBtn.querySelector('.trace-group-badge-error')?.textContent, '1 失败')
-    assert.equal(summaryBtn.querySelector('.trace-group-meta')?.textContent, '13.2s')
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 失败')
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '13.2s')
     assert.doesNotMatch(summaryBtn.textContent ?? '', /模型|工具|含|项失败/)
     const localizedDetails = document.querySelector('[role="tooltip"]')!
     assert.match(localizedDetails.textContent ?? '', /模型 3\.2s/)
@@ -1083,19 +1089,19 @@ test('StepGroup：进行中（active=true）不显示总耗时，单思考步委
       },
     ]
     await m.render(stepGroupUi(steps, true))
-    const summaryBtn = m.host.querySelector('button.trace-group-summary') as HTMLButtonElement
+    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'true')
     assert.match(summaryBtn.textContent ?? '', /Thinking and executing \(2 steps\)…/)
-    assert.ok(summaryBtn.querySelector('.trace-group-meta') === null, '进行中不显示总耗时')
-    assert.ok(summaryBtn.querySelector('.trace-group-badge-error') === null, '展开态不显示失败徽标')
+    assert.ok(summaryBtn.querySelector('.helmx-timeline-row-trailing') === null, '进行中不显示总耗时')
+    assert.ok(summaryBtn.querySelector('.helmx-timeline-row-status') === null, '展开态不显示失败徽标')
 
     // 进行中手动收起：已有失败可显示失败徽标，但仍不显示总耗时
     await act(async () => {
       summaryBtn.click()
     })
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
-    assert.equal(summaryBtn.querySelector('.trace-group-badge-error')?.textContent, '1 failed')
-    assert.ok(summaryBtn.querySelector('.trace-group-meta') === null, 'active=true 时收起仍不显示总耗时')
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
+    assert.ok(summaryBtn.querySelector('.helmx-timeline-row-trailing') === null, 'active=true 时收起仍不显示总耗时')
 
     // Settled groups show one bare cumulative duration; the tooltip carries the breakdown.
     await m.render(
@@ -1107,16 +1113,16 @@ test('StepGroup：进行中（active=true）不显示总耗时，单思考步委
         false,
       ),
     )
-    const settledBtn = m.host.querySelector<HTMLButtonElement>('button.trace-group-summary')!
+    const settledBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')!
     assert.equal(settledBtn.getAttribute('aria-expanded'), 'false')
-    assert.equal(settledBtn.querySelector('.trace-group-meta')?.textContent, '500ms')
+    assert.equal(settledBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '500ms')
 
     // 单步 thinking 保持早退 ThinkingRow，不出现 "(1 步)" 或组徽标
     await m.render(stepGroupUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
-    const singleBtn = m.host.querySelector('button.trace-group-summary') as HTMLButtonElement
-    assert.equal(singleBtn.textContent, 'Thinking')
-    assert.ok(singleBtn.querySelector('.trace-group-badge') === null)
-    assert.ok(singleBtn.querySelector('.trace-group-meta') === null)
+    const singleBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
+    assert.equal(singleBtn.querySelector('.helmx-timeline-row-title')?.textContent, 'Thinking')
+    assert.ok(singleBtn.querySelector('.helmx-timeline-row-status') === null)
+    assert.ok(singleBtn.querySelector('.helmx-timeline-row-trailing') === null)
   } finally {
     m.unmount()
   }
@@ -1165,7 +1171,7 @@ test('TraceRow：tool.view 透传 presentationMeta 且不再透传 siblingCalls/
       defaultOpen: false,
     })))
     await waitForCondition(() => m.host.querySelector('.probe-tool-view') !== null)
-    assert.ok(m.host.querySelector('.trace-row') === null, 'replaceRow=true 不渲染默认 .trace-row')
+    assert.ok(m.host.querySelector('.helmx-timeline-row') === null, 'replaceRow=true 由插件渲染自己的 TimelineRow，宿主不再画默认行')
     assert.equal(m.host.querySelector('.probe-tool-view')?.textContent, 'worker:42')
     const lastReplace = received.at(-1)!
     assert.equal(lastReplace.callId, 'c-tv-1')
@@ -1174,7 +1180,7 @@ test('TraceRow：tool.view 透传 presentationMeta 且不再透传 siblingCalls/
     assert.equal('siblingCalls' in lastReplace, false)
     assert.equal('structuredOutput' in lastReplace, false)
 
-    // 2) inline (replaceRow=false): 保留 .trace-row 与 .trace-toolview，展开原始数据可见 presentationMeta
+    // 2) inline (replaceRow=false): 保留公共行与 .trace-toolview，展开原始数据可见 presentationMeta
     received.length = 0
     await m.render(e(HostStoreProviders, { value: tvStore }, e(TraceRow, {
       tool: trace({
@@ -1192,7 +1198,7 @@ test('TraceRow：tool.view 透传 presentationMeta 且不再透传 siblingCalls/
       defaultOpen: false,
     })))
     await waitForCondition(() => m.host.querySelector('.trace-toolview .probe-tool-view') !== null)
-    assert.ok(m.host.querySelector('.trace-row') !== null, 'inline 模式保留 .trace-row')
+    assert.ok(m.host.querySelector('.helmx-timeline-row') !== null, 'inline 模式保留公共行')
     const lastInline = received.at(-1)!
     assert.equal(lastInline.presentationMeta, meta)
     assert.equal('siblingCalls' in lastInline, false)
@@ -1410,21 +1416,30 @@ test('ConversationTimeline 端到端装配：toolResult.details 透传至 ToolVi
   }
 })
 
-test('TraceRow：replaceRow=true 卡片统一提供宿主输入/输出展开开关，保留插件主点击行为并展示完整入参/输出/截断与原始数据', { timeout: 60_000 }, async () => {
+test('TraceRow：replaceRow=true 经 props.disclosure 把宿主 IO 面板接入公共行，保留插件跳转并展示完整入参/输出/截断与原始数据', { timeout: 60_000 }, async () => {
   resetPluginClientCache()
   let cardClicks = 0
   seedPluginClientModule('demo:cards', 'index.tsx', {
     CardRow: (props: Record<string, unknown>) =>
       e(
-        'button',
-        {
+        'div',
+        { className: 'demo-card-row' },
+        e('button', {
           type: 'button',
-          className: 'demo-card-row',
+          className: 'demo-card-nav',
           onClick: () => {
             cardClicks += 1
           },
-        },
-        `card:${String(props['toolName'])}`,
+        }, `card:${String(props['toolName'])}`),
+        props['disclosure'] !== undefined
+          ? e('button', {
+              type: 'button',
+              className: 'demo-card-disclosure',
+              'aria-expanded': String((props['disclosure'] as { open: boolean }).open),
+              'aria-controls': String((props['disclosure'] as { controls: string }).controls),
+              onClick: (props['disclosure'] as { onToggle: () => void }).onToggle,
+            }, 'io')
+          : null,
       ),
   }, 'hash-io-1')
 
@@ -1481,40 +1496,31 @@ test('TraceRow：replaceRow=true 卡片统一提供宿主输入/输出展开开�
       ),
     )
     await waitForCondition(() => m.host.querySelector('.demo-card-row') !== null)
-    assert.ok(m.host.querySelector('.trace-row') === null, 'replaceRow=true 仍不渲染宿主默认 .trace-row')
+    assert.ok(m.host.querySelector('.trace-block') === null, 'replaceRow=true 不再由宿主拼装 trace-block 两盒行壳')
+    assert.ok(m.host.querySelector('.helmx-timeline-row') === null, '插件未使用 TimelineRow 时宿主不补画默认行')
 
-    const head = m.host.querySelector('.trace-block-head')
-    const view = m.host.querySelector('.trace-block-view')
-    const toggle = m.host.querySelector<HTMLButtonElement>('.trace-io-toggle')
-    assert.ok(head !== null && view !== null && toggle !== null, 'replaceRow=true 渲染统一输入/输出折叠开关')
-    assert.ok(
-      Boolean(toggle!.compareDocumentPosition(view!) & Node.DOCUMENT_POSITION_FOLLOWING),
-      'IO 开关位于 trace-block-view 之前（行首），与默认行左侧 chevron 同位',
-    )
-    assert.ok(head!.firstElementChild === toggle, 'IO 开关是 trace-block-head 的首个子元素')
-    assert.ok(toggle!.querySelector('.lucide-chevron-right') !== null, '收起态为 chevron-right 形态（不再是 code 图标）')
-    assert.ok(toggle!.querySelector('.lucide-code') === null, '不再渲染 code 图标')
+    const toggle = m.host.querySelector<HTMLButtonElement>('.demo-card-disclosure')
+    assert.ok(toggle !== null, '宿主经 props.disclosure 把 IO 折叠交给插件行')
     assert.equal(toggle!.getAttribute('aria-expanded'), 'false')
-    assert.match(toggle.getAttribute('aria-label') ?? '', /Show input & output for swarm_dispatch_worker/)
     const panelId = toggle.getAttribute('aria-controls')
     assert.ok(panelId !== null && panelId !== '')
     const panel = document.getElementById(panelId)
     assert.ok(panel !== null && panel.hidden === true, '折叠态 aria-controls 指向真实隐藏面板')
+    const disclosureProps = m.host.querySelector('.demo-card-row')
+    assert.ok(disclosureProps !== null)
 
     // 点击卡片本身不触发展开，保留插件跳转语义
     await act(async () => {
-      m.host.querySelector<HTMLButtonElement>('.demo-card-row')!.click()
+      m.host.querySelector<HTMLButtonElement>('.demo-card-nav')!.click()
     })
     assert.equal(cardClicks, 1)
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
 
-    // 点击 I/O 开关展开：chevron 转为 down，可见 KV 多行入参、输出、截断全文提示、产物入口与原始数据
+    // 点击 I/O 开关展开：可见 KV 多行入参、输出、截断全文提示、产物入口与原始数据
     await act(async () => {
       toggle!.click()
     })
     assert.equal(toggle!.getAttribute('aria-expanded'), 'true')
-    assert.equal(toggle!.classList.contains('trace-io-toggle-open'), true)
-    assert.ok(toggle!.querySelector('.lucide-chevron-down') !== null, '展开态切换为 chevron-down')
     assert.equal(panel.hidden, false)
     assert.ok(panel.querySelector('.trace-kv') !== null, '入参以可读键值形态展示')
     assert.match(panel.textContent ?? '', /Line 1: audit auth\nLine 2: run tests/, '多行入参按真实换行展示')
@@ -1540,7 +1546,6 @@ test('TraceRow：replaceRow=true 卡片统一提供宿主输入/输出展开开�
       toggle!.click()
     })
     assert.equal(toggle!.getAttribute('aria-expanded'), 'false')
-    assert.ok(toggle!.querySelector('.lucide-chevron-right') !== null, '收起后回到 chevron-right')
     assert.equal(panel.hidden, true)
 
     // 2) 插件 replaceRow=true 接管 bash 且运行中无输出时：不越权渲染宿主 BashToolBody，也不呈现空白，且支持 zh-CN 文案
@@ -1570,8 +1575,8 @@ test('TraceRow：replaceRow=true 卡片统一提供宿主输入/输出展开开�
         }),
       ),
     )
-    const zhToggle = m.host.querySelector<HTMLButtonElement>('.trace-io-toggle')!
-    assert.match(zhToggle.getAttribute('aria-label') ?? '', /查看 bash 的输入与输出|收起 bash 的输入与输出/)
+    const zhToggle = m.host.querySelector<HTMLButtonElement>('.demo-card-disclosure')!
+    assert.ok(zhToggle !== null)
     await act(async () => {
       if (zhToggle.getAttribute('aria-expanded') === 'false') zhToggle.click()
     })

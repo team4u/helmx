@@ -192,7 +192,7 @@ describe('tool-activity', () => {
     const turns = () => [...ui.host.querySelectorAll('.msg-ai-block')]
     try {
       await ui.render(timeline, store({ 'call-a': true, 'call-b': false }))
-      assert.equal(ui.host.querySelectorAll('div.trace-row').length, 0, 'replaceRow: true 接管后不得同时渲染宿主默认 div.trace-row')
+      assert.equal(ui.host.querySelectorAll('.helmx-timeline-row').length, 0, 'replaceRow: true 接管后不得同时渲染宿主默认行')
       assert.deepEqual(buttons(turns()[0]!), { copy: true, regenerate: false, fork: true }, '非最新回合有后台活动：复制/分叉保留，且本来就没有重新生成')
       assert.deepEqual(buttons(turns()[1]!), { copy: true, regenerate: true, fork: true }, '最新回合无后台活动：三个操作齐全')
       await ui.render(timeline, store({ 'call-a': false, 'call-b': true }))

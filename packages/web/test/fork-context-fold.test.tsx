@@ -229,7 +229,7 @@ describe('fork-context-fold', () => {
     const boundary = ui.host.querySelector<HTMLElement>('.fork-context-boundary')
     assert.ok(boundary !== null, 'should render fork context boundary')
     assert.equal(boundary.getAttribute('data-fork-context-state'), 'collapsed')
-    const toggleBtn = boundary.querySelector<HTMLButtonElement>('button.fork-context-toggle')
+    const toggleBtn = boundary.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
     assert.ok(toggleBtn !== null)
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(toggleBtn.textContent, 'Inherited context (2+)')
@@ -278,24 +278,24 @@ describe('fork-context-fold', () => {
       store.setLocale('zh-CN')
     })
     assert.equal(
-      ui.host.querySelector('button.fork-context-toggle')?.textContent,
+      ui.host.querySelector('.fork-context-boundary button.helmx-timeline-row-body')?.textContent,
       '已折叠继承上下文（2+ 条）',
     )
 
     // 4) Clicking toggle expands inherited messages, reveals "Load earlier", and updates Outline count to 2
     await act(async () => {
-      ui.host.querySelector<HTMLButtonElement>('button.fork-context-toggle')?.click()
+      ui.host.querySelector<HTMLButtonElement>('.fork-context-boundary button.helmx-timeline-row-body')?.click()
     })
     assert.equal(
       ui.host.querySelector('.fork-context-boundary')?.getAttribute('data-fork-context-state'),
       'expanded',
     )
     assert.equal(
-      ui.host.querySelector('button.fork-context-toggle')?.getAttribute('aria-expanded'),
+      ui.host.querySelector('.fork-context-boundary button.helmx-timeline-row-body')?.getAttribute('aria-expanded'),
       'true',
     )
     assert.equal(
-      ui.host.querySelector('button.fork-context-toggle')?.textContent,
+      ui.host.querySelector('.fork-context-boundary button.helmx-timeline-row-body')?.textContent,
       '收起继承上下文（2+ 条）',
     )
     assert.ok(ui.host.querySelector('[data-entry-id="1"]') !== null)
@@ -305,7 +305,7 @@ describe('fork-context-fold', () => {
 
     // 5) Clicking again collapses cleanly
     await act(async () => {
-      ui.host.querySelector<HTMLButtonElement>('button.fork-context-toggle')?.click()
+      ui.host.querySelector<HTMLButtonElement>('.fork-context-boundary button.helmx-timeline-row-body')?.click()
     })
     assert.equal(
       ui.host.querySelector('.fork-context-boundary')?.getAttribute('data-fork-context-state'),
@@ -396,7 +396,7 @@ describe('fork-context-fold', () => {
     const staticBoundary = ui.host.querySelector<HTMLElement>('.fork-context-boundary')
     assert.ok(staticBoundary !== null)
     assert.equal(staticBoundary.getAttribute('data-fork-context-state'), 'static')
-    assert.ok(staticBoundary.querySelector('button.fork-context-toggle') === null)
+    assert.ok(staticBoundary.querySelector('.fork-context-boundary button.helmx-timeline-row-body') === null)
     assert.ok(ui.host.querySelector('[data-entry-id="1"]') !== null)
 
     // Once user sends a message in the branch: defaults expanded, toggle button appears and works
@@ -423,7 +423,7 @@ describe('fork-context-fold', () => {
 
     // User can manually collapse inherited context on human fork
     await act(async () => {
-      ui.host.querySelector<HTMLButtonElement>('button.fork-context-toggle')?.click()
+      ui.host.querySelector<HTMLButtonElement>('.fork-context-boundary button.helmx-timeline-row-body')?.click()
     })
     assert.equal(
       ui.host.querySelector('.fork-context-boundary')?.getAttribute('data-fork-context-state'),

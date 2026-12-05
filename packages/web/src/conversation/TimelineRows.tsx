@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon, Tooltip, type BadgeTone } from '@helmx/ui'
+import { Badge, TimelineRow, type BadgeTone } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { ToolExpandedBody, ToolIoBody, ToolRawBody } from './ToolExpandedBody.js'
@@ -39,37 +39,6 @@ function RunningElapsed({ startedAt }: { startedAt: number }): ReactNode {
   const nowMs = useSharedNowMs(true)
   if (nowMs === undefined) return null
   return <span className="tabular-nums">{formatStopwatchMs(Math.max(0, nowMs - startedAt))}</span>
-}
-
-/** 可折叠单行轨迹外壳：点击 / Enter / Space 切换展开态；左右两栏内容由调用方填充。 */
-function TraceRowShell({
-  failed,
-  open,
-  onToggle,
-  children,
-}: {
-  failed: boolean
-  open: boolean
-  onToggle: () => void
-  children: ReactNode
-}) {
-  return (
-    <div
-      className={`trace-row${failed ? ' trace-row-error' : ''}`}
-      role="button"
-      tabIndex={0}
-      aria-expanded={open}
-      onClick={onToggle}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onToggle()
-        }
-      }}
-    >
-      {children}
-    </div>
-  )
 }
 
 function askTraceOutcome(outcome: AskUserToolOutcome, t: WebMessageTranslator): { label: string; tone: BadgeTone } {
@@ -125,19 +94,26 @@ export const TraceRow = memo(function TraceRow({
   // 单行极简统计（edit +N −N / write 行数）：只报事实，运行态不伪称成功。
   const stats = useMemo(() => toolRowStats(tool, t), [tool, t])
 
-  // 命中插件 tool.view：replaceRow=true 时插件组件替换默认工具行，宿主同时
-  // 统一在行首提供输入/输出折叠开关（左侧 chevron 只表折叠/展开，与默认行的
-  // chevron 同在 x=8；任意插件卡片均可展开查看完整入参、输出与截断原文）；
-  // 未设置时保持外层 trace-row + 下方 trace-toolview 的默认双栏形态。
-  // inline 插件视图保留工具行的原始数据入口，专属展开体仅用于宿主工具。
-  // 顶层业务卡标记 data-outline-card-id（tool.key）：会话大纲二级锚精确定位。
   const toolViewSpec = toolView !== undefined ? (toolView.spec as ToolViewSpec) : undefined
   const replaceRow = toolViewSpec?.replaceRow === true
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
-  const toolViewProps = useMemo<Record<string, unknown> | undefined>(
-    () => (toolView !== undefined ? { ...buildToolViewProps(tool, conversationId) } : undefined),
-    [toolView, tool, conversationId],
-  )
+  const disclosure = {
+    open,
+    controls: ioPanelId,
+    label: open
+      ? t('conv.tool.hideIoAria', { name: tool.toolName })
+      : t('conv.tool.showIoAria', { name: tool.toolName }),
+    onToggle: () => setOpen((value) => !value),
+  }
+  const view = toolView !== undefined ? (
+    <PluginUiView
+      pluginId={toolView.pluginId}
+      spec={toolView.spec}
+      conversationId={conversationId}
+      label={t('conv.tool.viewLabel', { name: tool.toolName })}
+      slotProps={{ ...buildToolViewProps(tool, conversationId), ...(replaceRow ? { disclosure } : {}) }}
+    />
+  ) : null
 
   if (isAskUserRow) {
     const isRunning = tool.status === 'running'
@@ -151,133 +127,58 @@ export const TraceRow = memo(function TraceRow({
           ? 'check'
           : 'message-circle'
     const outcomeBadge = !isRunning && askMeta !== undefined ? askTraceOutcome(askMeta.outcome, t) : undefined
+    const title = t('conv.ask.questionRowTitle')
     return (
-      <div className={`trace-entry${askFailed ? ' trace-entry-error' : ''}`}>
-        <TraceRowShell failed={askFailed} open={open} onToggle={() => setOpen((v) => !v)}>
-          <span className="trace-row-left">
-            <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} className="trace-row-chevron" />
-            <HelmxIcon
-              name={askIcon}
-              size={12}
-              className={isRunning ? 'spin-slow' : undefined}
-            />
-            <span className="trace-tool-name">{t('conv.ask.questionRowTitle')}</span>
-            {askSummary !== '' ? (
-              <span className="trace-tool-summary" title={askSummary}>{askSummary}</span>
-            ) : null}
-          </span>
-          <span className="trace-row-right">
-            {isRunning ? (
-              <>
-                <span>{t('composer.ask.awaitingQuestion')}</span>
-                {tool.startedAt !== undefined ? <RunningElapsed startedAt={tool.startedAt} /> : null}
-              </>
-            ) : outcomeBadge !== undefined ? (
-              <Badge tone={outcomeBadge.tone}>{outcomeBadge.label}</Badge>
-            ) : (
-              right !== '' ? <span>{right}</span> : null
-            )}
-          </span>
-        </TraceRowShell>
-        {open ? (
-          <div className="trace-expanded-body selectable">
-            <ToolExpandedBody tool={tool} conversationId={conversationId} />
-          </div>
-        ) : null}
+      <div>
+        <TimelineRow
+          title={title}
+          icon={askIcon}
+          spinning={isRunning}
+          error={askFailed}
+          summary={askSummary}
+          disclosure={{ ...disclosure, label: title }}
+          status={outcomeBadge !== undefined ? <Badge tone={outcomeBadge.tone}>{outcomeBadge.label}</Badge> : undefined}
+          trailing={isRunning ? <>{t('composer.ask.awaitingQuestion')}{right !== '' ? <> · {right}</> : null}</> : outcomeBadge === undefined && right !== '' ? right : undefined}
+        />
+        <div id={ioPanelId} hidden={!open}>
+          {open ? <div className="trace-expanded-body"><ToolExpandedBody tool={tool} conversationId={conversationId} /></div> : null}
+        </div>
       </div>
     )
   }
 
   return (
-    <div
-      className={`trace-entry${rowFailed ? ' trace-entry-error' : ''}`}
-      {...(outlineCardId !== undefined ? { 'data-outline-card-id': outlineCardId } : {})}
-    >
-      {toolView !== undefined && replaceRow ? (
-        <div className="trace-block">
-          <div className="trace-block-head">
-            <Tooltip content={open ? t('conv.tool.hideIo') : t('conv.tool.showIo')}>
-              <button
-                type="button"
-                className={`trace-io-toggle${open ? ' trace-io-toggle-open' : ''}`}
-                aria-expanded={open}
-                aria-controls={ioPanelId}
-                aria-label={
-                  open
-                    ? t('conv.tool.hideIoAria', { name: tool.toolName })
-                    : t('conv.tool.showIoAria', { name: tool.toolName })
-                }
-                onClick={() => setOpen((v) => !v)}
-              >
-                <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
-              </button>
-            </Tooltip>
-            <div className="trace-block-view">
-              <PluginUiView
-                pluginId={toolView.pluginId}
-                spec={toolView.spec}
-                conversationId={conversationId}
-                label={t('conv.tool.viewLabel', { name: tool.toolName })}
-                slotProps={toolViewProps}
-              />
-            </div>
-          </div>
-          <div id={ioPanelId} hidden={!open}>
-            {open ? (
-              <div className="trace-expanded-body selectable">
-                <ToolIoBody tool={tool} conversationId={conversationId} />
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : (
+    <div data-outline-card-id={outlineCardId}>
+      {replaceRow ? view : (
         <>
-          <TraceRowShell failed={rowFailed} open={open} onToggle={() => setOpen((v) => !v)}>
-            <span className="trace-row-left">
-              <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} className="trace-row-chevron" />
-              <HelmxIcon
-                name={rowIcon}
-                size={12}
-                className={tool.status === 'running' ? 'spin-slow' : undefined}
-              />
-              <span className="trace-tool-name">{tool.toolName}</span>
-              <span className="trace-tool-summary">{toolSummaryText(tool.toolName, tool.input)}</span>
-              {stats !== undefined ? (
-                <span className="trace-row-stats" title={stats.title}>
-                  {stats.removeCount !== undefined ? (
-                    <span className="trace-row-stats-remove">−{stats.removeCount}</span>
-                  ) : null}
-                  {stats.addCount !== undefined ? (
-                    <span className="trace-row-stats-add">+{stats.addCount}</span>
-                  ) : null}
-                  {stats.text !== undefined ? <span>{stats.text}</span> : null}
-                </span>
-              ) : null}
-            </span>
-            <span className="trace-row-right">
-              {right !== '' ? <span>{right}</span> : null}
-            </span>
-          </TraceRowShell>
-          {toolView !== undefined ? (
-            <div className="trace-toolview">
-              <PluginUiView
-                pluginId={toolView.pluginId}
-                spec={toolView.spec}
-                conversationId={conversationId}
-                label={t('conv.tool.viewLabel', { name: tool.toolName })}
-                slotProps={toolViewProps}
-              />
-            </div>
-          ) : null}
-          {open ? (
-            <div className="trace-expanded-body selectable">
-              {toolView === undefined
-                ? <ToolExpandedBody tool={tool} conversationId={conversationId} />
-                : <ToolRawBody tool={tool} conversationId={conversationId} />}
-            </div>
-          ) : null}
+          <TimelineRow
+            title={tool.toolName}
+            icon={rowIcon}
+            spinning={tool.status === 'running'}
+            error={rowFailed}
+            summary={toolSummaryText(tool.toolName, tool.input)}
+            disclosure={disclosure}
+            status={stats !== undefined ? (
+              <span className="trace-row-stats" title={stats.title}>
+                {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
+                {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}
+                {stats.text !== undefined ? <span>{stats.text}</span> : null}
+              </span>
+            ) : undefined}
+            trailing={right !== '' ? right : undefined}
+          />
+          {view !== null ? <div className="trace-toolview">{view}</div> : null}
         </>
       )}
+      <div id={ioPanelId} hidden={!open}>
+        {open ? (
+          <div className="trace-expanded-body">
+            {replaceRow ? <ToolIoBody tool={tool} conversationId={conversationId} /> : toolView !== undefined
+              ? <ToolRawBody tool={tool} conversationId={conversationId} />
+              : <ToolExpandedBody tool={tool} conversationId={conversationId} />}
+          </div>
+        ) : null}
+      </div>
     </div>
   )
 })
@@ -335,6 +236,7 @@ function MultiStepGroup({
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevActive, setPrevActive] = useState(active)
   const [prevShortcutSeq, setPrevShortcutSeq] = useState<number | undefined>(shortcutToggle?.seq)
+  const bodyId = useId()
   const [shortcutExpandSeq, setShortcutExpandSeq] = useState<number | null>(null)
   const { t } = useWebLocale()
   if (prevActive !== active) {
@@ -390,33 +292,27 @@ function MultiStepGroup({
 
   return (
     <div className="trace-group">
-      <Tooltip content={timeDetails} disabled={!showTime} className="trace-group-time-tooltip">
-        <button
-          type="button"
-          className={`trace-group-summary trace-group-summary-multi${showErrorBadge ? ' trace-group-summary-error' : ''}`}
-          aria-expanded={open}
-          data-process-toggle="root"
-          onClick={() => {
+      <TimelineRow
+        title={summaryTitle}
+        icon={active ? 'loader' : undefined}
+        spinning={active}
+        error={showErrorBadge}
+        disclosure={{
+          open,
+          controls: bodyId,
+          label: summaryTitle,
+          onToggle: () => {
             setShortcutExpandSeq(null)
             setUserOverride(!open)
-          }}
-          title={showTime ? undefined : open ? t('conv.thinking.collapseExec') : t('conv.thinking.expandExec')}
-        >
-          <span className="trace-group-leading" aria-hidden="true">
-            <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
-            {active ? <HelmxIcon name="loader" size={11} className="spin-slow" /> : null}
-          </span>
-          <span className="trace-group-title">{summaryTitle}</span>
-          {showErrorBadge ? (
-            <span className="trace-group-badge trace-group-badge-error">{t('conv.thinking.errorCount', { count: summary.errorCount })}</span>
-          ) : null}
-          {showTime ? (
-            <span className="trace-group-meta tabular-nums">{formatDurationMs(durationMs)}</span>
-          ) : null}
-        </button>
-      </Tooltip>
-      {open ? (
-        <div className="trace-group-steps">
+          },
+        }}
+        data-process-toggle="root"
+        tooltip={timeDetails}
+        status={showErrorBadge ? <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge> : undefined}
+        trailing={showTime ? formatDurationMs(durationMs) : undefined}
+      />
+      <div id={bodyId} hidden={!open}>
+        {open ? <div className="trace-group-steps">
           {steps.map((step, idx) =>
             step.kind === 'thinking' ? (
               <ThinkingRow
@@ -436,8 +332,8 @@ function MultiStepGroup({
               />
             ),
           )}
-        </div>
-      ) : null}
+        </div> : null}
+      </div>
     </div>
   )
 }
@@ -460,6 +356,7 @@ export function ThinkingRow({
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevActive, setPrevActive] = useState(active)
   const [prevShortcutSeq, setPrevShortcutSeq] = useState<number | undefined>(shortcutToggle?.seq)
+  const bodyId = useId()
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const { t } = useWebLocale()
@@ -491,20 +388,20 @@ export function ThinkingRow({
 
   return (
     <div className="trace-group">
-      <button
-        type="button"
-        className="trace-group-summary"
-        aria-expanded={open}
-        {...(isRootProcessToggle ? { 'data-process-toggle': 'root' } : {})}
-        onClick={() => setUserOverride(!open)}
-        title={open ? t('conv.thinking.collapseThinking') : t('conv.thinking.expandThinking')}
-      >
-        <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
-        {active ? <HelmxIcon name="loader" size={11} className="spin-slow" /> : null}
-        {active ? t('conv.thinking.activeLabel') : t('conv.thinking.label')}
-      </button>
-      {open ? (
-        <div
+      <TimelineRow
+        title={active ? t('conv.thinking.activeLabel') : t('conv.thinking.label')}
+        icon={active ? 'loader' : undefined}
+        spinning={active}
+        disclosure={{
+          open,
+          controls: bodyId,
+          label: open ? t('conv.thinking.collapseThinking') : t('conv.thinking.expandThinking'),
+          onToggle: () => setUserOverride(!open),
+        }}
+        data-process-toggle={isRootProcessToggle ? 'root' : undefined}
+      />
+      <div id={bodyId} hidden={!open}>
+        {open ? <div
           ref={bodyRef}
           className="trace-expanded-body selectable thinking-expanded-body"
           onScroll={() => {
@@ -515,8 +412,8 @@ export function ThinkingRow({
         >
           {/* Active thinking blocks are live text still growing; static thinking never uses the streaming path */}
           <MarkdownView text={text} conversationId={conversationId} streaming={active} />
-        </div>
-      ) : null}
+        </div> : null}
+      </div>
     </div>
   )
 }

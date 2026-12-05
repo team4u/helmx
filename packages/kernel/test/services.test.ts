@@ -552,6 +552,8 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
     '.kbd-hint',
     '<EmptyState compact|prominent>',
     '<LoadingState>',
+    '<TimelineRow>',
+    'disclosure={props.disclosure}',
   ]) {
     assert.ok(
       HELMX_UI_HIG_BODY_MD.includes(ruleMarker),
@@ -604,7 +606,7 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
   )
 
   const patternTsxBlocks = extractTsxBlocks(patternsRaw)
-  assert.equal(patternTsxBlocks.length, 6, '.helmx/skills/helmx-ui/references/patterns.md must provide all 6 canonical tsx recipes')
+  assert.equal(patternTsxBlocks.length, 7, '.helmx/skills/helmx-ui/references/patterns.md must provide all 7 canonical tsx recipes (incl. TimelineRow cards)')
   for (const [index, block] of patternTsxBlocks.entries()) {
     assert.ok(
       !block.includes('variant="default"') &&

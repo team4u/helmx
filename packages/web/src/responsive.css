@@ -72,14 +72,10 @@ button, a, input, select, textarea { touch-action: manipulation; }
 @container (max-width: 450px) {
   .conversation-topbar .pane-title { min-width: 40px; }
   .conversation-topbar .pane-cwd-subtitle { max-width: 30vw; }
-  .trace-row { gap: 6px; padding: 2px 6px; }
-  .trace-row-left { gap: 5px; }
   .trace-expanded-body { margin-left: 8px; padding-left: 8px; }
   .trace-diff-row { grid-template-columns: 2.2em 2.2em minmax(0, 1fr); }
   .trace-diff-pending .trace-diff-row { grid-template-columns: minmax(0, 1fr); }
   .trace-diff-num { padding: 0 3px; font-size: 10px; }
-  /* replaceRow 卡行首折叠开关随默认行同步收窄：chevron 居 x=6、插件行首图标居 x=22 */
-  .trace-io-toggle { width: 22px; padding-left: 6px; }
 }
 @container (max-width: 340px) {
   .composer-split-send .composer-split-main { padding: 0 8px; }
@@ -345,7 +341,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
 
 @media (pointer: coarse) {
   .composer-plus-trigger { min-width: 34px; min-height: 34px; }
-  .trace-io-toggle { min-width: 32px; min-height: 32px; width: 32px; padding-left: 8px; opacity: 0.65; }
   .conversation-outline-item { min-height: 38px; padding: 6px 10px; }
   .conversation-outline-heading,
   .conversation-outline-assistant,

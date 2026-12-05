@@ -2,7 +2,6 @@
  * Single client barrel entrypoint for builtin:swarm:
  * exports all 5 UI surface components with one deduplicated stylesheet chain.
  */
-import './styles-tool-view.css'
 import './styles-tray.css'
 import './styles-workbench.css'
 import './styles-receipts.css'

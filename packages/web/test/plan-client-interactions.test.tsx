@@ -9,7 +9,7 @@
  *   showing draft title + vN, open workbench 'plan', and exit via set_mode -> 'normal';
  * - PlanWorkbenchPanel: loading / error+retry / empty / draft markdown / approved artifact metadata + openArtifact /
  *   mode toggle action;
- * - PlanToolRow: 26px .trace-row for plan_save & plan_propose consuming presentationMeta ONLY (never JSON.parse(result)),
+ * - PlanToolRow: shared TimelineRow for plan_save & plan_propose consuming presentationMeta ONLY (never JSON.parse(result)),
  *   click opening 'plan' workbench, and honest fallback when presentationMeta is missing or isError is true.
  */
 import './helpers/register-happy-dom.js'
@@ -1601,12 +1601,13 @@ describe('plan-client-interactions', () => {
       assert.doesNotMatch(text, /999/)
       assert.equal(EMOJI_RE.test(text), false)
 
-      const rowBtn = saveMount.host.querySelector<HTMLButtonElement>('button.trace-row')
+      const rowBtn = saveMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
       assert.ok(rowBtn !== null)
       // 右侧只放 external-link 跳转提示（行点击打开工作台），不再出现折叠 chevron
-      const right = rowBtn.querySelector('.trace-row-right')
-      assert.ok(right?.querySelector('.trace-row-link.lucide-external-link') !== null, '右侧为 external-link 跳转提示')
-      assert.ok(right?.querySelector('.trace-row-chevron') === null, '右侧不出现 chevron')
+      const status = rowBtn.querySelector('.helmx-timeline-row-status')
+      assert.ok(status !== null, '右侧状态区承载版本/结果徽标与状态灯')
+      assert.ok(rowBtn.querySelector('.helmx-timeline-row-link.lucide-external-link') !== null, '右侧为 external-link 跳转提示')
+      assert.ok(rowBtn.querySelector('.helmx-timeline-row-chevron') === null, '主体按钮不出现 chevron（折叠由独立 disclosure 按钮承接）')
       assert.equal(rowBtn.getAttribute('aria-expanded'), null, '跳转行不声明折叠语义')
       await act(async () => {
         rowBtn.click()
@@ -1737,9 +1738,9 @@ describe('plan-client-interactions', () => {
       }),
     )
     try {
-      const row = errMount.host.querySelector('.trace-row')
+      const row = errMount.host.querySelector('.helmx-timeline-row')
       assert.ok(row !== null)
-      assert.equal(row.classList.contains('trace-row-error'), true)
+      assert.equal(row.hasAttribute('data-error'), true)
       const text = errMount.host.textContent ?? ''
       assert.match(text, /提交计划审批/)
       assert.match(text, /plan_draft_missing: call plan_save first/)

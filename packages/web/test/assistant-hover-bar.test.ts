@@ -476,7 +476,7 @@ test('ConversationTimeline：运行中/阻塞回合与首 token 前等待行显�
     const liveIndicator = host.querySelector<HTMLElement>('.msg-live-indicator')
     assert.ok(liveIndicator !== null)
     assert.match(liveIndicator.textContent ?? '', /生成中 · 12s/)
-    const toolRight = host.querySelector<HTMLElement>('.trace-row-right')
+    const toolRight = host.querySelector<HTMLElement>('.helmx-timeline-row-trailing')
     assert.ok(toolRight !== null)
     assert.match(toolRight.textContent ?? '', /\b7s\b/, 'RunningElapsed uses whole-second formatStopwatchMs without .0s')
     assert.doesNotMatch(toolRight.textContent ?? '', /7\.\ds/)

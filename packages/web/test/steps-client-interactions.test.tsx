@@ -12,7 +12,7 @@
  *   - clicking dismiss button calls `dismiss` action and hides tray optimistically until next version;
  *   - zero Emoji anywhere in rendered text or copy dictionaries.
  * - StepsToolRow:
- *   - compact 26px `.trace-row` rendering strictly from `presentationMeta` (never `JSON.parse(result)`)
+ *   - compact shared `TimelineRow` rendering strictly from `presentationMeta` (never `JSON.parse(result)`)
  *     across running, in-progress, completed, cleared, error, and missing-meta states.
  */
 import './helpers/register-happy-dom.js'
@@ -271,7 +271,6 @@ describe('steps-client-interactions', () => {
     const cssText = rawModule['__helmxClientCss'] as string
     assert.equal(typeof cssText, 'string')
     assert.match(cssText, /\.steps-tray-row/)
-    assert.match(cssText, /\.steps-trace-row/)
 
     assert.equal(isStepsEligibleConversation(undefined), false)
     assert.equal(isStepsEligibleConversation(makeConv(1)), true)
@@ -588,7 +587,7 @@ describe('steps-client-interactions', () => {
           result: 'steps may contain at most 12 items',
         }),
       )
-      assert.ok(mount.host.querySelector('.trace-row-error') !== null)
+      assert.ok(mount.host.querySelector('.helmx-timeline-row[data-error]') !== null)
       assert.ok(mount.host.textContent?.includes('steps may contain at most 12 items'))
     } finally {
       await mount.unmount()

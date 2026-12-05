@@ -1,5 +1,5 @@
 /**
- * Timeline 26px `.trace-row` renderer (`toolView` with `replaceRow: true`) for `update_steps`.
+ * Timeline renderer (`toolView` with `replaceRow: true`) for `update_steps`.
  * Strictly consumes `props.presentationMeta` (never `JSON.parse(props.result)`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
@@ -7,8 +7,8 @@ import type { ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import {
   Badge,
-  HelmxIcon,
   StatusLight,
+  TimelineRow,
   formatDurationMs,
   resolveLocalizedText,
   type BadgeTone,
@@ -66,41 +66,20 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
     !isRunning && props.durationMs !== undefined ? formatDurationMs(props.durationMs) : ''
 
   return (
-    <div className="trace-entry">
-      <div
-        className={`trace-row steps-trace-row${isError ? ' trace-row-error' : ''}`}
-        data-steps-tool-version={meta?.version}
-      >
-        <span className="trace-row-left">
-          <HelmxIcon
-            name={isRunning ? 'loader' : 'check-square'}
-            size={12}
-            className={isRunning ? 'spin-slow' : undefined}
-          />
-          <span className="trace-tool-name steps-trace-name" title={toolTitle}>
-            {toolTitle}
-          </span>
-          {summary !== '' ? (
-            <span
-              className={`trace-tool-summary${isError ? ' steps-trace-error' : ''}`}
-              title={summary}
-            >
-              {summary}
-            </span>
-          ) : null}
-        </span>
-        <span className="trace-row-right steps-trace-right">
-          {badgeText !== undefined && badgeTone !== undefined ? (
-            <Badge tone={badgeTone} mono className="steps-trace-badge tabular-nums">
-              {badgeText}
-            </Badge>
-          ) : null}
+    <TimelineRow
+      title={toolTitle}
+      icon={isRunning ? 'loader' : 'check-square'}
+      spinning={isRunning}
+      error={isError}
+      summary={summary}
+      disclosure={props.disclosure}
+      status={(
+        <>
+          {badgeText !== undefined && badgeTone !== undefined ? <Badge tone={badgeTone} mono>{badgeText}</Badge> : null}
           <StatusLight tone={lightTone} label={lightLabel} />
-          {durationText !== '' ? (
-            <span className="trace-duration tabular-nums">{durationText}</span>
-          ) : null}
-        </span>
-      </div>
-    </div>
+        </>
+      )}
+      trailing={durationText || undefined}
+    />
   )
 }

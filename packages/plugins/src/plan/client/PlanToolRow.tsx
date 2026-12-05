@@ -1,5 +1,5 @@
 /**
- * Timeline 26px `.trace-row` renderer (`toolView` with `replaceRow: true`) for
+ * Timeline renderer (`toolView` with `replaceRow: true`) for
  * `plan_save` and `plan_propose`.
  * Strictly consumes `props.presentationMeta` (never `JSON.parse(props.result)`).
  * Exports only React components and TS types (Fast Refresh compliant).
@@ -8,8 +8,8 @@ import type { ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import {
   Badge,
-  HelmxIcon,
   StatusLight,
+  TimelineRow,
   formatDurationMs,
   resolveLocalizedText,
   type BadgeTone,
@@ -119,49 +119,22 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
     .join(' · ')
 
   return (
-    <div className="trace-entry">
-      <button
-        type="button"
-        className={`trace-row plan-trace-row${isError ? ' trace-row-error' : ''}`}
-        aria-label={ariaLabel}
-        onClick={() => ctx.openWorkbench(PLAN_PANEL_ID)}
-      >
-        <span className="trace-row-left">
-          <HelmxIcon
-            name={iconName}
-            size={12}
-            className={isRunning ? 'spin-slow' : undefined}
-          />
-          <span className="trace-tool-name plan-trace-name" title={toolTitle}>
-            {toolTitle}
-          </span>
-          {summary !== '' ? (
-            <span
-              className={`trace-tool-summary${isError ? ' plan-trace-error' : ''}`}
-              title={summary}
-            >
-              {summary}
-            </span>
-          ) : null}
-        </span>
-        <span className="trace-row-right plan-trace-right">
-          {versionText !== undefined ? (
-            <Badge tone="neutral" mono className="plan-trace-badge">
-              {versionText}
-            </Badge>
-          ) : null}
-          {outcomeBadge !== undefined ? (
-            <Badge tone={outcomeBadge.tone} className="plan-trace-badge">
-              {outcomeBadge.text}
-            </Badge>
-          ) : null}
+    <TimelineRow
+      title={toolTitle}
+      icon={iconName}
+      spinning={isRunning}
+      error={isError}
+      summary={summary}
+      disclosure={props.disclosure}
+      navigation={{ label: ariaLabel, onClick: () => ctx.openWorkbench(PLAN_PANEL_ID) }}
+      status={(
+        <>
+          {versionText !== undefined ? <Badge tone="neutral" mono>{versionText}</Badge> : null}
+          {outcomeBadge !== undefined ? <Badge tone={outcomeBadge.tone}>{outcomeBadge.text}</Badge> : null}
           <StatusLight tone={lightTone} label={lightLabel} />
-          {durationText !== '' ? (
-            <span className="trace-duration tabular-nums">{durationText}</span>
-          ) : null}
-          <HelmxIcon name="external-link" size={11} className="trace-row-link" />
-        </span>
-      </button>
-    </div>
+        </>
+      )}
+      trailing={durationText || undefined}
+    />
   )
 }

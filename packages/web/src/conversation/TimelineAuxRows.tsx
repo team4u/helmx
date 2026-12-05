@@ -2,9 +2,9 @@
  * Auxiliary timeline rows extracted from ConversationTimeline:
  * ContextDivider, PluginCard, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
-import { useState, type RefObject } from 'react'
+import { useId, useState, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, HelmxIcon } from '@helmx/ui'
+import { Button, HelmxIcon, TimelineRow } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
@@ -16,6 +16,7 @@ import type { DividerItem, EditRequestTarget, PluginCardItem } from './timeline-
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
   const { t } = useWebLocale()
   const [open, setOpen] = useState(false)
+  const bodyId = useId()
   const expandable = item.divider === 'reset' ? item.handoff : item.summary
   const expandLabel = item.divider === 'reset' ? t('conv.divider.handoffSummary') : t('conv.divider.compactionSummary')
   return (
@@ -36,21 +37,22 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
         </span>
       </div>
       {expandable !== undefined ? (
-        <button
-          type="button"
-          className="trace-group-summary context-divider-expand-btn"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
-          {open ? t('conv.divider.collapse', { label: expandLabel }) : t('conv.divider.expand', { label: expandLabel })}
-        </button>
-      ) : null}
-      {open && expandable !== undefined ? (
-        <div className="trace-expanded-body selectable trace-expanded-body-flush context-divider-expanded">
-          <div className="trace-section-label">{expandLabel}</div>
-          <MarkdownView text={expandable} conversationId={conversationId} />
-        </div>
+        <>
+          <div className="context-divider-summary">
+            <TimelineRow
+              title={open ? t('conv.divider.collapse', { label: expandLabel }) : t('conv.divider.expand', { label: expandLabel })}
+              disclosure={{ open, controls: bodyId, label: expandLabel, onToggle: () => setOpen((value) => !value) }}
+            />
+          </div>
+          <div id={bodyId} hidden={!open}>
+            {open ? (
+              <div className="trace-expanded-body trace-expanded-body-flush context-divider-expanded">
+                <div className="trace-section-label">{expandLabel}</div>
+                <MarkdownView text={expandable} conversationId={conversationId} />
+              </div>
+            ) : null}
+          </div>
+        </>
       ) : null}
     </div>
   )
@@ -99,16 +101,11 @@ export function ForkContextBoundary({
       className="fork-context-boundary"
       data-fork-context-state={collapsed ? 'collapsed' : 'expanded'}
     >
-      <button
-        type="button"
-        className="fork-context-toggle"
-        aria-expanded={!collapsed}
-        onClick={onToggle}
-      >
-        <HelmxIcon name={collapsed ? 'chevron-right' : 'chevron-down'} size={12} />
-        <HelmxIcon name="git-fork" size={11} />
-        <span>{label}</span>
-      </button>
+      <TimelineRow
+        title={label}
+        icon="git-fork"
+        disclosure={onToggle !== undefined ? { open: !collapsed, label, onToggle } : undefined}
+      />
     </div>
   )
 }

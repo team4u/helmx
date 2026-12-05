@@ -185,9 +185,8 @@ export interface ToolViewSpec extends UiSpecBase {
   priority?: number
   toolNames: string[]
   /**
-   * When true, fully replaces the outer default .trace-row tool row (the plugin
-   * component renders the pill bar and inline details itself),
-   * avoiding double bars.
+   * Replaces the default row. Render `@helmx/ui` TimelineRow and pass through
+   * `ToolViewProps.disclosure` so the host's input/output opens from the shared row.
    */
   replaceRow?: boolean
   /**
@@ -753,8 +752,18 @@ export interface TimelineRendererProps {
   conversationId: number
 }
 
-/** tool.view: serializable data of a tool call process and result. */
+/** Host-owned input/output disclosure for a replacing tool view. */
+export interface ToolViewDisclosure {
+  open: boolean
+  controls: string
+  /** Accessible action name for the disclosure control. */
+  label: string
+  onToggle: () => void
+}
+
+/** tool.view: tool call data plus the host disclosure for replaceRow. */
 export interface ToolViewProps {
+  disclosure?: ToolViewDisclosure
   callId: string
   toolName: string
   input?: unknown
@@ -1173,6 +1182,7 @@ export const UI_SHARED_EXPORTS = [
   'ViewBoundary',
   'Callout',
   'StatusLight',
+  'TimelineRow',
   'STATUS_LIGHT_TONES',
   'normalizeStatusLightTone',
   'isKnownStatusLightStatus',

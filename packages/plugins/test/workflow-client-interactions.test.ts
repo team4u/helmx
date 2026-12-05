@@ -75,7 +75,7 @@ test('时间线行与工作台节点主按钮点击触发 openConversationDrawer
     }),
   )
   try {
-    const row = toolUi.container.querySelector('button.wf-trace-toggle') as HTMLButtonElement | null
+    const row = toolUi.container.querySelector('button.helmx-timeline-row-body') as HTMLButtonElement | null
     assert.ok(row !== null)
     act(() => row.click())
     assert.deepEqual(h.log.drawers, [11])
@@ -146,7 +146,7 @@ test('WorkflowToolView 点击定位工作台 runId；外部子代理点击定位
 
   const wfUi = h.mountNode(e(WorkflowToolView, { callId: 'wf_call', toolName: 'SubagentWorkflow', input: { script: 'x' }, status: 'done', conversationId: 1 }))
   try {
-    act(() => { (wfUi.container.querySelector('button.wf-trace-toggle') as HTMLElement).click() })
+    act(() => { (wfUi.container.querySelector('button.helmx-timeline-row-body') as HTMLElement).click() })
     assert.equal(h.log.workbenchTabs.at(-1), 'plugin:builtin:workflow/tasks')
     assert.deepEqual(h.log.workbenchParams.at(-1), { runId: 'wf_nodes' })
   } finally {
@@ -156,11 +156,10 @@ test('WorkflowToolView 点击定位工作台 runId；外部子代理点击定位
   // 引擎尚未建出关联 run：行主体是非交互 div，不在行内伪造 ToolCallDetails 展开块，点击不跳转
   const missingUi = h.mountNode(e(WorkflowToolView, { callId: 'wf_missing', toolName: 'SubagentWorkflow', input: { script: 'y' }, status: 'error', result: 'Invalid nodeId parameter', conversationId: 1 }))
   try {
-    assert.ok(missingUi.container.querySelector('button.wf-trace-toggle') === null, '无 run 时不渲染可点击的行按钮')
-    const staticBody = missingUi.container.querySelector<HTMLElement>('.wf-trace-toggle')
-    assert.ok(staticBody !== null && staticBody.tagName === 'DIV', '行主体为同 class 的非交互 div')
+    assert.ok(missingUi.container.querySelector('.helmx-timeline-row button') === null, '无 run 且未提供 disclosure 时整行不含可点按钮')
+    const staticBody = missingUi.container.querySelector<HTMLElement>('.helmx-timeline-row-body')
+    assert.ok(staticBody !== null && staticBody.tagName === 'DIV', '行主体为非交互 div')
     assert.equal(staticBody!.getAttribute('aria-expanded'), null)
-    assert.match(missingUi.container.querySelector('.trace-row')?.className ?? '', /\bwf-trace-row-static\b/)
     const tabsBefore = h.log.workbenchTabs.length
     act(() => staticBody!.click())
     assert.equal(h.log.workbenchTabs.length, tabsBefore, '点击静态行不打开工作台')
@@ -181,7 +180,7 @@ test('WorkflowToolView 点击定位工作台 runId；外部子代理点击定位
     }),
   )
   try {
-    act(() => { (extUi.container.querySelector('button.wf-trace-toggle') as HTMLElement).click() })
+    act(() => { (extUi.container.querySelector('button.helmx-timeline-row-body') as HTMLElement).click() })
     assert.deepEqual(h.log.drawers, [])
     assert.deepEqual(h.log.workbenchParams.at(-1), { runId: 'wf_ext' })
   } finally {
@@ -432,12 +431,12 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     assert.match(wtBadge.getAttribute('title') ?? '', /helmx\/spawn-ef72f001/, '悬停提示须保留完整分支名')
     assert.match(wtBadge.getAttribute('title') ?? '', /\/repo\/\.helmx-worktrees\/ef72f001/, '悬停提示须保留路径')
     assert.equal(
-      managedToolUi.container.querySelectorAll('.wf-trace-right button:not(.chg-compact-slot-btn)').length,
+      managedToolUi.container.querySelectorAll('.helmx-timeline-row-actions button:not(.chg-compact-slot-btn)').length,
       0,
       'replaceRow=true 可导航行右侧不得重复挂载第二枚展开按钮',
     )
     assert.ok(
-      managedToolUi.container.querySelector('.wf-trace-right .chg-compact-slot-btn') !== null,
+      managedToolUi.container.querySelector('.helmx-timeline-row-actions .chg-compact-slot-btn') !== null,
       '托管 worktree 行右侧应保留只读检视图标按钮',
     )
   } finally {
@@ -473,7 +472,7 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     }),
   )
   try {
-    assert.equal(wfToolUi.container.querySelectorAll('.wf-trace-right button').length, 0)
+    assert.equal(wfToolUi.container.querySelectorAll('.helmx-timeline-row button.helmx-timeline-row-disclosure').length, 0, '宿主未提供 disclosure 时行内不出现第二个展开按钮')
   } finally {
     wfToolUi.unmount()
   }
@@ -545,11 +544,11 @@ test('已结束的同步 isolation:worktree subagent 行在时间线直接挂载
     }),
   )
   try {
-    const statusNode = ui.container.querySelector('.wf-trace-right .status-light, .wf-trace-right [data-status], .wf-trace-right')
+    const statusNode = ui.container.querySelector('.helmx-timeline-row-status .helmx-status-light')
     assert.ok(statusNode !== null)
-    assert.match(ui.container.querySelector('.wf-trace-right')?.textContent ?? '', /Aborted/)
+    assert.match(statusNode.closest('.helmx-timeline-row-status')?.textContent ?? '', /Aborted/)
     assert.ok(ui.container.querySelector('.wf-wt-badge') !== null, '同步中止隔离行应展示 worktree 徽章')
-    const inspectBtn = ui.container.querySelector('.wf-trace-right [aria-label="View changes: helmx/spawn-sync601"]') as HTMLButtonElement | null
+    const inspectBtn = ui.container.querySelector('.helmx-timeline-row-actions [aria-label="View changes: helmx/spawn-sync601"]') as HTMLButtonElement | null
     assert.ok(inspectBtn !== null, '已结束同步隔离行应在右侧渲染只读检视图标按钮')
     assert.equal(inspectBtn.textContent?.trim(), '')
     await act(async () => {

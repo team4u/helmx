@@ -3,7 +3,7 @@
  */
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon, IconButton, KvGrid, resolveLocalizedText } from '@helmx/ui'
+import { Badge, IconButton, KvGrid, TimelineRow, resolveLocalizedText } from '@helmx/ui'
 import { MarkdownView, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import {
   isReceiptDefaultOpen,
@@ -176,76 +176,45 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const overflowSpeakers = headerSummary.speakers.length - visibleSpeakers.length
   const visibleKindCounts = headerSummary.kindCounts.slice(0, 3)
 
-  return (
-    <div className={`trace-entry${hasError ? ' trace-entry-error' : ''}`}>
-      <div className={`trace-row sw-receipt-row${hasError ? ' trace-row-error' : ''}`}>
-        <button
-          type="button"
-          className="trace-row-left sw-receipt-toggle"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          aria-label={toggleLabel}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} className="trace-row-chevron" />
-          <HelmxIcon name={audience === 'coordinator' ? 'network' : 'bell'} size={12} />
-          <span className="trace-tool-name sw-receipt-title">{title}</span>
-          {headerSummary.isAggregated ? (
-            <>
-              {visibleSpeakers.length > 0 ? (
-                <span className="sw-receipt-speakers">
-                  {visibleSpeakers.map((speaker) => (
-                    <Badge key={speaker} tone="neutral" className="sw-receipt-speaker-chip mono">
-                      {formatSpeakerLabel(speaker)}
-                    </Badge>
-                  ))}
-                  {overflowSpeakers > 0 ? (
-                    <Badge tone="neutral" className="sw-receipt-speaker-chip mono tabular-nums">
-                      {`+${overflowSpeakers}`}
-                    </Badge>
-                  ) : null}
-                </span>
-              ) : null}
-              {visibleKindCounts.length > 0 ? (
-                <span className="sw-receipt-kind-counts">
-                  {visibleKindCounts.map(({ kind, count }) => (
-                    <Badge key={kind} tone={postKindBadgeTone(kind)} className="sw-receipt-kind">
-                      {count > 1 ? `${C.postKindLabel(kind, locale)} ×${count}` : C.postKindLabel(kind, locale)}
-                    </Badge>
-                  ))}
-                </span>
-              ) : null}
-            </>
-          ) : (
-            <>
-              {leadPost ? (
-                <Badge tone={postKindBadgeTone(leadPost.kind)} className="sw-receipt-kind">
-                  {C.postKindLabel(leadPost.kind, locale)}
-                </Badge>
-              ) : null}
-              {actorText ? <span className="sw-receipt-actor mono">{actorText}</span> : null}
-            </>
-          )}
-          {digest !== '' ? <span className="trace-tool-summary" title={digest}>{digest}</span> : null}
-        </button>
+  const counts = headerSummary.isAggregated ? (
+    <>
+      {visibleKindCounts.map(({ kind, count }) => (
+        <Badge key={kind} tone={postKindBadgeTone(kind)}>
+          {count > 1 ? `${C.postKindLabel(kind, locale)} ×${count}` : C.postKindLabel(kind, locale)}
+        </Badge>
+      ))}
+    </>
+  ) : leadPost ? <Badge tone={postKindBadgeTone(leadPost.kind)}>{C.postKindLabel(leadPost.kind, locale)}</Badge> : undefined
+  const speakerDetails = headerSummary.isAggregated ? (
+    <>
+      {visibleSpeakers.map((speaker) => <Badge key={speaker} tone="neutral" mono>{formatSpeakerLabel(speaker)}</Badge>)}
+      {overflowSpeakers > 0 ? <Badge tone="neutral" mono>{`+${overflowSpeakers}`}</Badge> : null}
+    </>
+  ) : actorText
+  const countLabel = displayPostCount !== undefined && displayPostCount > 1 ? C.swReceiptCountCompact(displayPostCount, locale) : undefined
+  const trailing = [headerSummary.seqRange, countLabel].filter(Boolean).join(' · ')
 
-        <span className="trace-row-right sw-receipt-right">
-          {headerSummary.isAggregated && headerSummary.seqRange !== undefined ? (
-            <span className="sw-receipt-seq-range mono tabular-nums">{headerSummary.seqRange}</span>
-          ) : null}
-          {displayPostCount !== undefined && displayPostCount > 1 ? (
-            <span className="tabular-nums">{C.swReceiptCountCompact(displayPostCount, locale)}</span>
-          ) : null}
+  return (
+    <div>
+      <TimelineRow
+        title={title}
+        icon={audience === 'coordinator' ? 'network' : 'bell'}
+        error={hasError}
+        badges={counts}
+        secondary={speakerDetails}
+        summary={digest}
+        trailing={trailing || undefined}
+        disclosure={{ open, controls: bodyId, label: toggleLabel, onToggle: () => setOpen((value) => !value) }}
+        actions={(
           <IconButton
             variant="ghost"
             size="xs"
             icon="external-link"
-            className="sw-receipt-open-btn"
             label={resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}
             onClick={() => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams)}
           />
-        </span>
-      </div>
+        )}
+      />
 
       <div id={bodyId} hidden={!open}>
         {open ? (
@@ -333,40 +302,25 @@ export function SwarmSilentExitNudgeCard(props: TimelineRendererProps): ReactNod
   ]
 
   return (
-    <div className="trace-entry">
-      <div className="trace-row sw-receipt-row">
-        <button
-          type="button"
-          className="trace-row-left sw-receipt-toggle"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          aria-label={toggleLabel}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} className="trace-row-chevron" />
-          <HelmxIcon name="bell" size={12} />
-          <span className="trace-tool-name sw-receipt-title">{title}</span>
-          <Badge tone="warn" className="sw-receipt-kind">{badgeText}</Badge>
-          {actorText !== undefined ? <span className="sw-receipt-actor mono">{actorText}</span> : null}
-          <span className="trace-tool-summary" title={summary}>{summary}</span>
-        </button>
-
-        <span className="trace-row-right sw-receipt-right">
-          {meta.taskSeq !== undefined ? (
-            <span className="sw-receipt-seq-range mono tabular-nums">{`#${meta.taskSeq}`}</span>
-          ) : null}
-          {openParams !== undefined ? (
-            <IconButton
-              variant="ghost"
-              size="xs"
-              icon="external-link"
-              className="sw-receipt-open-btn"
-              label={resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}
-              onClick={() => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams)}
-            />
-          ) : null}
-        </span>
-      </div>
+    <div>
+      <TimelineRow
+        title={title}
+        icon="bell"
+        badges={<Badge tone="warn">{badgeText}</Badge>}
+        secondary={actorText}
+        summary={summary}
+        trailing={meta.taskSeq !== undefined ? `#${meta.taskSeq}` : undefined}
+        disclosure={{ open, controls: bodyId, label: toggleLabel, onToggle: () => setOpen((value) => !value) }}
+        actions={openParams !== undefined ? (
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon="external-link"
+            label={resolveLocalizedText(C.SW_PILL_OPEN_WORKBENCH, locale)}
+            onClick={() => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, openParams)}
+          />
+        ) : undefined}
+      />
 
       <div id={bodyId} hidden={!open}>
         {open ? (

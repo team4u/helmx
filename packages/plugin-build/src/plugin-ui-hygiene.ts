@@ -11,7 +11,9 @@
  *   4. `no-raw-control-class`: raw `.btn` / `.btn-*` / `.input` / `.input-sm` and retired legacy container/modal/tab/kbd
  *      class tokens (`section-flat`, `form-grid`, `kv-list`, `tabs-bar`, `tab-btn`, the whole legacy `modal` / `modal-*`
  *      vocabulary — `modal-backdrop`, `modal-confirm`, `modal-header`, `modal-title`, `modal-body`, `modal-footer`,
- *      `modal-fullscreen` —, `dropdown-panel`, `kbd-hint`, `card`) forbidden on intrinsic lowercase JSX elements (`<button>`,
+ *      `modal-fullscreen` —, `dropdown-panel`, `kbd-hint`, `card`, and retired hand-assembled timeline row heads such as
+ *      `trace-row`, `trace-io-toggle`, `trace-block-head`, `trace-group-summary` — render `@helmx/ui` `<TimelineRow>` instead)
+ *      forbidden on intrinsic lowercase JSX elements (`<button>`,
  *      `<input>`, `<a>`, `<div>`, `<span>`, `<kbd>`, ...);
  *   5. `hover-media-gate`: `:hover` CSS rule outside `@media (hover: hover)` or `@media (hover: none)` forbidden.
  */
@@ -38,7 +40,7 @@ const UI_EMOJI_PATTERN =
 // Bare `modal` / `modal-*` is SDK-reserved (legacy Dialog/AlertDialog vocabulary superseded by ModalDialog);
 // domain classes must carry their own prefix (e.g. `preview-modal-body`, `mermaid-modal-header`). Mirrors scripts/lib/ui-hygiene.mjs.
 const RAW_CONTROL_CLASS_TOKEN_RE =
-  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal(?:-[a-z0-9_-]+)?|dropdown-panel|kbd-hint|card)$/;
+  /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal(?:-[a-z0-9_-]+)?|dropdown-panel|kbd-hint|card|trace-row(?:-left|-right|-chevron|-link|-error)?|trace-entry(?:-error)?|trace-tool-name|trace-tool-summary|trace-io-toggle(?:-open)?|trace-block(?:-head|-view)?|trace-group-summary(?:-multi|-error)?|trace-group-(?:leading|title|badge|badge-error|meta))$/;
 const TEMPLATE_EXPR_PLACEHOLDER = '___expr___';
 
 // ---------------------------------------------------------------------------
@@ -884,7 +886,7 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
                 file: filePath,
                 line: startLine,
                 rule: 'no-raw-control-class',
-                message: `raw/legacy UI class token(s) [${[...new Set(badTokens)].join(', ')}] on intrinsic <${tagName}> bypass @helmx/ui primitives (use <Button>, <IconButton>, <Input>, <Card>, <Field>, <KvGrid>, <Tabs>, <ModalDialog>, <DropdownMenu>, or <Kbd>)`,
+                message: `raw/legacy UI class token(s) [${[...new Set(badTokens)].join(', ')}] on intrinsic <${tagName}> bypass @helmx/ui primitives (use <Button>, <IconButton>, <Input>, <Card>, <Field>, <KvGrid>, <Tabs>, <ModalDialog>, <DropdownMenu>, <Kbd>, or <TimelineRow> for timeline cards)`,
               });
             }
           }
@@ -923,7 +925,7 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
                   file: filePath,
                   line: firstLine,
                   rule: 'no-raw-control-class',
-                  message: `raw/legacy UI class token(s) [${[...badTokens].join(', ')}] on intrinsic <${tagName}> bypass @helmx/ui primitives (use <Button>, <IconButton>, <Input>, <Card>, <Field>, <KvGrid>, <Tabs>, <ModalDialog>, <DropdownMenu>, or <Kbd>)`,
+                  message: `raw/legacy UI class token(s) [${[...badTokens].join(', ')}] on intrinsic <${tagName}> bypass @helmx/ui primitives (use <Button>, <IconButton>, <Input>, <Card>, <Field>, <KvGrid>, <Tabs>, <ModalDialog>, <DropdownMenu>, <Kbd>, or <TimelineRow> for timeline cards)`,
                 });
               }
             }

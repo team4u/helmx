@@ -71,8 +71,8 @@ function makeReportEntry(overrides: ReportOverrides = {}, entryId = '51'): Conve
 }
 
 function clickToggle(host: HTMLElement): void {
-  const btn = host.querySelector<HTMLButtonElement>('button.wf-trace-toggle')
-  assert.ok(btn !== null, '应存在折叠开关按钮 .wf-trace-toggle')
+  const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+  assert.ok(btn !== null, '应存在公共行折叠按钮')
   act(() => btn.click())
 }
 
@@ -197,14 +197,14 @@ test('card: 默认收起单行回执，展开挂载 KvGrid 与正文并保持焦
   const entry = makeReportEntry({ report: { result: '首行结论\n\n详细正文第二段' } })
   const ui = h.mountNode(e(BackgroundReportCard, { entry, conversationId: 1 }))
   try {
-    const row = ui.container.querySelector('.trace-row')
-    assert.ok(row !== null, '渲染 .trace-row 单行回执')
-    assert.equal(row.classList.contains('trace-row-error'), false)
-    assert.equal(row.querySelector('.trace-tool-name')?.textContent, 'Subagent Report')
-    assert.equal(row.querySelector('.trace-tool-summary')?.textContent, '首行结论')
+    const row = ui.container.querySelector('.helmx-timeline-row')
+    assert.ok(row !== null, '渲染公共 TimelineRow 单行回执')
+    assert.equal(row.hasAttribute('data-error'), false)
+    assert.equal(row.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report')
+    assert.equal(row.querySelector('.helmx-timeline-row-summary')?.textContent, '首行结论')
     assert.equal(row.textContent?.includes('wf_abc123'), false, '收起态不常驻 runId')
 
-    const toggle = ui.container.querySelector<HTMLButtonElement>('button.wf-trace-toggle')
+    const toggle = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
     assert.ok(toggle !== null)
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     const bodyId = toggle.getAttribute('aria-controls')!
@@ -245,7 +245,7 @@ test('card: 复制原文实写剪贴板且不触发折叠开关', { timeout: 60_
       assert.equal(captured.length, 1)
       assert.equal(captured[0], (entry.data as { text: string }).text)
     })
-    assert.equal(ui.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(ui.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
   } finally {
     ui.unmount()
   }
@@ -271,11 +271,11 @@ test('card: JSON result 缩进代码块；失败/中止默认展开；工作流�
     }),
   )
   try {
-    assert.ok(failUi.container.querySelector('.trace-row.trace-row-error') !== null)
-    assert.equal(failUi.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'true')
+    assert.ok(failUi.container.querySelector('.helmx-timeline-row[data-error]') !== null)
+    assert.equal(failUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
     assert.match(failUi.container.querySelector('.wf-report-expanded')?.textContent ?? '', /工具执行失败：退出码 1/)
     clickToggle(failUi.container)
-    assert.equal(failUi.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(failUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
   } finally {
     failUi.unmount()
   }
@@ -315,12 +315,13 @@ test('card: execution.conversationId 才给子会话入口（不触发折叠）�
     }),
   )
   try {
-    assert.equal(convUi.container.querySelector('.trace-tool-name')?.textContent, 'Subagent Report #7')
+    assert.equal(convUi.container.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report #7')
+    assert.ok(convUi.container.querySelector('.helmx-timeline-row-secondary') === null, '无具名任务时 #id 已并入标题，不重复展示')
     const nav = convUi.container.querySelector<HTMLButtonElement>('button[aria-label="Open subagent conversation #7"]')
     assert.ok(nav !== null)
     act(() => nav.click())
     assert.deepEqual(h.log.drawers, [7])
-    assert.equal(convUi.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(convUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
   } finally {
     convUi.unmount()
   }
@@ -332,8 +333,9 @@ test('card: execution.conversationId 才给子会话入口（不触发折叠）�
     }),
   )
   try {
-    assert.equal(namedUi.container.querySelector('.trace-tool-name')?.textContent, 'Subagent Report · 修复登录超时')
-    assert.equal(namedUi.container.querySelector('.wf-trace-id')?.textContent, '#7')
+    assert.equal(namedUi.container.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report · 修复登录超时')
+    assert.equal(namedUi.container.querySelector('.helmx-timeline-row-secondary')?.textContent, '#7')
+    assert.equal(namedUi.container.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report · 修复登录超时')
     clickToggle(namedUi.container)
     const expanded = namedUi.container.querySelector('.wf-report-expanded')!
     const subBtn = [...expanded.querySelectorAll('button')].find((b) => b.textContent?.includes('修复登录超时 (#7)'))
@@ -358,13 +360,13 @@ test('card: 损坏数据显式标注并默认展开保留原文，不伪造完�
     }),
   )
   try {
-    assert.ok(ui.container.querySelector('.trace-row.trace-row-error') !== null)
+    assert.ok(ui.container.querySelector('.helmx-timeline-row[data-error]') !== null)
     assert.match(ui.container.textContent ?? '', /Invalid Background Report/)
     assert.equal(ui.container.textContent?.includes('Completed'), false)
-    assert.equal(ui.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'true')
+    assert.equal(ui.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
     assert.match(ui.container.querySelector('.wf-report-expanded')?.textContent ?? '', /\{坏 JSON/)
     clickToggle(ui.container)
-    assert.equal(ui.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(ui.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
   } finally {
     ui.unmount()
   }
@@ -459,7 +461,7 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、�
   const h = createWorkflowHostHarness({ conversationId: 42, locale: 'zh-CN' })
   const ui = h.mountNode(e(SubagentSteerCard, { entry: validEntry, conversationId: 42 }))
   try {
-    const toggle = ui.container.querySelector<HTMLButtonElement>('button.wf-trace-toggle')
+    const toggle = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
     assert.ok(toggle !== null)
     assert.equal(toggle.getAttribute('aria-expanded'), 'false', '有效 steer 卡片默认收起')
     assert.match(ui.container.textContent ?? '', /父会话插话引导/)
@@ -500,8 +502,8 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、�
   }
   const badUi = h.mountNode(e(SubagentSteerCard, { entry: invalidEntry, conversationId: 42 }))
   try {
-    assert.ok(badUi.container.querySelector('.trace-row.trace-row-error') !== null)
-    assert.equal(badUi.container.querySelector('button.wf-trace-toggle')?.getAttribute('aria-expanded'), 'true')
+    assert.ok(badUi.container.querySelector('.helmx-timeline-row[data-error]') !== null)
+    assert.equal(badUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
     assert.match(badUi.container.querySelector('.wf-report-expanded')?.textContent ?? '', /raw steer fallback text/)
   } finally {
     badUi.unmount()

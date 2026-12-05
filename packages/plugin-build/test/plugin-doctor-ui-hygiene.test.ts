@@ -200,6 +200,30 @@ test('doctorPluginDir: each UI/CSS hygiene violation fails the client check with
       expectedRule: 'no-ui-emoji',
     },
     {
+      id: 'ext-bad-handmade-trace-row',
+      tsx: `export function MainScreen() {
+  return (
+    <div className="trace-entry">
+      <button type="button" className="trace-row trace-row-left">
+        <span className="trace-tool-name">Dispatch</span>
+      </button>
+    </div>
+  )
+}
+`,
+      expectedLocation: 'client/index.tsx:3:no-raw-control-class',
+      expectedRule: 'no-raw-control-class',
+    },
+    {
+      id: 'ext-bad-handmade-group-summary',
+      tsx: `export function MainScreen() {
+  return <button type="button" className="trace-group-summary trace-group-summary-multi">Steps</button>
+}
+`,
+      expectedLocation: 'client/index.tsx:2:no-raw-control-class',
+      expectedRule: 'no-raw-control-class',
+    },
+    {
       id: 'ext-bad-raw-btn',
       tsx: `export function MainScreen() {
   return (

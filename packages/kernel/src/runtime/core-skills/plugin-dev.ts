@@ -381,6 +381,77 @@ export function CounterScreen(): ReactNode {
 
 - **Priority & multi-panel rules**: \`timelineRenderer\`, \`markdownCodeBlock\`, \`toolView\`, and \`composerCompleter\` adjudicate by descending \`priority\` (default \`0\`; ties keep registration order). A plugin may declare multiple \`settingsPanel\` blocks ordered by \`order\`. \`markdownCodeBlock\` claims Markdown fences by \`languages\` and falls back to plain code blocks when unmatched.
 - **\`toolView\` & \`ToolViewProps\`**: bounded UI replay metadata arrives on \`props.presentationMeta\` (\`undefined\` when absent; no \`structuredOutput\` or \`siblingCalls\`). Read \`props.presentationMeta\` directly and fall back to \`ToolCallDetails\` or plain error \`props.result\` instead of parsing model text as JSON. Subscribe via \`useTimelineToolCalls(toolName)\` (returns \`TimelineToolCallSummary[]\`) when sibling calls are needed for folding or deduplication.
+- **Single-line timeline cards use \`TimelineRow\`**: every \`toolView\` (with or without \`replaceRow\`) and every \`timelineRenderer\` header renders \`<TimelineRow>\` from \`@helmx/ui\`. Never hand-assemble the row with \`.trace-row*\`, \`trace-group-summary\`, or private chevron / icon / badge CSS — the shared row owns chevron, icon, title, summary, status and action geometry for desktop, narrow panes and touch. With \`replaceRow: true\`, pass the host-owned \`props.disclosure\` straight through (\`disclosure={props.disclosure}\`): it is the only way the host input/output panel opens, and the host still owns the raw input, output, truncation and running diagnostics. With \`replaceRow\` omitted, the host draws its own default row above your inline view; do not draw a second one.
+
+Minimal \`toolView\` registration and row (real \`builtin:steps\` shape):
+
+\`\`\`ts
+ctx.ui.toolView({
+  id: 'steps-tool-row',
+  toolNames: ['update_steps'],
+  replaceRow: true,
+  client: { module: 'index.tsx', export: 'StepsToolRow' },
+})
+\`\`\`
+
+\`\`\`tsx
+import type { ReactNode } from 'react'
+import type { ToolViewProps } from '@helmx/protocol/browser'
+import { Badge, StatusLight, TimelineRow, formatDurationMs } from '@helmx/ui'
+
+export function StepsToolRow(props: ToolViewProps): ReactNode {
+  const running = props.status === 'running'
+  const failed = props.status === 'error' || props.isError === true
+  return (
+    <TimelineRow
+      title="Update steps"
+      icon={running ? 'loader' : 'check-square'}
+      spinning={running}
+      error={failed}
+      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'}
+      disclosure={props.disclosure}
+      status={(
+        <>
+          <Badge tone="accent" mono>2/3</Badge>
+          <StatusLight tone={failed ? 'failed' : running ? 'working' : 'done'} label={failed ? 'Failed' : running ? 'Running' : 'Done'} />
+        </>
+      )}
+      trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
+    />
+  )
+}
+\`\`\`
+
+Real \`timelineRenderer\` row with its own expansion plus an independent action (real \`builtin:swarm\` board receipt shape):
+
+\`\`\`tsx
+import { useId, useState, type ReactNode } from 'react'
+import type { TimelineRendererProps } from '@helmx/protocol/browser'
+import { Badge, IconButton, TimelineRow } from '@helmx/ui'
+
+export function BoardReceiptCard(props: TimelineRendererProps): ReactNode {
+  const [open, setOpen] = useState(false)
+  const bodyId = useId()
+  const disclosure = { open, controls: bodyId, label: 'Toggle board message', onToggle: () => setOpen((v) => !v) }
+  return (
+    <div>
+      <TimelineRow
+        title="Board message"
+        icon="network"
+        badges={<Badge tone="ok">Delivered</Badge>}
+        summary="Ready for review"
+        disclosure={disclosure}
+        actions={(
+          <IconButton variant="ghost" size="xs" icon="external-link" label="Open workbench" onClick={() => undefined} />
+        )}
+      />
+      <div id={bodyId} hidden={!open}>{open ? <PostBody entry={props.entry} /> : null}</div>
+    </div>
+  )
+}
+\`\`\`
+
+\`TimelineRow\` props: \`title\` (required), \`icon\` (HelmxIcon name, \`12px\`), \`spinning\`, \`error\` (tints icon + summary through a row-level attribute), \`summary\` (single line, ellipsis), \`badges\` (next to the title), \`secondary\` (yielding context such as \`#id\`; hidden in narrow panes), \`status\` (result badges / \`StatusLight\`), \`trailing\` (elapsed time), \`actions\` (independent named buttons — copy, open, \`PluginSlot\`), \`disclosure\`, \`navigation\`, \`tooltip\`. Pass \`disclosure\` for expansion, \`navigation\` for a jump target; passing both renders two sibling buttons (disclosure owns chevron + icon, navigation owns the title onwards) — never nest buttons yourself. The accessible name is composed from the real title, summary, status and elapsed nodes (so a \`StatusLight label\` or badge text is read out); \`disclosure.label\` / \`navigation.label\` become the hover \`title\`, and \`aria-describedby\` is left free for \`tooltip\`. \`timelineRenderer\` cards own their expansion state and pass a local \`disclosure\` object; \`toolView\` rows pass \`props.disclosure\` verbatim.
 - **\`screen\` & URL-hash navigation**: \`sp.<key>\` (main pane) and \`ssp.<key>\` (split pane) namespaces keep multiple instances isolated. \`setParams\` replaces by default; pass \`{ push: true }\` to push history. Never build parallel routing or call \`history.*\` directly. For right-side \`DetailDrawer\` navigation, use \`useScreenDrawer\`.
 - **\`command\` slash trigger**: declaring \`slash\` derives a \`/\` completion item; reserved words ({{RESERVED_SLASH_COMMANDS}}) and the \`skill:\` prefix cannot be claimed; names must not collide across active plugins and must bind to this plugin's \`actionId\` (or \`actionPluginId\` cross-plugin).
 - **\`composerCompleter\`**: declares pure-data reference completion for \`@ / # :\` (\`/\` is reserved for commands/skills). \`source\` must be \`{ kind: 'action', actionId, actionPluginId? }\` (input \`{ query, conversationId?, profileId? }\`, output \`{ items: [{ id, label, insertText, hint?, icon? }] }\`, \`idempotent: true\`) or \`{ kind: 'doc' | 'sessionDoc', name, itemsField }\` (top-level array field on this plugin's own public doc/sessionDoc — never guess \`docs[0]\`). Inserts text only; never submits.
@@ -396,7 +467,7 @@ Standalone Quiet Surface design system with zero plugin runtime dependency. Pref
 | **Client UI State** | \`UiStateScope\`, \`usePersistedState\` | Use \`usePersistedState<T>(key, initial, options?)\` (returns \`[value, setValue, clear]\`) instead of raw \`window.localStorage\` / \`window.sessionStorage\`. Host wraps plugins in \`<UiStateScope owner="plugin:<id>" lockOwner>\` (unforgeable per-plugin sandbox; nested \`<UiStateScope scopeKey="...">\` only narrows \`scopeKey\`). Supports \`tier: 'session' \\| 'local' \\| 'hybrid'\` (default \`'local'\`), \`scopeKey\` (pass \`conv:<id>\` for automatic GC on conversation delete), \`parse\` runtime validator, \`serialize\`, \`debounceMs\` (with synchronous anti-zombie \`clear()\` and unload flush), \`maxBytes\` (default 32 KiB UTF-8; oversized stays memory-only and clears stale disk), \`maxScopes\` (default 30 LRU), and \`enabled\`; cleared automatically on host logout. Collapsible \`<ScreenSection persistKey persistTier?>\` opts into the same store. |
 | **Radix Controls & Tabs** | \`Switch\`, \`Checkbox\`, \`Select\`, \`MultiSelect\`, \`Tabs\`, \`TabsList\`, \`TabsTrigger\`, \`TabsContent\`, \`TabCount\`, \`SegmentedControl\`, \`TabStrip\`, \`openTab\`, \`pinTab\`, \`activateTab\`, \`closeTab\`, \`closeOtherTabs\`, \`closeTabsToRight\`, \`closeAllClosableTabs\`, \`pruneTabs\`, \`updateTabMeta\`, \`computeKeptAliveKeys\` | Zero native \`<select>\`; \`TabsVariant\` is \`'underline' \\| 'segmented' \\| 'pills'\` (no \`'default'\`); use \`<TabsList scrollable>\` + \`underline\` only in container/drawer dividers; use \`<TabStrip>\` + pure \`tab-strip-model\` helpers for dynamic closable multi-tab strips. |
 | **Overlays & Modals** | \`Dialog\`, \`DialogPortal\`, \`DialogOverlay\`, \`DialogContent\`, \`DialogTitle\`, \`DialogDescription\`, \`DialogClose\`, \`DialogTrigger\`, \`ModalDialog\`, \`Popover\`, \`PopoverRoot\`, \`PopoverTrigger\`, \`PopoverAnchor\`, \`PopoverPortal\`, \`PopoverClose\`, \`PopoverContent\`, \`PopoverHeader\`, \`PopoverItem\`, \`useListKeyboardNav\`, \`Tooltip\`, \`TooltipProvider\`, \`TooltipRoot\`, \`TooltipTrigger\`, \`TooltipContent\`, \`DropdownMenu\`, \`DropdownMenuRoot\`, \`DropdownMenuTrigger\`, \`DropdownMenuPortal\`, \`DropdownMenuContent\`, \`DropdownMenuItem\`, \`DropdownMenuSeparator\`, \`DropdownMenuLabel\`, \`DropdownMenuGroup\`, \`AlertDialog\`, \`AlertDialogPortal\`, \`AlertDialogOverlay\`, \`AlertDialogContent\`, \`AlertDialogTitle\`, \`AlertDialogDescription\`, \`AlertDialogAction\`, \`AlertDialogCancel\`, \`AlertDialogTrigger\`, \`ConfirmDialog\` | Use \`<ModalDialog size="sm\\|md\\|lg\\|fullscreen">\` (replaces retired \`.modal-*\`); \`<DropdownMenuItem>\` supports \`icon\`/\`description\`/\`shortcut\`/\`trailing\`/\`checked\`/\`danger\`; \`<PopoverHeader>\` + \`<PopoverItem>\` + \`useListKeyboardNav\` for custom lists; \`<ConfirmDialog danger>\` for irreversible deletes. |
-| **Form, Card & List** | \`ViewBoundary\`, \`Callout\`, \`StatusLight\`, \`STATUS_LIGHT_TONES\`, \`normalizeStatusLightTone\`, \`isKnownStatusLightStatus\`, \`Button\`, \`IconButton\`, \`Badge\`, \`Kbd\`, \`Stack\`, \`Input\`, \`Textarea\`, \`Field\`, \`HelperText\`, \`ErrorText\`, \`Card\`, \`SelectCard\`, \`CardGrid\`, \`List\`, \`ListRow\`, \`MonoId\`, \`SearchBox\`, \`EmptyState\`, \`LoadingState\`, \`useArrowItemNavigation\` | \`Button\` 5 variants: \`secondary\` (default) / \`primary\` / \`ghost\` (\`IconButton\` default) / \`danger\` / \`inline\` (no \`default\`); sizes \`md\` (32px) / \`sm\` (28px) / \`xs\` (22px). \`Input\` has \`prefix\`/\`suffix\`/\`mono\`/\`invalid\`. \`SearchBox\` uses \`surface="default\\|subtle\\|frameless"\` (never \`type="search"\`). \`CardGrid\` roves focus between \`SelectCard\` triggers with the arrow keys out of the box; wrap custom button lists/grids with \`useArrowItemNavigation({ itemSelector, orientation, roving })\` (roving = single Tab entry, WAI-ARIA composite). |
+| **Form, Card & List** | \`ViewBoundary\`, \`Callout\`, \`StatusLight\`, \`TimelineRow\`, \`STATUS_LIGHT_TONES\`, \`normalizeStatusLightTone\`, \`isKnownStatusLightStatus\`, \`Button\`, \`IconButton\`, \`Badge\`, \`Kbd\`, \`Stack\`, \`Input\`, \`Textarea\`, \`Field\`, \`HelperText\`, \`ErrorText\`, \`Card\`, \`SelectCard\`, \`CardGrid\`, \`List\`, \`ListRow\`, \`MonoId\`, \`SearchBox\`, \`EmptyState\`, \`LoadingState\`, \`useArrowItemNavigation\` | \`Button\` 5 variants: \`secondary\` (default) / \`primary\` / \`ghost\` (\`IconButton\` default) / \`danger\` / \`inline\` (no \`default\`); sizes \`md\` (32px) / \`sm\` (28px) / \`xs\` (22px). \`Input\` has \`prefix\`/\`suffix\`/\`mono\`/\`invalid\`. \`SearchBox\` uses \`surface="default\\|subtle\\|frameless"\` (never \`type="search"\`). \`CardGrid\` roves focus between \`SelectCard\` triggers with the arrow keys out of the box; wrap custom button lists/grids with \`useArrowItemNavigation({ itemSelector, orientation, roving })\` (roving = single Tab entry, WAI-ARIA composite). |
 | **Markdown Editor** | \`MarkdownEditor\`, \`preloadMarkdownEditorRuntime\`, \`createMarkdownEditorLoader\` | Shared WYSIWYG (Milkdown/ProseMirror) + Source Markdown editor with \`variant="document\\|field\\|composer"\`; use \`preloadMarkdownEditorRuntime\` / \`createMarkdownEditorLoader\` for lazy runtime loading without duplicating ProseMirror/Milkdown setup. |
 | **Page Layout Shells** | \`Screen\`, \`useScreenSidebarHosted\`, \`useScreenTabHost\`, \`ScreenSection\`, \`ScreenToolbar\`, \`MasterDetail\`, \`BatchBar\`, \`DataTable\`, \`KvGrid\`, \`DetailDrawer\`, \`DockTray\`, \`DockTrayRow\`, \`ZoomPanStage\` | Single \`<Screen toolbar={<ScreenToolbar ...>} sidebar={...} sidebarTitle={...} tabTitle={...} tabIcon={...} tabTooltip={...} tabDirty={...} onBeforeTabClose={...}>\` shell (\`sidebar\` portals into host left sidebar on primary screens; read \`useScreenSidebarHosted()\` for split-pane fallback and mark mobile nav items with \`data-sidebar-nav-close="true"\`; multi-doc screens declaring \`ScreenSpec.workspaceTabs\` read \`useScreenTabHost()\` (\`{ multiDocHosted, active, pinTab, closeTab }\`) to omit nested tab strips and coordinate peer host tabs); right-side \`<DetailDrawer>\` (minimal icon-free header); \`<DataTable>\` <= 3 columns in \`< 560px\` panels. |
 | **Clipboard, Icons & Formatters** | \`CopyButton\`, \`copyToClipboard\`, \`HelmxIcon\`, \`formatTime\`, \`formatCompactTimestamp\`, \`formatDurationMs\`, \`formatStopwatchMs\`, \`formatOffsetMs\`, \`resolveConversationTiming\`, \`formatBytes\` | Reuse host formatters & \`HelmxIcon\` (zero Emoji, no duplicate time/byte formatters). |

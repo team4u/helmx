@@ -80,7 +80,7 @@ describe("context-divider", () => {
   }
 
   function expandButtons(host: HTMLElement): HTMLButtonElement[] {
-    return Array.from(host.querySelectorAll<HTMLButtonElement>('button.context-divider-expand-btn'))
+    return Array.from(host.querySelectorAll<HTMLButtonElement>('.context-divider-summary button.helmx-timeline-row-body'))
   }
 
   test('pi.compaction：摘要可展开/收起；无摘要不渲染展开按钮', { timeout: 60_000 }, async () => {

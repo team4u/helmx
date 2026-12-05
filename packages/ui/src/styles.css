@@ -7,6 +7,7 @@
 @import './primitives/Badge.css' layer(ui-primitives);
 @import './primitives/Kbd.css' layer(ui-primitives);
 @import './primitives/StatusLight.css' layer(ui-primitives);
+@import './primitives/TimelineRow.css' layer(ui-primitives);
 @import './primitives/Feedback.css' layer(ui-primitives);
 @import './primitives/Callout.css' layer(ui-primitives);
 @import './primitives/SearchBox.css' layer(ui-primitives);

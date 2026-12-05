@@ -945,7 +945,7 @@ test('ConversationTimeline：并行工具按并集墙钟结算并同时披露累
     ),
   )
   // StepGroup 显示 11.5s（1.5s + 10s 并集），而非 41.5s
-  assert.match(htmlZh, /class="trace-group-meta tabular-nums">11\.5s</)
+  assert.match(htmlZh, /class="helmx-timeline-row-trailing tabular-nums"[^>]*>11\.5s<\/span>/)
   assert.match(htmlZh, /重试 2 次/)
   assert.match(htmlZh, /模型 2\.0s · 重试 2 次 \(20\.0s\) · 工具 10\.0s（累计 40\.0s）/)
 

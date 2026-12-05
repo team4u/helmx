@@ -16,10 +16,10 @@ import {
   Button,
   Callout,
   CopyButton,
-  HelmxIcon,
   IconButton,
   KvGrid,
   StatusLight,
+  TimelineRow,
   formatCompactTimestamp,
   resolveLocalizedText,
 } from '@helmx/ui'
@@ -77,43 +77,6 @@ import {
   subagentSteerPreview,
   type BackgroundReportView,
 } from './parsers.js'
-
-// 有导航目标时行主体是跳转按钮；无目标时渲染为非交互元素——折叠/展开入口统一由宿主
-// 行首 chevron（IO 面板）提供，行内不再伪造第二个展开入口。两种工具视图共用这一行壳。
-function ToolTraceRow(props: {
-  title: string
-  navigation: { go: () => void; aria: string } | undefined
-  isError: boolean
-  status: ExecutionStatus
-  statusLabel: string
-  rowBody: ReactNode
-  right: ReactNode
-}): ReactNode {
-  const { title, navigation, isError, status, statusLabel, rowBody, right } = props
-  return (
-    <div className="trace-entry">
-      <div className={`trace-row${navigation === undefined ? ' wf-trace-row-static' : ''}${isError ? ' trace-row-error' : ''}`}>
-        {navigation !== undefined ? (
-          <button
-            type="button"
-            className="trace-row-left wf-trace-toggle"
-            aria-label={`${title} — ${navigation.aria}`}
-            onClick={navigation.go}
-          >
-            {rowBody}
-          </button>
-        ) : (
-          <div className="trace-row-left wf-trace-toggle">{rowBody}</div>
-        )}
-
-        <span className="trace-row-right wf-trace-right">
-          <StatusLight status={executionLightStatus(status)} label={statusLabel} />
-          {right}
-        </span>
-      </div>
-    </div>
-  )
-}
 
 // ---------------------------------------------------------------------------
 // 1. SubagentToolView (`subagent` tool call)
@@ -273,78 +236,51 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
   const traceNodeId =
     execMeta?.nodeId ?? (childSummary?.nodeId && childSummary.nodeId !== '' ? childSummary.nodeId : undefined)
 
-  const rowBody = (
-    <>
-      <HelmxIcon name="bot" size={12} />
-      <span className="trace-tool-name wf-trace-name" title={resolvedTitle.text}>
-        {resolvedTitle.text}
-      </span>
-      {idTag ? (
-        <span className="wf-trace-id tabular-nums" title={idTag}>
-          {idTag}
-        </span>
-      ) : null}
-      {childId !== undefined && childSummary?.profileId ? (
-        <Badge
-          tone="neutral"
-          className="wf-trace-badge wf-trace-profile"
-          title={`@${childSummary.profileId}`}
-        >
-          {`@${childSummary.profileId}`}
-        </Badge>
-      ) : null}
-      {worktreeBranch !== undefined ? (
-        <Badge
-          tone="neutral"
-          icon="git-branch"
-          className={`wf-trace-badge wf-wt-badge${worktreeIsManaged ? ' wf-wt-badge-compact' : ''}`}
-          title={worktreeTooltip}
-          aria-label={worktreeTooltip}
-        >
-          {!worktreeIsManaged ? <span className="wf-wt-branch">{worktreeBranch}</span> : null}
-        </Badge>
-      ) : null}
-      {!isLatest ? (
-        <Badge tone="neutral" className="wf-trace-badge">
-          {t(COPY.resumedBelow)}
-        </Badge>
-      ) : null}
-      {displaySummary ? (
-        <span className={`trace-tool-summary${isError ? ' wf-trace-error' : ''}`} title={displaySummary}>
-          {displaySummary}
-        </span>
-      ) : null}
-    </>
-  )
-
   return (
-    <ToolTraceRow
+    <TimelineRow
       title={resolvedTitle.text}
-      navigation={navigation}
-      isError={isError}
-      status={status}
-      statusLabel={displayStatusLabel}
-      rowBody={rowBody}
-      right={
+      icon="bot"
+      disclosure={props.disclosure}
+      navigation={navigation !== undefined ? { label: `${resolvedTitle.text} — ${navigation.aria}`, onClick: navigation.go } : undefined}
+      error={isError}
+      summary={displaySummary}
+      badges={!isLatest ? <Badge tone="neutral">{t(COPY.resumedBelow)}</Badge> : undefined}
+      secondary={idTag || childSummary?.profileId || worktreeBranch !== undefined ? (
         <>
-          <ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} className="trace-duration" />
-          {execMeta?.worktree !== undefined ? (
-            <PluginSlot
-              name="worktree-trace-inspect"
-              inline
-              slotProps={{
-                worktree: {
-                  path: execMeta.worktree.path,
-                  branch: execMeta.worktree.branch,
-                  ...(execMeta.worktree.id !== undefined ? { id: execMeta.worktree.id } : {}),
-                },
-                ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
-                parentConversationId: viewerConversationId,
-              }}
-            />
+          {idTag ? <span className="tabular-nums" title={idTag}>{idTag}</span> : null}
+          {childId !== undefined && childSummary?.profileId ? (
+            <Badge tone="neutral" title={`@${childSummary.profileId}`}>{`@${childSummary.profileId}`}</Badge>
+          ) : null}
+          {worktreeBranch !== undefined ? (
+            <Badge
+              tone="neutral"
+              icon="git-branch"
+              className={`wf-wt-badge${worktreeIsManaged ? ' wf-wt-badge-compact' : ''}`}
+              title={worktreeTooltip}
+              aria-label={worktreeTooltip}
+            >
+              {!worktreeIsManaged ? <span className="wf-wt-branch">{worktreeBranch}</span> : null}
+            </Badge>
           ) : null}
         </>
-      }
+      ) : undefined}
+      status={<StatusLight status={executionLightStatus(status)} label={displayStatusLabel} />}
+      trailing={<ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} />}
+      actions={execMeta?.worktree !== undefined ? (
+        <PluginSlot
+          name="worktree-trace-inspect"
+          inline
+          slotProps={{
+            worktree: {
+              path: execMeta.worktree.path,
+              branch: execMeta.worktree.branch,
+              ...(execMeta.worktree.id !== undefined ? { id: execMeta.worktree.id } : {}),
+            },
+            ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
+            parentConversationId: viewerConversationId,
+          }}
+        />
+      ) : undefined}
     />
   )
 }
@@ -413,40 +349,24 @@ export function WorkflowToolView(props: ToolViewProps): ReactNode {
     ? { go: () => ctx.openWorkbench('tasks', { runId: run.id }), aria: traceOpenWorkbenchRunLabel(run.id, locale) }
     : undefined
 
-  const rowBody = (
-    <>
-      <HelmxIcon name="workflow" size={12} />
-      <span className="trace-tool-name wf-trace-name" title={title}>
-        {title}
-      </span>
-      {totalNodes > 0 ? (
-        <Badge tone="neutral" className="wf-trace-badge tabular-nums">{`${doneNodes}/${totalNodes}`}</Badge>
-      ) : null}
-      {summaryText ? (
-        <span className={`trace-tool-summary${isError ? ' wf-trace-error' : ''}`} title={summaryText}>
-          {summaryText}
-        </span>
-      ) : null}
-    </>
-  )
-
   return (
-    <ToolTraceRow
+    <TimelineRow
       title={title}
-      navigation={navigation}
-      isError={isError}
-      status={status}
-      statusLabel={statusLabel(status, locale)}
-      rowBody={rowBody}
-      right={
+      icon="workflow"
+      disclosure={props.disclosure}
+      navigation={navigation !== undefined ? { label: `${title} — ${navigation.aria}`, onClick: navigation.go } : undefined}
+      error={isError}
+      summary={summaryText}
+      badges={totalNodes > 0 ? <Badge tone="neutral" mono>{`${doneNodes}/${totalNodes}`}</Badge> : undefined}
+      status={<StatusLight status={executionLightStatus(status)} label={statusLabel(status, locale)} />}
+      trailing={
         run !== undefined ? (
-          <WorkflowTimingClock run={run} className="trace-duration" />
+          <WorkflowTimingClock run={run} />
         ) : (
           <ElapsedClock
             active={props.status === 'running' && !isBgHandle}
             startedAt={props.startedAt}
             settledMs={!isBgHandle ? props.durationMs : undefined}
-            className="trace-duration"
           />
         )
       }
@@ -558,49 +478,32 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
       : title
 
   return (
-    <div className="trace-entry">
-      <div className={`trace-row${isFailure || view.invalid ? ' trace-row-error' : ''}`}>
-        <button
-          type="button"
-          className="trace-row-left wf-trace-toggle"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          aria-label={reportToggleLabel(rowTitle, open, locale)}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
-          <HelmxIcon name={!view.invalid && view.kind === 'workflow_report' ? 'workflow' : 'bot'} size={12} />
-          <span className="trace-tool-name wf-trace-name" title={rowTitle}>
-            {rowTitle}
-          </span>
-          {reportName && convId !== undefined ? (
-            <span className="wf-trace-id tabular-nums">{`#${convId}`}</span>
-          ) : null}
-          {preview ? (
-            <span className={`trace-tool-summary${isFailure || view.invalid ? ' wf-trace-error' : ''}`} title={preview}>
-              {preview}
-            </span>
-          ) : null}
-        </button>
-
-        <span className="trace-row-right wf-trace-right">
-          {view.invalid ? (
-            <StatusLight status="failed" label={t(COPY.reportInvalidBadge)} />
-          ) : (
-            <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />
-          )}
-          <CopyButton text={view.rawText} className="btn btn-ghost btn-xs" />
-          {convId !== undefined ? (
-            <IconButton
-              variant="ghost"
-              size="xs"
-              icon="external-link"
-              label={traceOpenChildLabel(convId, locale)}
-              onClick={() => ctx.openConversationDrawer(convId)}
-            />
-          ) : null}
-        </span>
-      </div>
+    <div>
+      <TimelineRow
+        title={rowTitle}
+        icon={!view.invalid && view.kind === 'workflow_report' ? 'workflow' : 'bot'}
+        error={isFailure || view.invalid}
+        summary={preview}
+        secondary={reportName && convId !== undefined ? `#${convId}` : undefined}
+        disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
+        status={view.invalid ? (
+          <StatusLight status="failed" label={t(COPY.reportInvalidBadge)} />
+        ) : <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />}
+        actions={(
+          <>
+            <CopyButton text={view.rawText} />
+            {convId !== undefined ? (
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="external-link"
+                label={traceOpenChildLabel(convId, locale)}
+                onClick={() => ctx.openConversationDrawer(convId)}
+              />
+            ) : null}
+          </>
+        )}
+      />
 
       <div id={bodyId} hidden={!open}>
         {open ? (
@@ -665,45 +568,30 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
       ]
 
   return (
-    <div className="trace-entry">
-      <div className={`trace-row${view.invalid ? ' trace-row-error' : ''}`}>
-        <button
-          type="button"
-          className="trace-row-left wf-trace-toggle"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          aria-label={reportToggleLabel(rowTitle, open, locale)}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
-          <HelmxIcon name="corner-down-right" size={12} />
-          <span className="trace-tool-name wf-trace-name" title={rowTitle}>
-            {title}
-          </span>
-          {parentConvId !== undefined ? (
-            <span className="wf-trace-id tabular-nums">{`#${parentConvId}`}</span>
-          ) : null}
-          {preview ? (
-            <span className={`trace-tool-summary${view.invalid ? ' wf-trace-error' : ''}`} title={preview}>
-              {preview}
-            </span>
-          ) : null}
-        </button>
-
-        <span className="trace-row-right wf-trace-right">
-          {view.invalid ? <StatusLight status="failed" label={t(COPY.steerInvalidBadge)} /> : null}
-          <CopyButton text={view.invalid ? view.rawText : view.guidance} className="btn btn-ghost btn-xs" />
-          {parentConvId !== undefined ? (
-            <IconButton
-              variant="ghost"
-              size="xs"
-              icon="external-link"
-              label={traceOpenParentLabel(parentConvId, locale)}
-              onClick={() => ctx.openConversationDrawer(parentConvId)}
-            />
-          ) : null}
-        </span>
-      </div>
+    <div>
+      <TimelineRow
+        title={title}
+        icon="corner-down-right"
+        error={view.invalid}
+        summary={preview}
+        secondary={parentConvId !== undefined ? `#${parentConvId}` : undefined}
+        disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
+        status={view.invalid ? <StatusLight status="failed" label={t(COPY.steerInvalidBadge)} /> : undefined}
+        actions={(
+          <>
+            <CopyButton text={view.invalid ? view.rawText : view.guidance} />
+            {parentConvId !== undefined ? (
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="external-link"
+                label={traceOpenParentLabel(parentConvId, locale)}
+                onClick={() => ctx.openConversationDrawer(parentConvId)}
+              />
+            ) : null}
+          </>
+        )}
+      />
 
       <div id={bodyId} hidden={!open}>
         {open ? (

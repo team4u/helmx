@@ -62,12 +62,15 @@ describe('swarm-client-interactions', () => {
       assert.match(text, /@author/, '成员名摘要')
       assert.match(text, /#1/, 'presentationMeta.seq 徽标')
       assert.match(text, /Implement token refresh/, '派工任务摘要')
-      assert.equal(dispatchMount.host.querySelector('button.sw-trace-row-btn') !== null, true)
-      const dispatchLink = dispatchMount.host.querySelector('.trace-row-right .trace-row-link')
+      const dispatchBody = dispatchMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+      assert.equal(dispatchBody !== null, true, '有跳转目标的行为真实按钮')
+      assert.equal(dispatchBody!.closest('.helmx-timeline-row')!.hasAttribute('data-error'), false, '成功行不挂错误态')
+      const dispatchLink = dispatchMount.host.querySelector('.helmx-timeline-row-link')
       assert.ok(dispatchLink?.classList.contains('lucide-external-link') === true, '成员目标行右侧为 external-link 跳转提示')
-      assert.ok(dispatchMount.host.querySelector('.trace-row-right .trace-row-chevron') === null, '右侧不再出现 chevron')
+      const nameParts = (dispatchBody!.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
+      assert.deepEqual(nameParts, ['Dispatch member', '@author · Implement token refresh in isolated worktree and post handoff when done', '#1Done', '4.2s'], '可访问名称含标题、完整摘要、#seq 徽标、状态灯与耗时')
       await act(async () => {
-        dispatchMount.host.querySelector<HTMLButtonElement>('button.sw-trace-row-btn')!.click()
+        dispatchBody!.click()
       })
       assert.deepEqual(spy.drawerCalls, [51], '点击打开成员会话抽屉')
       assert.equal(spy.workbenchCalls.length, 0, '成员行不打开工作台')
@@ -86,14 +89,13 @@ describe('swarm-client-interactions', () => {
     )
     try {
       assert.doesNotMatch(jsonOnlyMount.host.textContent ?? '', /#8/, '无 presentationMeta 时不解析 result 中的 postSeq')
-      const staticRow = jsonOnlyMount.host.querySelector<HTMLElement>('.trace-row.sw-trace-row')
-      assert.ok(staticRow !== null, '无目标行仍渲染 26px .trace-row')
-      assert.equal(staticRow!.tagName, 'DIV', '无目标行是非交互元素，不是 button')
-      assert.equal(staticRow!.getAttribute('role'), null, '无目标行不声明 role=button')
+      const staticRow = jsonOnlyMount.host.querySelector<HTMLElement>('.helmx-timeline-row')
+      assert.ok(staticRow !== null, '无目标行仍渲染公共 TimelineRow')
+      assert.ok(staticRow!.querySelector('button') === null, '无目标行不含任何可点按钮（IO 折叠由宿主 disclosure 提供，本用例未传）')
       assert.equal(staticRow!.getAttribute('aria-expanded'), null, '无目标行不声明 aria-expanded')
       assert.equal(staticRow!.getAttribute('aria-controls'), null, '无目标行不声明 aria-controls')
-      assert.ok(staticRow!.querySelector('.trace-row-link') === null, '无目标行右侧无跳转提示')
-      assert.ok(jsonOnlyMount.host.querySelector('.trace-row-chevron') === null, '插件行自身不渲染折叠 chevron（由宿主行首提供）')
+      assert.ok(staticRow!.querySelector('.helmx-timeline-row-link') === null, '无目标行右侧无跳转提示')
+      assert.ok(staticRow!.querySelector('.helmx-timeline-row-chevron') === null, '未提供 disclosure 时不渲染折叠 chevron')
       assert.ok(jsonOnlyMount.host.querySelector('details.tool-call-details') === null, '不再内嵌 ToolCallDetails 展开块')
       await act(async () => {
         staticRow!.click()
@@ -154,9 +156,9 @@ describe('swarm-client-interactions', () => {
       assert.match(text, /-> @verifier/, '目标自然化')
       assert.match(text, /ready for review/, '正文摘要')
       assert.match(text, /#2/, '#seq 仅作辅助信息')
-      assert.ok(postMount.host.querySelector('.trace-row-right .trace-row-link.lucide-external-link') !== null, '编组目标行右侧同样为 external-link')
+      assert.ok(postMount.host.querySelector('.helmx-timeline-row-link.lucide-external-link') !== null, '编组目标行右侧同样为 external-link')
       await act(async () => {
-        postMount.host.querySelector<HTMLButtonElement>('button.sw-trace-row-btn')!.click()
+        postMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!.click()
       })
       assert.deepEqual(spy.workbenchCalls, ['groups'], '编组级行打开协同工作台面板（短本地 panelId）')
       assert.deepEqual(spy.workbenchParamCalls, [{ groupId: 'grp-live', postSeq: 2 }], '携带聚焦参数 groupId/postSeq')
@@ -175,11 +177,11 @@ describe('swarm-client-interactions', () => {
       })),
     )
     try {
-      const staticRow = runningMount.host.querySelector<HTMLElement>('.trace-row.sw-trace-row')
-      assert.ok(staticRow !== null && staticRow!.tagName === 'DIV', '未知目标行渲染为非交互 div')
+      const staticRow = runningMount.host.querySelector<HTMLElement>('.helmx-timeline-row')
+      assert.ok(staticRow !== null, '未知目标行渲染为公共 TimelineRow')
       assert.equal(staticRow!.getAttribute('aria-expanded'), null, '不声明折叠语义')
       assert.match(runningMount.host.textContent ?? '', /Abort member/, '标题与摘要照常展示')
-      assert.ok(runningMount.host.querySelector('button.trace-row') === null, '整行不存在可点按钮')
+      assert.ok(runningMount.host.querySelector('.helmx-timeline-row button') === null, '整行不存在可点按钮')
       await act(async () => {
         staticRow!.click()
       })
@@ -214,7 +216,7 @@ describe('swarm-client-interactions', () => {
       assert.match(text, /Close swarm group/)
       assert.match(text, /swarm_worktree_unmerged: author worktree has 3 unmerged commits/, '错误首行原样呈现')
       assert.doesNotMatch(text, /resolve or keepWorktree/, '仅展示首行诊断')
-      assert.equal(errMount.host.querySelector('.trace-row-error') !== null, true, '错误行样式')
+      assert.equal(errMount.host.querySelector('.helmx-timeline-row[data-error]') !== null, true, '错误行样式')
       const light = errMount.host.querySelector('.helmx-status-light')
       assert.equal(errMount.host.querySelectorAll('.helmx-status-light').length, 1, '主状态灯唯一')
       assert.equal(light?.getAttribute('data-tone'), 'failed', '失败灯 tone')
@@ -265,22 +267,22 @@ describe('swarm-client-interactions', () => {
     assert.equal(doneErrorProps.isError, true, '前置：宿主归一化透传 isError=true')
     const doneErrMount = await h.mount(spy, e(h.components.SwarmToolView, doneErrorProps))
     try {
-      const row = doneErrMount.host.querySelector<HTMLElement>('.trace-row.sw-trace-row')
-      assert.ok(row !== null && row.classList.contains('trace-row-error') === true, 'done+isError 行挂错误样式')
+      const row = doneErrMount.host.querySelector<HTMLElement>('.helmx-timeline-row')
+      assert.ok(row !== null && row.hasAttribute('data-error') === true, 'done+isError 行挂错误样式')
       assert.equal(lightOf(doneErrMount.host)?.getAttribute('data-tone'), 'failed', 'done+isError 灯为 failed 而非 done')
       assert.equal(lightLabelOf(doneErrMount.host), 'Failed', 'done+isError 标签为 Failed')
-      const summary = doneErrMount.host.querySelector('.trace-tool-summary')
-      assert.ok(summary?.classList.contains('sw-trace-error') === true, '摘要染错误色')
+      const summary = doneErrMount.host.querySelector('.helmx-timeline-row-summary')
+      assert.ok(summary !== null && row!.querySelector('[data-error]') === null, '摘要存在，错误色由行级 data-error 统一承载')
+      assert.ok(summary!.closest('.helmx-timeline-row')!.hasAttribute('data-error'), '摘要随行级错误态染红')
       const firstLine = 'swarm_node_offline: node code2 is offline (409)'
       assert.equal(summary?.textContent, firstLine, '跳过前导空行取首个非空诊断行，不拼接后续行')
       assert.equal(summary?.getAttribute('title'), firstLine, 'title 与可见摘要一致')
       assert.doesNotMatch(doneErrMount.host.textContent ?? '', /Implement token refresh/, '错误首行优先于业务摘要')
       assert.match(doneErrMount.host.textContent ?? '', /1\.5s/, '已结束调用照常展示耗时')
-      const btn = doneErrMount.host.querySelector<HTMLButtonElement>('button.sw-trace-row-btn')
+      const btn = doneErrMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
       assert.ok(btn !== null, '失败不丢失成员跳转目标')
-      const ariaLabel = btn?.getAttribute('aria-label') ?? ''
-      assert.match(ariaLabel, /swarm_node_offline: node code2 is offline \(409\)/, 'aria-label 携带错误首行（读屏与可见一致）')
-      assert.doesNotMatch(ariaLabel, /Implement token refresh/)
+      const nameParts = (btn?.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
+      assert.deepEqual(nameParts, ['Dispatch member', 'swarm_node_offline: node code2 is offline (409)', 'Failed', '1.5s'], '可访问名称携带错误首行（读屏与可见一致）')
       await act(async () => {
         btn!.click()
       })
@@ -312,8 +314,8 @@ describe('swarm-client-interactions', () => {
         const text = m.host.textContent ?? ''
         assert.equal(lightOf(m.host)?.getAttribute('data-tone'), 'failed', `${label}：失败灯`)
         assert.equal(lightLabelOf(m.host), 'Failed', `${label}：失败标签`)
-        assert.ok(m.host.querySelector('.trace-row-error') !== null, `${label}：错误样式`)
-        assert.equal(m.host.querySelector('.trace-tool-summary.sw-trace-error')?.textContent, '@author', `${label}：回退业务摘要并染错误色`)
+        assert.ok(m.host.querySelector('.helmx-timeline-row[data-error]') !== null, `${label}：错误样式`)
+        assert.equal(m.host.querySelector('.helmx-timeline-row[data-error] .helmx-timeline-row-summary')?.textContent, '@author', `${label}：回退业务摘要并染错误色`)
         assert.doesNotMatch(text, /swarm_worktree_unmerged|object|"code"/, `${label}：不编造诊断文案`)
       } finally {
         m.unmount()
@@ -352,8 +354,7 @@ describe('swarm-client-interactions', () => {
       try {
         assert.equal(lightOf(m.host)?.getAttribute('data-tone'), tone, `${label}：灯 tone`)
         assert.equal(lightLabelOf(m.host), label, `${label}：灯标签`)
-        assert.ok(m.host.querySelector('.trace-row-error') === null, `${label}：无错误样式`)
-        assert.ok(m.host.querySelector('.sw-trace-error') === null, `${label}：摘要不染错误色`)
+        assert.ok(m.host.querySelector('.helmx-timeline-row[data-error]') === null, `${label}：无错误样式`)
         assert.ok(m.host.textContent?.includes(label) === true, `${label}：标签文本在 DOM`)
       } finally {
         m.unmount()
@@ -381,10 +382,10 @@ describe('swarm-client-interactions', () => {
       assert.match(text, /结单协同编组/, 'zh-CN 工具名')
       assert.equal(lightOf(zhErrMount.host)?.getAttribute('data-tone'), 'failed')
       assert.equal(lightLabelOf(zhErrMount.host), '失败')
-      assert.equal(zhErrMount.host.querySelector('.trace-tool-summary.sw-trace-error')?.textContent, 'swarm_worktree_unmerged: author worktree has 3 unmerged commits', '错误首行原样呈现')
+      assert.equal(zhErrMount.host.querySelector('.helmx-timeline-row[data-error] .helmx-timeline-row-summary')?.textContent, 'swarm_worktree_unmerged: author worktree has 3 unmerged commits', '错误首行原样呈现')
       assert.doesNotMatch(text, /resolve or keepWorktree/, '仅展示首行诊断')
       assert.match(text, /300ms/, '耗时照常展示')
-      assert.ok(zhErrMount.host.querySelector('button.sw-trace-row-btn.trace-row-error') !== null, '编组级失败行保留工作台跳转按钮并挂错误样式')
+      assert.ok(zhErrMount.host.querySelector('.helmx-timeline-row[data-error] button.helmx-timeline-row-body') !== null, '编组级失败行保留工作台跳转按钮并挂错误样式')
     } finally {
       zhErrMount.unmount()
     }
@@ -414,8 +415,8 @@ describe('swarm-client-interactions', () => {
       })),
     )
     try {
-      const btn = tvMount.host.querySelector<HTMLButtonElement>('.sw-trace-row-btn')!
-      assert.ok(btn.classList.contains('trace-row'), '必须挂载宿主 .trace-row 基础类')
+      const btn = tvMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+      assert.ok(btn.closest('.helmx-timeline-row') !== null, '必须挂载公共 TimelineRow')
       await act(async () => {
         btn.click()
       })
@@ -435,7 +436,7 @@ describe('swarm-client-interactions', () => {
       })),
     )
     try {
-      const btn = scopedLookupMount.host.querySelector<HTMLButtonElement>('.sw-trace-row-btn')!
+      const btn = scopedLookupMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
       await act(async () => {
         btn.click()
       })
@@ -818,13 +819,13 @@ describe('swarm-client-interactions', () => {
       assert.match(headerText, /Fast slice/, '展示首行摘要')
       assert.doesNotMatch(headerText, /Still working/, '折叠态不展示活跃成员页脚')
       assert.ok(reportMount.host.querySelector('.sw-receipt-pill') === null, '已淘汰旧 .sw-receipt-pill')
-      assert.ok(reportMount.host.querySelector('.trace-entry-error') === null, 'done 卡片不挂错误态')
+      assert.ok(reportMount.host.querySelector('.helmx-timeline-row[data-error]') === null, 'done 卡片不挂错误态')
 
-      const toggleBtn = reportMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      const toggleBtn = reportMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
       assert.ok(toggleBtn !== null, '左侧存在折叠按钮')
       assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false', '默认折叠')
-      const firstSvg = toggleBtn.firstElementChild
-      assert.ok(firstSvg !== null && firstSvg.classList.contains('trace-row-chevron') && firstSvg.classList.contains('lucide-chevron-right'), '行首左侧首位为 chevron-right')
+      const firstSvg = toggleBtn.querySelector('.helmx-timeline-row-content')?.firstElementChild ?? null
+      assert.ok(firstSvg !== null && firstSvg.classList.contains('helmx-timeline-row-chevron') && firstSvg.classList.contains('lucide-chevron-right'), '行首左侧首位为 chevron-right')
 
       const bodyId = toggleBtn.getAttribute('aria-controls')!
       assert.ok(bodyId.length > 0)
@@ -836,7 +837,7 @@ describe('swarm-client-interactions', () => {
         toggleBtn.click()
       })
       assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true', '点击左侧按钮原地展开')
-      assert.ok(toggleBtn.firstElementChild?.classList.contains('lucide-chevron-down') === true, '展开后切换为 chevron-down')
+      assert.ok(toggleBtn.querySelector('.helmx-timeline-row-chevron')?.classList.contains('lucide-chevron-down') === true, '展开后切换为 chevron-down')
       assert.equal(bodyWrap.hasAttribute('hidden'), false, '展开后移除 hidden')
 
       const expanded = reportMount.host.querySelector<HTMLElement>('.sw-receipt-expanded')!
@@ -850,7 +851,7 @@ describe('swarm-client-interactions', () => {
       assert.match(expanded.querySelector('.sw-receipt-active-footer')?.textContent ?? '', /Still working: @slow/, '展开态底部展示仍在执行成员')
       assert.doesNotMatch(expanded.textContent ?? '', /No wake|Woke/, '默认 wake=true 的 done 不渲染多余 wake 标签')
 
-      const openBtn = reportMount.host.querySelector<HTMLButtonElement>('.sw-receipt-open-btn')!
+      const openBtn = reportMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button[aria-label]')!
       assert.ok(openBtn !== null && openBtn.querySelector('.lucide-external-link') !== null, '右侧存在 external-link 工作台按钮')
       await act(async () => {
         openBtn.click()
@@ -900,7 +901,7 @@ describe('swarm-client-interactions', () => {
       assert.doesNotMatch(text, /协同汇总/, 'zh-CN 淘汰旧协同汇总')
       assert.match(text, /审阅/, 'zh-CN review 徽章')
       await act(async () => {
-        zhMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!.click()
+        zhMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!.click()
       })
       assert.match(zhMount.host.querySelector('.sw-receipt-active-footer')?.textContent ?? '', /仍在执行：@slow/)
     } finally {
@@ -952,9 +953,8 @@ describe('swarm-client-interactions', () => {
       }),
     )
     try {
-      assert.ok(blockerMount.host.querySelector('.trace-entry-error') !== null, 'blocker 挂 .trace-entry-error')
-      assert.ok(blockerMount.host.querySelector('.trace-row-error') !== null, 'blocker 挂 .trace-row-error')
-      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      assert.ok(blockerMount.host.querySelector('.helmx-timeline-row[data-error]') !== null, 'blocker 挂错误态')
+      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'blocker 默认展开')
       assert.match(toggle.textContent ?? '', /受阻/, '主帖优先挑选 blocker')
       assert.match(toggle.textContent ?? '', /@author/, '主帖发帖人不被后续 comment 覆盖')
@@ -996,8 +996,8 @@ describe('swarm-client-interactions', () => {
       }),
     )
     try {
-      assert.equal(stallMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')?.getAttribute('aria-expanded'), 'true', 'stall 默认展开')
-      assert.ok(stallMount.host.querySelector('.trace-row-error') === null, 'stall 不挂错误红态')
+      assert.equal(stallMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true', 'stall 默认展开')
+      assert.ok(stallMount.host.querySelector('.helmx-timeline-row[data-error]') === null, 'stall 不挂错误红态')
     } finally {
       stallMount.unmount()
     }
@@ -1042,7 +1042,7 @@ describe('swarm-client-interactions', () => {
       assert.match(headerText, /全员空闲/, 'idleCatchup 使用全员空闲标题')
       assert.match(headerText, /22 条/, '展示总条数')
       await act(async () => {
-        truncMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!.click()
+        truncMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!.click()
       })
       const expText = truncMount.host.querySelector('.sw-receipt-expanded')?.textContent ?? ''
       assert.match(expText, /已省略更早的 2 条消息，可打开工作台查看完整记录/)
@@ -1065,7 +1065,7 @@ describe('swarm-client-interactions', () => {
     )
     try {
       await act(async () => {
-        emptyMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!.click()
+        emptyMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!.click()
       })
       assert.match(emptyMount.host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /No board post details recorded\./)
     } finally {
@@ -1130,7 +1130,7 @@ describe('swarm-client-interactions', () => {
       assert.match(headerText, /@author -> @verifier/, '头部展示路由方向')
       assert.match(headerText, /2 posts/)
       assert.ok(wakeupMount.host.querySelector('.sw-receipt-pill') === null)
-      const toggle = wakeupMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      const toggle = wakeupMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false')
       await act(async () => {
         toggle.click()
@@ -1146,7 +1146,7 @@ describe('swarm-client-interactions', () => {
       assert.match(postEls[1]!.querySelector('.sw-receipt-post-head')?.textContent ?? '', /Woke/, 'comment(wake=true) 显示 Woke 偏离徽章')
 
       await act(async () => {
-        wakeupMount.host.querySelector<HTMLButtonElement>('.sw-receipt-open-btn')!.click()
+        wakeupMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button[aria-label]')!.click()
       })
       assert.deepEqual(wakeupSpy.workbenchCalls, ['groups'])
       assert.deepEqual(wakeupSpy.workbenchParamCalls, [{ groupId: 'grp-live', postSeq: 3 }])
@@ -1228,12 +1228,12 @@ describe('swarm-client-interactions', () => {
       }),
     )
     try {
-      const toggle = aggMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      const toggle = aggMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false', '无 blocker/stall 时默认折叠')
-      const speakers = [...aggMount.host.querySelectorAll('.sw-receipt-speaker-chip')].map((el) => el.textContent ?? '')
+      const speakers = [...aggMount.host.querySelectorAll('.helmx-timeline-row-secondary .badge')].map((el) => el.textContent ?? '')
       assert.deepEqual(speakers, ['@author', '@verifier'])
-      assert.match(aggMount.host.querySelector('.sw-receipt-kind-counts')?.textContent ?? '', /Delivered ×2/)
-      assert.match(aggMount.host.querySelector('.sw-receipt-seq-range')?.textContent ?? '', /#1–#3/)
+      assert.match(aggMount.host.querySelector('.helmx-timeline-row-badges')?.textContent ?? '', /Delivered ×2/)
+      assert.match(aggMount.host.querySelector('.helmx-timeline-row-trailing')?.textContent ?? '', /#1–#3/)
       assert.match(aggMount.host.textContent ?? '', /3 posts/)
 
       // 展开后每条非 coordinator 记录呈现成员会话跳转按钮（从 index doc 解析 conversationId）
@@ -1286,10 +1286,10 @@ describe('swarm-client-interactions', () => {
       }),
     )
     try {
-      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      const toggle = blockerMount.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'true', '合并包含 blocker 时默认展开')
-      assert.ok(blockerMount.host.querySelector('.trace-entry-error') !== null)
-      const firstKind = blockerMount.host.querySelector('.sw-receipt-kind-counts .sw-receipt-kind')
+      assert.ok(blockerMount.host.querySelector('.helmx-timeline-row[data-error]') !== null)
+      const firstKind = blockerMount.host.querySelector('.helmx-timeline-row-badges .badge')
       assert.equal(firstKind?.textContent, '受阻')
     } finally {
       blockerMount.unmount()
@@ -1319,7 +1319,7 @@ describe('swarm-client-interactions', () => {
       e(h.components.SwarmSilentExitNudgeCard, { conversationId: 51, entry: nudgeEntry }),
     )
     try {
-      const toggle = mounted.host.querySelector<HTMLButtonElement>('.sw-receipt-toggle')!
+      const toggle = mounted.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-body')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false')
       assert.match(mounted.host.textContent ?? '', /看板回帖提醒/)
       assert.match(mounted.host.textContent ?? '', /@author/)
@@ -1333,7 +1333,7 @@ describe('swarm-client-interactions', () => {
       assert.match(mounted.host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /swarm_board_post/)
       assert.doesNotMatch(mounted.host.textContent ?? '', /<swarm_silent_exit_nudge/)
 
-      const openBtn = mounted.host.querySelector<HTMLButtonElement>('.sw-receipt-open-btn')!
+      const openBtn = mounted.host.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button[aria-label]')!
       await act(async () => {
         openBtn.click()
       })

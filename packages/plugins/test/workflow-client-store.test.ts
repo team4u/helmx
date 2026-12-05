@@ -64,7 +64,7 @@ test('SubagentToolView：消费 runs 增量、登记/释放后台活动、零 de
     assert.deepEqual(h.log.liveSubscriptions, [], 'SubagentToolView 必须传 includeLive:false 避免 60Hz 订阅')
 
     act(() => {
-      ;(ui.container.querySelector('button.wf-trace-toggle') as HTMLElement).click()
+      ;(ui.container.querySelector('button.helmx-timeline-row-body') as HTMLElement).click()
     })
     assert.deepEqual(h.log.drawers, [11])
     assert.deepEqual(h.log.screens, [])
@@ -77,7 +77,7 @@ test('SubagentToolView：消费 runs 增量、登记/释放后台活动、零 de
     h.setConversations([parent, child])
     h.setRuns(1, [{ ...run, status: 'failed', error: 'Gate 命令退出码 1' }])
     ui.rerender(view)
-    assert.ok(ui.container.querySelector('.trace-row.trace-row-error') !== null)
+    assert.ok(ui.container.querySelector('.helmx-timeline-row[data-error]') !== null)
     assert.match(ui.container.textContent!, /Failed/)
     assert.equal(h.log.activeToolCallIds.has('call-bg'), false)
 
@@ -88,7 +88,7 @@ test('SubagentToolView：消费 runs 增量、登记/释放后台活动、零 de
 
     h.setRuns(1, [{ ...run, status: 'completed' }])
     ui.rerender(view)
-    assert.ok(ui.container.querySelector('.trace-row.trace-row-error') === null)
+    assert.ok(ui.container.querySelector('.helmx-timeline-row[data-error]') === null)
     assert.match(ui.container.textContent!, /Completed/)
     assert.equal(h.log.activeToolCallIds.has('call-bg'), false)
   } finally {
@@ -207,7 +207,7 @@ test('resume 仅最新调用报告活动；卸载旧卡不误删新卡登记；�
     h.setTimelineToolCalls([oldSummary, newSummary])
     ui.rerender(e(React.Fragment, null, e(SubagentToolView, { ...oldCall, conversationId: 1 }), e(SubagentToolView, { ...newCall, conversationId: 1 })))
     assert.deepEqual([...h.log.activeToolCallIds], ['new-call'])
-    const rows = ui.container.querySelectorAll('button.wf-trace-toggle')
+    const rows = ui.container.querySelectorAll('button.helmx-timeline-row-body')
     assert.equal(rows.length, 2)
     assert.match(rows[0]!.textContent ?? '', /Resumed below/)
     assert.doesNotMatch(rows[1]!.textContent ?? '', /Resumed below/)

@@ -30,32 +30,3 @@
     color: var(--fg);
   }
 }
-
-/* ---- Timeline 26px tool trace row ---- */
-.steps-trace-row {
-  width: 100%;
-  min-width: 0;
-}
-
-.steps-trace-name {
-  color: var(--fg-secondary);
-}
-
-.steps-trace-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 0 auto;
-}
-
-.steps-trace-badge {
-  height: 18px;
-  line-height: 16px;
-  padding: 0 5px;
-  font-size: 10.5px;
-  flex-shrink: 0;
-}
-
-.steps-trace-error {
-  color: var(--err);
-}

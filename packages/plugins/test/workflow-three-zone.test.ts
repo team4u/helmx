@@ -335,7 +335,7 @@ test('SubagentToolView 后台句柄禁暴露 ~34ms、无导航目标行不可点
     const text = handleUi.container.textContent ?? ''
     assert.ok(text.includes('Running in background'))
     assert.equal(text.includes('34ms'), false, '绝不可将派发确认耗时 34ms 当成子会话总耗时展示')
-    act(() => { (handleUi.container.querySelector('button.wf-trace-toggle') as HTMLElement).click() })
+    act(() => { (handleUi.container.querySelector('button.helmx-timeline-row-body') as HTMLElement).click() })
     assert.equal(h.log.workbenchTabs.at(-1), 'plugin:builtin:workflow/tasks')
   } finally {
     handleUi.unmount()
@@ -354,13 +354,11 @@ test('SubagentToolView 后台句柄禁暴露 ~34ms、无导航目标行不可点
     }),
   )
   try {
-    assert.ok(errUi.container.querySelector('button.wf-trace-toggle') === null, '无导航目标时不渲染可点击的行按钮')
-    assert.ok(errUi.container.querySelector('button.trace-row') === null, '整行不存在其他可点按钮')
-    const rowBody = errUi.container.querySelector<HTMLElement>('.wf-trace-toggle')
-    assert.ok(rowBody !== null && rowBody.tagName === 'DIV', '行主体渲染为同 class 的非交互 div')
+    assert.ok(errUi.container.querySelector('.helmx-timeline-row button') === null, '无导航目标且未提供 disclosure 时整行不含可点按钮')
+    const rowBody = errUi.container.querySelector<HTMLElement>('.helmx-timeline-row-body')
+    assert.ok(rowBody !== null && rowBody.tagName === 'DIV', '行主体渲染为非交互 div')
     assert.equal(rowBody!.getAttribute('aria-expanded'), null, '不声明折叠语义')
     assert.equal(rowBody!.getAttribute('aria-controls'), null, '不指向任何展开面板')
-    assert.match(errUi.container.querySelector('.trace-row')?.className ?? '', /\bwf-trace-row-static\b/, '静态行标记不可点光标修饰类')
     act(() => rowBody!.click())
     assert.ok(errUi.container.querySelector('details') === null, '点击不展开任何内嵌调用详情')
     assert.equal(h.log.workbenchTabs.length, 1, '点击静态行不触发工作台跳转（仅前序用例的一次）')
