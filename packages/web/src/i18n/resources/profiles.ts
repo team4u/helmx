@@ -239,7 +239,6 @@ export const profilesMessages = {
     'zh-CN': '请尝试调整搜索关键字。',
   },
   'profiles.templates.slotsBadge': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
-  'profiles.templates.limitHint': { en: '{count}/{max}', 'zh-CN': '{count}/{max}' },
   'profiles.templates.notice.savedTitle': { en: 'Template saved', 'zh-CN': '通用模板已保存' },
   'profiles.templates.notice.savedBody': { en: '{label} is now available across all profiles', 'zh-CN': '「{label}」现已在所有角色中可用' },
   'profiles.templates.notice.deletedTitle': { en: 'Template deleted', 'zh-CN': '通用模板已删除' },

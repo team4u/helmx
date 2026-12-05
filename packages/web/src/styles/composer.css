@@ -1392,14 +1392,12 @@ button.attachment-chip:disabled {
 }
 
 .template-slot-schema.is-optional .helmx-input-wrap,
-.template-slot-schema.is-optional .helmx-select-trigger,
-.template-slot-schema.is-optional .composer-model-button-field {
+.template-slot-schema.is-optional .helmx-select-trigger {
   border-style: dashed;
 }
 
 .template-slot-schema.is-invalid .helmx-input-wrap,
-.template-slot-schema.is-invalid .helmx-select-trigger,
-.template-slot-schema.is-invalid .composer-model-button-field {
+.template-slot-schema.is-invalid .helmx-select-trigger {
   border-style: solid;
   border-color: var(--err);
   background: var(--err-bg);

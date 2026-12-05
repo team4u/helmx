@@ -117,13 +117,6 @@
   top: -0.45em;
 }
 
-.msg-ai-body sup a[data-footnote-ref] {
-  padding: 0 2px;
-  text-decoration: none;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
 .msg-ai-body section.footnotes {
   margin-top: 20px;
   padding-top: 12px;
@@ -140,11 +133,6 @@
 
 .msg-ai-body section.footnotes li + li {
   margin-top: 4px;
-}
-
-.msg-ai-body a.data-footnote-backref {
-  text-decoration: none;
-  margin-left: 3px;
 }
 
 .msg-ai-body ul,

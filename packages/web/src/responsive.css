@@ -129,11 +129,10 @@ button, a, input, select, textarea { touch-action: manipulation; }
   }
 }
 @media (max-width: 860px) {
-  /* 窄屏只隐藏「开启分屏」入口；分屏已开启时保留激活态按钮与关闭按钮可点 */
-  .split-toggle-btn:not(.split-active),
+  /* 窄屏隐藏全部「开启分屏」入口 */
+  .split-toggle-btn,
   .sidebar-split-action,
-  .sidebar-split-btn,
-  .pane-split-btn {
+  .sidebar-split-btn {
     display: none !important;
   }
   .desktop-sidebar-collapse-btn,

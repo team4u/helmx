@@ -244,12 +244,6 @@ export const conversationMessages = {
     en: 'Toggle workbench ({shortcut})',
     'zh-CN': '展开 / 收起右侧工作台 ({shortcut})',
   },
-  'conv.pane.fullscreen': { en: 'Fullscreen', 'zh-CN': '全屏' },
-  'conv.pane.openFullscreen': { en: 'Open this conversation fullscreen', 'zh-CN': '全屏打开此会话' },
-  'conv.pane.openFullscreenTitle': {
-    en: 'Open this conversation fullscreen in the main view',
-    'zh-CN': '在主屏中全屏打开此会话',
-  },
   'conv.pane.moreActions': { en: 'More conversation actions', 'zh-CN': '更多会话操作' },
   'conv.pane.renameConversation': { en: 'Rename conversation', 'zh-CN': '重命名会话' },
   'conv.pane.compactionSubmitted': { en: 'Compaction submitted', 'zh-CN': '精简任务已提交' },
@@ -312,7 +306,6 @@ export const conversationMessages = {
   },
   'conv.outline.filter': { en: 'Filter {label}', 'zh-CN': '筛选{label}' },
   'conv.outline.clearSearchAria': { en: 'Clear outline search', 'zh-CN': '清空大纲搜索' },
-  'conv.outline.clearSearch': { en: 'Clear search', 'zh-CN': '清空搜索' },
   'conv.outline.modeSwitch': { en: 'Outline level switch', 'zh-CN': '大纲层级切换' },
   'conv.outline.modeDialogue': { en: 'Conversation', 'zh-CN': '对话' },
   'conv.outline.modeQuestions': { en: 'Questions only', 'zh-CN': '仅提问' },
@@ -436,7 +429,6 @@ export const conversationMessages = {
     en: 'Requested change hunks (execution failed; file state undetermined)',
     'zh-CN': '请求的变更片段（执行失败，不判定文件是否已变）',
   },
-  'conv.edit.appliedDiff': { en: 'Applied diff · {path} · +{added} −{removed}', 'zh-CN': '已应用的差异 · {path} · +{added} −{removed}' },
   'conv.edit.appliedDiffLabel': { en: 'Applied diff', 'zh-CN': '已应用的差异' },
   'conv.edit.succeededNoDiff': { en: 'Execution succeeded · diff data unavailable', 'zh-CN': '执行成功 · 差异数据不可用' },
   'conv.edit.invalidMeta': {
@@ -531,7 +523,6 @@ export const conversationMessages = {
   'conv.shell.loadViewFailed': { en: 'Failed to load view', 'zh-CN': '加载视图失败' },
   'conv.shell.loadingView': { en: 'Loading view…', 'zh-CN': '正在加载视图…' },
   'conv.shell.loadingWorkspace': { en: 'Loading workspace', 'zh-CN': '正在加载工作区' },
-  'conv.shell.loadingWorkbench': { en: 'Loading workbench…', 'zh-CN': '正在加载工作台…' },
   'conv.shell.loadingCommandPalette': { en: 'Loading command palette…', 'zh-CN': '正在加载命令面板…' },
   'conv.shell.loadingPreview': { en: 'Loading preview…', 'zh-CN': '正在加载预览…' },
 
