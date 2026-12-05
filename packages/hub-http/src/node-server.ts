@@ -24,6 +24,7 @@ import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
 import { describeError } from './http-utils.js'
 import { createStaticServe } from './static.js'
 import type { SseTransportOptions } from './sse.js'
+import { attachPluginChannelGateway, type PluginChannelGatewayHandle } from './ws-plugin-gateway.js'
 
 export type NodeServerKernelTarget = KernelHttpTarget & {
   /**
@@ -51,6 +52,10 @@ export interface StartHubOptions {
   productRoutes?: ProductRouteHandler
   /** SSE transport budgets (see `HubHandlerOptions.sse`). */
   sse?: Partial<SseTransportOptions>
+  /** Optional additional allowed `http:`/`https:` `Origin` values for `/ws/plugins/:pluginId/:channelId` upgrades. */
+  allowedWsOrigins?: readonly string[]
+  /** Override first-frame auth timeout (ms) on `/ws/plugins/:pluginId/:channelId` (defaults to 10_000; mainly for tests). */
+  pluginChannelFirstFrameTimeoutMs?: number
 }
 
 export interface HubHandle {
@@ -230,6 +235,29 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
   // control port when the kernel exposes one: the listener never touches the connection registry itself.
   const nodeGateways: NodeGatewayHandle | undefined = kernel.nodeControl?.attach(server)
 
+  // Attach the plugin bidirectional channel gateway (`/ws/plugins/:pluginId/:channelId`) when the kernel exposes
+  // plugin channel consumption (`PluginHost.consumeChannelTicket`).
+  const pluginChannelGateway: PluginChannelGatewayHandle | undefined =
+    kernel.plugins?.consumeChannelTicket !== undefined
+      ? attachPluginChannelGateway(server, {
+          plugins: {
+            consumeChannelTicket: (pluginId, channelId, ticket) =>
+              kernel.plugins.consumeChannelTicket!(pluginId, channelId, ticket),
+            ...(kernel.plugins.getChannelConfig !== undefined
+              ? {
+                  getChannelConfig: (pluginId, channelId) =>
+                    kernel.plugins.getChannelConfig!(pluginId, channelId),
+                }
+              : {}),
+          },
+          ...(options.allowedWsOrigins !== undefined ? { allowedWsOrigins: options.allowedWsOrigins } : {}),
+          ...(options.pluginChannelFirstFrameTimeoutMs !== undefined
+            ? { firstFrameTimeoutMs: options.pluginChannelFirstFrameTimeoutMs }
+            : {}),
+          ...(kernel.stash !== undefined ? { redactText: (text) => kernel.stash!.redact(text) } : {}),
+        })
+      : undefined
+
   // Long-lived connection keep-alive: disable requestTimeout explicitly for SSE
   server.requestTimeout = 0
   server.headersTimeout = 60_000
@@ -263,8 +291,12 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     },
     server,
     async close() {
-      // 0) Stop accepting node connections (tunnel gateway, then `/ws/node`) before tearing down the adapter;
+      // 0) Stop accepting WS upgrades (plugin channels + node gateways) before tearing down the adapter;
       //    a failed gateway shutdown is logged (redacted) rather than swallowed, and never blocks the rest of the teardown.
+      await pluginChannelGateway?.close().catch((error: unknown) => {
+        const rawDiag = describeError(error)
+        console.error('[hub] node adapter error: closing plugin channel gateway failed:', kernel.stash ? kernel.stash.redact(rawDiag) : rawDiag)
+      })
       await nodeGateways?.close().catch((error: unknown) => {
         const rawDiag = describeError(error)
         console.error('[hub] node adapter error: closing node gateways failed:', kernel.stash ? kernel.stash.redact(rawDiag) : rawDiag)

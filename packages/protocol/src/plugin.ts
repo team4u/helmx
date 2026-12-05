@@ -455,6 +455,13 @@ export interface PluginServiceSpec {
    * 函数抛错时按「未知即占用」原则拒绝停用，绝不静默当空放行。
    */
   inUse?(): MaybePromise<PluginInUseItem[]>
+  /**
+   * Optional synchronous Hub-side busy check for `nodeId` (gates automatic node upgrades).
+   * Return a non-empty human-readable reason while this service needs `nodeId` to defer
+   * upgrades, or `undefined` when idle/detachable. Thrown errors are isolated and reported
+   * honestly as busy reasons so upgrades never proceed blindly.
+   */
+  nodeBusyReason?(nodeId: string): string | undefined
 }
 
 /**
@@ -562,6 +569,44 @@ export interface PluginRouteSpec {
   /** true 时跳过 Token 鉴权（webhook 回调等）。 */
   public?: boolean
   handler(req: Request, ctx: PluginRouteContext): MaybePromise<Response>
+}
+
+/** Trusted caller authentication context stamped by host when authorizing a channel ticket. */
+export interface PluginChannelAuthContext {
+  readonly authKind: 'user' | 'process'
+}
+
+/**
+ * Transport-neutral bidirectional plugin channel connection handed to `PluginChannelSpec.onConnect`.
+ * Concrete WebSocket upgrade, Origin checks, and framing stay strictly in `@helmx/hub-http`.
+ */
+export interface PluginChannelConnection {
+  /** Send a UTF-8 text or binary frame to the peer. */
+  send(data: string | Uint8Array): void
+  /** Register an inbound message listener; returns an idempotent unsubscribe callback. */
+  onMessage(listener: (data: string | Uint8Array) => void): () => void
+  /** Register a close listener invoked once on disconnect; returns an idempotent unsubscribe callback. */
+  onClose(listener: (code: number, reason: string) => void): () => void
+  /** Close the connection with an optional WebSocket-compatible status code and reason. */
+  close(code?: number, reason?: string): void
+  /** Outbound bytes currently queued in the underlying transport buffer (for per-client backpressure). */
+  bufferedAmount(): number
+}
+
+/**
+ * Named bidirectional plugin channel declared via `ctx.channel(spec)`.
+ * Tickets are resource-bound at issuance time via `authorizeTicket` so the WebSocket first frame
+ * (`{ type: 'auth', ticket }`) cannot override or tamper with the authorized target.
+ */
+export interface PluginChannelSpec<TScope = unknown> {
+  /** Channel identifier (unique within the plugin; matches `/^[A-Za-z0-9._-]+$/`). */
+  id: string
+  /** Optional per-frame max payload size in bytes enforced by the transport gateway (defaults to 1 MiB). */
+  maxPayloadBytes?: number
+  /** Validates target resource existence/access and returns the canonical immutable `grantedScope`. */
+  authorizeTicket(rawScope: unknown, authCtx: PluginChannelAuthContext): MaybePromise<TScope>
+  /** Invoked after first-frame ticket authentication succeeds and `{ type: 'ok' }` has been sent. */
+  onConnect(conn: PluginChannelConnection, grantedScope: TScope): MaybePromise<void>
 }
 
 /** 插件自举受管技能资产（`ctx.host.skills.ensureSkill` 入参；与 `SkillBundleAsset` 同构，内核 `core:*` 受管技能自举共用同一形状）。 */
@@ -1290,6 +1335,9 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
 
   /** Web Standard 原始路由。 */
   route(spec: PluginRouteSpec): void
+
+  /** 传输中立的命名双向通道（资源绑定一次性 Ticket + WS 网关）。 */
+  channel<TScope = unknown>(spec: PluginChannelSpec<TScope>): void
 
   /** 持久状态文档；opts.public = true 时进入公共快照与 plugin.doc.updated 事件。 */
   doc<TState>(name: string, initial: TState, opts?: PluginDocOptions): PluginDocHandle<TState>

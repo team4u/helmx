@@ -283,6 +283,10 @@ export interface PluginHostOptions {
   kv?: PluginKvStore;
   /** Optional per-entry UTF-8 JSON byte limit override for `ctx.kv` (defaults to 256 KiB; mainly for tests). */
   maxKvValueBytes?: number;
+  /** Optional TTL override (ms) for `ctx.channel` tickets (defaults to 10_000; mainly for deterministic tests). */
+  channelTicketTtlMs?: number;
+  /** Optional injectable clock (epoch ms) for `ctx.channel` ticket expiration checks (mainly for tests). */
+  channelNow?: () => number;
   config?: PluginConfigStore;
   /** Optional model provider mount port (`ctx.provider`). */
   providers?: PluginProviderPort;

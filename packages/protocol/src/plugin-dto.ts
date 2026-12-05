@@ -130,6 +130,15 @@ export interface PluginInUseItem {
   label: string
 }
 
+/**
+ * Response payload of `POST /api/plugins/:pluginId/channels/:channelId/ticket`.
+ * One-time, resource-bound ticket exchanged in the WebSocket first frame (`{ type: 'auth', ticket }`).
+ */
+export interface PluginChannelTicketResult {
+  ticket: string
+  expiresAt: number
+}
+
 /** Plugin config field source: configured (explicit persisted user override), default (falls back to schema.default), unset (not configured and no default). */
 export type PluginConfigFieldSource = 'configured' | 'default' | 'unset'
 
