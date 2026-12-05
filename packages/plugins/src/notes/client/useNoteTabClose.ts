@@ -221,6 +221,7 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     const dirty = isNoteSessionDirty(sess)
     if (!dirty) {
       clearAutoSaveTimer(tabKey)
+      destroyEditorForPath(tabKey)
       const assetsToReclaim = collectAssetsToReclaimForTab(tabKey)
       if (assetsToReclaim.length > 0) {
         void cleanupUnusedAssetsSilently(assetsToReclaim, tabKey)
@@ -237,6 +238,7 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     const latest = sessionsRef.current[tabKey]
     if (ok && !isNoteSessionDirty(latest)) {
       clearAutoSaveTimer(tabKey)
+      destroyEditorForPath(tabKey)
       const assetsToReclaim = collectAssetsToReclaimForTab(tabKey)
       if (assetsToReclaim.length > 0) {
         void cleanupUnusedAssetsSilently(assetsToReclaim, tabKey)
@@ -249,6 +251,7 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
     cleanupUnusedAssetsSilently,
     clearAutoSaveTimer,
     collectAssetsToReclaimForTab,
+    destroyEditorForPath,
     flushSave,
     mountedRef,
     multiDocHosted,

@@ -24,6 +24,7 @@ import type { NoteTabSession } from './note-session.ts'
 export interface UseNoteTabNavigationInput {
   ctx: PluginClientContext
   multiDocHosted: boolean
+  pinHostTab?: () => void
   applyTabStateAndSyncUrl: (next: TabStripState, options?: { push?: boolean }) => void
   tabStateRef: RefObject<TabStripState>
   sessionsRef: RefObject<Record<string, NoteTabSession>>
@@ -65,6 +66,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
   const {
     ctx,
     multiDocHosted,
+    pinHostTab,
     applyTabStateAndSyncUrl,
     tabStateRef,
     sessionsRef,
@@ -87,7 +89,12 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       flushEditingTabIfDirty(prev.activeKey, tabKey)
       expandDirAndAncestors(getParentFolder(notePath))
       if (multiDocHosted) {
-        if (tabKey === prev.activeKey) return
+        if (tabKey === prev.activeKey) {
+          if (mode === 'pinned') {
+            pinHostTab?.()
+          }
+          return
+        }
         ctx.openScreen(buildClientNoteDeepLinkTarget(notePath, targetVaultId), {
           tabMode: mode,
           history: 'push',
@@ -119,6 +126,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       fetchNote,
       flushEditingTabIfDirty,
       multiDocHosted,
+      pinHostTab,
       resolveNoteLabel,
       sessionsRef,
       tabStateRef,
@@ -228,6 +236,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       flushEditingTabIfDirty,
       multiDocHosted,
       openNoteInternal,
+      pinHostTab,
       tabStateRef,
       updateParams,
     ],
@@ -238,7 +247,10 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       if (multiDocHosted) {
         const nextTabKey = makeNoteTabKey(targetVaultId, targetPath)
         flushEditingTabIfDirty(tabStateRef.current.activeKey, nextTabKey)
-        if (nextTabKey === tabStateRef.current.activeKey) return
+        if (nextTabKey === tabStateRef.current.activeKey) {
+          pinHostTab?.()
+          return
+        }
         ctx.openScreen(buildClientNoteDeepLinkTarget(targetPath, targetVaultId), {
           tabMode: 'pinned',
           history: 'push',
@@ -266,6 +278,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       flushEditingTabIfDirty,
       multiDocHosted,
       openNoteInternal,
+      pinHostTab,
       tabStateRef,
       updateParams,
     ],

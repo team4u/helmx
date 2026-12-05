@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { before, beforeEach, describe, test } from 'node:test'
 import * as React from 'react'
-import { act, useState } from 'react'
+import { Activity, act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type {
   CloseScreenOptions,
@@ -65,6 +65,7 @@ interface MultiDocHarnessOptions {
   multiDocHosted?: boolean
   isSplit?: boolean
   initialActive?: boolean
+  wrapInActivity?: boolean
   conversations?: ConversationSummary[]
   editorLoader?: MarkdownEditorLoader
   autoSaveDelayMs?: number
@@ -269,6 +270,19 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
         },
       }
 
+      const screenNode = e(NotesLibraryScreen, {
+        pluginId: 'builtin:notes',
+        screenId: 'library',
+        isSplit: options.isSplit === true,
+        params,
+        setParams,
+        inlineDrawer: true,
+        editorLoader: activeEditorLoader,
+        ...(options.autoSaveDelayMs !== undefined
+          ? { autoSaveDelayMs: options.autoSaveDelayMs }
+          : {}),
+      })
+
       return e(
         UiStateProvider,
         { store: uiStateStore },
@@ -287,18 +301,9 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
                 e(
                   ScreenParamsContext.Provider,
                   { value: { isSplit: options.isSplit === true, params, setParams } },
-                  e(NotesLibraryScreen, {
-                    pluginId: 'builtin:notes',
-                    screenId: 'library',
-                    isSplit: options.isSplit === true,
-                    params,
-                    setParams,
-                    inlineDrawer: true,
-                    editorLoader: activeEditorLoader,
-                    ...(options.autoSaveDelayMs !== undefined
-                      ? { autoSaveDelayMs: options.autoSaveDelayMs }
-                      : {}),
-                  }),
+                  options.wrapInActivity === true
+                    ? e(Activity, { mode: tabActive ? 'visible' : 'hidden', children: screenNode })
+                    : screenNode,
                 ),
               ),
             ),
@@ -754,7 +759,7 @@ describe('notes-client-multidoc', () => {
       })
       assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true, 'dirty edit must report tabDirty=true')
 
-      // 2b) When save succeeds, beforeClose flushes dirty edits and returns true without ConfirmDialog
+      // 2b) When save succeeds, beforeClose flushes dirty edits, destroys editor, and returns true
       failSaveWithConflict = false
       let flushedCloseAllowed = false
       await act(async () => {
@@ -763,18 +768,43 @@ describe('notes-client-multidoc', () => {
       assert.equal(flushedCloseAllowed, true, 'savable dirty edit must flush cleanly and allow close')
       assert.ok(stageHost.querySelector('[role="alertdialog"]') === null)
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save').length, 1)
+      assert.equal(editorCounters.destroys, 1, 'clean/flushed close must destroy editor before unmount')
+    } finally {
+      mounted.unmount()
+    }
 
-      // 2c) Make dirty again in edit mode (re-enter if needed) for conflict veto test
+    // 3) Conflict veto + Keep editing + Discard flow in fresh mount
+    const conflictCounters = { mounts: 0, destroys: 0 }
+    failSaveWithConflict = true
+    const conflictHarness = createMultiDocHarness({
+      locale: 'en',
+      autoSaveDelayMs: 60_000,
+      editorLoader: createDomWysiwygLoader(conflictCounters),
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 })
+        }
+        return {}
+      },
+    })
+    const mountedConflict = await conflictHarness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost, topbarActionsSlot } = mountedConflict
+      await act(async () => {
+        buttonByText(topbarActionsSlot, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null
+      assert.ok(boldBtn !== null)
       await act(async () => {
         boldBtn.click()
       })
-      assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true)
 
-      // 3) Save conflict vetoes close and opens ConfirmDialog
-      failSaveWithConflict = true
       let allowed = true
       await act(async () => {
-        allowed = await mounted.getBeforeTabClose()!()
+        allowed = await mountedConflict.getBeforeTabClose()!()
       })
       assert.equal(allowed, false, 'failed/conflicted save must veto host tab close')
       assert.ok(
@@ -786,21 +816,21 @@ describe('notes-client-multidoc', () => {
       await act(async () => {
         buttonByText(stageHost, 'Keep editing').click()
       })
-      assert.equal(harness.logs.closeTabCalls.length, 0)
+      assert.equal(conflictHarness.logs.closeTabCalls.length, 0)
 
       // 5) Re-trigger close veto and confirm Discard -> destroys editor & calls onCloseTab({ force: true })
-      const destroysBefore = editorCounters.destroys
+      const destroysBefore = conflictCounters.destroys
       await act(async () => {
-        allowed = await mounted.getBeforeTabClose()!()
+        allowed = await mountedConflict.getBeforeTabClose()!()
       })
       assert.equal(allowed, false)
       await act(async () => {
         buttonByText(stageHost, 'Discard changes').click()
       })
-      assert.ok(editorCounters.destroys > destroysBefore, 'confirming discard must destroy editor')
-      assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])
+      assert.ok(conflictCounters.destroys > destroysBefore, 'confirming discard must destroy editor')
+      assert.deepEqual(conflictHarness.logs.closeTabCalls, [{ force: true }])
     } finally {
-      mounted.unmount()
+      mountedConflict.unmount()
     }
   })
 
@@ -949,6 +979,116 @@ describe('notes-client-multidoc', () => {
       )
     } finally {
       mountedSplit.unmount()
+    }
+  })
+
+  test('Real React <Activity mode="hidden"> keep-alive: preserves live editor across hide->show, flushes on hide, vetoes hidden dirty close into ConfirmDialog, and pins active preview note on sidebar double-click', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const editorCounters = { mounts: 0, destroys: 0 }
+    let failSave = false
+    let saveCalls = 0
+
+    const harness = createMultiDocHarness({
+      locale: 'en',
+      wrapInActivity: true,
+      autoSaveDelayMs: 60_000,
+      editorLoader: createDomWysiwygLoader(editorCounters),
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          saveCalls += 1
+          if (failSave) {
+            throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 })
+          }
+          return {
+            path: String(input['path'] ?? ''),
+            sha256: `sha-activity-${saveCalls}`,
+            modifiedAt: MODIFIED_OVERVIEW_MS + saveCalls * 1000,
+            size: String(input['content'] ?? '').length,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost, sidebarSlot, topbarActionsSlot } = mounted
+
+      // 1) Double-clicking the active preview note in NotesSidebar calls pinHostTab()
+      const overviewBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(overviewBtn !== undefined, 'active note ancestor should be expanded in sidebar')
+      assert.equal(harness.logs.pinCount, 0)
+      await act(async () => {
+        overviewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.equal(harness.logs.pinCount, 1, 'double-clicking active preview note must pin host tab')
+
+      // 2) Enter WYSIWYG edit mode, make dirty, hide via real <Activity mode="hidden"> -> auto-flushes save AND preserves live editor!
+      await act(async () => {
+        buttonByText(topbarActionsSlot, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(editorCounters.mounts, 1)
+      assert.equal(editorCounters.destroys, 0)
+
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null
+      assert.ok(boldBtn !== null)
+      await act(async () => {
+        boldBtn.click()
+      })
+      assert.equal(saveCalls, 0)
+
+      await mounted.setActive(false)
+      await waitForCondition(() => saveCalls === 1)
+      assert.equal(
+        editorCounters.destroys,
+        0,
+        'hiding an editing note in <Activity mode="hidden"> must NOT destroy live Milkdown editor',
+      )
+
+      // 3) Show tab again -> same live editor survived (no remount, no destroy)
+      await mounted.setActive(true)
+      assert.equal(editorCounters.mounts, 1)
+      assert.equal(editorCounters.destroys, 0)
+      assert.ok(stageHost.querySelector('.helmx-md-host .ProseMirror') !== null)
+
+      // 4) Make dirty again with save conflict, hide via <Activity mode="hidden">, then close while hidden -> MUST veto (false), NOT silently discard!
+      failSave = true
+      const boldBtnAfterShow = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null
+      assert.ok(boldBtnAfterShow !== null)
+      await act(async () => {
+        boldBtnAfterShow.click()
+      })
+      await mounted.setActive(false)
+      await waitForCondition(() => saveCalls === 2)
+
+      let hiddenCloseAllowed = true
+      await act(async () => {
+        hiddenCloseAllowed = await mounted.getBeforeTabClose()!()
+      })
+      assert.equal(
+        hiddenCloseAllowed,
+        false,
+        'hidden dirty note tab with failed save MUST veto onBeforeTabClose even under <Activity mode="hidden">',
+      )
+
+      // 5) Host activates vetoed tab -> ConfirmDialog is visible -> Discard destroys editor & calls force closeTab
+      await mounted.setActive(true)
+      assert.ok(
+        stageHost.querySelector('[role="alertdialog"]') !== null,
+        'activating vetoed tab must reveal Discard unsaved changes ConfirmDialog',
+      )
+      await act(async () => {
+        buttonByText(stageHost, 'Discard changes').click()
+      })
+      assert.equal(editorCounters.destroys, 1, 'confirming discard must destroy the surviving editor')
+      assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])
+    } finally {
+      mounted.unmount()
     }
   })
 })

@@ -398,13 +398,19 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   useEffect(() => {
     mountedRef.current = true
     return () => {
-      mountedRef.current = false
+      // Under `multiDocHosted`, React `<Activity mode="hidden">` runs effect cleanups
+      // while keeping the tab mounted and guarded by `onBeforeTabClose`; keep
+      // `mountedRef.current = true` so hidden dirty-close flushes & ConfirmDialog updates
+      // still run (React 19 safely ignores setState on truly unmounted trees).
+      if (!multiDocHosted) {
+        mountedRef.current = false
+      }
       if (deferredIndexTimerRef.current !== null) {
         clearTimeout(deferredIndexTimerRef.current)
         deferredIndexTimerRef.current = null
       }
     }
-  }, [])
+  }, [multiDocHosted])
 
   const autoSaveDelayMs = Math.max(0, props.autoSaveDelayMs ?? NOTES_AUTOSAVE_DELAY_MS)
 
@@ -543,10 +549,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [])
 
   useEffect(() => {
+    if (multiDocHosted) return
     return () => {
       destroyAllEditors()
     }
-  }, [destroyAllEditors])
+  }, [multiDocHosted, destroyAllEditors])
 
   const registerCleanupFnCacheRef = useRef<
     Map<string, (cleanup: (() => void) | null) => void>
@@ -966,11 +973,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   ])
 
   // Flush dirty edits silently when the host hides this kept-alive tab in `<Activity>`.
-  const prevHostTabActiveRef = useRef(hostTabActive)
+  // Runs in cleanup so React 19 `<Activity mode="hidden">` reliably triggers it on hide.
   useEffect(() => {
-    const wasActive = prevHostTabActiveRef.current
-    prevHostTabActiveRef.current = hostTabActive
-    if (multiDocHosted && wasActive && !hostTabActive) {
+    if (!multiDocHosted || !hostTabActive) return
+    return () => {
       flushEditingTabIfDirty(tabStateRef.current.activeKey)
     }
   }, [multiDocHosted, hostTabActive, flushEditingTabIfDirty])
@@ -1019,6 +1025,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   } = useNoteTabNavigation({
     ctx,
     multiDocHosted,
+    ...(pinHostTab !== undefined ? { pinHostTab } : {}),
     applyTabStateAndSyncUrl,
     tabStateRef,
     sessionsRef,
