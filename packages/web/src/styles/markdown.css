@@ -117,6 +117,15 @@
   top: -0.45em;
 }
 
+/* data-footnote-ref / data-footnote-backref 来自 remark-gfm 默认输出：宿主 MarkdownView 的自定义 a 渲染器会丢弃它们，
+   但 SDK MarkdownText（如 json-render 的 Markdown 卡片）在 .msg-ai-body 内保留完整属性。 */
+.msg-ai-body sup a[data-footnote-ref] {
+  padding: 0 2px;
+  text-decoration: none;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 .msg-ai-body section.footnotes {
   margin-top: 20px;
   padding-top: 12px;
@@ -133,6 +142,11 @@
 
 .msg-ai-body section.footnotes li + li {
   margin-top: 4px;
+}
+
+.msg-ai-body a.data-footnote-backref {
+  text-decoration: none;
+  margin-left: 3px;
 }
 
 .msg-ai-body ul,
