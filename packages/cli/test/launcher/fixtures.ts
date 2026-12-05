@@ -35,7 +35,7 @@ import { defaultHubUpdateCore, type HubUpdateCore } from '@helmx/env-io/hub-payl
 import * as tar from 'tar';
 import { UsageError, type LauncherIo } from '../../src/launcher/io.js';
 import { readPidRecord, removePidFileIfMatch } from '../../src/launcher/records.js';
-import { stopHubGraceful } from '../../src/launcher/process.js';
+import { stopHubGraceful, type GracefulStopResult, type StopHubOptions } from '../../src/launcher/process.js';
 
 export type FakePayloadMode =
   | 'ok' // normal startup: log lines, listen, banner
@@ -556,26 +556,39 @@ export function cleanupPid(pid: number | undefined): void {
 }
 
 /**
+ * `stopHubGraceful` for fixtures that expose no control channel, with the control-record probe pinned
+ * to a test-local directory (`<root>/control-probe-data-dir`, never created): a pid/launch record
+ * without `dataDir` would otherwise resolve the Hub data directory from `io.env`, which under a
+ * sanitized host env is the developer's real `~/.helmx` — whose `hub-control.json` must never decide
+ * a test. A record carrying an explicit `dataDir` keeps its own directory (`stopHubGracefulLocked`
+ * prefers the record over the environment).
+ */
+export function stopFixtureHub(root: string, io: LauncherIo, options?: StopHubOptions): Promise<GracefulStopResult> {
+  return stopHubGraceful(root, { ...io, env: { ...io.env, HELMX_DATA_DIR: path.join(root, 'control-probe-data-dir') } }, options);
+}
+
+/**
  * Stop a fixture hub the launcher started and assert the platform's stop contract.
  *
- * The fixture payload exposes no control channel, so `stopHubGraceful` always lands in its
- * pid-proof fallback, which only signals a pid whose Linux `/proc` start time still matches its
- * record. Elsewhere (macOS/Windows) the record carries no proof and the launcher must refuse
- * (`hub_identity_unverifiable`) and leave the process untouched; the helper then does what the
- * refusal advises (stop it directly, drop the record) so later starts are not blocked. Both paths
- * end with the process dead and no pid record left behind.
+ * The fixture payload exposes no control channel, so `stopFixtureHub` always lands in the
+ * pid-proof fallback (`via: 'pid-proof'`), which only signals a pid whose Linux `/proc` start time
+ * still matches its record. Elsewhere (macOS/Windows) the record carries no proof and the launcher
+ * must refuse (`hub_identity_unverifiable`) and leave the process untouched; the helper then does
+ * what the refusal advises (stop it directly, drop the record) so later starts are not blocked.
+ * Both paths end with the process dead and no pid record left behind.
  */
 export async function stopStartedFixtureHub(root: string, io: LauncherIo, pid: number): Promise<void> {
   if (process.platform === 'linux') {
-    const stopped = await stopHubGraceful(root, io);
+    const stopped = await stopFixtureHub(root, io);
     assert.equal(stopped.wasRunning, true);
+    assert.equal(stopped.via, 'pid-proof');
     assert.equal(stopped.escalated, false);
     assert.equal(stopped.pid, pid);
     await waitUntilDead(pid);
     assert.equal(await readPidRecord(root), null);
     return;
   }
-  await assert.rejects(stopHubGraceful(root, io), (error: unknown) => {
+  await assert.rejects(stopFixtureHub(root, io), (error: unknown) => {
     assert.ok(error instanceof UsageError);
     assert.equal(error.code, 'hub_identity_unverifiable');
     return true;
