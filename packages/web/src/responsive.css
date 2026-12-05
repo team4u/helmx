@@ -55,7 +55,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .msg-ai-body ul.contains-task-list ul.contains-task-list { padding-left: 16px; }
   .msg-ai-body blockquote { padding-left: 10px; }
   .code-block-pre { font-size: 12.5px; }
-  .code-block-pre:not(.code-lines-pre) { padding: 8px 10px; }
+  .code-block-pre:not(.code-lines-pre):not(.code-diff-pre) { padding: 8px 10px; }
   .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
   .code-line-text { padding-left: 8px; }
   .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 6px 10px; }
@@ -272,7 +272,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .msg-ai-body ul.contains-task-list ul.contains-task-list { padding-left: 16px; }
   .msg-ai-body blockquote { padding-left: 10px; }
   .code-block-pre { font-size: 12.5px; }
-  .code-block-pre:not(.code-lines-pre) { padding: 8px 10px; }
+  .code-block-pre:not(.code-lines-pre):not(.code-diff-pre) { padding: 8px 10px; }
   .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
   .code-line-text { padding-left: 8px; }
   .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 6px 10px; }

@@ -64,9 +64,9 @@
 
   /* 代码高亮：借鉴 pi 的 OKHSL 语义色相映射（蓝=关键字、黄=函数、紫=类型、
      blue=variables, orange=strings, green=numbers, gray=comments/punctuation); light theme desaturates one notch (S×0.85)
-     for a paper-ink feel while keeping backgrounds ≥4.5:1 */
-  --code-bg: #f6f8fa;
-  --code-border: #d0d7de;
+     for a paper-ink feel while keeping backgrounds ≥4.5:1; surfaces stay on Quiet Surface neutral gray (no GitHub blue cast) */
+  --code-bg: #f8f8fa;
+  --code-border: #dddde4;
   --code-token-comment: #677176;
   --code-token-keyword: #36728f;
   --code-token-string: #9e5829;
@@ -83,8 +83,8 @@
   --diff-remove-bg: rgba(207, 34, 46, 0.1);
   --diff-add-word-bg: rgba(26, 127, 55, 0.32);
   --diff-remove-word-bg: rgba(207, 34, 46, 0.28);
-  --diff-gutter-bg: #eef1f4;
-  --diff-gutter-border: rgba(27, 31, 36, 0.08);
+  --diff-gutter-bg: #f3f3f6;
+  --diff-gutter-border: rgba(28, 28, 33, 0.08);
 
   /* 人类输入胶囊：纸白降半档（低于 elevated 纯白），避免时间线上最亮表面抢视线 */
   --human-pill-bg: #fbfbfd;
@@ -97,14 +97,14 @@
   --fg-on-solid: #ffffff;
 
   /* Markdown 正文阅读色阶（Soft Ink）：正文墨阶去眩光，标题/加粗压实锚点，
-     List markers and quotes fade to gray; inline code uses a cool indigo ink distinguished only by pill background and monospace font */
+     List markers and quotes fade to gray; inline code uses translucent neutral tint so it adapts cleanly inside alerts, table headers, and pills */
   --prose-fg: #2c2d35;
   --prose-strong: #18181d;
   --prose-muted: #5a5b66;
   --prose-marker: #85858d;
   --prose-code-fg: #323544;
-  --prose-code-bg: #eceef2;
-  --prose-code-border: #dcdce2;
+  --prose-code-bg: color-mix(in srgb, var(--fg) 6%, transparent);
+  --prose-code-border: color-mix(in srgb, var(--fg) 10%, transparent);
   --prose-link: #4338ca;
 
   --border: #e3e3e8;
@@ -133,9 +133,9 @@
   --accent-bg: #eeedfd;
   --accent-border: rgba(79, 70, 229, 0.25);
 
-  --ok: #15803d;
+  --ok: #147638;
   --ok-bg: #e4f6ec;
-  --ok-border: rgba(21, 128, 61, 0.24);
+  --ok-border: rgba(20, 118, 56, 0.24);
 
   --warn: #a14a07;
   --warn-bg: #fbf0df;
@@ -179,9 +179,9 @@
   --bg-active: rgba(255, 255, 255, 0.09);
   --bg-backdrop: rgba(0, 0, 0, 0.55);
 
-  /* 代码高亮：与浅色主题同一套 pi 语义色相，OKHSL L≈67% 保证深底高对比 */
-  --code-bg: #161b22;
-  --code-border: #30363d;
+  /* 代码高亮：与浅色主题同一套 pi 语义色相，OKHSL L≈67% 保证深底高对比；底槽收敛回中性深炭避免 GitHub 蓝偏色 */
+  --code-bg: #151519;
+  --code-border: #2c2c34;
   --code-token-comment: #9da5a9;
   --code-token-keyword: #69add0;
   --code-token-string: #de8d5a;
@@ -198,8 +198,8 @@
   --diff-remove-bg: rgba(248, 81, 73, 0.15);
   --diff-add-word-bg: rgba(63, 185, 80, 0.38);
   --diff-remove-word-bg: rgba(248, 81, 73, 0.36);
-  --diff-gutter-bg: #1c222b;
-  --diff-gutter-border: rgba(240, 246, 252, 0.08);
+  --diff-gutter-bg: #1b1b20;
+  --diff-gutter-border: rgba(237, 237, 241, 0.08);
 
   --human-pill-bg: #26262c;
   --human-pill-border: #3a3a45;
@@ -211,14 +211,14 @@
   --fg-on-solid: #14142a;
 
   /* 正文保持墨阶去光晕（Halation）：标题/加粗才提亮，列表符号去噪；
-     Inline code uses a cool indigo ink distinguished only by pill background and monospace font */
+     Inline code uses translucent neutral tint so it adapts cleanly across alerts, tables, and pills */
   --prose-fg: #d9d9e0;
   --prose-strong: #f2f2f7;
   --prose-muted: #a0a0ab;
   --prose-marker: #707079;
   --prose-code-fg: #d5d8e6;
-  --prose-code-bg: #25262c;
-  --prose-code-border: #35363f;
+  --prose-code-bg: color-mix(in srgb, var(--fg) 8%, transparent);
+  --prose-code-border: color-mix(in srgb, var(--fg) 12%, transparent);
   --prose-link: #a5b4fc;
 
   --border: #333339;

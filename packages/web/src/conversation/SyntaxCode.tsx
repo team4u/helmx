@@ -1,18 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HLJSApi } from 'highlight.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { splitCodeLines, splitHighlightedHtmlLines, type CodeLineRange } from './syntax-code-model.js'
+import {
+  classifyDiffLine,
+  isDiffLanguage,
+  resolveHighlightLanguage,
+  splitCodeLines,
+  splitHighlightedHtmlLines,
+  type CodeLineRange,
+  type DiffLineKind,
+} from './syntax-code-model.js'
 
 export type { CodeLineRange }
 
-/** highlight.js/lib/common 模块级缓存：成功后常驻（后续代码块挂载首帧即可同步高亮），失败不缓存可重试。 */
+/** highlight.js/lib/common + 高频工程语言（零新增依赖）模块级缓存：成功后常驻，失败不缓存可重试。 */
 let commonHighlighter: HLJSApi | null = null
 let commonHighlighterPromise: Promise<HLJSApi> | null = null
 
 function loadCommonHighlighter(): Promise<HLJSApi> {
   if (commonHighlighter !== null) return Promise.resolve(commonHighlighter)
-  commonHighlighterPromise ??= import('highlight.js/lib/common')
-    .then(({ default: highlighter }) => {
+  commonHighlighterPromise ??= Promise.all([
+    import('highlight.js/lib/common'),
+    import('highlight.js/lib/languages/dockerfile'),
+    import('highlight.js/lib/languages/protobuf'),
+    import('highlight.js/lib/languages/nginx'),
+    import('highlight.js/lib/languages/powershell'),
+  ])
+    .then(([commonMod, dockerfileMod, protobufMod, nginxMod, powershellMod]) => {
+      const highlighter = commonMod.default
+      highlighter.registerLanguage('dockerfile', dockerfileMod.default)
+      highlighter.registerLanguage('protobuf', protobufMod.default)
+      highlighter.registerLanguage('nginx', nginxMod.default)
+      highlighter.registerLanguage('powershell', powershellMod.default)
       commonHighlighter = highlighter
       return highlighter
     })
@@ -31,46 +50,54 @@ export interface SyntaxCodeProps {
   wrap?: boolean
 }
 
+function diffRowClass(kind: DiffLineKind | null, prefix: 'code-diff-line' | 'code-line'): string {
+  if (kind === null) return ''
+  return prefix === 'code-diff-line' ? ` code-diff-line--${kind}` : ` code-line--diff-${kind}`
+}
+
 /** 高亮按需加载；保留完整源码，复制和原文展示使用同一份字符串。 */
 export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wrap = false }: SyntaxCodeProps) {
   const [highlighter, setHighlighter] = useState<HLJSApi | null>(() => commonHighlighter)
   const [error, setError] = useState(false)
   const { t } = useWebLocale()
   const startLineRef = useRef<HTMLDivElement | null>(null)
+  const resolvedLanguage = resolveHighlightLanguage(language)
+  const diffMode = isDiffLanguage(resolvedLanguage)
   const lineMode = showLineNumbers === true || highlightLines !== undefined
 
   // 仅负责模块加载：首次就绪前回退纯文本；失败随流式增量（code 变化）重试。
   useEffect(() => {
     if (highlighter !== null) return
     setError(false)
-    if (language === '') return
+    if (resolvedLanguage === '') return
     let active = true
     void loadCommonHighlighter()
       .then((loaded) => { if (active) setHighlighter(loaded) })
       .catch(() => { if (active) setError(true) })
     return () => { active = false }
-  }, [highlighter, language, code])
+  }, [highlighter, resolvedLanguage, code])
 
   // 高亮 HTML 与当前 code 同帧同步求值：流式增量更新不会先提交一帧纯文本、再在
   // 异步回调里换回高亮 HTML（两帧彩色↔无色切换即代码块闪烁）。
   const html = useMemo(() => {
-    if (highlighter === null || language === '' || !highlighter.getLanguage(language)) return null
+    if (highlighter === null || resolvedLanguage === '' || !highlighter.getLanguage(resolvedLanguage)) return null
     try {
-      return highlighter.highlight(code, { language }).value
+      return highlighter.highlight(code, { language: resolvedLanguage }).value
     } catch {
       return null
     }
-  }, [highlighter, language, code])
+  }, [highlighter, resolvedLanguage, code])
 
   const lineItems = useMemo(() => {
-    if (!lineMode) return null
+    if (!lineMode && !diffMode) return null
     const textLines = splitCodeLines(code)
     const htmlLines = html !== null ? splitHighlightedHtmlLines(html, code.endsWith('\n')) : null
     return textLines.map((lineText, idx) => ({
       text: lineText,
       html: htmlLines?.[idx] ?? null,
+      diffKind: diffMode ? classifyDiffLine(lineText) : null,
     }))
-  }, [lineMode, code, html])
+  }, [lineMode, diffMode, code, html])
 
   useEffect(() => {
     if (highlightLines === undefined) return
@@ -79,6 +106,25 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
       target.scrollIntoView({ block: 'center' })
     }
   }, [highlightLines?.start, highlightLines?.end, code])
+
+  if (!lineMode && diffMode && lineItems !== null) {
+    return <>
+      {error && <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span>}
+      <div className={`code-block-pre code-diff-pre${wrap ? ' code-lines-pre-wrap' : ''} selectable`}>
+        {lineItems.map((line, index) => (
+          <div
+            key={index + 1}
+            data-diff-kind={line.diffKind ?? undefined}
+            className={`code-diff-line${diffRowClass(line.diffKind, 'code-diff-line')}`}
+          >
+            {line.html !== null
+              ? <code dangerouslySetInnerHTML={{ __html: line.html }} />
+              : <code>{line.text}</code>}
+          </div>
+        ))}
+      </div>
+    </>
+  }
 
   if (!lineMode || lineItems === null) {
     return <>
@@ -104,13 +150,15 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
           rangeEnd !== undefined &&
           lineNum >= rangeStart &&
           lineNum <= rangeEnd
+        const diffCls = !isHighlighted ? diffRowClass(line.diffKind, 'code-line') : ''
         return (
           <div
             key={lineNum}
             ref={lineNum === rangeStart ? startLineRef : undefined}
             data-line={lineNum}
             data-highlighted={isHighlighted ? 'true' : undefined}
-            className={`code-line${isHighlighted ? ' code-line-highlighted' : ''}`}
+            data-diff-kind={line.diffKind ?? undefined}
+            className={`code-line${isHighlighted ? ' code-line-highlighted' : ''}${diffCls}`}
           >
             <span className="code-line-num" aria-hidden="true">{lineNum}</span>
             {line.html !== null

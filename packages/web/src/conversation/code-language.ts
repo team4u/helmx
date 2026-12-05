@@ -41,6 +41,8 @@ const EXT_LANGUAGE_MAP: Record<string, string> = {
   html: 'xml',
   htm: 'xml',
   vue: 'xml',
+  svelte: 'xml',
+  astro: 'xml',
   svg: 'xml',
   xml: 'xml',
   sql: 'sql',
@@ -53,6 +55,10 @@ const EXT_LANGUAGE_MAP: Record<string, string> = {
   markdown: 'markdown',
   diff: 'diff',
   patch: 'diff',
+  dockerfile: 'dockerfile',
+  proto: 'protobuf',
+  ps1: 'powershell',
+  nginx: 'nginx',
 }
 
 /** mimeType -> highlight.js 语言标识。 */
@@ -89,9 +95,11 @@ function fileExtension(name: string): string {
   return name.slice(dot + 1).toLowerCase()
 }
 
-/** 由文件名后缀推导语言标识；无法识别返回空串。 */
+/** 由文件名后缀（或标准无后缀文件名如 Dockerfile）推导语言标识；无法识别返回空串。 */
 export function languageFromFilename(name: string | undefined): string {
   if (!name) return ''
+  const base = name.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+  if (base === 'dockerfile' || base.startsWith('dockerfile.')) return 'dockerfile'
   return EXT_LANGUAGE_MAP[fileExtension(name)] ?? ''
 }
 

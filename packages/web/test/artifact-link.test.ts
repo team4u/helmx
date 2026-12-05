@@ -203,4 +203,57 @@ describe('MarkdownView 产物内联渲染', { timeout: 60_000 }, () => {
       host.remove()
     }
   })
+
+  test('MarkdownView：无 onLinkClick 时点击 GFM 脚注等 # 锚点阻止污染 Hash 路由并在当前正文容器内就近滚动', { timeout: 60_000 }, () => {
+    const store = makeMockStore()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    let defaultPreventedAtBody: boolean | undefined
+    const captureBubble = (event: Event): void => {
+      defaultPreventedAtBody = event.defaultPrevented
+      event.preventDefault()
+    }
+    document.body.addEventListener('click', captureBubble)
+    try {
+      const md = '正文引用[^1]。\n\n[^1]: 脚注说明。'
+      act(() => {
+        root.render(
+          React.createElement(
+            HostStoreProviders,
+            { value: store },
+            React.createElement(
+              React.Fragment,
+              null,
+              React.createElement(MarkdownView, { text: md, conversationId: 1 }),
+              React.createElement(MarkdownView, { text: md, conversationId: 1 }),
+            ),
+          ),
+        )
+      })
+
+      const bodies = [...host.querySelectorAll('.msg-ai-body')]
+      assert.equal(bodies.length, 2)
+      const firstFootnote = bodies[0]!.querySelector<HTMLElement>('#user-content-fn-1')
+      const secondFootnote = bodies[1]!.querySelector<HTMLElement>('#user-content-fn-1')
+      const secondRef = bodies[1]!.querySelector<HTMLAnchorElement>('a[href="#user-content-fn-1"]')
+      assert.ok(firstFootnote !== null && secondFootnote !== null && secondRef !== null)
+
+      const scrolled: string[] = []
+      firstFootnote.scrollIntoView = () => { scrolled.push('first') }
+      secondFootnote.scrollIntoView = () => { scrolled.push('second') }
+
+      act(() => {
+        secondRef.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+      assert.equal(defaultPreventedAtBody, true, '未传 onLinkClick 时 # 锚点也必须 preventDefault 避免破坏 Hash 路由')
+      assert.deepEqual(scrolled, ['second'], '多轮对话重复脚注 ID 必须优先滚动到当前 .msg-ai-body 内的目标')
+    } finally {
+      document.body.removeEventListener('click', captureBubble)
+      act(() => {
+        root.unmount()
+      })
+      host.remove()
+    }
+  })
 })

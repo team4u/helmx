@@ -431,39 +431,60 @@
 .helmx-md-prosemirror h1,
 .helmx-md-prosemirror h2,
 .helmx-md-prosemirror h3,
-.helmx-md-prosemirror h4 {
+.helmx-md-prosemirror h4,
+.helmx-md-prosemirror h5,
+.helmx-md-prosemirror h6 {
   font-weight: 600;
   line-height: 1.35;
   color: var(--prose-strong);
+  text-wrap: balance;
 }
 
 .helmx-md-prosemirror h1 {
-  margin: 16px 0 8px;
-  font-size: 1.32em;
-  letter-spacing: -0.015em;
+  margin: 24px 0 10px;
+  font-size: 1.48em;
+  letter-spacing: -0.02em;
 }
 
 .helmx-md-prosemirror h2 {
-  margin: 14px 0 6px;
-  font-size: 1.18em;
-  letter-spacing: -0.01em;
-  padding-bottom: 3px;
+  margin: 22px 0 9px;
+  font-size: 1.26em;
+  letter-spacing: -0.015em;
+  padding-bottom: 5px;
   border-bottom: 1px solid var(--line-2);
 }
 
 .helmx-md-prosemirror h3 {
-  margin: 12px 0 6px;
-  font-size: 1.06em;
+  margin: 18px 0 7px;
+  font-size: 1.12em;
+  letter-spacing: -0.01em;
 }
 
 .helmx-md-prosemirror h4 {
-  margin: 10px 0 4px;
-  font-size: 1em;
+  margin: 14px 0 5px;
+  font-size: 1.02em;
+}
+
+.helmx-md-prosemirror h5 {
+  margin: 12px 0 4px;
+  font-size: 0.94em;
   color: var(--fg-secondary);
+}
+
+.helmx-md-prosemirror h6 {
+  margin: 12px 0 4px;
+  font-size: 0.88em;
+  color: var(--fg-muted);
+  letter-spacing: 0.01em;
 }
 
 .helmx-md-prosemirror strong {
   color: var(--prose-strong);
+}
+
+.helmx-md-prosemirror del {
+  color: var(--prose-muted);
+  text-decoration-color: color-mix(in srgb, var(--prose-muted) 65%, transparent);
 }
 
 .helmx-md-prosemirror a {

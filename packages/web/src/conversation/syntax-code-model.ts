@@ -8,6 +8,41 @@ export interface CodeLineRange {
   end?: number
 }
 
+export type DiffLineKind = 'add' | 'del' | 'meta'
+
+/** Alias map for high-frequency fence labels that map cleanly onto registered highlight.js grammars. */
+const HIGHLIGHT_LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
+  vue: 'xml',
+  svelte: 'xml',
+  astro: 'xml',
+  docker: 'dockerfile',
+  proto: 'protobuf',
+  ps1: 'powershell',
+  pwsh: 'powershell',
+  json5: 'json',
+}
+
+/** Normalize a fenced code language tag (case/whitespace/aliases) without fabricating unsupported languages. */
+export function resolveHighlightLanguage(raw: string): string {
+  const normalized = raw.trim().toLowerCase().split(/\s+/)[0] ?? ''
+  if (normalized === '') return ''
+  return HIGHLIGHT_LANGUAGE_ALIASES[normalized] ?? normalized
+}
+
+/** Whether a code block language represents unified diff/patch output. */
+export function isDiffLanguage(language: string): boolean {
+  const normalized = resolveHighlightLanguage(language)
+  return normalized === 'diff' || normalized === 'patch'
+}
+
+/** Classify a raw unified-diff line for full-row semantic tinting (preserves +++/--- file headers as neutral). */
+export function classifyDiffLine(line: string): DiffLineKind | null {
+  if (line.startsWith('@@ ')) return 'meta'
+  if (line.startsWith('+') && !line.startsWith('+++')) return 'add'
+  if (line.startsWith('-') && !line.startsWith('---')) return 'del'
+  return null
+}
+
 const SPAN_TAG_RE = /<(\/?)span\b[^>]*>/gi
 
 /** Split source code into display lines (dropping one trailing newline if present). */

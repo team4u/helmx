@@ -10,7 +10,27 @@
 import type { Node as ProseNode } from '@milkdown/prose/model'
 import { Decoration, DecorationSet } from '@milkdown/prose/view'
 import hljs from 'highlight.js/lib/common'
+import dockerfile from 'highlight.js/lib/languages/dockerfile'
+import nginx from 'highlight.js/lib/languages/nginx'
+import powershell from 'highlight.js/lib/languages/powershell'
+import protobuf from 'highlight.js/lib/languages/protobuf'
 import type { CodeHighlightSpan, HljsTokenKind } from './types.js'
+
+hljs.registerLanguage('dockerfile', dockerfile)
+hljs.registerLanguage('protobuf', protobuf)
+hljs.registerLanguage('nginx', nginx)
+hljs.registerLanguage('powershell', powershell)
+
+const HIGHLIGHT_LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
+  vue: 'xml',
+  svelte: 'xml',
+  astro: 'xml',
+  docker: 'dockerfile',
+  proto: 'protobuf',
+  ps1: 'powershell',
+  pwsh: 'powershell',
+  json5: 'json',
+}
 
 const HLJS_TOKEN_CLASSES = {
   comment: 'helmx-md-hljs-comment',
@@ -97,7 +117,8 @@ export function extractCodeHighlightSpans(
   language: string,
 ): ReadonlyArray<CodeHighlightSpan> {
   if (code.length === 0) return []
-  const normalizedLang = language.trim().toLowerCase().split(/\s+/)[0] ?? ''
+  const rawLang = language.trim().toLowerCase().split(/\s+/)[0] ?? ''
+  const normalizedLang = HIGHLIGHT_LANGUAGE_ALIASES[rawLang] ?? rawLang
   if (
     normalizedLang === '' ||
     normalizedLang === 'mermaid' ||

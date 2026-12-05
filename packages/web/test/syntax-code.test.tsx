@@ -13,6 +13,8 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { SyntaxCode } from '../src/conversation/SyntaxCode.js'
+import { languageFromFilename } from '../src/conversation/code-language.js'
+import { classifyDiffLine, resolveHighlightLanguage } from '../src/conversation/syntax-code-model.js'
 
 const e = React.createElement
 
@@ -102,5 +104,74 @@ test('模块缓存就绪后新挂载代码块首帧即高亮', { timeout: 60_000
     assert.equal(codeEl(fresh.host).textContent, TS_HEAD)
   } finally {
     fresh.unmount()
+  }
+})
+
+test('扩展语言（dockerfile/protobuf/nginx/powershell）与别名（docker/proto/vue）同步高亮且文件名推导对齐', { timeout: 60_000 }, async () => {
+  assert.equal(resolveHighlightLanguage('docker'), 'dockerfile')
+  assert.equal(resolveHighlightLanguage('proto'), 'protobuf')
+  assert.equal(resolveHighlightLanguage('vue'), 'xml')
+  assert.equal(resolveHighlightLanguage('svelte'), 'xml')
+  assert.equal(languageFromFilename('Dockerfile'), 'dockerfile')
+  assert.equal(languageFromFilename('deploy/Dockerfile.prod'), 'dockerfile')
+  assert.equal(languageFromFilename('service.proto'), 'protobuf')
+
+  const m = createMount()
+  try {
+    const dockerSrc = 'FROM node:22-alpine\nRUN npm ci\n'
+    m.render(e(SyntaxCode, { code: dockerSrc, language: 'docker' }))
+    await waitUntil(() => codeEl(m.host).querySelector('span') !== null, 'dockerfile 高亮')
+    assert.equal(codeEl(m.host).textContent, dockerSrc)
+
+    const protoSrc = 'syntax = "proto3";\nmessage Ping { string id = 1; }\n'
+    m.render(e(SyntaxCode, { code: protoSrc, language: 'proto' }))
+    assert.ok(codeEl(m.host).querySelector('span') !== null, 'protobuf 别名应同步高亮')
+    assert.equal(codeEl(m.host).textContent, protoSrc)
+  } finally {
+    m.unmount()
+  }
+})
+
+test('diff / patch 代码块按行施加语义底色且保留 +++ / --- 文件头中性样式', { timeout: 60_000 }, async () => {
+  assert.equal(classifyDiffLine('@@ -1,2 +1,2 @@'), 'meta')
+  assert.equal(classifyDiffLine('+added'), 'add')
+  assert.equal(classifyDiffLine('-removed'), 'del')
+  assert.equal(classifyDiffLine('+++ b/file.ts'), null)
+  assert.equal(classifyDiffLine('--- a/file.ts'), null)
+  assert.equal(classifyDiffLine(' context'), null)
+
+  const diffSrc = [
+    '--- a/app.ts',
+    '+++ b/app.ts',
+    '@@ -1,3 +1,3 @@',
+    ' const a = 1',
+    '-const b = 2',
+    '+const b = 3',
+  ].join('\n')
+
+  const m = createMount()
+  try {
+    m.render(e(SyntaxCode, { code: diffSrc, language: 'diff' }))
+    await waitUntil(() => m.host.querySelector('.code-diff-pre') !== null, 'diff 行模式渲染')
+    const rows = [...m.host.querySelectorAll('.code-diff-line')]
+    assert.equal(rows.length, 6)
+    assert.equal(rows[0]!.getAttribute('data-diff-kind'), null)
+    assert.equal(rows[1]!.getAttribute('data-diff-kind'), null)
+    assert.equal(rows[2]!.getAttribute('data-diff-kind'), 'meta')
+    assert.ok(rows[2]!.classList.contains('code-diff-line--meta'))
+    assert.equal(rows[3]!.getAttribute('data-diff-kind'), null)
+    assert.equal(rows[4]!.getAttribute('data-diff-kind'), 'del')
+    assert.ok(rows[4]!.classList.contains('code-diff-line--del'))
+    assert.equal(rows[5]!.getAttribute('data-diff-kind'), 'add')
+    assert.ok(rows[5]!.classList.contains('code-diff-line--add'))
+
+    // 带行号预览模式同样附着 diff 行语义类
+    m.render(e(SyntaxCode, { code: diffSrc, language: 'patch', showLineNumbers: true }))
+    const numberedRows = [...m.host.querySelectorAll('.code-line')]
+    assert.equal(numberedRows.length, 6)
+    assert.ok(numberedRows[4]!.classList.contains('code-line--diff-del'))
+    assert.ok(numberedRows[5]!.classList.contains('code-line--diff-add'))
+  } finally {
+    m.unmount()
   }
 })

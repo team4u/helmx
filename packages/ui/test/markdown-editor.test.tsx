@@ -265,6 +265,14 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     assert.ok(tsSpans.some((s) => s.token === 'comment' && s.className === 'helmx-md-hljs-comment'))
     assert.ok(tsSpans.some((s) => s.token === 'string' && s.className === 'helmx-md-hljs-string'))
 
+    // Extended engineering grammars & aliases stay in sync with @helmx/web SyntaxCode
+    const dockerSpans = extractCodeHighlightSpans('FROM node:22-alpine\nRUN npm ci', 'docker')
+    assert.ok(dockerSpans.some((s) => s.token === 'keyword'))
+    const protoSpans = extractCodeHighlightSpans('syntax = "proto3";\nmessage Ping { string id = 1; }', 'proto')
+    assert.ok(protoSpans.some((s) => s.token === 'keyword') && protoSpans.some((s) => s.token === 'string'))
+    const vueSpans = extractCodeHighlightSpans('<template><div class="box">hi</div></template>', 'vue')
+    assert.ok(vueSpans.length > 0)
+
     // Graceful skip for mermaid, empty, and unknown languages
     assert.deepEqual(extractCodeHighlightSpans('graph TD; A-->B', 'mermaid'), [])
     assert.deepEqual(extractCodeHighlightSpans('plain text', ''), [])

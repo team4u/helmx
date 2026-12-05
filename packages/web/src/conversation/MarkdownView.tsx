@@ -46,6 +46,16 @@ const wholeDocumentBreaksRemarkPlugins = [remarkGfm, remarkGithubAlerts, remarkB
  * 使 `CHANGELOG.md:3`、`file://` 与 Windows 盘符等工作区引用先经过单一真源解析，
  * 再对回退到原生标签的 URL 用 `defaultUrlTransform` 严格消毒；其余属性保持默认过滤。
  */
+function findElementByIdWithin(root: Element | null, id: string): HTMLElement | null {
+  if (root === null) return null
+  for (const el of root.querySelectorAll('[id]')) {
+    if (el.id === id && el instanceof HTMLElement) {
+      return el
+    }
+  }
+  return null
+}
+
 function passthroughHandledMarkdownUrl(
   url: string,
   key: string,
@@ -788,6 +798,31 @@ export const MarkdownView = memo(function MarkdownView({
               const cb = onLinkClickRef.current
               if (cb !== undefined && !event.defaultPrevented) {
                 cb(safeHref, event)
+              }
+              if (isHashOnly && !event.defaultPrevented) {
+                // Prevent native hash jumps from clobbering Helmx's SPA hash router
+                // (e.g. GFM footnotes `#user-content-fn-1` falling back to `#/settings/profiles`).
+                // Scope lookup to the enclosing `.msg-ai-body` so duplicate footnote IDs across turns
+                // scroll to the matching turn rather than an earlier message.
+                event.preventDefault()
+                const rawId = safeHref.slice(1)
+                if (rawId !== '') {
+                  let targetId = rawId
+                  try {
+                    targetId = decodeURIComponent(rawId)
+                  } catch {
+                    targetId = rawId
+                  }
+                  const localTarget = findElementByIdWithin(
+                    event.currentTarget.closest('.msg-ai-body'),
+                    targetId,
+                  )
+                  const fallbackTarget =
+                    localTarget ?? (typeof document !== 'undefined' ? document.getElementById(targetId) : null)
+                  if (fallbackTarget !== null && typeof fallbackTarget.scrollIntoView === 'function') {
+                    fallbackTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                  }
+                }
               }
             }}
           >
