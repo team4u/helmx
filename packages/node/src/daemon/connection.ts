@@ -31,6 +31,7 @@ import type {
 import { createNodeEnvRpcServer, type NodeEnvRpcServer, type NodeEnvRpcServerOptions } from './env-rpc-server.js';
 import { createSocketBirpcEvents } from './birpc-events.js';
 import type { NodeIdentity } from './identity.js';
+import { openNodePipeStream } from './pipe-client.js';
 import { openNodeTunnelStream } from './tunnel-client.js';
 import { getNodeVersion } from './upgrader.js';
 
@@ -148,6 +149,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
 
   const wsBase = `${hub.protocol === 'https:' ? 'wss' : 'ws'}://${hub.host}${hub.pathname.replace(/\/+$/, '')}`;
   const tunnelWsUrl = `${wsBase}/ws/node-tunnel`;
+  const pipeWsUrl = `${wsBase}/ws/node-pipe`;
   const nodeWsUrl = `${wsBase}/ws/node?nodeId=${encodeURIComponent(identity.nodeId)}`;
   const baseShellEnv: Record<string, string | undefined> = {
     HELMX_HUB_URL: hubUrl,
@@ -329,6 +331,18 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
             return !closed && gen !== undefined && generation === gen && gen.registered === true;
           },
         }),
+      openPipeStream: (pipeId: string, signal?: AbortSignal) =>
+        openNodePipeStream({
+          pipeWsUrl,
+          nodeId: identity.nodeId,
+          token: identity.token,
+          pipeId,
+          signal,
+          isGenerationActive: () => {
+            const gen = genHandle.current;
+            return !closed && gen !== undefined && generation === gen && gen.registered === true;
+          },
+        }),
     });
     if (drainingGlobally) server.setDraining(true);
 
@@ -421,9 +435,9 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
               installMode: deps.installMode,
               ...(deps.upgradeAttemptId !== undefined ? { upgradeAttemptId: deps.upgradeAttemptId } : {}),
               ...(health !== undefined ? { health } : {}),
-              // Handshake capability: this daemon always mounts the upgrade RPCs (see `hubRpc` below); the Hub must
-              // never infer support from the birpc proxy (every property is callable there).
-              capabilities: { upgrades: true },
+              // Handshake capabilities: this daemon always mounts the upgrade RPCs and `/ws/node-pipe`; the Hub
+              // must never infer support from the birpc proxy (every property is callable there).
+              capabilities: { upgrades: true, pipeProcess: true },
             })
             .then((result) => ({ kind: 'ack', result })),
           REGISTER_TIMEOUT_MS,
@@ -511,11 +525,18 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
     applyDraining(value: boolean): void {
       drainingGlobally = value;
       generation?.server.setDraining(value);
+      if (!value) {
+        const gen = generation;
+        if (gen !== undefined && gen.registered && gen.heartbeatTimer !== undefined) {
+          gen.pushHeartbeatSoon?.(false);
+        }
+      }
     },
     getActiveWorkloadCount(): number {
       return (
         (generation?.server.getActiveExecCount() ?? 0) +
-        (generation?.server.getActiveTunnelCount() ?? 0)
+        (generation?.server.getActiveTunnelCount() ?? 0) +
+        (generation?.server.getBlockingPipeCount() ?? 0)
       );
     },
     pushHeartbeatSoon(withCommit: boolean): void {

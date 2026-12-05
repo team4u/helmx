@@ -16,6 +16,8 @@ import type {
   HelmxHostReadOnlyGitHistoryApi,
   NodePathUsage,
   NodeTunnelTarget,
+  OpenPipeProcessInput,
+  PipeProcessHandle,
   ScopedFsTarget,
   ScopedNodeFs,
   TargetPathRef,
@@ -46,6 +48,8 @@ export interface ExecutionTargetPort {
   nodePlatformOf(nodeId: string): string | undefined
   /** TCP passthrough tunnel to `host:port` on the target node; offline nodes throw `node_offline`, never local fallback. */
   openTunnel(nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal): Promise<Duplex>
+  /** Bidirectional stdio pipe process on the target node; offline -> `409`, draining -> `503`, unsupported -> `501`. */
+  openPipeProcess(nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal): Promise<PipeProcessHandle>
   /** Processes occupying a path on the target node (pre-deletion diagnostics); remote scans never fall back to local. */
   inspectPathUsage(nodeId: string, path: string, signal?: AbortSignal): Promise<NodePathUsage>
   /** Single-RPC bounded directory tree snapshot on `nodeId` (0ms `409 node_offline` when offline). */

@@ -15,11 +15,13 @@ import type { Duplex } from 'node:stream';
 import type {
   EnvExecOutputEvent,
   NodeEnvRpcFunctions,
+  NodePipeOpenInput,
   NodeTunnelOpenInput,
   RpcResult,
 } from '@helmx/protocol';
 import { createExecManager } from './env-rpc-exec.js';
 import { createFileRpcMethods } from './env-rpc-files.js';
+import { createPipeHandler } from './env-rpc-pipe.js';
 import { createReaderRegistry } from './env-rpc-readers.js';
 import { drainingRejection, invalidInput, rpcFail } from './env-rpc-shared.js';
 import { createTunnelHandler } from './env-rpc-tunnel.js';
@@ -46,6 +48,10 @@ export interface NodeEnvRpcServerOptions {
   abortDrainGraceMs?: number;
   /** Daemon-injected duplex stream opener for `/ws/node-tunnel` (keeps credentials out of this layer). */
   openTunnelStream?: (tunnelId: string, signal?: AbortSignal) => Promise<Duplex>;
+  /** Daemon-injected duplex stream opener for `/ws/node-pipe` (resolves only after Hub `{ type: 'ok' }`). */
+  openPipeStream?: (pipeId: string, signal?: AbortSignal) => Promise<Duplex>;
+  /** Optional grace window (ms) before forcibly destroying detachable pipe streams on drain (default 2s). */
+  detachablePipeGraceMs?: number;
   /** Maximum cached `LocalExecutionEnv` instances per connection (LRU, defaults to 64). */
   maxCachedEnvs?: number;
   /** Maximum concurrently open reader handles per connection (defaults to 256). */
@@ -62,13 +68,17 @@ const DEFAULT_READER_IDLE_TTL_MS = 5 * 60 * 1000;
 export interface NodeEnvRpcServer extends NodeEnvRpcFunctions {
   nodeTunnelOpen(input: NodeTunnelOpenInput): Promise<RpcResult<null>>;
   nodeTunnelAbort(tunnelId: string): Promise<void>;
-  /** Close all open readers, abort active commands, and tear down tunnel sockets. Idempotent. */
+  nodePipeOpen(input: NodePipeOpenInput): Promise<RpcResult<null>>;
+  nodePipeAbort(pipeId: string): Promise<void>;
+  /** Close all open readers, abort active commands, and tear down tunnel/pipe sockets. Idempotent. */
   dispose(): Promise<void>;
-  /** Enable/disable drain mode (rejects new exec/tunnel calls with `node_draining`; existing work continues). */
+  /** Enable/disable drain mode (rejects new exec/tunnel/pipe calls with `node_draining`; tears down detachable pipes). */
   setDraining(value: boolean): void;
   getActiveExecCount(): number;
   getOpenReaderCount(): number;
   getActiveTunnelCount(): number;
+  getBlockingPipeCount(): number;
+  getActivePipeCount(): number;
 }
 
 export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEnvRpcServer {
@@ -171,6 +181,14 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     isDraining: () => draining,
   });
 
+  const pipes = createPipeHandler({
+    openPipeStream: options.openPipeStream,
+    shellEnv,
+    isDisposed: () => disposed,
+    isDraining: () => draining,
+    detachableGraceMs: options.detachablePipeGraceMs,
+  });
+
   const files = createFileRpcMethods({
     envFor,
     readers,
@@ -211,6 +229,8 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
   const rpcFunctions: NodeEnvRpcFunctions & {
     nodeTunnelOpen(input: NodeTunnelOpenInput): Promise<RpcResult<null>>;
     nodeTunnelAbort(tunnelId: string): Promise<void>;
+    nodePipeOpen(input: NodePipeOpenInput): Promise<RpcResult<null>>;
+    nodePipeAbort(pipeId: string): Promise<void>;
   } = {
     envAbsolutePath: guardRpc(files.envAbsolutePath),
     envJoinPath: guardRpc(files.envJoinPath),
@@ -272,6 +292,11 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
       { drainingWhat: 'tunnels' },
     ),
     nodeTunnelAbort: tunnels.nodeTunnelAbort,
+    nodePipeOpen: guardRpc(
+      (input: NodePipeOpenInput) => pipes.nodePipeOpen(input),
+      { drainingWhat: 'pipe processes' },
+    ),
+    nodePipeAbort: pipes.nodePipeAbort,
   };
 
   let disposal: Promise<void> | undefined;
@@ -282,7 +307,13 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
       readers.stopSweeper();
       execs.abortAll();
       tunnels.destroyAllTunnels();
-      await Promise.allSettled([...pendingOperations, ...execs.getExecWaiters(), ...tunnels.getTunnelWaiters()]);
+      pipes.destroyAllPipes();
+      await Promise.allSettled([
+        ...pendingOperations,
+        ...execs.getExecWaiters(),
+        ...tunnels.getTunnelWaiters(),
+        ...pipes.getPipeWaiters(),
+      ]);
       const readerSettled = await readers.closeAll();
       execs.clearRunning();
       const envList = [...envs.values()];
@@ -302,9 +333,14 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     dispose,
     setDraining: (value: boolean): void => {
       draining = value === true;
+      if (draining) {
+        pipes.teardownDetachablePipes();
+      }
     },
     getActiveExecCount: () => execs.getActiveExecCount(),
     getOpenReaderCount: () => readers.getOpenReaderCount(),
     getActiveTunnelCount: () => tunnels.getActiveTunnelCount(),
+    getBlockingPipeCount: () => pipes.getBlockingPipeCount(),
+    getActivePipeCount: () => pipes.getActivePipeCount(),
   });
 }

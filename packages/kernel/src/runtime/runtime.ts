@@ -714,6 +714,9 @@ export class KernelRuntime {
     if (this.nodeControl.hasActiveTunnels(nodeId)) {
       return 'active passthrough tunnel(s) on node'
     }
+    if (this.nodeControl.hasBlockingPipes(nodeId)) {
+      return 'active blocking pipe process(es) on node'
+    }
     if (this.nodeForward?.list().some((forward) => forward.nodeId === nodeId)) {
       return 'active port-forwarding session(s) on node'
     }
