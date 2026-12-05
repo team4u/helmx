@@ -1,6 +1,6 @@
 /**
  * Shared test harness for `builtin:workflow` client tests inside `@helmx/plugins/test`:
- * - Registers happy-dom and bridges React / ReactDOM / Lucide / @helmx/ui / @helmx/plugin-client
+ * - Registers happy-dom (shared `@helmx/test-kit/dom` harness) and bridges React / ReactDOM / Lucide / @helmx/ui / @helmx/plugin-client
  *   onto `CLIENT_SHARED_GLOBALS` so real esbuild-compiled client modules share the host
  *   React, UI & SDK instances without importing `@helmx/web`;
  * - Supports both stub mode (`mountSharedPluginNamespaces()` + `setWorkflowClientStub`)
@@ -14,7 +14,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type * as ReactTypes from 'react'
 import type * as SDKTypes from '@helmx/plugin-client'
-import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { ensureHappyDom } from '@helmx/test-kit/dom'
 import type {
   AskSpec,
   ConversationDetail,
@@ -26,16 +26,10 @@ import type {
 } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../../src/contracts.js'
 
-if (typeof window === 'undefined' || typeof document === 'undefined') {
-  try {
-    GlobalRegistrator.register()
-  } catch {
-    // Already registered in this test process.
-  }
-}
+ensureHappyDom()
 
 // Import React / ReactDOM / Radix-backed @helmx/ui & @helmx/plugin-client only AFTER
-// GlobalRegistrator registers window & document so Radix Popover's layout/DOM hooks see a real browser environment.
+// happy-dom registers window & document so Radix Popover's layout/DOM hooks see a real browser environment.
 const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
 const UI = await import('@helmx/ui')
 const SDK = await import('@helmx/plugin-client')

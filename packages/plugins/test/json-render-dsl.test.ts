@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
+import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
 import {
   formatSpecText,
@@ -445,10 +446,7 @@ test('spec-normalize: 扁平 elements 查表拦截原型链键（__proto__ / con
 })
 
 test('spec-primitives: 原型链查表拦截、组件切换 Hook 数量稳定，以及 Tabs / ActionBar 延迟求值回归', { timeout: 60_000 }, async (t) => {
-  const { GlobalRegistrator } = await import('@happy-dom/global-registrator')
-  if (typeof globalThis.document === 'undefined') {
-    GlobalRegistrator.register()
-  }
+  ensureHappyDom()
   const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { dirname, join, resolve } = await import('node:path')
