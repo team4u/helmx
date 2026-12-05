@@ -6,12 +6,12 @@ import {
   HelmxError,
   isAbsoluteTargetPath,
   parseNonEmptyLocalizedText,
+  redactJsonValue,
   type PluginConfigFieldSchema,
   type PluginDefinition,
   type PluginDiagnosticError,
   type PluginSummary,
 } from '@helmx/protocol';
-import { redactJsonValue } from '../redact.js';
 import type { CapabilityRegistry } from './capability-registry.js';
 import type { PluginTaskTracker } from './tracking.js';
 import type { UiRegistry } from './ui-registry.js';

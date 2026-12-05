@@ -1,5 +1,5 @@
 /**
- * End-to-end integration tests for kernel-owned `core:*` actions (`packages/kernel/src/runtime/core-actions.ts`):
+ * End-to-end integration tests for kernel-owned `core:*` actions (`packages/kernel/src/runtime/core-actions/`):
  * - Every domain (`core:conversations`, `core:profiles`, `core:models`, `core:nodes`, `core:plugins`, `core:asks`, `core:skills`)
  *   exercised through real `KernelRuntime.open` + `POST /api/actions/core%3A<domain>/<action>` + `run_action` tool;
  * - Plugin isolation: `GET /api/plugins` & `PluginHost.list()` exclude `core:*`, `before_turn` omits `core:*` from `<available_actions>`;
@@ -31,6 +31,7 @@ import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { apiCall } from './helpers/http-api.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -48,39 +49,6 @@ async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxH
     pluginManagementProvider: createPluginManagement,
   })
   return Object.assign(runtime, { __faux: faux })
-}
-
-async function apiCall(
-  kernel: KernelRuntime,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; code?: string; body: any }> {
-  try {
-    const response = await handleApi(
-      new Request(`http://hub${path}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }),
-      kernel as never,
-    )
-    const parsed = (await response.json().catch(() => undefined)) as any
-    return { status: response.status, code: parsed?.error?.code, body: parsed }
-  } catch (error) {
-    if (error instanceof HelmxError) {
-      return {
-        status: error.status,
-        code: error.code,
-        body: { error: { code: error.code, message: error.message, details: error.details } },
-      }
-    }
-    throw error
-  }
 }
 
 async function postCoreAction(

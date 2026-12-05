@@ -423,7 +423,7 @@ describe('atomic write permissions, dangling symlinks, wait-window retarget, and
     assert.equal(currentBytes.toString('utf8'), 'alpha=external\n')
   })
 
-  it('LocalHostExecutionEnv.writeFile creates parents, preserves mode, follows dangling symlinks, and returns FileError without throwing', { timeout: 60_000 }, async (t) => {
+  it('local execution env writeFile creates parents, preserves mode, follows dangling symlinks, and returns FileError without throwing', { timeout: 60_000 }, async (t) => {
     const dir = join(rootDir, 'local-host-atomic-write')
     mkdirSync(dir, { recursive: true })
     const env = createLocalExecutionEnv({ cwd: dir })
@@ -438,7 +438,7 @@ describe('atomic write permissions, dangling symlinks, wait-window retarget, and
         chmodSync(script, 0o755)
         const modeRes = await env.writeFile('tool.sh', '#!/bin/sh\necho 2\n', BACKGROUND_CONTEXT)
         assert.equal(modeRes.ok, true)
-        assert.equal(statSync(script).mode & 0o777, 0o755, 'LocalHostExecutionEnv.writeFile must preserve +x mode')
+        assert.equal(statSync(script).mode & 0o777, 0o755, 'local execution env writeFile must preserve +x mode')
       }
 
       const target = join(dir, 'dangling-dest.txt')

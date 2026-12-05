@@ -80,7 +80,7 @@ import {
   type AssembledRuntimeServices,
   type RuntimeServicesInit,
 } from './runtime-services.js'
-import { registerCoreActions } from './core-actions.js'
+import { registerCoreActions } from './core-actions/index.js'
 import { bootstrapCoreSkills } from './core-skills/index.js'
 import { clearRegistryToolAbortFallbacks } from './tool-registry.js'
 import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from './target-platform.js'

@@ -8,8 +8,8 @@
  *
  * Both message families differ intentionally:
  * - Shell family (`runShell` / `bash` / `runGate`): command execution wording;
- * - File family (`read`/`write`/`edit`/`register_artifact`): action-parameterized (`read`/`write`/`edit`)
- *   preserving exact character-for-character legacy phrasing expectations.
+ * - File family (`read`/`write`/`edit`/`register_artifact`): action-parameterized (`read`/`write`/`edit`);
+ *   both families are asserted verbatim by the tool tests, so their wording is part of the tool result surface.
  */
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { ExecutionTargetPort } from '../execution-ports.js'

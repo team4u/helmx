@@ -21,7 +21,7 @@ import {
   type PluginManifestUiItem,
   type PluginStatus,
 } from '@helmx/protocol';
-import { redactJsonValue } from '../redact.js';
+import { redactJsonValue } from '@helmx/protocol';
 import type { CapabilityRegistry } from './capability-registry.js';
 import type { PluginDocRegistry } from './doc-registry.js';
 import { isPluginStateActive } from './lifecycle-helpers.js';

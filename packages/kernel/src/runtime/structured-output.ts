@@ -1,7 +1,8 @@
 /**
  * Structured output for native subagents (extracted from spawn.ts).
  *
- * - register_structured_output tool: full AJV validation (reuses plugins/schema; rejects $async explicitly);
+ * - register_structured_output tool: full schema validation via `@helmx/protocol` (TypeBox-backed; `$async`
+ *   schemas are never accepted: top-level at the spawn declaration boundary, nested by the protocol compile);
  *   tool-level rejection lets the model retry in the same turn; result slots are isolated per conversation via
  *   an injected sessions Map (owned per Harness by the host instead of a module-global WeakMap);
  * - Text fallback extraction: extractJsonCandidates / scanBalanced (scans all balanced {...}/[...] literals,
@@ -76,19 +77,7 @@ export function buildStructuredOutputExtension(sessions: Map<number, StructuredO
   return defineExtension({ name: STRUCTURED_OUTPUT_EXTENSION_NAME, tools: [tool] }) as Extension
 }
 
-/** Reject $async at the declaration boundary: AJV async validation returns a Promise, and a truthy boolean check
- * would silently let invalid data pass (honesty invariant). */
-export function assertSchemaNotAsync(schema: Record<string, unknown>): void {
-  if ((schema as { $async?: unknown }).$async !== undefined) {
-    throw new HelmxError(
-      'invalid_plugin_schema',
-      'schema contains $async: native subagent synchronous validation boundary does not support async Schemas',
-      400,
-    )
-  }
-}
-
-/** Full AJV validation (reuses plugins/schema; $async is already rejected at compile time). */
+/** Full schema validation via `@helmx/protocol` (compiles once; `$async` schemas are rejected at the declaration boundary). */
 function validateAgainstSchema(
   value: unknown,
   schema: Record<string, unknown>,
@@ -280,8 +269,8 @@ export function extractAcceptedStructuredOutputFromEntries(
 }
 
 /**
- * Compatibility entrypoint: full AJV validation (reuses plugins/schema; rejects $async explicitly).
- * Preserved for existing consumers; equivalent to wrapping validateOrThrow in a boolean result.
+ * Validate one structured output value against its schema as `{ ok, errors }` (direct value only; string-encoded
+ * JSON is not decoded). `RuntimeAgentSpawn` maps a failure to its own `502 schema_validation_failed` contract.
  */
 export function validateJsonSchema(
   value: unknown,

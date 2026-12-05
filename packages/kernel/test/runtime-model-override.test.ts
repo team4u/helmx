@@ -10,11 +10,11 @@ import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createFauxCore, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary, ModelTiersCapability } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { handleApi } from '@helmx/hub-http'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { getSdkConversation } from '../src/runtime/sdk-ids.js'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
+import { apiCall } from './helpers/http-api.js'
 import { registerClosableTempDir } from '@helmx/test-kit/node'
 import { createEnvFabric } from '@helmx/envfabric'
 
@@ -65,32 +65,6 @@ function buildFauxCatalog() {
   const models = createModels()
   models.setProvider(provider)
   return { models, core, provider }
-}
-
-async function apiCall(
-  kernel: KernelRuntime,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; code?: string; body: any }> {
-  try {
-    const response = await handleApi(
-      new Request(`http://hub${path}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
-      }),
-      kernel as never,
-    )
-    const json = (await response.json().catch(() => undefined)) as any
-    return { status: response.status, code: json?.error?.code, body: json }
-  } catch (err) {
-    if (err instanceof HelmxError) {
-      return { status: err.status, code: err.code, body: { error: { code: err.code, message: err.message } } }
-    }
-    throw err
-  }
 }
 
 async function sdkAgent(kernel: KernelRuntime, id: number) {

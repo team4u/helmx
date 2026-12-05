@@ -24,9 +24,8 @@ import type {
   WhenBusy,
   WhenPendingAsk,
 } from '@helmx/protocol'
-import { HelmxError, deriveConversationTitle, isPlainObject } from '@helmx/protocol'
+import { HelmxError, deriveConversationTitle, isPlainObject, redactJsonValue } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
-import { redactJsonValue } from '../redact.js'
 import { conversationInputViolation } from '../shared/conversation-shape.js'
 import type { SecretStash } from '../services/index.js'
 import { redactAndDedupeContextReferences } from './context-references.js'

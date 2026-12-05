@@ -408,11 +408,11 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     await reloader.close()
   })
 
-  it('watches top-level dataDir non-recursively and attaches targeted recursive watchers only to profiles/ and skills/', { timeout: 60_000 }, async (t) => {
+  it('watches top-level dataDir non-recursively and attaches the only recursive watcher to profiles/ (never to skills/)', { timeout: 60_000 }, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'helmx-asset-reloader-targeted-'))
     t.after(() => rm(dir, { recursive: true, force: true }))
     await mkdir(join(dir, 'profiles'), { recursive: true })
-    await mkdir(join(dir, 'skills'), { recursive: true })
+    await mkdir(join(dir, 'skills'), { recursive: true }) // exists on disk but is never watched
     await mkdir(join(dir, 'artifacts', '1'), { recursive: true })
     await mkdir(join(dir, 'installed-plugins', 'demo', 'node_modules'), { recursive: true })
 
@@ -437,17 +437,42 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     })
 
     reloader.start()
-    assert.equal(created.length, 3)
+    assert.equal(created.length, 2)
     const rootWatch = created.find((w) => w.dir === dir)
     const profilesWatch = created.find((w) => w.dir === join(dir, 'profiles'))
-    const skillsWatch = created.find((w) => w.dir === join(dir, 'skills'))
     assert.equal(rootWatch?.recursive, false)
     assert.equal(profilesWatch?.recursive, true)
-    assert.equal(skillsWatch?.recursive, true)
+    assert.equal(created.some((w) => w.dir === join(dir, 'skills')), false, 'skills/ is not watched')
 
     profilesWatch!.onChange(['assistant/profile.json'])
     assert.equal(profileInvalidations, 1)
     assert.equal(reloadModelsCount, 0)
+
+    // Root-level creation of profiles/ (reported by the non-recursive watcher) attaches the recursive watcher lazily.
+    await reloader.close()
+    const lazy = new AssetReloader({
+      dataDir: dir,
+      reloadModels: async () => {},
+      reloadPluginConfig: async () => {},
+      notifyError: () => {},
+      createWatcher: (watchDir, onChange, opts) => {
+        created.push({ dir: watchDir, recursive: opts.recursive, onChange })
+        return { start() {}, close() {} }
+      },
+    })
+    const profileDir = join(dir, 'profiles')
+    await rm(profileDir, { recursive: true, force: true })
+    created.length = 0
+    lazy.start()
+    const lazyRootWatch = created.find((w) => w.dir === dir)
+    assert.ok(lazyRootWatch)
+    assert.equal(created.some((w) => w.dir === profileDir), false, 'missing profiles/ is not watched at start')
+    await mkdir(profileDir, { recursive: true })
+    lazyRootWatch.onChange(['profiles'])
+    assert.equal(created.filter((w) => w.dir === profileDir).length, 1, 'profiles/ created after start() attaches the recursive watcher exactly once')
+    lazyRootWatch.onChange(['profiles'])
+    assert.equal(created.filter((w) => w.dir === profileDir).length, 1, 'an attached profiles/ watcher is never duplicated')
+    await lazy.close()
 
     await reloader.close()
   })

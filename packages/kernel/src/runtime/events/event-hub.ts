@@ -32,7 +32,7 @@
  * `SessionDocEventHub`; shared defaults live in `./constants.ts`. `../events.ts` re-exports both.
  */
 import { randomUUID } from 'node:crypto'
-import { diffConversationLive } from '@helmx/protocol'
+import { diffConversationLive, redactJsonValue } from '@helmx/protocol'
 import type {
   ConversationLive,
   ConversationStreamEvent,
@@ -45,7 +45,6 @@ import type {
   HelmxTransientLiveFrame,
   MaybePromise,
 } from '@helmx/protocol'
-import { redactJsonValue } from '../../redact.js'
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
 import {
   assembleHelmxEvent,
@@ -451,7 +450,7 @@ export class EventHub {
     return { ...redacted, seq: Math.max(snap.seq, this.seqValue), bootId: this.bootId, serverTime: Date.now() }
   }
 
-  /** Subscribe to incremental frames; returns an unsubscribe function (HTTP layer consumes response(); this entrypoint serves programmatic callers and tests). */
+  /** Subscribe to incremental `{seq, event}` frames (in-process programmatic consumers such as the session-doc lifecycle); returns an unsubscribe function. */
   subscribe(listener: (frame: HelmxEventFrame) => void): () => void {
     this.subscribers.add(listener)
     return () => {

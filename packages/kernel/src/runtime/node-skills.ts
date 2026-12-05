@@ -12,6 +12,7 @@ import {
   HelmxError,
   assertSafeSkillRelativePath,
   assertSkillId,
+  errorMessageOf,
   escapeXml,
   expandSkillDirectoryPrefix,
   parseSkillFrontmatter,
@@ -57,10 +58,6 @@ interface CachedNodeSkillScan {
 }
 
 let nodeSkillsCacheByHost = new WeakMap<NodeSkillsHostPort, Map<string, CachedNodeSkillScan>>()
-
-function errorMessageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
 
 function errorCodeOf(err: unknown): string {
   return err instanceof HelmxError ? err.code : 'unknown'

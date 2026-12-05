@@ -29,8 +29,8 @@ import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget } from './tool-tar
 import { basenameForShape } from './file-env.js'
 import type { HelmxToolDeps } from '../tool-deps.js'
 
-/** Shared classification/limit messages for `register_artifact` (shared across preflight, post-open, and post-read).
- * Note: `'is directory'`, `'15 MiB'`, and `'not ordinary file'` wording are preserved for test compatibility. */
+/** Shared classification/limit messages for `register_artifact` (shared across preflight, post-open, and post-read);
+ * the `'is directory'`, `'15 MiB'`, and `'not ordinary file'` wording is asserted verbatim by the tool tests. */
 const registerIsDirectoryText = (path: string): string =>
   `register_failed: ${path} is directory; register_artifact only supports regular files`
 const artifactTooLargeText = (path: string, size: number): string =>

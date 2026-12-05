@@ -3,7 +3,7 @@
  *
  * Single source of truth shared by HTTP routes (`@helmx/hub-http` `conversation-routes.ts`),
  * kernel `ConversationService` (`runtime/conversation-service.ts`), and `core:conversations.*`
- * actions (`runtime/core-actions.ts`):
+ * actions (`runtime/core-actions/`):
  * - Optional CAS `expectedStateSeq` verification shared across human and agent callers;
  * - Self-mutation guard: forbids a conversation from invoking destructive `continue`/`abort`/`reset`/
  *   `delete`/`bulk_delete` or self-approving `asks.answer` on itself (`409 self_mutation_forbidden`);
@@ -92,7 +92,7 @@ export function assertNotSelfConversationMutation(
 }
 
 /** Validate optional `expectedStateSeq` CAS watermark shape at boundary (`400 validation_error`). */
-export function assertOptionalExpectedStateSeq(expectedStateSeq: number | undefined): void {
+function assertOptionalExpectedStateSeq(expectedStateSeq: number | undefined): void {
   if (
     expectedStateSeq !== undefined &&
     (!Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0)

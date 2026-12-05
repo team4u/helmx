@@ -22,6 +22,7 @@ import {
   waitFor,
 } from './helpers.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
+import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
@@ -232,31 +233,24 @@ describe('restart recovery', { timeout: 60_000 }, () => {
   })
 })
 
-describe('SSE snapshot + seq race', { timeout: 60_000 }, () => {
-  it('initial subscribe emits snapshot frame first followed strictly by deltas with seq > snapshot.seq', { timeout: 60_000 }, async () => {
+describe('Event stream snapshot + seq race (real kernel)', { timeout: 60_000 }, () => {
+  it('handshake snapshot frame comes first followed strictly by deltas with seq > snapshot.seq', { timeout: 60_000 }, async () => {
     const kernel = await openRuntime(join(root, 't7'))
     try {
-      const frames: Array<HelmxSnapshot | HelmxEventFrame> = []
-      // Inject race between publish and subscribe handoff by publishing from inside the subscribe callback.
-      kernel.events.sseStream((frame) => {
-        frames.push(frame)
-        if (frames.length === 1) {
-          // Publish immediately after snapshot is taken before buffer flush finishes (must arrive in next frame).
-          queueMicrotask(() => {
-            kernel.events.publish('notification', { level: 'info', title: 'race event' })
-          })
-        }
-        return true
-      })
-      await waitFor(() => frames.some((f) => 'event' in f), { timeoutMs: 5_000, intervalMs: 5 })
-      const snapshot = frames[0]
-      assert.ok(snapshot && 'conversations' in snapshot)
-      const eventFrames = frames.filter((f) => 'event' in f) as HelmxEventFrame[]
-      assert.ok(eventFrames.length >= 1)
-      assert.ok(eventFrames.every((f) => f.seq > (snapshot as HelmxSnapshot).seq))
-      const last = eventFrames[eventFrames.length - 1]
-      assert.ok(last)
-      assert.equal(last.event.type, 'notification')
+      const sink = new RecordingEventSink()
+      const handle = kernel.events.openStream(sink)
+      // Publish inside the atomic subscribe -> handshake window (before the transport goes live): the frame must
+      // buffer inside the kernel and follow the snapshot exactly once.
+      kernel.events.publish('notification', { level: 'info', title: 'race event' })
+      assert.equal(sink.frames.length, 0, 'nothing reaches the sink before the handshake is written')
+      assert.equal(startStream(handle, sink), true)
+      assert.deepEqual(sink.names(), ['snapshot', 'notification'])
+      const snapshot = sink.frames[0]!.data as HelmxSnapshot
+      assert.ok(Array.isArray(snapshot.conversations))
+      const delta = sink.frames[1]!.data as HelmxEventFrame
+      assert.ok(delta.seq > snapshot.seq)
+      assert.equal(delta.event.type, 'notification')
+      handle.close()
     } finally {
       await kernel.close()
     }

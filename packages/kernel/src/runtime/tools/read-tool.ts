@@ -6,7 +6,7 @@
  * Host strategy enforced outside the upstream mechanism:
  * - Target `(nodeId, cwd)` platform normalization and `Profile.restrictToCwd` guardrail (blocks lexical
  *   escapes and `@../` prefix escapes before touching the filesystem);
- * - Explicit remote pre-guards (`env_fabric_missing` / `node_offline`, never falling back to Hub disk);
+ * - Explicit remote pre-guard (`node_offline`, never falling back to Hub disk; the execution substrate is always injected);
  * - SecretStash redaction across text output, diagnostics, and structuredOutput;
  * - `READ_TOOL_META_SCHEMA` compliance for `details` and explicit error text when image limits fail.
  */
