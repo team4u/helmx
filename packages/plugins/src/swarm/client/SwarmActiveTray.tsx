@@ -8,7 +8,6 @@ import {
   Button,
   DockTray,
   DockTrayRow,
-  IconButton,
   Tooltip,
   resolveLocalizedText,
 } from '@helmx/ui'
@@ -51,7 +50,7 @@ function SwarmTrayLiveLine(props: {
   return <span className={props.inline ? 'dock-tray-frontline sw-tray-frontline' : 'dock-tray-row-live sw-tray-row-live'} title={text}>{text}</span>
 }
 
-function SwarmTrayRow(props: { item: SwarmTrayItem; nowMs: number | undefined; busy: boolean; onAbort: (key: string, name: string) => void }): ReactNode {
+function SwarmTrayRow(props: { item: SwarmTrayItem; nowMs: number | undefined }): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const { item, nowMs } = props
@@ -72,17 +71,6 @@ function SwarmTrayRow(props: { item: SwarmTrayItem; nowMs: number | undefined; b
       live={<SwarmTrayLiveLine conversationId={item.conversationId} isBlocked={item.isBlocked} fallback={item.doing} />}
       onOpen={() => ctx.openConversationDrawer(item.conversationId)}
       openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
-      actions={
-        <IconButton
-          variant="ghost"
-          size="xs"
-          icon="square"
-          className="dock-tray-row-abort"
-          disabled={props.busy}
-          label={resolveLocalizedText(C.ACTION_ABORT, locale)}
-          onClick={() => props.onAbort(`abort:${item.name}`, item.name)}
-        />
-      }
     />
   )
 }
@@ -93,7 +81,6 @@ function SwarmCoordinatorTray(props: { conversationId: number; groupId: string }
   const { conversationId, groupId } = props
   const conversations = useConversations()
   const [expanded, setExpanded] = useState(false)
-  const [busyKey, setBusyKey] = useState<string | undefined>(undefined)
 
   const rawBoard = usePluginSessionDoc<BoardViewDoc | null>('board-view', { conversationId })
   const board = useMemo(() => {
@@ -109,19 +96,6 @@ function SwarmCoordinatorTray(props: { conversationId: number; groupId: string }
 
   const hasBlocked = summary.blockedCount > 0
   const countText = C.trayCount(summary.blockedCount, summary.workingCount, locale)
-  const runAbort = (key: string, memberName: string): void => {
-    if (busyKey !== undefined) return
-    setBusyKey(key)
-    void ctx
-      .callAction('abort_worker', { groupId: board.group.id, name: memberName }, { conversationId })
-      .then((res) => {
-        if (res !== null && typeof res === 'object' && (res as { settled?: unknown }).settled === false) {
-          ctx.notify(C.trayAbortStillSettling(memberName, locale), 'warning')
-        }
-      })
-      .catch((err: unknown) => ctx.notify(C.trayAbortFailed(err instanceof Error ? err.message : String(err), locale), 'error'))
-      .finally(() => setBusyKey(undefined))
-  }
 
   const frontlineText = summary.frontline ? C.trayFrontline(summary.frontline, locale) : undefined
   const headlineItem = summary.items.find((i) => i.isBlocked) ?? summary.items[0]
@@ -168,7 +142,7 @@ function SwarmCoordinatorTray(props: { conversationId: number; groupId: string }
       }
     >
       {summary.items.map((item) => (
-        <SwarmTrayRow key={item.key} item={item} nowMs={nowMs} busy={busyKey !== undefined} onAbort={runAbort} />
+        <SwarmTrayRow key={item.key} item={item} nowMs={nowMs} />
       ))}
     </DockTray>
   )

@@ -46,8 +46,6 @@
 }
 
 .sw-panel-title,
-.sw-panel-member-model,
-.sw-panel-member-doing,
 .sw-panel-member-elapsed,
 .sw-panel-member-worktree,
 .sw-panel-retained-label,
@@ -90,11 +88,13 @@
 .sw-panel-section-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); }
 .sw-panel-empty-hint { font-size: 12px; color: var(--fg-muted); padding: 4px 0; }
 
-.sw-panel-member-abort { flex-shrink: 0; }
-.sw-panel-member-model { max-width: 140px; }
-.sw-panel-member-name { font-weight: 500; color: var(--fg); font-size: 12.5px; }
-.sw-panel-member-doing { color: var(--fg-muted); font-size: 11px; }
-.sw-panel-member-elapsed { margin-left: auto; flex-shrink: 0; max-width: 100%; font-size: 11px; color: var(--fg-muted); }
+.sw-panel-members {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.sw-panel-member-elapsed { font-size: 11px; color: var(--fg-muted); }
 .sw-panel-member-elapsed-warn { color: var(--warn); }
 .sw-panel-member-worktree { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--fg-muted); max-width: 100%; }
 .sw-panel-member-worktree > svg { flex-shrink: 0; }

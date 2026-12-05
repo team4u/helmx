@@ -39,6 +39,8 @@ export interface SwarmToolFacts {
   postKind?: BoardPostKind
   postTargets?: string[]
   model?: string
+  thinkingLevel?: string
+  appliedMode?: 'live' | 'restarted' | 'idle'
   retainedCount?: number
   postCount?: number
   seq?: number
@@ -78,6 +80,8 @@ export function resolveSwarmToolFacts(
       break
     case 'swarm_dispatch_worker':
       facts.taskExcerpt = asTrimmed(inp['prompt'], 96)
+      facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)
+      facts.thinkingLevel = asTrimmed(meta?.['effort'], 32) ?? asTrimmed(inp['effort'], 32)
       if (isPosInt(meta?.['seq'])) facts.seq = meta['seq']
       break
     case 'swarm_board_post': {
@@ -97,10 +101,14 @@ export function resolveSwarmToolFacts(
     case 'swarm_abort_worker':
       if (typeof meta?.['aborted'] === 'boolean') facts.aborted = meta['aborted']
       break
-    case 'swarm_switch_worker_model':
+    case 'swarm_switch_worker_model': {
       facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)
+      facts.thinkingLevel = asTrimmed(meta?.['effort'], 32) ?? asTrimmed(inp['effort'], 32)
+      const mode = meta?.['appliedMode']
+      if (mode === 'live' || mode === 'restarted' || mode === 'idle') facts.appliedMode = mode
       if (isPosInt(meta?.['seq'])) facts.seq = meta['seq']
       break
+    }
     case 'swarm_archive_worker':
       if (typeof meta?.['archived'] === 'boolean') facts.archived = meta['archived']
       break

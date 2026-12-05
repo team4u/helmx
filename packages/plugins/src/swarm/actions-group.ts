@@ -2,7 +2,7 @@ import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@
 import type { WorktreeInspectResult } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
-  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, setConversationTags, snapshotMemberTiming, swarmError,
+  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
   type BoardViewDoc, type CollabGroupRecord, type CollabGroupStatus, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import {
@@ -556,9 +556,12 @@ function archiveMemberDraft(
   const summary = readConversation(m.conversationId)
   const timing = snapshotMemberTiming(summary, now)
   const archivedModel = summary?.model?.trim()
+  const archivedThinkingLevel = normalizeThinkingLevel(summary?.thinkingLevel)
   m.lifecycle = 'archived'
   m.archivedAt = now
   if (archivedModel) m.model = archivedModel
+  if (archivedThinkingLevel !== undefined) m.thinkingLevel = archivedThinkingLevel
+  else delete m.thinkingLevel
   if (timing.runDurationMs !== undefined) m.runDurationMs = timing.runDurationMs
   if (timing.turnCount !== undefined) m.turnCount = timing.turnCount
   delete m.wakeupRecovery
@@ -576,7 +579,7 @@ export function createGroupHandlers(
     input: { title: string; objective?: string; conversationId?: number },
     contextConvId: number | undefined,
     idempotencyKey?: string,
-  ): Promise<{ groupId: string; group: BoardViewDoc['group'] }> => {
+  ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
     if (typeof input.title !== 'string' || !input.title.trim()) throw new HelmxError('validation_error', 'create_group 需要非空 title', 400, {})
     if (input.conversationId !== undefined && contextConvId !== undefined && input.conversationId !== contextConvId) {
       throw new HelmxError('validation_error', `conversationId 冲突：输入指定 #${input.conversationId} 与调用上下文 #${contextConvId} 不一致`, 400, { inputConversationId: input.conversationId, contextConversationId: contextConvId })

@@ -167,10 +167,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
         effectiveBoard={effectiveBoard}
         model={model}
         nowMs={s.nowMs}
-        isCoordinatorActive={isCoordinatorActive}
-        busyAction={s.busyAction}
         onOpenConversation={s.ctx.openConversationDrawer}
-        onAbortMember={s.runAbortMember}
       />
 
       {model.retainedWorktrees?.length ? (

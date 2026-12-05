@@ -37,8 +37,13 @@ const worktreeSlots: WorktreeSlotComponents = {
 
 function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
   const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
-  const found = buttons.find((b) => (b.textContent ?? '').includes(text))
-  assert.ok(found !== undefined, `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent).join(' | ')}）`)
+  const found = buttons.find(
+    (b) => (b.textContent ?? '').includes(text) || (b.getAttribute('aria-label') ?? '').includes(text),
+  )
+  assert.ok(
+    found !== undefined,
+    `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent || b.getAttribute('aria-label') || '').join(' | ')}）`,
+  )
   return found
 }
 
@@ -84,26 +89,24 @@ test('时间线行与工作台节点主按钮点击触发 openConversationDrawer
     toolUi.unmount()
   }
 
-  // 2. WorkflowWorkbenchPanel 内 ExecutionNodeRow：主按钮打开抽屉、同级 Abort 与只读 View changes 不触发抽屉
+  // 2. WorkflowWorkbenchPanel 内 ExecutionNodeRow（统一 ExecutionCard）：主按钮打开抽屉、头部零误触 Abort、同级只读 file-diff 不触发抽屉
   h.log.drawers.length = 0
   const wbUi = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
-    const mainBtn = wbUi.container.querySelector('button.wf-node-clickable') as HTMLButtonElement | null
+    const mainBtn = wbUi.container.querySelector('button.helmx-exec-card-main') as HTMLButtonElement | null
     assert.ok(mainBtn !== null)
     assert.equal(mainBtn.querySelectorAll('button').length, 0, '主导航按钮内严禁嵌套交互元素')
     act(() => mainBtn.click())
     assert.deepEqual(h.log.drawers, [11])
 
     h.log.drawers.length = 0
-    const abortBtn = wbUi.container.querySelector('.wf-node-actions .btn-danger') as HTMLButtonElement | null
-    assert.ok(abortBtn !== null)
-    await act(async () => { abortBtn.click() })
-    const inspectBtn = buttonByText(wbUi.container, 'View changes')
-    await act(async () => { inspectBtn.click() })
-    assert.deepEqual(
-      h.log.actions.map((a) => [a.pluginId, a.actionId, a.input]),
-      [['builtin:workflow', 'abort', { runId: 'wf_bg' }]],
+    assert.ok(
+      wbUi.container.querySelector('.helmx-exec-card-actions .btn-danger') === null,
+      '原生运行中子代理头部绝不挂载中止按钮（防移动端误触，停止留在详情会话抽屉内）',
     )
+    const inspectBtn = buttonByText(wbUi.container, 'View changes')
+    assert.ok(inspectBtn.classList.contains('chg-compact-slot-btn'))
+    await act(async () => { inspectBtn.click() })
     assert.deepEqual(h.log.workbenchTabs, ['plugin:builtin:changes/changes'])
     assert.deepEqual(h.log.workbenchParams, [{ wt: 'local:/wt/x' }])
     assert.deepEqual(h.log.splitScreens, [])
@@ -218,7 +221,7 @@ test('单卡后台子代理 Resume：派发 run({ resumeFromRunId, conversationI
   })
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
-    const resumeBtn = [...ui.container.querySelectorAll('.wf-node-actions button')].find((b) =>
+    const resumeBtn = [...ui.container.querySelectorAll('.helmx-exec-card-actions button')].find((b) =>
       (b.getAttribute('aria-label') ?? b.textContent ?? '').includes('Resume'),
     ) as HTMLButtonElement | undefined
     assert.ok(resumeBtn !== undefined)
@@ -240,7 +243,7 @@ test('单卡后台子代理 Resume：派发 run({ resumeFromRunId, conversationI
 
     h.setRuns(1, [{ ...failedSub, resumedByRunId: 'wf_sub_resumed' }])
     assert.equal(
-      [...ui.container.querySelectorAll('.wf-node-actions button')].some((b) =>
+      [...ui.container.querySelectorAll('.helmx-exec-card-actions button')].some((b) =>
         (b.getAttribute('aria-label') ?? b.textContent ?? '').includes('Resume'),
       ),
       false,
@@ -477,22 +480,23 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     wfToolUi.unmount()
   }
 
-  // 4. ExecutionNodeRow：紧凑 worktree 徽章 + 紧凑纯图标清理按钮 + 次要元数据落入 .wf-node-meta 不挤占顶行
+  // 4. ExecutionNodeRow（统一 ExecutionCard）：顶栏不裸露长分支、单左 chevron 无重复展开钮、次要元数据落入 .helmx-exec-card-meta
   const wbUi = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
     const managedCard = wbUi.container.querySelector('[data-run-id="wf_managed"]')
     assert.ok(managedCard !== null)
-    const header = managedCard.querySelector('.wf-node-header')
-    const metaRow = managedCard.querySelector('.wf-node-meta')
-    assert.ok(header !== null && metaRow !== null, '有次要元数据时应独立渲染 .wf-node-meta 行')
+    const header = managedCard.querySelector('.helmx-exec-card-header')
+    const metaRow = managedCard.querySelector('.helmx-exec-card-meta')
+    assert.ok(header !== null && metaRow !== null, '有次要元数据时应独立渲染 .helmx-exec-card-meta 行')
     assert.equal(header.textContent?.includes('helmx/spawn-ef72f001'), false, '工作台顶行不裸露 helmx/spawn-* 哈希分支')
-    assert.equal(header.textContent?.includes('Cached'), false, 'Cached 徽章应下沉至 .wf-node-meta')
-    assert.equal(header.textContent?.includes('Gate passed'), false, 'Gate 徽章应下沉至 .wf-node-meta')
+    assert.equal(header.textContent?.includes('Cached'), false, 'Cached 徽章应下沉至 .helmx-exec-card-meta')
+    assert.equal(header.textContent?.includes('Gate passed'), false, 'Gate 徽章应下沉至 .helmx-exec-card-meta')
+    assert.equal(managedCard.querySelectorAll('button[aria-expanded]').length, 1, '全卡仅保留唯一左沿展开开关，绝无双 chevron')
     assert.match(metaRow.textContent ?? '', /Cached/)
     assert.match(metaRow.textContent ?? '', /Try #2/)
     assert.match(metaRow.textContent ?? '', /Gate passed/)
-    const modelBadge = metaRow.querySelector('.wf-model-badge.badge.badge-neutral.mono')
-    assert.ok(modelBadge !== null, '工作台节点应渲染统一风格模型徽章')
+    const modelBadge = metaRow.querySelector('.helmx-model-badge.badge.badge-neutral.mono')
+    assert.ok(modelBadge !== null, '工作台节点应渲染统一风格 ModelBadge')
     assert.equal(modelBadge.textContent, 'glm-5')
     assert.equal(modelBadge.getAttribute('title'), 'openai/glm-5')
     const statsEl = metaRow.querySelector('.wf-node-stats')
@@ -704,9 +708,9 @@ test('aborted 卡片：resumable=false 隐藏续跑按钮并在 KvGrid 与 warn 
     // 1) nonResumableAborted：顶栏不渲染「续跑」按钮；展开后 KvGrid 展示双语原因；展开节点错误框为 warn 色调
     const noCard = ui.container.querySelector('[data-run-id="wf_abort_no"]')!
     assert.ok(noCard !== null)
-    const noCardButtons = [...noCard.querySelectorAll('.wf-run-actions button')]
-    assert.equal(noCardButtons.some((b) => (b.textContent ?? '').includes('续跑')), false)
-    const noToggle = noCard.querySelector('.wf-run-toggle') as HTMLButtonElement | null
+    const noCardButtons = [...noCard.querySelectorAll('.helmx-exec-card-actions button')]
+    assert.equal(noCardButtons.some((b) => (b.getAttribute('aria-label') ?? b.textContent ?? '').includes('续跑')), false)
+    const noToggle = noCard.querySelector('.helmx-exec-card-main[aria-expanded]') as HTMLButtonElement | null
     if (noToggle?.getAttribute('aria-expanded') !== 'true') {
       await act(async () => {
         noToggle?.click()
@@ -714,7 +718,7 @@ test('aborted 卡片：resumable=false 隐藏续跑按钮并在 KvGrid 与 warn 
     }
     assert.ok(noCard.textContent!.includes('不可续跑（含未确认完成或失败的非幂等步骤，可能已产生外部副作用）'))
 
-    const nodeExpandBtn = noCard.querySelector('.wf-node-clickable') as HTMLButtonElement | null
+    const nodeExpandBtn = noCard.querySelector('.helmx-exec-card-nested .helmx-exec-card-main[aria-expanded]') as HTMLButtonElement | null
     assert.ok(nodeExpandBtn !== null)
     await act(async () => {
       nodeExpandBtn.click()
@@ -725,7 +729,7 @@ test('aborted 卡片：resumable=false 隐藏续跑按钮并在 KvGrid 与 warn 
     // 2) resumableAborted：渲染「续跑」按钮，点击触发 run({ resumeFromRunId })，报错使用「续跑失败」而非「重放失败」
     const okCard = ui.container.querySelector('[data-run-id="wf_abort_ok"]')!
     assert.ok(okCard !== null)
-    const resumeBtn = buttonByText(okCard.querySelector('.wf-run-actions')!, '续跑')
+    const resumeBtn = buttonByText(okCard.querySelector('.helmx-exec-card-actions')!, '续跑')
     await act(async () => {
       resumeBtn.click()
     })
@@ -744,8 +748,8 @@ test('aborted 卡片：resumable=false 隐藏续跑按钮并在 KvGrid 与 warn 
     // 3) 独立 aborted 子代理（missing_execution_handle）：无续跑按钮，展开显示双语不可续跑原因
     const subCard = ui.container.querySelector('[data-run-id="wf_sub_no_handle"]')!
     assert.ok(subCard !== null)
-    assert.equal(subCard.querySelectorAll('.wf-node-actions button[aria-label="续跑"]').length, 0)
-    const subExpandBtn = subCard.querySelector('.wf-node-clickable') as HTMLButtonElement | null
+    assert.equal(subCard.querySelectorAll('.helmx-exec-card-actions button[aria-label="续跑"]').length, 0)
+    const subExpandBtn = subCard.querySelector('.helmx-exec-card-main[aria-expanded]') as HTMLButtonElement | null
     assert.ok(subExpandBtn !== null)
     await act(async () => {
       subExpandBtn.click()

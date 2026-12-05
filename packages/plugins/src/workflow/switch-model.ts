@@ -199,9 +199,9 @@ export async function switchWorkflowModel(
         { runId, ...(requestedNodeId !== undefined ? { nodeId: requestedNodeId } : {}) },
       )
     }
-    const childId = targetNode.conversationId ?? run.execution?.conversationId
+    const childId = targetNode.conversationId
     if (childId === undefined) {
-      const isExternal = targetNode.executionId !== undefined || run.execution?.executionId !== undefined
+      const isExternal = targetNode.executionId !== undefined
       throw swErr(
         isExternal ? 'switch_model_unsupported_target' : 'switch_model_target_not_ready',
         isExternal

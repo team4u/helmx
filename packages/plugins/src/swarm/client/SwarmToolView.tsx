@@ -5,6 +5,7 @@ import { useMemo, type ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import {
   Badge,
+  ModelBadge,
   StatusLight,
   TimelineRow,
   formatDurationMs,
@@ -78,7 +79,6 @@ function buildTraceSummary(facts: SwarmToolFacts, locale: HelmxLocale): string {
       break
     case 'swarm_switch_worker_model':
       if (facts.memberName) parts.push(`@${facts.memberName}`)
-      if (facts.model) parts.push(facts.model)
       break
     case 'swarm_inspect_worker':
     case 'swarm_archive_worker':
@@ -160,6 +160,11 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
       icon={facts.toolName === 'swarm_dispatch_worker' ? 'bot' : 'network'}
       error={isError}
       summary={displaySummary}
+      secondary={
+        facts.model !== undefined ? (
+          <ModelBadge model={facts.model} thinkingLevel={facts.thinkingLevel} />
+        ) : undefined
+      }
       disclosure={props.disclosure}
       navigation={navigation}
       status={(

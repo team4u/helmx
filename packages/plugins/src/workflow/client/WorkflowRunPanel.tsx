@@ -12,15 +12,17 @@ import {
   Button,
   Callout,
   EmptyState,
+  ExecutionCard,
   HelmxIcon,
+  IconButton,
   LoadingState,
+  ModelBadge,
   Stack,
   StatusLight,
   resolveLocalizedText,
   usePersistedState,
 } from '@helmx/ui'
 import {
-  formatModelShortName,
   useConversations,
   usePluginAction,
   usePluginContext,
@@ -31,6 +33,7 @@ import {
   COPY,
   actionFailedNotice,
   replayAcceptedNotice,
+  reportToggleLabel,
   resumeInitiatedNotice,
   selfVsSubtreeAriaLabel,
   statusLabel,
@@ -52,7 +55,7 @@ import {
   isActiveExecutionStatus,
   listResumableFailedRuns,
   resolveRunDisplayName,
-  resolveRunModels,
+  resolveRunModelSpecs,
   statusFromRun,
   type ExecutionNode,
 } from './execution-model.js'
@@ -155,58 +158,57 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
   const statusAriaLabel =
     effectiveStatus !== selfStatus ? selfVsSubtreeAriaLabel(selfStatus, effectiveStatus, locale) : undefined
   const displayName = resolveRunDisplayName(run)
-  const runModels = useMemo(() => resolveRunModels(run, conversationsById), [run, conversationsById])
-  const visibleRunModels = runModels.slice(0, MAX_RUN_MODEL_BADGES)
-  const hiddenRunModels = runModels.slice(MAX_RUN_MODEL_BADGES)
+  const runModelSpecs = useMemo(() => resolveRunModelSpecs(run, conversationsById), [run, conversationsById])
+  const visibleRunModels = runModelSpecs.slice(0, MAX_RUN_MODEL_BADGES)
+  const hiddenRunModels = runModelSpecs.slice(MAX_RUN_MODEL_BADGES)
   const totalNodes = run.nodes?.length ?? 0
   const doneNodes = run.nodes?.filter((n) => n.status === 'done').length ?? 0
   const canResume = canResumeWorkflowRun(run)
   const canReplay = canReplayWorkflowRun(run)
+  const cardTone = effectiveStatus === 'error' ? 'error' : effectiveStatus === 'blocked' ? 'warn' : 'default'
+  const hasHeaderBadges = Boolean(run.savedName) || totalNodes > 0
+  const hasHeaderActions = canResume || canReplay
 
   return (
-    <div className={`wf-run-card${effectiveStatus === 'error' ? ' wf-run-card-error' : ''}`}>
-      <div className="wf-run-header">
-        <div className="wf-run-head">
-          <button
-            type="button"
-            className="wf-run-toggle"
-            aria-expanded={open}
-            aria-controls={bodyId}
-            onClick={onToggle}
-          >
-            <HelmxIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
-            <StatusLight
-              status={executionLightStatus(effectiveStatus)}
-              label={statusAriaLabel ?? statusLabel(effectiveStatus, locale)}
-            />
-            <span className="wf-run-title" title={displayName}>
-              {displayName}
-            </span>
+    <ExecutionCard
+      containerHeader
+      tone={cardTone}
+      disclosure={{
+        open,
+        controls: bodyId,
+        label: reportToggleLabel(displayName, open, locale),
+        onToggle,
+      }}
+      status={(
+        <StatusLight
+          status={executionLightStatus(effectiveStatus)}
+          label={statusAriaLabel ?? statusLabel(effectiveStatus, locale)}
+        />
+      )}
+      title={displayName}
+      badges={
+        hasHeaderBadges ? (
+          <>
             {run.savedName ? <Badge tone="neutral">{t(COPY.runSavedBadge)}</Badge> : null}
             {totalNodes > 0 ? (
               <Badge tone="neutral" className="tabular-nums">{`${doneNodes}/${totalNodes}`}</Badge>
             ) : null}
-            <WorkflowTimingClock run={run} className="wf-run-elapsed" />
-          </button>
-
-          <div className="wf-run-actions">
-            {run.status === 'running' ? (
-              <Button
-                variant="danger"
-                size="xs"
-                icon="square"
-                disabled={actionCtl.pending}
-                onClick={() => void actionCtl.run('abort', { runId: run.id }, { key: `abort:${run.id}` })}
-              >
-                {t(COPY.abort)}
-              </Button>
-            ) : null}
+          </>
+        ) : undefined
+      }
+      timing={<WorkflowTimingClock run={run} className="wf-run-elapsed" />}
+      actions={
+        hasHeaderActions ? (
+          <>
             {canResume ? (
-              <Button
+              <IconButton
+                variant="secondary"
                 size="xs"
                 icon="rotate-cw"
                 pending={actionCtl.pendingKey === `resume:${run.id}`}
                 disabled={actionCtl.pending}
+                label={t(COPY.resume)}
+                title={t(COPY.resume)}
                 onClick={() =>
                   void actionCtl.run(
                     'run',
@@ -223,13 +225,12 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
                     },
                   )
                 }
-              >
-                {t(COPY.resume)}
-              </Button>
+              />
             ) : null}
             {canReplay ? (
               <WorkflowReplayPopover
                 run={run}
+                iconOnly
                 buttonSize="xs"
                 buttonVariant="secondary"
                 popoverAlign="end"
@@ -258,50 +259,65 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
                 }}
               />
             ) : null}
-          </div>
-        </div>
-        {runModels.length > 0 ? (
-          <div className="wf-run-meta">
-            {visibleRunModels.map((model) => (
-              <Badge key={model} tone="neutral" mono className="wf-model-badge" title={model}>
-                {formatModelShortName(model)}
-              </Badge>
+          </>
+        ) : undefined
+      }
+      meta={
+        runModelSpecs.length > 0 ? (
+          <>
+            {visibleRunModels.map((spec) => (
+              <ModelBadge
+                key={`${spec.model}\0${spec.thinkingLevel ?? ''}`}
+                model={spec.model}
+                thinkingLevel={spec.thinkingLevel}
+              />
             ))}
             {hiddenRunModels.length > 0 ? (
-              <Badge tone="neutral" className="tabular-nums" title={hiddenRunModels.join('\n')}>
+              <Badge
+                tone="neutral"
+                className="tabular-nums"
+                title={hiddenRunModels
+                  .map((s) => (s.thinkingLevel ? `${s.model} · ${s.thinkingLevel}` : s.model))
+                  .join('\n')}
+              >
                 {`+${hiddenRunModels.length}`}
               </Badge>
             ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      <div id={bodyId} hidden={!open}>
-        {open ? (
-          <div className="wf-run-body">
-            <WorkflowRunDetail
-              run={run}
-              conversationsById={conversationsById}
-              childrenByNodeId={childrenByNodeId}
-              descendantNodes={childNodes}
-              inspectedNodeById={inspectedNodeById}
-              inspectLoading={inspected.loading}
-              inspectError={inspected.error}
-              onRequestInspect={() => setNodeInspectRequested(true)}
-              onRetryInspect={inspected.retry}
-              hasResult={inspected.hasResult}
-              hasResolvedResult={inspected.hasResolvedResult}
-              resolvedResult={inspected.result}
-              collapsibleResult
-              resultOpen={resultOpen}
-              onToggleResult={onToggleResult}
-              showModeRow={false}
-              showPhasesHeading={false}
-            />
-          </div>
-        ) : null}
-      </div>
-    </div>
+          </>
+        ) : undefined
+      }
+    >
+      {open ? (
+        <div id={bodyId} className="wf-run-body">
+          <WorkflowRunDetail
+            run={run}
+            conversationsById={conversationsById}
+            childrenByNodeId={childrenByNodeId}
+            descendantNodes={childNodes}
+            inspectedNodeById={inspectedNodeById}
+            inspectLoading={inspected.loading}
+            inspectError={inspected.error}
+            onRequestInspect={() => setNodeInspectRequested(true)}
+            onRetryInspect={inspected.retry}
+            hasResult={inspected.hasResult}
+            hasResolvedResult={inspected.hasResolvedResult}
+            resolvedResult={inspected.result}
+            collapsibleResult
+            resultOpen={resultOpen}
+            onToggleResult={onToggleResult}
+            showModeRow={false}
+            showPhasesHeading={false}
+            onAbort={
+              run.status === 'running'
+                ? () => void actionCtl.run('abort', { runId: run.id }, { key: `abort:${run.id}` })
+                : undefined
+            }
+            abortPending={actionCtl.pendingKey === `abort:${run.id}`}
+            abortDisabled={actionCtl.pending}
+          />
+        </div>
+      ) : undefined}
+    </ExecutionCard>
   )
 }
 

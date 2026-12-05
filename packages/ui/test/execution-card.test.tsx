@@ -115,7 +115,7 @@ test('ExecutionCard: split disclosure + navigation renders two sibling buttons (
     const buttons = [...host.querySelectorAll('button')]
     assert.equal(buttons.length, 3, 'disclosure + main navigation + trailing action are three sibling buttons')
     for (const btn of buttons) {
-      assert.equal(btn.querySelector('button'), null, 'must never nest a button inside another button')
+      assert.ok(btn.querySelector('button') === null, 'must never nest a button inside another button')
     }
     const disclosureBtn = host.querySelector<HTMLButtonElement>('.helmx-exec-card-disclosure')
     const mainBtn = host.querySelector<HTMLButtonElement>('button.helmx-exec-card-main')

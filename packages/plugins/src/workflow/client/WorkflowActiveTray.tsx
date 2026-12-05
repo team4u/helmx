@@ -18,7 +18,6 @@ import {
 import {
   useConversation,
   useConversations,
-  usePluginAction,
   usePluginContext,
   usePluginLocale,
   useSharedNowMs,
@@ -26,7 +25,6 @@ import {
 import type { WorkflowRunSummary } from '../../contracts-types.js'
 import {
   COPY,
-  actionFailedNotice,
   statusLabel,
   traceOpenChildLabel,
   traceOpenWorkbenchRunLabel,
@@ -98,11 +96,6 @@ function ActiveTrayInner(props: {
 
   const hasTimer = summary.earliestStartedAt !== undefined || summary.earliestPendingAskSince !== undefined
   const nowMs = useSharedNowMs(hasTimer)
-
-  const abortCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) => actionFailedNotice(t(COPY.abort), err instanceof Error ? err.message : String(err), locale),
-  })
 
   const hasBlocked = summary.blockedCount > 0
   const singleItem = summary.items.length === 1 ? summary.items[0] : undefined
@@ -186,21 +179,6 @@ function ActiveTrayInner(props: {
         }
         onOpen={openRow}
         openAriaLabel={openAria}
-        actions={
-          item.canAbort && item.runId !== undefined ? (
-            <Button
-              variant="danger"
-              size="xs"
-              icon="square"
-              disabled={abortCtl.pending}
-              title={t(COPY.abort)}
-              aria-label={t(COPY.abort)}
-              onClick={() => void abortCtl.run('abort', { runId: item.runId! }, { key: `abort:${item.runId!}` })}
-            >
-              <span className="dock-tray-action-label">{t(COPY.abort)}</span>
-            </Button>
-          ) : undefined
-        }
       />
     )
   }
@@ -227,7 +205,7 @@ function ActiveTrayInner(props: {
       elapsed={trayElapsed}
       barAction={
         <Button
-          variant="ghost"
+          variant="secondary"
           size="xs"
           icon="workflow"
           className="dock-tray-workbench dock-tray-workbench-btn"

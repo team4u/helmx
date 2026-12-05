@@ -12,8 +12,8 @@
 ### 对话与 Web 入口
 
 1. **一句话开启协作**：在顶层人类会话输入 `/skill:swarm <任务描述>`，插件会在当前会话自动建立（或复用）活跃协同编组，并在同回合解锁 `swarm_*` 工具；也可以直接用自然语言让助理拆队协同（模型会先调用 `swarm_create_group`）。
-2. **右侧「Swarm 协同编组」面板**：实时展示编组目标、各成员状态、模型、分支与最近黑板动态。存在多个历史组时，面板顶部提供**编组切换器**（聚合当前活跃组与最近最多 50 个已结单历史编组）；点击时间线回执卡或工具轨迹行可按 `groupId`（及可选 `postSeq`）深链直达目标编组。
-3. **主控活动托盘**：有成员正在执行或等待人工审批（`blocked`）时，输入框上方显示活动托盘，支持一键查看成员会话或中止当前回合。
+2. **右侧「Swarm 协同编组」面板**：通过共享 `<ExecutionCard>` + `<ModelBadge>` 实时展示编组目标、各成员状态、模型与思考强度（`thinkingLevel`）、分支与最近黑板动态。存在多个历史组时，面板顶部提供**编组切换器**（聚合当前活跃组与最近最多 50 个已结单历史编组）；点击时间线回执卡或工具轨迹行可按 `groupId`（及可选 `postSeq`）深链直达目标编组。
+3. **主控活动托盘**：有成员正在执行或等待人工审批（`blocked`）时，输入框上方显示活动托盘，支持一键查看成员会话详情（停止成员位于详情会话抽屉内，卡片头部与托盘行不放中止按钮以防移动端误触）。
 
 ### CLI 速用示例
 
@@ -69,7 +69,7 @@ flowchart LR
 
 - **面板交互**：支持按 `groupId`（及可选 `postSeq`）深链跳转；顶部**编组切换器**列出当前活跃组及最近最多 `50` 个已结单历史编组（展示标题、状态与创建时间）；消息正文里的 `#seq` 支持点击弹出**引用速览浮卡**（浮卡内可连续点击更早引用并回退、通过 `seqs` 精确补拉早期帖子，点「定位到列表」后出现 `← 返回 #seq` 回跳栈）；非默认 `wake` 会在帖子头展示轻量状态标签；「查看完整记录」一次加载最多 200 条，可继续「加载更早记录」。
 - **无缝衔接改动检视**：活跃工作树成员行、结单后的「保留待合入分支」行及看板 `worktreeSnapshot` 行均通过 `worktree-actions` 插槽开放给 [`builtin:changes`](changes.md)，一键直达对应工作树的只读彩色 Diff。
-- **输入框 `@` 补全与成员管理**：参与者会话输入 `@` 可补全活跃成员、`@coordinator` 或 `@all`；`swarm_switch_worker_model` 支持在成员空闲或失败后原位更换模型（`provider/model` 或 `tier/<id>`）与思考强度并可选附带 `prompt` 立即续跑（保留会话历史与工作树持有锁）；`swarm_abort_worker` 在中止前携带 `expectedStateSeq` 做受守护中止（遇同轮并发状态推进最多重试 2 次）、等待成员回合结算至空闲，并撤防尚未投递的 `pendingWakeupSeq`（不丢弃未读帖子，后续新 `brief` 或带 `prompt` 切模会自动一并扫入）同时返回 `settled` 与可选 `pausedWakeupCount`；`swarm_board_status` 对存在已暂停未读唤醒的空闲成员附带 `pausedWakeups=N`。
+- **输入框 `@` 补全与成员管理**：参与者会话输入 `@` 可补全活跃成员、`@coordinator` 或 `@all`；`swarm_switch_worker_model` 支持在**成员空闲、失败或正在运行（`working`）**时原位更换模型（`provider/model` 或 `tier/<id>`）与思考强度（保留会话历史与工作树持有锁）：默认 `restart: false` 走运行中热切换（`appliedMode: 'live'`，不中断在途工具，当前回合下一次 LLM 请求即切到新模型），显式传 `restart: true` 则中止当前回合、等待结算、切模并立即唤醒续跑（`appliedMode: 'restarted'`）；若目标成员存在待审批 `AskDoc`，在内核串行域原子拒报 `409 ask_pending`（`restart: true` 会先行中止并释放审批后再切模）；`swarm_create_group`、`swarm_dispatch_worker`、`swarm_archive_worker`、`swarm_board_status` 与 `<swarm_board_report>` 均前置披露单组并发活跃成员上限 `maxWorkersPerGroup`（默认 `12`）与剩余名额，便于主控分批派工并归档闲置成员；`swarm_abort_worker` 在中止前携带 `expectedStateSeq` 做受守护中止（遇同轮并发状态推进最多重试 2 次）、等待成员回合结算至空闲，并撤防尚未投递的 `pendingWakeupSeq`（不丢弃未读帖子，后续新 `brief` 或带 `prompt` 切模会自动一并扫入）同时返回 `settled` 与可选 `pausedWakeupCount`；`swarm_board_status` 对存在已暂停未读唤醒的空闲成员附带 `pausedWakeups=N`。
 
 ### 4. 结单、分支保留（`keepWorktree`）与非 Linux 清理（`allowUnverifiedUsage`）
 
@@ -91,7 +91,7 @@ flowchart LR
 | `board_read` | `swarm_board_read` | `helmx swarm board-read` | 分页读黑板（`sinceSeq`/`seqs`/`limit` 1..200，`idempotent: true`）（全组成员及历史成员） |
 | `board_status` | `swarm_board_status` | `helmx swarm board-status` | 查编组态势、成员游标、实时状态与保留工作树（`idempotent: true`）（全组成员及历史成员） |
 | `abort_worker` | `swarm_abort_worker` | `helmx swarm abort-worker` | 原位中止成员当前回合、撤防待唤醒门铃并等待结算空闲，保留历史、未读帖与工作树（主控） |
-| `switch_worker_model` | `swarm_switch_worker_model` | `helmx swarm switch-model` | 给闲置成员原位换模型与思考档位，可选 `prompt` 立即唤醒（主控） |
+| `switch_worker_model` | `swarm_switch_worker_model` | `helmx swarm switch-model` | 给空闲或运行中成员原位换模型与思考档位（默认运行中热切下次请求生效，传 `restart: true` 中止并立即用新模型重启；支持可选 `prompt`）（主控） |
 | `inspect_worker` | `swarm_inspect_worker` | `helmx swarm inspect-worker` | 查成员近期时间线、产物列表与工作树 ID（`idempotent: true`）（全组成员） |
 | `archive_worker` | `swarm_archive_worker` | `helmx swarm archive-worker` | 归档闲置成员并处理工作树租约（支持 `keepWorktree`/`force`/`allowUnverifiedUsage`）（主控） |
 | `close_group` | `swarm_close_group` | `helmx swarm close-group` | 结单、归档全员并清理或保留工作树（支持 `keepWorktree`/`abortRunning`/`force`/`allowUnverifiedUsage`/`summary`）（主控） |

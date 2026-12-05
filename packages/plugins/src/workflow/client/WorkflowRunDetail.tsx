@@ -11,10 +11,13 @@ import {
   Badge,
   Button,
   Callout,
+  ConfirmDialog,
   CopyButton,
+  IconButton,
   Input,
   KvGrid,
   LoadingState,
+  ModelBadge,
   MonoId,
   PopoverContent,
   PopoverRoot,
@@ -28,6 +31,7 @@ import { MarkdownView, usePluginContext, usePluginLocale } from '@helmx/plugin-c
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import {
   COPY,
+  abortRunConfirmDesc,
   nonResumableReasonLabel,
   replayMetaText,
   runDrawerPendingAskItem,
@@ -40,7 +44,8 @@ import {
   collectPendingAskConversations,
   executionLightStatus,
   extractWorkflowLogs,
-  resolveRunModels,
+  resolveRunDisplayName,
+  resolveRunModelSpecs,
   type ExecutionNode,
 } from './execution-model.js'
 import { parseWorkflowArgsInput, stringifyPretty, summarizeJsonPreview } from './parsers.js'
@@ -54,6 +59,7 @@ export interface WorkflowReplayPopoverProps {
   run: WorkflowRunSummary
   disabled?: boolean
   pending?: boolean
+  iconOnly?: boolean
   buttonSize?: 'xs' | 'sm'
   buttonVariant?: 'secondary' | 'ghost'
   popoverAlign?: 'start' | 'end'
@@ -65,6 +71,7 @@ export function WorkflowReplayPopover(props: WorkflowReplayPopoverProps): ReactN
     run,
     disabled = false,
     pending = false,
+    iconOnly = false,
     buttonSize = 'xs',
     buttonVariant = 'secondary',
     popoverAlign = 'end',
@@ -103,9 +110,21 @@ export function WorkflowReplayPopover(props: WorkflowReplayPopoverProps): ReactN
   return (
     <PopoverRoot open={replayOpen} onOpenChange={setReplayOpen}>
       <PopoverTrigger asChild>
-        <Button variant={buttonVariant} size={buttonSize} icon="rotate-cw" disabled={disabled}>
-          {t(COPY.replay)}
-        </Button>
+        {iconOnly ? (
+          <IconButton
+            variant={buttonVariant}
+            size={buttonSize}
+            icon="play"
+            pending={pending}
+            disabled={disabled}
+            label={t(COPY.replay)}
+            title={t(COPY.replay)}
+          />
+        ) : (
+          <Button variant={buttonVariant} size={buttonSize} icon="play" disabled={disabled}>
+            {t(COPY.replay)}
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent align={popoverAlign} className="wf-replay-popover">
         <div className="wf-replay-form">
@@ -164,6 +183,9 @@ export interface WorkflowRunDetailProps {
   showPhasesHeading?: boolean
   onOpenWorkflow?: (name: string) => void
   onSelectRun?: (runId: string) => void
+  onAbort?: () => void
+  abortPending?: boolean
+  abortDisabled?: boolean
 }
 
 export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
@@ -187,11 +209,19 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     showPhasesHeading = false,
     onOpenWorkflow,
     onSelectRun,
+    onAbort,
+    abortPending = false,
+    abortDisabled = false,
   } = props
 
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+
+  const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
+  useEffect(() => {
+    setAbortConfirmOpen(false)
+  }, [run.id])
 
   const ownerConvId = run.conversationId ?? run.carrierConversationId
   const pendingAskConversations = useMemo(
@@ -200,7 +230,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
   )
   const sections = useMemo(() => buildWorkflowPhaseSections(run, locale), [run, locale])
   const logs = useMemo(() => extractWorkflowLogs(run), [run])
-  const runModels = useMemo(() => resolveRunModels(run, conversationsById), [run, conversationsById])
+  const runModelSpecs = useMemo(() => resolveRunModelSpecs(run, conversationsById), [run, conversationsById])
 
   const collapsedPreview = useMemo(
     () => run.resultPreview ?? summarizeJsonPreview(run.result, 160),
@@ -268,8 +298,21 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         value: <span className="mono">{`${run.skillSource.skillId}/${run.skillSource.path}`}</span>,
       })
     }
-    if (runModels.length > 0) {
-      items.push({ key: t(COPY.nodeKvModel), value: <span className="mono">{runModels.join(', ')}</span> })
+    if (runModelSpecs.length > 0) {
+      items.push({
+        key: t(COPY.nodeKvModel),
+        value: (
+          <span className="wf-model-kv-list">
+            {runModelSpecs.map((spec) => (
+              <ModelBadge
+                key={`${spec.model}\0${spec.thinkingLevel ?? ''}`}
+                model={spec.model}
+                thinkingLevel={spec.thinkingLevel}
+              />
+            ))}
+          </span>
+        ),
+      })
     }
     if (run.nodeId !== undefined) {
       items.push({ key: t(COPY.runDrawerNode), value: <span className="mono">{run.nodeId}</span> })
@@ -326,7 +369,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       })
     }
     return items
-  }, [run, runModels, showModeRow, locale, onOpenWorkflow, onSelectRun, ctx])
+  }, [run, runModelSpecs, showModeRow, locale, onOpenWorkflow, onSelectRun, ctx])
 
   const showExpandedResult = !collapsibleResult || resultOpen
 
@@ -462,6 +505,35 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
               <code>{resultPretty}</code>
             </pre>
           ) : null}
+        </div>
+      ) : null}
+
+      {run.status === 'running' && onAbort !== undefined ? (
+        <div className="wf-detail-danger-footer">
+          <Button
+            variant="danger"
+            size="sm"
+            icon="square"
+            pending={abortPending}
+            disabled={abortDisabled}
+            onClick={() => setAbortConfirmOpen(true)}
+          >
+            {t(COPY.abort)}
+          </Button>
+          <ConfirmDialog
+            open={abortConfirmOpen}
+            onOpenChange={setAbortConfirmOpen}
+            onConfirm={() => {
+              setAbortConfirmOpen(false)
+              onAbort()
+            }}
+            title={t(COPY.abortWorkflowTitle)}
+            description={abortRunConfirmDesc(resolveRunDisplayName(run), locale)}
+            confirmText={t(COPY.abortWorkflowConfirm)}
+            cancelText={t(COPY.cancel)}
+            danger
+            pending={abortPending}
+          />
         </div>
       ) : null}
     </>

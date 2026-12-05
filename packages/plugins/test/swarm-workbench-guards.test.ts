@@ -68,7 +68,7 @@ function makeBoardViewDoc(groupId: string, coordinatorConversationId: number) {
   }
 }
 
-test('SwarmWorkbenchPanel: unmount and conversationId change guard stale abort_worker / close_group callbacks', { timeout: 60_000 }, async (t) => {
+test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / conversationId change guard stale close_group callbacks', { timeout: 60_000 }, async (t) => {
   ensureHappyDom()
   const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
   const React = req('react') as typeof import('react')
@@ -188,6 +188,12 @@ test('SwarmWorkbenchPanel: unmount and conversationId change guard stale abort_w
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
+  t.after(async () => {
+    await React.act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }, { timeout: 60_000 })
   const renderPanel = (conv: ConversationSummary) =>
     React.createElement(
       HelmxUi.UiLocaleProvider,
@@ -201,14 +207,23 @@ test('SwarmWorkbenchPanel: unmount and conversationId change guard stale abort_w
       ),
     )
 
-  // 1) Switch conversationId while abort_worker is in flight: late rejection must NOT call notify!
+  // 1) Member cards render via unified ExecutionCard with ZERO header Abort button;
+  //    switching conversationId while close_group is in flight discards late rejection and clears busyAction!
   await React.act(async () => {
     root.render(renderPanel(convs[0]!))
   })
-  const abortBtn = host.querySelector('.sw-panel-member-abort') as HTMLButtonElement | null
-  assert.ok(abortBtn !== null)
+  assert.ok(host.querySelector('.helmx-exec-card') !== null, 'Swarm member must render via shared ExecutionCard')
+  assert.ok(host.querySelector('.sw-panel-member-abort') === null, 'member card header must not render an Abort button')
+
+  const closeBtn50 = host.querySelector('.sw-panel-close-btn') as HTMLButtonElement | null
+  assert.ok(closeBtn50 !== null)
   await React.act(async () => {
-    abortBtn.click()
+    closeBtn50.click()
+  })
+  const confirmBtn50 = document.querySelector('.sw-close-dialog-confirm') as HTMLButtonElement | null
+  assert.ok(confirmBtn50 !== null)
+  await React.act(async () => {
+    confirmBtn50.click()
   })
   assert.equal(callCount, 1)
 
@@ -216,10 +231,10 @@ test('SwarmWorkbenchPanel: unmount and conversationId change guard stale abort_w
     root.render(renderPanel(convs[2]!))
   })
   await React.act(async () => {
-    rejectPendingAction(new Error('stale abort error for #50'))
+    rejectPendingAction(new Error('stale close_group error for #50'))
     await Promise.resolve()
   })
-  assert.equal(notifications.length, 0, 'conversationId switch must discard stale abort_worker rejection')
+  assert.equal(notifications.length, 0, 'conversationId switch must discard stale close_group rejection')
   const newCloseBtn = host.querySelector('.sw-panel-close-btn') as HTMLButtonElement | null
   assert.ok(newCloseBtn !== null)
   assert.equal(newCloseBtn.disabled, false, 'switching conversation must clear stale busyAction')
@@ -244,5 +259,4 @@ test('SwarmWorkbenchPanel: unmount and conversationId change guard stale abort_w
     await Promise.resolve()
   })
   assert.equal(notifications.length, 0, 'unmount must guard confirmCloseGroup error notifications and state setters')
-  host.remove()
 })

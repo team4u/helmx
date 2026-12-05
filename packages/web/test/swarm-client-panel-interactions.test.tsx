@@ -52,8 +52,8 @@ describe('swarm-client-panel-interactions', () => {
       assert.match(text, /#2/, '#seq 辅助信息')
       assert.equal(mountPanel.host.querySelector('.sw-panel-fallback-note') !== null, false, '实时模式不标注快照来源')
 
-      assert.ok(mountPanel.host.querySelector('.sw-panel-members.helmx-list.helmx-list-compact') !== null, '成员列表复用 compact List 原语')
-      const memberRow = mountPanel.host.querySelector<HTMLButtonElement>('.sw-panel-member-item .helmx-list-row-trigger')!
+      assert.ok(mountPanel.host.querySelector('.sw-panel-members .helmx-exec-card') !== null, '成员列表复用统一 ExecutionCard 原语')
+      const memberRow = mountPanel.host.querySelector<HTMLButtonElement>('.sw-panel-member-item .helmx-exec-card-main')!
       await act(async () => {
         memberRow.click()
       })
@@ -349,7 +349,7 @@ describe('swarm-client-panel-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmWorkbenchPanel & SwarmToolView：中文态势本地化、成员短模型徽章、可点击 #seq 引用与主控兜底操作（中止/结单弹窗）', { timeout: 60_000 }, async () => {
+  test('SwarmWorkbenchPanel & SwarmToolView：中文态势本地化、成员短模型徽章、可点击 #seq 引用与主控结单弹窗（卡头零误触中止）', { timeout: 60_000 }, async () => {
     const tvSpy = h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' })
     const swMount = await h.mount(
       tvSpy,
@@ -465,16 +465,7 @@ describe('swarm-client-panel-interactions', () => {
       )
       assert.ok(coordPanel.host.querySelector('.sw-panel-jump-back') === null, '退空后自动隐藏回跳条')
 
-      const abortBtn = coordPanel.host.querySelector<HTMLButtonElement>('.sw-panel-member-abort')
-      assert.ok(abortBtn !== null, '主控面板为在途成员提供中止按钮')
-      await act(async () => {
-        abortBtn.click()
-      })
-      assert.deepEqual(
-        coordSpy.actionCalls.map((c) => ({ actionId: c.actionId, input: c.input })),
-        [{ actionId: 'abort_worker', input: { groupId: 'grp-live', name: 'verifier' } }],
-      )
-      assert.equal(coordSpy.notifyCalls.length, 0, 'abort 返回空对象或 settled=true 时不弹 warning')
+      assert.ok(coordPanel.host.querySelector('.sw-panel-member-abort') === null, '成员卡顶栏不渲染中止按钮，防误触')
 
       const closeBtn = coordPanel.host.querySelector<HTMLButtonElement>('.sw-panel-close-btn')
       assert.ok(closeBtn !== null, '主控面板提供结单按钮')
@@ -503,31 +494,6 @@ describe('swarm-client-panel-interactions', () => {
       assert.ok(workerPanel.host.querySelector('.sw-panel-close-btn') === null, 'Worker 视角不渲染结单按钮')
     } finally {
       workerPanel.unmount()
-    }
-
-    const unsettledSpy = h.makeSpyCtx({
-      conversationId: 50,
-      locale: 'zh-CN',
-      callAction: async (actionId, input, options) => {
-        unsettledSpy.actionCalls.push({ actionId, input, ...(options !== undefined ? { options } : {}) })
-        return { aborted: true, settled: false, workerConversationId: 52, name: 'verifier' }
-      },
-    })
-    const unsettledPanel = await h.mount(
-      unsettledSpy,
-      e(h.components.SwarmWorkbenchPanel, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
-    )
-    try {
-      const abortBtn = unsettledPanel.host.querySelector<HTMLButtonElement>('.sw-panel-member-abort')!
-      assert.ok(abortBtn !== null)
-      await act(async () => {
-        abortBtn.click()
-      })
-      assert.equal(unsettledSpy.notifyCalls.length, 1, 'abort 返回 settled=false 时工作台面板应弹 warning 提示')
-      assert.equal(unsettledSpy.notifyCalls[0]!.tone, 'warning')
-      assert.match(unsettledSpy.notifyCalls[0]!.message, /@verifier.*尚未完全进入空闲状态/)
-    } finally {
-      unsettledPanel.unmount()
     }
     h.resetDefaultStubs()
   })
@@ -967,7 +933,7 @@ describe('swarm-client-panel-interactions', () => {
       const memberItems = [...panelMount.host.querySelectorAll<HTMLElement>('.sw-panel-member-item')]
       const elapsedByName = new Map<string, HTMLElement | null>()
       for (const item of memberItems) {
-        const name = item.querySelector('.sw-panel-member-name')?.textContent ?? ''
+        const name = item.querySelector('.helmx-exec-card-title')?.textContent ?? ''
         elapsedByName.set(name, item.querySelector<HTMLElement>('.sw-panel-member-elapsed'))
       }
       assert.equal(elapsedByName.get('@blocker-w')?.textContent, '等待审批 25s · 累计 1m30s')
@@ -1256,7 +1222,7 @@ describe('swarm-client-panel-interactions', () => {
       e(h.components.SwarmWorkbenchPanel, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }),
       [
         convSummary(50, '主控协同任务', { tags: ['swarm-coordinator'] }),
-        convSummary(51, 'author 工作区', { tags: ['swarm-worker'], status: 'working', model: 'google/gemini-2.5-pro' }),
+        convSummary(51, 'author 工作区', { tags: ['swarm-worker'], status: 'working', model: 'google/gemini-2.5-pro', thinkingLevel: 'high' }),
         convSummary(52, 'verifier 审阅', { tags: ['swarm-worker'], model: '   ' }),
       ],
     )
@@ -1264,12 +1230,12 @@ describe('swarm-client-panel-interactions', () => {
       const rows = [...panel.host.querySelectorAll('.sw-panel-member-item')]
       assert.equal(rows.length, 2)
       // verifier 排前且 conversation.model 为空白 -> 不渲染空模型徽章
-      assert.ok(rows[0]!.querySelector('.sw-panel-member-model') === null, '空白模型绝不渲染空徽章')
-      // author 缺省 member.model 时回退 summary.model
-      const authorBadge = rows[1]!.querySelector('.sw-panel-member-model')
+      assert.ok(rows[0]!.querySelector('.helmx-model-badge') === null, '空白模型绝不渲染空徽章')
+      // author 缺省 member.model 时回退 summary.model，同时展示真实 thinkingLevel
+      const authorBadge = rows[1]!.querySelector('.helmx-model-badge')
       assert.ok(authorBadge !== null, '缺失 member.model 时回退 conversation.model')
-      assert.equal(authorBadge.textContent, 'gemini-2.5-pro')
-      assert.equal(authorBadge.getAttribute('title'), 'google/gemini-2.5-pro')
+      assert.equal(authorBadge.textContent, 'gemini-2.5-pro·high')
+      assert.equal(authorBadge.getAttribute('title'), 'google/gemini-2.5-pro · thinking: high')
     } finally {
       panel.unmount()
     }

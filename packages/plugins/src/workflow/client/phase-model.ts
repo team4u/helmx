@@ -114,37 +114,81 @@ export function extractWorkflowLogs(run: WorkflowRunSummary): WorkflowLogLine[] 
     .map((p, i) => ({ key: `log:${i}:${p.at}`, at: p.at, message: p.message }))
 }
 
+export interface ExecutionModelSpec {
+  model: string
+  thinkingLevel?: string
+}
+
+function normalizeDisplayThinkingLevel(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed || trimmed === 'off') return undefined
+  return trimmed
+}
+
+export function resolveNodeModelSpec(
+  node: Pick<WorkflowNodeState, 'kind' | 'model' | 'thinkingLevel'>,
+  summary?: Partial<Pick<ConversationSummary, 'model' | 'thinkingLevel'>>,
+): ExecutionModelSpec | undefined {
+  if (node.kind === 'action') return undefined
+  const model = summary?.model?.trim() || node.model?.trim() || undefined
+  if (!model) return undefined
+  const rawThinking =
+    summary !== undefined && summary.thinkingLevel !== undefined ? summary.thinkingLevel : node.thinkingLevel
+  const thinkingLevel = normalizeDisplayThinkingLevel(rawThinking)
+  return {
+    model,
+    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+  }
+}
+
 export function resolveNodeModel(
   node: Pick<WorkflowNodeState, 'kind' | 'model'>,
   summary?: Pick<ConversationSummary, 'model'>,
 ): string | undefined {
-  if (node.kind === 'action') return undefined
-  const live = summary?.model?.trim()
-  if (live) return live
-  const persisted = node.model?.trim()
-  return persisted || undefined
+  return resolveNodeModelSpec(node, summary)?.model
+}
+
+export function resolveRunModelSpecs(
+  run: Pick<WorkflowRunSummary, 'nodes' | 'phases'>,
+  conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'model' | 'thinkingLevel'>>,
+): ExecutionModelSpec[] {
+  const seen = new Set<string>()
+  const specs: ExecutionModelSpec[] = []
+  const push = (spec: ExecutionModelSpec | undefined): void => {
+    if (spec === undefined) return
+    const trimmed = spec.model.trim()
+    if (!trimmed || formatShortModelName(trimmed) === undefined) return
+    const thinkingLevel = normalizeDisplayThinkingLevel(spec.thinkingLevel)
+    const key = `${trimmed}\0${thinkingLevel ?? ''}`
+    if (seen.has(key)) return
+    seen.add(key)
+    specs.push({
+      model: trimmed,
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    })
+  }
+  for (const node of run.nodes ?? []) {
+    const summary = node.conversationId !== undefined ? conversationsById?.get(node.conversationId) : undefined
+    push(resolveNodeModelSpec(node, summary))
+  }
+  if (specs.length === 0) {
+    for (const phase of run.phases ?? []) {
+      if (phase.model) push({ model: phase.model })
+    }
+  }
+  return specs
 }
 
 export function resolveRunModels(
   run: Pick<WorkflowRunSummary, 'nodes' | 'phases'>,
-  conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'model'>>,
+  conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'model' | 'thinkingLevel'>>,
 ): string[] {
   const seen = new Set<string>()
   const models: string[] = []
-  const push = (raw: string | undefined): void => {
-    const trimmed = raw?.trim()
-    if (!trimmed || seen.has(trimmed)) return
-    if (formatShortModelName(trimmed) === undefined) return
-    seen.add(trimmed)
-    models.push(trimmed)
-  }
-  for (const node of run.nodes ?? []) {
-    const summary = node.conversationId !== undefined ? conversationsById?.get(node.conversationId) : undefined
-    push(resolveNodeModel(node, summary))
-  }
-  if (models.length === 0) {
-    for (const phase of run.phases ?? []) {
-      push(phase.model)
+  for (const spec of resolveRunModelSpecs(run, conversationsById)) {
+    if (!seen.has(spec.model)) {
+      seen.add(spec.model)
+      models.push(spec.model)
     }
   }
   return models

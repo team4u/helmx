@@ -377,28 +377,6 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const isGuardValid = (targetConvId: number, epoch: number): boolean =>
     mountedRef.current && activeConvRef.current === targetConvId && sessionEpochRef.current === epoch
 
-  const runAbortMember = (memberName: string): void => {
-    if (busyAction || !effectiveBoard || conversationId === undefined) return
-    const targetConvId = conversationId
-    const epoch = sessionEpochRef.current
-    setBusyAction(`abort:${memberName}`)
-    void ctx
-      .callAction('abort_worker', { groupId: effectiveBoard.group.id, name: memberName }, { conversationId: targetConvId })
-      .then((res) => {
-        if (!isGuardValid(targetConvId, epoch)) return
-        if (res !== null && typeof res === 'object' && (res as { settled?: unknown }).settled === false) {
-          ctx.notify(C.trayAbortStillSettling(memberName, locale), 'warning')
-        }
-      })
-      .catch((err: unknown) => {
-        if (!isGuardValid(targetConvId, epoch)) return
-        ctx.notify(C.trayAbortFailed(errorText(err), locale), 'error')
-      })
-      .finally(() => {
-        if (isGuardValid(targetConvId, epoch)) setBusyAction(undefined)
-      })
-  }
-
   const openCloseDialog = (): void => {
     if (!effectiveBoard) return
     setCloseKeepWorktree(effectiveBoard.members.some((m) => m.lifecycle === 'active' && m.worktreeId !== undefined))
@@ -521,7 +499,6 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     closeAbortRunning,
     setCloseAbortRunning,
     closeError,
-    runAbortMember,
     openCloseDialog,
     dismissCloseDialog,
     confirmCloseGroup,

@@ -13,6 +13,7 @@ import {
   Badge,
   Button,
   Callout,
+  ConfirmDialog,
   DetailDrawer,
   HelmxIcon,
   LoadingState,
@@ -29,6 +30,7 @@ import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-type
 import {
   COPY,
   SPIN_CLASS,
+  abortRunConfirmDesc,
   actionFailedNotice,
   libRunsConvBadge,
   replayAcceptedNotice,
@@ -88,6 +90,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
   const [loadError, setLoadError] = useState<string | undefined>(undefined)
   const [discussPending, setDiscussPending] = useState(false)
   const [discussError, setDiscussError] = useState<string | undefined>(undefined)
+  const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
   const [refreshNonce, setRefreshNonce] = useState(0)
   const generation = useRef(0)
 
@@ -125,6 +128,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     setInspectedRun(undefined)
     setLoadError(undefined)
     setDiscussError(undefined)
+    setAbortConfirmOpen(false)
     void loadRun(false)
     return () => {
       generation.current += 1
@@ -316,16 +320,32 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       footer={
         <>
           {displayRun?.status === 'running' ? (
-            <Button
-              variant="danger"
-              size="sm"
-              icon="square"
-              pending={actionCtl.pendingKey === `abort:${displayRun.id}`}
-              disabled={actionCtl.pending}
-              onClick={handleAbort}
-            >
-              {t(COPY.abort)}
-            </Button>
+            <>
+              <Button
+                variant="danger"
+                size="sm"
+                icon="square"
+                pending={actionCtl.pendingKey === `abort:${displayRun.id}`}
+                disabled={actionCtl.pending}
+                onClick={() => setAbortConfirmOpen(true)}
+              >
+                {t(COPY.abort)}
+              </Button>
+              <ConfirmDialog
+                open={abortConfirmOpen}
+                onOpenChange={setAbortConfirmOpen}
+                onConfirm={() => {
+                  setAbortConfirmOpen(false)
+                  handleAbort()
+                }}
+                title={t(COPY.abortWorkflowTitle)}
+                description={abortRunConfirmDesc(title, locale)}
+                confirmText={t(COPY.abortWorkflowConfirm)}
+                cancelText={t(COPY.cancel)}
+                danger
+                pending={actionCtl.pendingKey === `abort:${displayRun.id}`}
+              />
+            </>
           ) : null}
           {canResume ? (
             <Button

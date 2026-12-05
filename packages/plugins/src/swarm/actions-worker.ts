@@ -585,12 +585,28 @@ export function createWorkerHandlers(
     },
     conversationId: number | undefined,
     signal?: AbortSignal,
-  ): Promise<{ archived: true; workerConversationId: number; uncleanedWorktree?: UncleanedWorktreeInfo }> => {
+  ): Promise<{
+    archived: true
+    workerConversationId: number
+    activeWorkerCount: number
+    maxWorkersPerGroup: number
+    remainingWorkerSlots: number
+    uncleanedWorktree?: UncleanedWorktreeInfo
+  }> => {
+    const buildArchiveCapacity = (groupId: string): { activeWorkerCount: number; maxWorkersPerGroup: number; remainingWorkerSlots: number } => {
+      const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
+      const activeWorkerCount = (groups.getGroup(groupId)?.members ?? []).filter((m) => m.lifecycle === 'active').length
+      return {
+        activeWorkerCount,
+        maxWorkersPerGroup,
+        remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
+      }
+    }
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
     assertCoordinatorAuthority(conversationId, group)
     if (member.lifecycle === 'archived') {
       await ensureArchivedTag(workerConversationId)
-      return { archived: true, workerConversationId }
+      return { archived: true, workerConversationId, ...buildArchiveCapacity(group.id) }
     }
     assertNotBusy(group.id, member, readConversationOrUndefined(workerConversationId), `成员 @${member.name} (#${workerConversationId}) 当前正在运行或结算，拒绝归档（请先 abort_worker 或等待结束）`)
 
@@ -598,7 +614,7 @@ export function createWorkerHandlers(
       const freshMember = groups.getGroup(group.id)?.members.find((m) => m.name === member.name)
       if (!freshMember || freshMember.lifecycle === 'archived') {
         await ensureArchivedTag(workerConversationId)
-        return { archived: true, workerConversationId }
+        return { archived: true, workerConversationId, ...buildArchiveCapacity(group.id) }
       }
       const freshSummary = readConversationOrUndefined(workerConversationId)
       assertNotBusy(group.id, freshMember, freshSummary, `成员 @${freshMember.name} (#${workerConversationId}) 已进入运行，拒绝归档`)

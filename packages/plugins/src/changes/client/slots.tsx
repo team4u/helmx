@@ -1,20 +1,20 @@
 /**
  * Decoupled read-only UI slot contributions from `builtin:changes` into sibling plugins
  * (`builtin:workflow` and `builtin:swarm`):
- * - WorkflowWorktreeInspectSlot (`builtin:workflow/worktree-inspect`): slim compact bar
- *   switching directly to Workbench `Changes` tab when inside a conversation (or split fallback);
- * - WorktreeTraceInspectSlot (`builtin:workflow/worktree-trace-inspect`): compact icon
- *   button inside timeline SubagentToolView rows;
- * - SwarmWorktreeActionsSlot (`builtin:swarm/worktree-actions`): compact diff-preview
- *   trigger on member, retained-branch, and snapshot rows.
+ * - WorkflowWorktreeInspectSlot (`builtin:workflow/worktree-inspect`): compact `file-diff`
+ *   icon button in ExecutionCard header actions (switches to Workbench `Changes` tab or split fallback);
+ * - WorktreeTraceInspectSlot (`builtin:workflow/worktree-trace-inspect`): compact `file-diff`
+ *   icon button inside timeline SubagentToolView rows;
+ * - SwarmWorktreeActionsSlot (`builtin:swarm/worktree-actions`): compact `file-diff`
+ *   icon button on member, retained-branch, and snapshot rows.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './styles.css'
 import type { MouseEvent, ReactNode } from 'react'
 import type { PluginClientContext } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, IconButton, resolveLocalizedText, type LocalizedText } from '@helmx/ui'
+import { IconButton } from '@helmx/ui'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
-import { CHG_COPY, chgInspectTitle, chgSlotBrief } from './copy.ts'
+import { chgInspectTitle } from './copy.ts'
 import { buildChangesScreenTarget } from './diff-model.ts'
 
 const CHANGES_WORKBENCH_TAB_ID = 'plugin:builtin:changes/changes'
@@ -60,43 +60,11 @@ function openWorktreeChanges(ctx: PluginClientContext, worktreeId: string): void
   ctx.openSplitScreen(buildChangesScreenTarget({ wt: worktreeId }))
 }
 
-export function WorkflowWorktreeInspectSlot(props: WorkflowWorktreeInspectSlotProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const { worktree, nodeId } = props
-  if (worktree === undefined) return null
-
-  const resolvedWtId = resolveWorktreeTargetId(worktree, nodeId)
-
-  return (
-    <div className="chg-slot-bar">
-      <div className="chg-slot-summary">
-        <HelmxIcon name="git-branch" size={11} />
-        <span className="mono chg-slot-branch" title={`${worktree.branch} @ ${worktree.path}`}>
-          {chgSlotBrief(worktree.branch, nodeId, locale)}
-        </span>
-      </div>
-      <Button
-        variant="secondary"
-        size="xs"
-        icon="file-diff"
-        onClick={() => openWorktreeChanges(ctx, resolvedWtId)}
-      >
-        {t(CHG_COPY.viewChanges)}
-      </Button>
-    </div>
-  )
-}
-
-export function WorktreeTraceInspectSlot(props: WorktreeTraceInspectSlotProps): ReactNode {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const { worktree, nodeId } = props
-  if (worktree === undefined) return null
-  const resolvedWtId = resolveWorktreeTargetId(worktree, nodeId)
-  const label = chgInspectTitle(worktree.branch, locale)
-
+function renderCompactWorktreeInspectButton(
+  ctx: PluginClientContext,
+  worktreeId: string,
+  label: string,
+): ReactNode {
   return (
     <IconButton
       variant="ghost"
@@ -107,10 +75,30 @@ export function WorktreeTraceInspectSlot(props: WorktreeTraceInspectSlotProps): 
       title={label}
       onClick={(e: MouseEvent<HTMLButtonElement>) => {
         e.stopPropagation()
-        openWorktreeChanges(ctx, resolvedWtId)
+        openWorktreeChanges(ctx, worktreeId)
       }}
     />
   )
+}
+
+export function WorkflowWorktreeInspectSlot(props: WorkflowWorktreeInspectSlotProps): ReactNode {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const { worktree, nodeId } = props
+  if (worktree === undefined) return null
+  const resolvedWtId = resolveWorktreeTargetId(worktree, nodeId)
+  const label = chgInspectTitle(worktree.branch, locale)
+  return renderCompactWorktreeInspectButton(ctx, resolvedWtId, label)
+}
+
+export function WorktreeTraceInspectSlot(props: WorktreeTraceInspectSlotProps): ReactNode {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const { worktree, nodeId } = props
+  if (worktree === undefined) return null
+  const resolvedWtId = resolveWorktreeTargetId(worktree, nodeId)
+  const label = chgInspectTitle(worktree.branch, locale)
+  return renderCompactWorktreeInspectButton(ctx, resolvedWtId, label)
 }
 
 export function SwarmWorktreeActionsSlot(props: SwarmWorktreeActionsSlotProps): ReactNode {
@@ -122,19 +110,5 @@ export function SwarmWorktreeActionsSlot(props: SwarmWorktreeActionsSlotProps): 
   if (resolvedWtId === undefined) return null
 
   const inspectLabel = chgInspectTitle(branch ?? resolvedWtId, locale)
-
-  return (
-    <IconButton
-      variant="ghost"
-      size="xs"
-      icon="file-diff"
-      className="chg-compact-slot-btn"
-      label={inspectLabel}
-      title={inspectLabel}
-      onClick={(e: MouseEvent<HTMLButtonElement>) => {
-        e.stopPropagation()
-        openWorktreeChanges(ctx, resolvedWtId)
-      }}
-    />
-  )
+  return renderCompactWorktreeInspectButton(ctx, resolvedWtId, inspectLabel)
 }

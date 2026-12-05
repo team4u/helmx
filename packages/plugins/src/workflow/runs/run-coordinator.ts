@@ -522,7 +522,7 @@ export class WorkflowService {
           }
         : {}),
     }
-    const detail = await this.repo.readDetail(runId)
+    const detail = this.repo.loadDetail(header)
     if (detail !== undefined) {
       const nextDetail: RunDetail = {
         ...detail,

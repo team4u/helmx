@@ -506,7 +506,7 @@ describe('swarm-client-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmActiveTray：无活跃事项返回 null；working/blocked 成员渲染 HUD 与可展开行，主控视角对两者均可中止', { timeout: 60_000 }, async () => {
+  test('SwarmActiveTray：无活跃事项返回 null；working/blocked 成员渲染 HUD 与可展开行，行内零中止按钮防误触', { timeout: 60_000 }, async () => {
     h.setStubState({ docs: { index: coordinatorIndexFixture(), 'board-badges': { byConversation: {} } } })
     const idleSpy = h.makeSpyCtx({ conversationId: 50 })
     const idleMount = await h.mount(idleSpy, e(h.components.SwarmActiveTray, { conversation: convSummary(50, '主控', { tags: ['swarm-coordinator'] }) }))
@@ -544,17 +544,7 @@ describe('swarm-client-interactions', () => {
         row.click()
       })
       assert.deepEqual(coordSpy.drawerCalls, [52], '成员行打开 ConversationDrawer')
-      const abortBtn = coordMount.host.querySelector<HTMLButtonElement>('.sw-tray-row-actions .dock-tray-row-abort')
-      assert.ok(abortBtn !== null, '主控视角对运行中成员提供真实中止动作')
-      assert.equal(abortBtn.getAttribute('aria-label'), 'Abort')
-      await act(async () => {
-        abortBtn.click()
-      })
-      assert.deepEqual(
-        coordSpy.actionCalls.map((c) => ({ actionId: c.actionId, input: c.input })),
-        [{ actionId: 'abort_worker', input: { groupId: 'grp-live', name: 'verifier' } }],
-        '中止走 abort_worker 动作',
-      )
+      assert.ok(coordMount.host.querySelector('.sw-tray-row-actions .dock-tray-row-abort') === null, '托盘行禁挂中止按钮，防移动端误触')
     } finally {
       coordMount.unmount()
     }
@@ -597,20 +587,12 @@ describe('swarm-client-interactions', () => {
       await act(async () => {
         toggle.click()
       })
-      const abortBtn = blockedMount.host.querySelector<HTMLButtonElement>('.sw-tray-row-actions .dock-tray-row-abort')
-      assert.ok(abortBtn !== null, '主控视角对 blocked 成员同样提供中止动作')
-      assert.equal(abortBtn.getAttribute('aria-label'), 'Abort')
+      assert.ok(blockedMount.host.querySelector('.sw-tray-row-actions .dock-tray-row-abort') === null, 'blocked 成员行同样不在托盘暴露中止按钮')
+      const blockedRow = blockedMount.host.querySelector<HTMLButtonElement>('.sw-tray-row-main')!
       await act(async () => {
-        abortBtn.click()
+        blockedRow.click()
       })
-      assert.deepEqual(
-        blockedSpy.actionCalls.map((c) => ({ actionId: c.actionId, input: c.input })),
-        [{ actionId: 'abort_worker', input: { groupId: 'grp-live', name: 'verifier' } }],
-        'blocked 成员中止同样走 abort_worker',
-      )
-      assert.equal(blockedSpy.notifyCalls.length, 1, 'settled=false 时托盘应弹 warning 提示')
-      assert.equal(blockedSpy.notifyCalls[0]!.tone, 'warning')
-      assert.match(blockedSpy.notifyCalls[0]!.message, /@verifier.*not settled/i)
+      assert.deepEqual(blockedSpy.drawerCalls, [52], '点击 blocked 行进详情抽屉审批或停止')
     } finally {
       blockedMount.unmount()
     }
@@ -647,7 +629,7 @@ describe('swarm-client-interactions', () => {
     h.resetDefaultStubs()
   })
 
-  test('SwarmActiveTray：12 名并发成员展开后按 ID 固定顺序全量渲染（不置顶 blocked）、去 #ID、耗时常显且第 12 名成员可跳转与中止', { timeout: 60_000 }, async () => {
+  test('SwarmActiveTray：12 名并发成员展开后按 ID 固定顺序全量渲染（不置顶 blocked）、去 #ID、耗时常显、无误触中止按钮且第 12 名成员可跳转', { timeout: 60_000 }, async () => {
     const T0 = 1_700_000_000_000
     const NOW = T0 + 95_000
     const members = Array.from({ length: 12 }, (_, idx) => {
@@ -737,7 +719,7 @@ describe('swarm-client-interactions', () => {
         assert.ok(main !== null, '每行均渲染 .sw-tray-row-main')
         assert.ok(liveEl !== null, '每行均渲染 .sw-tray-row-live')
         assert.ok(elapsedEl !== null, '每行均渲染 .sw-tray-row-elapsed')
-        assert.ok(abortBtn !== null, '每行均渲染轻量中止图标按钮')
+        assert.ok(abortBtn === null, '托盘行不渲染中止按钮，防移动端误触')
         const children = [...main.children]
         const liveIdx = children.findIndex((el) => el.classList.contains('sw-tray-row-live'))
         const elapsedIdx = children.findIndex((el) => el.classList.contains('sw-tray-row-elapsed'))
@@ -752,17 +734,6 @@ describe('swarm-client-interactions', () => {
         twelfthRow.querySelector<HTMLButtonElement>('.sw-tray-row-main')!.click()
       })
       assert.deepEqual(traySpy.drawerCalls, [112], '点击第 12 行应打开对应子会话抽屉')
-
-      const twelfthAbort = twelfthRow.querySelector<HTMLButtonElement>('.sw-tray-row-actions .dock-tray-row-abort')!
-      assert.equal(twelfthAbort.getAttribute('aria-label'), 'Abort')
-      await act(async () => {
-        twelfthAbort.click()
-      })
-      assert.deepEqual(
-        traySpy.actionCalls.map((c) => ({ actionId: c.actionId, input: c.input })),
-        [{ actionId: 'abort_worker', input: { groupId: 'grp-live', name: 'worker-12' } }],
-        '点击第 12 行中止图标应触发 worker-12 的 abort_worker',
-      )
     } finally {
       trayMount.unmount()
       h.resetDefaultStubs()
