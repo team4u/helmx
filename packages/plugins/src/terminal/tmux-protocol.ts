@@ -245,6 +245,7 @@ export class ByteLineFramer {
 interface PendingCommandEntry {
   resolve: (result: TmuxCommandResult) => void
   reject: (err: Error) => void
+  onSettledSync?: () => void
 }
 
 interface ActiveBlock {
@@ -271,10 +272,14 @@ export class TmuxControlParser {
     this.#framer = new ByteLineFramer(maxLineBytes)
   }
 
-  /** Register an in-flight stdin command expecting a `flags !== 0` `%begin`..`%end`/`%error` block. */
-  enqueueCommand(): Promise<TmuxCommandResult> {
+  /**
+   * Register an in-flight stdin command expecting a `flags !== 0` `%begin`..`%end`/`%error` block.
+   * Optional `onSettledSync` runs synchronously at the exact `%end` boundary before any trailing
+   * lines in the same stdout chunk are parsed.
+   */
+  enqueueCommand(onSettledSync?: () => void): Promise<TmuxCommandResult> {
     return new Promise<TmuxCommandResult>((resolve, reject) => {
-      this.#pendingCommands.push({ resolve, reject })
+      this.#pendingCommands.push({ resolve, reject, onSettledSync })
     })
   }
 
@@ -426,6 +431,7 @@ export class TmuxControlParser {
     if (isError) {
       pending.reject(new TmuxCommandError(block.header, lines))
     } else {
+      pending.onSettledSync?.()
       pending.resolve(result)
     }
   }

@@ -1426,10 +1426,10 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
     )
 
-    // Interactive human input makes nodeBusyReason report busy for 30s
+    // Interactive human input via canonical `{ type: 'data', data }` frame makes nodeBusyReason report busy for 30s
     const wsClient = new FakeChannelClient()
     manager.attachClient(termId, wsClient)
-    wsClient.emitClientMessage({ type: 'input', data: 'ls\n' })
+    wsClient.emitClientMessage({ type: 'data', data: 'ls\n' })
     await waitForCondition(() => manager.nodeBusyReason('node-1') !== undefined)
 
     // Offline close -> creates closing tombstone; node reconnects -> reconcile kills session & cleans tombstone
@@ -1444,6 +1444,186 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await manager.onNodeChanged('node-1', true)
     assert.equal(killedSessions.length, 1)
     assert.equal(sessionsDoc.get().items.length, 0)
+
+    await manager.stop()
+  })
+
+  it('captures snapshotSeq synchronously at %end so trailing %output in the same chunk is replayed (no silent drop)', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let pipeRef: FakePipeHandle | undefined
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        pipeRef = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            // Deliver `%begin .. %end` AND a subsequent `%output` in ONE single stdout chunk!
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\nsnapshot-body\n%end 1700000000 ${n} 1\n%output %0 post-end-same-chunk\\012\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return pipeRef
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const actor = new TerminalActor({
+      session: {
+        id: 'term_race1',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Same-Chunk Hydration Race',
+        presetId: 'shell',
+        tmuxSessionName: 'term_race1',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    await actor.attach()
+    const client = new FakeChannelClient()
+    actor.attachClient(client)
+
+    await waitForCondition(() =>
+      client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+    )
+    const resetMsg = client.jsonMessages.find((m) => m.type === 'reset')
+    assert.ok(resetMsg !== undefined && resetMsg.type === 'reset')
+    assert.equal(resetMsg.seq, 0)
+    const combined = client.concatBinaryUtf8()
+    assert.ok(combined.includes('snapshot-body'))
+    assert.ok(
+      combined.includes('post-end-same-chunk'),
+      'post-%end %output arriving in the same chunk must be replayed, never dropped',
+    )
+
+    actor.dispose()
+  })
+
+  it('preserves concurrent create/restart/close mutations across awaits without stale sessionsDoc overwrites', TEST_TIMEOUT, async () => {
+    let pipeCmdSeq = 1
+    let releaseRespawn: (() => void) | undefined
+    let releaseKill: (() => void) | undefined
+
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'node-1', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        return new FakePipeHandle((cmdLine, pipe) => {
+          const n = pipeCmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        if (command === 'tmux' && args.includes('respawn-pane')) {
+          await new Promise<void>((r) => {
+            releaseRespawn = r
+          })
+          return { exitCode: 0, stderr: '', stdout: '' }
+        }
+        if (command === 'tmux' && args.includes('list-sessions')) {
+          const lines = sessionsDoc
+            .get()
+            .items.map((s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\ttitle`)
+          return { exitCode: 0, stderr: '', stdout: lines.join('\n') + '\n' }
+        }
+        if (command === 'tmux' && args.includes('kill-session')) {
+          await new Promise<void>((r) => {
+            releaseKill = r
+          })
+          return { exitCode: 0, stderr: '', stdout: '' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc,
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+    })
+    await manager.start()
+
+    const t1 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T1' })
+    const t2 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T2' })
+
+    // Start slow restart on T1; while it is suspended on remote exec, create T3!
+    const restartP = manager.restart({ id: t1.item.id })
+    await waitForCondition(() => releaseRespawn !== undefined)
+    const t3 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T3' })
+    releaseRespawn!()
+    const restarted = await restartP
+    assert.equal(restarted.item.generation, 2)
+    assert.deepEqual(
+      sessionsDoc.get().items.map((s) => s.id).sort(),
+      [t1.item.id, t2.item.id, t3.item.id].sort(),
+      'concurrent create during restart must not be overwritten',
+    )
+
+    // Start slow close on T2; while it is suspended on kill-session, create T4!
+    const closeP = manager.close({ id: t2.item.id })
+    await waitForCondition(() => releaseKill !== undefined)
+    const t4 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T4' })
+    releaseKill!()
+    await closeP
+    assert.deepEqual(
+      sessionsDoc.get().items.map((s) => s.id).sort(),
+      [t1.item.id, t3.item.id, t4.item.id].sort(),
+      'concurrent create during close must not be overwritten',
+    )
 
     await manager.stop()
   })

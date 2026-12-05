@@ -870,15 +870,20 @@ export class TerminalActor {
           })
         }
 
+        let snapshotSeq = this.#seq
         const captureRes = await this.#sendControlCommand(
           buildControlCapturePaneCommand(target, {
             ansi: true,
             startLine: alternateOn ? undefined : -2000,
           }),
+          () => {
+            // Capture synchronously at the exact `%end` boundary before any trailing
+            // `%output` line in the same stdout chunk increments `this.#seq`.
+            snapshotSeq = this.#seq
+          },
         )
         if (client.closed || client.phase !== 'hydrating') return
 
-        const snapshotSeq = this.#seq
         const snapshotText = captureRes.lines.join('\r\n')
         const snapshotBytes = utf8Encoder.encode(snapshotText)
 
@@ -965,7 +970,7 @@ export class TerminalActor {
     if (msg === null || typeof msg !== 'object') return
 
     switch (msg.type) {
-      case 'input':
+      case 'data':
         if (typeof msg.data === 'string') {
           void this.sendInput({ text: msg.data, humanInteraction: true }).catch(() => undefined)
         }
@@ -1019,7 +1024,10 @@ export class TerminalActor {
     this.#stateMachine.setFocusedClients(focused)
   }
 
-  #sendControlCommand(commandLine: string): Promise<TmuxCommandResult> {
+  #sendControlCommand(
+    commandLine: string,
+    onSettledSync?: () => void,
+  ): Promise<TmuxCommandResult> {
     const pipe = this.#pipe
     const parser = this.#parser
     if (pipe === undefined || parser === undefined) {
@@ -1027,7 +1035,7 @@ export class TerminalActor {
         new HelmxError('node_pipe_closed', 'tmux control pipe is not connected', 503),
       )
     }
-    const promise = parser.enqueueCommand()
+    const promise = parser.enqueueCommand(onSettledSync)
     try {
       pipe.stdin.write(`${commandLine}\n`)
     } catch (err) {
@@ -1541,8 +1549,7 @@ export class TerminalManager {
         ...(mergedEnv !== undefined && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
       }
 
-      const nextSessions = [...this.#getSessions(), session]
-      await this.#persistSessions(nextSessions)
+      await this.#mutateSessions((current) => [...current, session])
 
       const actor = this.#ensureActor(session, probeResult.capabilities)
       await actor.attach()
@@ -1868,9 +1875,9 @@ export class TerminalManager {
         ...session,
         generation: session.generation + 1,
       }
-      const nextSessions = [...sessions]
-      nextSessions[idx] = updated
-      await this.#persistSessions(nextSessions)
+      await this.#mutateSessions((current) =>
+        current.map((s) => (s.id === session.id ? updated : s)),
+      )
 
       const actor = this.#ensureActor(updated, probe.capabilities)
       actor.updateSession(updated)
@@ -1904,9 +1911,9 @@ export class TerminalManager {
       assertTerminalAccessAllowedByScope(scope, session)
 
       const updated: TerminalSession = { ...session, title }
-      const nextSessions = [...sessions]
-      nextSessions[idx] = updated
-      await this.#persistSessions(nextSessions)
+      await this.#mutateSessions((current) =>
+        current.map((s) => (s.id === session.id ? updated : s)),
+      )
       this.#actors.get(session.id)?.updateSession(updated)
 
       return { item: this.#toViewItem(updated) }
@@ -1938,16 +1945,15 @@ export class TerminalManager {
       const node = this.#provider.getNodeInfo(session.nodeId)
       if (!node?.online) {
         // Offline closing tombstone: reconcile() will verify @helmx_owner & kill on reconnect.
-        const nextSessions = [...sessions]
-        nextSessions[idx] = { ...session, desiredState: 'closing' }
-        await this.#persistSessions(nextSessions)
+        await this.#mutateSessions((current) =>
+          current.map((s) => (s.id === session.id ? { ...s, desiredState: 'closing' } : s)),
+        )
         this.#publishSummary()
         return { id: session.id, closed: true, tombstoned: true }
       }
 
       await this.#killOwnedRemoteSession(session)
-      const nextSessions = sessions.filter((s) => s.id !== session.id)
-      await this.#persistSessions(nextSessions)
+      await this.#mutateSessions((current) => current.filter((s) => s.id !== session.id))
       this.#publishSummary()
       return { id: session.id, closed: true, tombstoned: false }
     })
@@ -2123,8 +2129,9 @@ export class TerminalManager {
     }
 
     if (removedTombstoneIds.size > 0) {
-      const remaining = this.#getSessions().filter((s) => !removedTombstoneIds.has(s.id))
-      await this.#persistSessions(remaining)
+      await this.#mutateSessions((current) =>
+        current.filter((s) => !removedTombstoneIds.has(s.id)),
+      )
     }
 
     this.#publishSummary()
@@ -2236,9 +2243,19 @@ export class TerminalManager {
     return this.#sessionsDoc.get()?.items ?? []
   }
 
-  async #persistSessions(items: TerminalSession[]): Promise<void> {
-    this.#sessionsDoc.set({ items })
-    await this.#sessionsDoc.flush()
+  /**
+   * Atomically re-read the latest `sessions` doc, apply a pure transform, and
+   * flush under a single serialized write lock so concurrent mutations across
+   * different terminals never overwrite each other across async awaits.
+   */
+  async #mutateSessions(
+    updater: (current: TerminalSession[]) => TerminalSession[],
+  ): Promise<void> {
+    await this.#locks.enqueue('__sessions_doc__', async () => {
+      const next = updater(this.#getSessions())
+      this.#sessionsDoc.set({ items: next })
+      await this.#sessionsDoc.flush()
+    })
   }
 
   #requireOpenSession(id: string): TerminalSession {

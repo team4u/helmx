@@ -356,7 +356,7 @@ export type TerminalServerControlMessage =
 
 /** Browser -> Server JSON control frames (binary frames are treated as raw input bytes). */
 export type TerminalClientControlMessage =
-  | { type: 'input'; data: string }
+  | { type: 'data'; data: string }
   | { type: 'keys'; keys: string[] }
   | { type: 'resize'; cols: number; rows: number }
   | { type: 'focus'; focused: boolean }
