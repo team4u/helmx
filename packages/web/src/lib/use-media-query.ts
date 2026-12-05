@@ -12,19 +12,8 @@ const SERVER_FALSE = (): boolean => false
 function subscribeMediaQuery(query: string, listener: () => void): () => void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return NOOP_UNSUBSCRIBE
   const mql = window.matchMedia(query)
-  if (typeof mql.addEventListener === 'function') {
-    mql.addEventListener('change', listener)
-    return () => mql.removeEventListener('change', listener)
-  }
-  const legacy = mql as unknown as {
-    addListener?: (cb: () => void) => void
-    removeListener?: (cb: () => void) => void
-  }
-  if (typeof legacy.addListener === 'function') {
-    legacy.addListener(listener)
-    return () => legacy.removeListener?.(listener)
-  }
-  return NOOP_UNSUBSCRIBE
+  mql.addEventListener('change', listener)
+  return () => mql.removeEventListener('change', listener)
 }
 
 const COMPACT_MOBILE_QUERY = `(max-width: ${COMPACT_MOBILE_MAX_WIDTH}px)`

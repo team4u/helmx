@@ -14,6 +14,7 @@ export interface PluginConfigFieldRowProps {
   pluginId: string
   fieldKey: string
   schema: PluginConfigFieldSchema
+  /** Per-key source lookup; undefined (key absent from `sources`) is never resettable. */
   source: PluginConfigFieldSource | undefined
   savedValue: unknown
   value: ConfigValue | undefined
@@ -47,7 +48,7 @@ export function PluginConfigFieldRow({
 }: PluginConfigFieldRowProps): React.JSX.Element {
   const fieldId = pluginConfigFieldId(pluginId, fieldKey)
   const isBoolean = schema.type === 'boolean'
-  const canReset = canResetPluginConfigField(schema, source, savedValue)
+  const canReset = canResetPluginConfigField(schema, source)
   const fieldTitle = resolveConfigFieldTitle(schema, fieldKey, locale)
 
   return (

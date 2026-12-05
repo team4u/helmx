@@ -734,7 +734,7 @@ export const assetsApi = {
 export interface PluginConfigResponse {
   values: Record<string, unknown>
   schema: Record<string, PluginConfigFieldSchema>
-  /** 各字段当前生效来源（configured | default | unset）；旧内核可缺省。 */
+  /** 各字段当前生效来源（configured | default | unset）；现役内核对 schema 的每个字段都给出，仅缺少该端口的宿主才省略。 */
   sources?: Record<string, PluginConfigFieldSource>
 }
 

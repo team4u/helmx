@@ -29,15 +29,14 @@ export function resolveConfigFieldTitle(schema: PluginConfigFieldSchema, key: st
 
 /**
  * 字段是否可重置：必填且无 default 的字段无值可回退，禁止清除（后端同样会拒绝）；
- * 其余按 sources / 掩码回显判定（见 canResetConfigField）。
+ * 其余按 sources 判定（见 canResetConfigField）。
  */
 export function canResetPluginConfigField(
   schema: PluginConfigFieldSchema,
   source: PluginConfigFieldSource | undefined,
-  savedValue: unknown,
 ): boolean {
   const isRequiredWithoutDefault = schema.required === true && schema.default === undefined
-  return !isRequiredWithoutDefault && canResetConfigField(schema, source, savedValue)
+  return !isRequiredWithoutDefault && canResetConfigField(source)
 }
 
 /** 文本输入 placeholder：按 locale 解析 description。 */

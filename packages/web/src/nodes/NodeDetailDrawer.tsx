@@ -16,15 +16,13 @@ import {
 } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
 import { nodesApi } from '../lib/api.js'
+import { formatBytes } from '../lib/format.js'
 import { useOptionalNodes } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  buildNodeConnectGuide,
-  formatBytes,
   formatHubEndpointTag,
   formatUptime,
   formatUsage,
-  isLoopbackHubUrl,
   resolveHubEndpointOptions,
   validateNodeIdInput,
 } from '../modals/nodes-modal-model.js'
@@ -36,7 +34,14 @@ import {
   isNodeOnline,
   type NodeInfo,
 } from './node-center-model.js'
-import { NODE_DETAIL_SECTION_SLOT, type HubAccessInfo, type NodeConnectGuide, type NodeUpgradeCheckResult } from '@helmx/protocol/browser'
+import {
+  NODE_DETAIL_SECTION_SLOT,
+  buildNodeConnectGuide,
+  isLoopbackHubUrl,
+  type HubAccessInfo,
+  type NodeConnectGuide,
+  type NodeUpgradeCheckResult,
+} from '@helmx/protocol/browser'
 import { CopyableCommandRow, MonoValue, NodeSectionTitle } from './node-detail/NodeDetailPrimitives.js'
 
 export interface NodeDetailDrawerProps {

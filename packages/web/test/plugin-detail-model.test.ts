@@ -101,15 +101,14 @@ test('initialPluginConfigValues：secret 恒为空串，其余按服务端值 / 
   assert.equal(values.mode, '')
 })
 
-test('canResetPluginConfigField：必填且无 default 禁止重置；来源 configured 可重置；仅掩码回显的 secret 可重置', { timeout: 60_000 }, () => {
+test('canResetPluginConfigField：必填且无 default 禁止重置；来源 configured 可重置，default / unset 不可重置', { timeout: 60_000 }, () => {
   const requiredNoDefault = { type: 'string', required: true } as never
   const secret = { type: 'string', secret: true } as never
   const plain = { type: 'string', default: 'x' } as never
-  assert.equal(canResetPluginConfigField(requiredNoDefault, 'configured', 'v'), false)
-  assert.equal(canResetPluginConfigField(plain, 'configured', 'v'), true)
-  assert.equal(canResetPluginConfigField(plain, 'default', 'v'), false)
-  assert.equal(canResetPluginConfigField(secret, undefined, '******'), true)
-  assert.equal(canResetPluginConfigField(secret, undefined, ''), false)
+  assert.equal(canResetPluginConfigField(requiredNoDefault, 'configured'), false)
+  assert.equal(canResetPluginConfigField(plain, 'configured'), true)
+  assert.equal(canResetPluginConfigField(plain, 'default'), false)
+  assert.equal(canResetPluginConfigField(secret, 'unset'), false)
 })
 
 test('pluginConfigFieldId / resolveConfigFieldTitle：字段 id 含插件与字段 key，标题按 locale 解析并回落 key', { timeout: 60_000 }, () => {
