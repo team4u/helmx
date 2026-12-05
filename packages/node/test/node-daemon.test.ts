@@ -2,7 +2,7 @@
  * End-to-end integration tests for `@helmx/node` without mocking the modules under test:
  * - `NodeEnvRpcServer`: real files, directories, readers, command execution;
  * - Identity persistence: real temp directories, `0600` permissions, token rotation, and cross-nodeId conflict rejection;
- * - `createNodeDaemon`: real local `http.Server` + `WebSocketServer` + `birpc` Hub stub testing
+ * - `createNodeDaemon`: shared `helpers/fake-hub.ts` (real `http.Server` + `WebSocketServer` + `birpc`) testing
  *   `envExec` / `envReadTextFile`, reconnects, and auth rejection (`4003`);
  * - `runNodeCli`: `status` / service templates (3 platforms) / `--help` / `--json`.
  */
@@ -10,18 +10,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import http from 'node:http';
 import process from 'node:process';
 import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
-import { WebSocket, WebSocketServer } from 'ws';
-import { createBirpc, type BirpcReturn } from 'birpc';
-import type {
-  EnvExecOutputEvent,
-  HubEnvStreamFunctions,
-  NodeEnvRpcFunctions,
-  NodeRegisterInput,
-  NodeRegisterResult,
-} from '@helmx/protocol';
+import type { EnvExecOutputEvent } from '@helmx/protocol';
 import { createNodeEnvRpcServer, type NodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import {
   bindIdentityFromJoinToken,
@@ -31,6 +22,7 @@ import {
 } from '../src/daemon/index.js';
 import { renderServiceSpec, defaultServiceExec } from '../src/daemon/service.js';
 import { runNodeCli } from '../src/cli.js';
+import { startFakeHub, type FakeHub } from './helpers/fake-hub.js';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 
 import { fileURLToPath } from 'node:url';
@@ -270,122 +262,29 @@ test('bindIdentityFromJoinToken: initial write 0600, same nodeId rotation, cross
 // 3. createNodeDaemon: real WS Hub simulation
 // ---------------------------------------------------------------------------
 
-interface HubFixture {
-  url: string;
-  registrations: NodeRegisterInput[];
-  heartbeats: string[];
-  /** Node RPC client held on server side (local handler lives in startHubFixture). */
-  nodeRpc(): BirpcReturn<NodeEnvRpcFunctions, object> | undefined;
-  close(): Promise<void>;
-}
-
 /**
- * Real http.Server + WebSocketServer + birpc simulating Hub `/ws/node`:
- * validates tokens, register/heartbeat, honors `ack.heartbeatMs`, and dispatches reverse RPC calls.
- * Uses a single birpc instance and shared message dispatcher across control and RPC surfaces
- * to avoid two birpc layers contending over the same WebSocket frames.
+ * Daemon suite Hub: registers pass only with `expectedToken` (unless `reject` forces `4003` for everyone),
+ * `heartbeatMs` is honored by the daemon, and env output is forwarded to `execOutputs`.
+ * `port` reuse supports Hub restarts in reconnect tests.
  */
-async function startHubFixture(options: {
+function startHubFixture(options: {
   expectedToken: string;
   heartbeatMs?: number;
   reject?: boolean;
   execOutputs: EnvExecOutputEvent[];
-  /** Reuse port across Hub restarts in reconnect tests. */
   port?: number;
-}): Promise<HubFixture> {
-  const registrations: NodeRegisterInput[] = [];
-  const heartbeats: string[] = [];
-  let nodeRpc: BirpcReturn<NodeEnvRpcFunctions, NodeHubLocal> | undefined;
-  let pendingSocket: WebSocket | undefined;
-
-  interface NodeHubLocal {
-    register(input: NodeRegisterInput): Promise<NodeRegisterResult>;
-    heartbeat(nodeId: string): boolean;
-    onEnvExecOutput(event: EnvExecOutputEvent): void;
-  }
-
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
+}): Promise<FakeHub> {
+  return startFakeHub({
+    port: options.port,
+    local: {
+      register: (input) =>
+        options.reject || input.token !== options.expectedToken
+          ? { ok: false, heartbeatMs: 0, reason: 'invalid token' }
+          : { ok: true, heartbeatMs: options.heartbeatMs ?? 15_000 },
+      heartbeat: () => true,
+      onEnvExecOutput: (event) => options.execOutputs.push(event),
+    },
   });
-  const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (req, socket, head) => {
-    const url = req.url ?? '';
-    if (!url.startsWith('/ws/node')) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      pendingSocket = ws;
-      const dispatchers: Array<(data: unknown) => void> = [];
-      const local: NodeHubLocal = {
-        async register(input) {
-          registrations.push(input);
-          if (options.reject || input.token !== options.expectedToken) {
-            setTimeout(() => {
-              if (pendingSocket !== undefined && pendingSocket.readyState === WebSocket.OPEN) {
-                pendingSocket.close(4003, 'invalid token');
-              }
-            }, 10);
-            return { ok: false, heartbeatMs: 0, reason: 'invalid token' };
-          }
-          return { ok: true, heartbeatMs: options.heartbeatMs ?? 15_000 };
-        },
-        heartbeat(nodeId) {
-          heartbeats.push(nodeId);
-          return true;
-        },
-        onEnvExecOutput(event) {
-          options.execOutputs.push(event);
-        },
-      };
-      nodeRpc = createBirpc<NodeEnvRpcFunctions, NodeHubLocal>(local, {
-        post: (data) => {
-          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
-        },
-        on: (callback) => {
-          dispatchers.push(callback as (data: unknown) => void);
-        },
-        serialize: (data) => data,
-        deserialize: (data) => data as never,
-        timeout: 30_000,
-      });
-      ws.on('message', (raw) => {
-        const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          return;
-        }
-        if (parsed === null || typeof parsed !== 'object') return;
-        for (const dispatch of dispatchers) {
-          try {
-            dispatch(parsed);
-          } catch {
-            // Single layer error does not break other layers.
-          }
-        }
-      });
-      wss.emit('connection', ws, req);
-    });
-  });
-
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert(address !== null && typeof address === 'object');
-  return {
-    url: `http://127.0.0.1:${address.port}`,
-    registrations,
-    heartbeats,
-    nodeRpc: () => nodeRpc,
-    close: () =>
-      new Promise<void>((resolve) => {
-        if (pendingSocket !== undefined) pendingSocket.close();
-        wss.close(() => undefined);
-        server.close(() => resolve());
-      }),
-  };
 }
 
 test('createNodeDaemon: register + heartbeat + reverse envExec/envReadTextFile', { timeout: 60_000 }, async () => {

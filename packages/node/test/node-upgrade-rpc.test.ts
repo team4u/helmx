@@ -17,23 +17,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import http from 'node:http';
-import net from 'node:net';
 import process from 'node:process';
+import type { BirpcReturn } from 'birpc';
 import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
 import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
-import { WebSocket, WebSocketServer } from 'ws';
-import { createBirpc, type BirpcReturn } from 'birpc';
 import type {
-  EnvExecOutputEvent,
   NodeEnvRpcFunctions,
   NodeHeartbeatInput,
   NodeInstallMode,
   NodeRegisterInput,
-  NodeRegisterResult,
 } from '@helmx/protocol';
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import { createNodeDaemon } from '../src/daemon/index.js';
+import { startFakeHub } from './helpers/fake-hub.js';
 import {
   UpgradeCommitUnconfirmedError,
   getNodeVersion,
@@ -115,99 +111,32 @@ interface HubFixture {
   url: string;
   port: number;
   registrations: NodeRegisterInput[];
-  /** Captured heartbeat inputs (including `upgradeCommit`). */
-  heartbeatInputs: NodeHeartbeatInput[];
+  /** Heartbeat payloads that carried an input (health snapshot / `upgradeCommit`). */
+  heartbeatInputs(): NodeHeartbeatInput[];
   nodeRpc(): BirpcReturn<NodeEnvRpcFunctions, object> | undefined;
   close(): Promise<void>;
 }
 
+/** Token-gated register honoring `heartbeatMs`; `port` reuse supports Hub restarts in reconnect tests. */
 async function startHubFixture(options: { expectedToken: string; heartbeatMs?: number; port?: number }): Promise<HubFixture> {
-  const registrations: NodeRegisterInput[] = [];
-  const heartbeatInputs: NodeHeartbeatInput[] = [];
-  let nodeRpc: BirpcReturn<NodeEnvRpcFunctions, NodeHubLocal> | undefined;
-  let pendingSocket: WebSocket | undefined;
-
-  interface NodeHubLocal {
-    register(input: NodeRegisterInput): Promise<NodeRegisterResult>;
-    heartbeat(nodeId: string, input?: NodeHeartbeatInput): boolean;
-    onEnvExecOutput(event: EnvExecOutputEvent): void;
-  }
-  const local: NodeHubLocal = {
-    async register(input) {
-      registrations.push(input);
-      if (input.token !== options.expectedToken) return { ok: false, heartbeatMs: 0, reason: 'invalid token' };
-      return { ok: true, heartbeatMs: options.heartbeatMs ?? 15_000 };
+  const hub = await startFakeHub({
+    port: options.port,
+    local: {
+      register: (input) =>
+        input.token !== options.expectedToken
+          ? { ok: false, heartbeatMs: 0, reason: 'invalid token' }
+          : { ok: true, heartbeatMs: options.heartbeatMs ?? 15_000 },
+      heartbeat: () => true,
+      onEnvExecOutput: () => {}, // Streaming output is not consumed in this file.
     },
-    heartbeat(nodeId, input) {
-      void nodeId;
-      if (input !== undefined) heartbeatInputs.push(input);
-      return true;
-    },
-    onEnvExecOutput() {
-      // Streaming output is not consumed in this test.
-    },
-  };
-
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
   });
-  const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (req, socket, head) => {
-    if (!(req.url ?? '').startsWith('/ws/node')) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      pendingSocket = ws;
-      const dispatchers: Array<(data: unknown) => void> = [];
-      nodeRpc = createBirpc<NodeEnvRpcFunctions, NodeHubLocal>(local, {
-        post: (data) => {
-          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
-        },
-        on: (callback) => {
-          dispatchers.push(callback as (data: unknown) => void);
-        },
-        serialize: (data) => data,
-        deserialize: (data) => data as never,
-        timeout: 30_000,
-      });
-      ws.on('message', (raw) => {
-        const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          return;
-        }
-        if (parsed === null || typeof parsed !== 'object') return;
-        for (const dispatch of dispatchers) {
-          try {
-            dispatch(parsed);
-          } catch {
-            // ignore single layer failed
-          }
-        }
-      });
-      wss.emit('connection', ws, req);
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert(address !== null && typeof address === 'object');
-  const port = typeof address === 'object' && 'port' in address ? address.port : 0;
   return {
-    url: `http://127.0.0.1:${port}`,
-    port,
-    registrations,
-    heartbeatInputs,
-    nodeRpc: () => nodeRpc,
-    close: () =>
-      new Promise<void>((resolve) => {
-        if (pendingSocket !== undefined) pendingSocket.close();
-        wss.close(() => undefined);
-        server.close(() => resolve());
-      }),
+    url: hub.url,
+    port: hub.port,
+    registrations: hub.registrations,
+    heartbeatInputs: () => hub.heartbeats.flatMap((beat) => (beat.input !== undefined ? [beat.input] : [])),
+    nodeRpc: hub.nodeRpc,
+    close: () => hub.close(),
   };
 }
 
@@ -758,8 +687,8 @@ test('pendingActivation candidate rejects new commands until confirmUpgrade reco
 
   // Matching commit resolves, sends immediate heartbeat with upgradeCommit, and lifts gate
   await stub.daemon.confirmUpgrade({ attemptId: 'att-pend-1', version, previousVersion: '6.6.5', pid });
-  await waitFor(() => hub.heartbeatInputs.some((input) => input.upgradeCommit !== undefined), 10_000, 'heartbeat carrying upgradeCommit');
-  const commits = hub.heartbeatInputs.filter((input) => input.upgradeCommit !== undefined);
+  await waitFor(() => hub.heartbeatInputs().some((input) => input.upgradeCommit !== undefined), 10_000, 'heartbeat carrying upgradeCommit');
+  const commits = hub.heartbeatInputs().filter((input) => input.upgradeCommit !== undefined);
   assert.ok(commits.length >= 1, 'confirmUpgrade should carry upgradeCommit in immediate/subsequent heartbeats');
   assert.equal(commits[0]?.upgradeCommit?.attemptId, 'att-pend-1');
   assert.equal(commits[0]?.upgradeCommit?.pid, pid);
@@ -791,11 +720,11 @@ test('commit survives disconnect in memory and retries in heartbeats on new conn
   // Non-candidate daemon confirmUpgrade skips identity check (ordinary heartbeat reporting path)
   await stub.daemon.confirmUpgrade({ attemptId: 'att-retry-1', version: '5.5.5', previousVersion: '5.5.4', pid: 777 });
   await waitFor(
-    () => hub.heartbeatInputs.some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
+    () => hub.heartbeatInputs().some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
     10_000,
     'first heartbeat carrying commit',
   );
-  assert.ok(hub.heartbeatInputs.some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'));
+  assert.ok(hub.heartbeatInputs().some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'));
 
   await hub.close();
   hub = await startHubFixture({ expectedToken: 'up-a:secret-a', heartbeatMs: 60, port: hub.port });
@@ -806,11 +735,11 @@ test('commit survives disconnect in memory and retries in heartbeats on new conn
   );
   assert.equal(hub.registrations.length, 1, 'should reconnect successfully');
   await waitFor(
-    () => hub.heartbeatInputs.some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
+    () => hub.heartbeatInputs().some((input) => input.upgradeCommit?.attemptId === 'att-retry-1'),
     10_000,
     'heartbeat continues carrying commit after reconnect',
   );
-  const retried = hub.heartbeatInputs.filter((input) => input.upgradeCommit?.attemptId === 'att-retry-1');
+  const retried = hub.heartbeatInputs().filter((input) => input.upgradeCommit?.attemptId === 'att-retry-1');
   assert.ok(retried.length >= 1, 'heartbeat after reconnect should keep carrying commit');
   await hub.close();
 });
@@ -825,57 +754,29 @@ test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping
   const firstHeartbeatEntered = new Promise<void>((resolve) => {
     markFirstHeartbeatEntered = resolve;
   });
-  const server = http.createServer((_req, res) => res.writeHead(404).end());
-  const wss = new WebSocketServer({ noServer: true });
-  let pendingSocket: WebSocket | undefined;
-  server.on('upgrade', (req, socket, head) => {
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      pendingSocket = ws;
-      const dispatchers: Array<(data: unknown) => void> = [];
-      createBirpc<NodeEnvRpcFunctions, {
-        register(input: NodeRegisterInput): Promise<NodeRegisterResult>;
-        heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>;
-        onEnvExecOutput(event: EnvExecOutputEvent): void;
-      }>(
-        {
-          async register() {
-            return { ok: true, heartbeatMs: 40 };
-          },
-          async heartbeat(_nodeId, input) {
-            inFlightCount += 1;
-            maxConcurrentHeartbeats = Math.max(maxConcurrentHeartbeats, inFlightCount);
-            try {
-              if (input !== undefined) heartbeatInputs.push(input);
-              if (heartbeatInputs.length === 1) {
-                markFirstHeartbeatEntered();
-                await new Promise<void>((done) => { releaseFirstHeartbeat = done; });
-              }
-              return true;
-            } finally {
-              inFlightCount -= 1;
-            }
-          },
-          onEnvExecOutput() {},
-        },
-        {
-          post: (data) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data)); },
-          on: (cb) => { dispatchers.push(cb as (data: unknown) => void); },
-          serialize: (data) => data,
-          deserialize: (data) => data as never,
-          timeout: 30_000,
-        },
-      );
-      ws.on('message', (raw) => {
-        const parsed = JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as unknown;
-        for (const d of dispatchers) d(parsed);
-      });
-    });
+  // Hold the first heartbeat open until released: pushHeartbeatSoon must queue behind it, never overlap.
+  const hub = await startFakeHub({
+    local: {
+      register: () => ({ ok: true, heartbeatMs: 40 }),
+      async heartbeat(_nodeId, input) {
+        inFlightCount += 1;
+        maxConcurrentHeartbeats = Math.max(maxConcurrentHeartbeats, inFlightCount);
+        try {
+          if (input !== undefined) heartbeatInputs.push(input);
+          if (heartbeatInputs.length === 1) {
+            markFirstHeartbeatEntered();
+            await new Promise<void>((done) => { releaseFirstHeartbeat = done; });
+          }
+          return true;
+        } finally {
+          inFlightCount -= 1;
+        }
+      },
+      onEnvExecOutput: () => {},
+    },
   });
-
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const port = (server.address() as net.AddressInfo).port;
   const daemon = await createNodeDaemon({
-    hubUrl: `http://127.0.0.1:${port}`,
+    hubUrl: hub.url,
     identity: { nodeId: 'hb-coord', token: 'hb-coord:sec' },
     dataDir: dir,
     installMode: 'release',
@@ -883,9 +784,7 @@ test('pushHeartbeatSoon coordinates with in-flight heartbeat without overlapping
   t.after(async () => {
     releaseFirstHeartbeat?.();
     await daemon.close().catch(() => undefined);
-    pendingSocket?.close();
-    wss.close(() => undefined);
-    await new Promise<void>((r) => server.close(() => r()));
+    await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
   }, { timeout: 60_000 });
 

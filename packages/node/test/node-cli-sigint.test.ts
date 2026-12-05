@@ -8,73 +8,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import path from 'node:path';
 import process from 'node:process';
-import { WebSocket, WebSocketServer } from 'ws';
-import { createBirpc } from 'birpc';
 import { makeTempDir as tempDir, waitFor } from '@helmx/test-kit/node';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { runNodeCli } from '../src/cli.js';
+import { startFakeHub } from './helpers/fake-hub.js';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 import { startFixtureControl } from './helpers/fixture-control.js';
-
-async function startMinimalHub(expectedToken: string): Promise<{ url: string; close(): Promise<void> }> {
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
-  });
-  const wss = new WebSocketServer({ noServer: true });
-  const sockets = new Set<WebSocket>();
-  server.on('upgrade', (req, socket, head) => {
-    if (!(req.url ?? '').startsWith('/ws/node')) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      sockets.add(ws);
-      ws.once('close', () => sockets.delete(ws));
-      createBirpc(
-        {
-          register: (input: { nodeId: string; token: string }) =>
-            input.token === expectedToken ? { ok: true, heartbeatMs: 60_000 } : { ok: false, heartbeatMs: 0 },
-          heartbeat: () => true,
-          onEnvExecOutput: () => {},
-        },
-        {
-          post: (data) => {
-            if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
-          },
-          on: (callback) => {
-            ws.on('message', (raw) => {
-              const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
-              try {
-                const parsed: unknown = JSON.parse(text);
-                if (parsed !== null && typeof parsed === 'object') callback(parsed);
-              } catch {
-                // Ignore non-JSON frames.
-              }
-            });
-          },
-          serialize: (data) => data,
-          deserialize: (data) => data as never,
-        },
-      );
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert(address !== null && typeof address === 'object');
-  return {
-    url: `http://127.0.0.1:${address.port}`,
-    close: () =>
-      new Promise<void>((resolve) => {
-        for (const ws of sockets) ws.close();
-        wss.close(() => undefined);
-        server.close(() => resolve());
-      }),
-  };
-}
 
 test('connect foreground prints connecting before registration, ready state after, and exits cleanly on Ctrl+C', {
   timeout: 60_000,
@@ -84,7 +25,13 @@ test('connect foreground prints connecting before registration, ready state afte
   t.after(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }, { timeout: 60_000 });
-  const hub = await startMinimalHub('rev-conn:s');
+  const hub = await startFakeHub({
+    local: {
+      register: (input) => (input.token === 'rev-conn:s' ? { ok: true, heartbeatMs: 60_000 } : { ok: false, heartbeatMs: 0 }),
+      heartbeat: () => true,
+      onEnvExecOutput: () => {},
+    },
+  });
   t.after(async () => {
     await hub.close();
   }, { timeout: 60_000 });

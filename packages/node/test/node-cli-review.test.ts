@@ -22,15 +22,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import http from 'node:http';
 import net from 'node:net';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
-import { WebSocket, WebSocketServer } from 'ws';
-import { createBirpc } from 'birpc';
-import type { EnvExecOutputEvent } from '@helmx/protocol';
+import type { NodeRegisterInput } from '@helmx/protocol';
+import { startFakeHub } from './helpers/fake-hub.js';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 import { controlEndpoint, controlRequest } from '../src/control.js';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
@@ -47,7 +45,6 @@ import {
 import {
   getNodeServiceStatus,
   installNodeService,
-  renderServiceSpec,
   uninstallNodeService,
   type ServiceExec,
 } from '../src/daemon/service.js';
@@ -99,89 +96,35 @@ async function runCli(argv: string[], io: Partial<NodeCliIo> = {}): Promise<Capt
 }
 
 // ---------------------------------------------------------------------------
-// Hub fixture: real http.Server + WebSocketServer + birpc
+// Hub fixture: shared `helpers/fake-hub.ts` (real http.Server + WebSocketServer + birpc)
 // ---------------------------------------------------------------------------
 
 interface HubFixture {
   url: string;
-  registrations: { nodeId: string; token: string }[];
+  registrations: NodeRegisterInput[];
+  /** Rotation tests move the accepted token while the same Hub keeps listening. */
   setExpectedToken(token: string): void;
   close(): Promise<void>;
 }
 
+/** `reject` forces `4003` for every register (auth-rejection paths); env forwarding is not exercised in this suite. */
 async function startHubFixture(options: { expectedToken: string; reject?: boolean }): Promise<HubFixture> {
-  const registrations: { nodeId: string; token: string }[] = [];
   let expectedToken = options.expectedToken;
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
+  const hub = await startFakeHub({
+    local: {
+      register: (input) =>
+        options.reject || input.token !== expectedToken ? { ok: false, heartbeatMs: 0 } : { ok: true, heartbeatMs: 60_000 },
+      heartbeat: () => true,
+      onEnvExecOutput: () => {},
+    },
   });
-  const wss = new WebSocketServer({ noServer: true });
-  const sockets = new Set<WebSocket>();
-  server.on('upgrade', (req, socket, head) => {
-    if (!(req.url ?? '').startsWith('/ws/node')) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      sockets.add(ws);
-      ws.once('close', () => sockets.delete(ws));
-      const local = {
-        register(input: { nodeId: string; token: string }): { ok: boolean; heartbeatMs: number } {
-          registrations.push({ nodeId: input.nodeId, token: input.token });
-          if (options.reject || input.token !== expectedToken) {
-            setTimeout(() => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.close(4003, 'invalid token');
-              }
-            }, 30);
-            return { ok: false, heartbeatMs: 0 };
-          }
-          return { ok: true, heartbeatMs: 60_000 };
-        },
-        heartbeat(): boolean {
-          return true;
-        },
-        onEnvExecOutput(_event: EnvExecOutputEvent): void {
-          // Env forwarding is not exercised in this suite.
-        },
-      };
-      const rpc = createBirpc(local, {
-        post: (data) => {
-          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
-        },
-        on: (callback) => {
-          ws.on('message', (raw) => {
-            const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
-            try {
-              const parsed: unknown = JSON.parse(text);
-              if (parsed !== null && typeof parsed === 'object') callback(parsed);
-            } catch {
-              // Ignore non-JSON frames.
-            }
-          });
-        },
-        serialize: (data) => data,
-        deserialize: (data) => data as never,
-      });
-      void rpc;
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert(address !== null && typeof address === 'object');
   return {
-    url: `http://127.0.0.1:${address.port}`,
-    registrations,
-    setExpectedToken(next: string) {
+    url: hub.url,
+    registrations: hub.registrations,
+    setExpectedToken: (next) => {
       expectedToken = next;
     },
-    close: () =>
-      new Promise<void>((resolve) => {
-        for (const ws of sockets) ws.close();
-        wss.close(() => undefined);
-        server.close(() => resolve());
-      }),
+    close: () => hub.close(),
   };
 }
 

@@ -11,24 +11,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import http from 'node:http';
-import net from 'node:net';
 import process from 'node:process';
 import { sleep as delay } from '@helmx/test-kit';
 import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
-import { WebSocket, WebSocketServer } from 'ws';
-import { createBirpc } from 'birpc';
-import type {
-  EnvExecOutputEvent,
-  NodeHeartbeatInput,
-  NodeRegisterInput,
-  NodeRegisterResult,
-} from '@helmx/protocol';
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import { collectNodeHealth, createNodeDaemon, writeNodeIdentity } from '../src/daemon/index.js';
 import { runNodeDoctor } from '../src/daemon/doctor.js';
 import { writeCurrentRelease } from '../src/daemon/upgrader.js';
 import { runNodeCli } from '../src/cli.js';
+import { startFakeHub } from './helpers/fake-hub.js';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 
 /** Poll until an observable condition holds (instead of fixed sleeps), failing explicitly on timeout. */
@@ -79,82 +70,19 @@ test('collectNodeHealth returns valid base metrics and disk space fields', { tim
 // 2. createNodeDaemon: register / heartbeat carry health snapshot (real WS Hub mock)
 // ---------------------------------------------------------------------------
 
-interface DoctorHubFixture {
-  url: string;
-  registrations: NodeRegisterInput[];
-  heartbeats: { nodeId: string; input?: NodeHeartbeatInput }[];
-  close(): Promise<void>;
-}
-
-/** Real http.Server + WebSocketServer simulating Hub /ws/node to record register and heartbeat messages. */
-async function startDoctorHub(expectedToken: string): Promise<DoctorHubFixture> {
-  const registrations: NodeRegisterInput[] = [];
-  const heartbeats: { nodeId: string; input?: NodeHeartbeatInput }[] = [];
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
+/**
+ * Doctor suite Hub: only the suite token registers (100ms heartbeat so health snapshots arrive quickly);
+ * `registrations` / `heartbeats` let tests prove doctor probes never register or evict a live daemon.
+ */
+const startDoctorHub = (expectedToken: string) =>
+  startFakeHub({
+    local: {
+      register: (input) =>
+        input.token === expectedToken ? { ok: true, heartbeatMs: 100 } : { ok: false, heartbeatMs: 0, reason: 'invalid token' },
+      heartbeat: () => true,
+      onEnvExecOutput: () => {},
+    },
   });
-  const wss = new WebSocketServer({ noServer: true });
-  let pendingSocket: WebSocket | undefined;
-  server.on('upgrade', (req, socket, head) => {
-    if (!(req.url ?? '').startsWith('/ws/node')) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      pendingSocket = ws;
-      let hubRpc: ReturnType<typeof createBirpc> | undefined;
-      const local = {
-        register: async (input: NodeRegisterInput): Promise<NodeRegisterResult> => {
-          registrations.push(input);
-          if (input.token !== expectedToken) return { ok: false, heartbeatMs: 0, reason: 'invalid token' };
-          return { ok: true, heartbeatMs: 100 };
-        },
-        heartbeat: async (nodeId: string, input?: NodeHeartbeatInput): Promise<boolean> => {
-          heartbeats.push({ nodeId, input });
-          return true;
-        },
-        onEnvExecOutput: (_event: EnvExecOutputEvent) => undefined,
-      };
-      hubRpc = createBirpc(local, {
-        post: (data) => {
-          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
-        },
-        on: (callback) => {
-          ws.on('message', (raw) => {
-            const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
-            try {
-              callback(JSON.parse(text) as never);
-            } catch {
-              // Ignore malformed frames.
-            }
-          });
-        },
-        off: (callback) => {
-          ws.off('message', callback as never);
-        },
-        serialize: (data) => data,
-        deserialize: (data) => data as never,
-        timeout: 30_000,
-      });
-      wss.emit('connection', ws, req);
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert(address !== null && typeof address === 'object');
-  return {
-    url: `http://127.0.0.1:${address.port}`,
-    registrations,
-    heartbeats,
-    close: () =>
-      new Promise<void>((resolve) => {
-        if (pendingSocket !== undefined) pendingSocket.close();
-        wss.close(() => undefined);
-        server.close(() => resolve());
-      }),
-  };
-}
 
 test('createNodeDaemon: register and heartbeat include real health snapshots', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-node-daemon-health-');
@@ -465,7 +393,7 @@ test('doctor probe does not disrupt an online daemon with the same nodeId', { ti
     await delay(300);
     assert.equal(daemon.isConnected(), true, 'connection should remain stable after probe');
   } finally {
-    // Fixture hub.close only closes latest socket: close daemon first so server.close does not hang.
+    // Close the daemon inside the test so its own generation cleanup settles before `t.after` tears the Hub down.
     await daemon.close().catch(() => undefined);
   }
 });
