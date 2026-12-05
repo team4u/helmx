@@ -7,7 +7,6 @@ import {
   activeRightStageFrame,
   activeRightWorkbenchTab,
   canPromoteRightFrame,
-  closeAllRightStageTabs,
   closeOtherRightStageTabs,
   closeRightStageTab,
   closeRightStageTabsToRight,
@@ -146,14 +145,12 @@ test('right-stage-model 非重排页签打开/预览复用/固定/激活与关�
   stage = closeRightStageTab(stage, 'c:9')
   assert.equal(stage.activeKey, 'wb:1:changes')
 
-  // 6. 关闭右侧 & 关闭其他 & 全部关闭
+  // 6. 关闭右侧其他页签
   stage = closeRightStageTabsToRight(stage, 'wb:1:changes')
   assert.deepEqual(stage.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'wb:1:changes'])
   stage = closeOtherRightStageTabs(stage, 'wb:1:artifacts')
   assert.deepEqual(stage.tabs.map(rightStageFrameKey), ['wb:1:artifacts'])
   assert.equal(stage.activeKey, 'wb:1:artifacts')
-  stage = closeAllRightStageTabs()
-  assert.deepEqual(stage, EMPTY_RIGHT_STAGE)
 })
 
 test('right-stage-model 容量上限 MAX_RIGHT_STAGE_TABS 淘汰最久未用页签', TIMEOUT, () => {

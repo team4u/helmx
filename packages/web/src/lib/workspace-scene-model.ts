@@ -522,10 +522,6 @@ export function saveWorkspaceScene(
   }
 }
 
-export function clearWorkspaceScene(uiState: UiStateStore): void {
-  uiState.clear(WORKSPACE_SCENE_ADDRESS)
-}
-
 // ---------------------------------------------------------------------------
 // Hydration & URL-vs-Scene Merge Helpers
 // ---------------------------------------------------------------------------

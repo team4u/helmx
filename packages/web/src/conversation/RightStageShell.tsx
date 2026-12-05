@@ -56,7 +56,6 @@ import {
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { MaximizeRightStageButton } from '../ui/SplitControls.js'
-import { RightStageContext, type RightStageContextValue } from '../ui/right-stage-context.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
@@ -502,7 +501,6 @@ function RightStageAuxiliaryFrameHost({
             <ArtifactPreviewSurface
               artifactId={frame.artifactId}
               conversationId={frame.conversationId}
-              active={isActive}
             />
           </div>
         ) : (
@@ -615,17 +613,6 @@ export function RightStageShell({
     [activeFrame, conversations, activeConvDetail, artifactNames, groupedUi, locale, t],
   )
 
-  const stageContextValue = useMemo<RightStageContextValue>(
-    () => ({
-      inline,
-      maximized: inline && rightMaximized,
-      tabCount: rightStage.tabs.length,
-      onToggleMaximize: inline ? toggleRightMaximized : undefined,
-      onClose: collapseRightStage,
-    }),
-    [inline, rightMaximized, rightStage.tabs.length, toggleRightMaximized, collapseRightStage],
-  )
-
   if (rightStage.tabs.length === 0 || activeFrame === undefined) return null
   if (!inline && !rightOpen) return null
 
@@ -692,19 +679,17 @@ export function RightStageShell({
 
   if (inline) {
     return (
-      <RightStageContext.Provider value={stageContextValue}>
-        <div
-          className="right-stage-shell is-inline"
-          data-right-mode="inline"
-          data-right-collapsed={!isVisibleStage ? 'true' : undefined}
-          data-right-tab-count={rightStage.tabs.length}
-          hidden={!isVisibleStage}
-          aria-hidden={!isVisibleStage || undefined}
-          aria-label={activeAriaLabel}
-        >
-          {stageContent}
-        </div>
-      </RightStageContext.Provider>
+      <div
+        className="right-stage-shell is-inline"
+        data-right-mode="inline"
+        data-right-collapsed={!isVisibleStage ? 'true' : undefined}
+        data-right-tab-count={rightStage.tabs.length}
+        hidden={!isVisibleStage}
+        aria-hidden={!isVisibleStage || undefined}
+        aria-label={activeAriaLabel}
+      >
+        {stageContent}
+      </div>
     )
   }
 
@@ -740,9 +725,7 @@ export function RightStageShell({
           }}
         >
           <DialogTitle className="sr-only">{activeAriaLabel}</DialogTitle>
-          <RightStageContext.Provider value={stageContextValue}>
-            {stageContent}
-          </RightStageContext.Provider>
+          {stageContent}
         </DialogContent>
       </DialogPortal>
     </Dialog>

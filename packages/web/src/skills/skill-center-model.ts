@@ -33,11 +33,6 @@ export const DEFAULT_KIT_SYNC_PROFILE_ID = 'assistant'
 
 export type SkillCategoryTab = 'all' | 'core' | 'builtin' | 'plugins' | 'agents' | 'node' | 'workspace'
 
-export interface SkillFilterOptions {
-  query: string
-  categoryTab: SkillCategoryTab
-}
-
 /**
  * Whether the skill is a kernel-owned core skill:
  * - managedByPlugin is a valid `core:<domain>` owner (and not from a discovery source root)

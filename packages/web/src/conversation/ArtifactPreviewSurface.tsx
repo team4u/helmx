@@ -7,7 +7,6 @@ import { useArtifactPreview } from './preview-modal/use-artifact-preview.js'
 export interface ArtifactPreviewSurfaceProps {
   artifactId: string
   conversationId?: number
-  active?: boolean
 }
 
 /**

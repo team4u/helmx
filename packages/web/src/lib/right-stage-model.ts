@@ -438,10 +438,6 @@ export function closeRightStageTabsToRight(stage: RightStageState, pivotKey: str
   }
 }
 
-export function closeAllRightStageTabs(): RightStageState {
-  return EMPTY_RIGHT_STAGE
-}
-
 export function replaceActiveRightWorkbenchTab(
   stage: RightStageState,
   tab: string,

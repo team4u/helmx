@@ -77,8 +77,6 @@ export interface UseOmniboxSearchOptions {
   contextOnly: boolean
   /** Deterministic signature of currently enabled plugin IDs so plugin enable/disable invalidates SWR cache immediately. */
   enabledPluginsKey?: string
-  /** Injectable TTL for SWR tests (defaults to `OMNIBOX_SUGGEST_CACHE_TTL_MS` = 30s). */
-  suggestCacheTtlMs?: number
   /** Injectable wall-clock reader for deterministic SWR tests (defaults to `Date.now`). */
   suggestNow?: () => number
 }
@@ -113,7 +111,6 @@ export function useOmniboxSearch({
   surface,
   contextOnly,
   enabledPluginsKey = '',
-  suggestCacheTtlMs = OMNIBOX_SUGGEST_CACHE_TTL_MS,
   suggestNow = Date.now,
 }: UseOmniboxSearchOptions): OmniboxSearchState {
   const [query, setQuery] = useState('')
@@ -202,7 +199,7 @@ export function useOmniboxSearch({
     const hasFreshCache =
       cached !== undefined &&
       cached.failedPlugins.length === 0 &&
-      now - cached.fetchedAt < suggestCacheTtlMs
+      now - cached.fetchedAt < OMNIBOX_SUGGEST_CACHE_TTL_MS
 
     if (cached !== undefined) {
       setSettledSuggestKey(suggestCacheKey)
@@ -263,7 +260,7 @@ export function useOmniboxSearch({
       suggestAbortRef.current?.abort()
       suggestAbortRef.current = null
     }
-  }, [isEmptyQuery, suggestCacheKey, locale, conversationId, suggestCacheTtlMs])
+  }, [isEmptyQuery, suggestCacheKey, locale, conversationId])
 
   // Debounced `/api/omnibox/search` carrying active `surface` & `contextOnly`
   useEffect(() => {

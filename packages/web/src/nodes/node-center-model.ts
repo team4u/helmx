@@ -58,12 +58,6 @@ export interface NodeInfo extends Omit<Partial<ProtocolNodeInfo>, 'health'> {
   uptimeSec?: number
 }
 
-/** Node filter options. */
-export interface NodeFilterOptions {
-  query: string
-  categoryTab: NodeCategoryTab
-}
-
 /**
  * Whether the node is online and reachable: accepts node.online,
  * node.status === 'online' or node.connected === true.

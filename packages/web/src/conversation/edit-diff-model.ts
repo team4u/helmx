@@ -89,7 +89,7 @@ export interface EditTextPair {
   newText: string
 }
 
-export function editInputPairs(input: unknown): EditTextPair[] {
+function editInputPairs(input: unknown): EditTextPair[] {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return []
   const record = input as Record<string, unknown>
   let rawEdits: unknown = record.edits

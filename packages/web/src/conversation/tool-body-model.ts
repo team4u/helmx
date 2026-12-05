@@ -45,7 +45,7 @@ export function prettyJson(value: unknown): string {
   }
 }
 
-export function countLines(text: string): number {
+function countLines(text: string): number {
   return splitForLines(text).length
 }
 
