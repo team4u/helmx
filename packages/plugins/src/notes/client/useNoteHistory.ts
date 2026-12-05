@@ -1,0 +1,257 @@
+/**
+ * Git version-history drawer state for one open note tab (`builtin:notes`).
+ * Split from `useNotesLibraryModel` because it is fully self-contained: it only reads the
+ * target session (for current sha / content) and reuses `fetchNote` / `fetchIndex` to
+ * re-sync the library after a restore, so it never needs to grow the orchestrating hook.
+ */
+import { useCallback, useRef, useState, type RefObject } from 'react'
+import type { HelmxLocale, PluginClientContext } from '@helmx/protocol/browser'
+import {
+  getNoteBasenameTitle,
+  parseNoteTabKey,
+  vaultActionParam,
+  type NoteHistoryEntry,
+  type NoteHistoryResult,
+  type NoteRevisionResult,
+} from './models.ts'
+import { notesGitInitializedNotice, notesHistoryRestoredNotice } from './copy.ts'
+import type { NoteTabSession } from './note-session.ts'
+
+export interface NoteHistoryDrawerModel {
+  open: boolean
+  noteTitle: string
+  notePath: string
+  gitAvailable: boolean
+  canInitGit: boolean
+  initializingGit: boolean
+  entries: readonly NoteHistoryEntry[]
+  selectedRev: string | null
+  selectedContent: string | null
+  currentContent: string
+  loadingHistory: boolean
+  loadingRevision: boolean
+  restoring: boolean
+  error: string | null
+  openForTab: (tabKey: string) => void
+  close: () => void
+  selectRev: (rev: string) => void
+  initGit: () => void
+  restore: (rev: string) => void
+}
+
+export interface UseNoteHistoryInput {
+  ctx: PluginClientContext
+  locale: HelmxLocale
+  mountedRef: RefObject<boolean>
+  sessionsRef: RefObject<Record<string, NoteTabSession>>
+  sessionsByPath: Readonly<Record<string, NoteTabSession>>
+  fetchNote: (
+    tabKey: string,
+    opts?: { silent?: boolean; forceResetDraft?: boolean },
+  ) => Promise<void>
+  fetchIndex: (opts?: { silent?: boolean; vaultId?: string }) => Promise<void>
+}
+
+export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerModel {
+  const { ctx, locale, mountedRef, sessionsRef, sessionsByPath, fetchNote, fetchIndex } = input
+
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyTabKey, setHistoryTabKey] = useState<string>('')
+  const [historyGitAvailable, setHistoryGitAvailable] = useState(false)
+  const [historyCanInitGit, setHistoryCanInitGit] = useState(false)
+  const [historyInitializingGit, setHistoryInitializingGit] = useState(false)
+  const [historyEntries, setHistoryEntries] = useState<NoteHistoryEntry[]>([])
+  const [historySelectedRev, setHistorySelectedRev] = useState<string | null>(null)
+  const [historySelectedContent, setHistorySelectedContent] = useState<string | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyLoadingRevision, setHistoryLoadingRevision] = useState(false)
+  const [historyRestoring, setHistoryRestoring] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const historyReqSeqRef = useRef(0)
+  const revisionReqSeqRef = useRef(0)
+
+  const loadHistoryRevision = useCallback(
+    async (tabKey: string, rev: string): Promise<void> => {
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const reqId = (revisionReqSeqRef.current += 1)
+      setHistorySelectedRev(rev)
+      setHistorySelectedContent(null)
+      setHistoryLoadingRevision(true)
+      setHistoryError(null)
+      try {
+        const res = (await ctx.callAction('revision', {
+          ...vaultActionParam(vaultId),
+          path: relPath,
+          rev,
+        })) as NoteRevisionResult
+        if (!mountedRef.current || revisionReqSeqRef.current !== reqId) return
+        setHistorySelectedContent(res.content)
+        setHistoryLoadingRevision(false)
+      } catch (err) {
+        if (!mountedRef.current || revisionReqSeqRef.current !== reqId) return
+        setHistoryError(err instanceof Error ? err.message : String(err))
+        setHistoryLoadingRevision(false)
+      }
+    },
+    [ctx, mountedRef],
+  )
+
+  const loadHistoryForTab = useCallback(
+    async (tabKey: string): Promise<void> => {
+      const { vaultId, relPath } = parseNoteTabKey(tabKey)
+      const reqId = (historyReqSeqRef.current += 1)
+      setHistoryLoading(true)
+      setHistoryError(null)
+      setHistoryEntries([])
+      setHistorySelectedRev(null)
+      setHistorySelectedContent(null)
+      try {
+        const res = (await ctx.callAction('history', {
+          ...vaultActionParam(vaultId),
+          path: relPath,
+          limit: 50,
+        })) as NoteHistoryResult
+        if (!mountedRef.current || historyReqSeqRef.current !== reqId) return
+        setHistoryGitAvailable(res.gitAvailable)
+        setHistoryCanInitGit(res.canInitGit)
+        setHistoryEntries(res.entries)
+        setHistoryLoading(false)
+        if (res.entries.length > 0) {
+          void loadHistoryRevision(tabKey, res.entries[0]!.rev)
+        }
+      } catch (err) {
+        if (!mountedRef.current || historyReqSeqRef.current !== reqId) return
+        setHistoryError(err instanceof Error ? err.message : String(err))
+        setHistoryLoading(false)
+      }
+    },
+    [ctx, mountedRef, loadHistoryRevision],
+  )
+
+  const openHistoryForTab = useCallback(
+    (tabKey: string): void => {
+      setHistoryTabKey(tabKey)
+      setHistoryOpen(true)
+      void loadHistoryForTab(tabKey)
+    },
+    [loadHistoryForTab],
+  )
+
+  const closeHistory = useCallback((): void => {
+    historyReqSeqRef.current += 1
+    revisionReqSeqRef.current += 1
+    setHistoryOpen(false)
+  }, [])
+
+  const selectHistoryRev = useCallback(
+    (rev: string): void => {
+      if (historyTabKey === '') return
+      void loadHistoryRevision(historyTabKey, rev)
+    },
+    [historyTabKey, loadHistoryRevision],
+  )
+
+  const initHistoryGit = useCallback((): void => {
+    if (historyTabKey === '' || historyInitializingGit) return
+    const { vaultId } = parseNoteTabKey(historyTabKey)
+    setHistoryInitializingGit(true)
+    setHistoryError(null)
+    void (async () => {
+      try {
+        await ctx.callAction('init_git', { ...vaultActionParam(vaultId) })
+        if (!mountedRef.current) return
+        ctx.notify(notesGitInitializedNotice(locale), 'info')
+        setHistoryInitializingGit(false)
+        await loadHistoryForTab(historyTabKey)
+      } catch (err) {
+        if (!mountedRef.current) return
+        setHistoryError(err instanceof Error ? err.message : String(err))
+        setHistoryInitializingGit(false)
+      }
+    })()
+  }, [ctx, locale, mountedRef, historyInitializingGit, historyTabKey, loadHistoryForTab])
+
+  const restoreHistoryRev = useCallback(
+    (rev: string): void => {
+      if (historyTabKey === '' || historyRestoring) return
+      const { vaultId, relPath } = parseNoteTabKey(historyTabKey)
+      const currentSession = sessionsRef.current[historyTabKey]
+      const currentSha = currentSession?.note?.sha256
+      setHistoryRestoring(true)
+      setHistoryError(null)
+      void (async () => {
+        try {
+          const contentToRestore =
+            historySelectedRev === rev && historySelectedContent !== null
+              ? historySelectedContent
+              : ((await ctx.callAction('revision', {
+                  ...vaultActionParam(vaultId),
+                  path: relPath,
+                  rev,
+                })) as NoteRevisionResult).content
+          await ctx.callAction('save', {
+            ...vaultActionParam(vaultId),
+            path: relPath,
+            content: contentToRestore,
+            ...(currentSha !== undefined ? { expectedSha256: currentSha } : {}),
+          })
+          if (!mountedRef.current) return
+          const matchedEntry = historyEntries.find((e) => e.rev === rev)
+          ctx.notify(notesHistoryRestoredNotice(matchedEntry?.shortRev ?? rev.slice(0, 7), locale), 'info')
+          setHistoryRestoring(false)
+          setHistoryOpen(false)
+          await Promise.all([
+            fetchNote(historyTabKey, { forceResetDraft: true }),
+            fetchIndex({ silent: true, vaultId }),
+          ])
+        } catch (err) {
+          if (!mountedRef.current) return
+          setHistoryError(err instanceof Error ? err.message : String(err))
+          setHistoryRestoring(false)
+        }
+      })()
+    },
+    [
+      ctx,
+      fetchIndex,
+      fetchNote,
+      historyEntries,
+      historyRestoring,
+      historySelectedContent,
+      historySelectedRev,
+      historyTabKey,
+      locale,
+      mountedRef,
+      sessionsRef,
+    ],
+  )
+
+  const historySession = historyTabKey !== '' ? sessionsByPath[historyTabKey] : undefined
+  const historyNotePath =
+    historyTabKey !== '' ? parseNoteTabKey(historyTabKey).relPath : ''
+  const historyNoteTitle =
+    historySession?.note?.title ?? (historyNotePath !== '' ? getNoteBasenameTitle(historyNotePath) : '')
+  const historyCurrentContent = historySession?.note?.content ?? ''
+
+  return {
+    open: historyOpen,
+    noteTitle: historyNoteTitle,
+    notePath: historyNotePath,
+    gitAvailable: historyGitAvailable,
+    canInitGit: historyCanInitGit,
+    initializingGit: historyInitializingGit,
+    entries: historyEntries,
+    selectedRev: historySelectedRev,
+    selectedContent: historySelectedContent,
+    currentContent: historyCurrentContent,
+    loadingHistory: historyLoading,
+    loadingRevision: historyLoadingRevision,
+    restoring: historyRestoring,
+    error: historyError,
+    openForTab: openHistoryForTab,
+    close: closeHistory,
+    selectRev: selectHistoryRev,
+    initGit: initHistoryGit,
+    restore: restoreHistoryRev,
+  }
+}

@@ -35,12 +35,12 @@ import {
   type MarkdownEditorKeyContext,
   type MarkdownEditorRuntime,
 } from '../src/index.js'
+import { extractCodeHighlightSpans } from '../src/primitives/markdown-editor/code-highlight.js'
 import {
-  extractCodeHighlightSpans,
   inspectRoundTripMarkdownForTest,
-  postProcessSerializedMarkdown,
   roundTripMarkdownForTest,
 } from '../src/primitives/markdown-editor/runtime.js'
+import { postProcessSerializedMarkdown } from '../src/primitives/markdown-editor/round-trip.js'
 import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/presets.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 

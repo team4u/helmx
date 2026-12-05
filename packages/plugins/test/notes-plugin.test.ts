@@ -51,24 +51,23 @@ import {
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
 import { createHubHandler } from '@helmx/hub-http'
-import { buildRelativeAssetMarkdownLink } from '../src/notes/assets.js'
 import {
-  DEFAULT_NOTES_STARTERS,
-  DEFAULT_NOTES_SYSTEM_MD,
-  NOTES_DEFAULT_VAULT_ID,
   NOTES_MAX_ASSET_BYTES,
+  buildRelativeAssetMarkdownLink,
+  type DeleteVaultAssetResult,
+  type NotesListAssetsResult,
+  type WriteVaultAssetResult,
+} from '../src/notes/assets.js'
+import { parseNoteMarkdown } from '../src/notes/frontmatter.js'
+import {
+  NOTES_DEFAULT_VAULT_ID,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
   NOTES_SKILL_ID,
   NOTES_SOURCES_DOC,
   NOTES_VAULT_SUBDIRS,
-  createNotesPlugin,
-  normalizeNoteFolderRelPath,
-  normalizeNoteRelPath,
-  parseNoteMarkdown,
   type CaptureConversationResult,
-  type DeleteVaultAssetResult,
   type InitGitResult,
   type NoteDeleteResult,
   type NoteHistoryResult,
@@ -76,15 +75,19 @@ import {
   type NoteRevisionResult,
   type NoteSaveResult,
   type NotesIndexResult,
-  type NotesListAssetsResult,
   type NotesMetaDoc,
   type NotesVaultInfo,
   type NotesVaultsResult,
   type RewriteSelectionResult,
   type SearchNotesResult,
-  type WriteVaultAssetResult,
-} from '../src/notes.js'
-import { createVaultNote } from '../src/notes/vault.js'
+} from '../src/notes/contracts.js'
+import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
+import { createNotesPlugin } from '../src/notes.js'
+import {
+  createVaultNote,
+  normalizeNoteFolderRelPath,
+  normalizeNoteRelPath,
+} from '../src/notes/vault.js'
 import {
   assertRejectsCode,
   cleanupDir,

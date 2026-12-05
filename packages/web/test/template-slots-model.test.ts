@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { DEFAULT_NOTES_STARTERS } from '@helmx/plugins/notes'
+import { DEFAULT_NOTES_STARTERS } from '@helmx/plugins'
 import {
   createInitialTemplateValues,
   createTemplateSession,

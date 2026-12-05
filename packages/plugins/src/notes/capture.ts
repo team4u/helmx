@@ -72,6 +72,9 @@ export interface ParsedCaptureModelOutput {
   summaryBody: string
 }
 
+/** Max completion tokens for the silent `/capture` distillation. */
+export const CAPTURE_MAX_TOKENS = 4_096
+
 export const CAPTURE_DISTILL_SYSTEM_PROMPT = [
   'You are a personal knowledge archivist distilling a conversation into a concise, high-signal Markdown note.',
   'Return ONLY a valid JSON object matching this exact shape (no commentary before or after):',
@@ -676,4 +679,10 @@ export function parseCaptureModelOutput(rawText: string): ParsedCaptureModelOutp
     tags,
     summaryBody: rawBody,
   }
+}
+
+/** Folder for quick captures inside the default Vault: `inbox/<yyyy-mm>`. */
+export function formatDefaultInboxFolder(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `inbox/${date.getFullYear()}-${pad(date.getMonth() + 1)}`
 }

@@ -44,8 +44,8 @@ import { NoteReaderPane } from './NoteReaderPane.tsx'
 import { NoteOutlinePopover } from './NoteOutlinePopover.tsx'
 import { NoteHistoryDrawer } from './NoteHistoryDrawer.tsx'
 import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
+import { isNoteSessionDirty } from './note-session.ts'
 import {
-  isNoteSessionDirty,
   useNotesLibraryModel,
   type NotesLibraryScreenProps,
 } from './useNotesLibraryModel.ts'

@@ -122,15 +122,14 @@ export {
   type PortForwardRuntimeEntry,
   type PortForwardViewItem,
 } from './port-forward.js';
+export { createNotesPlugin } from './notes.js';
 export {
-  createNotesPlugin,
   DEFAULT_NOTES_PROFILE_NAME,
   DEFAULT_NOTES_STARTERS,
   DEFAULT_NOTES_SYSTEM_MD,
-  NOTES_ASSET_DIR,
-  NOTES_MAX_ASSET_BYTES,
+} from './notes/defaults.js';
+export {
   NOTES_MAX_FILE_BYTES,
-  NOTES_MAX_SCAN_ASSETS,
   NOTES_MAX_SCAN_FILES,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
@@ -138,35 +137,39 @@ export {
   NOTES_SCREEN_ID,
   NOTES_SKILL_ID,
   NOTES_VAULT_SUBDIRS,
+  type NoteDeleteResult,
+  type NoteReadResult,
+  type NoteSaveResult,
+  type NotesIndexResult,
+  type NotesMetaDoc,
+  type NotesPluginConfig,
+  type NoteSummary,
+  type NoteTagCount,
+  type NoteTreeNode,
+} from './notes/contracts.js';
+export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/frontmatter.js';
+export { normalizeNoteRelPath } from './notes/vault.js';
+export {
+  NOTES_ASSET_DIR,
+  NOTES_MAX_ASSET_BYTES,
+  NOTES_MAX_SCAN_ASSETS,
   buildAssetContentDisposition,
   buildAssetDownloadResponse,
   buildRelativeAssetMarkdownLink,
   computeRelativeAssetPath,
   isInlineSafeMime,
   normalizeAssetRelPath,
-  normalizeNoteRelPath,
-  parseNoteMarkdown,
   sanitizeAssetFilename,
   sniffAssetMime,
   type DeleteVaultAssetResult,
   type ImportVaultAssetInput,
   type NoteAssetSummary,
-  type NoteDeleteResult,
-  type NoteReadResult,
-  type NoteSaveResult,
-  type NotesIndexResult,
   type NotesListAssetsResult,
-  type NotesMetaDoc,
-  type NotesPluginConfig,
-  type NoteSummary,
-  type NoteTagCount,
-  type NoteTreeNode,
-  type ParsedNoteMarkdown,
   type ReadVaultAssetResult,
   type SniffedAssetMime,
   type WriteVaultAssetInput,
   type WriteVaultAssetResult,
-} from './notes.js';
+} from './notes/assets.js';
 export { createSkillKitsPlugin, SKILL_KITS_PLUGIN_ID, SKILL_KITS_SKILL_ID } from './skill-kits.js';
 export {
   createBtwPlugin,

@@ -469,6 +469,66 @@ export function parseNoteReferenceId(rawRefId: string): { vaultId: string; relPa
   return { vaultId, relPath }
 }
 
+const NOTE_LINE_FRAGMENT_RE = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/
+
+export interface ParsedNoteReferenceWithLines {
+  vaultId: string
+  relPath: string
+  lineRange?: {
+    startLine: number
+    endLine: number
+  }
+}
+
+/**
+ * Parse a note context reference ID with optional `#L<start>(-L?<end>)?` line range
+ * (e.g. `topics/overview.md#L10-L25` or `work-docs:specs/api.md#L10-25`).
+ */
+export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteReferenceWithLines {
+  if (typeof rawRefId !== 'string' || rawRefId.trim() === '') {
+    throw new HelmxError('validation_error', 'Note reference ID must be a non-empty string', 400)
+  }
+  const trimmed = rawRefId.trim()
+  const hashIdx = trimmed.indexOf('#')
+  if (hashIdx === -1) {
+    return parseNoteReferenceId(trimmed)
+  }
+
+  const baseId = trimmed.slice(0, hashIdx)
+  const fragment = trimmed.slice(hashIdx + 1)
+  const match = NOTE_LINE_FRAGMENT_RE.exec(fragment)
+  if (match === null) {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid note line range fragment '#${fragment}': expected #L<start> or #L<start>-L<end>`,
+      400,
+      { referenceId: rawRefId },
+    )
+  }
+
+  const startLine = Number(match[1])
+  const endLine = match[2] !== undefined ? Number(match[2]) : startLine
+  if (
+    !Number.isSafeInteger(startLine) ||
+    !Number.isSafeInteger(endLine) ||
+    startLine < 1 ||
+    endLine < startLine
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid note line range '#${fragment}': end line must be >= start line`,
+      400,
+      { referenceId: rawRefId, startLine, endLine },
+    )
+  }
+
+  const parsedBase = parseNoteReferenceId(baseId)
+  return {
+    ...parsedBase,
+    lineRange: { startLine, endLine },
+  }
+}
+
 /** Build the Notes Library deep-link screen target, omitting `vault` when default. */
 export function buildNoteDeepLinkTarget(relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID): string {
   if (vaultId === NOTES_DEFAULT_VAULT_ID) {

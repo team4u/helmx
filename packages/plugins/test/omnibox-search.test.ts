@@ -31,7 +31,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../hub/src/app.js'
 import { CHANGES_PLUGIN_ID, CHANGES_SCREEN_ID } from '../src/changes.js'
 import { MAGPIE_PLUGIN_ID } from '../src/magpie.js'
-import { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID } from '../src/notes.js'
+import { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID } from '../src/notes/contracts.js'
 import { PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_SCREEN_ID } from '../src/port-forward.js'
 import {
   compactOneLine,

@@ -215,6 +215,11 @@ export function normalizeClientVaultId(raw: string | undefined): string {
   return NOTES_CLIENT_VAULT_ID_RE.test(trimmed) ? trimmed : NOTES_DEFAULT_VAULT_ID
 }
 
+/** Default vault is implicit in every action signature, so only non-default ids are sent. */
+export function vaultActionParam(vaultId: string): { vault?: string } {
+  return vaultId === NOTES_DEFAULT_VAULT_ID ? {} : { vault: vaultId }
+}
+
 export function parsePersistedVaultId(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()

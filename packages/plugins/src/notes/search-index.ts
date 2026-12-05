@@ -16,12 +16,15 @@ import { mkdirSync, unlinkSync } from 'node:fs'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type HelmxHostApi, type ScopedNodeFs } from '@helmx/protocol'
+import { compactOneLine } from '../search-utils.js'
 import { extractSourceConversationFromFields } from './capture.js'
 import {
   NOTES_IGNORED_DIR_NAMES,
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
+  type NotesVaultInfo,
+  type SearchNoteHit,
 } from './contracts.js'
 import { parseNoteMarkdown } from './frontmatter.js'
 import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
@@ -1389,5 +1392,215 @@ export class NotesSearchIndex {
     if (this.closed) return
     this.closed = true
     this.db.close()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Host-facing sync coordination for one plugin instance
+// ---------------------------------------------------------------------------
+
+/** Remote vaults are re-scanned at most this often by `syncAllVaults` (zero background polling). */
+const REMOTE_VAULT_SYNC_TTL_MS = 5_000
+
+/** Map an internal `NotesSearchHit` to the public `SearchNoteHit`, redacting every text field. */
+export function redactSearchHit(
+  hit: NotesSearchHit,
+  redact: (text: string) => string,
+): SearchNoteHit {
+  return {
+    vault: hit.vault,
+    path: hit.path,
+    title: compactOneLine(redact(hit.title)) ?? redact(hit.path),
+    tags: hit.tags.map((tag) => redact(tag)),
+    excerpt: redact(hit.excerpt),
+    snippet: redact(hit.snippet),
+    modifiedAt: hit.modifiedAt,
+    score: hit.score,
+    ...(hit.sourceConversationId !== undefined
+      ? { sourceConversationId: hit.sourceConversationId }
+      : {}),
+  }
+}
+
+/**
+ * Adapt a `ScopedNodeFs` rooted at a vault to the index's cross-node sync hooks: a bounded
+ * `.md` tree scan (hidden / ignored dirs and oversized files skipped; a vanished vault yields no
+ * candidates) and bounded `readText` per note.
+ */
+function makeSyncTargetFromFs(
+  fs: ScopedNodeFs,
+  vault: { id: string; path: string },
+  signal?: AbortSignal,
+): NotesIndexVaultSyncTarget {
+  return {
+    id: vault.id,
+    root: vault.path,
+    async listCandidates(): Promise<ReadonlyArray<NotesIndexScanCandidate>> {
+      let tree
+      try {
+        tree = await fs.scanTree(
+          {
+            ignoreDirs: [...NOTES_IGNORED_DIR_NAMES],
+            ignoreHidden: true,
+            extensions: ['.md'],
+            maxEntries: NOTES_MAX_SCAN_FILES,
+          },
+          signal,
+        )
+      } catch (err) {
+        if (err instanceof HelmxError && err.code === 'not_found') return []
+        throw err
+      }
+      const out: NotesIndexScanCandidate[] = []
+      for (const entry of tree.entries) {
+        if (entry.size > NOTES_MAX_FILE_BYTES) continue
+        try {
+          const relPath = normalizeNoteRelPath(entry.relPath)
+          out.push({
+            path: relPath,
+            modifiedAt: Math.round(entry.mtimeMs),
+            mtimeMs: Math.round(entry.mtimeMs),
+            size: entry.size,
+          })
+        } catch {
+          // Ignore invalid/hidden paths.
+        }
+      }
+      return out
+    },
+    async readNote(relPath: string) {
+      try {
+        const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+        return {
+          content: read.content,
+          size: read.size,
+          modifiedAt: Math.round(read.mtimeMs),
+          sha256: read.sha256,
+        }
+      } catch {
+        return null
+      }
+    },
+  }
+}
+
+export type NotesIndexSyncHost = Pick<HelmxHostApi, 'scopedFs'>
+
+export interface NotesIndexSyncDeps {
+  /** Plugin data dir hosting the SQLite index (`<dataDir>/notes-index.sqlite`). */
+  readonly dataDir: string
+  readonly host: NotesIndexSyncHost
+  /** Default + external vaults with `online` / `exists` probes (vault registry). */
+  readonly listAllVaults: (signal?: AbortSignal) => Promise<NotesVaultInfo[]>
+}
+
+export interface NotesIndexSync {
+  /** Re-arm after `stop()` (services may restart on the same plugin closure). */
+  start(): void
+  /** Lazily opened index; re-created after `stop()` if accessed again. */
+  get(): NotesSearchIndex
+  /**
+   * Incrementally sync every online vault (remote vaults at most once per TTL unless `force`)
+   * and return the vault list; rows of offline vaults are always preserved.
+   */
+  syncAllVaults(signal?: AbortSignal, opts?: { force?: boolean }): Promise<NotesVaultInfo[]>
+  /** Scan and sync one vault right now (right after `add_vault`), bypassing the TTL. */
+  syncVault(vault: { id: string; nodeId: string; path: string }, signal?: AbortSignal): Promise<void>
+  /** Record `vaultId` as freshly synced so `syncAllVaults` skips it within the TTL. */
+  markSynced(vaultId: string): void
+  /** Drop the TTL of `vaultIds` so the next `syncAllVaults` rescans them (reconnect / removal). */
+  invalidateSyncTtl(vaultIds: Iterable<string>): void
+  /** Mark stopped (pending syncs become no-ops) and close the index. */
+  stop(): void
+}
+
+export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
+  const { dataDir, host, listAllVaults } = deps
+
+  let searchIndex: NotesSearchIndex | null = null
+  let stopped = false
+  const lastVaultSyncMs = new Map<string, number>()
+
+  const get = (): NotesSearchIndex => {
+    if (searchIndex === null) {
+      searchIndex = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
+    }
+    return searchIndex
+  }
+
+  const makeSyncTarget = (
+    vault: { id: string; nodeId: string; path: string },
+    signal?: AbortSignal,
+  ): NotesIndexVaultSyncTarget =>
+    makeSyncTargetFromFs(host.scopedFs({ nodeId: vault.nodeId, rootPath: vault.path }), vault, signal)
+
+  const syncAllVaults = async (
+    signal?: AbortSignal,
+    opts: { force?: boolean } = {},
+  ): Promise<NotesVaultInfo[]> => {
+    if (signal?.aborted || stopped) return []
+    const vaults = await listAllVaults(signal)
+    if (signal?.aborted || stopped) return vaults
+
+    const now = Date.now()
+    const onlineTargets: NotesIndexVaultSyncTarget[] = []
+    const preserveVaultIds: string[] = []
+
+    for (const v of vaults) {
+      if (!v.online) {
+        // Temporarily offline remote vault: NEVER delete cached FTS5/backlink rows!
+        preserveVaultIds.push(v.id)
+        continue
+      }
+      if (!v.exists || v.path === '') {
+        continue
+      }
+      if (v.nodeId !== 'local' && opts.force !== true) {
+        const lastSync = lastVaultSyncMs.get(v.id)
+        if (lastSync !== undefined && now - lastSync < REMOTE_VAULT_SYNC_TTL_MS) {
+          preserveVaultIds.push(v.id)
+          continue
+        }
+      }
+      onlineTargets.push(makeSyncTarget(v, signal))
+    }
+
+    await get().syncAllVaults(onlineTargets, { preserveVaultIds })
+    const syncedAt = Date.now()
+    for (const t of onlineTargets) {
+      lastVaultSyncMs.set(t.id, syncedAt)
+    }
+    return vaults
+  }
+
+  return {
+    start() {
+      stopped = false
+    },
+    get,
+    syncAllVaults,
+    async syncVault(vault, signal) {
+      const target = makeSyncTarget(vault, signal)
+      await get().syncVault(vault.id, vault.path, undefined, {
+        listCandidates: target.listCandidates,
+        readNote: target.readNote,
+      })
+      lastVaultSyncMs.set(vault.id, Date.now())
+    },
+    markSynced(vaultId) {
+      lastVaultSyncMs.set(vaultId, Date.now())
+    },
+    invalidateSyncTtl(vaultIds) {
+      for (const vid of vaultIds) {
+        lastVaultSyncMs.delete(vid)
+      }
+    },
+    stop() {
+      stopped = true
+      if (searchIndex !== null) {
+        searchIndex.close()
+        searchIndex = null
+      }
+    },
   }
 }
