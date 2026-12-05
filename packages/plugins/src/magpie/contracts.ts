@@ -41,6 +41,13 @@ export interface MagpiePluginConfig {
   showQuotaStatus?: boolean
 }
 
+/** Public (non-secret) subset of plugin config projected to client.tsx via usePluginConfig(). */
+export interface MagpiePublicConfig {
+  gatewayUrl?: string
+  refreshIntervalSec?: number
+  showQuotaStatus?: boolean
+}
+
 /**
  * The gateway config snapshot frozen at read time. Once taken, this round's data reads and
  * publishing all happen on it; before publishing, confirm the snapshot is still the effective

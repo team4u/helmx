@@ -769,10 +769,10 @@ export class VaultAssetBlobCache {
 
 /**
  * Reject a failed plugin route response, preferring the JSON `error.message` and falling back to
- * the HTTP status for non-JSON bodies; a successful response is left untouched for the caller to read.
+ * the HTTP status for non-JSON bodies. Callers guard with `if (!res.ok)` so successful bodies are
+ * still read immediately after the fetch.
  */
-async function throwIfRouteError(res: Response): Promise<void> {
-  if (res.ok) return
+async function throwRouteError(res: Response): Promise<never> {
   let detail = `HTTP ${res.status}`
   try {
     const payload = (await res.json()) as { error?: { message?: string } }
@@ -799,7 +799,7 @@ export async function downloadVaultAsset(
   const res = await fetchRoute(buildAssetRouteUrl(assetPath, { vaultId, download: true }), {
     method: 'GET',
   })
-  await throwIfRouteError(res)
+  if (!res.ok) await throwRouteError(res)
 
   const blob = await res.blob()
   const filename = fallbackFilename || assetPath.split('/').at(-1) || 'attachment'
@@ -853,6 +853,6 @@ export async function uploadVaultAssetFile(
     headers: { 'content-type': 'application/octet-stream' },
     body: file,
   })
-  await throwIfRouteError(res)
+  if (!res.ok) await throwRouteError(res)
   return (await res.json()) as UploadedVaultAsset
 }

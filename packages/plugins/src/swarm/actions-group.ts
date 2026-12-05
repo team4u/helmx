@@ -328,12 +328,13 @@ async function abortOrRejectBusyMembers(
   const toWait: Array<{ member: GroupMemberState; minCompletionSeq?: number }> = []
   const deferredMembers: GroupMemberState[] = []
 
-  // Abort one working/blocked member (CAS retry) and record its completion floor for the wait phase.
-  const abortBusyMember = async (m: GroupMemberState): Promise<void> => {
-    const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, {
-      ...(closing.signal ? { signal: closing.signal } : {}),
-      skipPreDrain: true,
-    })
+  const abortOpts = (): { signal?: AbortSignal; skipPreDrain: true } => ({
+    ...(closing.signal ? { signal: closing.signal } : {}),
+    skipPreDrain: true,
+  })
+  // Synchronous on purpose: record the aborted member's completion floor before any other task can run,
+  // so the next member is inspected against the same snapshot the original loop saw.
+  const recordAbortedMember = (m: GroupMemberState, res: AbortAttemptResult): void => {
     if (res.newerTurnStarted) throw busyMemberError(freshGroup, m)
     const after = readConversationOrUndefined(m.conversationId)
     const minSeq = after !== undefined && after.completionSeq > res.beforeCompletionSeq ? after.completionSeq : undefined
@@ -345,7 +346,8 @@ async function abortOrRejectBusyMembers(
     const s = readConversationOrUndefined(m.conversationId)
     if (!s) continue
     if (s.status === 'working' || s.status === 'blocked') {
-      await abortBusyMember(m)
+      const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, abortOpts())
+      recordAbortedMember(m, res)
     } else {
       deferredMembers.push(m)
     }
@@ -362,7 +364,8 @@ async function abortOrRejectBusyMembers(
       const s = readConversationOrUndefined(m.conversationId)
       if (!s) continue
       if (s.status === 'working' || s.status === 'blocked') {
-        await abortBusyMember(m)
+        const res = await abortWorkerTurnWithCasRetry(ctx, coordinator, freshGroup.id, m, abortOpts())
+        recordAbortedMember(m, res)
       } else {
         toWait.push({ member: m })
       }

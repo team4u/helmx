@@ -142,26 +142,24 @@ export function createMentionsPlugin(): PluginDefinition {
     version: '0.1.0',
     definePlugin(ctx) {
       const { profiles } = ctx.host
-
       const helpers = createMentionsRuntimeHelpers(ctx)
       const workspaceCache = createWorkspaceFileCache()
 
-      // Shared @-completion context: host conversation wins, then explicit conversation, then an explicit role.
-      const resolveMentionTarget = async (
-        input: { conversationId?: number; profileId?: string },
+      // Shared @-completion context for both actions: the host conversation wins, then the explicit
+      // conversation id; only an explicit role needs an async lookup, so conversation targets keep
+      // being read synchronously before any other task can interleave.
+      const resolveMentionConversationId = (
+        input: { conversationId?: number },
         context: { conversationId?: number },
-      ): Promise<{ conversationId: number } | { profile: Profile }> => {
-        if (context.conversationId !== undefined) return { conversationId: context.conversationId }
-        if (input.conversationId !== undefined) return { conversationId: input.conversationId }
-        if (input.profileId !== undefined) {
-          const profile = await profiles.get(input.profileId)
-          if (profile === undefined) {
-            throw new HelmxError('not_found', `profile does not exist: ${input.profileId}`, 404, {
-              profileId: input.profileId,
-            })
-          }
-          return { profile }
+      ): number | undefined => context.conversationId ?? input.conversationId
+      const requireMentionProfile = async (profileId: string): Promise<Profile> => {
+        const profile = await profiles.get(profileId)
+        if (profile === undefined) {
+          throw new HelmxError('not_found', `profile does not exist: ${profileId}`, 404, { profileId })
         }
+        return profile
+      }
+      const rejectMissingMentionContext = (): never => {
         throw new HelmxError(
           'validation_error',
           'Missing conversation or role context: Web completion carries it automatically; in the CLI, use --current or specify --conversation-id / --profile-id explicitly',
@@ -240,9 +238,13 @@ export function createMentionsPlugin(): PluginDefinition {
         exposeToPrompt: false,
         idempotent: true,
         async handler(input, context) {
-          const target = await resolveMentionTarget(input, context)
+          const conversationId = resolveMentionConversationId(input, context)
           const targetProfileId =
-            'profile' in target ? target.profile.id : ctx.host.getConversation(target.conversationId).profileId
+            conversationId !== undefined
+              ? ctx.host.getConversation(conversationId).profileId
+              : input.profileId !== undefined
+                ? (await requireMentionProfile(input.profileId)).id
+                : rejectMissingMentionContext()
           const query = (input.query ?? '').trim().toLowerCase()
           const entries = await helpers.computeCatalog(targetProfileId)
           const items = entries
@@ -336,18 +338,21 @@ export function createMentionsPlugin(): PluginDefinition {
         exposeToPrompt: false,
         idempotent: true,
         async handler(input, context) {
-          const target = await resolveMentionTarget(input, context)
-          // A standby role without an explicit cwd has nothing to list; conversations always carry one.
+          const conversationId = resolveMentionConversationId(input, context)
           let targetNodeId: string
           let targetCwd: string
-          if ('profile' in target) {
-            targetNodeId = (target.profile.nodeId ?? '').trim() || 'local'
-            targetCwd = (target.profile.cwd ?? '').trim()
-          } else {
-            const conv = ctx.host.getConversation(target.conversationId)
+          if (conversationId !== undefined) {
+            const conv = ctx.host.getConversation(conversationId)
             targetNodeId = (conv.nodeId ?? '').trim() || 'local'
             targetCwd = conv.cwd.trim()
+          } else if (input.profileId !== undefined) {
+            const profile = await requireMentionProfile(input.profileId)
+            targetNodeId = (profile.nodeId ?? '').trim() || 'local'
+            targetCwd = (profile.cwd ?? '').trim()
+          } else {
+            return rejectMissingMentionContext()
           }
+          // A standby role without an explicit cwd has nothing to list; conversations always carry one.
           if (targetCwd === '') {
             return { items: [] }
           }
