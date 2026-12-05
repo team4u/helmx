@@ -755,11 +755,20 @@ test('PluginDetailDrawer：409 plugin_has_live_tasks 仍保持硬阻断提示且
 // 9. 配置表单字段来源标识（sources）与单字段重置
 // ---------------------------------------------------------------------------
 
-test('canResetConfigField / buildResetFieldPayload：来源裁决纯函数与重置载荷', { timeout: 60_000 }, () => {
-  // 内核对 schema 每个字段都给出 source：configured 一律可重置，default / unset 不可重置
-  assert.equal(canResetConfigField('configured'), true)
-  assert.equal(canResetConfigField('default'), false)
-  assert.equal(canResetConfigField('unset'), false)
+test('canResetConfigField / buildResetFieldPayload：来源与 secret 掩码裁决纯函数', { timeout: 60_000 }, () => {
+  const stringSchema = { type: 'string' as const, label: '端点' }
+  const secretSchema = { type: 'string' as const, label: '密钥', secret: true }
+
+  // source === 'configured' 一律可重置
+  assert.equal(canResetConfigField(stringSchema, 'configured'), true)
+  assert.equal(canResetConfigField(secretSchema, 'configured', '******'), true)
+  // default / unset 不可重置
+  assert.equal(canResetConfigField(stringSchema, 'default'), false)
+  assert.equal(canResetConfigField(stringSchema, 'unset'), false)
+  // 宿主省略 sources（hub-http 插件路由端口允许缺省 getConfigSources）：已配置 secret（掩码非空串）仍可清除
+  assert.equal(canResetConfigField(secretSchema, undefined, '******'), true)
+  assert.equal(canResetConfigField(secretSchema, undefined, ''), false)
+  assert.equal(canResetConfigField(stringSchema, undefined, 'http://x'), false)
 
   // 重置载荷
   assert.deepEqual(buildResetFieldPayload('timeout'), { timeout: null })

@@ -130,13 +130,22 @@ export function buildPluginConfigPayload(
 }
 
 /**
- * Whether a single field can be reset: source === 'configured' means an
- * explicit user override key exists on disk; sending null clears it. The
- * current kernel reports a source for every schema field; a missing one is
- * never resettable (no mask-based fallback).
+ * Whether a single field can be reset:
+ * - source === 'configured': an explicit user override key exists on disk;
+ *   sending null clears it;
+ * - without `sources` (the hub-http plugin routes port still accepts a host
+ *   that does not expose `getConfigSources`; tightening it is a separate
+ *   design), a configured secret field (mask echo non-empty) is also
+ *   resettable so credentials can be revoked.
  */
-export function canResetConfigField(source: PluginConfigFieldSource | undefined): boolean {
-  return source === 'configured'
+export function canResetConfigField(
+  fieldSchema: PluginConfigFieldSchema,
+  source?: PluginConfigFieldSource,
+  rawValue?: unknown,
+): boolean {
+  if (source === 'configured') return true
+  if (source !== undefined) return false
+  return fieldSchema.secret === true && secretConfigured(rawValue)
 }
 
 /** Reset payload for a single field: send { [key]: null } to clear the explicit override and fall back to schema.default. */
