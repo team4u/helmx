@@ -442,66 +442,6 @@ export function libRunsResumeFailedStandaloneLabel(
   return zh(locale) ? `恢复独立失败 (${count})` : `Resume failed (${count})`
 }
 
-export function formFieldRequiredError(label: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return zh(locale) ? `“${label}” 为必填项` : `${label} is required`
-}
-
-export function formFieldNumberError(
-  label: string,
-  integerOnly: boolean,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  if (integerOnly) return zh(locale) ? `“${label}” 必须为整数` : `${label} must be an integer`
-  return zh(locale) ? `“${label}” 必须为有效数字` : `${label} must be a valid number`
-}
-
-export function formFieldRangeError(
-  label: string,
-  min: number | undefined,
-  max: number | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  if (min !== undefined && max !== undefined) {
-    return zh(locale) ? `“${label}” 必须介于 ${min} 和 ${max} 之间` : `${label} must be between ${min} and ${max}`
-  }
-  if (min !== undefined) {
-    return zh(locale) ? `“${label}” 不能小于 ${min}` : `${label} must be >= ${min}`
-  }
-  return zh(locale) ? `“${label}” 不能大于 ${max ?? ''}` : `${label} must be <= ${max ?? ''}`
-}
-
-export function formFieldMinItemsError(
-  label: string,
-  minItems: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return zh(locale)
-    ? `“${label}” 至少需要 ${minItems} 项`
-    : `${label} requires at least ${minItems} item${minItems === 1 ? '' : 's'}`
-}
-
-export function formFieldMaxItemsError(
-  label: string,
-  maxItems: number,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return zh(locale)
-    ? `“${label}” 最多允许 ${maxItems} 项`
-    : `${label} allows at most ${maxItems} item${maxItems === 1 ? '' : 's'}`
-}
-
-export function formFieldJsonError(
-  label: string,
-  message: string,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  return zh(locale) ? `“${label}” JSON 无效：${message}` : `Invalid JSON for ${label}: ${message}`
-}
-
-export function formValidationSummary(count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return zh(locale) ? `有 ${count} 个参数字段校验未通过` : `${count} parameter field${count === 1 ? '' : 's'} invalid`
-}
-
 export function formHydrateError(
   reason: 'invalid_json' | 'not_object' | 'unknown_keys' | 'incompatible_value',
   detail: string | undefined,

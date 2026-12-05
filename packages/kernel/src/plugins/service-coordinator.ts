@@ -1,5 +1,6 @@
 /**
- * Coordinates plugin service declarations, lifecycle barriers (`prepare -> start -> reconcile -> stop`), and resource tracking.
+ * Coordinates plugin service lifecycle steps (`prepare -> start -> reconcile -> stop`) and resource
+ * tracking; the cross-plugin start/reconcile barriers that sequence these live in `plugin-host-barrier.ts`.
  */
 import {
   HelmxError,
@@ -110,15 +111,6 @@ export async function reconcileServices(state: PluginState): Promise<void> {
   }
 }
 
-/** Runs `reconcile()` across all active enabled plugins in topological order. */
-export async function reconcileServiceBarrier(
-  enabledPlugins: PluginState[],
-): Promise<void> {
-  for (const state of enabledPlugins) {
-    await reconcileServices(state);
-  }
-}
-
 /**
  * Stops already-started services in reverse declaration order during startup-barrier rollback,
  * aggregating all stop errors cleanly.
@@ -209,30 +201,6 @@ export async function rollbackStartedPluginServices(
     );
   }
   throw err;
-}
-
-/**
- * Global startup barrier: prepares all enabled plugins first, then starts each plugin in order;
- * rolls back started services atomically on any failure.
- */
-export async function startServiceBarrier(
-  enabledPlugins: PluginState[],
-): Promise<void> {
-  // Phase 1: global prepare pass
-  for (const state of enabledPlugins) {
-    await prepareServices(state);
-  }
-
-  // Phase 2: global start pass (rollback in reverse order on failure)
-  const started: PluginState[] = [];
-  try {
-    for (const state of enabledPlugins) {
-      await startServices(state);
-      started.push(state);
-    }
-  } catch (err) {
-    await rollbackStartedPluginServices(started, err);
-  }
 }
 
 /**

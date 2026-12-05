@@ -554,7 +554,7 @@ test('代码分割与共享 Chunk：builtin:mermaid 主包不内联核心库且�
   )
 })
 
-test('loadMermaid 单例与并发去重、失败清除缓存后可重试', { timeout: 60_000 }, async () => {
+test('createMermaidLoader 单例与并发去重、失败清除缓存后可重试', { timeout: 60_000 }, async () => {
   const fakeMermaid = {
     initialize: () => {},
     render: async () => ({ svg: '<svg></svg>' }),

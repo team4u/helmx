@@ -21,10 +21,6 @@ export function formatModEnterShortcut(): string {
   return isApplePlatform() ? '⌘Enter' : 'Ctrl+Enter'
 }
 
-export function formatModSaveShortcut(): string {
-  return isApplePlatform() ? '⌘S' : 'Ctrl+S'
-}
-
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false
   const tag = target.tagName

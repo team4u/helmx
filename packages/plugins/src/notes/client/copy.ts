@@ -4,7 +4,7 @@
  */
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/ui'
-import { formatModEnterShortcut, formatModSaveShortcut } from './shortcuts.ts'
+import { formatModEnterShortcut } from './shortcuts.ts'
 
 export const NOTES_COPY = {
   screenTitle: { en: 'Notes Library', 'zh-CN': '笔记库' },
@@ -429,33 +429,12 @@ export function notesEditShortcutTitle(locale: HelmxLocale): string {
   )
 }
 
-export function notesAskAiShortcutTitle(locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: 'Ask Notes Assistant about this note (A)',
-      'zh-CN': '携带这篇笔记唤出笔记助手 (A)',
-    },
-    locale,
-  )
-}
-
 export function notesDoneShortcutTitle(locale: HelmxLocale): string {
   const shortcut = formatModEnterShortcut()
   return resolveLocalizedText(
     {
       en: `Save and return to reading (${shortcut})`,
       'zh-CN': `保存并返回阅读模式 (${shortcut})`,
-    },
-    locale,
-  )
-}
-
-export function notesSaveShortcutTitle(locale: HelmxLocale): string {
-  const shortcut = formatModSaveShortcut()
-  return resolveLocalizedText(
-    {
-      en: `Save (${shortcut})`,
-      'zh-CN': `保存 (${shortcut})`,
     },
     locale,
   )

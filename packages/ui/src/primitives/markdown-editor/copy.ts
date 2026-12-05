@@ -85,5 +85,3 @@ export const MARKDOWN_EDITOR_COPY = {
   codeUseCustomPrefix: { en: 'Use custom:', 'zh-CN': '使用自定义语言：' },
   codeNoMatch: { en: 'No matching language', 'zh-CN': '无匹配语言' },
 } as const satisfies Record<string, LocalizedText>
-
-export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY

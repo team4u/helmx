@@ -34,8 +34,14 @@ export class ValidationError extends HelmxError {
   }
 }
 
+/** Slice of a TypeBox validation issue that `assertBodySchema` reads from `details.errors`. */
+interface SchemaIssue {
+  keyword?: string
+  params?: { additionalProperties?: unknown }
+}
+
 /**
- * JSON Schema body validation: reuses @helmx/protocol's AJV/TypeBox wrapper (compiled schema cache,
+ * JSON Schema body validation: reuses @helmx/protocol's TypeBox validator (compiled schema cache,
  * $async rejection, field-path diagnostics) and translates failures into HTTP-boundary
  * ValidationError (same 400 validation_error contract; message includes instancePath, details
  * carries the error list). Rejects non-plain class instances (e.g. Date/Map).
@@ -51,13 +57,17 @@ export function assertBodySchema(schema: JsonSchema | TSchema, value: unknown, w
     validateOrThrow(schema as unknown as JsonSchema, value, what)
   } catch (error) {
     if (error instanceof HelmxError && error.code === 'validation_error') {
-      const ajvErrors = (
-        error.details as { errors?: Array<{ keyword?: string; params?: { additionalProperty?: unknown } }> } | undefined
-      )?.errors
-      const extras = ajvErrors
-        ?.filter((e) => e.keyword === 'additionalProperties' && typeof e.params?.additionalProperty === 'string')
-        .map((e) => String(e.params!.additionalProperty))
-      const suffix = extras && extras.length > 0 ? ` (unsupported field(s): ${[...new Set(extras)].join(', ')})` : ''
+      // TypeBox reports unknown keys on one `additionalProperties` issue whose params carry the
+      // offending key list; the formatted message may omit it (only the first issues are rendered),
+      // so the field names are appended here explicitly.
+      const issues = (error.details as { errors?: unknown } | undefined)?.errors
+      const extras: string[] = Array.isArray(issues)
+        ? issues.flatMap((issue: SchemaIssue) => {
+            const keys = issue?.keyword === 'additionalProperties' ? issue.params?.additionalProperties : undefined
+            return Array.isArray(keys) ? keys.filter((key): key is string => typeof key === 'string') : []
+          })
+        : []
+      const suffix = extras.length > 0 ? ` (unsupported field(s): ${[...new Set(extras)].join(', ')})` : ''
       throw new ValidationError(`${error.message}${suffix}`, error.details)
     }
     throw error

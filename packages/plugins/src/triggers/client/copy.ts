@@ -2,7 +2,7 @@
  * Display copy for the builtin:triggers client (pure copy table + builders,
  * no component exports — Fast Refresh friendly).
  *
- * The cron/webhook manager tables, detail drawer and settings panel resolve
+ * The cron/webhook manager rosters, detail drawer and settings panel resolve
  * every human-visible string here against the active host locale; backend
  * action error messages pass through unchanged (only the failure prefix is
  * localized).
@@ -11,23 +11,11 @@ import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@hel
 
 /** Manager screen chrome. */
 export const TRIGGERS_SCREEN_TITLE: LocalizedText = { en: 'Triggers', 'zh-CN': '触发器管理' }
-export const TRIGGERS_SPLIT_SUFFIX: LocalizedText = { en: ' · Split', 'zh-CN': ' · 分屏' }
 
 /** Section headings. */
 export const TRIGGERS_CRON_SECTION: LocalizedText = { en: 'Cron jobs', 'zh-CN': 'Cron 定时任务' }
 export const TRIGGERS_WEBHOOK_SECTION: LocalizedText = { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点' }
 export const TRIGGERS_SETTINGS_SECTION: LocalizedText = { en: 'Triggers', 'zh-CN': '触发器' }
-
-/** Cron table column headers (shared by <th> and data-label). */
-export const TRIGGERS_COL_SCHEDULE: LocalizedText = { en: 'Schedule', 'zh-CN': '调度' }
-export const TRIGGERS_COL_COMMAND: LocalizedText = { en: 'Command', 'zh-CN': '指令' }
-export const TRIGGERS_COL_ENABLED: LocalizedText = { en: 'Enabled', 'zh-CN': '启用' }
-export const TRIGGERS_COL_LAST_RUN: LocalizedText = { en: 'Last run', 'zh-CN': '上次运行' }
-export const TRIGGERS_COL_NEXT_RUN: LocalizedText = { en: 'Next run', 'zh-CN': '下次运行' }
-export const TRIGGERS_COL_LAST_ERROR: LocalizedText = { en: 'Last error', 'zh-CN': '最近错误' }
-export const TRIGGERS_COL_ACTIONS: LocalizedText = { en: 'Actions', 'zh-CN': '操作' }
-export const TRIGGERS_COL_DESCRIPTION: LocalizedText = { en: 'Description', 'zh-CN': '描述' }
-export const TRIGGERS_COL_CREATED: LocalizedText = { en: 'Created', 'zh-CN': '创建时间' }
 
 /** Loading, search, and empty states. */
 export const TRIGGERS_CRON_LOADING: LocalizedText = { en: 'Loading cron jobs…', 'zh-CN': 'Cron 任务读取中...' }
@@ -170,4 +158,3 @@ export function triggerModeIsolated(keepLast: number | undefined, locale: HelmxL
   return resolveLocalizedText({ en: 'Isolated', 'zh-CN': '隔离运行' }, locale)
 }
 export const TRIGGER_MODE_DEDICATED: LocalizedText = { en: 'Dedicated session', 'zh-CN': '专用会话' }
-export const TRIGGER_TARGET_DEFAULT: LocalizedText = { en: 'Isolated · Profile assistant', 'zh-CN': '隔离运行 · 角色 assistant' }

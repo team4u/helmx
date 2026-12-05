@@ -56,11 +56,6 @@
   }
 }
 
-.cell-actions {
-  text-align: right;
-  white-space: nowrap;
-}
-
 .row-actions-group {
   display: inline-flex;
   align-items: center;
@@ -73,21 +68,6 @@
   text-align: center;
   padding: 4px 10px;
   font-size: 12.5px;
-}
-
-.cell-ellipsis {
-  max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cell-error {
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--err);
 }
 
 /* Key-Value Grid 原语 */
