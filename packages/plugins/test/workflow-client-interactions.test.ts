@@ -7,6 +7,7 @@
  * - 单卡 Resume 防连点、传 { resumeFromRunId, conversationId } 且 resumedByRunId 接管后隐藏。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -466,6 +467,15 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     const wtBadge = customToolUi.container.querySelector('.wf-wt-badge')
     assert.ok(wtBadge !== null && !wtBadge.classList.contains('wf-wt-badge-compact'))
     assert.equal(wtBadge.querySelector('.wf-wt-branch')?.textContent, 'feat/oauth-flow')
+    // 公共 TimelineRow 契约：行内只有 summary 可省略。插件层在 .helmx-timeline-row-secondary 内让出
+    // ExecutionNodeRow（工作台执行树）的 108px 封顶与分支名省略号，徽标在时间线行内完整可见。
+    assert.ok(wtBadge.closest('.helmx-timeline-row-secondary') !== null, 'worktree 徽标位于行内 secondary 区')
+    const workflowCss = readFileSync(new URL('../src/workflow/client/styles.css', import.meta.url), 'utf8')
+    assert.match(workflowCss, /\.helmx-timeline-row-secondary \.wf-wt-badge \{ max-width: none; \}/, '时间线行内解除 worktree 徽标 108px 封顶')
+    assert.match(workflowCss, /\.helmx-timeline-row-secondary \.wf-wt-branch \{ overflow: visible; text-overflow: clip; \}/, '时间线行内分支名不省略')
+    // 工作台执行树（非时间线行）保留原有截断契约，不受影响
+    assert.match(workflowCss, /\.wf-wt-badge \{[^}]*max-width: 108px;/, 'ExecutionNodeRow 的 worktree 徽章封顶保持不变')
+    assert.match(workflowCss, /\.wf-wt-branch \{[^}]*text-overflow: ellipsis;/, 'ExecutionNodeRow 的分支名省略号保持不变')
   } finally {
     customToolUi.unmount()
   }

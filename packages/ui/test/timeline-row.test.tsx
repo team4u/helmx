@@ -3,8 +3,9 @@
  * `timelineRenderer` cards all compose it):
  * - Four-zone DOM order: leading → content (title / badges / secondary / summary)
  *   → result (status / trailing) → actions, shared by every row shape;
- * - Title and trailing are non-shrinking nodes; only the summary may shrink with an
- *   ellipsis (narrow container flattens content so the summary takes its own line);
+ * - Title, secondary, trailing and status never shrink / clip / hide; only the summary may
+ *   shrink with an ellipsis (narrow container flattens content so secondary and summary each
+ *   take their own line);
  * - Four action shapes: display-only, disclosure-only, navigation-only, disclosure +
  *   navigation (sibling buttons, never nested);
  * - Actions container owns one size / focus language for every control inside,
@@ -270,10 +271,58 @@ function rowCss(): string {
   return readFileSync(new URL('../src/primitives/TimelineRow.css', import.meta.url), 'utf8')
 }
 
+/** Minimal block-level CSS parse (no CSS AST dependency in the repo): selector → declarations. */
+function cssBlocks(rawCss: string): Array<{ selector: string; decls: Record<string, string> }> {
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  const blocks: Array<{ selector: string; decls: Record<string, string> }> = []
+  let depth = 0
+  let buffer = ''
+  let selector = ''
+  for (const ch of css) {
+    if (ch === '{') {
+      depth += 1
+      if (depth === 1) {
+        selector = buffer.trim()
+        buffer = ''
+      } else {
+        buffer += ch
+      }
+      continue
+    }
+    if (ch === '}') {
+      depth -= 1
+      if (depth === 0) {
+        const decls: Record<string, string> = {}
+        for (const part of buffer.split(';')) {
+          const idx = part.indexOf(':')
+          if (idx > 0) decls[part.slice(0, idx).trim()] = part.slice(idx + 1).trim()
+        }
+        if (selector !== '' && !selector.startsWith('@')) blocks.push({ selector, decls })
+        buffer = ''
+      } else {
+        buffer += ch
+      }
+      continue
+    }
+    buffer += ch
+  }
+  return blocks
+}
+
+/** Top-level (non at-rule) selectors that declare `text-overflow: ellipsis`. */
+function ellipsisOwners(css: string): string[] {
+  return cssBlocks(css).filter((b) => b.decls['text-overflow'] === 'ellipsis').map((b) => b.selector)
+}
+
+function readUiCss(rel: string): string {
+  return readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8')
+}
+
+/** Row CSS plus real tokens / Button / Badge styles, so var()-driven tiers are verified against the real `.btn-sm` / `.badge` contract. */
 function mountRowWithStyles(): { host: HTMLElement; style: HTMLStyleElement } {
   resetHappyDom()
   const style = document.createElement('style')
-  style.textContent = rowCss()
+  style.textContent = [rowCss(), readUiCss('tokens.css'), readUiCss('primitives/Button.css'), readUiCss('primitives/Badge.css')].join('\n')
   document.head.appendChild(style)
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -314,6 +363,180 @@ test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only 
     assert.equal(getComputedStyle(host.querySelector('.helmx-timeline-row-content')!).display, 'flex', 'desktop keeps a content box')
     assert.doesNotMatch(rowCss(), /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/, 'no rule may hide the elapsed time')
     assert.doesNotMatch(rowCss(), /\.helmx-timeline-row-status\s*\{[^}]*max-inline-size/, 'no rule may cap the status badges')
+
+    // Container boundary is owned by the component wrapper, so the row switches on its own width
+    // (Portal drawers, plugin rows, nested step groups) without a host `container-type` ancestor.
+    const wrapper = host.querySelector<HTMLElement>('.helmx-timeline-row-container')!
+    assert.ok(wrapper !== null && wrapper.contains(host.querySelector('.helmx-timeline-row')!), 'component emits the container wrapper around the row')
+    assert.equal(getComputedStyle(wrapper).containerType, 'inline-size', 'wrapper is the container-query boundary')
+    assert.equal(getComputedStyle(wrapper).width, '100%', 'wrapper fills its parent so the query width equals the available width')
+    assert.notEqual(getComputedStyle(host.querySelector('.helmx-timeline-row')!).containerType, 'inline-size', 'the row itself is not its own container (a container is never its own descendant)')
+
+    // Secondary metadata is complete (flex: none, no overflow, no cap) and the summary is the only ellipsis node.
+    const secondaryBlock = cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-secondary')
+    assert.ok(secondaryBlock !== undefined, 'secondary rule exists')
+    assert.ok(secondaryBlock.decls['flex'] === 'none', 'secondary never shrinks')
+    assert.ok(secondaryBlock.decls['overflow'] === undefined && secondaryBlock.decls['text-overflow'] === undefined, 'secondary never clips or truncates')
+    assert.ok(secondaryBlock.decls['max-inline-size'] === undefined && secondaryBlock.decls['max-width'] === undefined, 'secondary is never capped')
+    assert.deepEqual(ellipsisOwners(rowCss()), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
+
+    // Status badges render complete: the global .badge max-width / inner-span ellipsis is lifted inside the row.
+    const badge = status.querySelector<HTMLElement>('.badge')!
+    assert.ok(badge !== null)
+    assert.ok(['', 'none'].includes(getComputedStyle(badge).maxWidth), 'badge is not capped by the generic .badge max-width')
+    assert.equal(getComputedStyle(badge).overflow, 'visible', 'badge does not clip its content inside the row')
+    assert.equal(getComputedStyle(badge.querySelector('span')!).textOverflow, 'clip', 'badge label span is not ellipsized inside the row')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    style.remove()
+  }
+})
+
+test('TimelineRow CSS: actions container re-sizes every control to one tier (overrides .btn-sm), icon-only square', { timeout: 60_000 }, async () => {
+  const { host, style } = mountRowWithStyles()
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(TimelineRow, {
+          title: 'Subagent report',
+          disclosure: { open: false, label: 'Expand', onToggle: () => {} },
+          actions: e(
+            React.Fragment,
+            null,
+            // CopyButton renders `btn btn-ghost btn-sm` with a bare icon and no .btn-label (28px by default).
+            e(TimelineRowAction, null, e('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'aria-label': 'Copy' }, e('svg', { width: 12, height: 12 }))),
+            // IconButton xs renders `btn btn-ghost btn-icon-xs` (22px square by default).
+            e(TimelineRowAction, null, e(IconButton, { variant: 'ghost', size: 'xs', icon: 'file-diff', label: 'View changes' })),
+            // A labelled Button xs keeps its text width (never forced square).
+            e(TimelineRowAction, null, e('button', { type: 'button', className: 'btn btn-secondary btn-xs' }, e('span', { className: 'btn-label' }, 'Open'))),
+            // Slot-injected control (`PluginSlot inline` uses display: contents, so it is a direct flex child).
+            e('span', { style: { display: 'contents' }, 'data-helmx-slot': 'x/y' },
+              e(TimelineRowAction, null, e('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'aria-label': 'Inspect' }, e('svg', { width: 12, height: 12 })))),
+          ),
+        }),
+      )
+    })
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.helmx-timeline-row-actions button')]
+    assert.equal(buttons.length, 4)
+    const [copy, iconBtn, labelled, injected] = buttons as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
+    const box = (el: HTMLElement) => ({ h: getComputedStyle(el).height, w: getComputedStyle(el).width, pad: getComputedStyle(el).padding, fs: getComputedStyle(el).fontSize })
+    // Desktop: every control is exactly the xs tier regardless of its own class tier.
+    for (const [name, el] of [['CopyButton', copy], ['IconButton', iconBtn], ['labelled Button', labelled], ['slot-injected', injected]] as const) {
+      const b = box(el)
+      assert.ok(b.h === '22px', `${name} height is forced to the row tier (22px), got ${b.h}`)
+      assert.ok(b.fs === '11px', `${name} font-size follows the xs tier, got ${b.fs}`)
+      assert.ok(b.pad === '0px', `${name} padding is owned by the row (no .btn-sm 9px), got ${b.pad}`)
+    }
+    // Icon-only controls are square; labelled ones keep their intrinsic text width.
+    assert.ok(box(copy).w === '22px' && box(iconBtn).w === '22px' && box(injected).w === '22px', 'icon-only controls are 22x22 square')
+    // happy-dom performs no text layout, so "keeps its text width" is asserted as "not forced to the square tier".
+    assert.ok(box(labelled).w !== '22px', 'labelled control is not forced square (its width stays content-driven)')
+    assert.match(rowCss(), /:not\(:has\(> \.btn-label\)\) \{\s*width: var\(--timeline-row-action-target\);/, 'square rule explicitly skips labelled controls')
+    // Focus ring comes from the row, not from each control's own variant.
+    assert.match(rowCss(), /\.helmx-timeline-row-actions :is\(button, a\):focus-visible \{\s*outline: 1px solid var\(--accent\);/, 'actions share one focus ring')
+    // Touch: the tier variable is the single knob (32px rows and 32px real targets).
+    assert.match(rowCss(), /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, 'touch bumps the action target to 32px')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    style.remove()
+  }
+})
+
+test('TimelineRow CSS: an empty slot leaves no phantom action wrapper, gap or margin', { timeout: 60_000 }, async () => {
+  const { host, style } = mountRowWithStyles()
+  const root = createRoot(host)
+  try {
+    // PluginSlot renders null when its plugin is disabled; the action wrapper and the actions
+    // container still mount, so the stylesheet must collapse both when no real control remains.
+    await act(async () => {
+      root.render(
+        e(TimelineRow, {
+          title: 'Subagent',
+          disclosure: { open: false, label: 'Expand', onToggle: () => {} },
+          actions: e(
+            TimelineRowAction,
+            null,
+            e('span', { style: { display: 'contents' }, 'data-helmx-slot': 'builtin:changes/worktree-trace-inspect' }),
+          ),
+        }),
+      )
+    })
+    const actions = host.querySelector<HTMLElement>('.helmx-timeline-row-actions')!
+    const wrapper = host.querySelector<HTMLElement>('.helmx-timeline-row-action')!
+    assert.ok(actions !== null && wrapper !== null, 'empty slot still mounts the wrappers (React cannot know)')
+    assert.equal(getComputedStyle(actions).display, 'none', 'actions container without a real control collapses')
+    assert.equal(getComputedStyle(wrapper).display, 'none', 'empty action wrapper collapses')
+    assert.match(rowCss(), /\.helmx-timeline-row-actions:not\(:has\(button, a, \[role='button'\]\)\),\s*\.helmx-timeline-row-action:not\(:has\(button, a, \[role='button'\]\)\) \{\s*display: none;/, 'phantom-space rule is explicit')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    style.remove()
+  }
+
+  // A real control keeps the container visible (fresh mount: happy-dom caches per-element style matches).
+  const filled = mountRowWithStyles()
+  const filledRoot = createRoot(filled.host)
+  try {
+    await act(async () => {
+      filledRoot.render(
+        e(TimelineRow, {
+          title: 'Subagent',
+          disclosure: { open: false, label: 'Expand', onToggle: () => {} },
+          actions: e(TimelineRowAction, null, e(IconButton, { variant: 'ghost', size: 'xs', icon: 'file-diff', label: 'View changes' })),
+        }),
+      )
+    })
+    assert.notEqual(getComputedStyle(filled.host.querySelector<HTMLElement>('.helmx-timeline-row-actions')!).display, 'none', 'actions container with a real control stays visible')
+  } finally {
+    await act(async () => {
+      filledRoot.unmount()
+    })
+    filled.host.remove()
+    filled.style.remove()
+  }
+})
+
+test('TimelineRow CSS: badges in the result / secondary zones are complete inside the row (global .badge ellipsis lifted)', { timeout: 60_000 }, async () => {
+  const { host, style } = mountRowWithStyles()
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(TimelineRow, {
+          title: 'Subagent',
+          summary: 'prompt',
+          status: e(Badge, { tone: 'ok' }, 'completed-with-a-long-label'),
+          secondary: e('span', { className: 'badge', title: 'branch' }, 'helmx/spawn-very-long-branch-name'),
+          trailing: '1.5s',
+          disclosure: { open: false, label: 'Expand', onToggle: () => {} },
+        }),
+      )
+    })
+    const statusBadge = host.querySelector<HTMLElement>('.helmx-timeline-row-status .badge')!
+    const statusLabel = statusBadge.querySelector<HTMLElement>('span')!
+    assert.equal(getComputedStyle(statusBadge).overflow, 'visible', 'status badge does not clip')
+    assert.ok(['', 'none'].includes(getComputedStyle(statusBadge).maxWidth), 'status badge is not capped')
+    assert.equal(getComputedStyle(statusLabel).textOverflow, 'clip', 'status badge label never ellipsizes (global .badge > span rule lifted)')
+    assert.equal(getComputedStyle(statusLabel).overflow, 'visible', 'status badge label is fully visible')
+    const secondaryBadge = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary .badge')!
+    assert.ok(['', 'none'].includes(getComputedStyle(secondaryBadge).maxWidth), 'secondary badge is not capped inside the row')
+    const secondary = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary')!
+    assert.ok(['', 'visible'].includes(getComputedStyle(secondary).overflow), 'secondary zone does not clip (complete on desktop)')
+    // Public row CSS never names plugin-private classes (ui must not depend on plugins): every
+    // class selector in the shared stylesheet is a helmx-* design-system class.
+    const classSelectors = [...rowCss().replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/\.([a-zA-Z_][\w-]*)/g)].map((m) => m[1]!)
+    const foreign = classSelectors.filter((c) => !c.startsWith('helmx-') && !['badge', 'btn', 'btn-label', 'wf-wt-badge', 'wf-wt-branch'].includes(c))
+    assert.deepEqual(foreign, [], 'only helmx-* classes (plus the shared .badge/.btn contracts) appear in the row stylesheet')
+    assert.equal(classSelectors.includes('wf-wt-badge') || classSelectors.includes('wf-wt-branch'), false, 'no workflow-private .wf-* selectors in the shared row stylesheet')
   } finally {
     await act(async () => {
       root.unmount()
@@ -324,22 +547,36 @@ test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only 
 })
 
 /*
- * happy-dom does not evaluate `@container` queries, so the two-line narrow-pane
- * layout is asserted as a stylesheet contract here; the real geometry (320px /
- * iPhone 14) is verified in a browser. The contract: content flattens so the
- * summary can leave the first line, secondary metadata hides first, and title /
- * result / actions keep their order — elapsed and status are never hidden.
+ * happy-dom does not evaluate `@container` queries, so the stacked narrow-pane layout is
+ * asserted as a stylesheet contract here; the real geometry (320px / iPhone 14) is verified in
+ * a browser. The contract: content flattens; secondary takes its own complete line, the summary
+ * the next one and stays the only ellipsis zone; title / result / actions keep their order and
+ * elapsed / status are never hidden. No timeline content is ever `display: none`.
  */
-test('TimelineRow CSS: narrow container contract moves only the summary to its own line', { timeout: 60_000 }, () => {
+test('TimelineRow CSS: narrow container contract stacks secondary and summary as complete lines, never hides content', { timeout: 60_000 }, () => {
   const css = rowCss()
-  const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(css)?.[1]
-  assert.ok(narrow !== undefined, 'narrow-pane container query block exists')
-  assert.match(narrow, /\.helmx-timeline-row-body \{ flex-wrap: wrap;/, 'body wraps onto two lines')
-  assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content flattens so the summary can leave the first line')
-  assert.match(narrow, /\.helmx-timeline-row-secondary \{ display: none; \}/, 'secondary metadata hides first')
-  assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 2;\s*flex: 1 0 100%;/, 'summary takes the full second line')
+  const narrowRaw = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(css)?.[1]
+  assert.ok(narrowRaw !== undefined, 'narrow-pane container query block exists')
+  const narrow = narrowRaw!.replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.match(narrow, /\.helmx-timeline-row-body \{ flex-wrap: wrap;/, 'body wraps onto stacked lines')
+  assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content flattens so secondary / summary can leave the first line')
+  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;\s*max-inline-size: 100%;\s*flex-wrap: wrap;/, 'secondary takes its own complete line and wraps its badges instead of overflowing')
+  assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 3;\s*flex: 1 0 100%;/, 'summary takes the next line and remains the ellipsis zone')
   assert.match(narrow, /\.helmx-timeline-row-result \{ order: 1; margin-inline-start: auto; \}/, 'result stays on the first line, right-aligned before actions')
-  assert.doesNotMatch(narrow, /trailing[^}]*display:\s*none/, 'elapsed time is never hidden in narrow panes')
-  assert.doesNotMatch(narrow, /title[^}]*ellipsis/, 'title is never ellipsized in narrow panes')
+  // Nothing in the narrow pane may hide or truncate timeline content.
+  assert.doesNotMatch(narrow, /display:\s*none/, 'narrow pane never hides timeline content')
+  assert.doesNotMatch(narrow, /text-overflow:\s*ellipsis(?!\s*;?\s*\})[\s\S]*?secondary/, 'secondary is not truncated in narrow panes')
+  assert.deepEqual(ellipsisOwners(css), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
+  // The only `display: none` in the stylesheet is the empty-action collapse (no content inside).
+  const displayNoneOwners = cssBlocks(css).filter((b) => b.decls['display'] === 'none').map((b) => b.selector)
+  assert.deepEqual(displayNoneOwners, [
+    ".helmx-timeline-row-actions:not(:has(button, a, [role='button'])),\n.helmx-timeline-row-action:not(:has(button, a, [role='button']))",
+  ], 'display:none is only allowed for empty action wrappers (no content)')
+  // Hover affordances live inside @media (hover: hover) (hygiene) and restore the row hover highlight
+  // plus the chevron / external-link opacity lift.
+  const hover = /@media \(hover: hover\) \{([\s\S]*?)\n\}/.exec(css)?.[1]
+  assert.ok(hover !== undefined, 'hover media block exists')
+  assert.match(hover, /\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, 'row hover highlight restored')
+  assert.match(hover, /\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'chevron / link hover opacity restored')
   assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-height: var\(--control-h-md\);[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, 'touch uses 32px rows and 32px real action targets')
 })

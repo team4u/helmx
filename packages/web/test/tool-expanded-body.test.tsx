@@ -880,8 +880,10 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
     assert.notEqual(nameStyle.textOverflow, 'ellipsis', '工具名永不省略号')
     assert.notEqual(nameStyle.whiteSpace, 'nowrap', '工具名允许换行而非截断')
     assert.ok(nameStyle.maxWidth === '100%' , '工具名最多占满内容区，不被 max-width 截断')
-    assert.notEqual(summaryStyle.flexShrink, '0', '摘要可收缩')
-    assert.equal(summaryStyle.flexGrow, '0', '摘要不抢占剩余空间')
+    // 单行省略模式 flex: 1 1 0：basis 0 让摘要永不触发布局换行，grow 1 填满剩余宽度后以省略号裁剪
+    assert.ok(summaryStyle.flexShrink === '1', '摘要可收缩')
+    assert.ok(summaryStyle.flexGrow === '1', '摘要以 basis 0 + grow 1 填满剩余空间（不按内容宽触发换行）')
+    assert.ok(summaryStyle.flexBasis === '0px' || summaryStyle.flexBasis === '0%', '摘要 flex-basis 为 0')
     assert.ok(summaryStyle.minWidth === '0' || summaryStyle.minWidth === '0px')
     assert.equal(summaryStyle.textOverflow, 'ellipsis')
     assert.ok(leftStyle.minWidth === '0' || leftStyle.minWidth === '0px')
@@ -1007,7 +1009,7 @@ test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；�
     ]
     await m.render(stepGroupUi(steps, false))
 
-    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
+    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.ok(summaryBtn !== null)
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
     const summaryRoot = summaryBtn.closest('.helmx-timeline-row') as HTMLElement
@@ -1057,7 +1059,7 @@ test('StepGroup: one total with localized timing details on hover and keyboard f
     await m.render(e(HostStoreProviders, { value: localeStore }, e(StepGroup, {
       steps, active: false, conversationId: 1,
     })))
-    const summaryBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')!
+    const summaryBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
     assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '13.2s')
     assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
     assert.doesNotMatch(summaryBtn.textContent ?? '', /Model|Tools/)
@@ -1111,7 +1113,7 @@ test('StepGroup：进行中（active=true）不显示总耗时，单思考步委
       },
     ]
     await m.render(stepGroupUi(steps, true))
-    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
+    const summaryBtn = m.host.querySelector('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'true')
     assert.match(summaryBtn.textContent ?? '', /Thinking and executing \(2 steps\)…/)
     assert.ok(summaryBtn.querySelector('.helmx-timeline-row-trailing') === null, '进行中不显示总耗时')
@@ -1135,13 +1137,13 @@ test('StepGroup：进行中（active=true）不显示总耗时，单思考步委
         false,
       ),
     )
-    const settledBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')!
+    const settledBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
     assert.equal(settledBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(settledBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '500ms')
 
     // 单步 thinking 保持早退 ThinkingRow，不出现 "(1 步)" 或组徽标
     await m.render(stepGroupUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
-    const singleBtn = m.host.querySelector('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
+    const singleBtn = m.host.querySelector('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body') as HTMLButtonElement
     assert.equal(singleBtn.querySelector('.helmx-timeline-row-title')?.textContent, 'Thinking')
     assert.ok(singleBtn.querySelector('.helmx-timeline-row-status') === null)
     assert.ok(singleBtn.querySelector('.helmx-timeline-row-trailing') === null)
@@ -1159,6 +1161,11 @@ test('StepGroup：进行中（active=true）不显示总耗时，单思考步委
 function assertRowStructure(host: HTMLElement, expected: { title: string; elapsed: string; summary: string }): void {
   const row = host.querySelector<HTMLElement>('.helmx-timeline-row')
   assert.ok(row !== null, '渲染公共 TimelineRow')
+  // 容器边界由公共组件 wrapper 自建：行按自身可用宽度触发窄栏双层，不依赖宿主 container-type 祖先
+  const wrapper = row.parentElement
+  assert.ok(wrapper?.classList.contains('helmx-timeline-row-container'), '行外层是公共容器 wrapper')
+  assert.ok(getComputedStyle(wrapper!).containerType === 'inline-size', 'wrapper 是容器查询边界')
+  assert.notEqual(getComputedStyle(row).containerType, 'inline-size', '行自身不是自己的容器（容器不是自己的后代）')
   const body = row.querySelector<HTMLElement>('.helmx-timeline-row-body')
   assert.ok(body !== null, '行体存在')
   assert.deepEqual(
@@ -1185,18 +1192,35 @@ function assertRowStructure(host: HTMLElement, expected: { title: string; elapse
   assert.ok(trailingStyle.whiteSpace === 'nowrap', '耗时不换行')
   assert.ok(summaryStyle.textOverflow === 'ellipsis', '摘要是唯一省略号节点')
   assert.ok(summaryStyle.flexShrink !== '0', '摘要可收缩让出空间')
+  // secondary 永不省略 / 裁剪 / 封顶 / 隐藏（桌面 flex:none 完整显示，窄栏整体换到独立行）；行样式表只允许 summary 一条 ellipsis
+  const rowCss = readUiRowCss()
+  assert.equal((rowCss.match(/text-overflow:\s*ellipsis/g) ?? []).length, 1, '行样式表仅 summary 使用 ellipsis')
+  const desktopSecondary = /\n\.helmx-timeline-row-secondary \{([^}]*)\}/.exec(rowCss)?.[1] ?? ''
+  assert.match(desktopSecondary, /\s*flex: none;/, '桌面 secondary 不收缩')
+  assert.match(desktopSecondary, /white-space: nowrap;/, '桌面 secondary 单行完整显示')
+  assert.doesNotMatch(desktopSecondary, /max-(inline-size|width)|overflow|text-overflow/, '桌面 secondary 不封顶、不裁剪、不省略')
+  assert.doesNotMatch(rowCss, /\.helmx-timeline-row-secondary[^}]*\{[^}]*display:\s*none/, 'secondary 永不隐藏（桌面与窄栏）')
+  // hover 反馈由公共行提供（hygiene 要求位于 @media (hover: hover) 内）
+  assert.match(rowCss, /@media \(hover: hover\) \{\s*\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, '行 hover 高亮')
+  assert.match(rowCss, /@media \(hover: hover\) \{[\s\S]*?\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'hover 提升 chevron / link 不透明度')
+  // 结果 / 徽标区覆盖全局 .badge 的 max-width 与内 span 省略号，状态 / 进度 / 结果徽标完整可见
+  assert.match(rowCss, /\.helmx-timeline-row :is\(\.helmx-timeline-row-badges, \.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge \{[^}]*max-width: none;[^}]*overflow: visible;/, '行内徽标解除全局 max-width 与裁剪')
+  assert.match(rowCss, /\.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge > span \{\s*overflow: visible;\s*text-overflow: clip;/, '徽标内 span 在行内不省略')
+  // 标题不被 content 的 overflow:hidden 裁掉：标题允许换行且 content 高度随内容增长
+  assert.ok(titleStyle.whiteSpace === 'normal', '标题可换行而非截断')
   const hostCss = readHostStyles()
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/, '耗时在任何容器宽度下都不隐藏')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/, '耗时不受 max-width 封顶')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-status\s*\{[^}]*max-inline-size/, '状态徽标不受 max-width 封顶')
   assert.doesNotMatch(hostCss, /\.helmx-timeline-row-title\s*\{[^}]*text-overflow:\s*ellipsis/, '工具名永不由样式表省略')
-  // 窄栏双层契约：content 扁平化让摘要独占第二行；secondary 可隐藏，title / result / actions 留在首行
+  // 窄栏堆叠契约：content 扁平化；secondary 完整换到独立行，summary 再下一行且仍是唯一 ellipsis；任何时间线内容都不隐藏
   const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(readUiRowCss())?.[1]
-  assert.ok(narrow !== undefined, '存在 450px 容器查询双层布局')
-  assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content 扁平化，摘要可离开首行')
-  assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 2;\s*flex: 1 0 100%;/, '摘要独占第二行并可省略')
+  assert.ok(narrow !== undefined, '存在 450px 容器查询堆叠布局')
+  assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content 扁平化，secondary / summary 可离开首行')
+  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;/, 'secondary 完整换到独立行')
+  assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 3;\s*flex: 1 0 100%;/, '摘要独占再下一行并可省略')
   assert.match(narrow, /\.helmx-timeline-row-result \{ order: 1; margin-inline-start: auto; \}/, '结果区留在首行')
-  assert.doesNotMatch(narrow, /trailing[^}]*display:\s*none/, '窄栏不隐藏耗时')
+  assert.doesNotMatch(narrow, /display:\s*none/, '窄栏不隐藏任何时间线内容（耗时 / 状态 / secondary）')
   assert.match(readUiRowCss(), /@media \(pointer: coarse\) \{[\s\S]*?--timeline-row-action-target: var\(--control-h-md\);/, '触屏动作热区为真实 32px，不靠伪元素')
   // 兄弟按钮：disclosure 与 navigation 永不嵌套
   const buttons = [...row.querySelectorAll('button')]
@@ -1261,7 +1285,7 @@ test('TraceRow 结构回归：子代理会话内部工具行与普通行同契�
         false,
       ),
     )
-    const groupBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')!
+    const groupBtn = m.host.querySelector<HTMLButtonElement>('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
     await act(async () => {
       groupBtn.click()
     })
@@ -1272,8 +1296,12 @@ test('TraceRow 结构回归：子代理会话内部工具行与普通行同契�
       (r) => r.querySelector('.helmx-timeline-row-title')?.textContent === 'bash',
     )!
     assert.ok(innerRow !== undefined, '子代理内部 bash 行存在且工具名完整为 bash（不是 b...）')
-    const innerHost = innerRow.parentElement!
-    assertRowStructure(innerHost, { title: 'bash', elapsed: '2.3s', summary: 'rg -n "b\.\.\." packages/web/src && echo truncated-name-bug' })
+    // wrapper 之内是行（四区），展开体是 wrapper 的兄弟，由外层 TraceRow 容器持有
+    const wrapper = innerRow.parentElement!
+    const traceHost = wrapper.parentElement!
+    assertRowStructure(wrapper, { title: 'bash', elapsed: '2.3s', summary: 'rg -n "b\.\.\." packages/web/src && echo truncated-name-bug' })
+    // 嵌套行同样按自身容器宽度触发：wrapper 是最近的 inline-size 容器
+    assert.equal(getComputedStyle(wrapper).containerType, 'inline-size', '嵌套子代理内部行的 wrapper 也是容器边界')
     assert.ok(innerRow.querySelector('.helmx-timeline-row-actions') === null, '普通工具行无动作区')
     const innerBody = innerRow.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     assert.ok(innerBody.getAttribute('aria-expanded') === 'false', '子代理内部行默认折叠')
@@ -1281,7 +1309,7 @@ test('TraceRow 结构回归：子代理会话内部工具行与普通行同契�
     await act(async () => {
       innerBody.click()
     })
-    assert.ok(innerHost.querySelector('.trace-expanded-body') !== null, '子代理内部行可展开内置体')
+    assert.ok(traceHost.querySelector('.trace-expanded-body') !== null, '子代理内部行可展开内置体')
     assert.ok(innerBody.querySelector('.helmx-timeline-row-trailing')?.textContent === '2.3s')
   } finally {
     m.unmount()
@@ -1359,6 +1387,11 @@ test('TraceRow 结构回归：replaceRow 插件行经宿主 disclosure 桥保留
     const actionBtn = row.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button')
     assert.ok(actionBtn?.closest('.helmx-timeline-row-action') !== null, '复制动作落在公共 TimelineRowAction 容器内')
     assert.ok(row.querySelector('.helmx-timeline-row-actions .lucide-external-link') === null, '动作区无裸 external-link 图标按钮')
+    // 动作区真正统一尺寸：由容器覆盖 height/padding/font-size，icon-only 为方形（不靠 min-*）
+    const actionCss = readUiRowCss()
+    assert.match(actionCss, /\.helmx-timeline-row-actions :is\(button, a\) \{\s*height: var\(--timeline-row-action-target\);/, '动作容器显式覆盖 height')
+    assert.match(actionCss, /\.helmx-timeline-row-actions :is\(button, a\):not\(:has\(> \.btn-label\)\) \{\s*width: var\(--timeline-row-action-target\);/, 'icon-only 动作强制方形')
+    assert.ok(getComputedStyle(actionBtn!).height === '22px' && getComputedStyle(actionBtn!).width === '22px', '桌面动作按钮为 22x22 方形')
     // 宿主 disclosure 桥：插件行的 disclosure 打开宿主 IO 面板（ToolIoBody），outline 锚点保留在外层容器
     const controls = disclosureBtn.getAttribute('aria-controls')
     assert.ok(controls !== null && controls.length > 0, 'disclosure 指向宿主 IO 面板')

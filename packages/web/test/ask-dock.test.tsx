@@ -1245,7 +1245,7 @@ describe("ask-dock", () => {
     await act(async () => {
       rows[1]!.click()
     })
-    const answeredExpanded = rows[1]!.closest('.helmx-timeline-row')!.nextElementSibling!.querySelector('.trace-expanded-body')!
+    const answeredExpanded = rows[1]!.closest('.helmx-timeline-row-container')!.nextElementSibling!.querySelector('.trace-expanded-body')!
     assert.ok(answeredExpanded !== null)
     assert.ok(answeredExpanded.querySelector('.ask-user-tool-head') === null, 'generic Clarifying Questions title is omitted inside expanded Q&A')
     assert.match(answeredExpanded.querySelector('.ask-user-tool-items')?.textContent ?? '', /Engine\?.*sqlite \(SQLite\)/)

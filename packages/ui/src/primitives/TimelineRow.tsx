@@ -142,26 +142,31 @@ export function TimelineRow({
       </div>
     )
 
+  // 公共 wrapper 是容器查询边界：行自身不能做自己的容器（容器不是自己的后代），
+  // 所以由组件统一输出 wrapper，让所有入口（宿主、插件、Portal 抽屉、嵌套步骤组）
+  // 都按自身可用宽度触发窄栏双层布局，而不依赖宿主恰好提供 container-type 祖先。
   return (
-    <div className="helmx-timeline-row" data-error={error ? '' : undefined} data-split={split ? '' : undefined}>
-      {split ? (
-        <button
-          type="button"
-          className="helmx-timeline-row-disclosure"
-          aria-expanded={disclosure.open}
-          aria-controls={disclosure.controls}
-          aria-labelledby={labelledBy}
-          title={disclosure.label}
-          data-process-toggle={processToggle}
-          onClick={disclosure.onToggle}
-        >
-          {leading}
-        </button>
-      ) : null}
-      {tooltip && (navigation !== undefined || disclosure !== undefined) ? (
-        <Tooltip content={tooltip} className="helmx-timeline-row-tooltip">{main}</Tooltip>
-      ) : main}
-      {actions != null ? <div className="helmx-timeline-row-actions">{actions}</div> : null}
+    <div className="helmx-timeline-row-container">
+      <div className="helmx-timeline-row" data-error={error ? '' : undefined} data-split={split ? '' : undefined}>
+        {split ? (
+          <button
+            type="button"
+            className="helmx-timeline-row-disclosure"
+            aria-expanded={disclosure.open}
+            aria-controls={disclosure.controls}
+            aria-labelledby={labelledBy}
+            title={disclosure.label}
+            data-process-toggle={processToggle}
+            onClick={disclosure.onToggle}
+          >
+            {leading}
+          </button>
+        ) : null}
+        {tooltip && (navigation !== undefined || disclosure !== undefined) ? (
+          <Tooltip content={tooltip} className="helmx-timeline-row-tooltip">{main}</Tooltip>
+        ) : main}
+        {actions != null ? <div className="helmx-timeline-row-actions">{actions}</div> : null}
+      </div>
     </div>
   )
 }

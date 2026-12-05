@@ -889,9 +889,17 @@
   text-overflow: ellipsis;
 }
 
+/* 折叠行居中且按内容宽：此 wrapper 自身作为容器查询边界，公共 TimelineRow wrapper 在其中
+   重置为非容器并恢复 shrink-to-fit（containment 下元素固有宽为 0，无法按内容收缩）。 */
 .context-divider-summary {
   display: flex;
   justify-content: center;
+  container-type: inline-size;
+}
+.context-divider-summary > .helmx-timeline-row-container {
+  container-type: normal;
+  width: auto;
+  flex: 0 1 auto;
 }
 
 .trace-expanded-body.context-divider-expanded {
@@ -939,6 +947,14 @@
   color: var(--fg-muted);
   font-size: 11.5px;
   margin: 4px 0 6px;
+  container-type: inline-size;
+}
+
+/* 与 .context-divider-summary 同理：分割线夹着按内容宽的折叠行，边界由此 wrapper 提供。 */
+.fork-context-boundary > .helmx-timeline-row-container {
+  container-type: normal;
+  width: auto;
+  flex: 0 1 auto;
 }
 
 .fork-context-boundary::before,

@@ -2,17 +2,33 @@
  * Timeline small-card row geometry (mobile-first, container-driven).
  *
  * Desktop: single 26px line — [Leading][Content ............][Result][Actions].
- * Narrow panes (<= 450px container): two lines — [Leading][Title + Badges + Result] [Actions]
- *                                                      [Summary ............]
- * Only the summary may shrink with an ellipsis. Title, elapsed time and status
- * badges always render complete (title wraps instead of clipping when the pane is
- * narrower than the longest word).
+ * Narrow panes (<= 450px of the row's own container): stacked lines —
+ *   [Leading][Title + Badges + Result] [Actions]
+ *   [Secondary metadata (complete)]
+ *   [Summary ............]
+ * Only the summary may shrink with an ellipsis. Title, secondary metadata, elapsed time and
+ * status badges always render complete — never clipped, capped or hidden (the title wraps
+ * instead of clipping when the pane is narrower than the longest word).
+ *
+ * Container boundary: `.helmx-timeline-row-container` is emitted by the component so
+ * every entry point (host timeline, plugin rows, Portal drawers, nested step groups)
+ * switches on its own available width instead of relying on a host ancestor that
+ * happens to declare `container-type`. A row cannot be its own container (a
+ * container is never its own descendant), which is why the wrapper exists.
  */
+.helmx-timeline-row-container {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .helmx-timeline-row {
   --timeline-row-height: 26px;
   --timeline-row-inset: 8px;
   --timeline-row-gap: 6px;
   --timeline-row-action-target: var(--control-h-xs);
+  --timeline-row-action-radius: var(--control-radius-xs);
   display: flex;
   align-items: center;
   min-width: 0;
@@ -39,7 +55,10 @@
   text-align: start;
 }
 
-.helmx-timeline-row-body { flex: 1; overflow: hidden; }
+/* The body may wrap only when the first line genuinely cannot hold title + badges + secondary +
+   result: secondary then moves to its own line (complete), and the summary follows. On normal
+   widths nothing wraps and the row stays a single 26px line. */
+.helmx-timeline-row-body { flex: 1; overflow: hidden; flex-wrap: wrap; row-gap: 2px; }
 .helmx-timeline-row-body:first-child {
   padding-inline-start: var(--timeline-row-inset);
 }
@@ -73,7 +92,10 @@
   white-space: nowrap;
 }
 
-.helmx-timeline-row-content { flex: 1; overflow: hidden; }
+/* Content may wrap when title + badges + secondary do not fit one line: secondary (flex: none,
+   never clipped) moves to the next line and the box grows with it. `overflow: hidden` only
+   stops the *summary* (the sole shrinking zone) from spilling past the box. */
+.helmx-timeline-row-content { flex: 1; overflow: hidden; flex-wrap: wrap; row-gap: 2px; }
 
 .helmx-timeline-row-title {
   flex: none;
@@ -88,18 +110,32 @@
 .helmx-timeline-row-status,
 .helmx-timeline-row-trailing { flex: none; }
 
-.helmx-timeline-row-secondary,
+/* Secondary metadata always renders complete: never clipped, capped, ellipsized or hidden. When the
+   first line runs out of room it wraps to its own line (desktop) or takes its own line in narrow
+   panes; the summary stays the only zone that may shrink / truncate. */
+.helmx-timeline-row-secondary {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--timeline-row-gap);
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+}
+
+/* Single-line ellipsis pattern: basis 0 + grow 1 fills whatever is left after title / badges /
+   secondary and clips with an ellipsis. Basis 0 also keeps the summary from ever triggering a
+   wrap (a content-sized basis would force its own line in a wrapping content box). */
 .helmx-timeline-row-summary {
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 0;  /* the only zone allowed to shrink to nothing */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);
   font-family: var(--font-mono);
+  font-size: 11.5px;
 }
-.helmx-timeline-row-secondary { flex: 0 12 auto; max-inline-size: 40%; }
-.helmx-timeline-row-secondary > * + * { margin-inline-start: var(--timeline-row-gap); }
-.helmx-timeline-row-summary { flex: 0 1 auto; font-size: 11.5px; }
 
 .helmx-timeline-row-trailing {
   font-family: var(--font-mono);
@@ -109,21 +145,50 @@
   white-space: nowrap;
 }
 
+/* Badges inside the row always render complete: the global .badge contract (max-width + inner
+   span ellipsis) is a generic list-pill behavior and must not truncate status / progress /
+   result badges or secondary metadata on the row. */
 .helmx-timeline-row :is(.helmx-timeline-row-badges, .helmx-timeline-row-secondary, .helmx-timeline-row-status) .badge {
   flex: none;
+  max-width: none;
+  overflow: visible;
   height: 18px;
   padding-inline: 5px;
   font-size: 10.5px;
 }
-
-/* Actions: every control inside shares one size / hit-area / focus language. */
+.helmx-timeline-row :is(.helmx-timeline-row-badges, .helmx-timeline-row-secondary, .helmx-timeline-row-status) .badge > span {
+  overflow: visible;
+  text-overflow: clip;
+}
+/*
+ * Actions: the container owns one action primitive for everything inside — IconButton,
+ * CopyButton (.btn-sm = 28px by default) and slot-injected buttons are all re-sized to the
+ * row tier (xs 22px on desktop, 32px on touch), overriding height / padding / font-size so
+ * no control brings its own tier. Icon-only controls are square; labelled ones keep their
+ * text width.
+ */
 .helmx-timeline-row-actions,
 .helmx-timeline-row-action { display: flex; flex: none; align-items: center; gap: var(--timeline-row-gap); }
 .helmx-timeline-row-actions { margin-inline-start: var(--timeline-row-gap); }
-.helmx-timeline-row-actions :is(button, a, .helmx-timeline-row-action > *) {
+/* An empty slot (e.g. PluginSlot returning null after a plugin is disabled) leaves no phantom
+   wrapper gap or margin: only containers holding a real control take space. */
+.helmx-timeline-row-actions:not(:has(button, a, [role='button'])),
+.helmx-timeline-row-action:not(:has(button, a, [role='button'])) {
+  display: none;
+}
+.helmx-timeline-row-actions :is(button, a) {
+  height: var(--timeline-row-action-target);
   min-width: var(--timeline-row-action-target);
   min-height: var(--timeline-row-action-target);
-  border-radius: var(--control-radius-xs);
+  padding: 0;
+  border-radius: var(--timeline-row-action-radius);
+  font-size: var(--control-font-xs);
+  line-height: 1;
+  box-sizing: border-box;
+}
+.helmx-timeline-row-actions :is(button, a):not(:has(> .btn-label)) {
+  width: var(--timeline-row-action-target);
+  justify-content: center;
 }
 .helmx-timeline-row-actions :is(button, a):focus-visible {
   outline: 1px solid var(--accent);
@@ -143,7 +208,15 @@
 }
 .helmx-timeline-row-tooltip { white-space: pre-line; }
 
-/* Narrow pane: two lines. Content flattens so the summary can take its own line. */
+@media (hover: hover) {
+  .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure):hover {
+    background: var(--bg-hover);
+  }
+  .helmx-timeline-row button:hover :is(.helmx-timeline-row-chevron, .helmx-timeline-row-link) { opacity: 1; }
+}
+
+/* Narrow pane (<= 450px of the row's own container): two lines. Content flattens so the summary
+   can take its own full-width line; secondary hides as a whole before anything else yields. */
 @container (max-width: 450px) {
   .helmx-timeline-row {
     --timeline-row-inset: 6px;
@@ -155,9 +228,18 @@
   .helmx-timeline-row-title,
   .helmx-timeline-row-badges { order: 0; }
   .helmx-timeline-row-result { order: 1; margin-inline-start: auto; }
-  .helmx-timeline-row-secondary { display: none; }
-  .helmx-timeline-row-summary {
+  /* Secondary stays visible and complete on its own line; the summary takes the next line and
+     remains the only ellipsis zone. Timeline content is never hidden, only re-flowed. */
+  .helmx-timeline-row-secondary {
     order: 2;
+    flex: 1 0 100%;
+    max-inline-size: 100%;
+    /* Several badges may not fit one narrow line: wrap them instead of overflowing / clipping. */
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .helmx-timeline-row-summary {
+    order: 3;
     flex: 1 0 100%;
     max-inline-size: 100%;
   }
@@ -170,5 +252,6 @@
   .helmx-timeline-row {
     --timeline-row-height: var(--control-h-md);
     --timeline-row-action-target: var(--control-h-md);
+    --timeline-row-action-radius: var(--control-radius-md);
   }
 }

@@ -457,7 +457,7 @@ describe('WebUI conversation UX improvements', { timeout: 60_000 }, () => {
     )
     const { store } = mounted
 
-    const getTriggers = () => mounted.host.querySelectorAll('.trace-group > .helmx-timeline-row button.helmx-timeline-row-body')
+    const getTriggers = () => mounted.host.querySelectorAll('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')
     const getBodies = () => mounted.host.querySelectorAll('.thinking-expanded-body')
 
     // Active rows start expanded (userOverride === null). Collapse then re-open row 0
