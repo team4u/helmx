@@ -1197,4 +1197,105 @@ describe("timeline-workbench-ux", () => {
     assert.ok(activeTabEl.querySelector('svg.lucide-file-diff') !== null, '新打开的 Changes 标签页使用 file-diff 图标')
     assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'accent', '打开 warn 面板后，未打开的 accent 面板驱动 data-badge-tone="accent"')
   })
+
+  test('RightStageTabBar 紧凑标签列表与桌面工作台面板菜单在 popstate、hashchange 或收起右舞台时自动关闭无残留', { timeout: 60_000 }, async () => {
+    const conv1 = makeConversation(1, { title: '主会话' })
+    const conv11 = makeConversation(11, { title: '子代理会话', parentConversationId: 1 })
+    const store = makeTestStore({
+      conversations: [conv1, conv11],
+      conversationDetails: {
+        1: { ...conv1, entries: [] },
+        11: { ...conv11, entries: [] },
+      },
+      workbenchOpen: true,
+      workbenchTab: 'artifacts',
+    })
+    store.actions.openRightConversation(11)
+    store.actions.activateRightTab('wb:primary:artifacts')
+
+    const ui = mountNode()
+    await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+    await waitForCondition(() => ui.host.querySelector('.right-stage-tab-bar') !== null)
+
+    const compactTrigger = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-compact-trigger')!
+    const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-wb-picker-btn')!
+    assert.ok(compactTrigger !== null)
+    assert.ok(pickerBtn !== null)
+
+    // 1. 紧凑标签列表：popstate / hashchange / collapseRightStage 均自动关闭且不悬空残留
+    await act(async () => {
+      compactTrigger.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, '紧凑标签列表应在 popstate 时关闭')
+
+    await act(async () => {
+      compactTrigger.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, '紧凑标签列表应在 hashchange 时关闭')
+
+    await act(async () => {
+      compactTrigger.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+    await act(async () => {
+      store.actions.collapseRightStage()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, '收起内联右侧舞台应同步关闭紧凑标签列表')
+
+    // 重新展开右舞台：弹层不会复活
+    await act(async () => {
+      store.actions.expandRightStage()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, '重新展开右侧舞台不应复活旧标签列表')
+
+    // 2. 桌面工作台面板菜单：popstate / hashchange / collapseRightStage 均自动关闭且不悬空残留
+    await act(async () => {
+      pickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    await act(async () => {
+      pickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    await act(async () => {
+      pickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+    await act(async () => {
+      store.actions.collapseRightStage()
+    })
+    await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    await act(async () => {
+      store.actions.expandRightStage()
+    })
+    assert.ok(document.querySelector('.pane-more-popover [role="menuitem"]') === null, '重新展开右侧舞台不应复活旧工作台面板菜单')
+  })
 })

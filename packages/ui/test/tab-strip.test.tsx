@@ -1251,3 +1251,137 @@ test('TabStrip compactSections: renders extra sections in TabSwitcherDialog with
     host.remove()
   }
 })
+
+test('TabStrip dismisses compact TabSwitcherDialog, overflow Popover, and actions DropdownMenu on popstate, hashchange, and visible=false', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const items: TabStripItem[] = [
+    { key: 'a', label: 'Alpha', preview: true },
+    { key: 'b', label: 'Beta' },
+    { key: 'c', label: 'Gamma' },
+  ]
+
+  const renderStrip = async (visible = true) => {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'a',
+          variant: 'panel',
+          visible,
+          ariaLabel: 'Panel tabs',
+          onActivate: () => {},
+          onPin: () => {},
+          onClose: () => {},
+          onCloseOthers: () => {},
+          onCloseAll: () => {},
+        }),
+      )
+    })
+  }
+
+  try {
+    await renderStrip(true)
+
+    // 1. Compact <TabSwitcherDialog>: closes on popstate, hashchange, and visible=false (and stays closed when visible returns true).
+    const compactTrigger = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-compact-trigger')!
+    assert.ok(compactTrigger !== null)
+
+    await act(async () => {
+      compactTrigger.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, 'compact switcher closes on popstate')
+
+    await act(async () => {
+      compactTrigger.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, 'compact switcher closes on hashchange')
+
+    await act(async () => {
+      compactTrigger.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+    await renderStrip(false)
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, 'compact switcher closes when visible=false')
+    await renderStrip(true)
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, 'compact switcher stays closed when visible returns true')
+
+    // 2. Overflow `[▾ N]` Popover: closes on popstate, hashchange, and visible=false.
+    const overflowBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-overflow-btn')!
+    assert.ok(overflowBtn !== null)
+
+    await act(async () => {
+      overflowBtn.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') === null, 'overflow popover closes on popstate')
+
+    await act(async () => {
+      overflowBtn.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') === null, 'overflow popover closes on hashchange')
+
+    await act(async () => {
+      overflowBtn.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') !== null)
+    await renderStrip(false)
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') === null, 'overflow popover closes when visible=false')
+    await renderStrip(true)
+    assert.ok(document.body.querySelector('.helmx-tab-strip-popover') === null, 'overflow popover stays closed when visible returns true')
+
+    // 3. Active-tab `···` DropdownMenu: closes on popstate, hashchange, and visible=false.
+    const menuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
+    assert.ok(menuBtn !== null)
+
+    await act(async () => {
+      menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.body.querySelector('[role="menu"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    assert.ok(document.body.querySelector('[role="menu"]') === null, 'tab actions menu closes on popstate')
+    await settleContextMenuClose()
+
+    await act(async () => {
+      menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.body.querySelector('[role="menu"]') !== null)
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    assert.ok(document.body.querySelector('[role="menu"]') === null, 'tab actions menu closes on hashchange')
+    await settleContextMenuClose()
+
+    await act(async () => {
+      menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.body.querySelector('[role="menu"]') !== null)
+    await renderStrip(false)
+    assert.ok(document.body.querySelector('[role="menu"]') === null, 'tab actions menu closes when visible=false')
+    await settleContextMenuClose()
+    await renderStrip(true)
+    assert.ok(document.body.querySelector('[role="menu"]') === null, 'tab actions menu stays closed when visible returns true')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

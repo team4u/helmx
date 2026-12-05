@@ -211,11 +211,27 @@ export function TabSwitcherDialog({
   const t = useUiTranslator()
   const contentRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const onOpenChangeRef = useRef(onOpenChange)
+  onOpenChangeRef.current = onOpenChange
   const [query, setQuery] = useState('')
 
   useEffect(() => {
     if (!open) {
       setQuery('')
+    }
+  }, [open])
+
+  // Dismiss on browser back/forward or hash navigation without manipulating history.
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return
+    const handleNavigate = (): void => {
+      onOpenChangeRef.current(false)
+    }
+    window.addEventListener('popstate', handleNavigate)
+    window.addEventListener('hashchange', handleNavigate)
+    return () => {
+      window.removeEventListener('popstate', handleNavigate)
+      window.removeEventListener('hashchange', handleNavigate)
     }
   }, [open])
 
