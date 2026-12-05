@@ -182,6 +182,17 @@
   color: var(--warn);
 }
 
+.pane-title-meta-link {
+  margin: -2px -4px;
+  max-width: 100%;
+  color: var(--accent);
+  font-size: inherit;
+  text-align: left;
+  justify-content: flex-start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .pane-split-btn {
   display: inline-flex;
   align-items: center;

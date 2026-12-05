@@ -587,6 +587,26 @@
   overflow: hidden;
 }
 
+/* 右侧舞台所有内嵌视图（会话、待命页、总览、系统中心、插件屏）的次级上下文条：
+   容器级统一收敛为 36px --bg-subtle，与上方 46px --bg 右侧标签栏拉开层级（对齐 .preview-surface-toolbar）。 */
+.right-stage-body .pane-topbar {
+  min-height: 36px;
+  height: auto;
+  padding: 4px 10px 4px 12px;
+  background: var(--bg-subtle);
+}
+
+.right-stage-body .pane-topbar .pane-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--fg-secondary);
+}
+
+.right-stage-body .pane-topbar > .pane-title-group > svg {
+  display: none;
+}
+
 .helmx-tab-strip.right-stage-tab-bar {
   --tab-strip-h: 46px;
   --tab-strip-bg: var(--bg);

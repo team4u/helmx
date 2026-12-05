@@ -34,7 +34,8 @@ import {
 } from '../shell/workspace-tabs-model.js'
 import {
   EMPTY_RIGHT_STAGE,
-  excludePrimaryConversationFrame,
+  excludePrimaryTargetFrame,
+  isDuplicateOfPrimaryTarget,
   MAX_REMEMBERED_TAB_RIGHT_STAGES,
   MAX_RIGHT_STAGE_TABS,
   normalizeRightStageState,
@@ -700,16 +701,17 @@ export function resolveBootSceneFromUrl(
   const savedRight = tabRightMemory.get(activeTabKey)
   const sanitizedSavedStage =
     savedRight !== undefined
-      ? primaryTarget.kind === 'conversation'
-        ? excludePrimaryConversationFrame(savedRight.stage, primaryTarget.conversationId)
-        : savedRight.stage
+      ? excludePrimaryTargetFrame(savedRight.stage, primaryTarget)
       : EMPTY_RIGHT_STAGE
 
   let rightStage: RightStageState
   let rightCollapsed: boolean
   let rightMaximized: boolean
 
-  if (bootLocation.rightFrame !== null) {
+  if (
+    bootLocation.rightFrame !== null &&
+    !isDuplicateOfPrimaryTarget(bootLocation.rightFrame, primaryTarget)
+  ) {
     const key = rightStageFrameKey(bootLocation.rightFrame)
     const mode: RightStageTabMode = sanitizedSavedStage.previewKey === key ? 'preview' : 'pinned'
     rightStage = openRightStageTab(sanitizedSavedStage, bootLocation.rightFrame, { mode })
@@ -774,12 +776,12 @@ export function resolveHomeLandingFromScene(
 
   const hydratedRight = hydrateTabRightStage(activeTab.right)
   if (hydratedRight !== undefined) {
-    let stage = pruneRightStageFrames(hydratedRight.stage, (frame) =>
-      isRightStageFramePruned(frame, catalog),
+    const stage = excludePrimaryTargetFrame(
+      pruneRightStageFrames(hydratedRight.stage, (frame) =>
+        isRightStageFramePruned(frame, catalog),
+      ),
+      target,
     )
-    if (target.kind === 'conversation') {
-      stage = excludePrimaryConversationFrame(stage, target.conversationId)
-    }
     if (stage.tabs.length > 0) {
       rightStage = stage
       rightCollapsed = options.inlineDesktop ? hydratedRight.collapsed : true

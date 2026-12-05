@@ -16,9 +16,10 @@ import {
   computeRightStageKeptAliveKeys,
   DEFAULT_WORKBENCH_TAB,
   EMPTY_RIGHT_STAGE,
-  excludePrimaryConversationFrame,
+  excludePrimaryTargetFrame,
   getRememberedTabRightStage,
   isActiveRightWorkbench,
+  isDuplicateOfPrimaryTarget,
   isOpeningCenterDrawer,
   isSkillsScopeChanged,
   MAX_REMEMBERED_TAB_RIGHT_STAGES,
@@ -295,10 +296,112 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会
   setRememberedTabRightStage(memory, 'c/1', EMPTY_RIGHT_STAGE, false, false, 2)
   assert.equal(getRememberedTabRightStage(memory, 'c/1'), undefined)
 
-  // excludePrimaryConversationFrame 仅排除重复的会话帧，保留同一会话的 file/workbench/artifact 伴生页签
+  // isDuplicateOfPrimaryTarget / excludePrimaryTargetFrame 覆盖全部 5 类主目标，同时保留伴生帧与同页异参对比
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'workbench', conversationId: 1, tab: 'artifacts' }, { kind: 'conversation', conversationId: 1 }),
+    false,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'file', conversationId: 1, path: 'README.md' }, { kind: 'conversation', conversationId: 1 }),
+    false,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'artifact', artifactId: 'a1', conversationId: 1 }, { kind: 'conversation', conversationId: 1 }),
+    false,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'conversation', conversationId: 1 }, { kind: 'conversation', conversationId: 1 }),
+    true,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'conversation', conversationId: 2 }, { kind: 'conversation', conversationId: 1 }),
+    false,
+  )
+  assert.equal(isDuplicateOfPrimaryTarget({ kind: 'overview' }, { kind: 'overview' }), true)
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'overview', params: { bucket: 'running' } }, { kind: 'overview' }),
+    false,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget(
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } },
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } },
+    ),
+    true,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget(
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'b.md' } },
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } },
+    ),
+    false,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'plugins', pluginId: 'builtin:changes' }, { kind: 'plugins', pluginId: 'builtin:changes' }),
+    true,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'plugins', pluginId: 'builtin:changes' }, { kind: 'plugins' }),
+    false,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'agent', profileId: 'coder' }, { kind: 'agent', profileId: 'coder' }),
+    true,
+  )
+  assert.equal(
+    isDuplicateOfPrimaryTarget({ kind: 'agent', profileId: 'coder', cwd: '/b' }, { kind: 'agent', profileId: 'coder', cwd: '/a' }),
+    false,
+  )
+
   const withSelf = openRightStageTab(rememberedStage, { kind: 'conversation', conversationId: 1 })
-  const withoutSelf = excludePrimaryConversationFrame(withSelf, 1)
+  const withoutSelf = excludePrimaryTargetFrame(withSelf, { kind: 'conversation', conversationId: 1 })
   assert.deepEqual(withoutSelf.tabs.map(rightStageFrameKey), ['wb:1:artifacts', 'c:2', 'file:1:README.md'])
+
+  let multiTargetStage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', tab: 'artifacts' })
+  multiTargetStage = openRightStageTab(multiTargetStage, {
+    kind: 'screen',
+    pluginId: 'builtin:notes',
+    screenId: 'library',
+    params: { note: 'a.md' },
+  })
+  multiTargetStage = openRightStageTab(multiTargetStage, {
+    kind: 'plugins',
+    pluginId: 'builtin:changes',
+  })
+  multiTargetStage = openRightStageTab(multiTargetStage, { kind: 'overview' })
+  multiTargetStage = openRightStageTab(multiTargetStage, { kind: 'agent', profileId: 'coder' })
+  assert.deepEqual(
+    excludePrimaryTargetFrame(multiTargetStage, {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { note: 'a.md' },
+    }).tabs.map(rightStageFrameKey),
+    ['wb:primary:artifacts', 'settings:plugins', 'overview', 'a:coder'],
+  )
+  assert.deepEqual(
+    excludePrimaryTargetFrame(multiTargetStage, {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { note: 'b.md' },
+    }).tabs.map(rightStageFrameKey),
+    ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview', 'a:coder'],
+  )
+  assert.deepEqual(
+    excludePrimaryTargetFrame(multiTargetStage, { kind: 'plugins', pluginId: 'builtin:changes' }).tabs.map(
+      rightStageFrameKey,
+    ),
+    ['wb:primary:artifacts', 'views:builtin:notes/library', 'overview', 'a:coder'],
+  )
+  assert.deepEqual(
+    excludePrimaryTargetFrame(multiTargetStage, { kind: 'overview' }).tabs.map(rightStageFrameKey),
+    ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'a:coder'],
+  )
+  assert.deepEqual(
+    excludePrimaryTargetFrame(multiTargetStage, { kind: 'agent', profileId: 'coder' }).tabs.map(rightStageFrameKey),
+    ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview'],
+  )
 
   // pruneDisabledPluginFromRightStage 裁剪停用插件的 screen 与 workbench (plugin:<id>/...) 帧
   assert.deepEqual(parsePluginWorkbenchTab('plugin:builtin:changes/diff'), {

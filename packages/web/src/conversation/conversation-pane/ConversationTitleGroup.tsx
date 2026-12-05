@@ -4,8 +4,9 @@
  * (id / forked-from / agent / node / cwd / ownership / model / timing), and the environment
  * subtitle (full + compact remote tag).
  */
+import { useState } from 'react'
 import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
-import { HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
+import { Button, HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs, resolveConversationTiming } from '../../lib/format.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
@@ -100,6 +101,7 @@ export function ConversationTitleGroup({
   onOpenForkSource,
 }: ConversationTitleGroupProps) {
   const { t } = useWebLocale()
+  const [metaOpen, setMetaOpen] = useState(false)
   const titleText = conversation.title === '' ? t('conv.pane.titleFallback', { id: conversation.id }) : conversation.title
   const envSubtitle = formatEnvSubtitle(
     { profileId: conversation.profileId, nodeId: currentNodeId, cwd: conversation.cwd },
@@ -113,6 +115,22 @@ export function ConversationTitleGroup({
   const resolvedForkedFrom = forkedFrom ?? conversation.forkedFrom
   const showForkChip = parentConversationId === undefined && resolvedForkedFrom !== undefined && !hideForkLink
   const forkSourceExists = forkSourceTitle !== undefined
+  const parentFallbackTitle =
+    parentConversationId !== undefined ? t('conv.pane.titleFallback', { id: parentConversationId }) : ''
+  const parentMetaText =
+    parentConversationId === undefined
+      ? null
+      : parentTitle !== '' && parentTitle !== parentFallbackTitle
+        ? `#${parentConversationId} · ${parentTitle}`
+        : `#${parentConversationId}`
+  const handleOpenParentFromPopover = (): void => {
+    setMetaOpen(false)
+    onOpenParent()
+  }
+  const handleOpenForkSourceFromPopover = (): void => {
+    setMetaOpen(false)
+    onOpenForkSource?.()
+  }
   const forkMetaText =
     resolvedForkedFrom === undefined
       ? null
@@ -180,7 +198,7 @@ export function ConversationTitleGroup({
           onBlur={onRenameCommit}
         />
       ) : (
-        <Popover>
+        <Popover open={!renaming && metaOpen} onOpenChange={setMetaOpen}>
           <PopoverTrigger asChild>
             <button type="button" className="pane-title pane-title-btn" title={titleText}>
               {titleText}
@@ -204,10 +222,42 @@ export function ConversationTitleGroup({
             <div className="kv-grid pane-title-popover-meta">
               <span className="kv-key">{t('conv.pane.metaConversationId')}</span>
               <span className="kv-val mono">#{conversation.id}</span>
+              {parentMetaText !== null ? (
+                <>
+                  <span className="kv-key">{t('conv.pane.metaParentConversation')}</span>
+                  <span className="kv-val">
+                    <Button
+                      variant="inline"
+                      size="xs"
+                      className="pane-title-meta-link"
+                      title={t('conv.pane.openParent', { title: parentTitle })}
+                      aria-label={t('conv.pane.openParent', { title: parentTitle })}
+                      onClick={handleOpenParentFromPopover}
+                    >
+                      {parentMetaText}
+                    </Button>
+                  </span>
+                </>
+              ) : null}
               {forkMetaText !== null ? (
                 <>
                   <span className="kv-key">{t('conv.pane.metaForkedFrom')}</span>
-                  <span className="kv-val mono">{forkMetaText}</span>
+                  <span className="kv-val mono">
+                    {forkSourceExists && onOpenForkSource !== undefined ? (
+                      <Button
+                        variant="inline"
+                        size="xs"
+                        className="pane-title-meta-link mono"
+                        title={t('conv.pane.openForkSource', { title: forkSourceTitle })}
+                        aria-label={t('conv.pane.openForkSource', { title: forkSourceTitle })}
+                        onClick={handleOpenForkSourceFromPopover}
+                      >
+                        {forkMetaText}
+                      </Button>
+                    ) : (
+                      forkMetaText
+                    )}
+                  </span>
                 </>
               ) : null}
               <span className="kv-key">{t('conv.pane.metaAgents')}</span>

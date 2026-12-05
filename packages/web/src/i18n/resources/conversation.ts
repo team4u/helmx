@@ -213,6 +213,7 @@ export const conversationMessages = {
   'conv.pane.openForkSource': { en: 'Open source conversation: {title}', 'zh-CN': '打开源会话：{title}' },
   'conv.pane.forkedFromDeleted': { en: 'Forked from #{id} (deleted)', 'zh-CN': '分叉自 #{id}（已删除）' },
   'conv.pane.metaConversationId': { en: 'Conversation ID', 'zh-CN': '会话 ID' },
+  'conv.pane.metaParentConversation': { en: 'Parent conversation', 'zh-CN': '父会话' },
   'conv.pane.metaForkedFrom': { en: 'Forked from', 'zh-CN': '分叉自' },
   'conv.pane.metaForkedFromEntry': { en: '#{id} · entry #{entryId}', 'zh-CN': '#{id} · 条目 #{entryId}' },
   'conv.pane.metaForkedFromDeleted': { en: '#{id} (deleted)', 'zh-CN': '#{id}（已删除）' },

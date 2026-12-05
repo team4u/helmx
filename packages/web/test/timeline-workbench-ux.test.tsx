@@ -8,7 +8,7 @@ import { renderToString } from 'react-dom/server'
 import type { ArtifactMetadata, ConversationSummary, PluginSummary, PluginUiContribution } from '@helmx/protocol'
 import { type TimelineItem } from '../src/conversation/timeline-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { groupUiContributions } from '../src/lib/types.js'
+import { groupUiContributions, type ResolvedTarget } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { jsonResponse } from '@helmx/test-kit'
 import { flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
@@ -522,99 +522,205 @@ describe("timeline-workbench-ux", () => {
     assert.doesNotMatch(popover2.textContent ?? '', /entry #/)
   })
 
-  test('ConversationPane 右分屏去重与子会话顶栏互斥但标题浮层保留分叉血统', { timeout: 60_000 }, async () => {
+  test('ConversationPane 右侧舞台无条件隐藏顶栏返回芯片、血缘归入可点击标题浮层且主舞台保留返航', { timeout: 60_000 }, async () => {
+    const rootMain = makeConversation(1, { title: '根主会话' })
+    const midChild = makeConversation(12, { title: '中间子代理', parentConversationId: 1 })
+    const grandChild = makeConversation(15, { title: '孙子代理', parentConversationId: 12 })
     const parent = makeConversation(40, { title: '父会话' })
     const source = makeConversation(41, { title: '源会话' })
     const forked = makeConversation(42, {
       title: '右屏分叉',
       forkedFrom: { conversationId: 41, entryId: 5 },
     })
+    const forkedDeleted = makeConversation(47, {
+      title: '孤立右屏分叉',
+      forkedFrom: { conversationId: 999, entryId: 3 },
+    })
+    const directChild = makeConversation(46, {
+      title: '直属子代理',
+      parentConversationId: 41,
+    })
     const childAndForked = makeConversation(44, {
       title: '子会话且带分叉源',
       parentConversationId: 40,
       forkedFrom: { conversationId: 41, entryId: 7 },
     })
+    const allConvs = [rootMain, midChild, grandChild, parent, source, forked, forkedDeleted, directChild, childAndForked]
+    const convById = new Map(allConvs.map((c) => [c.id, c]))
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const match = /\/api\/conversations\/(\d+)/.exec(url)
+      if (match !== null) {
+        const conv = convById.get(Number(match[1]))
+        if (conv !== undefined) return jsonResponse({ ...conv, entries: [] })
+      }
+      return jsonResponse({})
+    }) as typeof fetch
     const store = makeTestStore({
-      conversations: [parent, source, forked, childAndForked],
+      conversations: allConvs,
       conversationDetails: {
+        1: { ...rootMain, entries: [] },
+        12: { ...midChild, entries: [] },
+        15: { ...grandChild, entries: [] },
+        40: { ...parent, entries: [] },
+        41: { ...source, entries: [] },
         42: { ...forked, entries: [] },
         44: { ...childAndForked, entries: [] },
+        46: { ...directChild, entries: [] },
+        47: { ...forkedDeleted, entries: [] },
       },
       primaryTarget: { kind: 'conversation', conversationId: 41 },
     })
     const ui = mountNode()
 
-    // 1) 右屏内联分屏且左主屏就是源会话 #41 -> 顶栏隐藏分叉回跳芯片，但浮层仍展示血统
-    await ui.render(
-      store,
-      e(
-        RightStageContext.Provider,
-        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
-        e(ConversationPane, { conversationId: 42, isSplit: true }),
-      ),
-    )
-    assert.ok(ui.host.querySelector('.pane-fork-link') === null, '右内联分屏与左主屏匹配源会话时应隐藏顶栏分叉芯片')
-    assert.ok(ui.host.querySelector('.pane-fork-deleted') === null)
-    const splitTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
-    assert.ok(splitTitleBtn !== null)
-    await act(async () => {
-      splitTitleBtn.click()
-    })
-    const splitPopover = document.body.querySelector('.pane-title-popover')
-    assert.ok(splitPopover !== null)
-    assert.match(splitPopover.textContent ?? '', /#41 · entry #5/)
-    // 关闭浮层
-    await act(async () => {
-      splitTitleBtn.click()
-    })
+    // 1) 右侧舞台（isSplit=true）无论桌面内联（inline=true）还是窄屏浮层（inline=false），
+    //    也无论父/源会话是否等于当前主会话，顶栏均无条件隐藏 .pane-parent-link 与 .pane-fork-link；
+    //    血缘全部收敛进标题 Popover 且可点击跳转
+    for (const inline of [true, false]) {
+      await ui.render(
+        store,
+        e(
+          RightStageContext.Provider,
+          { value: { inline, maximized: false, tabCount: 1, onClose: () => {} } },
+          e(ConversationPane, { key: `child-${String(inline)}`, conversationId: 46, isSplit: true }),
+        ),
+      )
+      assert.ok(
+        ui.host.querySelector('.pane-parent-link') === null,
+        `右侧舞台（inline=${String(inline)}）顶栏应无条件隐藏 .pane-parent-link`,
+      )
+      const directTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+      assert.ok(directTitleBtn !== null)
+      await act(async () => {
+        directTitleBtn.click()
+      })
+      const directPopover = document.body.querySelector('.pane-title-popover')
+      assert.ok(directPopover !== null)
+      const directParentBtn = directPopover.querySelector<HTMLButtonElement>('button.pane-title-meta-link')
+      assert.ok(directParentBtn !== null, '标题 Popover 应提供可点击的父会话血缘入口')
+      assert.match(directParentBtn.textContent ?? '', /#41 · 源会话/)
+      // 点击指向当前主会话 #41 的父会话入口：关闭 Popover 且绝不把 #41 套娃进右侧舞台
+      await act(async () => {
+        directParentBtn.click()
+      })
+      assert.ok(document.body.querySelector('.pane-title-popover') === null, '点击 Popover 血缘入口后应关闭浮层')
+      assert.equal(
+        store.getRightStage().tabs.some((f) => f.kind === 'conversation' && f.conversationId === 41),
+        false,
+        '命中主会话时底层不变量应阻止套娃进右侧舞台',
+      )
 
-    // 2) 右屏内联分屏但左主屏为其他会话 #99 -> 显示分叉芯片，点击在右屏打开源会话 #41
+      await ui.render(
+        store,
+        e(
+          RightStageContext.Provider,
+          { value: { inline, maximized: false, tabCount: 1, onClose: () => {} } },
+          e(ConversationPane, { key: `fork-${String(inline)}`, conversationId: 42, isSplit: true }),
+        ),
+      )
+      assert.ok(
+        ui.host.querySelector('.pane-fork-link') === null,
+        `右侧舞台（inline=${String(inline)}）顶栏应无条件隐藏 .pane-fork-link`,
+      )
+      assert.ok(ui.host.querySelector('.pane-fork-deleted') === null)
+      const forkTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+      assert.ok(forkTitleBtn !== null)
+      await act(async () => {
+        forkTitleBtn.click()
+      })
+      const forkPopover = document.body.querySelector('.pane-title-popover')
+      assert.ok(forkPopover !== null)
+      assert.match(forkPopover.textContent ?? '', /#41 · entry #5/)
+      await act(async () => {
+        forkTitleBtn.click()
+      })
+    }
+
+    // 2) 右侧舞台孙子代理（主 #1 -> 子 #12 -> 孙 #15）顶栏同样无条件隐藏 .pane-parent-link，
+    //    标题 Popover 内点击父会话入口 #12 可在右侧舞台直接打开 #12
     await act(async () => {
-      store.actions.openTarget({ kind: 'conversation', conversationId: 99 })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
     })
     await ui.render(
       store,
       e(
         RightStageContext.Provider,
-        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
-        e(ConversationPane, { conversationId: 42, isSplit: true }),
+        { value: { inline: false, maximized: false, tabCount: 1, onClose: () => {} } },
+        e(ConversationPane, { key: 'grandchild-overlay', conversationId: 15, isSplit: true }),
       ),
     )
-    const splitDiffForkBtn = ui.host.querySelector<HTMLButtonElement>('button.pane-fork-link')
-    assert.ok(splitDiffForkBtn !== null, '左主屏与分叉源不同时应展示分叉回跳芯片')
+    assert.ok(ui.host.querySelector('.pane-parent-link') === null, '右侧舞台孙子代理顶栏也应隐藏返回芯片')
+    const grandTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(grandTitleBtn !== null)
     await act(async () => {
-      splitDiffForkBtn.click()
+      grandTitleBtn.click()
     })
+    const grandPopover = document.body.querySelector('.pane-title-popover')
+    assert.ok(grandPopover !== null)
+    const grandParentLink = grandPopover.querySelector<HTMLButtonElement>('button.pane-title-meta-link')
+    assert.ok(grandParentLink !== null)
+    assert.match(grandParentLink.textContent ?? '', /#12 · 中间子代理/)
+    await act(async () => {
+      grandParentLink.click()
+    })
+    assert.ok(document.body.querySelector('.pane-title-popover') === null)
+    assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 12 })
+
+    // 3) 右侧舞台分叉会话（分叉源 #41 !== 当前主会话 #1）：顶栏隐藏分叉芯片，Popover 内点击分叉源在右侧打开 #41
+    await ui.render(
+      store,
+      e(
+        RightStageContext.Provider,
+        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
+        e(ConversationPane, { key: 'fork-other-primary', conversationId: 42, isSplit: true }),
+      ),
+    )
+    assert.ok(ui.host.querySelector('.pane-fork-link') === null, '右侧舞台分叉会话顶栏应无条件隐藏分叉芯片')
+    const diffForkTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(diffForkTitleBtn !== null)
+    await act(async () => {
+      diffForkTitleBtn.click()
+    })
+    const diffForkPopover = document.body.querySelector('.pane-title-popover')
+    assert.ok(diffForkPopover !== null)
+    const diffForkLink = diffForkPopover.querySelector<HTMLButtonElement>('button.pane-title-meta-link')
+    assert.ok(diffForkLink !== null)
+    assert.match(diffForkLink.textContent ?? '', /#41 · entry #5/)
+    await act(async () => {
+      diffForkLink.click()
+    })
+    assert.ok(document.body.querySelector('.pane-title-popover') === null)
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 41 })
 
-    // 恢复左主屏为源会话 #41
-    await act(async () => {
-      store.actions.openTarget({ kind: 'conversation', conversationId: 41 })
-    })
-
-    // 4) 右屏浮层模式（inline=false）左主屏为源会话 #41：点击分叉按钮触发 onCloseSplit，不在右屏重复打开 #41
-    let closeSplitCount = 0
+    // 4) 分叉源已删除时：标题 Popover 中仍渲染纯文本而非可点击按钮
     await ui.render(
       store,
       e(
         RightStageContext.Provider,
-        { value: { inline: false, maximized: false, tabCount: 1, onClose: () => { closeSplitCount += 1 } } },
-        e(ConversationPane, {
-          conversationId: 42,
-          isSplit: true,
-        }),
+        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
+        e(ConversationPane, { key: 'fork-deleted-split', conversationId: 47, isSplit: true }),
       ),
     )
-    const overlayForkBtn = ui.host.querySelector<HTMLButtonElement>('button.pane-fork-link')
-    assert.ok(overlayForkBtn !== null, '非内联右屏模式应保留源会话回跳按钮')
+    const deletedTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(deletedTitleBtn !== null)
     await act(async () => {
-      overlayForkBtn.click()
+      deletedTitleBtn.click()
     })
-    assert.equal(closeSplitCount, 1, '源会话已在主屏打开时应关闭右屏回到主屏，避免右屏重复打开源会话')
+    const deletedPopover = document.body.querySelector('.pane-title-popover')
+    assert.ok(deletedPopover !== null)
+    assert.match(deletedPopover.textContent ?? '', /#999 · entry #3 \(deleted\)/)
+    assert.ok(deletedPopover.querySelector('button.pane-title-meta-link') === null, '已删除分叉源不得渲染可点击按钮')
+    await act(async () => {
+      deletedTitleBtn.click()
+    })
 
-    // 5) 同时具有 parentConversationId 与 forkedFrom：顶栏仅显示父会话回退，不显示分叉芯片；浮层仍展示分叉血统
-    await ui.render(store, e(ConversationPane, { conversationId: 44 }))
-    assert.ok(ui.host.querySelector('.pane-parent-link') !== null, '子会话顶栏应展示父会话链接')
+    // 5) 主舞台（!isSplit）仍照常显示 .pane-parent-link 与 .pane-fork-link，点击直接导航
+    await ui.render(store, e(ConversationPane, { key: 'primary-fork', conversationId: 42 }))
+    assert.ok(ui.host.querySelector('button.pane-fork-link') !== null, '主舞台分叉会话应保留顶栏分叉回跳芯片')
+
+    await ui.render(store, e(ConversationPane, { key: 'primary-child-forked', conversationId: 44 }))
+    const primaryParentBtn = ui.host.querySelector<HTMLButtonElement>('.pane-parent-link')
+    assert.ok(primaryParentBtn !== null, '主舞台子会话应保留顶栏父会话回退芯片')
     assert.ok(ui.host.querySelector('.pane-fork-link') === null, '存在 parentConversationId 时顶栏不叠加分叉芯片')
     const childTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
     assert.ok(childTitleBtn !== null)
@@ -623,7 +729,210 @@ describe("timeline-workbench-ux", () => {
     })
     const childPopover = document.body.querySelector('.pane-title-popover')
     assert.ok(childPopover !== null)
+    assert.match(childPopover.textContent ?? '', /#40 · 父会话/)
     assert.match(childPopover.textContent ?? '', /#41 · entry #7/)
+    await act(async () => {
+      childTitleBtn.click()
+    })
+    await act(async () => {
+      primaryParentBtn.click()
+    })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 40 })
+  })
+
+  test('RightStage 通用防套娃不变量：全 5 类主目标正反向切换与窄屏/放大/桌面内联行为', { timeout: 60_000 }, () => {
+    const origMatchMedia = window.matchMedia
+    const origInnerWidth = window.innerWidth
+    const setViewportWidth = (width: number): void => {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: width,
+      })
+      window.matchMedia = ((query: string): MediaQueryList => {
+        const minMatch = /\(min-width:\s*(\d+)px\)/.exec(query)
+        const maxMatch = /\(max-width:\s*(\d+)px\)/.exec(query)
+        let matches = false
+        if (minMatch !== null) matches = width >= Number(minMatch[1])
+        else if (maxMatch !== null) matches = width <= Number(maxMatch[1])
+        return {
+          matches,
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        } as MediaQueryList
+      }) as typeof window.matchMedia
+    }
+
+    try {
+      const mainConv = makeConversation(1, { title: '主会话' })
+      const childConv = makeConversation(11, { title: '子会话', parentConversationId: 1 })
+      const createStore = (primaryTarget: ResolvedTarget) =>
+        makeTestStore({
+          conversations: [mainConv, childConv],
+          primaryTarget,
+        })
+
+      // A. 会话主目标：openRightConversation 与 openTarget({ split: true }) 在三种视口/放大态下的行为
+      const convTriggers: Array<{
+        name: string
+        invoke: (store: HelmxExternalStore, focus?: boolean) => void
+      }> = [
+        {
+          name: 'openRightConversation(primaryId)',
+          invoke: (store) => store.actions.openRightConversation(1),
+        },
+        {
+          name: 'openTarget(primaryId, { split: true })',
+          invoke: (store, focus) =>
+            store.actions.openTarget(
+              { kind: 'conversation', conversationId: 1 },
+              focus === undefined ? { split: true } : { split: true, focus },
+            ),
+        },
+      ]
+
+      for (const trigger of convTriggers) {
+        // 1) 窄屏浮层（< 1024px）：无损收起右侧舞台并聚焦 primary，保留已有工作台标签
+        setViewportWidth(768)
+        const narrowStore = createStore({ kind: 'conversation', conversationId: 1 })
+        narrowStore.actions.openRightConversation(11)
+        assert.deepEqual(narrowStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
+        assert.equal(narrowStore.getRightOpen(), true)
+        assert.equal(narrowStore.getNavSlice().focusedPanel, 'split')
+
+        trigger.invoke(narrowStore)
+        assert.deepEqual(
+          narrowStore.getRightStage().tabs,
+          [{ kind: 'conversation', conversationId: 11 }],
+          `${trigger.name} 窄屏下绝不能向 rightStage.tabs 插入主会话`,
+        )
+        assert.equal(narrowStore.getRightOpen(), false)
+        assert.equal(narrowStore.getLocationTargetsSlice().rightCollapsed, true)
+        assert.equal(narrowStore.getRightMaximized(), false)
+        assert.equal(narrowStore.getNavSlice().focusedPanel, 'primary')
+
+        // 2) 桌面放大态（>= 1024px 且 rightMaximized=true）：无损收起右侧舞台、退出放大并聚焦 primary
+        setViewportWidth(1280)
+        const maxStore = createStore({ kind: 'conversation', conversationId: 1 })
+        maxStore.actions.openRightConversation(11)
+        maxStore.actions.setRightMaximized(true)
+
+        trigger.invoke(maxStore)
+        assert.deepEqual(maxStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
+        assert.equal(maxStore.getRightOpen(), false)
+        assert.equal(maxStore.getLocationTargetsSlice().rightCollapsed, true)
+        assert.equal(maxStore.getRightMaximized(), false)
+        assert.equal(maxStore.getNavSlice().focusedPanel, 'primary')
+
+        // 3) 桌面内联非放大态（>= 1024px 且 rightMaximized=false）：保持分屏不收起，仅聚焦 primary
+        setViewportWidth(1280)
+        const inlineStore = createStore({ kind: 'conversation', conversationId: 1 })
+        inlineStore.actions.openRightConversation(11)
+
+        trigger.invoke(inlineStore)
+        assert.deepEqual(inlineStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
+        assert.equal(inlineStore.getRightOpen(), true)
+        assert.equal(inlineStore.getLocationTargetsSlice().rightCollapsed, false)
+        assert.equal(inlineStore.getNavSlice().focusedPanel, 'primary')
+      }
+
+      // 桌面内联非放大态下 focus: false 不抢焦点
+      setViewportWidth(1280)
+      const noFocusStore = createStore({ kind: 'conversation', conversationId: 1 })
+      noFocusStore.actions.openRightConversation(11)
+      noFocusStore.actions.openTarget({ kind: 'conversation', conversationId: 1 }, { split: true, focus: false })
+      assert.deepEqual(noFocusStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
+      assert.equal(noFocusStore.getRightOpen(), true)
+      assert.equal(noFocusStore.getNavSlice().focusedPanel, 'split')
+
+      // B. 系统中心（plugins）：同目标拦截，异详情允许并排，反向切换主目标至同一详情时自动从右屏去重
+      setViewportWidth(1280)
+      const pluginsStore = createStore({ kind: 'plugins' })
+      pluginsStore.actions.openRightConversation(11)
+      pluginsStore.actions.openTarget({ kind: 'plugins' }, { split: true })
+      assert.deepEqual(
+        pluginsStore.getRightStage().tabs,
+        [{ kind: 'conversation', conversationId: 11 }],
+        '设置中心完全相同目标不得在右屏重复打开',
+      )
+      assert.equal(pluginsStore.getNavSlice().focusedPanel, 'primary')
+
+      pluginsStore.actions.openTarget({ kind: 'plugins', pluginId: 'builtin:changes' }, { split: true })
+      assert.equal(pluginsStore.getRightStage().tabs.length, 2, '同中心不同详情允许在右屏打开')
+      // 反向切换：主屏切到同一 pluginId -> 同槽切换自动从右屏去重
+      pluginsStore.actions.openTarget({ kind: 'plugins', pluginId: 'builtin:changes' })
+      assert.deepEqual(
+        pluginsStore.getRightStage().tabs,
+        [{ kind: 'conversation', conversationId: 11 }],
+        '主屏切到与右屏相同的中心详情时应自动去重',
+      )
+
+      // C. 总览（overview）：同目标在窄屏无损收起，异筛选参数允许并排
+      setViewportWidth(768)
+      const overviewStore = createStore({ kind: 'overview' })
+      overviewStore.actions.openRightConversation(11)
+      overviewStore.actions.openTarget({ kind: 'overview' }, { split: true })
+      assert.deepEqual(overviewStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
+      assert.equal(overviewStore.getRightOpen(), false)
+      assert.equal(overviewStore.getNavSlice().focusedPanel, 'primary')
+
+      setViewportWidth(1280)
+      overviewStore.actions.openTarget({ kind: 'overview', params: { bucket: 'running' } }, { split: true })
+      assert.equal(overviewStore.getRightStage().tabs.length, 2, '总览不同参数允许并排对比')
+
+      // D. 插件多文档 Screen：同参数去重、异参数允许并排；待命页（agent）同理
+      setViewportWidth(1280)
+      const screenStore = createStore({
+        kind: 'screen',
+        pluginId: 'builtin:notes',
+        screenId: 'library',
+        params: { note: 'a.md' },
+      })
+      screenStore.actions.openRightConversation(11)
+      screenStore.actions.openTarget(
+        { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'a.md' } },
+        { split: true },
+      )
+      assert.deepEqual(
+        screenStore.getRightStage().tabs,
+        [{ kind: 'conversation', conversationId: 11 }],
+        '同一插件 Screen 完全相同参数不得左右重复',
+      )
+      assert.equal(screenStore.getNavSlice().focusedPanel, 'primary')
+
+      screenStore.actions.openTarget(
+        { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { note: 'b.md' } },
+        { split: true },
+      )
+      assert.equal(screenStore.getRightStage().tabs.length, 2, '同一插件 Screen 不同文档参数允许左右对比')
+      // 反向切换主屏到 b.md -> 右屏自动去重 b.md，仅保留 #11
+      screenStore.actions.openTarget({
+        kind: 'screen',
+        pluginId: 'builtin:notes',
+        screenId: 'library',
+        params: { note: 'b.md' },
+      })
+      assert.deepEqual(screenStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
+
+      // E. 待命页（agent）：同目标去重
+      const agentStore = createStore({ kind: 'agent', profileId: 'coder' })
+      agentStore.actions.openRightConversation(11)
+      agentStore.actions.openTarget({ kind: 'agent', profileId: 'coder' }, { split: true })
+      assert.deepEqual(agentStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
+      assert.equal(agentStore.getNavSlice().focusedPanel, 'primary')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: origInnerWidth,
+      })
+      window.matchMedia = origMatchMedia
+    }
   })
 
   test('ArtifactsTab 分离正式产物与 spill、支持预览下载与插件工作台', { timeout: 60_000 }, async () => {

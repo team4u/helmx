@@ -1003,7 +1003,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       await flushMicrotasks()
       const menuText = document.body.textContent ?? ''
-      assert.ok(menuText.includes('在右侧打开'), 'zh-CN actions menu renders 在右侧打开')
+      assert.equal(menuText.includes('在右侧打开'), false, 'zh-CN actions menu omits self-duplicating 在右侧打开')
       assert.ok(menuText.includes('固定标签页'), 'zh-CN actions menu renders 固定标签页')
       assert.ok(menuText.includes('关闭其他标签页'), 'zh-CN actions menu renders 关闭其他标签页')
       assert.ok(menuText.includes('关闭右侧标签页'), 'zh-CN actions menu renders 关闭右侧标签页')
@@ -1104,22 +1104,25 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         )
       })
 
-      // 1. Sole conversation tab renders active-tab menu & close button; "Open in right panel" splits conversation; clicking close lands on active profile standby #/a/coder with fixed: true (no close/split menu).
+      // 1. Sole preview conversation tab exposes active-tab menu with Pin tab (never offers self-duplicating "Open in right panel"); clicking close lands on active profile standby #/a/coder with fixed: true (no close button).
       const convMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')
-      assert.ok(convMenuBtn !== null, 'active conversation tab exposes tab menu button')
+      assert.ok(convMenuBtn !== null, 'sole preview conversation tab exposes tab menu button')
       await act(async () => {
         convMenuBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
-      const convOpenRightItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-        (el) => el.textContent?.trim() === 'Open in right panel',
+      const convMenuLabels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+        (el) => el.textContent?.trim(),
       )
-      assert.ok(convOpenRightItem !== undefined, 'conversation tab menu includes Open in right panel')
+      assert.equal(
+        convMenuLabels.includes('Open in right panel'),
+        false,
+        'active primary tab menu omits self-duplicating Open in right panel',
+      )
+      assert.ok(convMenuLabels.includes('Pin tab'), 'preview tab menu offers Pin tab')
       await act(async () => {
-        convOpenRightItem!.click()
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
-      assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 1 }])
       await act(async () => {
-        store.actions.closeRightStage()
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
 
@@ -1168,7 +1171,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
 
-      // 3. Open Notes Library with sp.* params -> active-tab `...` menu "Open in right panel" splits exact target with params!
+      // 3. Open Notes Library with sp.* params alongside c/1 -> active-tab `...` menu never offers self-duplicating "Open in right panel", while keeping standard batch/pin actions
       await act(async () => {
         store.actions.openTarget({
           kind: 'screen',
@@ -1185,22 +1188,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         notesMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
       await flushMicrotasks()
-      const ctxSplitRight = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-        (el) => el.textContent?.trim() === 'Open in right panel',
+      const notesMenuLabels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+        (el) => el.textContent?.trim(),
       )
-      assert.ok(ctxSplitRight !== undefined)
+      assert.equal(
+        notesMenuLabels.includes('Open in right panel'),
+        false,
+        'active primary tab menu omits self-duplicating Open in right panel',
+      )
+      assert.ok(notesMenuLabels.includes('Pin tab'), 'preview tab menu still offers Pin tab')
       await act(async () => {
-        ctxSplitRight!.click()
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
-      assert.deepEqual(store.getRightStage().tabs, [
-        {
-          kind: 'screen',
-          pluginId: 'builtin:notes',
-          screenId: 'library',
-          params: { note: 'roadmap.md' },
-        },
-      ])
-      assert.equal(store.getRightStage().activeKey, 'views:builtin:notes/library')
 
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))

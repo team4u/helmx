@@ -22,7 +22,6 @@ import {
 } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { useRightStageContext } from '../ui/right-stage-context.js'
 import { Composer } from './Composer.js'
 import { openStandbyWithFocus } from './standby-focus.js'
 import { sendingPendingVisible } from './composer-model.js'
@@ -90,9 +89,8 @@ export function ConversationPane({
   const forkSourceSummary = useConversationSummary(forkedFrom?.conversationId)
   const convArtifacts = useConversationArtifacts(conversationId)
   const detailError = useLoadError(`conversation:${conversationId}`)
-  const { primaryTarget, rightOpen } = useLocationTargets()
+  const { rightOpen } = useLocationTargets()
   const rightStageState = useRightStage()
-  const rightStage = useRightStageContext()
   const { profiles } = useProfilesSlice()
   const plugins = usePlugins()
   const { workbenchTab } = useWorkbenchState()
@@ -268,11 +266,7 @@ export function ConversationPane({
   const compactPending = actions.actionPending === 'compact' || isCompacting
   const currentNodeId = conversation.nodeId || 'local'
   const parentTitle = parentSummary?.title.trim() || t('conv.pane.titleFallback', { id: parentConversationId ?? 0 })
-  const hideParentLink =
-    isSplit === true &&
-    rightStage?.inline === true &&
-    primaryTarget.kind === 'conversation' &&
-    parentConversationId === primaryTarget.conversationId
+  const hideParentLink = isSplit === true
   const openParentConversation = (): void => {
     if (parentConversationId === undefined) return
     openTarget(
@@ -284,22 +278,9 @@ export function ConversationPane({
     forkSourceSummary !== undefined
       ? forkSourceSummary.title.trim() || t('conv.pane.titleFallback', { id: forkSourceSummary.id })
       : undefined
-  const hideForkLink =
-    isSplit === true &&
-    rightStage?.inline === true &&
-    primaryTarget.kind === 'conversation' &&
-    forkedFrom?.conversationId === primaryTarget.conversationId
+  const hideForkLink = isSplit === true
   const openForkSourceConversation = (): void => {
     if (forkedFrom === undefined || forkSourceSummary === undefined) return
-    const matchesPrimaryInSplit =
-      isSplit === true &&
-      primaryTarget.kind === 'conversation' &&
-      forkedFrom.conversationId === primaryTarget.conversationId
-    if (matchesPrimaryInSplit) {
-      if (rightStage?.onClose !== undefined) rightStage.onClose()
-      else openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId })
-      return
-    }
     openTarget(
       { kind: 'conversation', conversationId: forkedFrom.conversationId },
       isSplit ? { split: true } : undefined,

@@ -571,17 +571,31 @@ export function pruneRightStageFrames(
 }
 
 /**
- * Exclude only a duplicate conversation frame for `conversationId` itself while
- * preserving that conversation's own workbench, file, and artifact companion tabs.
+ * Whether `frame` duplicates `primaryTarget` in the right stage.
+ * Companion frames (`workbench` / `file` / `artifact`) never duplicate a primary target;
+ * all 5 target kinds (`conversation` / `overview` / `screen` / `settings` / `agent`) match
+ * via `isSameResolvedTarget` so exact duplicates are forbidden while distinct documents or
+ * details of the same screen/center may stay open side-by-side.
  */
-export function excludePrimaryConversationFrame(
+export function isDuplicateOfPrimaryTarget(
+  frame: RightStageFrame,
+  primaryTarget: ResolvedTarget,
+): boolean {
+  if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') {
+    return false
+  }
+  return isSameResolvedTarget(frame, primaryTarget)
+}
+
+/**
+ * Exclude any right-stage frame that duplicates `primaryTarget` while preserving
+ * companion `workbench` / `file` / `artifact` frames and distinct target frames.
+ */
+export function excludePrimaryTargetFrame(
   stage: RightStageState,
-  conversationId: number,
+  primaryTarget: ResolvedTarget,
 ): RightStageState {
-  return pruneRightStageFrames(
-    stage,
-    (frame) => frame.kind === 'conversation' && frame.conversationId === conversationId,
-  )
+  return pruneRightStageFrames(stage, (frame) => isDuplicateOfPrimaryTarget(frame, primaryTarget))
 }
 
 export function removeConversationFromRightStage(

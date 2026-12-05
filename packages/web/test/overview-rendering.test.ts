@@ -138,6 +138,11 @@ test('ConversationOverview renders the card grid with honest facts and directly 
     )
     assert.ok(store.getNavSlice().activeModal === null, 'chip clicks never open the conversation drawer')
 
+    // 回到总览主屏后再从卡片菜单触发「在右侧打开」（主屏已是 #11 时底层防套娃不变量禁止右侧重复打开 #11）
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview' })
+    })
+
     const menuTrigger = cards[0]!.querySelector<HTMLButtonElement>('.overview-card-actions button[aria-haspopup="menu"]')
     assert.ok(menuTrigger !== null, 'the card actions menu renders')
     await act(async () => {
@@ -796,7 +801,7 @@ test('ConversationOverview split instance navigates conversations into the same 
   const store = overviewStore({
     profiles: [{ id: 'assistant', name: '个人助理' }],
     conversations: [conv({ id: 1, title: '出错的重构', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 })],
-    primaryTarget: { kind: 'agent', profileId: 'assistant' },
+    primaryTarget: { kind: 'conversation', conversationId: 99 },
     rightTarget: { kind: 'overview' },
   })
   const container = document.createElement('div')
@@ -818,7 +823,11 @@ test('ConversationOverview split instance navigates conversations into the same 
       { kind: 'conversation', conversationId: 1 },
       'clicking a card inside the split overview navigates the same right stage',
     )
-    assert.ok(store.getNavSlice().primaryTarget.kind === 'agent', 'the main pane stays untouched')
+    assert.deepEqual(
+      store.getNavSlice().primaryTarget,
+      { kind: 'conversation', conversationId: 99 },
+      'the main pane stays untouched',
+    )
     await act(async () => {
       newTopicBtn?.click()
     })

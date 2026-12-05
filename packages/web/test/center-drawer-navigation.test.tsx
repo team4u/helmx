@@ -151,7 +151,7 @@ test('useCenterDrawerNavigation：分屏内读 rightTarget，select / close / na
   const h = mountNodes(
     { isSplit: true },
     {
-      primaryTarget: { kind: 'nodes', nodeId: 'a' },
+      primaryTarget: { kind: 'nodes', nodeId: 'c' },
       rightTarget: { kind: 'nodes', nodeId: 'b' },
     },
   )
@@ -162,7 +162,7 @@ test('useCenterDrawerNavigation：分屏内读 rightTarget，select / close / na
   act(() => h.nav().select('a'))
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'nodes', nodeId: 'a' }, opts: { split: true } })
   assert.deepEqual(h.store.getLocationTargetsSlice().rightTarget, { kind: 'nodes', nodeId: 'a' })
-  assert.deepEqual(h.store.getLocationTargetsSlice().primaryTarget, { kind: 'nodes', nodeId: 'a' }, '主屏目标保持不变')
+  assert.deepEqual(h.store.getLocationTargetsSlice().primaryTarget, { kind: 'nodes', nodeId: 'c' }, '主屏目标保持不变')
 
   act(() => h.nav().navigate(nodesTarget(), { history: 'replace' }))
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'nodes' }, opts: { split: true, history: 'replace' } })

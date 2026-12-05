@@ -12,7 +12,7 @@
  * serialized into the hash, and closing a tab never deletes the underlying
  * conversation.
  */
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 import {
   DropdownMenuItem,
   HelmxIcon,
@@ -40,7 +40,6 @@ import {
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import {
   resolvePrimaryNewTopicProfileId,
-  resolveWorkspaceTabTarget,
   shouldShowWorkspaceTabBar,
 } from './workspace-tabs-model.js'
 
@@ -68,9 +67,6 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     reopenLastClosedWorkspaceTab,
   } = useStoreActions()
   const { t } = useWebLocale()
-
-  const workspaceTabsRef = useRef(workspaceTabs)
-  workspaceTabsRef.current = workspaceTabs
 
   const newTopicProfileId = useMemo(
     () =>
@@ -114,42 +110,23 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   }, [workspaceTabs.recentlyClosed, workspaceTabs.strip.tabs])
 
   const renderMenuItems = useCallback(
-    (item: TabStripItem, closeMenu: () => void): ReactNode => {
-      const target = resolveWorkspaceTabTarget(workspaceTabsRef.current, item.key)
-      const canSplit = target !== null && (target.kind === 'conversation' || target.kind === 'screen')
-      if (!canSplit && !canReopenClosed) {
+    (_item: TabStripItem, closeMenu: () => void): ReactNode => {
+      if (!canReopenClosed) {
         return null
       }
       return (
-        <>
-          {canSplit && (
-            <DropdownMenuItem
-              icon="columns"
-              onSelect={() => {
-                closeMenu()
-                const latestTarget =
-                  resolveWorkspaceTabTarget(workspaceTabsRef.current, item.key) ?? target
-                openTarget(latestTarget, { split: true })
-              }}
-            >
-              {t('shell.tabs.splitRight')}
-            </DropdownMenuItem>
-          )}
-          {canReopenClosed && (
-            <DropdownMenuItem
-              icon="rotate-ccw"
-              onSelect={() => {
-                closeMenu()
-                reopenLastClosedWorkspaceTab()
-              }}
-            >
-              {t('shell.tabs.reopenClosed')}
-            </DropdownMenuItem>
-          )}
-        </>
+        <DropdownMenuItem
+          icon="rotate-ccw"
+          onSelect={() => {
+            closeMenu()
+            reopenLastClosedWorkspaceTab()
+          }}
+        >
+          {t('shell.tabs.reopenClosed')}
+        </DropdownMenuItem>
       )
     },
-    [canReopenClosed, openTarget, reopenLastClosedWorkspaceTab, t],
+    [canReopenClosed, reopenLastClosedWorkspaceTab, t],
   )
 
   const labels = useMemo<TabStripLabels>(

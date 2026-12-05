@@ -95,16 +95,6 @@ test('PluginCard：enabled 且有 Screen 时底栏渲染打开视图，点击阻
   assert.ok(splitBtn.classList.contains('split-toggle-btn'), '分屏按钮应携带 split-toggle-btn 类以受 <=860px 窄屏隐藏规则约束')
 
   await act(async () => {
-    openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  })
-  assert.deepEqual(
-    [{ target: store.getPrimaryTarget(), split: store.getRightTarget() !== null }],
-    [{ target: { kind: 'screen', pluginId: 'todo-app', screenId: 'main' }, split: false }],
-    '点击打开视图以主屏 screen target 导航（首个 Screen 为主视图，不开分屏）',
-  )
-  assert.deepEqual(selections, [], '点击打开按钮不得触发卡片 onSelect 冒泡')
-
-  await act(async () => {
     splitBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
   assert.deepEqual(
@@ -113,6 +103,16 @@ test('PluginCard：enabled 且有 Screen 时底栏渲染打开视图，点击阻
     '点击卡片分屏按钮应以 split: true 打开首个 Screen',
   )
   assert.deepEqual(selections, [], '点击分屏按钮不得触发卡片 onSelect 冒泡')
+
+  await act(async () => {
+    openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  })
+  assert.deepEqual(
+    [{ target: store.getPrimaryTarget(), split: store.getRightTarget() !== null }],
+    [{ target: { kind: 'screen', pluginId: 'todo-app', screenId: 'main' }, split: false }],
+    '点击打开视图以主屏 screen target 导航（首个 Screen 为主视图，不开分屏）',
+  )
+  assert.deepEqual(selections, [], '点击打开按钮不得触发卡片 onSelect 冒泡')
 
   act(() => root.unmount())
   host.remove()
@@ -188,16 +188,18 @@ test('PluginDetailDrawer 契约：enabled 插件经 store.openTarget 打开主�
     assert.ok(primaryBtn && splitBtn, '应渲染打开主视图与分屏打开两个按钮')
 
     await act(async () => {
-      primaryBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    await act(async () => {
       splitBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
+    const rightAfterSplit = store.getRightTarget()
+    await act(async () => {
+      primaryBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    const primaryAfterOpen = store.getPrimaryTarget()
 
     assert.deepEqual(
       [
-        { target: store.getPrimaryTarget(), split: false },
-        { target: store.getRightTarget(), split: true },
+        { target: primaryAfterOpen, split: false },
+        { target: rightAfterSplit, split: true },
       ],
       [
         { target: { kind: 'screen', pluginId: 'todo-app', screenId: 'main' }, split: false },

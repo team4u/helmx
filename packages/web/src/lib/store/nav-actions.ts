@@ -26,8 +26,9 @@ import {
   closeRightStageTabsToRight,
   commitRightStageStandbyTab,
   EMPTY_RIGHT_STAGE,
-  excludePrimaryConversationFrame,
+  excludePrimaryTargetFrame,
   isActiveRightWorkbench,
+  isDuplicateOfPrimaryTarget,
   isSameRightStageState,
   normalizeWorkbenchTab,
   openRightStageTab,
@@ -166,10 +167,7 @@ function restoreRightStageForPrimary(
   if (remembered === undefined || remembered.stage.tabs.length === 0) {
     return { stage: EMPTY_RIGHT_STAGE, collapsed: false, maximized: false }
   }
-  const stage =
-    primaryTarget.kind === 'conversation'
-      ? excludePrimaryConversationFrame(remembered.stage, primaryTarget.conversationId)
-      : remembered.stage
+  const stage = excludePrimaryTargetFrame(remembered.stage, primaryTarget)
   if (stage.tabs.length === 0) {
     return { stage: EMPTY_RIGHT_STAGE, collapsed: false, maximized: false }
   }
@@ -266,8 +264,39 @@ export function createStoreNavActions(
     host.patchNav({ sidebarCollapsed: next })
   }
 
+  const revealPrimaryTargetFromSplit = (
+    nav: NavSlice,
+    shouldFocus = true,
+    highlightedEntry?: NavSlice['highlightedEntry'],
+  ): void => {
+    const patch: Partial<NavSlice> = {}
+    if (
+      nav.rightStage.tabs.length > 0 &&
+      !nav.rightCollapsed &&
+      (!isInlineRightStageViewport() || nav.rightMaximized)
+    ) {
+      syncCurrentTabRightStage(nav, nav.rightStage, true, false)
+      patch.rightCollapsed = true
+      patch.rightMaximized = false
+      patch.workbenchParams = null
+    }
+    if (shouldFocus || patch.rightCollapsed === true) {
+      patch.focusedPanel = 'primary'
+    }
+    if (highlightedEntry !== undefined) {
+      patch.highlightedEntry = highlightedEntry
+    }
+    if (Object.keys(patch).length > 0) {
+      host.patchNav(patch)
+    }
+  }
+
   const openRightConversation = (conversationId: number): void => {
     const nav = host.getNavSlice()
+    if (isDuplicateOfPrimaryTarget({ kind: 'conversation', conversationId }, nav.primaryTarget)) {
+      revealPrimaryTargetFromSplit(nav, true)
+      return
+    }
     const key = `c:${conversationId}`
     const existing = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key)
     const frame: RightStageFrame = existing ?? { kind: 'conversation', conversationId }
@@ -624,6 +653,16 @@ export function createStoreNavActions(
     const nav = host.getNavSlice()
     const patch: Partial<NavSlice> = {}
     if (opts?.split) {
+      if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget)) {
+        revealPrimaryTargetFromSplit(
+          nav,
+          opts.focus !== false,
+          resolved.kind === 'conversation' && opts.highlightEntryId !== undefined
+            ? { conversationId: resolved.conversationId, entryId: opts.highlightEntryId }
+            : undefined,
+        )
+        return
+      }
       let nextStage: RightStageState
       if (
         resolved.kind === 'conversation' &&
@@ -683,7 +722,7 @@ export function createStoreNavActions(
         if (isStandbyCommit) {
           // Transfer the standby tab's companion right stage cleanly to the newly created conversation tab.
           host.clearTabRightStage(outgoingTabKey)
-          const migratedStage = excludePrimaryConversationFrame(nav.rightStage, resolved.conversationId)
+          const migratedStage = excludePrimaryTargetFrame(nav.rightStage, resolved)
           const migratedCollapsed = migratedStage.tabs.length > 0 ? nav.rightCollapsed : false
           const migratedMaximized =
             migratedStage.tabs.length > 0 && !migratedCollapsed ? nav.rightMaximized : false
@@ -728,6 +767,24 @@ export function createStoreNavActions(
           }
           if (nav.rightMaximized !== restored.maximized) {
             patch.rightMaximized = restored.maximized
+          }
+        }
+      } else if (primaryChanged && nav.rightStage.tabs.length > 0) {
+        const dedupedStage = excludePrimaryTargetFrame(nav.rightStage, resolved)
+        if (!isSameRightStageState(nav.rightStage, dedupedStage)) {
+          const nextCollapsed = dedupedStage.tabs.length > 0 ? nav.rightCollapsed : false
+          const nextMaximized = dedupedStage.tabs.length > 0 && !nextCollapsed ? nav.rightMaximized : false
+          if (dedupedStage.tabs.length > 0) {
+            host.setTabRightStage(incomingTabKey, dedupedStage, nextCollapsed, nextMaximized)
+          } else {
+            host.clearTabRightStage(incomingTabKey)
+          }
+          patch.rightStage = dedupedStage
+          if (nav.rightCollapsed !== nextCollapsed) {
+            patch.rightCollapsed = nextCollapsed
+          }
+          if (nav.rightMaximized !== nextMaximized) {
+            patch.rightMaximized = nextMaximized
           }
         }
       }
@@ -861,20 +918,28 @@ export function createStoreNavActions(
 
     let nextRightStage: RightStageState
     let nextRightCollapsed = false
-    if (parsed.rightFrame === null) {
+    if (
+      parsed.rightFrame === null ||
+      isDuplicateOfPrimaryTarget(parsed.rightFrame, parsed.primaryTarget)
+    ) {
       // Non-destructive URL sync: landing on a URL without `?right=` NEVER deletes a tab's saved
       // right stage — preserve the saved tabs collapsed so one click expands them back.
       if (samePrimarySlot && nav.rightStage.tabs.length > 0) {
-        nextRightStage = nav.rightStage
-        nextRightCollapsed = true
-        host.setTabRightStage(incomingTabKey, nextRightStage, true, false)
+        const preserved = excludePrimaryTargetFrame(nav.rightStage, parsed.primaryTarget)
+        if (preserved.tabs.length > 0) {
+          nextRightStage = preserved
+          nextRightCollapsed = true
+          host.setTabRightStage(incomingTabKey, nextRightStage, true, false)
+        } else {
+          nextRightStage = EMPTY_RIGHT_STAGE
+          nextRightCollapsed = false
+          host.clearTabRightStage(incomingTabKey)
+        }
       } else if (!samePrimarySlot) {
         const remembered = host.getTabRightStage(incomingTabKey)
         const preserved =
           remembered !== undefined && remembered.stage.tabs.length > 0
-            ? parsed.primaryTarget.kind === 'conversation'
-              ? excludePrimaryConversationFrame(remembered.stage, parsed.primaryTarget.conversationId)
-              : remembered.stage
+            ? excludePrimaryTargetFrame(remembered.stage, parsed.primaryTarget)
             : EMPTY_RIGHT_STAGE
         if (preserved.tabs.length > 0) {
           nextRightStage = preserved
@@ -891,14 +956,12 @@ export function createStoreNavActions(
     } else {
       let baseStage: RightStageState
       if (samePrimarySlot) {
-        baseStage = nav.rightStage
+        baseStage = excludePrimaryTargetFrame(nav.rightStage, parsed.primaryTarget)
       } else {
         const remembered = host.getTabRightStage(incomingTabKey)
         baseStage =
           remembered !== undefined
-            ? parsed.primaryTarget.kind === 'conversation'
-              ? excludePrimaryConversationFrame(remembered.stage, parsed.primaryTarget.conversationId)
-              : remembered.stage
+            ? excludePrimaryTargetFrame(remembered.stage, parsed.primaryTarget)
             : EMPTY_RIGHT_STAGE
       }
       const key = rightStageFrameKey(parsed.rightFrame)

@@ -33,7 +33,6 @@ export const shellMessages = {
   'shell.tabs.tabActions': { en: 'Tab actions', 'zh-CN': '标签页操作' },
   'shell.tabs.newTopic': { en: 'New topic', 'zh-CN': '新建话题' },
   'shell.tabs.newTopicWithProfile': { en: 'New topic · {profile}', 'zh-CN': '新话题 · {profile}' },
-  'shell.tabs.splitRight': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
   'shell.tabs.reopenClosed': { en: 'Reopen closed tab', 'zh-CN': '重新打开关闭的标签页' },
   'shell.tabs.switcherTitle': { en: 'Open tabs', 'zh-CN': '已打开标签页' },
   'shell.tabs.searchPlaceholder': { en: 'Search open tabs...', 'zh-CN': '搜索已打开标签页...' },

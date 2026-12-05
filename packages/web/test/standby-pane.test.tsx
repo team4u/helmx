@@ -826,6 +826,7 @@ describe('standby-pane UX', () => {
     })
 
     const splitStore = makeStandbyStore({
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
       rightTarget: { kind: 'agent', profileId: 'assistant' },
       focusedPanel: 'split',
     })

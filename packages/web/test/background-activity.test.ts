@@ -948,8 +948,8 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
   const viewSameHtml = renderSidebar(
     sidebarStore({
       uiContributions: viewContributions,
-      primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
-      rightTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
+      primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview', params: { pane: 'left' } },
+      rightTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview', params: { pane: 'right' } },
     }),
   )
   const herdrBothRow = findNavRow(viewSameHtml, 'Herdr 终端')
