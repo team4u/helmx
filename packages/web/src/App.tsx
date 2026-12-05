@@ -567,57 +567,6 @@ function HelmxShellInner({
     if (wasOpen) restoreMobileToggleFocusIfEligible()
   }, [isMobileDrawerOpen, restoreMobileToggleFocusIfEligible])
 
-  // Compatibility bridge for synthetic window-targeted Escape/Tab events (real DOM events
-  // inside the portal bubble through Radix DialogContent FocusScope / DismissableLayer).
-  useEffect(() => {
-    if (!isMobileDrawerOpen) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented) return
-      // Real DOM events inside the document bubble through Radix FocusScope / DismissableLayer;
-      // only bridge synthetic non-element-targeted events (e.g. window.dispatchEvent).
-      if (typeof Element !== 'undefined' && event.target instanceof Element) return
-      const sidebar = sidebarRef.current
-      if (Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).some((el) => el !== sidebar)) {
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setSidebarOpen(false)
-        return
-      }
-      if (event.key !== 'Tab') return
-      if (!sidebar) return
-      const active = document.activeElement
-      if (
-        active instanceof HTMLElement &&
-        !sidebar.contains(active) &&
-        active.closest('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]') !== null
-      ) {
-        return
-      }
-      const focusables = listFocusableElements(sidebar)
-      if (focusables.length === 0) {
-        event.preventDefault()
-        sidebar.focus()
-        return
-      }
-      const first = focusables[0]!
-      const last = focusables[focusables.length - 1]!
-      const insideSidebar = active instanceof HTMLElement && sidebar.contains(active)
-      if (event.shiftKey) {
-        if (!insideSidebar || active === first || active === sidebar) {
-          event.preventDefault()
-          last.focus()
-        }
-      } else if (!insideSidebar || active === last || active === sidebar) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isMobileDrawerOpen])
-
   if (!authReady) {
     return (
       <div className="app-loading-screen">

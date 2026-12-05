@@ -542,7 +542,9 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
       sidebar.focus()
     })
 
-    // 3. Tab trap cycles focus inside the open mobile drawer
+    // 3. Tab trap cycles focus inside the open mobile drawer: real keydowns dispatched on the
+    //    dialog container go through React onKeyDown (container handler), and keydowns on the edge
+    //    controls go through Radix FocusScope's loop. Both prevent the browser default move.
     const focusables = Array.from(sidebar.querySelectorAll<HTMLElement>('button:not([disabled])')).filter((el) => {
       const s = getComputedStyle(el)
       return s.display !== 'none' && s.visibility !== 'hidden'
@@ -553,7 +555,7 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
 
     const tabFromSidebarForward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
     await act(async () => {
-      window.dispatchEvent(tabFromSidebarForward)
+      sidebar.dispatchEvent(tabFromSidebarForward)
     })
     assert.equal(tabFromSidebarForward.defaultPrevented, true, 'Tab from drawer container moves focus to first control')
     assert.ok(document.activeElement === firstFocusable)
@@ -563,7 +565,7 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     })
     const tabFromSidebarBackward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
     await act(async () => {
-      window.dispatchEvent(tabFromSidebarBackward)
+      sidebar.dispatchEvent(tabFromSidebarBackward)
     })
     assert.equal(tabFromSidebarBackward.defaultPrevented, true, 'Shift+Tab from drawer container wraps to last control')
     assert.ok(document.activeElement === lastFocusable)
@@ -573,7 +575,7 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     })
     const tabForward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
     await act(async () => {
-      window.dispatchEvent(tabForward)
+      lastFocusable.dispatchEvent(tabForward)
     })
     assert.equal(tabForward.defaultPrevented, true, 'Tab at last drawer control wraps to first')
     assert.ok(document.activeElement === firstFocusable)
@@ -583,7 +585,7 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     })
     const tabBackward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
     await act(async () => {
-      window.dispatchEvent(tabBackward)
+      firstFocusable.dispatchEvent(tabBackward)
     })
     assert.equal(tabBackward.defaultPrevented, true, 'Shift+Tab at first drawer control wraps to last')
     assert.ok(document.activeElement === lastFocusable)
@@ -624,7 +626,7 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
       toggleBtn.click()
     })
     act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      getSidebar().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     assert.ok(!shell.classList.contains('sidebar-open'))
     assert.ok(document.activeElement === toggleBtn, 'synchronous Escape close restores focus without any macrotask')
@@ -671,18 +673,6 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     assert.ok(sidebar.hasAttribute('inert'))
     assert.equal(main.hasAttribute('inert'), false)
     assert.ok(document.activeElement === toggleBtn, 'overlay dismissal restores focus to mobile nav toggle button')
-
-    // 8. Synthetic window-targeted Escape (compat bridge) also closes and restores focus
-    await act(async () => {
-      toggleBtn.click()
-    })
-    sidebar = getSidebar()
-    const escFromWindow = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    await act(async () => {
-      window.dispatchEvent(escFromWindow)
-    })
-    assert.ok(!shell.classList.contains('sidebar-open'))
-    assert.ok(document.activeElement === toggleBtn, 'window-targeted Escape restores focus to mobile nav toggle button')
   } finally {
     await act(async () => {
       root?.unmount()
@@ -944,7 +934,9 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       toggleBtn.click()
     })
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      container.querySelector<HTMLElement>('.helmx-sidebar')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
     })
     assert.ok(!shell.classList.contains('sidebar-open'))
     assert.ok(document.activeElement === toggleBtn, 'Escape still restores focus to hamburger toggle')
