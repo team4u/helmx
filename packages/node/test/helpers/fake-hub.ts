@@ -41,9 +41,9 @@ const REJECT_CLOSE_DELAY_MS = 10;
 
 /**
  * Real `http.Server` + `WebSocketServer` + birpc standing in for the Hub's node gateway (`/ws/node`).
- * Owns the transport only: upgrade routing and birpc framing match `@helmx/envfabric` `ws-gateway.ts`
- * (identity serialize/deserialize, JSON on the wire, `$close` on socket drop, `4003` after a rejected
- * `register`). Each test's `local` is its own register/heartbeat policy.
+ * Owns the transport only: upgrade routing matches `@helmx/envfabric` `ws-upgrade-route.ts` and birpc
+ * framing matches its `ws-gateway.ts` (identity serialize/deserialize, JSON on the wire, `$close` on
+ * socket drop, `4003` after a rejected `register`). Each test's `local` is its own register/heartbeat policy.
  */
 export async function startFakeHub(options: { local: FakeHubLocal; port?: number }): Promise<FakeHub> {
   const registrations: NodeRegisterInput[] = [];
@@ -56,7 +56,17 @@ export async function startFakeHub(options: { local: FakeHubLocal; port?: number
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
-    if (!(req.url ?? '').startsWith('/ws/node')) {
+    // Same routing as `attachWsUpgradeRoute` (envfabric `ws-upgrade-route.ts`): parse the request URL,
+    // destroy malformed ones, and match the exact pathname (query string allowed).
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (url.pathname !== '/ws/node') {
+      // The real route leaves other paths to the sibling tunnel gateway; the fake has none, so reject explicitly.
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
       return;
