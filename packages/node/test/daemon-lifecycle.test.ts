@@ -12,19 +12,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { sleep as delay } from '@helmx/test-kit';
 import { makeTempDir as tempDir } from '@helmx/test-kit/node';
-import { WebSocket, WebSocketServer } from 'ws';
-import { createBirpc, type BirpcReturn } from 'birpc';
-import type {
-  EnvExecOutputEvent,
-  NodeEnvRpcFunctions,
-  NodeRegisterInput,
-  NodeRegisterResult,
-} from '@helmx/protocol';
+import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol';
 import {
   bindIdentityFromJoinToken,
   createNodeDaemon,
@@ -34,6 +26,7 @@ import {
 } from '../src/daemon/index.js';
 import { runNodeCli } from '../src/cli.js';
 import { sanitizedHostEnv } from '@helmx/test-kit/node';
+import { startFakeHub, type FakeHub, type FakeHubLocal } from './helpers/fake-hub.js';
 
 /** re- use port: first occupy a idle port, closure after to fixture backlisten(reconnect back same port use). */
 async function reservePort(): Promise<number> {
@@ -61,126 +54,18 @@ async function waitUntilReconnected(
   return false;
 }
 
-interface HubHandle {
-  url: string;
-  port: number;
-  registrations: NodeRegisterInput[];
-  /** Cumulative accepted WebSocket upgrades. */
-  connections: number;
-  /** Currently open sockets accepted by the Hub. */
-  openSockets: Set<WebSocket>;
-  nodeRpc(): BirpcReturn<NodeEnvRpcFunctions, object> | undefined;
-  /** Force-disconnect all connected node sockets. */
-  disconnectAll(): void;
-  close(): Promise<void>;
-  /** Override register or heartbeat replies dynamically. */
-  setBehavior(behavior: {
-    registerAck?: (input: NodeRegisterInput) => NodeRegisterResult;
-    heartbeat?: (nodeId: string) => boolean;
-  }): void;
-}
+type RegisterAck = (input: NodeRegisterInput) => NodeRegisterResult;
+const ACCEPT_ALL: RegisterAck = () => ({ ok: true, heartbeatMs: 15_000 });
 
-/** Real http.Server + WebSocketServer + birpc Hub gateway matching `/ws/node`. */
-async function startHub(options: {
-  port?: number;
-  heartbeatMs?: number;
-  rejectAll?: boolean;
-  execOutputs?: EnvExecOutputEvent[];
-}): Promise<HubHandle> {
-  const registrations: NodeRegisterInput[] = [];
-  const openSockets = new Set<WebSocket>();
-  let connections = 0;
-  let nodeRpc: BirpcReturn<NodeEnvRpcFunctions, NodeHubLocal> | undefined;
-  let registerBehavior: (input: NodeRegisterInput) => NodeRegisterResult = () =>
-    options.rejectAll
-      ? { ok: false, heartbeatMs: 0, reason: 'rejected' }
-      : { ok: true, heartbeatMs: options.heartbeatMs ?? 15_000 };
-  let heartbeat: (nodeId: string) => boolean = () => true;
-
-  interface NodeHubLocal {
-    register(input: NodeRegisterInput): Promise<NodeRegisterResult>;
-    heartbeat(nodeId: string): boolean;
-    onEnvExecOutput(event: EnvExecOutputEvent): void;
-  }
-
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
-  });
-  const wss = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (req, socket, head) => {
-    connections += 1;
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      openSockets.add(ws);
-      ws.once('close', () => openSockets.delete(ws));
-      const local: NodeHubLocal = {
-        async register(input) {
-          registrations.push(input);
-          const ack = registerBehavior(input);
-          if (!ack.ok) {
-            setTimeout(() => {
-              if (ws.readyState === WebSocket.OPEN) ws.close(4003, ack.reason ?? 'invalid token');
-            }, 20);
-          }
-          return ack;
-        },
-        heartbeat(nodeId) {
-          return heartbeat(nodeId);
-        },
-        onEnvExecOutput(event) {
-          options.execOutputs?.push(event);
-        },
-      };
-      nodeRpc = createBirpc<NodeEnvRpcFunctions, NodeHubLocal>(local, {
-        post: (data) => {
-          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
-        },
-        on: (callback) => {
-          ws.on('message', (raw) => {
-            const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
-            try {
-              const parsed = JSON.parse(text) as unknown;
-              if (parsed !== null && typeof parsed === 'object') callback(parsed);
-            } catch {
-              // Tolerate occasional noisy frames in test Hub fixture.
-            }
-          });
-        },
-        serialize: (data) => data,
-        deserialize: (data) => data as never,
-        timeout: 30_000,
-      });
-      // On socket close, reject all in-flight RPC calls promptly like real Hub.
-      ws.once('close', () => nodeRpc?.$close());
-      wss.emit('connection', ws, req);
-    });
-  });
-
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert(address !== null && typeof address === 'object');
-  const port = address.port;
-  return {
-    url: `http://127.0.0.1:${port}`,
-    port,
-    registrations,
-    connections,
-    openSockets,
-    nodeRpc: () => nodeRpc,
-    disconnectAll() {
-      for (const ws of openSockets) ws.close();
-    },
-    setBehavior(behavior) {
-      if (behavior.registerAck !== undefined) registerBehavior = behavior.registerAck;
-      if (behavior.heartbeat !== undefined) heartbeat = behavior.heartbeat;
-    },
-    close: () =>
-      new Promise<void>((resolve) => {
-        for (const ws of openSockets) ws.close();
-        wss.close(() => undefined);
-        server.close(() => resolve());
-      }),
-  };
-}
+/**
+ * Lifecycle suite Hub: register outcomes come from `ack`, so a test flips Hub behavior mid-run by
+ * reassigning the `registerAck` variable its lambda reads; heartbeats always ack and env output is unused.
+ */
+const lifecycleHubLocal = (ack: RegisterAck): FakeHubLocal => ({
+  register: (input) => ack(input),
+  heartbeat: () => true,
+  onEnvExecOutput: () => {},
+});
 
 // ---------------------------------------------------------------------------
 // 1. Initial connection failure -> backoff reconnect succeeds
@@ -198,7 +83,7 @@ test('reconnects after initial connection failure when Hub starts late', { timeo
     reconnectMaxDelayMs: 300,
     log: (m) => logs.push(m),
   });
-  let hub: HubHandle | undefined;
+  let hub: FakeHub | undefined;
   try {
     // Hub not listening yet: initial connect and early retries fail without exiting/crashing daemon.
     await delay(300);
@@ -206,7 +91,7 @@ test('reconnects after initial connection failure when Hub starts late', { timeo
     assert.equal(await daemon.waitUntilRegistered(50), false, 'wait must not fabricate success while offline');
 
     // Start Hub: backoff retry should register successfully.
-    hub = await startHub({ port, heartbeatMs: 15_000 });
+    hub = await startFakeHub({ port, local: lifecycleHubLocal(ACCEPT_ALL) });
     const ok = await waitUntilReconnected(daemon, 15_000);
     assert.equal(ok, true, `should reconnect and register after Hub starts (logs: ${logs.join(' | ')})`);
     assert.equal(daemon.isConnected(), true);
@@ -228,7 +113,8 @@ test('reconnects after initial connection failure when Hub starts late', { timeo
 
 test('waitUntilRegistered returns false after disconnect and flips true on reconnect', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-dlc-wait-');
-  const hub = await startHub({ heartbeatMs: 15_000 });
+  let registerAck: RegisterAck = ACCEPT_ALL;
+  const hub = await startFakeHub({ local: lifecycleHubLocal((input) => registerAck(input)) });
   const daemon = await createNodeDaemon({
     hubUrl: hub.url,
     identity: { nodeId: 'w-1', token: 'w-1:sec' },
@@ -241,7 +127,7 @@ test('waitUntilRegistered returns false after disconnect and flips true on recon
     const registrationsBefore = hub.registrations.length;
 
     // Disconnect + reject subsequent registrations: wait must explicitly return false while offline.
-    hub.setBehavior({ registerAck: () => ({ ok: false, heartbeatMs: 0, reason: 'maintenance' }) });
+    registerAck = () => ({ ok: false, heartbeatMs: 0, reason: 'maintenance' });
     hub.disconnectAll();
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline && daemon.isConnected()) await delay(50);
@@ -249,7 +135,7 @@ test('waitUntilRegistered returns false after disconnect and flips true on recon
     assert.equal(await daemon.waitUntilRegistered(300), false, 'wait must not fabricate success while offline/rejected');
 
     // Server accepts again: new wait turns true after re-registration (rejection is not cached).
-    hub.setBehavior({ registerAck: () => ({ ok: true, heartbeatMs: 15_000 }) });
+    registerAck = ACCEPT_ALL;
     const ok = await waitUntilReconnected(daemon, 15_000);
     assert.equal(ok, true, 'wait should flip true after reconnect registration');
     assert.equal(daemon.isConnected(), true);
@@ -267,7 +153,8 @@ test('waitUntilRegistered returns false after disconnect and flips true on recon
 
 test('keeps at most one connection during repeated register rejections', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-dlc-reject-');
-  const hub = await startHub({ heartbeatMs: 15_000, rejectAll: true });
+  let registerAck: RegisterAck = () => ({ ok: false, heartbeatMs: 0, reason: 'rejected' });
+  const hub = await startFakeHub({ local: lifecycleHubLocal((input) => registerAck(input)) });
   const daemon = await createNodeDaemon({
     hubUrl: hub.url,
     identity: { nodeId: 'r-1', token: 'r-1:wrong' },
@@ -286,7 +173,7 @@ test('keeps at most one connection during repeated register rejections', { timeo
     assert.equal(daemon.isConnected(), false);
 
     // Switch to accepting: rejections are not cached so recovery registers cleanly.
-    hub.setBehavior({ registerAck: () => ({ ok: true, heartbeatMs: 15_000 }) });
+    registerAck = ACCEPT_ALL;
     assert.equal(await waitUntilReconnected(daemon, 15_000), true, 'should register once Hub accepts');
   } finally {
     await daemon.close();
@@ -309,7 +196,7 @@ test('stays alive across offline backoff reconnects without unref draining the e
     reconnectBaseDelayMs: 40,
     reconnectMaxDelayMs: 120,
   });
-  let hub: HubHandle | undefined;
+  let hub: FakeHub | undefined;
   try {
     // Daemon must remain alive throughout the 900ms offline window (unref'd reconnect timers would
     // drain the event loop and terminate the delay loop below prematurely).
@@ -322,7 +209,7 @@ test('stays alive across offline backoff reconnects without unref draining the e
     }
     assert.ok(aliveMs >= 700, `should stay alive while offline (actual ${aliveMs}ms)`);
 
-    hub = await startHub({ port, heartbeatMs: 15_000 });
+    hub = await startFakeHub({ port, local: lifecycleHubLocal(ACCEPT_ALL) });
     assert.equal(await waitUntilReconnected(daemon, 15_000), true, 'should reconnect once Hub is up');
   } finally {
     await daemon.close();
@@ -337,7 +224,7 @@ test('stays alive across offline backoff reconnects without unref draining the e
 
 test('close awaits generation cleanup (kills active envExec child processes)', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-dlc-close-');
-  const hub = await startHub({ heartbeatMs: 15_000 });
+  const hub = await startFakeHub({ local: lifecycleHubLocal(ACCEPT_ALL) });
   const daemon = await createNodeDaemon({
     hubUrl: hub.url,
     identity: { nodeId: 'c-1', token: 'c-1:sec' },
@@ -526,7 +413,7 @@ test('createNodeDaemon rejects invalid identity or hubUrl', { timeout: 60_000 },
 
 test('daemon shellEnv carries hubUrl and dataDir without requiring local helmx client', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-dlc-env-');
-  const hub = await startHub({ heartbeatMs: 15_000 });
+  const hub = await startFakeHub({ local: lifecycleHubLocal(ACCEPT_ALL) });
   const daemon = await createNodeDaemon({
     hubUrl: hub.url,
     identity: { nodeId: 'hp-1', token: 'hp-1:sec' },
@@ -552,7 +439,7 @@ test('daemon shellEnv carries hubUrl and dataDir without requiring local helmx c
 
 test('daemon child process env sets HELMX_HUB_URL to node actual hubUrl', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-dlc-env-');
-  const hub = await startHub({ heartbeatMs: 15_000 });
+  const hub = await startFakeHub({ local: lifecycleHubLocal(ACCEPT_ALL) });
   const daemon = await createNodeDaemon({
     hubUrl: hub.url,
     identity: { nodeId: 'env-1', token: 'env-1:sec' },
@@ -586,8 +473,9 @@ test('node.json.lock recovers stale dead-PID lock automatically without wedging 
 
 test('registration rejection logs/surfaces exact Hub reason and helmx-node start -d fails non-zero instead of exiting 0', { timeout: 60_000 }, async () => {
   const dir = await tempDir('helmx-dlc-reject-reason-');
-  const hub = await startHub({ heartbeatMs: 15_000 });
-  hub.setBehavior({ registerAck: () => ({ ok: false, heartbeatMs: 0, reason: 'invalid_token_revoked' }) });
+  const hub = await startFakeHub({
+    local: lifecycleHubLocal(() => ({ ok: false, heartbeatMs: 0, reason: 'invalid_token_revoked' })),
+  });
   const logs: string[] = [];
   const daemon = await createNodeDaemon({
     hubUrl: hub.url,

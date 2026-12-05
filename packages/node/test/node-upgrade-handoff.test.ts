@@ -22,19 +22,16 @@ import fs from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import http from 'node:http';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
-import { WebSocket, WebSocketServer } from 'ws';
-import { createBirpc } from 'birpc';
-import type { EnvExecOutputEvent } from '@helmx/protocol';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { UpgradeCommitUnconfirmedError, type StagedNodeRelease } from '../src/daemon/upgrader.js';
 import { prepareNodeReplacement, type HandoffPidRecord } from '../src/daemon/upgrade-handoff.js';
 import { defaultSpawnDaemon, runNodeCli, type NodeCliIo } from '../src/cli.js';
+import { startFakeHub } from './helpers/fake-hub.js';
 import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 import { fixtureEndpoint, startFixtureControl } from './helpers/fixture-control.js';
 
@@ -95,83 +92,18 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
   kitWaitFor(condition, { timeoutMs, intervalMs: 100, message: `wait timed out: ${what}` });
 
 // ---------------------------------------------------------------------------
-// Hub fixture (real WS + birpc matching node-cli-review)
+// Hub fixture: shared `helpers/fake-hub.ts` (real WS + birpc); tests only need `hubUrl` and `close`
 // ---------------------------------------------------------------------------
 
-interface HubFixture {
-  url: string;
-  registrations: { nodeId: string; token: string; upgradeAttemptId?: string }[];
-  close(): Promise<void>;
-}
-
-async function startHubFixture(options: { expectedToken: string }): Promise<HubFixture> {
-  const registrations: { nodeId: string; token: string; upgradeAttemptId?: string }[] = [];
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
+/** Registers pass only with `expectedToken` (otherwise `4003`); env forwarding is not exercised in this file. */
+const startHubFixture = (options: { expectedToken: string }) =>
+  startFakeHub({
+    local: {
+      register: (input) => (input.token !== options.expectedToken ? { ok: false, heartbeatMs: 0 } : { ok: true, heartbeatMs: 60_000 }),
+      heartbeat: () => true,
+      onEnvExecOutput: () => {},
+    },
   });
-  const wss = new WebSocketServer({ noServer: true });
-  let pendingSocket: WebSocket | undefined;
-  server.on('upgrade', (req, socket, head) => {
-    if (!(req.url ?? '').startsWith('/ws/node')) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      pendingSocket = ws;
-      const local = {
-        register(input: { nodeId: string; token: string; upgradeAttemptId?: string }): { ok: boolean; heartbeatMs: number } {
-          registrations.push({ nodeId: input.nodeId, token: input.token, upgradeAttemptId: input.upgradeAttemptId });
-          if (input.token !== options.expectedToken) {
-            setTimeout(() => {
-              if (pendingSocket !== undefined && pendingSocket.readyState === WebSocket.OPEN) {
-                pendingSocket.close(4003, 'invalid token');
-              }
-            }, 30);
-            return { ok: false, heartbeatMs: 0 };
-          }
-          return { ok: true, heartbeatMs: 60_000 };
-        },
-        heartbeat(): boolean {
-          return true;
-        },
-        onEnvExecOutput(_event: EnvExecOutputEvent): void {
-          // Env forwarding is not exercised in this file.
-        },
-      };
-      const rpc = createBirpc(local, {
-        post: (data) => {
-          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(data));
-        },
-        on: (callback) => {
-          ws.on('message', (raw) => {
-            const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8');
-            try {
-              const parsed: unknown = JSON.parse(text);
-              if (parsed !== null && typeof parsed === 'object') callback(parsed);
-            } catch {
-              // Non-JSON frame.
-            }
-          });
-        },
-      });
-      void rpc;
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert(address !== null && typeof address === 'object');
-  return {
-    url: `http://127.0.0.1:${address.port}`,
-    registrations,
-    close: () =>
-      new Promise<void>((resolve) => {
-        if (pendingSocket !== undefined) pendingSocket.close();
-        wss.close(() => undefined);
-        server.close(() => resolve());
-      }),
-  };
-}
 
 // ---------------------------------------------------------------------------
 // Candidate fixture: real child process implementing stdio IPC protocol (ready / activate / activated)
