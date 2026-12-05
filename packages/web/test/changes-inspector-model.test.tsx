@@ -26,7 +26,6 @@ import type {
   ChangesActionRequest,
   ParsedWorkbenchParams,
   WatchedConversationSnapshot,
-  WorkbenchParamState,
 } from '../../plugins/src/changes/client/inspector-helpers.ts'
 import {
   importBuiltinClientModule,
@@ -52,15 +51,6 @@ interface InspectorHelpersModule {
   getBoundedCacheEntry: <K, V>(cache: Map<K, V>, key: K) => V | undefined
   putBoundedCacheEntry: <K, V>(cache: Map<K, V>, key: K, value: V, maxEntries?: number) => void
   readWorkbenchChangesParams: (params: Readonly<Record<string, unknown>> | undefined) => ParsedWorkbenchParams
-  createInitialWorkbenchParamState: (
-    conversationId: number | undefined,
-    params: Readonly<Record<string, unknown>> | undefined,
-  ) => WorkbenchParamState
-  reconcileWorkbenchParamState: (
-    prev: WorkbenchParamState,
-    nextConversationId: number | undefined,
-    nextParams: Readonly<Record<string, unknown>> | undefined,
-  ) => WorkbenchParamState
 }
 
 interface LoadedModules {
@@ -578,29 +568,10 @@ describe('changes-inspector-model', TIMEOUT, () => {
       false,
     )
 
-    // Workbench param parsing & reconciliation (including `since` + `base`)
-    const initial = h.createInitialWorkbenchParamState(1, { scope: 'since', base: 'abc1234', file: 'src/a.ts' })
-    assert.equal(initial.workspaceScope, 'since')
-    assert.equal(initial.base, 'abc1234')
-    assert.equal(initial.file, 'src/a.ts')
-
+    // Workbench param parsing (including `since` + `base`): a `since` scope without a base falls back to working scope
     const missingBase = h.readWorkbenchChangesParams({ scope: 'since' })
     assert.equal(missingBase.workspaceScope, 'working')
     assert.equal(missingBase.base, undefined)
-
-    const switchedConv = h.reconcileWorkbenchParamState(initial, 2, initial.paramsRef)
-    assert.equal(switchedConv.conversationId, 2)
-    assert.equal(switchedConv.workspaceScope, 'working')
-    assert.equal(switchedConv.base, undefined)
-    assert.equal(switchedConv.file, undefined)
-
-    const patchedSince = h.reconcileWorkbenchParamState(switchedConv, 2, { scope: 'since', base: 'fedcba9' })
-    assert.equal(patchedSince.workspaceScope, 'since')
-    assert.equal(patchedSince.base, 'fedcba9')
-
-    const patchedScopeAway = h.reconcileWorkbenchParamState(patchedSince, 2, { scope: 'working' })
-    assert.equal(patchedScopeAway.workspaceScope, 'working')
-    assert.equal(patchedScopeAway.base, undefined)
   })
 
   test('useChangesInspectorModel: guards stale summary, file, and worktree responses across rapid changes', TIMEOUT, async () => {
