@@ -1,0 +1,713 @@
+/**
+ * Full-screen Terminal Workspace (`screen:builtin:terminal/workspace`):
+ * - `<Screen layout="full-bleed" sidebar={...}>` + `useScreenTabHost()` flattening individual
+ *   terminals (`?id=...`) into top-level `WorkspaceTabBar` when `multiDocHosted === true`;
+ * - Sidebar grouped by compute node with 3-axis status indicator (`processState`, `agentSignal`,
+ *   `unreadAttention`) and `<SearchBox surface="subtle" size="sm">`;
+ * - Right-side `520~560px` `<DetailDrawer>` for creating terminals and managing CLI presets;
+ * - One-click split-to-`builtin:changes` button and `<ConfirmDialog danger />` for terminal close.
+ * Exports only React components and TS types (Fast Refresh compliant).
+ */
+import './xterm.css'
+import './terminal.css'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { ScreenProps } from '@helmx/protocol/browser'
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  HelmxIcon,
+  IconButton,
+  Input,
+  ModalDialog,
+  Popover,
+  PopoverContent,
+  PopoverPortal,
+  PopoverTrigger,
+  Screen,
+  SearchBox,
+  StatusLight,
+  TabStrip,
+  usePersistedState,
+  useScreenSidebarHosted,
+  useScreenTabHost,
+  type TabStripItem,
+} from '@helmx/ui'
+import {
+  useHostNodes,
+  usePluginContext,
+  usePluginDoc,
+  usePluginLocale,
+  usePluginTranslator,
+  useScreenParams,
+} from '@helmx/plugin-client'
+import {
+  TERMINAL_COPY,
+  TERMINAL_PRESETS_DOC,
+  TERMINAL_SESSIONS_DOC,
+  TERMINAL_SUMMARY_DOC,
+  agentSignalBadgeTone,
+  agentSignalLabel,
+  buildChangesSplitTarget,
+  buildTerminalScreenTarget,
+  formatErrorMessage,
+  parsePersistedCollapsedNodes,
+  parsePresetsDoc,
+  parseSessionsDoc,
+  parseSummaryDoc,
+  processStateLabel,
+  resolvePresetIcon,
+  synthesizeTerminalList,
+  terminalStatusLightTone,
+  type TerminalListItem,
+  type TerminalPreset,
+  type TerminalRuntimeDetail,
+} from './types.ts'
+import type { TerminalWsClientOptions } from './ws-client.ts'
+import type { XtermAddonConstructors } from './xterm-manager.ts'
+import { TerminalViewport } from './TerminalViewport.tsx'
+import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
+
+export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
+  inlineDrawer?: boolean
+  wsOptionsOverride?: Partial<TerminalWsClientOptions>
+  xtermCtors?: XtermAddonConstructors
+}
+
+interface SidebarListProps {
+  items: readonly TerminalListItem[]
+  presets: readonly TerminalPreset[]
+  activeId: string
+  searchQuery: string
+  onSearchChange: (q: string) => void
+  nodeNames: ReadonlyMap<string, string>
+  collapsedNodes: Readonly<Record<string, boolean>>
+  onToggleNode: (nodeId: string) => void
+  onSelectTerminal: (id: string) => void
+  onRequestRename: (item: TerminalListItem) => void
+  onRequestClose: (item: TerminalListItem) => void
+  onOpenCreate: (nodeId?: string) => void
+}
+
+function TerminalSidebar({
+  items,
+  presets,
+  activeId,
+  searchQuery,
+  onSearchChange,
+  nodeNames,
+  collapsedNodes,
+  onToggleNode,
+  onSelectTerminal,
+  onRequestRename,
+  onRequestClose,
+  onOpenCreate,
+}: SidebarListProps): ReactNode {
+  const locale = usePluginLocale()
+  const t = usePluginTranslator()
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (q === '') return items
+    return items.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.cwd.toLowerCase().includes(q) ||
+        item.nodeId.toLowerCase().includes(q) ||
+        item.presetId.toLowerCase().includes(q),
+    )
+  }, [items, searchQuery])
+
+  const groupedByNode = useMemo(() => {
+    const groups = new Map<string, TerminalListItem[]>()
+    for (const item of filtered) {
+      const bucket = groups.get(item.nodeId)
+      if (bucket) bucket.push(item)
+      else groups.set(item.nodeId, [item])
+    }
+    return Array.from(groups.entries()).sort(([a], [b]) => {
+      if (a === 'local') return -1
+      if (b === 'local') return 1
+      return a.localeCompare(b)
+    })
+  }, [filtered])
+
+  return (
+    <div className="term-sidebar" data-testid="terminal-sidebar">
+      <div className="term-sidebar-search">
+        <SearchBox
+          size="sm"
+          surface="subtle"
+          value={searchQuery}
+          placeholder={t(TERMINAL_COPY.searchTerminals)}
+          onChange={onSearchChange}
+        />
+      </div>
+
+      <div className="term-sidebar-groups">
+        {groupedByNode.length === 0 ? (
+          <EmptyState
+            compact
+            icon="terminal"
+            title={t(TERMINAL_COPY.noTerminalsTitle)}
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="plus"
+                onClick={() => onOpenCreate()}
+              >
+                {t(TERMINAL_COPY.newTerminal)}
+              </Button>
+            }
+          />
+        ) : (
+          groupedByNode.map(([nodeId, groupItems]) => {
+            const collapsed = collapsedNodes[nodeId] === true
+            const nodeLabel =
+              nodeNames.get(nodeId) ??
+              (nodeId === 'local' ? t(TERMINAL_COPY.localNode) : nodeId)
+            return (
+              <div key={nodeId} className="term-node-group">
+                <div className="term-node-group-head">
+                  <button
+                    type="button"
+                    className="term-node-group-toggle"
+                    aria-expanded={!collapsed}
+                    onClick={() => onToggleNode(nodeId)}
+                  >
+                    <HelmxIcon
+                      name={collapsed ? 'chevron-right' : 'chevron-down'}
+                      size={12}
+                    />
+                    <HelmxIcon name={nodeId === 'local' ? 'laptop' : 'server'} size={12} />
+                    <span className="term-node-group-name">{nodeLabel}</span>
+                    <span className="term-node-group-count">{groupItems.length}</span>
+                  </button>
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon="plus"
+                    label={t(TERMINAL_COPY.nodeSlotNew)}
+                    onClick={() => onOpenCreate(nodeId)}
+                  />
+                </div>
+
+                {!collapsed ? (
+                  <div className="term-node-group-list" role="list">
+                    {groupItems.map((item) => {
+                      const isActive = item.id === activeId
+                      const lightTone = terminalStatusLightTone(
+                        item.processState,
+                        item.agentSignal.kind,
+                        item.unreadAttention,
+                      )
+                      return (
+                        <div
+                          key={item.id}
+                          role="listitem"
+                          className={`term-sidebar-row${isActive ? ' term-sidebar-row--active' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="term-sidebar-row-main"
+                            aria-current={isActive ? 'page' : undefined}
+                            onClick={() => onSelectTerminal(item.id)}
+                          >
+                            <StatusLight
+                              tone={lightTone}
+                              label={processStateLabel(item.processState, locale)}
+                            />
+                            <HelmxIcon
+                              name={resolvePresetIcon(item.presetId, presets)}
+                              size={13}
+                            />
+                            <div className="term-sidebar-row-text">
+                              <span className="term-sidebar-row-title">{item.title}</span>
+                              <span className="term-sidebar-row-cwd mono">{item.cwd}</span>
+                            </div>
+                          </button>
+
+                          <div className="term-sidebar-row-trailing">
+                            {item.agentSignal.kind === 'needs_attention' ? (
+                              <Badge tone={agentSignalBadgeTone('needs_attention')}>
+                                {agentSignalLabel('needs_attention', locale)}
+                              </Badge>
+                            ) : item.unreadAttention ? (
+                              <span
+                                className="term-unread-dot"
+                                aria-label={t(TERMINAL_COPY.unreadBadge)}
+                              />
+                            ) : null}
+                            <div className="term-sidebar-row-actions">
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="edit-3"
+                                label={t(TERMINAL_COPY.rename)}
+                                onClick={() => onRequestRename(item)}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="x"
+                                label={t(TERMINAL_COPY.closeTerminal)}
+                                onClick={() => onRequestClose(item)}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            )
+          })
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): ReactNode {
+  const ctx = usePluginContext()
+  const t = usePluginTranslator()
+  const nodes = useHostNodes()
+  const screenScope = useScreenParams()
+  const tabHost = useScreenTabHost()
+  const { hosted: sidebarHosted } = useScreenSidebarHosted()
+
+  const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
+  const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
+  const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
+
+  const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({
+    ...(props.params ?? {}),
+  }))
+  const params = screenScope?.params ?? props.params ?? localParams
+  const setParamsFn = screenScope?.setParams ?? props.setParams
+
+  const updateParams = useCallback(
+    (patch: Record<string, string | undefined>, options?: { push?: boolean }): void => {
+      if (setParamsFn !== undefined) {
+        setParamsFn(patch, options)
+        return
+      }
+      setLocalParams((prev) => {
+        const next = { ...prev }
+        for (const [k, v] of Object.entries(patch)) {
+          if (v === undefined || v === '') delete next[k]
+          else next[k] = v
+        }
+        return next
+      })
+    },
+    [setParamsFn],
+  )
+
+  const [runtimeById, setRuntimeById] = useState<Map<string, TerminalRuntimeDetail>>(
+    () => new Map(),
+  )
+  const [searchQuery, setSearchQuery] = useState('')
+  const [sidebarPopoverOpen, setSidebarPopoverOpen] = useState(false)
+  const [createDrawerNodeId, setCreateDrawerNodeId] = useState<string | undefined>(undefined)
+  const [createDrawerOpen, setCreateDrawerOpen] = useState(false)
+  const [presetsDrawerOpen, setPresetsDrawerOpen] = useState(false)
+  const [pendingCloseItem, setPendingCloseItem] = useState<TerminalListItem | null>(null)
+  const [closing, setClosing] = useState(false)
+  const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renaming, setRenaming] = useState(false)
+
+  const [collapsedNodes, setCollapsedNodes] = usePersistedState<Record<string, boolean>>(
+    'sidebar-collapsed-nodes',
+    {},
+    {
+      tier: 'local',
+      parse: parsePersistedCollapsedNodes,
+    },
+  )
+
+  const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
+  const { byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
+  const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
+
+  const terminals = useMemo(
+    () => synthesizeTerminalList(sessions, summaryById, runtimeById, nodes),
+    [sessions, summaryById, runtimeById, nodes],
+  )
+
+  const nodeNames = useMemo(() => {
+    const map = new Map<string, string>()
+    if (nodes) {
+      for (const n of nodes) {
+        map.set(n.id, n.hostname || (n.id === 'local' ? t(TERMINAL_COPY.localNode) : n.id))
+      }
+    }
+    return map
+  }, [nodes, t])
+
+  // Sync deep-link query params (?create=1, ?presets=1, ?node=...)
+  useEffect(() => {
+    if (params['create'] === '1') {
+      setCreateDrawerNodeId(params['node'])
+      setCreateDrawerOpen(true)
+      updateParams({ create: undefined, node: undefined })
+    } else if (params['presets'] === '1') {
+      setPresetsDrawerOpen(true)
+      updateParams({ presets: undefined })
+    }
+  }, [params, updateParams])
+
+  const paramId = params['id'] ?? ''
+  const activeTerminal = useMemo(() => {
+    if (paramId !== '') {
+      return terminals.find((item) => item.id === paramId)
+    }
+    return tabHost.multiDocHosted ? undefined : terminals[0]
+  }, [paramId, terminals, tabHost.multiDocHosted])
+
+  const handleRuntimeUpdate = useCallback((detail: TerminalRuntimeDetail): void => {
+    setRuntimeById((prev) => {
+      const next = new Map(prev)
+      next.set(detail.id, detail)
+      return next
+    })
+  }, [])
+
+  const handleSelectTerminal = useCallback(
+    (id: string): void => {
+      setSidebarPopoverOpen(false)
+      if (tabHost.multiDocHosted) {
+        ctx.openScreen(buildTerminalScreenTarget({ id }))
+      } else {
+        updateParams({ id }, { push: true })
+      }
+    },
+    [tabHost.multiDocHosted, ctx, updateParams],
+  )
+
+  const handleCreated = useCallback(
+    (terminalId: string): void => {
+      setCreateDrawerOpen(false)
+      if (tabHost.multiDocHosted) {
+        ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
+      } else {
+        updateParams({ id: terminalId }, { push: true })
+      }
+    },
+    [tabHost.multiDocHosted, ctx, updateParams],
+  )
+
+  const handleRestart = useCallback(
+    async (item: TerminalListItem): Promise<void> => {
+      try {
+        await ctx.callAction('restart', {
+          id: item.id,
+          expectedGeneration: item.generation,
+        })
+      } catch (err) {
+        ctx.notify(formatErrorMessage(err), 'error')
+      }
+    },
+    [ctx],
+  )
+
+  const handleConfirmClose = useCallback(async (): Promise<void> => {
+    if (!pendingCloseItem) return
+    const target = pendingCloseItem
+    setClosing(true)
+    try {
+      await ctx.callAction('close', { id: target.id })
+      setPendingCloseItem(null)
+      if (tabHost.multiDocHosted && target.id === paramId) {
+        ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
+      } else if (target.id === paramId) {
+        updateParams({ id: undefined })
+      }
+    } catch (err) {
+      ctx.notify(formatErrorMessage(err), 'error')
+    } finally {
+      setClosing(false)
+    }
+  }, [pendingCloseItem, ctx, tabHost.multiDocHosted, paramId, updateParams])
+
+  const handleConfirmRename = useCallback(async (): Promise<void> => {
+    if (!renamingItem) return
+    const nextTitle = renameDraft.trim()
+    if (nextTitle === '') return
+    setRenaming(true)
+    try {
+      await ctx.callAction('rename', { id: renamingItem.id, title: nextTitle })
+      setRenamingItem(null)
+    } catch (err) {
+      ctx.notify(formatErrorMessage(err), 'error')
+    } finally {
+      setRenaming(false)
+    }
+  }, [renamingItem, renameDraft, ctx])
+
+  const sidebarElement = (
+    <TerminalSidebar
+      items={terminals}
+      presets={presets}
+      activeId={activeTerminal?.id ?? ''}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      nodeNames={nodeNames}
+      collapsedNodes={collapsedNodes}
+      onToggleNode={(nodeId) =>
+        setCollapsedNodes({
+          ...collapsedNodes,
+          [nodeId]: !collapsedNodes[nodeId],
+        })
+      }
+      onSelectTerminal={handleSelectTerminal}
+      onRequestRename={(item) => {
+        setRenamingItem(item)
+        setRenameDraft(item.title)
+      }}
+      onRequestClose={(item) => setPendingCloseItem(item)}
+      onOpenCreate={(nodeId) => {
+        setSidebarPopoverOpen(false)
+        setCreateDrawerNodeId(nodeId)
+        setCreateDrawerOpen(true)
+      }}
+    />
+  )
+
+  const isMultiDocTerminalTab = tabHost.multiDocHosted && paramId !== ''
+  const tabStripItems = useMemo<TabStripItem[]>(() => {
+    if (tabHost.multiDocHosted) return []
+    return terminals.map((item) => ({
+      key: item.id,
+      label: item.title,
+      title: `${item.nodeId} · ${item.cwd}`,
+      icon: resolvePresetIcon(item.presetId, presets),
+      statusTone: terminalStatusLightTone(
+        item.processState,
+        item.agentSignal.kind,
+        item.unreadAttention,
+      ),
+    }))
+  }, [tabHost.multiDocHosted, terminals, presets])
+
+  const topbarActions = (
+    <>
+      {!sidebarHosted ? (
+        <Popover open={sidebarPopoverOpen} onOpenChange={setSidebarPopoverOpen}>
+          <PopoverTrigger asChild>
+            <Button variant="secondary" size="sm" icon="list-tree">
+              <span className="pane-action-label">{t(TERMINAL_COPY.screenTitle)}</span>
+            </Button>
+          </PopoverTrigger>
+          <PopoverPortal>
+            <PopoverContent align="end" className="term-sidebar-popover">
+              {sidebarElement}
+            </PopoverContent>
+          </PopoverPortal>
+        </Popover>
+      ) : null}
+      <Button
+        variant="secondary"
+        size="sm"
+        icon="sliders"
+        onClick={() => setPresetsDrawerOpen(true)}
+      >
+        <span className="pane-action-label">{t(TERMINAL_COPY.presets)}</span>
+      </Button>
+      <Button
+        variant="primary"
+        size="sm"
+        icon="plus"
+        onClick={() => {
+          setCreateDrawerNodeId(undefined)
+          setCreateDrawerOpen(true)
+        }}
+      >
+        <span className="pane-action-label">{t(TERMINAL_COPY.newTerminal)}</span>
+      </Button>
+    </>
+  )
+
+  return (
+    <Screen
+      layout="full-bleed"
+      className="term-screen"
+      title={activeTerminal ? activeTerminal.title : t(TERMINAL_COPY.screenTitle)}
+      sidebar={sidebarElement}
+      sidebarTitle={t(TERMINAL_COPY.screenTitle)}
+      tabTitle={isMultiDocTerminalTab ? activeTerminal?.title ?? paramId : undefined}
+      tabIcon={
+        isMultiDocTerminalTab && activeTerminal
+          ? resolvePresetIcon(activeTerminal.presetId, presets)
+          : isMultiDocTerminalTab
+            ? 'terminal'
+            : undefined
+      }
+      tabTooltip={
+        isMultiDocTerminalTab && activeTerminal
+          ? `${activeTerminal.nodeId} · ${activeTerminal.cwd}`
+          : undefined
+      }
+      actions={topbarActions}
+    >
+      <div className="term-workspace">
+        {!tabHost.multiDocHosted && tabStripItems.length > 0 ? (
+          <TabStrip
+            variant="panel"
+            ariaLabel={t(TERMINAL_COPY.screenTitle)}
+            items={tabStripItems}
+            activeKey={activeTerminal?.id ?? ''}
+            onActivate={(key) => handleSelectTerminal(key)}
+            onClose={(key) => {
+              const found = terminals.find((item) => item.id === key)
+              if (found) setPendingCloseItem(found)
+            }}
+          />
+        ) : null}
+
+        <div className="term-stage-body">
+          {activeTerminal !== undefined ? (
+            <TerminalViewport
+              key={activeTerminal.id}
+              terminal={activeTerminal}
+              active={tabHost.active}
+              onRuntimeUpdate={handleRuntimeUpdate}
+              onRestart={() => void handleRestart(activeTerminal)}
+              onRequestClose={() => setPendingCloseItem(activeTerminal)}
+              onSplitChanges={() =>
+                ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId))
+              }
+              wsOptionsOverride={props.wsOptionsOverride}
+              xtermCtors={props.xtermCtors}
+            />
+          ) : terminals.length === 0 ? (
+            <div className="term-empty-stage">
+              <EmptyState
+                icon="terminal"
+                title={t(TERMINAL_COPY.noTerminalsTitle)}
+                hint={t(TERMINAL_COPY.noTerminalsDesc)}
+                action={
+                  <Button
+                    variant="primary"
+                    size="md"
+                    icon="plus"
+                    onClick={() => {
+                      setCreateDrawerNodeId(undefined)
+                      setCreateDrawerOpen(true)
+                    }}
+                  >
+                    {t(TERMINAL_COPY.newTerminal)}
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <div className="term-empty-stage">
+              <EmptyState
+                icon="terminal"
+                title={t(TERMINAL_COPY.selectTerminalTitle)}
+                hint={t(TERMINAL_COPY.selectTerminalDesc)}
+                action={
+                  <Button
+                    variant="primary"
+                    size="md"
+                    icon="plus"
+                    onClick={() => {
+                      setCreateDrawerNodeId(undefined)
+                      setCreateDrawerOpen(true)
+                    }}
+                  >
+                    {t(TERMINAL_COPY.newTerminal)}
+                  </Button>
+                }
+              />
+            </div>
+          )}
+        </div>
+
+        <CreateTerminalDrawer
+          open={createDrawerOpen}
+          inline={props.inlineDrawer}
+          nodes={nodes}
+          presets={presets}
+          initialNodeId={createDrawerNodeId}
+          onClose={() => setCreateDrawerOpen(false)}
+          onCreated={handleCreated}
+        />
+
+        <PresetManagerDrawer
+          open={presetsDrawerOpen}
+          inline={props.inlineDrawer}
+          presets={presets}
+          onClose={() => setPresetsDrawerOpen(false)}
+        />
+
+        <ConfirmDialog
+          open={pendingCloseItem !== null}
+          onOpenChange={(open) => {
+            if (!open) setPendingCloseItem(null)
+          }}
+          title={t(TERMINAL_COPY.confirmCloseTitle)}
+          description={
+            pendingCloseItem
+              ? `${pendingCloseItem.title} (${pendingCloseItem.nodeId} · ${pendingCloseItem.cwd}) — ${t(TERMINAL_COPY.confirmCloseDesc)}`
+              : t(TERMINAL_COPY.confirmCloseDesc)
+          }
+          confirmText={t(TERMINAL_COPY.closeTerminal)}
+          cancelText={t(TERMINAL_COPY.cancel)}
+          danger
+          pending={closing}
+          inline={props.inlineDrawer}
+          onConfirm={() => void handleConfirmClose()}
+          onCancel={() => setPendingCloseItem(null)}
+        />
+
+        <ModalDialog
+          open={renamingItem !== null}
+          onClose={() => setRenamingItem(null)}
+          size="sm"
+          title={t(TERMINAL_COPY.rename)}
+          inline={props.inlineDrawer}
+          footer={
+            <>
+              <div className="flex-1" />
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={renaming}
+                onClick={() => setRenamingItem(null)}
+              >
+                {t(TERMINAL_COPY.cancel)}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                pending={renaming}
+                disabled={renameDraft.trim() === ''}
+                onClick={() => void handleConfirmRename()}
+              >
+                {t(TERMINAL_COPY.save)}
+              </Button>
+            </>
+          }
+        >
+          <Input
+            value={renameDraft}
+            placeholder={t(TERMINAL_COPY.renamePlaceholder)}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && renameDraft.trim() !== '') {
+                e.preventDefault()
+                void handleConfirmRename()
+              }
+            }}
+          />
+        </ModalDialog>
+      </div>
+    </Screen>
+  )
+}
