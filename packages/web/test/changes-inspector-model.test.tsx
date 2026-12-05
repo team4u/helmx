@@ -396,6 +396,9 @@ function createModelHarness(options: {
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
+    // Swapped by `rerender` so the same root keeps the plugin element mounted in place, the way the
+    // host's `WorkbenchPluginTabPane` (keyed by `${conversationId}:${tab.id}`) receives new params.
+    let currentElement = element
 
     function Wrapper() {
       const [params, setParamsState] = useState<Record<string, string>>(() => ({ ...(initialParams ?? {}) }))
@@ -419,7 +422,7 @@ function createModelHarness(options: {
         e(
           PluginClientContext.Provider,
           { value: ctx },
-          e(ScreenParamsContext.Provider, { value: scope }, element),
+          e(ScreenParamsContext.Provider, { value: scope }, currentElement),
         ),
       )
     }
@@ -433,6 +436,15 @@ function createModelHarness(options: {
 
     return {
       container,
+      rerender: async (nextElement: React.ReactElement) => {
+        currentElement = nextElement
+        await act(async () => {
+          root.render(e(Wrapper))
+        })
+        await act(async () => {
+          await flushMacrotask(0)
+        })
+      },
       unmount: () => {
         act(() => root.unmount())
         container.remove()
@@ -912,7 +924,7 @@ describe('changes-inspector-model', TIMEOUT, () => {
     }
   })
 
-  test('Screen & Workbench share identical bilingual invalid-response error copy and Workbench supports since/baseCommit end-to-end', TIMEOUT, async () => {
+  test('Screen & Workbench share identical bilingual invalid-response error copy and Workbench supports since/baseCommit end-to-end, including the same-instance since -> working rerender', TIMEOUT, async () => {
     // 1. Bilingual invalid-response error copy parity (zh-CN) across Screen & Workbench
     for (const locale of ['en', 'zh-CN'] as const) {
       const expectedWorkspaceErr = locale === 'zh-CN' ? 'inspect_workspace 响应格式无效' : 'Invalid inspect_workspace response'
@@ -989,8 +1001,8 @@ describe('changes-inspector-model', TIMEOUT, () => {
         if (actionId === 'inspect_workspace') {
           return makeWorkspaceResult({
             scope: input['scope'],
-            diffBase: 'baseCommit',
-            baseCommit: input['baseCommit'],
+            diffBase: input['scope'] === 'since' ? 'baseCommit' : 'HEAD',
+            ...(input['baseCommit'] !== undefined ? { baseCommit: input['baseCommit'] } : {}),
           })
         }
         if (actionId === 'inspect_workspace_file') {
@@ -1023,6 +1035,31 @@ describe('changes-inspector-model', TIMEOUT, () => {
       assert.ok(wbSinceUi.container.querySelector('.chg-wb-stage .helmx-master-detail') !== null)
       assert.ok(wbSinceUi.container.querySelector('.chg-viewer') !== null)
       assert.ok(wbSinceUi.container.querySelector('button[aria-label="Open in split view"]') === null)
+
+      // 3. Same mounted panel, new `workbenchParams` object for the same conversation (host `openWorkbench`
+      //    replaces params under the unchanged `${conversationId}:${tab.id}` key): `since` -> `working`
+      //    drops the stale base while keeping the conversation and the selected file.
+      const callsBeforeScopeSwitch = wbSinceHarness.actionCalls.length
+      await wbSinceUi.rerender(
+        e(loaded.ChangesWorkbenchPanel, { conversation: makeConv(1), params: { scope: 'working' } }),
+      )
+      assert.deepEqual(
+        wbSinceHarness.actionCalls.slice(callsBeforeScopeSwitch).map((c) => [c.actionId, c.input]),
+        [
+          ['inspect_workspace', { conversationId: 1, scope: 'working' }],
+          ['inspect_workspace_file', { conversationId: 1, filePath: 'src/a.ts', scope: 'working' }],
+        ],
+      )
+      assert.doesNotMatch(wbSinceUi.container.textContent ?? '', /Since/)
+
+      // 4. A later `since` deep link without an explicit base must not resurrect the dropped base: it
+      //    resolves to the working scope (no base) exactly like a first mount, so the selection is
+      //    unchanged and the model issues no refetch.
+      const callsBeforeBaselessSince = wbSinceHarness.actionCalls.length
+      await wbSinceUi.rerender(
+        e(loaded.ChangesWorkbenchPanel, { conversation: makeConv(1), params: { scope: 'since' } }),
+      )
+      assert.deepEqual(wbSinceHarness.actionCalls.slice(callsBeforeBaselessSince), [])
     } finally {
       wbSinceUi.unmount()
     }
