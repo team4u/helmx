@@ -12,6 +12,8 @@
 .version-banner-text { flex: 1; min-width: 0; }
 .version-banner .btn { flex-shrink: 0; }
 .mobile-nav-toggle, .sidebar-backdrop, .mobile-sidebar-close { display: none; }
+/* 桌面端顶栏已展示独立「新话题」按钮，更多菜单内的新话题入口仅在 <= 680px 移动端显现。 */
+.pane-more-popover .conv-more-new-topic-item { display: none; }
 .nav-open { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; min-height: 22px; }
 button:focus:not(:focus-visible),
 a:focus:not(:focus-visible),
@@ -289,6 +291,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .pane-action-label { display: none; }
   /* 移动端顶栏去重：隐藏独立「新话题」按钮，由 ConversationMoreMenu（...）与 [N] 标签切换器承接。 */
   .conversation-topbar .pane-actions .conv-new-topic-btn { display: none; }
+  .pane-more-popover .conv-more-new-topic-item { display: flex; }
   .palette-backdrop {
     align-items: flex-start;
     padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));

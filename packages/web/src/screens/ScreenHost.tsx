@@ -86,6 +86,8 @@ export function ScreenHost({
   )
 
   const isVisible = visible !== false
+  const isVisibleRef = useRef(isVisible)
+  isVisibleRef.current = isVisible
   const canHostSidebar = isSplit !== true && isVisible && sidebarSlotCtx !== null && matched !== undefined
   const setOwnedClaim = sidebarSlotCtx?.setOwnedClaim
   const spec = matched !== undefined ? (matched.spec as ScreenSpec) : undefined
@@ -193,8 +195,11 @@ export function ScreenHost({
     return {
       isSplit: isSplit === true,
       params,
-      setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) =>
-        setScreenParams(patch, { split: isSplit === true, push: options?.push }),
+      setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
+        // Guard against hidden kept-alive <Activity> frames mutating the active primary target.
+        if (isSplit !== true && !isVisibleRef.current) return
+        setScreenParams(patch, { split: isSplit === true, push: options?.push })
+      },
     }
   }, [pluginId, screenId, isSplit, target, setScreenParams])
   const slotProps = useMemo<Record<string, unknown>>(

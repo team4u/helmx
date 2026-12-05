@@ -468,4 +468,63 @@ describe('mobile-workspace-tabs', () => {
     })
     assert.equal(newThreadCount, 1, 'clicking New topic inside ConversationMoreMenu triggers onNewThread')
   })
+
+  test('TabSwitcherDialog auto-dismisses when closing a dirty background tab is vetoed by close guard', { timeout: 60_000 }, async () => {
+    setViewportWidth(390, true)
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: {
+        kind: 'screen',
+        pluginId: 'builtin:notes',
+        screenId: 'library',
+        params: { vault: 'default', path: 'dirty.md' },
+      },
+      conversations: [makeConv(1, { title: 'Clean Chat' })],
+      profiles: DEFAULT_PROFILES,
+      plugins: [{ id: 'builtin:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      uiContributions: NOTES_MULTI_DOC_UI,
+    })
+    activeStore = store
+
+    const dirtyKey = 'screen:builtin:notes/library?path=dirty.md&vault=default'
+    store.setWorkspaceTabDynamicMeta(dirtyKey, { title: 'Unsaved Note', dirty: true })
+    store.registerWorkspaceTabCloseGuard(dirtyKey, async () => false)
+    store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog>
+            <ScreenFrame title="Clean Chat">
+              <div>Body</div>
+            </ScreenFrame>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+
+    const countBtn = host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!
+    await act(async () => {
+      countBtn.click()
+    })
+    await flushMacrotask(0)
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') !== null, 'switcher opens')
+
+    const closeDirtyBtn = host!.querySelector<HTMLButtonElement>(
+      `[data-tab-key="${dirtyKey}"] .helmx-tab-switcher-close`,
+    )!
+    assert.ok(closeDirtyBtn !== null)
+    await act(async () => {
+      closeDirtyBtn.click()
+      await flushMacrotask(0)
+    })
+    await flushMacrotask(0)
+
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, dirtyKey, 'vetoed dirty tab auto-activates')
+    assert.ok(
+      host!.querySelector('.mobile-workspace-tab-switcher') === null,
+      'switcher auto-dismisses so vetoed tab ConfirmDialog is unobstructed',
+    )
+  })
 })

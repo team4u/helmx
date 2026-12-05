@@ -10,7 +10,7 @@
  *   `strip.mru`), background highest-priority `StatusLight`, `>= 6` search without mobile
  *   `autoFocus`, `+ New Topic`, `Reopen last closed`, `Close others`, and `Close all`.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   HelmxIcon,
@@ -72,15 +72,68 @@ export function MobileWorkspaceTabControls({
   const { locale, t } = useWebLocale()
 
   const [switcherOpen, setSwitcherOpen] = useState(false)
+  const pendingCloseKeysRef = useRef<Set<string> | null>(null)
+  const prevSwitcherSnapRef = useRef<{ activeKey: string; count: number }>({
+    activeKey: workspaceTabs.strip.activeKey,
+    count: workspaceTabs.strip.tabs.length,
+  })
 
   const tabCount = workspaceTabs.strip.tabs.length
   const showMobileTabs = isMobileViewport && !homeLandingPending && tabCount > 0
 
   useEffect(() => {
     if (!showMobileTabs && switcherOpen) {
+      pendingCloseKeysRef.current = null
       setSwitcherOpen(false)
     }
   }, [showMobileTabs, switcherOpen])
+
+  // Dismiss the tab switcher unobstructed when a close-guard veto activates a dirty tab
+  // (single close or Close others) so its <ConfirmDialog> renders cleanly without overlay clash.
+  useEffect(() => {
+    const activeKey = workspaceTabs.strip.activeKey
+    const prev = prevSwitcherSnapRef.current
+    prevSwitcherSnapRef.current = { activeKey, count: tabCount }
+    if (!switcherOpen) {
+      pendingCloseKeysRef.current = null
+      return
+    }
+    const pending = pendingCloseKeysRef.current
+    if (pending !== null && pending.has(activeKey)) {
+      pendingCloseKeysRef.current = null
+      setSwitcherOpen(false)
+      return
+    }
+    const activeTab = workspaceTabs.strip.tabs.find((tab) => tab.key === activeKey)
+    if (prev.activeKey !== activeKey && prev.count === tabCount && activeTab?.dirty === true) {
+      pendingCloseKeysRef.current = null
+      setSwitcherOpen(false)
+    }
+  }, [switcherOpen, workspaceTabs.strip.activeKey, workspaceTabs.strip.tabs, tabCount])
+
+  const handleSwitcherCloseTab = useCallback(
+    (key: string) => {
+      const targetTab = workspaceTabs.strip.tabs.find((tab) => tab.key === key)
+      if (targetTab?.dirty === true && key === workspaceTabs.strip.activeKey) {
+        pendingCloseKeysRef.current = null
+        setSwitcherOpen(false)
+      } else {
+        pendingCloseKeysRef.current = new Set([key])
+      }
+      closeWorkspaceTab(key)
+    },
+    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, closeWorkspaceTab],
+  )
+
+  const handleSwitcherCloseOthers = useCallback(() => {
+    const keepKey = workspaceTabs.strip.activeKey
+    pendingCloseKeysRef.current = new Set(
+      workspaceTabs.strip.tabs
+        .filter((tab) => tab.fixed !== true && tab.key !== keepKey)
+        .map((tab) => tab.key),
+    )
+    closeOtherWorkspaceTabs(keepKey)
+  }, [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, closeOtherWorkspaceTabs])
 
   const backgroundStatus = useMemo(
     () =>
@@ -223,9 +276,7 @@ export function MobileWorkspaceTabControls({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => {
-                closeOtherWorkspaceTabs(workspaceTabs.strip.activeKey)
-              }}
+              onClick={handleSwitcherCloseOthers}
             >
               {t('shell.tabs.closeOthers')}
             </Button>
@@ -250,9 +301,8 @@ export function MobileWorkspaceTabControls({
     hasClosableOthers,
     hasClosableAny,
     reopenLastClosedWorkspaceTab,
-    closeOtherWorkspaceTabs,
+    handleSwitcherCloseOthers,
     closeAllWorkspaceTabs,
-    workspaceTabs.strip.activeKey,
     t,
   ])
 
@@ -268,7 +318,7 @@ export function MobileWorkspaceTabControls({
           activeKey={workspaceTabs.strip.activeKey}
           mruKeys={mruKeys}
           onActivate={activateWorkspaceTab}
-          onClose={closeWorkspaceTab}
+          onClose={handleSwitcherCloseTab}
           onPin={pinWorkspaceTab}
           headerActions={headerActions}
           footer={footer}
