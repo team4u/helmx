@@ -194,8 +194,9 @@ describe('screen-window-keepalive', () => {
     assert.equal(afterDisable.length, 0)
   })
 
-  test('Activity keep-alive preserves local state, frozen params, scrollTop/scrollLeft, and hands off sidebar claim atomically across multi-doc tabs', { timeout: 60_000 }, async () => {
+  test('Activity keep-alive preserves local state, frozen params, scrollTop/scrollLeft, blocks hidden setParams leaks, and hands off sidebar claim atomically across multi-doc tabs', { timeout: 60_000 }, async () => {
     const observedParamsByInstance = new Map<string, string[]>()
+    const capturedSetParams = new Map<string, (patch: Record<string, string | undefined>) => void>()
 
     seedPluginClientModule(
       'ext:notes',
@@ -209,6 +210,9 @@ describe('screen-window-keepalive', () => {
           const { hosted: sidebarHosted } = useScreenSidebarHosted()
           const tabHost = useScreenTabHost()
 
+          if (scope?.setParams !== undefined && !capturedSetParams.has(initialPath)) {
+            capturedSetParams.set(initialPath, scope.setParams)
+          }
           const log = observedParamsByInstance.get(initialPath) ?? []
           log.push(path)
           observedParamsByInstance.set(initialPath, log)
@@ -318,10 +322,25 @@ describe('screen-window-keepalive', () => {
     assert.equal(frameB.hidden, false)
     assert.equal(frameB.querySelector('.pane-title')?.textContent, 'Note inbox/b.md')
 
-    // Hidden Note A never observed Note B's params
+    // Hidden Note A never observed Note B's params, and calling Note A's captured setParams while hidden is ignored
     assert.ok(
       (observedParamsByInstance.get('inbox/a.md') ?? []).every((p) => p === 'inbox/a.md'),
       'hidden Note A frame must keep frozen targetOverride and never see inbox/b.md',
+    )
+    const hiddenSetParamsA = capturedSetParams.get('inbox/a.md')
+    assert.ok(hiddenSetParamsA !== undefined)
+    await act(async () => {
+      hiddenSetParamsA({ path: 'inbox/corrupted.md' })
+    })
+    assert.deepEqual(
+      store.getPrimaryTarget(),
+      {
+        kind: 'screen',
+        pluginId: 'ext:notes',
+        screenId: 'library',
+        params: { vault: 'default', path: 'inbox/b.md' },
+      },
+      'hidden <Activity> frame calling setParams must not mutate active primaryTarget',
     )
 
     // Sidebar claim handed off atomically to Note B with zero duplicate nodes
