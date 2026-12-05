@@ -56,7 +56,6 @@ export interface NoteReaderPaneProps {
   onSelectFolder: (dirPath: string) => void
   onSelectTag: (tag: string) => void
   onAskSelection?: (selectionText: string) => void
-  onCopySelectionQuote?: (selectionText: string) => void
   onOpenSourceConversation?: (conversationId: number) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onDoubleClickToEdit?: () => void
@@ -99,7 +98,6 @@ export function NoteReaderPane({
   onSelectFolder,
   onSelectTag,
   onAskSelection,
-  onCopySelectionQuote,
   onOpenSourceConversation,
   onOpenNoteTarget,
   onDoubleClickToEdit,
@@ -293,7 +291,6 @@ export function NoteReaderPane({
             onLinkClick={onLinkClick}
             onOpenNoteTarget={onOpenNoteTarget}
             onAskSelection={onAskSelection}
-            onCopySelectionQuote={onCopySelectionQuote}
             onDoubleClickParagraph={handleDoubleClickParagraph}
             onSearchNotes={onSearchNotes}
             onRewriteSelection={onRewriteSelection}

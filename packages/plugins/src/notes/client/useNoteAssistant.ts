@@ -1,18 +1,16 @@
 /**
  * AI-assistant entry points for the notes library (`builtin:notes`): opening the notes
  * assistant conversation, asking about a whole note / a selection (with line-range refs or
- * an excerpt quote), copying a selection quote, note-link search for `[[...]]` completion,
- * and server-side selection rewrite. Purely reads `sessionsRef` / `vaultsRef` and `ctx`,
- * so it is fully independent of the tab / editor state machines.
+ * an excerpt quote), note-link search for `[[...]]` completion, and server-side selection
+ * rewrite. Purely reads `sessionsRef` / `vaultsRef` and `ctx`, so it is fully independent
+ * of the tab / editor state machines.
  */
 import { useCallback, type RefObject } from 'react'
 import type {
   ContextReference,
   ConversationSummary,
-  HelmxLocale,
   PluginClientContext,
 } from '@helmx/protocol/browser'
-import { copyToClipboard, resolveLocalizedText } from '@helmx/ui'
 import {
   NOTES_CLIENT_PLUGIN_ID,
   NOTES_CLIENT_PROFILE_ID,
@@ -28,14 +26,12 @@ import {
   type RewriteSelectionResult,
 } from './models.ts'
 import { formatSelectionQuote, locateSelectionLineRange } from './selection-quote.ts'
-import { NOTES_COPY } from './copy.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import type { NoteTabSession } from './note-session.ts'
 
 export interface UseNoteAssistantInput {
   ctx: PluginClientContext
-  locale: HelmxLocale
   conversations: ConversationSummary[]
   isSplit: boolean
   sessionsRef: RefObject<Record<string, NoteTabSession>>
@@ -48,13 +44,12 @@ export interface NoteAssistantApi {
   openSourceConversation: (conversationId: number) => void
   askAiForNote: (tabKey: string) => void
   askAiForSelection: (tabKey: string, selectionText: string) => void
-  copySelectionQuote: (tabKey: string, selectionText: string) => Promise<void>
   searchNotesForLink: (query: string) => Promise<NoteLinkCompleterItem[]>
   rewriteSelectionForNote: (tabKey: string, request: NoteRewriteRequest) => Promise<string>
 }
 
 export function useNoteAssistant(input: UseNoteAssistantInput): NoteAssistantApi {
-  const { ctx, locale, conversations, isSplit, sessionsRef, allNotes, vaultsRef } = input
+  const { ctx, conversations, isSplit, sessionsRef, allNotes, vaultsRef } = input
 
   const openAssistant = useCallback((): void => {
     const hasTopLevelHumanNotesConversation = conversations.some(
@@ -171,20 +166,6 @@ export function useNoteAssistant(input: UseNoteAssistantInput): NoteAssistantApi
     [ctx, sessionsRef, vaultsRef],
   )
 
-  const copySelectionQuote = useCallback(
-    async (tabKey: string, selectionText: string): Promise<void> => {
-      const sess = sessionsRef.current[tabKey]
-      const quote = formatSelectionQuote(selectionText, sess?.note?.title)
-      const ok = await copyToClipboard(quote)
-      if (ok) {
-        ctx.notify(resolveLocalizedText(NOTES_COPY.quoteCopied, locale), 'info')
-      } else {
-        ctx.notify(resolveLocalizedText(NOTES_COPY.copyQuoteFailed, locale), 'error')
-      }
-    },
-    [ctx, locale, sessionsRef],
-  )
-
   const searchNotesForLink = useCallback(
     async (searchQuery: string): Promise<NoteLinkCompleterItem[]> => {
       const res = (await ctx.callAction('search', {
@@ -225,7 +206,6 @@ export function useNoteAssistant(input: UseNoteAssistantInput): NoteAssistantApi
     openSourceConversation,
     askAiForNote,
     askAiForSelection,
-    copySelectionQuote,
     searchNotesForLink,
     rewriteSelectionForNote,
   }

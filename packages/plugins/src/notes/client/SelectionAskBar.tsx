@@ -1,7 +1,7 @@
 /**
  * Compact `28px` (`sm` tier) reading-selection action toolbar (`SelectionAskBar`)
- * offering `[问 AI]` (`icon="sparkles"`), `[复制引用]` (`icon="copy"`), and
- * (in `'bottom-dock'` touch/narrow-viewport mode) a compact `×` dismiss `<IconButton>`.
+ * offering `[问 AI]` (`icon="sparkles"`) and (in `'bottom-dock'` touch/narrow-viewport
+ * mode) a compact `×` dismiss `<IconButton>`.
  *
  * Uses `onPointerDown` `preventDefault()` so desktop mouse clicks and iOS/Android
  * touch taps preserve browser text selection until `onClick` executes.
@@ -37,7 +37,6 @@ export interface SelectionAskBarProps {
   anchorRect?: SelectionAnchorRect | null
   locale: HelmxLocale
   onAskSelection: (selectionText: string) => void
-  onCopyQuote: (selectionText: string) => void
   onDismiss?: () => void
   className?: string
 }
@@ -45,7 +44,6 @@ export interface SelectionAskBarProps {
 const SELECTION_ASK_COPY = {
   toolbarAria: { en: 'Selection actions', 'zh-CN': '选区操作' },
   askAi: { en: 'Ask AI', 'zh-CN': '问 AI' },
-  copyQuote: { en: 'Copy quote', 'zh-CN': '复制引用' },
   dismiss: { en: 'Dismiss selection toolbar', 'zh-CN': '关闭选区操作栏' },
 } as const satisfies Record<string, LocalizedText>
 
@@ -53,7 +51,7 @@ const VIEWPORT_MARGIN = 8
 const FLIP_BELOW_THRESHOLD_TOP = 52
 const FLOATING_OFFSET_ABOVE = 44
 const FLOATING_OFFSET_BELOW = 8
-const ESTIMATED_FLOATING_BAR_WIDTH = 220
+const ESTIMATED_FLOATING_BAR_WIDTH = 104
 const ESTIMATED_FLOATING_BAR_HEIGHT = 40
 
 function preserveSelectionOnPointerDown(event: PointerEvent<HTMLButtonElement>): void {
@@ -112,7 +110,6 @@ export function SelectionAskBar({
   anchorRect = null,
   locale,
   onAskSelection,
-  onCopyQuote,
   onDismiss,
   className,
 }: SelectionAskBarProps): ReactNode {
@@ -177,16 +174,6 @@ export function SelectionAskBar({
         onClick={() => onAskSelection(trimmed)}
       >
         {t(SELECTION_ASK_COPY.askAi)}
-      </Button>
-      <Button
-        variant="secondary"
-        size="sm"
-        icon="copy"
-        onPointerDown={preserveSelectionOnPointerDown}
-        onMouseDown={preserveSelectionOnMouseDown}
-        onClick={() => onCopyQuote(trimmed)}
-      >
-        {t(SELECTION_ASK_COPY.copyQuote)}
       </Button>
       {isBottomDock && onDismiss !== undefined ? (
         <IconButton

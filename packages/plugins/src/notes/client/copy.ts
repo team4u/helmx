@@ -144,8 +144,6 @@ export const NOTES_COPY = {
   vaultRenamePlaceholder: { en: 'Vault display name', 'zh-CN': '输入笔记本名称' },
   vaultOpenAction: { en: 'Open', 'zh-CN': '切换至此' },
   versionHistory: { en: 'Version History', 'zh-CN': '历史版本' },
-  quoteCopied: { en: 'Copied quote', 'zh-CN': '已复制引用' },
-  copyQuoteFailed: { en: 'Failed to copy quote', 'zh-CN': '复制引用失败' },
   rewriteSelection: { en: 'AI Rewrite', 'zh-CN': 'AI 改写' },
   rewriteSelectionTitle: { en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)', 'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)' },
 } as const satisfies Record<string, LocalizedText>

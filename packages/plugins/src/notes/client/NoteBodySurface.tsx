@@ -74,7 +74,6 @@ export interface NoteBodySurfaceProps {
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onAskSelection?: (selectionText: string) => void
-  onCopySelectionQuote?: (selectionText: string) => void
   onDoubleClickParagraph?: () => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
@@ -114,7 +113,6 @@ export function NoteBodySurface({
   onLinkClick,
   onOpenNoteTarget,
   onAskSelection,
-  onCopySelectionQuote,
   onDoubleClickParagraph,
   onSearchNotes,
   onRewriteSelection,
@@ -419,7 +417,7 @@ export function NoteBodySurface({
         )}
       </div>
 
-      {onAskSelection !== undefined && onCopySelectionQuote !== undefined ? (
+      {onAskSelection !== undefined ? (
         <SelectionAskBar
           open={selectionState.text !== ''}
           selectionText={selectionState.text}
@@ -429,10 +427,6 @@ export function NoteBodySurface({
           onAskSelection={(selected) => {
             clearSelectionBar(false)
             onAskSelection(selected)
-          }}
-          onCopyQuote={(selected) => {
-            clearSelectionBar(true)
-            onCopySelectionQuote(selected)
           }}
           onDismiss={() => clearSelectionBar(true)}
         />

@@ -6,7 +6,7 @@
  * - `selection-quote.ts` (`locateSelectionLineRange`, `formatSelectionQuote`,
  *   `computeTextLineDiff`) & `SelectionAskBar.tsx` (exact unique line ranges
  *   including frontmatter offset, honest excerpt fallback on 0 or >= 2 matches,
- *   floating Ask AI / Copy quote toolbar, Escape dismiss);
+ *   floating Ask AI toolbar, Escape dismiss);
  * - `NoteBacklinksSection.tsx` (null when empty, collapsible header, cross-vault
  *   badge, note navigation callback);
  * - `NoteLinkCompleter.tsx` (Popover surface, keyboard ArrowUp/ArrowDown/Enter/Escape
@@ -384,9 +384,8 @@ describe('notes-hub-widgets', () => {
     }
   })
 
-  test('SelectionAskBar renders floating 28px sm Ask AI & Copy quote actions, clamps edges/top-flip, supports bottom-dock dismiss, and preserves selection on pointerdown', TIMEOUT, () => {
+  test('SelectionAskBar renders floating 28px sm Ask AI action, clamps edges/top-flip, supports bottom-dock dismiss, and preserves selection on pointerdown', TIMEOUT, () => {
     const asked: string[] = []
-    const copied: string[] = []
     let dismissed = 0
 
     const closedMount = mountIntoDom(
@@ -395,7 +394,6 @@ describe('notes-hub-widgets', () => {
         selectionText: 'Important insight',
         locale: 'zh-CN',
         onAskSelection: (t: string) => asked.push(t),
-        onCopyQuote: (t: string) => copied.push(t),
       }),
     )
     assert.equal(closedMount.host.innerHTML, '')
@@ -415,7 +413,6 @@ describe('notes-hub-widgets', () => {
         anchorRect: { top: 120, bottom: 142, left: 240 },
         locale: 'zh-CN',
         onAskSelection: (t: string) => asked.push(t),
-        onCopyQuote: (t: string) => copied.push(t),
         onDismiss: () => {
           dismissed += 1
         },
@@ -433,12 +430,11 @@ describe('notes-hub-widgets', () => {
       assert.equal(toolbar.style.left, '', 'floating mode must use CSS vars instead of inline left')
 
       const buttons = mounted.host.querySelectorAll<HTMLButtonElement>('button')
-      assert.equal(buttons.length, 2)
+      assert.equal(buttons.length, 1, 'floating mode renders only the Ask AI button')
       assert.ok(buttons[0]!.textContent?.includes('问 AI'))
-      assert.ok(buttons[1]!.textContent?.includes('复制引用'))
       assert.ok(!EMOJI_RE.test(mounted.host.textContent ?? ''))
 
-      // Both buttons prevent default on pointerdown so touch/mouse selection stays intact
+      // Toolbar button prevents default on pointerdown so touch/mouse selection stays intact
       for (const btn of buttons) {
         const pdEvent = new Event('pointerdown', { bubbles: true, cancelable: true })
         act(() => {
@@ -449,17 +445,15 @@ describe('notes-hub-widgets', () => {
 
       act(() => {
         buttons[0]!.click()
-        buttons[1]!.click()
       })
       assert.deepEqual(asked, ['Important insight'])
-      assert.deepEqual(copied, ['Important insight'])
 
       act(() => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
       assert.equal(dismissed, 1)
 
-      // 2) Top-flip (rect.top < 52 -> flips below rect.bottom + 8) & right-edge clamping
+      // 2) Top-flip (rect.top < 52 -> flips below rect.bottom + 8) & right-edge clamping (1024 - 104 - 8 = 912)
       mounted.rerender(
         e(mods.SelectionAskBar, {
           open: true,
@@ -468,7 +462,6 @@ describe('notes-hub-widgets', () => {
           anchorRect: { top: 20, bottom: 42, left: 980 },
           locale: 'zh-CN',
           onAskSelection: (t: string) => asked.push(t),
-          onCopyQuote: (t: string) => copied.push(t),
           onDismiss: () => {
             dismissed += 1
           },
@@ -476,9 +469,9 @@ describe('notes-hub-widgets', () => {
       )
       const clampedToolbar = mounted.host.querySelector<HTMLElement>('[data-notes-selection-bar="true"]')!
       assert.equal(clampedToolbar.style.getPropertyValue('--notes-sel-top'), '50px', 'top < 52 flips below bottom + 8')
-      assert.equal(clampedToolbar.style.getPropertyValue('--notes-sel-left'), '796px', 'right edge clamps inside 1024px viewport')
+      assert.equal(clampedToolbar.style.getPropertyValue('--notes-sel-left'), '912px', 'right edge clamps single-button width inside 1024px viewport')
 
-      // 3) Bottom-dock mode: no inline --notes-sel-* coordinates, renders compact dismiss IconButton
+      // 3) Bottom-dock mode: no inline --notes-sel-* coordinates, renders Ask AI + compact dismiss IconButton
       mounted.rerender(
         e(mods.SelectionAskBar, {
           open: true,
@@ -487,7 +480,6 @@ describe('notes-hub-widgets', () => {
           anchorRect: { top: 120, bottom: 142, left: 240 },
           locale: 'zh-CN',
           onAskSelection: (t: string) => asked.push(t),
-          onCopyQuote: (t: string) => copied.push(t),
           onDismiss: () => {
             dismissed += 1
           },
@@ -500,8 +492,8 @@ describe('notes-hub-widgets', () => {
       assert.equal(dockToolbar.style.getPropertyValue('--notes-sel-left'), '')
 
       const dockButtons = mounted.host.querySelectorAll<HTMLButtonElement>('button')
-      assert.equal(dockButtons.length, 3, 'bottom-dock renders Ask AI, Copy quote, and compact dismiss button')
-      const dismissBtn = dockButtons[2]!
+      assert.equal(dockButtons.length, 2, 'bottom-dock renders Ask AI and compact dismiss button')
+      const dismissBtn = dockButtons[1]!
       const dismissPd = new Event('pointerdown', { bubbles: true, cancelable: true })
       act(() => {
         dismissBtn.dispatchEvent(dismissPd)
@@ -902,7 +894,6 @@ describe('notes-hub-widgets', () => {
               selectionText: 'Selected passage',
               locale: 'en',
               onAskSelection: () => {},
-              onCopyQuote: () => {},
             }),
             e(mods.NoteBacklinksSection, {
               locale: 'en',

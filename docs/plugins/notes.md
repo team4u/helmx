@@ -11,7 +11,7 @@
 - **附件闭环与 `assets/` 边界**：支持阅读态相对图片认证预览 + Lightbox、非 `.md` 附件拦截下载与文末附件条，以及编辑态工具栏选择 / 剪贴板粘贴 / 拖拽上传（自动落盘至 `assets/YYYY-MM/` 并插入相对 Markdown 链接）；底层强制魔数嗅探 MIME 与安全边界 containment，SVG/HTML 等非安全类型强制 `application/octet-stream` + `attachment` 下载。
 - **零模型工具税与三端平权可达**：`vaults` / `add_vault` / `update_vault` / `remove_vault` / `index` / `search` / `read` / `create` / `save` / `delete` / `capture_conversation` / `history` / `revision` / `init_git` / `rewrite_selection` / `list_assets` / `import_asset` / `delete_asset` / `complete_notes` 共十九个业务动作均声明为 `visibility: 'public'` 且 `exposeToPrompt: false`——不向模型注入多余直投工具或系统提示词负担，同时在 Web 笔记库、HTTP `/api/actions`、`run_action`、工作流与 `helmx notes *` CLI 全端一致可用；日常写作在 `notes` 会话中可直接走通用文件工具，跨仓库会话也可按需调用 `builtin:notes.*` 或 `@notes` 委派检索与速记。
 - **插件隔离 SQLite FTS5 全文检索与标准 Markdown 反向链接**：索引完全隔离在插件自有数据目录 `<ctx.dataDir>/notes-index.sqlite`（绝不污染内核 `state.sqlite`，磁盘 `.md` 仍是唯一真源，损坏或版本变更自动重建）。采用混合检索（`>=3` 码点走 FTS5 `trigram`，`1~2` 码点短中文词走参数化 `LIKE`）统一驱动 `notes.search`、`Mod+K` Omnibox 与 `@` 补全；仅解析纯标准 Markdown 链接（同库相对 `.md` 与跨库 `screen:builtin:notes/library?vault=...&path=...`，零 `[[WikiLink]]` 负担），阅读态底部安静呈现「提及此篇的笔记 (N)」，编辑态输入 `[[` 仅作为触发器插入标准 Markdown 链接。
-- **AI 原生静默对话沉淀（`/capture`）、选区问 AI 与无状态 AI 改写、只读 Git 历史与防抖自动提交**：对话输入框提供 `/capture` 斜杠命令与 `+` 菜单「沉淀到笔记」，零弹窗且不切分屏地将当前 `/clear` 后的对话（头+中+尾预算裁剪，完整保留 20+ 轮中段结论）通过 `ctx.host.completeText` 提炼为带 `source: helmx://conversation/<id>` 溯源的笔记并轻通知提示；阅读态在顶栏右侧（分屏模式则在吸顶 `<TabStrip>` 右侧）提供紧凑 `28px` 大纲浮层（内置文档标题「回到顶部」入口、打开自动居中当前章节、移动端触控行高与防软键盘弹出保护）、划词「问 AI / 复制引用」（桌面贴选区防溢出悬浮、触屏与窄屏固定底部停靠避免与系统选区菜单冲突）与双击段落原地进入编辑；编辑态支持无状态选区「AI 改写」预览 diff，仅点击「采纳」才以单次可撤销事务写入草稿；文档顶栏（或分屏 `<TabStrip>`）统一 `...` 菜单提供跨节点只读 Git「历史版本」抽屉（`git show` + `expectedSha256` CAS 恢复，绝不执行 `git checkout`/`reset`），`init_git` 自动提交初始 `.md` 基线，默认独立仓库笔记库支持 `autoCommit`（默认开启）仅对 `.md` 改动防抖自动提交（绝不提交 `assets/` 或外挂库）；收件箱定期整理直接由 `notes` 助手的交互引导模板「整理速记」承载，先列方案确认后再动手。
+- **AI 原生静默对话沉淀（`/capture`）、选区问 AI 与无状态 AI 改写、只读 Git 历史与防抖自动提交**：对话输入框提供 `/capture` 斜杠命令与 `+` 菜单「沉淀到笔记」，零弹窗且不切分屏地将当前 `/clear` 后的对话（头+中+尾预算裁剪，完整保留 20+ 轮中段结论）通过 `ctx.host.completeText` 提炼为带 `source: helmx://conversation/<id>` 溯源的笔记并轻通知提示；阅读态在顶栏右侧（分屏模式则在吸顶 `<TabStrip>` 右侧）提供紧凑 `28px` 大纲浮层（内置文档标题「回到顶部」入口、打开自动居中当前章节、移动端触控行高与防软键盘弹出保护）、划词「问 AI」（桌面贴选区防溢出悬浮、触屏与窄屏固定底部停靠避免与系统选区菜单冲突）与双击段落原地进入编辑；编辑态支持无状态选区「AI 改写」预览 diff，仅点击「采纳」才以单次可撤销事务写入草稿；文档顶栏（或分屏 `<TabStrip>`）统一 `...` 菜单提供跨节点只读 Git「历史版本」抽屉（`git show` + `expectedSha256` CAS 恢复，绝不执行 `git checkout`/`reset`），`init_git` 自动提交初始 `.md` 基线，默认独立仓库笔记库支持 `autoCommit`（默认开启）仅对 `.md` 改动防抖自动提交（绝不提交 `assets/` 或外挂库）；收件箱定期整理直接由 `notes` 助手的交互引导模板「整理速记」承载，先列方案确认后再动手。
 
 ## 快速上手
 
@@ -32,7 +32,7 @@
 - 常用快捷键（仅在笔记库面板激活、无弹窗遮挡且焦点不在输入区时响应单键）：
   - **`N`**：新建笔记并直接进入编辑态（自动聚焦标题栏，标题栏按 **`Enter`** 跳入正文）；
   - **`E`**：阅读态进入编辑模式（自动聚焦正文）；
-  - **`A`**：阅读态携带当前笔记唤出笔记助手；
+  - **`A`**：阅读态携带当前选区（无选区时携带整篇笔记）唤出笔记助手；
   - **`Ctrl+Enter` / `Cmd+Enter`**：编辑态立即刷盘保存并返回阅读模式；
   - **`Ctrl+S` / `Cmd+S`**：编辑态立即手动刷盘并留在编辑模式（同时支持 `800ms` 静默自动保存与切标签前自动刷盘）。
 

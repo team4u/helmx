@@ -935,7 +935,7 @@ describe('notes-client-editor', () => {
       assert.ok(newNoteBtn.title.includes('(N)'))
       assert.ok(editBtn.title.includes('(E)'))
 
-      // 1. Pressing `a` in reading mode opens Notes Assistant with fileRefs
+      // 1. Pressing `a` in reading mode without selection opens Notes Assistant with whole-note ref
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
       })
@@ -957,6 +957,42 @@ describe('notes-client-editor', () => {
         },
       })
 
+      // 1b. Pressing `a` with an active reading prose selection stages exact `#L<line>` ref and dismisses SelectionAskBar
+      const proseAnchor = Array.from(stageHost.querySelectorAll<HTMLAnchorElement>('.notes-reader-prose-host a')).find(
+        (el) => el.textContent === 'Linked Guide',
+      )
+      assert.ok(proseAnchor !== undefined && proseAnchor.firstChild !== null)
+      await act(async () => {
+        const range = document.createRange()
+        range.selectNodeContents(proseAnchor.firstChild!)
+        const sel = window.getSelection()!
+        sel.removeAllRanges()
+        sel.addRange(range)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      assert.ok(stageHost.querySelector('[data-notes-selection-bar="true"]') !== null, 'selection bar opens on prose selection')
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+      })
+      assert.equal(harness.logs.standbyCalls.length, 2)
+      assert.deepEqual(harness.logs.standbyCalls[1], {
+        profileId: 'notes',
+        options: {
+          split: true,
+          references: [
+            {
+              provider: 'builtin:notes',
+              id: 'topics/overview.md#L3',
+              label: 'Vault Overview (L3)',
+              hint: 'topics/overview.md#L3',
+              icon: 'file-text',
+              target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+            },
+          ],
+        },
+      })
+      assert.ok(stageHost.querySelector('[data-notes-selection-bar="true"]') === null, 'selection bar dismisses after pressing A')
+
       // 2. Pressing `e` in reading mode enters edit mode & focuses body editor
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
@@ -971,7 +1007,7 @@ describe('notes-client-editor', () => {
         pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
       })
       assert.equal(createSeq, 0, 'single keys while editing must not trigger shortcuts')
-      assert.equal(harness.logs.standbyCalls.length, 1)
+      assert.equal(harness.logs.standbyCalls.length, 2)
 
       // Exit edit mode via Done (clean button text without inline Kbd badge)
       const doneBtn = buttonByText(stageHost, 'Done')

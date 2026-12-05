@@ -61,6 +61,7 @@ import {
 import { extractMarkdownHeadings } from './toc.ts'
 import {
   isNotesShortcutScopeActive,
+  readActiveProseSelection,
   resolveNotesSingleKeyAction,
 } from './shortcuts.ts'
 import {
@@ -178,6 +179,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     createNote: model.createNote,
     startEdit: model.startEdit,
     askAiForNote: model.askAiForNote,
+    askAiForSelection: model.askAiForSelection,
   })
   shortcutStateRef.current = {
     hostTabActive: model.hostTabActive,
@@ -187,6 +189,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     createNote: model.createNote,
     startEdit: model.startEdit,
     askAiForNote: model.askAiForNote,
+    askAiForSelection: model.askAiForSelection,
   }
 
   useEffect(() => {
@@ -212,7 +215,16 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           break
         case 'ask-ai':
           if (current.activeNoteTabKey !== '') {
-            current.askAiForNote(current.activeNoteTabKey)
+            const selectedProse = readActiveProseSelection(activeReaderContainerRef.current)
+            if (selectedProse !== '') {
+              window.getSelection?.()?.removeAllRanges()
+              if (typeof document !== 'undefined') {
+                document.dispatchEvent(new Event('selectionchange'))
+              }
+              current.askAiForSelection(current.activeNoteTabKey, selectedProse)
+            } else {
+              current.askAiForNote(current.activeNoteTabKey)
+            }
           }
           break
       }
@@ -432,9 +444,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onSelectFolder={model.selectFolder}
         onSelectTag={model.selectTagFromNote}
         onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
-        onCopySelectionQuote={(selectedText) =>
-          void model.copySelectionQuote(tabKey, selectedText)
-        }
         onOpenSourceConversation={model.openSourceConversation}
         onOpenNoteTarget={model.openNoteTarget}
         onDoubleClickToEdit={() => model.startEdit(tabKey, 'body')}

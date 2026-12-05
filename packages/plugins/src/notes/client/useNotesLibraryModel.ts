@@ -217,7 +217,6 @@ export interface NotesLibraryModel {
   openNoteTarget: (vaultId: string, relPath: string) => void
   askAiForNote: (tabKey: string) => void
   askAiForSelection: (tabKey: string, selectionText: string) => void
-  copySelectionQuote: (tabKey: string, selectionText: string) => Promise<void>
   searchNotesForLink: (query: string) => Promise<NoteLinkCompleterItem[]>
   rewriteSelectionForNote: (tabKey: string, request: NoteRewriteRequest) => Promise<string>
   historyDrawer: NoteHistoryDrawerModel
@@ -951,12 +950,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     openSourceConversation,
     askAiForNote,
     askAiForSelection,
-    copySelectionQuote,
     searchNotesForLink,
     rewriteSelectionForNote,
   } = useNoteAssistant({
     ctx,
-    locale,
     conversations,
     isSplit,
     sessionsRef,
@@ -1618,7 +1615,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     openNoteTarget,
     askAiForNote,
     askAiForSelection,
-    copySelectionQuote,
     searchNotesForLink,
     rewriteSelectionForNote,
     historyDrawer,

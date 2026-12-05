@@ -175,3 +175,20 @@ export function isModEnterKey(event: ModEnterKeyEventShape): boolean {
   if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
   return event.key === 'Enter'
 }
+
+/**
+ * Read trimmed active DOM text selection strictly inside `.notes-reader-prose-host`
+ * of `readerRoot` (returns `''` when collapsed, detached, or outside the prose body).
+ */
+export function readActiveProseSelection(readerRoot: HTMLElement | null): string {
+  if (readerRoot === null || !readerRoot.isConnected) return ''
+  const proseHost = readerRoot.querySelector('.notes-reader-prose-host')
+  if (proseHost === null) return ''
+  const win =
+    readerRoot.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null)
+  const sel = win?.getSelection?.()
+  if (sel === null || sel === undefined || sel.isCollapsed || sel.rangeCount === 0) return ''
+  const range = sel.getRangeAt(0)
+  if (!proseHost.contains(range.commonAncestorContainer)) return ''
+  return sel.toString().trim()
+}
