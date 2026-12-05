@@ -1,0 +1,301 @@
+/* Unified ExecutionCard & ModelBadge primitives (@helmx/ui). */
+
+.helmx-model-badge {
+  max-width: 220px;
+  gap: 3px;
+}
+
+.helmx-model-badge-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-model-badge-sep {
+  flex: none;
+  opacity: 0.45;
+}
+
+.helmx-model-badge-level {
+  flex: none;
+  color: var(--fg-secondary);
+  font-weight: 500;
+}
+
+/* ---- ExecutionCard ---- */
+.helmx-exec-card {
+  --exec-card-pad-x: 10px;
+  --exec-card-pad-y: 6px;
+  --exec-card-gap: 6px;
+  --exec-card-action-gap: 4px;
+  --exec-card-action-target: var(--control-h-xs);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated, var(--bg));
+  overflow: hidden;
+}
+
+.helmx-exec-card-nested {
+  background: var(--bg);
+}
+
+.helmx-exec-card[data-tone='error'] {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+}
+
+.helmx-exec-card[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+}
+
+.helmx-exec-card-header {
+  display: flex;
+  align-items: center;
+  gap: var(--exec-card-gap);
+  padding: var(--exec-card-pad-y) var(--exec-card-pad-x);
+  min-width: 0;
+}
+
+.helmx-exec-card-container > .helmx-exec-card-header {
+  padding-block: 8px;
+  background: var(--bg-subtle);
+}
+
+.helmx-exec-card-container[data-open='true'] > .helmx-exec-card-header {
+  border-bottom: 1px solid var(--border);
+}
+
+.helmx-exec-card-disclosure {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--exec-card-action-target);
+  height: var(--exec-card-action-target);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.helmx-exec-card-disclosure:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  background: var(--bg-hover);
+}
+
+.helmx-exec-card-chevron {
+  flex: none;
+  color: var(--fg-muted);
+  opacity: 0.72;
+}
+
+.helmx-exec-card [aria-expanded='true'] .helmx-exec-card-chevron {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.helmx-exec-card-main {
+  display: flex;
+  align-items: center;
+  gap: var(--exec-card-gap);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--exec-card-action-target);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: start;
+  overflow: hidden;
+}
+
+.helmx-exec-card-container > .helmx-exec-card-header > .helmx-exec-card-main {
+  font-size: 13px;
+}
+
+button.helmx-exec-card-main {
+  cursor: pointer;
+}
+
+button.helmx-exec-card-main:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--bg-hover);
+}
+
+.helmx-exec-card-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.helmx-exec-card-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-exec-card-container > .helmx-exec-card-header .helmx-exec-card-title {
+  font-weight: 600;
+}
+
+.helmx-exec-card-id-inline,
+.helmx-exec-card-id-mobile {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.helmx-exec-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-width: 0;
+}
+
+.helmx-exec-card-timing-inline {
+  margin-inline-start: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.helmx-exec-card-link {
+  flex: none;
+  color: var(--fg-muted);
+  opacity: 0.55;
+}
+
+.helmx-exec-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--exec-card-action-gap);
+  flex: none;
+}
+
+.helmx-exec-card-actions :is(button, a) {
+  min-width: var(--exec-card-action-target);
+  min-height: var(--exec-card-action-target);
+}
+
+.helmx-exec-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 var(--exec-card-pad-x) var(--exec-card-pad-y);
+  min-width: 0;
+}
+
+.helmx-exec-card-container > .helmx-exec-card-body {
+  padding-top: 6px;
+  padding-bottom: 8px;
+}
+
+.helmx-exec-card-body-narrow-only,
+.helmx-exec-card-meta-narrow-only {
+  display: none;
+}
+
+.helmx-exec-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.helmx-exec-card-id-mobile,
+.helmx-exec-card-timing-mobile {
+  display: none;
+}
+
+.helmx-exec-card-timing-mobile {
+  margin-inline-start: auto;
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.helmx-exec-card-live {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.helmx-exec-card-live-error {
+  color: var(--err);
+}
+
+.helmx-exec-card-children {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+@media (hover: hover) {
+  .helmx-exec-card-disclosure:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+  button.helmx-exec-card-main:hover .helmx-exec-card-title {
+    color: var(--accent);
+  }
+  button.helmx-exec-card-main:hover .helmx-exec-card-link,
+  button.helmx-exec-card-main:hover .helmx-exec-card-chevron {
+    opacity: 1;
+  }
+}
+
+/* Narrow panes & mobile viewports: preserve full readable title by flowing idTag & timing into Meta row */
+@container (max-width: 420px) {
+  .helmx-exec-card-id-inline,
+  .helmx-exec-card-timing-inline {
+    display: none;
+  }
+  .helmx-exec-card-body-narrow-only {
+    display: flex;
+  }
+  .helmx-exec-card-meta-narrow-only {
+    display: flex;
+  }
+  .helmx-exec-card-id-mobile,
+  .helmx-exec-card-timing-mobile {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+/* Touch devices: real 32px hit targets & wider spacing between sibling actions */
+@media (pointer: coarse) {
+  .helmx-exec-card {
+    --exec-card-action-target: var(--control-h-md);
+    --exec-card-action-gap: 6px;
+  }
+  .helmx-exec-card-actions .btn-icon-xs {
+    width: var(--control-h-md);
+    height: var(--control-h-md);
+  }
+}

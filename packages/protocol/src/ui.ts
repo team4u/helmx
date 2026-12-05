@@ -1183,6 +1183,8 @@ export const UI_SHARED_EXPORTS = [
   'Callout',
   'StatusLight',
   'TimelineRow',
+  'ModelBadge',
+  'ExecutionCard',
   'STATUS_LIGHT_TONES',
   'normalizeStatusLightTone',
   'isKnownStatusLightStatus',
