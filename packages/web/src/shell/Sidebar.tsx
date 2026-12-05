@@ -675,7 +675,11 @@ export function Sidebar({
 
   const openSidebarTarget = useCallback(
     (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => {
-      const resolved = resolveSidebarTabTarget(target, externalStore?.getWorkspaceTabs())
+      const resolved = resolveSidebarTabTarget(
+        target,
+        externalStore?.getWorkspaceTabs(),
+        externalStore?.getSpaceMemory(),
+      )
       openTarget(resolved, opts)
     },
     [externalStore, openTarget],

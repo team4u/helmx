@@ -48,6 +48,7 @@ import {
   type LocalePreference,
   type ResolvedTarget,
   type SearchFocusAnchor,
+  type SpaceMemoryKey,
   type ThemeMode,
   type ThemePreference,
   type ToastNotice,
@@ -459,6 +460,8 @@ export class HelmxExternalStore {
   getLoadErrorsMap = (): Record<string, string> => this.cache.getLoadErrorsMap()
   getNavSlice = (): NavSlice => this.nav.getNavSlice()
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.workspaceTabs.getState()
+  getSpaceMemory = (): Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>> =>
+    this.workspaceTabs.getSpaceMemory()
   pruneDeletedConversation = (conversationId: number): void => {
     this.workspaceTabs.pruneDeletedConversation(conversationId)
   }

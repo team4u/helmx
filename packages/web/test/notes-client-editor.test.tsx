@@ -349,7 +349,7 @@ describe('notes-client-editor', () => {
       await act(async () => {})
       assert.equal(mounted.getParams()['path'], 'topics/linked.md')
       assert.equal(harness.logs.paramUpdates.at(-1)?.push, true)
-      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 3, 'dirty overview tab stays open alongside linked tab')
+      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 2, 'dirty overview tab stays open alongside linked tab')
 
       // Switching back to overview tab preserves our exact unsaved draft!
       const overviewTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
@@ -1142,11 +1142,10 @@ describe('notes-client-editor', () => {
       await act(async () => {
         setTextareaValue(sourceTextarea, '---\ntitle: "Flushed On Switch"\n---\n\nClean body')
       })
-      const fixedListTrigger = stageHost.querySelector(
-        '.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger',
-      ) as HTMLButtonElement
+      const listToggleBtn = stageHost.querySelector('.notes-list-tab-btn') as HTMLButtonElement
+      assert.ok(listToggleBtn !== null, 'leading list toggle button must render when note tabs are open')
       await act(async () => {
-        fixedListTrigger.click()
+        listToggleBtn.click()
       })
       await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 6)
       assert.ok(

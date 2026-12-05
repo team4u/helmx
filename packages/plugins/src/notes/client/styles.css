@@ -51,15 +51,17 @@
   --tab-strip-bg: var(--bg);
 }
 
-.notes-folders-popover-slot {
+.notes-tabstrip-leading {
   display: inline-flex;
   align-items: center;
+  gap: 2px;
   height: 100%;
-  padding: 0 6px 0 2px;
+  padding: 0 6px 0 4px;
   border-right: 1px solid var(--border);
   flex-shrink: 0;
 }
 
+.notes-list-tab-btn,
 .notes-folders-popover-trigger {
   flex-shrink: 0;
 }

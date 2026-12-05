@@ -421,18 +421,11 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
 
-      // Pin Tab A (`Guide A`) so opening `Draft B` opens a second tab instead of replacing the preview slot
-      const initialTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
-        (el.textContent ?? '').includes('Guide A'),
-      ) as HTMLButtonElement
-      await act(async () => {
-        initialTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
-      })
-
       // Open Tab B in edit mode with an unsaved draft referencing `sharedDraftAsset`
       await act(async () => {
-        const listTabBtn = stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement
-        listTabBtn.click()
+        const listToggleBtn = stageHost.querySelector('.notes-list-tab-btn') as HTMLButtonElement
+        assert.ok(listToggleBtn !== null)
+        listToggleBtn.click()
       })
       const cardB = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Draft B'),
@@ -655,9 +648,9 @@ describe('notes-client-vault-attachments', () => {
       ])
 
       // 6. Verify unchecking the orphan checkbox sends `delete` without `deleteOrphanAssets: true`
-      const fixedListBtn2 = stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement
+      const listToggleBtn2 = stageHost.querySelector('.notes-list-tab-btn') as HTMLButtonElement
       await act(async () => {
-        fixedListBtn2.click()
+        listToggleBtn2.click()
       })
       const cardC = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Note C'),
@@ -1377,17 +1370,9 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
 
-      // Pin Alpha Doc so Beta Doc opens as a second kept-alive <Activity> tab
-      const alphaTabTrigger = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
-        (el.textContent ?? '').includes('Alpha Doc'),
-      ) as HTMLButtonElement
+      // Open Beta Doc via leading list toggle button -> card click opens second kept-alive <Activity> tab directly
       await act(async () => {
-        alphaTabTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
-      })
-
-      // Open Beta Doc via List tab
-      await act(async () => {
-        ;(stageHost.querySelector('.helmx-tab-strip-item.is-fixed .helmx-tab-strip-trigger') as HTMLButtonElement).click()
+        ;(stageHost.querySelector('.notes-list-tab-btn') as HTMLButtonElement).click()
       })
       const betaCard = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Beta Doc'),

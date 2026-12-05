@@ -9,12 +9,12 @@ import { useCallback, type MouseEvent, type RefObject } from 'react'
 import { activateTab, openTab, pinTab, type TabStripState } from '@helmx/ui'
 import {
   NOTES_DEFAULT_VAULT_ID,
-  NOTES_LIST_TAB_KEY,
   getParentFolder,
   makeNoteTabKey,
   parseNoteTabKey,
   parseNotesDeepLinkHref,
   resolveRelativeNotePath,
+  shouldUseSidebarPreviewTab,
 } from './models.ts'
 import { resolveRelativeAssetPath } from './asset-cache.ts'
 import type { NoteTabSession } from './note-session.ts'
@@ -74,12 +74,12 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
 
   const openNoteInternal = useCallback(
     (notePath: string, mode: 'preview' | 'pinned', options?: { push?: boolean }): void => {
-      if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      if (notePath === '') return
       const tabKey = makeNoteTabKey(activeVaultIdRef.current, notePath)
       const prev = tabStateRef.current
       flushEditingTabIfDirty(prev.activeKey, tabKey)
       expandDirAndAncestors(getParentFolder(notePath))
-      const shouldPush = options?.push ?? prev.activeKey === NOTES_LIST_TAB_KEY
+      const shouldPush = options?.push ?? prev.activeKey === ''
       const next = openTab(
         prev,
         {
@@ -110,7 +110,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
 
   const selectNote = useCallback(
     (notePath: string): void => {
-      openNoteInternal(notePath, 'preview')
+      openNoteInternal(notePath, shouldUseSidebarPreviewTab() ? 'preview' : 'pinned')
     },
     [openNoteInternal],
   )
@@ -129,7 +129,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       flushEditingTabIfDirty(prev.activeKey, key)
       const next = activateTab(prev, key)
       applyTabStateAndSyncUrl(next)
-      if (key !== NOTES_LIST_TAB_KEY) {
+      if (key !== '') {
         const existing = sessionsRef.current[key]
         if (existing === undefined || (existing.note === undefined && !existing.loading)) {
           void fetchNote(key)
@@ -153,7 +153,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
         event.preventDefault()
         if (deepLink.vaultId === activeVaultIdRef.current) {
           if (deepLink.relPath === parseNoteTabKey(tabKey).relPath) return
-          openNoteInternal(deepLink.relPath, 'preview', { push: true })
+          openNoteInternal(deepLink.relPath, 'pinned', { push: true })
         } else {
           flushEditingTabIfDirty(tabStateRef.current.activeKey)
           updateParams(
@@ -174,7 +174,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       if (resolvedNote !== null) {
         event.preventDefault()
         if (resolvedNote === relPath) return
-        openNoteInternal(resolvedNote, 'preview', { push: true })
+        openNoteInternal(resolvedNote, 'pinned', { push: true })
         return
       }
 
@@ -199,7 +199,7 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
   const openNoteTarget = useCallback(
     (targetVaultId: string, targetPath: string): void => {
       if (targetVaultId === activeVaultIdRef.current) {
-        openNoteInternal(targetPath, 'preview', { push: true })
+        openNoteInternal(targetPath, 'pinned', { push: true })
         return
       }
       flushEditingTabIfDirty(tabStateRef.current.activeKey)

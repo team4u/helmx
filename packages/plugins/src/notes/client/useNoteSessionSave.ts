@@ -9,7 +9,6 @@ import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import type { HelmxLocale, PluginClientContext } from '@helmx/protocol/browser'
 import { updateTabMeta, type TabStripState } from '@helmx/ui'
 import {
-  NOTES_LIST_TAB_KEY,
   getNoteBasenameTitle,
   isConflictError,
   vaultActionParam,
@@ -230,7 +229,7 @@ export function useNoteSessionSave(input: UseNoteSessionSaveInput): NoteSessionS
 
   const flushEditingTabIfDirty = useCallback(
     (notePath: string, nextKey?: string): void => {
-      if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      if (notePath === '') return
       if (nextKey !== undefined && nextKey === notePath) return
       const sess = sessionsRef.current[notePath]
       if (

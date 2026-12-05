@@ -14,6 +14,7 @@ export const NOTES_COPY = {
   askAi: { en: 'Ask AI', 'zh-CN': '问 AI' },
   askAiTitle: { en: 'Ask Notes Assistant about this note', 'zh-CN': '携带这篇笔记唤出笔记助手' },
   allNotes: { en: 'All Notes', 'zh-CN': '全部笔记' },
+  showNotesList: { en: 'Notes list', 'zh-CN': '返回笔记列表' },
   sectionFolders: { en: 'Folders', 'zh-CN': '目录' },
   toggleSidebar: { en: 'Toggle folders', 'zh-CN': '切换目录导航' },
   scopeBreadcrumbLabel: { en: 'Current folder scope', 'zh-CN': '当前目录范围' },

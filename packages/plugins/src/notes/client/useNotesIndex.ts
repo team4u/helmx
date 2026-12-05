@@ -19,7 +19,6 @@ import {
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import { pruneTabs, updateTabMeta, type TabStripState } from '@helmx/ui'
 import {
-  NOTES_LIST_TAB_KEY,
   isNodeOfflineError,
   makeNoteTabKey,
   parseNoteTabKey,
@@ -102,6 +101,9 @@ export function useNotesIndex(input: UseNotesIndexInput): NotesIndexApi {
         )
         const prevTabs = tabStateRef.current
         let nextTabs = pruneTabs(prevTabs, validKeys, { keepDirty: true })
+        if (prevTabs.activeKey === '' && nextTabs.activeKey !== '') {
+          nextTabs = { ...nextTabs, activeKey: '' }
+        }
         for (const tab of nextTabs.tabs) {
           if (tab.fixed === true) continue
           const freshTitle = titleMap.get(tab.key)
@@ -114,7 +116,7 @@ export function useNotesIndex(input: UseNotesIndexInput): NotesIndexApi {
           setTabState(nextTabs)
           if (nextTabs.activeKey !== prevTabs.activeKey) {
             const reconciledPath =
-              nextTabs.activeKey === NOTES_LIST_TAB_KEY
+              nextTabs.activeKey === ''
                 ? ''
                 : parseNoteTabKey(nextTabs.activeKey).relPath
             syncUrlPathRef.current(reconciledPath)

@@ -379,6 +379,13 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
  * store.openSpace. */
 export type SidebarSpace = 'conversations' | 'views' | 'settings'
 
+/**
+ * Valid key in `spaceMemory`: either one of the three base Activity Rail spaces
+ * (`conversations` / `views` / `settings`) or a top-level `quickEntry` screen
+ * coordinate (`screen:<pluginId>/<screenId>`).
+ */
+export type SpaceMemoryKey = SidebarSpace | `screen:${string}`
+
 /** System center target keys (shared by the settings-space vertical list and sidebar-space derivation). */
 export const CENTER_TARGETS = ['profiles', 'models', 'skills', 'nodes', 'plugins'] as const
 

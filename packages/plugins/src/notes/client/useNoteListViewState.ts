@@ -1,14 +1,14 @@
 /**
  * Sidebar list-view state for the notes library (`builtin:notes`): persisted expanded
- * directories + session search query, and the folder / tag / "all notes" navigation
- * callbacks that always land on the fixed list tab (flushing a dirty editor first).
+ * directories + session search query, and the folder / tag / "all notes" / list-canvas
+ * navigation callbacks that always land on the list view (`activeKey: ''`) while preserving
+ * open note tabs (flushing a dirty editor first).
  * The stale-directory pruning effect stays in `useNotesLibraryModel` because it must run
  * after the URL `path` sync effect has expanded the new note's ancestors.
  */
 import { useCallback, useEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
-import { activateTab, usePersistedState, type TabStripState } from '@helmx/ui'
+import { usePersistedState, type TabStripState } from '@helmx/ui'
 import {
-  NOTES_LIST_TAB_KEY,
   collectAncestorDirPaths,
   getParentFolder,
   isNoteInFolder,
@@ -51,6 +51,7 @@ export interface NoteListViewStateApi {
   setQuery: (nextQuery: string) => void
   resetFilters: () => void
   selectAllNotes: () => void
+  showListView: () => void
   selectFolder: (dirPath: string) => void
 }
 
@@ -160,9 +161,12 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
 
   const selectTagFromNote = useCallback(
     (tag: string): void => {
-      flushEditingTabIfDirty(tabStateRef.current.activeKey, NOTES_LIST_TAB_KEY)
+      flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
       const nextTag = tag.trim()
-      const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+      const nextTabs: TabStripState =
+        tabStateRef.current.activeKey === ''
+          ? tabStateRef.current
+          : { ...tabStateRef.current, activeKey: '' }
       tabStateRef.current = nextTabs
       setTabState(nextTabs)
       lastSyncedPathRef.current = ''
@@ -196,9 +200,9 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
         setQueryPersisted(nextQuery)
       }
       const activeKey = tabStateRef.current.activeKey
-      const activeSess = activeKey !== NOTES_LIST_TAB_KEY ? sessionsRef.current[activeKey] : undefined
-      if (nextQuery.trim() !== '' && activeKey !== NOTES_LIST_TAB_KEY && activeSess?.editing !== true) {
-        const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+      const activeSess = activeKey !== '' ? sessionsRef.current[activeKey] : undefined
+      if (nextQuery.trim() !== '' && activeKey !== '' && activeSess?.editing !== true) {
+        const nextTabs: TabStripState = { ...tabStateRef.current, activeKey: '' }
         applyTabStateAndSyncUrl(nextTabs)
       }
     },
@@ -226,9 +230,19 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
     [writeExpandedDirs],
   )
 
+  const showListView = useCallback((): void => {
+    flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
+    if (tabStateRef.current.activeKey === '') return
+    const nextTabs: TabStripState = { ...tabStateRef.current, activeKey: '' }
+    applyTabStateAndSyncUrl(nextTabs)
+  }, [applyTabStateAndSyncUrl, flushEditingTabIfDirty, tabStateRef])
+
   const selectAllNotes = useCallback((): void => {
-    flushEditingTabIfDirty(tabStateRef.current.activeKey, NOTES_LIST_TAB_KEY)
-    const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+    flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
+    const nextTabs: TabStripState =
+      tabStateRef.current.activeKey === ''
+        ? tabStateRef.current
+        : { ...tabStateRef.current, activeKey: '' }
     tabStateRef.current = nextTabs
     setTabState(nextTabs)
     lastSyncedPathRef.current = ''
@@ -246,9 +260,12 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
         selectAllNotes()
         return
       }
-      flushEditingTabIfDirty(tabStateRef.current.activeKey, NOTES_LIST_TAB_KEY)
+      flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
       expandDirAndAncestors(normalized)
-      const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+      const nextTabs: TabStripState =
+        tabStateRef.current.activeKey === ''
+          ? tabStateRef.current
+          : { ...tabStateRef.current, activeKey: '' }
       tabStateRef.current = nextTabs
       setTabState(nextTabs)
       lastSyncedPathRef.current = ''
@@ -291,6 +308,7 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
     setQuery,
     resetFilters,
     selectAllNotes,
+    showListView,
     selectFolder,
   }
 }

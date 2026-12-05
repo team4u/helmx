@@ -34,6 +34,7 @@ import {
   parseRightFrameToken,
 } from '../src/lib/url-hash-model.js'
 import {
+  hydrateSpaceMemoryFromScene,
   loadWorkspaceScene,
   parseWorkspaceSceneSnapshot,
   resolveBootSceneFromUrl,
@@ -1290,5 +1291,45 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     assert.equal(WORKSPACE_SCENE_ADDRESS.key, 'workspace-scene')
     assert.equal(formatLocationHash(parseLocationHash('#/c/1')), '#/c/1')
     assert.equal(rightStageFrameKey({ kind: 'workbench', conversationId: 1, tab: 'artifacts' }), 'wb:1:artifacts')
+  })
+
+  it('persists, hydrates, and prunes quickEntry screen spaceMemory entries alongside base spaces', { timeout: 60_000 }, () => {
+    const local = createMemoryUiStateStorage()
+    const session = createMemoryUiStateStorage()
+    const uiState = new UiStateStore({
+      localStorage: local,
+      sessionStorage: session,
+      autoBindUnload: false,
+    })
+
+    saveWorkspaceScene(uiState, {
+      workspaceTabs: createEmptyWorkspaceTabsState(),
+      tabRightMemory: new Map(),
+      spaceMemory: {
+        views: { kind: 'screen', pluginId: 'plan', screenId: 'board' },
+        'screen:notes/library': {
+          kind: 'screen',
+          pluginId: 'notes',
+          screenId: 'library',
+          params: { vault: 'work', path: 'spec.md' },
+        },
+      },
+    })
+
+    const fresh = new UiStateStore({
+      localStorage: local,
+      sessionStorage: createMemoryUiStateStorage(),
+      autoBindUnload: false,
+    })
+    const loaded = loadWorkspaceScene(fresh)
+    assert.equal(loaded?.spaceMemory['screen:notes/library'], 'views/notes/library?sp.path=spec.md&sp.vault=work')
+    const hydrated = hydrateSpaceMemoryFromScene(loaded)
+    assert.deepEqual(hydrated['screen:notes/library'], {
+      kind: 'screen',
+      pluginId: 'notes',
+      screenId: 'library',
+      params: { path: 'spec.md', vault: 'work' },
+    })
+    assert.deepEqual(hydrated.views, { kind: 'screen', pluginId: 'plan', screenId: 'board' })
   })
 })

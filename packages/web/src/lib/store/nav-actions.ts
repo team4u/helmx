@@ -50,6 +50,7 @@ import {
   applyScreenParamsPatch,
   collectQuickEntryScreenKeys,
   defaultSpaceTarget,
+  isQuickEntryScreenTarget,
   partitionScreenParamsPatch,
   resolveSpaceSwitch,
   type SpaceTargetInput,
@@ -63,6 +64,7 @@ import {
   type GroupedUiSpecs,
   type ResolvedTarget,
   type SidebarSpace,
+  type SpaceMemoryKey,
   type ToastNotice,
 } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
@@ -80,10 +82,10 @@ export interface StoreNavHost {
   setTabRightStage(tabKey: string, stage: RightStageState, collapsed?: boolean, maximized?: boolean): void
   clearTabRightStage(tabKey: string): void
   pruneConversationFromTabRightMemory(conversationId: number): void
-  getSpaceMemory(): Partial<Record<SidebarSpace, ResolvedTarget>>
-  rememberSpaceMemory(space: SidebarSpace, target: ResolvedTarget): void
-  deleteSpaceMemory(space: SidebarSpace, persistNow?: boolean): void
-  resetSpaceMemory(initial?: Partial<Record<SidebarSpace, ResolvedTarget>>): void
+  getSpaceMemory(): Partial<Record<SpaceMemoryKey, ResolvedTarget>>
+  rememberSpaceMemory(space: SpaceMemoryKey, target: ResolvedTarget): void
+  deleteSpaceMemory(space: SpaceMemoryKey, persistNow?: boolean): void
+  resetSpaceMemory(initial?: Partial<Record<SpaceMemoryKey, ResolvedTarget>>): void
   resolveHomeLandingCandidate(spaceInput: SpaceTargetInput, inlineDesktop: boolean): HomeLandingSceneCandidate | null
   getNavSlice(): NavSlice
   getLocationState(): WorkspaceLocationState
@@ -104,7 +106,7 @@ export interface StoreNavHost {
 
 export interface StoreNavActions {
   rememberSpaceTarget: (target: ResolvedTarget) => void
-  resetSpaceMemory: (initial?: Partial<Record<SidebarSpace, ResolvedTarget>>) => void
+  resetSpaceMemory: (initial?: Partial<Record<SpaceMemoryKey, ResolvedTarget>>) => void
   clearEscTimer: () => void
   reconcileEscAbort: (plan: NotifyPlan) => void
   applyPrimaryTarget: (target: ResolvedTarget) => void
@@ -202,17 +204,33 @@ export function createStoreNavActions(
   /**
    * 空间记忆写入的唯一入口：boot 初始化、程序导航与 hashchange 同步全部经此收敛；
    * `#/overview` 归属 conversations 空间，切去设置/视图再点回对话可原地恢复总览；
-   * 独立 `quickEntry` 视图不写入基础空间记忆，避免覆盖 `views` 原停留位置。
+   * 独立 `quickEntry` 视图单独记录在自身 `screen:<pluginId>/<screenId>` 键下，
+   * 既不污染 `views` 空间记忆，也能在移动端或工作区预览标签被顶替后通过侧栏原地恢复。
    */
   const rememberSpaceTarget = (target: ResolvedTarget): void => {
     const live = host.getLiveState()
     const quickKeys = collectQuickEntryScreenKeys(host.getGroupedUi(), live.conversations, live.plugins)
     const space = activeBaseSpaceForTarget(target, quickKeys)
-    if (space === null) return
-    host.rememberSpaceMemory(space, target)
+    if (space !== null) {
+      host.rememberSpaceMemory(space, target)
+      return
+    }
+    if (isQuickEntryScreenTarget(target, quickKeys)) {
+      host.rememberSpaceMemory(targetToWorkspaceTabKey(target) as SpaceMemoryKey, target)
+    }
   }
 
-  const resetSpaceMemory = (initial: Partial<Record<SidebarSpace, ResolvedTarget>> = {}): void => {
+  /** Capture outgoing `quickEntry` screen params before slot swap (covers cold-boot quickEntry). */
+  const rememberOutgoingQuickEntry = (outgoing: ResolvedTarget): void => {
+    if (outgoing.kind !== 'screen') return
+    const live = host.getLiveState()
+    const quickKeys = collectQuickEntryScreenKeys(host.getGroupedUi(), live.conversations, live.plugins)
+    if (isQuickEntryScreenTarget(outgoing, quickKeys)) {
+      host.rememberSpaceMemory(targetToWorkspaceTabKey(outgoing) as SpaceMemoryKey, outgoing)
+    }
+  }
+
+  const resetSpaceMemory = (initial: Partial<Record<SpaceMemoryKey, ResolvedTarget>> = {}): void => {
     host.resetSpaceMemory(initial)
   }
 
@@ -700,6 +718,7 @@ export function createStoreNavActions(
       rememberSpaceTarget(resolved)
       patch.primaryTarget = resolved
       if (primarySlotChanged) {
+        rememberOutgoingQuickEntry(nav.primaryTarget)
         const isStandbyCommit =
           opts?.committedFromStandbyProfileId !== undefined &&
           resolved.kind === 'conversation' &&
@@ -841,6 +860,7 @@ export function createStoreNavActions(
     const samePrimarySlot = outgoingTabKey === incomingTabKey
 
     if (!samePrimarySlot) {
+      rememberOutgoingQuickEntry(nav.primaryTarget)
       if (nav.rightStage.tabs.length > 0) {
         host.setTabRightStage(
           outgoingTabKey,

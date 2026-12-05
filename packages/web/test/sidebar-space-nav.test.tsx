@@ -18,7 +18,8 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
-import { useHelmxStore } from '../src/lib/store-context.js'
+import { useHelmxExternalStore, useHelmxStore } from '../src/lib/store-context.js'
+import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import type { ResolvedTarget, SidebarSpace } from '../src/lib/types.js'
@@ -105,6 +106,7 @@ interface Mount {
   probe: () => ProbeSnapshot
   rail: (space: SidebarSpace) => void
   openTarget: (target: ResolvedTarget) => void
+  openSidebarEntry: (target: ResolvedTarget) => void
   settle: () => Promise<void>
   unmount: () => void
 }
@@ -136,9 +138,11 @@ function mountApp(): Mount {
   let captured: ProbeSnapshot = { target: '', hash: '', historyLength: 0 }
   let railFn: ((space: SidebarSpace) => void) | undefined
   let openTargetFn: ((target: ResolvedTarget) => void) | undefined
+  let openSidebarEntryFn: ((target: ResolvedTarget) => void) | undefined
 
   function App(): React.ReactNode {
     const store = useHelmxStore()
+    const externalStore = useHelmxExternalStore()
     captured = {
       target: describeTarget(store.primaryTarget),
       hash: '',
@@ -146,6 +150,14 @@ function mountApp(): Mount {
     }
     railFn = (space) => store.openSpace(space)
     openTargetFn = (target) => store.openTarget(target)
+    openSidebarEntryFn = (target) => {
+      const resolved = resolveSidebarTabTarget(
+        target,
+        externalStore?.getWorkspaceTabs(),
+        externalStore?.getSpaceMemory(),
+      )
+      store.openTarget(resolved)
+    }
     return e('div', { 'data-probe': 'root' })
   }
 
@@ -160,6 +172,7 @@ function mountApp(): Mount {
     probe: () => ({ ...captured, hash: window.location.hash, historyLength: window.history.length }),
     rail: (space) => railFn!(space),
     openTarget: (target) => openTargetFn!(target),
+    openSidebarEntry: (target) => openSidebarEntryFn!(target),
     settle: async () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 25))
@@ -483,7 +496,8 @@ test('quickEntry 独立空间与视图空间记忆严格隔离：切入笔记不
     app.unmount()
   }
 
-  // 2) 冷启动深链直达 quickEntry 后，snapshot 到来后点 views Rail 干净落入首个普通视图 overview
+  // 2) 冷启动深链直达 quickEntry 后，snapshot 到来后点 views Rail 干净落入首个普通视图 overview；
+  //    再点回 quickEntry 入口时，即使工作区预览标签已被 views 顶替，仍能从 quickEntry 空间记忆还原原 sp.path
   resetLocation('#/views/test:notes/library?sp.path=inbox%2Fa.md')
   const coldApp = mountApp()
   try {
@@ -494,6 +508,16 @@ test('quickEntry 独立空间与视图空间记忆严格隔离：切入笔记不
     })
     await coldApp.settle()
     assert.equal(coldApp.probe().hash, '#/views/test:nav/overview', '冷启动 quickEntry 后点 views 干净回落到首个普通视图')
+
+    await act(async () => {
+      coldApp.openSidebarEntry({ kind: 'screen', pluginId: 'test:notes', screenId: 'library' })
+    })
+    await coldApp.settle()
+    assert.equal(
+      coldApp.probe().hash,
+      '#/views/test:notes/library?sp.path=inbox%2Fa.md',
+      '点左侧 quickEntry 回到笔记库时应从空间记忆恢复离开前的 sp.path',
+    )
   } finally {
     coldApp.unmount()
   }

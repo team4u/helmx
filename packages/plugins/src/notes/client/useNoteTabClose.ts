@@ -87,6 +87,9 @@ export function useNoteTabClose(input: UseNoteTabCloseInput): NoteTabCloseApi {
           next = closeAllClosableTabs(prev, { skipDirty: false })
           break
       }
+      if (prev.activeKey === '' && next.activeKey !== '') {
+        next = { ...next, activeKey: '' }
+      }
       const surviving = new Set(next.tabs.map((t) => t.key))
       const closedPaths: string[] = []
       const assetsToReclaim: Array<{ notePath: string; paths: string[] }> = []

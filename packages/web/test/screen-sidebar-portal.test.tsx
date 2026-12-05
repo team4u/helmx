@@ -557,12 +557,17 @@ describe('screen-sidebar-portal', () => {
     assert.ok(!quickBtn.classList.contains('rail-btn-active'))
     assert.equal(quickBtn.getAttribute('aria-current'), null)
 
-    // Clicking quickEntry returns to Notes and restores its sidebar & exclusive highlight
+    // Clicking quickEntry returns to Notes and restores its sidebar, exclusive highlight, AND remembered sp.* params
     await act(async () => {
       quickBtn.click()
     })
     await settle()
-    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' })
+    assert.deepEqual(store.getPrimaryTarget(), {
+      kind: 'screen',
+      pluginId: 'ext:notes',
+      screenId: 'library',
+      params: { folder: 'inbox', path: 'inbox/welcome.md' },
+    })
     assert.equal(pluginSlot.hidden, false)
     assert.ok(quickBtn.classList.contains('rail-btn-active'))
     assert.ok(!viewsRailBtn.classList.contains('rail-btn-active'))

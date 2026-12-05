@@ -14,6 +14,7 @@ import {
   type QualifiedUiSpec,
   type ResolvedTarget,
   type SidebarSpace,
+  type SpaceMemoryKey,
 } from './types.js'
 
 /** Live snapshot input for openSpace's space jump-back target verdict. */
@@ -196,7 +197,7 @@ export type SpaceSwitchResolution =
 export function resolveSpaceSwitch(
   space: SidebarSpace,
   currentPrimary: ResolvedTarget,
-  memory: Partial<Record<SidebarSpace, ResolvedTarget>>,
+  memory: Partial<Record<SpaceMemoryKey, ResolvedTarget>>,
   input: SpaceTargetInput,
 ): SpaceSwitchResolution {
   const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins)

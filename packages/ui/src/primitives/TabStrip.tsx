@@ -407,11 +407,31 @@ export function TabStrip({
 
   const hasStripBatchActions = Boolean(onCloseOthers || onCloseToRight || onCloseAll)
   const activeStripItem = useMemo(
-    () => (defaultStopKey !== '' ? (items.find((item) => item.key === defaultStopKey) ?? null) : null),
-    [items, defaultStopKey],
+    () => (activeKey !== '' ? (items.find((item) => item.key === activeKey) ?? null) : null),
+    [items, activeKey],
   )
   const stripMenuData = useMemo(() => {
-    if (activeStripItem === null) return null
+    if (activeStripItem === null) {
+      if (!onCloseAll) return null
+      const canCloseAll = items.some((item) => item.fixed !== true)
+      if (!canCloseAll || items.length === 0) return null
+      return {
+        target: items[0]!,
+        builtIn: {
+          target: items[0]!,
+          canPin: false,
+          showClose: false,
+          showCloseOthers: false,
+          canCloseOthers: false,
+          showCloseToRight: false,
+          canCloseToRight: false,
+          showCloseAll: true,
+          canCloseAll: true,
+        } satisfies ComputedTabMenu,
+        custom: null,
+        hasCustom: false,
+      }
+    }
     const builtIn = computeTabMenu(items, activeStripItem.key, menuCallbacks)
     const custom = renderMenuItems ? renderMenuItems(activeStripItem, closeStripMenu) : null
     const hasCustom = hasRenderableMenuItems(custom)
@@ -434,6 +454,7 @@ export function TabStrip({
     activeStripItem,
     items,
     menuCallbacks,
+    onCloseAll,
     renderMenuItems,
     closeStripMenu,
     hasStripBatchActions,

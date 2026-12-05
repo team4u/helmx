@@ -614,9 +614,10 @@ describe('plugins-view-state-persistence', () => {
       const searchInput = m2.sidebarSlot!.querySelector<HTMLInputElement>('input')!
       assert.equal(searchInput.value, 'Quick', 'session search query restored across F5')
       const tabItems = [...m2.stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      assert.ok(tabItems.some((el) => (el.textContent ?? '').includes('Vault Overview')))
+      const overviewTab = tabItems.find((el) => (el.textContent ?? '').includes('Vault Overview'))
+      assert.ok(overviewTab !== undefined)
       assert.equal(
-        tabItems[1]!.classList.contains('is-preview'),
+        overviewTab.classList.contains('is-preview'),
         false,
         'pinned tab restored as pinned',
       )

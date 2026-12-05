@@ -60,7 +60,7 @@ import {
   isSameResolvedTarget,
   type GroupedUiSpecs,
   type ResolvedTarget,
-  type SidebarSpace,
+  type SpaceMemoryKey,
 } from '../types.js'
 import {
   hydrateSpaceMemoryFromScene,
@@ -94,8 +94,6 @@ const WORKSPACE_TAB_RECONCILE_DOMAINS: ReadonlyArray<StoreDomainKey> = [
   'rightStage',
   'rightMaximized',
 ]
-
-const VALID_SIDEBAR_SPACES: readonly SidebarSpace[] = ['conversations', 'views', 'settings']
 
 export interface PrimaryTabOpenIntent {
   mode?: 'preview' | 'pinned'
@@ -137,7 +135,7 @@ export class StoreWorkspaceTabsController {
   private state: WorkspaceTabsControllerState = createEmptyWorkspaceTabsState()
   private bootSceneSnapshot: WorkspaceSceneSnapshot | undefined
   private readonly tabRightMemory: Map<string, RememberedTabRightStage>
-  private spaceMemory: Partial<Record<SidebarSpace, ResolvedTarget>>
+  private spaceMemory: Partial<Record<SpaceMemoryKey, ResolvedTarget>>
   private hydratedFromStorage = false
   private hydratedConversationsReconciled = false
   private hydratedPluginsReconciled = false
@@ -210,23 +208,23 @@ export class StoreWorkspaceTabsController {
     }
   }
 
-  getSpaceMemory = (): Partial<Record<SidebarSpace, ResolvedTarget>> => this.spaceMemory
+  getSpaceMemory = (): Partial<Record<SpaceMemoryKey, ResolvedTarget>> => this.spaceMemory
 
-  rememberSpaceTarget = (space: SidebarSpace, target: ResolvedTarget): void => {
+  rememberSpaceTarget = (space: SpaceMemoryKey, target: ResolvedTarget): void => {
     const prev = this.spaceMemory[space]
     if (prev !== undefined && isSameResolvedTarget(prev, target)) return
     this.spaceMemory[space] = target
     this.sceneDirty = true
   }
 
-  deleteSpaceMemory = (space: SidebarSpace, persistNow = false): void => {
+  deleteSpaceMemory = (space: SpaceMemoryKey, persistNow = false): void => {
     if (!Object.hasOwn(this.spaceMemory, space)) return
     delete this.spaceMemory[space]
     this.sceneDirty = true
     if (persistNow) this.persistScene()
   }
 
-  resetSpaceMemory = (initial: Partial<Record<SidebarSpace, ResolvedTarget>> = {}): void => {
+  resetSpaceMemory = (initial: Partial<Record<SpaceMemoryKey, ResolvedTarget>> = {}): void => {
     this.spaceMemory = { ...initial }
     this.sceneDirty = false
   }
@@ -282,7 +280,7 @@ export class StoreWorkspaceTabsController {
       changed = true
     }
 
-    for (const space of VALID_SIDEBAR_SPACES) {
+    for (const space of Object.keys(this.spaceMemory) as SpaceMemoryKey[]) {
       const target = this.spaceMemory[space]
       if (target?.kind === 'conversation' && target.conversationId === conversationId) {
         delete this.spaceMemory[space]
@@ -524,7 +522,7 @@ export class StoreWorkspaceTabsController {
         changed = true
       }
 
-      for (const space of VALID_SIDEBAR_SPACES) {
+      for (const space of Object.keys(this.spaceMemory) as SpaceMemoryKey[]) {
         const remembered = this.spaceMemory[space]
         if (remembered !== undefined && isWorkspaceTargetPruned(remembered, catalog)) {
           delete this.spaceMemory[space]

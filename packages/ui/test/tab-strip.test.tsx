@@ -873,3 +873,61 @@ test('TabStrip leading slot renders before tablist in SSR and DOM without breaki
     host.remove()
   }
 })
+
+test('TabStrip with empty activeKey exposes Close All only and never invokes renderMenuItems on background tab 0', { timeout: 60_000 }, async () => {
+  const items: TabStripItem[] = [
+    { key: 'a', label: 'Alpha' },
+    { key: 'b', label: 'Beta' },
+  ]
+  const customMenuCalledFor: string[] = []
+  let closeAllCalls = 0
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: '',
+          variant: 'panel',
+          ariaLabel: 'Panel tabs',
+          onActivate: () => {},
+          onClose: () => {},
+          onCloseOthers: () => {},
+          onCloseAll: () => {
+            closeAllCalls += 1
+          },
+          renderMenuItems: (item) => {
+            customMenuCalledFor.push(item.key)
+            return e('div', null, `Custom ${item.key}`)
+          },
+        }),
+      )
+    })
+
+    assert.deepEqual(customMenuCalledFor, [], 'inactive strip must not build custom menu items for background tab 0')
+    assert.equal(host.querySelectorAll('[role="tab"][aria-selected="true"]').length, 0)
+    const menuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')
+    assert.ok(menuBtn !== null, 'Close All menu stays available when background tabs are open')
+
+    await act(async () => {
+      menuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      menuBtn.click()
+    })
+    const menuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    assert.deepEqual(
+      menuItems.map((el) => el.textContent?.trim()),
+      ['Close All'],
+      'inactive strip menu only exposes Close All',
+    )
+    await act(async () => {
+      menuItems[0]!.click()
+    })
+    assert.equal(closeAllCalls, 1)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

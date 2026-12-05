@@ -5,8 +5,9 @@
  * - Split-pane / standalone fallback (`!useScreenSidebarHosted().hosted`): renders a
  *   compact "Folders" `<Popover>` trigger inside the top `36px` `<TabStrip>` row,
  *   reusing `NotesSidebar` without stealing the primary host sidebar;
- * - Top `36px` `<TabStrip variant="panel">`: fixed `__list__` tab + dynamic preview/pinned
- *   note tabs, with compact `size="sm"` Edit/Cancel/Save/Delete controls in `trailing`;
+ * - Top `36px` `<TabStrip variant="panel">` (shown whenever >= 1 note tab is open):
+ *   compact `28px` list-canvas toggle button in `leading` + pure open-note document tabs,
+ *   with compact `size="sm"` Outline/Edit/Done controls in `trailing`;
  * - Bounded React `<Activity>` keep-alive preserving open editor state, unsaved drafts,
  *   and Milkdown Undo/Redo history across tab switches without confirm-dialog friction;
  * - `<ConfirmDialog danger>` gating permanent deletion and closing dirty tabs.
@@ -50,7 +51,6 @@ import {
   type NotesLibraryScreenProps,
 } from './useNotesLibraryModel.ts'
 import {
-  NOTES_LIST_TAB_KEY,
   parseNoteTabKey,
   stripLeadingDuplicateH1,
 } from './models.ts'
@@ -125,9 +125,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const sidebarContent = <NotesSidebar {...sidebarProps} />
 
-  const showTabStrip = model.tabItems.length > 1
-  const activeNoteTabKey =
-    model.activeTabKey === NOTES_LIST_TAB_KEY ? '' : model.activeTabKey
+  const showTabStrip = model.tabItems.length > 0
+  const activeNoteTabKey = model.activeTabKey
   const activeSession = model.activeSession
   const activeNote = activeSession?.note
   const savingActive = activeSession?.saving === true
@@ -237,7 +236,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const renderTabMenuItems = useCallback(
     (item: TabStripItem, closeMenu: () => void): ReactNode => {
-      if (item.key === NOTES_LIST_TAB_KEY) return null
+      if (item.key === '' || item.key !== model.activeTabKey) return null
       const session = model.sessionsByPath[item.key]
       const note = session?.note
       if (note === undefined) return null
@@ -301,6 +300,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       )
     },
     [
+      model.activeTabKey,
       model.sessionsByPath,
       model.deleting,
       model.askAiForNote,
@@ -416,7 +416,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </div>
   ) : (
     <div className="notes-stage-body">
-      <Activity mode={model.activeTabKey === NOTES_LIST_TAB_KEY ? 'visible' : 'hidden'}>
+      <Activity mode={activeNoteTabKey === '' ? 'visible' : 'hidden'}>
         <NoteStreamView
           locale={model.locale}
           folder={model.folder}
@@ -433,7 +433,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onSelectTag={model.setTagFilter}
           onSelectFolder={model.selectFolder}
           onSelectAllNotes={model.selectAllNotes}
-          onSelectNote={model.selectNote}
           onOpenNotePinned={model.openNotePinned}
           onResetFilters={model.resetFilters}
           onRescueSearchInAllNotes={model.rescueSearchInAllNotes}
@@ -566,9 +565,23 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             renderMenuItems={renderTabMenuItems}
             labels={tabStripLabels}
             leading={
-              foldersPopover !== null ? (
-                <div className="notes-folders-popover-slot">{foldersPopover}</div>
-              ) : undefined
+              <div className="notes-tabstrip-leading">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  icon="book-open"
+                  className="notes-list-tab-btn"
+                  active={activeNoteTabKey === ''}
+                  aria-pressed={activeNoteTabKey === ''}
+                  label={
+                    model.folder !== ''
+                      ? `${t(NOTES_COPY.showNotesList)} · ${model.folder}`
+                      : t(NOTES_COPY.showNotesList)
+                  }
+                  onClick={model.showListView}
+                />
+                {foldersPopover}
+              </div>
             }
             trailing={tabStripTrailing}
           />

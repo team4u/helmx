@@ -44,7 +44,6 @@ import {
 import {
   NOTES_CLIENT_META_DOC,
   NOTES_DEFAULT_VAULT_ID,
-  NOTES_LIST_TAB_KEY,
   collectAllDirPaths,
   computeScopedTagCounts,
   filterNoteTree,
@@ -58,17 +57,22 @@ import {
   normalizeFolderParam,
   parseNoteTabKey,
   parsePersistedPinnedNoteTabs,
+  parsePersistedSessionNoteTabs,
   parsePersistedVaultId,
   readMetaRev,
   sanitizePinnedNoteTabs,
+  sanitizeSessionNoteTabs,
+  sessionNoteTabsEqual,
   stringArraysEqual,
   vaultActionParam,
+  vaultTabsScopeKey,
   type NoteReadResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
   type NotesIndexResult,
   type NotesVaultInfo,
+  type PersistedNotesSessionTabs,
 } from './models.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
@@ -125,37 +129,59 @@ function createEmptySession(tabKey: string): NoteTabSession {
 function buildInitialTabState(
   vaultId: string,
   initialPath: string,
-  listLabel: string,
+  hasExplicitListScope: boolean,
   isSplit: boolean,
+  persistedSessionTabs: PersistedNotesSessionTabs | null,
   persistedPinnedTabs: readonly string[],
 ): TabStripState {
-  const fixedTab: TabStripItem = {
-    key: NOTES_LIST_TAB_KEY,
-    label: listLabel,
-    icon: 'book-open',
-    fixed: true,
-    preview: false,
-  }
   let state: TabStripState = {
-    tabs: [fixedTab],
-    activeKey: NOTES_LIST_TAB_KEY,
+    tabs: [],
+    activeKey: '',
     mru: [],
   }
 
-  if (!isSplit && vaultId === NOTES_DEFAULT_VAULT_ID) {
-    for (const notePath of persistedPinnedTabs) {
-      state = openTab(
-        state,
-        {
-          key: notePath,
-          label: getNoteBasenameTitle(notePath),
-          icon: 'file-text',
-          title: notePath,
-        },
-        { mode: 'pinned', insertAfterActive: false },
-      )
+  if (!isSplit) {
+    if (persistedSessionTabs !== null && persistedSessionTabs.tabs.length > 0) {
+      for (const entry of persistedSessionTabs.tabs) {
+        const { vaultId: entryVaultId, relPath } = parseNoteTabKey(entry.key)
+        if (entryVaultId !== vaultId) continue
+        state = openTab(
+          state,
+          {
+            key: entry.key,
+            label: getNoteBasenameTitle(relPath),
+            icon: 'file-text',
+            title: relPath,
+          },
+          { mode: entry.preview === true ? 'preview' : 'pinned', insertAfterActive: false },
+        )
+      }
+      if (
+        !hasExplicitListScope &&
+        persistedSessionTabs.activeKey !== '' &&
+        state.tabs.some((t) => t.key === persistedSessionTabs.activeKey)
+      ) {
+        state = activateTab(state, persistedSessionTabs.activeKey)
+      } else {
+        state = { ...state, activeKey: '' }
+      }
+    } else if (persistedPinnedTabs.length > 0) {
+      for (const tabKey of persistedPinnedTabs) {
+        const { vaultId: entryVaultId, relPath } = parseNoteTabKey(tabKey)
+        if (entryVaultId !== vaultId) continue
+        state = openTab(
+          state,
+          {
+            key: tabKey,
+            label: getNoteBasenameTitle(relPath),
+            icon: 'file-text',
+            title: relPath,
+          },
+          { mode: 'pinned', insertAfterActive: false },
+        )
+      }
+      state = { ...state, activeKey: '' }
     }
-    state = activateTab(state, NOTES_LIST_TAB_KEY)
   }
 
   if (initialPath !== '') {
@@ -171,7 +197,7 @@ function buildInitialTabState(
           icon: 'file-text',
           title: initialPath,
         },
-        { mode: 'preview' },
+        { mode: 'pinned' },
       )
     }
   }
@@ -227,6 +253,7 @@ export interface NotesLibraryModel {
   rescueSearchInAllNotes: () => void
   toggleDir: (dirPath: string) => void
   selectAllNotes: () => void
+  showListView: () => void
   selectFolder: (dirPath: string) => void
   selectNote: (notePath: string) => void
   openNotePinned: (notePath: string) => void
@@ -363,12 +390,23 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const autoSaveDelayMs = Math.max(0, props.autoSaveDelayMs ?? NOTES_AUTOSAVE_DELAY_MS)
 
   // --- Tab strip state primitive ---
-  const listTabLabel =
-    folder !== '' ? folder : resolveLocalizedText(NOTES_COPY.allNotes, locale)
+  const vaultScopeKey = vaultTabsScopeKey(activeVaultId)
+  const hasExplicitListScope = folder !== '' || tagFilter !== ''
+
+  const [persistedSessionTabs, setPersistedSessionTabs, clearPersistedSessionTabs] =
+    usePersistedState<PersistedNotesSessionTabs | null>('open-tabs', null, {
+      tier: 'session',
+      scopeKey: vaultScopeKey,
+      enabled: !isSplit,
+      parse: parsePersistedSessionNoteTabs,
+    })
+  const persistedSessionTabsRef = useRef(persistedSessionTabs)
+  persistedSessionTabsRef.current = persistedSessionTabs
 
   const [persistedPinnedTabs, setPersistedPinnedTabs, clearPersistedPinnedTabs] =
     usePersistedState<string[]>('pinned-tabs', EMPTY_STRING_ARRAY, {
       tier: 'local',
+      scopeKey: vaultScopeKey,
       enabled: !isSplit,
       parse: parsePersistedPinnedNoteTabs,
     })
@@ -376,10 +414,18 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   persistedPinnedTabsRef.current = persistedPinnedTabs
 
   const [tabState, setTabState] = useState<TabStripState>(() =>
-    buildInitialTabState(activeVaultId, selectedPath, listTabLabel, isSplit, persistedPinnedTabs),
+    buildInitialTabState(
+      activeVaultId,
+      selectedPath,
+      hasExplicitListScope,
+      isSplit,
+      persistedSessionTabs,
+      persistedPinnedTabs,
+    ),
   )
   const tabStateByVaultRef = useRef<Map<string, TabStripState>>(new Map())
   const prevVaultIdRef = useRef(activeVaultId)
+  const tabStateVaultRef = useRef(activeVaultId)
   const tabStateRef = useRef(tabState)
   tabStateRef.current = tabState
 
@@ -439,8 +485,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     (next: TabStripState, options?: { push?: boolean }): void => {
       tabStateRef.current = next
       setTabState(next)
-      const nextPath =
-        next.activeKey === NOTES_LIST_TAB_KEY ? '' : parseNoteTabKey(next.activeKey).relPath
+      const nextPath = next.activeKey === '' ? '' : parseNoteTabKey(next.activeKey).relPath
       if (nextPath !== lastSyncedPathRef.current) {
         syncUrlPath(nextPath, options)
       }
@@ -549,7 +594,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       tabKey: string,
       opts: { silent?: boolean; forceResetDraft?: boolean } = {},
     ): Promise<void> => {
-      if (tabKey === '' || tabKey === NOTES_LIST_TAB_KEY) return
+      if (tabKey === '') return
       const { vaultId, relPath } = parseNoteTabKey(tabKey)
       const reqId = (readReqSeqByPathRef.current.get(tabKey) ?? 0) + 1
       readReqSeqByPathRef.current.set(tabKey, reqId)
@@ -709,27 +754,51 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     return getNoteBasenameTitle(relPath)
   }, [])
 
-  // Keep fixed list tab label synchronized with active folder & locale.
+  // Dual-tier per-vault tab persistence via shared `@helmx/ui` `usePersistedState`:
+  // - `tier: 'session'` (`open-tabs`): full live tab strip (incl. preview + activeKey) for lossless in-tab round-trips;
+  // - `tier: 'local'` (`pinned-tabs`): durable pinned baseline for brand-new browser tabs across all vaults.
   useEffect(() => {
-    updateTabState((prev) => updateTabMeta(prev, NOTES_LIST_TAB_KEY, { label: listTabLabel }))
-  }, [listTabLabel, updateTabState])
+    if (isSplit || tabStateVaultRef.current !== activeVaultId) return
 
-  // Persist ONLY default-vault pinned note tab paths for primary screens (!isSplit).
-  useEffect(() => {
-    if (isSplit || activeVaultId !== NOTES_DEFAULT_VAULT_ID) return
     const pinnedPaths = sanitizePinnedNoteTabs(
       tabState.tabs
         .filter((t) => t.fixed !== true && t.preview !== true)
         .map((t) => t.key),
     )
-    if (stringArraysEqual(pinnedPaths, persistedPinnedTabsRef.current)) return
-    persistedPinnedTabsRef.current = pinnedPaths
-    if (pinnedPaths.length === 0) {
-      clearPersistedPinnedTabs()
-    } else {
-      setPersistedPinnedTabs(pinnedPaths)
+    if (!stringArraysEqual(pinnedPaths, persistedPinnedTabsRef.current)) {
+      persistedPinnedTabsRef.current = pinnedPaths
+      if (pinnedPaths.length === 0) {
+        clearPersistedPinnedTabs()
+      } else {
+        setPersistedPinnedTabs(pinnedPaths)
+      }
     }
-  }, [isSplit, activeVaultId, tabState.tabs, setPersistedPinnedTabs, clearPersistedPinnedTabs])
+
+    const sessionSnap = sanitizeSessionNoteTabs(
+      tabState.tabs
+        .filter((t) => t.fixed !== true)
+        .map((t) => (t.preview === true ? { key: t.key, preview: true } : { key: t.key })),
+      tabState.activeKey,
+    )
+    const nextSession = sessionSnap.tabs.length > 0 ? sessionSnap : null
+    if (!sessionNoteTabsEqual(nextSession, persistedSessionTabsRef.current)) {
+      persistedSessionTabsRef.current = nextSession
+      if (nextSession === null) {
+        clearPersistedSessionTabs()
+      } else {
+        setPersistedSessionTabs(nextSession)
+      }
+    }
+  }, [
+    isSplit,
+    activeVaultId,
+    tabState.tabs,
+    tabState.activeKey,
+    setPersistedPinnedTabs,
+    clearPersistedPinnedTabs,
+    setPersistedSessionTabs,
+    clearPersistedSessionTabs,
+  ])
 
   // --- Bounded `<Activity>` keep-alive ---
   // Protected keys: all tabs currently editing or dirty.
@@ -854,6 +923,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     setQuery,
     resetFilters,
     selectAllNotes,
+    showListView,
     selectFolder,
   } = useNoteListViewState({
     isSplit,
@@ -970,6 +1040,19 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     fetchIndex,
   })
 
+  // Sync initial session-restored active note back into URL `?path` when entering bare screen URL.
+  const initialSessionPathSyncedRef = useRef(false)
+  useEffect(() => {
+    if (initialSessionPathSyncedRef.current) return
+    initialSessionPathSyncedRef.current = true
+    if (selectedPath === '' && tabStateRef.current.activeKey !== '') {
+      const restoredRelPath = parseNoteTabKey(tabStateRef.current.activeKey).relPath
+      if (restoredRelPath !== '') {
+        syncUrlPath(restoredRelPath)
+      }
+    }
+  }, [selectedPath, syncUrlPath])
+
   // Sync external URL `path` changes (initial mount deep link, browser Back/Forward, Mod+K).
   useEffect(() => {
     const selectedTabKey =
@@ -987,7 +1070,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
     lastSyncedPathRef.current = selectedPath
     if (selectedTabKey === '') {
-      updateTabState((prev) => activateTab(prev, NOTES_LIST_TAB_KEY))
+      updateTabState((prev) => (prev.activeKey === '' ? prev : { ...prev, activeKey: '' }))
       return
     }
 
@@ -1004,7 +1087,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           icon: 'file-text',
           title: selectedPath,
         },
-        { mode: 'preview' },
+        { mode: 'pinned' },
       )
     })
 
@@ -1014,10 +1097,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [activeVaultId, selectedPath, fetchNote, resolveNoteLabel, expandDirAndAncestors, updateTabState])
 
-  // Ensure the active note tab has loaded content (e.g. restored pinned tab from persisted state).
+  // Ensure the active note tab has loaded content (e.g. restored tab from persisted state).
   useEffect(() => {
     const activeKey = tabState.activeKey
-    if (activeKey === '' || activeKey === NOTES_LIST_TAB_KEY) return
+    if (activeKey === '') return
     const sess = sessionsRef.current[activeKey]
     if (sess === undefined || (sess.note === undefined && !sess.loading && sess.error === undefined)) {
       void fetchNote(activeKey)
@@ -1061,7 +1144,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     void fetchVaults()
     void fetchIndex({ silent: true })
     for (const notePath of keptAliveKeysRef.current) {
-      if (notePath === NOTES_LIST_TAB_KEY) continue
+      if (notePath === '') continue
       const sess = sessionsRef.current[notePath]
       if (sess?.editing === true) continue
       if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
@@ -1098,8 +1181,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       buildInitialTabState(
         activeVaultId,
         selectedPath,
-        listTabLabel,
+        hasExplicitListScope,
         isSplit,
+        persistedSessionTabsRef.current,
         persistedPinnedTabsRef.current,
       )
     if (targetTabKey !== '') {
@@ -1114,16 +1198,22 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
             icon: 'file-text',
             title: selectedPath,
           },
-          { mode: 'preview' },
+          { mode: 'pinned' },
         )
       }
-    } else {
-      nextTabState = activateTab(nextTabState, NOTES_LIST_TAB_KEY)
+    } else if (restored !== undefined) {
+      nextTabState = { ...nextTabState, activeKey: '' }
     }
 
-    lastSyncedPathRef.current = selectedPath
+    tabStateVaultRef.current = activeVaultId
+    const nextActivePath =
+      nextTabState.activeKey === '' ? '' : parseNoteTabKey(nextTabState.activeKey).relPath
+    lastSyncedPathRef.current = nextActivePath
     tabStateRef.current = nextTabState
     setTabState(nextTabState)
+    if (selectedPath === '' && nextActivePath !== '') {
+      syncUrlPath(nextActivePath)
+    }
     setIndex(undefined)
     setIndexError(undefined)
     setIndexNodeOffline(false)
@@ -1131,14 +1221,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [
     activeVaultId,
     flushEditingTabIfDirty,
+    hasExplicitListScope,
     hasLoadedIndexRef,
     isSplit,
-    listTabLabel,
     resolveNoteLabel,
     selectedPath,
     setIndex,
     setIndexError,
     setIndexNodeOffline,
+    syncUrlPath,
   ])
 
   // --- Per-note editing lifecycle ---
@@ -1186,7 +1277,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
         expandDirAndAncestors(getParentFolder(created.path))
         const prevTabs = tabStateRef.current
-        const shouldPush = prevTabs.activeKey === NOTES_LIST_TAB_KEY
+        const shouldPush = prevTabs.activeKey === ''
         const nextTabs = openTab(
           prevTabs,
           {
@@ -1379,7 +1470,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const reloadNote = useCallback(
     (notePath: string): void => {
-      if (notePath === '' || notePath === NOTES_LIST_TAB_KEY) return
+      if (notePath === '') return
       clearAutoSaveTimer(notePath)
       stagedRemovedAssetsByPathRef.current.delete(notePath)
       const uploadedToReclaim = consumeAssetPathsFromSessionMap(
@@ -1423,7 +1514,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     void fetchVaults()
     void fetchIndex()
     for (const notePath of keptAliveKeysRef.current) {
-      if (notePath === NOTES_LIST_TAB_KEY) continue
+      if (notePath === '') continue
       const sess = sessionsRef.current[notePath]
       if (sess?.editing === true) continue
       if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
@@ -1476,8 +1567,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [expandedDirs, index, query])
 
   const rescueSearchInAllNotes = useCallback((): void => {
-    flushEditingTabIfDirty(tabStateRef.current.activeKey, NOTES_LIST_TAB_KEY)
-    const nextTabs = activateTab(tabStateRef.current, NOTES_LIST_TAB_KEY)
+    flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
+    const nextTabs: TabStripState =
+      tabStateRef.current.activeKey === ''
+        ? tabStateRef.current
+        : { ...tabStateRef.current, activeKey: '' }
     tabStateRef.current = nextTabs
     setTabState(nextTabs)
     lastSyncedPathRef.current = ''
@@ -1490,9 +1584,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const activeTabKey = tabState.activeKey
   const activeNotePath =
-    activeTabKey === NOTES_LIST_TAB_KEY ? '' : parseNoteTabKey(activeTabKey).relPath
+    activeTabKey === '' ? '' : parseNoteTabKey(activeTabKey).relPath
   const activeSession =
-    activeTabKey !== NOTES_LIST_TAB_KEY ? sessionsByPath[activeTabKey] : undefined
+    activeTabKey !== '' ? sessionsByPath[activeTabKey] : undefined
   const activeIsDirty = isNoteSessionDirty(activeSession)
 
   return {
@@ -1543,6 +1637,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     rescueSearchInAllNotes,
     toggleDir,
     selectAllNotes,
+    showListView,
     selectFolder,
     selectNote,
     openNotePinned,

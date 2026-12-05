@@ -63,7 +63,6 @@ export interface NoteStreamViewProps {
   onSelectTag: (tag: string) => void
   onSelectFolder: (folder: string) => void
   onSelectAllNotes: () => void
-  onSelectNote: (notePath: string) => void
   onOpenNotePinned: (notePath: string) => void
   onResetFilters: () => void
   onRescueSearchInAllNotes: () => void
@@ -89,7 +88,6 @@ export function NoteStreamView({
   onSelectTag,
   onSelectFolder,
   onSelectAllNotes,
-  onSelectNote,
   onOpenNotePinned,
   onResetFilters,
   onRescueSearchInAllNotes,
@@ -388,8 +386,7 @@ export function NoteStreamView({
                     <button
                       type="button"
                       className="notes-card-main"
-                      onClick={() => onSelectNote(item.path)}
-                      onDoubleClick={() => onOpenNotePinned(item.path)}
+                      onClick={() => onOpenNotePinned(item.path)}
                     >
                       <div className="notes-card-head">
                         <span className="notes-card-title">{item.title}</span>

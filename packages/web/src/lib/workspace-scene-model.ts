@@ -46,7 +46,7 @@ import {
   type RightStageTabMode,
 } from './right-stage-model.js'
 import { isSpaceTargetAvailable, type SpaceTargetInput } from './space-navigation.js'
-import { isPrototypeParamKey, type ResolvedTarget, type SidebarSpace } from './types.js'
+import { isPrototypeParamKey, type ResolvedTarget, type SidebarSpace, type SpaceMemoryKey } from './types.js'
 import {
   formatResolvedTargetToken,
   formatRightFrameToken,
@@ -63,7 +63,15 @@ export const WORKSPACE_SCENE_ADDRESS = Object.freeze({
 })
 
 const MAX_LABEL_LENGTH = 256
+const MAX_QUICK_ENTRY_SPACE_MEMORY = 16
 const VALID_SIDEBAR_SPACES: readonly SidebarSpace[] = ['conversations', 'views', 'settings']
+const VALID_SIDEBAR_SPACE_SET = new Set<string>(VALID_SIDEBAR_SPACES)
+
+function isQuickEntrySpaceMemoryKey(key: string): key is `screen:${string}` {
+  if (!key.startsWith('screen:') || isPrototypeParamKey(key)) return false
+  const parsed = parseWorkspaceTabKeyToTarget(key)
+  return parsed !== null && parsed.kind === 'screen'
+}
 
 export interface PersistedTabRightStage {
   tabs: string[]
@@ -94,7 +102,7 @@ export interface WorkspaceSceneSnapshot {
   activeKey: string
   tabs: PersistedTabScene[]
   mru: string[]
-  spaceMemory: Partial<Record<SidebarSpace, string>>
+  spaceMemory: Partial<Record<SpaceMemoryKey, string>>
   recentlyClosed: PersistedClosedTabScene[]
 }
 
@@ -103,7 +111,7 @@ export interface SerializeWorkspaceSceneInput {
   readonly tabRightMemory: ReadonlyMap<string, RememberedTabRightStage>
   readonly activePrimaryTarget?: ResolvedTarget
   readonly activeRightStage?: RememberedTabRightStage
-  readonly spaceMemory: Readonly<Partial<Record<SidebarSpace, ResolvedTarget>>>
+  readonly spaceMemory: Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>>
 }
 
 export interface BootSceneResolution {
@@ -112,7 +120,7 @@ export interface BootSceneResolution {
   readonly rightCollapsed: boolean
   readonly rightMaximized: boolean
   readonly tabRightMemory: Map<string, RememberedTabRightStage>
-  readonly spaceMemory: Partial<Record<SidebarSpace, ResolvedTarget>>
+  readonly spaceMemory: Partial<Record<SpaceMemoryKey, ResolvedTarget>>
 }
 
 export interface HomeLandingSceneCandidate {
@@ -288,7 +296,7 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
   const rawActiveKey = typeof raw['activeKey'] === 'string' ? raw['activeKey'] : ''
   const activeKey = seenTabKeys.has(rawActiveKey) ? rawActiveKey : (mru[0] ?? tabs[0]?.key ?? '')
 
-  const spaceMemory: Partial<Record<SidebarSpace, string>> = {}
+  const spaceMemory: Partial<Record<SpaceMemoryKey, string>> = {}
   const rawSpace = raw['spaceMemory']
   if (isPlainRecord(rawSpace)) {
     for (const space of VALID_SIDEBAR_SPACES) {
@@ -298,6 +306,18 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
       const parsed = parseResolvedTargetToken(token)
       if (parsed === null) continue
       spaceMemory[space] = formatResolvedTargetToken(parsed)
+    }
+    let quickCount = 0
+    for (const [key, token] of Object.entries(rawSpace)) {
+      if (VALID_SIDEBAR_SPACE_SET.has(key)) continue
+      if (quickCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
+      if (!isQuickEntrySpaceMemoryKey(key)) continue
+      if (typeof token !== 'string' || token === '') continue
+      const parsed = parseResolvedTargetToken(token)
+      if (parsed === null || parsed.kind !== 'screen') continue
+      if (targetToWorkspaceTabKey(parsed) !== key) continue
+      spaceMemory[key] = formatResolvedTargetToken(parsed)
+      quickCount += 1
     }
   }
 
@@ -429,12 +449,21 @@ export function serializeWorkspaceSceneSnapshot(
       : workspaceTabs.strip.activeKey
   const activeKey = includedKeys.has(preferredActive) ? preferredActive : (mru[0] ?? tabs[0]?.key ?? '')
 
-  const serializedSpaceMemory: Partial<Record<SidebarSpace, string>> = {}
+  const serializedSpaceMemory: Partial<Record<SpaceMemoryKey, string>> = {}
   for (const space of VALID_SIDEBAR_SPACES) {
     const remembered = spaceMemory[space]
     if (remembered !== undefined) {
       serializedSpaceMemory[space] = formatResolvedTargetToken(remembered)
     }
+  }
+  let quickSerializedCount = 0
+  for (const [key, remembered] of Object.entries(spaceMemory)) {
+    if (VALID_SIDEBAR_SPACE_SET.has(key) || remembered === undefined) continue
+    if (quickSerializedCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
+    if (!isQuickEntrySpaceMemoryKey(key)) continue
+    if (remembered.kind !== 'screen' || targetToWorkspaceTabKey(remembered) !== key) continue
+    serializedSpaceMemory[key] = formatResolvedTargetToken(remembered)
+    quickSerializedCount += 1
   }
 
   const recentlyClosed: PersistedClosedTabScene[] = []
@@ -525,8 +554,8 @@ export function clearWorkspaceScene(uiState: UiStateStore): void {
 
 export function hydrateSpaceMemoryFromScene(
   snapshot: WorkspaceSceneSnapshot | undefined,
-): Partial<Record<SidebarSpace, ResolvedTarget>> {
-  const memory: Partial<Record<SidebarSpace, ResolvedTarget>> = {}
+): Partial<Record<SpaceMemoryKey, ResolvedTarget>> {
+  const memory: Partial<Record<SpaceMemoryKey, ResolvedTarget>> = {}
   if (snapshot === undefined) return memory
   for (const space of VALID_SIDEBAR_SPACES) {
     const token = snapshot.spaceMemory[space]
@@ -534,6 +563,17 @@ export function hydrateSpaceMemoryFromScene(
     const parsed = parseResolvedTargetToken(token)
     if (parsed !== null) {
       memory[space] = parsed
+    }
+  }
+  let quickCount = 0
+  for (const [key, token] of Object.entries(snapshot.spaceMemory)) {
+    if (VALID_SIDEBAR_SPACE_SET.has(key) || token === undefined) continue
+    if (quickCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
+    if (!isQuickEntrySpaceMemoryKey(key)) continue
+    const parsed = parseResolvedTargetToken(token)
+    if (parsed !== null && parsed.kind === 'screen' && targetToWorkspaceTabKey(parsed) === key) {
+      memory[key] = parsed
+      quickCount += 1
     }
   }
   return memory

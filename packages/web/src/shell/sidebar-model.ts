@@ -19,7 +19,14 @@ import { parseLocalizedText, resolveLocalizedText } from '@helmx/protocol/browse
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { collectQuickEntryScreenKeys, isQuickEntryScreenTarget, matchesScreenEntryTarget } from '../lib/space-navigation.js'
-import { CENTER_TARGETS, resolveTargetString, type HelmxStoreValue, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
+import {
+  CENTER_TARGETS,
+  resolveTargetString,
+  type HelmxStoreValue,
+  type QualifiedUiSpec,
+  type ResolvedTarget,
+  type SpaceMemoryKey,
+} from '../lib/types.js'
 import {
   resolveWorkspaceTabTarget,
   targetToWorkspaceTabKey,
@@ -635,23 +642,33 @@ export function isPinnedOpenClickEvent(
 /**
  * Resolve the target to open when clicking a sidebar view (`screen`) or settings
  * center: if that tab is already open in `workspaceTabs`, restore its saved
- * `TabScene` target (keeping `sp.*` params, center sub-tab, or open drawer)
- * unless the clicked entry explicitly constrains different params.
+ * `TabScene` target (keeping `sp.*` params, center sub-tab, or open drawer);
+ * otherwise for `quickEntry` screens whose preview workspace tab was replaced
+ * (e.g. on mobile), fall back to `spaceMemory` so clicking the rail entry
+ * returns to the last visited route params.
  */
 export function resolveSidebarTabTarget(
   baseTarget: ResolvedTarget,
   workspaceTabs: WorkspaceTabsControllerState | undefined,
+  spaceMemory?: Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>>,
 ): ResolvedTarget {
-  if (workspaceTabs === undefined) return baseTarget
   const tabKey = targetToWorkspaceTabKey(baseTarget)
-  if (!workspaceTabs.strip.tabs.some((tab) => tab.key === tabKey)) return baseTarget
-  const saved = resolveWorkspaceTabTarget(workspaceTabs, tabKey)
-  if (saved === null) return baseTarget
-  if (baseTarget.kind === 'screen') {
-    return matchesScreenEntryTarget(saved, baseTarget) ? saved : baseTarget
+  if (workspaceTabs !== undefined && workspaceTabs.strip.tabs.some((tab) => tab.key === tabKey)) {
+    const saved = resolveWorkspaceTabTarget(workspaceTabs, tabKey)
+    if (saved !== null) {
+      if (baseTarget.kind === 'screen') {
+        return matchesScreenEntryTarget(saved, baseTarget) ? saved : baseTarget
+      }
+      if ((CENTER_TARGETS as readonly string[]).includes(baseTarget.kind) && saved.kind === baseTarget.kind) {
+        return saved
+      }
+    }
   }
-  if ((CENTER_TARGETS as readonly string[]).includes(baseTarget.kind) && saved.kind === baseTarget.kind) {
-    return saved
+  if (baseTarget.kind === 'screen' && spaceMemory !== undefined) {
+    const remembered = spaceMemory[tabKey as SpaceMemoryKey]
+    if (remembered !== undefined && matchesScreenEntryTarget(remembered, baseTarget)) {
+      return remembered
+    }
   }
   return baseTarget
 }
