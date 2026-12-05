@@ -185,7 +185,7 @@ export interface WorkflowSpawnRequest {
     effectiveCwd?: string
   }
   resumeRef?: string
-  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string) => void
+  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string) => void
   onGateResult?: (gate: WorkflowGateResult) => void
 }
 
@@ -195,6 +195,7 @@ export interface WorkflowSpawnResult {
   error?: string
   timedOut?: boolean
   model?: string
+  thinkingLevel?: string
   executionInfo?: AgentExecutionInfo
   gate?: WorkflowGateResult
 }
@@ -208,7 +209,7 @@ export interface ResumeAgentOptions {
   timeoutMs?: number
   attachments?: string[]
   maxSubagentDepth?: number
-  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string) => void
+  onResolved?: (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string) => void
   onGateResult?: (gate: WorkflowGateResult) => void
 }
 

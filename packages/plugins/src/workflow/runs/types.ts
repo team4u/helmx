@@ -156,6 +156,21 @@ export interface RunDetail {
   subagentMeta?: { agentType?: string; execution?: AgentExecutionInfo }
 }
 
+export interface InPlaceSubagentRestartOptions {
+  model: string
+  effort?: string
+  prompt?: string
+  applyModelUpdate: (childConversationId: number) => Promise<{ model: string; thinkingLevel?: string }>
+}
+
+export interface InPlaceSubagentRestartResult {
+  nodeId: string
+  conversationId: number
+  model: string
+  thinkingLevel?: string
+  attempt: number
+}
+
 /** In-flight runtime handle held exclusively in `WorkflowService.active`. */
 export interface ActiveRun {
   readonly runId: string
@@ -177,6 +192,10 @@ export interface ActiveRun {
   pendingEventTimer?: ReturnType<typeof setTimeout>
   userAborted?: boolean
   suspended?: boolean
+  /** True while an active subagent run is executing a same-runId in-place model-switch restart. */
+  restartingInPlace?: boolean
+  /** Hook installed by SubagentRunDriver to abort only the current turn and restart in place under the same runId. */
+  restartSubagent?: (options: InPlaceSubagentRestartOptions) => Promise<InPlaceSubagentRestartResult>
   settleError?: unknown
   /** Latest derived summary snapshot. */
   summary: WorkflowRunSummary

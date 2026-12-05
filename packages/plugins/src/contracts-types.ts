@@ -89,6 +89,8 @@ export interface WorkflowNodeState {
   gate?: AgentGateResult
   /** 节点实际或请求的模型标识。 */
   model?: string
+  /** 节点实际生效的思考等级（内核钳制后的真实值；无推理或 'off' 时省略）。 */
+  thinkingLevel?: string
   /** 节点执行尝试次数（重试时 > 1）。 */
   attempt?: number
   tokens?: number

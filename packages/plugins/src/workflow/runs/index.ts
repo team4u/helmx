@@ -53,12 +53,17 @@ export {
   buildEngineHost,
   createWorkflowEngineHost,
   deriveSubagentNameFromPrompt,
+  normalizeWorkflowThinkingLevel,
+  readConversationModel,
+  readConversationModelSpec,
   type EngineHostBridgeDeps,
   type WorkflowServiceHost,
 } from './spawn-bridge.js'
 export type {
   ActiveRun,
   DslWorkflowRunHeader,
+  InPlaceSubagentRestartOptions,
+  InPlaceSubagentRestartResult,
   PersistedSubagentSpec,
   RunDetail,
   RunHeader,

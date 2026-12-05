@@ -366,7 +366,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         resume: {
           type: 'string',
           description:
-            'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (do not resume a running subagent; wait for automatic steer report or use workflow_steer)',
+            'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (do not resume a running subagent; wait for automatic steer report, use workflow_steer for guidance, or use workflow_switch_model to change its model live/restart)',
         },
         model: {
           type: 'string',

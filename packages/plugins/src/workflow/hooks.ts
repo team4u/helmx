@@ -17,7 +17,7 @@ import {
   buildForkedChildContextBoundary,
   errorMessageOf,
 } from '../shared-helpers.js'
-import { WORKFLOW_STEER_TOOL_NAME } from './actions.js'
+import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './actions.js'
 import { depthExceededError, type ManagedSubagentRegistry } from './depth.js'
 import type { RunsProjection } from './projection.js'
 import type { WorkflowService } from './runs/index.js'
@@ -100,6 +100,7 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
     }
     if (isLeaf || turn.conversation.ownedBy === 'helmx') {
       drop.add(WORKFLOW_STEER_TOOL_NAME)
+      drop.add(WORKFLOW_SWITCH_MODEL_TOOL_NAME)
     }
     const tools = drop.size > 0 ? turn.tools.filter((t) => !drop.has(t.name)) : turn.tools
     const toolsChanged = tools.length !== turn.tools.length
@@ -121,12 +122,15 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
     }
   })
 
-  // ---- turn_settled（outcome=aborted）：fire-and-forget 级联取消子树内 run ----
+  // ---- turn_settled（outcome=aborted）：fire-and-forget 级联取消子树内 run + 同步取消由该子会话承载的活跃单子代理（含在途 gate） ----
   ctx.hook.onTurnSettled((payload) => {
     if (payload.outcome !== 'aborted') return
     if (ctx.host.isClosing && workflows.isAutoRecoverOnRestart()) return
     const conversationId = payload.conversation.id
-    void workflows.cancelRunsUnderConversation(conversationId).catch((error: unknown) => {
+    void Promise.all([
+      workflows.cancelRunsUnderConversation(conversationId),
+      workflows.abortSubagentRunByChildConversation(conversationId),
+    ]).catch((error: unknown) => {
       const message = errorMessageOf(error)
       process.stderr.write(
         `builtin:workflow: 会话 ${conversationId} 中止后的后台运行级联取消失败: ${message}\n`,

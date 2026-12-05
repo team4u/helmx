@@ -29,10 +29,22 @@ import {
 } from './active-runs.js'
 import { applyTerminalResumability, classifyRunFailureCode, inspectRunResumability } from './resumability.js'
 import { childIdsOfHeader, formatResultPreview, newRunId } from './run-repository.js'
-import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModel } from './spawn-bridge.js'
-import type { ActiveRun, PersistedSubagentSpec, RunDetail, SubagentRunHeader } from './types.js'
+import {
+  abortChildConversation,
+  deriveSubagentNameFromPrompt,
+  readConversationModelSpec,
+} from './spawn-bridge.js'
+import type {
+  ActiveRun,
+  InPlaceSubagentRestartOptions,
+  InPlaceSubagentRestartResult,
+  PersistedSubagentSpec,
+  RunDetail,
+  SubagentRunHeader,
+} from './types.js'
 
 const SUBAGENT_RESUME_PROMPT = '前次执行中断或未通过验收，请检查当前工作区状态并继续完成原任务。'
+const SUBAGENT_MODEL_SWITCH_PROMPT = '模型已切换，请基于当前工作区与会话上下文继续完成原任务。'
 
 export type SubagentSpawnMode =
   | { isReattach: false; originalRequest: AgentSpawnRequest }
@@ -343,8 +355,10 @@ export class SubagentRunDriver {
       if (info.nodeId !== undefined) node.nodeId = info.nodeId
       if (info.conversationId !== undefined) {
         node.conversationId = info.conversationId
-        const resolvedModel = readConversationModel(host, info.conversationId)
-        if (resolvedModel !== undefined) node.model = redact(resolvedModel)
+        const resolvedSpec = readConversationModelSpec(host, info.conversationId)
+        if (resolvedSpec.model !== undefined) node.model = redact(resolvedSpec.model)
+        if (resolvedSpec.thinkingLevel !== undefined) node.thinkingLevel = resolvedSpec.thinkingLevel
+        else delete node.thinkingLevel
         run.childConversations.add(info.conversationId)
         if (run.abort.signal.aborted && !this.core.isRunSuspending(run)) {
           abortChildConversation(host, run, info.conversationId)
@@ -388,74 +402,217 @@ export class SubagentRunDriver {
       originalRequest?.onGateResult?.(gate)
     }
 
-    const convId = mode.isReattach ? header.execution?.conversationId : undefined
-    const proto: AgentSpawnRequest = mode.isReattach
-      ? {
-          parentConversationId: header.conversationId,
-          prompt: spec.prompt,
-          agentId: spec.agentId,
-          requestId: spec.requestId,
-          ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
-          ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
-          ...(spec.isolation !== undefined ? { isolation: spec.isolation } : {}),
-          ...(spec.gate !== undefined ? { gate: spec.gate } : {}),
-          ...(spec.gateTimeoutMs !== undefined ? { gateTimeoutMs: spec.gateTimeoutMs } : {}),
-          ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
-          ...(convId !== undefined
-            ? {
-                reattach: {
-                  conversationId: convId,
-                  ...(header.execution?.effectiveCwd !== undefined ? { effectiveCwd: header.execution.effectiveCwd } : {}),
-                },
-              }
-            : {
-                ...(spec.nodeId !== undefined ? { nodeId: spec.nodeId } : {}),
-                ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),
-                ...(spec.model !== undefined ? { model: spec.model } : {}),
-                ...(spec.effort !== undefined ? { effort: spec.effort } : {}),
-                ...(spec.fork !== undefined ? { fork: spec.fork } : {}),
-                ...(spec.attachments !== undefined ? { attachments: spec.attachments } : {}),
-                ...(spec.resume !== undefined ? { resume: spec.resume } : {}),
-              }),
-          meta: withWorkflowSpawnMeta(undefined, {
+    let currentTurnAbort = new AbortController()
+    const forwardRunAbortToTurn = (): void => {
+      currentTurnAbort.abort()
+    }
+    run.abort.signal.addEventListener('abort', forwardRunAbortToTurn, { once: true })
+
+    type PendingRestart = {
+      options: InPlaceSubagentRestartOptions
+      resolve: (res: InPlaceSubagentRestartResult) => void
+      reject: (err: unknown) => void
+    }
+    let pendingRestart: PendingRestart | undefined
+
+    run.restartSubagent = (options: InPlaceSubagentRestartOptions): Promise<InPlaceSubagentRestartResult> => {
+      if (settledOnce || run.abort.signal.aborted || this.core.isRunSuspending(run)) {
+        return Promise.reject(
+          new HelmxError('switch_model_run_not_running', `运行 ${run.runId} 已终态或正在取消，无法原地重启切换模型`, 409, {
             runId: run.runId,
-            ...(spec.maxSubagentDepth !== undefined ? { maxSubagentDepth: spec.maxSubagentDepth } : {}),
           }),
-          onResolved,
-          ...(spec.gate !== undefined ? { onGateResult } : {}),
-          signal: run.abort.signal,
-        }
-      : {
-          ...mode.originalRequest,
-          ...(mode.originalRequest.title === undefined &&
-          mode.originalRequest.resume === undefined &&
-          mode.originalRequest.reattach === undefined
-            ? { title: header.name }
-            : {}),
-          ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
-          agentId: spec.agentId,
-          requestId: spec.requestId,
-          meta: withWorkflowSpawnMeta(mode.originalRequest.meta, { runId: run.runId }),
-          onResolved,
-          ...(spec.gate !== undefined ? { onGateResult } : {}),
-          signal: run.abort.signal,
-        }
+        )
+      }
+      const childId = node.conversationId
+      if (childId === undefined) {
+        return Promise.reject(
+          new HelmxError('switch_model_target_not_ready', `运行 ${run.runId} 尚未建立子会话句柄，无法原地重启切换模型`, 409, {
+            runId: run.runId,
+          }),
+        )
+      }
+      if (pendingRestart !== undefined || run.restartingInPlace === true) {
+        return Promise.reject(
+          new HelmxError('switch_model_restart_in_progress', `运行 ${run.runId} 正在原地切换模型重启中，请勿并发重复提交`, 409, {
+            runId: run.runId,
+          }),
+        )
+      }
+      return new Promise<InPlaceSubagentRestartResult>((resolve, reject) => {
+        run.restartingInPlace = true
+        pendingRestart = { options, resolve, reject }
+        currentTurnAbort.abort()
+        void abortChildConversation(host, run, childId)
+      })
+    }
+
+    const convId = mode.isReattach ? header.execution?.conversationId : undefined
+    const buildInitialProto = (signal: AbortSignal): AgentSpawnRequest =>
+      mode.isReattach
+        ? {
+            parentConversationId: header.conversationId,
+            prompt: spec.prompt,
+            agentId: spec.agentId,
+            requestId: spec.requestId,
+            ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
+            ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
+            ...(spec.isolation !== undefined ? { isolation: spec.isolation } : {}),
+            ...(spec.gate !== undefined ? { gate: spec.gate } : {}),
+            ...(spec.gateTimeoutMs !== undefined ? { gateTimeoutMs: spec.gateTimeoutMs } : {}),
+            ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
+            ...(convId !== undefined
+              ? {
+                  reattach: {
+                    conversationId: convId,
+                    ...(header.execution?.effectiveCwd !== undefined ? { effectiveCwd: header.execution.effectiveCwd } : {}),
+                  },
+                }
+              : {
+                  ...(spec.nodeId !== undefined ? { nodeId: spec.nodeId } : {}),
+                  ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),
+                  ...(spec.model !== undefined ? { model: spec.model } : {}),
+                  ...(spec.effort !== undefined ? { effort: spec.effort } : {}),
+                  ...(spec.fork !== undefined ? { fork: spec.fork } : {}),
+                  ...(spec.attachments !== undefined ? { attachments: spec.attachments } : {}),
+                  ...(spec.resume !== undefined ? { resume: spec.resume } : {}),
+                }),
+            meta: withWorkflowSpawnMeta(undefined, {
+              runId: run.runId,
+              ...(spec.maxSubagentDepth !== undefined ? { maxSubagentDepth: spec.maxSubagentDepth } : {}),
+            }),
+            onResolved,
+            ...(spec.gate !== undefined ? { onGateResult } : {}),
+            signal,
+          }
+        : {
+            ...mode.originalRequest,
+            ...(mode.originalRequest.title === undefined &&
+            mode.originalRequest.resume === undefined &&
+            mode.originalRequest.reattach === undefined
+              ? { title: header.name }
+              : {}),
+            ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
+            agentId: spec.agentId,
+            requestId: spec.requestId,
+            meta: withWorkflowSpawnMeta(mode.originalRequest.meta, { runId: run.runId }),
+            onResolved,
+            ...(spec.gate !== undefined ? { onGateResult } : {}),
+            signal,
+          }
 
     if (this.core.closed || this.core.isHostClosing() || parentSignal?.aborted) run.abort.abort()
 
     void (async () => {
+      let currentProto = buildInitialProto(currentTurnAbort.signal)
+      let firstAttempt = true
       try {
-        if (mode.isReattach && convId === undefined) await this.runtimeReadyGate
-        if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理已取消', 409)
-        const raw = await host.spawnAgent(proto)
-        detachParentSignal()
-        resolveHorizon()
-        await settleOnce({ ok: true, raw })
-      } catch (error) {
-        detachParentSignal()
-        if (!onResolvedFired) earlyFailure ??= error
-        resolveHorizon()
-        await settleOnce({ ok: false, error })
+        while (true) {
+          let outcome: { ok: true; raw: unknown } | { ok: false; error: unknown }
+          try {
+            if (firstAttempt && mode.isReattach && convId === undefined) await this.runtimeReadyGate
+            if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理已取消', 409)
+            const raw = await host.spawnAgent(currentProto)
+            outcome = { ok: true, raw }
+          } catch (error) {
+            outcome = { ok: false, error }
+          }
+          firstAttempt = false
+
+          const restartReq = pendingRestart
+          if (restartReq !== undefined) {
+            pendingRestart = undefined
+            if (run.abort.signal.aborted || this.core.isRunSuspending(run)) {
+              run.restartingInPlace = false
+              restartReq.reject(new HelmxError('aborted', `运行 ${run.runId} 已取消，中止原地切模型重启`, 409, { runId: run.runId }))
+              detachParentSignal()
+              resolveHorizon()
+              await settleOnce({ ok: false, error: new HelmxError('aborted', '后台子代理已取消', 409) })
+              return
+            }
+            const childId = node.conversationId
+            if (childId === undefined) {
+              run.restartingInPlace = false
+              restartReq.reject(new HelmxError('switch_model_target_not_ready', `运行 ${run.runId} 缺少子会话句柄`, 409, { runId: run.runId }))
+              detachParentSignal()
+              resolveHorizon()
+              await settleOnce(outcome)
+              return
+            }
+            try {
+              const applied = await restartReq.options.applyModelUpdate(childId)
+              const nextAttempt = (node.attempt ?? 1) + 1
+              node.attempt = nextAttempt
+              node.model = redact(applied.model)
+              if (applied.thinkingLevel !== undefined) node.thinkingLevel = applied.thinkingLevel
+              else delete node.thinkingLevel
+              delete node.error
+              gateResult = undefined
+              spec.model = redact(applied.model)
+              if (applied.thinkingLevel !== undefined) spec.effort = applied.thinkingLevel
+              else delete spec.effort
+              header.nodes = [node]
+              header.updatedAt = Date.now()
+              run.detail.nodes = [node]
+              run.detail.subagentSpec = spec
+              repo.saveHeader(header)
+              await repo.saveDetail(run.detail)
+              await repo.flush()
+              this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
+
+              currentTurnAbort = new AbortController()
+              if (run.abort.signal.aborted) currentTurnAbort.abort()
+              const resumePrompt = restartReq.options.prompt ?? SUBAGENT_MODEL_SWITCH_PROMPT
+              currentProto = {
+                parentConversationId: header.conversationId,
+                prompt: resumePrompt,
+                resume: String(childId),
+                agentId: spec.agentId,
+                requestId: `${spec.requestId}:restart:${nextAttempt}`,
+                ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
+                ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
+                ...(spec.isolation !== undefined ? { isolation: spec.isolation } : {}),
+                ...(spec.gate !== undefined ? { gate: spec.gate } : {}),
+                ...(spec.gateTimeoutMs !== undefined ? { gateTimeoutMs: spec.gateTimeoutMs } : {}),
+                ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
+                model: applied.model,
+                ...(applied.thinkingLevel !== undefined ? { effort: applied.thinkingLevel } : {}),
+                meta: withWorkflowSpawnMeta(undefined, {
+                  runId: run.runId,
+                  ...(spec.maxSubagentDepth !== undefined ? { maxSubagentDepth: spec.maxSubagentDepth } : {}),
+                }),
+                onResolved,
+                ...(spec.gate !== undefined ? { onGateResult } : {}),
+                signal: currentTurnAbort.signal,
+              }
+              run.restartingInPlace = false
+              restartReq.resolve({
+                nodeId: node.id,
+                conversationId: childId,
+                model: applied.model,
+                ...(applied.thinkingLevel !== undefined ? { thinkingLevel: applied.thinkingLevel } : {}),
+                attempt: nextAttempt,
+              })
+              continue
+            } catch (restartErr) {
+              run.restartingInPlace = false
+              restartReq.reject(restartErr)
+              detachParentSignal()
+              resolveHorizon()
+              await settleOnce(outcome)
+              return
+            }
+          }
+
+          detachParentSignal()
+          if (!outcome.ok && !onResolvedFired) earlyFailure ??= outcome.error
+          resolveHorizon()
+          await settleOnce(outcome)
+          return
+        }
+      } finally {
+        run.restartingInPlace = false
+        run.restartSubagent = undefined
+        run.abort.signal.removeEventListener('abort', forwardRunAbortToTurn)
       }
     })()
 
@@ -558,8 +715,10 @@ export class SubagentRunDriver {
           }
         }
         if (node.conversationId !== undefined) {
-          const settledModel = readConversationModel(this.core.deps.host, node.conversationId)
-          if (settledModel !== undefined) node.model = redact(settledModel)
+          const settledSpec = readConversationModelSpec(this.core.deps.host, node.conversationId)
+          if (settledSpec.model !== undefined) node.model = redact(settledSpec.model)
+          if (settledSpec.thinkingLevel !== undefined) node.thinkingLevel = settledSpec.thinkingLevel
+          else delete node.thinkingLevel
         }
         header.nodes = [node]
         run.detail.nodes = [node]
