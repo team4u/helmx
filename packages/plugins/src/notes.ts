@@ -38,7 +38,6 @@ import {
   INIT_GIT_INPUT_SCHEMA,
   INIT_GIT_OUTPUT_SCHEMA,
   NOTES_DEFAULT_VAULT_ID,
-  NOTES_MAX_FILE_BYTES,
   NOTES_META_DOC,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
@@ -111,7 +110,7 @@ import {
   listNoteGitHistoryViaHost,
   readNoteGitRevisionViaHost,
 } from './notes/git-history.js'
-import { createNotesIndexSync, redactSearchHit } from './notes/search-index.js'
+import { createNotesIndexSync, makeNotesIndexReadNoteHook, redactSearchHit } from './notes/search-index.js'
 import {
   assertNoVaultOverlapOnNode,
   buildNoteDeepLinkTarget,
@@ -586,7 +585,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             try {
               await indexSync.get().syncVault(
                 target.id,
-                target.vaultDir,
+                { readNote: makeNotesIndexReadNoteHook(target.fs, context.signal) },
                 scanned.allNotes.map((n) => ({
                   path: n.path,
                   title: n.title,
@@ -596,24 +595,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
                   mtimeMs: n.modifiedAt,
                   size: n.size,
                 })),
-                {
-                  readNote: async (relPath) => {
-                    try {
-                      const r = await target.fs.readText(relPath, {
-                        maxBytes: NOTES_MAX_FILE_BYTES,
-                        signal: context.signal,
-                      })
-                      return {
-                        content: r.content,
-                        size: r.size,
-                        modifiedAt: Math.round(r.mtimeMs),
-                        sha256: r.sha256,
-                      }
-                    } catch {
-                      return null
-                    }
-                  },
-                },
               )
               indexSync.markSynced(target.id)
             } catch {
