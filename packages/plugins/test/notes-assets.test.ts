@@ -19,7 +19,7 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -547,6 +547,9 @@ test('Vault asset lifecycle via ScopedNodeFs: write, stream-read, list, import, 
 
   // 3. Concurrent writes with identical filename & timestamp NEVER overwrite each other:
   //    the month-folder target lock serializes allocation, so slots -2 and -3 are claimed exactly once.
+  //    Scope: this guarantee is Hub-local (same `withTargetLock` mutex). `writeBinary` publishes with a
+  //    replace-style tmp+rename, so exclusivity against writers outside this Hub is not provided by the
+  //    port (pre-existing at baseline; tracked as P2 in the 全仓精简 audit, #29/#31).
   const pngA = new Uint8Array([...PNG_BYTES, 0xaa])
   const pngB = new Uint8Array([...PNG_BYTES, 0xbb])
   const [resA, resB] = await Promise.all([
@@ -1087,6 +1090,66 @@ test('external vault assets: allowAnyVaultFolder stream-read security + multi-va
   }
 })
 
+test('characterization (P2, pre-existing at baseline): ScopedNodeFs guards symlink LEAVES and the Vault root, but not assets/ directory symlinks', TIMEOUT, async (t) => {
+  // Recorded during the 全仓精简 audit (#29/#31): the deleted local helpers (dead code at baseline
+  // `eb2836dbd`, production already used `*WithFs`) enforced an extra `assets/` real-root
+  // containment that the cross-node `ScopedNodeFs` port does not provide — it only rejects
+  // symlink leaves (`noFollow` / `rejectSymlink`) and canonical paths outside the Vault root.
+  // The assertions below document the CURRENT production behaviour so that a future
+  // EnvFabric/plugin-level fix must consciously flip them; do not "fix" them by weakening
+  // the Vault-root assertions, which are real invariants.
+  const host = await openFsHost(t)
+  const vaultDir = await makeTempDir('helmx-notes-dirsymlink-')
+  const outsideDir = await makeTempDir('helmx-notes-dirsymlink-outside-')
+  t.after(async () => {
+    await cleanupDir(vaultDir)
+    await cleanupDir(outsideDir)
+  }, TIMEOUT)
+  const fs = host.fsFor(vaultDir)
+  const LOCK_DEPS = host.lockDeps()
+
+  await mkdir(path.join(vaultDir, 'assets', '2026-12'), { recursive: true })
+  await mkdir(path.join(vaultDir, 'inbox'), { recursive: true })
+  await mkdir(path.join(vaultDir, '.obsidian'), { recursive: true })
+  await writeFile(path.join(vaultDir, 'inbox', 'private.txt'), 'private sibling content', 'utf-8')
+  await writeFile(path.join(vaultDir, '.obsidian', 'workspace.json'), '{"hidden":true}', 'utf-8')
+  await writeFile(path.join(outsideDir, 'leak.png'), PNG_BYTES)
+  await symlink(path.join(vaultDir, 'inbox'), path.join(vaultDir, 'assets', 'link-inbox'))
+  await symlink(path.join(vaultDir, '.obsidian'), path.join(vaultDir, 'assets', 'link-hidden'))
+  await symlink(outsideDir, path.join(vaultDir, 'assets', 'link-outside'))
+
+  // Invariant that DOES hold: a directory symlink escaping the Vault root is refused on read,
+  // write and delete (403 notes_path_escape) — the external target is never touched.
+  await assertRejectsCode(() => openVaultAssetStreamWithFs(fs, 'assets/link-outside/leak.png'), 'notes_path_escape', 403)
+  await assertRejectsCode(() => deleteVaultAssetWithFs(fs, 'assets/link-outside/leak.png', LOCK_DEPS, { force: true }), 'notes_path_escape', 403)
+  await symlink(outsideDir, path.join(vaultDir, 'assets', '2099-01'))
+  await assertRejectsCode(
+    () => writeVaultAssetWithFs(fs, { filename: 'pwn.png', bytes: PNG_BYTES, now: new Date(2099, 0, 15) }, LOCK_DEPS),
+    'notes_path_escape',
+    403,
+  )
+  assert.equal(existsSync(path.join(outsideDir, 'leak.png')), true)
+  assert.deepEqual(await readdir(outsideDir), ['leak.png'])
+
+  // KNOWN GAP (a): stream read follows an intermediate directory symlink that stays inside the
+  // Vault, so a non-`assets/` file — even under a hidden directory — is reachable through the
+  // default-vault `assets/...` route.
+  const viaInbox = await streamReadAsset(fs, 'assets/link-inbox/private.txt')
+  assert.deepEqual(viaInbox.bytes, new TextEncoder().encode('private sibling content'))
+  const viaHidden = await streamReadAsset(fs, 'assets/link-hidden/workspace.json')
+  assert.deepEqual(viaHidden.bytes, new TextEncoder().encode('{"hidden":true}'))
+
+  // KNOWN GAP (b): force delete through such a directory symlink removes the sibling file.
+  const deletedViaLink = await deleteVaultAssetWithFs(fs, 'assets/link-inbox/private.txt', LOCK_DEPS, { force: true })
+  assert.deepEqual(deletedViaLink, { path: 'assets/link-inbox/private.txt', deleted: true })
+  assert.equal(existsSync(path.join(vaultDir, 'inbox', 'private.txt')), false)
+
+  // KNOWN GAP (c): a top-level `assets` symlink makes list_assets enumerate the target directory.
+  await rm(path.join(vaultDir, 'assets'), { recursive: true, force: true })
+  await symlink(path.join(vaultDir, '.obsidian'), path.join(vaultDir, 'assets'))
+  const listed = await listVaultAssetsWithFs(fs, host.scanNodeTree)
+  assert.deepEqual(listed.map((item) => item.path), ['assets/workspace.json'])
+})
 test('text-primitives: shared link href resolution, CommonMark destination encoding, and label escaping', TIMEOUT, () => {
   // resolveRelativeHrefPath: decodes and resolves relative to the note directory, then applies
   // the safety boundary shared by the assets/ (asset-refs) and .md (markdown-links) policies.
