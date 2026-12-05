@@ -887,7 +887,10 @@ test('TraceRow：摘要完整渲染命令首行且不按字符数截断，宽度
     assert.ok(summaryStyle.minWidth === '0' || summaryStyle.minWidth === '0px')
     assert.equal(summaryStyle.textOverflow, 'ellipsis')
     assert.ok(leftStyle.minWidth === '0' || leftStyle.minWidth === '0px')
-    assert.equal(leftStyle.overflow, 'hidden')
+    // 祖先（body / content）不再 overflow:hidden 裁切；行内唯一裁切点是 summary 自身的省略号
+    assert.ok(['', 'visible'].includes(leftStyle.overflow), 'content 不裁切子元素')
+    assert.ok(['', 'visible'].includes(getComputedStyle(left.closest('.helmx-timeline-row-body')!).overflow), 'body 不裁切子元素')
+    assert.equal(summaryStyle.overflow, 'hidden', 'summary 自身是唯一裁切点')
     // 宿主样式表不含任何隐藏 / 封顶耗时与状态的规则（窄栏同样完整）
     assert.doesNotMatch(readHostStyles(), /\.helmx-timeline-row-trailing\s*\{[^}]*display:\s*none/)
     assert.doesNotMatch(readHostStyles(), /\.helmx-timeline-row-trailing\s*\{[^}]*max-inline-size/)
@@ -1197,15 +1200,15 @@ function assertRowStructure(host: HTMLElement, expected: { title: string; elapse
   assert.equal((rowCss.match(/text-overflow:\s*ellipsis/g) ?? []).length, 1, '行样式表仅 summary 使用 ellipsis')
   const desktopSecondary = /\n\.helmx-timeline-row-secondary \{([^}]*)\}/.exec(rowCss)?.[1] ?? ''
   assert.match(desktopSecondary, /\s*flex: none;/, '桌面 secondary 不收缩')
-  assert.match(desktopSecondary, /white-space: nowrap;/, '桌面 secondary 单行完整显示')
-  assert.doesNotMatch(desktopSecondary, /max-(inline-size|width)|overflow|text-overflow/, '桌面 secondary 不封顶、不裁剪、不省略')
+  assert.match(desktopSecondary, /white-space: normal;\s*overflow-wrap: anywhere;/, '桌面 secondary 超长 token 在任意位置断行完整显示')
+  assert.doesNotMatch(desktopSecondary, /max-width:|overflow:|text-overflow:/, '桌面 secondary 不封顶、不裁剪、不省略')
   assert.doesNotMatch(rowCss, /\.helmx-timeline-row-secondary[^}]*\{[^}]*display:\s*none/, 'secondary 永不隐藏（桌面与窄栏）')
   // hover 反馈由公共行提供（hygiene 要求位于 @media (hover: hover) 内）
   assert.match(rowCss, /@media \(hover: hover\) \{\s*\.helmx-timeline-row :is\(button\.helmx-timeline-row-body, button\.helmx-timeline-row-disclosure\):hover \{\s*background: var\(--bg-hover\);/, '行 hover 高亮')
   assert.match(rowCss, /@media \(hover: hover\) \{[\s\S]*?\.helmx-timeline-row button:hover :is\(\.helmx-timeline-row-chevron, \.helmx-timeline-row-link\) \{ opacity: 1; \}/, 'hover 提升 chevron / link 不透明度')
   // 结果 / 徽标区覆盖全局 .badge 的 max-width 与内 span 省略号，状态 / 进度 / 结果徽标完整可见
-  assert.match(rowCss, /\.helmx-timeline-row :is\(\.helmx-timeline-row-badges, \.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge \{[^}]*max-width: none;[^}]*overflow: visible;/, '行内徽标解除全局 max-width 与裁剪')
-  assert.match(rowCss, /\.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge > span \{\s*overflow: visible;\s*text-overflow: clip;/, '徽标内 span 在行内不省略')
+  assert.match(rowCss, /\.helmx-timeline-row :is\(\.helmx-timeline-row-badges, \.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge \{[^}]*max-width: 100%;[^}]*overflow: visible;[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/, '行内徽标受区域约束、不裁剪、超长 token 在任意位置断行')
+  assert.match(rowCss, /\.helmx-timeline-row-secondary, \.helmx-timeline-row-status\) \.badge > span \{\s*min-width: 0;\s*overflow: visible;\s*text-overflow: clip;\s*white-space: normal;\s*overflow-wrap: anywhere;/, '徽标内 span 在行内不省略、超长 token 在任意位置断行')
   // 标题不被 content 的 overflow:hidden 裁掉：标题允许换行且 content 高度随内容增长
   assert.ok(titleStyle.whiteSpace === 'normal', '标题可换行而非截断')
   const hostCss = readHostStyles()

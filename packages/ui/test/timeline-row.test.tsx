@@ -377,13 +377,27 @@ test('TimelineRow CSS: title and elapsed are non-shrinking, summary is the only 
     assert.ok(secondaryBlock !== undefined, 'secondary rule exists')
     assert.ok(secondaryBlock.decls['flex'] === 'none', 'secondary never shrinks')
     assert.ok(secondaryBlock.decls['overflow'] === undefined && secondaryBlock.decls['text-overflow'] === undefined, 'secondary never clips or truncates')
-    assert.ok(secondaryBlock.decls['max-inline-size'] === undefined && secondaryBlock.decls['max-width'] === undefined, 'secondary is never capped')
+    assert.ok(secondaryBlock.decls['max-width'] === undefined, 'secondary is never capped by max-width')
+    // max-inline-size: 100% only bounds the zone to its container so content wraps inside it instead
+    // of overflowing; long tokens break anywhere and stay complete.
+    assert.ok(secondaryBlock.decls['max-inline-size'] === '100%', 'secondary is bounded to its container width (wraps, never overflows)')
+    assert.ok(secondaryBlock.decls['white-space'] === 'normal' && secondaryBlock.decls['overflow-wrap'] === 'anywhere', 'over-long IDs / branches wrap anywhere instead of being cut')
+    // No ancestor of secondary / title / result clips: the summary's own ellipsis is the only clipping point.
+    for (const sel of ['.helmx-timeline-row-body', '.helmx-timeline-row-content']) {
+      const block = cssBlocks(rowCss()).find((b) => b.selector === sel)
+      assert.ok(block !== undefined && block.decls['overflow'] === undefined, `${sel} must not clip its children`)
+    }
+    const summaryBlock = cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-summary')!
+    assert.ok(summaryBlock.decls['overflow'] === 'hidden' && summaryBlock.decls['text-overflow'] === 'ellipsis', 'summary owns the only overflow clip + ellipsis')
     assert.deepEqual(ellipsisOwners(rowCss()), ['.helmx-timeline-row-summary'], 'exactly one selector owns text-overflow: ellipsis — the summary')
 
     // Status badges render complete: the global .badge max-width / inner-span ellipsis is lifted inside the row.
     const badge = status.querySelector<HTMLElement>('.badge')!
     assert.ok(badge !== null)
-    assert.ok(['', 'none'].includes(getComputedStyle(badge).maxWidth), 'badge is not capped by the generic .badge max-width')
+    // The generic .badge max-width: 100% is kept (it bounds the badge to its zone so a long token wraps
+    // inside it) — never a smaller cap; the badge grows in height instead of clipping.
+    assert.ok(getComputedStyle(badge).maxWidth === '100%', 'badge is bounded to its zone (not a smaller cap)')
+    assert.equal(getComputedStyle(badge).height, 'auto', 'badge grows with wrapped content instead of a fixed height')
     assert.equal(getComputedStyle(badge).overflow, 'visible', 'badge does not clip its content inside the row')
     assert.equal(getComputedStyle(badge.querySelector('span')!).textOverflow, 'clip', 'badge label span is not ellipsized inside the row')
   } finally {
@@ -524,11 +538,11 @@ test('TimelineRow CSS: badges in the result / secondary zones are complete insid
     const statusBadge = host.querySelector<HTMLElement>('.helmx-timeline-row-status .badge')!
     const statusLabel = statusBadge.querySelector<HTMLElement>('span')!
     assert.equal(getComputedStyle(statusBadge).overflow, 'visible', 'status badge does not clip')
-    assert.ok(['', 'none'].includes(getComputedStyle(statusBadge).maxWidth), 'status badge is not capped')
+    assert.ok(getComputedStyle(statusBadge).maxWidth === '100%', 'status badge is bounded to its zone (not a smaller cap)')
     assert.equal(getComputedStyle(statusLabel).textOverflow, 'clip', 'status badge label never ellipsizes (global .badge > span rule lifted)')
     assert.equal(getComputedStyle(statusLabel).overflow, 'visible', 'status badge label is fully visible')
     const secondaryBadge = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary .badge')!
-    assert.ok(['', 'none'].includes(getComputedStyle(secondaryBadge).maxWidth), 'secondary badge is not capped inside the row')
+    assert.ok(getComputedStyle(secondaryBadge).maxWidth === '100%', 'secondary badge is bounded to its zone (not a smaller cap)')
     const secondary = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary')!
     assert.ok(['', 'visible'].includes(getComputedStyle(secondary).overflow), 'secondary zone does not clip (complete on desktop)')
     // Public row CSS never names plugin-private classes (ui must not depend on plugins): every
@@ -537,6 +551,57 @@ test('TimelineRow CSS: badges in the result / secondary zones are complete insid
     const foreign = classSelectors.filter((c) => !c.startsWith('helmx-') && !['badge', 'btn', 'btn-label', 'wf-wt-badge', 'wf-wt-branch'].includes(c))
     assert.deepEqual(foreign, [], 'only helmx-* classes (plus the shared .badge/.btn contracts) appear in the row stylesheet')
     assert.equal(classSelectors.includes('wf-wt-badge') || classSelectors.includes('wf-wt-branch'), false, 'no workflow-private .wf-* selectors in the shared row stylesheet')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    style.remove()
+  }
+})
+
+test('TimelineRow DOM: an over-long secondary ID / branch stays complete — wraps anywhere, never clipped by an ancestor', { timeout: 60_000 }, async () => {
+  const { host, style } = mountRowWithStyles()
+  const root = createRoot(host)
+  const longId = 'helmx/spawn-' + 'x'.repeat(140)
+  try {
+    await act(async () => {
+      root.render(
+        e(TimelineRow, {
+          title: 'subagent',
+          summary: 'prompt',
+          secondary: e(React.Fragment, null, e('span', { className: 'tabular-nums' }, '#42'), e('span', { className: 'badge' }, e('span', null, longId))),
+          trailing: '1.5s',
+          disclosure: { open: false, label: 'Expand', onToggle: () => {} },
+        }),
+      )
+    })
+    const secondary = host.querySelector<HTMLElement>('.helmx-timeline-row-secondary')!
+    const badge = secondary.querySelector<HTMLElement>('.badge')!
+    const badgeLabel = secondary.querySelector<HTMLElement>('.badge > span')!
+    // DOM carries the complete text; nothing is shortened by the component.
+    assert.ok(secondary.textContent?.includes('#42') === true && badgeLabel.textContent === longId, 'complete secondary text is in the DOM')
+    // The badge is bounded to its zone (never a smaller cap) and its label may break anywhere, so the
+    // global `.badge { white-space: nowrap }` cannot force the badge past the row.
+    assert.equal(getComputedStyle(badge).maxWidth, '100%', 'badge is bounded to its zone')
+    assert.equal(getComputedStyle(badge).height, 'auto', 'badge grows with wrapped content')
+    assert.equal(getComputedStyle(badge).whiteSpace, 'normal', 'badge allows wrapping inside the row')
+    assert.equal(getComputedStyle(badgeLabel).whiteSpace, 'normal', 'badge label allows wrapping')
+    assert.equal(getComputedStyle(badgeLabel).overflowWrap, 'anywhere', 'badge label breaks over-long tokens anywhere')
+    assert.ok(['0', '0px'].includes(getComputedStyle(badgeLabel).minWidth), 'badge label may shrink so wrapping kicks in')
+    // Style contract: the token may break anywhere, and no ancestor clips it.
+    const cs = getComputedStyle
+    assert.equal(cs(secondary).whiteSpace, 'normal', 'secondary allows wrapping')
+    assert.equal(cs(secondary).overflowWrap, 'anywhere', 'over-long tokens break anywhere')
+    assert.ok(['', 'visible'].includes(cs(secondary).overflow), 'secondary does not clip')
+    assert.ok(['', 'visible'].includes(cs(badgeLabel).overflow) && cs(badgeLabel).textOverflow === 'clip', 'badge label span stays complete inside the row')
+    assert.ok(['', 'visible'].includes(cs(host.querySelector('.helmx-timeline-row-content')!).overflow), 'content does not clip secondary')
+    assert.ok(['', 'visible'].includes(cs(host.querySelector('.helmx-timeline-row-body')!).overflow), 'body does not clip secondary')
+    // Narrow pane: secondary keeps its own complete line (never display:none); badges may wrap.
+    const narrow = /@container \(max-width: 450px\) \{([\s\S]*?)\n\}\n\n\/\* Touch/.exec(rowCss())![1]!.replace(/\/\*[\s\S]*?\*\//g, '')
+    assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;\s*max-inline-size: 100%;\s*\}/, 'narrow pane stacks secondary on its own line')
+    assert.match(cssBlocks(rowCss()).find((b) => b.selector === '.helmx-timeline-row-secondary')!.decls['flex-wrap'] ?? '', /wrap/, 'secondary wraps its badges (desktop rule, inherited by narrow panes)')
+    assert.doesNotMatch(narrow, /display:\s*none/, 'narrow pane never hides secondary')
   } finally {
     await act(async () => {
       root.unmount()
@@ -560,7 +625,7 @@ test('TimelineRow CSS: narrow container contract stacks secondary and summary as
   const narrow = narrowRaw!.replace(/\/\*[\s\S]*?\*\//g, '')
   assert.match(narrow, /\.helmx-timeline-row-body \{ flex-wrap: wrap;/, 'body wraps onto stacked lines')
   assert.match(narrow, /\.helmx-timeline-row-content \{ display: contents; \}/, 'content flattens so secondary / summary can leave the first line')
-  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;\s*max-inline-size: 100%;\s*flex-wrap: wrap;/, 'secondary takes its own complete line and wraps its badges instead of overflowing')
+  assert.match(narrow, /\.helmx-timeline-row-secondary \{\s*order: 2;\s*flex: 1 0 100%;\s*max-inline-size: 100%;\s*\}/, 'secondary takes its own complete line (badge wrapping is owned by the desktop rule)')
   assert.match(narrow, /\.helmx-timeline-row-summary \{\s*order: 3;\s*flex: 1 0 100%;/, 'summary takes the next line and remains the ellipsis zone')
   assert.match(narrow, /\.helmx-timeline-row-result \{ order: 1; margin-inline-start: auto; \}/, 'result stays on the first line, right-aligned before actions')
   // Nothing in the narrow pane may hide or truncate timeline content.

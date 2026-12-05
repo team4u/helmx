@@ -471,8 +471,12 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     // ExecutionNodeRow（工作台执行树）的 108px 封顶与分支名省略号，徽标在时间线行内完整可见。
     assert.ok(wtBadge.closest('.helmx-timeline-row-secondary') !== null, 'worktree 徽标位于行内 secondary 区')
     const workflowCss = readFileSync(new URL('../src/workflow/client/styles.css', import.meta.url), 'utf8')
-    assert.match(workflowCss, /\.helmx-timeline-row-secondary \.wf-wt-badge \{ max-width: none; \}/, '时间线行内解除 worktree 徽标 108px 封顶')
-    assert.match(workflowCss, /\.helmx-timeline-row-secondary \.wf-wt-branch \{ overflow: visible; text-overflow: clip; \}/, '时间线行内分支名不省略')
+    const workflowCssNoComments = workflowCss.replace(/\/\*[\s\S]*?\*\//g, '')
+    assert.match(workflowCssNoComments, /\.helmx-timeline-row-secondary \.wf-wt-badge \{\s*max-width: 100%;\s*white-space: normal;\s*flex-wrap: wrap;\s*\}/, '时间线行内解除 worktree 徽标 108px 封顶（改为受区域约束）并允许换行')
+    assert.match(workflowCss, /\.helmx-timeline-row-secondary \.wf-wt-branch \{\s*overflow: visible;\s*text-overflow: clip;\s*white-space: normal;\s*overflow-wrap: anywhere;\s*\}/, '时间线行内分支名不省略、超长 token 在任意位置断行完整显示')
+    // 公共 @helmx/ui 样式不得认识插件私有类名；分支名的换行处理只在插件 CSS 中
+    const uiRowCss = readFileSync(new URL('../../ui/src/primitives/TimelineRow.css', import.meta.url), 'utf8')
+    assert.doesNotMatch(uiRowCss, /\.wf-/, '@helmx/ui TimelineRow 样式不含 workflow 私有类')
     // 工作台执行树（非时间线行）保留原有截断契约，不受影响
     assert.match(workflowCss, /\.wf-wt-badge \{[^}]*max-width: 108px;/, 'ExecutionNodeRow 的 worktree 徽章封顶保持不变')
     assert.match(workflowCss, /\.wf-wt-branch \{[^}]*text-overflow: ellipsis;/, 'ExecutionNodeRow 的分支名省略号保持不变')

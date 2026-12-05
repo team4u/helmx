@@ -299,9 +299,20 @@
 }
 
 /* 时间线小卡片（ToolTraceRows）复用 worktree 徽章：公共 TimelineRow 契约要求行内徽标完整不截断
-   （仅 summary 可省略），插件层在此让出 ExecutionNodeRow 的 108px 封顶与分支名省略号。 */
-.helmx-timeline-row-secondary .wf-wt-badge { max-width: none; }
-.helmx-timeline-row-secondary .wf-wt-branch { overflow: visible; text-overflow: clip; }
+   （仅 summary 可省略），插件层在此让出 ExecutionNodeRow 的 108px 封顶与分支名省略号；超长分支名
+   在任意位置断行完整显示，而不是被 Badge 的 nowrap / 父级裁掉。 */
+.helmx-timeline-row-secondary .wf-wt-badge {
+  /* Lift the 108px ExecutionNodeRow cap but stay bounded to the row zone so a long branch wraps. */
+  max-width: 100%;
+  white-space: normal;
+  flex-wrap: wrap;
+}
+.helmx-timeline-row-secondary .wf-wt-branch {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 .wf-node-actions {
   display: inline-flex;

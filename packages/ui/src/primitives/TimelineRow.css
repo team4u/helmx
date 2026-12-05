@@ -55,10 +55,11 @@
   text-align: start;
 }
 
-/* The body may wrap only when the first line genuinely cannot hold title + badges + secondary +
-   result: secondary then moves to its own line (complete), and the summary follows. On normal
-   widths nothing wraps and the row stays a single 26px line. */
-.helmx-timeline-row-body { flex: 1; overflow: hidden; flex-wrap: wrap; row-gap: 2px; }
+/* The body may wrap when the first line cannot hold title + badges + secondary + result:
+   secondary then moves to its own line (complete) and the summary follows. No `overflow` here —
+   the only clipping point in the row is the summary's own ellipsis, so no ancestor can ever cut
+   title, secondary, status or elapsed. On normal widths nothing wraps (single 26px line). */
+.helmx-timeline-row-body { flex: 1; flex-wrap: wrap; row-gap: 2px; }
 .helmx-timeline-row-body:first-child {
   padding-inline-start: var(--timeline-row-inset);
 }
@@ -93,9 +94,9 @@
 }
 
 /* Content may wrap when title + badges + secondary do not fit one line: secondary (flex: none,
-   never clipped) moves to the next line and the box grows with it. `overflow: hidden` only
-   stops the *summary* (the sole shrinking zone) from spilling past the box. */
-.helmx-timeline-row-content { flex: 1; overflow: hidden; flex-wrap: wrap; row-gap: 2px; }
+   never clipped) moves to the next line and the box grows with it. No `overflow` here: the
+   summary owns its own ellipsis, so nothing in this box is ever cut by an ancestor. */
+.helmx-timeline-row-content { flex: 1; min-width: 0; flex-wrap: wrap; row-gap: 2px; }
 
 .helmx-timeline-row-title {
   flex: none;
@@ -112,13 +113,18 @@
 
 /* Secondary metadata always renders complete: never clipped, capped, ellipsized or hidden. When the
    first line runs out of room it wraps to its own line (desktop) or takes its own line in narrow
-   panes; the summary stays the only zone that may shrink / truncate. */
+   panes; a single over-long ID / branch token breaks anywhere instead of being cut. The summary
+   stays the only zone that may shrink / truncate. */
 .helmx-timeline-row-secondary {
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--timeline-row-gap);
-  white-space: nowrap;
+  flex-wrap: wrap;
+  gap: 2px var(--timeline-row-gap);
+  min-width: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--fg-muted);
   font-family: var(--font-mono);
 }
@@ -150,15 +156,23 @@
    result badges or secondary metadata on the row. */
 .helmx-timeline-row :is(.helmx-timeline-row-badges, .helmx-timeline-row-secondary, .helmx-timeline-row-status) .badge {
   flex: none;
-  max-width: none;
+  /* Bounded to its zone (never to the generic 100% list-pill cap) so an over-long ID / branch token
+     wraps inside the badge instead of overflowing the row; the badge grows in height, never clips. */
+  max-width: 100%;
   overflow: visible;
-  height: 18px;
+  height: auto;
+  min-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding-inline: 5px;
   font-size: 10.5px;
 }
 .helmx-timeline-row :is(.helmx-timeline-row-badges, .helmx-timeline-row-secondary, .helmx-timeline-row-status) .badge > span {
+  min-width: 0;
   overflow: visible;
   text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 /*
  * Actions: the container owns one action primitive for everything inside — IconButton,
@@ -234,9 +248,6 @@
     order: 2;
     flex: 1 0 100%;
     max-inline-size: 100%;
-    /* Several badges may not fit one narrow line: wrap them instead of overflowing / clipping. */
-    flex-wrap: wrap;
-    row-gap: 2px;
   }
   .helmx-timeline-row-summary {
     order: 3;

@@ -969,7 +969,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
 
 ## 7. Single-Line Timeline Cards with `TimelineRow`
 
-Use for every `toolView` row and `timelineRenderer` header. The shared row owns all geometry; plugins only declare content. With `replaceRow: true`, forward the host disclosure verbatim — the host still owns raw input, output, truncation and running diagnostics.
+Use for every `toolView` row and `timelineRenderer` header. The shared row owns all geometry; plugins declare content only. With `replaceRow: true`, forward the host disclosure verbatim — the host still owns raw input, output, truncation and running diagnostics.
 
 ```tsx
 import type { ReactNode } from 'react'
@@ -1001,5 +1001,5 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 
 - Four-zone DOM order for every shape: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`status`, `trailing`) → **Actions**. Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`), pass a local `disclosure`, and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` each wrapped in `<TimelineRowAction>`.
 - `navigation` (`{ label, onClick }`) is the only way to express a jump target — never a bare `external-link` button in `actions`. With both `disclosure` and `navigation`, the disclosure button owns chevron + icon and the navigation button owns title onwards; they are siblings, never nested.
-- Accessible name = real title / summary / status / elapsed nodes; `disclosure.label` / `navigation.label` are the hover `title` of their own button; `aria-describedby` stays free for `tooltip`.
-- Space: `title`, `status` and `trailing` (elapsed) never truncate or hide; only `summary` ellipsizes and `secondary` may hide first.
+- Accessible name = real title / summary / status / elapsed nodes; `disclosure.label` / `navigation.label` are each button's hover `title`; `aria-describedby` stays free for `tooltip`.
+- Space: `title`, `secondary`, `status` and `trailing` never truncate or hide (long tokens wrap); only `summary` ellipsizes; narrow panes stack `secondary` on its own line.
