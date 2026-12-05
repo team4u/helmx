@@ -139,7 +139,6 @@ export type HelmxStoreActions = Pick<
   | 'setQuietNotify'
   | 'checkAuth'
   | 'onAuthenticated'
-  | 'logout'
   | 'refreshAssets'
   | 'syncPlugins'
   | 'refreshNodes'

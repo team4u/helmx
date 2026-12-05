@@ -5,7 +5,6 @@ import {
   formatLocationHash,
   isSameLocationState,
   parseLocationHash,
-  serializeHash,
   shouldPushLocationHistory,
   type WorkspaceLocationState,
 } from '../src/lib/url-hash-model.js'
@@ -18,55 +17,25 @@ const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
 })
 
 // ---------------------------------------------------------------------------
-// 1. serializeHash 与 formatLocationHash 序列化契约
+// 1. formatLocationHash 序列化契约
 // ---------------------------------------------------------------------------
 
-test('serializeHash: 插件中心基础路由输出 #/settings/plugins', { timeout: 60_000 }, () => {
-  const hashFromTarget = serializeHash({ target: { kind: 'plugins' } })
-  assert.equal(hashFromTarget, '#/settings/plugins')
-
-  const hashFromPrimary = serializeHash({ primaryTarget: { kind: 'plugins' } })
-  assert.equal(hashFromPrimary, '#/settings/plugins')
-
-  const hashFromRawTarget = serializeHash({ kind: 'plugins' })
-  assert.equal(hashFromRawTarget, '#/settings/plugins')
-
-  const hashFromFullState = formatLocationHash(baseState({ kind: 'plugins' }))
-  assert.equal(hashFromFullState, '#/settings/plugins')
+test('formatLocationHash: 插件中心基础路由输出 #/settings/plugins', { timeout: 60_000 }, () => {
+  assert.equal(formatLocationHash(baseState({ kind: 'plugins' })), '#/settings/plugins')
 })
 
-test('serializeHash: 携带选中插件时输出 #/settings/plugins/<pluginId>（冒号路径段保持可读）', { timeout: 60_000 }, () => {
-  const hashFromTarget = serializeHash({
-    target: { kind: 'plugins', pluginId: 'builtin:workflow' },
-  })
-  assert.equal(hashFromTarget, '#/settings/plugins/builtin:workflow')
-
-  const hashFromPrimary = serializeHash({
-    primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' },
-  })
-  assert.equal(hashFromPrimary, '#/settings/plugins/builtin:workflow')
-
-  const hashFromRawTarget = serializeHash({
-    kind: 'plugins',
-    pluginId: 'builtin:workflow',
-  })
-  assert.equal(hashFromRawTarget, '#/settings/plugins/builtin:workflow')
-
-  const hashFromFullState = formatLocationHash(
-    baseState({ kind: 'plugins', pluginId: 'builtin:workflow' }),
-  )
-  assert.equal(hashFromFullState, '#/settings/plugins/builtin:workflow')
+test('formatLocationHash: 携带选中插件时输出 #/settings/plugins/<pluginId>（冒号路径段保持可读）', { timeout: 60_000 }, () => {
+  assert.equal(formatLocationHash(baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })), '#/settings/plugins/builtin:workflow')
 })
 
-test('serializeHash: 空或空白 pluginId 视为无选中插件，输出 #/settings/plugins', { timeout: 60_000 }, () => {
-  assert.equal(serializeHash({ target: { kind: 'plugins', pluginId: '' } }), '#/settings/plugins')
+test('formatLocationHash: 空或空白 pluginId 视为无选中插件，输出 #/settings/plugins', { timeout: 60_000 }, () => {
   assert.equal(
     formatLocationHash(baseState({ kind: 'plugins', pluginId: '' })),
     '#/settings/plugins',
   )
 })
 
-test('serializeHash: 插件中心作为主屏时与右舞台激活帧、弹窗正交组合', { timeout: 60_000 }, () => {
+test('formatLocationHash: 插件中心作为主屏时与右舞台激活帧、弹窗正交组合', { timeout: 60_000 }, () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'plugins', pluginId: 'builtin:herdr' },
     rightFrame: { kind: 'conversation', conversationId: 11 },
@@ -87,7 +56,6 @@ test('serializeHash: 插件中心作为主屏时与右舞台激活帧、弹窗�
 test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', { timeout: 60_000 }, () => {
   const parsed = parseLocationHash('#/settings/plugins')
   assert.deepEqual(parsed.primaryTarget, { kind: 'plugins' })
-  assert.deepEqual(parsed.target, { kind: 'plugins' })
   assert.equal(parsed.rightFrame, null)
   assert.equal(parsed.activeModal, null)
 
@@ -98,7 +66,6 @@ test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', { t
 test('parseLocationHash: #/settings/plugins/<pluginId> 正确还原携带 pluginId 的目标', { timeout: 60_000 }, () => {
   const parsed = parseLocationHash('#/settings/plugins/builtin:workflow')
   assert.deepEqual(parsed.primaryTarget, { kind: 'plugins', pluginId: 'builtin:workflow' })
-  assert.deepEqual(parsed.target, { kind: 'plugins', pluginId: 'builtin:workflow' })
 
   // 容忍百分号编码冒号的形式
   const parsedColon = parseLocationHash('#/settings/plugins/builtin%3Aworkflow')
@@ -336,19 +303,14 @@ test('浏览器前进/后退/replace 序列一致性验证', { timeout: 60_000 }
 
 test('core tab Hash 编解码、resolveTargetString 与历史栈策略', { timeout: 60_000 }, () => {
   // 序列化（plugins 默认 tab 不序列化；core 为保留段）
-  assert.equal(serializeHash({ kind: 'plugins', tab: 'plugins' }), '#/settings/plugins')
-  assert.equal(serializeHash({ kind: 'plugins', tab: 'core' }), '#/settings/plugins/core')
+  assert.equal(formatLocationHash(baseState({ kind: 'plugins', tab: 'plugins' })), '#/settings/plugins')
+  assert.equal(formatLocationHash(baseState({ kind: 'plugins', tab: 'core' })), '#/settings/plugins/core')
   assert.equal(
-    serializeHash({ kind: 'plugins', tab: 'core', coreOwner: 'core:host' }),
+    formatLocationHash(baseState({ kind: 'plugins', tab: 'core', coreOwner: 'core:host' })),
     '#/settings/plugins/core/core:host',
   )
   assert.equal(
-    serializeHash({
-      kind: 'plugins',
-      tab: 'core',
-      coreOwner: 'core:conversations',
-      coreAction: 'search',
-    }),
+    formatLocationHash(baseState({ kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' })),
     '#/settings/plugins/core/core:conversations/search',
   )
 

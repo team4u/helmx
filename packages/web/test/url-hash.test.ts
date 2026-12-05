@@ -7,14 +7,19 @@ import {
   hashHasPrimaryTarget,
   isSameLocationState,
   parseLocationHash,
-  serializeHash,
   shouldPushLocationHistory,
   type WorkspaceLocationState,
 } from '../src/lib/url-hash-model.js'
-import { isSameResolvedTarget, resolveTargetString } from '../src/lib/types.js'
+import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '../src/lib/types.js'
 
 const conversation = (conversationId: number): WorkspaceLocationState => ({
   primaryTarget: { kind: 'conversation', conversationId },
+  rightFrame: null,
+  activeModal: null,
+})
+
+const primaryState = (primaryTarget: ResolvedTarget): WorkspaceLocationState => ({
+  primaryTarget,
   rightFrame: null,
   activeModal: null,
 })
@@ -309,10 +314,10 @@ test('parse/format: 设置中心层级路径（子项路径段 + 分段编码，
   // 百分号编码形式同样可解析（冒号保持可读）
   assert.deepEqual(parseLocationHash('#/settings/plugins/builtin%3Aherdr').primaryTarget, { kind: 'plugins', pluginId: 'builtin:herdr' })
   assert.deepEqual(parseLocationHash('#/settings/profiles/team%2Falpha').primaryTarget, { kind: 'profiles', profileId: 'team/alpha' })
-  // serializeHash 直接收中心目标
-  assert.equal(serializeHash({ kind: 'skills' }), '#/settings/skills')
-  assert.equal(serializeHash({ kind: 'plugins', pluginId: 'builtin:herdr' }), '#/settings/plugins/builtin:herdr')
-  assert.equal(serializeHash({ kind: 'profiles', profileId: 'watchdog' }), '#/settings/profiles/watchdog')
+  // formatLocationHash 直接序列化中心目标
+  assert.equal(formatLocationHash(primaryState({ kind: 'skills' })), '#/settings/skills')
+  assert.equal(formatLocationHash(primaryState({ kind: 'plugins', pluginId: 'builtin:herdr' })), '#/settings/plugins/builtin:herdr')
+  assert.equal(formatLocationHash(primaryState({ kind: 'profiles', profileId: 'watchdog' })), '#/settings/profiles/watchdog')
 })
 
 test('parse: 旧路径与旧查询参数一律回退默认（不保留兼容层）', { timeout: 60_000 }, () => {
@@ -799,8 +804,8 @@ test('历史策略: agent 坐标级变化 push，仅草稿环境变化 replace',
   // agent 与角色中心（profiles）互为坐标级变化
   const profilesState: WorkspaceLocationState = { ...conversation(1), primaryTarget: { kind: 'profiles' } }
   assert.equal(shouldPushLocationHistory(base, profilesState), true)
-  // serializeHash 直接接收 agent 目标
-  assert.equal(serializeHash({ kind: 'agent', profileId: 'assistant', nodeId: 'r', cwd: '/w' }), '#/a/assistant?node=r&cwd=%2Fw')
+  // formatLocationHash 直接序列化 agent 目标
+  assert.equal(formatLocationHash(primaryState({ kind: 'agent', profileId: 'assistant', nodeId: 'r', cwd: '/w' })), '#/a/assistant?node=r&cwd=%2Fw')
 })
 
 test('parse: 空缺 conversation:profile 仍返回 null（不静默降级到待命页）', { timeout: 60_000 }, () => {
@@ -1033,9 +1038,9 @@ test('parse/format: 角色中心 templates 页签（#/settings/profiles/template
     tab: 'templates',
     templateId: 'new',
   })
-  assert.equal(serializeHash({ kind: 'profiles', tab: 'templates' }), '#/settings/profiles/templates')
+  assert.equal(formatLocationHash(primaryState({ kind: 'profiles', tab: 'templates' })), '#/settings/profiles/templates')
   assert.equal(
-    serializeHash({ kind: 'profiles', tab: 'templates', templateId: 'code-review' }),
+    formatLocationHash(primaryState({ kind: 'profiles', tab: 'templates', templateId: 'code-review' })),
     '#/settings/profiles/templates/code-review',
   )
   // Extra path segment under templates is invalid and falls back to default

@@ -613,9 +613,10 @@ describe("unread-visibility", () => {
         for (const p of h.pendingPatches.splice(0)) p.resolve()
       })
 
-      // After logout: listeners unbound and state cleared; toggling focus triggers no PATCH
+      // After the host logout (401 -> helmx:unauthorized): listeners unbound and state cleared;
+      // toggling focus triggers no PATCH
       await act(async () => {
-        h.store().logout()
+        window.dispatchEvent(new Event('helmx:unauthorized'))
         document.dispatchEvent(new Event('visibilitychange'))
         window.dispatchEvent(new Event('focus'))
       })

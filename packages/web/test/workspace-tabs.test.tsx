@@ -1625,7 +1625,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         ['c/2'],
       )
 
-      store.actions.logout()
+      // 登出时宿主先复位非 URL 定时器与缓存，再原子清空响应式切片（见 HelmxStoreProvider 的 logout）
+      store.prepareLogoutHistoryReset()
+      store.finishLogoutStateReset()
       assert.deepEqual(store.getWorkspaceTabs().strip.tabs, [])
       assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
       assert.deepEqual(store.getWorkspaceTabs().targetByKey, {})

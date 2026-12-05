@@ -5,7 +5,6 @@ import {
   formatLocationHash,
   isSameLocationState,
   parseLocationHash,
-  serializeHash,
   shouldPushLocationHistory,
   type WorkspaceLocationState,
 } from '../src/lib/url-hash-model.js'
@@ -18,10 +17,10 @@ const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
 })
 
 // ---------------------------------------------------------------------------
-// 1. serializeHash and formatLocationHash serialization contract
+// 1. formatLocationHash serialization contract
 // ---------------------------------------------------------------------------
 
-test('serializeHash: the four centers base routes output #/settings/profiles, #/settings/skills, #/settings/nodes, #/settings/models', { timeout: 60_000 }, () => {
+test('formatLocationHash: the four centers base routes output #/settings/profiles, #/settings/skills, #/settings/nodes, #/settings/models', { timeout: 60_000 }, () => {
   const centers: Array<{ kind: 'profiles' | 'skills' | 'nodes' | 'models'; expected: string }> = [
     { kind: 'profiles', expected: '#/settings/profiles' },
     { kind: 'skills', expected: '#/settings/skills' },
@@ -30,53 +29,50 @@ test('serializeHash: the four centers base routes output #/settings/profiles, #/
   ]
 
   for (const { kind, expected } of centers) {
-    assert.equal(serializeHash({ target: { kind } }), expected)
-    assert.equal(serializeHash({ primaryTarget: { kind } }), expected)
-    assert.equal(serializeHash({ kind }), expected)
     assert.equal(formatLocationHash(baseState({ kind })), expected)
   }
 })
 
-test('serializeHash: with a selected sub-item it outputs #/settings/<center>/<id> (colon path segments stay readable)', { timeout: 60_000 }, () => {
+test('formatLocationHash: with a selected sub-item it outputs #/settings/<center>/<id> (colon path segments stay readable)', { timeout: 60_000 }, () => {
   assert.equal(
-    serializeHash({ kind: 'profiles', profileId: 'superagent' }),
+    formatLocationHash(baseState({ kind: 'profiles', profileId: 'superagent' })),
     '#/settings/profiles/superagent',
   )
   assert.equal(
-    serializeHash({ kind: 'profiles', profileId: 'worker:analysis' }),
+    formatLocationHash(baseState({ kind: 'profiles', profileId: 'worker:analysis' })),
     '#/settings/profiles/worker:analysis',
   )
   assert.equal(
-    serializeHash({ kind: 'skills', skillId: 'git-commit' }),
+    formatLocationHash(baseState({ kind: 'skills', skillId: 'git-commit' })),
     '#/settings/skills/git-commit',
   )
   assert.equal(
-    serializeHash({ kind: 'nodes', nodeId: 'gpu-server-1' }),
+    formatLocationHash(baseState({ kind: 'nodes', nodeId: 'gpu-server-1' })),
     '#/settings/nodes/gpu-server-1',
   )
   assert.equal(
-    serializeHash({ kind: 'models', providerId: 'anthropic' }),
+    formatLocationHash(baseState({ kind: 'models', providerId: 'anthropic' })),
     '#/settings/models/anthropic',
   )
   // defaults is a reserved segment: both the global defaults tab and the provider + defaults tab combination fold into the path
   assert.equal(
-    serializeHash({ kind: 'models', tab: 'defaults' }),
+    formatLocationHash(baseState({ kind: 'models', tab: 'defaults' })),
     '#/settings/models/defaults',
   )
   assert.equal(
-    serializeHash({ kind: 'models', providerId: 'anthropic', tab: 'defaults' }),
+    formatLocationHash(baseState({ kind: 'models', providerId: 'anthropic', tab: 'defaults' })),
     '#/settings/models/anthropic/defaults',
   )
 })
 
-test('serializeHash: empty or blank ids count as no sub-item, outputting only the base route', { timeout: 60_000 }, () => {
-  assert.equal(serializeHash({ kind: 'profiles', profileId: '' }), '#/settings/profiles')
-  assert.equal(serializeHash({ kind: 'skills', skillId: '' }), '#/settings/skills')
-  assert.equal(serializeHash({ kind: 'nodes', nodeId: '' }), '#/settings/nodes')
-  assert.equal(serializeHash({ kind: 'models', providerId: '' }), '#/settings/models')
+test('formatLocationHash: empty or blank ids count as no sub-item, outputting only the base route', { timeout: 60_000 }, () => {
+  assert.equal(formatLocationHash(baseState({ kind: 'profiles', profileId: '' })), '#/settings/profiles')
+  assert.equal(formatLocationHash(baseState({ kind: 'skills', skillId: '' })), '#/settings/skills')
+  assert.equal(formatLocationHash(baseState({ kind: 'nodes', nodeId: '' })), '#/settings/nodes')
+  assert.equal(formatLocationHash(baseState({ kind: 'models', providerId: '' })), '#/settings/models')
 })
 
-test('serializeHash: the four centers as the main screen compose orthogonally with right frame and modals', { timeout: 60_000 }, () => {
+test('formatLocationHash: the four centers as the main screen compose orthogonally with right frame and modals', { timeout: 60_000 }, () => {
   const state: WorkspaceLocationState = {
     primaryTarget: { kind: 'profiles', profileId: 'superagent' },
     rightFrame: { kind: 'conversation', conversationId: 5 },
