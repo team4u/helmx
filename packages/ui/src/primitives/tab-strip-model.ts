@@ -28,6 +28,8 @@ export interface TabStripItem {
   statusTone?: StatusLightTone
   /** Optional localized hover tooltip for the live status light. */
   statusLabel?: string
+  /** Optional secondary description line shown in tab switchers (e.g. vault/path or agent/model). */
+  subtitle?: string
   title?: string
 }
 
@@ -56,7 +58,7 @@ export interface PruneTabsOptions {
 }
 
 export type TabStripItemMetaPatch = Partial<
-  Pick<TabStripItem, 'label' | 'icon' | 'dirty' | 'statusTone' | 'statusLabel' | 'title'>
+  Pick<TabStripItem, 'label' | 'icon' | 'dirty' | 'statusTone' | 'statusLabel' | 'subtitle' | 'title'>
 >
 
 export interface KeepAliveOptions {
@@ -186,6 +188,7 @@ export function openTab(
       ...(nextDirty !== undefined ? { dirty: nextDirty } : {}),
       ...(item.statusTone !== undefined ? { statusTone: item.statusTone } : {}),
       ...(item.statusLabel !== undefined ? { statusLabel: item.statusLabel } : {}),
+      ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
       ...(item.title !== undefined ? { title: item.title } : {}),
     }
 
@@ -422,6 +425,7 @@ export function updateTabMeta(
   const nextDirty = 'dirty' in patch ? patch.dirty : current.dirty
   const nextStatusTone = 'statusTone' in patch ? patch.statusTone : current.statusTone
   const nextStatusLabel = 'statusLabel' in patch ? patch.statusLabel : current.statusLabel
+  const nextSubtitle = 'subtitle' in patch ? patch.subtitle : current.subtitle
   const nextTitle = 'title' in patch ? patch.title : current.title
   const nextPreview = nextDirty === true ? false : current.preview
 
@@ -431,6 +435,7 @@ export function updateTabMeta(
     nextDirty === current.dirty &&
     nextStatusTone === current.statusTone &&
     nextStatusLabel === current.statusLabel &&
+    nextSubtitle === current.subtitle &&
     nextTitle === current.title &&
     nextPreview === current.preview
   ) {
@@ -446,6 +451,7 @@ export function updateTabMeta(
     ...(nextDirty !== undefined ? { dirty: nextDirty } : {}),
     ...(nextStatusTone !== undefined ? { statusTone: nextStatusTone } : {}),
     ...(nextStatusLabel !== undefined ? { statusLabel: nextStatusLabel } : {}),
+    ...(nextSubtitle !== undefined ? { subtitle: nextSubtitle } : {}),
     ...(nextTitle !== undefined ? { title: nextTitle } : {}),
   }
 

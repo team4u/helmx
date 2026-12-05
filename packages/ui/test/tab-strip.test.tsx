@@ -931,3 +931,129 @@ test('TabStrip with empty activeKey exposes Close All only and never invokes ren
     host.remove()
   }
 })
+
+test('TabStrip mobile compact trigger: ←firstFixed back button, active label/dirty/preview, unmatched activeKey count fallback, and opens TabSwitcherDialog', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const events: string[] = []
+  const items: TabStripItem[] = [
+    { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
+    { key: 'n1', label: 'Architecture', icon: 'file-text', preview: true, subtitle: 'docs/arch.md' },
+    { key: 'n2', label: 'Sprint Plan', icon: 'message-square', dirty: true, statusTone: 'working', statusLabel: 'Running' },
+  ]
+
+  try {
+    // 1. Active non-fixed tab: shows ←Recent back button + active label/dirty/status (and NO numeric count pill inside compact trigger).
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'n2',
+          variant: 'panel',
+          ariaLabel: 'Notes tabs',
+          mruKeys: ['n2', 'n1'],
+          onActivate: (k) => events.push(`activate:${k}`),
+          onClose: (k) => events.push(`close:${k}`),
+          onPin: (k) => events.push(`pin:${k}`),
+          onCloseOthers: (k) => events.push(`closeOthers:${k}`),
+          onCloseAll: () => events.push('closeAll'),
+        }),
+      )
+    })
+
+    const compactWrap = host.querySelector<HTMLDivElement>('.helmx-tab-strip-compact')!
+    assert.ok(compactWrap !== null, 'compact wrapper must be rendered')
+
+    // Zero nested <button> in compact mode.
+    for (const btn of Array.from(compactWrap.querySelectorAll('button'))) {
+      assert.ok(btn.querySelector('button') === null, 'compact controls must have zero nested <button>')
+    }
+
+    const backBtn = compactWrap.querySelector<HTMLButtonElement>('.helmx-tab-strip-compact-back')!
+    assert.ok(backBtn !== null, '←firstFixed button renders when items[0].fixed && activeKey !== items[0].key')
+    assert.equal(backBtn.getAttribute('aria-label'), 'Recent')
+
+    const triggerBtn = compactWrap.querySelector<HTMLButtonElement>('.helmx-tab-strip-compact-trigger')!
+    assert.ok(triggerBtn !== null)
+    assert.equal(triggerBtn.getAttribute('aria-haspopup'), 'dialog')
+    assert.equal(triggerBtn.querySelector('.helmx-tab-strip-compact-label')?.textContent, 'Sprint Plan')
+    assert.ok(triggerBtn.querySelector('.helmx-tab-strip-dirty') !== null)
+    assert.ok(triggerBtn.querySelector('.helmx-status-light-working') !== null)
+    assert.ok(triggerBtn.querySelector('.helmx-tab-strip-overflow-count') === null, 'compact trigger omits numeric count pill')
+
+    // Clicking ←Recent activates first fixed tab directly.
+    await act(async () => {
+      backBtn.click()
+    })
+    assert.deepEqual(events, ['activate:recent'])
+
+    // Clicking compact trigger opens <TabSwitcherDialog> (with MRU ordering & working close/activate).
+    await act(async () => {
+      triggerBtn.click()
+    })
+    const dialog = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
+    assert.ok(dialog !== null, 'clicking compact trigger opens TabSwitcherDialog')
+    const rowKeys = Array.from(dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')).map((el) =>
+      el.getAttribute('data-tab-key'),
+    )
+    assert.deepEqual(rowKeys, ['n2', 'n1', 'recent'], 'mruKeys surfaces MRU tabs first in compact switcher')
+
+    // Activate 'n1' from dialog -> fires onActivate and closes dialog.
+    const n1Btn = dialog.querySelector<HTMLButtonElement>('.helmx-tab-switcher-row[data-tab-key="n1"] .helmx-tab-switcher-item')!
+    await act(async () => {
+      n1Btn.click()
+    })
+    assert.deepEqual(events, ['activate:recent', 'activate:n1'])
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, 'switcher closes after selecting a tab')
+
+    // 2. When activeKey === firstFixed.key, ←firstFixed button is omitted.
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'recent',
+          variant: 'panel',
+          ariaLabel: 'Notes tabs',
+          onActivate: (k) => events.push(`activate:${k}`),
+        }),
+      )
+    })
+    assert.ok(host.querySelector('.helmx-tab-strip-compact-back') === null, '←firstFixed hidden when already on first fixed tab')
+    assert.equal(host.querySelector('.helmx-tab-strip-compact-label')?.textContent, 'Recent')
+
+    // 3. When activeKey does not match any item, compact trigger displays labels.openTabsCount(items.length).
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: '',
+          variant: 'panel',
+          ariaLabel: 'Notes tabs',
+          onActivate: (k) => events.push(`activate:${k}`),
+          labels: {
+            openTabsCount: (count) => `共 ${count} 个页签`,
+          },
+        }),
+      )
+    })
+    assert.equal(host.querySelector('.helmx-tab-strip-compact-label')?.textContent, '共 3 个页签')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('tab-strip-model: openTab and updateTabMeta preserve and clear optional subtitle', { timeout: 60_000 }, () => {
+  const s0: TabStripState = { tabs: [], activeKey: '', mru: [] }
+  const s1 = openTab(s0, { key: 'doc-1', label: 'Spec', subtitle: 'docs/spec.md' })
+  assert.equal(s1.tabs[0]?.subtitle, 'docs/spec.md')
+
+  const s2 = updateTabMeta(s1, 'doc-1', { subtitle: 'docs/spec-v2.md' })
+  assert.equal(s2.tabs[0]?.subtitle, 'docs/spec-v2.md')
+
+  const s3 = updateTabMeta(s2, 'doc-1', { subtitle: undefined })
+  assert.equal(s3.tabs[0]?.subtitle, undefined)
+  assert.equal(updateTabMeta(s3, 'doc-1', { subtitle: undefined }), s3)
+})

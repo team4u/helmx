@@ -17,6 +17,8 @@
 @import './primitives/Select.css' layer(ui-primitives);
 @import './primitives/Tabs.css' layer(ui-primitives);
 @import './primitives/TabStrip.css' layer(ui-primitives);
+@import './primitives/TabCountButton.css' layer(ui-primitives);
+@import './primitives/TabSwitcherDialog.css' layer(ui-primitives);
 @import './primitives/Stack.css' layer(ui-primitives);
 @import './primitives/Card.css' layer(ui-primitives);
 @import './primitives/List.css' layer(ui-primitives);

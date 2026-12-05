@@ -29,7 +29,7 @@ import {
 } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
-import { IconButton } from './Button.js'
+import { Button, IconButton } from './Button.js'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +46,7 @@ import {
 } from './Popover.js'
 import type { TabStripItem } from './tab-strip-model.js'
 import { StatusLight } from './StatusLight.js'
+import { TabSwitcherDialog } from './TabSwitcherDialog.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
 
 export type { TabStripItem }
@@ -83,6 +84,8 @@ export interface TabStripProps {
   leading?: ReactNode
   /** Right-aligned compact actions slot (e.g. Edit/Save/Delete or `+`). */
   trailing?: ReactNode
+  /** Optional MRU key ordering forwarded to the compact mobile `<TabSwitcherDialog>`. */
+  mruKeys?: ReadonlyArray<string>
   /** Localized labels (defaults in English). */
   labels?: TabStripLabels
   className?: string
@@ -264,6 +267,7 @@ export function TabStrip({
   renderMenuItems,
   leading,
   trailing,
+  mruKeys,
   labels,
   className,
 }: TabStripProps): ReactNode {
@@ -288,6 +292,7 @@ export function TabStrip({
   const [rovingKey, setRovingKey] = useState<string | null>(null)
   const [overflowOpen, setOverflowOpen] = useState(false)
   const [stripMenuOpen, setStripMenuOpen] = useState(false)
+  const [compactSwitcherOpen, setCompactSwitcherOpen] = useState(false)
 
   const itemsLayoutKey = useMemo(
     () => items.map((item) => `${item.key}\u001f${item.label}`).join('\u001e'),
@@ -472,6 +477,53 @@ export function TabStrip({
   const hasTrailing = trailing !== undefined && trailing !== null && trailing !== false
   const hasEndCluster = showOverflowTrigger || stripMenuData !== null || hasTrailing
 
+  const firstFixedItem = items[0]?.fixed === true ? items[0] : null
+  const showCompactBackToFixed = firstFixedItem !== null && activeKey !== firstFixedItem.key
+  const compactTriggerLabel =
+    activeStripItem !== null
+      ? activeStripItem.label
+      : resolvedLabels.openTabsCount(items.length)
+  const compactTriggerAriaLabel =
+    activeStripItem !== null
+      ? `${activeStripItem.label} — ${resolvedLabels.allTabs}`
+      : `${resolvedLabels.openTabsCount(items.length)} — ${resolvedLabels.allTabs}`
+
+  const canCompactCloseOthers =
+    onCloseOthers !== undefined &&
+    activeStripItem !== null &&
+    items.some((item) => item.key !== activeStripItem.key && item.fixed !== true)
+  const canCompactCloseAll =
+    onCloseAll !== undefined && items.some((item) => item.fixed !== true)
+  const compactSwitcherFooter =
+    canCompactCloseOthers || canCompactCloseAll ? (
+      <>
+        {canCompactCloseOthers && activeStripItem !== null && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              onCloseOthers(activeStripItem.key)
+              setCompactSwitcherOpen(false)
+            }}
+          >
+            {resolvedLabels.closeOthers}
+          </Button>
+        )}
+        {canCompactCloseAll && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              onCloseAll()
+              setCompactSwitcherOpen(false)
+            }}
+          >
+            {resolvedLabels.closeAll}
+          </Button>
+        )}
+      </>
+    ) : undefined
+
   return (
     <div
       className={joinClass('helmx-tab-strip', VARIANT_CLASS[variant], className)}
@@ -599,6 +651,77 @@ export function TabStrip({
           )
         })}
       </div>
+
+      {items.length > 0 && (
+        <div className="helmx-tab-strip-compact">
+          {showCompactBackToFixed && firstFixedItem !== null && (
+            <IconButton
+              icon="arrow-left"
+              size="sm"
+              variant="ghost"
+              label={firstFixedItem.label}
+              title={firstFixedItem.title ?? firstFixedItem.label}
+              className="helmx-tab-strip-compact-back"
+              onClick={() => onActivate(firstFixedItem.key)}
+            />
+          )}
+          <button
+            type="button"
+            className="helmx-tab-strip-compact-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={compactSwitcherOpen}
+            aria-label={compactTriggerAriaLabel}
+            title={activeStripItem?.title ?? compactTriggerLabel}
+            onClick={() => setCompactSwitcherOpen(true)}
+          >
+            {activeStripItem?.statusTone !== undefined && (
+              <StatusLight
+                tone={activeStripItem.statusTone}
+                size="sm"
+                decorative
+                title={activeStripItem.statusLabel}
+                className="helmx-tab-strip-status"
+              />
+            )}
+            {activeStripItem?.icon !== undefined && (
+              <span className="helmx-tab-strip-icon" aria-hidden="true">
+                <HelmxIcon name={activeStripItem.icon} size={13} />
+              </span>
+            )}
+            <span
+              className={joinClass(
+                'helmx-tab-strip-compact-label',
+                activeStripItem?.preview ? 'is-preview' : undefined,
+              )}
+            >
+              {compactTriggerLabel}
+            </span>
+            {activeStripItem?.dirty === true && (
+              <span className="helmx-tab-strip-dirty" aria-hidden="true" />
+            )}
+            <span className="helmx-tab-strip-compact-chevron" aria-hidden="true">
+              <HelmxIcon name="chevron-down" size={12} />
+            </span>
+          </button>
+          <TabSwitcherDialog
+            open={compactSwitcherOpen}
+            onOpenChange={setCompactSwitcherOpen}
+            title={resolvedLabels.allTabs}
+            items={items}
+            activeKey={activeKey}
+            mruKeys={mruKeys}
+            onActivate={onActivate}
+            onClose={onClose}
+            onPin={onPin}
+            footer={compactSwitcherFooter}
+            labels={{
+              closeTab: resolvedLabels.close,
+              pin: resolvedLabels.pin,
+              openTabsCount: resolvedLabels.openTabsCount,
+            }}
+          />
+        </div>
+      )}
 
       {hasEndCluster && (
         <div className="helmx-tab-strip-end">

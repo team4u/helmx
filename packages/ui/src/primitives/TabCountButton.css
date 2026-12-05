@@ -1,0 +1,94 @@
+/* ==========================================================================
+ * TabCountButton 浏览器风格圆角方框页签计数按钮（sm 28px 与 .pane-topbar 等高）
+ * ========================================================================== */
+
+.helmx-tab-count-btn {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  margin: 0;
+  padding: 0 3px;
+  border: none;
+  border-radius: var(--control-radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease,
+    transform 100ms var(--ease-out);
+}
+
+.helmx-tab-count-btn:active:not(:disabled) {
+  background: var(--bg-active);
+  color: var(--fg);
+  transform: scale(0.96);
+}
+
+.helmx-tab-count-btn:focus-visible:not(:disabled) {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+
+.helmx-tab-count-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.helmx-tab-count-btn.is-active,
+.helmx-tab-count-btn[data-state='open'] {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.helmx-tab-count-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border: 1.5px solid currentColor;
+  border-radius: 4.5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+
+.helmx-tab-count-frame.is-overflow {
+  min-width: 22px;
+  padding: 0 2px;
+  font-size: 9.5px;
+  letter-spacing: -0.04em;
+}
+
+.helmx-tab-count-status {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .helmx-tab-count-btn:hover:not(:disabled) {
+    background: var(--bg-muted);
+    color: var(--fg);
+  }
+
+  .helmx-tab-count-btn.is-active:hover:not(:disabled),
+  .helmx-tab-count-btn[data-state='open']:hover:not(:disabled) {
+    background: var(--accent-bg);
+    color: var(--accent);
+  }
+}

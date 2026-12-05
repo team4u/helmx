@@ -48,6 +48,82 @@
   gap: 2px;
 }
 
+/* Mobile / extreme-narrow single-row active-tab trigger (hidden on desktop) */
+.helmx-tab-strip-compact {
+  display: none;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+}
+
+.helmx-tab-strip-compact-back {
+  flex-shrink: 0;
+}
+
+.helmx-tab-strip-compact-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--control-h-sm);
+  margin: 0;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--control-radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--control-font-sm);
+  font-weight: 500;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.helmx-tab-strip-panel .helmx-tab-strip-compact-trigger {
+  font-size: var(--control-font-md);
+}
+
+.helmx-tab-strip-compact-trigger:active {
+  background: var(--bg-active);
+}
+
+.helmx-tab-strip-compact-trigger:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+
+.helmx-tab-strip-compact-trigger[aria-expanded='true'] {
+  background: var(--bg-active);
+}
+
+.helmx-tab-strip-compact-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-tab-strip-compact-label.is-preview {
+  font-style: italic;
+}
+
+.helmx-tab-strip-compact-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
 .helmx-tab-strip-item {
   position: relative;
   display: inline-flex;
@@ -399,13 +475,15 @@
   }
 
   .helmx-tab-strip-overflow-btn:hover,
-  .helmx-tab-strip-menu-btn:hover {
+  .helmx-tab-strip-menu-btn:hover,
+  .helmx-tab-strip-compact-trigger:hover {
     background: var(--bg-hover);
     color: var(--fg);
   }
 }
 
-/* Narrow panes & mobile viewports: keep "All open tabs" reachable when 2+ tabs exist */
+/* Narrow desktop panes (421px–680px, e.g. >= 1024px inline right-stage splits ~537px):
+   preserve horizontal tablist and keep "All open tabs" popover reachable when 2+ tabs exist */
 @container (max-width: 680px) {
   .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
     display: inline-flex;
@@ -416,12 +494,30 @@
   }
 }
 
-@media (max-width: 680px) {
+/* Compact active-tab trigger mode: ONLY on mobile viewports (<= 680px) or extreme narrow
+   containers (<= 420px). Never collapses desktop 421–680px splits. */
+@container (max-width: 420px) {
+  .helmx-tab-strip-list,
+  .helmx-tab-strip-overflow,
+  .helmx-tab-strip[data-overflowing='true'] .helmx-tab-strip-overflow,
   .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
-    display: inline-flex;
+    display: none;
   }
 
-  .helmx-tab-strip-item {
-    max-width: 160px;
+  .helmx-tab-strip-compact {
+    display: flex;
+  }
+}
+
+@media (max-width: 680px) {
+  .helmx-tab-strip-list,
+  .helmx-tab-strip-overflow,
+  .helmx-tab-strip[data-overflowing='true'] .helmx-tab-strip-overflow,
+  .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
+    display: none;
+  }
+
+  .helmx-tab-strip-compact {
+    display: flex;
   }
 }

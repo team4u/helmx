@@ -115,6 +115,13 @@ export type {
   TabStripVariant,
   TabStripLabels,
 } from './primitives/TabStrip.js'
+export { TabCountButton } from './primitives/TabCountButton.js'
+export type { TabCountButtonProps } from './primitives/TabCountButton.js'
+export { TabSwitcherDialog } from './primitives/TabSwitcherDialog.js'
+export type {
+  TabSwitcherDialogProps,
+  TabSwitcherDialogLabels,
+} from './primitives/TabSwitcherDialog.js'
 export {
   openTab,
   pinTab,

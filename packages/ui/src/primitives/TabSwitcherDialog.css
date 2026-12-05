@@ -1,0 +1,307 @@
+/* ==========================================================================
+ * TabSwitcherDialog 移动端/紧凑态页签切换对话框（桌面居中 480px / 移动端底部抽屉）
+ * ========================================================================== */
+
+@keyframes helmxTabSwitcherSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.helmx-tab-switcher {
+  width: 100%;
+  max-width: 480px;
+  max-height: min(76vh, 600px);
+}
+
+.helmx-tab-switcher-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 46px;
+  padding: 8px 14px 9px 16px;
+  border-bottom: 1px solid var(--line-2);
+  flex-shrink: 0;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.helmx-tab-switcher-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.helmx-tab-switcher-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-tab-switcher-count {
+  font-size: var(--control-font-xs);
+  color: var(--fg-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-search {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line-2);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.helmx-tab-switcher-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  box-sizing: border-box;
+}
+
+.helmx-tab-switcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.helmx-tab-switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 36px;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--dur-fast) ease;
+}
+
+.helmx-tab-switcher-row.is-active {
+  background: var(--bg-subtle);
+}
+
+.helmx-tab-switcher-row.is-highlighted {
+  background: var(--bg-hover);
+}
+
+.helmx-tab-switcher-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-family: inherit;
+  font-size: var(--control-font-md);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.helmx-tab-switcher-row.is-active .helmx-tab-switcher-item {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.helmx-tab-switcher-item:focus-visible {
+  outline: none;
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+
+.helmx-tab-switcher-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-status {
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-row.is-active .helmx-tab-switcher-icon {
+  color: var(--fg-secondary);
+}
+
+.helmx-tab-switcher-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.helmx-tab-switcher-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.helmx-tab-switcher-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helmx-tab-switcher-label.is-preview {
+  font-style: italic;
+}
+
+.helmx-tab-switcher-dirty {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-subtitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--control-font-xs);
+  font-weight: 400;
+  color: var(--fg-muted);
+  line-height: 1.3;
+}
+
+.helmx-tab-switcher-active-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.helmx-tab-switcher-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+
+.helmx-tab-switcher-action-btn,
+.helmx-tab-switcher-close {
+  flex-shrink: 0;
+}
+
+.helmx-tab-switcher-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-2);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+@media (hover: hover) {
+  .helmx-tab-switcher-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .helmx-tab-switcher-row:hover .helmx-tab-switcher-item {
+    color: var(--fg);
+  }
+}
+
+@media (pointer: coarse) {
+  .helmx-tab-switcher-row,
+  .helmx-tab-switcher-item {
+    min-height: 44px;
+  }
+
+  .helmx-tab-switcher-action-btn.btn-icon-sm,
+  .helmx-tab-switcher-close.btn-icon-sm {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (max-width: 680px) {
+  .helmx-modal-backdrop.helmx-tab-switcher-backdrop {
+    align-items: flex-end;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .helmx-modal.helmx-tab-switcher {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 88dvh;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    animation: helmxTabSwitcherSheetIn var(--dur-normal) var(--ease-out);
+  }
+
+  .helmx-tab-switcher-row,
+  .helmx-tab-switcher-item {
+    min-height: 44px;
+  }
+
+  .helmx-tab-switcher-action-btn.btn-icon-sm,
+  .helmx-tab-switcher-close.btn-icon-sm {
+    width: 36px;
+    height: 36px;
+  }
+
+  .helmx-tab-switcher-body {
+    padding: 8px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .helmx-tab-switcher-footer {
+    padding: 10px 14px max(10px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-modal.helmx-tab-switcher {
+    animation: none;
+  }
+}

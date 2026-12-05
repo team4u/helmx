@@ -39,4 +39,9 @@ export const uiCopy = {
     en: 'Drag to resize docked panel; double-click to reset width',
     'zh-CN': '拖拽调整侧边停靠宽度，双击重置默认宽度',
   },
+  openTabs: { en: 'Open tabs', 'zh-CN': '已打开页签' },
+  searchTabs: { en: 'Search open tabs…', 'zh-CN': '搜索已打开页签…' },
+  noOpenTabs: { en: 'No open tabs', 'zh-CN': '暂无已打开页签' },
+  noMatchingTabs: { en: 'No matching tabs', 'zh-CN': '无匹配页签' },
+  keepTabOpen: { en: 'Keep Open', 'zh-CN': '固定页签' },
 } as const satisfies Record<string, LocalizedText>

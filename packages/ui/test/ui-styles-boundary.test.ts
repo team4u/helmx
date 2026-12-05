@@ -38,6 +38,8 @@ const UI_HOST_EXPORTS = [
   'ScreenHostContext',
   'useScreenHost',
   'ScreenFrame',
+  'TabCountButton',
+  'TabSwitcherDialog',
   'useIsomorphicLayoutEffect',
   'FieldContext',
   'useFieldContext',
