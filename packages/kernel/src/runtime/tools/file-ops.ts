@@ -156,8 +156,6 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
           output: [{ type: 'text', text: `write_failed: ${deps.redact(String(error))}` }],
           isError: true,
         }
-      } finally {
-        await acquired.dispose()
       }
     },
   })
@@ -331,8 +329,6 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
           output: [{ type: 'text', text: `edit_failed: ${deps.redact(String(error))}` }],
           isError: true,
         }
-      } finally {
-        await acquired.dispose()
       }
     },
   })

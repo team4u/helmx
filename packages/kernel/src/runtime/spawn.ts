@@ -65,8 +65,6 @@ const bg = BACKGROUND_CONTEXT
 /** Default spawn profile: `assistant` (built-in general profile; never introduces new role enums). */
 const DEFAULT_SPAWN_PROFILE = 'assistant'
 
-export { THINKING_LEVELS }
-
 /** Maximum character length for normalized child conversation titles on fresh spawn. */
 const MAX_SPAWN_TITLE_LENGTH = 120
 

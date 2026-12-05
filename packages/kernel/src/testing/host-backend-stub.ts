@@ -5,8 +5,8 @@
  * mechanism / non-business members while keeping baseline 501 rejections on domain members so
  * unintended plugin calls fail RED immediately instead of passing on fake empty responses.
  *
- * Usage: `hostBackendStub()` provides the baseline; `completeBackend(partial)` merges domain
- * overrides (`Object.assign`, so domain members explicitly override stub defaults).
+ * Domain overrides are applied by the caller (`{ ...hostBackendStub(), ...domain }` / `Object.assign`), so
+ * domain members explicitly override stub defaults.
  */
 import type { PluginHostBackend } from '../plugins/index.js'
 import { createPluginHostBackendFixture } from './plugin-host-backend.js'
@@ -41,9 +41,4 @@ export function hostBackendStub(): PluginHostBackend {
     manageConversation: () => () => {},
     markConversationOwnership: () => {},
   }
-}
-
-/** Merges a domain backend (class instance or object literal) with stub defaults into a complete PluginHostBackend. */
-export function completeBackend<T extends object>(partial: T): T & PluginHostBackend {
-  return Object.assign(hostBackendStub(), partial) as T & PluginHostBackend
 }

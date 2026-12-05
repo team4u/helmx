@@ -308,18 +308,7 @@ export function createRegisterArtifactTool(
         const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'read')
         if ('error' in acquired) return registerFailure(acquired.error, deps.redact)
         const source: ArtifactSourceRequest = { displayPath: args.path, lexicalAbs, redact: deps.redact }
-        const read = await (async () => {
-          try {
-            return await readArtifactSourceFromEnv(
-              acquired.env,
-              source,
-              nodeId !== 'local',
-              context ?? BACKGROUND_CONTEXT,
-            )
-          } finally {
-            await acquired.dispose()
-          }
-        })()
+        const read = await readArtifactSourceFromEnv(acquired.env, source, nodeId !== 'local', context ?? BACKGROUND_CONTEXT)
         if (!read.ok) return read.error
 
         const meta = await deps.artifacts.writeUploaded(api.conversationId as number, {
