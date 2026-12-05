@@ -2,9 +2,9 @@
  * Structured output for native subagents (extracted from spawn.ts).
  *
  * - register_structured_output tool: full schema validation via `@helmx/protocol` (TypeBox-backed; `$async`
- *   schemas are rejected at the declaration boundary); tool-level rejection lets the model retry in the same
- *   turn; result slots are isolated per conversation via an injected sessions Map (owned per Harness by the
- *   host instead of a module-global WeakMap);
+ *   schemas are never accepted: top-level at the spawn declaration boundary, nested by the protocol compile);
+ *   tool-level rejection lets the model retry in the same turn; result slots are isolated per conversation via
+ *   an injected sessions Map (owned per Harness by the host instead of a module-global WeakMap);
  * - Text fallback extraction: extractJsonCandidates / scanBalanced (scans all balanced {...}/[...] literals,
  *   including multiline): fenced json blocks first, then balanced scan, then whole-text parse.
  */
@@ -266,4 +266,16 @@ export function extractAcceptedStructuredOutputFromEntries(
   }
 
   return accepted ?? { found: false }
+}
+
+/**
+ * Validate one structured output value against its schema as `{ ok, errors }` (direct value only; string-encoded
+ * JSON is not decoded). `RuntimeAgentSpawn` maps a failure to its own `502 schema_validation_failed` contract.
+ */
+export function validateJsonSchema(
+  value: unknown,
+  schema: Record<string, unknown>,
+): { ok: boolean; errors: string[] } {
+  const result = validateAgainstSchema(value, schema)
+  return result.ok ? { ok: true, errors: [] } : { ok: false, errors: [result.errors] }
 }

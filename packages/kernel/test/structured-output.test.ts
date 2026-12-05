@@ -9,6 +9,7 @@ import { describe, it } from 'node:test'
 import {
   extractAcceptedStructuredOutputFromEntries,
   parseSchemaCandidate,
+  validateJsonSchema,
 } from '../src/runtime/structured-output.js'
 
 const objectSchema = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } as Record<string, unknown>
@@ -37,6 +38,15 @@ describe('parseSchemaCandidate', { timeout: 60_000 }, () => {
     const text = 'no any JSON'
     const result = parseSchemaCandidate(text, objectSchema)
     assert.deepEqual(result, { ok: false, raw: text })
+  })
+})
+
+describe('validateJsonSchema', { timeout: 60_000 }, () => {
+  it('returns ok/errors validation wrapper for valid and invalid inputs', { timeout: 60_000 }, () => {
+    assert.deepEqual(validateJsonSchema({ answer: 'x' }, objectSchema), { ok: true, errors: [] })
+    const bad = validateJsonSchema({ answer: 3 }, objectSchema)
+    assert.equal(bad.ok, false)
+    assert.equal(bad.errors.length, 1)
   })
 })
 

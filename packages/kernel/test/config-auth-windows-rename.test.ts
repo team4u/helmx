@@ -1,20 +1,23 @@
 /**
- * Windows `config.json` rename EPERM protection: cross-layer regressions that need kernel code or have no other home.
- * The primitives under contention are covered in their owning packages (`@helmx/env-io` `atomic-write.test.ts` for
- * atomicWriteFile / atomicWriteJson retry and exhaustion; `@helmx/platform` `account-service.test.ts` for the
- * AccountService snapshot cache and the cold-read ABA guard). What remains here:
+ * Windows `config.json` rename EPERM protection: cross-layer regressions that need kernel code or guard an
+ * initial state not covered elsewhere. The primitives under contention are covered in their owning packages
+ * (`@helmx/env-io` `atomic-write.test.ts` for atomicWriteFile / atomicWriteJson transient retry and exhaustion from
+ * an existing target; `@helmx/platform` `account-service.test.ts` for the AccountService snapshot cache and the
+ * cold-read ABA guard). What remains here:
  * 1. `copyFilePrivate` (env-io, consumed by kernel artifact registration) shares the bounded rename budget: persistent
  *    EPERM preserves the code, attaches retry diagnostics, cleans tmp files and keeps the old destination intact;
- * 2. Concurrency simulation: under simulated Windows handle contention, high-frequency AccountService verifyToken/status
+ * 2. `atomicWriteFile` persistent EPERM starting from a missing target: bounded backoff still fails honestly and
+ *    never fabricates the target (env-io's own exhaustion case starts from an existing target);
+ * 3. Concurrency simulation: under simulated Windows handle contention, high-frequency AccountService verifyToken/status
  *    interleaved with the kernel plugin config store's setEnabled achieves zero failures;
- * 3. HTTP E2E reproduction of the same contention through `@helmx/hub-http` (zero 500s across reads and toggles).
+ * 4. HTTP E2E reproduction of the same contention through `@helmx/hub-http` (zero 500s across reads and toggles).
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { JsonConfigFile, copyFilePrivate } from '@helmx/env-io'
+import { JsonConfigFile, atomicWriteFile, copyFilePrivate } from '@helmx/env-io'
 import { AccountService, CredentialService } from '@helmx/platform'
 import { HelmxError } from '@helmx/protocol'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
@@ -92,6 +95,40 @@ test('copyFilePrivate bounded exhaustion on persistent EPERM: preserve code, att
       assert.ok(failure !== undefined)
       assertBudgetExhausted(failure, stub.mock.callCount(), retry.totalMs, Date.now() - startedAt)
       assert.equal(await fsp.readFile(dest, 'utf8'), 'old-content')
+      await assertNoTmpLeftovers(dir)
+    })
+  } finally {
+    stub.mock.restore()
+  }
+})
+
+test('POSIX persistent EPERM (unified all-platform retry) still fails honestly after bounded backoff: code preserved, diagnostics attached, tmp cleaned, no target fabricated', { timeout: 60_000 }, async (t) => {
+  const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+    void args
+    throw errnoError('EPERM', 'EPERM: operation not permitted')
+  })
+  try {
+    await withTempDir('helmx-atomic-posix-', async (dir) => {
+      const target = join(dir, 'config.json')
+      const retry = { totalMs: 80, initialPollMs: 2, maxPollMs: 10 }
+      let failure: NodeJS.ErrnoException | undefined
+      const startedAt = Date.now()
+      await assert.rejects(
+        atomicWriteFile(target, 'abc', { retry }),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          failure = err as NodeJS.ErrnoException
+          return (
+            failure.code === 'EPERM' &&
+            err.message.includes('rename target transiently locked') &&
+            err.message.includes('still failed after')
+          )
+        },
+      )
+      assert.ok(failure !== undefined)
+      // Unified semantics: transient codes are retried on POSIX too (at least one retry, exhausted only at the budget).
+      assertBudgetExhausted(failure, stub.mock.callCount(), retry.totalMs, Date.now() - startedAt)
+      assert.equal(await fsp.readFile(target, 'utf8').then(() => 'exists', () => 'missing'), 'missing', 'failed write must not fabricate a target')
       await assertNoTmpLeftovers(dir)
     })
   } finally {

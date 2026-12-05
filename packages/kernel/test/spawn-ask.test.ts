@@ -272,7 +272,7 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
     }
   })
 
-  it('$async schema explicitly rejected', { timeout: 60_000 }, async () => {
+  it('$async schema explicitly rejected with the declaration-boundary 400 contract (code, message, no details)', { timeout: 60_000 }, async () => {
     const th = await openSpawnHarness()
     try {
       await assert.rejects(
@@ -282,7 +282,12 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
             prompt: 'x',
             schema: { $async: true, type: 'object' },
           } as never),
-        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_schema',
+        (err: unknown) =>
+          err instanceof HelmxError &&
+          err.code === 'invalid_plugin_schema' &&
+          err.status === 400 &&
+          err.details === undefined &&
+          err.message === 'schema contains $async: native subagent synchronous validation boundary does not support async Schemas',
       )
     } finally {
       await th.close()

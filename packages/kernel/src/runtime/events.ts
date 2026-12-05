@@ -4,7 +4,7 @@
  * plus the transport-neutral stream port both expose to `@helmx/hub-http` (SSE framing/headers/keepalive/abort/byte
  * budgets live in the transport). Kept as the import path for the runtime barrel, kernel services, and tests.
  */
-export { EventHub, type HostDispatchedEvent, type SnapshotProvider } from './events/event-hub.js'
+export { EventHub, type HostDispatchedEvent, type SseFrame, type SnapshotProvider } from './events/event-hub.js'
 export {
   SessionDocEventHub,
   type SessionDocSnapshot,
