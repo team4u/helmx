@@ -679,10 +679,11 @@ export function Sidebar({
         target,
         externalStore?.getWorkspaceTabs(),
         externalStore?.getSpaceMemory(),
+        groupedUi.screens,
       )
       openTarget(resolved, opts)
     },
-    [externalStore, openTarget],
+    [externalStore, groupedUi.screens, openTarget],
   )
 
   const sidebarStore = useMemo<SidebarStoreView>(

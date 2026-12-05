@@ -1332,4 +1332,56 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     })
     assert.deepEqual(hydrated.views, { kind: 'screen', pluginId: 'plan', screenId: 'board' })
   })
+
+  it('validates and restores multi-doc screen tab keys and companion right stages before screens catalog loads', { timeout: 60_000 }, () => {
+    const docKey = 'screen:notes/library?path=inbox%2Fwelcome.md&vault=work'
+    const rawSnapshot = {
+      version: 1,
+      activeKey: docKey,
+      tabs: [
+        {
+          key: docKey,
+          label: 'Welcome Note',
+          targetToken: 'views/notes/library?sp.path=inbox%2Fwelcome.md&sp.vault=work',
+          right: {
+            tabs: ['wb/artifacts'],
+            activeKey: 'wb:primary:artifacts',
+            mru: ['wb:primary:artifacts'],
+            collapsed: false,
+            maximized: false,
+          },
+        },
+        {
+          // Mismatched param value must be rejected structurally
+          key: 'screen:notes/library?path=other.md',
+          label: 'Mismatch',
+          targetToken: 'views/notes/library?sp.path=inbox%2Fwelcome.md',
+        },
+      ],
+      mru: [docKey],
+      spaceMemory: {
+        'screen:notes/library': 'views/notes/library?sp.path=inbox%2Fwelcome.md&sp.vault=work',
+      },
+      recentlyClosed: [
+        {
+          key: 'screen:notes/library?path=closed.md&vault=work',
+          label: 'Closed Note',
+          targetToken: 'views/notes/library?sp.path=closed.md&sp.vault=work',
+        },
+      ],
+    }
+
+    const parsed = parseWorkspaceSceneSnapshot(rawSnapshot)
+    assert.ok(parsed !== undefined)
+    assert.deepEqual(parsed.tabs.map((t) => t.key), [docKey], 'keeps valid multi-doc key and drops mismatched key')
+    assert.equal(parsed.tabs[0]?.label, 'Welcome Note')
+    assert.equal(parsed.recentlyClosed[0]?.key, 'screen:notes/library?path=closed.md&vault=work')
+
+    // resolveBootSceneFromUrl matches the persisted doc tab and restores its companion right stage
+    const bootLoc = parseLocationHash('#/views/notes/library?sp.vault=work&sp.path=inbox%2Fwelcome.md')
+    const bootRes = resolveBootSceneFromUrl(bootLoc, parsed, { inlineDesktop: true })
+    assert.equal(bootRes.rightStage.activeKey, 'wb:primary:artifacts')
+    assert.equal(bootRes.rightCollapsed, true, 'URL without ?right= preserves saved doc tab right stage collapsed')
+    assert.equal(bootRes.tabRightMemory.get(docKey)?.stage.activeKey, 'wb:primary:artifacts')
+  })
 })

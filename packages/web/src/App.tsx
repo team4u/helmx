@@ -49,7 +49,9 @@ import {
 } from './lib/store-context.js'
 import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH, type ResolvedTarget } from './lib/types.js'
 import { ScreenHost } from './screens/ScreenHost.js'
+import { ScreenWindowStage } from './screens/ScreenWindowStage.js'
 import { AuthGate } from './shell/AuthGate.js'
+import { MobileWorkspaceTabControls } from './shell/MobileWorkspaceTabControls.js'
 import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
 import { Sidebar } from './shell/Sidebar.js'
 import { ToastOverlay } from './shell/ToastOverlay.js'
@@ -261,6 +263,8 @@ function renderPaneTarget(
         />
       )
     case 'screen':
+      // Primary plugin screens render through the keep-alive ScreenWindowStage.
+      if (panel === 'primary') return null
       return (
         <ScreenHost
           key={`${panel}-screen-${target.pluginId}-${target.screenId}`}
@@ -765,27 +769,34 @@ function HelmxShellInner({
               onPointerDownCapture={focusPrimary}
               onFocusCapture={focusPrimary}
             >
-              <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-                {homeLandingPending ? (
-                  <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>
-                    <div className="home-landing-skeleton-bar" />
-                    <div className="home-landing-skeleton-body">
-                      <div className="home-landing-skeleton-line home-landing-skeleton-line-title" />
-                      <div className="home-landing-skeleton-line home-landing-skeleton-line-wide" />
-                      <div className="home-landing-skeleton-line home-landing-skeleton-line-short" />
+              <MobileWorkspaceTabControls>
+                <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
+                  {homeLandingPending ? (
+                    <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>
+                      <div className="home-landing-skeleton-bar" />
+                      <div className="home-landing-skeleton-body">
+                        <div className="home-landing-skeleton-line home-landing-skeleton-line-title" />
+                        <div className="home-landing-skeleton-line home-landing-skeleton-line-wide" />
+                        <div className="home-landing-skeleton-line home-landing-skeleton-line-short" />
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <>
-                    {/* 会话窗口保活舞台：主屏会话在此按 LRU 缓存于 <Activity>，切屏/切会话只翻
-                        mode；非会话目标与舞台互斥渲染（舞台折叠为 display:none）。 */}
-                    <ConversationWindowStage
-                      activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null}
-                    />
-                    {renderPaneTarget(primaryTarget, { panel: 'primary' })}
-                  </>
-                )}
-              </Suspense>
+                  ) : (
+                    <>
+                      {/* 会话窗口保活舞台：主屏会话在此按 LRU 缓存于 <Activity>，切屏/切会话只翻
+                          mode；非会话目标与舞台互斥渲染（舞台折叠为 display:none）。 */}
+                      <ConversationWindowStage
+                        activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null}
+                      />
+                      {/* 插件屏窗口保活舞台：主屏插件视图按 canonical tabKey 缓存于 <Activity>，
+                          切换同屏多文档标签或其他视图时保留滚动与局部态。 */}
+                      <ScreenWindowStage
+                        activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null}
+                      />
+                      {renderPaneTarget(primaryTarget, { panel: 'primary' })}
+                    </>
+                  )}
+                </Suspense>
+              </MobileWorkspaceTabControls>
             </div>
 
             {showInlineRightStage && !rightMaximized ? (

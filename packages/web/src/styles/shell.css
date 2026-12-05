@@ -262,6 +262,49 @@
   display: none;
 }
 
+/* 插件屏窗口保活舞台：与会话保活舞台同构，隐藏帧经 hidden + <Activity mode="hidden"> 折叠。 */
+.screen-window-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.screen-window-stage.is-idle {
+  display: none;
+}
+
+.screen-window-frame {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.screen-window-frame[hidden] {
+  display: none;
+}
+
+/* 移动端工作区标签切换器底部操作行 */
+.mobile-tab-switcher-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.mobile-tab-switcher-footer-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
 .helmx-right-pane {
   flex: 1;
   min-width: 0;

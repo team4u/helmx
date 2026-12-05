@@ -29,6 +29,7 @@ import {
 } from '../lib/types.js'
 import {
   resolveWorkspaceTabTarget,
+  screenBaseKey,
   targetToWorkspaceTabKey,
   type WorkspaceTabsControllerState,
 } from './workspace-tabs-model.js'
@@ -651,23 +652,51 @@ export function resolveSidebarTabTarget(
   baseTarget: ResolvedTarget,
   workspaceTabs: WorkspaceTabsControllerState | undefined,
   spaceMemory?: Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>>,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
 ): ResolvedTarget {
-  const tabKey = targetToWorkspaceTabKey(baseTarget)
+  if (baseTarget.kind === 'screen') {
+    const baseKey = screenBaseKey(baseTarget.pluginId, baseTarget.screenId)
+    // Prefer the most recently used open tab matching this screen (handles multi-doc screens
+    // like Notes where clicking the rail icon returns to the latest open document tab).
+    if (workspaceTabs !== undefined && workspaceTabs.strip.tabs.length > 0) {
+      const openKeySet = new Set(workspaceTabs.strip.tabs.map((tab) => tab.key))
+      const candidateKeys: string[] = []
+      const seen = new Set<string>()
+      for (const mruKey of workspaceTabs.strip.mru) {
+        if (openKeySet.has(mruKey) && !seen.has(mruKey)) {
+          seen.add(mruKey)
+          candidateKeys.push(mruKey)
+        }
+      }
+      for (const tab of workspaceTabs.strip.tabs) {
+        if (!seen.has(tab.key)) {
+          seen.add(tab.key)
+          candidateKeys.push(tab.key)
+        }
+      }
+      for (const key of candidateKeys) {
+        const saved = resolveWorkspaceTabTarget(workspaceTabs, key)
+        if (saved !== null && matchesScreenEntryTarget(saved, baseTarget)) {
+          return saved
+        }
+      }
+    }
+    if (spaceMemory !== undefined) {
+      const remembered = spaceMemory[baseKey]
+      if (remembered !== undefined && matchesScreenEntryTarget(remembered, baseTarget)) {
+        return remembered
+      }
+    }
+    return baseTarget
+  }
+
+  const tabKey = targetToWorkspaceTabKey(baseTarget, screens)
   if (workspaceTabs !== undefined && workspaceTabs.strip.tabs.some((tab) => tab.key === tabKey)) {
     const saved = resolveWorkspaceTabTarget(workspaceTabs, tabKey)
     if (saved !== null) {
-      if (baseTarget.kind === 'screen') {
-        return matchesScreenEntryTarget(saved, baseTarget) ? saved : baseTarget
-      }
       if ((CENTER_TARGETS as readonly string[]).includes(baseTarget.kind) && saved.kind === baseTarget.kind) {
         return saved
       }
-    }
-  }
-  if (baseTarget.kind === 'screen' && spaceMemory !== undefined) {
-    const remembered = spaceMemory[tabKey as SpaceMemoryKey]
-    if (remembered !== undefined && matchesScreenEntryTarget(remembered, baseTarget)) {
-      return remembered
     }
   }
   return baseTarget

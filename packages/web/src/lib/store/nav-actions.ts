@@ -14,7 +14,7 @@ import {
 } from '../../shell/shortcuts-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import { conversationsApi } from '../api.js'
-import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
+import { screenBaseKey, targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-model.js'
 import {
   activateRightStageTab,
@@ -201,10 +201,13 @@ export function createStoreNavActions(
     }
   }
 
+  const tabKeyOf = (target: ResolvedTarget): string =>
+    targetToWorkspaceTabKey(target, host.getGroupedUi().screens)
+
   /**
    * 空间记忆写入的唯一入口：boot 初始化、程序导航与 hashchange 同步全部经此收敛；
    * `#/overview` 归属 conversations 空间，切去设置/视图再点回对话可原地恢复总览；
-   * 独立 `quickEntry` 视图单独记录在自身 `screen:<pluginId>/<screenId>` 键下，
+   * 独立 `quickEntry` 视图单独记录在自身 `screen:<pluginId>/<screenId>` 基础键下（不受文档参数污染），
    * 既不污染 `views` 空间记忆，也能在移动端或工作区预览标签被顶替后通过侧栏原地恢复。
    */
   const rememberSpaceTarget = (target: ResolvedTarget): void => {
@@ -215,8 +218,8 @@ export function createStoreNavActions(
       host.rememberSpaceMemory(space, target)
       return
     }
-    if (isQuickEntryScreenTarget(target, quickKeys)) {
-      host.rememberSpaceMemory(targetToWorkspaceTabKey(target) as SpaceMemoryKey, target)
+    if (target.kind === 'screen' && isQuickEntryScreenTarget(target, quickKeys)) {
+      host.rememberSpaceMemory(screenBaseKey(target.pluginId, target.screenId), target)
     }
   }
 
@@ -226,7 +229,7 @@ export function createStoreNavActions(
     const live = host.getLiveState()
     const quickKeys = collectQuickEntryScreenKeys(host.getGroupedUi(), live.conversations, live.plugins)
     if (isQuickEntryScreenTarget(outgoing, quickKeys)) {
-      host.rememberSpaceMemory(targetToWorkspaceTabKey(outgoing) as SpaceMemoryKey, outgoing)
+      host.rememberSpaceMemory(screenBaseKey(outgoing.pluginId, outgoing.screenId), outgoing)
     }
   }
 
@@ -245,7 +248,7 @@ export function createStoreNavActions(
     nextCollapsed: boolean,
     nextMaximized = nav.rightMaximized,
   ): void => {
-    const tabKey = targetToWorkspaceTabKey(nav.primaryTarget)
+    const tabKey = tabKeyOf(nav.primaryTarget)
     if (nextStage.tabs.length === 0) {
       host.clearTabRightStage(tabKey)
       return
@@ -418,8 +421,8 @@ export function createStoreNavActions(
 
     const frameKey = rightStageFrameKey(frame)
     const inlineDesktop = isInlineRightStageViewport()
-    const outgoingTabKey = targetToWorkspaceTabKey(nav.primaryTarget)
-    const incomingTabKey = targetToWorkspaceTabKey(nextPrimary)
+    const outgoingTabKey = tabKeyOf(nav.primaryTarget)
+    const incomingTabKey = tabKeyOf(nextPrimary)
     const sameSlot = outgoingTabKey === incomingTabKey
     const withoutPromoted = closeRightStageTab(nav.rightStage, frameKey)
 
@@ -694,8 +697,8 @@ export function createStoreNavActions(
       syncCurrentTabRightStage(nav, nextStage, false, nav.rightMaximized)
     } else {
       const primaryChanged = !isSameResolvedTarget(nav.primaryTarget, resolved)
-      const outgoingTabKey = targetToWorkspaceTabKey(nav.primaryTarget)
-      const incomingTabKey = targetToWorkspaceTabKey(resolved)
+      const outgoingTabKey = tabKeyOf(nav.primaryTarget)
+      const incomingTabKey = tabKeyOf(resolved)
       const primarySlotChanged = outgoingTabKey !== incomingTabKey
       if (opts?.focus !== false) {
         patch.focusedPanel = 'primary'
@@ -845,7 +848,44 @@ export function createStoreNavActions(
       syncCurrentTabRightStage(nav, nextStage, nav.rightCollapsed, nav.rightMaximized)
       host.patchNav({ rightStage: nextStage })
     } else {
-      applyPrimaryTarget(applyScreenParamsPatch(currentTarget, validEntries))
+      const nextPrimary = applyScreenParamsPatch(currentTarget, validEntries)
+      const outgoingTabKey = tabKeyOf(nav.primaryTarget)
+      const incomingTabKey = tabKeyOf(nextPrimary)
+      if (outgoingTabKey !== incomingTabKey) {
+        rememberOutgoingQuickEntry(nav.primaryTarget)
+        rememberSpaceTarget(nextPrimary)
+        if (nav.rightStage.tabs.length > 0) {
+          host.setTabRightStage(
+            outgoingTabKey,
+            nav.rightStage,
+            nav.rightCollapsed,
+            nav.rightCollapsed ? false : nav.rightMaximized,
+          )
+        } else {
+          host.clearTabRightStage(outgoingTabKey)
+        }
+        const restored = restoreRightStageForPrimary(
+          host.getTabRightStage(incomingTabKey),
+          nextPrimary,
+          isInlineRightStageViewport(),
+        )
+        const patch: Partial<NavSlice> = {
+          primaryTarget: nextPrimary,
+          workbenchParams: null,
+        }
+        if (!isSameRightStageState(nav.rightStage, restored.stage)) {
+          patch.rightStage = restored.stage
+        }
+        if (nav.rightCollapsed !== restored.collapsed) {
+          patch.rightCollapsed = restored.collapsed
+        }
+        if (nav.rightMaximized !== restored.maximized) {
+          patch.rightMaximized = restored.maximized
+        }
+        host.patchNav(patch)
+      } else {
+        applyPrimaryTarget(nextPrimary)
+      }
     }
   }
 
@@ -855,8 +895,8 @@ export function createStoreNavActions(
     host.setLastSyncedLocation(parsed)
     rememberSpaceTarget(parsed.primaryTarget)
     const nav = host.getNavSlice()
-    const outgoingTabKey = targetToWorkspaceTabKey(nav.primaryTarget)
-    const incomingTabKey = targetToWorkspaceTabKey(parsed.primaryTarget)
+    const outgoingTabKey = tabKeyOf(nav.primaryTarget)
+    const incomingTabKey = tabKeyOf(parsed.primaryTarget)
     const samePrimarySlot = outgoingTabKey === incomingTabKey
 
     if (!samePrimarySlot) {

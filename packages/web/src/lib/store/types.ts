@@ -154,6 +154,7 @@ export type HelmxStoreActions = Pick<
   | 'getPluginSessionDoc'
   | 'retrySessionDoc'
   | 'openTarget'
+  | 'closeTarget'
   | 'activateWorkspaceTab'
   | 'pinWorkspaceTab'
   | 'closeWorkspaceTab'

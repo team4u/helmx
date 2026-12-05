@@ -1,0 +1,551 @@
+/**
+ * Primary `ScreenWindowStage` `<Activity>` keep-alive, scroll preservation,
+ * sidebar portal claim handoff, multi-doc dynamic tab metadata, and async
+ * `onBeforeTabClose` veto + auto-activate integration tests.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterEach, before, describe, test } from 'node:test'
+import * as React from 'react'
+import { act, useState } from 'react'
+import type { Root } from 'react-dom/client'
+import type { PluginUiContribution } from '@helmx/protocol'
+import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
+import { makeTestStore } from './helpers/store.js'
+import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import {
+  pruneScreenWindows,
+  touchScreenWindows,
+  type ScreenWindowEntry,
+} from '../src/screens/screen-window-model.js'
+
+ensureHappyDom()
+;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+;(globalThis as Record<string, unknown>).React = React
+
+const {
+  Screen,
+  ScreenTopbarTrailingContext,
+  useScreenSidebarHosted,
+  useScreenTabHost,
+} = await import('@helmx/ui')
+const { useScreenParams } = await import('@helmx/plugin-client')
+const { createRoot } = await import('react-dom/client')
+const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
+const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
+const { ScreenSidebarSlotProvider } = await import('../src/shell/ScreenSidebarSlotProvider.js')
+const { Sidebar } = await import('../src/shell/Sidebar.js')
+const { ScreenWindowStage } = await import('../src/screens/ScreenWindowStage.js')
+const { ScreenHost } = await import('../src/screens/ScreenHost.js')
+const { useLocationTargets } = await import('../src/lib/store-context.js')
+
+const originalFetch = globalThis.fetch
+
+let root: Root | undefined
+let host: HTMLElement | undefined
+let activeStore: HelmxExternalStore | undefined
+
+function mount(element: React.ReactElement): void {
+  if (root !== undefined) {
+    act(() => root?.unmount())
+  }
+  host?.remove()
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  act(() => {
+    root = createRoot(host!)
+    root.render(element)
+  })
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await flushMacrotask(0)
+  })
+}
+
+function makeClientFetch(hashByPlugin: Record<string, string>): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    for (const [pluginId, hash] of Object.entries(hashByPlugin)) {
+      if (url.includes(`/api/plugins/${encodeURIComponent(pluginId)}/client.mjs`)) {
+        return new Response('', { status: 200, headers: { 'x-helmx-client-hash': hash } })
+      }
+    }
+    return new Response('{}', { status: 200 })
+  }) as typeof fetch
+}
+
+const MULTI_DOC_NOTES_UI: PluginUiContribution[] = [
+  {
+    pluginId: 'ext:notes',
+    surface: 'screen',
+    spec: {
+      id: 'library',
+      label: { en: 'Notes', 'zh-CN': '笔记' },
+      icon: 'book-open',
+      workspaceTabs: {
+        keyParams: ['vault', 'path'],
+        requiredKeyParams: ['path'],
+        itemIcon: 'file-text',
+        titleParam: 'path',
+      },
+      client: { module: 'index.tsx', export: 'NotesScreen' },
+    },
+  },
+  {
+    pluginId: 'ext:notes',
+    surface: 'sidebar.item',
+    spec: {
+      id: 'notes-nav',
+      label: { en: 'Notes', 'zh-CN': '笔记' },
+      icon: 'book-open',
+      target: 'screen:ext:notes/library',
+      order: 5,
+      quickEntry: true,
+    },
+  },
+]
+
+function ScreenStageHarness({ limit }: { limit?: number }): React.JSX.Element {
+  const { primaryTarget } = useLocationTargets()
+  return (
+    <ScreenSidebarSlotProvider>
+      <div className="helmx-shell">
+        <Sidebar />
+        <main className="helmx-main-stage">
+          <div className="helmx-primary-pane">
+            <ScreenWindowStage
+              activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null}
+              {...(limit !== undefined ? { limit } : {})}
+            />
+          </div>
+        </main>
+      </div>
+    </ScreenSidebarSlotProvider>
+  )
+}
+
+describe('screen-window-keepalive', () => {
+  before(() => {
+    mountSharedPluginNamespaces({ realHooks: true })
+  }, { timeout: 60_000 })
+
+  afterEach(() => {
+    if (root !== undefined) {
+      act(() => root?.unmount())
+    }
+    root = undefined
+    host?.remove()
+    host = undefined
+    activeStore?.dispose()
+    activeStore = undefined
+    document.body.innerHTML = ''
+    globalThis.fetch = originalFetch
+    resetPluginClientCache()
+  }, { timeout: 60_000 })
+
+  test('pure screen-window-model: LRU eviction preserves active and dirty windows, pruneScreenWindows drops closed & removed screens', { timeout: 60_000 }, () => {
+    let windows: ReadonlyArray<ScreenWindowEntry> = []
+    const dirty = new Set<string>(['screen:ext:notes/library?path=a.md'])
+
+    windows = touchScreenWindows(
+      windows,
+      { tabKey: 'screen:ext:notes/library?path=a.md', target: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { path: 'a.md' } } },
+      2,
+      dirty,
+    )
+    windows = touchScreenWindows(
+      windows,
+      { tabKey: 'screen:ext:notes/library?path=b.md', target: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { path: 'b.md' } } },
+      2,
+      dirty,
+    )
+    // Adding c.md with limit=2 must evict clean b.md (not dirty a.md, not active c.md)
+    windows = touchScreenWindows(
+      windows,
+      { tabKey: 'screen:ext:notes/library?path=c.md', target: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { path: 'c.md' } } },
+      2,
+      dirty,
+    )
+    assert.deepEqual(
+      windows.map((w) => w.tabKey),
+      ['screen:ext:notes/library?path=a.md', 'screen:ext:notes/library?path=c.md'],
+      'dirty a.md must survive LRU eviction over clean b.md',
+    )
+
+    // Prune when a.md closes from workspaceTabs
+    const afterClose = pruneScreenWindows(windows, {
+      openTabKeys: new Set(['screen:ext:notes/library?path=c.md']),
+      activeTabKey: 'screen:ext:notes/library?path=c.md',
+      validScreenCoords: new Set(['ext:notes/library']),
+      screensLoaded: true,
+    })
+    assert.deepEqual(afterClose.map((w) => w.tabKey), ['screen:ext:notes/library?path=c.md'])
+
+    // Prune when plugin screen disappears
+    const afterDisable = pruneScreenWindows(afterClose, {
+      openTabKeys: new Set(['screen:ext:notes/library?path=c.md']),
+      activeTabKey: 'screen:ext:notes/library?path=c.md',
+      validScreenCoords: new Set(),
+      screensLoaded: true,
+    })
+    assert.equal(afterDisable.length, 0)
+  })
+
+  test('Activity keep-alive preserves local state, frozen params, scrollTop/scrollLeft, and hands off sidebar claim atomically across multi-doc tabs', { timeout: 60_000 }, async () => {
+    const observedParamsByInstance = new Map<string, string[]>()
+
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const scope = useScreenParams()
+          const path = scope?.params.path ?? ''
+          const [initialPath] = useState(path)
+          const [draft, setDraft] = useState(`draft:${path}`)
+          const { hosted: sidebarHosted } = useScreenSidebarHosted()
+          const tabHost = useScreenTabHost()
+
+          const log = observedParamsByInstance.get(initialPath) ?? []
+          log.push(path)
+          observedParamsByInstance.set(initialPath, log)
+
+          return (
+            <Screen
+              title={path || 'All Notes'}
+              tabTitle={path ? `Note ${path}` : undefined}
+              tabIcon={path ? 'file-text' : 'book-open'}
+              sidebarTitle={`Sidebar ${path}`}
+              sidebar={
+                sidebarHosted ? (
+                  <div className="notes-tree-probe" data-tree-path={path}>
+                    Tree for {path}
+                  </div>
+                ) : undefined
+              }
+            >
+              <div
+                className="notes-scroll-container"
+                data-note-path={path}
+                data-tab-active={String(tabHost.active)}
+                data-multi-doc={String(tabHost.multiDocHosted)}
+              >
+                <span className="draft-value">{draft}</span>
+                <button
+                  type="button"
+                  className="mutate-draft-btn"
+                  onClick={() => setDraft(`edited:${path}`)}
+                >
+                  Edit
+                </button>
+              </div>
+            </Screen>
+          )
+        },
+      },
+      'notes-ka-hash-1',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-ka-hash-1' })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      plugins: [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      primaryTarget: {
+        kind: 'screen',
+        pluginId: 'ext:notes',
+        screenId: 'library',
+        params: { vault: 'default', path: 'inbox/a.md' },
+      },
+      uiContributions: MULTI_DOC_NOTES_UI,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <ScreenStageHarness />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const keyA = 'screen:ext:notes/library?path=inbox%2Fa.md&vault=default'
+    const keyB = 'screen:ext:notes/library?path=inbox%2Fb.md&vault=default'
+
+    const frameA = host!.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)!
+    assert.ok(frameA !== null, 'Frame A mounts in ScreenWindowStage')
+    assert.equal(frameA.getAttribute('data-screen-frame-visible'), 'true')
+    assert.equal(frameA.querySelector('.pane-title')?.textContent, 'Note inbox/a.md', 'dynamic tabTitle updates ScreenFrame topbar')
+    assert.equal(frameA.querySelector('.notes-scroll-container')?.getAttribute('data-multi-doc'), 'true')
+    assert.equal(frameA.querySelector('.notes-scroll-container')?.getAttribute('data-tab-active'), 'true')
+
+    // Sidebar claimed by Note A
+    const pluginSlot = host!.querySelector<HTMLElement>('.sidebar-plugin-slot')!
+    assert.equal(pluginSlot.hidden, false)
+    assert.equal(pluginSlot.querySelectorAll('.notes-tree-probe').length, 1)
+    assert.equal(pluginSlot.querySelector('.notes-tree-probe')?.getAttribute('data-tree-path'), 'inbox/a.md')
+
+    // Mutate Note A local state & scroll position
+    const scrollerA = frameA.querySelector<HTMLElement>('.notes-scroll-container')!
+    await act(async () => {
+      frameA.querySelector<HTMLButtonElement>('.mutate-draft-btn')!.click()
+      scrollerA.scrollTop = 240
+      scrollerA.scrollLeft = 18
+      scrollerA.dispatchEvent(new Event('scroll'))
+    })
+    assert.equal(frameA.querySelector('.draft-value')?.textContent, 'edited:inbox/a.md')
+
+    // Open Note B as pinned peer workspace tab
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'inbox/b.md' },
+        },
+        { tabMode: 'pinned', history: 'push' },
+      )
+    })
+    await settle()
+
+    const frameB = host!.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyB}"]`)!
+    assert.ok(frameB !== null, 'Frame B mounts as peer frame')
+    assert.equal(frameA.getAttribute('data-screen-frame-visible'), 'false')
+    assert.equal(frameA.hidden, true)
+    assert.equal(frameB.getAttribute('data-screen-frame-visible'), 'true')
+    assert.equal(frameB.hidden, false)
+    assert.equal(frameB.querySelector('.pane-title')?.textContent, 'Note inbox/b.md')
+
+    // Hidden Note A never observed Note B's params
+    assert.ok(
+      (observedParamsByInstance.get('inbox/a.md') ?? []).every((p) => p === 'inbox/a.md'),
+      'hidden Note A frame must keep frozen targetOverride and never see inbox/b.md',
+    )
+
+    // Sidebar claim handed off atomically to Note B with zero duplicate nodes
+    assert.equal(pluginSlot.hidden, false)
+    assert.equal(pluginSlot.querySelectorAll('.notes-tree-probe').length, 1, 'no duplicate portalled sidebar trees')
+    assert.equal(pluginSlot.querySelector('.notes-tree-probe')?.getAttribute('data-tree-path'), 'inbox/b.md')
+
+    // Simulate real browser resetting hidden element scrollTop to 0 while display:none
+    scrollerA.scrollTop = 0
+    scrollerA.scrollLeft = 0
+
+    // Switch back to Note A -> preserves DOM instance, draft state, scrollTop/scrollLeft, and reclaims sidebar
+    await act(async () => {
+      store.actions.activateWorkspaceTab(keyA)
+    })
+    await settle()
+
+    const scrollerAAfter = frameA.querySelector<HTMLElement>('.notes-scroll-container')!
+    assert.ok(scrollerAAfter === scrollerA, 'Note A DOM node preserved without remounting')
+    assert.equal(frameA.querySelector('.draft-value')?.textContent, 'edited:inbox/a.md', 'Note A React state preserved')
+    assert.equal(scrollerA.scrollTop, 240, 'Note A scrollTop restored across Activity hidden->visible')
+    assert.equal(scrollerA.scrollLeft, 18, 'Note A scrollLeft restored across Activity hidden->visible')
+    assert.equal(pluginSlot.querySelectorAll('.notes-tree-probe').length, 1)
+    assert.equal(pluginSlot.querySelector('.notes-tree-probe')?.getAttribute('data-tree-path'), 'inbox/a.md')
+  })
+
+  test('dirty metadata survives <Activity mode="hidden">, auto-pins preview tab, and async onBeforeTabClose veto auto-activates hidden tab', { timeout: 60_000 }, async () => {
+    let guardCalls = 0
+    let resolveGuard: ((allow: boolean) => void) | null = null
+
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const scope = useScreenParams()
+          const path = scope?.params.path ?? ''
+          const [dirty, setDirty] = useState(false)
+          const [confirmOpen, setConfirmOpen] = useState(false)
+          const { closeTab } = useScreenTabHost()
+
+          const handleBeforeClose = React.useCallback((): Promise<boolean> => {
+            guardCalls += 1
+            return new Promise<boolean>((resolve) => {
+              resolveGuard = (allow: boolean) => {
+                if (!allow) setConfirmOpen(true)
+                resolve(allow)
+              }
+            })
+          }, [])
+
+          return (
+            <Screen
+              title={path}
+              tabTitle={`Doc ${path}`}
+              tabDirty={dirty}
+              onBeforeTabClose={dirty ? handleBeforeClose : undefined}
+            >
+              <div data-doc-body={path} data-confirm-open={String(confirmOpen)}>
+                <button
+                  type="button"
+                  className="mark-dirty-btn"
+                  onClick={() => setDirty(true)}
+                >
+                  Mark dirty
+                </button>
+                <button
+                  type="button"
+                  className="discard-close-btn"
+                  onClick={() => closeTab?.({ force: true })}
+                >
+                  Discard and close
+                </button>
+              </div>
+            </Screen>
+          )
+        },
+      },
+      'notes-guard-hash-1',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-guard-hash-1' })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      profiles: [{ id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as never],
+      plugins: [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      primaryTarget: {
+        kind: 'screen',
+        pluginId: 'ext:notes',
+        screenId: 'library',
+        params: { vault: 'default', path: 'a.md' },
+      },
+      uiContributions: MULTI_DOC_NOTES_UI,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <ScreenStageHarness />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const keyA = 'screen:ext:notes/library?path=a.md&vault=default'
+    const keyB = 'screen:ext:notes/library?path=b.md&vault=default'
+
+    // Initially preview: true; marking dirty promotes to pinned + dirty: true + caches persisted label
+    assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)?.preview, true)
+    const frameA = host!.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)!
+    await act(async () => {
+      frameA.querySelector<HTMLButtonElement>('.mark-dirty-btn')!.click()
+    })
+    await settle()
+
+    const tabA = store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)
+    assert.equal(tabA?.dirty, true)
+    assert.equal(tabA?.preview, false, 'dirty=true auto-pins preview tab')
+    assert.equal(tabA?.label, 'Doc a.md')
+    assert.equal(store.getWorkspaceTabs().persistedLabels[keyA], 'Doc a.md')
+
+    // Switch to Note B -> Note A is hidden inside <Activity mode="hidden">, yet dirty & guard persist!
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'b.md' },
+        },
+        { tabMode: 'pinned' },
+      )
+    })
+    await settle()
+
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, keyB)
+    assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === keyA)?.dirty, true, 'dirty persists across Activity hide')
+
+    // Attempt to close ALL tabs while Note B is active -> Note A's async guard runs!
+    await act(async () => {
+      store.actions.closeAllWorkspaceTabs()
+    })
+    assert.equal(guardCalls, 1, 'async close guard invoked on hidden Note A')
+    assert.ok(resolveGuard !== null)
+
+    // Veto closing Note A -> clean Note B closes, dirty Note A stays open AND auto-activates!
+    await act(async () => {
+      resolveGuard!(false)
+      await flushMacrotask(0)
+    })
+    await settle()
+
+    assert.deepEqual(
+      store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+      [keyA],
+      'clean Note B closed while vetoed Note A stayed open',
+    )
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, keyA, 'vetoed hidden Note A auto-activated')
+    assert.equal(frameA.getAttribute('data-screen-frame-visible'), 'true')
+    assert.equal(
+      frameA.querySelector('[data-doc-body="a.md"]')?.getAttribute('data-confirm-open'),
+      'true',
+      'vetoed tab confirm UI is now visible',
+    )
+
+    // Confirming discard calls closeTab({ force: true }) which bypasses the guard and unmounts Frame A
+    await act(async () => {
+      frameA.querySelector<HTMLButtonElement>('.discard-close-btn')!.click()
+    })
+    await settle()
+
+    assert.equal(
+      store.getWorkspaceTabs().strip.tabs.some((t) => t.key === keyA),
+      false,
+      'force close bypasses guard and removes Note A',
+    )
+    assert.ok(
+      host!.querySelector(`.screen-window-frame[data-screen-tab-key="${keyA}"]`) === null,
+      'closing tab unmounts ScreenWindowFrame',
+    )
+  })
+
+  test('split-pane <ScreenHost isSplit> suppresses inherited topbarTrailing and reports multiDocHosted=false', { timeout: 60_000 }, async () => {
+    let splitMultiDoc: boolean | undefined
+
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const { multiDocHosted } = useScreenTabHost()
+          splitMultiDoc = multiDocHosted
+          return (
+            <Screen title="Notes Split">
+              <div>Split body</div>
+            </Screen>
+          )
+        },
+      },
+      'notes-split-trailing-hash',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-split-trailing-hash' })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      plugins: [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      rightTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library', params: { path: 'a.md' } },
+      uiContributions: MULTI_DOC_NOTES_UI,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <ScreenTopbarTrailingContext.Provider value={<button type="button" className="fake-mobile-tab-btn">3</button>}>
+          <ScreenHost pluginId="ext:notes" screenId="library" isSplit />
+        </ScreenTopbarTrailingContext.Provider>
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    assert.equal(splitMultiDoc, false, 'split pane never enters multiDocHosted mode')
+    assert.ok(
+      host!.querySelector('.fake-mobile-tab-btn') === null,
+      'split ScreenHost passes topbarTrailing={null} and never inherits mobile [N] button',
+    )
+  })
+})

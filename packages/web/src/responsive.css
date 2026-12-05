@@ -287,6 +287,8 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .skill-drawer-content .primary-drawer-body { padding: 10px 12px; gap: 8px; }
   .skill-reader-body { min-height: 0; }
   .pane-action-label { display: none; }
+  /* 移动端顶栏去重：隐藏独立「新话题」按钮，由 ConversationMoreMenu（...）与 [N] 标签切换器承接。 */
+  .conversation-topbar .pane-actions .conv-new-topic-btn { display: none; }
   .palette-backdrop {
     align-items: flex-start;
     padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));

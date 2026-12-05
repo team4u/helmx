@@ -149,7 +149,21 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     // ---- PluginClientNavigationPort ----
     openTarget: (target, options) => {
       const effectiveSplit = resolveEffectiveSplit(options?.split === true)
-      return store.actions.openTarget(target, effectiveSplit ? { split: true } : undefined)
+      const openOpts: {
+        split?: boolean
+        tabMode?: 'preview' | 'pinned'
+        history?: 'push' | 'replace'
+      } = {}
+      if (effectiveSplit) openOpts.split = true
+      if (options?.tabMode !== undefined) openOpts.tabMode = options.tabMode
+      if (options?.history !== undefined) openOpts.history = options.history
+      return store.actions.openTarget(
+        target,
+        Object.keys(openOpts).length > 0 ? openOpts : undefined,
+      )
+    },
+    closeTarget: (target, options) => {
+      store.actions.closeTarget(target, options)
     },
     openAgentStandby: (profileId, options) => {
       const trimmedProfileId = typeof profileId === 'string' ? profileId.trim() : ''

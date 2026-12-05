@@ -10,7 +10,11 @@
  * - Subscribes to `composer-dirty` solely to promote active preview conversation
  *   tabs to pinned when unsubmitted input exists.
  */
-import type { UiStateStore } from '@helmx/ui'
+import type {
+  ScreenBeforeTabCloseHandler,
+  ScreenTabMetaUpdate,
+  UiStateStore,
+} from '@helmx/ui'
 import type {
   ConversationSummary,
   HelmxLocale,
@@ -24,10 +28,8 @@ import {
 import { createWebTranslator } from '../../i18n/catalog.js'
 import {
   activateWorkspaceTab,
-  closeAllWorkspaceTabs,
-  closeOtherWorkspaceTabs,
-  closeWorkspaceTab,
-  closeWorkspaceTabsToRight,
+  applyWorkspaceTabDynamicMeta,
+  closeWorkspaceTabSet,
   createEmptyWorkspaceTabsState,
   isPluginRightStageFramePruned,
   isRightStageFramePruned,
@@ -35,6 +37,7 @@ import {
   isWorkspaceTargetPruned,
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
+  rekeyPreCatalogScreenTabs,
   reopenLastClosedWorkspaceTab,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
@@ -57,7 +60,9 @@ import {
 } from '../right-stage-model.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
 import {
+  isNarrowViewportForSplit,
   isSameResolvedTarget,
+  resolveTargetString,
   type GroupedUiSpecs,
   type ResolvedTarget,
   type SpaceMemoryKey,
@@ -135,7 +140,11 @@ export class StoreWorkspaceTabsController {
   private state: WorkspaceTabsControllerState = createEmptyWorkspaceTabsState()
   private bootSceneSnapshot: WorkspaceSceneSnapshot | undefined
   private readonly tabRightMemory: Map<string, RememberedTabRightStage>
+  private readonly dynamicMetaByKey = new Map<string, ScreenTabMetaUpdate>()
+  private readonly closeGuardsByKey = new Map<string, ScreenBeforeTabCloseHandler>()
+  private readonly inFlightCloseGuardKeys = new Set<string>()
   private spaceMemory: Partial<Record<SpaceMemoryKey, ResolvedTarget>>
+  private disposed = false
   private hydratedFromStorage = false
   private hydratedConversationsReconciled = false
   private hydratedPluginsReconciled = false
@@ -169,10 +178,50 @@ export class StoreWorkspaceTabsController {
   getState = (): WorkspaceTabsControllerState => this.state
 
   dispose(): void {
+    this.disposed = true
     this.composerDirtyUnsubscribe?.()
     this.composerDirtyUnsubscribe = null
     this.pendingPrimaryOpen = null
     this.deferredPrimaryOpen = null
+    this.dynamicMetaByKey.clear()
+    this.closeGuardsByKey.clear()
+    this.inFlightCloseGuardKeys.clear()
+  }
+
+  private tabKeyOf(target: ResolvedTarget): string {
+    return targetToWorkspaceTabKey(target, this.deps.getGroupedUi().screens)
+  }
+
+  setTabDynamicMeta = (key: string, meta: ScreenTabMetaUpdate | null): void => {
+    const prev = this.dynamicMetaByKey.get(key)
+    if (meta === null) {
+      if (prev === undefined) return
+      this.dynamicMetaByKey.delete(key)
+    } else {
+      if (
+        prev !== undefined &&
+        prev.title === meta.title &&
+        prev.icon === meta.icon &&
+        prev.tooltip === meta.tooltip &&
+        prev.dirty === meta.dirty
+      ) {
+        return
+      }
+      this.dynamicMetaByKey.set(key, meta)
+    }
+    if (!this.deps.getAuthenticated() || this.reconciling) return
+    if (!this.state.strip.tabs.some((tab) => tab.key === key)) return
+    const catalog = this.buildCatalog()
+    const next = applyWorkspaceTabDynamicMeta(this.state, key, meta, catalog)
+    this.emitWorkspaceTabsState(next)
+  }
+
+  registerTabCloseGuard = (key: string, handler: ScreenBeforeTabCloseHandler | null): void => {
+    if (handler === null) {
+      this.closeGuardsByKey.delete(key)
+    } else {
+      this.closeGuardsByKey.set(key, handler)
+    }
   }
 
   preparePrimaryTabOpen(opts: PrimaryTabOpenIntent): void {
@@ -269,7 +318,7 @@ export class StoreWorkspaceTabsController {
         emitPlan,
         true,
       )
-      const activeKey = targetToWorkspaceTabKey(nav.primaryTarget)
+      const activeKey = this.tabKeyOf(nav.primaryTarget)
       setRememberedTabRightStage(
         this.tabRightMemory,
         activeKey,
@@ -350,6 +399,7 @@ export class StoreWorkspaceTabsController {
       activePrimaryTarget: nav.primaryTarget,
       activeRightStage: activeRight,
       spaceMemory: this.spaceMemory,
+      screens: this.deps.getGroupedUi().screens,
     })
   }
 
@@ -385,7 +435,7 @@ export class StoreWorkspaceTabsController {
   private snapshotRightByKey(): Map<string, RememberedTabRightStage> {
     const map = new Map<string, RememberedTabRightStage>(this.tabRightMemory)
     const nav = this.deps.getNavSlice()
-    const activeKey = targetToWorkspaceTabKey(nav.primaryTarget)
+    const activeKey = this.tabKeyOf(nav.primaryTarget)
     if (nav.rightStage.tabs.length > 0) {
       map.set(activeKey, {
         stage: nav.rightStage,
@@ -511,7 +561,7 @@ export class StoreWorkspaceTabsController {
           plan,
           true,
         )
-        const activeKey = targetToWorkspaceTabKey(nav.primaryTarget)
+        const activeKey = this.tabKeyOf(nav.primaryTarget)
         setRememberedTabRightStage(
           this.tabRightMemory,
           activeKey,
@@ -561,11 +611,40 @@ export class StoreWorkspaceTabsController {
         }
       }
 
+      const preRekey = rekeyPreCatalogScreenTabs(next, catalog.groupedUi.screens)
+      if (preRekey.rekeyed.size > 0) {
+        next = preRekey.state
+        for (const [oldKey, newKey] of preRekey.rekeyed.entries()) {
+          const savedRight = this.tabRightMemory.get(oldKey)
+          if (savedRight !== undefined) {
+            if (!this.tabRightMemory.has(newKey)) {
+              this.tabRightMemory.set(newKey, savedRight)
+            }
+            this.tabRightMemory.delete(oldKey)
+          }
+          const savedMeta = this.dynamicMetaByKey.get(oldKey)
+          if (savedMeta !== undefined) {
+            if (!this.dynamicMetaByKey.has(newKey)) {
+              this.dynamicMetaByKey.set(newKey, savedMeta)
+            }
+            this.dynamicMetaByKey.delete(oldKey)
+          }
+          const savedGuard = this.closeGuardsByKey.get(oldKey)
+          if (savedGuard !== undefined) {
+            if (!this.closeGuardsByKey.has(newKey)) {
+              this.closeGuardsByKey.set(newKey, savedGuard)
+            }
+            this.closeGuardsByKey.delete(oldKey)
+          }
+        }
+        sceneChanged = true
+      }
+
       if (this.deps.getHomeLandingPending()) {
         this.lastSyncedPrimary = null
         this.pendingPrimaryOpen = null
         this.deferredPrimaryOpen = null
-        next = reconcileWorkspaceTabsCatalog(next, catalog)
+        next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey)
         next = this.applyAutoPinDirty(next)
         this.reconcileSceneCatalog(catalog, plan)
         if (next !== this.state) {
@@ -578,7 +657,7 @@ export class StoreWorkspaceTabsController {
       }
 
       const primaryTarget = this.deps.getPrimaryTarget()
-      const primaryKey = targetToWorkspaceTabKey(primaryTarget)
+      const primaryKey = targetToWorkspaceTabKey(primaryTarget, catalog.groupedUi.screens)
       const prevHadPrimaryTab = next.strip.tabs.some((t) => t.key === primaryKey)
       const prevPrimary = this.lastSyncedPrimary
       const primaryChanged =
@@ -618,6 +697,11 @@ export class StoreWorkspaceTabsController {
 
       const primaryPruned = isWorkspaceTargetPruned(primaryTarget, catalog)
       const pendingMode = activeIntent?.mode
+      // Mobile preview protection (<= 860px, where the horizontal tab bar is hidden):
+      // default/'preview' opens as 'pinned' so tapping Conversations & Notes accumulates tabs cleanly in [N].
+      const effectiveMode: 'preview' | 'pinned' | undefined = isNarrowViewportForSplit()
+        ? 'pinned'
+        : pendingMode
 
       if (primaryPruned) {
         if (primaryChanged && (committedFromStandbyProfileId !== undefined || pendingMode !== undefined)) {
@@ -641,7 +725,8 @@ export class StoreWorkspaceTabsController {
             ...(committedFromStandbyProfileId !== undefined
               ? { committedFromStandbyProfileId }
               : {}),
-            ...(pendingMode !== undefined ? { mode: pendingMode } : {}),
+            ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
+            dynamicMetaByKey: this.dynamicMetaByKey,
           })
         }
       }
@@ -651,7 +736,7 @@ export class StoreWorkspaceTabsController {
       // Sync active tab's live rightStage into tabRightMemory when rightStage/rightMaximized updated directly (e.g. test hydration).
       if (plan.domains.has('rightStage') || plan.domains.has('rightMaximized')) {
         const liveNav = this.deps.getNavSlice()
-        const liveKey = targetToWorkspaceTabKey(liveNav.primaryTarget)
+        const liveKey = targetToWorkspaceTabKey(liveNav.primaryTarget, catalog.groupedUi.screens)
         setRememberedTabRightStage(
           this.tabRightMemory,
           liveKey,
@@ -671,7 +756,7 @@ export class StoreWorkspaceTabsController {
         sceneChanged = true
       }
 
-      next = reconcileWorkspaceTabsCatalog(next, catalog)
+      next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey)
       next = this.applyAutoPinDirty(next)
 
       if (next !== this.state) {
@@ -734,6 +819,7 @@ export class StoreWorkspaceTabsController {
       if (isSameResolvedTarget(standbyFallback, primaryTarget)) {
         const seeded = seedSinglePreviewWorkspaceTab(primaryTarget, catalog, {
           recentlyClosed: next.recentlyClosed,
+          dynamicMetaByKey: this.dynamicMetaByKey,
         })
         this.emitWorkspaceTabsState(seeded)
         return
@@ -759,14 +845,131 @@ export class StoreWorkspaceTabsController {
     const seeded = seedSinglePreviewWorkspaceTab(primaryTarget, catalog, {
       fixed: true,
       recentlyClosed: next.recentlyClosed,
+      dynamicMetaByKey: this.dynamicMetaByKey,
     })
     this.emitWorkspaceTabsState(seeded)
+  }
+
+  private finalizeGuardedClose(
+    allowedKeys: ReadonlySet<string>,
+    vetoedKeys: ReadonlyArray<string>,
+    fallbackActiveKey?: string,
+  ): void {
+    if (this.disposed || !this.deps.getAuthenticated()) return
+    this.deps.runInBatch(() => {
+      if (allowedKeys.size > 0) {
+        const prevActiveKey = this.state.strip.activeKey
+        const catalog = this.buildCatalog()
+        const rightByKey = this.snapshotRightByKey()
+        const next = closeWorkspaceTabSet(
+          this.state,
+          allowedKeys,
+          catalog,
+          rightByKey,
+          this.dynamicMetaByKey,
+          fallbackActiveKey,
+        )
+        if (next !== this.state) {
+          this.commitAfterClose(prevActiveKey, next, catalog)
+        }
+      }
+      const firstVetoed = vetoedKeys.find((k) =>
+        this.state.strip.tabs.some((tab) => tab.key === k),
+      )
+      if (firstVetoed !== undefined && this.state.strip.activeKey !== firstVetoed) {
+        this.activateTab(firstVetoed)
+      }
+    })
+  }
+
+  private closeCandidatesWithGuards(
+    rawCandidates: ReadonlyArray<string>,
+    opts?: { force?: boolean; fallbackActiveKey?: string },
+  ): void {
+    const closableCandidates = rawCandidates.filter((key) => {
+      const tab = this.state.strip.tabs.find((t) => t.key === key)
+      return tab !== undefined && tab.fixed !== true
+    })
+    if (closableCandidates.length === 0) return
+
+    if (opts?.force === true) {
+      this.finalizeGuardedClose(new Set(closableCandidates), [], opts.fallbackActiveKey)
+      return
+    }
+
+    const allowedKeys = new Set<string>()
+    const vetoedKeys: string[] = []
+    const asyncChecks: Array<{ key: string; promise: PromiseLike<boolean> }> = []
+
+    for (const key of closableCandidates) {
+      const guard = this.closeGuardsByKey.get(key)
+      if (guard === undefined) {
+        allowedKeys.add(key)
+        continue
+      }
+      if (this.inFlightCloseGuardKeys.has(key)) {
+        continue
+      }
+      let result: boolean | Promise<boolean>
+      try {
+        result = guard()
+      } catch {
+        vetoedKeys.push(key)
+        continue
+      }
+      if (
+        result !== null &&
+        typeof result === 'object' &&
+        typeof (result as PromiseLike<boolean>).then === 'function'
+      ) {
+        this.inFlightCloseGuardKeys.add(key)
+        asyncChecks.push({ key, promise: result })
+      } else if (result === true) {
+        allowedKeys.add(key)
+      } else {
+        vetoedKeys.push(key)
+      }
+    }
+
+    if (asyncChecks.length === 0) {
+      this.finalizeGuardedClose(allowedKeys, vetoedKeys, opts?.fallbackActiveKey)
+      return
+    }
+
+    void (async () => {
+      try {
+        const settled = await Promise.all(
+          asyncChecks.map(async ({ key, promise }) => {
+            try {
+              const allowed = await promise
+              return { key, allowed: allowed === true }
+            } catch {
+              return { key, allowed: false }
+            } finally {
+              this.inFlightCloseGuardKeys.delete(key)
+            }
+          }),
+        )
+        for (const entry of settled) {
+          if (entry.allowed) {
+            allowedKeys.add(entry.key)
+          } else {
+            vetoedKeys.push(entry.key)
+          }
+        }
+        this.finalizeGuardedClose(allowedKeys, vetoedKeys, opts?.fallbackActiveKey)
+      } catch {
+        for (const entry of asyncChecks) {
+          this.inFlightCloseGuardKeys.delete(entry.key)
+        }
+      }
+    })()
   }
 
   activateTab = (key: string): void => {
     this.deps.runInBatch(() => {
       const catalog = this.buildCatalog()
-      const next = activateWorkspaceTab(this.state, key, catalog)
+      const next = activateWorkspaceTab(this.state, key, catalog, this.dynamicMetaByKey)
       this.emitWorkspaceTabsState(next)
       const target = resolveWorkspaceTabTarget(next, key)
       if (target !== null && !isSameResolvedTarget(target, this.deps.getPrimaryTarget())) {
@@ -780,54 +983,53 @@ export class StoreWorkspaceTabsController {
     this.emitWorkspaceTabsState(next)
   }
 
-  closeTab = (key: string): void => {
-    this.deps.runInBatch(() => {
-      const prevActiveKey = this.state.strip.activeKey
-      const catalog = this.buildCatalog()
-      const rightByKey = this.snapshotRightByKey()
-      const next = closeWorkspaceTab(this.state, key, catalog, rightByKey)
-      if (next === this.state) return
-      this.commitAfterClose(prevActiveKey, next, catalog)
-    })
+  closeTab = (key: string, opts?: { force?: boolean }): void => {
+    this.closeCandidatesWithGuards([key], opts)
   }
 
-  closeOtherTabs = (keepKey: string): void => {
-    this.deps.runInBatch(() => {
-      const prevActiveKey = this.state.strip.activeKey
-      const catalog = this.buildCatalog()
-      const rightByKey = this.snapshotRightByKey()
-      const next = closeOtherWorkspaceTabs(this.state, keepKey, catalog, rightByKey)
-      if (next === this.state) return
-      this.commitAfterClose(prevActiveKey, next, catalog)
-    })
+  closeTarget = (target: string | ResolvedTarget, opts?: { force?: boolean }): void => {
+    const resolved =
+      typeof target === 'string'
+        ? resolveTargetString(target, [...this.deps.getConversations()])
+        : target
+    if (resolved === null) return
+    const key = this.tabKeyOf(resolved)
+    this.closeTab(key, opts)
   }
 
-  closeTabsToRight = (pivotKey: string): void => {
-    this.deps.runInBatch(() => {
-      const prevActiveKey = this.state.strip.activeKey
-      const catalog = this.buildCatalog()
-      const rightByKey = this.snapshotRightByKey()
-      const next = closeWorkspaceTabsToRight(this.state, pivotKey, catalog, rightByKey)
-      if (next === this.state) return
-      this.commitAfterClose(prevActiveKey, next, catalog)
-    })
+  closeOtherTabs = (keepKey: string, opts?: { force?: boolean }): void => {
+    if (!this.state.strip.tabs.some((tab) => tab.key === keepKey)) return
+    const candidates = this.state.strip.tabs
+      .filter((tab) => tab.fixed !== true && tab.key !== keepKey)
+      .map((tab) => tab.key)
+    this.closeCandidatesWithGuards(candidates, { ...opts, fallbackActiveKey: keepKey })
   }
 
-  closeAllTabs = (): void => {
-    this.deps.runInBatch(() => {
-      const prevActiveKey = this.state.strip.activeKey
-      const catalog = this.buildCatalog()
-      const rightByKey = this.snapshotRightByKey()
-      const next = closeAllWorkspaceTabs(this.state, catalog, rightByKey)
-      if (next === this.state) return
-      this.commitAfterClose(prevActiveKey, next, catalog)
-    })
+  closeTabsToRight = (pivotKey: string, opts?: { force?: boolean }): void => {
+    const pivotIdx = this.state.strip.tabs.findIndex((tab) => tab.key === pivotKey)
+    if (pivotIdx === -1) return
+    const candidates = this.state.strip.tabs
+      .slice(pivotIdx + 1)
+      .filter((tab) => tab.fixed !== true)
+      .map((tab) => tab.key)
+    this.closeCandidatesWithGuards(candidates, { ...opts, fallbackActiveKey: pivotKey })
+  }
+
+  closeAllTabs = (opts?: { force?: boolean }): void => {
+    const candidates = this.state.strip.tabs
+      .filter((tab) => tab.fixed !== true)
+      .map((tab) => tab.key)
+    this.closeCandidatesWithGuards(candidates, opts)
   }
 
   reopenLastClosedTab = (): void => {
     this.deps.runInBatch(() => {
       const catalog = this.buildCatalog()
-      const { state: next, reopened } = reopenLastClosedWorkspaceTab(this.state, catalog)
+      const { state: next, reopened } = reopenLastClosedWorkspaceTab(
+        this.state,
+        catalog,
+        this.dynamicMetaByKey,
+      )
       if (reopened === null) return
       if (reopened.right !== undefined && reopened.right.stage.tabs.length > 0) {
         setRememberedTabRightStage(
@@ -861,6 +1063,9 @@ export class StoreWorkspaceTabsController {
     this.knownConversationIds.clear()
     this.knownConvIdsBeforeStandby.clear()
     this.tabRightMemory.clear()
+    this.dynamicMetaByKey.clear()
+    this.closeGuardsByKey.clear()
+    this.inFlightCloseGuardKeys.clear()
     this.spaceMemory = {}
     this.sceneDirty = false
   }
@@ -874,6 +1079,9 @@ export class StoreWorkspaceTabsController {
       Object.keys(this.state.targetByKey).length > 0
     this.state = empty
     this.tabRightMemory.clear()
+    this.dynamicMetaByKey.clear()
+    this.closeGuardsByKey.clear()
+    this.inFlightCloseGuardKeys.clear()
     this.spaceMemory = { settings: { kind: 'profiles' } }
     this.sceneDirty = false
     if (hadState) {

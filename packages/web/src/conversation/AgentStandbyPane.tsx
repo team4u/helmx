@@ -9,6 +9,7 @@
  * composer); the pane composes them in a fixed order so effect phases keep their order.
  */
 import { useEffect, useMemo, useRef } from 'react'
+import { useScreenTopbarTrailing } from '@helmx/ui'
 import {
   ComposerCommandContext,
   useHostModels,
@@ -45,6 +46,7 @@ export interface AgentStandbyPaneProps {
 
 export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStandbyPaneProps) {
   const hostModels = useHostModels()
+  const hostTopbarTrailing = useScreenTopbarTrailing()
   const modelDefaults = useModelDefaults()
   const profilesLoadError = useLoadError('assets:profiles')
   const { invokePluginAction, pushNotice } = useStoreActions()
@@ -142,6 +144,9 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
             <span className="env-subtitle-full">{t('composer.standby.newTopic')}</span>
           </span>
         </div>
+        {!isSplit && hostTopbarTrailing !== null && hostTopbarTrailing !== undefined ? (
+          <div className="pane-actions">{hostTopbarTrailing}</div>
+        ) : null}
       </header>
 
       <AgentStandbyBody

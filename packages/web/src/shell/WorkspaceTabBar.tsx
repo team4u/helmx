@@ -184,6 +184,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       ariaLabel={t('shell.tabs.ariaLabel')}
       items={workspaceTabs.strip.tabs}
       activeKey={workspaceTabs.strip.activeKey}
+      mruKeys={workspaceTabs.strip.mru}
       onActivate={activateWorkspaceTab}
       onPin={pinWorkspaceTab}
       onClose={closeWorkspaceTab}

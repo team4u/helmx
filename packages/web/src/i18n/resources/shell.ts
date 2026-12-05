@@ -35,6 +35,11 @@ export const shellMessages = {
   'shell.tabs.newTopicWithProfile': { en: 'New topic · {profile}', 'zh-CN': '新话题 · {profile}' },
   'shell.tabs.splitRight': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
   'shell.tabs.reopenClosed': { en: 'Reopen closed tab', 'zh-CN': '重新打开关闭的标签页' },
+  'shell.tabs.switcherTitle': { en: 'Open tabs', 'zh-CN': '已打开标签页' },
+  'shell.tabs.searchPlaceholder': { en: 'Search open tabs...', 'zh-CN': '搜索已打开标签页...' },
+  'shell.tabs.noMatchingTabs': { en: 'No matching tabs', 'zh-CN': '没有匹配的标签页' },
+  'shell.tabs.emptyTabs': { en: 'No open tabs', 'zh-CN': '暂无已打开标签页' },
+  'shell.tabs.mobileSwitcherAria': { en: 'Open tabs ({count})', 'zh-CN': '已打开标签页（{count}）' },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',

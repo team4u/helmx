@@ -4,7 +4,11 @@
  * retention, navigation state, request actions, and atomic batched dispatch
  * across focused controllers in `./store/`.
  */
-import { UiStateStore } from '@helmx/ui'
+import {
+  UiStateStore,
+  type ScreenBeforeTabCloseHandler,
+  type ScreenTabMetaUpdate,
+} from '@helmx/ui'
 import type {
   ActionManifest,
   ArtifactMetadata,
@@ -315,6 +319,7 @@ export class HelmxExternalStore {
       getPluginSessionDoc: this.requestActions.getPluginSessionDoc,
       retrySessionDoc,
       openTarget: this.navActions.openTarget,
+      closeTarget: this.workspaceTabs.closeTarget,
       activateWorkspaceTab: this.workspaceTabs.activateTab,
       pinWorkspaceTab: this.workspaceTabs.pinTab,
       closeWorkspaceTab: this.workspaceTabs.closeTab,
@@ -381,6 +386,17 @@ export class HelmxExternalStore {
 
   syncRetainedConversationWindows(token: symbol, ids: readonly number[]): void {
     this.cache.syncRetainedConversationWindows(token, ids)
+  }
+
+  setWorkspaceTabDynamicMeta = (key: string, meta: ScreenTabMetaUpdate | null): void => {
+    this.workspaceTabs.setTabDynamicMeta(key, meta)
+  }
+
+  registerWorkspaceTabCloseGuard = (
+    key: string,
+    handler: ScreenBeforeTabCloseHandler | null,
+  ): void => {
+    this.workspaceTabs.registerTabCloseGuard(key, handler)
   }
 
   translate = (text: LocalizedText): string => resolveLocalizedText(text, this.prefs.getLocale())

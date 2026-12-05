@@ -1,0 +1,471 @@
+/**
+ * Mobile workspace tab controls (`MobileWorkspaceTabControls`), `[N]` `<TabCountButton>`,
+ * MRU `<TabSwitcherDialog>`, mobile preview-tab protection (`<= 860px`), and mobile
+ * conversation topbar decluttering (`<= 680px`) tests.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterEach, before, describe, test } from 'node:test'
+import * as React from 'react'
+import { act } from 'react'
+import type { Root } from 'react-dom/client'
+import type { ConversationSummary, PluginUiContribution, Profile } from '@helmx/protocol'
+import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
+import { makeTestStore } from './helpers/store.js'
+import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import { createWebTranslator } from '../src/i18n/catalog.js'
+import {
+  buildMobileTabSwitcherMruKeys,
+  resolveBackgroundTabsStatusLight,
+  resolveWorkspaceTabSubtitle,
+  type WorkspaceTabsCatalog,
+} from '../src/shell/workspace-tabs-model.js'
+import { groupUiContributions } from '../src/lib/types.js'
+
+ensureHappyDom()
+;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+;(globalThis as Record<string, unknown>).React = React
+
+const { ScreenFrame, TooltipProvider } = await import('@helmx/ui')
+const { createRoot } = await import('react-dom/client')
+const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
+const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
+const { ConversationPaneActions } = await import('../src/conversation/conversation-pane/ConversationPaneActions.js')
+const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
+
+const origMatchMedia = window.matchMedia
+const origInnerWidth = window.innerWidth
+
+let root: Root | undefined
+let host: HTMLElement | undefined
+let activeStore: HelmxExternalStore | undefined
+
+function setViewportWidth(width: number, coarse = width <= 860): void {
+  Object.defineProperty(window, 'innerWidth', {
+    value: width,
+    configurable: true,
+    writable: true,
+  })
+  window.matchMedia = ((query: string) => {
+    let matches = false
+    const maxMatch = /\(max-width:\s*(\d+)px\)/.exec(query)
+    if (maxMatch !== null) matches = width <= Number(maxMatch[1])
+    const minMatch = /\(min-width:\s*(\d+)px\)/.exec(query)
+    if (minMatch !== null) matches = width >= Number(minMatch[1])
+    if (query.includes('pointer: coarse')) matches = coarse
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    } as unknown as MediaQueryList
+  }) as typeof window.matchMedia
+}
+
+function mount(element: React.ReactElement): void {
+  if (root !== undefined) {
+    act(() => root?.unmount())
+  }
+  host?.remove()
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  act(() => {
+    root = createRoot(host!)
+    root.render(element)
+  })
+}
+
+function makeConv(id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
+  return {
+    id,
+    title: `Topic ${id}`,
+    profileId: 'assistant',
+    tags: [],
+    ownedBy: 'human',
+    cwd: '/repo',
+    model: 'faux/model',
+    thinkingLevel: '',
+    status: 'idle',
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: id * 1000,
+    updatedAt: id * 1000,
+    ...overrides,
+  }
+}
+
+const DEFAULT_PROFILES: Profile[] = [
+  { id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
+  { id: 'coder', name: 'Coder', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
+]
+
+const NOTES_MULTI_DOC_UI: PluginUiContribution[] = [
+  {
+    pluginId: 'builtin:notes',
+    surface: 'screen',
+    spec: {
+      id: 'library',
+      label: { en: 'Notes', 'zh-CN': '笔记' },
+      icon: 'book-open',
+      workspaceTabs: {
+        keyParams: ['vault', 'path'],
+        requiredKeyParams: ['path'],
+        itemIcon: 'file-text',
+        titleParam: 'path',
+      },
+      client: { module: 'client.tsx', export: 'NotesScreen' },
+    },
+  },
+]
+
+describe('mobile-workspace-tabs', () => {
+  before(() => {
+    mountSharedPluginNamespaces({ realHooks: true })
+  }, { timeout: 60_000 })
+
+  afterEach(() => {
+    if (root !== undefined) {
+      act(() => root?.unmount())
+    }
+    root = undefined
+    host?.remove()
+    host = undefined
+    activeStore?.dispose()
+    activeStore = undefined
+    document.body.innerHTML = ''
+    window.matchMedia = origMatchMedia
+    Object.defineProperty(window, 'innerWidth', {
+      value: origInnerWidth,
+      configurable: true,
+      writable: true,
+    })
+  }, { timeout: 60_000 })
+
+  test('pure helpers: background status priority, MRU ordering with active first, and subtitle derivation', { timeout: 60_000 }, () => {
+    const bg1 = resolveBackgroundTabsStatusLight(
+      [
+        { key: 'c/1', label: 'Active Err', statusTone: 'failed', statusLabel: 'Error' },
+        { key: 'c/2', label: 'Bg Done', statusTone: 'done', statusLabel: 'Done' },
+        { key: 'c/3', label: 'Bg Working', statusTone: 'working', statusLabel: 'Running' },
+        { key: 'c/4', label: 'Bg Blocked', statusTone: 'blocked', statusLabel: 'Blocked' },
+      ],
+      'c/1',
+    )
+    assert.deepEqual(bg1, { statusTone: 'blocked', statusLabel: 'Blocked' }, 'excludes active tab and picks blocked > working > done')
+
+    const bgNone = resolveBackgroundTabsStatusLight(
+      [{ key: 'c/1', label: 'Active Working', statusTone: 'working' }],
+      'c/1',
+    )
+    assert.equal(bgNone, null, 'no background tabs yields null status')
+
+    const mru = buildMobileTabSwitcherMruKeys({
+      tabs: [
+        { key: 'c/1', label: '1' },
+        { key: 'c/2', label: '2' },
+        { key: 'c/3', label: '3' },
+      ],
+      activeKey: 'c/2',
+      mru: ['c/3', 'c/2', 'c/1'],
+    })
+    assert.deepEqual(mru, ['c/2', 'c/3', 'c/1'], 'active tab pinned at index 0 followed by MRU')
+
+    const catalog: WorkspaceTabsCatalog = {
+      conversations: [makeConv(1, { profileId: 'coder' })],
+      conversationsLoaded: true,
+      plugins: [{ id: 'builtin:notes', enabled: true, status: 'active' }],
+      pluginsLoaded: true,
+      groupedUi: groupUiContributions(NOTES_MULTI_DOC_UI),
+      profiles: DEFAULT_PROFILES,
+      locale: 'en',
+      t: createWebTranslator('en'),
+    }
+    assert.equal(resolveWorkspaceTabSubtitle('c/1', catalog), 'Coder')
+    assert.equal(
+      resolveWorkspaceTabSubtitle('screen:builtin:notes/library?path=inbox%2Fwelcome.md&vault=default', catalog),
+      'Notes · inbox',
+    )
+    assert.equal(
+      resolveWorkspaceTabSubtitle('screen:builtin:notes/library?path=root.md&vault=default', catalog),
+      'Notes',
+    )
+    assert.equal(resolveWorkspaceTabSubtitle('settings:profiles', catalog), undefined)
+  })
+
+  test('mobile viewport (<= 860px) opens tabs as pinned by default so Conversations & Notes accumulate cleanly in [N]', { timeout: 60_000 }, () => {
+    setViewportWidth(390)
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1), makeConv(2)],
+      profiles: DEFAULT_PROFILES,
+      plugins: [{ id: 'builtin:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      uiContributions: NOTES_MULTI_DOC_UI,
+    })
+    activeStore = store
+
+    // Default single-click opens on mobile must NOT overwrite a hidden preview slot
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+    store.actions.openTarget({
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { vault: 'default', path: 'inbox/a.md' },
+    })
+    store.actions.openTarget({
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { vault: 'default', path: 'inbox/b.md' },
+    })
+
+    const tabs = store.getWorkspaceTabs().strip.tabs
+    assert.deepEqual(
+      tabs.map((t) => t.key),
+      [
+        'c/1',
+        'c/2',
+        'screen:builtin:notes/library?path=inbox%2Fa.md&vault=default',
+        'screen:builtin:notes/library?path=inbox%2Fb.md&vault=default',
+      ],
+      'mobile default navigation accumulates all 4 tabs instead of replacing a single hidden preview slot',
+    )
+    assert.ok(tabs.every((t) => t.preview !== true), 'all tabs opened on mobile are pinned')
+  })
+
+  test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens MRU TabSwitcherDialog (>= 6 search without autoFocus)', { timeout: 60_000 }, async () => {
+    setViewportWidth(390, true)
+    const conversations = [1, 2, 3, 4, 5, 6].map((id) =>
+      makeConv(id, {
+        title: `Chat ${id}`,
+        status: id === 2 ? 'blocked' : id === 3 ? 'working' : 'idle',
+        pendingAskCount: id === 2 ? 1 : 0,
+      }),
+    )
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations,
+      profiles: DEFAULT_PROFILES,
+      plugins: [{ id: 'builtin:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      uiContributions: NOTES_MULTI_DOC_UI,
+    })
+    activeStore = store
+
+    // Open 3 tabs initially (< 6 -> no search box yet)
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+    store.actions.openTarget({ kind: 'conversation', conversationId: 3 })
+    store.actions.activateWorkspaceTab('c/1')
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog>
+            <ScreenFrame title="Primary Center">
+              <div>Body</div>
+            </ScreenFrame>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+
+    const countBtn = host!.querySelector<HTMLButtonElement>('.pane-topbar .pane-actions .helmx-tab-count-btn')!
+    assert.ok(countBtn !== null, '[N] TabCountButton injected into ScreenFrame .pane-actions on mobile')
+    assert.equal(countBtn.getAttribute('data-count'), '3')
+    const statusDot = countBtn.querySelector<HTMLElement>('.helmx-tab-count-status')
+    assert.ok(statusDot !== null, 'background blocked status light surfaces on [N]')
+    assert.equal(statusDot.getAttribute('data-tone'), 'blocked', 'blocked takes priority over working')
+
+    // Click [N] to open TabSwitcherDialog (< 6 tabs -> no search box, MRU order: c/1 active, then c/3, c/2)
+    await act(async () => {
+      countBtn.click()
+    })
+    await flushMacrotask(0)
+
+    const switcher = host!.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+    assert.ok(switcher !== null, 'TabSwitcherDialog opens on [N] click')
+    assert.ok(switcher.querySelector('.helmx-tab-switcher-search') === null, 'search hidden when < 6 tabs')
+    const rowKeys = [...switcher.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')].map((el) =>
+      el.getAttribute('data-tab-key'),
+    )
+    assert.deepEqual(rowKeys, ['c/1', 'c/3', 'c/2'], 'MRU-first order with active tab first')
+    assert.ok(switcher.querySelector('.mobile-tab-switcher-new-topic') !== null, '+ New topic action rendered')
+
+    // Activate c/3 from switcher -> switches active tab and closes dialog
+    await act(async () => {
+      switcher.querySelector<HTMLButtonElement>('[data-tab-key="c/3"] .helmx-tab-switcher-item')!.click()
+    })
+    await flushMacrotask(0)
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null, 'activating tab closes switcher')
+
+    // Open 3 more tabs to reach 6 total -> search box appears WITHOUT mobile autoFocus
+    await act(async () => {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 4 })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 5 })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 6 })
+    })
+    const countBtn6 = host!.querySelector<HTMLButtonElement>('.pane-topbar .pane-actions .helmx-tab-count-btn')!
+    assert.equal(countBtn6.getAttribute('data-count'), '6')
+
+    await act(async () => {
+      countBtn6.click()
+    })
+    await flushMacrotask(0)
+
+    const switcher6 = host!.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+    const searchInput = switcher6.querySelector<HTMLInputElement>('.helmx-tab-switcher-search input')
+    assert.ok(searchInput !== null, 'search box appears at >= 6 tabs')
+    assert.ok(
+      document.activeElement !== searchInput,
+      'search input must NOT be auto-focused on mobile so virtual keyboard stays closed',
+    )
+
+    // Verify AgentStandbyPane also consumes [N] in primary mode and suppresses in split mode
+    mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog>
+            <div data-pane="primary">
+              <AgentStandbyPane profileId="assistant" />
+            </div>
+            <div data-pane="split">
+              <AgentStandbyPane profileId="assistant" isSplit />
+            </div>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    assert.ok(
+      host!.querySelector('[data-pane="primary"] .pane-topbar .pane-actions .helmx-tab-count-btn') !== null,
+      'AgentStandbyPane renders [N] in primary mode on mobile',
+    )
+    assert.ok(
+      host!.querySelector('[data-pane="split"] .helmx-tab-count-btn') === null,
+      'AgentStandbyPane omits [N] in split mode',
+    )
+
+    // Desktop viewport (> 860px): MobileWorkspaceTabControls does NOT inject [N]
+    setViewportWidth(1280, false)
+    mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog>
+            <ScreenFrame title="Desktop Center">
+              <div>Body</div>
+            </ScreenFrame>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    assert.ok(
+      host!.querySelector('.helmx-tab-count-btn') === null,
+      '[N] button never renders on desktop (> 860px)',
+    )
+  })
+
+  test('ConversationPaneActions renders [N] on primary mobile, tags .conv-new-topic-btn, and exposes New topic inside ConversationMoreMenu', { timeout: 60_000 }, async () => {
+    setViewportWidth(390, true)
+    const conv = makeConv(1, { title: 'Mobile Chat' })
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv],
+      profiles: DEFAULT_PROFILES,
+    })
+    activeStore = store
+
+    let newThreadCount = 0
+    function ActionsHost(): React.JSX.Element {
+      const [moreOpen, setMoreOpen] = React.useState(false)
+      return (
+        <HostStoreProviders value={store}>
+          <TooltipProvider>
+            <MobileWorkspaceTabControls inlineDialog>
+              <div className="pane-topbar conversation-topbar">
+                <ConversationPaneActions
+                  conversation={conv}
+                  isCompacting={false}
+                  compactPending={false}
+                  actionPending={null}
+                  canCreateThread
+                  archived={false}
+                  canManageArchive
+                  outline={{
+                    open: false,
+                    onOpenChange: () => {},
+                    badgeCount: 0,
+                    nodes: [],
+                    activeNodeKey: undefined,
+                    hasEarlierHistory: false,
+                    loadingEarlierHistory: false,
+                    loadEarlierHistory: () => {},
+                    onSelectTarget: () => {},
+                    scrollRequest: null,
+                    onActiveAnchorChange: () => {},
+                    close: () => {},
+                  }}
+                  showOutline={false}
+                  timelineHasItems={false}
+                  workbench={{
+                    tabs: [],
+                    badge: { totalCount: 0, tone: 'neutral' },
+                    hasPanel: false,
+                    active: false,
+                    hasAnyArtifacts: false,
+                  }}
+                  moreOpen={moreOpen}
+                  onMoreOpenChange={setMoreOpen}
+                  runAction={async () => {}}
+                  onRename={() => {}}
+                  onNewThread={() => {
+                    newThreadCount += 1
+                  }}
+                  onOpenWorkbench={() => {}}
+                  onRequestReset={() => {}}
+                  onRequestDelete={() => {}}
+                />
+              </div>
+            </MobileWorkspaceTabControls>
+          </TooltipProvider>
+        </HostStoreProviders>
+      )
+    }
+
+    mount(<ActionsHost />)
+    assert.ok(
+      host!.querySelector('.pane-actions .conv-new-topic-btn') !== null,
+      'standalone New topic button carries .conv-new-topic-btn class for <= 680px CSS decluttering',
+    )
+    assert.ok(
+      host!.querySelector('.pane-actions .helmx-tab-count-btn') !== null,
+      'ConversationPaneActions renders [N] button on primary mobile',
+    )
+
+    // Open ConversationMoreMenu (...) and verify New topic menu item works
+    const moreBtn = host!.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!
+    assert.ok(moreBtn !== null)
+    await act(async () => {
+      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await flushMacrotask(0)
+
+    const menuNewTopic = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find(
+      (el) => el.classList.contains('conv-more-new-topic-item'),
+    )
+    assert.ok(menuNewTopic !== undefined, 'ConversationMoreMenu exposes New topic item')
+    assert.ok((menuNewTopic.textContent ?? '').includes('New topic'))
+    await act(async () => {
+      menuNewTopic.click()
+    })
+    assert.equal(newThreadCount, 1, 'clicking New topic inside ConversationMoreMenu triggers onNewThread')
+  })
+})

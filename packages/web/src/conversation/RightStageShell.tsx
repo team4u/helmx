@@ -244,6 +244,7 @@ function RightStageTabBar({
       className="right-stage-tab-bar"
       items={tabItems}
       activeKey={rightStage.activeKey}
+      mruKeys={rightStage.mru}
       ariaLabel={t('conv.rightStage.tabStripAria')}
       onActivate={onActivate}
       onPin={onPin}

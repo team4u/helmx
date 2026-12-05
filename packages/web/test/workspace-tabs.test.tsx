@@ -27,6 +27,7 @@ import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js
 import {
   MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
   activateWorkspaceTab,
+  buildWorkspaceTabItem,
   closeAllWorkspaceTabs,
   closeOtherWorkspaceTabs,
   closeWorkspaceTab,
@@ -34,20 +35,25 @@ import {
   commitWorkspaceStandbyTab,
   createEmptyWorkspaceTabsState,
   isPersistableWorkspaceTabKey,
+  parseScreenTabKey,
   parseWorkspaceTabKeyToTarget,
   peekReopenableWorkspaceTab,
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
+  rekeyPreCatalogScreenTabs,
   reopenLastClosedWorkspaceTab,
   resolveConversationTabStatus,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabTarget,
+  screenBaseKey,
   seedSinglePreviewWorkspaceTab,
   shouldShowWorkspaceTabBar,
   syncWorkspacePrimaryTarget,
   targetToWorkspaceTabKey,
   type WorkspaceTabsCatalog,
 } from '../src/shell/workspace-tabs-model.js'
+import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
+import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import {
   hydrateWorkspaceTabsFromScene,
   loadWorkspaceScene,
@@ -2111,5 +2117,138 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       host.remove()
     }
+  })
+
+  test('multi-doc screen workspaceTabs: canonical keys, lossless parse, cold-boot re-keying, sidebar MRU restore, and host port openTarget/closeTarget', { timeout: 60_000 }, () => {
+    const multiDocUi: HelmxStoreValue['uiContributions'] = [
+      {
+        pluginId: 'builtin:notes',
+        surface: 'screen',
+        spec: {
+          id: 'library',
+          label: { en: 'Notes', 'zh-CN': '笔记' },
+          icon: 'book-open',
+          workspaceTabs: {
+            keyParams: ['vault', 'path'],
+            requiredKeyParams: ['path'],
+            itemIcon: 'file-text',
+            titleParam: 'path',
+          },
+          client: { module: 'client.tsx', export: 'NotesScreen' },
+        },
+      },
+    ]
+    const groupedUi = groupUiContributions(multiDocUi)
+    const screens = groupedUi.screens
+
+    // Base vs doc key canonicalization (lexicographic key order, lossless encoding)
+    assert.equal(
+      targetToWorkspaceTabKey({ kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { vault: 'work' } }, screens),
+      'screen:builtin:notes/library',
+      'missing requiredKeyParams falls back to base screen tab key',
+    )
+    const docTarget: ResolvedTarget = {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { vault: 'my vault', path: 'inbox/hello world.md', extra: 'ignored' },
+    }
+    const docKey = targetToWorkspaceTabKey(docTarget, screens)
+    assert.equal(docKey, 'screen:builtin:notes/library?path=inbox%2Fhello%20world.md&vault=my%20vault')
+    assert.equal(screenBaseKey('builtin:notes', 'library'), 'screen:builtin:notes/library')
+    assert.equal(isPersistableWorkspaceTabKey(docKey), true)
+    assert.deepEqual(parseScreenTabKey(docKey), {
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { path: 'inbox/hello world.md', vault: 'my vault' },
+    })
+    assert.deepEqual(parseWorkspaceTabKeyToTarget(docKey), {
+      kind: 'screen',
+      pluginId: 'builtin:notes',
+      screenId: 'library',
+      params: { path: 'inbox/hello world.md', vault: 'my vault' },
+    })
+    assert.equal(parseScreenTabKey('screen:builtin:notes/library?'), null, 'trailing empty query is rejected')
+
+    const catalog: WorkspaceTabsCatalog = {
+      conversations: [makeConv(1)],
+      conversationsLoaded: true,
+      plugins: [makePlugin('builtin:notes')],
+      pluginsLoaded: true,
+      groupedUi,
+      profiles: DEFAULT_PROFILES,
+      locale: 'en',
+      t: createWebTranslator('en'),
+    }
+
+    // Fallback label/icon uses titleParam basename & itemIcon; persistedLabel overrides basename for doc tabs
+    const itemFromBasename = buildWorkspaceTabItem(docKey, catalog, true)
+    assert.equal(itemFromBasename.label, 'hello world.md')
+    assert.equal(itemFromBasename.icon, 'file-text')
+    const itemFromPersisted = buildWorkspaceTabItem(docKey, catalog, true, 'Hello World')
+    assert.equal(itemFromPersisted.label, 'Hello World')
+    const itemFromDynamic = buildWorkspaceTabItem(docKey, catalog, true, 'Hello World', {
+      title: 'Live Title',
+      icon: 'sparkles',
+      dirty: true,
+    })
+    assert.equal(itemFromDynamic.label, 'Live Title')
+    assert.equal(itemFromDynamic.icon, 'sparkles')
+    assert.equal(itemFromDynamic.dirty, true)
+
+    // Pre-catalog cold deep-link re-keying once screens catalog arrives
+    const preCatalog: WorkspaceTabsCatalog = {
+      ...catalog,
+      pluginsLoaded: false,
+      groupedUi: { screens: [], sidebarItems: [] },
+    }
+    let state = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), docTarget, preCatalog, { mode: 'pinned' })
+    assert.equal(state.strip.activeKey, 'screen:builtin:notes/library')
+    const rekeyed = rekeyPreCatalogScreenTabs(state, screens)
+    assert.equal(rekeyed.rekeyed.get('screen:builtin:notes/library'), docKey)
+    assert.equal(rekeyed.state.strip.activeKey, docKey)
+    state = reconcileWorkspaceTabsCatalog(state, catalog)
+    assert.deepEqual(state.strip.tabs.map((t) => t.key), [docKey])
+    assert.equal(state.strip.activeKey, docKey)
+
+    // resolveSidebarTabTarget prefers MRU open doc tab for a quickEntry screen
+    const noteATarget: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'a.md' } }
+    const noteBTarget: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'b.md' } }
+    let tabState = syncWorkspacePrimaryTarget(createEmptyWorkspaceTabsState(), noteATarget, catalog, { mode: 'pinned' })
+    tabState = syncWorkspacePrimaryTarget(tabState, noteBTarget, catalog, { mode: 'pinned' })
+    const resolvedRail = resolveSidebarTabTarget(
+      { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
+      tabState,
+      undefined,
+      screens,
+    )
+    assert.deepEqual(resolvedRail, noteBTarget, 'sidebar rail click restores MRU open multi-doc tab')
+
+    // Host port forwards openTarget({ tabMode, history }) and closeTarget({ force })
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1)],
+      profiles: DEFAULT_PROFILES,
+      plugins: [makePlugin('builtin:notes')],
+      uiContributions: multiDocUi,
+    })
+    const hostPort = createPluginClientHostPort(store)
+    hostPort.openTarget('screen:builtin:notes/library?vault=default&path=a.md', {
+      tabMode: 'pinned',
+      history: 'push',
+    })
+    const noteAKey = 'screen:builtin:notes/library?path=a.md&vault=default'
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, noteAKey)
+    assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === noteAKey)?.preview, false)
+    assert.equal(store.pendingHistoryMode, 'push')
+
+    hostPort.closeTarget?.('screen:builtin:notes/library?vault=default&path=a.md', { force: true })
+    assert.equal(
+      store.getWorkspaceTabs().strip.tabs.some((t) => t.key === noteAKey),
+      false,
+      'hostPort.closeTarget closes matching multi-doc workspace tab',
+    )
+    store.dispose()
   })
 })

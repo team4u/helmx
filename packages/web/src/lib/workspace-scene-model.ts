@@ -11,6 +11,7 @@
  *   - `loadWorkspaceScene` reads `tier: 'hybrid'` (`sessionStorage` first, `localStorage` fallback).
  * - Provides pure URL-vs-Scene merge helpers for both explicit URL refreshes and bare `#/` cold boots.
  */
+import type { ScreenSpec } from '@helmx/protocol/browser'
 import type { TabStripItem, UiStateStore } from '@helmx/ui'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import {
@@ -22,8 +23,10 @@ import {
   isWorkspaceTargetPruned,
   MAX_PERSISTED_WORKSPACE_TABS,
   MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
+  parseScreenTabKey,
   parseWorkspaceTabKeyToTarget,
   resolveWorkspaceTabTarget,
+  screenBaseKey,
   targetToWorkspaceTabKey,
   type ClosedWorkspaceTabEntry,
   type ConversationActivityBaseline,
@@ -46,7 +49,14 @@ import {
   type RightStageTabMode,
 } from './right-stage-model.js'
 import { isSpaceTargetAvailable, type SpaceTargetInput } from './space-navigation.js'
-import { isPrototypeParamKey, type ResolvedTarget, type SidebarSpace, type SpaceMemoryKey } from './types.js'
+import {
+  isPrototypeParamKey,
+  isSameResolvedTarget,
+  type QualifiedUiSpec,
+  type ResolvedTarget,
+  type SidebarSpace,
+  type SpaceMemoryKey,
+} from './types.js'
 import {
   formatResolvedTargetToken,
   formatRightFrameToken,
@@ -69,8 +79,33 @@ const VALID_SIDEBAR_SPACE_SET = new Set<string>(VALID_SIDEBAR_SPACES)
 
 function isQuickEntrySpaceMemoryKey(key: string): key is `screen:${string}` {
   if (!key.startsWith('screen:') || isPrototypeParamKey(key)) return false
-  const parsed = parseWorkspaceTabKeyToTarget(key)
-  return parsed !== null && parsed.kind === 'screen'
+  const parsed = parseScreenTabKey(key)
+  return parsed !== null && parsed.params === undefined
+}
+
+/**
+ * Structural pre-catalog validation for a persisted tab key vs its parsed `targetToken`:
+ * before `groupedUi.screens` loads, multi-doc `screen:<pluginId>/<screenId>?k=v` keys cannot
+ * be recomputed via `targetToWorkspaceTabKey(target)` alone, so verify matching plugin/screen
+ * coordinates and that every key param matches `parsedTarget.params`.
+ */
+function doesTabKeyMatchTargetStructurally(key: string, parsedTarget: ResolvedTarget): boolean {
+  if (key.startsWith('screen:')) {
+    const keyTarget = parseScreenTabKey(key)
+    if (keyTarget === null || parsedTarget.kind !== 'screen') return false
+    if (keyTarget.pluginId !== parsedTarget.pluginId || keyTarget.screenId !== parsedTarget.screenId) {
+      return false
+    }
+    if (keyTarget.params !== undefined) {
+      const actualParams = parsedTarget.params
+      if (actualParams === undefined) return false
+      for (const [paramKey, paramValue] of Object.entries(keyTarget.params)) {
+        if (actualParams[paramKey] !== paramValue) return false
+      }
+    }
+    return true
+  }
+  return targetToWorkspaceTabKey(parsedTarget) === key
 }
 
 export interface PersistedTabRightStage {
@@ -112,6 +147,7 @@ export interface SerializeWorkspaceSceneInput {
   readonly activePrimaryTarget?: ResolvedTarget
   readonly activeRightStage?: RememberedTabRightStage
   readonly spaceMemory: Readonly<Partial<Record<SpaceMemoryKey, ResolvedTarget>>>
+  readonly screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
 }
 
 export interface BootSceneResolution {
@@ -263,7 +299,7 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
     if (isPrototypeParamKey(key) || seenTabKeys.has(key)) continue
     if (parseWorkspaceTabKeyToTarget(key) === null) continue
     const parsedTarget = parseResolvedTargetToken(targetToken)
-    if (parsedTarget === null || targetToWorkspaceTabKey(parsedTarget) !== key) continue
+    if (parsedTarget === null || !doesTabKeyMatchTargetStructurally(key, parsedTarget)) continue
     const canonicalToken = formatResolvedTargetToken(parsedTarget)
     const right = item['right'] !== undefined ? parsePersistedTabRightStage(item['right']) : undefined
     seenTabKeys.add(key)
@@ -315,7 +351,7 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
       if (typeof token !== 'string' || token === '') continue
       const parsed = parseResolvedTargetToken(token)
       if (parsed === null || parsed.kind !== 'screen') continue
-      if (targetToWorkspaceTabKey(parsed) !== key) continue
+      if (screenBaseKey(parsed.pluginId, parsed.screenId) !== key) continue
       spaceMemory[key] = formatResolvedTargetToken(parsed)
       quickCount += 1
     }
@@ -333,7 +369,7 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
       if (typeof key !== 'string' || typeof label !== 'string' || typeof targetToken !== 'string') continue
       if (!isPersistableWorkspaceTabKey(key) || seenTabKeys.has(key) || seenClosed.has(key)) continue
       const parsedTarget = parseResolvedTargetToken(targetToken)
-      if (parsedTarget === null || targetToWorkspaceTabKey(parsedTarget) !== key) continue
+      if (parsedTarget === null || !doesTabKeyMatchTargetStructurally(key, parsedTarget)) continue
       const right = item['right'] !== undefined ? parsePersistedTabRightStage(item['right']) : undefined
       seenClosed.add(key)
       recentlyClosed.push({
@@ -399,10 +435,12 @@ export function serializeWorkspaceSceneSnapshot(
   input: SerializeWorkspaceSceneInput,
   mode: 'session' | 'local' = 'session',
 ): WorkspaceSceneSnapshot {
-  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, spaceMemory } =
+  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, spaceMemory, screens } =
     input
   const activePrimaryKey =
-    activePrimaryTarget !== undefined ? targetToWorkspaceTabKey(activePrimaryTarget) : undefined
+    activePrimaryTarget !== undefined
+      ? targetToWorkspaceTabKey(activePrimaryTarget, screens)
+      : undefined
 
   const lookupRight = (key: string): PersistedTabRightStage | undefined => {
     if (key === activePrimaryKey && activeRightStage !== undefined) {
@@ -461,7 +499,7 @@ export function serializeWorkspaceSceneSnapshot(
     if (VALID_SIDEBAR_SPACE_SET.has(key) || remembered === undefined) continue
     if (quickSerializedCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
     if (!isQuickEntrySpaceMemoryKey(key)) continue
-    if (remembered.kind !== 'screen' || targetToWorkspaceTabKey(remembered) !== key) continue
+    if (remembered.kind !== 'screen' || screenBaseKey(remembered.pluginId, remembered.screenId) !== key) continue
     serializedSpaceMemory[key] = formatResolvedTargetToken(remembered)
     quickSerializedCount += 1
   }
@@ -571,7 +609,7 @@ export function hydrateSpaceMemoryFromScene(
     if (quickCount >= MAX_QUICK_ENTRY_SPACE_MEMORY) break
     if (!isQuickEntrySpaceMemoryKey(key)) continue
     const parsed = parseResolvedTargetToken(token)
-    if (parsed !== null && parsed.kind === 'screen' && targetToWorkspaceTabKey(parsed) === key) {
+    if (parsed !== null && parsed.kind === 'screen' && screenBaseKey(parsed.pluginId, parsed.screenId) === key) {
       memory[key] = parsed
       quickCount += 1
     }
@@ -726,7 +764,25 @@ export function resolveBootSceneFromUrl(
   options: { inlineDesktop: boolean },
 ): BootSceneResolution {
   const primaryTarget = bootLocation.primaryTarget
-  const activeTabKey = targetToWorkspaceTabKey(primaryTarget)
+  let activeTabKey = targetToWorkspaceTabKey(primaryTarget)
+  if (primaryTarget.kind === 'screen' && snapshot !== undefined) {
+    // Prefer an exact persisted tab match (covers multi-doc screen tabs before screens catalog loads).
+    const exactMatch = snapshot.tabs.find((tab) => {
+      const parsed = parseResolvedTargetToken(tab.targetToken)
+      return parsed !== null && isSameResolvedTarget(parsed, primaryTarget)
+    })
+    if (exactMatch !== undefined) {
+      activeTabKey = exactMatch.key
+    } else {
+      const docMatch = snapshot.tabs.find((tab) => {
+        if (!tab.key.includes('?')) return false
+        return doesTabKeyMatchTargetStructurally(tab.key, primaryTarget)
+      })
+      if (docMatch !== undefined) {
+        activeTabKey = docMatch.key
+      }
+    }
+  }
   const tabRightMemory = hydrateTabRightMemoryFromScene(snapshot)
   const spaceMemory = hydrateSpaceMemoryFromScene(snapshot)
 

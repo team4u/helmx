@@ -25,6 +25,7 @@ import {
   pruneTabs,
   updateTabMeta,
   type HelmxIconName,
+  type ScreenTabMetaUpdate,
   type StatusLightTone,
   type TabStripItem,
   type TabStripState,
@@ -35,6 +36,8 @@ import {
   type HelmxLocale,
   type LocalizedText,
   type Profile,
+  type ScreenSpec,
+  type ScreenWorkspaceTabsSpec,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
@@ -49,7 +52,9 @@ import {
   CENTER_TARGETS,
   isPrototypeParamKey,
   isSameResolvedTarget,
+  parseScreenTargetQuery,
   type GroupedUiSpecs,
+  type QualifiedUiSpec,
   type ResolvedTarget,
 } from '../lib/types.js'
 import {
@@ -206,20 +211,82 @@ function isCleanIdentifierSegment(value: string): boolean {
   return true
 }
 
-function parseScreenTabKey(key: string): { pluginId: string; screenId: string } | null {
+export interface ParsedScreenTabKey {
+  pluginId: string
+  screenId: string
+  params?: Record<string, string>
+}
+
+/** Canonical base coordinate key for a plugin screen (without document query params). */
+export function screenBaseKey(pluginId: string, screenId: string): `screen:${string}` {
+  return `screen:${pluginId}/${screenId}`
+}
+
+/** Parse a `screen:<pluginId>/<screenId>[?<k>=<encV>&...]` workspace tab key losslessly. */
+export function parseScreenTabKey(key: string): ParsedScreenTabKey | null {
   if (!key.startsWith('screen:')) return null
   const rest = key.slice('screen:'.length)
-  const slashIdx = rest.lastIndexOf('/')
-  if (slashIdx <= 0 || slashIdx >= rest.length - 1) return null
-  const pluginId = rest.slice(0, slashIdx)
-  const screenId = rest.slice(slashIdx + 1)
+  const queryIdx = rest.indexOf('?')
+  const pathPart = queryIdx === -1 ? rest : rest.slice(0, queryIdx)
+  const slashIdx = pathPart.lastIndexOf('/')
+  if (slashIdx <= 0 || slashIdx >= pathPart.length - 1) return null
+  const pluginId = pathPart.slice(0, slashIdx)
+  const screenId = pathPart.slice(slashIdx + 1)
   if (!isCleanIdentifierSegment(pluginId) || !isCleanIdentifierSegment(screenId)) return null
   if (screenId.includes('/')) return null
-  return { pluginId, screenId }
+  if (queryIdx === -1) {
+    return { pluginId, screenId }
+  }
+  const rawQuery = rest.slice(queryIdx + 1)
+  if (rawQuery === '') return null
+  const params = parseScreenTargetQuery(rawQuery)
+  if (params === null || params === undefined) return null
+  return { pluginId, screenId, params }
+}
+
+/** Extract the trailing path segment (basename) from a `titleParam` value. */
+export function extractScreenTitleParamBasename(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (trimmed === '') return ''
+  const slashIdx = trimmed.lastIndexOf('/')
+  return slashIdx === -1 ? trimmed : trimmed.slice(slashIdx + 1)
+}
+
+/** Extract the parent directory segment from a `titleParam` value (or undefined when at root). */
+export function extractScreenTitleParamParentDir(raw: string): string | undefined {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  const slashIdx = trimmed.lastIndexOf('/')
+  if (slashIdx <= 0) return undefined
+  const parent = trimmed.slice(0, slashIdx).trim()
+  return parent !== '' ? parent : undefined
+}
+
+/** Whether a screen target satisfies a screen spec's `workspaceTabs` document-tab identity rules. */
+export function isDocScreenTarget(
+  target: Extract<ResolvedTarget, { kind: 'screen' }>,
+  workspaceTabs?: ScreenWorkspaceTabsSpec,
+): boolean {
+  if (workspaceTabs === undefined || target.params === undefined) return false
+  const required =
+    workspaceTabs.requiredKeyParams !== undefined && workspaceTabs.requiredKeyParams.length > 0
+      ? workspaceTabs.requiredKeyParams
+      : workspaceTabs.keyParams
+  if (required.length === 0) return false
+  for (const paramKey of required) {
+    const value = target.params[paramKey]
+    if (typeof value !== 'string' || value === '') return false
+  }
+  return workspaceTabs.keyParams.some((paramKey) => {
+    const value = target.params?.[paramKey]
+    return typeof value === 'string' && value !== ''
+  })
 }
 
 /** Map any primary `ResolvedTarget` to its canonical stable workspace tab key. */
-export function targetToWorkspaceTabKey(target: ResolvedTarget): string {
+export function targetToWorkspaceTabKey(
+  target: ResolvedTarget,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): string {
   switch (target.kind) {
     case 'conversation':
       return `c/${target.conversationId}`
@@ -227,8 +294,29 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget): string {
       return `agent:${target.profileId}`
     case 'overview':
       return 'overview'
-    case 'screen':
-      return `screen:${target.pluginId}/${target.screenId}`
+    case 'screen': {
+      const base = screenBaseKey(target.pluginId, target.screenId)
+      if (screens === undefined || target.params === undefined) {
+        return base
+      }
+      const wsSpec = screens.find(
+        (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
+      )?.spec.workspaceTabs
+      if (!isDocScreenTarget(target, wsSpec) || wsSpec === undefined) {
+        return base
+      }
+      const presentKeys = wsSpec.keyParams
+        .filter((paramKey) => {
+          const value = target.params?.[paramKey]
+          return typeof value === 'string' && value !== ''
+        })
+        .sort()
+      if (presentKeys.length === 0) return base
+      const query = presentKeys
+        .map((paramKey) => `${encodeURIComponent(paramKey)}=${encodeURIComponent(target.params![paramKey]!)}`)
+        .join('&')
+      return `${base}?${query}`
+    }
     case 'profiles':
     case 'models':
     case 'skills':
@@ -270,7 +358,14 @@ export function parseWorkspaceTabKeyToTarget(key: string): ResolvedTarget | null
   }
   if (key.startsWith('screen:')) {
     const parsed = parseScreenTabKey(key)
-    return parsed !== null ? { kind: 'screen', pluginId: parsed.pluginId, screenId: parsed.screenId } : null
+    return parsed !== null
+      ? {
+          kind: 'screen',
+          pluginId: parsed.pluginId,
+          screenId: parsed.screenId,
+          ...(parsed.params !== undefined ? { params: parsed.params } : {}),
+        }
+      : null
   }
   if (key.startsWith('settings:')) {
     const center = key.slice('settings:'.length)
@@ -362,12 +457,13 @@ function resolveAgentProfileLabel(profileId: string, catalog: WorkspaceTabsCatal
   return profile?.name?.trim() || profileId
 }
 
-/** Build display metadata (`label`, `icon`, `statusTone`, `statusLabel`, `title`) for a canonical tab key. */
+/** Build display metadata (`label`, `icon`, `statusTone`, `statusLabel`, `title`, `dirty`) for a canonical tab key. */
 export function buildWorkspaceTabItem(
   key: string,
   catalog: WorkspaceTabsCatalog,
   isActive: boolean,
   persistedLabel?: string,
+  dynamicMeta?: ScreenTabMetaUpdate,
 ): TabStripItem {
   if (key.startsWith('c/')) {
     const id = parsePositiveConversationId(key.slice(2)) ?? 0
@@ -424,22 +520,39 @@ export function buildWorkspaceTabItem(
     const parsed = parseScreenTabKey(key)
     const pluginId = parsed?.pluginId ?? ''
     const screenId = parsed?.screenId ?? ''
+    const isDocTab = parsed?.params !== undefined && Object.keys(parsed.params).length > 0
     const matched = catalog.groupedUi.screens.find(
       (entry) => entry.pluginId === pluginId && entry.spec.id === screenId,
     )
+    const wsSpec = matched?.spec.workspaceTabs
     const fallbackCoord = `${pluginId}/${screenId}`
+    const dynamicTitle = dynamicMeta?.title?.trim() || ''
+    const trimmedPersisted = persistedLabel?.trim() || ''
+    const rawTitleParam =
+      isDocTab && wsSpec?.titleParam !== undefined ? parsed?.params?.[wsSpec.titleParam] : undefined
+    const titleParamBasename =
+      rawTitleParam !== undefined ? extractScreenTitleParamBasename(rawTitleParam) : ''
+    const screenLabel =
+      matched !== undefined ? resolveLocalizedText(matched.spec.label, catalog.locale).trim() : ''
     const label =
-      matched !== undefined
-        ? resolveLocalizedText(matched.spec.label, catalog.locale).trim() || fallbackCoord
-        : persistedLabel !== undefined && persistedLabel.trim() !== ''
-          ? persistedLabel.trim()
-          : fallbackCoord
-    const icon = (matched?.spec.icon?.trim() || 'layout-grid') as HelmxIconName
+      dynamicTitle !== ''
+        ? dynamicTitle
+        : isDocTab
+          ? trimmedPersisted || titleParamBasename || screenLabel || fallbackCoord
+          : screenLabel || trimmedPersisted || fallbackCoord
+    const fallbackItemIcon = isDocTab ? wsSpec?.itemIcon?.trim() : undefined
+    const icon = (
+      dynamicMeta?.icon ??
+      (fallbackItemIcon && fallbackItemIcon !== '' ? fallbackItemIcon : undefined) ??
+      (matched?.spec.icon?.trim() || 'layout-grid')
+    ) as HelmxIconName
+    const tooltip = dynamicMeta?.tooltip?.trim() || label
     return {
       key,
       label,
       icon,
-      title: label,
+      title: tooltip,
+      ...(dynamicMeta?.dirty === true ? { dirty: true } : {}),
     }
   }
 
@@ -507,7 +620,7 @@ export function isWorkspaceTabKeyPruned(key: string, catalog: WorkspaceTabsCatal
 
 /** Whether a `ResolvedTarget` belongs to a deleted conversation or disabled plugin screen. */
 export function isWorkspaceTargetPruned(target: ResolvedTarget, catalog: WorkspaceTabsCatalog): boolean {
-  return isWorkspaceTabKeyPruned(targetToWorkspaceTabKey(target), catalog)
+  return isWorkspaceTabKeyPruned(targetToWorkspaceTabKey(target, catalog.groupedUi.screens), catalog)
 }
 
 /** Whether a right-stage frame belongs to a disabled or missing plugin. */
@@ -864,6 +977,7 @@ export function commitWorkspaceStandbyTab(
   profileId: string,
   conversationId: number,
   catalog: WorkspaceTabsCatalog,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): WorkspaceTabsControllerState {
   const standbyKey = `agent:${profileId}`
   const convKey = `c/${conversationId}`
@@ -909,7 +1023,7 @@ export function commitWorkspaceStandbyTab(
     nextStrip = openTab(state.strip, convItem, { mode: 'pinned' })
   }
 
-  const refreshedStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
+  const refreshedStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
   return finalizeControllerState(
     state,
     refreshedStrip,
@@ -926,14 +1040,17 @@ function refreshAllTabMetadata(
   strip: TabStripState,
   catalog: WorkspaceTabsCatalog,
   persistedLabels: Readonly<Record<string, string>>,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): TabStripState {
   let nextStrip = strip
   for (const tab of nextStrip.tabs) {
+    const dynamicMeta = dynamicMetaByKey?.get(tab.key)
     const fresh = buildWorkspaceTabItem(
       tab.key,
       catalog,
       tab.key === nextStrip.activeKey,
       persistedLabels[tab.key],
+      dynamicMeta,
     )
     nextStrip = updateTabMeta(nextStrip, tab.key, {
       label: fresh.label,
@@ -941,9 +1058,99 @@ function refreshAllTabMetadata(
       title: fresh.title,
       statusTone: fresh.statusTone,
       statusLabel: fresh.statusLabel,
+      ...(tab.key.startsWith('screen:') ? { dirty: fresh.dirty === true ? true : undefined } : {}),
     })
   }
   return nextStrip
+}
+
+/**
+ * Re-key any pre-catalog `screen:` tabs whose remembered `targetByKey` now resolves to a
+ * different canonical `targetToWorkspaceTabKey(target, screens)` once `groupedUi.screens`
+ * loads (e.g. cold deep-link `#/views/builtin:notes/library?sp.path=a.md`).
+ */
+export function rekeyPreCatalogScreenTabs(
+  state: WorkspaceTabsControllerState,
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): { state: WorkspaceTabsControllerState; rekeyed: Map<string, string> } {
+  const rekeyed = new Map<string, string>()
+  if (screens.length === 0 || state.strip.tabs.length === 0) {
+    return { state, rekeyed }
+  }
+  for (const tab of state.strip.tabs) {
+    if (!tab.key.startsWith('screen:')) continue
+    const target = state.targetByKey[tab.key]
+    if (target === undefined || target.kind !== 'screen') continue
+    const canonical = targetToWorkspaceTabKey(target, screens)
+    if (canonical !== tab.key) {
+      rekeyed.set(tab.key, canonical)
+    }
+  }
+  if (rekeyed.size === 0) {
+    return { state, rekeyed }
+  }
+
+  const nextTabs: TabStripItem[] = []
+  const indexByKey = new Map<string, number>()
+  for (const tab of state.strip.tabs) {
+    const mappedKey = rekeyed.get(tab.key) ?? tab.key
+    const existingIdx = indexByKey.get(mappedKey)
+    if (existingIdx !== undefined) {
+      const existing = nextTabs[existingIdx]!
+      if (existing.preview === true && tab.preview !== true) {
+        nextTabs[existingIdx] = { ...existing, preview: false }
+      }
+      continue
+    }
+    indexByKey.set(mappedKey, nextTabs.length)
+    nextTabs.push(mappedKey === tab.key ? tab : { ...tab, key: mappedKey })
+  }
+
+  const nextActiveKey = rekeyed.get(state.strip.activeKey) ?? state.strip.activeKey
+  const nextMru: string[] = []
+  const seenMru = new Set<string>()
+  for (const rawKey of state.strip.mru) {
+    const mapped = rekeyed.get(rawKey) ?? rawKey
+    if (indexByKey.has(mapped) && !seenMru.has(mapped)) {
+      seenMru.add(mapped)
+      nextMru.push(mapped)
+    }
+  }
+
+  const nextTargets: Record<string, ResolvedTarget> = {}
+  for (const [rawKey, target] of Object.entries(state.targetByKey)) {
+    const mapped = rekeyed.get(rawKey) ?? rawKey
+    if (!Object.hasOwn(nextTargets, mapped) || mapped === rawKey) {
+      nextTargets[mapped] = target
+    }
+  }
+
+  const nextPersistedLabels: Record<string, string> = {}
+  for (const [rawKey, label] of Object.entries(state.persistedLabels)) {
+    const mapped = rekeyed.get(rawKey) ?? rawKey
+    if (!Object.hasOwn(nextPersistedLabels, mapped) || mapped === rawKey) {
+      nextPersistedLabels[mapped] = label
+    }
+  }
+
+  const nextSuppressed = Array.from(
+    new Set(state.suppressedAutoPinKeys.map((rawKey) => rekeyed.get(rawKey) ?? rawKey)),
+  )
+
+  return {
+    state: {
+      ...state,
+      strip: {
+        tabs: nextTabs,
+        activeKey: nextActiveKey,
+        mru: nextMru,
+      },
+      targetByKey: nextTargets,
+      persistedLabels: nextPersistedLabels,
+      suppressedAutoPinKeys: nextSuppressed,
+    },
+    rekeyed,
+  }
 }
 
 /**
@@ -957,7 +1164,11 @@ export function syncWorkspacePrimaryTarget(
   state: WorkspaceTabsControllerState,
   target: ResolvedTarget,
   catalog: WorkspaceTabsCatalog,
-  options?: { committedFromStandbyProfileId?: string; mode?: 'preview' | 'pinned' },
+  options?: {
+    committedFromStandbyProfileId?: string
+    mode?: 'preview' | 'pinned'
+    dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
+  },
 ): WorkspaceTabsControllerState {
   if (isWorkspaceTargetPruned(target, catalog)) {
     return state
@@ -969,11 +1180,18 @@ export function syncWorkspacePrimaryTarget(
       options.committedFromStandbyProfileId,
       target.conversationId,
       catalog,
+      options.dynamicMetaByKey,
     )
   }
 
-  const key = targetToWorkspaceTabKey(target)
-  const item = buildWorkspaceTabItem(key, catalog, true, state.persistedLabels[key])
+  const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
+  const item = buildWorkspaceTabItem(
+    key,
+    catalog,
+    true,
+    state.persistedLabels[key],
+    options?.dynamicMetaByKey?.get(key),
+  )
 
   let mode: 'preview' | 'pinned' = options?.mode === 'pinned' ? 'pinned' : 'preview'
   const nextBaselines: Record<number, ConversationActivityBaseline> = {
@@ -1004,7 +1222,7 @@ export function syncWorkspacePrimaryTarget(
   }
 
   let nextStrip = openTab(state.strip, item, { mode })
-  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, options?.dynamicMetaByKey)
 
   const nextTargets: Record<string, ResolvedTarget> = {
     ...state.targetByKey,
@@ -1025,13 +1243,15 @@ export function syncWorkspacePrimaryTarget(
 
 /**
  * Reconcile open tabs against live `conversations`, `plugins`, `groupedUi`, `profiles`, and `locale`:
+ * - re-keys pre-catalog `screen:` tabs once `groupedUi.screens` arrives;
  * - prunes deleted conversations (once `conversationsLoaded` is true) and disabled plugin screens;
  * - promotes preview conversation tabs to pinned when `working`, `blocked`, or `completionSeq`/`updatedAt` advances;
- * - updates labels, icons, and live conversation status lights (`failed`, `blocked`, `working`, `background`, inactive `done` unread).
+ * - updates labels, icons, dynamic screen metadata, and live conversation status lights.
  */
 export function reconcileWorkspaceTabsCatalog(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): WorkspaceTabsControllerState {
   const hasFallbackProfile = catalogHasFallbackProfile(catalog)
   if (state.strip.tabs.length === 0) {
@@ -1042,19 +1262,21 @@ export function reconcileWorkspaceTabsCatalog(
       : { ...state, recentlyClosed: prunedClosed }
   }
 
+  const { state: workingState } = rekeyPreCatalogScreenTabs(state, catalog.groupedUi.screens)
+
   const validKeys = new Set<string>()
-  for (const tab of state.strip.tabs) {
+  for (const tab of workingState.strip.tabs) {
     if (!isWorkspaceTabKeyPruned(tab.key, catalog)) {
       validKeys.add(tab.key)
     }
   }
 
-  const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, validKeys)
+  const prunedClosed = pruneClosedTabEntries(workingState.recentlyClosed, catalog, validKeys)
 
   if (
-    state.strip.tabs.length === 1 &&
-    state.strip.tabs[0]!.fixed === true &&
-    !validKeys.has(state.strip.tabs[0]!.key)
+    workingState.strip.tabs.length === 1 &&
+    workingState.strip.tabs[0]!.fixed === true &&
+    !validKeys.has(workingState.strip.tabs[0]!.key)
   ) {
     return finalizeControllerState(
       state,
@@ -1068,7 +1290,7 @@ export function reconcileWorkspaceTabsCatalog(
     )
   }
 
-  let nextStrip = pruneTabs(state.strip, validKeys, { keepDirty: false })
+  let nextStrip = pruneTabs(workingState.strip, validKeys, { keepDirty: false })
   if (nextStrip.tabs.length === 0) {
     return finalizeControllerState(
       state,
@@ -1083,10 +1305,10 @@ export function reconcileWorkspaceTabsCatalog(
   }
 
   const nextBaselines: Record<number, ConversationActivityBaseline> = {
-    ...state.conversationBaselines,
+    ...workingState.conversationBaselines,
   }
-  const nextPersistedLabels: Record<string, string> = { ...state.persistedLabels }
-  let nextSuppressed = state.suppressedAutoPinKeys
+  const nextPersistedLabels: Record<string, string> = { ...workingState.persistedLabels }
+  let nextSuppressed = workingState.suppressedAutoPinKeys
 
   for (const tab of nextStrip.tabs) {
     if (tab.key.startsWith('c/')) {
@@ -1120,8 +1342,12 @@ export function reconcileWorkspaceTabsCatalog(
       }
     } else if (tab.key.startsWith('screen:')) {
       const parsed = parseScreenTabKey(tab.key)
+      const isDocTab = parsed?.params !== undefined && Object.keys(parsed.params).length > 0
+      // Only clear persistedLabels for base screen tabs (so locale flips re-resolve spec.label);
+      // doc tabs retain persistedLabels until live dynamicMeta.title reports the real doc title.
       if (
         parsed !== null &&
+        !isDocTab &&
         Object.hasOwn(nextPersistedLabels, tab.key) &&
         catalog.groupedUi.screens.some(
           (s) => s.pluginId === parsed.pluginId && s.spec.id === parsed.screenId,
@@ -1132,17 +1358,65 @@ export function reconcileWorkspaceTabsCatalog(
     }
   }
 
-  nextStrip = refreshAllTabMetadata(nextStrip, catalog, nextPersistedLabels)
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, nextPersistedLabels, dynamicMetaByKey)
 
   return finalizeControllerState(
     state,
     nextStrip,
-    state.targetByKey,
+    workingState.targetByKey,
     nextPersistedLabels,
     nextBaselines,
     nextSuppressed,
     prunedClosed,
     hasFallbackProfile,
+  )
+}
+
+/**
+ * Apply dynamic screen tab metadata (`title`, `icon`, `tooltip`, `dirty`):
+ * - caches non-empty `meta.title` into `persistedLabels[key]` so F5 reload restores real doc titles;
+ * - promotes preview tabs to pinned automatically when `dirty === true`.
+ */
+export function applyWorkspaceTabDynamicMeta(
+  state: WorkspaceTabsControllerState,
+  key: string,
+  meta: ScreenTabMetaUpdate | null,
+  catalog: WorkspaceTabsCatalog,
+): WorkspaceTabsControllerState {
+  if (!state.strip.tabs.some((tab) => tab.key === key)) {
+    return state
+  }
+  const nextPersistedLabels: Record<string, string> = { ...state.persistedLabels }
+  const dynamicTitle = meta?.title?.trim()
+  if (dynamicTitle !== undefined && dynamicTitle !== '') {
+    nextPersistedLabels[key] = dynamicTitle
+  }
+  const fresh = buildWorkspaceTabItem(
+    key,
+    catalog,
+    key === state.strip.activeKey,
+    nextPersistedLabels[key],
+    meta ?? undefined,
+  )
+  const nextStrip = updateTabMeta(state.strip, key, {
+    label: fresh.label,
+    icon: fresh.icon,
+    title: fresh.title,
+    dirty: meta?.dirty === true ? true : undefined,
+  })
+  const nextSuppressed =
+    meta?.dirty === true
+      ? state.suppressedAutoPinKeys.filter((k) => k !== key)
+      : state.suppressedAutoPinKeys
+  return finalizeControllerState(
+    state,
+    nextStrip,
+    state.targetByKey,
+    nextPersistedLabels,
+    state.conversationBaselines,
+    nextSuppressed,
+    state.recentlyClosed,
+    catalogHasFallbackProfile(catalog),
   )
 }
 
@@ -1171,10 +1445,11 @@ export function activateWorkspaceTab(
   state: WorkspaceTabsControllerState,
   key: string,
   catalog: WorkspaceTabsCatalog,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): WorkspaceTabsControllerState {
   let nextStrip = activateTab(state.strip, key)
   if (nextStrip === state.strip) return state
-  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
   return finalizeControllerState(
     state,
     nextStrip,
@@ -1187,12 +1462,70 @@ export function activateWorkspaceTab(
   )
 }
 
+/**
+ * Atomically close an explicit set of non-fixed tab keys (used after async close-guard
+ * evaluation so non-vetoed tabs close cleanly while vetoed tabs remain open).
+ */
+export function closeWorkspaceTabSet(
+  state: WorkspaceTabsControllerState,
+  keysToClose: ReadonlySet<string>,
+  catalog: WorkspaceTabsCatalog,
+  rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
+  fallbackActiveKey?: string,
+): WorkspaceTabsControllerState {
+  if (keysToClose.size === 0 || state.strip.tabs.length === 0) return state
+  const keepKeys = new Set<string>()
+  for (const tab of state.strip.tabs) {
+    if (tab.fixed === true || !keysToClose.has(tab.key)) {
+      keepKeys.add(tab.key)
+    }
+  }
+  if (keepKeys.size === state.strip.tabs.length) return state
+  let nextStrip = pruneTabs(state.strip, keepKeys, { keepDirty: false })
+  if (nextStrip === state.strip) return state
+  if (
+    fallbackActiveKey !== undefined &&
+    !keepKeys.has(state.strip.activeKey) &&
+    nextStrip.tabs.some((tab) => tab.key === fallbackActiveKey) &&
+    nextStrip.activeKey !== fallbackActiveKey
+  ) {
+    nextStrip = activateTab(nextStrip, fallbackActiveKey)
+  }
+  const nextClosed = collectClosedTabs(state, nextStrip, rightByKey)
+  const hasFallbackProfile = catalogHasFallbackProfile(catalog)
+  if (nextStrip.tabs.length === 0) {
+    return finalizeControllerState(
+      state,
+      { tabs: [], activeKey: '', mru: [] },
+      {},
+      {},
+      {},
+      [],
+      nextClosed,
+      hasFallbackProfile,
+    )
+  }
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
+  return finalizeControllerState(
+    state,
+    nextStrip,
+    state.targetByKey,
+    state.persistedLabels,
+    state.conversationBaselines,
+    state.suppressedAutoPinKeys,
+    nextClosed,
+    hasFallbackProfile,
+  )
+}
+
 /** Close a single tab (never deletes the underlying conversation). */
 export function closeWorkspaceTab(
   state: WorkspaceTabsControllerState,
   key: string,
   catalog: WorkspaceTabsCatalog,
   rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeTab(state.strip, key)
   if (nextStrip === state.strip) return state
@@ -1210,7 +1543,7 @@ export function closeWorkspaceTab(
       hasFallbackProfile,
     )
   }
-  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
   return finalizeControllerState(
     state,
     nextStrip,
@@ -1229,11 +1562,12 @@ export function closeOtherWorkspaceTabs(
   keepKey: string,
   catalog: WorkspaceTabsCatalog,
   rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeOtherTabs(state.strip, keepKey, { skipDirty: false })
   if (nextStrip === state.strip) return state
   const nextClosed = collectClosedTabs(state, nextStrip, rightByKey)
-  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
   return finalizeControllerState(
     state,
     nextStrip,
@@ -1252,11 +1586,12 @@ export function closeWorkspaceTabsToRight(
   pivotKey: string,
   catalog: WorkspaceTabsCatalog,
   rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeTabsToRight(state.strip, pivotKey, { skipDirty: false })
   if (nextStrip === state.strip) return state
   const nextClosed = collectClosedTabs(state, nextStrip, rightByKey)
-  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
   return finalizeControllerState(
     state,
     nextStrip,
@@ -1274,6 +1609,7 @@ export function closeAllWorkspaceTabs(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,
   rightByKey?: ReadonlyMap<string, RememberedTabRightStage>,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): WorkspaceTabsControllerState {
   let nextStrip = closeAllClosableTabs(state.strip, { skipDirty: false })
   if (nextStrip === state.strip) return state
@@ -1291,7 +1627,7 @@ export function closeAllWorkspaceTabs(
       hasFallbackProfile,
     )
   }
-  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels)
+  nextStrip = refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey)
   return finalizeControllerState(
     state,
     nextStrip,
@@ -1322,6 +1658,7 @@ export function peekReopenableWorkspaceTab(
 export function reopenLastClosedWorkspaceTab(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
 ): { state: WorkspaceTabsControllerState; reopened: ClosedWorkspaceTabEntry | null } {
   const openKeys = new Set(state.strip.tabs.map((t) => t.key))
   let reopened: ClosedWorkspaceTabEntry | null = null
@@ -1347,9 +1684,16 @@ export function reopenLastClosedWorkspaceTab(
     )
   const baseState: WorkspaceTabsControllerState = {
     ...state,
+    persistedLabels:
+      reopened.label.trim() !== ''
+        ? { ...state.persistedLabels, [reopened.key]: reopened.label.trim() }
+        : state.persistedLabels,
     recentlyClosed: remainingClosed,
   }
-  const nextState = syncWorkspacePrimaryTarget(baseState, reopened.target, catalog, { mode: 'pinned' })
+  const nextState = syncWorkspacePrimaryTarget(baseState, reopened.target, catalog, {
+    mode: 'pinned',
+    dynamicMetaByKey,
+  })
   return { state: nextState, reopened }
 }
 
@@ -1360,12 +1704,16 @@ export function reopenLastClosedWorkspaceTab(
 export function seedSinglePreviewWorkspaceTab(
   target: ResolvedTarget,
   catalog: WorkspaceTabsCatalog,
-  options?: { fixed?: boolean; recentlyClosed?: ReadonlyArray<ClosedWorkspaceTabEntry> },
+  options?: {
+    fixed?: boolean
+    recentlyClosed?: ReadonlyArray<ClosedWorkspaceTabEntry>
+    dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
+  },
 ): WorkspaceTabsControllerState {
-  const key = targetToWorkspaceTabKey(target)
+  const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
   const isFixed = key.startsWith('agent:') || options?.fixed === true
   const item: TabStripItem = {
-    ...buildWorkspaceTabItem(key, catalog, true),
+    ...buildWorkspaceTabItem(key, catalog, true, undefined, options?.dynamicMetaByKey?.get(key)),
     preview: !isFixed,
     fixed: isFixed,
   }
@@ -1409,4 +1757,92 @@ export function shouldShowWorkspaceTabBar(
     return false
   }
   return state.strip.tabs.length > 0
+}
+
+const BACKGROUND_TAB_STATUS_PRIORITY: Record<StatusLightTone, number> = {
+  failed: 5,
+  blocked: 4,
+  working: 3,
+  background: 2,
+  done: 1,
+  aborted: 0,
+  pending: 0,
+  idle: 0,
+}
+
+/**
+ * Derive the highest-priority live status light across background workspace tabs
+ * (`failed > blocked > working > background > done`), excluding `activeKey`.
+ */
+export function resolveBackgroundTabsStatusLight(
+  tabs: ReadonlyArray<TabStripItem>,
+  activeKey: string,
+): ConversationTabStatus | null {
+  let bestRank = 0
+  let best: ConversationTabStatus | null = null
+  for (const tab of tabs) {
+    if (tab.key === activeKey || tab.statusTone === undefined) continue
+    const rank = BACKGROUND_TAB_STATUS_PRIORITY[tab.statusTone] ?? 0
+    if (rank > bestRank) {
+      bestRank = rank
+      best = {
+        statusTone: tab.statusTone,
+        ...(tab.statusLabel !== undefined ? { statusLabel: tab.statusLabel } : {}),
+      }
+    }
+  }
+  return best
+}
+
+/** Build MRU-first key order for `<TabSwitcherDialog>` with `activeKey` pinned at index 0. */
+export function buildMobileTabSwitcherMruKeys(strip: TabStripState): string[] {
+  const openKeys = new Set(strip.tabs.map((tab) => tab.key))
+  const ordered: string[] = []
+  const seen = new Set<string>()
+  if (strip.activeKey !== '' && openKeys.has(strip.activeKey)) {
+    ordered.push(strip.activeKey)
+    seen.add(strip.activeKey)
+  }
+  for (const key of strip.mru) {
+    if (openKeys.has(key) && !seen.has(key)) {
+      ordered.push(key)
+      seen.add(key)
+    }
+  }
+  return ordered
+}
+
+/** Resolve a quiet secondary subtitle for `<TabSwitcherDialog>` rows (profile label or doc parent path). */
+export function resolveWorkspaceTabSubtitle(
+  key: string,
+  catalog: WorkspaceTabsCatalog,
+): string | undefined {
+  if (key.startsWith('c/')) {
+    const id = parsePositiveConversationId(key.slice(2))
+    if (id === null) return undefined
+    const conv = catalog.conversations.find((c) => c.id === id)
+    if (conv === undefined) return undefined
+    const profileLabel = resolveAgentProfileLabel(conv.profileId, catalog).trim()
+    return profileLabel !== '' ? profileLabel : undefined
+  }
+  if (key.startsWith('screen:')) {
+    const parsed = parseScreenTabKey(key)
+    if (parsed === null || parsed.params === undefined || Object.keys(parsed.params).length === 0) {
+      return undefined
+    }
+    const matched = catalog.groupedUi.screens.find(
+      (entry) => entry.pluginId === parsed.pluginId && entry.spec.id === parsed.screenId,
+    )
+    const screenLabel =
+      matched !== undefined ? resolveLocalizedText(matched.spec.label, catalog.locale).trim() : ''
+    const titleParam = matched?.spec.workspaceTabs?.titleParam
+    const rawPath = titleParam !== undefined ? parsed.params[titleParam] : undefined
+    const parentDir = rawPath !== undefined ? extractScreenTitleParamParentDir(rawPath) : undefined
+    if (parentDir !== undefined && screenLabel !== '') {
+      return `${screenLabel} · ${parentDir}`
+    }
+    if (parentDir !== undefined) return parentDir
+    if (screenLabel !== '') return screenLabel
+  }
+  return undefined
 }

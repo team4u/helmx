@@ -579,12 +579,13 @@ export interface HelmxStoreValue {
       committedFromStandbyProfileId?: string
     },
   ): void
+  closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
   activateWorkspaceTab(key: string): void
   pinWorkspaceTab(key: string): void
-  closeWorkspaceTab(key: string): void
-  closeOtherWorkspaceTabs(keepKey: string): void
-  closeWorkspaceTabsToRight(pivotKey: string): void
-  closeAllWorkspaceTabs(): void
+  closeWorkspaceTab(key: string, opts?: { force?: boolean }): void
+  closeOtherWorkspaceTabs(keepKey: string, opts?: { force?: boolean }): void
+  closeWorkspaceTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
+  closeAllWorkspaceTabs(opts?: { force?: boolean }): void
   reopenLastClosedWorkspaceTab(): void
   /** Publishes the sidebar working-set display order (root conversation ids) consumed by Alt+ArrowUp / ArrowDown. */
   setSidebarWorkingSet(ids: readonly number[]): void

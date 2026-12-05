@@ -130,6 +130,7 @@ export type TestStoreOverrides = Omit<
   | 'getPluginSessionDoc'
   | 'retrySessionDoc'
   | 'openTarget'
+  | 'closeTarget'
   | 'activateWorkspaceTab'
   | 'pinWorkspaceTab'
   | 'closeWorkspaceTab'

@@ -18,6 +18,7 @@ import {
   HelmxIcon,
   IconButton,
   Tooltip,
+  useScreenTopbarTrailing,
   type BadgeTone,
 } from '@helmx/ui'
 import { conversationsApi } from '../../lib/api.js'
@@ -32,6 +33,8 @@ import type { ConversationPaneOutline } from './use-conversation-pane-outline.js
 
 interface ConversationMoreMenuProps {
   conversation: ConversationSummary
+  isSplit?: boolean
+  canCreateThread: boolean
   actionPending: string | null
   compactPending: boolean
   isCompacting: boolean
@@ -41,6 +44,7 @@ interface ConversationMoreMenuProps {
   onOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']
   onRename: () => void
+  onNewThread: () => void
   onRequestReset: () => void
   onRequestDelete: () => void
 }
@@ -48,6 +52,8 @@ interface ConversationMoreMenuProps {
 /** More menu: close auto-focus returns to the trigger unless the user interacted outside. */
 function ConversationMoreMenu({
   conversation,
+  isSplit,
+  canCreateThread,
   actionPending,
   compactPending,
   isCompacting,
@@ -57,6 +63,7 @@ function ConversationMoreMenu({
   onOpenChange,
   runAction,
   onRename,
+  onNewThread,
   onRequestReset,
   onRequestDelete,
 }: ConversationMoreMenuProps) {
@@ -108,6 +115,21 @@ function ConversationMoreMenu({
             moreButtonRef.current?.focus()
           }}
         >
+          {canCreateThread && !isSplit && (
+            <DropdownMenuItem
+              className="popover-item conv-more-new-topic-item"
+              disabled={actionPending !== null}
+              onSelect={() => {
+                suppressCloseFocusRef.current = true
+                onNewThread()
+              }}
+            >
+              <span className="pane-more-item-label">
+                <HelmxIcon name="plus" size={13} />
+                {t('conv.pane.newTopic')}
+              </span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             className="popover-item"
             onSelect={() => {
@@ -251,6 +273,7 @@ export function ConversationPaneActions({
   onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
+  const hostTopbarTrailing = useScreenTopbarTrailing()
   // 计数与色调由插件 public-doc badge 与内置产物共同决定。
   const workbenchCount = workbench.badge.totalCount
   const workbenchBadgeTone: BadgeTone = workbench.badge.tone === 'warn' ? 'warn' : workbench.badge.tone === 'accent' ? 'accent' : 'neutral'
@@ -277,6 +300,7 @@ export function ConversationPaneActions({
       {canCreateThread && !isSplit ? (
         <Button
           size="sm"
+          className="conv-new-topic-btn"
           icon={<HelmxIcon name="plus" size={12} />}
           aria-label={t('conv.pane.newTopic')}
           title={t('conv.pane.newTopicTitle', { shortcut: formatModShiftShortcut('O') })}
@@ -320,6 +344,8 @@ export function ConversationPaneActions({
       <span className="pane-more-menu">
         <ConversationMoreMenu
           conversation={conversation}
+          isSplit={isSplit}
+          canCreateThread={canCreateThread}
           actionPending={actionPending}
           compactPending={compactPending}
           isCompacting={isCompacting}
@@ -329,10 +355,12 @@ export function ConversationPaneActions({
           onOpenChange={onMoreOpenChange}
           runAction={runAction}
           onRename={onRename}
+          onNewThread={onNewThread}
           onRequestReset={onRequestReset}
           onRequestDelete={onRequestDelete}
         />
       </span>
+      {!isSplit && hostTopbarTrailing}
     </div>
   )
 }
