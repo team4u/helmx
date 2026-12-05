@@ -50,13 +50,9 @@ export interface PluginSummaryStats {
   totalActions: number
 }
 
-/**
- * 判定插件是否处于故障态：
- * - status === 'failed'（宿主显式标记加载或启用失败）；
- * - 或携带结构化诊断错误（error !== undefined，兼容旧内核未填 status 的降级诊断）。
- */
+/** 判定插件是否处于故障态：宿主仅在 lastError 存在时投影 status === 'failed'（并同时附带 error）。 */
 export function isPluginFailed(plugin: PluginSummary): boolean {
-  return plugin.status === 'failed' || plugin.error !== undefined
+  return plugin.status === 'failed'
 }
 
 /**

@@ -535,16 +535,6 @@ export function applyResumedConversationLives(
   return { ...state, conversationLives }
 }
 
-/**
- * 应用 `resumed` 控制帧携带的活跃会话实时视图集合，对账断线期间未进入
- * 持久回放环形缓冲区的瞬态 `conversation.live` 状态。
- */
-export function applyResumedFrame(state: LiveState, frame: HelmxResumedFrame): LiveState {
-  const conversationLives = parseResumedConversationLives(frame)
-  if (conversationLives === null) return state
-  return applyResumedConversationLives(state, conversationLives)
-}
-
 export interface ApplyEventOptions {
   /** 仅对当前详情 HTTP 请求在途的会话暂存 SSE conversation.entry，避免未打开会话无界累积。 */
   readonly pendingDetailIds?: ReadonlySet<number>

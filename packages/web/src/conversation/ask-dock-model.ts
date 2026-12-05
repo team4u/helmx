@@ -156,8 +156,7 @@ export function resolveAskKeyboardChoiceTarget(
 /**
  * Only auto-focus a newly opened AskDock when focus is neutral (`null` / `body` / `html`),
  * already inside `formEl`, or sitting inside an empty Composer (`[data-composer-draft-managed="true"]`
- * in WYSIWYG or Source mode, or legacy `.composer-textarea`) — never hijack non-empty drafts,
- * search boxes, popovers, or modals.
+ * in WYSIWYG or Source mode) — never hijack non-empty drafts, search boxes, popovers, or modals.
  */
 export function shouldAutoFocusAskDock(activeElement: Element | null, formEl: HTMLElement | null): boolean {
   if (formEl === null) return false
@@ -179,13 +178,6 @@ export function shouldAutoFocusAskDock(activeElement: Element | null, formEl: HT
       (managedRoot.textContent ?? '') === '' &&
       managedRoot.querySelector('img, hr, pre, table') === null
     )
-  }
-  if (
-    tag === 'TEXTAREA' &&
-    activeElement.classList.contains('composer-textarea') &&
-    (activeElement as HTMLTextAreaElement).value === ''
-  ) {
-    return true
   }
   return false
 }

@@ -94,8 +94,6 @@ import {
   type VersionWatchState,
 } from './version-watch-model.js'
 
-export { versionWatchTimings }
-
 /** 安全读取 sessionStorage（隐私模式 getter 抛错 / 无 window 环境均返回 null）。 */
 function safeSessionStorage(): Storage | null {
   try {

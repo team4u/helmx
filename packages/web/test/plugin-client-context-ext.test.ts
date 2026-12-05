@@ -382,10 +382,12 @@ test('ctx.fetchRoute：401 派发统一 helmx:unauthorized（不重复通知、�
   let autoLogoutOnEvent = true
 
   const store = makeTestStore({ authenticated: true })
+  // 模拟宿主 Provider 的 helmx:unauthorized 监听：登出走 store 的两段式复位
   const onUnauthorized = () => {
     unauthorizedCount += 1
     if (autoLogoutOnEvent) {
-      store.actions.logout()
+      store.prepareLogoutHistoryReset()
+      store.finishLogoutStateReset()
     }
   }
   window.addEventListener('helmx:unauthorized', onUnauthorized)
@@ -492,7 +494,8 @@ test('ctx.fetchRoute：401 派发统一 helmx:unauthorized（不重复通知、�
   while (pendingStale === undefined) {
     await Promise.resolve()
   }
-  store.actions.logout()
+  store.prepareLogoutHistoryReset()
+  store.finishLogoutStateReset()
   await store.onAuthenticated('tok-new')
   pendingStale(new Response('stale-expired', { status: 401 }))
   const staleRes = await stalePromise

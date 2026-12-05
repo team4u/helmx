@@ -114,7 +114,7 @@ export const EMPTY_STANDBY_DRAFT: StandbyDraftState = {
 }
 
 /** Attachment size cap, identical to the existing Composer (15 MiB). */
-export const STANDBY_FILE_MAX_BYTES = 15 * 1024 * 1024
+const STANDBY_FILE_MAX_BYTES = 15 * 1024 * 1024
 
 /**
  * Accept only real Blob/File objects (Blob-branded instances that must be
@@ -323,7 +323,7 @@ export function setStandbyDraftInputMeta(key: string, metaKey: string, value: un
 /** Update only while the record still exists (after a fully successful send
  * clears the draft, the trailing sending reset must not revive an empty
  * record). */
-export function patchStandbyDraftIfPresent(key: string, patch: Partial<StandbyDraftState>): void {
+function patchStandbyDraftIfPresent(key: string, patch: Partial<StandbyDraftState>): void {
   if (!drafts.has(key)) return
   const current = drafts.get(key)!
   drafts.set(key, { ...current, ...patch })

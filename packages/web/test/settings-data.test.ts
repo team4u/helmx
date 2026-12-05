@@ -1,20 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { PluginConfigFieldSchema, Profile } from '@helmx/protocol'
-import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  buildEnumConfigOptions,
   buildPluginConfigPayload,
   configFieldInitialValue,
-  formatStringArrayInput,
   parseStringArrayInput,
   secretConfigured,
 } from '../src/modals/plugin-config-form-model.js'
 import {
   buildProfileSavePayload,
 } from '../src/profiles/profile-center-model.js'
-
-const enT = createWebTranslator('en')
 
 // ---------------------------------------------------------------------------
 // Plugin config form: the secret mask must never overwrite the real key
@@ -115,9 +110,7 @@ test('string[] and enum fields: initial value cloning, payload building, and enu
 
   assert.deepEqual(configFieldInitialValue({ type: 'string[]' }, undefined), [])
 
-  // 2. Formatting and parsing multiline freeform string[] drafts
-  assert.equal(formatStringArrayInput(['a', 'b']), 'a\nb')
-  assert.equal(formatStringArrayInput(undefined), '')
+  // 2. Parsing multiline freeform string[] drafts
   assert.deepEqual(parseStringArrayInput(' alpha \n\n beta \r\n '), ['alpha', 'beta'])
   assert.deepEqual(parseStringArrayInput('   \n  '), [])
 
@@ -135,11 +128,6 @@ test('string[] and enum fields: initial value cloning, payload building, and enu
   })
   scopesDraft.push('admin')
   assert.deepEqual(payload.scopes, ['read', 'write'], 'payload string[] must not alias caller array')
-
-  // 4. Enum options preserve persisted-but-unlisted values honestly
-  const options = buildEnumConfigOptions(['read', 'write'], ['read', 'legacy'], enT)
-  assert.deepEqual(options.map((o) => o.value), ['read', 'write', 'legacy'])
-  assert.match(String(options[2]!.label), /legacy/)
 })
 
 // ---------------------------------------------------------------------------

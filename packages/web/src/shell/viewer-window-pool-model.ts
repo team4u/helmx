@@ -74,28 +74,6 @@ export function viewerConversationId(spec: ViewerModalSpec): number | undefined 
   return modalConversationId(spec)
 }
 
-export function isSameViewerSpec(a: ViewerModalSpec, b: ViewerModalSpec): boolean {
-  if (a.kind !== b.kind) return false
-  if (a.kind === 'artifact-preview' && b.kind === 'artifact-preview') {
-    return a.artifactId === b.artifactId && (a.conversationId ?? undefined) === (b.conversationId ?? undefined)
-  }
-  if (a.kind === 'workspace-file' && b.kind === 'workspace-file') {
-    return (
-      a.conversationId === b.conversationId &&
-      a.path === b.path &&
-      (a.startLine ?? undefined) === (b.startLine ?? undefined) &&
-      (a.endLine ?? undefined) === (b.endLine ?? undefined)
-    )
-  }
-  if (a.kind === 'hub-changelog' && b.kind === 'hub-changelog') {
-    return (a.from ?? undefined) === (b.from ?? undefined)
-  }
-  if (a.kind === 'skill-preview' && b.kind === 'skill-preview') {
-    return a.skillId === b.skillId && (a.conversationId ?? undefined) === (b.conversationId ?? undefined)
-  }
-  return false
-}
-
 function enforcePoolCapacity(
   items: ReadonlyArray<ViewerPoolItem>,
   protectedKey?: string,

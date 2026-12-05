@@ -11,7 +11,6 @@ import type {
   NodeInfo,
   PluginConfigCatalogEntry,
   PluginSummary,
-  Profile,
   PromptTemplate,
   ProviderConfig,
   SkillSummary,
@@ -183,11 +182,6 @@ export function useProfilesSlice(): ProfilesSlice {
   return useDomainSlice('profiles', (s) => s.getProfilesSlice())
 }
 
-/** Profile list for surfaces that also render outside the store provider (SSR/plugin config form): undefined = catalog not provided. */
-export function useOptionalProfiles(): Profile[] | undefined {
-  return useDomainSlice('profiles', (s) => s.getProfilesSlice().profiles, () => undefined)
-}
-
 export function useModels(): ModelDescriptor[] {
   return useDomainSlice('models', (s) => s.getModels())
 }
@@ -222,10 +216,6 @@ export function usePluginConfigCatalog(): PluginConfigCatalogEntry[] {
 
 export function useTemplates(): PromptTemplate[] {
   return useDomainSlice('templates', (s) => s.getTemplates())
-}
-
-export function useOptionalTemplates(): PromptTemplate[] | undefined {
-  return useDomainSlice('templates', (s) => s.getTemplates(), () => undefined)
 }
 
 export function useCatalogActions(enabled = true): ActionManifest[] {
@@ -364,10 +354,6 @@ export function usePluginDocsSubset(docKeys: ReadonlyArray<string>): Readonly<Re
  */
 export function useLoadErrorsSubset(errorKeys: ReadonlyArray<string>): Readonly<Record<string, string>> {
   return useKeyedSubsetMap(subscribeLoadErrorKey, readLoadErrorKey, errorKeys, EMPTY_LOAD_ERRORS_SUBSET)
-}
-
-export function useConversationDetailsMap(): Record<number, ConversationDetail> {
-  return useDomainSlice('conversationDetailsMap', (s) => s.getConversationDetailsMap())
 }
 
 export function useLocationTargets(): LocationTargetsSlice {

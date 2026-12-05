@@ -12,23 +12,13 @@ import {
 import { isSameResolvedTarget, isPrototypeParamKey, SCREEN_PARAM_KEY_PATTERN, type ActiveModal, type ResolvedTarget } from './types.js'
 import { decodeSegment, encodeSegment, formatTargetValue, parsePositiveInt, parseTargetValue } from './target-path-model.js'
 
-export const DEFAULT_SYMMETRIC_BACK_FALLBACK_MS = 120
-let symmetricBackFallbackMs = DEFAULT_SYMMETRIC_BACK_FALLBACK_MS
-
-/** Read active symmetric history.back() fallback timeout (120ms in production; overridable in tests). */
-export function getSymmetricBackFallbackMs(): number {
-  return symmetricBackFallbackMs
-}
-
-/** Override symmetric history.back() fallback timeout for tests. */
-export function patchSymmetricBackFallbackMs(ms: number): void {
-  symmetricBackFallbackMs = ms
-}
-
-/** Reset symmetric history.back() fallback timeout to the production default (120ms). */
-export function resetSymmetricBackFallbackMs(): void {
-  symmetricBackFallbackMs = DEFAULT_SYMMETRIC_BACK_FALLBACK_MS
-}
+/**
+ * Symmetric `history.back()` fallback: when the store wants a hash that equals the browser's
+ * previous history entry it calls `history.back()` instead of pushing. If the resulting
+ * hashchange has not landed within this window, the latest location is flushed to the address
+ * bar via replaceState so navigation never stalls.
+ */
+export const SYMMETRIC_BACK_FALLBACK_MS = 120
 
 /**
  * The workspace location expressed by the address-bar hash: primary target,
@@ -54,7 +44,6 @@ export function resetSymmetricBackFallbackMs(): void {
  */
 export interface WorkspaceLocationState {
   primaryTarget: ResolvedTarget
-  target?: ResolvedTarget
   rightFrame: RightStageFrame | null
   activeModal: ActiveModal
 }
@@ -469,7 +458,7 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
   }
   const sspParams = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
 
-  const state: WorkspaceLocationState = {
+  return {
     primaryTarget:
       primaryTarget.kind === 'screen' || primaryTarget.kind === 'overview'
         ? applyScreenParams(primaryTarget, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
@@ -477,14 +466,6 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
     rightFrame: parseRightFrameTokens(params.getAll('right'), sspParams),
     activeModal: parseActiveModal(params),
   }
-  Object.defineProperty(state, 'target', {
-    get() {
-      return this.primaryTarget
-    },
-    enumerable: false,
-    configurable: true,
-  })
-  return state
 }
 
 /** Attach the params field only when valid params exist, keeping param-less screen/overview targets shape-stable. */
@@ -652,47 +633,4 @@ export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: Wo
       || (prevModal.conversationId ?? undefined) !== (nextModal.conversationId ?? undefined)
   }
   return false
-}
-
-export type HashSerializable =
-  | WorkspaceLocationState
-  | { target: ResolvedTarget; rightFrame?: RightStageFrame | null; activeModal?: ActiveModal }
-  | { primaryTarget: ResolvedTarget; rightFrame?: RightStageFrame | null; activeModal?: ActiveModal }
-  | ResolvedTarget
-
-/**
- * Hash serialization contract helper.
- * Accepts a WorkspaceLocationState, a partial object carrying target/primaryTarget, or a bare ResolvedTarget.
- */
-export function serializeHash(input: HashSerializable): string {
-  if (
-    'kind' in input &&
-    (input.kind === 'conversation' ||
-      input.kind === 'agent' ||
-      input.kind === 'screen' ||
-      input.kind === 'overview' ||
-      input.kind === 'plugins' ||
-      input.kind === 'profiles' ||
-      input.kind === 'skills' ||
-      input.kind === 'nodes' ||
-      input.kind === 'models')
-  ) {
-    return formatLocationHash({
-      primaryTarget: input,
-      rightFrame: null,
-      activeModal: null,
-    })
-  }
-  const primaryTarget: ResolvedTarget =
-    'primaryTarget' in input
-      ? input.primaryTarget
-      : 'target' in input
-        ? input.target
-        : DEFAULT_PRIMARY
-
-  return formatLocationHash({
-    primaryTarget,
-    rightFrame: input.rightFrame ?? null,
-    activeModal: input.activeModal ?? null,
-  })
 }

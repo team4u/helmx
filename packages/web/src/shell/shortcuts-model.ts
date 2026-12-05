@@ -64,7 +64,7 @@ export interface ResolveNewTopicTargetInput {
   profiles: ReadonlyArray<Profile>
   plugins?: ReadonlyArray<PluginSummary>
   sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
-  locale?: HelmxLocale
+  locale: HelmxLocale
 }
 
 export type ShortcutCatalogSectionKey = 'navigation' | 'conversation' | 'composer' | 'lists'
@@ -286,7 +286,7 @@ export function resolveNewTopicTarget(input: ResolveNewTopicTargetInput): Resolv
     profiles,
     plugins = [],
     sidebarItems = [],
-    locale = 'en',
+    locale,
   } = input
   const enabledPluginIds = collectEnabledPluginIds(plugins)
 

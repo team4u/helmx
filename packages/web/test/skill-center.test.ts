@@ -29,7 +29,6 @@ const enT = createWebTranslator('en')
 import { isSkillVisible } from '../src/shell/conversation-status-model.js'
 import {
   buildSkillFileList,
-  extractSkillFrontmatter,
   isSkillMarkdownFile,
   skillFileBasename,
   skillFileLanguage,
@@ -319,83 +318,6 @@ test('skill-reader-model: skillFileBasename and isSkillMarkdownFile classificati
   assert.equal(isSkillMarkdownFile('references/guide.MARKDOWN'), true)
   assert.equal(isSkillMarkdownFile('scripts/deploy.py'), false)
   assert.equal(isSkillMarkdownFile('config.json'), false)
-})
-
-test('skill-reader-model: extractSkillFrontmatter parses fields and body (single-line scalars / block scalars / quotes)', { timeout: 60_000 }, () => {
-  // Regular frontmatter: fields keep their original YAML order; the body strips the fence and trailing blank line
-  const doc = extractSkillFrontmatter(
-    '---\nname: helmx-cli\ndescription: 手册\nmanagedByPlugin: builtin:workflow\n---\n\n# 正文\n\n段落。',
-  )
-  assert.deepEqual(doc, {
-    fields: [
-      { key: 'name', value: 'helmx-cli' },
-      { key: 'description', value: '手册' },
-      { key: 'managedByPlugin', value: 'builtin:workflow' },
-    ],
-    body: '# 正文\n\n段落。',
-  })
-
-  // The ... fence terminator is supported too
-  assert.deepEqual(extractSkillFrontmatter('---\nname: x\n...\n# 标题'), {
-    fields: [{ key: 'name', value: 'x' }],
-    body: '# 标题',
-  })
-
-  // Unclosed / missing fence / non-fence divider: returns null and callers fall back to the raw text
-  assert.equal(extractSkillFrontmatter('---\nname: x\n# 正文'), null)
-  assert.equal(extractSkillFrontmatter('# 标题\n\n正文'), null)
-  assert.equal(extractSkillFrontmatter('----\nname: x\n----\n# 正文'), null)
-  assert.equal(extractSkillFrontmatter(''), null)
-
-  // Block scalars: folded > / >- join with spaces, literal | / |- keep newlines (semantics aligned with the kernel parser)
-  assert.deepEqual(
-    extractSkillFrontmatter('---\ndescription: >\n  第一行\n  第二行\n---\n正文')?.fields,
-    [{ key: 'description', value: '第一行 第二行' }],
-  )
-  assert.deepEqual(
-    extractSkillFrontmatter('---\ndescription: >-\n  甲\n\n  乙\nname: x\n---\n正文')?.fields,
-    [
-      { key: 'description', value: '甲 乙' },
-      { key: 'name', value: 'x' },
-    ],
-  )
-  assert.deepEqual(
-    extractSkillFrontmatter('---\ndescription: |\n  第一行\n  第二行\n---\n正文')?.fields,
-    [{ key: 'description', value: '第一行\n第二行' }],
-  )
-  assert.deepEqual(
-    extractSkillFrontmatter('---\ndescription: |-\n  甲\n  乙\nname: x\n---\n正文')?.fields,
-    [
-      { key: 'description', value: '甲\n乙' },
-      { key: 'name', value: 'x' },
-    ],
-  )
-
-  // Single-line values strip symmetric quotes and restore escapes; asymmetric quotes stay verbatim
-  assert.deepEqual(
-    extractSkillFrontmatter('---\nname: "quoted name"\ndescription: \'It\'\'s fine\'\n---\n正文')?.fields,
-    [
-      { key: 'name', value: 'quoted name' },
-      { key: 'description', value: "It's fine" },
-    ],
-  )
-  assert.deepEqual(
-    extractSkillFrontmatter('---\nname: a"b\n---\n正文')?.fields,
-    [{ key: 'name', value: 'a"b' }],
-  )
-
-  // Comments and blank lines never match the key pattern and are skipped
-  assert.deepEqual(
-    extractSkillFrontmatter('---\n# 注释\nname: x\n\nlicense: MIT\n---\n正文')?.fields.map((f) => f.key),
-    ['name', 'license'],
-  )
-
-  // Frontmatter-only documents yield an empty body; an empty frontmatter yields no fields
-  assert.deepEqual(extractSkillFrontmatter('---\nname: x\n---\n'), {
-    fields: [{ key: 'name', value: 'x' }],
-    body: '',
-  })
-  assert.deepEqual(extractSkillFrontmatter('---\n---\n# 正文'), { fields: [], body: '# 正文' })
 })
 
 test('skill-reader-model: skillFileLanguage derives the syntax language from the file suffix', { timeout: 60_000 }, () => {

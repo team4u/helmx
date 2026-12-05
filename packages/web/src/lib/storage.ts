@@ -6,7 +6,6 @@
 export type StorageReader = Pick<Storage, 'getItem'>
 export type StorageWriter = Pick<Storage, 'setItem'>
 export type StorageRemover = Pick<Storage, 'removeItem'>
-export type StorageReadWrite = StorageReader & StorageWriter & StorageRemover
 
 function resolveStorage(storage?: unknown): Storage | null {
   if (storage === null) return null

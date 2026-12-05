@@ -29,9 +29,9 @@ import type { HelmxStoreValue } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import {
   useVersionWatcher,
-  versionWatchTimings,
   type VersionWatcherView,
 } from '../src/shell/use-version-watcher.js'
+import { versionWatchTimings } from '../src/shell/version-watch-model.js'
 import {
   FINGERPRINT_RELOAD_GUARD_KEY,
   patchVersionWatchTimings,

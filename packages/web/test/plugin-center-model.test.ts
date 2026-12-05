@@ -237,20 +237,13 @@ test('filterPlugins & summarizePlugins: views 筛选与 withViews 统计仅计�
   assert.deepEqual(filterPlugins(plugins, { status: 'views' }, 'en'), [])
 })
 
-test('isPluginFailed: status === failed 或携带 error 即故障态', { timeout: 60_000 }, () => {
+test('isPluginFailed: 仅 status === failed 为故障态（内核只在 failed 时附带 error）', { timeout: 60_000 }, () => {
   assert.equal(isPluginFailed(makePlugin({ id: 'a', status: 'active' })), false)
   assert.equal(isPluginFailed(makePlugin({ id: 'b', status: 'disabled' })), false)
   assert.equal(isPluginFailed(makePlugin({ id: 'c', status: 'failed' })), true)
-  // 兼容旧内核未填 status 但携带诊断错误的降级情形
-  assert.equal(
-    isPluginFailed(
-      makePlugin({ id: 'd', error: { code: 'plugin_load_failed', message: '入口缺失', stage: 'scan' } }),
-    ),
-    true,
-  )
 })
 
-test('summarizePlugins: 正确统计 failed 数量（status 与 error 双入口去重）', { timeout: 60_000 }, () => {
+test('summarizePlugins: 正确统计 failed 数量（enabled=true 但 status=failed 归入未激活）', { timeout: 60_000 }, () => {
   const plugins = [
     makePlugin({ id: 'ok-1', enabled: true }),
     makePlugin({ id: 'ok-2', enabled: false }),
@@ -263,6 +256,7 @@ test('summarizePlugins: 正确统计 failed 数量（status 与 error 双入口�
     makePlugin({
       id: 'bad-2',
       enabled: false,
+      status: 'failed',
       error: { code: 'plugin_enable_failed', message: '服务启动失败', stage: 'enable' },
     }),
     makePlugin({

@@ -30,7 +30,6 @@ import { useOmniboxSelection } from './use-omnibox-selection.js'
 export interface OmniboxModalProps {
   onClose: () => void
   searchDebounceMs?: number
-  suggestCacheTtlMs?: number
   suggestNow?: () => number
 }
 
@@ -45,7 +44,6 @@ export interface OmniboxModalProps {
 export function OmniboxModal({
   onClose,
   searchDebounceMs = 200,
-  suggestCacheTtlMs,
   suggestNow,
 }: OmniboxModalProps) {
   const { locale, t } = useWebLocale()
@@ -120,7 +118,6 @@ export function OmniboxModal({
     surface: activeSurface,
     contextOnly,
     enabledPluginsKey,
-    ...(suggestCacheTtlMs !== undefined ? { suggestCacheTtlMs } : {}),
     ...(suggestNow !== undefined ? { suggestNow } : {}),
   })
   const { setQuery } = search

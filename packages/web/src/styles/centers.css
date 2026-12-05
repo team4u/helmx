@@ -73,7 +73,6 @@
   color: var(--fg-subtle);
 }
 
-.profile-starters-header { justify-content: space-between; }
 .profile-starters-list { display: flex; flex-direction: column; gap: 6px; }
 .profile-starters-empty { padding: 2px 0; }
 .profile-starter-item {

@@ -1,5 +1,5 @@
 /**
- * Pure overview card and descendant-chip stopwatch timing derivation helpers.
+ * Pure overview card stopwatch timing and descendant-chip anchor derivation helpers.
  */
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { OverviewCard, OverviewDescendant } from './overview-types.js'
@@ -12,12 +12,6 @@ export interface OverviewCardTiming {
   runningMs?: number
   /** `unread_done` / `quiet` / `archived` 桶的根累计已结算运行耗时（ms；仅 > 0 时存在）。 */
   settledRunMs?: number
-}
-
-/** 活跃后代芯片时间观测快照（仅 working / blocked 且具备起点锚时存在）。 */
-export interface OverviewDescendantChipTiming {
-  kind: 'waiting' | 'running'
-  elapsedMs: number
 }
 
 function isNonNegativeFiniteTime(value: number | undefined): value is number {
@@ -95,17 +89,6 @@ export function resolveOverviewCardTiming(card: OverviewCard, nowMs?: number): O
       : {}
   }
   return {}
-}
-
-/** 派生单枚后代芯片的实时秒表（安静或缺少起点时返回 undefined）。 */
-export function resolveOverviewDescendantChipTiming(
-  descendant: OverviewDescendant,
-  nowMs?: number,
-): OverviewDescendantChipTiming | undefined {
-  if (!isNonNegativeFiniteTime(nowMs)) return undefined
-  const anchor = resolveOverviewDescendantChipAnchor(descendant)
-  if (anchor === undefined) return undefined
-  return { kind: anchor.kind, elapsedMs: Math.max(0, nowMs - anchor.since) }
 }
 
 export const DEFAULT_OVERVIEW_SEARCH_DEBOUNCE_MS = 180

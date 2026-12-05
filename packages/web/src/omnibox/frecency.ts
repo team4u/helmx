@@ -7,10 +7,8 @@
  */
 import {
   readStorageItem,
-  removeStorageItem,
   writeStorageItem,
   type StorageReader,
-  type StorageRemover,
   type StorageWriter,
 } from '../lib/storage.js'
 
@@ -89,10 +87,6 @@ export function recordFrecencyUse(
   const next = normalizeEntries([...entries.filter((item) => item.id !== trimmed), updated])
   writeStorageItem(OMNIBOX_FRECENCY_STORAGE_KEY, JSON.stringify(next), storage)
   return next
-}
-
-export function clearFrecencyStorage(storage?: StorageRemover | null): void {
-  removeStorageItem(OMNIBOX_FRECENCY_STORAGE_KEY, storage)
 }
 
 export function indexFrecencyEntries(entries: ReadonlyArray<FrecencyEntry>): ReadonlyMap<string, FrecencyEntry> {
