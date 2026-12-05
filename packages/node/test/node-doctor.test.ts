@@ -13,14 +13,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { sleep as delay } from '@helmx/test-kit';
-import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
+import { makeTempDir as tempDir, waitFor as kitWaitFor, sanitizedHostEnv } from '@helmx/test-kit/node';
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import { collectNodeHealth, createNodeDaemon, writeNodeIdentity } from '../src/daemon/index.js';
 import { runNodeDoctor } from '../src/daemon/doctor.js';
 import { writeCurrentRelease } from '../src/daemon/upgrader.js';
 import { runNodeCli } from '../src/cli.js';
 import { startFakeHub } from './helpers/fake-hub.js';
-import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 
 /** Poll until an observable condition holds (instead of fixed sleeps), failing explicitly on timeout. */
 const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> =>

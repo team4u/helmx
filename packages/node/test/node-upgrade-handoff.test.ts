@@ -26,13 +26,12 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
+import { makeTempDir as tempDir, waitFor as kitWaitFor, sanitizedHostEnv } from '@helmx/test-kit/node';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { UpgradeCommitUnconfirmedError, type StagedNodeRelease } from '../src/daemon/upgrader.js';
 import { prepareNodeReplacement, type HandoffPidRecord } from '../src/daemon/upgrade-handoff.js';
 import { defaultSpawnDaemon, runNodeCli, type NodeCliIo } from '../src/cli.js';
 import { startFakeHub } from './helpers/fake-hub.js';
-import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 import { fixtureEndpoint, startFixtureControl } from './helpers/fixture-control.js';
 
 const nodeRequire = createRequire(import.meta.url);

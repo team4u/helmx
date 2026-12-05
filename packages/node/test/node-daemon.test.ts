@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
+import { makeTempDir as tempDir, waitFor as kitWaitFor, sanitizedHostEnv } from '@helmx/test-kit/node';
 import type { EnvExecOutputEvent } from '@helmx/protocol';
 import { createNodeEnvRpcServer, type NodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import {
@@ -23,7 +23,6 @@ import {
 import { renderServiceSpec, defaultServiceExec } from '../src/daemon/service.js';
 import { runNodeCli } from '../src/cli.js';
 import { startFakeHub, type FakeHub } from './helpers/fake-hub.js';
-import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 
 import { fileURLToPath } from 'node:url';
 

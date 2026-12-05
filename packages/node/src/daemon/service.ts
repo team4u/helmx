@@ -16,21 +16,22 @@ import {
   type ServiceSpec,
 } from '@helmx/env-io';
 
-export type { LinuxUnitState, OsServiceProfile, ServiceExec, ServiceOperationOptions, ServiceOperationResult, ServiceSpec } from '@helmx/env-io';
-export type { OsServiceStatus, ResolveStableNodePathOptions, ServiceRunningState } from '@helmx/env-io';
-export {
-  defaultServiceExec,
-  isLinuxUnitCrashed,
-  readLinuxServiceLogs,
-  readLinuxUnitState,
-  resolveStableNodePath,
-  SERVICE_EXEC_TIMEOUT_MS,
+// Linux systemd helpers are re-exported for the lazy `maintenance` command, which imports them
+// from here together with the service operations instead of reaching into `@helmx/env-io` itself.
+export type {
+  LinuxUnitState,
+  OsServiceProfile,
+  ServiceExec,
+  ServiceOperationOptions,
+  ServiceOperationResult,
+  ServiceSpec,
 } from '@helmx/env-io';
+export { defaultServiceExec, isLinuxUnitCrashed, readLinuxServiceLogs, readLinuxUnitState } from '@helmx/env-io';
 
 export type NodeServiceStatus = OsServiceStatus;
 
 /** Node-daemon service options: same shape the shared renderer accepts plus the Hub binding URL. */
-export interface NodeServiceSpecOptions extends Omit<ServiceOperationOptions, never> {
+export interface NodeServiceSpecOptions extends ServiceOperationOptions {
   hubUrl?: string;
 }
 

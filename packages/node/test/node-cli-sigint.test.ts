@@ -10,11 +10,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { makeTempDir as tempDir, waitFor } from '@helmx/test-kit/node';
+import { makeTempDir as tempDir, waitFor, sanitizedHostEnv } from '@helmx/test-kit/node';
 import { bindIdentityFromJoinToken } from '../src/daemon/index.js';
 import { runNodeCli } from '../src/cli.js';
 import { startFakeHub } from './helpers/fake-hub.js';
-import { sanitizedHostEnv } from './helpers/sanitized-env.js';
 import { startFixtureControl } from './helpers/fixture-control.js';
 
 test('connect foreground prints connecting before registration, ready state after, and exits cleanly on Ctrl+C', {
