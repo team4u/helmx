@@ -256,9 +256,9 @@ test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots (regul
   // non-canonical slot with 403 notes_path_escape instead of writing through it.
   // INTENTIONAL CONTRACT CHANGE vs. the removed local-only `allocateAssetRelPath`, which treated a
   // dangling symlink as merely "occupied" and silently advanced to `-4`. The cross-node path
-  // fail-closes (an unresolvable slot is suspicious, not skipped); only regular file/directory
-  // occupants advance the suffix. Deliberately accepted as the cross-node contract, not an
-  // equivalent restatement of the old local behaviour.
+  // fail-closes (an unresolvable slot is suspicious, not skipped): a successful stat marks a slot
+  // as occupied; a dangling symlink returns path_escape. Deliberately accepted as the cross-node
+  // contract, not an equivalent restatement of the old local behaviour.
   await symlink('/nonexistent/dangling', path.join(vaultDir, 'assets', '2026-12', '20261203-140509-arch (1)-3.png'))
   await assertRejectsCode(
     () => writeVaultAssetWithFs(fs, { filename: 'arch (1).png', bytes: GIF89_BYTES, now: fixedNow }, LOCK_DEPS),

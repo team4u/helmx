@@ -84,11 +84,10 @@ test('git-history: detectVaultGitRepoViaHost & initVaultGitRepoViaHost distingui
     assert.equal(beforeInit.isVaultOwnRepo, false)
     assert.equal(beforeInit.canInitGit, true)
 
-    // 2. Adapter error mapping only (stub port): if the host rejects with `git_unavailable`, the
-    //    adapter surfaces it as notes_git_unavailable 501 for detection and init alike. The REAL
-    //    host does not throw on detect when git is missing — `createReadOnlyGitHistory.detectRepo`
-    //    returns `{ gitAvailable: false, canInitGit: false }` and only initRepo / readFileRevision
-    //    raise `git_unavailable` (see envfabric/src/readonly-git.ts).
+    // 2. The stub verifies adapter error mapping: a host rejection with `git_unavailable` is
+    //    surfaced as notes_git_unavailable 501 for detection and init alike. The real host reports
+    //    gitAvailable=false for detectRepo and returns git_unavailable for Git operations
+    //    (initRepo / readFileRevision / commitPaths; see envfabric/src/readonly-git.ts).
     const noGit = failingGitHost(new HelmxError('git_unavailable', 'Git binary is not available on node local', 501, { nodeId: LOCAL }))
     await assertRejectsCode(() => detectVaultGitRepoViaHost(noGit, LOCAL, standaloneVault), 'notes_git_unavailable', 501)
     await assertRejectsCode(() => initVaultGitRepoViaHost(noGit, LOCAL, standaloneVault), 'notes_git_unavailable', 501)
