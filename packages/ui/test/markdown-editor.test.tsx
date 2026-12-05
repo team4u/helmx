@@ -421,6 +421,54 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(ta.getAttribute('id'), label.htmlFor)
   })
 
+  test('promptSafe prefills keep trailing spaces through both setMarkdown and applyMarkdownEdit', TIMEOUT, async () => {
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
+    let setDraft: ((next: string) => void) | null = null
+
+    function PrefillHarness() {
+      const [val, setVal] = React.useState('')
+      setDraft = setVal
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="composer"
+          value={val}
+          promptSafe
+          hardBreakStyle="newline"
+          onChange={setVal}
+          loader={loader}
+        />
+      )
+    }
+
+    const { host } = mount(<PrefillHarness />)
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-prosemirror') !== null && editorRef.current !== null,
+      'WYSIWYG composer editor ready',
+    )
+
+    // Controlled prefill (`setMarkdown`): CommonMark trims paragraph trailing spaces; prompt-safe parsing restores them.
+    await act(async () => {
+      setDraft!('/grep ')
+    })
+    assert.equal(editorRef.current?.getMarkdown(), '/grep ')
+    assert.ok(host.querySelector('.helmx-md-prosemirror')?.textContent?.endsWith('/grep '))
+
+    // Imperative edit (`applyMarkdownEdit`) shares the same parse step: slot restored + trailing space kept.
+    await act(async () => {
+      editorRef.current!.applyMarkdownEdit('Deploy {{dir@directory?}} ')
+      await Promise.resolve()
+    })
+    assert.equal(editorRef.current?.getMarkdown(), 'Deploy {{dir@directory?}} ')
+
+    // Restoration only applies to an open last paragraph: input ending with a newline is parsed as-is.
+    await act(async () => {
+      editorRef.current!.applyMarkdownEdit('Line one  \n')
+    })
+    assert.equal(editorRef.current?.getMarkdown(), 'Line one\n')
+  })
+
   test('composer variant intercepts plain Enter outside structured blocks, allows Enter inside lists, and Shift+Enter inserts clean newline', TIMEOUT, async () => {
     const state = { draft: '' }
     const readDraft = (): string => state.draft

@@ -170,6 +170,29 @@ function isDocVisuallyEmpty(doc: ProseNode): boolean {
   )
 }
 
+/**
+ * CommonMark trims trailing ASCII spaces on paragraphs; restore them in prompt-safe
+ * composer mode so programmatic prefills like `setDraft('/btw ')` keep the trailing space.
+ * Only applies when `markdown` does not end with a newline (the last block is the open paragraph).
+ */
+function restoreTrailingSpaces(doc: ProseNode, markdown: string): ProseNode {
+  const trailingSpaces = /([ ]+)$/.exec(markdown)?.[1]
+  const lastIdx = doc.childCount - 1
+  const lastBlock = lastIdx >= 0 ? doc.child(lastIdx) : null
+  if (
+    trailingSpaces === undefined ||
+    lastBlock === null ||
+    lastBlock.type.name !== 'paragraph' ||
+    lastBlock.textContent.endsWith(trailingSpaces)
+  ) {
+    return doc
+  }
+  const paddedParagraph = lastBlock.copy(
+    lastBlock.content.append(Fragment.from(doc.type.schema.text(trailingSpaces))),
+  )
+  return doc.copy(doc.content.replaceChild(lastIdx, paddedParagraph))
+}
+
 function isMarkActive(state: EditorState, markType: MarkType | undefined): boolean {
   if (markType === undefined) return false
   const { from, to, empty, $from } = state.selection
@@ -606,6 +629,34 @@ export async function createMarkdownWysiwygEditor(
     return pre.markdown
   }
 
+  /**
+   * Shared parse step of `setMarkdown` / `applyMarkdownEdit`: the slot restore map is
+   * single-use per parse, and prompt-safe prefills keep their trailing spaces.
+   */
+  const parseNextDoc = (
+    mdParser: (markdown: string) => ProseNode,
+    nextMarkdown: string,
+  ): ProseNode => {
+    let nextDoc: ProseNode
+    try {
+      nextDoc = mdParser(prepareMarkdownForParse(nextMarkdown))
+    } finally {
+      activeSlotRestoreMap = new Map()
+    }
+    return promptSafe && !nextMarkdown.endsWith('\n')
+      ? restoreTrailingSpaces(nextDoc, nextMarkdown)
+      : nextDoc
+  }
+
+  /** Re-applies `data-empty` / placeholder / control attributes onto the editor DOM root. */
+  const syncViewDomAttributes = (view: EditorView): void => {
+    syncDomAttributes(view.dom, {
+      isEmpty: isDocVisuallyEmpty(view.state.doc),
+      placeholder,
+      ...controlAttrs,
+    })
+  }
+
   let editor: Editor | null = null
   const activeNodeViewCleanups = new Set<() => void>()
   const activeCodeBlockControllers = new Set<CodeBlockNodeViewController>()
@@ -801,22 +852,14 @@ export async function createMarkdownWysiwygEditor(
       new Plugin({
         key: INTERACTION_PLUGIN_KEY,
         view: (initialView) => {
-          syncDomAttributes(initialView.dom, {
-            isEmpty: isDocVisuallyEmpty(initialView.state.doc),
-            placeholder,
-            ...controlAttrs,
-          })
+          syncViewDomAttributes(initialView)
           return {
             update(view, prevState) {
               if (destroyed) return
               const docChanged = !prevState.doc.eq(view.state.doc)
               const selectionChanged = !prevState.selection.eq(view.state.selection)
               if (docChanged) {
-                syncDomAttributes(view.dom, {
-                  isEmpty: isDocVisuallyEmpty(view.state.doc),
-                  placeholder,
-                  ...controlAttrs,
-                })
+                syncViewDomAttributes(view)
               }
               if (docChanged || selectionChanged) {
                 for (const ctrl of activeCodeBlockControllers) {
@@ -1371,13 +1414,7 @@ export async function createMarkdownWysiwygEditor(
       },
       setPlaceholder(nextPlaceholder) {
         placeholder = nextPlaceholder
-        withView((view) => {
-          syncDomAttributes(view.dom, {
-            isEmpty: isDocVisuallyEmpty(view.state.doc),
-            placeholder,
-            ...controlAttrs,
-          })
-        })
+        withView(syncViewDomAttributes)
       },
       setHighlightTemplateSlots(enabled) {
         if (highlightSlots === enabled) return
@@ -1395,13 +1432,7 @@ export async function createMarkdownWysiwygEditor(
       },
       setControlAttributes(nextAttrs) {
         controlAttrs = { ...nextAttrs }
-        withView((view) => {
-          syncDomAttributes(view.dom, {
-            isEmpty: isDocVisuallyEmpty(view.state.doc),
-            placeholder,
-            ...controlAttrs,
-          })
-        })
+        withView(syncViewDomAttributes)
       },
       setMarkdown(nextMarkdown) {
         if (destroyed || editor === null) return
@@ -1409,38 +1440,9 @@ export async function createMarkdownWysiwygEditor(
         lastSerialized = nextMarkdown
         editor.action((ctx) => {
           const view = ctx.get(editorViewCtx)
-          const mdParser = ctx.get(parserCtx)
-          const prepared = prepareMarkdownForParse(nextMarkdown)
-          let nextDoc: ProseNode
-          try {
-            nextDoc = mdParser(prepared)
-          } finally {
-            activeSlotRestoreMap = new Map()
-          }
-          // CommonMark trims trailing ASCII spaces on paragraphs; preserve them in prompt-safe
-          // composer mode so programmatic prefills like `setDraft('/btw ')` keep the trailing space.
-          if (promptSafe && !nextMarkdown.endsWith('\n')) {
-            const trailingSpaces = /([ ]+)$/.exec(nextMarkdown)?.[1]
-            const lastIdx = nextDoc.childCount - 1
-            const lastBlock = lastIdx >= 0 ? nextDoc.child(lastIdx) : null
-            if (
-              trailingSpaces !== undefined &&
-              lastBlock !== null &&
-              lastBlock.type.name === 'paragraph' &&
-              !lastBlock.textContent.endsWith(trailingSpaces)
-            ) {
-              const updatedParagraph = lastBlock.copy(
-                lastBlock.content.append(Fragment.from(nextDoc.type.schema.text(trailingSpaces))),
-              )
-              nextDoc = nextDoc.copy(nextDoc.content.replaceChild(lastIdx, updatedParagraph))
-            }
-          }
+          const nextDoc = parseNextDoc(ctx.get(parserCtx), nextMarkdown)
           if (view.state.doc.eq(nextDoc)) {
-            syncDomAttributes(view.dom, {
-              isEmpty: isDocVisuallyEmpty(view.state.doc),
-              placeholder,
-              ...controlAttrs,
-            })
+            syncViewDomAttributes(view)
             return
           }
           suppressUserChange = true
@@ -1461,38 +1463,9 @@ export async function createMarkdownWysiwygEditor(
         let changedInView = false
         editor.action((ctx) => {
           const view = ctx.get(editorViewCtx)
-          const mdParser = ctx.get(parserCtx)
-          const prepared = prepareMarkdownForParse(nextMarkdown)
-          let nextDoc: ProseNode
-          try {
-            nextDoc = mdParser(prepared)
-          } finally {
-            activeSlotRestoreMap = new Map()
-          }
-          // CommonMark trims trailing ASCII spaces on paragraphs; preserve them in prompt-safe
-          // composer mode so programmatic prefills like `setDraft('/btw ')` keep the trailing space.
-          if (promptSafe && !nextMarkdown.endsWith('\n')) {
-            const trailingSpaces = /([ ]+)$/.exec(nextMarkdown)?.[1]
-            const lastIdx = nextDoc.childCount - 1
-            const lastBlock = lastIdx >= 0 ? nextDoc.child(lastIdx) : null
-            if (
-              trailingSpaces !== undefined &&
-              lastBlock !== null &&
-              lastBlock.type.name === 'paragraph' &&
-              !lastBlock.textContent.endsWith(trailingSpaces)
-            ) {
-              const updatedParagraph = lastBlock.copy(
-                lastBlock.content.append(Fragment.from(nextDoc.type.schema.text(trailingSpaces))),
-              )
-              nextDoc = nextDoc.copy(nextDoc.content.replaceChild(lastIdx, updatedParagraph))
-            }
-          }
+          const nextDoc = parseNextDoc(ctx.get(parserCtx), nextMarkdown)
           if (view.state.doc.eq(nextDoc)) {
-            syncDomAttributes(view.dom, {
-              isEmpty: isDocVisuallyEmpty(view.state.doc),
-              placeholder,
-              ...controlAttrs,
-            })
+            syncViewDomAttributes(view)
             return
           }
           const prevFrom = view.state.selection.from
