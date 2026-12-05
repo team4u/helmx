@@ -279,7 +279,7 @@ export const Composer = memo(function Composer({
   )
 
   const nextTurnAllowed =
-    !working && conversation.pendingAskCount === 0 && editingEntryId === null
+    !working && conversation.pendingAskCount === 0
   nextTurnAllowedRef.current = nextTurnAllowed
   useEffect(() => {
     onEditingEntryIdChange?.(editingEntryId)
@@ -316,7 +316,7 @@ export const Composer = memo(function Composer({
       model: nextTurnOverride?.model,
       thinkingLevel: nextTurnOverride?.thinkingLevel,
       scope: nextTurnOverride?.modelScope,
-      busy: working || conversation.pendingAskCount > 0 || editingEntryId !== null || sending,
+      busy: working || conversation.pendingAskCount > 0 || sending,
       onChange: handleNextTurnChange,
     }),
     [
@@ -325,7 +325,6 @@ export const Composer = memo(function Composer({
       nextTurnOverride?.modelScope,
       working,
       conversation.pendingAskCount,
-      editingEntryId,
       sending,
       handleNextTurnChange,
     ],

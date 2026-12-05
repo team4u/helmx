@@ -244,8 +244,7 @@ export function useComposerSendPipeline(
     const sentAttachments = new Set(frozenAttachments.map((attachment) => attachment.artifactId))
     const canApplyOneTurn =
       !working &&
-      pendingAskCountRef.current === 0 &&
-      targetEntryId === null
+      pendingAskCountRef.current === 0
     const stagedOneTurn = canApplyOneTurn ? normalizeNextTurnOverride(nextTurnOverrideRef.current) : undefined
     // Freeze the draft at the send instant: on failure the rollback only
     // applies while the Composer is still in the expected post-optimistic-clear

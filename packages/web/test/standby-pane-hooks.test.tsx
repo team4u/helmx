@@ -159,19 +159,24 @@ test('buildStandbyAttachmentItems：本地文件待上传中性徽标、已上�
   assert.equal(locked.length, 0)
 })
 
-test('useStandbyDraftActions：addFiles 接纳文件进草稿；applyStarter 仅回填空闲空草稿，非空 / 发送中不覆盖', { timeout: 60_000 }, () => {
+test('useStandbyDraftActions：addFiles 接纳文件进草稿；带附件允许选引导词；applyPinnedStarter 保护非空正文，applyStarter 允许光标插入纯文本', { timeout: 60_000 }, () => {
   const h = mountHarness()
   try {
+    const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     act(() => h.draftActions().addFiles([new File(['abc'], 'note.txt', { type: 'text/plain' })]))
-    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).localFiles.length, 1)
-    act(() => h.draftActions().applyStarter('引导词'))
-    assert.equal(h.notices().at(-1)!.level, 'warning', '带附件的草稿不接纳引导词')
-    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), { localFiles: [] })
-    h.rerender()
-    act(() => h.draftActions().applyStarter('引导词'))
-    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).text, '引导词')
-    act(() => h.draftActions().applyStarter('另一个引导词'))
-    assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' })).text, '引导词', '非空草稿保持不变')
+    assert.equal(getStandbyDraft(key).localFiles.length, 1)
+    act(() => h.draftActions().applyPinnedStarter('引导词'))
+    assert.equal(getStandbyDraft(key).text, '引导词', '带附件但正文为空时允许填入引导词并保留附件')
+    assert.equal(getStandbyDraft(key).localFiles.length, 1)
+    act(() => h.draftActions().applyPinnedStarter('另一个引导词'))
+    assert.equal(h.notices().at(-1)!.level, 'warning', '置顶引导词芯片不覆盖非空正文')
+    assert.equal(getStandbyDraft(key).text, '引导词', '非空草稿保持不变')
+    act(() => h.draftActions().applyStarter(' · 补充'))
+    assert.equal(getStandbyDraft(key).text, '引导词 · 补充', '+ 菜单纯文本引导词可在已有草稿后插入')
+    act(() => h.draftActions().applyStarter('请处理 {{目标}}'))
+    assert.equal(h.notices().at(-1)!.level, 'warning', '存在未清空正文时不启用带变量模板')
+    assert.equal(getStandbyDraft(key).templateSession, undefined)
+    assert.equal(getStandbyDraft(key).text, '引导词 · 补充')
   } finally {
     h.unmount()
   }

@@ -392,7 +392,7 @@ test('nextTurnOverride：idle 发送（含 ownedBy=helmx）透传 model/thinking
     assert.equal(api.submits.length, 2)
     assert.deepEqual(consumed, [staged])
 
-    // 3. working / editing / pendingAskCount > 0 时不附加且不消费；ownedBy=helmx 正常附加并消费
+    // 3. working / pendingAskCount > 0 时不附加且不消费；ownedBy=helmx 与空闲历史编辑重发正常附加并消费
     h.rerender({ working: true, nextTurnOverride: staged })
     act(() => h.api().setDraftState('忙时插话'))
     await act(async () => { await h.api().send('steer') })
@@ -417,8 +417,9 @@ test('nextTurnOverride：idle 发送（含 ownedBy=helmx）透传 model/thinking
     act(() => h.api().applyHistoryEdit({ text: '编辑消息', entryId: 12 }))
     await act(async () => { await h.api().send() })
     assert.equal(api.submits[5]!.payload.replaceFromEntryId, 12)
-    assert.equal(api.submits[5]!.payload.model, undefined)
-    assert.equal(consumed.length, 2)
+    assert.equal(api.submits[5]!.payload.model, 'anthropic/claude-opus-4-6')
+    assert.equal(api.submits[5]!.payload.thinkingLevel, 'high')
+    assert.equal(consumed.length, 3)
   } finally {
     api.restore()
     h.unmount()

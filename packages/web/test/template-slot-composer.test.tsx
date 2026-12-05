@@ -1672,4 +1672,136 @@ describe('TemplateSlotComposer & starter integration', () => {
       conversationsApi.submitInput = origSubmit
     }
   })
+
+  test('Composer history-edit mode supports plain starters at caret, slotted templates + model presets with attachments preserved, and cancelEdit preset rollback', { timeout: 60_000 }, async () => {
+    stubMatchMediaFalse()
+    const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
+    const origSubmit = conversationsApi.submitInput
+    conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
+      submits.push({ id, payload })
+      return { submissionId: `s-edit-${submits.length}` }
+    }) as unknown as typeof conversationsApi.submitInput
+
+    try {
+      const conv = makeConv(91, { status: 'idle' })
+      const globalTemplates: PromptTemplate[] = [
+        {
+          id: 'edit-slot-tpl',
+          label: '定向复盘',
+          prompt: '请按 {{维度}} 复盘本轮改动',
+          model: 'openai/gpt-5',
+          thinkingLevel: 'high',
+          modelScope: 'nextTurn',
+        },
+      ]
+      const store = makeStore({
+        locale: 'zh-CN',
+        templates: globalTemplates,
+        conversations: [conv],
+        conversationDetails: { 91: { ...conv, entries: [] } },
+        primaryTarget: { kind: 'conversation', conversationId: 91 },
+      })
+
+      const editPrefill = {
+        text: '原始需求',
+        entryId: 12,
+        attachments: [{ id: 'att-edit-1', name: 'spec.png', size: 128, mimeType: 'image/png' }],
+        tick: 1,
+      }
+      mounted = await mountDomRoot(
+        e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: editPrefill })),
+      )
+      const ta = await waitForComposerEditor(mounted.host)
+      assert.ok(mounted.host.querySelector('.composer-edit-banner') !== null, 'history edit banner rendered')
+      assert.equal(readComposerText(ta), '原始需求')
+
+      // 1. Plain starter via `/` menu in history-edit mode inserts at caret while preserving prefix, edit anchor, and attachment
+      await act(async () => {
+        setComposerText(ta, '原始需求 /纯文本')
+        setComposerSelection(ta, '原始需求 /纯文本'.length)
+      })
+      const plainOpt = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')].find(
+        (el) => (el.textContent ?? '').includes('纯文本引导'),
+      )!
+      assert.ok(plainOpt !== undefined)
+      await act(async () => {
+        plainOpt.click()
+      })
+      assert.equal(readComposerText(ta), '原始需求 你好，帮我总结今天的工作。')
+      assert.ok(mounted.host.querySelector('.composer-edit-banner') !== null, 'history edit mode preserved after plain starter')
+      assert.equal(store.getNotices().length, 0)
+
+      // 2. Selecting all text in history-edit mode and picking a slotted template via `+` menu opens TemplateSlotComposer + stages model preset while keeping edit anchor & attachment
+      await act(async () => {
+        ta.setSelectionRange(0, ta.value.length)
+      })
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
+        )
+      })
+      const slotItem = document.body.querySelector<HTMLElement>('.composer-plus-menu-global-templates [role="menuitem"]')!
+      assert.ok(slotItem !== null)
+      await act(async () => {
+        slotItem.click()
+      })
+      const editor = mounted.host.querySelector<HTMLElement>('[data-template-slot-composer]')
+      assert.ok(editor !== null, 'slotted template activates when existing text is fully selected in history-edit mode')
+      assert.ok(mounted.host.querySelector('.composer-edit-banner') !== null, 'history edit banner stays active with template')
+      assert.match(mounted.host.textContent ?? '', /临时/, 'template model preset staged during idle history edit')
+
+      // 3. Clicking Cancel edit exits edit mode AND rolls back the template-staged model preset
+      const cancelBtn = mounted.host.querySelector<HTMLButtonElement>('.composer-edit-cancel')!
+      await act(async () => {
+        cancelBtn.click()
+      })
+      assert.ok(mounted.host.querySelector('.composer-edit-banner') === null)
+      assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null)
+      assert.ok(mounted.host.querySelector('.composer-model-temp-badge') === null, 'cancelEdit must roll back fromTemplate model preset')
+
+      // 4. Re-enter history edit, clear text, type `/定向` -> fill slot -> submit sends replaceFromEntryId + model preset + preserved attachment
+      const nextEditPrefill = {
+        text: '第二条历史消息',
+        entryId: 24,
+        attachments: [{ id: 'att-edit-2', name: 'log.txt', size: 64, mimeType: 'text/plain' }],
+        tick: 2,
+      }
+      await mounted.rerender(
+        e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: nextEditPrefill })),
+      )
+      const ta2 = await waitForComposerEditor(mounted.host)
+      await act(async () => {
+        setComposerText(ta2, '/定向')
+        setComposerSelection(ta2, '/定向'.length)
+      })
+      const slotOpt = [...document.body.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')].find(
+        (el) => (el.textContent ?? '').includes('定向复盘'),
+      )!
+      assert.ok(slotOpt !== undefined)
+      await act(async () => {
+        slotOpt.click()
+      })
+      const dimInput = mounted.host.querySelector<HTMLInputElement>('input[data-slot-name="维度"]')!
+      assert.ok(dimInput !== null)
+      await act(async () => {
+        typeIntoControl(dimInput, '安全性')
+      })
+      await act(async () => {
+        dispatchKey(dimInput, 'Enter')
+      })
+      await flushMacrotask(10)
+      assert.equal(submits.length, 1)
+      assert.deepEqual(submits[0]!.payload, {
+        text: '请按 安全性 复盘本轮改动',
+        origin: 'human',
+        replaceFromEntryId: 24,
+        model: 'openai/gpt-5',
+        thinkingLevel: 'high',
+        modelScope: 'nextTurn',
+        attachments: ['att-edit-2'],
+      })
+    } finally {
+      conversationsApi.submitInput = origSubmit
+    }
+  })
 })

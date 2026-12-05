@@ -113,7 +113,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     pushNotice,
     t,
   })
-  const { addFiles, applyStarter, applySlashTemplate } = useStandbyDraftActions({ draftKey, textareaRef, pushNotice, t })
+  const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({ draftKey, textareaRef, pushNotice, t })
   const { resetEnvToDefault, switchProfile } = useStandbyProfileNavigation({
     draftKey,
     draft,
@@ -165,7 +165,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
             sending={draft.sending}
             textareaRef={textareaRef}
             onSwitchProfile={switchProfile}
-            onApplyStarter={applyStarter}
+            onApplyStarter={applyPinnedStarter}
           />
         ) : null}
       </AgentStandbyBody>

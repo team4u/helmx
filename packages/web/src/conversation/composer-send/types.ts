@@ -107,9 +107,9 @@ export interface ComposerSendApi {
   setDraftState: (text: string) => void
   /** Insert a fragment at the caret (focusWithCaret restores the caret). */
   insertTextState: (fragment: string) => void
-  /** Apply a starter prompt (activates interactive slot mode when valid slots exist; warns if draft is non-empty). */
-  applyStarter: (prompt: string, preset?: PromptTemplateModelPreset) => void
-  /** Apply a prompt template selected from the `/` slash menu (strips only the triggering `/` token; warns if other draft text exists). */
+  /** Apply a starter prompt (plain prompts insert at caret/selection; slotted templates open slot mode when unselected text is empty). */
+  applyStarter: (prompt: string, preset?: PromptTemplateModelPreset, options?: { onlyIfEmpty?: boolean }) => void
+  /** Apply a prompt template selected from the `/` slash menu (plain prompts replace the `/` token; slotted templates open slot mode when remaining text is empty). */
   applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset) => void
   /** Update one slot variable in the active template session and re-derive plain `text`. */
   updateTemplateSlot: (name: string, value: string) => void

@@ -249,7 +249,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('disables and clears staged nextTurnMode when busy, blocked, compacting, pendingAsk, or editing; allows ownedBy=helmx', { timeout: 60_000 }, async () => {
+  test('disables and clears staged nextTurnMode when busy, blocked, compacting, or pendingAsk; allows idle history editing and ownedBy=helmx', { timeout: 60_000 }, async () => {
     const api = stubComposerApis()
     const h = await mountComposerApp(makeConv(1))
     try {
@@ -280,7 +280,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.equal(api.submits[0]?.body.model, undefined)
       assert.equal(api.submits[0]?.body.thinkingLevel, undefined)
 
-      // 2) Return idle, re-stage, then enter history edit via prefill.entryId -> clears staged & omits on resend
+      // 2) Return idle, re-stage, then enter history edit via prefill.entryId -> keeps staged & forwards on idle resend
       h.rerender(makeConv(1, { status: 'idle' }))
       const pop2 = openModelPopover(h.host)
       selectNextTurnTab(pop2)
@@ -288,12 +288,14 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null)
 
       h.rerender(makeConv(1, { status: 'idle' }), { text: '重编历史', entryId: 99, tick: 1 })
-      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null, 'editing mode clears staged badge')
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null, 'idle history edit preserves staged badge')
       await act(async () => {
         h.ta().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
       assert.equal(api.submits[1]?.body.replaceFromEntryId, 99)
-      assert.equal(api.submits[1]?.body.model, undefined)
+      assert.equal(api.submits[1]?.body.model, 'anthropic/claude-opus-4-6')
+      assert.equal(api.submits[1]?.body.thinkingLevel, 'max')
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null, 'staged badge consumed after idle edit resend')
 
       // 3) pendingAskCount > 0 and compacting disable Temp tab
       h.rerender(makeConv(1, { pendingAskCount: 1 }), { text: '', tick: 2 })

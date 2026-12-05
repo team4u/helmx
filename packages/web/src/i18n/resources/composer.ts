@@ -44,6 +44,10 @@ export const composerMessages = {
     en: 'Handle the current draft before picking a starter',
     'zh-CN': '请先处理当前草稿，再选择引导词',
   },
+  'composer.draft.clearTextBeforeTemplate': {
+    en: 'Clear or select existing text before opening a template with variables',
+    'zh-CN': '请先清空或全选当前正文，再启用带变量的引导模板',
+  },
   'composer.command.draftPreserved': {
     en: 'Finish or clear the current draft before inserting {command}',
     'zh-CN': '当前输入框已有未发送草稿，请先发送或清空后再使用 {command}',
