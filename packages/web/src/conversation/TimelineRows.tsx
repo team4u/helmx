@@ -148,7 +148,7 @@ export const TraceRow = memo(function TraceRow({
   }
 
   return (
-    <div data-outline-card-id={outlineCardId}>
+    <div {...(outlineCardId !== undefined ? { 'data-outline-card-id': outlineCardId } : {})}>
       {replaceRow ? view : (
         <>
           <TimelineRow
