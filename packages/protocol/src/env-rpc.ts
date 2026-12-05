@@ -38,6 +38,8 @@ export type NodeInstallMode = 'source' | 'release'
 export interface NodeCapabilities {
   /** Daemon mounts both upgrade RPCs (`nodeCheckUpgrade` and `nodeUpgrade`). */
   upgrades: boolean
+  /** Daemon supports cross-node bidirectional pipe processes (`nodePipeOpen` / `/ws/node-pipe`). */
+  pipeProcess?: boolean
 }
 
 /** Hub-side automatic node version-follow state exposed on `NodeInfo` and `node.changed` for observability. */
@@ -301,7 +303,7 @@ export type NodeUpgradeErrorCode = 'source_mode' | 'cooldown'
  * such as `envPathUsage` are not drained).
  */
 export interface RpcEnvError {
-  code: RpcFileErrorCode | RpcExecutionErrorCode | NodeTunnelErrorCode | NodeUpgradeErrorCode
+  code: RpcFileErrorCode | RpcExecutionErrorCode | NodeTunnelErrorCode | NodePipeErrorCode | NodeUpgradeErrorCode
   message: string
   spillPath?: string
   /** Remaining failure-cooldown duration in milliseconds (populated when `code === 'cooldown'`). */
@@ -505,6 +507,90 @@ export type NodeTunnelControl =
   | { type: 'ok' }
   | { type: 'error'; code: NodeTunnelErrorCode; message: string }
 
+/** Binary framing header size for `/ws/node-pipe`: `[1-byte type][4-byte uint32BE length]`. */
+export const NODE_PIPE_FRAME_HEADER_BYTES = 5
+/** Maximum payload size per `/ws/node-pipe` binary frame (256 KiB). */
+export const NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES = 256 * 1024
+/** Maximum first-frame JSON hello size on `/ws/node-pipe` (4 KiB). */
+export const NODE_PIPE_HELLO_MAX_BYTES = 4096
+
+/** `/ws/node-pipe` binary frame tags (0x01..0x06). */
+export const NODE_PIPE_FRAME = {
+  STDIN: 0x01,
+  STDIN_EOF: 0x02,
+  STDOUT: 0x03,
+  STDERR: 0x04,
+  KILL: 0x05,
+  EXIT: 0x06,
+} as const
+
+export type NodePipeFrameType = (typeof NODE_PIPE_FRAME)[keyof typeof NODE_PIPE_FRAME]
+
+/** Process exit fact resolved by `PipeProcessHandle.exited`. */
+export interface PipeProcessExit {
+  exitCode: number | null
+  signal: string | null
+}
+
+/** Input for opening a bidirectional stdio pipe process on a local or remote compute node. */
+export interface OpenPipeProcessInput {
+  command: string
+  args?: readonly string[]
+  cwd: string
+  env?: Record<string, string>
+  /** When true, spawn in a detached process group (prevents node daemon restarts from killing background daemons). */
+  detached?: boolean
+  /**
+   * When true, marks the pipe as carrying a reconnectable observation/control session:
+   * - Excluded from EnvFabric's default blocking pipe count (`hasBlockingPipes`);
+   * - Node draining (`setDraining(true)`) sends SIGTERM to the direct child and tears down the stream so upgrades proceed.
+   */
+  detachable?: boolean
+  /** Handshake timeout in milliseconds (defaults to 15_000). */
+  timeoutMs?: number
+}
+
+/** `nodePipeOpen` RPC input: Hub asks the node to connect `/ws/node-pipe` and spawn the command after `{ type: 'ok' }`. */
+export interface NodePipeOpenInput extends OpenPipeProcessInput {
+  pipeId: string
+}
+
+/** Standalone gateway (`/ws/node-pipe`) first-frame JSON authentication payload (`<= 4096` bytes). */
+export interface NodePipeHello {
+  pipeId: string
+  nodeId: string
+  /** Same format as register: `<nodeId>:<secret>`. */
+  token: string
+}
+
+/** Pipe process RPC/gateway error codes. */
+export type NodePipeErrorCode =
+  | 'aborted'
+  | 'node_draining'
+  | 'spawn_error'
+  | 'permission_denied'
+  | 'timeout'
+  | 'invalid'
+  | 'not_supported'
+  | 'unknown'
+
+/** Standalone `/ws/node-pipe` gateway control frame (sent once after `NodePipeHello`; binary framing begins after `ok`). */
+export type NodePipeControl =
+  | { type: 'ok' }
+  | { type: 'error'; code: NodePipeErrorCode; message: string }
+
+/** Payload of `0x05 kill` binary frame (Hub -> Node). */
+export interface NodePipeKillPayload {
+  signal?: string
+}
+
+/** Payload of `0x06 exit` binary frame (Node -> Hub). */
+export interface NodePipeExitPayload {
+  exitCode: number | null
+  signal: string | null
+  spawnError?: string
+}
+
 /** Remote function set implemented on the node side (`@helmx/node`) and called by the Hub side (`@helmx/kernel`). */
 export interface NodeEnvRpcFunctions {
   envAbsolutePath(input: { path: string; cwd?: string }): Promise<RpcResult<string>>
@@ -585,6 +671,11 @@ export interface NodeEnvRpcFunctions {
   nodeTunnelOpen?(input: NodeTunnelOpenInput): Promise<RpcResult<null>>
   /** Cancel an in-flight tunnel setup (best-effort notification to the node to release the ready listener after a Hub-side cancel/timeout; must be fault-tolerant). */
   nodeTunnelAbort?(tunnelId: string): Promise<void>
+
+  /** Ask the node to connect back on `/ws/node-pipe` and spawn a bidirectional stdio pipe process after `{ type: 'ok' }`. */
+  nodePipeOpen?(input: NodePipeOpenInput): Promise<RpcResult<null>>
+  /** Cancel an in-flight pipe setup or terminate an active pipe process (best-effort; fault-tolerant). */
+  nodePipeAbort?(pipeId: string): Promise<void>
 }
 
 /** Streaming event function set implemented by the Hub side and called back by the node. */

@@ -139,6 +139,50 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       }
       return res
     },
+    requestPluginChannelTicket: async (pluginId, channelId, scope) => {
+      const url = `/api/plugins/${encodeURIComponent(pluginId)}/channels/${encodeURIComponent(channelId)}/ticket`
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      const token = getStoredToken()
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`)
+      }
+      const res = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify(scope ?? {}),
+      })
+      if (
+        res.status === 401 &&
+        typeof window !== 'undefined' &&
+        store.getAuthenticated() &&
+        getStoredToken() === token
+      ) {
+        window.dispatchEvent(new Event('helmx:unauthorized'))
+      }
+      if (!res.ok) {
+        let message = `Channel ticket request failed (HTTP ${res.status})`
+        try {
+          const errBody = (await res.json()) as { error?: { message?: string } }
+          if (typeof errBody?.error?.message === 'string' && errBody.error.message.trim() !== '') {
+            message = errBody.error.message
+          }
+        } catch {
+          // Ignore non-JSON error body.
+        }
+        const err = new Error(message) as Error & { status?: number }
+        err.status = res.status
+        throw err
+      }
+      const body = (await res.json()) as { ticket?: unknown; expiresAt?: unknown }
+      if (typeof body?.ticket !== 'string' || body.ticket.trim() === '') {
+        throw new Error('Channel ticket response missing ticket')
+      }
+      return {
+        ticket: body.ticket,
+        expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : Date.now() + 10_000,
+      }
+    },
     submitConversationInput: async (conversationId, input) => {
       await conversationsApi.submitInput(conversationId, {
         text: input.text,

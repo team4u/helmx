@@ -148,7 +148,8 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
     (m.lastWakeTaskSeq !== undefined && !isPosInt(m.lastWakeTaskSeq)) ||
     (m.silentExitNudgeSeq !== undefined && !isPosInt(m.silentExitNudgeSeq)) ||
     !isFinNum(m.createdAt) || (m.archivedAt !== undefined && !isFinNum(m.archivedAt)) ||
-    (m.model !== undefined && typeof m.model !== 'string')
+    (m.model !== undefined && typeof m.model !== 'string') ||
+    (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string')
   ) return undefined
   let lastOutboundEdge: GroupMemberState['lastOutboundEdge']
   if (m.lastOutboundEdge !== undefined) {
@@ -175,6 +176,7 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
     ...(turnCount !== undefined ? { turnCount } : {}),
     ...(m.archivedAt !== undefined ? { archivedAt: m.archivedAt } : {}),
     ...(isNonEmptyStr(m.model) ? { model: m.model } : {}),
+    ...(isNonEmptyStr(m.thinkingLevel) ? { thinkingLevel: m.thinkingLevel } : {}),
   }
 }
 
@@ -188,6 +190,7 @@ export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
     !isFinNum(g.createdAt) || !isFinNum(g.updatedAt) ||
     (g.objective !== undefined && typeof g.objective !== 'string') ||
     (g.coordinatorDetached !== undefined && typeof g.coordinatorDetached !== 'boolean') ||
+    (g.maxWorkersPerGroup !== undefined && !isPosInt(g.maxWorkersPerGroup)) ||
     (g.closeSummary !== undefined && typeof g.closeSummary !== 'string') ||
     (g.closedAt !== undefined && !isFinNum(g.closedAt)) ||
     typeof h.text !== 'string' || typeof h.tone !== 'string' || !HEADLINE_TONES.has(h.tone) ||
@@ -226,6 +229,7 @@ export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
       activeWorkerCount: g.activeWorkerCount, headSeq: g.headSeq, createdAt: g.createdAt, updatedAt: g.updatedAt,
       ...(isNonEmptyStr(g.objective) ? { objective: g.objective } : {}),
       ...(g.coordinatorDetached === true ? { coordinatorDetached: true } : {}),
+      ...(g.maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup: g.maxWorkersPerGroup } : {}),
       ...(retainedWorktrees ? { retainedWorktrees } : {}),
       ...(isNonEmptyStr(g.closeSummary) ? { closeSummary: g.closeSummary } : {}),
       ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),

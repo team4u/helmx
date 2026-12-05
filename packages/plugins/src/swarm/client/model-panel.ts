@@ -26,6 +26,7 @@ export interface SwarmPanelMemberRow {
   liveState: BoardMemberView['liveState']
   lifecycle: BoardMemberView['lifecycle']
   model?: string
+  thinkingLevel?: string
   worktreeId?: string
   latestActivity: MemberActivity | undefined
   worktree: WorktreeHandoffSnapshot | undefined
@@ -72,6 +73,14 @@ export function buildSwarmPanelModel(
     const summary = summaryById.get(member.conversationId)
     const doing = summary?.doing?.trim() || undefined
     const model = member.model?.trim() || summary?.model?.trim() || undefined
+    const rawThinking =
+      member.thinkingLevel !== undefined
+        ? member.thinkingLevel
+        : member.lifecycle === 'active'
+          ? summary?.thinkingLevel
+          : undefined
+    const trimmedThinking = rawThinking?.trim()
+    const thinkingLevel = trimmedThinking && trimmedThinking !== 'off' ? trimmedThinking : undefined
     return {
       name: member.name,
       conversationId: member.conversationId,
@@ -81,6 +90,7 @@ export function buildSwarmPanelModel(
       liveState: member.liveState,
       lifecycle: member.lifecycle,
       ...(model !== undefined ? { model } : {}),
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(member.worktreeId !== undefined ? { worktreeId: member.worktreeId } : {}),
       latestActivity: resolveMemberActivity(view.posts, member.name),
       worktree: member.worktreeId !== undefined ? resolveMemberWorktree(view.posts, member) : undefined,

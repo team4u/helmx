@@ -31,7 +31,7 @@ const WorkflowActiveTray = mod['WorkflowActiveTray'] as React.ComponentType<Reco
 const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
 const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
 
-test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray 并支持展开/中止/导航与收敛消失', { timeout: 60_000 }, async () => {
+test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray 并支持展开/导航与收敛消失（行内零中止按钮防误触）', { timeout: 60_000 }, async () => {
   const runningSub: WorkflowRunSummary = {
     id: 'wf_tray_sub_11',
     name: 'subagent',
@@ -86,21 +86,21 @@ test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray 并支持
     h.setRuns(1, [])
     assert.equal(ui.container.innerHTML, '', '无在途任务时必须返回 null（0px）')
 
-    // 3. 注入运行中工作流 -> 显示进度 1/2，支持展开、中止、直达工作台
+    // 3. 注入运行中工作流 -> 显示进度 1/2，支持展开、直达工作台，行内绝不挂载误触中止按钮
     h.setConversations([rootConv, child11, humanFork])
     h.setRuns(1, [runningWf])
     assert.ok(ui.container.textContent?.includes('1/2'))
     const wfToggle = ui.container.querySelector('button[aria-expanded]') as HTMLButtonElement
     act(() => wfToggle.click())
 
-    const abortBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Abort'))
-    assert.ok(abortBtn !== undefined)
-    await act(async () => { abortBtn.click() })
-    assert.equal(h.log.actions.at(-1)?.actionId, 'abort')
-    assert.deepEqual(h.log.actions.at(-1)?.input, { runId: 'wf_tray_1' })
+    const abortBtn = [...ui.container.querySelectorAll('button')].find(
+      (b) => (b.textContent ?? '').includes('Abort') || (b.getAttribute('aria-label') ?? '').includes('Abort'),
+    )
+    assert.equal(abortBtn, undefined, 'DockTray 行内不渲染中止按钮，防移动端误触')
 
     const tasksBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Tasks'))
     assert.ok(tasksBtn !== undefined)
+    assert.ok(tasksBtn.classList.contains('btn-secondary'), '工作台按钮统一 secondary 变体')
     act(() => tasksBtn.click())
     assert.equal(h.log.workbenchTabs.at(-1), 'plugin:builtin:workflow/tasks')
 

@@ -9,6 +9,7 @@ import { COMPOSER_DOCK_SLOT, type HelmxPluginContext } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, WORKFLOW_RUN_BADGES_DOC } from '../contracts.js'
 import { BACKGROUND_REPORT_RENDERER } from './background.js'
 import { SUBAGENT_STEER_RENDERER } from './steer.js'
+import { WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './actions.js'
 import { SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from './tools.js'
 
 const WORKFLOW_LIBRARY_SCREEN_ID = 'library' as const
@@ -37,6 +38,12 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME],
     replaceRow: true,
     client: { module: 'index.tsx', export: 'WorkflowToolView' },
+  })
+  ctx.ui.toolView({
+    id: 'switch-model-card',
+    toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME],
+    replaceRow: true,
+    client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' },
   })
   ctx.ui.slot({
     id: 'active-tray',

@@ -39,7 +39,7 @@ import {
   type WorkflowRunSessionDocState,
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
-import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME } from './workflow/actions.js'
+import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './workflow/actions.js'
 import { readWorkflowSkillAsset } from './workflow/assets.js'
 import { createBackgroundPolicy, createBackgroundReporter } from './workflow/background.js'
 import {
@@ -221,7 +221,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES],
       })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
-        toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME],
+        toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],
       })
 
       const toWorkflowSearchItem = (wf: SavedWorkflowSummary, score: number): PluginSearchItem => {

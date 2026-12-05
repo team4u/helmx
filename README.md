@@ -65,7 +65,7 @@ npm install -g @helmx/node
 helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<secret>'
 ```
 
-Nodes open outbound connections to the Hub—no inbound SSH required. Bind conversations or Profiles to any node, expose remote services via persistent **Port Forwarding** rules or `helmx nodes forward`, and let nodes auto-upgrade with the Hub after stability dwell checks and bounded retries (`helmx nodes retry-upgrade <nodeId>`). [Installation & nodes (Chinese)](docs/getting-started/installation.md) · [Remote nodes & ops (Chinese)](docs/guides/remote-nodes-and-ops.md)
+Nodes open outbound connections to the Hub—no inbound SSH required. Bind conversations or Profiles to any node, launch persistent interactive **Terminals** (isolated `tmux` for shells, `agy`, `claude`, `codex`, and custom CLI presets—surviving browser disconnects, Hub restarts, and node upgrades), expose remote services via persistent **Port Forwarding** rules or `helmx nodes forward`, and let nodes auto-upgrade with the Hub after stability dwell checks and bounded retries (`helmx nodes retry-upgrade <nodeId>`). [Installation & nodes (Chinese)](docs/getting-started/installation.md) · [Persistent terminals (Chinese)](docs/plugins/terminal.md) · [Remote nodes & ops (Chinese)](docs/guides/remote-nodes-and-ops.md)
 
 ## Profiles, Skills, and long-term Memory
 
@@ -78,7 +78,7 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 
 ## Interactive cards, micro-apps, triggers, and chat channels
 
-- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 20 modular built-in plugins (plus external packages) in **Plugin Center**.
+- **Rich chat UI & micro-apps**: Agents emit declarative ` ```ui ` JSON cards (21 safe primitives) and `Mermaid` diagrams inline. Build custom backend routes, workbench panels, or full-stack micro-apps using the self-contained `plugin-dev` skill and manage all 21 modular built-in plugins (plus external packages) in **Plugin Center**.
 - **Cron & Webhooks**: Run scheduled jobs and anti-replay signed webhooks (`x-helmx-timestamp` + `x-helmx-delivery-id`) in isolated or dedicated automated conversations.
 - **External chat channels (`ctx.humanChannel`)**: Connect WeChat, Feishu, Telegram, or Discord plugins as first-class human channels—messages enter your human-owned sessions with provenance badges and support `/new`, `/clear`, `/compact`, `/retry`, `/stop`, `/fork`, and `ask_user` replies.
 

@@ -282,8 +282,8 @@ test('payload publish package contract: the dist root package.json is a standalo
   assert.equal(distPkg.dependencies['@helmx/env-io'], 'file:./env-io.tgz');
   assert.equal(distPkg.dependencies['@helmx/hub'], 'file:./hub.tgz');
   assert.equal(distPkg.dependencies['@helmx/hub-http'], 'file:./hub-http.tgz');
-  // Browser-only SDK and UI/AJV/mermaid/editor trees must never leak into the server payload production closure.
-  for (const excluded of ['@helmx/ui', '@helmx/plugin-client', 'lucide-react', 'react', 'react-dom', 'react-markdown', 'remark-gfm', 'ajv', 'mermaid', 'highlight.js']) {
+  // Browser-only SDK and UI/AJV/mermaid/xterm/editor trees must never leak into the server payload production closure.
+  for (const excluded of ['@helmx/ui', '@helmx/plugin-client', 'lucide-react', 'react', 'react-dom', 'react-markdown', 'remark-gfm', 'ajv', 'mermaid', 'highlight.js', '@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-search', '@xterm/addon-web-links', '@xterm/addon-webgl']) {
     assert.equal(distPkg.dependencies[excluded], undefined, `server payload must not pull ${excluded} into production dependencies`);
   }
   // The staged (archive-internal) plugins package.json must not declare browser-tree runtime deps.
@@ -292,12 +292,12 @@ test('payload publish package contract: the dist root package.json is a standalo
   assert.equal(pluginsStagedPkg.dependencies?.['@helmx/ui'], undefined, 'staged plugins/package.json must not declare @helmx/ui runtime dependency');
   assert.equal(pluginsStagedPkg.dependencies?.['@helmx/plugin-client'], undefined, 'staged plugins/package.json must not declare @helmx/plugin-client runtime dependency');
   assert.ok(
-    Object.keys(pluginsStagedPkg.dependencies ?? {}).every((name) => !name.startsWith('@milkdown/')),
-    'staged plugins/package.json must not declare @milkdown/* runtime dependencies',
+    Object.keys(pluginsStagedPkg.dependencies ?? {}).every((name) => !name.startsWith('@milkdown/') && !name.startsWith('@xterm/')),
+    'staged plugins/package.json must not declare @milkdown/* or @xterm/* runtime dependencies',
   );
   assert.ok(
-    Object.keys(distPkg.dependencies).every((name) => !name.startsWith('@radix-ui/') && !name.startsWith('@milkdown/')),
-    'server payload must not pull @radix-ui/* or @milkdown/* packages into production dependencies',
+    Object.keys(distPkg.dependencies).every((name) => !name.startsWith('@radix-ui/') && !name.startsWith('@milkdown/') && !name.startsWith('@xterm/')),
+    'server payload must not pull @radix-ui/*, @milkdown/*, or @xterm/* packages into production dependencies',
   );
   const RUNTIME_DIRS = ['kernel', 'platform', 'plugins', 'hub', 'hub-http', 'plugin-build', 'envfabric', 'env-io', 'protocol'];
   const runtimeDeps = Object.fromEntries(

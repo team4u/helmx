@@ -66,6 +66,14 @@ export const COPY = {
   resumedBelow: { en: 'Resumed below', 'zh-CN': '已在下方续接' },
   expandDetails: { en: 'Expand call details', 'zh-CN': '展开调用详情' },
   collapseDetails: { en: 'Collapse call details', 'zh-CN': '收起调用详情' },
+  switchModelTitle: { en: 'Switch subagent model', 'zh-CN': '切换子代理模型' },
+  switchModelAppliedLive: { en: 'next LLM request', 'zh-CN': '下次请求生效' },
+  switchModelAppliedRestarted: { en: 'restarted in place', 'zh-CN': '已原地重启' },
+  switchModelAppliedIdle: { en: 'saved for next turn', 'zh-CN': '已更新配置' },
+  abortWorkflowTitle: { en: 'Abort workflow run?', 'zh-CN': '中止工作流运行？' },
+  abortWorkflowConfirm: { en: 'Abort run', 'zh-CN': '确认中止' },
+  abortSubagentTitle: { en: 'Abort subagent task?', 'zh-CN': '中止子代理任务？' },
+  abortSubagentConfirm: { en: 'Abort task', 'zh-CN': '确认中止' },
 
   // Live snippet tags
   tagTool: { en: 'Tool', 'zh-CN': '工具' },
@@ -523,6 +531,12 @@ export function libListInvalid(locale: HelmxLocale = DEFAULT_HELMX_LOCALE): stri
 
 export function actionFailedNotice(label: string, message: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale) ? `${label}失败：${message}` : `${label} failed: ${message}`
+}
+
+export function abortRunConfirmDesc(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  return zh(locale)
+    ? `确定要中止正在运行的“${name}”吗？进行中的步骤与子任务将被中断。`
+    : `Abort running "${name}"? In-flight steps and child tasks will be stopped.`
 }
 
 const NON_RESUMABLE_COPY: Record<WorkflowNonResumableCode, LocalizedText> = {

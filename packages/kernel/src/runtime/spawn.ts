@@ -1095,6 +1095,14 @@ Schema: ${JSON.stringify(structured.session.schema)}`
 /** Fail explicitly on incomplete turns (failed/aborted, etc.) instead of returning stale assistant text. */
 function assertNotUnanswered(settled: { status: string; reason?: string }, childId: number): void {
   if (settled.status !== 'unanswered') return
+  if (settled.reason === 'aborted') {
+    throw new HelmxError(
+      'aborted',
+      `Subagent (conversation ${childId}) turn was aborted`,
+      499,
+      { conversationId: childId, reason: settled.reason },
+    )
+  }
   throw new HelmxError(
     'subagent_failed',
     `Subagent (conversation ${childId}) turn did not complete: ${settled.reason}`,

@@ -1,0 +1,2476 @@
+/**
+ * Hub-side singleton `TerminalActor` and `TerminalManager` for `builtin:terminal`.
+ *
+ * Built strictly against narrow transport-neutral ports (`TerminalPipeProvider`,
+ * `TerminalPipeHandle`, `TerminalChannelClient`, `TerminalDocStore`) matching
+ * EnvFabric's `OpenPipeProcessInput`/`PipeProcessHandle` and Kernel's
+ * `PluginChannelConnection`/`PluginDocHandle` 1:1.
+ *
+ * Key invariants:
+ * - One `tmux -C` control pipe per active terminal, fanned out in Hub memory
+ *   with per-client `512 KiB` WS backpressure isolation;
+ * - Honest best-effort hydration (`reset` + `snapshot` + bounded `256 KiB`
+ *   queue + `desynced`/`seq`-gap re-hydrate);
+ * - `80ms` debounced `window-size latest` resize;
+ * - Live `tmux capture-pane` `read` vs offline `cached_tail` fallback;
+ * - `requestId` dedup (persisted for `create`, 10m/200-entry LRU for `send`)
+ *   and `generation` CAS for `send`/`restart`;
+ * - Cancellable `wait` (default 60s, max 300s, `AbortSignal` + plugin stop abort);
+ * - Owner-verified `reconcile()` + offline `closing` tombstones;
+ * - Deterministic 5-step `stop()` that NEVER kills the node `tmux` server.
+ */
+import { randomBytes, randomUUID } from 'node:crypto'
+import type { Readable, Writable } from 'node:stream'
+import { HelmxError, type PluginInUseItem } from '@helmx/protocol'
+import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
+import {
+  ACTIVE_INTERACTION_BUSY_WINDOW_MS,
+  DEFAULT_READ_LINES,
+  DEFAULT_TERMINAL_COLS,
+  DEFAULT_TERMINAL_ROWS,
+  DEFAULT_WAIT_TIMEOUT_MS,
+  MAX_CLIENT_BUFFERED_BYTES,
+  MAX_HYDRATION_QUEUE_BYTES,
+  MAX_READ_LINES,
+  MAX_SEND_TEXT_BYTES,
+  MAX_TERMINALS,
+  MAX_WAIT_TIMEOUT_MS,
+  RESIZE_DEBOUNCE_MS,
+  SEND_DEDUP_MAX_ENTRIES,
+  SEND_DEDUP_TTL_MS,
+  TERMINAL_PLUGIN_ID,
+  TERMINAL_SCREEN_ID,
+  isAllowedNamedKey,
+  type NodeTmuxCapabilities,
+  type TerminalClientControlMessage,
+  type TerminalCompletionItem,
+  type TerminalDetailedRuntime,
+  type TerminalIdentityDoc,
+  type TerminalPreset,
+  type TerminalPresetsDoc,
+  type TerminalProbeNodeResult,
+  type TerminalReadResult,
+  type TerminalServerControlMessage,
+  type TerminalSession,
+  type TerminalSessionsDoc,
+  type TerminalSummaryDoc,
+  type TerminalViewItem,
+  type TerminalWaitResult,
+  type TerminalWaitTarget,
+} from './contracts.js'
+import {
+  assertCreateAllowedByScope,
+  assertTerminalAccessAllowedByScope,
+  deletePresetFromDoc,
+  filterTerminalsByScope,
+  mergePresets,
+  savePresetInDoc,
+  validateCommandAndArgs,
+  validateEnvMap,
+  validateTerminalTitle,
+  type PresetSaveInput,
+  type TerminalScopeGuardContext,
+} from './presets.js'
+import { TerminalRingBuffer } from './ring-buffer.js'
+import {
+  TerminalStateMachine,
+  areTerminalSummariesEqual,
+  projectTerminalSummary,
+  type StateMachineTimers,
+} from './state-machine.js'
+import {
+  buildAttachControlArgs,
+  buildControlCapturePaneCommand,
+  buildControlContinuePaneCommand,
+  buildControlHydrationQueryCommand,
+  buildControlResizeCommand,
+  buildControlSendLiteralCommands,
+  buildControlSendNamedKeyCommand,
+  buildControlSubscriptionCommand,
+  buildKillSessionArgs,
+  buildListSessionsArgs,
+  buildNewSessionArgs,
+  buildProbeCommandArgs,
+  buildRespawnPaneArgs,
+  buildSetOptionArgs,
+  clampCols,
+  clampRows,
+  createUnsupportedWin32Capabilities,
+  parseHydrationQueryOutput,
+  parseListSessionsOutput,
+  parseProbeOutput,
+  parseSubscriptionMetadata,
+  tmuxSocketName,
+} from './tmux-commands.js'
+import { TmuxControlParser, type TmuxCommandResult } from './tmux-protocol.js'
+
+const utf8Encoder = new TextEncoder()
+const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 15_000] as const
+const DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = [
+  'needs_attention',
+  'idle_hint',
+  'exited',
+  'offline',
+]
+const SUBSCRIPTION_NAME = 'helmx_meta'
+const REHYDRATE_DEBOUNCE_MS = 120
+
+// ---------------------------------------------------------------------------
+// Narrow ports (1:1 compatible with EnvFabric OpenPipeProcess & Kernel Channel)
+// ---------------------------------------------------------------------------
+
+export interface TerminalPipeOpenInput {
+  command: string
+  args?: readonly string[]
+  cwd: string
+  env?: Record<string, string>
+  detached?: boolean
+  detachable?: boolean
+  timeoutMs?: number
+}
+
+export interface TerminalPipeHandle {
+  readonly pipeId: string
+  readonly stdin: Writable
+  readonly stdout: Readable
+  readonly stderr: Readable
+  readonly exited: Promise<{ exitCode: number | null; signal: string | null }>
+  kill(signal?: NodeJS.Signals): void
+  close(): void
+}
+
+export interface TerminalExecResult {
+  stdout: string
+  stderr: string
+  exitCode: number | null
+}
+
+export interface TerminalNodeDescriptor {
+  id: string
+  online: boolean
+  platform?: string
+}
+
+export interface TerminalPipeProvider {
+  getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined
+  openPipeProcess(nodeId: string, input: TerminalPipeOpenInput): Promise<TerminalPipeHandle>
+  exec(
+    nodeId: string,
+    command: string,
+    args: readonly string[],
+    options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+  ): Promise<TerminalExecResult>
+  canonicalizePath?(nodeId: string, targetPath: string): Promise<string>
+}
+
+export interface TerminalChannelClient {
+  send(data: string | Uint8Array): void
+  onMessage(fn: (data: string | Uint8Array) => void): void
+  onClose(fn: (code?: number, reason?: string) => void): void
+  close(code?: number, reason?: string): void
+  bufferedAmount(): number
+}
+
+export interface TerminalDocStore<T> {
+  get(): T
+  set(value: T): void
+  flush(): Promise<void>
+}
+
+// ---------------------------------------------------------------------------
+// Per-client WS subscription state inside TerminalActor
+// ---------------------------------------------------------------------------
+
+interface ClientAttachment {
+  readonly clientId: string
+  readonly conn: TerminalChannelClient
+  phase: 'hydrating' | 'live' | 'desynced'
+  focused: boolean
+  cols?: number
+  rows?: number
+  hydrationQueue: Array<{ seq: number; bytes: Uint8Array }>
+  hydrationQueueBytes: number
+  rehydrateTimer: ReturnType<typeof setTimeout> | undefined
+  closed: boolean
+}
+
+export interface TerminalActorOptions {
+  session: TerminalSession
+  preset: TerminalPreset | undefined
+  capabilities: NodeTmuxCapabilities
+  provider: TerminalPipeProvider
+  debounceMs?: number
+  silenceMs?: number
+  resizeDebounceMs?: number
+  timers?: Partial<StateMachineTimers>
+  onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
+  onClientCountChange: (actor: TerminalActor) => void
+}
+
+export class TerminalActor {
+  #session: TerminalSession
+  #capabilities: NodeTmuxCapabilities
+  readonly #provider: TerminalPipeProvider
+  readonly #ringBuffer = new TerminalRingBuffer()
+  readonly #stateMachine: TerminalStateMachine
+  readonly #resizeDebounceMs: number
+  readonly #now: () => number
+  readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
+  readonly #onClientCountChange: (actor: TerminalActor) => void
+
+  readonly #clients = new Map<string, ClientAttachment>()
+  #pipe: TerminalPipeHandle | undefined
+  #parser: TmuxControlParser | undefined
+  #paneId: string | undefined
+  #seq = 0
+  #cols = DEFAULT_TERMINAL_COLS
+  #rows = DEFAULT_TERMINAL_ROWS
+  #lastHumanInteractionAt = 0
+  #disposed = false
+  #attachingPromise: Promise<void> | undefined
+
+  #pendingResize: { cols: number; rows: number } | undefined
+  #resizeTimer: ReturnType<typeof setTimeout> | undefined
+  #reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  #reconnectAttempt = 0
+  #stateListeners = new Set<() => void>()
+
+  constructor(options: TerminalActorOptions) {
+    this.#session = { ...options.session }
+    this.#capabilities = options.capabilities
+    this.#provider = options.provider
+    this.#resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
+    this.#now = options.timers?.now ?? (() => Date.now())
+    this.#onStateChange = options.onStateChange
+    this.#onClientCountChange = options.onClientCountChange
+
+    this.#stateMachine = new TerminalStateMachine({
+      statusStrategy: options.preset?.statusStrategy ?? 'shell',
+      blockedPatterns: options.preset?.blockedPatterns,
+      debounceMs: options.debounceMs,
+      silenceMs: options.silenceMs,
+      timers: options.timers,
+      getTailLines: (count) => this.#ringBuffer.getTailLines(count),
+      onChange: (_snapshot, discreteChanged) => {
+        this.#broadcastRuntime()
+        this.#notifyWaiters()
+        this.#onStateChange(this, discreteChanged)
+      },
+    })
+  }
+
+  get id(): string {
+    return this.#session.id
+  }
+
+  get session(): TerminalSession {
+    return this.#session
+  }
+
+  updateSession(next: TerminalSession): void {
+    this.#session = { ...next }
+  }
+
+  updateCapabilities(caps: NodeTmuxCapabilities): void {
+    this.#capabilities = caps
+  }
+
+  get isPipeAttached(): boolean {
+    return this.#pipe !== undefined
+  }
+
+  get attachedClients(): number {
+    return this.#clients.size
+  }
+
+  get currentSeq(): number {
+    return this.#seq
+  }
+
+  get lastHumanInteractionAt(): number {
+    return this.#lastHumanInteractionAt
+  }
+
+  getDetailedRuntime(): TerminalDetailedRuntime {
+    const snap = this.#stateMachine.snapshot
+    return {
+      id: this.#session.id,
+      processState: snap.processState,
+      agentSignal: snap.agentSignal,
+      unreadAttention: snap.unreadAttention,
+      attachedClients: this.#clients.size,
+      ...(snap.foregroundCommand !== undefined ? { foregroundCommand: snap.foregroundCommand } : {}),
+      ...(snap.paneTitle !== undefined ? { paneTitle: snap.paneTitle } : {}),
+      cols: this.#cols,
+      rows: this.#rows,
+      ...(snap.exitCode !== undefined ? { exitCode: snap.exitCode } : {}),
+      ...(snap.lastActivityAt !== undefined ? { lastActivityAt: snap.lastActivityAt } : {}),
+      ...(snap.errorMessage !== undefined ? { errorMessage: snap.errorMessage } : {}),
+    }
+  }
+
+  getRingBufferText(lines: number): { content: string; lines: number; truncated: boolean } {
+    return this.#ringBuffer.getText(lines)
+  }
+
+  subscribeState(listener: () => void): () => void {
+    this.#stateListeners.add(listener)
+    return () => {
+      this.#stateListeners.delete(listener)
+    }
+  }
+
+  markProcessState(
+    state: 'starting' | 'running' | 'exited' | 'offline' | 'error',
+    meta?: { exitCode?: number | null; errorMessage?: string },
+  ): void {
+    this.#stateMachine.setProcessState(state, meta)
+    if (state === 'offline') {
+      this.#broadcastControl({
+        type: 'status',
+        phase: 'reconnecting',
+        reason: 'node_restarting',
+      })
+    }
+  }
+
+  /** Attach the single `tmux -C` control pipe for this terminal. */
+  async attach(): Promise<void> {
+    if (this.#disposed) return
+    if (this.#pipe !== undefined) return
+    if (this.#attachingPromise !== undefined) return this.#attachingPromise
+
+    const run = this.#doAttach().finally(() => {
+      if (this.#attachingPromise === run) this.#attachingPromise = undefined
+    })
+    this.#attachingPromise = run
+    return run
+  }
+
+  async #doAttach(): Promise<void> {
+    this.#clearReconnectTimer()
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online) {
+      this.#stateMachine.setProcessState('offline')
+      return
+    }
+
+    const args = buildAttachControlArgs(this.#session.ownerId, this.#session.tmuxSessionName, {
+      pauseAfterSec: this.#capabilities.supportsPauseAfter ? 5 : undefined,
+    })
+
+    const pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
+      command: 'tmux',
+      args,
+      cwd: this.#session.cwd,
+      detachable: true,
+    })
+
+    if (this.#disposed) {
+      pipe.exited.catch(() => undefined)
+      pipe.close()
+      return
+    }
+
+    const parser = new TmuxControlParser({
+      onOutput: (event) => {
+        if (this.#paneId === undefined) this.#paneId = event.paneId
+        this.#handleTmuxOutput(event.data)
+      },
+      onSubscriptionChanged: (event) => {
+        if (event.name !== SUBSCRIPTION_NAME) return
+        const parsed = parseSubscriptionMetadata(event.value)
+        if (parsed !== undefined) {
+          this.#stateMachine.onTmuxMetadata(parsed)
+        }
+      },
+      onPause: (paneId) => {
+        // Resume pane flow control once Hub has consumed output.
+        void this.#sendControlCommand(buildControlContinuePaneCommand(paneId)).catch(() => undefined)
+      },
+      onExit: () => {
+        // Control client exited (e.g. session killed or detached).
+      },
+    })
+
+    this.#pipe = pipe
+    this.#parser = parser
+    this.#reconnectAttempt = 0
+
+    pipe.stdout.on('data', (chunk: Buffer | Uint8Array) => {
+      const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)
+      parser.feed(bytes)
+    })
+
+    void pipe.exited.then(
+      () => {
+        this.#handlePipeDisconnected(pipe, false)
+      },
+      (err: unknown) => {
+        const isTransportDrop = err instanceof HelmxError && err.code === 'node_pipe_closed'
+        this.#handlePipeDisconnected(pipe, isTransportDrop)
+      },
+    )
+
+    // Bootstrap metadata, pane ID, optional subscription, and initial ring buffer snapshot.
+    try {
+      await this.refreshMetadata()
+      if (this.#capabilities.supportsSubscription && this.#paneId !== undefined) {
+        await this.#sendControlCommand(
+          buildControlSubscriptionCommand(SUBSCRIPTION_NAME, this.#paneId),
+        ).catch(() => undefined)
+      }
+      // Re-hydrate any browser clients waiting across a reconnect window.
+      for (const client of this.#clients.values()) {
+        this.#beginClientHydration(client)
+      }
+    } catch {
+      // Pipe may have disconnected mid-bootstrap; exit handler manages reconnect.
+    }
+  }
+
+  #handlePipeDisconnected(pipe: TerminalPipeHandle, isTransportDrop: boolean): void {
+    if (this.#pipe !== pipe) return
+    this.#pipe = undefined
+    const parser = this.#parser
+    this.#parser = undefined
+    parser?.failPendingCommands(
+      new HelmxError('node_pipe_closed', 'tmux control pipe disconnected', 503),
+    )
+
+    if (this.#disposed || this.#session.desiredState === 'closing') return
+
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online || isTransportDrop) {
+      // Keep browser WS clients open and show reconnecting banner.
+      this.#stateMachine.setProcessState('offline')
+      this.#broadcastControl({
+        type: 'status',
+        phase: 'reconnecting',
+        reason: 'node_restarting',
+      })
+      if (node?.online) {
+        this.#scheduleReconnect()
+      }
+      return
+    }
+
+    // Node is online, pipe closed cleanly: schedule reconnect / reconcile check.
+    this.#scheduleReconnect()
+  }
+
+  #scheduleReconnect(): void {
+    if (this.#disposed || this.#reconnectTimer !== undefined || this.#pipe !== undefined) return
+    const delay =
+      RECONNECT_BACKOFF_MS[Math.min(this.#reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)]!
+    this.#reconnectAttempt += 1
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = undefined
+      if (this.#disposed || this.#pipe !== undefined) return
+      const node = this.#provider.getNodeInfo(this.#session.nodeId)
+      if (!node?.online) return
+      void this.attach().catch(() => {
+        if (!this.#disposed && this.#pipe === undefined) {
+          this.#scheduleReconnect()
+        }
+      })
+    }, delay)
+    this.#reconnectTimer.unref?.()
+  }
+
+  #clearReconnectTimer(): void {
+    if (this.#reconnectTimer !== undefined) {
+      clearTimeout(this.#reconnectTimer)
+      this.#reconnectTimer = undefined
+    }
+  }
+
+  /**
+   * Detach ONLY the Hub `tmux -C` control pipe (never kills the node tmux
+   * session or server).
+   */
+  detach(): void {
+    this.#clearReconnectTimer()
+    if (this.#resizeTimer !== undefined) {
+      clearTimeout(this.#resizeTimer)
+      this.#resizeTimer = undefined
+    }
+    const pipe = this.#pipe
+    const parser = this.#parser
+    this.#pipe = undefined
+    this.#parser = undefined
+    parser?.failPendingCommands(new HelmxError('terminal_detached', 'Terminal actor detached', 409))
+    if (pipe !== undefined) {
+      try {
+        pipe.close()
+      } catch {
+        // Best effort close on detach.
+      }
+    }
+  }
+
+  /** Permanently dispose actor resources and close attached browser WS connections. */
+  dispose(wsCloseCode = 4009, wsCloseReason = 'plugin_stopped'): void {
+    this.#disposed = true
+    this.detach()
+    this.#stateMachine.dispose()
+    for (const client of this.#clients.values()) {
+      this.#cleanupClient(client, wsCloseCode, wsCloseReason)
+    }
+    this.#clients.clear()
+    this.#notifyWaiters()
+    this.#stateListeners.clear()
+  }
+
+  /** Attach an interactive browser WS client and start best-effort hydration. */
+  attachClient(conn: TerminalChannelClient): string {
+    const clientId = randomUUID()
+    const attachment: ClientAttachment = {
+      clientId,
+      conn,
+      phase: 'hydrating',
+      focused: false,
+      hydrationQueue: [],
+      hydrationQueueBytes: 0,
+      rehydrateTimer: undefined,
+      closed: false,
+    }
+    this.#clients.set(clientId, attachment)
+    this.#onClientCountChange(this)
+
+    conn.onMessage((data) => {
+      this.#handleClientMessage(attachment, data)
+    })
+
+    conn.onClose(() => {
+      if (attachment.closed) return
+      attachment.closed = true
+      if (attachment.rehydrateTimer !== undefined) {
+        clearTimeout(attachment.rehydrateTimer)
+        attachment.rehydrateTimer = undefined
+      }
+      this.#clients.delete(clientId)
+      this.#syncFocusedCount()
+      this.#onClientCountChange(this)
+    })
+
+    if (this.#pipe !== undefined) {
+      this.#beginClientHydration(attachment)
+    } else {
+      const node = this.#provider.getNodeInfo(this.#session.nodeId)
+      this.#sendJsonToClient(attachment, {
+        type: 'status',
+        phase: 'reconnecting',
+        reason: node?.online ? 'attaching' : 'node_restarting',
+      })
+      this.#sendJsonToClient(attachment, {
+        type: 'runtime',
+        detail: this.getDetailedRuntime(),
+      })
+      if (node?.online) {
+        void this.attach().catch(() => undefined)
+      }
+    }
+
+    return clientId
+  }
+
+  /** Close all attached WS clients (e.g. on terminal close or plugin stop). */
+  closeAllClients(code: number, reason: string): void {
+    for (const client of [...this.#clients.values()]) {
+      this.#cleanupClient(client, code, reason)
+    }
+    this.#clients.clear()
+    this.#syncFocusedCount()
+    this.#onClientCountChange(this)
+  }
+
+  #cleanupClient(client: ClientAttachment, code: number, reason: string): void {
+    if (client.closed) return
+    client.closed = true
+    if (client.rehydrateTimer !== undefined) {
+      clearTimeout(client.rehydrateTimer)
+      client.rehydrateTimer = undefined
+    }
+    client.hydrationQueue = []
+    client.hydrationQueueBytes = 0
+    try {
+      client.conn.close(code, reason)
+    } catch {
+      // Ignore already-closed client connections.
+    }
+  }
+
+  /**
+   * Perform an on-demand `display-message` query over the control pipe to get
+   * authoritative pane state (bypasses tmux's ~1Hz subscription throttle).
+   */
+  async refreshMetadata(): Promise<void> {
+    if (this.#pipe === undefined) return
+    const target = this.#paneId ?? this.#session.tmuxSessionName
+    const res = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
+    const line = res.lines[0]
+    if (line === undefined) return
+    const meta = parseHydrationQueryOutput(line)
+    if (meta === undefined) return
+    if (meta.paneId.length > 0) this.#paneId = meta.paneId
+    this.#cols = meta.cols
+    this.#rows = meta.rows
+    this.#stateMachine.onTmuxMetadata({
+      foregroundCommand: meta.foregroundCommand,
+      paneTitle: meta.paneTitle,
+      paneDead: meta.paneDead,
+      exitCode: meta.exitCode,
+      hookStateRaw: meta.hookStateRaw,
+    })
+    this.#stateMachine.flushPendingTransition()
+  }
+
+  /**
+   * Authoritative `read`: queries live `tmux capture-pane` when online and
+   * attached (`source: 'live_tmux'`), falling back to bounded ring buffer when
+   * offline (`source: 'cached_tail'`).
+   */
+  async readOutput(options?: { lines?: number; ansi?: boolean }): Promise<TerminalReadResult> {
+    const requestedLines = Math.max(
+      1,
+      Math.min(MAX_READ_LINES, Math.floor(options?.lines ?? DEFAULT_READ_LINES)),
+    )
+    const runtime = this.getDetailedRuntime()
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+
+    if (node?.online && this.#pipe !== undefined) {
+      const target = this.#paneId ?? this.#session.tmuxSessionName
+      try {
+        const res = await this.#sendControlCommand(
+          buildControlCapturePaneCommand(target, {
+            ansi: options?.ansi === true,
+            startLine: -requestedLines,
+          }),
+        )
+        const lines = [...res.lines]
+        while (lines.length > 0 && lines[lines.length - 1] === '') {
+          lines.pop()
+        }
+        const truncated = lines.length > requestedLines
+        const slice = truncated ? lines.slice(lines.length - requestedLines) : lines
+        return {
+          id: this.#session.id,
+          content: slice.join('\n'),
+          lines: slice.length,
+          truncated,
+          source: 'live_tmux',
+          processState: this.getDetailedRuntime().processState,
+          generation: this.#session.generation,
+        }
+      } catch {
+        // Fall through honestly to cached_tail if pipe dropped mid-read.
+      }
+    }
+
+    const cached = this.#ringBuffer.getText(requestedLines)
+    return {
+      id: this.#session.id,
+      content: cached.content,
+      lines: cached.lines,
+      truncated: cached.truncated,
+      source: 'cached_tail',
+      processState: runtime.processState,
+      generation: this.#session.generation,
+    }
+  }
+
+  /** Send literal UTF-8 text and/or allowlisted named keys via the control pipe. */
+  async sendInput(input: {
+    text?: string | Uint8Array
+    enter?: boolean
+    keys?: readonly string[]
+    humanInteraction?: boolean
+  }): Promise<void> {
+    if (this.#pipe === undefined) {
+      const node = this.#provider.getNodeInfo(this.#session.nodeId)
+      if (!node?.online) {
+        throw new HelmxError('node_offline', `Node '${this.#session.nodeId}' is offline`, 409, {
+          nodeId: this.#session.nodeId,
+        })
+      }
+      await this.attach()
+      if (this.#pipe === undefined) {
+        throw new HelmxError(
+          'terminal_not_attached',
+          `Terminal '${this.#session.id}' is not attached to tmux`,
+          409,
+        )
+      }
+    }
+
+    const target = this.#paneId ?? this.#session.tmuxSessionName
+    const commands: string[] = []
+
+    if (input.text !== undefined) {
+      const bytes =
+        typeof input.text === 'string' ? utf8Encoder.encode(input.text) : input.text
+      if (bytes.length > MAX_SEND_TEXT_BYTES) {
+        throw new HelmxError(
+          'validation_error',
+          `Input text exceeds maximum limit of ${MAX_SEND_TEXT_BYTES} bytes`,
+          400,
+        )
+      }
+      commands.push(
+        ...buildControlSendLiteralCommands(
+          target,
+          bytes,
+          this.#capabilities.supportsSendKeysHexUtf8,
+        ),
+      )
+    }
+
+    if (input.enter === true) {
+      commands.push(buildControlSendNamedKeyCommand(target, 'Enter'))
+    }
+
+    if (input.keys !== undefined && input.keys.length > 0) {
+      for (const key of input.keys) {
+        commands.push(buildControlSendNamedKeyCommand(target, key))
+      }
+    }
+
+    if (commands.length === 0) return
+
+    if (input.humanInteraction) {
+      this.#lastHumanInteractionAt = this.#now()
+    }
+    this.#stateMachine.onUserInput()
+
+    for (const cmd of commands) {
+      await this.#sendControlCommand(cmd)
+    }
+  }
+
+  /** Schedule an `80ms` debounced `refresh-client -C` resize (`window-size latest`). */
+  scheduleResize(cols: number, rows: number): void {
+    const nextCols = clampCols(cols)
+    const nextRows = clampRows(rows)
+    this.#pendingResize = { cols: nextCols, rows: nextRows }
+    if (this.#resizeTimer !== undefined) {
+      clearTimeout(this.#resizeTimer)
+    }
+    this.#resizeTimer = setTimeout(() => {
+      this.#resizeTimer = undefined
+      const pending = this.#pendingResize
+      this.#pendingResize = undefined
+      if (pending === undefined || this.#disposed || this.#pipe === undefined) return
+      this.#cols = pending.cols
+      this.#rows = pending.rows
+      void this.#sendControlCommand(buildControlResizeCommand(pending.cols, pending.rows)).catch(
+        () => undefined,
+      )
+    }, this.#resizeDebounceMs)
+    this.#resizeTimer.unref?.()
+  }
+
+  /** Trigger a lossless redraw (`SIGWINCH`) and re-hydrate the requesting client. */
+  async triggerRedraw(client?: ClientAttachment): Promise<void> {
+    if (this.#pipe === undefined) return
+    const cols = this.#cols
+    const rows = this.#rows
+    if (cols > 11) {
+      await this.#sendControlCommand(buildControlResizeCommand(cols - 1, rows)).catch(
+        () => undefined,
+      )
+    }
+    await this.#sendControlCommand(buildControlResizeCommand(cols, rows)).catch(() => undefined)
+    if (client !== undefined && !client.closed) {
+      this.#beginClientHydration(client)
+    } else {
+      for (const c of this.#clients.values()) {
+        this.#beginClientHydration(c)
+      }
+    }
+  }
+
+  /**
+   * Handle `%output` bytes: advance monotonic `seq`, update ring buffer and
+   * state machine, and fan out to attached WS clients with independent
+   * `256 KiB` hydration queueing and `512 KiB` backpressure isolation.
+   */
+  #handleTmuxOutput(data: Uint8Array): void {
+    if (data.length === 0) return
+    this.#seq += 1
+    const seq = this.#seq
+
+    this.#ringBuffer.append(data)
+    this.#stateMachine.onOutputBytes(data)
+
+    for (const client of this.#clients.values()) {
+      if (client.closed) continue
+
+      if (client.phase === 'hydrating') {
+        if (client.hydrationQueueBytes + data.length > MAX_HYDRATION_QUEUE_BYTES) {
+          this.#markClientDesynced(client, 'hydration_queue_overflow')
+          continue
+        }
+        client.hydrationQueue.push({ seq, bytes: data })
+        client.hydrationQueueBytes += data.length
+        continue
+      }
+
+      if (client.phase === 'desynced') {
+        continue
+      }
+
+      // Live client: enforce per-client 512 KiB WS backpressure cap without affecting other clients.
+      if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) {
+        this.#markClientDesynced(client, 'client_backpressure')
+        continue
+      }
+
+      try {
+        client.conn.send(data)
+      } catch {
+        this.#markClientDesynced(client, 'send_failed')
+      }
+    }
+  }
+
+  #beginClientHydration(client: ClientAttachment): void {
+    if (client.closed || this.#pipe === undefined) return
+    if (client.rehydrateTimer !== undefined) {
+      clearTimeout(client.rehydrateTimer)
+      client.rehydrateTimer = undefined
+    }
+    client.phase = 'hydrating'
+    client.hydrationQueue = []
+    client.hydrationQueueBytes = 0
+
+    this.#sendJsonToClient(client, { type: 'status', phase: 'hydrating' })
+
+    const target = this.#paneId ?? this.#session.tmuxSessionName
+    void (async () => {
+      try {
+        const metaRes = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
+        if (client.closed || client.phase !== 'hydrating') return
+        const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
+        if (meta?.paneId && meta.paneId.length > 0) this.#paneId = meta.paneId
+        const alternateOn = meta?.alternateOn ?? false
+        const cols = meta?.cols ?? this.#cols
+        const rows = meta?.rows ?? this.#rows
+        const cursorX = meta?.cursorX ?? 0
+        const cursorY = meta?.cursorY ?? 0
+        const cursorVisible = meta?.cursorVisible ?? true
+
+        this.#cols = cols
+        this.#rows = rows
+        if (meta !== undefined) {
+          this.#stateMachine.onTmuxMetadata({
+            foregroundCommand: meta.foregroundCommand,
+            paneTitle: meta.paneTitle,
+            paneDead: meta.paneDead,
+            exitCode: meta.exitCode,
+            hookStateRaw: meta.hookStateRaw,
+          })
+        }
+
+        let snapshotSeq = this.#seq
+        const captureRes = await this.#sendControlCommand(
+          buildControlCapturePaneCommand(target, {
+            ansi: true,
+            startLine: alternateOn ? undefined : -2000,
+          }),
+          () => {
+            // Capture synchronously at the exact `%end` boundary before any trailing
+            // `%output` line in the same stdout chunk increments `this.#seq`.
+            snapshotSeq = this.#seq
+          },
+        )
+        if (client.closed || client.phase !== 'hydrating') return
+
+        const snapshotText = captureRes.lines.join('\r\n')
+        const snapshotBytes = utf8Encoder.encode(snapshotText)
+
+        // Seed ring buffer if empty so immediate cached_tail reads have context.
+        if (this.#ringBuffer.byteLength === 0 && captureRes.lines.length > 0) {
+          this.#ringBuffer.replaceFromSnapshot(captureRes.lines.join('\n'))
+        }
+
+        // 1. Reset frame
+        this.#sendJsonToClient(client, {
+          type: 'reset',
+          seq: snapshotSeq,
+          cols,
+          rows,
+          alternateOn,
+          cursorX,
+          cursorY,
+          cursorVisible,
+        })
+
+        // 2. Visible screen / scrollback snapshot bytes
+        if (snapshotBytes.length > 0) {
+          client.conn.send(snapshotBytes)
+        }
+
+        // 3. Replay only delta frames strictly newer than snapshotSeq
+        const queued = client.hydrationQueue
+        client.hydrationQueue = []
+        client.hydrationQueueBytes = 0
+        for (const item of queued) {
+          if (item.seq <= snapshotSeq) continue
+          if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) {
+            this.#markClientDesynced(client, 'client_backpressure')
+            return
+          }
+          client.conn.send(item.bytes)
+        }
+
+        // 4. Transition to live streaming
+        client.phase = 'live'
+        this.#sendJsonToClient(client, { type: 'seq', seq: this.#seq })
+        this.#sendJsonToClient(client, { type: 'status', phase: 'ready' })
+        this.#sendJsonToClient(client, { type: 'runtime', detail: this.getDetailedRuntime() })
+      } catch {
+        if (!client.closed && this.#pipe !== undefined) {
+          this.#markClientDesynced(client, 'hydration_failed')
+        }
+      }
+    })()
+  }
+
+  #markClientDesynced(client: ClientAttachment, reason: string): void {
+    if (client.closed) return
+    client.phase = 'desynced'
+    client.hydrationQueue = []
+    client.hydrationQueueBytes = 0
+    this.#sendJsonToClient(client, { type: 'desynced', reason, seq: this.#seq })
+    if (client.rehydrateTimer !== undefined) return
+    client.rehydrateTimer = setTimeout(() => {
+      client.rehydrateTimer = undefined
+      if (client.closed || this.#disposed || this.#pipe === undefined) return
+      if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) {
+        // Still congested: wait another cycle without impacting other clients.
+        this.#markClientDesynced(client, 'client_backpressure')
+        return
+      }
+      this.#beginClientHydration(client)
+    }, REHYDRATE_DEBOUNCE_MS)
+    client.rehydrateTimer.unref?.()
+  }
+
+  #handleClientMessage(client: ClientAttachment, raw: string | Uint8Array): void {
+    if (client.closed) return
+    if (raw instanceof Uint8Array) {
+      void this.sendInput({ text: raw, humanInteraction: true }).catch(() => undefined)
+      return
+    }
+    let msg: TerminalClientControlMessage
+    try {
+      msg = JSON.parse(raw) as TerminalClientControlMessage
+    } catch {
+      return
+    }
+    if (msg === null || typeof msg !== 'object') return
+
+    switch (msg.type) {
+      case 'data':
+        if (typeof msg.data === 'string') {
+          void this.sendInput({ text: msg.data, humanInteraction: true }).catch(() => undefined)
+        }
+        break
+      case 'keys':
+        if (Array.isArray(msg.keys)) {
+          const validKeys = msg.keys.filter(
+            (k): k is string => typeof k === 'string' && isAllowedNamedKey(k),
+          )
+          if (validKeys.length > 0) {
+            void this.sendInput({ keys: validKeys, humanInteraction: true }).catch(() => undefined)
+          }
+        }
+        break
+      case 'resize':
+        if (typeof msg.cols === 'number' && typeof msg.rows === 'number') {
+          client.cols = msg.cols
+          client.rows = msg.rows
+          this.scheduleResize(msg.cols, msg.rows)
+        }
+        break
+      case 'focus':
+        if (typeof msg.focused === 'boolean') {
+          client.focused = msg.focused
+          this.#syncFocusedCount()
+          // `window-size latest`: when a client regains focus with known dimensions, re-apply its size.
+          if (msg.focused && client.cols !== undefined && client.rows !== undefined) {
+            this.scheduleResize(client.cols, client.rows)
+          }
+        }
+        break
+      case 'redraw':
+        void this.triggerRedraw(client).catch(() => undefined)
+        break
+      case 'resync':
+        this.#beginClientHydration(client)
+        break
+      case 'reconnect':
+        if (this.#pipe === undefined) {
+          void this.attach().catch(() => undefined)
+        }
+        break
+    }
+  }
+
+  #syncFocusedCount(): void {
+    let focused = 0
+    for (const client of this.#clients.values()) {
+      if (!client.closed && client.focused) focused += 1
+    }
+    this.#stateMachine.setFocusedClients(focused)
+  }
+
+  #sendControlCommand(
+    commandLine: string,
+    onSettledSync?: () => void,
+  ): Promise<TmuxCommandResult> {
+    const pipe = this.#pipe
+    const parser = this.#parser
+    if (pipe === undefined || parser === undefined) {
+      return Promise.reject(
+        new HelmxError('node_pipe_closed', 'tmux control pipe is not connected', 503),
+      )
+    }
+    const promise = parser.enqueueCommand(onSettledSync)
+    try {
+      pipe.stdin.write(`${commandLine}\n`)
+    } catch (err) {
+      const wrapped = new HelmxError(
+        'node_pipe_closed',
+        `Failed to write tmux control command: ${errorMessageOf(err)}`,
+        503,
+      )
+      parser.failPendingCommands(wrapped)
+      return Promise.reject(wrapped)
+    }
+    return promise
+  }
+
+  #sendJsonToClient(client: ClientAttachment, msg: TerminalServerControlMessage): void {
+    if (client.closed) return
+    try {
+      client.conn.send(JSON.stringify(msg))
+    } catch {
+      // Ignore send errors on closing sockets.
+    }
+  }
+
+  #broadcastControl(msg: TerminalServerControlMessage): void {
+    const encoded = JSON.stringify(msg)
+    for (const client of this.#clients.values()) {
+      if (client.closed) continue
+      try {
+        client.conn.send(encoded)
+      } catch {
+        // Ignore send errors on closing sockets.
+      }
+    }
+  }
+
+  #broadcastRuntime(): void {
+    if (this.#clients.size === 0) return
+    this.#broadcastControl({ type: 'runtime', detail: this.getDetailedRuntime() })
+  }
+
+  #notifyWaiters(): void {
+    for (const listener of [...this.#stateListeners]) {
+      listener()
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded TTL LRU cache for `terminal.send` requestId deduplication
+// ---------------------------------------------------------------------------
+
+class SendDedupCache {
+  readonly #ttlMs: number
+  readonly #maxEntries: number
+  readonly #now: () => number
+  readonly #entries = new Map<string, number>()
+
+  constructor(
+    ttlMs = SEND_DEDUP_TTL_MS,
+    maxEntries = SEND_DEDUP_MAX_ENTRIES,
+    now: () => number = () => Date.now(),
+  ) {
+    this.#ttlMs = ttlMs
+    this.#maxEntries = maxEntries
+    this.#now = now
+  }
+
+  has(key: string): boolean {
+    const ts = this.#entries.get(key)
+    if (ts === undefined) return false
+    if (this.#now() - ts > this.#ttlMs) {
+      this.#entries.delete(key)
+      return false
+    }
+    // Refresh LRU position.
+    this.#entries.delete(key)
+    this.#entries.set(key, ts)
+    return true
+  }
+
+  record(key: string): void {
+    const now = this.#now()
+    this.#prune(now)
+    this.#entries.delete(key)
+    this.#entries.set(key, now)
+    while (this.#entries.size > this.#maxEntries) {
+      const oldest = this.#entries.keys().next().value
+      if (oldest === undefined) break
+      this.#entries.delete(oldest)
+    }
+  }
+
+  clear(): void {
+    this.#entries.clear()
+  }
+
+  #prune(now: number): void {
+    for (const [k, ts] of this.#entries) {
+      if (now - ts > this.#ttlMs) this.#entries.delete(k)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TerminalManager: coordinates persistence, actors, 13 actions, reconcile, stop
+// ---------------------------------------------------------------------------
+
+export interface TerminalManagerOptions {
+  provider: TerminalPipeProvider
+  identityDoc: TerminalDocStore<TerminalIdentityDoc>
+  sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
+  presetsDoc: TerminalDocStore<TerminalPresetsDoc>
+  summaryDoc: TerminalDocStore<TerminalSummaryDoc>
+  debounceMs?: number
+  silenceMs?: number
+  resizeDebounceMs?: number
+  timers?: Partial<StateMachineTimers>
+  onRevokeChannels?: () => void
+}
+
+export interface CreateTerminalInput {
+  nodeId: string
+  cwd: string
+  presetId?: string
+  title?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cols?: number
+  rows?: number
+  requestId?: string
+  conversationId?: number
+}
+
+export interface SendTerminalInput {
+  id: string
+  text?: string
+  enter?: boolean
+  keys?: string[]
+  requestId?: string
+  expectedGeneration?: number
+}
+
+export interface WaitTerminalInput {
+  id: string
+  targets?: TerminalWaitTarget[]
+  timeoutMs?: number
+  includeTailLines?: number
+}
+
+interface ActiveWaitRecord {
+  waitId: string
+  terminalId: string
+  nodeId: string
+}
+
+function generateOwnerId(): string {
+  return randomBytes(6).toString('hex')
+}
+
+function generateTmuxSessionName(terminalId: string): string {
+  const safe = terminalId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)
+  return `term_${safe}`
+}
+
+export class TerminalManager {
+  readonly #provider: TerminalPipeProvider
+  readonly #identityDoc: TerminalDocStore<TerminalIdentityDoc>
+  readonly #sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
+  readonly #presetsDoc: TerminalDocStore<TerminalPresetsDoc>
+  readonly #summaryDoc: TerminalDocStore<TerminalSummaryDoc>
+  readonly #debounceMs?: number
+  readonly #silenceMs?: number
+  readonly #resizeDebounceMs?: number
+  readonly #timers?: Partial<StateMachineTimers>
+  readonly #now: () => number
+  readonly #onRevokeChannels?: () => void
+
+  readonly #actors = new Map<string, TerminalActor>()
+  readonly #probeCache = new Map<string, NodeTmuxCapabilities>()
+  readonly #activeWaits = new Map<string, ActiveWaitRecord>()
+  readonly #sendDedup: SendDedupCache
+  readonly #locks = createKeyedQueue<string>()
+  readonly #unsubscribes: Array<() => void> = []
+
+  #ownerId!: string
+  #stopController = new AbortController()
+  #lastPublishedSummary: TerminalSummaryDoc | undefined
+  #stopped = false
+
+  constructor(options: TerminalManagerOptions) {
+    this.#provider = options.provider
+    this.#identityDoc = options.identityDoc
+    this.#sessionsDoc = options.sessionsDoc
+    this.#presetsDoc = options.presetsDoc
+    this.#summaryDoc = options.summaryDoc
+    this.#debounceMs = options.debounceMs
+    this.#silenceMs = options.silenceMs
+    this.#resizeDebounceMs = options.resizeDebounceMs
+    this.#timers = options.timers
+    this.#now = options.timers?.now ?? (() => Date.now())
+    this.#onRevokeChannels = options.onRevokeChannels
+    this.#sendDedup = new SendDedupCache(SEND_DEDUP_TTL_MS, SEND_DEDUP_MAX_ENTRIES, this.#now)
+  }
+
+  /** Initialize persistent `ownerId` and publish initial `summary` doc. */
+  async start(): Promise<void> {
+    this.#stopped = false
+    this.#stopController = new AbortController()
+
+    const existing = this.#identityDoc.get()
+    if (existing && typeof existing.ownerId === 'string' && existing.ownerId.length >= 8) {
+      this.#ownerId = existing.ownerId
+    } else {
+      this.#ownerId = generateOwnerId()
+      this.#identityDoc.set({ ownerId: this.#ownerId, createdAt: this.#now() })
+      await this.#identityDoc.flush()
+    }
+
+    this.#publishSummary(true)
+  }
+
+  get ownerId(): string {
+    if (!this.#ownerId) {
+      const existing = this.#identityDoc.get()
+      this.#ownerId = existing?.ownerId || generateOwnerId()
+    }
+    return this.#ownerId
+  }
+
+  /** Register an external event unsubscribe callback cleaned up in step 4 of `stop()`. */
+  trackUnsubscribe(unsub: () => void): void {
+    this.#unsubscribes.push(unsub)
+  }
+
+  /** Handle `node.changed` events (cache invalidation + offline marking + reconcile). */
+  async onNodeChanged(nodeId: string, online: boolean): Promise<void> {
+    this.#probeCache.delete(nodeId)
+    if (!online) {
+      for (const actor of this.#actors.values()) {
+        if (actor.session.nodeId === nodeId) {
+          actor.detach()
+          actor.markProcessState('offline')
+        }
+      }
+      this.#publishSummary()
+      return
+    }
+    if (!this.#stopped) {
+      await this.reconcile(nodeId)
+    }
+  }
+
+  /** Verify terminal exists & is open before issuing a channel ticket or accepting WS attach. */
+  authorizeTerminalChannel(terminalId: string, scope?: TerminalScopeGuardContext): { terminalId: string } {
+    const session = this.#requireOpenSession(terminalId)
+    assertTerminalAccessAllowedByScope(scope, session)
+    return { terminalId: session.id }
+  }
+
+  /** Attach an authenticated interactive WS connection to the terminal's singleton actor. */
+  attachClient(terminalId: string, conn: TerminalChannelClient): string {
+    const session = this.#requireOpenSession(terminalId)
+    const actor = this.#ensureActor(session)
+    return actor.attachClient(conn)
+  }
+
+  // -------------------------------------------------------------------------
+  // 13 Public Actions
+  // -------------------------------------------------------------------------
+
+  /** 1. `list` */
+  list(
+    input?: { nodeId?: string; conversationId?: number },
+    scope?: TerminalScopeGuardContext,
+  ): { items: TerminalViewItem[] } {
+    let sessions = this.#getSessions().filter((s) => s.desiredState === 'open')
+    if (input?.nodeId !== undefined && input.nodeId.trim().length > 0) {
+      sessions = sessions.filter((s) => s.nodeId === input.nodeId!.trim())
+    }
+    if (input?.conversationId !== undefined) {
+      sessions = sessions.filter((s) => s.conversationId === input.conversationId)
+    }
+    sessions = filterTerminalsByScope(scope, sessions)
+    return {
+      items: sessions.map((s) => this.#toViewItem(s)),
+    }
+  }
+
+  /** 2. `probe_node` */
+  async probeNode(input: {
+    nodeId: string
+    refresh?: boolean
+  }): Promise<TerminalProbeNodeResult> {
+    const nodeId = input.nodeId.trim()
+    const node = this.#provider.getNodeInfo(nodeId)
+    if (!node) {
+      throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
+    }
+
+    const presets = this.presetsList().items
+    if (node.platform === 'win32') {
+      const caps = createUnsupportedWin32Capabilities(this.#now())
+      this.#probeCache.set(nodeId, caps)
+      return {
+        nodeId,
+        online: node.online,
+        capabilities: caps,
+        presets: presets.map((p) => ({
+          id: p.id,
+          name: p.name,
+          ...(p.probeBinary !== undefined ? { probeBinary: p.probeBinary } : {}),
+          available: false,
+          builtin: p.builtin === true,
+        })),
+      }
+    }
+
+    if (!node.online) {
+      throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
+    }
+
+    let caps = input.refresh ? undefined : this.#probeCache.get(nodeId)
+    if (caps === undefined) {
+      const probeBinaries = presets
+        .map((p) => p.probeBinary)
+        .filter((b): b is string => typeof b === 'string' && b.length > 0)
+      const { command, args } = buildProbeCommandArgs(probeBinaries)
+      const res = await this.#provider.exec(nodeId, command, args, { timeoutMs: 10_000 })
+      caps = parseProbeOutput(res.stdout, node.platform ?? 'linux', this.#now())
+      this.#probeCache.set(nodeId, caps)
+    }
+
+    return {
+      nodeId,
+      online: true,
+      capabilities: caps,
+      presets: presets.map((p) => ({
+        id: p.id,
+        name: p.name,
+        ...(p.probeBinary !== undefined ? { probeBinary: p.probeBinary } : {}),
+        available:
+          caps!.tmuxAvailable &&
+          (p.probeBinary === undefined || caps!.installedBinaries[p.probeBinary] === true),
+        builtin: p.builtin === true,
+      })),
+    }
+  }
+
+  /** 3. `create` */
+  async create(
+    input: CreateTerminalInput,
+    scope?: TerminalScopeGuardContext,
+  ): Promise<{ item: TerminalViewItem; deduplicated: boolean }> {
+    const lockKey = input.requestId ? `create:${input.requestId}` : 'create:__global__'
+    return this.#locks.enqueue(lockKey, async () => {
+      const nodeId = input.nodeId.trim()
+      const cwd = input.cwd.trim()
+      if (nodeId.length === 0 || cwd.length === 0) {
+        throw new HelmxError('validation_error', 'nodeId and cwd are required', 400)
+      }
+
+      const presets = this.presetsList().items
+      const presetId = (input.presetId ?? 'shell').trim()
+      const preset = presets.find((p) => p.id === presetId)
+      if (!preset) {
+        throw new HelmxError('not_found', `Terminal preset '${presetId}' not found`, 404, {
+          presetId,
+        })
+      }
+
+      // 1. Enforce Profile.restrictToCwd BEFORE any node probe or remote IO.
+      const effectiveScope: TerminalScopeGuardContext | undefined =
+        scope !== undefined
+          ? {
+              ...scope,
+              canonicalizePath:
+                scope.canonicalizePath ??
+                (this.#provider.canonicalizePath
+                  ? (n, p) => this.#provider.canonicalizePath!(n, p)
+                  : undefined),
+            }
+          : undefined
+
+      await assertCreateAllowedByScope({
+        scope: effectiveScope,
+        nodeId,
+        cwd,
+        commandOverride: input.command,
+        presets,
+      })
+
+      // 2. Persisted `requestId` deduplication.
+      if (input.requestId !== undefined && input.requestId.trim().length > 0) {
+        const reqId = input.requestId.trim()
+        const existing = this.#getSessions().find(
+          (s) => s.desiredState === 'open' && s.requestId === reqId,
+        )
+        if (existing !== undefined) {
+          assertTerminalAccessAllowedByScope(scope, existing)
+          return { item: this.#toViewItem(existing), deduplicated: true }
+        }
+      }
+
+      // 3. Validate command, args, env (blocking reserved keys & NUL bytes), title, capacity.
+      const openSessions = this.#getSessions().filter((s) => s.desiredState === 'open')
+      if (openSessions.length >= MAX_TERMINALS) {
+        throw new HelmxError(
+          'validation_error',
+          `Maximum of ${MAX_TERMINALS} active terminals reached`,
+          400,
+        )
+      }
+
+      const validatedCmd = validateCommandAndArgs(
+        input.command ?? preset.command,
+        input.args ?? preset.args,
+      )
+      const mergedEnv = validateEnvMap({
+        ...(preset.env ?? {}),
+        ...(input.env ?? {}),
+      })
+      const title = validateTerminalTitle(
+        input.title ?? `${preset.name} (${cwd.split('/').filter(Boolean).pop() || cwd})`,
+      )
+
+      // 4. Node platform & tmux capability check.
+      const node = this.#provider.getNodeInfo(nodeId)
+      if (!node) {
+        throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
+      }
+      if (node.platform === 'win32') {
+        throw new HelmxError(
+          'terminal_platform_unsupported',
+          'Persistent terminals are not supported on native win32 nodes; target a Linux, macOS, or WSL2 node instead.',
+          400,
+          { nodeId, platform: 'win32' },
+        )
+      }
+      if (!node.online) {
+        throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
+      }
+
+      const probeResult = await this.probeNode({ nodeId })
+      if (!probeResult.capabilities.tmuxAvailable) {
+        throw new HelmxError(
+          'terminal_tmux_unavailable',
+          probeResult.capabilities.errorMessage ??
+            `tmux (>= 3.0) is unavailable on node '${nodeId}'`,
+          409,
+          { nodeId, capabilities: probeResult.capabilities },
+        )
+      }
+
+      // 5. Spawn isolated tmux session with pure-argv `new-session` and owner tags.
+      const id = `term_${randomBytes(6).toString('hex')}`
+      const ownerId = this.ownerId
+      const tmuxSessionName = generateTmuxSessionName(id)
+      const cols = clampCols(input.cols)
+      const rows = clampRows(input.rows)
+
+      // Inject ONLY HELMX_TERMINAL_ID and HELMX_TMUX_SOCKET (never user tokens).
+      const launchEnv: Record<string, string> = {
+        ...(mergedEnv ?? {}),
+        HELMX_TERMINAL_ID: id,
+        HELMX_TMUX_SOCKET: tmuxSocketName(ownerId),
+      }
+
+      const newSessionArgs = buildNewSessionArgs({
+        ownerId,
+        sessionName: tmuxSessionName,
+        cwd,
+        cols,
+        rows,
+        env: launchEnv,
+        command: validatedCmd.command,
+        args: validatedCmd.args,
+      })
+
+      const spawnRes = await this.#provider.exec(nodeId, 'tmux', newSessionArgs, {
+        cwd,
+        timeoutMs: 15_000,
+      })
+      if (spawnRes.exitCode !== 0) {
+        throw new HelmxError(
+          'terminal_create_failed',
+          `Failed to start tmux session on node '${nodeId}': ${spawnRes.stderr.trim() || `exit ${spawnRes.exitCode}`}`,
+          500,
+          { nodeId, stderr: spawnRes.stderr },
+        )
+      }
+
+      // Stamp ownership & remain-on-exit (required); optional feature flags are best-effort.
+      await this.#stampSessionOptions(nodeId, tmuxSessionName, id, probeResult.capabilities)
+
+      const session: TerminalSession = {
+        id,
+        nodeId,
+        cwd,
+        title,
+        presetId: preset.id,
+        tmuxSessionName,
+        ownerId,
+        generation: 1,
+        ...(input.requestId?.trim() ? { requestId: input.requestId.trim() } : {}),
+        ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+        createdAt: this.#now(),
+        desiredState: 'open',
+        ...(validatedCmd.command !== undefined ? { command: validatedCmd.command } : {}),
+        ...(validatedCmd.args !== undefined ? { args: validatedCmd.args } : {}),
+        ...(mergedEnv !== undefined && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+      }
+
+      await this.#mutateSessions((current) => [...current, session])
+
+      const actor = this.#ensureActor(session, probeResult.capabilities)
+      await actor.attach()
+      this.#publishSummary()
+
+      return { item: this.#toViewItem(session), deduplicated: false }
+    })
+  }
+
+  /** 4. `read` */
+  async read(
+    input: { id: string; lines?: number; ansi?: boolean },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<TerminalReadResult> {
+    const session = this.#requireOpenSession(input.id)
+    assertTerminalAccessAllowedByScope(scope, session)
+    const actor = this.#ensureActor(session)
+    return actor.readOutput({ lines: input.lines, ansi: input.ansi })
+  }
+
+  /** 5. `send` */
+  async send(
+    input: SendTerminalInput,
+    scope?: TerminalScopeGuardContext,
+  ): Promise<{ id: string; accepted: boolean; deduplicated: boolean; generation: number }> {
+    const session = this.#requireOpenSession(input.id)
+    assertTerminalAccessAllowedByScope(scope, session)
+
+    if (
+      input.expectedGeneration !== undefined &&
+      input.expectedGeneration !== session.generation
+    ) {
+      throw new HelmxError(
+        'terminal_generation_conflict',
+        `Generation conflict on terminal '${session.id}': expected ${input.expectedGeneration}, current ${session.generation}`,
+        409,
+        {
+          id: session.id,
+          expectedGeneration: input.expectedGeneration,
+          currentGeneration: session.generation,
+        },
+      )
+    }
+
+    if (input.text !== undefined) {
+      const byteLen = utf8Encoder.encode(input.text).length
+      if (byteLen > MAX_SEND_TEXT_BYTES) {
+        throw new HelmxError(
+          'validation_error',
+          `text exceeds maximum limit of ${MAX_SEND_TEXT_BYTES} bytes`,
+          400,
+        )
+      }
+    }
+    if (input.keys !== undefined) {
+      for (const key of input.keys) {
+        if (!isAllowedNamedKey(key)) {
+          throw new HelmxError(
+            'validation_error',
+            `Key '${key}' is not in the allowed named-key allowlist`,
+            400,
+            { key },
+          )
+        }
+      }
+    }
+
+    // 10-minute / 200-entry LRU requestId dedup.
+    const dedupKey =
+      input.requestId && input.requestId.trim().length > 0
+        ? `${session.id}:${session.generation}:${input.requestId.trim()}`
+        : undefined
+    if (dedupKey !== undefined && this.#sendDedup.has(dedupKey)) {
+      return {
+        id: session.id,
+        accepted: true,
+        deduplicated: true,
+        generation: session.generation,
+      }
+    }
+
+    const actor = this.#ensureActor(session)
+    await actor.sendInput({
+      text: input.text,
+      enter: input.enter,
+      keys: input.keys,
+      humanInteraction: false,
+    })
+
+    if (dedupKey !== undefined) {
+      this.#sendDedup.record(dedupKey)
+    }
+
+    return {
+      id: session.id,
+      accepted: true,
+      deduplicated: false,
+      generation: session.generation,
+    }
+  }
+
+  /** 6. `wait` */
+  async wait(
+    input: WaitTerminalInput,
+    scope?: TerminalScopeGuardContext,
+    callerSignal?: AbortSignal,
+  ): Promise<TerminalWaitResult> {
+    const session = this.#requireOpenSession(input.id)
+    assertTerminalAccessAllowedByScope(scope, session)
+
+    const timeoutMs = input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+    if (
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs < 100 ||
+      timeoutMs > MAX_WAIT_TIMEOUT_MS
+    ) {
+      throw new HelmxError(
+        'validation_error',
+        `wait timeoutMs must be between 100 and ${MAX_WAIT_TIMEOUT_MS}`,
+        400,
+        { timeoutMs },
+      )
+    }
+
+    const targets = new Set<TerminalWaitTarget>(
+      input.targets && input.targets.length > 0 ? input.targets : DEFAULT_WAIT_TARGETS,
+    )
+    const actor = this.#ensureActor(session)
+    const includeTailLines = input.includeTailLines ?? 0
+
+    const buildResult = (
+      status: TerminalWaitResult['status'],
+      matchedTarget?: TerminalWaitTarget,
+    ): TerminalWaitResult => {
+      const rt = actor.getDetailedRuntime()
+      const tail =
+        includeTailLines > 0 ? actor.getRingBufferText(includeTailLines).content : undefined
+      return {
+        id: session.id,
+        status,
+        ...(matchedTarget !== undefined ? { matchedTarget } : {}),
+        processState: rt.processState,
+        agentSignal: rt.agentSignal,
+        generation: actor.session.generation,
+        ...(tail !== undefined ? { tail } : {}),
+      }
+    }
+
+    if (callerSignal?.aborted || this.#stopController.signal.aborted) {
+      return buildResult('cancelled')
+    }
+
+    // Refresh tmux metadata on demand to bypass ~1Hz subscription throttling.
+    if (actor.isPipeAttached) {
+      await actor.refreshMetadata().catch(() => undefined)
+    }
+
+    const checkMatch = (): TerminalWaitTarget | undefined => {
+      const rt = actor.getDetailedRuntime()
+      if (targets.has('exited') && rt.processState === 'exited') return 'exited'
+      if (targets.has('offline') && rt.processState === 'offline') return 'offline'
+      if (targets.has('needs_attention') && rt.agentSignal.kind === 'needs_attention') {
+        return 'needs_attention'
+      }
+      if (targets.has('idle_hint') && rt.agentSignal.kind === 'idle_hint') return 'idle_hint'
+      return undefined
+    }
+
+    const immediate = checkMatch()
+    if (immediate !== undefined) {
+      return buildResult('matched', immediate)
+    }
+
+    const waitId = randomUUID()
+    this.#activeWaits.set(waitId, {
+      waitId,
+      terminalId: session.id,
+      nodeId: session.nodeId,
+    })
+
+    return new Promise<TerminalWaitResult>((resolve) => {
+      let settled = false
+      let refreshInFlight = false
+
+      const finish = (
+        status: TerminalWaitResult['status'],
+        matchedTarget?: TerminalWaitTarget,
+      ): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        clearInterval(metaRefreshTimer)
+        unsubState()
+        callerSignal?.removeEventListener('abort', onAbort)
+        this.#stopController.signal.removeEventListener('abort', onAbort)
+        this.#activeWaits.delete(waitId)
+        resolve(buildResult(status, matchedTarget))
+      }
+
+      const onAbort = (): void => finish('cancelled')
+      const unsubState = actor.subscribeState(() => {
+        const hit = checkMatch()
+        if (hit !== undefined) finish('matched', hit)
+      })
+
+      // On-demand metadata refresh while wait() is active: bypasses tmux's ~1Hz subscription
+      // throttling and detects `pane_dead` transitions that tmux 3.5a does not emit via -B.
+      const metaRefreshTimer = setInterval(() => {
+        if (settled || refreshInFlight || !actor.isPipeAttached) return
+        refreshInFlight = true
+        void actor
+          .refreshMetadata()
+          .catch(() => undefined)
+          .finally(() => {
+            refreshInFlight = false
+            if (!settled) {
+              const hit = checkMatch()
+              if (hit !== undefined) finish('matched', hit)
+            }
+          })
+      }, 250)
+      metaRefreshTimer.unref?.()
+
+      const timer = setTimeout(() => {
+        finish('timeout')
+      }, timeoutMs)
+      timer.unref?.()
+
+      callerSignal?.addEventListener('abort', onAbort, { once: true })
+      this.#stopController.signal.addEventListener('abort', onAbort, { once: true })
+
+      // Re-check after attaching listeners in case abort/state raced synchronously.
+      if (callerSignal?.aborted || this.#stopController.signal.aborted) {
+        finish('cancelled')
+        return
+      }
+      const postHit = checkMatch()
+      if (postHit !== undefined) {
+        finish('matched', postHit)
+      }
+    })
+  }
+
+  /** 7. `restart` */
+  async restart(
+    input: { id: string; expectedGeneration?: number },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<{ item: TerminalViewItem }> {
+    return this.#locks.enqueue(`term:${input.id}`, async () => {
+      const sessions = this.#getSessions()
+      const idx = sessions.findIndex((s) => s.id === input.id && s.desiredState === 'open')
+      if (idx === -1) {
+        throw new HelmxError('not_found', `Terminal '${input.id}' not found`, 404, {
+          id: input.id,
+        })
+      }
+      const session = sessions[idx]!
+      assertTerminalAccessAllowedByScope(scope, session)
+
+      if (
+        input.expectedGeneration !== undefined &&
+        input.expectedGeneration !== session.generation
+      ) {
+        throw new HelmxError(
+          'terminal_generation_conflict',
+          `Generation conflict on terminal '${session.id}': expected ${input.expectedGeneration}, current ${session.generation}`,
+          409,
+          {
+            id: session.id,
+            expectedGeneration: input.expectedGeneration,
+            currentGeneration: session.generation,
+          },
+        )
+      }
+
+      const node = this.#provider.getNodeInfo(session.nodeId)
+      if (!node?.online) {
+        throw new HelmxError('node_offline', `Compute node '${session.nodeId}' is offline`, 409, {
+          nodeId: session.nodeId,
+        })
+      }
+
+      const probe = await this.probeNode({ nodeId: session.nodeId })
+      if (!probe.capabilities.tmuxAvailable) {
+        throw new HelmxError(
+          'terminal_tmux_unavailable',
+          probe.capabilities.errorMessage ?? 'tmux is unavailable',
+          409,
+        )
+      }
+
+      const launchEnv: Record<string, string> = {
+        ...(session.env ?? {}),
+        HELMX_TERMINAL_ID: session.id,
+        HELMX_TMUX_SOCKET: tmuxSocketName(session.ownerId),
+      }
+
+      const respawnRes = await this.#provider.exec(
+        session.nodeId,
+        'tmux',
+        buildRespawnPaneArgs({
+          ownerId: session.ownerId,
+          target: session.tmuxSessionName,
+          cwd: session.cwd,
+          env: launchEnv,
+          command: session.command,
+          args: session.args,
+        }),
+        { cwd: session.cwd, timeoutMs: 15_000 },
+      )
+
+      if (respawnRes.exitCode !== 0) {
+        // Session may have been removed on tmux server; recreate cleanly.
+        const recreateRes = await this.#provider.exec(
+          session.nodeId,
+          'tmux',
+          buildNewSessionArgs({
+            ownerId: session.ownerId,
+            sessionName: session.tmuxSessionName,
+            cwd: session.cwd,
+            env: launchEnv,
+            command: session.command,
+            args: session.args,
+          }),
+          { cwd: session.cwd, timeoutMs: 15_000 },
+        )
+        if (recreateRes.exitCode !== 0) {
+          throw new HelmxError(
+            'terminal_restart_failed',
+            `Failed to restart terminal '${session.id}': ${recreateRes.stderr.trim() || `exit ${recreateRes.exitCode}`}`,
+            500,
+          )
+        }
+        await this.#stampSessionOptions(
+          session.nodeId,
+          session.tmuxSessionName,
+          session.id,
+          probe.capabilities,
+        )
+      }
+
+      const updated: TerminalSession = {
+        ...session,
+        generation: session.generation + 1,
+      }
+      await this.#mutateSessions((current) =>
+        current.map((s) => (s.id === session.id ? updated : s)),
+      )
+
+      const actor = this.#ensureActor(updated, probe.capabilities)
+      actor.updateSession(updated)
+      actor.markProcessState('running', { exitCode: null })
+      if (!actor.isPipeAttached) {
+        await actor.attach()
+      } else {
+        await actor.refreshMetadata().catch(() => undefined)
+      }
+      this.#publishSummary()
+
+      return { item: this.#toViewItem(updated) }
+    })
+  }
+
+  /** 8. `rename` */
+  async rename(
+    input: { id: string; title: string },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<{ item: TerminalViewItem }> {
+    const title = validateTerminalTitle(input.title)
+    return this.#locks.enqueue(`term:${input.id}`, async () => {
+      const sessions = this.#getSessions()
+      const idx = sessions.findIndex((s) => s.id === input.id && s.desiredState === 'open')
+      if (idx === -1) {
+        throw new HelmxError('not_found', `Terminal '${input.id}' not found`, 404, {
+          id: input.id,
+        })
+      }
+      const session = sessions[idx]!
+      assertTerminalAccessAllowedByScope(scope, session)
+
+      const updated: TerminalSession = { ...session, title }
+      await this.#mutateSessions((current) =>
+        current.map((s) => (s.id === session.id ? updated : s)),
+      )
+      this.#actors.get(session.id)?.updateSession(updated)
+
+      return { item: this.#toViewItem(updated) }
+    })
+  }
+
+  /** 9. `close` */
+  async close(
+    input: { id: string },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<{ id: string; closed: boolean; tombstoned: boolean }> {
+    return this.#locks.enqueue(`term:${input.id}`, async () => {
+      const sessions = this.#getSessions()
+      const idx = sessions.findIndex((s) => s.id === input.id)
+      if (idx === -1) {
+        throw new HelmxError('not_found', `Terminal '${input.id}' not found`, 404, {
+          id: input.id,
+        })
+      }
+      const session = sessions[idx]!
+      assertTerminalAccessAllowedByScope(scope, session)
+
+      const actor = this.#actors.get(session.id)
+      if (actor !== undefined) {
+        actor.dispose(1000, 'terminal_closed')
+        this.#actors.delete(session.id)
+      }
+
+      const node = this.#provider.getNodeInfo(session.nodeId)
+      if (!node?.online) {
+        // Offline closing tombstone: reconcile() will verify @helmx_owner & kill on reconnect.
+        await this.#mutateSessions((current) =>
+          current.map((s) => (s.id === session.id ? { ...s, desiredState: 'closing' } : s)),
+        )
+        this.#publishSummary()
+        return { id: session.id, closed: true, tombstoned: true }
+      }
+
+      await this.#killOwnedRemoteSession(session)
+      await this.#mutateSessions((current) => current.filter((s) => s.id !== session.id))
+      this.#publishSummary()
+      return { id: session.id, closed: true, tombstoned: false }
+    })
+  }
+
+  /** 10. `presets_list` */
+  presetsList(): { items: TerminalPreset[] } {
+    return { items: mergePresets(this.#presetsDoc.get()) }
+  }
+
+  /** 11. `preset_save` */
+  async presetSave(input: PresetSaveInput): Promise<{ item: TerminalPreset }> {
+    const { nextDoc, saved } = savePresetInDoc(this.#presetsDoc.get(), input)
+    this.#presetsDoc.set(nextDoc)
+    await this.#presetsDoc.flush()
+    return { item: saved }
+  }
+
+  /** 12. `preset_delete` */
+  async presetDelete(input: {
+    id: string
+  }): Promise<{ id: string; deleted: boolean; resetToBuiltin: boolean }> {
+    const { nextDoc, deleted, resetToBuiltin } = deletePresetFromDoc(
+      this.#presetsDoc.get(),
+      input.id,
+    )
+    this.#presetsDoc.set(nextDoc)
+    await this.#presetsDoc.flush()
+    return { id: input.id.trim(), deleted, resetToBuiltin }
+  }
+
+  /** 13. `complete_terminals` */
+  completeTerminals(
+    input?: { query?: string; limit?: number; nodeId?: string },
+    scope?: TerminalScopeGuardContext,
+  ): { items: TerminalCompletionItem[] } {
+    const query = (input?.query ?? '').trim().toLowerCase()
+    const limit = Math.max(1, Math.min(50, Math.floor(input?.limit ?? 20)))
+    const listed = this.list({ nodeId: input?.nodeId }, scope).items
+
+    const matched = listed.filter((item) => {
+      if (query.length === 0) return true
+      return (
+        item.title.toLowerCase().includes(query) ||
+        item.id.toLowerCase().includes(query) ||
+        item.nodeId.toLowerCase().includes(query) ||
+        item.cwd.toLowerCase().includes(query) ||
+        item.presetId.toLowerCase().includes(query)
+      )
+    })
+
+    // Prioritize terminals needing attention or unread at the top.
+    matched.sort((a, b) => {
+      const score = (x: TerminalViewItem): number =>
+        x.agentSignal.kind === 'needs_attention' ? 3 : x.unreadAttention ? 2 : x.processState === 'running' ? 1 : 0
+      return score(b) - score(a) || b.createdAt - a.createdAt
+    })
+
+    return {
+      items: matched.slice(0, limit).map((item) => ({
+        id: item.id,
+        label: item.title,
+        insertText: '',
+        hint: `${item.nodeId} · ${item.cwd} · ${item.processState}`,
+        icon: 'terminal',
+        reference: {
+          provider: TERMINAL_PLUGIN_ID,
+          id: item.id,
+          label: item.title,
+          hint: `${item.nodeId} · ${item.cwd}`,
+          icon: 'terminal',
+          target: `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}?id=${encodeURIComponent(item.id)}`,
+        },
+      })),
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Reconcile, nodeBusyReason, inUse, and deterministic 5-step stop()
+  // -------------------------------------------------------------------------
+
+  /**
+   * Reconcile Hub desired sessions against live tmux sessions on online nodes:
+   * - Strictly verifies `@helmx_owner === ownerId` AND `@helmx_term_id` matches
+   *   a session in Hub `sessions` doc (ignores foreign/unknown sessions);
+   * - Cleans up `desiredState: 'closing'` offline tombstones once node returns;
+   * - Re-attaches live `open` sessions or marks missing ones `exited` honestly.
+   */
+  async reconcile(targetNodeId?: string): Promise<void> {
+    if (this.#stopped) return
+    const allSessions = this.#getSessions()
+    const nodeIds = new Set<string>()
+    for (const s of allSessions) {
+      if (targetNodeId === undefined || s.nodeId === targetNodeId) {
+        nodeIds.add(s.nodeId)
+      }
+    }
+
+    const removedTombstoneIds = new Set<string>()
+
+    for (const nodeId of nodeIds) {
+      const node = this.#provider.getNodeInfo(nodeId)
+      const nodeSessions = allSessions.filter((s) => s.nodeId === nodeId)
+
+      if (!node?.online) {
+        for (const s of nodeSessions) {
+          if (s.desiredState === 'open') {
+            this.#ensureActor(s).markProcessState('offline')
+          }
+        }
+        continue
+      }
+
+      if (node.platform === 'win32') continue
+
+      let caps: NodeTmuxCapabilities
+      try {
+        caps = (await this.probeNode({ nodeId })).capabilities
+      } catch {
+        continue
+      }
+      if (!caps.tmuxAvailable) continue
+
+      const listRes = await this.#provider
+        .exec(nodeId, 'tmux', buildListSessionsArgs(this.ownerId), { timeoutMs: 10_000 })
+        .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
+
+      // Strictly index ONLY sessions carrying our exact `@helmx_owner === this.ownerId`.
+      const ownedByTermId = new Map<string, ReturnType<typeof parseListSessionsOutput>[number]>()
+      if (listRes.exitCode === 0) {
+        for (const entry of parseListSessionsOutput(listRes.stdout)) {
+          if (entry.ownerId !== this.ownerId) continue
+          if (entry.terminalId.length === 0) continue
+          ownedByTermId.set(entry.terminalId, entry)
+        }
+      }
+
+      for (const session of nodeSessions) {
+        const remote = ownedByTermId.get(session.id)
+
+        if (session.desiredState === 'closing') {
+          if (remote !== undefined && remote.ownerId === this.ownerId) {
+            await this.#provider
+              .exec(nodeId, 'tmux', buildKillSessionArgs(this.ownerId, remote.sessionName), {
+                timeoutMs: 10_000,
+              })
+              .catch(() => undefined)
+          }
+          removedTombstoneIds.add(session.id)
+          continue
+        }
+
+        const actor = this.#ensureActor(session, caps)
+        actor.updateCapabilities(caps)
+
+        if (remote === undefined) {
+          // Session vanished on node: honestly mark exited (never silently re-run CLI agents).
+          actor.detach()
+          actor.markProcessState('exited')
+          continue
+        }
+
+        if (remote.paneDead) {
+          actor.markProcessState('exited', { exitCode: remote.exitCode })
+        } else {
+          actor.markProcessState('running')
+        }
+        await actor.attach().catch(() => undefined)
+      }
+    }
+
+    if (removedTombstoneIds.size > 0) {
+      await this.#mutateSessions((current) =>
+        current.filter((s) => !removedTombstoneIds.has(s.id)),
+      )
+    }
+
+    this.#publishSummary()
+  }
+
+  /**
+   * Generic `nodeBusyReason(nodeId)` hook for node auto-upgrade gating:
+   * returns busy ONLY when a terminal on `nodeId` has recent real human
+   * interaction (`<= 30s`) with an attached client OR an active pending `wait`.
+   * Silent background terminals do NOT block node upgrades.
+   */
+  nodeBusyReason(nodeId: string): string | undefined {
+    for (const wait of this.#activeWaits.values()) {
+      if (wait.nodeId === nodeId) {
+        return `terminal '${wait.terminalId}' has an active wait operation`
+      }
+    }
+    const now = this.#now()
+    for (const actor of this.#actors.values()) {
+      if (actor.session.nodeId !== nodeId) continue
+      if (
+        actor.attachedClients > 0 &&
+        actor.lastHumanInteractionAt > 0 &&
+        now - actor.lastHumanInteractionAt <= ACTIVE_INTERACTION_BUSY_WINDOW_MS
+      ) {
+        return `terminal '${actor.id}' has recent interactive user input`
+      }
+    }
+    return undefined
+  }
+
+  /** Soft-block `inUse()` report for plugin disable/reload governance (overridable with `--force`). */
+  inUse(): PluginInUseItem[] {
+    const items: PluginInUseItem[] = []
+    for (const session of this.#getSessions()) {
+      if (session.desiredState !== 'open') continue
+      const actor = this.#actors.get(session.id)
+      const attached = actor?.attachedClients ?? 0
+      items.push({
+        kind: 'terminal',
+        id: session.id,
+        label:
+          attached > 0
+            ? `${session.title} (${session.nodeId}, ${attached} attached client${attached === 1 ? '' : 's'})`
+            : `${session.title} (${session.nodeId})`,
+      })
+    }
+    for (const wait of this.#activeWaits.values()) {
+      items.push({
+        kind: 'terminal_wait',
+        id: wait.waitId,
+        label: `active wait on terminal ${wait.terminalId}`,
+      })
+    }
+    return items
+  }
+
+  /**
+   * Deterministic 5-step `stop()` cleanup (NEVER kills any node `tmux` server
+   * or user tmux session):
+   * 1. Abort plugin-level `AbortController` to cancel all active `wait` calls;
+   * 2. Revoke unconsumed channel tickets & close all browser WS clients with `4009 plugin_stopped`;
+   * 3. Detach all `TerminalActor`s via `pipe.close()` only (zero `kill-session` / `kill-server`);
+   * 4. Clear all reconnect/debounce/silence timers and event subscriptions;
+   * 5. Flush `sessions` and `presets` docs.
+   */
+  async stop(): Promise<void> {
+    this.#stopped = true
+
+    // Step 1: abort all active wait actions immediately.
+    this.#stopController.abort()
+
+    // Step 2: revoke pending channel tickets & close all browser WS clients with 4009.
+    try {
+      this.#onRevokeChannels?.()
+    } catch {
+      // Best effort revoke.
+    }
+    for (const actor of this.#actors.values()) {
+      actor.closeAllClients(4009, 'plugin_stopped')
+    }
+
+    // Step 3 & Step 4: detach every actor pipe (never killing tmux) & clear timers/subscriptions.
+    for (const actor of this.#actors.values()) {
+      actor.dispose(4009, 'plugin_stopped')
+    }
+    this.#actors.clear()
+
+    while (this.#unsubscribes.length > 0) {
+      const unsub = this.#unsubscribes.pop()
+      try {
+        unsub?.()
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    this.#sendDedup.clear()
+    await this.#locks.drain()
+
+    // Step 5: flush durable docs.
+    await Promise.all([this.#sessionsDoc.flush(), this.#presetsDoc.flush()])
+  }
+
+  // -------------------------------------------------------------------------
+  // Internal helpers
+  // -------------------------------------------------------------------------
+
+  #getSessions(): TerminalSession[] {
+    return this.#sessionsDoc.get()?.items ?? []
+  }
+
+  /**
+   * Atomically re-read the latest `sessions` doc, apply a pure transform, and
+   * flush under a single serialized write lock so concurrent mutations across
+   * different terminals never overwrite each other across async awaits.
+   */
+  async #mutateSessions(
+    updater: (current: TerminalSession[]) => TerminalSession[],
+  ): Promise<void> {
+    await this.#locks.enqueue('__sessions_doc__', async () => {
+      const next = updater(this.#getSessions())
+      this.#sessionsDoc.set({ items: next })
+      await this.#sessionsDoc.flush()
+    })
+  }
+
+  #requireOpenSession(id: string): TerminalSession {
+    const trimmed = id.trim()
+    const found = this.#getSessions().find(
+      (s) => s.id === trimmed && s.desiredState === 'open',
+    )
+    if (!found) {
+      throw new HelmxError('not_found', `Terminal '${trimmed}' not found`, 404, { id: trimmed })
+    }
+    return found
+  }
+
+  #ensureActor(session: TerminalSession, caps?: NodeTmuxCapabilities): TerminalActor {
+    const existing = this.#actors.get(session.id)
+    if (existing !== undefined) {
+      existing.updateSession(session)
+      if (caps !== undefined) existing.updateCapabilities(caps)
+      return existing
+    }
+    const preset = this.presetsList().items.find((p) => p.id === session.presetId)
+    const fallbackCaps: NodeTmuxCapabilities =
+      caps ??
+      this.#probeCache.get(session.nodeId) ?? {
+        platform: this.#provider.getNodeInfo(session.nodeId)?.platform ?? 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        supportsControlMode: true,
+        supportsExtendedKeys: false,
+        supportsAllowPassthrough: false,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: false,
+        installedBinaries: {},
+        probedAt: 0,
+      }
+
+    const actor = new TerminalActor({
+      session,
+      preset,
+      capabilities: fallbackCaps,
+      provider: this.#provider,
+      debounceMs: this.#debounceMs,
+      silenceMs: this.#silenceMs,
+      resizeDebounceMs: this.#resizeDebounceMs,
+      timers: this.#timers,
+      onStateChange: (_actor, discreteChanged) => {
+        if (discreteChanged) this.#publishSummary()
+      },
+      onClientCountChange: () => {
+        this.#publishSummary()
+      },
+    })
+    this.#actors.set(session.id, actor)
+    return actor
+  }
+
+  #toViewItem(session: TerminalSession): TerminalViewItem {
+    const node = this.#provider.getNodeInfo(session.nodeId)
+    const actor = this.#actors.get(session.id)
+    const rt: TerminalDetailedRuntime = actor
+      ? actor.getDetailedRuntime()
+      : {
+          id: session.id,
+          processState: node?.online ? 'starting' : 'offline',
+          agentSignal: {
+            kind: 'unknown',
+            source: 'none',
+            confidence: 'low',
+            updatedAt: session.createdAt,
+          },
+          unreadAttention: false,
+          attachedClients: 0,
+          cols: DEFAULT_TERMINAL_COLS,
+          rows: DEFAULT_TERMINAL_ROWS,
+        }
+
+    return {
+      ...session,
+      processState: rt.processState,
+      agentSignal: rt.agentSignal,
+      unreadAttention: rt.unreadAttention,
+      attachedClients: rt.attachedClients,
+      ...(rt.foregroundCommand !== undefined ? { foregroundCommand: rt.foregroundCommand } : {}),
+      ...(rt.paneTitle !== undefined ? { paneTitle: rt.paneTitle } : {}),
+      cols: rt.cols,
+      rows: rt.rows,
+      ...(rt.exitCode !== undefined ? { exitCode: rt.exitCode } : {}),
+      ...(rt.lastActivityAt !== undefined ? { lastActivityAt: rt.lastActivityAt } : {}),
+      ...(rt.errorMessage !== undefined ? { errorMessage: rt.errorMessage } : {}),
+      nodeOnline: node?.online === true,
+    }
+  }
+
+  #publishSummary(force = false): void {
+    const openSessions = this.#getSessions().filter((s) => s.desiredState === 'open')
+    const next = projectTerminalSummary(
+      openSessions.map((session) => {
+        const actor = this.#actors.get(session.id)
+        if (actor !== undefined) {
+          const rt = actor.getDetailedRuntime()
+          return {
+            id: session.id,
+            processState: rt.processState,
+            signalKind: rt.agentSignal.kind,
+            unreadAttention: rt.unreadAttention,
+            attachedClients: rt.attachedClients,
+          }
+        }
+        const node = this.#provider.getNodeInfo(session.nodeId)
+        return {
+          id: session.id,
+          processState: node?.online ? 'starting' : 'offline',
+          signalKind: 'unknown',
+          unreadAttention: false,
+          attachedClients: 0,
+        }
+      }),
+    )
+
+    if (
+      !force &&
+      this.#lastPublishedSummary !== undefined &&
+      areTerminalSummariesEqual(this.#lastPublishedSummary, next)
+    ) {
+      return
+    }
+    this.#lastPublishedSummary = next
+    this.#summaryDoc.set(next)
+  }
+
+  async #stampSessionOptions(
+    nodeId: string,
+    sessionName: string,
+    terminalId: string,
+    caps: NodeTmuxCapabilities,
+  ): Promise<void> {
+    const ownerId = this.ownerId
+    await this.#provider.exec(
+      nodeId,
+      'tmux',
+      buildSetOptionArgs(ownerId, sessionName, '@helmx_owner', ownerId, 'session'),
+      { timeoutMs: 5_000 },
+    )
+    await this.#provider.exec(
+      nodeId,
+      'tmux',
+      buildSetOptionArgs(ownerId, sessionName, '@helmx_term_id', terminalId, 'session'),
+      { timeoutMs: 5_000 },
+    )
+    await this.#provider.exec(
+      nodeId,
+      'tmux',
+      buildSetOptionArgs(ownerId, sessionName, 'remain-on-exit', 'on', 'window'),
+      { timeoutMs: 5_000 },
+    )
+    // Optional capability options: applied best-effort so minor tmux differences never fail create.
+    if (caps.supportsExtendedKeys) {
+      await this.#provider
+        .exec(
+          nodeId,
+          'tmux',
+          buildSetOptionArgs(ownerId, sessionName, 'extended-keys', 'on', 'session'),
+          { timeoutMs: 5_000 },
+        )
+        .catch(() => undefined)
+    }
+    if (caps.supportsAllowPassthrough) {
+      await this.#provider
+        .exec(
+          nodeId,
+          'tmux',
+          buildSetOptionArgs(ownerId, sessionName, 'allow-passthrough', 'on', 'window'),
+          { timeoutMs: 5_000 },
+        )
+        .catch(() => undefined)
+    }
+  }
+
+  async #killOwnedRemoteSession(session: TerminalSession): Promise<void> {
+    // Verify `@helmx_owner` before killing to never disturb unrelated sessions.
+    const listRes = await this.#provider
+      .exec(session.nodeId, 'tmux', buildListSessionsArgs(session.ownerId), { timeoutMs: 10_000 })
+      .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
+    if (listRes.exitCode !== 0) return
+
+    const match = parseListSessionsOutput(listRes.stdout).find(
+      (entry) =>
+        entry.sessionName === session.tmuxSessionName && entry.ownerId === session.ownerId,
+    )
+    if (match === undefined) return
+
+    await this.#provider
+      .exec(session.nodeId, 'tmux', buildKillSessionArgs(session.ownerId, match.sessionName), {
+        timeoutMs: 10_000,
+      })
+      .catch(() => undefined)
+  }
+}

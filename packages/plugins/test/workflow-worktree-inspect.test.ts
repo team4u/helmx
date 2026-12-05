@@ -102,8 +102,13 @@ const INSPECT_RAW = {
 
 function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
   const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
-  const found = buttons.find((b) => (b.textContent ?? '').includes(text))
-  assert.ok(found !== undefined, `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent).join(' | ')}）`)
+  const found = buttons.find(
+    (b) => (b.textContent ?? '').includes(text) || (b.getAttribute('aria-label') ?? '').includes(text),
+  )
+  assert.ok(
+    found !== undefined,
+    `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent || b.getAttribute('aria-label') || '').join(' | ')}）`,
+  )
   return found
 }
 
@@ -189,31 +194,29 @@ test('工作流节点卡 WorktreeInspectSlot 工作台切签看改动 + 展开�
 
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
-    // 1. settled 工作流默认收起（未展开前不渲染 .chg-slot-bar），点击折叠按钮展开后渲染唯一只读 worktree-inspect
-    assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 0, 'completed run 默认收起，未展开前不渲染插槽')
-    const runToggle = ui.container.querySelector<HTMLButtonElement>('.wf-run-toggle')!
+    // 1. settled 工作流默认收起（未展开前不渲染子节点的 .chg-compact-slot-btn），点击折叠按钮展开后在节点头部动作区渲染唯一 compact file-diff 按钮
+    assert.equal(ui.container.querySelectorAll('.chg-compact-slot-btn').length, 0, 'completed run 默认收起，未展开前不渲染插槽')
+    const runToggle = ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!
     assert.equal(runToggle.getAttribute('aria-expanded'), 'false')
     await act(async () => { runToggle.click() })
     assert.equal(runToggle.getAttribute('aria-expanded'), 'true')
 
-    const slotBar = ui.container.querySelector('.chg-slot-bar')
-    assert.ok(slotBar !== null)
-    assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 1)
-    assert.equal(slotBar.querySelectorAll('button').length, 1, '插槽仅保留单一「View changes」只读入口')
+    const slotBtns = ui.container.querySelectorAll('.chg-compact-slot-btn')
+    assert.equal(slotBtns.length, 1, '子节点头部动作区渲染唯一 compact file-diff 入口')
     assert.equal(h.log.actions.length, 0)
 
-    // 点击「View changes」在会话上下文中直接切换工作台至 `plugin:builtin:changes/changes`
+    // 点击 compact file-diff 按钮在会话上下文中直接切换工作台至 `plugin:builtin:changes/changes`
     await act(async () => { buttonByText(ui.container, 'View changes').click() })
     assert.deepEqual(h.log.workbenchTabs, ['plugin:builtin:changes/changes'])
     assert.deepEqual(h.log.workbenchParams, [{ wt: 'local:/repo/.helmx-worktrees/app-ab12cd34' }])
     assert.deepEqual(h.log.splitScreens, [])
 
     // 展开节点详情后，不重复渲染插槽
-    const nodeToggle = ui.container.querySelector('button.wf-node-clickable') as HTMLButtonElement
+    const nodeToggle = ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-nested .helmx-exec-card-main[aria-expanded]')!
     await act(async () => { nodeToggle.click() })
-    assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 1, '展开节点详情不得重复渲染检视条')
+    assert.equal(ui.container.querySelectorAll('.chg-compact-slot-btn').length, 1, '展开节点详情不得重复渲染检视按钮')
 
-    // 2. Replay Popover：空白 args 提交沿用原会话
+    // 2. Replay Popover：卡片头部为 iconOnly 图标按钮（aria-label="Replay"），空白 args 提交沿用原会话
     await act(async () => { buttonByText(ui.container, 'Replay').click() })
     const popoverScope = document.body.querySelector('.wf-replay-popover') ?? document.body
     assert.match(popoverScope.textContent!, /Replay release \(wf_done\) in conversation #1/)
@@ -288,18 +291,20 @@ test('独立子代理卡与直接挂载的 WorkflowWorktreeInspectSlot：无 par
   })
   const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: parent }))
   try {
-    assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 0, 'settled 独立子代理默认收起')
-    const collapseBtn = ui.container.querySelector<HTMLButtonElement>('.wf-node-collapse-btn[aria-expanded]')!
+    // 统一 ExecutionCard：头部动作区直接提供 compact file-diff 按钮（与 Swarm 成员卡同位），卡片详情默认收起
+    const collapseBtn = ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-disclosure[aria-expanded]')!
     assert.equal(collapseBtn.getAttribute('aria-expanded'), 'false')
-    await act(async () => { collapseBtn.click() })
-    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+    assert.equal(ui.container.querySelectorAll('.chg-compact-slot-btn').length, 1)
 
-    assert.equal(ui.container.querySelectorAll('.chg-slot-bar').length, 1)
     await act(async () => { buttonByText(ui.container, 'View changes').click() })
     assert.deepEqual(h.log.workbenchTabs, ['plugin:builtin:changes/changes'])
     assert.deepEqual(h.log.workbenchParams, [{ wt: 'remote-1:/shared/wt' }])
     assert.deepEqual(h.log.splitScreens, [])
     assert.deepEqual(h.log.drawers, [], '工作台切签检视绝不触发打开抽屉')
+
+    await act(async () => { collapseBtn.click() })
+    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+    assert.equal(ui.container.querySelectorAll('.chg-compact-slot-btn').length, 1, '展开详情后仍保持唯一检视入口')
   } finally {
     ui.unmount()
   }

@@ -1,0 +1,324 @@
+/**
+ * Host slot & settings entrypoints for `builtin:terminal`:
+ * - `NodeTerminalsSection` (`NODE_DETAIL_SECTION_SLOT`): displays node tmux capability probe,
+ *   active terminals on this node, and one-click "New Terminal Here";
+ * - `TerminalSettingsPanel` (`settingsPanel`): compact summary `KvGrid`, persisted font-size
+ *   preference, and quick links to Workspace & Preset Manager.
+ * Exports only React components and TS types (Fast Refresh compliant).
+ */
+import './terminal.css'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { NodeDetailSlotProps } from '@helmx/protocol/browser'
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  HelperText,
+  HelmxIcon,
+  IconButton,
+  KvGrid,
+  List,
+  ListRow,
+  LoadingState,
+  ScreenSection,
+  Stack,
+  StatusLight,
+  usePersistedState,
+} from '@helmx/ui'
+import {
+  useHostNodes,
+  usePluginContext,
+  usePluginDoc,
+  usePluginLocale,
+  usePluginTranslator,
+} from '@helmx/plugin-client'
+import {
+  TERMINAL_COPY,
+  TERMINAL_DEFAULT_FONT_SIZE,
+  TERMINAL_MAX_FONT_SIZE,
+  TERMINAL_MIN_FONT_SIZE,
+  TERMINAL_PRESETS_DOC,
+  TERMINAL_SESSIONS_DOC,
+  TERMINAL_SUMMARY_DOC,
+  agentSignalBadgeTone,
+  agentSignalLabel,
+  buildTerminalScreenTarget,
+  formatErrorMessage,
+  formatTmuxVersionBadge,
+  parsePersistedFontSize,
+  parsePresetsDoc,
+  parseProbeNodeResult,
+  parseSessionsDoc,
+  parseSummaryDoc,
+  processStateLabel,
+  synthesizeTerminalList,
+  terminalStatusLightTone,
+  type TerminalProbeNodeResult,
+} from './types.ts'
+
+export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const t = usePluginTranslator()
+  const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
+  const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
+
+  const [probing, setProbing] = useState(false)
+  const [probe, setProbe] = useState<TerminalProbeNodeResult | null>(null)
+  const [probeError, setProbeError] = useState<string | null>(null)
+
+  const runProbe = useCallback(async (): Promise<void> => {
+    if (!props.isOnline) {
+      setProbe(null)
+      setProbeError(null)
+      return
+    }
+    setProbing(true)
+    setProbeError(null)
+    try {
+      const raw = await ctx.callAction('probe_node', { nodeId: props.nodeId })
+      setProbe(parseProbeNodeResult(props.nodeId, raw))
+    } catch (err) {
+      setProbe(null)
+      setProbeError(formatErrorMessage(err))
+    } finally {
+      setProbing(false)
+    }
+  }, [ctx, props.nodeId, props.isOnline])
+
+  useEffect(() => {
+    if (props.isNew) return
+    void runProbe()
+  }, [props.isNew, runProbe])
+
+  const nodeTerminals = useMemo(() => {
+    const sessions = parseSessionsDoc(rawSessions).filter((s) => s.nodeId === props.nodeId)
+    const { byId: summaryById } = parseSummaryDoc(rawSummary)
+    const stubNodes = [
+      {
+        id: props.nodeId,
+        kind: props.isLocal ? ('local' as const) : ('byom' as const),
+        online: props.isOnline,
+      },
+    ]
+    return synthesizeTerminalList(sessions, summaryById, new Map(), stubNodes)
+  }, [rawSessions, rawSummary, props.nodeId, props.isLocal, props.isOnline])
+
+  if (props.isNew) return null
+
+  return (
+    <Card
+      variant="subtle"
+      title={
+        <span className="term-slot-title">
+          <HelmxIcon name="terminal" size={13} />
+          <span>{t(TERMINAL_COPY.nodeSlotTitle)}</span>
+        </span>
+      }
+      actions={
+        <div className="term-slot-actions">
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon="refresh-cw"
+            label={t(TERMINAL_COPY.reprobe)}
+            disabled={!props.isOnline || probing}
+            onClick={() => void runProbe()}
+          />
+          <Button
+            variant="secondary"
+            size="xs"
+            icon="plus"
+            disabled={!props.isOnline || (probe !== null && (!probe.supported || !probe.tmuxAvailable))}
+            onClick={() =>
+              ctx.openScreen(buildTerminalScreenTarget({ node: props.nodeId, create: true }))
+            }
+          >
+            {t(TERMINAL_COPY.nodeSlotNew)}
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            icon="external-link"
+            onClick={() => ctx.openScreen(buildTerminalScreenTarget({ node: props.nodeId }))}
+          >
+            {t(TERMINAL_COPY.nodeSlotManage)}
+          </Button>
+        </div>
+      }
+    >
+      <Stack gap="sm">
+        {probing ? (
+          <LoadingState label={t(TERMINAL_COPY.probingNode)} />
+        ) : probeError !== null ? (
+          <Callout tone="warn">
+            <span>{probeError}</span>
+          </Callout>
+        ) : probe !== null ? (
+          <div className="term-probe-summary">
+            <Badge
+              tone={probe.supported && probe.tmuxAvailable ? 'ok' : 'warn'}
+              icon={probe.supported && probe.tmuxAvailable ? 'check-circle' : 'alert-triangle'}
+            >
+              {!probe.supported
+                ? t(TERMINAL_COPY.platformUnsupported)
+                : probe.tmuxAvailable
+                  ? probe.tmuxVersion
+                    ? formatTmuxVersionBadge(probe.tmuxVersion)
+                    : t(TERMINAL_COPY.tmuxReady)
+                  : t(TERMINAL_COPY.tmuxUnavailable)}
+            </Badge>
+            {probe.presets
+              .filter((p) => p.available)
+              .map((p) => (
+                <Badge key={p.id} tone="neutral" mono>
+                  {p.id}
+                </Badge>
+              ))}
+          </div>
+        ) : null}
+
+        {nodeTerminals.length === 0 ? (
+          <span className="text-muted">{t(TERMINAL_COPY.nodeSlotEmpty)}</span>
+        ) : (
+          <List density="compact" label={t(TERMINAL_COPY.nodeSlotTitle)}>
+            {nodeTerminals.map((item) => {
+              const statusText = processStateLabel(item.processState, locale)
+              return (
+                <ListRow
+                  key={item.id}
+                  leading={
+                    <StatusLight
+                      tone={terminalStatusLightTone(
+                        item.processState,
+                        item.agentSignal.kind,
+                        item.unreadAttention,
+                      )}
+                      label={statusText}
+                    />
+                  }
+                  title={item.title}
+                  meta={<span className="mono">{item.cwd}</span>}
+                  trailing={
+                    item.agentSignal.kind !== 'unknown' ? (
+                      <Badge tone={agentSignalBadgeTone(item.agentSignal.kind)}>
+                        {agentSignalLabel(item.agentSignal.kind, locale)}
+                      </Badge>
+                    ) : (
+                      <Badge tone="neutral">{statusText}</Badge>
+                    )
+                  }
+                  onSelect={() =>
+                    ctx.openScreen(buildTerminalScreenTarget({ id: item.id }))
+                  }
+                />
+              )
+            })}
+          </List>
+        )}
+      </Stack>
+    </Card>
+  )
+}
+
+export function TerminalSettingsPanel(): ReactNode {
+  const ctx = usePluginContext()
+  const t = usePluginTranslator()
+  const nodes = useHostNodes()
+  const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
+  const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
+  const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
+
+  const [fontSize, setFontSize] = usePersistedState<number>(
+    'terminal-font-size',
+    TERMINAL_DEFAULT_FONT_SIZE,
+    {
+      tier: 'local',
+      parse: parsePersistedFontSize,
+    },
+  )
+
+  const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
+  const { doc: summaryDoc, byId: summaryById } = useMemo(
+    () => parseSummaryDoc(rawSummary),
+    [rawSummary],
+  )
+  const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
+  const terminals = useMemo(
+    () => synthesizeTerminalList(sessions, summaryById, new Map(), nodes),
+    [sessions, summaryById, nodes],
+  )
+
+  const workingCount = terminals.filter((item) => item.agentSignal.kind === 'working').length
+
+  return (
+    <ScreenSection
+      title={
+        <span className="term-slot-title">
+          <HelmxIcon name="terminal" size={13} />
+          <span>{t(TERMINAL_COPY.settingsTitle)}</span>
+        </span>
+      }
+    >
+      <Stack gap="md">
+        {rawSessions === undefined ? (
+          <LoadingState label={t(TERMINAL_COPY.loading)} />
+        ) : (
+          <KvGrid
+            items={[
+              { key: t(TERMINAL_COPY.kvActiveTerminals), value: terminals.length },
+              { key: t(TERMINAL_COPY.kvAttentionCount), value: summaryDoc.attentionCount },
+              { key: t(TERMINAL_COPY.kvWorkingCount), value: workingCount },
+              { key: t(TERMINAL_COPY.kvPresetsCount), value: presets.length },
+            ]}
+          />
+        )}
+
+        <div className="term-settings-font-row">
+          <span>{t(TERMINAL_COPY.fontSize)}</span>
+          <div className="term-settings-font-controls">
+            <IconButton
+              variant="secondary"
+              size="sm"
+              icon="zoom-out"
+              label={`${t(TERMINAL_COPY.fontSize)} -`}
+              disabled={fontSize <= TERMINAL_MIN_FONT_SIZE}
+              onClick={() => setFontSize(Math.max(TERMINAL_MIN_FONT_SIZE, fontSize - 1))}
+            />
+            <span className="mono term-settings-font-val">{fontSize}px</span>
+            <IconButton
+              variant="secondary"
+              size="sm"
+              icon="zoom-in"
+              label={`${t(TERMINAL_COPY.fontSize)} +`}
+              disabled={fontSize >= TERMINAL_MAX_FONT_SIZE}
+              onClick={() => setFontSize(Math.min(TERMINAL_MAX_FONT_SIZE, fontSize + 1))}
+            />
+          </div>
+        </div>
+
+        <HelperText>{t(TERMINAL_COPY.settingsNote)}</HelperText>
+
+        <div className="term-slot-actions">
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="sliders"
+            onClick={() => ctx.openScreen(buildTerminalScreenTarget({ presets: true }))}
+          >
+            {t(TERMINAL_COPY.managePresets)}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="external-link"
+            onClick={() => ctx.openScreen(buildTerminalScreenTarget())}
+          >
+            {t(TERMINAL_COPY.nodeSlotManage)}
+          </Button>
+        </div>
+      </Stack>
+    </ScreenSection>
+  )
+}

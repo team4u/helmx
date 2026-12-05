@@ -1599,7 +1599,7 @@ describe('plugins-view-state-persistence', () => {
     const wb1 = await mountWorkbench(wbStore1)
     try {
       const toggleA = wb1.host.querySelector<HTMLButtonElement>(
-        '[data-run-id="wf_done_a"] .wf-run-toggle',
+        '[data-run-id="wf_done_a"] .helmx-exec-card-main[aria-expanded]',
       )!
       assert.equal(toggleA.getAttribute('aria-expanded'), 'false')
       await act(async () => {
@@ -1630,14 +1630,14 @@ describe('plugins-view-state-persistence', () => {
     try {
       assert.equal(
         wb2.host
-          .querySelector('[data-run-id="wf_done_a"] .wf-run-toggle')
+          .querySelector('[data-run-id="wf_done_a"] .helmx-exec-card-main[aria-expanded]')
           ?.getAttribute('aria-expanded'),
         'true',
         'expanded run ID restored from session tier across F5',
       )
       assert.equal(
         wb2.host
-          .querySelector('[data-run-id="wf_done_b"] .wf-run-toggle')
+          .querySelector('[data-run-id="wf_done_b"] .helmx-exec-card-main[aria-expanded]')
           ?.getAttribute('aria-expanded'),
         'false',
       )
@@ -1652,7 +1652,7 @@ describe('plugins-view-state-persistence', () => {
       })
       assert.equal(
         wb2.host
-          .querySelector('[data-run-id="wf_done_a"] .wf-run-toggle')
+          .querySelector('[data-run-id="wf_done_a"] .helmx-exec-card-main[aria-expanded]')
           ?.getAttribute('aria-expanded'),
         'false',
       )
@@ -1671,7 +1671,7 @@ describe('plugins-view-state-persistence', () => {
     try {
       assert.equal(
         wb3.host
-          .querySelector('[data-run-id="wf_done_a"] .wf-run-toggle')
+          .querySelector('[data-run-id="wf_done_a"] .helmx-exec-card-main[aria-expanded]')
           ?.getAttribute('aria-expanded'),
         'false',
         'session-tier expanded runs clear in a fresh browser session',

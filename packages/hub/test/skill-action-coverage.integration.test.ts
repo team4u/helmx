@@ -477,15 +477,16 @@ test('byte budgets & zero-spill runtime: managed skills and individual reference
       ExtractedToolResult,
     ]
 
-    // 1) Unfiltered run_action({ discover: true }) stays well under 32 KiB spill threshold with compact single-shape items
+    // 1) Unfiltered run_action({ discover: true }) stays under 32 KiB spill threshold with compact single-shape items
     assert.equal(listAllRes.toolName, 'run_action')
     assert.equal(listAllRes.isError, false)
     assert.equal(listAllRes.text.includes('[Artifact]'), false, 'unfiltered run_action discover must not spill to artifact')
     const listAllBytes = Buffer.byteLength(listAllRes.text, 'utf8')
-    assert.ok(listAllBytes < 28 * 1024, `unfiltered run_action discover is ${listAllBytes} bytes, expected < 28 KiB`)
+    assert.ok(listAllBytes < 31 * 1024, `unfiltered run_action discover is ${listAllBytes} bytes, expected < 31 KiB`)
     const listAllItems = JSON.parse(listAllRes.text) as Array<Record<string, unknown>>
     assert.ok(Array.isArray(listAllItems))
     assert.ok(listAllItems.some((item) => item['actionId'] === 'builtin:port-forward.create'))
+    assert.ok(listAllItems.some((item) => item['actionId'] === 'builtin:terminal.create'))
     assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.list'))
     assert.ok(listAllItems.some((item) => item['actionId'] === 'core:nodes.dirs'))
     const cleanupEntry = listAllItems.find((item) => item['actionId'] === 'builtin:worktree.cleanup_worktree')

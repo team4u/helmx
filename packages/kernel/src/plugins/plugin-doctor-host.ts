@@ -138,6 +138,7 @@ function doctorBackend(): PluginHostBackend {
     withFileLock: <T,>(_path: string, fn: () => Promise<T>): Promise<T> => fn(),
     nodeIpc: undefined,
     openTunnel: undefined,
+    openPipeProcess: undefined,
     profiles: {
       list: () => unavailable('host.profiles.list'),
       get: () => unavailable('host.profiles.get'),

@@ -121,15 +121,26 @@ export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; me
     '</swarm_board_wakeup>',
   ].join('\n')
 
-export const formatCoordinatorReportEnvelope = (input: { group: CollabGroupRecord; posts: readonly BoardPost[]; fromSeq: number; toSeq: number; activeWorkingMembers: readonly string[] }): string =>
-  [
-    `<swarm_board_report group="${escapeXml(input.group.id)}" seq="${input.fromSeq}..${input.toSeq}">`,
+export const formatCoordinatorReportEnvelope = (input: {
+  group: CollabGroupRecord
+  posts: readonly BoardPost[]
+  fromSeq: number
+  toSeq: number
+  activeWorkingMembers: readonly string[]
+  maxWorkersPerGroup?: number
+}): string => {
+  const activeCount = input.group.members.filter((m) => m.lifecycle === 'active').length
+  const slotsAttr =
+    input.maxWorkersPerGroup !== undefined ? ` activeWorkers="${activeCount}/${input.maxWorkersPerGroup}"` : ''
+  return [
+    `<swarm_board_report group="${escapeXml(input.group.id)}" seq="${input.fromSeq}..${input.toSeq}"${slotsAttr}>`,
     ...groupHeaderLines(input.group),
     `activeWorkingMembers: ${input.activeWorkingMembers.length > 0 ? input.activeWorkingMembers.map((m) => `@${escapeXml(m)}`).join(', ') : '(none)'}`,
     '', ...input.posts.map(formatSinglePostBlock), '',
     ANTI_ECHO_RULE_FOOTER,
     '</swarm_board_report>',
   ].join('\n')
+}
 
 export function shouldFlushCoordinatorReport(input: { group: CollabGroupRecord; posts: readonly BoardPost[]; busyMemberNames: ReadonlySet<string> }): boolean {
   const { group, posts, busyMemberNames } = input
@@ -277,14 +288,16 @@ export function buildBoardViewDoc(input: {
   posts: readonly BoardPost[]
   previewLimit: number
   activeWorkingMembers: string[]
+  maxWorkersPerGroup?: number
   maxBytes?: number
 }): BoardViewDoc {
-  const { group, headline, members, posts, previewLimit, activeWorkingMembers } = input
+  const { group, headline, members, posts, previewLimit, activeWorkingMembers, maxWorkersPerGroup } = input
   const summary = input.summary ?? toGroupSummary(group)
   const maxBytes = input.maxBytes ?? MAX_BOARD_VIEW_DOC_BYTES
   const previewPosts = posts.slice(-Math.max(0, previewLimit)).map(slimPostForBoardView)
   const baseGroup: BoardViewDoc['group'] = {
     ...summary,
+    ...(maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup } : {}),
     ...(group.objective !== undefined ? { objective: truncate(group.objective, MAX_BOARD_VIEW_POST_BODY_CHARS) } : {}),
     ...(group.retainedWorktrees ? { retainedWorktrees: group.retainedWorktrees.map((rw) => ({ ...rw })) } : {}),
     ...(group.closeSummary !== undefined ? { closeSummary: truncate(group.closeSummary, MAX_BOARD_VIEW_POST_BODY_CHARS) } : {}),
@@ -308,9 +321,13 @@ export function buildBoardViewDoc(input: {
 }
 
 export function synthesizeBoardView(input: {
-  group: CollabGroupRecord; posts: readonly BoardPost[]; previewLimit: number; resolveMemberLive: (id: number) => MemberLiveSnapshot
+  group: CollabGroupRecord
+  posts: readonly BoardPost[]
+  previewLimit: number
+  maxWorkersPerGroup?: number
+  resolveMemberLive: (id: number) => MemberLiveSnapshot
 }): { view: BoardViewDoc; digest: string; badge: BoardBadgeEntry; localizedHeadline: LocalizedText } {
-  const { group, posts, previewLimit, resolveMemberLive } = input
+  const { group, posts, previewLimit, maxWorkersPerGroup, resolveMemberLive } = input
   const members: BoardViewMember[] = group.members.map((m) => {
     const live = resolveMemberLive(m.conversationId)
     const archived = m.lifecycle === 'archived' || group.status === 'closed'
@@ -318,7 +335,8 @@ export function synthesizeBoardView(input: {
     const turnCount = archived ? (m.turnCount ?? live.turnCount) : (live.turnCount ?? m.turnCount)
     const liveActive = !archived && live.liveState !== 'missing'
     const model = live.model?.trim() || m.model?.trim() || undefined
-    return {
+    const thinkingLevel = liveActive ? live.thinkingLevel : (m.thinkingLevel ?? live.thinkingLevel)
+    const base: BoardViewMember = {
       ...m,
       ...(m.lastOutboundEdge ? { lastOutboundEdge: { ...m.lastOutboundEdge, to: [...m.lastOutboundEdge.to] } } : {}),
       liveState: live.liveState,
@@ -328,18 +346,31 @@ export function synthesizeBoardView(input: {
       ...(liveActive && live.pendingAskSince !== undefined ? { pendingAskSince: live.pendingAskSince } : {}),
       ...(turnCount !== undefined ? { turnCount } : {}),
     }
+    if (thinkingLevel !== undefined) base.thinkingLevel = thinkingLevel
+    else delete base.thinkingLevel
+    return base
   })
   const activeWorkingMembers = members.filter((m) => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')).map((m) => m.name)
   const { headline, localized: localizedHeadline } = buildHeadlinePair(group, members, posts, activeWorkingMembers)
   const summary = toGroupSummary(group)
-  const view = buildBoardViewDoc({ group, summary, headline, members, posts, previewLimit, activeWorkingMembers })
+  const view = buildBoardViewDoc({
+    group,
+    summary,
+    headline,
+    members,
+    posts,
+    previewLimit,
+    activeWorkingMembers,
+    ...(maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup } : {}),
+  })
 
   const digest = JSON.stringify({
     headSeq: group.headSeq, status: group.status, title: group.title, objective: group.objective ?? '',
     coordinatorDetached: Boolean(group.coordinatorDetached), retainedWorktrees: group.retainedWorktrees ?? [],
     closeSummary: group.closeSummary ?? '', closedAt: group.closedAt ?? 0, previewLimit,
+    maxWorkersPerGroup: maxWorkersPerGroup ?? 0,
     members: members.map((m) => [
-      m.name, m.lifecycle, m.liveState, m.model ?? '', m.access, m.isolation, m.worktreeId ?? '',
+      m.name, m.lifecycle, m.liveState, m.model ?? '', m.thinkingLevel ?? '', m.access, m.isolation, m.worktreeId ?? '',
       m.readCursorSeq, m.pendingWakeupSeq, m.lastPostSeq ?? 0, m.lastWakeTaskSeq ?? 0, m.silentExitNudgeSeq ?? 0,
       m.runDurationMs ?? -1, m.runStartedAt ?? -1, m.pendingAskSince ?? -1, m.turnCount ?? -1,
     ]),

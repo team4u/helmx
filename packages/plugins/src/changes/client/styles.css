@@ -453,34 +453,6 @@
 }
 
 /* Sibling slots (Workflow & Swarm) */
-.chg-slot-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 8px;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--bg-subtle);
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.chg-slot-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--fg-secondary);
-}
-
-.chg-slot-branch {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .chg-compact-slot-btn {
   flex-shrink: 0;
 }

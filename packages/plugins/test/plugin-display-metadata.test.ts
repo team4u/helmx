@@ -7,7 +7,7 @@
  *   promptGuidelines、cli.description 与 input/outputSchema 内全部
  *   description 机器描述）固定英文：类型为纯 string（不得变 LocalizedText）
  *   且不含中文字符；
- * - 采集方式：对 20 个内置插件工厂以全透传录制 ctx 执行 definePlugin，
+ * - 采集方式：对 21 个内置插件工厂以全透传录制 ctx 执行 definePlugin，
  *   只读登记事实，不 mock 行为（getConfig 返回空对象触发缺省路径）。
  */
 import { test } from 'node:test'
@@ -34,6 +34,7 @@ import { createPortForwardPlugin } from '../src/port-forward.js'
 import { createNotesPlugin } from '../src/notes.js'
 import { createSkillKitsPlugin } from '../src/skill-kits.js'
 import { createBtwPlugin } from '../src/btw.js'
+import { createTerminalPlugin } from '../src/terminal.js'
 
 const timeout = { timeout: 60_000 } as const
 
@@ -59,6 +60,7 @@ const FACTORIES: ReadonlyArray<() => PluginDefinition> = [
   createNotesPlugin,
   createSkillKitsPlugin,
   createBtwPlugin,
+  createTerminalPlugin,
 ]
 
 interface RecordedAction {
@@ -170,7 +172,7 @@ function assertEnglishSchemaDescriptions(where: string, node: unknown): void {
 
 test('显示元数据：全部内置插件 name/description 与 UI/configSchema 文案为 en+zh-CN 双语资源', timeout, () => {
   const registrations = recordAllPlugins()
-  assert.equal(registrations.length, 20, '内置插件工厂数量')
+  assert.equal(registrations.length, 21, '内置插件工厂数量')
   for (const { definition, ui, configSchema } of registrations) {
     assertFullyLocalized(`${definition.id} definition.name`, definition.name)
     assertFullyLocalized(`${definition.id} definition.description`, definition.description)

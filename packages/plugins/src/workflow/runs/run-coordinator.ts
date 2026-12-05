@@ -16,6 +16,7 @@ import {
   type SavedWorkflowDetail,
   type SavedWorkflowSummary,
   type WorkflowDeleteResult,
+  type WorkflowNodeState,
   type WorkflowRunRequest,
   type WorkflowRunSummary,
   type WorkflowSaveRequest,
@@ -62,6 +63,8 @@ import { SubagentRunDriver } from './subagent-driver.js'
 import type {
   ActiveRun,
   DslWorkflowRunHeader,
+  InPlaceSubagentRestartOptions,
+  InPlaceSubagentRestartResult,
   PersistedSubagentSpec,
   RunDetail,
   RunHeader,
@@ -424,6 +427,150 @@ export class WorkflowService {
       (run.conversationId !== undefined && isWithin(run.conversationId, conversationId)) ||
       (run.carrierConversationId !== undefined && isWithin(run.carrierConversationId, conversationId)),
     )
+  }
+
+  /**
+   * Abort any active single-subagent run whose child conversation was directly aborted by a human
+   * (e.g. clicking Stop in the subagent conversation drawer), skipping runs currently performing a
+   * controlled same-runId in-place restart. Ensures any in-flight shell gate is also cancelled.
+   */
+  async abortSubagentRunByChildConversation(childConversationId: number): Promise<void> {
+    if (this.core.closed || (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart())) return
+    const matchingRunIds: string[] = []
+    for (const [runId, activeRun] of this.core.active) {
+      if (activeRun.header.kind !== 'subagent') continue
+      if (activeRun.restartingInPlace === true) continue
+      if (activeRun.childConversations.has(childConversationId)) {
+        matchingRunIds.push(runId)
+      }
+    }
+    for (const runId of matchingRunIds) {
+      await this.abort(runId).catch(() => {})
+    }
+  }
+
+  /** Sync updated model/thinkingLevel onto a run's node snapshot (active in-memory or persisted terminal). */
+  async syncNodeModel(
+    runId: string,
+    nodeId: string,
+    spec: { model: string; thinkingLevel?: string },
+  ): Promise<void> {
+    const cleanModel = this.redact(spec.model.trim())
+    const cleanThinking =
+      spec.thinkingLevel !== undefined && spec.thinkingLevel.trim() !== '' && spec.thinkingLevel.trim() !== 'off'
+        ? spec.thinkingLevel.trim()
+        : undefined
+    const applyPatch = (node: WorkflowNodeState): void => {
+      if (cleanModel !== '') node.model = cleanModel
+      if (cleanThinking !== undefined) node.thinkingLevel = cleanThinking
+      else delete node.thinkingLevel
+    }
+
+    const active = this.core.active.get(runId)
+    if (active !== undefined) {
+      let touched = false
+      for (const node of active.nodesByIndex.values()) {
+        if (node.id === nodeId) {
+          applyPatch(node)
+          touched = true
+        }
+      }
+      if (active.header.nodes !== undefined) {
+        for (const node of active.header.nodes) {
+          if (node.id === nodeId) {
+            applyPatch(node)
+            touched = true
+          }
+        }
+      }
+      if (active.detail.nodes !== undefined) {
+        for (const node of active.detail.nodes) {
+          if (node.id === nodeId) {
+            applyPatch(node)
+            touched = true
+          }
+        }
+      }
+      if (active.detail.subagentSpec !== undefined && active.header.kind === 'subagent') {
+        if (cleanModel !== '') active.detail.subagentSpec.model = cleanModel
+        if (cleanThinking !== undefined) active.detail.subagentSpec.effort = cleanThinking
+        else delete active.detail.subagentSpec.effort
+      }
+      if (touched) {
+        active.header.updatedAt = Date.now()
+        this.repo.saveHeader(active.header)
+        await this.repo.saveDetail(active.detail)
+        await this.repo.flush()
+        this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(active) })
+      }
+      return
+    }
+
+    const header = this.repo.getHeader(runId)
+    if (header === undefined) return
+    const nextHeader: RunHeader = {
+      ...header,
+      updatedAt: Date.now(),
+      ...(header.nodes !== undefined
+        ? {
+            nodes: header.nodes.map((node) => {
+              if (node.id !== nodeId) return node
+              const copy = { ...node }
+              applyPatch(copy)
+              return copy
+            }),
+          }
+        : {}),
+    }
+    const detail = this.repo.loadDetail(header)
+    if (detail !== undefined) {
+      const nextDetail: RunDetail = {
+        ...detail,
+        ...(detail.nodes !== undefined
+          ? {
+              nodes: detail.nodes.map((node) => {
+                if (node.id !== nodeId) return node
+                const copy = { ...node }
+                applyPatch(copy)
+                return copy
+              }),
+            }
+          : {}),
+        ...(detail.subagentSpec !== undefined && header.kind === 'subagent'
+          ? {
+              subagentSpec: {
+                ...detail.subagentSpec,
+                ...(cleanModel !== '' ? { model: cleanModel } : {}),
+                ...(cleanThinking !== undefined ? { effort: cleanThinking } : { effort: undefined }),
+              },
+            }
+          : {}),
+      }
+      if (nextDetail.subagentSpec !== undefined && cleanThinking === undefined) {
+        delete nextDetail.subagentSpec.effort
+      }
+      await this.repo.saveDetail(nextDetail)
+    }
+    this.repo.saveHeader(nextHeader)
+    await this.repo.flush()
+    this.core.emitEventSafe('workflow.updated', { run: this.getRun(runId) })
+  }
+
+  /** Abort only the current in-flight turn of an active subagent run and restart in place under the same runId. */
+  async restartActiveSubagent(
+    runId: string,
+    options: InPlaceSubagentRestartOptions,
+  ): Promise<InPlaceSubagentRestartResult> {
+    const active = this.core.active.get(runId)
+    if (active === undefined || active.header.kind !== 'subagent' || active.restartSubagent === undefined) {
+      throw new HelmxError(
+        'switch_model_run_not_running',
+        `运行 ${runId} 当前不是可原地重启的运行中单子代理`,
+        409,
+        { runId },
+      )
+    }
+    return active.restartSubagent(options)
   }
 
   /** Cascade-purge terminal runs owned by a deleted conversation (preserving live conversations' runs). */

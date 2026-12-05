@@ -32,12 +32,18 @@ import {
   type NodeHealthSnapshot,
   type NodeHeartbeatInput,
   type NodeInstallMode,
+  type NodePipeOpenInput,
   type NodeRegisterInput,
   type NodeTunnelOpenInput,
   type NodeTunnelTarget,
+  type OpenPipeProcessInput,
+  type PipeProcessHandle,
 } from '@helmx/protocol'
 import type { Context } from '@earendil-works/chord/context'
 import { TunnelTable, tunnelRpcFailureOf, type PendingTunnel } from './tunnel-table.js'
+import { PipeTable, pipeRpcFailureOf, type PendingPipe } from './pipe-table.js'
+import { normalizeOpenPipeProcessInput } from './local-pipe.js'
+import { createRemotePipeHandle } from './remote-pipe.js'
 import {
   UpgradeWaiterSet,
   HelmxUpgradeCancelledError,
@@ -145,14 +151,13 @@ export interface NodeMetadata {
   readonly upgradeSupport: { readonly check: boolean; readonly upgrade: boolean }
 }
 
-/** Validate declared registration capabilities: `upgrades` must be a strict boolean when the object is present. */
+/** Validate declared registration capabilities: `upgrades` must be boolean and optional `pipeProcess` must be boolean. */
 function isValidCapabilities(value: unknown): value is NodeCapabilities {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as Record<string, unknown>)['upgrades'] === 'boolean'
-  )
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (typeof o['upgrades'] !== 'boolean') return false
+  if (o['pipeProcess'] !== undefined && typeof o['pipeProcess'] !== 'boolean') return false
+  return true
 }
 
 /** Deep-freeze a plain-data value (objects / arrays); scalars pass through. */
@@ -327,6 +332,8 @@ export class NodeRegistry {
   readonly #nodeEpoch = new Map<string, number>()
   /** Passthrough tunnel table (pending/active maps and bulk finalization; see `tunnel-table.ts`). */
   readonly #tunnels = new TunnelTable()
+  /** Bidirectional pipe process table (pending/active maps, detachable tracking, bulk finalization; see `pipe-table.ts`). */
+  readonly #pipes = new PipeTable()
   /** Upgrade waiter set (registration/commit settlement/shutdown cleanup; see `upgrade-waiters.ts`). */
   readonly #upgrades = new UpgradeWaiterSet()
   readonly #onError: (context: string, error: unknown) => void
@@ -494,7 +501,14 @@ export class NodeRegistry {
       ...(upgradeAttemptId !== undefined ? { upgradeAttemptId } : {}),
       ...(typeof hubUrl === 'string' && hubUrl !== '' ? { hubUrl } : {}),
       ...(health !== undefined ? { health, healthReceivedAt: now } : {}),
-      ...(capabilities !== undefined ? { capabilities: { upgrades: capabilities.upgrades } } : {}),
+      ...(capabilities !== undefined
+        ? {
+            capabilities: {
+              upgrades: capabilities.upgrades,
+              ...(capabilities.pipeProcess !== undefined ? { pipeProcess: capabilities.pipeProcess } : {}),
+            },
+          }
+        : {}),
     }
     this.#connections.set(nodeId, conn)
     published = true
@@ -760,6 +774,257 @@ export class NodeRegistry {
     this.#tunnels.rejectPending(tunnelId, error)
   }
 
+  // --- Cross-node bidirectional pipe processes -------------------------------------------
+
+  /** Whether the node currently has pending or active non-detachable (blocking) pipe processes. */
+  hasBlockingPipes(nodeId: string): boolean {
+    return this.#pipes.hasBlockingForNode(nodeId)
+  }
+
+  /** Test-only helper: counts of pending, active, and blocking pipes. */
+  debugPipeCounts(): { pending: number; active: number; blocking: number } {
+    return this.#pipes.counts()
+  }
+
+  /**
+   * Open a bidirectional stdio pipe process on a remote node via `/ws/node-pipe`:
+   * - validates input before reachability/capability checks (`400 validation_error`);
+   * - offline / closed registry -> `409 node_offline` (0ms fail-fast, never falls back to local);
+   * - daemon did not declare `capabilities.pipeProcess === true` -> `501 node_capability_unsupported`;
+   * - draining node -> `503 node_draining`;
+   * - handshake timeout -> `504 node_pipe_timeout`;
+   * - abort -> `499 aborted`;
+   * - sends best-effort `nodePipeAbort` on any setup failure/cancel/timeout.
+   */
+  async openPipeProcess(
+    nodeId: string,
+    input: OpenPipeProcessInput,
+    signal?: AbortSignal,
+  ): Promise<PipeProcessHandle> {
+    if (signal?.aborted) {
+      throw new HelmxError('aborted', 'pipe process establishment cancelled', 499, { nodeId })
+    }
+    const normalized = normalizeOpenPipeProcessInput(input)
+    if (this.#closed) {
+      throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot open pipe process`, 409, { nodeId })
+    }
+    const conn = this.#connections.get(nodeId)
+    if (conn === undefined) {
+      throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot open pipe process`, 409, { nodeId })
+    }
+    if (conn.capabilities?.pipeProcess !== true || conn.rpc.nodePipeOpen === undefined) {
+      throw new HelmxError(
+        'node_capability_unsupported',
+        `node ${nodeId} daemon does not support pipe processes (missing pipeProcess capability)`,
+        501,
+        { nodeId, capability: 'pipeProcess' },
+      )
+    }
+
+    const pipeId = randomUUID()
+    const epoch = this.#epochOf(nodeId)
+    const timeoutMs = normalized.timeoutMs
+    const open = conn.rpc.nodePipeOpen
+    const openInput: NodePipeOpenInput = {
+      pipeId,
+      command: normalized.command,
+      ...(normalized.args.length > 0 ? { args: [...normalized.args] } : {}),
+      cwd: normalized.cwd,
+      ...(normalized.env !== undefined ? { env: { ...normalized.env } } : {}),
+      ...(normalized.detached ? { detached: true } : {}),
+      ...(normalized.detachable ? { detachable: true } : {}),
+      timeoutMs,
+    }
+    const pipeDetails = { nodeId, pipeId }
+
+    const abortNode = (): void => {
+      conn.rpc.nodePipeAbort?.(pipeId).catch(() => undefined)
+    }
+
+    let resolvePromise!: (handle: PipeProcessHandle) => void
+    let rejectPromise!: (error: HelmxError) => void
+    const pendingPromise = new Promise<PipeProcessHandle>((resolve, reject) => {
+      resolvePromise = resolve
+      rejectPromise = reject
+    })
+    pendingPromise.catch(() => undefined)
+
+    const rejectPending = (error: HelmxError): void => {
+      if (pending.settled) return
+      pending.settled = true
+      clearTimeout(timer)
+      this.#pipes.dropPending(pipeId)
+      rejectPromise(error)
+    }
+
+    const timer = setTimeout(() => {
+      abortNode()
+      rejectPending(
+        new HelmxError(
+          'node_pipe_timeout',
+          `node ${nodeId} pipe ${pipeId} did not connect back within ${timeoutMs}ms`,
+          504,
+          pipeDetails,
+        ),
+      )
+    }, timeoutMs)
+    timer.unref?.()
+
+    const pending: PendingPipe = {
+      pipeId,
+      nodeId,
+      epoch,
+      detachable: normalized.detachable,
+      timeoutMs,
+      timer,
+      grant: (duplex) => {
+        if (pending.settled) {
+          duplex.destroy()
+          return
+        }
+        pending.settled = true
+        clearTimeout(timer)
+        this.#pipes.activate(pipeId, nodeId, normalized.detachable, duplex)
+        // Construct handle synchronously during grant so binary frame listeners attach before any data arrives.
+        const handle = createRemotePipeHandle({ pipeId, nodeId, duplex })
+        resolvePromise(handle)
+      },
+      reject: rejectPending,
+      settled: false,
+    }
+    this.#pipes.addPending(pending)
+
+    const onAbort = (): void => {
+      abortNode()
+      pending.reject(new HelmxError('aborted', 'pipe process establishment cancelled', 499, pipeDetails))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    void open(openInput)
+      .then(
+        (result: unknown) => {
+          try {
+            if (pending.settled) return
+            if (
+              typeof result !== 'object' ||
+              result === null ||
+              typeof (result as { ok?: unknown }).ok !== 'boolean'
+            ) {
+              abortNode()
+              pending.reject(
+                new HelmxError(
+                  'node_pipe_open_failed',
+                  `node ${nodeId} returned malformed pipe RPC response`,
+                  502,
+                  pipeDetails,
+                ),
+              )
+              return
+            }
+            const typed = result as { ok: boolean; error?: { code?: unknown; message?: unknown } }
+            if (typed.ok) return
+            const rawCode = typeof typed.error?.code === 'string' ? typed.error.code : ''
+            const rawMsg =
+              typeof typed.error?.message === 'string' && typed.error.message !== ''
+                ? typed.error.message
+                : 'unknown pipe error'
+            const { code, status } = pipeRpcFailureOf(rawCode)
+            abortNode()
+            pending.reject(
+              new HelmxError(
+                code,
+                `node ${nodeId} failed to open pipe process: ${rawMsg}`,
+                status,
+                pipeDetails,
+              ),
+            )
+          } catch (err) {
+            if (pending.settled) return
+            abortNode()
+            pending.reject(
+              new HelmxError(
+                'node_pipe_open_failed',
+                `node ${nodeId} returned invalid pipe RPC response: ${err instanceof Error ? err.message : String(err)}`,
+                502,
+                pipeDetails,
+              ),
+            )
+          }
+        },
+        (error: unknown) => {
+          if (pending.settled) return
+          const msg = error instanceof Error ? error.message : String(error)
+          if (/^\[birpc\] function "[^"]+" not found$/.test(msg)) {
+            pending.reject(
+              new HelmxError(
+                'node_capability_unsupported',
+                `node ${nodeId} daemon does not implement nodePipeOpen`,
+                501,
+                { ...pipeDetails, capability: 'pipeProcess' },
+              ),
+            )
+            return
+          }
+          abortNode()
+          pending.reject(
+            new HelmxError(
+              'node_pipe_open_failed',
+              `node ${nodeId} pipe RPC failed: ${msg}`,
+              502,
+              pipeDetails,
+            ),
+          )
+        },
+      )
+      .catch((error: unknown) => {
+        if (pending.settled) return
+        abortNode()
+        pending.reject(
+          new HelmxError(
+            'node_pipe_open_failed',
+            `node ${nodeId} pipe RPC handler failed: ${error instanceof Error ? error.message : String(error)}`,
+            502,
+            pipeDetails,
+          ),
+        )
+      })
+
+    try {
+      return await pendingPromise
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /**
+   * Dedicated `/ws/node-pipe` first-frame atomic check: verifies pending entry, nodeId, epoch,
+   * current connection health, and token before the gateway sends `{ type: 'ok' }` and calls `grantPipe`.
+   */
+  async acceptPipe(nodeId: string, token: string, pipeId: string): Promise<boolean> {
+    const pending = this.#pipes.getPending(pipeId)
+    if (pending === undefined || pending.settled) return false
+    if (pending.nodeId !== nodeId) return false
+    if (pending.epoch !== this.#epochOf(nodeId)) return false
+    const conn = this.#connections.get(nodeId)
+    if (conn === undefined || conn.socket.readyState !== conn.socket.OPEN) return false
+    if (!(await this.authenticateToken(nodeId, token))) return false
+    if (pending.settled || this.#pipes.getPending(pipeId) !== pending) return false
+    if (pending.epoch !== this.#epochOf(nodeId)) return false
+    const connAfter = this.#connections.get(nodeId)
+    if (connAfter !== conn || connAfter.socket.readyState !== connAfter.socket.OPEN) return false
+    return true
+  }
+
+  /** Gateway Duplex handoff after `acceptPipe` returned true. */
+  grantPipe(pipeId: string, duplex: Duplex): void {
+    this.#pipes.grant(pipeId, duplex)
+  }
+
+  /** Reject an in-flight pipe explicitly (e.g. gateway socket closed during auth); no-op once settled. */
+  rejectPipe(pipeId: string, error: HelmxError): void {
+    this.#pipes.rejectPending(pipeId, error)
+  }
+
   /**
    * Heartbeat handler: refreshes only when `nodeId` matches the sending socket's registered identity;
    * updates `conn.health` when a valid health snapshot is attached (invalid snapshots are ignored without
@@ -879,6 +1144,20 @@ export class NodeRegistry {
         { nodeId: owner, tunnelId },
       ),
     })
+    this.#pipes.finalize((owner) => owner === nodeId, {
+      pending: (owner, pipeId) => new HelmxError(
+        'node_offline',
+        `node ${owner} disconnected; pipe ${pipeId} establishment aborted`,
+        409,
+        { nodeId: owner, pipeId },
+      ),
+      active: (owner, pipeId) => new HelmxError(
+        'node_pipe_closed',
+        `node ${owner} disconnected; pipe ${pipeId} closed`,
+        409,
+        { nodeId: owner, pipeId },
+      ),
+    })
     this.#notifyNodeChanged(nodeId, false)
     this.#wakeWaiters(nodeId)
     // No connection left to sweep: stop the interval instead of ticking on an empty map (registration restarts it).
@@ -971,6 +1250,20 @@ export class NodeRegistry {
         `registry closed; tunnel ${tunnelId} closed`,
         409,
         { tunnelId },
+      ),
+    })
+    this.#pipes.finalize(() => true, {
+      pending: (_nodeId, pipeId) => new HelmxError(
+        'node_offline',
+        `registry closed; pipe ${pipeId} establishment aborted`,
+        409,
+        { pipeId },
+      ),
+      active: (_nodeId, pipeId) => new HelmxError(
+        'node_pipe_closed',
+        `registry closed; pipe ${pipeId} closed`,
+        409,
+        { pipeId },
       ),
     })
     this.#upgrades.rejectAll(new HelmxUpgradeCancelledError('registry closed'))

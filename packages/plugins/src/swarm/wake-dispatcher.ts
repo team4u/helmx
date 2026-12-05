@@ -285,14 +285,23 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
         : 0
     const requestId = withRetryAttemptSuffix(baseRequestId, attempt)
 
+    const cfg = coord.getConfig()
     const { view } = synthesizeBoardView({
       group,
       posts: allPosts,
-      previewLimit: coord.getConfig().boardPreviewLimit,
+      previewLimit: cfg.boardPreviewLimit,
+      maxWorkersPerGroup: cfg.maxWorkersPerGroup,
       resolveMemberLive: ports.resolveMemberLive,
     })
     const receipt = buildReceiptPostSnapshots(selected)
-    const envelope = formatCoordinatorReportEnvelope({ group, posts: selected, fromSeq, toSeq, activeWorkingMembers: view.activeWorkingMembers })
+    const envelope = formatCoordinatorReportEnvelope({
+      group,
+      posts: selected,
+      fromSeq,
+      toSeq,
+      activeWorkingMembers: view.activeWorkingMembers,
+      maxWorkersPerGroup: cfg.maxWorkersPerGroup,
+    })
     const baseCompletionSeq = coordSummary.completionSeq
     const hadActiveWorkers = view.activeWorkingMembers.length > 0
 

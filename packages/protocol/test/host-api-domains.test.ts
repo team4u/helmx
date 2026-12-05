@@ -17,6 +17,7 @@ import type {
   HelmxHostCoreApi,
   HelmxHostEnvApi,
   HelmxHostKitSyncApi,
+  HelmxHostOpenPipeProcessPort,
   HelmxHostOpenTunnelPort,
   HelmxHostProfilesPort,
   HelmxHostTriggerApi,
@@ -93,6 +94,7 @@ type SliceOwnership = [
     keyof HelmxHostEnvApi,
     | 'nodeIpc'
     | 'openTunnel'
+    | 'openPipeProcess'
     | 'executionEnv'
     | 'withFileLock'
     | 'atomicWriteFile'
@@ -111,6 +113,7 @@ type SignatureParity = [
   Equal<HelmxHostApi['withFileLock'], HelmxHostEnvApi['withFileLock']>,
   Equal<HelmxHostApi['profiles'], HelmxHostProfilesPort>,
   Equal<HelmxHostApi['openTunnel'], HelmxHostOpenTunnelPort>,
+  Equal<HelmxHostApi['openPipeProcess'], HelmxHostOpenPipeProcessPort>,
   Equal<HelmxHostApi['kitSync'], HelmxHostKitSyncApi>,
   Equal<Parameters<HelmxHostConversationApi['resetConversationGuarded']>, Parameters<HelmxHostApi['resetConversationGuarded']>>,
 ]
@@ -120,6 +123,6 @@ test('ctx.host capability slices partition HelmxHostApi exactly, own their membe
   assert.deepEqual(partition, [true, true], 'slice key union must equal keyof HelmxHostApi with zero overlap')
   const ownership: SliceOwnership = [true, true, true, true, true, true, true, true]
   assert.deepEqual(ownership, [true, true, true, true, true, true, true, true], 'each slice must own its documented members')
-  const parity: SignatureParity = [true, true, true, true, true, true, true]
-  assert.deepEqual(parity, [true, true, true, true, true, true, true], 'slice members must keep the facade signatures')
+  const parity: SignatureParity = [true, true, true, true, true, true, true, true]
+  assert.deepEqual(parity, [true, true, true, true, true, true, true, true], 'slice members must keep the facade signatures')
 })

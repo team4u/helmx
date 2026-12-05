@@ -2,7 +2,7 @@ import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@
 import type { WorktreeInspectResult } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
-  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, setConversationTags, snapshotMemberTiming, swarmError,
+  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
   type BoardViewDoc, type CollabGroupRecord, type CollabGroupStatus, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import {
@@ -11,7 +11,14 @@ import {
 } from './worktree-bridge.js'
 
 export interface DispatchWorkerResult {
-  workerConversationId: number; groupId: string; name: string; worktreeId?: string; postSeq: number
+  workerConversationId: number
+  groupId: string
+  name: string
+  worktreeId?: string
+  postSeq: number
+  activeWorkerCount: number
+  maxWorkersPerGroup: number
+  remainingWorkerSlots: number
 }
 
 export interface ListGroupSummary {
@@ -172,8 +179,8 @@ export async function ensureCoordinatorGroup(
   ctx: HelmxPluginContext,
   coordinator: SwarmCoordinator,
   input: EnsureCoordinatorGroupInput,
-): Promise<{ groupId: string; group: BoardViewDoc['group'] }> {
-  const { readConversationOrUndefined, enqueueDispatch, groups } = coordinator
+): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> {
+  const { readConversationOrUndefined, enqueueDispatch, groups, getConfig } = coordinator
   const targetId = input.conversationId
   const conv = readConversationOrUndefined(targetId)
   if (!conv) throw new HelmxError('not_found', `目标会话 #${targetId} 不存在`, 404, { conversationId: targetId })
@@ -181,11 +188,14 @@ export async function ensureCoordinatorGroup(
   if (err) throw new HelmxError(err.code, err.message, err.status, err.details)
 
   const promise = enqueueDispatch(`coord:${targetId}`, async () => {
-    const syncAndReturn = async (groupId: string): Promise<{ groupId: string; group: BoardViewDoc['group'] }> => {
+    const syncAndReturn = async (
+      groupId: string,
+    ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
       const latest = readConversationOrUndefined(targetId)
       if (latest && !latest.tags.includes(COORDINATOR_TAG)) await setConversationTags(ctx, latest, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG])
       groups.syncCoordinatorProjection(targetId)
-      return { groupId, group: groups.buildBoardView(groupId).group }
+      const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
+      return { groupId, group: groups.buildBoardView(groupId).group, maxWorkersPerGroup }
     }
     if (input.reuseExisting || input.createKey !== undefined) {
       const existing = groups.findActiveGroupByCoordinator(targetId)
@@ -546,9 +556,12 @@ function archiveMemberDraft(
   const summary = readConversation(m.conversationId)
   const timing = snapshotMemberTiming(summary, now)
   const archivedModel = summary?.model?.trim()
+  const archivedThinkingLevel = normalizeThinkingLevel(summary?.thinkingLevel)
   m.lifecycle = 'archived'
   m.archivedAt = now
   if (archivedModel) m.model = archivedModel
+  if (archivedThinkingLevel !== undefined) m.thinkingLevel = archivedThinkingLevel
+  else delete m.thinkingLevel
   if (timing.runDurationMs !== undefined) m.runDurationMs = timing.runDurationMs
   if (timing.turnCount !== undefined) m.turnCount = timing.turnCount
   delete m.wakeupRecovery
@@ -566,7 +579,7 @@ export function createGroupHandlers(
     input: { title: string; objective?: string; conversationId?: number },
     contextConvId: number | undefined,
     idempotencyKey?: string,
-  ): Promise<{ groupId: string; group: BoardViewDoc['group'] }> => {
+  ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
     if (typeof input.title !== 'string' || !input.title.trim()) throw new HelmxError('validation_error', 'create_group 需要非空 title', 400, {})
     if (input.conversationId !== undefined && contextConvId !== undefined && input.conversationId !== contextConvId) {
       throw new HelmxError('validation_error', `conversationId 冲突：输入指定 #${input.conversationId} 与调用上下文 #${contextConvId} 不一致`, 400, { inputConversationId: input.conversationId, contextConversationId: contextConvId })
@@ -583,7 +596,7 @@ export function createGroupHandlers(
   const updateGroup = async (
     input: { groupId?: string; title?: string; objective?: string },
     conversationId: number | undefined,
-  ): Promise<{ groupId: string; group: BoardViewDoc['group'] }> => {
+  ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true)
     if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim())) {
       throw new HelmxError('validation_error', 'title 必须是非空字符串', 400, {})
@@ -595,7 +608,11 @@ export function createGroupHandlers(
       ...(input.title !== undefined ? { title: input.title.trim().slice(0, 120) } : {}),
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
     })
-    return { groupId: group.id, group: groups.buildBoardView(group.id).group }
+    return {
+      groupId: group.id,
+      group: groups.buildBoardView(group.id).group,
+      maxWorkersPerGroup: coordinator.getConfig().maxWorkersPerGroup,
+    }
   }
 
   const closeGroup = async (

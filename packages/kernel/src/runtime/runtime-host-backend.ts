@@ -273,6 +273,7 @@ function envBackend(runtime: RuntimeHostBackendSource): PluginHostEnvBackend {
       listNodes: () => structuredClone(runtime.nodes.listNodesSync()),
     },
     openTunnel: (nodeId, target, signal) => runtime.envFabric.openTunnel(nodeId, target, signal),
+    openPipeProcess: (nodeId, input, signal) => runtime.envFabric.openPipeProcess(nodeId, input, signal),
     executionEnv: (nodeId, cwd) => runtime.envFabric.envFor(nodeId, cwd),
     withFileLock: <T>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) =>
       withFileLock(path, async () => {

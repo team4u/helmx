@@ -137,6 +137,14 @@
     "./btw/contracts": {
       "types": "./dist/btw/contracts.d.ts",
       "import": "./dist/btw/contracts.js"
+    },
+    "./terminal": {
+      "types": "./dist/terminal.d.ts",
+      "import": "./dist/terminal.js"
+    },
+    "./terminal/contracts": {
+      "types": "./dist/terminal/contracts.d.ts",
+      "import": "./dist/terminal/contracts.js"
     }
   },
   "scripts": {
@@ -163,8 +171,16 @@
     "@helmx/test-kit": "workspace:*",
     "@helmx/ui": "workspace:*",
     "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-search": "^0.15.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/addon-webgl": "^0.18.0",
+    "@xterm/xterm": "^5.5.0",
     "lucide-react": "^1.66.0",
     "mermaid": "^12.2.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "@helmx/envfabric": "workspace:*"
   }
 }

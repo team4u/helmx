@@ -9,9 +9,11 @@ import {
   type HelmxAgentReportOptions,
   type HelmxHostApi,
   type HelmxHostKitSyncApi,
+  type HelmxHostOpenPipeProcessPort,
   type HelmxHostOpenTunnelPort,
   type MaybePromise,
   type NodeTunnelTarget,
+  type OpenPipeProcessInput,
   type PluginActionContext,
   type PluginSummary,
   type PluginUiContribution,
@@ -591,6 +593,57 @@ export function wrapHostApi(
             throw error;
           }
         }) as HelmxHostOpenTunnelPort,
+
+    // Env: openPipeProcess tracks handshake in liveTasks for all pipes; non-detachable pipes remain in liveTasks
+    // until exit (matching openTunnel), while detachable pipes release liveTasks after connect so plugins govern
+    // soft blocking via `inUse()` and `disable --force` enters `stop()` cleanly. Both register `hostReleases`.
+    openPipeProcess: backend.openPipeProcess === undefined
+      ? ((nodeId: string): Promise<never> => {
+          guard('host.openPipeProcess');
+          throw new HelmxError(
+            'node_capability_unsupported',
+            `Current host has not wired the node pipe process port (host.openPipeProcess(${nodeId}) unavailable)`,
+            501,
+            { nodeId, capability: 'pipeProcess' },
+          );
+        })
+      : (async (nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal) => {
+          guard('host.openPipeProcess');
+          const what = `host.openPipeProcess:${nodeId}`;
+          const detachable = input?.detachable === true;
+          deps.tracker.begin(pluginId, what);
+          let ended = false;
+          const end = (): void => {
+            if (ended) return;
+            ended = true;
+            deps.tracker.end(pluginId, what);
+          };
+          try {
+            const handle = await backend.openPipeProcess!(nodeId, input, signal);
+            const release = (): void => { handle.close(); };
+            try {
+              guard('host.openPipeProcess');
+            } catch (error) {
+              handle.exited.catch(() => undefined);
+              handle.close();
+              throw error;
+            }
+            state.hostReleases.add(release);
+            if (detachable) {
+              // Handshake finished: release liveTasks so detachable control pipes do not hard-block disable --force.
+              end();
+            }
+            const onSettled = (): void => {
+              state.hostReleases.delete(release);
+              end();
+            };
+            handle.exited.then(onSettled, onSettled);
+            return handle;
+          } catch (error) {
+            end();
+            throw error;
+          }
+        }) as HelmxHostOpenPipeProcessPort,
 
     executionEnv: (nodeId, cwd) => {
       guard('host.executionEnv');

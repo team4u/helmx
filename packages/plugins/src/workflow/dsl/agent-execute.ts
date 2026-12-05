@@ -65,7 +65,7 @@ interface AgentLaunch {
 }
 
 interface AgentCallbacks {
-  onResolved: (info: AgentExecutionInfo, resolvedModel?: string) => void
+  onResolved: (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string) => void
   onGateResult: (gateResult: WorkflowGateResult) => void
 }
 
@@ -212,8 +212,8 @@ async function launchAgentAttempt(
     if (ctx.pendingNativeReattaches.size === 0) ctx.fireReattachHorizon()
   }
 
-  const onResolved = (info: AgentExecutionInfo, resolvedModel?: string): void => {
-    applyExecutionToNode(node, info, resolvedModel)
+  const onResolved = (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string): void => {
+    applyExecutionToNode(node, info, resolvedModel, resolvedThinkingLevel)
     markNativeReattachResolved()
     if (!ctx.inflightAgents.has(agentId)) return
     if (currentReattach === undefined && pendingStartedWrite === undefined && launch.spawnRequestId !== undefined) {
@@ -242,8 +242,16 @@ async function launchAgentAttempt(
   ctx.inflightAgents.add(agentId)
   try {
     let result = await spawnOrResumeAgent(ctx, cfg, state, launch, { onResolved, onGateResult })
-    if (result.executionInfo !== undefined) applyExecutionToNode(node, result.executionInfo, result.model)
-    else if (result.model !== undefined && result.model.trim() !== '') node.model = result.model.trim()
+    if (result.executionInfo !== undefined) {
+      applyExecutionToNode(node, result.executionInfo, result.model, result.thinkingLevel)
+    } else {
+      if (result.model !== undefined && result.model.trim() !== '') node.model = result.model.trim()
+      if (result.thinkingLevel !== undefined) {
+        const trimmed = result.thinkingLevel.trim()
+        if (trimmed !== '' && trimmed !== 'off') node.thinkingLevel = trimmed
+        else delete node.thinkingLevel
+      }
+    }
     if (result.gate !== undefined && node.gate === undefined) node.gate = result.gate
     result = await enforceSchemaAndGate(ctx, cfg, result, launch.runGate)
     if (node.gate?.timedOut === true) result = { ...result, timedOut: true }

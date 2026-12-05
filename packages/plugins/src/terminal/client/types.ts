@@ -1,0 +1,992 @@
+/**
+ * Client-side DTOs, WS channel protocol types, 3-axis status helpers,
+ * persisted-state parsers, and bilingual UI copy for `builtin:terminal`.
+ * Pure TypeScript module (no React components; Fast Refresh safe).
+ */
+import {
+  resolveLocalizedText,
+  type BadgeTone,
+  type HelmxIconName,
+  type HelmxLocale,
+  type LocalizedText,
+  type StatusLightTone,
+} from '@helmx/ui'
+import type { HostNodesSlice, NodeInfo } from '@helmx/protocol/browser'
+
+// ---------------------------------------------------------------------------
+// Plugin & doc constants
+// ---------------------------------------------------------------------------
+
+export const TERMINAL_PLUGIN_ID = 'builtin:terminal' as const
+export const TERMINAL_SCREEN_ID = 'workspace' as const
+export const TERMINAL_SESSIONS_DOC = 'sessions' as const
+export const TERMINAL_PRESETS_DOC = 'presets' as const
+export const TERMINAL_SUMMARY_DOC = 'summary' as const
+export const TERMINAL_CHANNEL_ID = 'attach' as const
+
+export const TERMINAL_DEFAULT_FONT_SIZE = 13
+export const TERMINAL_MIN_FONT_SIZE = 10
+export const TERMINAL_MAX_FONT_SIZE = 24
+
+// ---------------------------------------------------------------------------
+// Core domain DTOs (mirrors design spec §3.1, §4.1, §4.2, §5.1)
+// ---------------------------------------------------------------------------
+
+export type TerminalDesiredState = 'open' | 'closing'
+
+export type TerminalProcessState = 'starting' | 'running' | 'exited' | 'offline' | 'error'
+
+export type TerminalAgentSignalKind = 'unknown' | 'working' | 'needs_attention' | 'idle_hint'
+
+export type TerminalAgentSignalSource =
+  | 'none'
+  | 'hook'
+  | 'osc_bell'
+  | 'tmux_meta'
+  | 'output_heuristic'
+
+export type TerminalAgentSignalConfidence = 'high' | 'medium' | 'low'
+
+export type TerminalPresetStatusStrategy = 'shell' | 'agent-hook' | 'agent-heuristic'
+
+export interface TerminalAgentSignal {
+  kind: TerminalAgentSignalKind
+  source: TerminalAgentSignalSource
+  confidence: TerminalAgentSignalConfidence
+  summary?: string
+  updatedAt: number
+}
+
+export interface TerminalSessionRecord {
+  id: string
+  nodeId: string
+  cwd: string
+  title: string
+  presetId: string
+  tmuxSessionName?: string
+  ownerId?: string
+  generation: number
+  requestId?: string
+  conversationId?: number
+  createdAt: number
+  desiredState: TerminalDesiredState
+}
+
+export interface TerminalSummaryEntry {
+  id: string
+  processState: TerminalProcessState
+  signalKind: TerminalAgentSignalKind
+  unreadAttention: boolean
+  attachedClients: number
+}
+
+export interface TerminalSummaryDoc {
+  attentionCount: number
+  attentionTone: 'error' | 'warn' | 'accent' | 'ok' | 'neutral'
+  hasWorking: boolean
+  items: TerminalSummaryEntry[]
+}
+
+export interface TerminalRuntimeDetail {
+  id: string
+  processState: TerminalProcessState
+  foregroundCommand?: string
+  paneTitle?: string
+  agentSignal?: TerminalAgentSignal
+  unreadAttention?: boolean
+  attachedClients?: number
+  cols?: number
+  rows?: number
+  exitCode?: number | null
+  lastActivityAt?: number
+  error?: string
+  errorMessage?: string
+  nodeOnline?: boolean
+}
+
+export interface TerminalListItem extends TerminalSessionRecord {
+  processState: TerminalProcessState
+  agentSignal: TerminalAgentSignal
+  unreadAttention: boolean
+  attachedClients: number
+  foregroundCommand?: string
+  paneTitle?: string
+  cols?: number
+  rows?: number
+  exitCode?: number | null
+  lastActivityAt?: number
+  error?: string
+  nodeOnline: boolean
+}
+
+export interface TerminalPreset {
+  id: string
+  name: string
+  icon?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  probeBinary?: string
+  statusStrategy?: TerminalPresetStatusStrategy
+  blockedPatterns?: string[]
+  builtin?: boolean
+}
+
+export interface TerminalPresetsDoc {
+  items: TerminalPreset[]
+  hiddenBuiltinIds?: string[]
+}
+
+export interface NodeTmuxCapabilities {
+  supported: boolean
+  platform?: string
+  tmuxAvailable: boolean
+  tmuxVersion?: string
+  reason?: string
+  installHint?: string
+  supportsExtendedKeys?: boolean
+  supportsAllowPassthrough?: boolean
+  supportsSubscription?: boolean
+  supportsPauseAfter?: boolean
+  supportsSendKeysHexUtf8?: boolean
+}
+
+export interface TerminalProbePresetStatus {
+  id: string
+  name?: string
+  available: boolean
+  probeBinary?: string
+}
+
+export interface TerminalProbeNodeResult {
+  nodeId: string
+  online?: boolean
+  platform?: string
+  supported: boolean
+  tmuxAvailable: boolean
+  tmuxVersion?: string
+  reason?: string
+  installHint?: string
+  capabilities?: NodeTmuxCapabilities
+  presets: TerminalProbePresetStatus[]
+}
+
+export interface TerminalCreateInput {
+  nodeId: string
+  cwd: string
+  presetId?: string
+  title?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  conversationId?: number
+  requestId?: string
+}
+
+export interface TerminalCreateResult {
+  item?: TerminalSessionRecord
+  deduplicated?: boolean
+  terminal?: TerminalSessionRecord
+  id?: string
+}
+
+// ---------------------------------------------------------------------------
+// WS Channel Protocol (Client <-> Server)
+// ---------------------------------------------------------------------------
+
+export interface TerminalResetFrame {
+  type: 'reset'
+  seq: number
+  cols: number
+  rows: number
+  alternateOn: boolean
+  cursorX: number
+  cursorY: number
+  cursorVisible: boolean
+}
+
+export interface TerminalStatusFrame {
+  type: 'status'
+  phase: 'reconnecting' | 'hydrating' | 'ready' | 'error'
+  reason?: string
+  message?: string
+}
+
+export interface TerminalRuntimeFrame {
+  type: 'runtime'
+  detail: TerminalRuntimeDetail
+}
+
+export type TerminalServerControlFrame =
+  | { type: 'ok'; terminalId?: string }
+  | TerminalResetFrame
+  | TerminalStatusFrame
+  | TerminalRuntimeFrame
+  | { type: 'seq'; seq: number }
+  | { type: 'desynced'; reason: string; seq: number }
+  | { type: 'output'; seq: number; data?: string; encoding?: 'utf8' | 'base64' }
+  | { type: 'error'; code?: string; message?: string }
+  | { type: 'pong' }
+
+export type TerminalClientControlFrame =
+  | { type: 'auth'; ticket: string }
+  | { type: 'data'; data: string }
+  | { type: 'resize'; cols: number; rows: number }
+  | { type: 'focus'; focused: boolean }
+  | { type: 'redraw' }
+  | { type: 'resync' }
+  | { type: 'ping' }
+
+export type TerminalConnectionPhase =
+  | 'idle'
+  | 'connecting'
+  | 'authenticating'
+  | 'connected'
+  | 'reconnecting'
+  | 'closed'
+  | 'error'
+
+// ---------------------------------------------------------------------------
+// Built-in default presets (fallback before server presets doc loads)
+// ---------------------------------------------------------------------------
+
+export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
+  {
+    id: 'shell',
+    name: 'Shell',
+    icon: 'terminal',
+    statusStrategy: 'shell',
+    builtin: true,
+  },
+  {
+    id: 'agy',
+    name: 'Antigravity (agy)',
+    icon: 'sparkles',
+    command: 'agy',
+    probeBinary: 'agy',
+    statusStrategy: 'agent-heuristic',
+    builtin: true,
+  },
+  {
+    id: 'claude',
+    name: 'Claude Code',
+    icon: 'bot',
+    command: 'claude',
+    probeBinary: 'claude',
+    statusStrategy: 'agent-hook',
+    builtin: true,
+  },
+  {
+    id: 'codex',
+    name: 'Codex CLI',
+    icon: 'code',
+    command: 'codex',
+    probeBinary: 'codex',
+    statusStrategy: 'agent-heuristic',
+    builtin: true,
+  },
+]
+
+// ---------------------------------------------------------------------------
+// Mobile toolbar key definitions (persisted via usePersistedState)
+// ---------------------------------------------------------------------------
+
+export interface MobileQuickKey {
+  id: string
+  label: string
+  sequence: string
+  modifier?: 'ctrl' | 'alt'
+  repeatable?: boolean
+  custom?: boolean
+}
+
+export const DEFAULT_MOBILE_QUICK_KEYS: readonly MobileQuickKey[] = [
+  { id: 'esc', label: 'Esc', sequence: '\x1b' },
+  { id: 'tab', label: 'Tab', sequence: '\t' },
+  { id: 'ctrl', label: 'Ctrl', sequence: '', modifier: 'ctrl' },
+  { id: 'ctrl-c', label: 'Ctrl+C', sequence: '\x03' },
+  { id: 'arrow-up', label: '↑', sequence: '\x1b[A', repeatable: true },
+  { id: 'arrow-down', label: '↓', sequence: '\x1b[B', repeatable: true },
+  { id: 'arrow-left', label: '←', sequence: '\x1b[D', repeatable: true },
+  { id: 'arrow-right', label: '→', sequence: '\x1b[C', repeatable: true },
+  { id: 'enter', label: 'Enter', sequence: '\r' },
+]
+
+// ---------------------------------------------------------------------------
+// Defensive doc & payload parsers
+// ---------------------------------------------------------------------------
+
+const VALID_PROCESS_STATES = new Set<TerminalProcessState>([
+  'starting',
+  'running',
+  'exited',
+  'offline',
+  'error',
+])
+
+const VALID_SIGNAL_KINDS = new Set<TerminalAgentSignalKind>([
+  'unknown',
+  'working',
+  'needs_attention',
+  'idle_hint',
+])
+
+const VALID_SIGNAL_SOURCES = new Set<TerminalAgentSignalSource>([
+  'none',
+  'hook',
+  'osc_bell',
+  'tmux_meta',
+  'output_heuristic',
+])
+
+const VALID_SIGNAL_CONFIDENCES = new Set<TerminalAgentSignalConfidence>([
+  'high',
+  'medium',
+  'low',
+])
+
+export function defaultAgentSignal(kind: TerminalAgentSignalKind = 'unknown'): TerminalAgentSignal {
+  return {
+    kind,
+    source: 'none',
+    confidence: 'low',
+    updatedAt: 0,
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function normalizeProcessState(value: unknown): TerminalProcessState {
+  if (typeof value === 'string' && VALID_PROCESS_STATES.has(value as TerminalProcessState)) {
+    return value as TerminalProcessState
+  }
+  return 'offline'
+}
+
+export function normalizeSignalKind(value: unknown): TerminalAgentSignalKind {
+  if (typeof value === 'string' && VALID_SIGNAL_KINDS.has(value as TerminalAgentSignalKind)) {
+    return value as TerminalAgentSignalKind
+  }
+  return 'unknown'
+}
+
+export function parseAgentSignal(raw: unknown): TerminalAgentSignal {
+  if (!isRecord(raw)) return defaultAgentSignal()
+  const kind = normalizeSignalKind(raw['kind'])
+  const source =
+    typeof raw['source'] === 'string' && VALID_SIGNAL_SOURCES.has(raw['source'] as TerminalAgentSignalSource)
+      ? (raw['source'] as TerminalAgentSignalSource)
+      : 'none'
+  const confidence =
+    typeof raw['confidence'] === 'string' &&
+    VALID_SIGNAL_CONFIDENCES.has(raw['confidence'] as TerminalAgentSignalConfidence)
+      ? (raw['confidence'] as TerminalAgentSignalConfidence)
+      : 'low'
+  const summary = typeof raw['summary'] === 'string' && raw['summary'].trim() !== '' ? raw['summary'] : undefined
+  const updatedAt = typeof raw['updatedAt'] === 'number' && Number.isFinite(raw['updatedAt']) ? raw['updatedAt'] : 0
+  return {
+    kind,
+    source,
+    confidence,
+    ...(summary !== undefined ? { summary } : {}),
+    updatedAt,
+  }
+}
+
+export function parseSessionsDoc(raw: unknown): TerminalSessionRecord[] {
+  if (!isRecord(raw) || !Array.isArray(raw['items'])) return []
+  const out: TerminalSessionRecord[] = []
+  for (const item of raw['items']) {
+    if (!isRecord(item)) continue
+    const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
+    const nodeId = typeof item['nodeId'] === 'string' ? item['nodeId'].trim() : ''
+    if (id === '' || nodeId === '') continue
+    out.push({
+      id,
+      nodeId,
+      cwd: typeof item['cwd'] === 'string' ? item['cwd'] : '',
+      title: typeof item['title'] === 'string' && item['title'].trim() !== '' ? item['title'] : id,
+      presetId: typeof item['presetId'] === 'string' && item['presetId'].trim() !== '' ? item['presetId'] : 'shell',
+      ...(typeof item['tmuxSessionName'] === 'string' ? { tmuxSessionName: item['tmuxSessionName'] } : {}),
+      ...(typeof item['ownerId'] === 'string' ? { ownerId: item['ownerId'] } : {}),
+      generation: typeof item['generation'] === 'number' && Number.isFinite(item['generation']) ? item['generation'] : 1,
+      ...(typeof item['requestId'] === 'string' ? { requestId: item['requestId'] } : {}),
+      ...(typeof item['conversationId'] === 'number' && Number.isSafeInteger(item['conversationId'])
+        ? { conversationId: item['conversationId'] }
+        : {}),
+      createdAt: typeof item['createdAt'] === 'number' && Number.isFinite(item['createdAt']) ? item['createdAt'] : 0,
+      desiredState: item['desiredState'] === 'closing' ? 'closing' : 'open',
+    })
+  }
+  return out
+}
+
+export function parseSummaryDoc(raw: unknown): {
+  doc: TerminalSummaryDoc
+  byId: ReadonlyMap<string, TerminalSummaryEntry>
+} {
+  const byId = new Map<string, TerminalSummaryEntry>()
+  const items: TerminalSummaryEntry[] = []
+  if (!isRecord(raw)) {
+    return {
+      doc: { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, items },
+      byId,
+    }
+  }
+  const addEntry = (idHint: string, entry: unknown): void => {
+    if (!isRecord(entry)) return
+    const id = typeof entry['id'] === 'string' && entry['id'] !== '' ? entry['id'] : idHint
+    if (id === '') return
+    const parsed: TerminalSummaryEntry = {
+      id,
+      processState: normalizeProcessState(entry['processState']),
+      signalKind: normalizeSignalKind(entry['signalKind']),
+      unreadAttention: entry['unreadAttention'] === true,
+      attachedClients:
+        typeof entry['attachedClients'] === 'number' && Number.isFinite(entry['attachedClients'])
+          ? Math.max(0, Math.floor(entry['attachedClients']))
+          : 0,
+    }
+    byId.set(id, parsed)
+    items.push(parsed)
+  }
+
+  if (Array.isArray(raw['terminals'])) {
+    for (const item of raw['terminals']) addEntry('', item)
+  } else if (Array.isArray(raw['items'])) {
+    for (const item of raw['items']) addEntry('', item)
+  } else if (isRecord(raw['byId'])) {
+    for (const [key, val] of Object.entries(raw['byId'])) addEntry(key, val)
+  } else if (isRecord(raw['terminals'])) {
+    for (const [key, val] of Object.entries(raw['terminals'])) addEntry(key, val)
+  }
+
+  const rawTone = raw['attentionTone']
+  const attentionTone =
+    rawTone === 'error' || rawTone === 'warn' || rawTone === 'accent' || rawTone === 'ok' || rawTone === 'neutral'
+      ? rawTone
+      : 'neutral'
+
+  return {
+    doc: {
+      attentionCount:
+        typeof raw['attentionCount'] === 'number' && Number.isFinite(raw['attentionCount'])
+          ? Math.max(0, Math.floor(raw['attentionCount']))
+          : 0,
+      attentionTone,
+      hasWorking: raw['hasWorking'] === true,
+      items,
+    },
+    byId,
+  }
+}
+
+export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
+  const customItems: TerminalPreset[] = []
+  const hidden = new Set<string>()
+
+  if (isRecord(raw)) {
+    if (Array.isArray(raw['hiddenBuiltinIds'])) {
+      for (const id of raw['hiddenBuiltinIds']) {
+        if (typeof id === 'string') hidden.add(id)
+      }
+    }
+    const list = Array.isArray(raw['items']) ? raw['items'] : Array.isArray(raw['presets']) ? raw['presets'] : []
+    for (const item of list) {
+      if (!isRecord(item)) continue
+      const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
+      const name = typeof item['name'] === 'string' ? item['name'].trim() : ''
+      if (id === '' || name === '') continue
+      const args = Array.isArray(item['args'])
+        ? item['args'].filter((a): a is string => typeof a === 'string')
+        : undefined
+      const env = isRecord(item['env'])
+        ? Object.fromEntries(
+            Object.entries(item['env']).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string',
+            ),
+          )
+        : undefined
+      const blockedPatterns = Array.isArray(item['blockedPatterns'])
+        ? item['blockedPatterns'].filter((p): p is string => typeof p === 'string')
+        : undefined
+      const strategy =
+        item['statusStrategy'] === 'shell' ||
+        item['statusStrategy'] === 'agent-hook' ||
+        item['statusStrategy'] === 'agent-heuristic'
+          ? item['statusStrategy']
+          : undefined
+      customItems.push({
+        id,
+        name,
+        ...(typeof item['icon'] === 'string' && item['icon'].trim() !== '' ? { icon: item['icon'] } : {}),
+        ...(typeof item['command'] === 'string' && item['command'].trim() !== '' ? { command: item['command'] } : {}),
+        ...(args !== undefined && args.length > 0 ? { args } : {}),
+        ...(env !== undefined && Object.keys(env).length > 0 ? { env } : {}),
+        ...(typeof item['probeBinary'] === 'string' && item['probeBinary'].trim() !== ''
+          ? { probeBinary: item['probeBinary'] }
+          : {}),
+        ...(strategy !== undefined ? { statusStrategy: strategy } : {}),
+        ...(blockedPatterns !== undefined && blockedPatterns.length > 0 ? { blockedPatterns } : {}),
+        builtin: item['builtin'] === true,
+      })
+    }
+  }
+
+  const byId = new Map<string, TerminalPreset>()
+  for (const builtin of BUILTIN_DEFAULT_PRESETS) {
+    if (!hidden.has(builtin.id)) byId.set(builtin.id, builtin)
+  }
+  for (const item of customItems) {
+    const existing = byId.get(item.id)
+    byId.set(item.id, existing ? { ...existing, ...item } : item)
+  }
+  return Array.from(byId.values())
+}
+
+export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProbeNodeResult {
+  if (!isRecord(raw)) {
+    return { nodeId, supported: false, tmuxAvailable: false, presets: [] }
+  }
+  const capsRaw = isRecord(raw['capabilities']) ? raw['capabilities'] : raw
+  const supported = raw['supported'] === true || capsRaw['supported'] === true || capsRaw['tmuxAvailable'] === true
+  const tmuxAvailable = raw['tmuxAvailable'] === true || capsRaw['tmuxAvailable'] === true
+  const presets: TerminalProbePresetStatus[] = []
+  if (Array.isArray(raw['presets'])) {
+    for (const p of raw['presets']) {
+      if (!isRecord(p) || typeof p['id'] !== 'string') continue
+      presets.push({
+        id: p['id'],
+        ...(typeof p['name'] === 'string' ? { name: p['name'] } : {}),
+        available: p['available'] === true || p['installed'] === true,
+        ...(typeof p['probeBinary'] === 'string' ? { probeBinary: p['probeBinary'] } : {}),
+      })
+    }
+  } else if (isRecord(raw['installedPresets'])) {
+    for (const [id, available] of Object.entries(raw['installedPresets'])) {
+      presets.push({ id, available: available === true })
+    }
+  } else if (isRecord(capsRaw['availablePresets'])) {
+    for (const [id, available] of Object.entries(capsRaw['availablePresets'])) {
+      presets.push({ id, available: available === true })
+    }
+  }
+
+  return {
+    nodeId: typeof raw['nodeId'] === 'string' && raw['nodeId'] !== '' ? raw['nodeId'] : nodeId,
+    ...(typeof raw['online'] === 'boolean' ? { online: raw['online'] } : {}),
+    ...(typeof raw['platform'] === 'string'
+      ? { platform: raw['platform'] }
+      : typeof capsRaw['platform'] === 'string'
+        ? { platform: capsRaw['platform'] }
+        : {}),
+    supported,
+    tmuxAvailable,
+    ...(typeof raw['tmuxVersion'] === 'string'
+      ? { tmuxVersion: raw['tmuxVersion'] }
+      : typeof capsRaw['tmuxVersion'] === 'string'
+        ? { tmuxVersion: capsRaw['tmuxVersion'] }
+        : {}),
+    ...(typeof raw['reason'] === 'string'
+      ? { reason: raw['reason'] }
+      : typeof capsRaw['reason'] === 'string'
+        ? { reason: capsRaw['reason'] }
+        : typeof capsRaw['errorMessage'] === 'string'
+          ? { reason: capsRaw['errorMessage'] }
+          : {}),
+    ...(typeof raw['installHint'] === 'string'
+      ? { installHint: raw['installHint'] }
+      : typeof capsRaw['installHint'] === 'string'
+        ? { installHint: capsRaw['installHint'] }
+        : {}),
+    capabilities: {
+      supported,
+      tmuxAvailable,
+      ...(typeof capsRaw['platform'] === 'string' ? { platform: capsRaw['platform'] } : {}),
+      ...(typeof capsRaw['tmuxVersion'] === 'string' ? { tmuxVersion: capsRaw['tmuxVersion'] } : {}),
+      ...(typeof capsRaw['reason'] === 'string'
+        ? { reason: capsRaw['reason'] }
+        : typeof capsRaw['errorMessage'] === 'string'
+          ? { reason: capsRaw['errorMessage'] }
+          : {}),
+      ...(typeof capsRaw['installHint'] === 'string' ? { installHint: capsRaw['installHint'] } : {}),
+      ...(typeof capsRaw['supportsExtendedKeys'] === 'boolean'
+        ? { supportsExtendedKeys: capsRaw['supportsExtendedKeys'] }
+        : {}),
+      ...(typeof capsRaw['supportsAllowPassthrough'] === 'boolean'
+        ? { supportsAllowPassthrough: capsRaw['supportsAllowPassthrough'] }
+        : {}),
+      ...(typeof capsRaw['supportsSubscription'] === 'boolean'
+        ? { supportsSubscription: capsRaw['supportsSubscription'] }
+        : {}),
+      ...(typeof capsRaw['supportsPauseAfter'] === 'boolean'
+        ? { supportsPauseAfter: capsRaw['supportsPauseAfter'] }
+        : {}),
+      ...(typeof capsRaw['supportsSendKeysHexUtf8'] === 'boolean'
+        ? { supportsSendKeysHexUtf8: capsRaw['supportsSendKeysHexUtf8'] }
+        : {}),
+    },
+    presets,
+  }
+}
+
+export function synthesizeTerminalList(
+  sessions: readonly TerminalSessionRecord[],
+  summaryById: ReadonlyMap<string, TerminalSummaryEntry>,
+  runtimeById: ReadonlyMap<string, TerminalRuntimeDetail>,
+  nodes: HostNodesSlice | undefined,
+): TerminalListItem[] {
+  const nodeMap = new Map<string, NodeInfo>()
+  if (nodes !== undefined) {
+    for (const node of nodes) nodeMap.set(node.id, node)
+  }
+
+  return sessions
+    .filter((s) => s.desiredState !== 'closing')
+    .map((session) => {
+      const summary = summaryById.get(session.id)
+      const runtime = runtimeById.get(session.id)
+      const node = nodeMap.get(session.nodeId)
+      const nodeOnline = runtime?.nodeOnline ?? (node !== undefined ? node.online : session.nodeId === 'local')
+      const processState: TerminalProcessState = !nodeOnline
+        ? 'offline'
+        : (runtime?.processState ?? summary?.processState ?? 'running')
+      const signalKind: TerminalAgentSignalKind =
+        runtime?.agentSignal?.kind ?? summary?.signalKind ?? 'unknown'
+      const agentSignal: TerminalAgentSignal = runtime?.agentSignal ?? defaultAgentSignal(signalKind)
+      const unreadAttention = runtime?.unreadAttention ?? summary?.unreadAttention ?? false
+      const attachedClients = runtime?.attachedClients ?? summary?.attachedClients ?? 0
+
+      return {
+        ...session,
+        processState,
+        agentSignal,
+        unreadAttention,
+        attachedClients,
+        ...(runtime?.foregroundCommand !== undefined ? { foregroundCommand: runtime.foregroundCommand } : {}),
+        ...(runtime?.paneTitle !== undefined ? { paneTitle: runtime.paneTitle } : {}),
+        ...(runtime?.cols !== undefined ? { cols: runtime.cols } : {}),
+        ...(runtime?.rows !== undefined ? { rows: runtime.rows } : {}),
+        ...(runtime?.exitCode !== undefined ? { exitCode: runtime.exitCode } : {}),
+        ...(runtime?.lastActivityAt !== undefined ? { lastActivityAt: runtime.lastActivityAt } : {}),
+        ...(runtime?.error !== undefined
+          ? { error: runtime.error }
+          : runtime?.errorMessage !== undefined
+            ? { error: runtime.errorMessage }
+            : {}),
+        nodeOnline,
+      }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 3-Axis Orthogonal Status Presentation Helpers
+// ---------------------------------------------------------------------------
+
+export function terminalStatusLightTone(
+  processState: TerminalProcessState,
+  signalKind: TerminalAgentSignalKind,
+  unreadAttention: boolean,
+): StatusLightTone {
+  if (processState === 'error') return 'failed'
+  if (processState === 'offline') return 'idle'
+  if (signalKind === 'needs_attention') return 'blocked'
+  if (processState === 'exited') return unreadAttention ? 'done' : 'aborted'
+  if (processState === 'starting') return 'pending'
+  if (signalKind === 'working') return 'working'
+  if (unreadAttention) return 'done'
+  return 'done'
+}
+
+export function processStateBadgeTone(state: TerminalProcessState): BadgeTone {
+  switch (state) {
+    case 'running':
+      return 'ok'
+    case 'starting':
+      return 'accent'
+    case 'exited':
+      return 'neutral'
+    case 'offline':
+      return 'warn'
+    case 'error':
+      return 'err'
+  }
+}
+
+export function agentSignalBadgeTone(kind: TerminalAgentSignalKind): BadgeTone {
+  switch (kind) {
+    case 'needs_attention':
+      return 'warn'
+    case 'working':
+      return 'accent'
+    case 'idle_hint':
+      return 'ok'
+    case 'unknown':
+      return 'neutral'
+  }
+}
+
+export function resolvePresetIcon(presetId: string, presets: readonly TerminalPreset[]): HelmxIconName {
+  const match = presets.find((p) => p.id === presetId)
+  if (match?.icon) return match.icon as HelmxIconName
+  if (presetId === 'agy') return 'sparkles'
+  if (presetId === 'claude') return 'bot'
+  if (presetId === 'codex') return 'code'
+  return 'terminal'
+}
+
+// ---------------------------------------------------------------------------
+// URL target builders
+// ---------------------------------------------------------------------------
+
+export function buildTerminalScreenTarget(params?: {
+  id?: string
+  node?: string
+  create?: boolean
+  presets?: boolean
+}): string {
+  const base = `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}`
+  if (!params) return base
+  const qs = new URLSearchParams()
+  if (params.id) qs.set('id', params.id)
+  if (params.node) qs.set('node', params.node)
+  if (params.create) qs.set('create', '1')
+  if (params.presets) qs.set('presets', '1')
+  const suffix = qs.toString()
+  return suffix ? `${base}?${suffix}` : base
+}
+
+export function buildChangesSplitTarget(conversationId?: number): string {
+  if (conversationId !== undefined && Number.isSafeInteger(conversationId) && conversationId > 0) {
+    return `screen:builtin:changes/inspector?conv=${conversationId}`
+  }
+  return 'screen:builtin:changes/inspector'
+}
+
+// ---------------------------------------------------------------------------
+// Persisted state validators (for @helmx/ui usePersistedState)
+// ---------------------------------------------------------------------------
+
+export function parsePersistedFontSize(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+  const rounded = Math.round(raw)
+  if (rounded < TERMINAL_MIN_FONT_SIZE || rounded > TERMINAL_MAX_FONT_SIZE) return undefined
+  return rounded
+}
+
+export function parsePersistedBoolean(raw: unknown): boolean | undefined {
+  return typeof raw === 'boolean' ? raw : undefined
+}
+
+export function parsePersistedMobileKeys(raw: unknown): MobileQuickKey[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: MobileQuickKey[] = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
+    const label = typeof item['label'] === 'string' ? item['label'].trim() : ''
+    const sequence = typeof item['sequence'] === 'string' ? item['sequence'] : ''
+    if (id === '' || label === '') continue
+    const modifier =
+      item['modifier'] === 'ctrl' || item['modifier'] === 'alt' ? item['modifier'] : undefined
+    out.push({
+      id,
+      label: label.slice(0, 16),
+      sequence,
+      ...(modifier !== undefined ? { modifier } : {}),
+      ...(item['repeatable'] === true ? { repeatable: true } : {}),
+      ...(item['custom'] === true ? { custom: true } : {}),
+    })
+  }
+  return out.length > 0 ? out : undefined
+}
+
+export function parsePersistedCollapsedNodes(raw: unknown): Record<string, boolean> | undefined {
+  if (!isRecord(raw)) return undefined
+  const out: Record<string, boolean> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'boolean') out[k] = v
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Bilingual copy (ZERO Emoji)
+// ---------------------------------------------------------------------------
+
+export const TERMINAL_COPY = {
+  screenTitle: { en: 'Terminals', 'zh-CN': '终端' },
+  newTerminal: { en: 'New Terminal', 'zh-CN': '新建终端' },
+  presets: { en: 'Presets', 'zh-CN': '预设' },
+  managePresets: { en: 'Manage Presets', 'zh-CN': '管理预设' },
+  searchTerminals: { en: 'Filter terminals...', 'zh-CN': '筛选终端...' },
+  noTerminalsTitle: { en: 'No active terminals', 'zh-CN': '暂无活跃终端' },
+  noTerminalsDesc: {
+    en: 'Launch a persistent tmux terminal on any online Linux, macOS, or WSL2 node.',
+    'zh-CN': '在任意在线 Linux、macOS 或 WSL2 节点上启动持久化 tmux 终端。',
+  },
+  selectTerminalTitle: { en: 'Select a terminal', 'zh-CN': '选择一个终端' },
+  selectTerminalDesc: {
+    en: 'Choose a terminal from the sidebar or create a new one.',
+    'zh-CN': '从侧栏选择终端，或新建一个持久化终端会话。',
+  },
+  loading: { en: 'Loading terminals...', 'zh-CN': '正在加载终端...' },
+  localNode: { en: 'Local Node', 'zh-CN': '本机节点' },
+  online: { en: 'Online', 'zh-CN': '在线' },
+  offline: { en: 'Offline', 'zh-CN': '离线' },
+  redraw: { en: 'Redraw', 'zh-CN': '刷新画面' },
+  search: { en: 'Find', 'zh-CN': '查找' },
+  searchPlaceholder: { en: 'Search terminal output...', 'zh-CN': '在终端输出中搜索...' },
+  prevMatch: { en: 'Previous match', 'zh-CN': '上一处' },
+  nextMatch: { en: 'Next match', 'zh-CN': '下一处' },
+  selectText: { en: 'Select Text', 'zh-CN': '自由选区' },
+  splitChanges: { en: 'Diff Split', 'zh-CN': '分屏 Diff' },
+  restart: { en: 'Restart', 'zh-CN': '重启' },
+  rename: { en: 'Rename', 'zh-CN': '重命名' },
+  closeTerminal: { en: 'Close Terminal', 'zh-CN': '关闭终端' },
+  confirmCloseTitle: { en: 'Close terminal?', 'zh-CN': '关闭终端？' },
+  confirmCloseDesc: {
+    en: 'This terminates the remote tmux session and its running process.',
+    'zh-CN': '此操作将终止节点上的 tmux 会话及其运行中的进程。',
+  },
+  cancel: { en: 'Cancel', 'zh-CN': '取消' },
+  create: { en: 'Create', 'zh-CN': '创建' },
+  save: { en: 'Save', 'zh-CN': '保存' },
+  delete: { en: 'Delete', 'zh-CN': '删除' },
+  reconnectNow: { en: 'Reconnect now', 'zh-CN': '立即重连' },
+  nodeRestartingBanner: {
+    en: 'Node is restarting/upgrading. Your terminal process remains running in tmux; keyboard input is paused until reattached.',
+    'zh-CN': '节点正在重启/升级，任务进程保持运行中；重附完成前暂锁键盘输入。',
+  },
+  reconnectingBanner: {
+    en: 'Connection interrupted. Reattaching to tmux session...',
+    'zh-CN': '连接已中断，正在自动重附 tmux 会话...',
+  },
+  connectingBanner: {
+    en: 'Connecting to terminal session...',
+    'zh-CN': '正在连接终端会话...',
+  },
+  exitedBanner: {
+    en: 'Process exited. Screen output is preserved for inspection.',
+    'zh-CN': '进程已退出，终端画面已保留供查阅。',
+  },
+  offlineBanner: {
+    en: 'Node is offline. Session will reattach automatically when the node comes back online.',
+    'zh-CN': '节点已离线，节点恢复在线后将自动重附。',
+  },
+  selectOverlayTitle: { en: 'Text Selection Mode', 'zh-CN': '自由选区模式' },
+  selectOverlayHint: {
+    en: 'Select text natively, copy, or send directly to Helmx.',
+    'zh-CN': '支持原生划选、复制或一键发送到 Helmx 对话。',
+  },
+  selectAll: { en: 'Select All', 'zh-CN': '全选' },
+  copy: { en: 'Copy', 'zh-CN': '复制' },
+  copied: { en: 'Copied', 'zh-CN': '已复制' },
+  askHelmx: { en: 'Ask Helmx', 'zh-CN': '问 Helmx' },
+  exitSelectMode: { en: 'Exit selection mode', 'zh-CN': '退出选区模式' },
+  emptyOutput: { en: '(No terminal output yet)', 'zh-CN': '（暂无终端输出）' },
+  fontSize: { en: 'Font Size', 'zh-CN': '字体大小' },
+  virtualKeyboard: { en: 'Virtual Keyboard', 'zh-CN': '内置键盘' },
+  customizeKeys: { en: 'Customize Keys', 'zh-CN': '自定义按键' },
+  resetKeys: { en: 'Reset Defaults', 'zh-CN': '恢复默认' },
+  addKey: { en: 'Add Key', 'zh-CN': '添加按键' },
+  keyLabel: { en: 'Label', 'zh-CN': '按键标签' },
+  keySequence: { en: 'Sequence', 'zh-CN': '发送序列' },
+  fieldNode: { en: 'Compute Node', 'zh-CN': '计算节点' },
+  fieldNodePlaceholder: { en: 'Select a node', 'zh-CN': '选择计算节点' },
+  fieldCwd: { en: 'Working Directory', 'zh-CN': '工作目录' },
+  fieldCwdPlaceholder: { en: '/path/to/workspace', 'zh-CN': '/path/to/workspace' },
+  fieldPreset: { en: 'Preset', 'zh-CN': '启动预设' },
+  fieldTitle: { en: 'Title (optional)', 'zh-CN': '标题（可选）' },
+  fieldTitlePlaceholder: { en: 'Auto-generated from preset and folder', 'zh-CN': '留空则按预设与目录自动命名' },
+  probingNode: { en: 'Probing tmux & CLI availability...', 'zh-CN': '正在探测节点 tmux 与 CLI 可用性...' },
+  nodeUnsupported: {
+    en: 'This node does not support persistent tmux terminals (POSIX with tmux >= 3.0 required).',
+    'zh-CN': '该节点不支持持久 tmux 终端（需要装有 tmux >= 3.0 的 Linux / macOS / WSL2 节点）。',
+  },
+  presetInstalled: { en: 'Installed', 'zh-CN': '已安装' },
+  presetNotFound: { en: 'Not found', 'zh-CN': '未安装' },
+  presetId: { en: 'Preset ID', 'zh-CN': '预设 ID' },
+  presetName: { en: 'Display Name', 'zh-CN': '显示名称' },
+  presetCommand: { en: 'Command', 'zh-CN': '执行命令' },
+  presetArgs: { en: 'Arguments (one per line)', 'zh-CN': '参数（每行一个，严格 argv）' },
+  presetProbeBinary: { en: 'Probe Binary (PATH)', 'zh-CN': '探测二进制名（PATH）' },
+  presetStrategy: { en: 'Status Strategy', 'zh-CN': '状态观测策略' },
+  presetBlockedPatterns: { en: 'Blocked Patterns (one per line)', 'zh-CN': '阻塞特征词（每行一个）' },
+  newPreset: { en: 'New Preset', 'zh-CN': '新增预设' },
+  editPreset: { en: 'Edit Preset', 'zh-CN': '编辑预设' },
+  builtinTag: { en: 'Built-in', 'zh-CN': '内置' },
+  customTag: { en: 'Custom', 'zh-CN': '自定义' },
+  unreadBadge: { en: 'Unread', 'zh-CN': '未读' },
+  workbenchEmpty: {
+    en: 'No terminals in this workspace yet.',
+    'zh-CN': '当前工作区暂无关联终端。',
+  },
+  quickLaunch: { en: 'Quick Launch', 'zh-CN': '快速启动' },
+  openFullScreen: { en: 'Open Full Screen', 'zh-CN': '全屏打开' },
+  nodeSlotTitle: { en: 'Persistent Terminals', 'zh-CN': '持久终端' },
+  nodeSlotNew: { en: 'New Terminal Here', 'zh-CN': '在此节点新建终端' },
+  nodeSlotEmpty: { en: 'No terminals on this node.', 'zh-CN': '该节点暂无持久终端。' },
+  nodeSlotManage: { en: 'Open Workspace', 'zh-CN': '打开终端工作区' },
+  settingsTitle: { en: 'Terminal Settings', 'zh-CN': '持久终端设置' },
+  settingsNote: {
+    en: 'Persistent terminals run inside Hub-isolated tmux sockets on POSIX nodes and survive browser close and node restarts.',
+    'zh-CN': '持久终端运行在按 Hub 实例隔离的节点 tmux 会话中，关浏览器或节点重启升级均持续保活。',
+  },
+  kvActiveTerminals: { en: 'Open Terminals', 'zh-CN': '打开的终端' },
+  kvAttentionCount: { en: 'Needs Attention', 'zh-CN': '待关注/确认' },
+  kvWorkingCount: { en: 'Working', 'zh-CN': '运行中' },
+  kvPresetsCount: { en: 'Presets', 'zh-CN': '可用预设' },
+  reprobe: { en: 'Re-probe', 'zh-CN': '重新探测' },
+  tmuxReady: { en: 'tmux ready', 'zh-CN': 'tmux 就绪' },
+  tmuxUnavailable: { en: 'tmux unavailable', 'zh-CN': 'tmux 不可用' },
+  platformUnsupported: { en: 'Platform unsupported', 'zh-CN': '平台不支持' },
+  scrollBottom: { en: 'Bottom', 'zh-CN': '回底' },
+  moreActions: { en: 'More actions', 'zh-CN': '更多操作' },
+  renamePlaceholder: { en: 'Enter terminal title', 'zh-CN': '输入终端标题' },
+} as const satisfies Record<string, LocalizedText>
+
+export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {
+  const map: Record<TerminalProcessState, LocalizedText> = {
+    starting: { en: 'Starting', 'zh-CN': '启动中' },
+    running: { en: 'Running', 'zh-CN': '运行中' },
+    exited: { en: 'Exited', 'zh-CN': '已退出' },
+    offline: { en: 'Offline', 'zh-CN': '离线' },
+    error: { en: 'Error', 'zh-CN': '异常' },
+  }
+  return resolveLocalizedText(map[state], locale)
+}
+
+export function agentSignalLabel(kind: TerminalAgentSignalKind, locale: HelmxLocale): string {
+  const map: Record<TerminalAgentSignalKind, LocalizedText> = {
+    unknown: { en: 'Idle', 'zh-CN': '就绪' },
+    working: { en: 'Working', 'zh-CN': '执行中' },
+    needs_attention: { en: 'Needs Attention', 'zh-CN': '待确认' },
+    idle_hint: { en: 'Idle Hint', 'zh-CN': '静默提示' },
+  }
+  return resolveLocalizedText(map[kind], locale)
+}
+
+export function agentSignalSourceLabel(source: TerminalAgentSignalSource, locale: HelmxLocale): string {
+  const map: Record<TerminalAgentSignalSource, LocalizedText> = {
+    none: { en: 'None', 'zh-CN': '无信号' },
+    hook: { en: 'CLI Hook', 'zh-CN': 'CLI Hook' },
+    osc_bell: { en: 'OSC / Bell', 'zh-CN': '终端通知' },
+    tmux_meta: { en: 'tmux Meta', 'zh-CN': 'tmux 元数据' },
+    output_heuristic: { en: 'Heuristic', 'zh-CN': '输出启发式' },
+  }
+  return resolveLocalizedText(map[source], locale)
+}
+
+export function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error && err.message.trim() !== '') return err.message
+  if (typeof err === 'string' && err.trim() !== '') return err
+  return 'Unexpected error'
+}
+
+export function formatTmuxVersionBadge(version: string): string {
+  const trimmed = version.trim()
+  return /^tmux\b/i.test(trimmed) ? trimmed : `tmux ${trimmed}`
+}

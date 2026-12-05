@@ -18,6 +18,7 @@ import {
   CopyButton,
   IconButton,
   KvGrid,
+  ModelBadge,
   StatusLight,
   TimelineRow,
   formatCompactTimestamp,
@@ -54,6 +55,7 @@ import {
   isBackgroundWorkflowResultHandle,
   isLatestSubagentCallForTarget,
   isManagedWorktree,
+  resolveNodeModelSpec,
   resolveNodeTitle,
   resolveRunDisplayName,
   resolveSubagentConversationId,
@@ -66,6 +68,7 @@ import {
 } from './execution-model.js'
 import { useWorkflowRunsDoc } from './hooks.js'
 import {
+  asPlainRecord,
   backgroundReportPreview,
   cleanInlineMarkdown,
   isBackgroundReportDefaultOpen,
@@ -235,6 +238,22 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
     worktreeBranch !== undefined ? worktreeBadgeTitle(worktreeBranch, execMeta?.worktree?.path, locale) : undefined
   const traceNodeId =
     execMeta?.nodeId ?? (childSummary?.nodeId && childSummary.nodeId !== '' ? childSummary.nodeId : undefined)
+  const subagentModelSpec = useMemo(() => {
+    const inputRec = asPlainRecord(props.input)
+    const inputModel = typeof inputRec?.['model'] === 'string' ? inputRec['model'].trim() : undefined
+    const inputEffort = typeof inputRec?.['effort'] === 'string' ? inputRec['effort'].trim() : undefined
+    const runNode = backgroundRun?.nodes?.[0]
+    return resolveNodeModelSpec(
+      {
+        kind: 'agent',
+        ...(runNode?.model ?? inputModel ? { model: runNode?.model ?? inputModel } : {}),
+        ...(runNode?.thinkingLevel ?? inputEffort ? { thinkingLevel: runNode?.thinkingLevel ?? inputEffort } : {}),
+      },
+      childSummary,
+    )
+  }, [props.input, backgroundRun?.nodes, childSummary])
+
+  const hasSecondary = Boolean(idTag) || Boolean(childSummary?.profileId) || subagentModelSpec !== undefined || worktreeBranch !== undefined
 
   return (
     <TimelineRow
@@ -245,12 +264,13 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
       error={isError}
       summary={displaySummary}
       badges={!isLatest ? <Badge tone="neutral">{t(COPY.resumedBelow)}</Badge> : undefined}
-      secondary={idTag || childSummary?.profileId || worktreeBranch !== undefined ? (
+      secondary={hasSecondary ? (
         <>
           {idTag ? <span className="tabular-nums" title={idTag}>{idTag}</span> : null}
           {childId !== undefined && childSummary?.profileId ? (
             <Badge tone="neutral" title={`@${childSummary.profileId}`}>{`@${childSummary.profileId}`}</Badge>
           ) : null}
+          <ModelBadge model={subagentModelSpec?.model} thinkingLevel={subagentModelSpec?.thinkingLevel} />
           {worktreeBranch !== undefined ? (
             <Badge
               tone="neutral"
@@ -620,5 +640,95 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
         ) : null}
       </div>
     </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 5. WorkflowSwitchModelToolView (`workflow_switch_model` tool call)
+// ---------------------------------------------------------------------------
+
+export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+
+  const presentationMeta = useMemo(() => readToolPresentationMeta(props), [props])
+  const inputRec = useMemo(() => asPlainRecord(props.input), [props.input])
+
+  const targetConvId =
+    typeof presentationMeta?.['conversationId'] === 'number' && Number.isSafeInteger(presentationMeta['conversationId'])
+      ? presentationMeta['conversationId']
+      : typeof inputRec?.['conversationId'] === 'number' && Number.isSafeInteger(inputRec['conversationId'])
+        ? inputRec['conversationId']
+        : undefined
+  const targetRunId =
+    typeof presentationMeta?.['runId'] === 'string' && presentationMeta['runId'].trim() !== ''
+      ? presentationMeta['runId'].trim()
+      : typeof inputRec?.['runId'] === 'string' && inputRec['runId'].trim() !== ''
+        ? inputRec['runId'].trim()
+        : undefined
+  const model =
+    (typeof presentationMeta?.['model'] === 'string' ? presentationMeta['model'].trim() : undefined) ||
+    (typeof inputRec?.['model'] === 'string' ? inputRec['model'].trim() : undefined) ||
+    undefined
+  const effort =
+    (typeof presentationMeta?.['effort'] === 'string' ? presentationMeta['effort'].trim() : undefined) ||
+    (typeof inputRec?.['effort'] === 'string' ? inputRec['effort'].trim() : undefined) ||
+    undefined
+  const appliedMode =
+    presentationMeta?.['appliedMode'] === 'live' ||
+    presentationMeta?.['appliedMode'] === 'restarted' ||
+    presentationMeta?.['appliedMode'] === 'idle'
+      ? presentationMeta['appliedMode']
+      : undefined
+
+  const isRunning = props.status === 'running'
+  const isError = props.status === 'error' || props.isError === true
+  useToolActivity(props.callId, isRunning)
+
+  const resultText = typeof props.result === 'string' ? props.result : undefined
+  const errorLine =
+    isError && resultText?.trim() ? cleanInlineMarkdown(resultText.split(/\r?\n/, 1)[0] ?? '') : undefined
+  const modeLabel =
+    appliedMode === 'live'
+      ? t(COPY.switchModelAppliedLive)
+      : appliedMode === 'restarted'
+        ? t(COPY.switchModelAppliedRestarted)
+        : appliedMode === 'idle'
+          ? t(COPY.switchModelAppliedIdle)
+          : undefined
+  const targetLabel = targetConvId !== undefined ? `#${targetConvId}` : targetRunId
+  const displaySummary = isError && errorLine
+    ? errorLine
+    : [targetLabel, modeLabel].filter(Boolean).join(' · ') || undefined
+
+  const title = t(COPY.switchModelTitle)
+  const navigation =
+    targetConvId !== undefined
+      ? {
+          label: `${title} — ${traceOpenChildLabel(targetConvId, locale)}`,
+          onClick: () => ctx.openConversationDrawer(targetConvId),
+        }
+      : targetRunId !== undefined
+        ? {
+            label: `${title} — ${traceOpenWorkbenchRunLabel(targetRunId, locale)}`,
+            onClick: () => ctx.openWorkbench('tasks', { runId: targetRunId }),
+          }
+        : undefined
+
+  const lightStatus: ExecutionStatus = isRunning ? 'working' : isError ? 'error' : 'done'
+
+  return (
+    <TimelineRow
+      title={title}
+      icon="sliders"
+      disclosure={props.disclosure}
+      navigation={navigation}
+      error={isError}
+      summary={displaySummary}
+      secondary={model !== undefined ? <ModelBadge model={model} thinkingLevel={effort} /> : undefined}
+      status={<StatusLight status={executionLightStatus(lightStatus)} label={statusLabel(lightStatus, locale)} />}
+      trailing={<ElapsedClock active={isRunning} startedAt={props.startedAt} settledMs={props.durationMs} />}
+    />
   )
 }

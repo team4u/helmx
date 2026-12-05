@@ -21,7 +21,7 @@ export interface InflightReportIntent { requestId: string; fromSeq: number; toSe
 export interface UnansweredRecoveryState { toSeq: number; nextAttempt: number; exhausted?: boolean }
 export interface GroupMemberState {
   name: string; conversationId: number; profileId: string; access: WorkerAccess; isolation: WorkerIsolation
-  nodeId: string; cwd: string; model?: string; worktreeId?: string; forked?: boolean; lifecycle: 'active' | 'archived'
+  nodeId: string; cwd: string; model?: string; thinkingLevel?: string; worktreeId?: string; forked?: boolean; lifecycle: 'active' | 'archived'
   readCursorSeq: number; pendingWakeupSeq: number; lastPostSeq?: number; lastWakeTaskSeq?: number
   silentExitNudgeSeq?: number; lastWakeCompletionSeq?: number
   lastOutboundEdge?: { seq: number; to: string[]; kind: BoardPostKind }
@@ -44,9 +44,9 @@ export interface BoardReceiptPost {
 export interface BoardBadgeEntry { groupId: string; coordinatorConversationId: number; count: number; tone: 'accent' | 'warn' | 'neutral'; footerText?: LocalizedText }
 export interface BoardBadgesDoc { byConversation: Record<string, BoardBadgeEntry> }
 export interface BoardViewHeadline { text: string; tone: 'info' | 'warn' | 'err' | 'ok'; kind: 'normal' | 'stall' | 'blocker' | 'unmerged' | 'closed'; targetMember?: string; refSeq?: number }
-export interface MemberLiveSnapshot { liveState: MemberLiveState; model?: string; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; turnCount?: number }
+export interface MemberLiveSnapshot { liveState: MemberLiveState; model?: string; thinkingLevel?: string; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; turnCount?: number }
 export type BoardViewMember = GroupMemberState & MemberLiveSnapshot
 export interface BoardViewDoc {
-  group: CollabGroupSummary & { objective?: string; retainedWorktrees?: RetainedWorktreeInfo[]; closeSummary?: string }
+  group: CollabGroupSummary & { objective?: string; retainedWorktrees?: RetainedWorktreeInfo[]; closeSummary?: string; maxWorkersPerGroup?: number }
   headline: BoardViewHeadline; members: BoardViewMember[]; posts: BoardPost[]; activeWorkingMembers: string[]
 }

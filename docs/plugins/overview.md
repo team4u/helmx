@@ -2,13 +2,13 @@
 
 Helmx 采用微内核 + 全业务插件化架构：内核包（`@helmx/kernel`）只保留持久会话与通用 Profile/技能底座、跨节点执行底座（EnvFabric）、Model/Auth 与插件宿主（`PluginHost`）四块通用机制；协作编排、记忆、界面渲染与运维连接器全部以插件形态承载，由产品组合根（`packages/hub/src/app.ts` 的 `createHelmx`）装配并开放统一扩展面。
 
-本文面向内核/插件贡献者与技术选型开发者，系统说明 20 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
+本文面向内核/插件贡献者与技术选型开发者，系统说明 21 个内置插件生态、`definePlugin(ctx)` 完整契约、`ctx.action` 五端映射、`ctx.host` 八大切片与安全/协作边界、存储与能力共享机制，以及依赖与两段式停用守卫。端到端开发教程见[插件与微应用开发实战](plugin-development.md)，4 个 Hook 与 10 个 UI surface 的逐项契约见[生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)。
 
 ```mermaid
 flowchart LR
   P["@helmx/protocol (跨端契约、零重依赖)"]
   K["@helmx/kernel (PluginHost 与四大通用机制)"]
-  PL["@helmx/plugins (20 个内置插件与业务契约)"]
+  PL["@helmx/plugins (21 个内置插件与业务契约)"]
   PB["@helmx/plugin-build (外部插件管理 / TS 转译 / client 构建)"]
   H["@helmx/hub (createHelmx 组合根)"]
   EXT["external plugins (dataDir/installed-plugins/)"]
@@ -29,7 +29,7 @@ flowchart LR
 
 ## 当前状态
 
-`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **20 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
+`packages/hub/src/app.ts` 中的 `createHelmx` 共注册 **21 个官方内置插件**（全部默认启用，且均支持按需停用），随后调用 `kernel.pluginManagement.scan()`（`@helmx/plugin-build` 外部插件管理端口，经 `PluginHost.managementHost()` 驱动通用宿主）扫描并加载 `<dataDir>/installed-plugins/` 下的外部插件（首次发现默认停用；与运行期数据目录 `<dataDir>/plugins/<id>/` 物理隔离）。内核包 `@helmx/kernel` 自身不注册任何内置插件，也不含任何外部插件管理策略：未装配 `pluginManagementProvider` 时 doctor / reload / rescan / install / update / remove 一律显式 `501 unsupported_plugin_management`。
 
 按生态分工分组总览如下：
 
@@ -54,6 +54,7 @@ flowchart LR
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
+| 自动化与运维 | `builtin:terminal` | 跨节点持久终端 | 基于 EnvFabric `openPipeProcess`（`/ws/node-pipe`）、传输中立 `ctx.channel` 与按 Hub 隔离 `tmux -C` 的交互式 Web 终端，内置 `shell`/`agy`/`claude`/`codex` 预设、三轴状态角标、工作台/顶层分屏、`@` 引用与 `terminal` 受管技能 | [terminal](terminal.md) |
 | 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出：三个 `internal` 动作是唯一实现，原 `core:skills.kits_*` 身份（`run_action` / Workflow / `/api/skills/kits*` / `helmx skills kits*`）经 protocol `CoreOperationSpec.delegate` 委托到这些动作，并由动作目录按插件启停门控；经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力，内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
 
 ## `definePlugin(ctx)` 完整契约与启动屏障
@@ -70,6 +71,7 @@ flowchart LR
 | `ctx.action(spec)` | 注册五端复用动作 | 必填 `id`（禁含 `.`）、`description`、`inputSchema`、`outputSchema`；支持 `visibility`、`cli`、`exposeAsTool`、`presentationMetaSchema` / `projectPresentationMeta`、`exposeToPrompt`、`idempotent`、`scope`、`promptSnippet` / `promptGuidelines`；工具名与 CLI 路径跨插件唯一校验（`409 duplicate_tool_name` / `409 duplicate_cli_command`） |
 | `ctx.tool(spec)` | 注册仅对模型可见的工具 | 支持 `structuredOutputSchema`、`presentationMetaSchema`、`scope`、`replay: 'safe' \| 'unsafe'`；`execute` 上下文提供 `conversationId`、`callId`、`signal`、`onUpdate`（全量累计快照脱敏转发）与 `setAbortFallback`；返回字符串或 `PluginToolResultEnvelope`（`presentationMeta` 上限 64 KiB UTF-8 / 深度 12 / 2000 节点） |
 | `ctx.route(spec)` | 挂载 Web Standard 原始路由 | 支持 `GET \| POST \| PUT \| PATCH \| DELETE \| HEAD`，路径须以 `/` 开头且非 `/` 或 `/api/*`；`:param` 经第二参数 `{ params }` 注入；冲突路由注册期报 `400 validation_error`；`public: true` 跳过鉴权；流式响应计入 `liveTasks`；响应自动经 `SecretStash` 脱敏（见下文） |
+| `ctx.channel(spec)` | 注册传输中立双向 WS 通道 | 配合 `POST /api/plugins/:pluginId/channels/:channelId/ticket` 签发资源绑定单次 `10s` Ticket（仅 `user` 鉴权）与 `/ws/plugins/:pluginId/:channelId`（`upgrade` 阶段强校验 `Origin`，首帧纯 Ticket 认证）；停用/重载自动撤销 Ticket 并以 `4009 plugin_stopped` 断开活跃连接 |
 | `ctx.doc(name, initial, opts)` | 全局插件文档 | 默认持久化到 `state.sqlite`，`opts.public: true` 进入全局首帧 `pluginDocs` 与 SSE 广播；`opts.durable: false` 仅驻留内存；单文档 JSON 上限 **2 MiB**（`413 plugin_doc_too_large`）；`flush()` 等待排队落盘 |
 | `ctx.sessionDoc(name, initial, opts)` | 按会话分片文档 | 键为 `(pluginId, name, conversationId)`，与 `ctx.doc` 共享插件内文档名空间（禁止重名）；不进全局首帧，仅走专用 SSE；会话删除自动级联清理；同样受 2 MiB 上限与 `durable: false` 内存模式支持 |
 | `ctx.kv<T>(namespace)` | 轻量按键持久键值存储 | 落盘于 `state.sqlite` 表 `helmx_plugin_kv`；`namespace` 须匹配 `^[A-Za-z0-9._-]{1,64}$`，`key` 为 1..256 可打印字符；提供 `get / set / delete / list({ prefix?, limit?, cursor? }) / clear / flush`（`limit` 上限 1000）；写入自动过 `SecretStash` 脱敏；单条上限 **256 KiB** UTF-8 JSON（`413 plugin_kv_too_large`）；受 epoch 与 `stopWindow` 守卫，停用保留、卸载清除 |

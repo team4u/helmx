@@ -61,7 +61,10 @@ export {
   formatNodeStats,
   listResumableFailedRuns,
   resolveNodeModel,
+  resolveNodeModelSpec,
   resolveRunModels,
+  resolveRunModelSpecs,
+  type ExecutionModelSpec,
   type WorkflowLogLine,
   type WorkflowPhaseSection,
 } from './phase-model.js'

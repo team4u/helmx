@@ -1,0 +1,1908 @@
+/**
+ * Comprehensive unit & real local-tmux integration tests for `builtin:terminal`
+ * backend domain & engine core (`contracts`, `tmux-protocol`, `tmux-commands`,
+ * `ring-buffer`, `state-machine`, `presets`, `actor`).
+ */
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { PassThrough } from 'node:stream'
+import { describe, it } from 'node:test'
+import { HelmxError } from '@helmx/protocol'
+import {
+  TerminalActor,
+  TerminalManager,
+  type TerminalChannelClient,
+  type TerminalDocStore,
+  type TerminalExecResult,
+  type TerminalNodeDescriptor,
+  type TerminalPipeHandle,
+  type TerminalPipeOpenInput,
+  type TerminalPipeProvider,
+} from '../src/terminal/actor.js'
+import {
+  ALLOWED_NAMED_KEYS,
+  CLOSE_INPUT_SCHEMA,
+  CLOSE_OUTPUT_SCHEMA,
+  COMPLETE_TERMINALS_INPUT_SCHEMA,
+  COMPLETE_TERMINALS_OUTPUT_SCHEMA,
+  CREATE_INPUT_SCHEMA,
+  CREATE_OUTPUT_SCHEMA,
+  DEFAULT_WAIT_TIMEOUT_MS,
+  LIST_INPUT_SCHEMA,
+  LIST_OUTPUT_SCHEMA,
+  MAX_PRESETS,
+  MAX_READ_LINES,
+  MAX_SEND_TEXT_BYTES,
+  MAX_TERMINALS,
+  MAX_WAIT_TIMEOUT_MS,
+  PRESETS_LIST_INPUT_SCHEMA,
+  PRESETS_LIST_OUTPUT_SCHEMA,
+  PRESET_DELETE_INPUT_SCHEMA,
+  PRESET_DELETE_OUTPUT_SCHEMA,
+  PRESET_SAVE_INPUT_SCHEMA,
+  PRESET_SAVE_OUTPUT_SCHEMA,
+  PROBE_NODE_INPUT_SCHEMA,
+  PROBE_NODE_OUTPUT_SCHEMA,
+  READ_INPUT_SCHEMA,
+  READ_OUTPUT_SCHEMA,
+  RENAME_INPUT_SCHEMA,
+  RENAME_OUTPUT_SCHEMA,
+  RESERVED_ENV_KEYS,
+  RESTART_INPUT_SCHEMA,
+  RESTART_OUTPUT_SCHEMA,
+  SEND_INPUT_SCHEMA,
+  SEND_OUTPUT_SCHEMA,
+  TERMINAL_CHANNEL_ID,
+  TERMINAL_IDENTITY_DOC,
+  TERMINAL_PANEL_ID,
+  TERMINAL_PLUGIN_ID,
+  TERMINAL_PRESETS_DOC,
+  TERMINAL_SCREEN_ID,
+  TERMINAL_SESSIONS_DOC,
+  TERMINAL_SUMMARY_DOC,
+  WAIT_INPUT_SCHEMA,
+  WAIT_OUTPUT_SCHEMA,
+  isAllowedNamedKey,
+  type NodeTmuxCapabilities,
+  type TerminalIdentityDoc,
+  type TerminalPresetsDoc,
+  type TerminalServerControlMessage,
+  type TerminalSession,
+  type TerminalSessionsDoc,
+  type TerminalSummaryDoc,
+} from '../src/terminal/contracts.js'
+import {
+  BUILTIN_TERMINAL_PRESETS,
+  assertCreateAllowedByScope,
+  assertTerminalAccessAllowedByScope,
+  deletePresetFromDoc,
+  filterTerminalsByScope,
+  mergePresets,
+  savePresetInDoc,
+  validateCommandAndArgs,
+  validateEnvMap,
+} from '../src/terminal/presets.js'
+import { TerminalRingBuffer, stripAnsiAndControl } from '../src/terminal/ring-buffer.js'
+import {
+  OscBellParser,
+  TerminalStateMachine,
+  areTerminalSummariesEqual,
+  matchBlockedTailHeuristic,
+  parseHookStatePayload,
+  projectTerminalSummary,
+  sanitizeSignalSummary,
+} from '../src/terminal/state-machine.js'
+import {
+  buildControlSendLiteralCommands,
+  buildControlSendNamedKeyCommand,
+  buildHookStateSetArgs,
+  buildNewSessionArgs,
+  buildProbeCommandArgs,
+  parseProbeOutput,
+  parseTmuxVersion,
+  tmuxSocketName,
+} from '../src/terminal/tmux-commands.js'
+import {
+  ByteLineFramer,
+  TmuxCommandError,
+  TmuxControlParser,
+  decodeTmuxOctalBytes,
+} from '../src/terminal/tmux-protocol.js'
+
+const TEST_TIMEOUT = { timeout: 60_000 } as const
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder('utf-8')
+
+function createMemoryDoc<T>(initial: T): TerminalDocStore<T> & { flushCount: number; setCount: number } {
+  let value = structuredClone(initial)
+  return {
+    flushCount: 0,
+    setCount: 0,
+    get() {
+      return value
+    },
+    set(next: T) {
+      value = structuredClone(next)
+      this.setCount += 1
+    },
+    async flush() {
+      this.flushCount += 1
+    },
+  }
+}
+
+class FakeChannelClient implements TerminalChannelClient {
+  readonly jsonMessages: TerminalServerControlMessage[] = []
+  readonly binaryChunks: Uint8Array[] = []
+  closedCode: number | undefined
+  closedReason: string | undefined
+  closed = false
+  mockBufferedAmount = 0
+  #onMsg: ((data: string | Uint8Array) => void) | undefined
+  #onClose: ((code?: number, reason?: string) => void) | undefined
+
+  send(data: string | Uint8Array): void {
+    if (this.closed) return
+    if (typeof data === 'string') {
+      this.jsonMessages.push(JSON.parse(data) as TerminalServerControlMessage)
+    } else {
+      const copy = new Uint8Array(data.length)
+      copy.set(data)
+      this.binaryChunks.push(copy)
+    }
+  }
+
+  onMessage(fn: (data: string | Uint8Array) => void): void {
+    this.#onMsg = fn
+  }
+
+  onClose(fn: (code?: number, reason?: string) => void): void {
+    this.#onClose = fn
+  }
+
+  emitClientMessage(msg: unknown): void {
+    this.#onMsg?.(typeof msg === 'string' || msg instanceof Uint8Array ? msg : JSON.stringify(msg))
+  }
+
+  close(code?: number, reason?: string): void {
+    if (this.closed) return
+    this.closed = true
+    this.closedCode = code
+    this.closedReason = reason
+    this.#onClose?.(code, reason)
+  }
+
+  bufferedAmount(): number {
+    return this.mockBufferedAmount
+  }
+
+  concatBinaryUtf8(): string {
+    const total = this.binaryChunks.reduce((acc, c) => acc + c.length, 0)
+    const merged = new Uint8Array(total)
+    let off = 0
+    for (const c of this.binaryChunks) {
+      merged.set(c, off)
+      off += c.length
+    }
+    return utf8Decoder.decode(merged)
+  }
+}
+
+class FakePipeHandle implements TerminalPipeHandle {
+  readonly pipeId = `fake-pipe-${randomBytes(4).toString('hex')}`
+  readonly stdin = new PassThrough()
+  readonly stdout = new PassThrough()
+  readonly stderr = new PassThrough()
+  readonly exited: Promise<{ exitCode: number | null; signal: string | null }>
+  readonly writtenCommands: string[] = []
+  closed = false
+  killedSignals: Array<NodeJS.Signals | undefined> = []
+  #resolveExited!: (res: { exitCode: number | null; signal: string | null }) => void
+  #rejectExited!: (err: Error) => void
+  #settled = false
+  #stdinBuf = ''
+
+  constructor(onCommand?: (cmdLine: string, pipe: FakePipeHandle) => void) {
+    this.exited = new Promise((resolve, reject) => {
+      this.#resolveExited = resolve
+      this.#rejectExited = reject
+    })
+    this.stdin.on('data', (chunk: Buffer) => {
+      this.#stdinBuf += chunk.toString('utf8')
+      let nl = this.#stdinBuf.indexOf('\n')
+      while (nl !== -1) {
+        const line = this.#stdinBuf.slice(0, nl)
+        this.#stdinBuf = this.#stdinBuf.slice(nl + 1)
+        this.writtenCommands.push(line)
+        onCommand?.(line, this)
+        nl = this.#stdinBuf.indexOf('\n')
+      }
+    })
+  }
+
+  pushStdout(textOrBytes: string | Uint8Array): void {
+    this.stdout.write(typeof textOrBytes === 'string' ? Buffer.from(textOrBytes, 'utf8') : Buffer.from(textOrBytes))
+  }
+
+  emitExited(exitCode: number | null = 0, signal: string | null = null): void {
+    if (this.#settled) return
+    this.#settled = true
+    this.stdout.end()
+    this.stderr.end()
+    this.#resolveExited({ exitCode, signal })
+  }
+
+  emitTransportDrop(): void {
+    if (this.#settled) return
+    this.#settled = true
+    this.#rejectExited(new HelmxError('node_pipe_closed', 'Simulated pipe disconnect', 503))
+  }
+
+  kill(signal?: NodeJS.Signals): void {
+    this.killedSignals.push(signal)
+  }
+
+  close(): void {
+    this.closed = true
+    this.emitExited(0, 'SIGTERM')
+  }
+}
+
+async function waitForCondition(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 5_000,
+  intervalMs = 20,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return
+    await new Promise<void>((r) => setTimeout(r, intervalMs))
+  }
+  throw new Error(`Condition not satisfied within ${timeoutMs}ms`)
+}
+
+/** Real local POSIX provider using `child_process.spawn` (for real local tmux 3.5a tests). */
+function createLocalPosixProvider(nodeState: { online: boolean; platform?: string }): TerminalPipeProvider {
+  const spawnedPids = new Set<number>()
+  return {
+    getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined {
+      if (nodeId !== 'local') return undefined
+      return { id: 'local', online: nodeState.online, platform: nodeState.platform ?? process.platform }
+    },
+    async openPipeProcess(nodeId: string, input: TerminalPipeOpenInput): Promise<TerminalPipeHandle> {
+      if (nodeId !== 'local' || !nodeState.online) {
+        throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
+      }
+      const child = spawn(input.command, [...(input.args ?? [])], {
+        cwd: input.cwd,
+        env: { ...process.env, ...(input.env ?? {}) },
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: input.detached === true,
+      })
+      if (child.pid !== undefined) spawnedPids.add(child.pid)
+      const exited = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
+        child.once('error', (err) => reject(err))
+        child.once('exit', (exitCode, signal) => {
+          if (child.pid !== undefined) spawnedPids.delete(child.pid)
+          resolve({ exitCode, signal })
+        })
+      })
+      return {
+        pipeId: `local-${child.pid ?? randomBytes(4).toString('hex')}`,
+        stdin: child.stdin!,
+        stdout: child.stdout!,
+        stderr: child.stderr!,
+        exited,
+        kill(signal?: NodeJS.Signals) {
+          try {
+            child.kill(signal)
+          } catch {
+            // ignore
+          }
+        },
+        close() {
+          try {
+            child.stdin?.end()
+            child.kill('SIGTERM')
+          } catch {
+            // ignore
+          }
+        },
+      }
+    },
+    async exec(
+      nodeId: string,
+      command: string,
+      args: readonly string[],
+      options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+    ): Promise<TerminalExecResult> {
+      if (nodeId !== 'local' || !nodeState.online) {
+        throw new HelmxError('node_offline', `Node '${nodeId}' is offline`, 409)
+      }
+      return new Promise<TerminalExecResult>((resolve, reject) => {
+        const child = spawn(command, [...args], {
+          cwd: options?.cwd,
+          env: { ...process.env, ...(options?.env ?? {}) },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        const outChunks: Buffer[] = []
+        const errChunks: Buffer[] = []
+        child.stdout.on('data', (c: Buffer) => outChunks.push(c))
+        child.stderr.on('data', (c: Buffer) => errChunks.push(c))
+        const timer = setTimeout(() => {
+          try {
+            child.kill('SIGTERM')
+          } catch {
+            // ignore
+          }
+          reject(new Error(`exec timeout: ${command}`))
+        }, options?.timeoutMs ?? 15_000)
+        timer.unref?.()
+        child.once('error', (err) => {
+          clearTimeout(timer)
+          reject(err)
+        })
+        child.once('close', (exitCode) => {
+          clearTimeout(timer)
+          resolve({
+            stdout: Buffer.concat(outChunks).toString('utf8'),
+            stderr: Buffer.concat(errChunks).toString('utf8'),
+            exitCode,
+          })
+        })
+      })
+    },
+  }
+}
+
+function killTestTmuxServer(ownerId: string): void {
+  spawnSync('tmux', ['-L', tmuxSocketName(ownerId), 'kill-server'], { stdio: 'ignore' })
+}
+
+// ===========================================================================
+// 1. Contracts & JSON Schemas
+// ===========================================================================
+
+describe('builtin:terminal contracts & schemas', () => {
+  it('exposes spec constants, allowlists, and plain-English JSON Schemas for all 13 actions', TEST_TIMEOUT, () => {
+    assert.equal(TERMINAL_PLUGIN_ID, 'builtin:terminal')
+    assert.equal(TERMINAL_SCREEN_ID, 'workspace')
+    assert.equal(TERMINAL_PANEL_ID, 'terminal')
+    assert.equal(TERMINAL_CHANNEL_ID, 'attach')
+    assert.equal(TERMINAL_IDENTITY_DOC, 'identity')
+    assert.equal(TERMINAL_SESSIONS_DOC, 'sessions')
+    assert.equal(TERMINAL_PRESETS_DOC, 'presets')
+    assert.equal(TERMINAL_SUMMARY_DOC, 'summary')
+
+    assert.equal(MAX_TERMINALS, 100)
+    assert.equal(MAX_PRESETS, 50)
+    assert.equal(MAX_SEND_TEXT_BYTES, 65_536)
+    assert.equal(MAX_READ_LINES, 500)
+    assert.equal(DEFAULT_WAIT_TIMEOUT_MS, 60_000)
+    assert.equal(MAX_WAIT_TIMEOUT_MS, 300_000)
+
+    // Strict named-key allowlist
+    for (const allowed of ['Enter', 'Escape', 'Tab', 'BTab', 'BSpace', 'Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'PageDown', 'C-a', 'C-c', 'C-z', 'M-a', 'M-z', 'F1', 'F12']) {
+      assert.equal(isAllowedNamedKey(allowed), true, `expected ${allowed} to be allowed`)
+    }
+    for (const denied of ['Enter; kill-server', 'C-1', 'C-A', 'F0', 'F13', 'Space', '$(whoami)', '']) {
+      assert.equal(isAllowedNamedKey(denied), false, `expected ${denied} to be rejected`)
+    }
+    assert.equal(ALLOWED_NAMED_KEYS.size, 13 + 26 + 26 + 12)
+
+    // All 13 action schemas must contain plain English descriptions (zero CJK characters).
+    const allSchemas = [
+      LIST_INPUT_SCHEMA, LIST_OUTPUT_SCHEMA,
+      PROBE_NODE_INPUT_SCHEMA, PROBE_NODE_OUTPUT_SCHEMA,
+      CREATE_INPUT_SCHEMA, CREATE_OUTPUT_SCHEMA,
+      READ_INPUT_SCHEMA, READ_OUTPUT_SCHEMA,
+      SEND_INPUT_SCHEMA, SEND_OUTPUT_SCHEMA,
+      WAIT_INPUT_SCHEMA, WAIT_OUTPUT_SCHEMA,
+      RESTART_INPUT_SCHEMA, RESTART_OUTPUT_SCHEMA,
+      RENAME_INPUT_SCHEMA, RENAME_OUTPUT_SCHEMA,
+      CLOSE_INPUT_SCHEMA, CLOSE_OUTPUT_SCHEMA,
+      PRESETS_LIST_INPUT_SCHEMA, PRESETS_LIST_OUTPUT_SCHEMA,
+      PRESET_SAVE_INPUT_SCHEMA, PRESET_SAVE_OUTPUT_SCHEMA,
+      PRESET_DELETE_INPUT_SCHEMA, PRESET_DELETE_OUTPUT_SCHEMA,
+      COMPLETE_TERMINALS_INPUT_SCHEMA, COMPLETE_TERMINALS_OUTPUT_SCHEMA,
+    ]
+    const cjkRegex = /[\u4e00-\u9fff]/
+    for (const schema of allSchemas) {
+      assert.equal(cjkRegex.test(JSON.stringify(schema)), false)
+    }
+
+    // Reserved env blocklist includes all critical variables.
+    for (const key of [
+      'HELMX_TOKEN',
+      'HELMX_EXECUTION_SCOPE',
+      'HELMX_TERMINAL_ID',
+      'HELMX_TMUX_SOCKET',
+      'LD_PRELOAD',
+      'LD_LIBRARY_PATH',
+      'DYLD_INSERT_LIBRARIES',
+    ]) {
+      assert.equal(RESERVED_ENV_KEYS.has(key), true)
+    }
+  })
+})
+
+// ===========================================================================
+// 2. Byte-level tmux -C Protocol Parser
+// ===========================================================================
+
+describe('builtin:terminal tmux-protocol byte framer & parser', () => {
+  it('decodes %output octal escapes and preserves split multi-byte UTF-8 across 1-byte chunks', TEST_TIMEOUT, () => {
+    // Raw bytes: `%output %0 你好世界\015\012\134\033[32m🚀\033[0m\n`
+    const wireBytes = Buffer.concat([
+      Buffer.from('%output %0 ', 'ascii'),
+      Buffer.from('你好世界', 'utf8'),
+      Buffer.from('\\015\\012\\134\\033[32m', 'ascii'),
+      Buffer.from('🚀', 'utf8'),
+      Buffer.from('\\033[0m\n', 'ascii'),
+    ])
+
+    const outputs: Array<{ paneId: string; data: Uint8Array }> = []
+    const parser = new TmuxControlParser({
+      onOutput: (ev) => outputs.push(ev),
+    })
+
+    // Feed 1 byte at a time so every multi-byte UTF-8 character and octal escape is split.
+    for (let i = 0; i < wireBytes.length; i += 1) {
+      parser.feed(wireBytes.subarray(i, i + 1))
+    }
+
+    assert.equal(outputs.length, 1)
+    assert.equal(outputs[0]!.paneId, '%0')
+    assert.equal(
+      utf8Decoder.decode(outputs[0]!.data),
+      '你好世界\r\n\\\x1b[32m🚀\x1b[0m',
+    )
+
+    // Verify octal-encoded high bytes (\344\270\255 = UTF-8 '中') decode to exact raw bytes.
+    const octalUtf8 = decodeTmuxOctalBytes(utf8Encoder.encode('\\344\\270\\255'))
+    assert.deepEqual(Array.from(octalUtf8), [0xe4, 0xb8, 0xad])
+    assert.equal(utf8Decoder.decode(octalUtf8), '中')
+
+    // Verify `%extended-output %0 <age> : <payload>` (tmux 3.2+ pause-after mode) also stays byte-safe.
+    const extOutputs: Array<{ paneId: string; data: Uint8Array }> = []
+    const extParser = new TmuxControlParser({ onOutput: (ev) => extOutputs.push(ev) })
+    const extWire = Buffer.concat([
+      Buffer.from('%extended-output %3 12 : 终端输出\\015\\012\n', 'utf8'),
+    ])
+    for (let i = 0; i < extWire.length; i += 1) {
+      extParser.feed(extWire.subarray(i, i + 1))
+    }
+    assert.equal(extOutputs.length, 1)
+    assert.equal(extOutputs[0]!.paneId, '%3')
+    assert.equal(utf8Decoder.decode(extOutputs[0]!.data), '终端输出\r\n')
+  })
+
+  it('matches %begin/%end/%error strictly FIFO, ignores flags=0 unsolicited blocks, and protects captured payload lines', TEST_TIMEOUT, async () => {
+    const unsolicited: number[] = []
+    const subscriptions: Array<{ name: string; paneId: string; value: string }> = []
+    const exits: Array<string | undefined> = []
+
+    const parser = new TmuxControlParser({
+      onUnsolicitedCommand: (res) => unsolicited.push(res.commandNumber),
+      onSubscriptionChanged: (ev) => subscriptions.push({ name: ev.name, paneId: ev.paneId, value: ev.value }),
+      onExit: (ev) => exits.push(ev.reason),
+    })
+
+    const cmd1 = parser.enqueueCommand()
+    const cmd2 = parser.enqueueCommand()
+
+    const stream = [
+      // Unsolicited attach-session response (flags = 0) must NOT consume cmd1.
+      '%begin 1700000000 10 0',
+      '%end 1700000000 10 0',
+      // cmd1 response (flags = 1) containing tricky lines inside capture-pane output.
+      '%begin 1700000000 11 1',
+      'line 1',
+      '%end 999 999 1', // mismatched header -> must remain payload!
+      '%output %0 literal text inside capture',
+      '%end 1700000000 11 1',
+      // Subscription notification with colons and tabs inside value.
+      '%subscription-changed helmx_meta $0 @0 0 %0 : agy\tMy:Title\t0\t\tneeds_attention:Approve: file.ts?',
+      // cmd2 error response (flags = 1).
+      '%begin 1700000001 12 1',
+      "can't find pane: %99",
+      '%error 1700000001 12 1',
+      '%exit server exited',
+      '',
+    ].join('\n')
+
+    parser.feed(utf8Encoder.encode(stream))
+
+    const res1 = await cmd1
+    assert.deepEqual(res1.lines, [
+      'line 1',
+      '%end 999 999 1',
+      '%output %0 literal text inside capture',
+    ])
+    await assert.rejects(cmd2, (err: unknown) => {
+      assert.ok(err instanceof TmuxCommandError)
+      assert.equal(err.commandNumber, 12)
+      assert.match(err.message, /can't find pane/)
+      return true
+    })
+
+    assert.deepEqual(unsolicited, [10])
+    assert.deepEqual(subscriptions, [
+      {
+        name: 'helmx_meta',
+        paneId: '%0',
+        value: 'agy\tMy:Title\t0\t\tneeds_attention:Approve: file.ts?',
+      },
+    ])
+    assert.deepEqual(exits, ['server exited'])
+  })
+
+  it('rejects all pending commands on failPendingCommands and flags oversized lines', TEST_TIMEOUT, async () => {
+    const errors: string[] = []
+    const parser = new TmuxControlParser(
+      { onProtocolError: (ev) => errors.push(ev.code) },
+      32,
+    )
+    const pending = parser.enqueueCommand()
+    parser.feed(utf8Encoder.encode('x'.repeat(64) + '\n'))
+    assert.deepEqual(errors, ['line_too_long'])
+
+    parser.failPendingCommands(new Error('pipe closed'))
+    await assert.rejects(pending, /pipe closed/)
+    assert.equal(parser.pendingCommandCount, 0)
+
+    const framer = new ByteLineFramer(16)
+    let overflowed = 0
+    framer.push(utf8Encoder.encode('0123456789abcdef012345\n'), () => undefined, () => {
+      overflowed += 1
+    })
+    assert.equal(overflowed, 1)
+  })
+})
+
+// ===========================================================================
+// 3. tmux Command Builders, Input Encoders & Capability Probe
+// ===========================================================================
+
+describe('builtin:terminal tmux-commands & capability probe', () => {
+  it('builds pure-argv new-session and hook commands with isolated -L helmx-<ownerId> -f /dev/null', TEST_TIMEOUT, () => {
+    const argv = buildNewSessionArgs({
+      ownerId: 'a1b2c3d4e5f6',
+      sessionName: 'term_01',
+      cwd: '/workspace/my app',
+      cols: 100,
+      rows: 40,
+      env: { HELMX_TERMINAL_ID: 'term_01', FOO: 'bar; rm -rf /' },
+      command: 'agy',
+      args: ['--model', 'gemini; echo pwn'],
+    })
+    assert.deepEqual(argv.slice(0, 4), ['-L', 'helmx-a1b2c3d4e5f6', '-f', '/dev/null'])
+    assert.ok(argv.includes('--'))
+    const sepIdx = argv.indexOf('--')
+    assert.deepEqual(argv.slice(sepIdx), ['--', 'agy', '--model', 'gemini; echo pwn'])
+    assert.ok(!argv.includes('-c') || argv[argv.indexOf('-c') + 1] === '/workspace/my app')
+
+    const hookArgs = buildHookStateSetArgs({
+      socketName: 'helmx-a1b2c3d4e5f6',
+      paneId: '%3',
+      kind: 'needs_attention',
+      summary: 'Approve\x07\x1b[31m write?\n' + 'a'.repeat(200),
+    })
+    assert.deepEqual(hookArgs.slice(0, 7), [
+      '-L',
+      'helmx-a1b2c3d4e5f6',
+      'set-option',
+      '-p',
+      '-t',
+      '%3',
+      '@helmx_state',
+    ])
+    assert.ok(hookArgs[7]!.startsWith('needs_attention:'))
+    assert.ok(hookArgs[7]!.length <= 'needs_attention:'.length + 160)
+  })
+
+  it('encodes literal input in <=256B chunks for both -H and -l modes while preserving UTF-8 and bracketed paste', TEST_TIMEOUT, () => {
+    const payload = `\x1b[200~${'中文测试'.repeat(40)}\x1b[201~`
+    const totalBytes = utf8Encoder.encode(payload).length
+    assert.ok(totalBytes > 256)
+
+    // Hex mode (`supportsSendKeysHexUtf8 = true`)
+    const hexCmds = buildControlSendLiteralCommands('%0', payload, true)
+    assert.ok(hexCmds.length >= 2)
+    const reconstructedHex: number[] = []
+    for (const cmd of hexCmds) {
+      assert.ok(cmd.startsWith('send-keys -t %0 -H '))
+      const tokens = cmd.slice('send-keys -t %0 -H '.length).split(' ')
+      assert.ok(tokens.length <= 256)
+      for (const t of tokens) reconstructedHex.push(parseInt(t, 16))
+    }
+    assert.equal(utf8Decoder.decode(new Uint8Array(reconstructedHex)), payload)
+
+    // Fallback `-l --` mode (`supportsSendKeysHexUtf8 = false`):
+    // Bracketed paste markers stay as `-H 1b 5b ...` and Chinese chars are never split mid-codepoint.
+    const litCmds = buildControlSendLiteralCommands('%0', payload, false)
+    assert.equal(litCmds[0], 'send-keys -t %0 -H 1b 5b 32 30 30 7e')
+    assert.equal(litCmds[litCmds.length - 1], 'send-keys -t %0 -H 1b 5b 32 30 31 7e')
+    const middleLit = litCmds.slice(1, -1)
+    assert.ok(middleLit.length >= 2)
+    for (const cmd of middleLit) {
+      assert.ok(cmd.startsWith('send-keys -t %0 -l -- '))
+      assert.equal(cmd.includes('\ufffd'), false, 'UTF-8 codepoint must never be split')
+    }
+
+    // Named keys strictly validated
+    assert.equal(buildControlSendNamedKeyCommand('%0', 'C-c'), 'send-keys -t %0 C-c')
+    assert.throws(
+      () => buildControlSendNamedKeyCommand('%0', 'Enter; kill-server'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+  })
+
+  it('parses tmux versions and probe outputs across modern, legacy, missing, and win32 nodes', TEST_TIMEOUT, () => {
+    assert.deepEqual(parseTmuxVersion('tmux 3.5a'), { major: 3, minor: 5, raw: 'tmux 3.5a' })
+    assert.deepEqual(parseTmuxVersion('tmux next-3.6'), { major: 3, minor: 6, raw: 'tmux next-3.6' })
+
+    const modern = parseProbeOutput(
+      [
+        'TMUX_FOUND=1',
+        'TMUX_VERSION=tmux 3.5a',
+        'CAP_SUBSCRIPTION=1',
+        'CAP_PAUSE_AFTER=1',
+        'CAP_SEND_KEYS_HEX=1',
+        'BIN:agy=1',
+        'BIN:claude=0',
+        'BIN:codex=0',
+      ].join('\n'),
+      'linux',
+      1000,
+    )
+    assert.equal(modern.supported, true)
+    assert.equal(modern.tmuxAvailable, true)
+    assert.equal(modern.supportsExtendedKeys, true)
+    assert.equal(modern.supportsAllowPassthrough, true)
+    assert.equal(modern.supportsSubscription, true)
+    assert.equal(modern.supportsPauseAfter, true)
+    assert.equal(modern.supportsSendKeysHexUtf8, true)
+    assert.deepEqual(modern.installedBinaries, { agy: true, claude: false, codex: false })
+
+    const legacy30 = parseProbeOutput(
+      'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.0a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+      'linux',
+      1000,
+    )
+    assert.equal(legacy30.tmuxAvailable, true)
+    assert.equal(legacy30.supportsControlMode, true)
+    assert.equal(legacy30.supportsSubscription, false)
+    assert.equal(legacy30.supportsPauseAfter, false)
+    assert.equal(legacy30.supportsSendKeysHexUtf8, false)
+
+    const tooOld = parseProbeOutput('TMUX_FOUND=1\nTMUX_VERSION=tmux 2.9a\n', 'linux', 1000)
+    assert.equal(tooOld.tmuxAvailable, false)
+    assert.equal(tooOld.errorCode, 'terminal_tmux_unavailable')
+
+    const missing = parseProbeOutput('TMUX_FOUND=0\nBIN:claude=1\n', 'darwin', 1000)
+    assert.equal(missing.tmuxAvailable, false)
+    assert.equal(missing.errorCode, 'terminal_tmux_unavailable')
+    assert.equal(missing.installedBinaries['claude'], true)
+
+    const win = parseProbeOutput('', 'win32', 1000)
+    assert.equal(win.supported, false)
+    assert.equal(win.errorCode, 'terminal_platform_unsupported')
+
+    // Probe command passes binary names strictly as positional args after `--`.
+    const probeCmd = buildProbeCommandArgs(['agy', 'claude', 'bad;rm -rf /', 'codex'])
+    assert.equal(probeCmd.command, '/bin/sh')
+    assert.deepEqual(probeCmd.args.slice(2), ['--', 'agy', 'claude', 'codex'])
+  })
+})
+
+// ===========================================================================
+// 4. Ring Buffer (200 lines / 128 KiB ANSI-stripped)
+// ===========================================================================
+
+describe('builtin:terminal ring-buffer', () => {
+  it('strips ANSI escapes, handles CR spinner overwrites, and enforces 200-line & 128 KiB limits', TEST_TIMEOUT, () => {
+    assert.equal(stripAnsiAndControl('\x1b[31mError\x1b[0m\x1b]0;title\x07 ok'), 'Error ok')
+
+    const buf = new TerminalRingBuffer(200, 128 * 1024)
+    // Spinner overwrite via bare `\r`
+    buf.append('\x1b[36mLoading 10%\rLoading 50%\rDone!\x1b[0m\n')
+    assert.deepEqual(buf.getLines(), ['Done!'])
+
+    // Line cap (200 lines)
+    for (let i = 1; i <= 250; i += 1) {
+      buf.append(`line-${i}\n`)
+    }
+    const textRes = buf.getText()
+    assert.equal(textRes.lines, 200)
+    assert.equal(textRes.truncated, true)
+    assert.equal(buf.getLines()[0], 'line-51')
+    assert.equal(buf.getLines()[199], 'line-250')
+
+    // Byte cap (small buffer test)
+    const byteBounded = new TerminalRingBuffer(200, 512)
+    for (let i = 0; i < 40; i += 1) {
+      byteBounded.append(`${'x'.repeat(50)}-${i}\n`)
+    }
+    assert.ok(byteBounded.byteLength <= 512)
+    assert.equal(byteBounded.getText().truncated, true)
+  })
+})
+
+// ===========================================================================
+// 5. Three-Axis State Machine & Low-Frequency Summary Projector
+// ===========================================================================
+
+describe('builtin:terminal 3-axis state machine & summary projector', () => {
+  it('parses Hook @helmx_state with allowlist, control-char stripping, and 160-char truncation', TEST_TIMEOUT, () => {
+    const parsed = parseHookStatePayload(
+      `needs_attention:\x1b[33mApprove\x07\u0085 change\n\t ${'z'.repeat(200)}`,
+    )
+    assert.ok(parsed !== undefined)
+    assert.equal(parsed.kind, 'needs_attention')
+    assert.ok(parsed.summary !== undefined)
+    assert.equal(parsed.summary.length, 160)
+    assert.equal(parsed.summary.includes('\x1b'), false)
+    assert.equal(parsed.summary.includes('\x07'), false)
+    assert.equal(parsed.summary.includes('\u0085'), false)
+
+    assert.equal(parseHookStatePayload('privileged_exec:evil'), undefined)
+    assert.equal(parseHookStatePayload(''), undefined)
+    assert.equal(sanitizeSignalSummary('   \x00\x07  '), undefined)
+  })
+
+  it('parses OSC 9 / 777 / 99 (including split chunks) and standalone BEL without double-counting', TEST_TIMEOUT, () => {
+    const parser = new OscBellParser()
+    assert.deepEqual(parser.feed('\x1b]9;Waiting '), [])
+    assert.deepEqual(parser.feed('for approval\x07'), [
+      { protocol: 'osc9', summary: 'Waiting for approval' },
+    ])
+    assert.deepEqual(parser.feed('\x1b]777;notify;Agent;Need confirmation\x1b\\'), [
+      { protocol: 'osc777', summary: 'Agent: Need confirmation' },
+    ])
+    assert.deepEqual(parser.feed('\x1b]99;i=1:d=0;Check diff\x07'), [
+      { protocol: 'osc99', summary: 'Check diff' },
+    ])
+    assert.deepEqual(parser.feed('plain alert\x07'), [{ protocol: 'bel' }])
+  })
+
+  it('enforces orthogonal focus (clears unreadAttention ONLY, never mutates needs_attention), 400ms debounce, and 3s silence heuristic', TEST_TIMEOUT, () => {
+    let nowMs = 10_000
+    const scheduled = new Map<number, { fn: () => void; at: number }>()
+    let nextTimerId = 1
+    const advanceBy = (ms: number): void => {
+      nowMs += ms
+      while (true) {
+        const due = [...scheduled.entries()]
+          .filter(([, entry]) => entry.at <= nowMs)
+          .sort((a, b) => a[1].at - b[1].at)
+        if (due.length === 0) break
+        const [id, entry] = due[0]!
+        scheduled.delete(id)
+        entry.fn()
+      }
+    }
+
+    const ring = new TerminalRingBuffer()
+    const sm = new TerminalStateMachine({
+      statusStrategy: 'agent-heuristic',
+      debounceMs: 400,
+      silenceMs: 3_000,
+      timers: {
+        now: () => nowMs,
+        setTimer: (fn, ms) => {
+          const id = nextTimerId++
+          scheduled.set(id, { fn, at: nowMs + ms })
+          return id
+        },
+        clearTimer: (handle) => {
+          scheduled.delete(handle as number)
+        },
+      },
+      getTailLines: (n) => ring.getTailLines(n),
+    })
+
+    sm.setProcessState('running')
+    const out1 = utf8Encoder.encode('Building project...\nDo you want to proceed? [y/N]\n')
+    ring.append(out1)
+    sm.onOutputBytes(out1)
+
+    // Within 400ms debounce: still unknown until 400ms elapses.
+    advanceBy(200)
+    assert.equal(sm.snapshot.agentSignal.kind, 'unknown')
+    advanceBy(250)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+
+    // After 3s of silence + 400ms transition debounce -> detects blocked prompt in bottom 8 lines.
+    advanceBy(3_000)
+    advanceBy(400)
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(sm.snapshot.agentSignal.source, 'output_heuristic')
+    assert.equal(sm.snapshot.agentSignal.confidence, 'medium')
+    assert.equal(sm.snapshot.unreadAttention, true)
+
+    // CRITICAL INVARIANT: focusing clears unreadAttention ONLY — NEVER mutates agentSignal.kind!
+    sm.setFocusedClients(1)
+    assert.equal(sm.snapshot.unreadAttention, false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+
+    // User input clears needs_attention -> working.
+    sm.onUserInput()
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+
+    // Plain silence (no blocked prompt in bottom 8 lines) -> idle_hint (low), never claims completed.
+    ring.clear()
+    ring.append('Finished step 1\nWaiting quietly...\n')
+    const out2 = utf8Encoder.encode('Finished step 1\n')
+    sm.onOutputBytes(out2)
+    sm.setFocusedClients(0)
+    advanceBy(400)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    advanceBy(3_000)
+    advanceBy(400)
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.agentSignal.confidence, 'low')
+    assert.equal(sm.snapshot.unreadAttention, true)
+
+    // Hook signal (`high` confidence) takes precedence and is not downgraded by silence.
+    sm.onTmuxMetadata({ hookStateRaw: 'needs_attention:Approve deploy?' })
+    advanceBy(400)
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(sm.snapshot.agentSignal.source, 'hook')
+    assert.equal(sm.snapshot.agentSignal.confidence, 'high')
+    assert.equal(sm.snapshot.agentSignal.summary, 'Approve deploy?')
+    advanceBy(5_000)
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+
+    // Bottom-8-lines boundary check: prompt buried 10 lines up must NOT trigger blocked heuristic.
+    const buried = ['Do you want to proceed? [y/N]', ...Array.from({ length: 10 }, (_, i) => `log ${i}`)]
+    assert.equal(matchBlockedTailHeuristic(buried), undefined)
+
+    sm.dispose()
+  })
+
+  it('projects lightweight summary doc with ONLY 3 badge scalars + 5 discrete fields per terminal (zero ms timestamps)', TEST_TIMEOUT, () => {
+    const s1 = projectTerminalSummary([
+      { id: 't1', processState: 'running', signalKind: 'needs_attention', unreadAttention: false, attachedClients: 1 },
+      { id: 't2', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
+    ])
+    assert.equal(s1.attentionCount, 1)
+    assert.equal(s1.attentionTone, 'warn')
+    assert.equal(s1.hasWorking, true)
+    assert.deepEqual(Object.keys(s1).sort(), ['attentionCount', 'attentionTone', 'hasWorking', 'terminals'])
+    assert.deepEqual(Object.keys(s1.terminals[0]!).sort(), [
+      'attachedClients',
+      'id',
+      'processState',
+      'signalKind',
+      'unreadAttention',
+    ])
+
+    // Unread exit / idle without needs_attention -> ok tone
+    const s2 = projectTerminalSummary([
+      { id: 't1', processState: 'exited', signalKind: 'unknown', unreadAttention: true, attachedClients: 0 },
+    ])
+    assert.equal(s2.attentionCount, 1)
+    assert.equal(s2.attentionTone, 'ok')
+    assert.equal(s2.hasWorking, false)
+
+    // Only working -> attentionCount 0, hasWorking true
+    const s3 = projectTerminalSummary([
+      { id: 't1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
+    ])
+    assert.equal(s3.attentionCount, 0)
+    assert.equal(s3.attentionTone, 'accent')
+    assert.equal(s3.hasWorking, true)
+
+    assert.equal(areTerminalSummariesEqual(s1, structuredClone(s1)), true)
+    assert.equal(areTerminalSummariesEqual(s1, s2), false)
+  })
+})
+
+// ===========================================================================
+// 6. Presets, Security Validation & Profile.restrictToCwd
+// ===========================================================================
+
+describe('builtin:terminal presets, security validation & restrictToCwd', () => {
+  it('merges 4 built-in presets, supports CRUD + builtin override reset, and blocks invalid/reserved inputs', TEST_TIMEOUT, () => {
+    const defaults = mergePresets({ items: [] })
+    assert.deepEqual(
+      defaults.map((p) => p.id),
+      ['shell', 'agy', 'claude', 'codex'],
+    )
+    assert.equal(defaults.find((p) => p.id === 'shell')?.command, undefined)
+    assert.equal(defaults.find((p) => p.id === 'agy')?.probeBinary, 'agy')
+
+    // Save custom preset & override builtin
+    const savedCustom = savePresetInDoc({ items: [] }, {
+      id: 'htop-view',
+      name: 'System Monitor',
+      command: 'htop',
+      args: ['-d', '10'],
+      env: { TERM_MODE: 'color' },
+      probeBinary: 'htop',
+    })
+    assert.equal(savedCustom.saved.builtin, false)
+
+    const savedOverride = savePresetInDoc(savedCustom.nextDoc, {
+      id: 'agy',
+      name: 'Agy Custom',
+      command: 'agy',
+      args: ['--fast'],
+      probeBinary: 'agy',
+    })
+    const merged = mergePresets(savedOverride.nextDoc)
+    assert.equal(merged.find((p) => p.id === 'agy')?.name, 'Agy Custom')
+    assert.equal(merged.find((p) => p.id === 'htop-view')?.command, 'htop')
+
+    // Deleting overridden builtin resets to builtin default
+    const resetRes = deletePresetFromDoc(savedOverride.nextDoc, 'agy')
+    assert.equal(resetRes.deleted, true)
+    assert.equal(resetRes.resetToBuiltin, true)
+    assert.equal(mergePresets(resetRes.nextDoc).find((p) => p.id === 'agy')?.name, 'Agy')
+
+    // Security rejections: NUL bytes, bad env keys, ALL reserved env keys
+    assert.throws(() => validateCommandAndArgs('sh\0evil', undefined), /NUL/)
+    assert.throws(() => validateCommandAndArgs('agy', ['ok', 'bad\0arg']), /NUL/)
+    assert.throws(() => validateEnvMap({ '1INVALID': 'x' }), /Invalid environment variable/)
+    assert.throws(() => validateEnvMap({ GOOD_KEY: 'val\0nul' }), /NUL/)
+    for (const reserved of RESERVED_ENV_KEYS) {
+      assert.throws(
+        () => validateEnvMap({ [reserved]: 'hacked' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+        `expected reserved env key ${reserved} to be rejected`,
+      )
+    }
+  })
+
+  it('enforces Profile.restrictToCwd across create (node, lexical, canonical, command override) and target-scoped actions', TEST_TIMEOUT, async () => {
+    const scope = {
+      restricted: true,
+      conversationNodeId: 'node-a',
+      conversationCwd: '/workspace/proj',
+      canonicalizePath: async (_nodeId: string, p: string) =>
+        p === '/workspace/proj/escape-link' ? '/etc' : p,
+    }
+
+    // Allowed: exact conversation cwd & subdirectory with preset command
+    await assertCreateAllowedByScope({
+      scope,
+      nodeId: 'node-a',
+      cwd: '/workspace/proj',
+      presets: BUILTIN_TERMINAL_PRESETS,
+    })
+    await assertCreateAllowedByScope({
+      scope,
+      nodeId: 'node-a',
+      cwd: '/workspace/proj/packages/app',
+      commandOverride: 'agy',
+      presets: BUILTIN_TERMINAL_PRESETS,
+    })
+
+    // Denied: cross-node, parent escape, sibling prefix collision, ~, canonical symlink escape, arbitrary command override
+    for (const bad of [
+      { nodeId: 'node-b', cwd: '/workspace/proj' },
+      { nodeId: 'node-a', cwd: '/workspace/proj/../secret' },
+      { nodeId: 'node-a', cwd: '/workspace/proj-evil' },
+      { nodeId: 'node-a', cwd: '~/projects' },
+      { nodeId: 'node-a', cwd: '/workspace/proj/escape-link' },
+      { nodeId: 'node-a', cwd: '/workspace/proj', commandOverride: '/bin/evil-shell' },
+    ]) {
+      await assert.rejects(
+        assertCreateAllowedByScope({
+          scope,
+          nodeId: bad.nodeId,
+          cwd: bad.cwd,
+          commandOverride: bad.commandOverride,
+          presets: BUILTIN_TERMINAL_PRESETS,
+        }),
+        (err: unknown) =>
+          err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+      )
+    }
+
+    // Target-scoped actions (`list`, `read`, `send`, `wait`, `restart`, `rename`, `close`)
+    const insideTerm = { id: 't-in', nodeId: 'node-a', cwd: '/workspace/proj/sub' }
+    const outsideTerm = { id: 't-out', nodeId: 'node-a', cwd: '/workspace/other' }
+    const otherNodeTerm = { id: 't-node', nodeId: 'node-b', cwd: '/workspace/proj' }
+
+    assertTerminalAccessAllowedByScope(scope, insideTerm)
+    assert.throws(
+      () => assertTerminalAccessAllowedByScope(scope, outsideTerm),
+      (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+    )
+    assert.throws(
+      () => assertTerminalAccessAllowedByScope(scope, otherNodeTerm),
+      (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+    )
+    assert.deepEqual(
+      filterTerminalsByScope(scope, [insideTerm, outsideTerm, otherNodeTerm]).map((t) => t.id),
+      ['t-in'],
+    )
+  })
+})
+
+// ===========================================================================
+// 7. Mocked Actor & Manager Engine Semantics
+// ===========================================================================
+
+describe('builtin:terminal actor & manager (mocked pipes)', () => {
+  it('rejects win32 nodes immediately with 400 terminal_platform_unsupported and probes mocked claude/codex presets', TEST_TIMEOUT, async () => {
+    const provider: TerminalPipeProvider = {
+      getNodeInfo(nodeId) {
+        if (nodeId === 'win-box') return { id: 'win-box', online: true, platform: 'win32' }
+        if (nodeId === 'linux-box') return { id: 'linux-box', online: true, platform: 'linux' }
+        return undefined
+      },
+      async openPipeProcess() {
+        throw new Error('should not open pipe')
+      },
+      async exec(nodeId) {
+        if (nodeId === 'linux-box') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: [
+              'TMUX_FOUND=1',
+              'TMUX_VERSION=tmux 3.4',
+              'CAP_SUBSCRIPTION=1',
+              'CAP_PAUSE_AFTER=1',
+              'CAP_SEND_KEYS_HEX=1',
+              'BIN:agy=0',
+              'BIN:claude=1',
+              'BIN:codex=1',
+            ].join('\n'),
+          }
+        }
+        throw new Error('unexpected exec')
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '', createdAt: 0 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+    })
+    await manager.start()
+
+    const winProbe = await manager.probeNode({ nodeId: 'win-box' })
+    assert.equal(winProbe.capabilities.supported, false)
+    assert.equal(winProbe.capabilities.errorCode, 'terminal_platform_unsupported')
+
+    await assert.rejects(
+      manager.create({ nodeId: 'win-box', cwd: 'C:\\repo' }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'terminal_platform_unsupported' &&
+        err.status === 400,
+    )
+
+    const linuxProbe = await manager.probeNode({ nodeId: 'linux-box' })
+    assert.equal(linuxProbe.capabilities.tmuxAvailable, true)
+    assert.equal(linuxProbe.presets.find((p) => p.id === 'claude')?.available, true)
+    assert.equal(linuxProbe.presets.find((p) => p.id === 'codex')?.available, true)
+    assert.equal(linuxProbe.presets.find((p) => p.id === 'agy')?.available, false)
+
+    await manager.stop()
+  })
+
+  it('isolates slow client 512 KiB backpressure, handles hydration queue overflow, and debounces 80ms resize', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let currentPipe: FakePipeHandle | undefined
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t2\t1\t1\t100\t30\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\ninitial snapshot line\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return currentPipe
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const session: TerminalSession = {
+      id: 'term_bp1',
+      nodeId: 'local',
+      cwd: '/repo',
+      title: 'Backpressure Test',
+      presetId: 'shell',
+      tmuxSessionName: 'term_bp1',
+      ownerId: 'aabbccddeeff',
+      generation: 1,
+      createdAt: Date.now(),
+      desiredState: 'open',
+    }
+    const caps: NodeTmuxCapabilities = {
+      platform: 'linux',
+      supported: true,
+      tmuxAvailable: true,
+      tmuxVersion: 'tmux 3.5a',
+      supportsControlMode: true,
+      supportsExtendedKeys: true,
+      supportsAllowPassthrough: true,
+      supportsSubscription: false,
+      supportsPauseAfter: false,
+      supportsSendKeysHexUtf8: true,
+      installedBinaries: {},
+      probedAt: Date.now(),
+    }
+
+    const actor = new TerminalActor({
+      session,
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: caps,
+      provider,
+      resizeDebounceMs: 40,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    await actor.attach()
+    assert.ok(currentPipe !== undefined)
+
+    const fastClient = new FakeChannelClient()
+    const slowClient = new FakeChannelClient()
+    actor.attachClient(fastClient)
+    actor.attachClient(slowClient)
+
+    await waitForCondition(
+      () =>
+        fastClient.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready') &&
+        slowClient.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+    )
+    assert.ok(fastClient.jsonMessages.some((m) => m.type === 'reset' && m.cols === 100 && m.rows === 30))
+    assert.match(fastClient.concatBinaryUtf8(), /initial snapshot line/)
+
+    // Slow client exceeds 512 KiB WS buffer -> marked desynced while fast client keeps receiving live bytes!
+    slowClient.mockBufferedAmount = 600 * 1024
+    currentPipe!.pushStdout('%output %0 live-for-fast-only\\012\n')
+
+    await waitForCondition(() => fastClient.concatBinaryUtf8().includes('live-for-fast-only'))
+    assert.equal(slowClient.concatBinaryUtf8().includes('live-for-fast-only'), false)
+    assert.ok(slowClient.jsonMessages.some((m) => m.type === 'desynced' && m.reason === 'client_backpressure'))
+
+    // Debounced resize coalesces rapid resize frames into a single `refresh-client -C`
+    fastClient.emitClientMessage({ type: 'resize', cols: 80, rows: 24 })
+    fastClient.emitClientMessage({ type: 'resize', cols: 132, rows: 40 })
+    await waitForCondition(() =>
+      currentPipe!.writtenCommands.some((c) => c === 'refresh-client -C 132x40'),
+    )
+    const resizeCmds = currentPipe!.writtenCommands.filter((c) => c.startsWith('refresh-client -C'))
+    assert.deepEqual(resizeCmds, ['refresh-client -C 132x40'])
+
+    actor.dispose()
+  })
+
+  it('marks hydrating client desynced when >256 KiB output arrives during snapshot capture and recovers via re-hydrate', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let holdCapture = true
+    let releaseCapture: (() => void) | undefined
+    let pipeRef: FakePipeHandle | undefined
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        pipeRef = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t100\t30\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            if (holdCapture) {
+              releaseCapture = () => {
+                pipe.pushStdout(`%begin 1700000000 ${n} 1\nsnapshot-1\n%end 1700000000 ${n} 1\n`)
+              }
+            } else {
+              pipe.pushStdout(`%begin 1700000000 ${n} 1\nsnapshot-recovered\n%end 1700000000 ${n} 1\n`)
+            }
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return pipeRef
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const actor = new TerminalActor({
+      session: {
+        id: 'term_hq1',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Hydration Overflow',
+        presetId: 'shell',
+        tmuxSessionName: 'term_hq1',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    await actor.attach()
+    const client = new FakeChannelClient()
+    actor.attachClient(client)
+    await waitForCondition(() => releaseCapture !== undefined)
+
+    // Flood >256 KiB while client is still in `hydrating` waiting for `capture-pane`!
+    const chunk = 'A'.repeat(32 * 1024)
+    for (let i = 0; i < 9; i += 1) {
+      pipeRef!.pushStdout(`%output %0 ${chunk}\n`)
+    }
+
+    await waitForCondition(() =>
+      client.jsonMessages.some((m) => m.type === 'desynced' && m.reason === 'hydration_queue_overflow'),
+    )
+
+    // Release stalled capture and allow automatic debounced re-hydration to recover cleanly.
+    holdCapture = false
+    releaseCapture?.()
+    await waitForCondition(
+      () =>
+        client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready') &&
+        client.concatBinaryUtf8().includes('snapshot-recovered'),
+    )
+
+    actor.dispose()
+  })
+
+  it('enforces send LRU dedup, generation CAS, cancellable wait, nodeBusyReason, and offline closing tombstones', TEST_TIMEOUT, async () => {
+    let nodeOnline = true
+    const killedSessions: string[] = []
+    let pipeCmdSeq = 1
+    let livePipe: FakePipeHandle | undefined
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: (id) => (id === 'node-1' ? { id: 'node-1', online: nodeOnline, platform: 'linux' } : undefined),
+      async openPipeProcess() {
+        livePipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = pipeCmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return livePipe
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        if (command === 'tmux' && args.includes('list-sessions')) {
+          const items = sessionsDoc.get().items
+          const lines = items.map(
+            (s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\ttitle`,
+          )
+          return { exitCode: 0, stderr: '', stdout: lines.join('\n') + '\n' }
+        }
+        if (command === 'tmux' && args.includes('kill-session')) {
+          const idx = args.indexOf('-t')
+          if (idx !== -1 && args[idx + 1]) killedSessions.push(args[idx + 1]!)
+          return { exitCode: 0, stderr: '', stdout: '' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const identityDoc = createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 })
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+    const presetsDoc = createMemoryDoc<TerminalPresetsDoc>({ items: [] })
+    const summaryDoc = createMemoryDoc<TerminalSummaryDoc>({
+      attentionCount: 0,
+      attentionTone: 'neutral',
+      hasWorking: false,
+      terminals: [],
+    })
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc,
+      sessionsDoc,
+      presetsDoc,
+      summaryDoc,
+      debounceMs: 10,
+      silenceMs: 60_000,
+    })
+    await manager.start()
+
+    const created = await manager.create({
+      nodeId: 'node-1',
+      cwd: '/work',
+      requestId: 'req-create-1',
+    })
+    assert.equal(created.deduplicated, false)
+    const termId = created.item.id
+
+    // Duplicate create requestId returns existing session without spawning a second one.
+    const dupCreate = await manager.create({
+      nodeId: 'node-1',
+      cwd: '/work',
+      requestId: 'req-create-1',
+    })
+    assert.equal(dupCreate.deduplicated, true)
+    assert.equal(dupCreate.item.id, termId)
+
+    // Silent background terminal must NOT block node auto-upgrade!
+    assert.equal(manager.nodeBusyReason('node-1'), undefined)
+
+    // send requestId dedup & generation CAS
+    const send1 = await manager.send({
+      id: termId,
+      text: 'echo hi',
+      enter: true,
+      requestId: 'send-req-1',
+      expectedGeneration: 1,
+    })
+    assert.equal(send1.deduplicated, false)
+    const cmdCountAfterFirst = livePipe!.writtenCommands.filter((c) => c.startsWith('send-keys')).length
+    assert.ok(cmdCountAfterFirst >= 2)
+
+    const sendDup = await manager.send({
+      id: termId,
+      text: 'echo hi',
+      enter: true,
+      requestId: 'send-req-1',
+      expectedGeneration: 1,
+    })
+    assert.equal(sendDup.deduplicated, true)
+    assert.equal(
+      livePipe!.writtenCommands.filter((c) => c.startsWith('send-keys')).length,
+      cmdCountAfterFirst,
+    )
+
+    // Generation conflict rejected with 409 terminal_generation_conflict
+    await assert.rejects(
+      manager.send({ id: termId, text: 'nope', expectedGeneration: 99 }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'terminal_generation_conflict' &&
+        err.status === 409,
+    )
+
+    // Cancellable wait via AbortSignal + nodeBusyReason active during wait
+    const ac = new AbortController()
+    const waitPromise = manager.wait({ id: termId, targets: ['needs_attention'], timeoutMs: 30_000 }, undefined, ac.signal)
+    await waitForCondition(() => manager.nodeBusyReason('node-1') !== undefined)
+    assert.ok(manager.inUse().some((i) => i.kind === 'terminal_wait'))
+    ac.abort()
+    const waitRes = await waitPromise
+    assert.equal(waitRes.status, 'cancelled')
+    assert.equal(manager.nodeBusyReason('node-1'), undefined)
+
+    // Wait timeout > 300_000ms rejected
+    await assert.rejects(
+      manager.wait({ id: termId, timeoutMs: MAX_WAIT_TIMEOUT_MS + 1 }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
+    )
+
+    // Interactive human input via canonical `{ type: 'data', data }` frame makes nodeBusyReason report busy for 30s
+    const wsClient = new FakeChannelClient()
+    manager.attachClient(termId, wsClient)
+    wsClient.emitClientMessage({ type: 'data', data: 'ls\n' })
+    await waitForCondition(() => manager.nodeBusyReason('node-1') !== undefined)
+
+    // Offline close -> creates closing tombstone; node reconnects -> reconcile kills session & cleans tombstone
+    nodeOnline = false
+    await manager.onNodeChanged('node-1', false)
+    const closed = await manager.close({ id: termId })
+    assert.equal(closed.closed, true)
+    assert.equal(closed.tombstoned, true)
+    assert.equal(sessionsDoc.get().items[0]?.desiredState, 'closing')
+
+    nodeOnline = true
+    await manager.onNodeChanged('node-1', true)
+    assert.equal(killedSessions.length, 1)
+    assert.equal(sessionsDoc.get().items.length, 0)
+
+    await manager.stop()
+  })
+
+  it('captures snapshotSeq synchronously at %end so trailing %output in the same chunk is replayed (no silent drop)', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let pipeRef: FakePipeHandle | undefined
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        pipeRef = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            // Deliver `%begin .. %end` AND a subsequent `%output` in ONE single stdout chunk!
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\nsnapshot-body\n%end 1700000000 ${n} 1\n%output %0 post-end-same-chunk\\012\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return pipeRef
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const actor = new TerminalActor({
+      session: {
+        id: 'term_race1',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Same-Chunk Hydration Race',
+        presetId: 'shell',
+        tmuxSessionName: 'term_race1',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    await actor.attach()
+    const client = new FakeChannelClient()
+    actor.attachClient(client)
+
+    await waitForCondition(() =>
+      client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+    )
+    const resetMsg = client.jsonMessages.find((m) => m.type === 'reset')
+    assert.ok(resetMsg !== undefined && resetMsg.type === 'reset')
+    assert.equal(resetMsg.seq, 0)
+    const combined = client.concatBinaryUtf8()
+    assert.ok(combined.includes('snapshot-body'))
+    assert.ok(
+      combined.includes('post-end-same-chunk'),
+      'post-%end %output arriving in the same chunk must be replayed, never dropped',
+    )
+
+    actor.dispose()
+  })
+
+  it('preserves concurrent create/restart/close mutations across awaits without stale sessionsDoc overwrites', TEST_TIMEOUT, async () => {
+    let pipeCmdSeq = 1
+    let releaseRespawn: (() => void) | undefined
+    let releaseKill: (() => void) | undefined
+
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'node-1', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        return new FakePipeHandle((cmdLine, pipe) => {
+          const n = pipeCmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          return { exitCode: 0, stderr: '', stdout: '%0\n' }
+        }
+        if (command === 'tmux' && args.includes('respawn-pane')) {
+          await new Promise<void>((r) => {
+            releaseRespawn = r
+          })
+          return { exitCode: 0, stderr: '', stdout: '' }
+        }
+        if (command === 'tmux' && args.includes('list-sessions')) {
+          const lines = sessionsDoc
+            .get()
+            .items.map((s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\ttitle`)
+          return { exitCode: 0, stderr: '', stdout: lines.join('\n') + '\n' }
+        }
+        if (command === 'tmux' && args.includes('kill-session')) {
+          await new Promise<void>((r) => {
+            releaseKill = r
+          })
+          return { exitCode: 0, stderr: '', stdout: '' }
+        }
+        return { exitCode: 0, stderr: '', stdout: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
+      sessionsDoc,
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+    })
+    await manager.start()
+
+    const t1 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T1' })
+    const t2 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T2' })
+
+    // Start slow restart on T1; while it is suspended on remote exec, create T3!
+    const restartP = manager.restart({ id: t1.item.id })
+    await waitForCondition(() => releaseRespawn !== undefined)
+    const t3 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T3' })
+    releaseRespawn!()
+    const restarted = await restartP
+    assert.equal(restarted.item.generation, 2)
+    assert.deepEqual(
+      sessionsDoc.get().items.map((s) => s.id).sort(),
+      [t1.item.id, t2.item.id, t3.item.id].sort(),
+      'concurrent create during restart must not be overwritten',
+    )
+
+    // Start slow close on T2; while it is suspended on kill-session, create T4!
+    const closeP = manager.close({ id: t2.item.id })
+    await waitForCondition(() => releaseKill !== undefined)
+    const t4 = await manager.create({ nodeId: 'node-1', cwd: '/work', title: 'T4' })
+    releaseKill!()
+    await closeP
+    assert.deepEqual(
+      sessionsDoc.get().items.map((s) => s.id).sort(),
+      [t1.item.id, t3.item.id, t4.item.id].sort(),
+      'concurrent create during close must not be overwritten',
+    )
+
+    await manager.stop()
+  })
+})
+
+// ===========================================================================
+// 8. Real Local tmux 3.5a + agy End-to-End Tests
+// ===========================================================================
+
+describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
+  it('probes real local tmux 3.5a & agy binary, runs UTF-8 roundtrip, live_tmux vs cached_tail read, hydration, Hook wait, restart CAS, owner isolation, and stop() keeping tmux alive', TEST_TIMEOUT, async (t) => {
+    const ownerA = `testa${randomBytes(4).toString('hex')}`
+    const ownerB = `testb${randomBytes(4).toString('hex')}`
+    t.after(
+      async () => {
+        killTestTmuxServer(ownerA)
+        killTestTmuxServer(ownerB)
+      },
+      { timeout: 60_000 },
+    )
+
+    const nodeState = { online: true, platform: process.platform }
+    const provider = createLocalPosixProvider(nodeState)
+
+    const identityDocA = createMemoryDoc<TerminalIdentityDoc>({ ownerId: ownerA, createdAt: Date.now() })
+    const sessionsDocA = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+    const presetsDocA = createMemoryDoc<TerminalPresetsDoc>({ items: [] })
+    const summaryDocA = createMemoryDoc<TerminalSummaryDoc>({
+      attentionCount: 0,
+      attentionTone: 'neutral',
+      hasWorking: false,
+      terminals: [],
+    })
+
+    let revokeCalled = 0
+    const managerA = new TerminalManager({
+      provider,
+      identityDoc: identityDocA,
+      sessionsDoc: sessionsDocA,
+      presetsDoc: presetsDocA,
+      summaryDoc: summaryDocA,
+      debounceMs: 50,
+      silenceMs: 60_000,
+      onRevokeChannels: () => {
+        revokeCalled += 1
+      },
+    })
+    await managerA.start()
+
+    // 1. Live probeNode against local tmux 3.5a & agy
+    const probe = await managerA.probeNode({ nodeId: 'local' })
+    assert.equal(probe.capabilities.supported, true)
+    assert.equal(probe.capabilities.tmuxAvailable, true)
+    assert.ok(probe.capabilities.tmuxVersion?.includes('tmux'))
+    assert.equal(probe.capabilities.installedBinaries['agy'], true, 'host has agy installed')
+    assert.equal(probe.presets.find((p) => p.id === 'agy')?.available, true)
+
+    // Verify `agy --version` directly via provider.exec as a real live CLI sanity check.
+    const agyVer = await provider.exec('local', 'agy', ['--version'], { timeoutMs: 10_000 })
+    assert.equal(agyVer.exitCode, 0)
+    assert.ok(agyVer.stdout.trim().length > 0)
+
+    // 2. Create real tmux shell terminal (with persisted requestId dedup)
+    const created = await managerA.create({
+      nodeId: 'local',
+      cwd: process.cwd(),
+      presetId: 'shell',
+      title: 'Local Shell E2E',
+      command: '/bin/sh',
+      requestId: 'live-e2e-req-1',
+    })
+    assert.equal(created.deduplicated, false)
+    const termId = created.item.id
+    const tmuxName = created.item.tmuxSessionName
+
+    // 3. Attach fake WS client -> verifies best-effort hydration (`reset` + snapshot + `ready`)
+    const client = new FakeChannelClient()
+    managerA.attachClient(termId, client)
+    await waitForCondition(() =>
+      client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+    )
+    assert.ok(client.jsonMessages.some((m) => m.type === 'reset'))
+
+    // 4. Send UTF-8 Chinese literal + Enter -> verify live binary stream & authoritative `live_tmux` read
+    await managerA.send({
+      id: termId,
+      text: 'printf "HELMX_UTF8_OK:你好世界\\n"',
+      enter: true,
+      expectedGeneration: 1,
+    })
+
+    await waitForCondition(async () => {
+      const r = await managerA.read({ id: termId, lines: 40 })
+      return r.source === 'live_tmux' && r.content.includes('HELMX_UTF8_OK:你好世界')
+    })
+
+    const liveRead = await managerA.read({ id: termId, lines: 40 })
+    assert.equal(liveRead.source, 'live_tmux')
+    assert.ok(liveRead.content.includes('HELMX_UTF8_OK:你好世界'))
+    assert.ok(client.concatBinaryUtf8().includes('HELMX_UTF8_OK:你好世界'))
+
+    // 5. Real Hook `@helmx_state` via argv helper wakes up `wait`!
+    const waitPromise = managerA.wait({
+      id: termId,
+      targets: ['needs_attention'],
+      timeoutMs: 10_000,
+      includeTailLines: 10,
+    })
+    const hookArgs = buildHookStateSetArgs({
+      socketName: tmuxSocketName(ownerA),
+      paneId: tmuxName,
+      kind: 'needs_attention',
+      summary: 'Approve production deploy?',
+    })
+    const hookSet = spawnSync('tmux', hookArgs, { encoding: 'utf8' })
+    assert.equal(hookSet.status, 0, `hook set-option failed: ${hookSet.stderr}`)
+
+    const waitRes = await waitPromise
+    assert.equal(waitRes.status, 'matched')
+    assert.equal(waitRes.matchedTarget, 'needs_attention')
+    assert.equal(waitRes.agentSignal.source, 'hook')
+    assert.equal(waitRes.agentSignal.confidence, 'high')
+    assert.equal(waitRes.agentSignal.summary, 'Approve production deploy?')
+
+    // Verify summary doc reflects needs_attention with warn tone and zero timestamps!
+    assert.equal(summaryDocA.get().attentionCount, 1)
+    assert.equal(summaryDocA.get().attentionTone, 'warn')
+
+    // 6. Focus clears unreadAttention ONLY, leaving needs_attention intact!
+    client.emitClientMessage({ type: 'focus', focused: true })
+    const afterFocus = managerA.list().items.find((i) => i.id === termId)!
+    assert.equal(afterFocus.unreadAttention, false)
+    assert.equal(afterFocus.agentSignal.kind, 'needs_attention')
+
+    // 7. Offline fallback `read` returns `source: 'cached_tail'` with preserved stripped tail!
+    nodeState.online = false
+    await managerA.onNodeChanged('local', false)
+    const offlineRead = await managerA.read({ id: termId, lines: 40 })
+    assert.equal(offlineRead.source, 'cached_tail')
+    assert.equal(offlineRead.processState, 'offline')
+    assert.ok(offlineRead.content.includes('HELMX_UTF8_OK:你好世界'))
+
+    // Bring node back online & reconcile
+    nodeState.online = true
+    await managerA.onNodeChanged('local', true)
+
+    // 8. Owner isolation across two ownerIds + foreign session in same socket untouched by reconcile!
+    const foreignSession = spawnSync('tmux', [
+      '-L',
+      tmuxSocketName(ownerA),
+      '-f',
+      '/dev/null',
+      'new-session',
+      '-d',
+      '-s',
+      'foreign_unowned',
+      '-c',
+      process.cwd(),
+      '--',
+      '/bin/sh',
+    ])
+    assert.equal(foreignSession.status, 0)
+    spawnSync('tmux', [
+      '-L',
+      tmuxSocketName(ownerA),
+      '-f',
+      '/dev/null',
+      'set-option',
+      '-t',
+      'foreign_unowned',
+      '@helmx_owner',
+      ownerB,
+    ])
+
+    const managerB = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: ownerB, createdAt: Date.now() }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+    })
+    await managerB.start()
+    const createdB = await managerB.create({
+      nodeId: 'local',
+      cwd: process.cwd(),
+      command: '/bin/sh',
+      title: 'Hub B Shell',
+    })
+    assert.equal(managerA.list().items.length, 1)
+    assert.equal(managerB.list().items.length, 1)
+    assert.notEqual(createdB.item.ownerId, ownerA)
+
+    // Reconcile Hub A: foreign session must remain untouched and NOT appear in Hub A list.
+    await managerA.reconcile('local')
+    assert.equal(managerA.list().items.length, 1)
+    const lsA = spawnSync('tmux', ['-L', tmuxSocketName(ownerA), 'list-sessions', '-F', '#{session_name}'], {
+      encoding: 'utf8',
+    })
+    assert.ok(lsA.stdout.includes('foreign_unowned'))
+    assert.ok(lsA.stdout.includes(tmuxName))
+
+    // 9. Rename, preset_save/preset_delete, complete_terminals, and restart with generation CAS
+    const renamed = await managerA.rename({ id: termId, title: 'Renamed Local Shell' })
+    assert.equal(renamed.item.title, 'Renamed Local Shell')
+
+    const completions = managerA.completeTerminals({ query: 'Renamed' })
+    assert.equal(completions.items.length, 1)
+    assert.equal(completions.items[0]!.reference.provider, TERMINAL_PLUGIN_ID)
+    assert.equal(completions.items[0]!.reference.id, termId)
+
+    const savedPreset = await managerA.presetSave({
+      id: 'custom-sh',
+      name: 'Custom Shell',
+      command: '/bin/sh',
+      args: ['-l'],
+    })
+    assert.equal(savedPreset.item.id, 'custom-sh')
+    assert.ok(managerA.presetsList().items.some((p) => p.id === 'custom-sh'))
+    const deletedPreset = await managerA.presetDelete({ id: 'custom-sh' })
+    assert.equal(deletedPreset.deleted, true)
+    assert.equal(deletedPreset.resetToBuiltin, false)
+
+    await assert.rejects(
+      managerA.restart({ id: termId, expectedGeneration: 99 }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'terminal_generation_conflict' &&
+        err.status === 409,
+    )
+    const restarted = await managerA.restart({ id: termId, expectedGeneration: 1 })
+    assert.equal(restarted.item.generation, 2)
+
+    // 10. Deterministic 5-step stop(): cancels active wait, closes WS with 4009, NEVER kills tmux!
+    const client2 = new FakeChannelClient()
+    managerA.attachClient(termId, client2)
+    await waitForCondition(() =>
+      client2.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+    )
+    const pendingWait = managerA.wait({ id: termId, targets: ['exited'], timeoutMs: 30_000 })
+
+    await managerA.stop()
+    const cancelledWait = await pendingWait
+    assert.equal(cancelledWait.status, 'cancelled')
+    assert.equal(revokeCalled, 1)
+    assert.equal(client2.closed, true)
+    assert.equal(client2.closedCode, 4009)
+    assert.equal(client2.closedReason, 'plugin_stopped')
+
+    // CRITICAL INVARIANT: tmux session on node MUST still be alive after stop()!
+    const afterStopLs = spawnSync(
+      'tmux',
+      ['-L', tmuxSocketName(ownerA), 'list-sessions', '-F', '#{session_name}'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(afterStopLs.status, 0)
+    assert.ok(afterStopLs.stdout.includes(tmuxName), 'stop() must NEVER kill node tmux server/sessions')
+
+    // Fresh manager booting with persisted identity & sessions seamlessly re-attaches via reconcile()!
+    const managerAReboot = new TerminalManager({
+      provider,
+      identityDoc: identityDocA,
+      sessionsDoc: sessionsDocA,
+      presetsDoc: presetsDocA,
+      summaryDoc: summaryDocA,
+    })
+    await managerAReboot.start()
+    await managerAReboot.reconcile('local')
+    const reattached = await managerAReboot.read({ id: termId, lines: 20 })
+    assert.equal(reattached.source, 'live_tmux')
+    assert.equal(reattached.generation, 2)
+
+    await managerAReboot.close({ id: termId })
+    await managerAReboot.stop()
+    await managerB.close({ id: createdB.item.id })
+    await managerB.stop()
+  })
+})

@@ -272,6 +272,15 @@ export interface PluginClientActionPort {
    * Optional so minimal/custom hosts can omit it (`ctx.fetchRoute` rejects explicitly when unwired).
    */
   fetchPluginRoute?(pluginId: string, path: string, init?: RequestInit): Promise<Response>
+  /**
+   * Requests a single-use, resource-bound WebSocket channel ticket for a plugin channel
+   * (`POST /api/plugins/:pluginId/channels/:channelId/ticket`) using host Bearer auth.
+   */
+  requestPluginChannelTicket?(
+    pluginId: string,
+    channelId: string,
+    scope?: Record<string, unknown>,
+  ): Promise<{ ticket: string; expiresAt: number }>
   submitConversationInput(
     conversationId: number,
     input: { text: string; origin: 'human' | 'agent' | 'trigger'; whenBusy?: WhenBusy },

@@ -140,7 +140,10 @@ export const switchModelInputSchema = S.obj(
       description: "Target model: semantic tier 'tier/<id>' or concrete 'provider/model'",
     }),
     effort: S.str({ minLength: 1, maxLength: 32, description: 'Optional thinking/reasoning level override applied alongside the model switch' }),
-    prompt: S.str({ minLength: 1, description: 'Optional resume instruction posted to the board as a coordinator brief to wake the member immediately after switching model' }),
+    restart: S.bool(
+      'When true, abort an in-flight working/blocked worker turn, wait for settlement, switch model, and wake immediately on the new model; defaults to false (live hot-switch taking effect on the next LLM request without interrupting in-flight tools)',
+    ),
+    prompt: S.str({ minLength: 1, description: 'Optional resume instruction posted to the board as a coordinator brief to wake the member after switching model' }),
   },
   ['model'],
 )
@@ -171,6 +174,7 @@ const groupViewInfoSchema = S.obj(
   {
     id: S.str(), title: S.str(), objective: S.str(), coordinatorConversationId: S.num(),
     status: S.enm(['active', 'closed']), coordinatorDetached: S.bool(), activeWorkerCount: S.num(),
+    maxWorkersPerGroup: S.int(1),
     headSeq: S.num(), retainedWorktrees: S.arr(retainedWorktreeSchema), closeSummary: S.str(),
     createdAt: S.num(), updatedAt: S.num(), closedAt: S.num(),
   },
@@ -178,14 +182,20 @@ const groupViewInfoSchema = S.obj(
 )
 
 const boardMemberViewSchema = S.obj(
-  { ...memberStateBaseProps, liveState: S.enm(MEMBER_LIVE_STATES), model: S.str(), runStartedAt: S.num(0), pendingAskSince: S.num(0) },
+  { ...memberStateBaseProps, liveState: S.enm(MEMBER_LIVE_STATES), model: S.str(), thinkingLevel: S.str(), runStartedAt: S.num(0), pendingAskSince: S.num(0) },
   [...memberStateRequired, 'liveState'],
 )
 
-export const createGroupOutputSchema = S.obj({ groupId: S.str(), group: groupViewInfoSchema }, ['groupId', 'group'])
+export const createGroupOutputSchema = S.obj(
+  { groupId: S.str(), group: groupViewInfoSchema, maxWorkersPerGroup: S.int(1) },
+  ['groupId', 'group', 'maxWorkersPerGroup'],
+)
 export const dispatchWorkerOutputSchema = S.obj(
-  { workerConversationId: S.num(), groupId: S.str(), name: S.str(), worktreeId: S.str(), postSeq: S.num() },
-  ['workerConversationId', 'groupId', 'name', 'postSeq'],
+  {
+    workerConversationId: S.num(), groupId: S.str(), name: S.str(), worktreeId: S.str(), postSeq: S.num(),
+    activeWorkerCount: S.int(0), maxWorkersPerGroup: S.int(1), remainingWorkerSlots: S.int(0),
+  },
+  ['workerConversationId', 'groupId', 'name', 'postSeq', 'activeWorkerCount', 'maxWorkersPerGroup', 'remainingWorkerSlots'],
 )
 export const boardPostOutputSchema = S.obj({ post: boardPostSchema }, ['post'])
 export const boardReadOutputSchema = S.obj({ groupId: S.str(), headSeq: S.num(), posts: S.arr(boardPostSchema) }, ['groupId', 'headSeq', 'posts'])
@@ -213,8 +223,15 @@ export const abortWorkerOutputSchema = S.obj(
   ['aborted', 'settled', 'workerConversationId', 'name'],
 )
 export const switchModelOutputSchema = S.obj(
-  { workerConversationId: S.num(), model: S.str(), effort: S.str(), name: S.str(), postSeq: S.num() },
-  ['workerConversationId', 'model', 'name'],
+  {
+    workerConversationId: S.num(),
+    model: S.str(),
+    effort: S.str(),
+    name: S.str(),
+    appliedMode: S.enm(['live', 'restarted', 'idle']),
+    postSeq: S.num(),
+  },
+  ['workerConversationId', 'model', 'name', 'appliedMode'],
 )
 export const inspectWorkerOutputSchema = S.obj(
   {
@@ -226,8 +243,15 @@ export const inspectWorkerOutputSchema = S.obj(
   ['conversationId', 'groupId', 'name', 'title', 'profileId', 'status', 'doing', 'completionSeq', 'artifacts', 'recentEntries'],
 )
 export const archiveWorkerOutputSchema = S.obj(
-  { archived: S.bool(), workerConversationId: S.num(), uncleanedWorktree: uncleanedWorktreeSchema },
-  ['archived', 'workerConversationId'],
+  {
+    archived: S.bool(),
+    workerConversationId: S.num(),
+    activeWorkerCount: S.int(0),
+    maxWorkersPerGroup: S.int(1),
+    remainingWorkerSlots: S.int(0),
+    uncleanedWorktree: uncleanedWorktreeSchema,
+  },
+  ['archived', 'workerConversationId', 'activeWorkerCount', 'maxWorkersPerGroup', 'remainingWorkerSlots'],
 )
 export const closeGroupOutputSchema = S.obj(
   { closed: S.bool(), groupId: S.str(), retainedWorktrees: S.arr(retainedWorktreeSchema), uncleanedWorktrees: S.arr(uncleanedWorktreeSchema) },
@@ -276,6 +300,8 @@ export const swarmToolPresentationMetaSchema = S.obj({
   postCount: S.int(0),
   aborted: S.bool(),
   model: S.str({ minLength: 1, maxLength: 200 }),
+  effort: S.str({ minLength: 1, maxLength: 32 }),
+  appliedMode: S.enm(['live', 'restarted', 'idle']),
   archived: S.bool(),
   retainedCount: S.int(0),
 })

@@ -73,18 +73,37 @@ export function deriveSubagentNameFromPrompt(prompt: string, redact: (text: stri
   return undefined
 }
 
+/** Normalize kernel thinkingLevel: empty or 'off' returns undefined so non-reasoning models are never fabricated. */
+export function normalizeWorkflowThinkingLevel(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' || trimmed === 'off' ? undefined : trimmed
+}
+
+/** Read effective model + thinkingLevel snapshot of a conversation when available (best-effort, never throws). */
+export function readConversationModelSpec(
+  host: Pick<WorkflowServiceHost, 'getConversation'>,
+  conversationId: number,
+): { model?: string; thinkingLevel?: string } {
+  try {
+    const conv = host.getConversation(conversationId)
+    const model = typeof conv?.model === 'string' ? conv.model.trim() : ''
+    const thinkingLevel = normalizeWorkflowThinkingLevel(conv?.thinkingLevel)
+    return {
+      ...(model !== '' ? { model } : {}),
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    }
+  } catch {
+    return {}
+  }
+}
+
 /** Read the effective model snapshot of a conversation when available (best-effort, never throws). */
 export function readConversationModel(
   host: Pick<WorkflowServiceHost, 'getConversation'>,
   conversationId: number,
 ): string | undefined {
-  try {
-    const conv = host.getConversation(conversationId)
-    const model = typeof conv?.model === 'string' ? conv.model.trim() : ''
-    return model !== '' ? model : undefined
-  } catch {
-    return undefined
-  }
+  return readConversationModelSpec(host, conversationId).model
 }
 
 /** Adapt `ctx.host` into `WorkflowServiceHost`, with single `state_seq_conflict` retry on guarded aborts. */
@@ -271,11 +290,13 @@ export function buildEngineHost(
 
     let executionInfo: AgentExecutionInfo | undefined
     let resolvedModel: string | undefined
+    let resolvedThinkingLevel: string | undefined
     let gateResult: AgentGateResult | undefined
     const refreshResolvedModel = (): void => {
       if (executionInfo?.conversationId === undefined) return
-      const latest = readConversationModel(deps.host, executionInfo.conversationId)
-      if (latest !== undefined) resolvedModel = deps.redact(latest)
+      const latest = readConversationModelSpec(deps.host, executionInfo.conversationId)
+      if (latest.model !== undefined) resolvedModel = deps.redact(latest.model)
+      resolvedThinkingLevel = latest.thinkingLevel
     }
 
     const timeoutMs = request.timeoutMs
@@ -342,8 +363,9 @@ export function buildEngineHost(
         if (info.conversationId !== undefined) {
           conversationByAgent.set(request.agentId, info.conversationId)
           run.childConversations.add(info.conversationId)
-          const model = readConversationModel(deps.host, info.conversationId)
-          if (model !== undefined) resolvedModel = deps.redact(model)
+          const spec = readConversationModelSpec(deps.host, info.conversationId)
+          if (spec.model !== undefined) resolvedModel = deps.redact(spec.model)
+          resolvedThinkingLevel = spec.thinkingLevel
           if (run.abort.signal.aborted && !deps.isSuspending(run)) {
             abortChildConversation(deps.host, run, info.conversationId)
           } else if (timedOut) {
@@ -351,7 +373,7 @@ export function buildEngineHost(
           }
           deps.persistChildConversationFact(run, info.conversationId)
         }
-        request.onResolved?.(info, resolvedModel)
+        request.onResolved?.(info, resolvedModel, resolvedThinkingLevel)
       },
       ...(request.gate !== undefined
         ? {
@@ -378,6 +400,7 @@ export function buildEngineHost(
           timedOut: true,
           ...(executionInfo !== undefined ? { executionInfo } : {}),
           ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
+          ...(resolvedThinkingLevel !== undefined ? { thinkingLevel: resolvedThinkingLevel } : {}),
           ...(gateResult !== undefined ? { gate: gateResult } : {}),
         }
       }
@@ -394,13 +417,15 @@ export function buildEngineHost(
         text,
         ...(executionInfo !== undefined ? { executionInfo } : {}),
         ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
+        ...(resolvedThinkingLevel !== undefined ? { thinkingLevel: resolvedThinkingLevel } : {}),
         ...(gateResult !== undefined ? { gate: gateResult } : {}),
       }
     } catch (error) {
       refreshResolvedModel()
-      const retained: Pick<WorkflowSpawnResult, 'executionInfo' | 'gate' | 'model'> = {
+      const retained: Pick<WorkflowSpawnResult, 'executionInfo' | 'gate' | 'model' | 'thinkingLevel'> = {
         ...(executionInfo !== undefined ? { executionInfo } : {}),
         ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
+        ...(resolvedThinkingLevel !== undefined ? { thinkingLevel: resolvedThinkingLevel } : {}),
         ...(gateResult !== undefined ? { gate: gateResult } : {}),
       }
       if (deps.host.isHostClosing?.() === true) run.abort.abort()

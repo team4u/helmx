@@ -8,11 +8,11 @@ import {
   Button,
   Callout,
   Checkbox,
+  ExecutionCard,
   HelmxIcon,
   IconButton,
-  List,
-  ListRow,
   ModalDialog,
+  ModelBadge,
   Stack,
   StatusLight,
   Tooltip,
@@ -20,7 +20,7 @@ import {
   type LocalizedText,
   type StatusLightTone,
 } from '@helmx/ui'
-import { PluginSlot, formatModelShortName } from '@helmx/plugin-client'
+import { PluginSlot } from '@helmx/plugin-client'
 import { extractPostRefs, postDigestLine, postKindBadgeTone, type BoardPost } from './board-model.ts'
 import type { SwarmPanelModel } from './model-panel.ts'
 import { resolvePanelMemberTimingView, resolvePostTimeDisplay } from './model-timing.ts'
@@ -45,14 +45,11 @@ export interface SwarmMembersSectionProps {
   effectiveBoard: BoardViewDoc
   model: SwarmPanelModel
   nowMs: number | undefined
-  isCoordinatorActive: boolean
-  busyAction: string | undefined
   onOpenConversation: (conversationId: number) => void
-  onAbortMember: (memberName: string) => void
 }
 
 export function SwarmMembersSection(props: SwarmMembersSectionProps): ReactNode {
-  const { locale, effectiveBoard, model, nowMs, isCoordinatorActive, busyAction, onOpenConversation, onAbortMember } = props
+  const { locale, effectiveBoard, model, nowMs, onOpenConversation } = props
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
 
   return (
@@ -64,98 +61,85 @@ export function SwarmMembersSection(props: SwarmMembersSectionProps): ReactNode 
       {model.rows.length === 0 ? (
         <div className="sw-panel-empty-hint">{t(C.PANEL_MEMBERS_EMPTY)}</div>
       ) : (
-        <List density="compact" label={t(C.PANEL_MEMBERS_TITLE)} className="sw-panel-members">
+        <div className="sw-panel-members" role="list" aria-label={t(C.PANEL_MEMBERS_TITLE)}>
           {model.rows.map((row) => {
             const activityText = row.latestActivity
               ? `${t(row.latestActivity.direction === 'received' ? C.PANEL_ACTIVITY_RECEIVED : C.PANEL_ACTIVITY_AUTHORED)} · ${C.postKindLabel(row.latestActivity.post.kind, locale)}: ${postDigestLine(row.latestActivity.post.body, 90)}`
               : undefined
-            const canAbort =
-              isCoordinatorActive && row.lifecycle === 'active' && (row.liveState === 'working' || row.liveState === 'blocked')
             const timing = resolvePanelMemberTimingView(row, effectiveBoard.group.status, nowMs, locale)
-            const rowTone = row.liveState === 'error' ? 'danger' : row.liveState === 'blocked' ? 'warn' : 'default'
-            const hasTrailing = row.worktreeId !== undefined || canAbort
-            const shortModel = formatModelShortName(row.model)
+            const cardTone = row.liveState === 'error' ? 'error' : row.liveState === 'blocked' ? 'warn' : 'default'
+            const liveText = row.doing ?? activityText
+            const hasMeta = row.model !== undefined || row.worktree !== undefined
             return (
-              <ListRow
+              <ExecutionCard
                 key={row.name}
                 className="sw-panel-member-item"
-                tone={rowTone}
-                aria-label={`@${row.name} — ${C.panelRowOpenLabel(row.name, locale)}`}
-                onSelect={() => onOpenConversation(row.conversationId)}
-                leading={
+                tone={cardTone}
+                status={(
                   <StatusLight
                     tone={LIVE_STATE_LIGHT[row.liveState] ?? 'pending'}
                     label={C.memberLiveStateLabel(row.liveState, locale)}
                   />
-                }
-                title={<span className="sw-panel-member-name">@{row.name}</span>}
-                meta={
+                )}
+                title={`@${row.name}`}
+                idTag={`#${row.conversationId}`}
+                badges={(
                   <>
                     {row.lifecycle === 'archived' ? <Badge tone="neutral">{t(C.PANEL_MEMBER_ARCHIVED)}</Badge> : null}
                     <Badge tone="neutral">{C.memberAccessLabel(row.access, locale)}</Badge>
-                    {shortModel !== '' ? (
-                      <Badge tone="neutral" mono className="sw-panel-member-model" title={row.model}>
-                        {shortModel}
-                      </Badge>
-                    ) : null}
-                    {row.doing ? <span className="sw-panel-member-doing" title={row.doing}>{row.doing}</span> : null}
-                    {timing ? (
-                      <Tooltip content={timing.tooltip} className="sw-timing-tooltip">
-                        <span
-                          className={`sw-panel-member-elapsed mono tabular-nums${timing.tone === 'warn' ? ' sw-panel-member-elapsed-warn' : ''}`}
-                        >
-                          {timing.label}
-                        </span>
-                      </Tooltip>
-                    ) : null}
                   </>
+                )}
+                timing={
+                  timing ? (
+                    <Tooltip content={timing.tooltip} className="sw-timing-tooltip">
+                      <span
+                        className={`sw-panel-member-elapsed mono tabular-nums${timing.tone === 'warn' ? ' sw-panel-member-elapsed-warn' : ''}`}
+                      >
+                        {timing.label}
+                      </span>
+                    </Tooltip>
+                  ) : undefined
                 }
-                description={activityText ?? `#${row.conversationId}`}
-                trailing={
-                  hasTrailing ? (
+                navigation={{
+                  label: C.panelRowOpenLabel(row.name, locale),
+                  onClick: () => onOpenConversation(row.conversationId),
+                }}
+                actions={
+                  row.worktreeId !== undefined ? (
+                    <PluginSlot
+                      name="worktree-actions"
+                      inline
+                      slotProps={{
+                        worktreeId: row.worktreeId,
+                        ...(row.worktree?.branch !== undefined ? { branch: row.worktree.branch } : {}),
+                        nodeId: row.nodeId,
+                        parentConversationId: effectiveBoard.group.coordinatorConversationId,
+                        mode: 'member',
+                      }}
+                    />
+                  ) : undefined
+                }
+                meta={
+                  hasMeta ? (
                     <>
-                      {row.worktreeId !== undefined ? (
-                        <PluginSlot
-                          name="worktree-actions"
-                          inline
-                          slotProps={{
-                            worktreeId: row.worktreeId,
-                            ...(row.worktree?.branch !== undefined ? { branch: row.worktree.branch } : {}),
-                            nodeId: row.nodeId,
-                            parentConversationId: effectiveBoard.group.coordinatorConversationId,
-                            mode: 'member',
-                          }}
-                        />
-                      ) : null}
-                      {canAbort ? (
-                        <Button
-                          variant="danger"
-                          size="xs"
-                          icon="square"
-                          className="sw-panel-member-abort"
-                          disabled={busyAction !== undefined}
-                          onClick={() => onAbortMember(row.name)}
+                      <ModelBadge model={row.model} thinkingLevel={row.thinkingLevel} />
+                      {row.worktree ? (
+                        <span
+                          className="sw-panel-member-worktree"
+                          title={`${row.worktree.worktreeId}${row.worktree.branch ? ` · ${row.worktree.branch}` : ''}`}
                         >
-                          {t(C.ACTION_ABORT)}
-                        </Button>
+                          <HelmxIcon name="git-branch" size={11} />
+                          <span>{C.panelWorktreeSummary(row.worktree, locale)}</span>
+                        </span>
                       ) : null}
                     </>
                   ) : undefined
                 }
-              >
-                {row.worktree ? (
-                  <span
-                    className="sw-panel-member-worktree"
-                    title={`${row.worktree.worktreeId}${row.worktree.branch ? ` · ${row.worktree.branch}` : ''}`}
-                  >
-                    <HelmxIcon name="git-branch" size={11} />
-                    <span>{C.panelWorktreeSummary(row.worktree, locale)}</span>
-                  </span>
-                ) : null}
-              </ListRow>
+                live={liveText !== undefined ? <span title={liveText}>{liveText}</span> : undefined}
+              />
             )
           })}
-        </List>
+        </div>
       )}
     </div>
   )

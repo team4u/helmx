@@ -20,6 +20,7 @@ import type {
   HelmxHostEnvApi,
   HelmxHostKitSyncApi,
   HelmxHostNodeIpcPort,
+  HelmxHostOpenPipeProcessPort,
   HelmxHostOpenTunnelPort,
   HelmxHostTriggerApi,
   HookName,
@@ -160,7 +161,7 @@ export interface PluginHostAssetBackend
 export interface PluginHostEnvBackend
   extends Omit<
       HelmxHostEnvApi,
-      'nodeIpc' | 'openTunnel' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'readOnlyGitHistory'
+      'nodeIpc' | 'openTunnel' | 'openPipeProcess' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'readOnlyGitHistory'
     >,
     Partial<
       Pick<HelmxHostEnvApi, 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'readOnlyGitHistory'>
@@ -169,6 +170,8 @@ export interface PluginHostEnvBackend
   nodeIpc?: HelmxHostNodeIpcPort
   /** TCP passthrough tunnel port (`EnvFabric.openTunnel`). */
   openTunnel?: HelmxHostOpenTunnelPort
+  /** Bidirectional stdio pipe process port (`EnvFabric.openPipeProcess`). */
+  openPipeProcess?: HelmxHostOpenPipeProcessPort
 }
 
 export interface PluginHostHumanChannelSubmitOptions {
@@ -256,7 +259,7 @@ export interface PluginHostBackend
 type PluginHostOptionalFunctionPorts = {
   [K in keyof PluginHostBackend as undefined extends PluginHostBackend[K]
     ? NonNullable<PluginHostBackend[K]> extends (...args: never[]) => unknown
-      ? Exclude<K, 'openTunnel' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs'>
+      ? Exclude<K, 'openTunnel' | 'openPipeProcess' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs'>
       : never
     : never]: NonNullable<PluginHostBackend[K]>
 }
@@ -283,6 +286,10 @@ export interface PluginHostOptions {
   kv?: PluginKvStore;
   /** Optional per-entry UTF-8 JSON byte limit override for `ctx.kv` (defaults to 256 KiB; mainly for tests). */
   maxKvValueBytes?: number;
+  /** Optional TTL override (ms) for `ctx.channel` tickets (defaults to 10_000; mainly for deterministic tests). */
+  channelTicketTtlMs?: number;
+  /** Optional injectable clock (epoch ms) for `ctx.channel` ticket expiration checks (mainly for tests). */
+  channelNow?: () => number;
   config?: PluginConfigStore;
   /** Optional model provider mount port (`ctx.provider`). */
   providers?: PluginProviderPort;

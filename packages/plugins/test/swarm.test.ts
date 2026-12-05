@@ -1336,6 +1336,7 @@ test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=
   const activeGroup = { id: 'grp_active_1', coordinatorConversationId: 1, status: 'active' }
   const fakeCoordinator = {
     isActive: () => true,
+    getConfig: () => resolveSwarmConfig({}),
     readConversationOrUndefined: (id: number) => ({ id, title: 'T', profileId: 'assistant', tags: [], parentConversationId: undefined }),
     groups: {
       findActiveGroupByCoordinator: (id: number) => (id === 1 ? activeGroup : undefined),
@@ -3411,6 +3412,7 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
   const activeGroup = { id: 'grp_active_1', coordinatorConversationId: 1, status: 'active' }
   const fakeCoordinator = {
     isActive: () => active,
+    getConfig: () => resolveSwarmConfig({}),
     readConversationOrUndefined: (id: number) => ({ id, title: 'T', profileId: 'assistant', tags: [], parentConversationId: undefined }),
     groups: {
       findActiveGroupByCoordinator: (id: number) => (id === 1 ? activeGroup : undefined),
@@ -3524,6 +3526,11 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
         return created
       },
       updateConversation: async (id: number, patch: Record<string, unknown>) => {
+        const next = { ...(conversations.get(id) ?? { id }), ...patch }
+        conversations.set(id, next)
+        return next
+      },
+      updateConversationGuarded: async (id: number, patch: Record<string, unknown>) => {
         const next = { ...(conversations.get(id) ?? { id }), ...patch }
         conversations.set(id, next)
         return next
@@ -4079,4 +4086,143 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
   const timedOut = await workerHandlers.abortWorker({ groupId: group.id, name: 'w3' }, 1)
   assert.deepEqual(timedOut, { aborted: true, settled: false, workerConversationId: 13, name: 'w3' })
   assert.match(abortWorkerSpec.exposeAsTool!.formatOutput!({}, timedOut), /still settling or blocked/)
+})
+
+test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, thinkingLevel projection, and maxWorkersPerGroup disclosure', { timeout: 60_000 }, async () => {
+  // 1) Static coordinator section carries maxWorkers while remaining byte-constant across dispatches
+  const sec6a = activeSwarmGroupCoordinatorSection('grp_cap', { skillAvailable: true, maxWorkers: 6 })
+  const sec6b = activeSwarmGroupCoordinatorSection('grp_cap', { skillAvailable: true, maxWorkers: 6 })
+  assert.equal(sec6a, sec6b)
+  assert.ok(sec6a.includes('maxWorkers="6"'))
+  assert.ok(sec6a.includes('group limit (6)'))
+  assert.ok(sec6a.includes('swarm_archive_worker'))
+
+  // 2) synthesizeBoardView projects thinkingLevel & maxWorkersPerGroup and updates digest on thinkingLevel change
+  const baseGroup = makeGroup({
+    id: 'grp_live_sw',
+    coordinatorConversationId: 1,
+    headSeq: 1,
+    members: [makeMember({ name: 'w1', conversationId: 201, model: 'openai/gpt-5', thinkingLevel: 'low' })],
+  })
+  const bv1 = synthesizeBoardView({
+    group: baseGroup,
+    posts: [makePost(1)],
+    previewLimit: 50,
+    maxWorkersPerGroup: 6,
+    resolveMemberLive: () => ({ liveState: 'working', model: 'openai/gpt-5', thinkingLevel: 'high' }),
+  })
+  const bv2 = synthesizeBoardView({
+    group: baseGroup,
+    posts: [makePost(1)],
+    previewLimit: 50,
+    maxWorkersPerGroup: 6,
+    resolveMemberLive: () => ({ liveState: 'working', model: 'openai/gpt-5', thinkingLevel: 'max' }),
+  })
+  assert.equal(bv1.view.group.maxWorkersPerGroup, 6)
+  assert.equal(bv1.view.members[0]!.thinkingLevel, 'high')
+  assert.equal(bv2.view.members[0]!.thinkingLevel, 'max')
+  assert.notEqual(bv1.digest, bv2.digest, 'thinkingLevel change must advance board-view digest')
+
+  // 3) formatCoordinatorReportEnvelope carries dynamic activeWorkers="active/max"
+  const reportXml = formatCoordinatorReportEnvelope({
+    group: baseGroup,
+    posts: [makePost(1)],
+    fromSeq: 1,
+    toSeq: 1,
+    activeWorkingMembers: ['w1'],
+    maxWorkersPerGroup: 6,
+  })
+  assert.ok(reportXml.includes('activeWorkers="1/6"'))
+
+  // 4) switchWorkerModel: working live hot-switch, blocked rejectIfPendingAsk 409, working restart:true
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { id: 1, title: 'Coord', profileId: 'assistant', tags: [COORDINATOR_TAG], nodeId: 'local', cwd: '/repo', status: 'idle' }],
+    [201, { id: 201, title: 'W1', profileId: 'assistant', tags: [WORKER_TAG], nodeId: 'local', cwd: '/repo', status: 'working', model: 'openai/gpt-5', thinkingLevel: 'low', completionSeq: 1, stateChangeSeq: 10 }],
+  ])
+  const postedBriefs: Array<{ to: string[]; body: string; wake: boolean }> = []
+  let abortCount = 0
+  let nextSeq = 2
+  const fakeCtx = {
+    consume: () => [],
+    host: {
+      updateConversationGuarded: async (id: number, patch: Record<string, unknown>, guard?: { rejectIfPendingAsk?: boolean }) => {
+        const cur = convs.get(id)!
+        if (guard?.rejectIfPendingAsk === true && cur['status'] === 'blocked') {
+          throw new HelmxError('ask_pending', `Cannot mutate conversation ${id} while an ask is pending`, 409, { conversationId: id })
+        }
+        const next = { ...cur, ...patch, stateChangeSeq: Number(cur['stateChangeSeq'] ?? 0) + 1 }
+        convs.set(id, next)
+        return next
+      },
+      abortConversationGuarded: async (id: number) => {
+        abortCount += 1
+        const cur = convs.get(id)!
+        convs.set(id, { ...cur, status: 'idle', completionSeq: Number(cur['completionSeq'] ?? 0) + 1 })
+      },
+    },
+  } as never
+  const fakeCoordinator = {
+    getConfig: () => resolveSwarmConfig({ maxWorkersPerGroup: 6 }),
+    readConversationOrUndefined: (id: number) => convs.get(id),
+    settlingWorkers: new Set<number>(),
+    reportError: () => {},
+    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
+    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
+    waitForWorkerSettled: async () => true,
+    groups: {
+      getGroup: (id: string) => (id === baseGroup.id ? baseGroup : undefined),
+      listGroups: () => [baseGroup],
+      findActiveGroupByCoordinator: (cid: number) => (cid === 1 ? baseGroup : undefined),
+      findLatestGroupForConversation: (cid: number) => (cid === 1 ? baseGroup : undefined),
+      getPosts: () => [],
+      hasInflightWakeup: () => false,
+      mutateGroup: async <T>(_id: string, fn: (d: CollabGroupRecord, p: never[]) => { group: CollabGroupRecord; result: T }) =>
+        fn(baseGroup, []).result,
+      appendPost: async (_id: string, draft: { to: string[]; body: string; wake: boolean }) => {
+        postedBriefs.push({ to: draft.to, body: draft.body, wake: draft.wake })
+        return { seq: nextSeq++ }
+      },
+      syncCoordinatorProjection: () => {},
+    },
+  } as never
+
+  const handlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
+
+  // 4a) Live hot-switch while working (default restart: false)
+  const liveRes = await handlers.switchWorkerModel(
+    { groupId: baseGroup.id, name: 'w1', model: 'anthropic/claude-opus-4-5', effort: 'high' },
+    1,
+  )
+  assert.deepEqual(liveRes, {
+    workerConversationId: 201,
+    name: 'w1',
+    model: 'anthropic/claude-opus-4-5',
+    effort: 'high',
+    appliedMode: 'live',
+  })
+  assert.equal(abortCount, 0, 'live hot-switch must not abort in-flight turn')
+  assert.equal(baseGroup.members[0]!.model, 'anthropic/claude-opus-4-5')
+  assert.equal(baseGroup.members[0]!.thinkingLevel, 'high')
+  assert.equal(postedBriefs.length, 0)
+
+  // 4b) Blocked (ask pending) + default hot-switch -> atomic 409 ask_pending
+  convs.set(201, { ...convs.get(201)!, status: 'blocked' })
+  await assert.rejects(
+    () => handlers.switchWorkerModel({ groupId: baseGroup.id, name: 'w1', model: 'openai/gpt-5.2' }, 1),
+    (err: unknown) => err instanceof HelmxError && err.code === 'ask_pending' && err.status === 409,
+  )
+
+  // 4c) Blocked + restart: true -> aborts, switches model, posts resume brief with wake=true
+  const restartRes = await handlers.switchWorkerModel(
+    { groupId: baseGroup.id, name: 'w1', model: 'openai/gpt-5.2', effort: 'max', restart: true },
+    1,
+  )
+  assert.equal(abortCount, 1)
+  assert.equal(restartRes.appliedMode, 'restarted')
+  assert.equal(restartRes.model, 'openai/gpt-5.2')
+  assert.equal(restartRes.effort, 'max')
+  assert.equal(restartRes.postSeq, 2)
+  assert.equal(postedBriefs.length, 1)
+  assert.equal(postedBriefs[0]!.wake, true)
+  assert.deepEqual(postedBriefs[0]!.to, ['w1'])
 })

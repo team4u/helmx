@@ -23,6 +23,7 @@ export function applyExecutionToNode(
   node: WorkflowNodeState,
   info: AgentExecutionInfo | JournalAgentExecution,
   resolvedModel?: string,
+  resolvedThinkingLevel?: string,
 ): void {
   if (info.nodeId !== undefined) node.nodeId = info.nodeId
   if (info.conversationId !== undefined) node.conversationId = info.conversationId
@@ -30,6 +31,11 @@ export function applyExecutionToNode(
   if (info.effectiveCwd !== undefined) node.effectiveCwd = info.effectiveCwd
   if (resolvedModel !== undefined && resolvedModel.trim() !== '') {
     node.model = resolvedModel.trim()
+  }
+  if (resolvedThinkingLevel !== undefined) {
+    const trimmed = resolvedThinkingLevel.trim()
+    if (trimmed !== '' && trimmed !== 'off') node.thinkingLevel = trimmed
+    else delete node.thinkingLevel
   }
   if ('meta' in info && info.meta !== undefined) {
     const wt = extractWorktreeExecutionMeta(info)

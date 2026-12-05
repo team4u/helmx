@@ -22,6 +22,7 @@ import {
   isEnoent,
   isLifecycleTeardownError,
   isPendingReportExhausted,
+  normalizeThinkingLevel,
   swarmError,
   type AppendPostDraft,
   type BoardPost,
@@ -49,9 +50,11 @@ const generateGroupId = (): string => `grp_${Date.now().toString(36)}_${randomUU
 function resolveMemberLiveSnapshot(coord: SwarmCoordinator, conversationId: number): MemberLiveSnapshot {
   const s = coord.readConversationOrUndefined(conversationId)
   if (!s) return { liveState: 'missing' }
+  const thinkingLevel = normalizeThinkingLevel(s.thinkingLevel)
   return {
     liveState: s.status,
     model: s.model,
+    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(s.runDurationMs !== undefined ? { runDurationMs: s.runDurationMs } : {}),
     ...(s.runStartedAt !== undefined ? { runStartedAt: s.runStartedAt } : {}),
     ...(s.pendingAskSince !== undefined ? { pendingAskSince: s.pendingAskSince } : {}),
@@ -666,7 +669,14 @@ export function createCollabGroupRuntime(
       const group = groupsById.get(validId)
       if (!group) throw groupNotFoundError(validId)
       const posts = postsOverride ?? postsByGroup.get(validId) ?? []
-      return synthesizeBoardView({ group, posts, previewLimit: getCoordinator().getConfig().boardPreviewLimit, resolveMemberLive }).view
+      const cfg = getCoordinator().getConfig()
+      return synthesizeBoardView({
+        group,
+        posts,
+        previewLimit: cfg.boardPreviewLimit,
+        maxWorkersPerGroup: cfg.maxWorkersPerGroup,
+        resolveMemberLive,
+      }).view
     },
 
     syncProjections: projections.syncProjections,

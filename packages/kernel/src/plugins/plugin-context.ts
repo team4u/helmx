@@ -21,6 +21,7 @@ import type { CapabilityServiceRegistry } from './capability-service-registry.js
 import type { UiRegistry } from './ui-registry.js';
 import type { PluginDocRegistry } from './doc-registry.js';
 import type { PluginKvRegistry } from './kv-registry.js';
+import type { PluginChannelRegistry } from './channel-registry.js';
 import { assertValidId, idempotentRelease, jsonClone } from './shared.js';
 import { isPluginStateActive, resolveEffectiveConfig } from './lifecycle-helpers.js';
 import { assertValidProviderShape } from './provider-coordinator.js';
@@ -40,6 +41,7 @@ interface CreatePluginContextOptions {
   uiRegistry: UiRegistry;
   docRegistry: PluginDocRegistry;
   kvRegistry: PluginKvRegistry;
+  channelRegistry: PluginChannelRegistry;
   configStore?: PluginConfigStore;
   hostDeps: HostApiDependencies;
   getActivePluginIds: () => ReadonlySet<string>;
@@ -130,6 +132,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     uiRegistry,
     docRegistry,
     kvRegistry,
+    channelRegistry,
     configStore,
     hostDeps,
     getActivePluginIds,
@@ -254,6 +257,11 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       capabilityRegistry.registerRoute(pluginId, spec);
     },
 
+    channel: (spec) => {
+      assertOpen(`declare channel ${(spec as { id?: unknown })?.id ?? '<unknown>'}`);
+      channelRegistry.registerChannel(pluginId, spec);
+    },
+
     doc: (name, initial, opts) => {
       assertOpen(`declare doc ${name}`);
       return docRegistry.registerDoc(pluginId, name, initial, opts, () => assertDocUsable(name));
@@ -327,6 +335,14 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
         throw new HelmxError(
           'invalid_service_spec',
           `Plugin ${pluginId} service ${spec.id} reconcile must be a function`,
+          400,
+          { pluginId, serviceId: spec.id },
+        );
+      }
+      if (spec.nodeBusyReason !== undefined && typeof spec.nodeBusyReason !== 'function') {
+        throw new HelmxError(
+          'invalid_service_spec',
+          `Plugin ${pluginId} service ${spec.id} nodeBusyReason must be a function`,
           400,
           { pluginId, serviceId: spec.id },
         );

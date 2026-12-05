@@ -7,8 +7,25 @@ import { HelmxError, type HelmxPluginContext, type JsonSchema, type PluginAction
 import type { WorkflowRunStatus, WorkflowRunSummary, WorkflowSkillRef } from '../contracts.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { steerBackgroundSubagent } from './steer.js'
+import { switchWorkflowModel, type SwitchModelActionOutput } from './switch-model.js'
 
 export const WORKFLOW_STEER_TOOL_NAME = 'workflow_steer' as const
+export const WORKFLOW_SWITCH_MODEL_TOOL_NAME = 'workflow_switch_model' as const
+
+const switchModelPresentationMetaSchema: JsonSchema = {
+  type: 'object',
+  properties: {
+    runId: { type: 'string' },
+    nodeId: { type: 'string' },
+    conversationId: { type: 'number' },
+    model: { type: 'string' },
+    effort: { type: 'string' },
+    appliedMode: { type: 'string', enum: ['live', 'restarted', 'idle'] },
+    attempt: { type: 'number' },
+  },
+  required: ['runId', 'nodeId', 'conversationId', 'model', 'appliedMode'],
+  additionalProperties: false,
+}
 
 /** Shared by the run-scoped actions (`inspect` / `abort` / `steer`): one required `runId` positional. */
 const RUN_ID_INPUT_SCHEMA: JsonSchema = {
@@ -451,6 +468,123 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
           ...(context.signal !== undefined ? { signal: context.signal } : {}),
         },
       )
+    },
+  })
+
+  ctx.action({
+    id: 'switch_model',
+    description:
+      'Switch the model (and optional thinking effort) of a background subagent or a running native agent node inside a DSL workflow run. By default (restart: false) hot-switches live via kernel guarded update so the next LLM request uses the new model without interrupting in-flight tools (atomically rejecting 409 ask_pending if waiting on human approval). Pass restart: true on a running single subagent to abort only the in-flight turn, switch model, and resume immediately under the same runId while preserving worktree holds.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', minLength: 1, description: 'Target subagent or workflow runId' },
+        model: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: "Target model: semantic tier 'tier/<id>' or concrete 'provider/model'",
+        },
+        nodeId: {
+          type: 'string',
+          minLength: 1,
+          description: 'Optional target native agent nodeId inside a DSL workflow run (omit for single subagent or when only one native agent node is running)',
+        },
+        effort: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 32,
+          description: 'Optional thinking/reasoning level override applied alongside the model switch',
+        },
+        restart: {
+          type: 'boolean',
+          description:
+            'Only for running kind=subagent runs: abort the current in-flight turn, switch model, and resume immediately under the same runId (defaults to false for live hot-switch)',
+        },
+        prompt: {
+          type: 'string',
+          minLength: 1,
+          description: 'Optional resume prompt when restart: true (rejected when restart is false; use workflow_steer for mid-run guidance)',
+        },
+      },
+      required: ['runId', 'model'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        switched: { type: 'boolean', const: true },
+        runId: { type: 'string' },
+        nodeId: { type: 'string' },
+        conversationId: { type: 'number' },
+        model: { type: 'string' },
+        effort: { type: 'string' },
+        appliedMode: { type: 'string', enum: ['live', 'restarted', 'idle'] },
+        attempt: { type: 'number' },
+      },
+      required: ['switched', 'runId', 'nodeId', 'conversationId', 'model', 'appliedMode'],
+      additionalProperties: false,
+    },
+    cli: {
+      command: ['workflows', 'switch-model'],
+      description: 'Switch the model of a subagent or running workflow agent node (live hot-switch or same-runId restart)',
+      positional: RUN_ID_POSITIONAL,
+    },
+    exposeAsTool: {
+      name: WORKFLOW_SWITCH_MODEL_TOOL_NAME,
+      description:
+        'Switch the model (or tier/<id>) and optional thinking effort of a background subagent (live hot-switch or restart: true under the same runId) or a running native agent node in a DSL workflow run.',
+      formatOutput: (_i, raw) => {
+        const r = raw as SwitchModelActionOutput
+        const modeText =
+          r.appliedMode === 'live'
+            ? ' (live hot-switch: takes effect on the next LLM request)'
+            : r.appliedMode === 'restarted'
+              ? ` (restarted in place under same runId, attempt=${r.attempt ?? 2})`
+              : ' (updated settled subagent configuration)'
+        return `Switched run ${r.runId} node ${r.nodeId} (#${r.conversationId}) model to ${r.model}${r.effort ? ` (effort=${r.effort})` : ''}${modeText}.`
+      },
+    },
+    presentationMetaSchema: switchModelPresentationMetaSchema,
+    projectPresentationMeta: (_i, raw) => {
+      const r = raw as SwitchModelActionOutput
+      return {
+        runId: r.runId,
+        nodeId: r.nodeId,
+        conversationId: r.conversationId,
+        model: r.model,
+        appliedMode: r.appliedMode,
+        ...(r.effort !== undefined ? { effort: r.effort } : {}),
+        ...(r.attempt !== undefined ? { attempt: r.attempt } : {}),
+      }
+    },
+    async handler(input, context) {
+      const result = await switchWorkflowModel(
+        {
+          getRun: (id) => workflows.getRun(id),
+          isConversationCancelling: (id) => workflows.isConversationCancelling(id),
+          syncNodeModel: (id, nodeId, spec) => workflows.syncNodeModel(id, nodeId, spec),
+          restartActiveSubagent: (id, opts) => workflows.restartActiveSubagent(id, opts),
+          getConversation: (id) => ctx.host.getConversation(id),
+          getConversationOwnership: (id) => ctx.host.getConversationOwnership(id),
+          updateConversationGuarded: (id, patch, guard) =>
+            ctx.host.updateConversationGuarded(id, patch, guard),
+        },
+        input as {
+          runId: string
+          model: string
+          nodeId?: string
+          effort?: string
+          restart?: boolean
+          prompt?: string
+        },
+        {
+          ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
+          ...(context.signal !== undefined ? { signal: context.signal } : {}),
+        },
+      )
+      syncRunsDoc?.()
+      return result
     },
   })
 

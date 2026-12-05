@@ -1,6 +1,6 @@
 # 工作流与子代理编排插件（`builtin:workflow`）
 
-`builtin:workflow` 提供单任务委派工具 `subagent`、确定性 JavaScript 多智能体编排工具 `SubagentWorkflow` 与后台纠偏工具 `workflow_steer`，配套运行账本断点恢复、单层默认嵌套防线与并发重复调用拦截。
+`builtin:workflow` 提供单任务委派工具 `subagent`、确定性 JavaScript 多智能体编排工具 `SubagentWorkflow`、后台纠偏工具 `workflow_steer` 与在途切模工具 `workflow_switch_model`，配套运行账本断点恢复、单层默认嵌套防线与并发重复调用拦截。
 
 ## 为什么好用 / 适用场景
 
@@ -12,8 +12,8 @@
 
 ### 对话与 Web 入口
 
-- **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动出现 `workflow_steer`。
-- **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）汇总本会话及后代发起的执行树、关联模型与运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度或中止。
+- **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
+- **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）通过共享 `<ExecutionCard>` + `<ModelBadge>` 汇总本会话及后代发起的执行树、模型与有效思考强度（`thinkingLevel`）及运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度与跳转详情（为防移动端误触，卡片头与托盘行不放中止按钮；原生子代理在详情会话抽屉内停止，多步工作流与外部运行时在展开详情底部或运行抽屉底部经二次确认中止）。
 - **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`）或按 `⌘K` Omnibox 搜索工作流名称，提供「工作流定义 / 运行记录」双视图，顶栏支持「导入脚本」直接读取本地 `.js` / `.mjs` 文件调用 `save` 入库（同名冲突或元数据错误诚实报错，绝不静默覆盖），默认以**独立模式**（可选节点、`cwd` 与 Profile，无需先选会话）结合 `meta.inputSchema` 自动表单一键运行，并直入右侧运行详情抽屉实时查看步骤、`pendingAsk` 子会话一键审批、Abort/Resume/Replay 以及「带结果进对话」（新建人类会话并携带运行产出延续协作）。
 
 ### CLI 速用示例
@@ -54,6 +54,9 @@ helmx workflows resume-failed --standalone
 - **`workflow_steer`（动态在途纠偏）**：
   - 通过 `steer` 动作的 `exposeAsTool` 仅在当前任务树存在运行中的 `kind: 'subagent'` 原生后台子代理时暴露给模型（DSL 多节点工作流及外部运行时执行不支持）；
   - 仅限运行发起会话自身或祖先（以及人工 HTTP/CLI）调用，拒绝 `human` 归属会话与处于级联取消窗口的子树，经 `ctx.host.submitInputGuarded` 携带 `{ expectedOwnership: 'helmx', expectedStateSeq }` 在内核串行域原子复核后投递；返回 `steered: true` 仅代表投递成功，不自动重试超时或断连。
+- **`workflow_switch_model`（运行中热切换 / 原地重启切模）**：
+  - 通过 `switch_model` 动作的 `exposeAsTool` 开放给有权编排的会话（叶子/`helmx` 会话在 `before_turn` 自动剥离，并在 `helmx.planning-orchestration-tools` 声明）；
+  - 支持对单个后台子代理或指定 `nodeId` 的工作流原生 `agent()` 节点切换 `model`（`provider/model` 或 `tier/<id>`）与 `effort`；默认 `restart: false` 走运行中热切（`appliedMode: 'live'`，不中断在途工具，下一次 LLM 请求生效；若节点存在待审批 `AskDoc`，原子拒报 `409 ask_pending`）；仅单子代理运行支持 `restart: true`（在**同一个 `runId` 下原地中止当前回合、换模型并重启新回合**，完整保留 worktree hold 且不发假中止汇报；多步 DSL 工作流传 `restart: true` 显式报 `400` 拒绝）。
 
 ### 2. 单层默认嵌套上限与三道防线（`maxSubagentDepth`）
 
@@ -91,7 +94,7 @@ sequenceDiagram
 - **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。
 - **前端 5 个贡献面**：
   - `timelineRenderer` `background-report`：折叠展示后台汇报卡（完成默认折叠，失败/中止/损坏默认展开）；
-  - `toolView` `subagent-card` / `workflow-card`：将调用收口为公共 `<TimelineRow>`（`props.disclosure` 承接宿主输入/输出折叠），只消费有界 `presentationMeta` 与共享 1Hz 时钟；
+  - `toolView` `subagent-card` / `workflow-card` / `switch-model-card`：将调用收口为公共 `<TimelineRow>` + `<ModelBadge>`（`props.disclosure` 承接宿主输入/输出折叠），只消费有界 `presentationMeta` 与共享 1Hz 时钟；
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；
   - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：全屏「工作流库」（支持工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、`WorkflowRunDrawer` 实时观察与带结果进对话、源码只读浏览及两步确认删除）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest` 的 `helmx.search` 提供方（在工作流库界面按 `primary` 亲和度按名称返回已保存工作流推荐）。
@@ -103,6 +106,7 @@ sequenceDiagram
 - `subagent`（`replay: 'safe'`）
 - `SubagentWorkflow`（`replay: 'safe'`）
 - `workflow_steer`（由 `steer` 动作 `exposeAsTool` 在存在运行中后台原生子代理时动态提供）
+- `workflow_switch_model`（由 `switch_model` 动作 `exposeAsTool` 提供，叶子会话自动剥离）
 
 ### 公开动作与 CLI（均设 `exposeToPrompt: false`）
 
@@ -117,6 +121,7 @@ sequenceDiagram
 | `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态与进度时间线，`idempotent: true`） |
 | `abort` | `helmx workflows abort <runId>` | 中止运行中的工作流或后台子代理 |
 | `steer` | `helmx workflows steer <runId> --text "<指导>"` | 向运行中的后台原生子代理插话纠偏（CAS 守卫） |
+| `switch_model` | `helmx workflows switch-model <runId> --model <ref> [--effort <level>] [--restart] [--node-id <id>]` | 在运行中或终态原地切换后台子代理或工作流节点的模型与思考强度（默认热切下次请求生效；单子代理支持 `--restart` 同 `runId` 原地重启） |
 | `resume_failed` | `helmx workflows resume-failed [--conversation-id <id> \| --current \| --standalone \| --all]` | 批量续跑可恢复的 `failed` 工作流与后台单子代理；支持仅扫独立运行（`--standalone`），不可恢复项记入 `skipped` |
 
 `run`、`runs` 与 `resume_failed` 对 `conversationId` 与调用上下文 / `standalone` / 靶点（`nodeId`/`cwd`/`profileId`）冲突均报 `400 validation_error`；`resume_failed` 同时要求范围参数三选一互斥。

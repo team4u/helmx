@@ -497,6 +497,28 @@ export const COLLABORATION_TOOL_CAPABILITY_IDS = [
  * builtin:workflow 叶子剥离与 builtin:swarm 单轨守卫均经此汇总；
  * builtin:mentions 按宿主插件摘要二次过滤活跃状态，直接消费同一 ID 常量。
  */
+export {
+  TERMINAL_CHANNEL_ID,
+  TERMINAL_IDENTITY_DOC,
+  TERMINAL_PANEL_ID,
+  TERMINAL_PLUGIN_ID,
+  TERMINAL_PRESETS_DOC,
+  TERMINAL_SCREEN_ID,
+  TERMINAL_SESSIONS_DOC,
+  TERMINAL_SKILL_ID,
+  TERMINAL_SUMMARY_DOC,
+  type NodeTmuxCapabilities,
+  type TerminalAgentSignal,
+  type TerminalAgentSignalKind,
+  type TerminalDetailedRuntime,
+  type TerminalPreset,
+  type TerminalProcessState,
+  type TerminalSession,
+  type TerminalSummaryDoc,
+  type TerminalSummaryEntry,
+  type TerminalViewItem,
+} from './terminal/contracts.js'
+
 export function collectCapabilityToolNames(
   ctx: Pick<HelmxPluginContext, 'consume'>,
   capabilityIds: readonly string[],

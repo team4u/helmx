@@ -18,7 +18,7 @@ import {
   type PlanningOrchestrationToolsCapability,
 } from '../src/contracts.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
-import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'
+import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from '../src/workflow/actions.js'
 import { WORKFLOW_FORKED_CONTEXT_SECTION } from '../src/workflow/hooks.js'
 import { resolveActionId } from '../src/workflow/runs/index.js'
 import { PluginHost } from '@helmx/kernel'
@@ -728,7 +728,7 @@ test('工作流库动作注册：get/save/delete 三动作登记且 CLI 映射�
   for (const id of ['list', 'get', 'runs', 'inspect']) {
     assert.equal(byId.get(id)?.idempotent, true, `只读动作 workflow.${id} 必须声明 idempotent: true`)
   }
-  for (const id of ['save', 'delete', 'abort', 'run', 'steer', 'resume_failed']) {
+  for (const id of ['save', 'delete', 'abort', 'run', 'steer', 'switch_model', 'resume_failed']) {
     assert.notEqual(byId.get(id)?.idempotent, true, `写/控制动作 workflow.${id} 不得声明 idempotent: true`)
   }
   const resumeDesc = (
@@ -1014,7 +1014,7 @@ test('builtin:workflow 提供派工与规划阶段编排工具能力清单（与
     const caps = host.consumeCapability<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID)
     assert.equal(caps.length, 1)
     assert.equal(caps[0]!.pluginId, WORKFLOW_PLUGIN_ID)
-    assert.deepEqual([...caps[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME])
+    assert.deepEqual([...caps[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME])
     // 能力清单里的每个名字都必须是真实注册的工具（清单不得声明幻影工具）。
     const registered = new Set(host.listTools().map((t) => t.name))
     for (const name of caps[0]!.impl.toolNames) assert.ok(registered.has(name), `capability tool ${name} must be registered`)

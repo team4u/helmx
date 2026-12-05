@@ -130,6 +130,15 @@ export interface PluginInUseItem {
   label: string
 }
 
+/**
+ * Response payload of `POST /api/plugins/:pluginId/channels/:channelId/ticket`.
+ * One-time, resource-bound ticket exchanged in the WebSocket first frame (`{ type: 'auth', ticket }`).
+ */
+export interface PluginChannelTicketResult {
+  ticket: string
+  expiresAt: number
+}
+
 /** Plugin config field source: configured (explicit persisted user override), default (falls back to schema.default), unset (not configured and no default). */
 export type PluginConfigFieldSource = 'configured' | 'default' | 'unset'
 
@@ -156,6 +165,8 @@ export interface GuardedMutationExpectation {
   expectedOwnership?: 'helmx'
   /** Authoritative watermark at authorization time (stateChangeSeq); when provided, the current value must be equal (CAS). */
   expectedStateSeq?: number
+  /** When true, atomically rejects with `409 ask_pending` if the conversation currently has any pending AskDoc. */
+  rejectIfPendingAsk?: boolean
 }
 
 // ---------------------------------------------------------------------------

@@ -896,6 +896,15 @@ export interface PluginClientContext {
    * (traversal or attempts to escape the namespace are explicitly rejected).
    */
   fetchRoute(path: string, init?: RequestInit): Promise<Response>
+  /**
+   * Requests a single-use, resource-bound WebSocket channel ticket via
+   * `POST /api/plugins/<encodeURIComponent(pluginId)>/channels/<encodeURIComponent(channelId)>/ticket`.
+   * The host injects Bearer auth without exposing the raw token to plugin client code.
+   */
+  requestChannelTicket?(
+    channelId: string,
+    scope?: Record<string, unknown>,
+  ): Promise<{ ticket: string; expiresAt: number }>
   /** Submits input to the target or current conversation; explicitly rejects when there is none. */
   submitInput(text: string, options?: { conversationId?: number; whenBusy?: WhenBusy }): Promise<void>
   /** Opens a target on the main screen (conversation:<id> / screen:<pluginId>/<screenId> etc.). */
@@ -1184,6 +1193,8 @@ export const UI_SHARED_EXPORTS = [
   'Callout',
   'StatusLight',
   'TimelineRow',
+  'ModelBadge',
+  'ExecutionCard',
   'STATUS_LIGHT_TONES',
   'STATUS_LIGHT_PRIORITY',
   'normalizeStatusLightTone',
