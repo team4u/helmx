@@ -1953,6 +1953,28 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       resolveRightFrameIcon({ kind: 'screen', pluginId: 'builtin:unknown', screenId: 'missing' }, groupedUi),
       'layout-grid',
     )
+    const wbGroupedUi = {
+      ...groupedUi,
+      workbenchPanels: [
+        {
+          pluginId: 'builtin:changes',
+          spec: { id: 'changes', label: 'Changes', icon: 'file-diff' },
+        },
+        {
+          pluginId: 'sample',
+          spec: { id: 'plain', label: 'Plain' },
+        },
+      ],
+    }
+    assert.equal(resolveRightFrameIcon({ kind: 'workbench', tab: 'artifacts' }, wbGroupedUi), 'paperclip')
+    assert.equal(
+      resolveRightFrameIcon({ kind: 'workbench', tab: 'plugin:builtin:changes/changes' }, wbGroupedUi),
+      'file-diff',
+    )
+    assert.equal(
+      resolveRightFrameIcon({ kind: 'workbench', tab: 'plugin:sample/plain' }, wbGroupedUi),
+      'layers',
+    )
   })
 
   test('async standby commit before SSE delivers new conversation never bounces primaryTarget back and replaces agent tab in-place once SSE arrives', { timeout: 60_000 }, () => {

@@ -665,6 +665,7 @@ describe("timeline-workbench-ux", () => {
       spec: {
         id: 'tasks',
         label: '任务图谱',
+        icon: 'git-branch',
         order: 10,
         client: { module: 'index.tsx', export: 'TasksPanel' },
       },
@@ -694,18 +695,27 @@ describe("timeline-workbench-ux", () => {
     const collapseBtn = ui.host.querySelector('.right-stage-tab-trailing .right-stage-collapse-btn')
     assert.ok(collapseBtn, '收起按钮应位于右侧标签栏尾部')
     const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-wb-picker-btn')
-    assert.ok(pickerBtn !== null, '尾部应包含 [面板 ▾] 工作台面板选择器')
-    assert.equal(pickerBtn!.querySelector('.right-stage-wb-picker-label')?.textContent, 'Panels')
+    assert.ok(pickerBtn !== null, '尾部应包含纯图标工作台面板选择器')
+    assert.ok(pickerBtn!.querySelector('.right-stage-wb-picker-label') === null, '选择器应为纯图标按钮，不渲染文字标签')
+    assert.ok(pickerBtn!.querySelector('svg.lucide-chevron-down') === null, '纯图标选择器不渲染冗余 chevron-down')
+    assert.ok(pickerBtn!.querySelector('svg.lucide-layers') !== null, '纯图标选择器使用 layers 图标')
+    assert.equal(pickerBtn!.getAttribute('aria-label'), 'Open workbench panel')
+    assert.equal(pickerBtn!.getAttribute('data-badge-tone'), null, '仅有已打开面板存在计数时选择器不显示未打开角标圆点')
+    // Artifacts 标签自身渲染 paperclip 图标
+    const artifactsTabEl = ui.host.querySelector('.right-stage-tab-bar [role="tab"]')!
+    assert.ok(artifactsTabEl.querySelector('svg.lucide-paperclip') !== null, 'Artifacts 标签应使用 paperclip 图标')
     await act(async () => {
       pickerBtn!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
     const pickerItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
     const artifactsPickerItem = pickerItems.find((el) => el.textContent?.includes('Artifacts'))
-    assert.ok(artifactsPickerItem !== undefined, '[面板 ▾] 选择器应列出 Artifacts 面板')
+    const wfPickerItem = pickerItems.find((el) => el.textContent?.includes('任务图谱'))
+    assert.ok(artifactsPickerItem !== undefined, '选择器应列出 Artifacts 面板')
     assert.equal(artifactsPickerItem.getAttribute('data-checked'), 'true', '已打开的面板项应带勾选标记')
-    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-icon') !== null, '[面板 ▾] 选择器菜单项应使用 DropdownMenuItem icon 槽')
-    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-trailing .badge') !== null, '[面板 ▾] 选择器计数角标应放入 trailing 槽')
+    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-icon svg.lucide-paperclip') !== null, 'Artifacts 菜单项应渲染 paperclip 图标')
+    assert.ok(artifactsPickerItem.querySelector('.helmx-dropdown-item-trailing .badge') !== null, '选择器计数角标应放入 trailing 槽')
+    assert.ok(wfPickerItem?.querySelector('.helmx-dropdown-item-icon svg.lucide-git-branch') !== null, '插件面板菜单项应使用 spec.icon（git-branch）')
     await act(async () => {
       artifactsPickerItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
@@ -821,7 +831,10 @@ describe("timeline-workbench-ux", () => {
     })
     await ui.render(wfTabStore, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
     await waitForCondition(() => (ui.host.textContent ?? '').includes('工作流任务树面板 #1'))
+    const wfTabEl = ui.host.querySelector('.right-stage-tab-bar [role="tab"]')!
+    assert.ok(wfTabEl.querySelector('svg.lucide-git-branch') !== null, '插件工作台标签应渲染 spec.icon（git-branch）')
     const wfPickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
+    assert.equal(wfPickerBtn.getAttribute('data-badge-tone'), 'accent', '未打开的 Artifacts 含正式产物计数时选择器呈现 accent 状态点')
     await act(async () => {
       wfPickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
@@ -1040,5 +1053,148 @@ describe("timeline-workbench-ux", () => {
       store.actions.setWorkbenchTab('plugin:sample/tasks')
     })
     assert.equal(ui.host.querySelector('[data-testid="focus-panel"]')?.textContent, 'none')
+  })
+
+  test('RightStageTabBar 紧凑切换器融合已打开标签（含子代理）与未打开工作台面板分段、还原真实图标并驱动 data-badge-tone', { timeout: 60_000 }, async () => {
+    const conv1 = makeConversation(1, { title: '主会话' })
+    const conv11 = makeConversation(11, { title: '子代理排查', parentConversationId: 1 })
+    const registered = makeArtifact('art-compact-1', 'registered', 'report.md', 'text/markdown', 1024)
+
+    const plugins: PluginSummary[] = [
+      { id: 'builtin:changes', name: '变更', version: '1', enabled: true, hooks: [], actions: [], tools: [] },
+      { id: 'builtin:workflow', name: '工作流', version: '1', enabled: true, hooks: [], actions: [], tools: [] },
+      { id: 'sample', name: 'Sample', version: '1', enabled: true, hooks: [], actions: [], tools: [] },
+    ]
+    const panels: PluginUiContribution[] = [
+      {
+        pluginId: 'builtin:changes',
+        surface: 'workbench.panel',
+        spec: {
+          id: 'changes',
+          label: 'Changes',
+          icon: 'file-diff',
+          order: 10,
+          badge: { doc: 'summary', byConversationField: 'byConversation' },
+          json: { root: 't', elements: { t: { type: 'Text', props: { text: 'Changes Body' } } } },
+        },
+      },
+      {
+        pluginId: 'builtin:workflow',
+        surface: 'workbench.panel',
+        spec: {
+          id: 'tasks',
+          label: 'Tasks',
+          icon: 'git-branch',
+          order: 30,
+          badge: { doc: 'tasks', byConversationField: 'byConversation' },
+          json: { root: 't', elements: { t: { type: 'Text', props: { text: 'Tasks Body' } } } },
+        },
+      },
+      {
+        pluginId: 'sample',
+        surface: 'workbench.panel',
+        spec: {
+          id: 'plain',
+          label: 'Plain Panel',
+          order: 40,
+          json: { root: 't', elements: { t: { type: 'Text', props: { text: 'Plain Body' } } } },
+        },
+      },
+    ]
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = decodeURIComponent(String(input))
+      if (url === '/api/plugins/builtin:changes/docs/summary') {
+        return jsonResponse({ key: 'summary', value: { byConversation: { '1': { count: 4, tone: 'warn' } } } })
+      }
+      if (url === '/api/plugins/builtin:workflow/docs/tasks') {
+        return jsonResponse({ key: 'tasks', value: { byConversation: { '1': { count: 2, tone: 'accent' } } } })
+      }
+      if (url.startsWith('/api/conversations/11')) {
+        return jsonResponse({ ...conv11, entries: [] })
+      }
+      if (url.startsWith('/api/conversations/1')) {
+        return jsonResponse({ ...conv1, entries: [] })
+      }
+      return jsonResponse({})
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      conversations: [conv1, conv11],
+      conversationDetails: {
+        1: { ...conv1, entries: [] },
+        11: { ...conv11, entries: [] },
+      },
+      plugins,
+      uiContributions: panels,
+      workbenchOpen: true,
+      workbenchTab: 'artifacts',
+      conversationArtifacts: { 1: [registered] },
+    })
+    store.actions.openRightConversation(11)
+    store.actions.activateRightTab('wb:primary:artifacts')
+
+    const ui = mountNode()
+    await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+
+    // 等待未打开面板的 warn 角标 doc 加载完成 -> .right-stage-wb-picker-btn 呈现 data-badge-tone="warn"
+    await waitForCondition(
+      () => ui.host.querySelector('.right-stage-wb-picker-btn')?.getAttribute('data-badge-tone') === 'warn',
+    )
+    const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
+    assert.ok(pickerBtn.querySelector('.right-stage-wb-picker-label') === null)
+    assert.ok(pickerBtn.querySelector('svg.lucide-chevron-down') === null)
+    assert.equal(pickerBtn.getAttribute('aria-label'), 'Open workbench panel')
+    assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'warn')
+
+    // 点击紧凑触发器打开 TabSwitcherDialog：同时展示已打开标签（Artifacts + #11 子代理）与未打开的工作台面板分段
+    const compactTrigger = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-compact-trigger')!
+    assert.ok(compactTrigger !== null)
+    await act(async () => {
+      compactTrigger.click()
+    })
+
+    const dialog = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
+    assert.ok(dialog !== null, '点击紧凑触发器应打开 TabSwitcherDialog')
+
+    const openKeys = Array.from(dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row[data-tab-key]')).map(
+      (el) => el.getAttribute('data-tab-key'),
+    )
+    assert.ok(openKeys.includes('wb:primary:artifacts'), '主列表包含已打开的 Artifacts 标签')
+    assert.ok(openKeys.includes('c:11'), '主列表包含已打开的子代理会话标签')
+
+    const sectionLabel = dialog.querySelector('.helmx-tab-switcher-section-label')?.textContent?.trim()
+    assert.equal(sectionLabel, 'Workbench')
+
+    const sectionRows = Array.from(dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row[data-section-item-key]'))
+    const sectionKeys = sectionRows.map((el) => el.getAttribute('data-section-item-key'))
+    assert.deepEqual(
+      sectionKeys,
+      ['plugin:builtin:changes/changes', 'plugin:builtin:workflow/tasks', 'plugin:sample/plain'],
+      '次级分段仅列出未打开的工作台面板，绝不重复列出已打开的 Artifacts',
+    )
+
+    // 验证次级分段各条目真实图标与角标
+    const changesRow = dialog.querySelector<HTMLElement>('[data-section-item-key="plugin:builtin:changes/changes"]')!
+    assert.ok(changesRow.querySelector('svg.lucide-file-diff') !== null, 'Changes 面板使用 file-diff 图标')
+    assert.equal(changesRow.querySelector('.helmx-tab-switcher-trailing .badge')?.textContent?.trim(), '4')
+
+    const tasksRow = dialog.querySelector<HTMLElement>('[data-section-item-key="plugin:builtin:workflow/tasks"]')!
+    assert.ok(tasksRow.querySelector('svg.lucide-git-branch') !== null, 'Tasks 面板使用 git-branch 图标')
+    assert.equal(tasksRow.querySelector('.helmx-tab-switcher-trailing .badge')?.textContent?.trim(), '2')
+
+    const plainRow = dialog.querySelector<HTMLElement>('[data-section-item-key="plugin:sample/plain"]')!
+    assert.ok(plainRow.querySelector('svg.lucide-layers') !== null, '未声明 spec.icon 的面板回退 layers 图标')
+    assert.ok(plainRow.querySelector('.helmx-tab-switcher-trailing') === null, '无计数面板不渲染空 trailing')
+
+    // 点击未打开的 Changes 面板 -> 在右侧舞台打开并关闭切换器；剩余未打开面板最高色调降为 accent（Tasks=2）
+    await act(async () => {
+      changesRow.querySelector<HTMLButtonElement>('.helmx-tab-switcher-item')!.click()
+    })
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, '选择未打开面板后切换器应关闭')
+    assert.equal(store.getRightStage().activeKey, 'wb:primary:plugin:builtin:changes/changes')
+    const activeTabEl = ui.host.querySelector('.right-stage-tab-bar [role="tab"][aria-selected="true"]')!
+    assert.ok(activeTabEl.querySelector('svg.lucide-file-diff') !== null, '新打开的 Changes 标签页使用 file-diff 图标')
+    assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'accent', '打开 warn 面板后，未打开的 accent 面板驱动 data-badge-tone="accent"')
   })
 })

@@ -46,7 +46,7 @@ import {
 } from './Popover.js'
 import type { TabStripItem } from './tab-strip-model.js'
 import { StatusLight } from './StatusLight.js'
-import { TabSwitcherDialog } from './TabSwitcherDialog.js'
+import { TabSwitcherDialog, type TabSwitcherSection } from './TabSwitcherDialog.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
 
 export type { TabStripItem }
@@ -86,6 +86,8 @@ export interface TabStripProps {
   trailing?: ReactNode
   /** Optional MRU key ordering forwarded to the compact mobile `<TabSwitcherDialog>`. */
   mruKeys?: ReadonlyArray<string>
+  /** Optional secondary action sections forwarded to the compact `<TabSwitcherDialog>`. */
+  compactSections?: ReadonlyArray<TabSwitcherSection>
   /** Localized labels (defaults in English). */
   labels?: TabStripLabels
   className?: string
@@ -268,6 +270,7 @@ export function TabStrip({
   leading,
   trailing,
   mruKeys,
+  compactSections,
   labels,
   className,
 }: TabStripProps): ReactNode {
@@ -713,6 +716,7 @@ export function TabStrip({
             onActivate={onActivate}
             onClose={onClose}
             onPin={onPin}
+            extraSections={compactSections}
             footer={compactSwitcherFooter}
             labels={{
               closeTab: resolvedLabels.close,

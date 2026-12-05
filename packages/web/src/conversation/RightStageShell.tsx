@@ -27,6 +27,7 @@ import {
   Tooltip,
   type TabStripItem,
   type TabStripLabels,
+  type TabSwitcherSection,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
@@ -113,6 +114,7 @@ function RightStageTabBar({
   onToggleMaximize: () => void
 }) {
   const { t } = useWebLocale()
+  const groupedUi = useGroupedUi()
   const scopedSummary = useConversationSummary(workbenchScopeConvId)
   const scopedDetail = useConversationDetail(workbenchScopeConvId)
   const scopedConversation = scopedSummary ?? scopedDetail
@@ -130,6 +132,39 @@ function RightStageTabBar({
     }
     return ids
   }, [rightStage.tabs, workbenchScopeConvId, activeConversationId])
+
+  const unopenedWorkbenchTabs = useMemo(
+    () => availableWorkbenchTabs.filter((panel) => !openWorkbenchTabIds.has(panel.id)),
+    [availableWorkbenchTabs, openWorkbenchTabIds],
+  )
+
+  const unopenedBadgeTone = useMemo<'warn' | 'accent' | undefined>(() => {
+    let hasAccent = false
+    for (const panel of unopenedWorkbenchTabs) {
+      if (panel.count <= 0) continue
+      if (panel.tone === 'warn') return 'warn'
+      hasAccent = true
+    }
+    return hasAccent ? 'accent' : undefined
+  }, [unopenedWorkbenchTabs])
+
+  const compactSections = useMemo<ReadonlyArray<TabSwitcherSection> | undefined>(() => {
+    if (workbenchScopeConvId === undefined || unopenedWorkbenchTabs.length === 0) {
+      return undefined
+    }
+    return [
+      {
+        label: t('conv.rightStage.workbenchLabel'),
+        items: unopenedWorkbenchTabs.map((panel) => ({
+          key: panel.id,
+          label: panel.label,
+          icon: resolveRightWorkbenchPanelIcon(panel.id, groupedUi),
+          trailing: panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined,
+        })),
+        onSelect: onOpenWorkbenchTab,
+      },
+    ]
+  }, [workbenchScopeConvId, unopenedWorkbenchTabs, t, groupedUi, onOpenWorkbenchTab])
 
   const labels = useMemo<TabStripLabels>(
     () => ({
@@ -152,16 +187,14 @@ function RightStageTabBar({
         <DropdownMenu>
           <Tooltip content={t('conv.rightStage.openWorkbenchPanel')} side="bottom">
             <DropdownMenuTrigger asChild>
-              <Button
+              <IconButton
                 variant="ghost"
                 size="sm"
-                className="right-stage-wb-picker-btn"
-                icon={<HelmxIcon name="layers" size={13} />}
+                icon="layers"
                 aria-label={t('conv.rightStage.openWorkbenchPanel')}
-              >
-                <span className="right-stage-wb-picker-label">{t('conv.rightStage.panelsMenu')}</span>
-                <HelmxIcon name="chevron-down" size={11} />
-              </Button>
+                className="right-stage-wb-picker-btn"
+                data-badge-tone={unopenedBadgeTone}
+              />
             </DropdownMenuTrigger>
           </Tooltip>
           <DropdownMenuPortal>
@@ -170,7 +203,7 @@ function RightStageTabBar({
               {availableWorkbenchTabs.map((panel) => (
                 <DropdownMenuItem
                   key={panel.id}
-                  icon={resolveRightWorkbenchPanelIcon(panel.id)}
+                  icon={resolveRightWorkbenchPanelIcon(panel.id, groupedUi)}
                   checked={openWorkbenchTabIds.has(panel.id)}
                   trailing={panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined}
                   onSelect={() => onOpenWorkbenchTab(panel.id)}
@@ -245,6 +278,7 @@ function RightStageTabBar({
       items={tabItems}
       activeKey={rightStage.activeKey}
       mruKeys={rightStage.mru}
+      compactSections={compactSections}
       ariaLabel={t('conv.rightStage.tabStripAria')}
       onActivate={onActivate}
       onPin={onPin}

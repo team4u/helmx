@@ -133,6 +133,8 @@ export type { TabCountButtonProps } from './primitives/TabCountButton.js'
 export { TabSwitcherDialog } from './primitives/TabSwitcherDialog.js'
 export type {
   TabSwitcherItem,
+  TabSwitcherActionItem,
+  TabSwitcherSection,
   TabSwitcherDialogProps,
   TabSwitcherDialogLabels,
 } from './primitives/TabSwitcherDialog.js'

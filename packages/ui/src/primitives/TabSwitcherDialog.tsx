@@ -26,7 +26,7 @@ import {
   type ReactNode,
 } from 'react'
 import { hasRenderable } from '../has-renderable.js'
-import { HelmxIcon } from '../icons.js'
+import { HelmxIcon, type HelmxIconName } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
@@ -47,6 +47,23 @@ import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 
 /** Alias for a tab item rendered inside `<TabSwitcherDialog>` (carries optional `subtitle`). */
 export type TabSwitcherItem = TabStripItem
+
+/** Generic secondary action entry rendered inside an extra section of `<TabSwitcherDialog>`. */
+export interface TabSwitcherActionItem {
+  key: string
+  label: string
+  icon?: HelmxIconName
+  title?: string
+  subtitle?: ReactNode
+  trailing?: ReactNode
+}
+
+/** Generic secondary section rendered below the primary tab list in `<TabSwitcherDialog>`. */
+export interface TabSwitcherSection {
+  label: string
+  items: ReadonlyArray<TabSwitcherActionItem>
+  onSelect: (key: string) => void
+}
 
 export interface TabSwitcherDialogLabels {
   /** Optional fallback dialog title when `title` prop is omitted. */
@@ -92,6 +109,8 @@ export interface TabSwitcherDialogProps {
   headerActions?: ReactNode
   /** Optional footer bar (e.g. `Reopen last closed` / `Close others` / `Close all`). */
   footer?: ReactNode
+  /** Optional secondary action sections rendered below the open-tabs list. */
+  extraSections?: ReadonlyArray<TabSwitcherSection>
   /** Optional subtitle resolver per item (falls back to `item.subtitle`). */
   getItemSubtitle?: (item: TabStripItem) => ReactNode
   /** Minimum total tab count required to show the inline search box (default `6`). */
@@ -159,6 +178,15 @@ function matchesQuery(item: TabStripItem, resolvedSubtitle: ReactNode, normalize
   return false
 }
 
+function matchesActionItemQuery(item: TabSwitcherActionItem, normalizedQuery: string): boolean {
+  if (item.label.toLowerCase().includes(normalizedQuery)) return true
+  if (item.title !== undefined && item.title.toLowerCase().includes(normalizedQuery)) return true
+  if (typeof item.subtitle === 'string' && item.subtitle.toLowerCase().includes(normalizedQuery)) {
+    return true
+  }
+  return false
+}
+
 export function TabSwitcherDialog({
   open,
   onOpenChange,
@@ -171,6 +199,7 @@ export function TabSwitcherDialog({
   onPin,
   headerActions,
   footer,
+  extraSections,
   getItemSubtitle,
   searchThreshold = 6,
   searchPlaceholder,
@@ -200,7 +229,17 @@ export function TabSwitcherDialog({
   const resolvedEmptyText = emptyText ?? labels?.emptyText ?? t(uiCopy.noOpenTabs)
   const resolvedNoResultsText = labels?.noResultsText ?? t(uiCopy.noMatchingTabs)
 
-  const showSearch = items.length >= searchThreshold
+  const extraSectionsTotalItems = useMemo(() => {
+    if (extraSections === undefined || extraSections.length === 0) return 0
+    let count = 0
+    for (const section of extraSections) {
+      count += section.items.length
+    }
+    return count
+  }, [extraSections])
+
+  const totalCount = items.length + extraSectionsTotalItems
+  const showSearch = totalCount >= searchThreshold
 
   const orderedItems = useMemo(() => sortItemsByMru(items, mruKeys), [items, mruKeys])
 
@@ -216,21 +255,70 @@ export function TabSwitcherDialog({
     return next
   }, [orderedItems, getItemSubtitle, showSearch, query])
 
+  const filteredExtraSections = useMemo(() => {
+    if (extraSections === undefined || extraSections.length === 0) return []
+    const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
+    const sections: Array<{
+      label: string
+      onSelect: (key: string) => void
+      items: ReadonlyArray<TabSwitcherActionItem>
+      startIndex: number
+    }> = []
+    let offset = entries.length
+    for (const section of extraSections) {
+      const matchedItems =
+        normalizedQuery === ''
+          ? section.items
+          : section.items.filter((item) => matchesActionItemQuery(item, normalizedQuery))
+      if (matchedItems.length > 0) {
+        sections.push({
+          label: section.label,
+          onSelect: section.onSelect,
+          items: matchedItems,
+          startIndex: offset,
+        })
+        offset += matchedItems.length
+      }
+    }
+    return sections
+  }, [extraSections, showSearch, query, entries.length])
+
+  const totalVisibleCount = useMemo(() => {
+    let count = entries.length
+    for (const section of filteredExtraSections) {
+      count += section.items.length
+    }
+    return count
+  }, [entries.length, filteredExtraSections])
+
   const initialIndex = useMemo(() => {
-    if (entries.length === 0) return -1
+    if (totalVisibleCount === 0) return -1
     const activeIdx = entries.findIndex((entry) => entry.item.key === activeKey)
     return activeIdx !== -1 ? activeIdx : 0
-  }, [entries, activeKey])
+  }, [entries, activeKey, totalVisibleCount])
 
   const listNav = useListKeyboardNav({
-    count: entries.length,
+    count: totalVisibleCount,
     initialIndex,
     enabled: open,
     onSelect: (index) => {
-      const selected = entries[index]
-      if (selected === undefined) return
-      onActivate(selected.item.key)
-      onOpenChange(false)
+      if (index < entries.length) {
+        const selected = entries[index]
+        if (selected === undefined) return
+        onActivate(selected.item.key)
+        onOpenChange(false)
+        return
+      }
+      for (const section of filteredExtraSections) {
+        const localIndex = index - section.startIndex
+        if (localIndex >= 0 && localIndex < section.items.length) {
+          const selected = section.items[localIndex]
+          if (selected === undefined) return
+          section.onSelect(selected.key)
+          onOpenChange(false)
+          return
+        }
+      }
     },
   })
 
@@ -337,121 +425,190 @@ export function TabSwitcherDialog({
             )}
 
             <div className="helmx-tab-switcher-body">
-              {entries.length === 0 ? (
+              {entries.length === 0 && filteredExtraSections.length === 0 ? (
                 <EmptyState
                   compact
-                  title={items.length === 0 ? resolvedEmptyText : resolvedNoResultsText}
+                  title={totalCount === 0 ? resolvedEmptyText : resolvedNoResultsText}
                 />
               ) : (
-                <div role="list" className="helmx-tab-switcher-list">
-                  {entries.map(({ item, subtitle }, index) => {
-                    const isActive = item.key === activeKey
-                    const isHighlighted = index === listNav.activeIndex
-                    const isFixed = item.fixed === true
-                    const isPreview = item.preview === true
-                    const isDirty = item.dirty === true
-                    const canPin = !isFixed && isPreview && onPin !== undefined
-                    const closable = !isFixed && onClose !== undefined
-                    const hasSubtitle = hasRenderable(subtitle)
+                <>
+                  {entries.length > 0 && (
+                    <div role="list" className="helmx-tab-switcher-list">
+                      {entries.map(({ item, subtitle }, index) => {
+                        const isActive = item.key === activeKey
+                        const isHighlighted = index === listNav.activeIndex
+                        const isFixed = item.fixed === true
+                        const isPreview = item.preview === true
+                        const isDirty = item.dirty === true
+                        const canPin = !isFixed && isPreview && onPin !== undefined
+                        const closable = !isFixed && onClose !== undefined
+                        const hasSubtitle = hasRenderable(subtitle)
 
-                    return (
-                      <div
-                        key={item.key}
-                        ref={listNav.getItemRef(index)}
-                        role="listitem"
-                        className={joinClass(
-                          'helmx-tab-switcher-row',
-                          isActive ? 'is-active' : undefined,
-                          isHighlighted ? 'is-highlighted' : undefined,
-                        )}
-                        data-tab-key={item.key}
-                        data-active={isActive ? 'true' : undefined}
-                        data-highlighted={isHighlighted ? 'true' : undefined}
-                        data-preview={isPreview ? 'true' : undefined}
-                        data-dirty={isDirty ? 'true' : undefined}
-                        onMouseEnter={() => listNav.setActiveIndex(index)}
-                      >
-                        <button
-                          type="button"
-                          className="helmx-tab-switcher-item"
-                          aria-current={isActive ? 'true' : undefined}
-                          title={item.title ?? item.label}
-                          onClick={() => {
-                            onActivate(item.key)
-                            onOpenChange(false)
-                          }}
-                        >
-                          {(item.statusTone !== undefined || item.icon !== undefined) && (
-                            <span className="helmx-tab-switcher-leading">
-                              {item.statusTone !== undefined && (
-                                <StatusLight
-                                  tone={item.statusTone}
-                                  size="sm"
-                                  decorative
-                                  title={item.statusLabel}
-                                  className="helmx-tab-switcher-status"
-                                />
-                              )}
-                              {item.icon !== undefined && (
-                                <span className="helmx-tab-switcher-icon" aria-hidden="true">
-                                  <HelmxIcon name={item.icon} size={15} />
+                        return (
+                          <div
+                            key={item.key}
+                            ref={listNav.getItemRef(index)}
+                            role="listitem"
+                            className={joinClass(
+                              'helmx-tab-switcher-row',
+                              isActive ? 'is-active' : undefined,
+                              isHighlighted ? 'is-highlighted' : undefined,
+                            )}
+                            data-tab-key={item.key}
+                            data-active={isActive ? 'true' : undefined}
+                            data-highlighted={isHighlighted ? 'true' : undefined}
+                            data-preview={isPreview ? 'true' : undefined}
+                            data-dirty={isDirty ? 'true' : undefined}
+                            onMouseEnter={() => listNav.setActiveIndex(index)}
+                          >
+                            <button
+                              type="button"
+                              className="helmx-tab-switcher-item"
+                              aria-current={isActive ? 'true' : undefined}
+                              title={item.title ?? item.label}
+                              onClick={() => {
+                                onActivate(item.key)
+                                onOpenChange(false)
+                              }}
+                            >
+                              {(item.statusTone !== undefined || item.icon !== undefined) && (
+                                <span className="helmx-tab-switcher-leading">
+                                  {item.statusTone !== undefined && (
+                                    <StatusLight
+                                      tone={item.statusTone}
+                                      size="sm"
+                                      decorative
+                                      title={item.statusLabel}
+                                      className="helmx-tab-switcher-status"
+                                    />
+                                  )}
+                                  {item.icon !== undefined && (
+                                    <span className="helmx-tab-switcher-icon" aria-hidden="true">
+                                      <HelmxIcon name={item.icon} size={15} />
+                                    </span>
+                                  )}
                                 </span>
                               )}
-                            </span>
-                          )}
-                          <span className="helmx-tab-switcher-text">
-                            <span className="helmx-tab-switcher-title-line">
-                              <span
-                                className={joinClass(
-                                  'helmx-tab-switcher-label',
-                                  isPreview ? 'is-preview' : undefined,
+                              <span className="helmx-tab-switcher-text">
+                                <span className="helmx-tab-switcher-title-line">
+                                  <span
+                                    className={joinClass(
+                                      'helmx-tab-switcher-label',
+                                      isPreview ? 'is-preview' : undefined,
+                                    )}
+                                  >
+                                    {item.label}
+                                  </span>
+                                  {isDirty && (
+                                    <span className="helmx-tab-switcher-dirty" aria-hidden="true" />
+                                  )}
+                                </span>
+                                {hasSubtitle && (
+                                  <span className="helmx-tab-switcher-subtitle">{subtitle}</span>
                                 )}
-                              >
-                                {item.label}
                               </span>
-                              {isDirty && (
-                                <span className="helmx-tab-switcher-dirty" aria-hidden="true" />
+                              {isActive && (
+                                <span className="helmx-tab-switcher-active-mark" aria-hidden="true">
+                                  <HelmxIcon name="check" size={14} />
+                                </span>
                               )}
-                            </span>
-                            {hasSubtitle && (
-                              <span className="helmx-tab-switcher-subtitle">{subtitle}</span>
-                            )}
-                          </span>
-                          {isActive && (
-                            <span className="helmx-tab-switcher-active-mark" aria-hidden="true">
-                              <HelmxIcon name="check" size={14} />
-                            </span>
-                          )}
-                        </button>
+                            </button>
 
-                        {(canPin || closable) && (
-                          <div className="helmx-tab-switcher-row-actions">
-                            {canPin && (
-                              <IconButton
-                                icon="check"
-                                size="sm"
-                                variant="ghost"
-                                label={`${pinLabel} ${item.label}`}
-                                className="helmx-tab-switcher-action-btn"
-                                onClick={() => onPin(item.key)}
-                              />
-                            )}
-                            {closable && (
-                              <IconButton
-                                icon="x"
-                                size="sm"
-                                variant="ghost"
-                                label={`${closeTabLabel} ${item.label}`}
-                                className="helmx-tab-switcher-close"
-                                onClick={() => onClose(item.key)}
-                              />
+                            {(canPin || closable) && (
+                              <div className="helmx-tab-switcher-row-actions">
+                                {canPin && (
+                                  <IconButton
+                                    icon="check"
+                                    size="sm"
+                                    variant="ghost"
+                                    label={`${pinLabel} ${item.label}`}
+                                    className="helmx-tab-switcher-action-btn"
+                                    onClick={() => onPin(item.key)}
+                                  />
+                                )}
+                                {closable && (
+                                  <IconButton
+                                    icon="x"
+                                    size="sm"
+                                    variant="ghost"
+                                    label={`${closeTabLabel} ${item.label}`}
+                                    className="helmx-tab-switcher-close"
+                                    onClick={() => onClose(item.key)}
+                                  />
+                                )}
+                              </div>
                             )}
                           </div>
-                        )}
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {filteredExtraSections.map((section, sectionIdx) => (
+                    <div
+                      key={`${sectionIdx}:${section.label}`}
+                      className="helmx-tab-switcher-section"
+                    >
+                      <div className="helmx-tab-switcher-section-label">{section.label}</div>
+                      <div role="list" className="helmx-tab-switcher-list">
+                        {section.items.map((item, itemIdx) => {
+                          const flatIndex = section.startIndex + itemIdx
+                          const isHighlighted = flatIndex === listNav.activeIndex
+                          const hasSubtitle = hasRenderable(item.subtitle)
+                          const hasTrailing = hasRenderable(item.trailing)
+
+                          return (
+                            <div
+                              key={item.key}
+                              ref={listNav.getItemRef(flatIndex)}
+                              role="listitem"
+                              className={joinClass(
+                                'helmx-tab-switcher-row',
+                                isHighlighted ? 'is-highlighted' : undefined,
+                              )}
+                              data-section-item-key={item.key}
+                              data-highlighted={isHighlighted ? 'true' : undefined}
+                              onMouseEnter={() => listNav.setActiveIndex(flatIndex)}
+                            >
+                              <button
+                                type="button"
+                                className="helmx-tab-switcher-item"
+                                title={item.title ?? item.label}
+                                onClick={() => {
+                                  section.onSelect(item.key)
+                                  onOpenChange(false)
+                                }}
+                              >
+                                {item.icon !== undefined && (
+                                  <span className="helmx-tab-switcher-leading">
+                                    <span className="helmx-tab-switcher-icon" aria-hidden="true">
+                                      <HelmxIcon name={item.icon} size={15} />
+                                    </span>
+                                  </span>
+                                )}
+                                <span className="helmx-tab-switcher-text">
+                                  <span className="helmx-tab-switcher-title-line">
+                                    <span className="helmx-tab-switcher-label">{item.label}</span>
+                                  </span>
+                                  {hasSubtitle && (
+                                    <span className="helmx-tab-switcher-subtitle">
+                                      {item.subtitle}
+                                    </span>
+                                  )}
+                                </span>
+                                {hasTrailing && (
+                                  <span className="helmx-tab-switcher-trailing">
+                                    {item.trailing}
+                                  </span>
+                                )}
+                              </button>
+                            </div>
+                          )
+                        })}
                       </div>
-                    )
-                  })}
-                </div>
+                    </div>
+                  ))}
+                </>
               )}
             </div>
 

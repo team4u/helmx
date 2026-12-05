@@ -107,19 +107,28 @@ function meaningfulConversationTitle(title: string | undefined): string | undefi
   return trimmed
 }
 
-export function resolveRightWorkbenchPanelIcon(tabId: string): HelmxIconName {
-  return normalizeWorkbenchTab(tabId) === DEFAULT_WORKBENCH_TAB ? 'paperclip' : 'layers'
+export function resolveRightWorkbenchPanelIcon(
+  tabId: string,
+  groupedUi?: Pick<GroupedUiSpecs, 'workbenchPanels'>,
+): HelmxIconName {
+  const normalized = normalizeWorkbenchTab(tabId)
+  if (normalized === DEFAULT_WORKBENCH_TAB) return 'paperclip'
+  const specIcon =
+    groupedUi !== undefined
+      ? resolveRightWorkbenchTabMeta(normalized, groupedUi).spec?.icon?.trim()
+      : undefined
+  return (specIcon && specIcon !== '' ? specIcon : 'layers') as HelmxIconName
 }
 
 export function resolveRightFrameIcon(
   frame: RightStageFrame,
-  groupedUi?: Pick<GroupedUiSpecs, 'screens'>,
+  groupedUi?: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>,
 ): HelmxIconName {
   switch (frame.kind) {
     case 'conversation':
       return 'message-square'
     case 'workbench':
-      return resolveRightWorkbenchPanelIcon(frame.tab)
+      return resolveRightWorkbenchPanelIcon(frame.tab, groupedUi)
     case 'file':
       return 'file-text'
     case 'artifact':

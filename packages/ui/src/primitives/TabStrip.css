@@ -483,12 +483,9 @@
 }
 
 /* Narrow desktop panes (421px–680px, e.g. >= 1024px inline right-stage splits ~537px):
-   preserve horizontal tablist and keep "All open tabs" popover reachable when 2+ tabs exist */
+   preserve horizontal tablist with tighter tab widths while keeping the overflow
+   button strictly tied to genuine horizontal overflow (`data-overflowing='true'`). */
 @container (max-width: 680px) {
-  .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
-    display: inline-flex;
-  }
-
   .helmx-tab-strip-item {
     max-width: 160px;
   }
@@ -499,8 +496,7 @@
 @container (max-width: 420px) {
   .helmx-tab-strip-list,
   .helmx-tab-strip-overflow,
-  .helmx-tab-strip[data-overflowing='true'] .helmx-tab-strip-overflow,
-  .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
+  .helmx-tab-strip[data-overflowing='true'] .helmx-tab-strip-overflow {
     display: none;
   }
 
@@ -512,8 +508,7 @@
 @media (max-width: 680px) {
   .helmx-tab-strip-list,
   .helmx-tab-strip-overflow,
-  .helmx-tab-strip[data-overflowing='true'] .helmx-tab-strip-overflow,
-  .helmx-tab-strip[data-multi-tabs='true'] .helmx-tab-strip-overflow {
+  .helmx-tab-strip[data-overflowing='true'] .helmx-tab-strip-overflow {
     display: none;
   }
 

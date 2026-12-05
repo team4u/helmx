@@ -21,6 +21,7 @@ const { createRoot } = await import('react-dom/client')
 const { renderToString } = await import('react-dom/server')
 const {
   TabStrip,
+  Badge,
   DropdownMenuItem,
   openTab,
   pinTab,
@@ -33,7 +34,7 @@ const {
   updateTabMeta,
   computeKeptAliveKeys,
 } = await import('../src/index.js')
-import type { TabStripItem, TabStripState } from '../src/index.js'
+import type { TabStripItem, TabStripState, TabSwitcherSection } from '../src/index.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -1056,4 +1057,197 @@ test('tab-strip-model: openTab and updateTabMeta preserve and clear optional sub
   const s3 = updateTabMeta(s2, 'doc-1', { subtitle: undefined })
   assert.equal(s3.tabs[0]?.subtitle, undefined)
   assert.equal(updateTabMeta(s3, 'doc-1', { subtitle: undefined }), s3)
+})
+
+test('TabStrip compactSections: renders extra sections in TabSwitcherDialog with trailing badges, click selection, cross-section keyboard nav, and unified search filtering', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const activated: string[] = []
+  const selectedPanels: string[] = []
+  const selectedTools: string[] = []
+
+  const items: TabStripItem[] = [
+    { key: 'tab-1', label: 'Artifacts', icon: 'paperclip' },
+    { key: 'tab-2', label: '#11 Subagent', icon: 'message-square', subtitle: 'worker' },
+  ]
+
+  const compactSections: TabSwitcherSection[] = [
+    {
+      label: 'Workbench',
+      items: [
+        {
+          key: 'panel-changes',
+          label: 'Changes',
+          icon: 'file-diff',
+          title: 'Git workspace diff',
+          subtitle: '3 modified files',
+          trailing: e(Badge, { tone: 'warn' }, 3),
+        },
+        {
+          key: 'panel-tasks',
+          label: 'Tasks',
+          icon: 'git-branch',
+          trailing: e(Badge, { tone: 'accent' }, 2),
+        },
+      ],
+      onSelect: (key) => selectedPanels.push(key),
+    },
+    {
+      label: 'Utilities',
+      items: [
+        { key: 'util-logs', label: 'Logs', icon: 'terminal', subtitle: 'runtime output' },
+        { key: 'util-metrics', label: 'Metrics', icon: 'activity' },
+      ],
+      onSelect: (key) => selectedTools.push(key),
+    },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'tab-1',
+          variant: 'panel',
+          ariaLabel: 'Right panel tabs',
+          onActivate: (k) => activated.push(k),
+          compactSections,
+        }),
+      )
+    })
+
+    const triggerBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-compact-trigger')!
+    assert.ok(triggerBtn !== null)
+
+    // 1. Open dialog: renders primary tabs + extra sections with icons, subtitles, and trailing badges.
+    //    Total count = 2 open tabs + 4 section items = 6 >= 6 (default threshold), so search box renders.
+    await act(async () => {
+      triggerBtn.click()
+    })
+
+    const dialog = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
+    assert.ok(dialog !== null, 'TabSwitcherDialog opens')
+    const sectionLabels = Array.from(dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-section-label')).map(
+      (el) => el.textContent?.trim(),
+    )
+    assert.deepEqual(sectionLabels, ['Workbench', 'Utilities'])
+
+    const changesRow = dialog.querySelector<HTMLElement>('.helmx-tab-switcher-row[data-section-item-key="panel-changes"]')!
+    assert.ok(changesRow !== null)
+    assert.ok(changesRow.querySelector('svg.lucide-file-diff') !== null)
+    assert.equal(changesRow.querySelector('.helmx-tab-switcher-trailing .badge')?.textContent?.trim(), '3')
+    assert.equal(changesRow.querySelector('.helmx-tab-switcher-subtitle')?.textContent?.trim(), '3 modified files')
+
+    // Zero nested <button> anywhere in the dialog.
+    for (const btn of Array.from(dialog.querySelectorAll('button'))) {
+      assert.ok(btn.querySelector('button') === null, 'dialog must have zero nested <button>')
+    }
+
+    // 2. Clicking an extra section item invokes section.onSelect and closes the dialog.
+    const tasksBtn = dialog.querySelector<HTMLButtonElement>(
+      '.helmx-tab-switcher-row[data-section-item-key="panel-tasks"] .helmx-tab-switcher-item',
+    )!
+    await act(async () => {
+      tasksBtn.click()
+    })
+    assert.deepEqual(selectedPanels, ['panel-tasks'])
+    assert.deepEqual(activated, [])
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, 'dialog closes on section click')
+
+    // 3. Reopen and test cross-section keyboard navigation: ArrowDown across primary -> extra section -> Enter.
+    await act(async () => {
+      triggerBtn.click()
+    })
+    const dialog2 = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
+    assert.ok(dialog2 !== null)
+    const searchInput = dialog2.querySelector<HTMLInputElement>('.helmx-tab-switcher-search input')!
+    assert.ok(searchInput !== null, 'totalCount (2 + 4 = 6) triggers search box')
+
+    // Initial active highlight is index 0 ('tab-1').
+    assert.equal(
+      dialog2.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key'),
+      'tab-1',
+    )
+    // ArrowDown x 2 lands on 'panel-changes' (flat index 2).
+    await act(async () => {
+      searchInput.focus()
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.equal(
+      dialog2.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-section-item-key'),
+      'panel-changes',
+    )
+    // End jumps to last item in second extra section ('util-metrics'); Enter selects it and closes dialog.
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    assert.equal(
+      dialog2.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-section-item-key'),
+      'util-metrics',
+    )
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(selectedTools, ['util-metrics'])
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null, 'Enter on extra section closes dialog')
+
+    // 4. Reopen and verify search filters across primary tabs AND extraSections (matching label, title, subtitle).
+    await act(async () => {
+      triggerBtn.click()
+    })
+    const dialog3 = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
+    const searchInput3 = dialog3.querySelector<HTMLInputElement>('.helmx-tab-switcher-search input')!
+    const setInputValue = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    // Match title 'Git workspace diff' -> primary empty, Utilities empty, only Workbench > Changes shown; no EmptyState.
+    await act(async () => {
+      setInputValue(searchInput3, 'workspace diff')
+    })
+    assert.equal(dialog3.querySelectorAll('.helmx-tab-switcher-row[data-tab-key]').length, 0)
+    assert.deepEqual(
+      Array.from(dialog3.querySelectorAll<HTMLElement>('.helmx-tab-switcher-section-label')).map((el) => el.textContent?.trim()),
+      ['Workbench'],
+    )
+    assert.deepEqual(
+      Array.from(dialog3.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row[data-section-item-key]')).map((el) =>
+        el.getAttribute('data-section-item-key'),
+      ),
+      ['panel-changes'],
+    )
+    assert.ok(dialog3.querySelector('.empty-state') === null, 'EmptyState omitted when extraSection still has matches')
+    // Highlight auto-targets flat index 0 (the matched extraSection item) and Enter selects it.
+    assert.equal(
+      dialog3.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-section-item-key'),
+      'panel-changes',
+    )
+
+    // Non-matching query hides both primary and all extraSections -> renders EmptyState.
+    await act(async () => {
+      setInputValue(searchInput3, 'zzz-no-match')
+    })
+    assert.equal(dialog3.querySelectorAll('.helmx-tab-switcher-row').length, 0)
+    assert.equal(dialog3.querySelectorAll('.helmx-tab-switcher-section').length, 0)
+    assert.ok(dialog3.querySelector('.empty-state') !== null, 'EmptyState renders when both primary and extraSections are empty')
+
+    // Match subtitle 'runtime output' -> selects util-logs on Enter.
+    await act(async () => {
+      setInputValue(searchInput3, 'runtime output')
+    })
+    await act(async () => {
+      searchInput3.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(selectedTools, ['util-metrics', 'util-logs'])
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
 })

@@ -614,14 +614,40 @@
 }
 
 .right-stage-wb-picker-btn {
-  gap: 4px;
-  padding: 0 8px;
+  position: relative;
   flex-shrink: 0;
 }
 
-.right-stage-wb-picker-label {
-  font-size: 12px;
-  white-space: nowrap;
+.right-stage-wb-picker-btn[data-badge-tone]::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 1.5px solid var(--tab-strip-bg, var(--bg));
+  box-sizing: content-box;
+  pointer-events: none;
+}
+
+.right-stage-wb-picker-btn[data-badge-tone='warn']::after {
+  background: var(--warn);
+}
+
+/* 与 TabStrip compact 折叠断点对齐：移动端与极窄分屏下隐藏右侧面板选择器，
+   未打开的工作台面板统一收敛进左侧切换器（TabSwitcherDialog）次级分段。 */
+@container (max-width: 420px) {
+  .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn {
+    display: none;
+  }
 }
 
 .right-stage-maximize-btn,

@@ -336,8 +336,11 @@ button, a, input, select, textarea { touch-action: manipulation; }
     padding-top: env(safe-area-inset-top);
   }
   .workbench-footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-  .right-stage-wb-picker-btn,
   .right-stage-collapse-btn { min-height: 44px; min-width: 44px; flex-shrink: 0; }
+}
+
+@media (pointer: coarse) and (min-width: 681px) {
+  .right-stage-wb-picker-btn { min-height: 44px; min-width: 44px; flex-shrink: 0; }
 }
 
 @media (pointer: coarse) {
