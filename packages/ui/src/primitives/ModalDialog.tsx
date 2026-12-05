@@ -13,7 +13,9 @@
  * - `'modal'` (centered dialog with backdrop, default),
  * - `'fullscreen'` (`100vw x 100dvh`),
  * - `'docked'` (non-modal side-by-side right workbench panel over `ModalDockStageSlot`),
- * - `'minimized'` (parked live in `ModalMinimizedBar` for 0ms exact-state restore).
+ * - `'minimized'` (parked live in `ModalMinimizedBar` for 0ms exact-state restore; the bar is
+ *   marked `data-helmx-modal-minimized-bar` so a restore tap on it never counts as an
+ *   outside tap even though Radix defers `pointerDownOutside` to the ensuing `click`).
  *
  * This file only exports components and TS types (Fast Refresh friendly).
  */
@@ -137,6 +139,14 @@ function listDialogFocusables(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true',
   )
+}
+
+/** Why: Radix defers `pointerDownOutside` to the ensuing `click`; a restore tap on the host minimized
+ *  shelf has already flipped this window back to a modal surface by then, so the shelf itself never
+ *  counts as an outside tap. */
+function isMinimizedShelfInteraction(event: { detail: { originalEvent: Event } }): boolean {
+  const target = event.detail.originalEvent.target
+  return target instanceof Element && target.closest('[data-helmx-modal-minimized-bar]') !== null
 }
 
 function DockableFrameWrapper({
@@ -438,12 +448,12 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
               onEscapeKeyDown?.(event)
             }}
             onPointerDownOutside={(event) => {
-              if (!isModalSurface || closeDisabled) {
+              if (!isModalSurface || closeDisabled || isMinimizedShelfInteraction(event)) {
                 event.preventDefault()
               }
             }}
             onInteractOutside={(event) => {
-              if (!isModalSurface || closeDisabled) {
+              if (!isModalSurface || closeDisabled || isMinimizedShelfInteraction(event)) {
                 event.preventDefault()
               }
             }}

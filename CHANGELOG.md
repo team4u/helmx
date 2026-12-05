@@ -69,6 +69,7 @@
 
 ### 工程与修复
 
+- **修复最小化窗口从底部胶囊恢复时被直接关闭**：点胶囊恢复弹窗会被当成点击弹窗外部，导致胶囊消失、窗口也没回来。
 - 修复全仓审查发现的权限提升、状态恢复与级联删除问题；Windows 下集成测试钩子顺序导致的 EPERM 挂起。
 - 跨节点受控文件系统基座：目录树改为单次 RPC 快照，远端 `@` 文件补全与目录浏览不再逐层往返。
 - 内核瘦身：HTTP/SSE 传输、EnvFabric、平台服务（Profile / 模板 / 凭据 / 账户 / 技能 / CLI 安装器）与外部插件管理分别独立为 `@helmx/hub-http` / `@helmx/envfabric` / `@helmx/platform` / `@helmx/plugin-build`，伴生技能套件迁为 `builtin:skill-kits` 插件；CLI、HTTP 与 Action 契约不变。

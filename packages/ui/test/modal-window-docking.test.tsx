@@ -372,3 +372,89 @@ test('ModalDialog dockable separates headerActions (.helmx-modal-header-tools) f
     host.remove()
   }
 })
+
+test('ModalDialog dockable (mobile, canDock=false): restoring from the minimized shelf is never judged as an outside tap and never closes the window', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const registry = new ModalWindowRegistry({ canDock: false })
+  let closeCalls = 0
+
+  try {
+    await act(async () => {
+      root.render(
+        <ModalWindowProvider registry={registry} canDock={false}>
+          <ModalMinimizedBar />
+          <ModalDialog
+            open
+            dockable
+            windowId="win-a"
+            size="fullscreen"
+            title="mermaid-preview"
+            onClose={() => {
+              closeCalls += 1
+            }}
+          >
+            <div id="preview-body">graph</div>
+          </ModalDialog>
+        </ModalWindowProvider>,
+      )
+    })
+    // Radix registers its document-level `pointerdown` listener in a `setTimeout(0)` effect.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    // 1. Phone layout: no dock button, only minimize -> the window parks into the bottom shelf.
+    assert.ok(document.querySelector('button[aria-label="Dock to side"], button[aria-label="侧边停靠"]') === null, 'no dock button without canDock')
+    const minBtn = document.querySelector<HTMLButtonElement>('.helmx-modal-window-controls button')
+    assert.ok(minBtn !== null, 'minimize button rendered')
+    await act(async () => {
+      minBtn.click()
+    })
+    const frame = document.querySelector<HTMLElement>('[data-window-mode="minimized"]')
+    assert.ok(frame !== null, 'frame parked in minimized mode')
+    assert.ok(frame.hasAttribute('hidden'), 'minimized frame is hidden')
+    assert.ok(document.querySelector('[data-helmx-modal-minimized-bar]') !== null, 'minimized shelf carries its marker attribute')
+
+    const restoreBtn = document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')
+    assert.ok(restoreBtn !== null, 'restore pill rendered')
+
+    // 2. Replay the browser event order for a touch restore tap. Radix (`deferPointerDownOutside`)
+    //    does NOT dispatch `pointerDownOutside` on a `button === 0` pointerdown; it waits for the
+    //    ensuing `click` on `document`. In a real browser that `click` first reaches the React root
+    //    listener, so the pill's `onClick` -> `registry.restore()` commits a modal re-render BEFORE
+    //    the event bubbles on to `document` and Radix dispatches `pointerDownOutside`.
+    //    happy-dom runs every listener of one `dispatchEvent` synchronously (no microtask between
+    //    them), so the sequence is split by hand: pointerdown on the real pill, then `restore()`
+    //    (what the pill's onClick does; the pill node is unmounted by this re-render), then a
+    //    `click` on a stand-in element still attached to the React root so the deferred Radix
+    //    listener fires against the already-restored modal surface.
+    await act(async () => {
+      restoreBtn.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'touch' }),
+      )
+    })
+    await act(async () => {
+      registry.restore('win-a')
+    })
+    const standIn = document.createElement('span')
+    host.appendChild(standIn)
+    await act(async () => {
+      standIn.click()
+    })
+
+    // 3. The window is back as a modal surface and was never closed.
+    assert.equal(closeCalls, 0, 'restoring from the shelf never triggers onClose')
+    const restoredFrame = document.querySelector<HTMLElement>('[data-window-mode="modal"]')
+    assert.ok(restoredFrame !== null, 'frame restored to modal mode')
+    assert.ok(!restoredFrame.hasAttribute('hidden'), 'restored frame is visible')
+    assert.ok(document.getElementById('preview-body') !== null, 'preview body still mounted')
+    assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null, 'shelf disappears after restore')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }
+})
