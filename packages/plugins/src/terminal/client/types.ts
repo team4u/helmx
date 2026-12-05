@@ -100,6 +100,7 @@ export interface TerminalRuntimeDetail {
   exitCode?: number | null
   lastActivityAt?: number
   error?: string
+  errorMessage?: string
   nodeOnline?: boolean
 }
 
@@ -183,6 +184,8 @@ export interface TerminalCreateInput {
 }
 
 export interface TerminalCreateResult {
+  item?: TerminalSessionRecord
+  deduplicated?: boolean
   terminal?: TerminalSessionRecord
   id?: string
 }
@@ -204,8 +207,9 @@ export interface TerminalResetFrame {
 
 export interface TerminalStatusFrame {
   type: 'status'
-  phase: 'reconnecting' | 'ready'
+  phase: 'reconnecting' | 'hydrating' | 'ready' | 'error'
   reason?: string
+  message?: string
 }
 
 export interface TerminalRuntimeFrame {
@@ -219,6 +223,7 @@ export type TerminalServerControlFrame =
   | TerminalStatusFrame
   | TerminalRuntimeFrame
   | { type: 'seq'; seq: number }
+  | { type: 'desynced'; reason: string; seq: number }
   | { type: 'output'; seq: number; data?: string; encoding?: 'utf8' | 'base64' }
   | { type: 'error'; code?: string; message?: string }
   | { type: 'pong' }
@@ -448,7 +453,9 @@ export function parseSummaryDoc(raw: unknown): {
     items.push(parsed)
   }
 
-  if (Array.isArray(raw['items'])) {
+  if (Array.isArray(raw['terminals'])) {
+    for (const item of raw['terminals']) addEntry('', item)
+  } else if (Array.isArray(raw['items'])) {
     for (const item of raw['items']) addEntry('', item)
   } else if (isRecord(raw['byId'])) {
     for (const [key, val] of Object.entries(raw['byId'])) addEntry(key, val)
@@ -586,7 +593,9 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
       ? { reason: raw['reason'] }
       : typeof capsRaw['reason'] === 'string'
         ? { reason: capsRaw['reason'] }
-        : {}),
+        : typeof capsRaw['errorMessage'] === 'string'
+          ? { reason: capsRaw['errorMessage'] }
+          : {}),
     ...(typeof raw['installHint'] === 'string'
       ? { installHint: raw['installHint'] }
       : typeof capsRaw['installHint'] === 'string'
@@ -597,7 +606,11 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
       tmuxAvailable,
       ...(typeof capsRaw['platform'] === 'string' ? { platform: capsRaw['platform'] } : {}),
       ...(typeof capsRaw['tmuxVersion'] === 'string' ? { tmuxVersion: capsRaw['tmuxVersion'] } : {}),
-      ...(typeof capsRaw['reason'] === 'string' ? { reason: capsRaw['reason'] } : {}),
+      ...(typeof capsRaw['reason'] === 'string'
+        ? { reason: capsRaw['reason'] }
+        : typeof capsRaw['errorMessage'] === 'string'
+          ? { reason: capsRaw['errorMessage'] }
+          : {}),
       ...(typeof capsRaw['installHint'] === 'string' ? { installHint: capsRaw['installHint'] } : {}),
       ...(typeof capsRaw['supportsExtendedKeys'] === 'boolean'
         ? { supportsExtendedKeys: capsRaw['supportsExtendedKeys'] }
@@ -658,7 +671,11 @@ export function synthesizeTerminalList(
         ...(runtime?.rows !== undefined ? { rows: runtime.rows } : {}),
         ...(runtime?.exitCode !== undefined ? { exitCode: runtime.exitCode } : {}),
         ...(runtime?.lastActivityAt !== undefined ? { lastActivityAt: runtime.lastActivityAt } : {}),
-        ...(runtime?.error !== undefined ? { error: runtime.error } : {}),
+        ...(runtime?.error !== undefined
+          ? { error: runtime.error }
+          : runtime?.errorMessage !== undefined
+            ? { error: runtime.errorMessage }
+            : {}),
         nodeOnline,
       }
     })

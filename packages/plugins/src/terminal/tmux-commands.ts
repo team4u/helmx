@@ -109,6 +109,15 @@ export function buildNewSessionArgs(input: BuildNewSessionInput): string[] {
   const rows = clampRows(input.rows)
   const argv: string[] = [
     ...tmuxBaseArgs(input.ownerId),
+    // Ensure remain-on-exit is active BEFORE the pane process spawns so fast-exiting
+    // commands never cause tmux to destroy the session before ownership options are stamped.
+    'start-server',
+    ';',
+    'set-option',
+    '-gw',
+    'remain-on-exit',
+    'on',
+    ';',
     'new-session',
     '-d',
     '-s',
@@ -511,7 +520,7 @@ export function buildControlSubscriptionCommand(name: string, paneTarget: string
     throw new HelmxError('validation_error', `Invalid tmux subscription name '${name}'`, 400)
   }
   const target = assertValidPaneTarget(paneTarget)
-  return `refresh-client -B ${name}:${target}:${formatTmuxControlArg(SUBSCRIPTION_METADATA_FORMAT)}`
+  return `refresh-client -B ${formatTmuxControlArg(`${name}:${target}:${SUBSCRIPTION_METADATA_FORMAT}`)}`
 }
 
 export interface PaneSubscriptionMetadata {

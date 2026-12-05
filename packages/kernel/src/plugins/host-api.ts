@@ -624,6 +624,7 @@ export function wrapHostApi(
             try {
               guard('host.openPipeProcess');
             } catch (error) {
+              handle.exited.catch(() => undefined);
               handle.close();
               throw error;
             }
@@ -632,10 +633,11 @@ export function wrapHostApi(
               // Handshake finished: release liveTasks so detachable control pipes do not hard-block disable --force.
               end();
             }
-            void handle.exited.finally(() => {
+            const onSettled = (): void => {
               state.hostReleases.delete(release);
               end();
-            });
+            };
+            handle.exited.then(onSettled, onSettled);
             return handle;
           } catch (error) {
             end();

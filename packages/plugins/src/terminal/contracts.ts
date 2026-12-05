@@ -296,19 +296,16 @@ export interface TerminalProbeNodeResult {
 export interface TerminalCompletionItem {
   id: string
   label: string
-  description: string
+  insertText: string
+  hint: string
+  icon: string
   reference: {
-    pluginId: typeof TERMINAL_PLUGIN_ID
-    kind: 'terminal'
+    provider: typeof TERMINAL_PLUGIN_ID
     id: string
     label: string
-    meta: {
-      nodeId: string
-      cwd: string
-      presetId: string
-      processState: TerminalProcessState
-      signalKind: TerminalAgentSignalKind
-    }
+    hint: string
+    icon: string
+    target: string
   }
 }
 
@@ -974,6 +971,8 @@ export const COMPLETE_TERMINALS_INPUT_SCHEMA = {
     query: { type: 'string', description: 'Optional filter text for matching terminals' },
     limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum candidate count (defaults to 20)' },
     nodeId: { type: 'string', description: 'Optional compute node filter' },
+    conversationId: { type: 'integer', description: 'Optional conversation context ID passed by composer completion' },
+    profileId: { type: 'string', description: 'Optional profile context ID passed by standby composer completion' },
   },
 } as const
 
@@ -986,41 +985,25 @@ export const COMPLETE_TERMINALS_OUTPUT_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['id', 'label', 'description', 'reference'],
+        required: ['id', 'label', 'insertText', 'hint', 'icon', 'reference'],
         additionalProperties: false,
         properties: {
           id: { type: 'string', description: 'Terminal ID' },
           label: { type: 'string', description: 'Primary completion display label' },
-          description: { type: 'string', description: 'Secondary completion detail text' },
+          insertText: { type: 'string', description: 'Text inserted into composer (empty when staging a structured context reference)' },
+          hint: { type: 'string', description: 'Secondary completion detail text' },
+          icon: { type: 'string', description: 'HelmxIcon name for the completion entry' },
           reference: {
             type: 'object',
-            required: ['pluginId', 'kind', 'id', 'label', 'meta'],
+            required: ['provider', 'id', 'label', 'hint', 'icon', 'target'],
             additionalProperties: false,
             properties: {
-              pluginId: { type: 'string', description: 'Origin plugin ID' },
-              kind: { type: 'string', enum: ['terminal'], description: 'Reference kind' },
+              provider: { type: 'string', description: 'Origin plugin ID' },
               id: { type: 'string', description: 'Referenced terminal ID' },
               label: { type: 'string', description: 'Reference display label' },
-              meta: {
-                type: 'object',
-                required: ['nodeId', 'cwd', 'presetId', 'processState', 'signalKind'],
-                additionalProperties: false,
-                properties: {
-                  nodeId: { type: 'string', description: 'Compute node ID' },
-                  cwd: { type: 'string', description: 'Terminal working directory' },
-                  presetId: { type: 'string', description: 'Preset ID' },
-                  processState: {
-                    type: 'string',
-                    enum: ['starting', 'running', 'exited', 'offline', 'error'],
-                    description: 'Terminal process state',
-                  },
-                  signalKind: {
-                    type: 'string',
-                    enum: ['unknown', 'working', 'needs_attention', 'idle_hint'],
-                    description: 'Terminal agent signal kind',
-                  },
-                },
-              },
+              hint: { type: 'string', description: 'Reference detail hint' },
+              icon: { type: 'string', description: 'HelmxIcon name for the staged capsule' },
+              target: { type: 'string', description: 'Deep-link navigation target for the terminal' },
             },
           },
         },

@@ -137,6 +137,14 @@
     "./btw/contracts": {
       "types": "./dist/btw/contracts.d.ts",
       "import": "./dist/btw/contracts.js"
+    },
+    "./terminal": {
+      "types": "./dist/terminal.d.ts",
+      "import": "./dist/terminal.js"
+    },
+    "./terminal/contracts": {
+      "types": "./dist/terminal/contracts.d.ts",
+      "import": "./dist/terminal/contracts.js"
     }
   },
   "scripts": {

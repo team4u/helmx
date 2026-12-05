@@ -213,6 +213,17 @@ export function createPluginClientContext(
       }
       return await port.fetchPluginRoute(pluginId, path, init)
     },
+    ...(port.requestPluginChannelTicket !== undefined
+      ? {
+          requestChannelTicket: async (channelId, scope) => {
+            const trimmed = typeof channelId === 'string' ? channelId.trim() : ''
+            if (trimmed === '' || !/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+              throw new Error(`requestChannelTicket requires a valid channelId (got "${channelId}")`)
+            }
+            return await port.requestPluginChannelTicket!(pluginId, trimmed, scope)
+          },
+        }
+      : {}),
     submitInput: async (text, options) => {
       const target = options?.conversationId ?? conversationId
       if (target === undefined) {

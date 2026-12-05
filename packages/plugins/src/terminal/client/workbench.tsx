@@ -149,7 +149,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
           ...(conversationId !== undefined ? { conversationId } : {}),
           requestId: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         })) as TerminalCreateResult
-        const createdId = res?.terminal?.id ?? res?.id
+        const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id
         if (createdId) {
           setSelectedId(createdId)
         }

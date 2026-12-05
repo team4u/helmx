@@ -436,12 +436,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   await rejectsCode(store.set('ext:req', { token: 42 }, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
+test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 presentationMetaSchema', { timeout: 60_000 }, async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const initial = kernel.plugins.listManifests()
-    assert.equal(initial.length, 20)
+    assert.equal(initial.length, 21)
     assert.ok(initial.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
 
     const wfManifest = kernel.plugins.getManifest('builtin:workflow')
@@ -630,6 +630,67 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
     assert.equal(
       btwManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target,
       'builtin:composer/dock',
+    )
+
+    const terminalManifest = kernel.plugins.getManifest('builtin:terminal')
+    assert.equal(terminalManifest.tools.length, 0)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'identity'), undefined)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'sessions')?.durable, true)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'sessions')?.public, true)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'presets')?.durable, true)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'presets')?.public, true)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'summary')?.durable, false)
+    assert.equal(terminalManifest.docs.find((d) => d.name === 'summary')?.public, true)
+    assert.deepEqual(
+      terminalManifest.actions.map((a) => a.id).sort(),
+      [
+        'close',
+        'complete_terminals',
+        'create',
+        'list',
+        'preset_delete',
+        'preset_save',
+        'presets_list',
+        'probe_node',
+        'read',
+        'rename',
+        'restart',
+        'send',
+        'wait',
+      ],
+    )
+    assert.ok(
+      terminalManifest.actions.every(
+        (a) => a.visibility === 'public' && a.exposeToPrompt === false && a.cli?.command?.[0] === 'terminal',
+      ),
+    )
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'list')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'probe_node')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'read')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'wait')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'presets_list')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'complete_terminals')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'create')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'send')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'restart')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'rename')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'close')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'preset_save')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'preset_delete')?.idempotent, false)
+    assert.equal(terminalManifest.ui.find((u) => u.surface === 'sidebar.item')?.spec.id, 'terminal')
+    assert.equal(terminalManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'workspace')
+    assert.equal(terminalManifest.ui.find((u) => u.surface === 'workbench.panel')?.spec.id, 'terminal')
+    assert.equal(
+      terminalManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target,
+      'builtin:node/detail-section',
+    )
+    assert.equal(terminalManifest.ui.find((u) => u.surface === 'settings.panel')?.spec.id, 'terminal-settings')
+    assert.equal(terminalManifest.ui.find((u) => u.surface === 'composer.completer')?.spec.id, 'terminal-references')
+    assert.deepEqual(
+      terminalManifest.ui
+        .filter((u) => u.surface === 'commandPalette')
+        .map((u) => u.spec.id),
+      ['new-terminal', 'next-attention-terminal'],
     )
   } finally {
     await app.close()

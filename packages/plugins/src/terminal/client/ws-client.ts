@@ -30,8 +30,8 @@ const RESYNC_DEBOUNCE_MS = 250
 export interface ChannelTicketCapableContext {
   requestChannelTicket?: (
     channelId: string,
-    scope: Record<string, unknown>,
-  ) => Promise<{ ticket: string } | string>
+    scope?: Record<string, unknown>,
+  ) => Promise<{ ticket: string; expiresAt?: number } | string>
   getAuthHeader?: () => string | null | undefined
 }
 
@@ -166,7 +166,7 @@ export class TerminalWsClient {
   private readonly textEncoder = new TextEncoder()
   private ws: WebSocketLike | null = null
   private phase: TerminalConnectionPhase = 'idle'
-  private statusPhase: 'ready' | 'reconnecting' = 'ready'
+  private statusPhase: 'ready' | 'reconnecting' | 'hydrating' | 'error' = 'ready'
   private statusReason: string | undefined
   private authenticated = false
   private disposed = false
@@ -187,7 +187,12 @@ export class TerminalWsClient {
   }
 
   get isInputLocked(): boolean {
-    return !this.authenticated || this.phase !== 'connected' || this.statusPhase === 'reconnecting'
+    return (
+      !this.authenticated ||
+      this.phase !== 'connected' ||
+      this.statusPhase === 'reconnecting' ||
+      this.statusPhase === 'hydrating'
+    )
   }
 
   get lastSequence(): number | null {
@@ -369,6 +374,10 @@ export class TerminalWsClient {
         this.trackSequence(frame.seq)
         break
 
+      case 'desynced':
+        this.scheduleResync(this.lastSeq ?? 0, typeof frame.seq === 'number' ? frame.seq : 0)
+        break
+
       case 'output':
         if (typeof frame.seq === 'number') {
           this.trackSequence(frame.seq)
@@ -386,8 +395,18 @@ export class TerminalWsClient {
         this.statusPhase = frame.phase
         this.statusReason = frame.reason
         this.options.onStatus?.(frame)
+        if (frame.phase === 'error') {
+          this.options.onError?.(frame.reason ?? 'terminal_error', frame.message ?? 'Terminal error')
+        }
         if (this.authenticated) {
-          this.setPhase(frame.phase === 'reconnecting' ? 'reconnecting' : 'connected', frame.reason)
+          this.setPhase(
+            frame.phase === 'reconnecting'
+              ? 'reconnecting'
+              : frame.phase === 'error'
+                ? 'error'
+                : 'connected',
+            frame.reason ?? frame.message,
+          )
         }
         break
 

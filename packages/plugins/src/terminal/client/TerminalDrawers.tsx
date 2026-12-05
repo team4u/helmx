@@ -189,7 +189,7 @@ export function CreateTerminalDrawer({
         requestId: `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       }
       const res = (await ctx.callAction('create', payload)) as TerminalCreateResult
-      const createdId = res?.terminal?.id ?? res?.id ?? ''
+      const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id ?? ''
       if (createdId !== '') {
         onCreated(createdId)
       } else {

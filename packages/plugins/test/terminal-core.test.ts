@@ -1836,7 +1836,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 
     const completions = managerA.completeTerminals({ query: 'Renamed' })
     assert.equal(completions.items.length, 1)
-    assert.equal(completions.items[0]!.reference.pluginId, TERMINAL_PLUGIN_ID)
+    assert.equal(completions.items[0]!.reference.provider, TERMINAL_PLUGIN_ID)
     assert.equal(completions.items[0]!.reference.id, termId)
 
     const savedPreset = await managerA.presetSave({

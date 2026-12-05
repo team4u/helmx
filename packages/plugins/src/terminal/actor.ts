@@ -39,6 +39,7 @@ import {
   SEND_DEDUP_MAX_ENTRIES,
   SEND_DEDUP_TTL_MS,
   TERMINAL_PLUGIN_ID,
+  TERMINAL_SCREEN_ID,
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
   type TerminalClientControlMessage,
@@ -366,6 +367,7 @@ export class TerminalActor {
     })
 
     if (this.#disposed) {
+      pipe.exited.catch(() => undefined)
       pipe.close()
       return
     }
@@ -1732,6 +1734,7 @@ export class TerminalManager {
 
     return new Promise<TerminalWaitResult>((resolve) => {
       let settled = false
+      let refreshInFlight = false
 
       const finish = (
         status: TerminalWaitResult['status'],
@@ -1740,6 +1743,7 @@ export class TerminalManager {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        clearInterval(metaRefreshTimer)
         unsubState()
         callerSignal?.removeEventListener('abort', onAbort)
         this.#stopController.signal.removeEventListener('abort', onAbort)
@@ -1752,6 +1756,24 @@ export class TerminalManager {
         const hit = checkMatch()
         if (hit !== undefined) finish('matched', hit)
       })
+
+      // On-demand metadata refresh while wait() is active: bypasses tmux's ~1Hz subscription
+      // throttling and detects `pane_dead` transitions that tmux 3.5a does not emit via -B.
+      const metaRefreshTimer = setInterval(() => {
+        if (settled || refreshInFlight || !actor.isPipeAttached) return
+        refreshInFlight = true
+        void actor
+          .refreshMetadata()
+          .catch(() => undefined)
+          .finally(() => {
+            refreshInFlight = false
+            if (!settled) {
+              const hit = checkMatch()
+              if (hit !== undefined) finish('matched', hit)
+            }
+          })
+      }, 250)
+      metaRefreshTimer.unref?.()
 
       const timer = setTimeout(() => {
         finish('timeout')
@@ -2016,19 +2038,16 @@ export class TerminalManager {
       items: matched.slice(0, limit).map((item) => ({
         id: item.id,
         label: item.title,
-        description: `${item.nodeId} · ${item.cwd} · ${item.processState}`,
+        insertText: '',
+        hint: `${item.nodeId} · ${item.cwd} · ${item.processState}`,
+        icon: 'terminal',
         reference: {
-          pluginId: TERMINAL_PLUGIN_ID,
-          kind: 'terminal',
+          provider: TERMINAL_PLUGIN_ID,
           id: item.id,
           label: item.title,
-          meta: {
-            nodeId: item.nodeId,
-            cwd: item.cwd,
-            presetId: item.presetId,
-            processState: item.processState,
-            signalKind: item.agentSignal.kind,
-          },
+          hint: `${item.nodeId} · ${item.cwd}`,
+          icon: 'terminal',
+          target: `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}?id=${encodeURIComponent(item.id)}`,
         },
       })),
     }

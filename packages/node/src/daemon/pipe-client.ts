@@ -390,6 +390,7 @@ export function bridgeChildProcessToPipeStream(
   let finished = false;
   let childExited = false;
   let duplexBackpressured = false;
+  let stdinBackpressured = false;
 
   const finish = (graceful: boolean): void => {
     if (finished) return;
@@ -488,9 +489,11 @@ export function bridgeChildProcessToPipeStream(
         case NODE_PIPE_FRAME.STDIN: {
           if (frame.payload.length > 0 && !child.stdin.destroyed && child.stdin.writable) {
             const ok = child.stdin.write(frame.payload);
-            if (!ok) {
+            if (!ok && !stdinBackpressured) {
+              stdinBackpressured = true;
               duplex.pause();
               child.stdin.once('drain', () => {
+                stdinBackpressured = false;
                 if (!finished && !duplex.destroyed) duplex.resume();
               });
             }

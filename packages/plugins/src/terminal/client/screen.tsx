@@ -349,7 +349,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return map
   }, [nodes, t])
 
-  // Sync deep-link query params (?create=1, ?presets=1, ?node=...)
+  // Sync deep-link query params (?create=1, ?presets=1, ?attention=next, ?node=...)
   useEffect(() => {
     if (params['create'] === '1') {
       setCreateDrawerNodeId(params['node'])
@@ -358,8 +358,25 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     } else if (params['presets'] === '1') {
       setPresetsDrawerOpen(true)
       updateParams({ presets: undefined })
+    } else if (params['attention'] === 'next') {
+      const currentId = params['id'] ?? ''
+      const attentionList = terminals.filter(
+        (item) => item.agentSignal.kind === 'needs_attention' || item.unreadAttention,
+      )
+      const nextTarget =
+        attentionList.find((item) => item.id !== currentId) ?? attentionList[0] ?? terminals[0]
+      if (nextTarget !== undefined) {
+        if (tabHost.multiDocHosted) {
+          ctx.openScreen(buildTerminalScreenTarget({ id: nextTarget.id }))
+          updateParams({ attention: undefined })
+        } else {
+          updateParams({ id: nextTarget.id, attention: undefined }, { push: true })
+        }
+      } else {
+        updateParams({ attention: undefined })
+      }
     }
-  }, [params, updateParams])
+  }, [params, updateParams, terminals, tabHost.multiDocHosted, ctx])
 
   const paramId = params['id'] ?? ''
   const activeTerminal = useMemo(() => {
