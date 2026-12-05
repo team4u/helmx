@@ -45,6 +45,7 @@ import {
   agentSignalLabel,
   buildTerminalScreenTarget,
   formatErrorMessage,
+  formatTmuxVersionBadge,
   parsePersistedFontSize,
   parsePresetsDoc,
   parseProbeNodeResult,
@@ -164,7 +165,7 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
                 ? t(TERMINAL_COPY.platformUnsupported)
                 : probe.tmuxAvailable
                   ? probe.tmuxVersion
-                    ? `tmux ${probe.tmuxVersion}`
+                    ? formatTmuxVersionBadge(probe.tmuxVersion)
                     : t(TERMINAL_COPY.tmuxReady)
                   : t(TERMINAL_COPY.tmuxUnavailable)}
             </Badge>

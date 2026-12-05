@@ -36,6 +36,7 @@ import {
 import {
   TERMINAL_COPY,
   formatErrorMessage,
+  formatTmuxVersionBadge,
   parseProbeNodeResult,
   resolvePresetIcon,
   type TerminalCreateInput,
@@ -273,7 +274,7 @@ export function CreateTerminalDrawer({
             <div className="term-probe-summary">
               <Badge tone="ok" icon="check-circle">
                 {probeResult.tmuxVersion
-                  ? `tmux ${probeResult.tmuxVersion}`
+                  ? formatTmuxVersionBadge(probeResult.tmuxVersion)
                   : t(TERMINAL_COPY.tmuxReady)}
               </Badge>
               {probeResult.platform ? (

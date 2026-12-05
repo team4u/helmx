@@ -985,3 +985,8 @@ export function formatErrorMessage(err: unknown): string {
   if (typeof err === 'string' && err.trim() !== '') return err
   return 'Unexpected error'
 }
+
+export function formatTmuxVersionBadge(version: string): string {
+  const trimmed = version.trim()
+  return /^tmux\b/i.test(trimmed) ? trimmed : `tmux ${trimmed}`
+}

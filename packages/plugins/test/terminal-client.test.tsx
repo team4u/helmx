@@ -381,7 +381,7 @@ function createHarness(options?: {
         nodeId: (input as { nodeId?: string })?.nodeId ?? 'local',
         supported: true,
         tmuxAvailable: true,
-        tmuxVersion: '3.4',
+        tmuxVersion: 'tmux 3.5a',
         platform: 'linux',
         presets: [
           { id: 'shell', available: true },
@@ -1009,9 +1009,10 @@ describe('builtin:terminal client frontend', () => {
       // Strictly zero native <select> and zero Emoji
       assert.ok(mountedCreate.container.querySelector('select') === null)
       assert.equal(EMOJI_RE.test(mountedCreate.container.textContent ?? ''), false)
-      // Probe fired automatically & displayed tmux version + installed status
+      // Probe fired automatically & displayed tmux version (without duplicating 'tmux ') + installed status
       assert.ok(harness.actionCalls.some((c) => c.actionId === 'probe_node'))
-      assert.ok((mountedCreate.container.textContent ?? '').includes('tmux 3.4'))
+      assert.ok((mountedCreate.container.textContent ?? '').includes('tmux 3.5a'))
+      assert.equal((mountedCreate.container.textContent ?? '').includes('tmux tmux'), false)
       assert.ok((mountedCreate.container.textContent ?? '').includes('已安装'))
       assert.ok((mountedCreate.container.textContent ?? '').includes('未安装'))
       // DirectoryInput rendered with browse button
@@ -1257,7 +1258,8 @@ describe('builtin:terminal client frontend', () => {
       })
       assert.ok((mountedSlot.container.textContent ?? '').includes('train-shell'))
       assert.equal((mountedSlot.container.textContent ?? '').includes('agy · proj'), false)
-      assert.ok((mountedSlot.container.textContent ?? '').includes('tmux 3.4'))
+      assert.ok((mountedSlot.container.textContent ?? '').includes('tmux 3.5a'))
+      assert.equal((mountedSlot.container.textContent ?? '').includes('tmux tmux'), false)
     } finally {
       await mountedSlot.unmount()
     }
