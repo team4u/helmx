@@ -360,6 +360,73 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
   }
 })
 
+test('TabSwitcherDialog auto-closes on popstate and hashchange while open, tracks latest onOpenChange, and unbinds when closed', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const items: TabStripItem[] = [
+    { key: 'a', label: 'Alpha' },
+    { key: 'b', label: 'Beta' },
+  ]
+  const calls: string[] = []
+
+  const renderDialog = async (open: boolean, tag: string) => {
+    await act(async () => {
+      root.render(
+        e(TabSwitcherDialog, {
+          open,
+          onOpenChange: (next) => {
+            calls.push(`${tag}:${String(next)}`)
+          },
+          title: 'Open Tabs',
+          items,
+          activeKey: 'a',
+          onActivate: () => {},
+        }),
+      )
+    })
+  }
+
+  try {
+    // 1. While closed, popstate / hashchange must NOT invoke onOpenChange.
+    await renderDialog(false, 'closed')
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    assert.deepEqual(calls, [], 'closed dialog must not listen to popstate/hashchange')
+
+    // 2. Open dialog, swap onOpenChange callback identity via re-render, then fire popstate -> latest callback receives false.
+    await renderDialog(true, 'v1')
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+    await renderDialog(true, 'v2')
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    assert.deepEqual(calls, ['v2:false'], 'popstate calls latest onOpenChange(false)')
+
+    // 3. Fire hashchange while open -> calls latest onOpenChange(false).
+    await renderDialog(true, 'v3')
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    assert.deepEqual(calls, ['v2:false', 'v3:false'], 'hashchange calls latest onOpenChange(false)')
+
+    // 4. Transition to closed -> listeners are removed cleanly.
+    await renderDialog(false, 'afterClose')
+    assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null)
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    assert.deepEqual(calls, ['v2:false', 'v3:false'], 'listeners unbind cleanly when dialog closes')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
 test('ScreenFrame renders ScreenTopbarTrailingContext control in .pane-actions and allows explicit suppression', { timeout: 60_000 }, () => {
   // Even when ScreenFrame has zero actions and zero topbarEnd, inherited topbarTrailing renders in .pane-actions.
   const html = renderToString(

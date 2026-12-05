@@ -90,6 +90,8 @@ export interface TabStripProps {
   compactSections?: ReadonlyArray<TabSwitcherSection>
   /** Localized labels (defaults in English). */
   labels?: TabStripLabels
+  /** When false (e.g. collapsed keep-alive container or `<Activity mode="hidden">`), dismisses portalled overlays. Defaults to `true`. */
+  visible?: boolean
   className?: string
 }
 
@@ -272,6 +274,7 @@ export function TabStrip({
   mruKeys,
   compactSections,
   labels,
+  visible = true,
   className,
 }: TabStripProps): ReactNode {
   const resolvedLabels: ResolvedTabStripLabels = useMemo(
@@ -296,6 +299,30 @@ export function TabStrip({
   const [overflowOpen, setOverflowOpen] = useState(false)
   const [stripMenuOpen, setStripMenuOpen] = useState(false)
   const [compactSwitcherOpen, setCompactSwitcherOpen] = useState(false)
+
+  // Dismiss portalled overlays when the host container hides while staying mounted.
+  useEffect(() => {
+    if (visible) return
+    setCompactSwitcherOpen(false)
+    setOverflowOpen(false)
+    setStripMenuOpen(false)
+  }, [visible])
+
+  // Dismiss transient overflow/actions popovers on browser back/forward or hash navigation.
+  const hasTransientMenuOpen = overflowOpen || stripMenuOpen
+  useEffect(() => {
+    if (!hasTransientMenuOpen || typeof window === 'undefined') return
+    const handleNavigate = (): void => {
+      setOverflowOpen(false)
+      setStripMenuOpen(false)
+    }
+    window.addEventListener('popstate', handleNavigate)
+    window.addEventListener('hashchange', handleNavigate)
+    return () => {
+      window.removeEventListener('popstate', handleNavigate)
+      window.removeEventListener('hashchange', handleNavigate)
+    }
+  }, [hasTransientMenuOpen])
 
   const itemsLayoutKey = useMemo(
     () => items.map((item) => `${item.key}\u001f${item.label}`).join('\u001e'),
@@ -672,7 +699,7 @@ export function TabStrip({
             type="button"
             className="helmx-tab-strip-compact-trigger"
             aria-haspopup="dialog"
-            aria-expanded={compactSwitcherOpen}
+            aria-expanded={visible && compactSwitcherOpen}
             aria-label={compactTriggerAriaLabel}
             title={activeStripItem?.title ?? compactTriggerLabel}
             onClick={() => setCompactSwitcherOpen(true)}
@@ -707,7 +734,7 @@ export function TabStrip({
             </span>
           </button>
           <TabSwitcherDialog
-            open={compactSwitcherOpen}
+            open={visible && compactSwitcherOpen}
             onOpenChange={setCompactSwitcherOpen}
             title={resolvedLabels.allTabs}
             items={items}
@@ -731,7 +758,7 @@ export function TabStrip({
         <div className="helmx-tab-strip-end">
           {showOverflowTrigger && (
             <div className="helmx-tab-strip-overflow">
-              <Popover open={overflowOpen} onOpenChange={setOverflowOpen}>
+              <Popover open={visible && overflowOpen} onOpenChange={setOverflowOpen}>
                 <PopoverTrigger asChild>
                   <button
                     type="button"
@@ -822,7 +849,7 @@ export function TabStrip({
           )}
 
           {stripMenuData !== null && (
-            <DropdownMenu open={stripMenuOpen} onOpenChange={setStripMenuOpen}>
+            <DropdownMenu open={visible && stripMenuOpen} onOpenChange={setStripMenuOpen}>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"

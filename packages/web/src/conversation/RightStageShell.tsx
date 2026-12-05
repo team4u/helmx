@@ -6,7 +6,7 @@
  * - Hosts conversation frames (`c:<id>`), flattened per-panel workbenches (`wb:<conv|primary>:<tab>`),
  *   file/artifact preview frames (`file:` / `artifact:`), and secondary center/screen targets.
  */
-import { Activity, useCallback, useMemo, type ReactNode } from 'react'
+import { Activity, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -82,6 +82,7 @@ function RightStageTabBar({
   rightStage,
   tabItems,
   inline,
+  visible,
   rightMaximized,
   activeConversationId,
   workbenchScopeConvId,
@@ -99,6 +100,7 @@ function RightStageTabBar({
   rightStage: RightStageState
   tabItems: ReadonlyArray<TabStripItem>
   inline: boolean
+  visible: boolean
   rightMaximized: boolean
   activeConversationId: number | undefined
   workbenchScopeConvId: number | undefined
@@ -119,6 +121,28 @@ function RightStageTabBar({
   const scopedDetail = useConversationDetail(workbenchScopeConvId)
   const scopedConversation = scopedSummary ?? scopedDetail
   const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedConversation)
+  const hasWorkbenchPicker = workbenchScopeConvId !== undefined && availableWorkbenchTabs.length > 0
+  const [pickerOpen, setPickerOpen] = useState(false)
+
+  useEffect(() => {
+    if (!visible || !hasWorkbenchPicker) {
+      setPickerOpen(false)
+    }
+  }, [visible, hasWorkbenchPicker])
+
+  // Dismiss the portalled workbench panel menu on browser back/forward or hash navigation.
+  useEffect(() => {
+    if (!pickerOpen || typeof window === 'undefined') return
+    const handleNavigate = (): void => {
+      setPickerOpen(false)
+    }
+    window.addEventListener('popstate', handleNavigate)
+    window.addEventListener('hashchange', handleNavigate)
+    return () => {
+      window.removeEventListener('popstate', handleNavigate)
+      window.removeEventListener('hashchange', handleNavigate)
+    }
+  }, [pickerOpen])
 
   const openWorkbenchTabIds = useMemo(() => {
     const ids = new Set<string>()
@@ -183,8 +207,8 @@ function RightStageTabBar({
 
   const trailing = (
     <div className="right-stage-tab-trailing">
-      {workbenchScopeConvId !== undefined && availableWorkbenchTabs.length > 0 ? (
-        <DropdownMenu>
+      {hasWorkbenchPicker ? (
+        <DropdownMenu open={visible && pickerOpen} onOpenChange={setPickerOpen}>
           <Tooltip content={t('conv.rightStage.openWorkbenchPanel')} side="bottom">
             <DropdownMenuTrigger asChild>
               <IconButton
@@ -274,6 +298,7 @@ function RightStageTabBar({
   return (
     <TabStrip
       variant="panel"
+      visible={visible}
       className="right-stage-tab-bar"
       items={tabItems}
       activeKey={rightStage.activeKey}
@@ -511,6 +536,7 @@ export function RightStageShell({
         rightStage={rightStage}
         tabItems={tabItems}
         inline={inline}
+        visible={isVisibleStage}
         rightMaximized={rightMaximized}
         activeConversationId={activeConversationId}
         workbenchScopeConvId={workbenchScopeConvId}

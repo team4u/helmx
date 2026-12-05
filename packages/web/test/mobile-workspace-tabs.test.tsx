@@ -527,4 +527,60 @@ describe('mobile-workspace-tabs', () => {
       'switcher auto-dismisses so vetoed tab ConfirmDialog is unobstructed',
     )
   })
+
+  test('Mobile [N] TabSwitcherDialog auto-closes on browser back (popstate / hashchange)', { timeout: 60_000 }, async () => {
+    setViewportWidth(390, true)
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Chat 1' }), makeConv(2, { title: 'Chat 2' })],
+      profiles: DEFAULT_PROFILES,
+    })
+    activeStore = store
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+
+    mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog>
+            <ScreenFrame title="Primary Center">
+              <div>Body</div>
+            </ScreenFrame>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+
+    const countBtn = host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!
+    assert.ok(countBtn !== null)
+
+    // Open via [N] -> popstate closes switcher cleanly.
+    await act(async () => {
+      countBtn.click()
+    })
+    await flushMacrotask(0)
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') !== null, 'switcher opens on [N] click')
+    assert.equal(countBtn.getAttribute('aria-pressed'), 'true')
+
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    await flushMacrotask(0)
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null, 'switcher auto-closes on popstate')
+    assert.equal(countBtn.getAttribute('aria-pressed'), 'false')
+
+    // Reopen via [N] -> hashchange closes switcher cleanly.
+    await act(async () => {
+      countBtn.click()
+    })
+    await flushMacrotask(0)
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') !== null, 'switcher reopens on [N] click')
+
+    await act(async () => {
+      window.dispatchEvent(new Event('hashchange'))
+    })
+    await flushMacrotask(0)
+    assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null, 'switcher auto-closes on hashchange')
+    assert.equal(countBtn.getAttribute('aria-pressed'), 'false')
+  })
 })
