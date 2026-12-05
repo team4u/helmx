@@ -22,7 +22,9 @@
 
 .notes-wysiwyg-root .helmx-md-toolbar {
   min-height: 32px;
-  padding: 0 0 8px;
+  /* 向两侧撑满纸面留白（负外边距 + 等量内边距），吸附在顶栏下方时底部分隔线贯通整张纸面。 */
+  margin-inline: calc(-1 * var(--notes-paper-gutter, 0px));
+  padding: 0 var(--notes-paper-gutter, 0px) 8px;
   border: none;
   border-bottom: 1px solid var(--border);
   border-radius: 0;

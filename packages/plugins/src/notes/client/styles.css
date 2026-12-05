@@ -772,12 +772,16 @@
   flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px 28px 48px;
 }
 
 .notes-reader-paper {
+  /* 纸面留白放在滚动容器内部：`.notes-reader-body` 若自带 padding，粘性工具栏只会吸附在容器内容盒顶边，
+     padding-top 就成了顶栏与工具栏之间一条透出正文的缝隙。max-width = 740 正文 + 两侧 28 留白。 */
+  --notes-paper-gutter: 28px;
   width: 100%;
-  max-width: 740px;
+  max-width: 796px;
+  box-sizing: border-box;
+  padding: 24px var(--notes-paper-gutter) 48px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -1196,8 +1200,9 @@
     padding: 14px 14px 28px;
   }
 
-  .notes-reader-body {
-    padding: 16px 14px 32px;
+  .notes-reader-paper {
+    --notes-paper-gutter: 14px;
+    padding: 16px var(--notes-paper-gutter) 32px;
   }
 
   .notes-doc-title {
