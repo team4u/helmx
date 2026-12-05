@@ -23,7 +23,7 @@ ensureHappyDom()
 const { createRoot } = await import('react-dom/client')
 
 import { makeTestStore, HelmxExternalStoreContext } from './helpers/store.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { controlledEventStream, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -1281,7 +1281,6 @@ describe("use-version-watcher", () => {
     const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
     const { useHelmxStore } = await import('../src/lib/store-context.js')
 
-    const encoder = new TextEncoder()
     const conv = (id: number) => ({
       id,
       title: `c${id}`,
@@ -1302,49 +1301,12 @@ describe("use-version-watcher", () => {
     const snapshotOf = (bootId: string): string =>
       `event: snapshot\ndata: ${JSON.stringify({ bootId, seq: 1, conversations: [conv(1)], pendingAsks: [], plugins: [], ui: [] })}\n\n`
 
-    interface StreamHandle {
-      stream: ReadableStream<Uint8Array>
-      send: (text: string) => void
-      end: () => void
-    }
-    const makeHandle = (signal?: AbortSignal | null): StreamHandle => {
-      let controller: ReadableStreamDefaultController<Uint8Array> | undefined
-      let ended = false
-      const finish = (): void => {
-        if (ended) return
-        ended = true
-        signal?.removeEventListener('abort', finish)
-        try {
-          controller?.close()
-        } catch {
-          /* 已关/已取消：幂等 */
-        }
-      }
-      signal?.addEventListener('abort', finish, { once: true })
-      const stream = new ReadableStream<Uint8Array>({
-        start(c) {
-          controller = c
-          if (signal?.aborted) finish()
-        },
-        cancel() {
-          finish()
-        },
-      })
-      return {
-        stream,
-        send: (text) => {
-          if (!ended) controller?.enqueue(encoder.encode(text))
-        },
-        end: finish,
-      }
-    }
-
     // 连接请求先到而工厂未注册时挂起（与 sse-resume.test.tsx 同约定的确定性队列）。
-    type StreamFactory = (signal: AbortSignal | null) => StreamHandle
+    type StreamFactory = (signal: AbortSignal | null) => ControlledEventStream
     const factories: StreamFactory[] = []
-    const waiting: Array<{ signal: AbortSignal | null; resolve: (handle: StreamHandle) => void }> = []
-    const liveHandles: StreamHandle[] = []
-    const takeHandle = (signal: AbortSignal | null): Promise<StreamHandle> => {
+    const waiting: Array<{ signal: AbortSignal | null; resolve: (handle: ControlledEventStream) => void }> = []
+    const liveHandles: ControlledEventStream[] = []
+    const takeHandle = (signal: AbortSignal | null): Promise<ControlledEventStream> => {
       const factory = factories.shift()
       if (factory !== undefined) return Promise.resolve(factory(signal))
       return new Promise((resolve) => {
@@ -1394,7 +1356,7 @@ describe("use-version-watcher", () => {
     try {
       // 第一条连接（先注册工厂再挂载，避免连接先到挂起）：boot-1 快照
       nextEvents((signal) => {
-        const handle = makeHandle(signal)
+        const handle = controlledEventStream(signal)
         handle.send(snapshotOf('boot-1'))
         return handle
       })
@@ -1411,7 +1373,7 @@ describe("use-version-watcher", () => {
       const first = liveHandles[0]
       assert.ok(first !== undefined)
       nextEvents((signal) => {
-        const handle = makeHandle(signal)
+        const handle = controlledEventStream(signal)
         handle.send(snapshotOf('boot-2'))
         return handle
       })

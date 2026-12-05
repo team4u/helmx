@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { type LocalizedText } from '@helmx/ui'
 import { PluginClientContext, useConversation, usePluginContext } from '@helmx/plugin-client'
 import type { ConversationLive, ConversationSummary, HelmxSnapshot } from '@helmx/protocol/browser'
+import { controlledEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { StoreRequestManager } from '../src/lib/request-manager.js'
@@ -36,46 +37,6 @@ import { Sidebar } from '../src/shell/Sidebar.js'
 import { SkillCenter } from '../src/skills/SkillCenter.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-
-const encoder = new TextEncoder()
-
-interface ControlledSse {
-  stream: ReadableStream<Uint8Array>
-  send: (text: string) => void
-  end: () => void
-}
-
-function createControlledSse(signal?: AbortSignal | null): ControlledSse {
-  let controller: ReadableStreamDefaultController<Uint8Array> | undefined
-  let ended = false
-  const finish = (): void => {
-    if (ended) return
-    ended = true
-    signal?.removeEventListener('abort', finish)
-    try {
-      controller?.close()
-    } catch {
-      /* idempotent */
-    }
-  }
-  signal?.addEventListener('abort', finish, { once: true })
-  const stream = new ReadableStream<Uint8Array>({
-    start(c) {
-      controller = c
-      if (signal?.aborted) finish()
-    },
-    cancel() {
-      finish()
-    },
-  })
-  return {
-    stream,
-    send: (text: string) => {
-      if (!ended) controller?.enqueue(encoder.encode(text))
-    },
-    end: finish,
-  }
-}
 
 const makeConv = (id: number, title: string, status: ConversationSummary['status'] = 'idle'): ConversationSummary => ({
   id,
@@ -163,7 +124,7 @@ describe("helmx-store-rerender-isolation", () => {
   test('conversation.live 流式增量只重渲染订阅对应会话的子树，不级联重渲染静态面板、Sidebar 与其他分屏会话', { timeout: 60_000 }, async () => {
     window.history.replaceState(null, '', '#/c/1')
     const originalFetch = globalThis.fetch
-    let sseStream: ControlledSse | undefined
+    let sseStream: ControlledEventStream | undefined
     let resolvedEventsCount = 0
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -175,7 +136,7 @@ describe("helmx-store-rerender-isolation", () => {
         })
       }
       if (url === '/api/events' || url.startsWith('/api/events?')) {
-        const s = createControlledSse(init?.signal ?? null)
+        const s = controlledEventStream(init?.signal ?? null)
         sseStream = s
         resolvedEventsCount++
         s.send(snapshotSse(makeSnapshot()))

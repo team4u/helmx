@@ -41,7 +41,7 @@ import {
   subscribeSessionDoc,
 } from '../src/lib/session-docs.js'
 import { apiRequest, artifactsApi, conversationsApi, setStoredToken } from '../src/lib/api.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { controlledEventStream, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -65,45 +65,6 @@ describe("sse-resume", () => {
   // ---------------------------------------------------------------------------
   // Stubs: controlled SSE streams + fetch routing
   // ---------------------------------------------------------------------------
-
-  const encoder = new TextEncoder()
-
-  /** Controlled stream: tests send/end imperatively; abort (or consumer cancel) closes immediately and unbinds. */
-  function controlledStream(signal?: AbortSignal | null): {
-    stream: ReadableStream<Uint8Array>
-    send: (text: string) => void
-    end: () => void
-  } {
-    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
-    let ended = false
-    const finish = (): void => {
-      if (ended) return
-      ended = true
-      signal?.removeEventListener('abort', finish)
-      try {
-        controller?.close()
-      } catch {
-        /* already closed/cancelled: idempotent */
-      }
-    }
-    signal?.addEventListener('abort', finish, { once: true })
-    const stream = new ReadableStream<Uint8Array>({
-      start(c) {
-        controller = c
-        if (signal?.aborted) finish()
-      },
-      cancel() {
-        finish()
-      },
-    })
-    return {
-      stream,
-      send: (text: string) => {
-        if (!ended) controller?.enqueue(encoder.encode(text))
-      },
-      end: finish,
-    }
-  }
 
   const conv = (id: number, title: string) => ({
     id,
@@ -137,13 +98,7 @@ describe("sse-resume", () => {
     tools: [],
   })
 
-  interface ControlledStream {
-    stream: ReadableStream<Uint8Array>
-    send: (text: string) => void
-    end: () => void
-  }
-
-  type StreamFactory = (url: string, signal: AbortSignal | null) => ControlledStream
+  type StreamFactory = (url: string, signal: AbortSignal | null) => ControlledEventStream
 
   interface Observed {
     authenticated: boolean
@@ -177,8 +132,8 @@ describe("sse-resume", () => {
     const fetchedUrls: string[] = []
     // If the connection request arrives before the factory is registered, it waits (the connection starts during mount; registration order is decoupled from arrival order).
     const factories: StreamFactory[] = []
-    const waiting: Array<{ url: string; signal: AbortSignal | null; resolve: (r: ControlledStream) => void }> = []
-    const takeStream = (url: string, signal: AbortSignal | null): Promise<ControlledStream> => {
+    const waiting: Array<{ url: string; signal: AbortSignal | null; resolve: (r: ControlledEventStream) => void }> = []
+    const takeStream = (url: string, signal: AbortSignal | null): Promise<ControlledEventStream> => {
       const factory = factories.shift()
       if (factory !== undefined) return Promise.resolve(factory(url, signal))
       return new Promise((resolve) => {
@@ -273,14 +228,14 @@ describe("sse-resume", () => {
 
   /** Register a connection factory that emits the snapshot immediately on establishment. */
   function snapshotConnection(h: Harness, payload: object): { send: (text: string) => void; end: () => void } {
-    let handle: ControlledStream | undefined
+    let handle: ControlledEventStream | undefined
     h.nextEvents((_url, signal) => {
-      const c = controlledStream(signal)
+      const c = controlledEventStream(signal)
       handle = c
       c.send(snapshotFrame(payload))
       return c
     })
-    const demand = (): ControlledStream => {
+    const demand = (): ControlledEventStream => {
       assert.ok(handle !== undefined, 'the snapshot connection has not been established')
       return handle
     }
@@ -302,10 +257,10 @@ describe("sse-resume", () => {
 
       // Disconnect: the server closes the stream -> the client reconnects with backoff (carrying both credentials).
       let secondUrl = ''
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         secondUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -350,18 +305,18 @@ describe("sse-resume", () => {
       await h.waitFor((o) => o.sseConnected === true)
 
       let secondUrl = ''
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         secondUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
       let thirdUrl = ''
-      let third: ControlledStream | undefined
+      let third: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         thirdUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         third = c
         return c
       })
@@ -388,10 +343,10 @@ describe("sse-resume", () => {
       // Illegal snapshot (conversations not an array): applySnapshot must throw and the credentials must not land.
       const first = snapshotConnection(h, { bootId: 'b1', seq: 4, conversations: 'corrupted', pendingAsks: [], plugins: [], ui: [] })
       let secondUrl = ''
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         secondUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -416,10 +371,10 @@ describe("sse-resume", () => {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
 
       let secondUrl = ''
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         secondUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -464,10 +419,10 @@ describe("sse-resume", () => {
 
       // Resume-replay path: a hot-reload event from during the disconnect, replayed via resumed, invalidates the cache just the same.
       let secondUrl = ''
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         secondUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -540,10 +495,10 @@ describe("sse-resume", () => {
   /** Assert the next connection is a credential-free full sync, then restore live with a healthy snapshot. */
   async function expectFullResyncAndRecover(h: Harness): Promise<void> {
     let url = ''
-    let handle: ControlledStream | undefined
+    let handle: ControlledEventStream | undefined
     h.nextEvents((u, signal) => {
       url = u
-      const c = controlledStream(signal)
+      const c = controlledEventStream(signal)
       handle = c
       return c
     })
@@ -575,7 +530,7 @@ describe("sse-resume", () => {
       name: 'null-payload snapshot first frame',
       async poison(h) {
         h.nextEvents((_url, signal) => {
-          const c = controlledStream(signal)
+          const c = controlledEventStream(signal)
           c.send('event: snapshot\ndata: null\n\n')
           return c
         })
@@ -588,10 +543,10 @@ describe("sse-resume", () => {
         const first = snapshotConnection(h, goodSnapshot)
         await h.waitFor((o) => o.sseConnected === true)
         let secondUrl = ''
-        let second: ControlledStream | undefined
+        let second: ControlledEventStream | undefined
         h.nextEvents((url, signal) => {
           secondUrl = url
-          const c = controlledStream(signal)
+          const c = controlledEventStream(signal)
           second = c
           return c
         })
@@ -656,10 +611,10 @@ describe("sse-resume", () => {
       await h.waitFor(() => h.store().conversations[0]?.stateChangeSeq === 2)
 
       let secondUrl = ''
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         secondUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -721,9 +676,9 @@ describe("sse-resume", () => {
       assert.ok(h.store().loadErrors['doc:chg:p/info'] !== undefined)
 
       // 断线重连收到新 snapshot：keep:p hash 不变，chg:p hash 变更为 hash-new
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -811,9 +766,9 @@ describe("sse-resume", () => {
       assert.equal(artifactCalls, 1)
 
       // 场景 A：断线重连后 snapshot 中会话 1 状态未变（status!='working'，stateChangeSeq=2，lastEntryId=10）→ 跳过 GET
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -838,9 +793,9 @@ describe("sse-resume", () => {
       serverStateChangeSeq = 3
       serverLastEntryId = 11
       failNextDetail = true
-      let third: ControlledStream | undefined
+      let third: ControlledEventStream | undefined
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         third = c
         return c
       })
@@ -861,9 +816,9 @@ describe("sse-resume", () => {
 
       // 场景 C：再次 snapshot 且服务端恢复正常 → 静默补齐最新 entry
       failNextDetail = false
-      let fourth: ControlledStream | undefined
+      let fourth: ControlledEventStream | undefined
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         fourth = c
         return c
       })
@@ -1135,9 +1090,9 @@ describe("sse-resume", () => {
       assert.equal(h.fetchedUrls.filter((u) => u === '/api/profiles').length, profileFetchesBeforeCfg, 'config-only update must skip refreshAssets')
 
       // 2. Resume-replay config-only plugin.changed: still updates in-place with zero eviction/remount
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -1158,9 +1113,9 @@ describe("sse-resume", () => {
       assert.equal(h.fetchedUrls.filter((u) => u.startsWith('/api/plugins/cfg%3Ap/client.mjs')).length, 0)
 
       // 3. Full snapshot reconnect with config-only diff: still keeps component mounted, state intact, and zero client.mjs refetch
-      let third: ControlledStream | undefined
+      let third: ControlledEventStream | undefined
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         third = c
         return c
       })
@@ -1967,9 +1922,9 @@ describe("sse-resume", () => {
 
       // 断线续传：resumed.serverTime 进一步提供更低延迟/校正样本
       resetServerClock()
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -2046,10 +2001,10 @@ describe("sse-resume", () => {
 
       // 3. baseRev 失配（跳过 rev 2 直接给 baseRev: 99）-> 客户端立即作废凭据并全量重连
       let secondUrl = ''
-      let second: ControlledStream | undefined
+      let second: ControlledEventStream | undefined
       h.nextEvents((url, signal) => {
         secondUrl = url
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         second = c
         return c
       })
@@ -2129,8 +2084,8 @@ describe("sse-resume", () => {
       }
       const disabledPlugin = { ...activePlugin, enabled: false, status: 'disabled' as const }
 
-      let first: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      let first: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledEventStream(sig); return first })
       first!.send(snapshotFrame({
         bootId: 'boot-re',
         seq: 1,
@@ -2157,8 +2112,8 @@ describe("sse-resume", () => {
       //    conv 1 recovers, conv 2 MUST stay terminated as deleted!
       first!.send(eventFrame(4, { type: 'plugin.changed', plugin: disabledPlugin, ui: [] }))
       await h.waitFor(() => getSessionDocState(key1).error?.includes('disabled') === true)
-      let second: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { second = controlledStream(sig); return second })
+      let second: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { second = controlledEventStream(sig); return second })
       first!.end()
       await h.waitFor(() => second !== undefined)
       second!.send(snapshotFrame({
@@ -2229,8 +2184,8 @@ describe("sse-resume", () => {
     })
 
     try {
-      let first: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      let first: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledEventStream(sig); return first })
       first!.send(snapshotFrame({
         bootId: 'boot-del-1',
         seq: 1,
@@ -2253,8 +2208,8 @@ describe("sse-resume", () => {
       artifactsRequested.length = 0
       historyLog.length = 0
 
-      let second: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { second = controlledStream(sig); return second })
+      let second: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { second = controlledEventStream(sig); return second })
       first!.end()
       await h.waitFor(() => second !== undefined)
       second!.send(snapshotFrame({
@@ -2309,8 +2264,8 @@ describe("sse-resume", () => {
       },
     })
     try {
-      let first: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      let first: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledEventStream(sig); return first })
       first!.send(snapshotFrame({
         bootId: 'boot-deep',
         seq: 1,
@@ -2341,8 +2296,8 @@ describe("sse-resume", () => {
       },
     })
     try {
-      let first: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      let first: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledEventStream(sig); return first })
       first!.send(snapshotFrame({
         bootId: 'boot-401',
         seq: 1,
@@ -2361,8 +2316,8 @@ describe("sse-resume", () => {
       assert.equal(localStorage.getItem('helmx:token'), null)
 
       // 2. Re-authenticate, then plugin module fetch 401 -> unified logout again
-      let second: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { second = controlledStream(sig); return second })
+      let second: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { second = controlledEventStream(sig); return second })
       await act(async () => {
         await h.store().onAuthenticated('live-tok-2')
       })
@@ -2395,8 +2350,8 @@ describe("sse-resume", () => {
     setStoredToken('t-p1-1')
     const h = await mountProvider()
     try {
-      let first: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      let first: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledEventStream(sig); return first })
       first!.send(snapshotFrame({
         bootId: 'boot-live',
         seq: 1,
@@ -2407,8 +2362,8 @@ describe("sse-resume", () => {
       }))
       await h.waitFor((o) => o.sseConnected === true)
 
-      let second: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { second = controlledStream(sig); return second })
+      let second: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { second = controlledEventStream(sig); return second })
       first!.end()
       await h.waitFor(() => h.eventsUrls.length >= 2 && second !== undefined)
 
@@ -2479,8 +2434,8 @@ describe("sse-resume", () => {
     })
     const providerFetch = globalThis.fetch
     try {
-      let first: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { first = controlledStream(sig); return first })
+      let first: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { first = controlledEventStream(sig); return first })
       first!.send(snapshotFrame({
         bootId: 'boot-auth-refresh',
         seq: 1,
@@ -2516,8 +2471,8 @@ describe("sse-resume", () => {
       await assert.rejects(() => staleWsPromise)
       assert.equal(h.store().authenticated, true, '旧纪元二进制请求 401 不得退出登录')
 
-      let second: ControlledStream | undefined
-      h.nextEvents((_u, sig) => { second = controlledStream(sig); return second })
+      let second: ControlledEventStream | undefined
+      h.nextEvents((_u, sig) => { second = controlledEventStream(sig); return second })
       releaseStaleSse!()
       await h.waitFor(() => second !== undefined)
       second!.send(snapshotFrame({

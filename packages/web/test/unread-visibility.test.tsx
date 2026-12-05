@@ -28,6 +28,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
+import { controlledEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 
@@ -48,44 +49,6 @@ describe("unread-visibility", () => {
   after(() => {
     resetSseClientTimings()
   }, { timeout: 60_000 })
-
-  const encoder = new TextEncoder()
-
-  function controlledStream(signal?: AbortSignal | null): {
-    stream: ReadableStream<Uint8Array>
-    send: (text: string) => void
-    end: () => void
-  } {
-    let controller: ReadableStreamDefaultController<Uint8Array> | undefined
-    let ended = false
-    const finish = (): void => {
-      if (ended) return
-      ended = true
-      signal?.removeEventListener('abort', finish)
-      try {
-        controller?.close()
-      } catch {
-        /* idempotent close */
-      }
-    }
-    signal?.addEventListener('abort', finish, { once: true })
-    const stream = new ReadableStream<Uint8Array>({
-      start(c) {
-        controller = c
-        if (signal?.aborted) finish()
-      },
-      cancel() {
-        finish()
-      },
-    })
-    return {
-      stream,
-      send: (text: string) => {
-        if (!ended) controller?.enqueue(encoder.encode(text))
-      },
-      end: finish,
-    }
-  }
 
   const makeConv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary => ({
     title: `会话 ${partial.id}`,
@@ -114,12 +77,6 @@ describe("unread-visibility", () => {
     body: Record<string, unknown>
   }
 
-  interface ControlledStream {
-    stream: ReadableStream<Uint8Array>
-    send: (text: string) => void
-    end: () => void
-  }
-
   interface DeferredPatch {
     id: number
     body: Record<string, unknown>
@@ -137,7 +94,7 @@ describe("unread-visibility", () => {
   interface Harness {
     patchCalls: PatchCall[]
     pendingPatches: DeferredPatch[]
-    nextEvents: (factory: (url: string, signal: AbortSignal | null) => ControlledStream) => void
+    nextEvents: (factory: (url: string, signal: AbortSignal | null) => ControlledEventStream) => void
     store: () => HelmxStoreValue
     waitFor: (predicate: (store: HelmxStoreValue) => boolean, ms?: number) => Promise<void>
     flush: (ms?: number) => Promise<void>
@@ -157,16 +114,16 @@ describe("unread-visibility", () => {
     let manualPatch = options.manualPatch ?? false
     let patchStatus = options.patchStatus ?? 200
 
-    const factories: Array<(url: string, signal: AbortSignal | null) => ControlledStream> = []
-    const waiting: Array<{ url: string; signal: AbortSignal | null; resolve: (r: ControlledStream) => void }> = []
-    const takeStream = (url: string, signal: AbortSignal | null): Promise<ControlledStream> => {
+    const factories: Array<(url: string, signal: AbortSignal | null) => ControlledEventStream> = []
+    const waiting: Array<{ url: string; signal: AbortSignal | null; resolve: (r: ControlledEventStream) => void }> = []
+    const takeStream = (url: string, signal: AbortSignal | null): Promise<ControlledEventStream> => {
       const factory = factories.shift()
       if (factory !== undefined) return Promise.resolve(factory(url, signal))
       return new Promise((resolve) => {
         waiting.push({ url, signal, resolve })
       })
     }
-    const nextEvents = (factory: (url: string, signal: AbortSignal | null) => ControlledStream): void => {
+    const nextEvents = (factory: (url: string, signal: AbortSignal | null) => ControlledEventStream): void => {
       const pending = waiting.shift()
       if (pending !== undefined) {
         pending.resolve(factory(pending.url, pending.signal))
@@ -345,7 +302,7 @@ describe("unread-visibility", () => {
     const h = await mountProvider({ hash: '#/c/1' })
     let sendSse!: (text: string) => void
     h.nextEvents((_url, signal) => {
-      const c = controlledStream(signal)
+      const c = controlledEventStream(signal)
       sendSse = c.send
       c.send(
         snapshotFrame({
@@ -378,7 +335,7 @@ describe("unread-visibility", () => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const h = await mountProvider({ hash: '#/overview' })
     h.nextEvents((_url, signal) => {
-      const c = controlledStream(signal)
+      const c = controlledEventStream(signal)
       c.send(
         snapshotFrame({
           bootId: 'boot-1',
@@ -410,7 +367,7 @@ describe("unread-visibility", () => {
     const h = await mountProvider({ hash: '#/c/1' })
     let sendSse!: (text: string) => void
     h.nextEvents((_url, signal) => {
-      const c = controlledStream(signal)
+      const c = controlledEventStream(signal)
       sendSse = c.send
       c.send(
         snapshotFrame({
@@ -453,7 +410,7 @@ describe("unread-visibility", () => {
     const h = await mountProvider({ hash: '#/c/1', manualPatch: true })
     let sendSse!: (text: string) => void
     h.nextEvents((_url, signal) => {
-      const c = controlledStream(signal)
+      const c = controlledEventStream(signal)
       sendSse = c.send
       c.send(
         snapshotFrame({
@@ -539,7 +496,7 @@ describe("unread-visibility", () => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const h = await mountProvider({ hash: '#/c/1', patchStatus: 500 })
     h.nextEvents((_url, signal) => {
-      const c = controlledStream(signal)
+      const c = controlledEventStream(signal)
       c.send(
         snapshotFrame({
           bootId: 'boot-1',
@@ -572,9 +529,9 @@ describe("unread-visibility", () => {
   test('logout and snapshot reconnect clear the unread in-flight/watermark state; toggling focus after logout sends no more PATCHes', { timeout: 60_000 }, async () => {
     const page = setVisibilityAndFocus({ hidden: false, focused: true })
     const h = await mountProvider({ hash: '#/c/1', manualPatch: true })
-    let stream1!: ControlledStream
+    let stream1!: ControlledEventStream
     h.nextEvents((_url, signal) => {
-      stream1 = controlledStream(signal)
+      stream1 = controlledEventStream(signal)
       stream1.send(
         snapshotFrame({
           bootId: 'boot-1',
@@ -591,7 +548,7 @@ describe("unread-visibility", () => {
       await h.waitFor(() => h.pendingPatches.length === 1)
       // A new snapshot arrives after disconnect-reconnect: the old in-flight voids, the watermark resets, and a still-unread=true snapshot may trigger PATCHes again
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         c.send(
           snapshotFrame({
             bootId: 'boot-2',
@@ -668,7 +625,7 @@ describe("unread-visibility", () => {
 
     try {
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         c.send(
           snapshotFrame({
             bootId: 'boot-1',
@@ -773,7 +730,7 @@ describe("unread-visibility", () => {
 
     try {
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         c.send(
           snapshotFrame({
             bootId: 'boot-1',
@@ -1042,7 +999,7 @@ describe("unread-visibility", () => {
 
     try {
       h.nextEvents((_url, signal) => {
-        const c = controlledStream(signal)
+        const c = controlledEventStream(signal)
         c.send(
           snapshotFrame({
             bootId: 'boot-1',
@@ -1183,9 +1140,9 @@ describe("unread-visibility", () => {
     })
 
     try {
-      let stream1!: ControlledStream
+      let stream1!: ControlledEventStream
       h.nextEvents((_url, signal) => {
-        stream1 = controlledStream(signal)
+        stream1 = controlledEventStream(signal)
         stream1.send(
           snapshotFrame({
             bootId: 'boot-1',
@@ -1288,9 +1245,9 @@ describe("unread-visibility", () => {
     })
 
     try {
-      let stream!: ControlledStream
+      let stream!: ControlledEventStream
       h.nextEvents((_url, signal) => {
-        stream = controlledStream(signal)
+        stream = controlledEventStream(signal)
         stream.send(
           snapshotFrame({
             bootId: 'boot-1',
@@ -1410,9 +1367,9 @@ describe("unread-visibility", () => {
     })
 
     try {
-      let stream1!: ControlledStream
+      let stream1!: ControlledEventStream
       h.nextEvents((_url, signal) => {
-        stream1 = controlledStream(signal)
+        stream1 = controlledEventStream(signal)
         stream1.send(
           snapshotFrame({
             bootId: 'boot-1',
@@ -1433,9 +1390,9 @@ describe("unread-visibility", () => {
 
       // 触发一次 working 态 snapshot 重连并拦截其在途 listArtifacts(1) 请求
       gateNextArtifacts = true
-      let stream2!: ControlledStream
+      let stream2!: ControlledEventStream
       h.nextEvents((_url, signal) => {
-        stream2 = controlledStream(signal)
+        stream2 = controlledEventStream(signal)
         stream2.send(
           snapshotFrame({
             bootId: 'boot-2',
