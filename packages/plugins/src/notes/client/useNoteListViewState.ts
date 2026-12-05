@@ -7,8 +7,10 @@
  * after the URL `path` sync effect has expanded the new note's ancestors.
  */
 import { useCallback, useEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import type { PluginClientContext } from '@helmx/protocol/browser'
 import { usePersistedState, type TabStripState } from '@helmx/ui'
 import {
+  buildClientNotesListTarget,
   collectAncestorDirPaths,
   getParentFolder,
   isNoteInFolder,
@@ -22,7 +24,10 @@ import {
 import type { NoteTabSession } from './note-session.ts'
 
 export interface UseNoteListViewStateInput {
+  ctx: PluginClientContext
+  multiDocHosted: boolean
   isSplit: boolean
+  activeVaultIdRef: RefObject<string>
   folder: string
   selectedPath: string
   tagFilter: string
@@ -57,7 +62,10 @@ export interface NoteListViewStateApi {
 
 export function useNoteListViewState(input: UseNoteListViewStateInput): NoteListViewStateApi {
   const {
+    ctx,
+    multiDocHosted,
     isSplit,
+    activeVaultIdRef,
     folder,
     selectedPath,
     tagFilter,
@@ -70,6 +78,8 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
     sessionsRef,
     applyTabStateAndSyncUrl,
   } = input
+
+  const isMultiDocNoteTab = multiDocHosted && selectedPath !== ''
 
   const [persistedExpandedDirs, setPersistedExpandedDirs, clearPersistedExpandedDirs] =
     usePersistedState<string[]>(
@@ -163,6 +173,15 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
     (tag: string): void => {
       flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
       const nextTag = tag.trim()
+      if (isMultiDocNoteTab) {
+        ctx.openScreen(
+          buildClientNotesListTarget(activeVaultIdRef.current, {
+            ...(nextTag !== '' ? { tag: nextTag } : {}),
+          }),
+          { tabMode: 'pinned', history: 'push' },
+        )
+        return
+      }
       const nextTabs: TabStripState =
         tabStateRef.current.activeKey === ''
           ? tabStateRef.current
@@ -182,9 +201,12 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
       })
     },
     [
+      activeVaultIdRef,
       allNotes,
+      ctx,
       flushEditingTabIfDirty,
       folder,
+      isMultiDocNoteTab,
       lastSyncedPathRef,
       setTabState,
       tabStateRef,
@@ -199,6 +221,7 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
       } else {
         setQueryPersisted(nextQuery)
       }
+      if (multiDocHosted) return
       const activeKey = tabStateRef.current.activeKey
       const activeSess = activeKey !== '' ? sessionsRef.current[activeKey] : undefined
       if (nextQuery.trim() !== '' && activeKey !== '' && activeSess?.editing !== true) {
@@ -206,7 +229,14 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
         applyTabStateAndSyncUrl(nextTabs)
       }
     },
-    [applyTabStateAndSyncUrl, clearQueryPersisted, sessionsRef, setQueryPersisted, tabStateRef],
+    [
+      applyTabStateAndSyncUrl,
+      clearQueryPersisted,
+      multiDocHosted,
+      sessionsRef,
+      setQueryPersisted,
+      tabStateRef,
+    ],
   )
 
   const resetFilters = useCallback((): void => {
@@ -232,13 +262,27 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
 
   const showListView = useCallback((): void => {
     flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
+    if (isMultiDocNoteTab) {
+      ctx.openScreen(buildClientNotesListTarget(activeVaultIdRef.current), {
+        tabMode: 'pinned',
+        history: 'push',
+      })
+      return
+    }
     if (tabStateRef.current.activeKey === '') return
     const nextTabs: TabStripState = { ...tabStateRef.current, activeKey: '' }
     applyTabStateAndSyncUrl(nextTabs)
-  }, [applyTabStateAndSyncUrl, flushEditingTabIfDirty, tabStateRef])
+  }, [activeVaultIdRef, applyTabStateAndSyncUrl, ctx, flushEditingTabIfDirty, isMultiDocNoteTab, tabStateRef])
 
   const selectAllNotes = useCallback((): void => {
     flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
+    if (isMultiDocNoteTab) {
+      ctx.openScreen(buildClientNotesListTarget(activeVaultIdRef.current), {
+        tabMode: 'pinned',
+        history: 'push',
+      })
+      return
+    }
     const nextTabs: TabStripState =
       tabStateRef.current.activeKey === ''
         ? tabStateRef.current
@@ -251,7 +295,18 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
       folder: undefined,
       path: undefined,
     })
-  }, [flushEditingTabIfDirty, folder, lastSyncedPathRef, selectedPath, setTabState, tabStateRef, updateParams])
+  }, [
+    activeVaultIdRef,
+    ctx,
+    flushEditingTabIfDirty,
+    folder,
+    isMultiDocNoteTab,
+    lastSyncedPathRef,
+    selectedPath,
+    setTabState,
+    tabStateRef,
+    updateParams,
+  ])
 
   const selectFolder = useCallback(
     (dirPath: string): void => {
@@ -262,6 +317,13 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
       }
       flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
       expandDirAndAncestors(normalized)
+      if (isMultiDocNoteTab) {
+        ctx.openScreen(
+          buildClientNotesListTarget(activeVaultIdRef.current, { folder: normalized }),
+          { tabMode: 'pinned', history: 'push' },
+        )
+        return
+      }
       const nextTabs: TabStripState =
         tabStateRef.current.activeKey === ''
           ? tabStateRef.current
@@ -282,10 +344,13 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
       })
     },
     [
+      activeVaultIdRef,
       folder,
       selectedPath,
       tagFilter,
       allNotes,
+      ctx,
+      isMultiDocNoteTab,
       selectAllNotes,
       expandDirAndAncestors,
       flushEditingTabIfDirty,

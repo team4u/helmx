@@ -49,7 +49,7 @@ export interface UseNoteHistoryInput {
     tabKey: string,
     opts?: { silent?: boolean; forceResetDraft?: boolean },
   ) => Promise<void>
-  fetchIndex: (opts?: { silent?: boolean; vaultId?: string }) => Promise<void>
+  fetchIndex: (opts?: { silent?: boolean; vaultId?: string; force?: boolean }) => Promise<void>
 }
 
 export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerModel {
@@ -202,7 +202,7 @@ export function useNoteHistory(input: UseNoteHistoryInput): NoteHistoryDrawerMod
           setHistoryOpen(false)
           await Promise.all([
             fetchNote(historyTabKey, { forceResetDraft: true }),
-            fetchIndex({ silent: true, vaultId }),
+            fetchIndex({ silent: true, vaultId, force: true }),
           ])
         } catch (err) {
           if (!mountedRef.current) return

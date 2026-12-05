@@ -6,9 +6,11 @@
  * via `applyTabStateAndSyncUrl`. Dirty-tab close confirmation lives in `useNoteTabClose`.
  */
 import { useCallback, type MouseEvent, type RefObject } from 'react'
+import type { PluginClientContext } from '@helmx/protocol/browser'
 import { activateTab, openTab, pinTab, type TabStripState } from '@helmx/ui'
 import {
   NOTES_DEFAULT_VAULT_ID,
+  buildClientNoteDeepLinkTarget,
   getParentFolder,
   makeNoteTabKey,
   parseNoteTabKey,
@@ -20,6 +22,8 @@ import { resolveRelativeAssetPath } from './asset-cache.ts'
 import type { NoteTabSession } from './note-session.ts'
 
 export interface UseNoteTabNavigationInput {
+  ctx: PluginClientContext
+  multiDocHosted: boolean
   applyTabStateAndSyncUrl: (next: TabStripState, options?: { push?: boolean }) => void
   tabStateRef: RefObject<TabStripState>
   sessionsRef: RefObject<Record<string, NoteTabSession>>
@@ -59,6 +63,8 @@ export interface NoteTabNavigationApi {
 
 export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabNavigationApi {
   const {
+    ctx,
+    multiDocHosted,
     applyTabStateAndSyncUrl,
     tabStateRef,
     sessionsRef,
@@ -75,10 +81,19 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
   const openNoteInternal = useCallback(
     (notePath: string, mode: 'preview' | 'pinned', options?: { push?: boolean }): void => {
       if (notePath === '') return
-      const tabKey = makeNoteTabKey(activeVaultIdRef.current, notePath)
+      const targetVaultId = activeVaultIdRef.current
+      const tabKey = makeNoteTabKey(targetVaultId, notePath)
       const prev = tabStateRef.current
       flushEditingTabIfDirty(prev.activeKey, tabKey)
       expandDirAndAncestors(getParentFolder(notePath))
+      if (multiDocHosted) {
+        if (tabKey === prev.activeKey) return
+        ctx.openScreen(buildClientNoteDeepLinkTarget(notePath, targetVaultId), {
+          tabMode: mode,
+          history: 'push',
+        })
+        return
+      }
       const shouldPush = options?.push ?? prev.activeKey === ''
       const next = openTab(
         prev,
@@ -99,9 +114,11 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
     [
       activeVaultIdRef,
       applyTabStateAndSyncUrl,
+      ctx,
       expandDirAndAncestors,
       fetchNote,
       flushEditingTabIfDirty,
+      multiDocHosted,
       resolveNoteLabel,
       sessionsRef,
       tabStateRef,
@@ -151,6 +168,16 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       const deepLink = parseNotesDeepLinkHref(href)
       if (deepLink !== null) {
         event.preventDefault()
+        if (multiDocHosted) {
+          const cur = parseNoteTabKey(tabKey)
+          if (deepLink.vaultId === cur.vaultId && deepLink.relPath === cur.relPath) return
+          flushEditingTabIfDirty(tabStateRef.current.activeKey)
+          ctx.openScreen(buildClientNoteDeepLinkTarget(deepLink.relPath, deepLink.vaultId), {
+            tabMode: 'pinned',
+            history: 'push',
+          })
+          return
+        }
         if (deepLink.vaultId === activeVaultIdRef.current) {
           if (deepLink.relPath === parseNoteTabKey(tabKey).relPath) return
           openNoteInternal(deepLink.relPath, 'pinned', { push: true })
@@ -174,6 +201,14 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
       if (resolvedNote !== null) {
         event.preventDefault()
         if (resolvedNote === relPath) return
+        if (multiDocHosted) {
+          flushEditingTabIfDirty(tabStateRef.current.activeKey)
+          ctx.openScreen(buildClientNoteDeepLinkTarget(resolvedNote, vaultId), {
+            tabMode: 'pinned',
+            history: 'push',
+          })
+          return
+        }
         openNoteInternal(resolvedNote, 'pinned', { push: true })
         return
       }
@@ -188,8 +223,10 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
     },
     [
       activeVaultIdRef,
+      ctx,
       downloadAsset,
       flushEditingTabIfDirty,
+      multiDocHosted,
       openNoteInternal,
       tabStateRef,
       updateParams,
@@ -198,6 +235,16 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
 
   const openNoteTarget = useCallback(
     (targetVaultId: string, targetPath: string): void => {
+      if (multiDocHosted) {
+        const nextTabKey = makeNoteTabKey(targetVaultId, targetPath)
+        flushEditingTabIfDirty(tabStateRef.current.activeKey, nextTabKey)
+        if (nextTabKey === tabStateRef.current.activeKey) return
+        ctx.openScreen(buildClientNoteDeepLinkTarget(targetPath, targetVaultId), {
+          tabMode: 'pinned',
+          history: 'push',
+        })
+        return
+      }
       if (targetVaultId === activeVaultIdRef.current) {
         openNoteInternal(targetPath, 'pinned', { push: true })
         return
@@ -213,7 +260,15 @@ export function useNoteTabNavigation(input: UseNoteTabNavigationInput): NoteTabN
         { push: true },
       )
     },
-    [activeVaultIdRef, flushEditingTabIfDirty, openNoteInternal, tabStateRef, updateParams],
+    [
+      activeVaultIdRef,
+      ctx,
+      flushEditingTabIfDirty,
+      multiDocHosted,
+      openNoteInternal,
+      tabStateRef,
+      updateParams,
+    ],
   )
 
   return {

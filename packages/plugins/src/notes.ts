@@ -1437,6 +1437,12 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录或标签筛选，并阅读或编辑 Markdown 文档。',
         },
         keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '速记', '知识库'],
+        workspaceTabs: {
+          keyParams: ['vault', 'path'],
+          requiredKeyParams: ['path'],
+          itemIcon: 'file-text',
+          titleParam: 'path',
+        },
         client: { module: 'client.tsx', export: 'NotesLibraryScreen' },
       })
       ctx.ui.slot({

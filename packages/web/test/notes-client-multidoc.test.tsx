@@ -1,0 +1,954 @@
+/**
+ * `builtin:notes` `multiDocHosted: true` single-layer workspace tab mode & shared SWR
+ * vault/index cache DOM tests (plus `multiDocHosted: false` split-pane fallback check).
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { before, beforeEach, describe, test } from 'node:test'
+import * as React from 'react'
+import { act, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import type {
+  CloseScreenOptions,
+  ConversationSummary,
+  OpenAgentStandbyOptions,
+  OpenScreenOptions,
+  PluginClientContext as PluginClientContextType,
+  PluginSummary,
+} from '@helmx/protocol/browser'
+import {
+  ScreenHostContext,
+  UiStateProvider,
+  UiStateScope,
+  UiStateStore,
+  resolveLocalizedText,
+  type HelmxLocale,
+  type MarkdownEditorLoader,
+  type ScreenBeforeTabCloseHandler,
+  type ScreenHostState,
+  type ScreenTabMetaUpdate,
+} from '@helmx/ui'
+import {
+  PluginClientContext,
+  PluginClientHostContext,
+  ScreenParamsContext,
+  type PluginClientHostPort,
+} from '@helmx/plugin-client'
+import {
+  importBuiltinClientModule,
+  setBuiltinClientStub,
+} from './helpers/builtin-clients.js'
+import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import {
+  MODIFIED_OVERVIEW_MS,
+  NOTES_UI_STATE_OWNER,
+  SAMPLE_INDEX,
+  SAMPLE_NOTES,
+  TIMEOUT,
+  TestMarkdownView,
+  buttonByText,
+  clickMenuItemByText,
+  createDeferred,
+  createDomWysiwygLoader,
+  createHarness,
+  e,
+  getNotesComponents,
+  loadNotesComponents,
+  openDropdownMenu,
+  setTextareaValue,
+  switchEditorMode,
+  waitForProseMirror,
+} from './helpers/notes-client-harness.js'
+
+interface MultiDocHarnessOptions {
+  locale?: HelmxLocale
+  multiDocHosted?: boolean
+  isSplit?: boolean
+  initialActive?: boolean
+  conversations?: ConversationSummary[]
+  editorLoader?: MarkdownEditorLoader
+  autoSaveDelayMs?: number
+  onAction: (actionId: string, input: Record<string, unknown>) => unknown
+}
+
+function createMultiDocHarness(options: MultiDocHarnessOptions) {
+  const logs = {
+    actions: [] as Array<{ actionId: string; input: Record<string, unknown> }>,
+    openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
+    closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>,
+    splitScreens: [] as string[],
+    standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>,
+    notices: [] as Array<{ message: string; tone: string }>,
+    paramUpdates: [] as Array<{ patch: Record<string, string | undefined>; push?: boolean }>,
+    tabMetaUpdates: [] as ScreenTabMetaUpdate[],
+    pinCount: 0,
+    closeTabCalls: [] as Array<{ force?: boolean } | undefined>,
+  }
+
+  let beforeTabCloseHandler: ScreenBeforeTabCloseHandler | null = null
+  const locale = options.locale ?? 'en'
+  const conversations = options.conversations ?? []
+  const noopUnsub = () => () => {}
+  const emptyAsks: [] = []
+  const pluginsSnapshot = {
+    plugins: [
+      {
+        id: 'builtin:notes',
+        name: { en: 'Notes', 'zh-CN': '笔记与速记' },
+        version: '0.3.0',
+        enabled: true,
+        builtin: true,
+        status: 'active',
+      } as unknown as PluginSummary,
+    ],
+    screens: [],
+  }
+  const docState = { hasValue: false, deleted: false, connected: true, value: undefined }
+
+  const fetchRoute = async (routePath: string): Promise<Response> => {
+    throw new Error(`Unexpected fetchRoute: ${routePath}`)
+  }
+
+  const port: PluginClientHostPort = {
+    getAuthenticated: () => true,
+    subscribeAuthenticated: noopUnsub,
+    getTheme: () => 'dark',
+    getLocale: () => locale,
+    subscribePrefs: noopUnsub,
+    getConversations: () => conversations,
+    subscribeConversations: noopUnsub,
+    getConversationSummary: (id) => conversations.find((c) => c.id === id),
+    subscribeConversationSummary: noopUnsub,
+    getConversationDetail: () => undefined,
+    subscribeConversationDetail: noopUnsub,
+    getConversationLive: () => undefined,
+    subscribeConversationLive: noopUnsub,
+    getConversationPendingAsks: () => emptyAsks,
+    subscribeConversationPendingAsks: noopUnsub,
+    getLoadError: () => undefined,
+    subscribeLoadError: noopUnsub,
+    getPluginsSnapshot: () => pluginsSnapshot,
+    subscribePlugins: noopUnsub,
+    getPluginDocValue: () => undefined,
+    subscribePluginDoc: noopUnsub,
+    ensurePluginDoc: async () => undefined,
+    getPluginSessionDoc: async () => undefined,
+    subscribeSessionDoc: noopUnsub,
+    getSessionDocState: () => docState,
+    invokePluginAction: async (_pluginId, actionId, input) => {
+      const rec = (input ?? {}) as Record<string, unknown>
+      logs.actions.push({ actionId, input: rec })
+      return options.onAction(actionId, rec)
+    },
+    fetchPluginRoute: (_pluginId, routePath) => fetchRoute(routePath),
+    submitConversationInput: async () => {},
+    openTarget: (target, opts) => {
+      if (opts?.split === true) {
+        logs.splitScreens.push(target)
+      } else {
+        const cleanOpts: OpenScreenOptions | undefined =
+          opts?.tabMode !== undefined || opts?.history !== undefined
+            ? {
+                ...(opts.tabMode !== undefined ? { tabMode: opts.tabMode } : {}),
+                ...(opts.history !== undefined ? { history: opts.history } : {}),
+              }
+            : undefined
+        logs.openScreens.push({ target, ...(cleanOpts !== undefined ? { options: cleanOpts } : {}) })
+      }
+    },
+    closeTarget: (target, opts) => {
+      logs.closeScreens.push({ target, ...(opts !== undefined ? { options: opts } : {}) })
+    },
+    openAgentStandby: (profileId, opts) => {
+      logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) })
+    },
+    openConversationDrawer: () => {},
+    openArtifactPreview: () => {},
+    setWorkbenchOpen: () => {},
+    setWorkbenchTab: () => {},
+    notify: (message, tone) => {
+      logs.notices.push({ message, tone })
+    },
+    loadConversationDetail: () => undefined,
+    slots: {
+      collectItems: () => [],
+      renderItem: () => null,
+    },
+    markdown: {
+      view: TestMarkdownView,
+      codeBlock: ({ code }: { code: string }) => e('pre', null, code),
+    },
+  }
+
+  const ctx: PluginClientContextType = {
+    pluginId: 'builtin:notes',
+    callAction: (actionId, input) => port.invokePluginAction('builtin:notes', actionId, input),
+    fetchRoute,
+    submitInput: async () => {},
+    openScreen: (target, opts) => port.openTarget(target, opts),
+    closeScreen: (target, opts) => port.closeTarget?.(target, opts),
+    openSplitScreen: (target) => port.openTarget(target, { split: true }),
+    openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
+    openConversationDrawer: () => {},
+    openArtifact: () => {},
+    openWorkbench: () => {},
+    closeWorkbench: () => {},
+    notify: (message, tone = 'info') => port.notify(message, tone),
+    getPluginDoc: async () => undefined,
+    getPluginSessionDoc: async () => undefined,
+    theme: 'dark',
+    locale,
+    translate: (text) => resolveLocalizedText(text, locale),
+  }
+
+  const activeEditorLoader = options.editorLoader ?? createDomWysiwygLoader()
+
+  const mount = async (initialParams: Record<string, string> = {}) => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+
+    const topbarActionsSlot = document.createElement('div')
+    topbarActionsSlot.className = 'pane-actions test-topbar-actions'
+    host.appendChild(topbarActionsSlot)
+
+    const sidebarSlot = document.createElement('div')
+    sidebarSlot.className = 'sidebar-plugin-slot'
+    host.appendChild(sidebarSlot)
+
+    const stageHost = document.createElement('div')
+    stageHost.className = 'test-stage-host'
+    host.appendChild(stageHost)
+
+    const root = createRoot(stageHost)
+    const uiStateStore = new UiStateStore({ autoBindUnload: false })
+    let currentParams = { ...initialParams }
+    let setActiveExternal: ((next: boolean) => void) | null = null
+    let rerenderExternal: (() => void) | null = null
+    let unmounted = false
+
+    const NotesLibraryScreen = getNotesComponents().NotesLibraryScreen
+
+    function Wrapper() {
+      const [params, setParamsState] = useState<Record<string, string>>(initialParams)
+      const [tabActive, setTabActive] = useState<boolean>(options.initialActive !== false)
+      const [, setTick] = useState(0)
+      setActiveExternal = setTabActive
+      rerenderExternal = () => setTick((n) => n + 1)
+
+      const setParams = (patch: Record<string, string | undefined>, opts?: { push?: boolean }) => {
+        logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
+        setParamsState((prev) => {
+          const next = { ...prev }
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === undefined || v === '') delete next[k]
+            else next[k] = v
+          }
+          currentParams = next
+          return next
+        })
+      }
+
+      const screenHostValue: ScreenHostState = {
+        hosted: true,
+        multiDocHosted: options.multiDocHosted !== false,
+        active: tabActive,
+        headerActionsSlot: topbarActionsSlot,
+        sidebarSlot: options.isSplit === true ? null : sidebarSlot,
+        sidebarPluginId: 'builtin:notes',
+        onTabMetaChange: (meta) => {
+          logs.tabMetaUpdates.push(meta)
+        },
+        setBeforeTabClose: (handler) => {
+          beforeTabCloseHandler = handler
+        },
+        onPinTab: () => {
+          logs.pinCount += 1
+        },
+        onCloseTab: (opts) => {
+          logs.closeTabCalls.push(opts)
+        },
+      }
+
+      return e(
+        UiStateProvider,
+        { store: uiStateStore },
+        e(
+          UiStateScope,
+          { owner: NOTES_UI_STATE_OWNER, lockOwner: true },
+          e(
+            ScreenHostContext.Provider,
+            { value: screenHostValue },
+            e(
+              PluginClientHostContext.Provider,
+              { value: port },
+              e(
+                PluginClientContext.Provider,
+                { value: ctx },
+                e(
+                  ScreenParamsContext.Provider,
+                  { value: { isSplit: options.isSplit === true, params, setParams } },
+                  e(NotesLibraryScreen, {
+                    pluginId: 'builtin:notes',
+                    screenId: 'library',
+                    isSplit: options.isSplit === true,
+                    params,
+                    setParams,
+                    inlineDrawer: true,
+                    editorLoader: activeEditorLoader,
+                    ...(options.autoSaveDelayMs !== undefined
+                      ? { autoSaveDelayMs: options.autoSaveDelayMs }
+                      : {}),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+    await act(async () => {
+      root.render(e(Wrapper))
+    })
+    await flushMacrotask()
+    await act(async () => {})
+
+    return {
+      host,
+      topbarActionsSlot,
+      sidebarSlot,
+      stageHost,
+      getParams: () => currentParams,
+      getBeforeTabClose: () => beforeTabCloseHandler,
+      setActive: async (next: boolean) => {
+        await act(async () => {
+          setActiveExternal?.(next)
+        })
+        await flushMacrotask()
+        await act(async () => {})
+      },
+      rerender: async () => {
+        await act(async () => {
+          rerenderExternal?.()
+        })
+        await flushMacrotask()
+        await act(async () => {})
+      },
+      unmount: () => {
+        if (unmounted) return
+        unmounted = true
+        act(() => root.unmount())
+        uiStateStore.dispose()
+        host.remove()
+      },
+    }
+  }
+
+  return { logs, port, ctx, mount }
+}
+
+describe('notes-client-multidoc', () => {
+  let resetNotesCacheForTests: () => void = () => {}
+
+  before(async () => {
+    await loadNotesComponents()
+    const cacheMod = await importBuiltinClientModule('builtin:notes', 'notes-cache.ts')
+    resetNotesCacheForTests = cacheMod['resetNotesCacheForTests'] as () => void
+  }, { timeout: 60_000 })
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    resetNotesCacheForTests()
+  }, { timeout: 60_000 })
+
+  test('multiDocHosted Base List Tab: omits inner TabStrip, opens peer note tabs via ctx.openScreen, updates folders/tags in-tab, and + New Note seeds one-shot edit mode', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const createdDoc = {
+      path: 'inbox/2026-12/fresh-note.md',
+      title: 'fresh-note',
+      content: '---\ntitle: ""\n---\n\n',
+      body: '',
+      tags: [],
+      modifiedAt: MODIFIED_OVERVIEW_MS + 5000,
+      size: 20,
+      sha256: 'sha-fresh-1',
+    }
+    let indexData = structuredClone(SAMPLE_INDEX)
+
+    const listHarness = createMultiDocHarness({
+      locale: 'en',
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(indexData)
+        if (actionId === 'create') {
+          indexData = {
+            ...indexData,
+            notes: [
+              {
+                path: createdDoc.path,
+                title: createdDoc.title,
+                excerpt: '',
+                tags: [],
+                modifiedAt: createdDoc.modifiedAt,
+                size: createdDoc.size,
+                folder: 'inbox/2026-12',
+              },
+              ...indexData.notes,
+            ],
+          }
+          return structuredClone(createdDoc)
+        }
+        if (actionId === 'read') {
+          const p = String(input['path'] ?? '')
+          return p === createdDoc.path ? structuredClone(createdDoc) : structuredClone(SAMPLE_NOTES[p])
+        }
+        return {}
+      },
+    })
+
+    const mountedList = await listHarness.mount({})
+    try {
+      const { stageHost, sidebarSlot, topbarActionsSlot } = mountedList
+
+      // Zero inner TabStrip, tabIcon reported as book-open, no beforeClose handler on base list tab
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'must never render inner TabStrip')
+      assert.equal(mountedList.getBeforeTabClose(), null, 'base list tab must not register beforeClose guard')
+      assert.ok(
+        listHarness.logs.tabMetaUpdates.some((m) => m.icon === 'book-open'),
+        'base list tab must report book-open tabIcon',
+      )
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') !== null)
+      assert.ok(buttonByText(topbarActionsSlot, 'Assistant') !== null)
+      assert.ok(buttonByText(topbarActionsSlot, 'New Note') !== null)
+
+      // Expand topics folder in sidebar
+      const topicsRow = [...sidebarSlot.querySelectorAll('.notes-tree-dir-row')].find(
+        (row) => (row.querySelector('.notes-tree-label')?.textContent ?? '') === 'topics',
+      )
+      assert.ok(topicsRow !== undefined)
+      await act(async () => {
+        ;(topicsRow.querySelector('.notes-tree-chevron') as HTMLButtonElement).click()
+      })
+      const overviewFileBtn = [...sidebarSlot.querySelectorAll('.notes-tree-file')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(overviewFileBtn !== undefined)
+
+      // Desktop single-click opens preview peer workspace tab via ctx.openScreen
+      await act(async () => {
+        overviewFileBtn.click()
+      })
+      assert.equal(listHarness.logs.openScreens.length, 1)
+      assert.deepEqual(listHarness.logs.openScreens[0], {
+        target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+        options: { tabMode: 'preview', history: 'push' },
+      })
+      assert.equal(mountedList.getParams()['path'], undefined, 'list tab URL path must stay empty')
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'still zero inner TabStrip')
+
+      // Double-click and Cmd-click open pinned peer workspace tab
+      await act(async () => {
+        overviewFileBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.deepEqual(listHarness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+
+      await act(async () => {
+        overviewFileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }))
+      })
+      assert.deepEqual(listHarness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+
+      // Stream card click opens pinned peer workspace tab
+      const cardBtn = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
+        (el.textContent ?? '').includes('Linked Guide'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(cardBtn !== undefined)
+      await act(async () => {
+        cardBtn.click()
+      })
+      assert.deepEqual(listHarness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library?path=topics%2Flinked.md',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+
+      // Clicking a folder updates in-tab params via setParams (no ctx.openScreen)
+      const openCountBeforeFolder = listHarness.logs.openScreens.length
+      await act(async () => {
+        ;(topicsRow.querySelector('.notes-tree-dir-btn') as HTMLButtonElement).click()
+      })
+      assert.equal(mountedList.getParams()['folder'], 'topics')
+      assert.equal(listHarness.logs.openScreens.length, openCountBeforeFolder)
+
+      // + New Note creates note, records pendingInitialEditByTabKey, refreshes cache, and opens pinned peer tab
+      await act(async () => {
+        buttonByText(topbarActionsSlot, 'New Note').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(listHarness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library?path=inbox%2F2026-12%2Ffresh-note.md',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+    } finally {
+      mountedList.unmount()
+    }
+
+    // Mounting the newly created Document Tab enters Edit mode immediately with zero read RPC!
+    const docHarness = createMultiDocHarness({
+      locale: 'en',
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(indexData)
+        if (actionId === 'read') return structuredClone(createdDoc)
+        return {}
+      },
+    })
+    const mountedNewDoc = await docHarness.mount({ path: createdDoc.path })
+    try {
+      await waitForProseMirror(mountedNewDoc.stageHost)
+      assert.equal(
+        docHarness.logs.actions.filter((a) => a.actionId === 'read').length,
+        0,
+        'seeded newly created note enters edit mode immediately without redundant read RPC',
+      )
+      assert.ok(buttonByText(mountedNewDoc.topbarActionsSlot, 'Done') !== null)
+      assert.ok(docHarness.logs.pinCount >= 1)
+    } finally {
+      mountedNewDoc.unmount()
+    }
+
+    // One-shot flag was consumed: remounting the same path opens in Reading mode cleanly
+    const remountHarness = createMultiDocHarness({
+      locale: 'en',
+      onAction: (actionId) => {
+        if (actionId === 'index') return structuredClone(indexData)
+        if (actionId === 'read') return structuredClone(createdDoc)
+        return {}
+      },
+    })
+    const mountedAgain = await remountHarness.mount({ path: createdDoc.path })
+    try {
+      assert.ok(buttonByText(mountedAgain.topbarActionsSlot, 'Edit') !== null)
+    } finally {
+      mountedAgain.unmount()
+    }
+  })
+
+  test('multiDocHosted Document Tab: non-blocking immediate note read, tabMeta bridge, compact docTopbarActions, pinTab on edit, peer navigation, and delete closes host tab', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const deferredIndex = createDeferred<typeof SAMPLE_INDEX>()
+    const richOverview = {
+      ...SAMPLE_NOTES['topics/overview.md']!,
+      body: '# Vault Overview\n\n## Architecture\n\nSee [Linked Guide](./linked.md).\n\n## Roadmap\n\nNext steps.',
+      content: '# Vault Overview\n\n## Architecture\n\nSee [Linked Guide](./linked.md).\n\n## Roadmap\n\nNext steps.',
+    }
+
+    const harness = createMultiDocHarness({
+      locale: 'en',
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return deferredIndex.promise
+        if (actionId === 'read') {
+          const p = String(input['path'] ?? '')
+          return p === 'topics/overview.md'
+            ? structuredClone(richOverview)
+            : structuredClone(SAMPLE_NOTES[p])
+        }
+        if (actionId === 'delete') {
+          return { path: String(input['path'] ?? ''), deleted: true, deletedAssets: [], retainedAssets: [] }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost, topbarActionsSlot } = mounted
+
+      // Note renders immediately even while full index load is still pending!
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null, 'zero inner TabStrip in doc tab')
+      assert.ok(
+        (stageHost.textContent ?? '').includes('Vault Overview'),
+        'Document Tab must render note content without waiting for full index load',
+      )
+
+      // Tab metadata pushed to host: title, file-text icon, path tooltip, clean dirty=false
+      const lastMeta = harness.logs.tabMetaUpdates.at(-1)
+      assert.deepEqual(lastMeta, {
+        title: 'Vault Overview',
+        icon: 'file-text',
+        tooltip: 'topics/overview.md',
+        dirty: false,
+      })
+
+      // Compact Reading docTopbarActions: Outline + Edit + ... NoteMenu (max 3 buttons)
+      const topbarButtons = [...topbarActionsSlot.querySelectorAll('button')]
+      assert.ok(topbarButtons.length <= 3, `expected <= 3 topbar controls, got ${topbarButtons.length}`)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Document outline"]') !== null)
+      const editBtn = buttonByText(topbarActionsSlot, 'Edit')
+      const moreBtn = topbarActionsSlot.querySelector('button[aria-label="Note actions"]') as HTMLButtonElement | null
+      assert.ok(moreBtn !== null)
+
+      // Open ... NoteMenu in Reading mode: check Ask AI, Version History, Copy path, Reload, New Note, Assistant, All Notes, Delete
+      await openDropdownMenu(moreBtn)
+      const readingMenuLabels = [...stageHost.querySelectorAll('[role="menuitem"]')].map(
+        (el) => el.textContent ?? '',
+      )
+      for (const expected of [
+        'Ask AI',
+        'Version History',
+        'Copy path',
+        'Reload from disk',
+        'New Note',
+        'Open Notes Assistant',
+        'All Notes',
+        'Delete',
+      ]) {
+        assert.ok(
+          readingMenuLabels.some((label) => label.includes(expected)),
+          `Reading NoteMenu must include "${expected}", got: ${readingMenuLabels.join(' | ')}`,
+        )
+      }
+      // Clicking "All Notes" in menu routes to base list tab via ctx.openScreen
+      await clickMenuItemByText(stageHost, 'All Notes')
+      assert.deepEqual(harness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+
+      // Clicking internal relative markdown link opens pinned peer note tab
+      const linkedAnchor = [...stageHost.querySelectorAll('a')].find((a) =>
+        (a.textContent ?? '').includes('Linked Guide'),
+      ) as HTMLAnchorElement | undefined
+      assert.ok(linkedAnchor !== undefined)
+      await act(async () => {
+        linkedAnchor.click()
+      })
+      assert.deepEqual(harness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library?path=topics%2Flinked.md',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+
+      // Clicking folder breadcrumb and #tag opens list tab with folder/tag params via ctx.openScreen
+      const folderCrumb = stageHost.querySelector('.notes-reader-folder-crumb .notes-breadcrumb-btn') as HTMLButtonElement | null
+      assert.ok(folderCrumb !== null)
+      await act(async () => {
+        folderCrumb.click()
+      })
+      assert.deepEqual(harness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library?folder=topics',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+
+      const tagBtn = stageHost.querySelector('.notes-reader-tag') as HTMLButtonElement | null
+      assert.ok(tagBtn !== null)
+      await act(async () => {
+        tagBtn.click()
+      })
+      assert.deepEqual(harness.logs.openScreens.at(-1), {
+        target: 'screen:builtin:notes/library?tag=guide',
+        options: { tabMode: 'pinned', history: 'push' },
+      })
+
+      // Entering Edit mode calls onPinTab() and switches topbar to Done + Editing NoteMenu
+      assert.equal(harness.logs.pinCount, 0)
+      await act(async () => {
+        editBtn.click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(harness.logs.pinCount, 1, 'entering Edit mode must call pinHostTab()')
+      assert.ok(buttonByText(topbarActionsSlot, 'Done') !== null)
+
+      // Open ... NoteMenu in Editing mode: Ask AI / New Note / All Notes are omitted
+      const editMoreBtn = topbarActionsSlot.querySelector('button[aria-label="Note actions"]') as HTMLButtonElement | null
+      assert.ok(editMoreBtn !== null)
+      await openDropdownMenu(editMoreBtn)
+      const editingMenuLabels = [...stageHost.querySelectorAll('[role="menuitem"]')].map(
+        (el) => el.textContent ?? '',
+      )
+      assert.ok(editingMenuLabels.some((l) => l.includes('Version History')))
+      assert.ok(editingMenuLabels.some((l) => l.includes('Copy path')))
+      assert.ok(editingMenuLabels.some((l) => l.includes('Reload from disk')))
+      assert.ok(editingMenuLabels.some((l) => l.includes('Delete')))
+      assert.equal(editingMenuLabels.some((l) => l.includes('Ask AI')), false)
+
+      // Resolve pending index before delete
+      await act(async () => {
+        deferredIndex.resolve(structuredClone(SAMPLE_INDEX))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      // Delete active note -> Confirm -> calls closeHostTab({ force: true })
+      await clickMenuItemByText(stageHost, 'Delete')
+      await act(async () => {
+        const confirmBtn = [...stageHost.querySelectorAll('[role="alertdialog"] button')].find(
+          (b) => (b.textContent ?? '').trim() === 'Delete',
+        ) as HTMLButtonElement | undefined
+        assert.ok(confirmBtn !== undefined)
+        confirmBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(
+        harness.logs.actions.some((a) => a.actionId === 'delete'),
+        'delete action must be called',
+      )
+      assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('multiDocHosted onBeforeTabClose: flushes clean/savable edits, vetoes & confirms discard on 409 conflict, then forces closeTab', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const editorCounters = { mounts: 0, destroys: 0 }
+    let failSaveWithConflict = false
+
+    const harness = createMultiDocHarness({
+      locale: 'en',
+      autoSaveDelayMs: 60_000,
+      editorLoader: createDomWysiwygLoader(editorCounters),
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          if (failSaveWithConflict) {
+            throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 })
+          }
+          return {
+            path: String(input['path'] ?? ''),
+            sha256: 'sha-saved-2',
+            modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
+            size: String(input['content'] ?? '').length,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost, topbarActionsSlot } = mounted
+      const beforeClose = mounted.getBeforeTabClose()
+      assert.ok(beforeClose !== null, 'document tab must register onBeforeTabClose')
+
+      // 1) Clean tab returns true immediately
+      assert.equal(await beforeClose(), true)
+
+      // 2) Enter edit mode (WYSIWYG), make dirty, verify tabDirty=true
+      await act(async () => {
+        buttonByText(topbarActionsSlot, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null
+      assert.ok(boldBtn !== null)
+      await act(async () => {
+        boldBtn.click()
+      })
+      assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true, 'dirty edit must report tabDirty=true')
+
+      // 2b) When save succeeds, beforeClose flushes dirty edits and returns true without ConfirmDialog
+      failSaveWithConflict = false
+      let flushedCloseAllowed = false
+      await act(async () => {
+        flushedCloseAllowed = await mounted.getBeforeTabClose()!()
+      })
+      assert.equal(flushedCloseAllowed, true, 'savable dirty edit must flush cleanly and allow close')
+      assert.ok(stageHost.querySelector('[role="alertdialog"]') === null)
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save').length, 1)
+
+      // 2c) Make dirty again in edit mode (re-enter if needed) for conflict veto test
+      await act(async () => {
+        boldBtn.click()
+      })
+      assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true)
+
+      // 3) Save conflict vetoes close and opens ConfirmDialog
+      failSaveWithConflict = true
+      let allowed = true
+      await act(async () => {
+        allowed = await mounted.getBeforeTabClose()!()
+      })
+      assert.equal(allowed, false, 'failed/conflicted save must veto host tab close')
+      assert.ok(
+        stageHost.querySelector('[role="alertdialog"]') !== null,
+        'vetoed close must open Discard unsaved changes ConfirmDialog',
+      )
+
+      // 4) Cancel keeps tab open without calling onCloseTab
+      await act(async () => {
+        buttonByText(stageHost, 'Keep editing').click()
+      })
+      assert.equal(harness.logs.closeTabCalls.length, 0)
+
+      // 5) Re-trigger close veto and confirm Discard -> destroys editor & calls onCloseTab({ force: true })
+      const destroysBefore = editorCounters.destroys
+      await act(async () => {
+        allowed = await mounted.getBeforeTabClose()!()
+      })
+      assert.equal(allowed, false)
+      await act(async () => {
+        buttonByText(stageHost, 'Discard changes').click()
+      })
+      assert.ok(editorCounters.destroys > destroysBefore, 'confirming discard must destroy editor')
+      assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Shared SWR cache dedupes concurrent vault/index fetches across kept-alive tabs and syncs updates on meta.rev', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    let indexCalls = 0
+    let vaultsCalls = 0
+    let currentIndex = structuredClone(SAMPLE_INDEX)
+
+    const onAction = (actionId: string, input: Record<string, unknown>) => {
+      if (actionId === 'vaults') {
+        vaultsCalls += 1
+        return {
+          vaults: [
+            {
+              id: 'default',
+              label: 'Default Vault',
+              nodeId: 'local',
+              path: '/tmp-vault/notes',
+              isDefault: true,
+              exists: true,
+              online: true,
+            },
+          ],
+        }
+      }
+      if (actionId === 'index') {
+        indexCalls += 1
+        return structuredClone(currentIndex)
+      }
+      if (actionId === 'read') {
+        return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+      }
+      return {}
+    }
+
+    const listHarness = createMultiDocHarness({ locale: 'en', onAction })
+    const docHarness = createMultiDocHarness({ locale: 'en', onAction })
+
+    const mountedList = await listHarness.mount({})
+    const mountedDoc = await docHarness.mount({ path: 'topics/overview.md' })
+    try {
+      assert.equal(indexCalls, 1, 'second kept-alive Notes tab must reuse shared SWR index with 0 extra RPCs')
+      assert.equal(vaultsCalls, 1, 'second kept-alive Notes tab must reuse shared SWR vaults with 0 extra RPCs')
+
+      // External meta.rev bump updates shared cache once and syncs both tabs
+      currentIndex = {
+        ...structuredClone(SAMPLE_INDEX),
+        notes: [
+          {
+            path: 'topics/brand-new.md',
+            title: 'Brand New From Sync',
+            excerpt: 'Synced across tabs.',
+            tags: ['sync'],
+            modifiedAt: MODIFIED_OVERVIEW_MS + 9000,
+            size: 40,
+            folder: 'topics',
+          },
+          ...SAMPLE_INDEX.notes,
+        ],
+      }
+      setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [] })
+      await mountedList.rerender()
+      await mountedDoc.rerender()
+      await waitForCondition(() => (mountedList.stageHost.textContent ?? '').includes('Brand New From Sync'))
+      assert.equal(indexCalls, 2, 'meta.rev bump must deduplicate index refresh to 1 RPC across tabs')
+    } finally {
+      mountedDoc.unmount()
+      mountedList.unmount()
+    }
+  })
+
+  test('Hidden <Activity> tab (active: false) gates N/E/A single-key shortcuts and flushes dirty edits on hide; split pane (multiDocHosted: false) keeps inner TabStrip', TIMEOUT, async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const harness = createMultiDocHarness({
+      locale: 'en',
+      initialActive: false,
+      autoSaveDelayMs: 60_000,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          return {
+            path: String(input['path'] ?? ''),
+            sha256: 'sha-flushed-on-hide',
+            modifiedAt: MODIFIED_OVERVIEW_MS + 3000,
+            size: String(input['content'] ?? '').length,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      // While active === false, N / E / A shortcuts MUST be ignored
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+      })
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
+      assert.equal(harness.logs.standbyCalls.length, 0)
+      assert.ok(buttonByText(mounted.topbarActionsSlot, 'Edit') !== null, 'E must not enter edit while hidden')
+
+      // Activating the tab re-enables E shortcut -> enters edit mode & pins host tab
+      await mounted.setActive(true)
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+      })
+      await waitForProseMirror(mounted.stageHost)
+      assert.equal(harness.logs.pinCount, 1)
+
+      // Make dirty, then hide tab (active: true -> false) -> auto-flushes save!
+      await switchEditorMode(mounted.stageHost, 'Source')
+      const textarea = mounted.stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await act(async () => {
+        setTextareaValue(textarea, '# Vault Overview\n\nFlushed when hidden.')
+      })
+      await mounted.setActive(false)
+      await waitForCondition(() => harness.logs.actions.some((a) => a.actionId === 'save'))
+    } finally {
+      mounted.unmount()
+    }
+
+    // Split-pane (`multiDocHosted: false`, `isSplit: true`) keeps inner TabStrip + Folders Popover
+    const splitHarness = createHarness({
+      locale: 'en',
+      isSplit: true,
+      hostedSidebar: false,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')])
+        return {}
+      },
+    })
+    const mountedSplit = await splitHarness.mount({ path: 'topics/overview.md' })
+    try {
+      assert.ok(
+        mountedSplit.stageHost.querySelector('.notes-tabstrip') !== null,
+        'split pane must preserve inner <TabStrip variant="panel">',
+      )
+      assert.ok(
+        mountedSplit.stageHost.querySelector('.notes-folders-popover-trigger') !== null,
+        'split pane must preserve Folders Popover trigger',
+      )
+    } finally {
+      mountedSplit.unmount()
+    }
+  })
+})

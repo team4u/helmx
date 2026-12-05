@@ -1482,6 +1482,17 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     assert.equal(captureSlot['target'], COMPOSER_MENU_SLOT)
     assert.deepEqual(captureSlot['client'], { module: 'client.tsx', export: 'ComposerCaptureMenuItem' })
 
+    const libraryScreen = uiList.find(
+      (u) => u.surface === 'screen' && (u.spec as Record<string, unknown>)['id'] === 'library',
+    )?.spec as Record<string, unknown> | undefined
+    assert.ok(libraryScreen !== undefined, 'library screen must be registered')
+    assert.deepEqual(libraryScreen['workspaceTabs'], {
+      keyParams: ['vault', 'path'],
+      requiredKeyParams: ['path'],
+      itemIcon: 'file-text',
+      titleParam: 'path',
+    })
+
     // 1) Cross-vault FTS5 search (2-char CJK + ASCII) & backlinks on `read`
     await mkdir(path.join(defaultVaultDir, 'topics'), { recursive: true })
     await writeFile(

@@ -141,8 +141,12 @@ function renderTreeNodes(
         aria-current={fileSelected ? 'page' : undefined}
         style={{ paddingLeft: `${indentPx + 24}px` }}
         title={node.path}
-        onClick={() => {
-          onSelectNote(node.path)
+        onClick={(ev) => {
+          if (ev.metaKey || ev.ctrlKey) {
+            onOpenNotePinned(node.path)
+          } else {
+            onSelectNote(node.path)
+          }
           onNavigate?.()
         }}
         onDoubleClick={() => {

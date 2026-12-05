@@ -10,6 +10,7 @@ import type { HelmxLocale, PluginClientContext } from '@helmx/protocol/browser'
 import { usePluginAction } from '@helmx/plugin-client'
 import { closeTab, type TabStripState } from '@helmx/ui'
 import {
+  buildClientNoteDeepLinkTarget,
   makeNoteTabKey,
   vaultActionParam,
   type NoteDeleteResult,
@@ -21,6 +22,7 @@ import {
   notesDeletedNotice,
 } from './copy.ts'
 import type { NoteTabSession } from './note-session.ts'
+import { invalidateNotesVaultIndex } from './notes-cache.ts'
 
 export interface PendingDeleteTarget {
   vaultId?: string
@@ -54,6 +56,8 @@ const EMPTY_PENDING_DELETE_ASSETS: PendingDeleteAssetsState = {
 export interface UseNoteDeleteInput {
   ctx: PluginClientContext
   locale: HelmxLocale
+  multiDocHosted: boolean
+  closeHostTab?: (options?: { force?: boolean }) => void
   activeVaultIdRef: RefObject<string>
   sessionsRef: RefObject<Record<string, NoteTabSession>>
   tabStateRef: RefObject<TabStripState>
@@ -64,7 +68,7 @@ export interface UseNoteDeleteInput {
   collectOtherOpenDraftAssets: (excludeTabKey: string) => Set<string>
   stagedRemovedAssetsByPathRef: RefObject<Map<string, Set<string>>>
   sessionUploadedAssetsByPathRef: RefObject<Map<string, Set<string>>>
-  fetchIndex: (opts?: { silent?: boolean; vaultId?: string }) => Promise<void>
+  fetchIndex: (opts?: { silent?: boolean; vaultId?: string; force?: boolean }) => Promise<void>
 }
 
 export interface NoteDeleteApi {
@@ -81,6 +85,8 @@ export function useNoteDelete(input: UseNoteDeleteInput): NoteDeleteApi {
   const {
     ctx,
     locale,
+    multiDocHosted,
+    closeHostTab,
     activeVaultIdRef,
     sessionsRef,
     tabStateRef,
@@ -236,9 +242,20 @@ export function useNoteDelete(input: UseNoteDeleteInput): NoteDeleteApi {
           clearAutoSaveTimer(targetTabKey)
           ctx.notify(notesDeletedNotice(target.title, locale, deletedAssets.length), 'info')
           destroyEditorForPath(targetTabKey)
-          const nextTabs = closeTab(tabStateRef.current, targetTabKey)
-          applyTabStateAndSyncUrl(nextTabs)
-          void fetchIndex({ silent: true, vaultId: targetVaultId })
+          invalidateNotesVaultIndex(targetVaultId)
+          void fetchIndex({ silent: true, vaultId: targetVaultId, force: true })
+          if (multiDocHosted) {
+            if (targetTabKey === tabStateRef.current.activeKey) {
+              closeHostTab?.({ force: true })
+            } else {
+              ctx.closeScreen?.(buildClientNoteDeepLinkTarget(target.path, targetVaultId), {
+                force: true,
+              })
+            }
+          } else {
+            const nextTabs = closeTab(tabStateRef.current, targetTabKey)
+            applyTabStateAndSyncUrl(nextTabs)
+          }
         },
         onError: (message) => {
           ctx.notify(message, 'error')
@@ -254,8 +271,10 @@ export function useNoteDelete(input: UseNoteDeleteInput): NoteDeleteApi {
     deleteAction,
     assetCache,
     clearAutoSaveTimer,
+    closeHostTab,
     ctx,
     locale,
+    multiDocHosted,
     destroyEditorForPath,
     applyTabStateAndSyncUrl,
     fetchIndex,
