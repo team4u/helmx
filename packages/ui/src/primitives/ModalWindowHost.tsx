@@ -4,9 +4,10 @@
  * - `ModalDockStageSlot`: reserves the right-hand flex column + accessible resize divider
  *   inside `.helmx-shell` whenever a dialog is actively docked;
  * - `ModalMinimizedBar`: inline Quiet Surface shelf bar for parked/minimized windows
- *   (sibling restore + close buttons, zero nested interactive elements). Its root carries
- *   `data-helmx-modal-minimized-bar` so dockable dialogs can tell a restore tap on the shelf
- *   apart from an outside tap (Radix defers `pointerDownOutside` to the ensuing `click`).
+ *   (sibling restore + close buttons, zero nested interactive elements). Its root records every native
+ *   `pointerdown` in the registry (`noteShelfPointerDown`) so dockable dialogs can tell a restore tap on
+ *   the shelf apart from an outside tap: Radix defers `pointerDownOutside` to the ensuing `click`, by which
+ *   time the shelf may already be unmounted, so only event identity survives.
  *
  * Exports components and TS types only (Fast Refresh compliant).
  */
@@ -225,9 +226,9 @@ export function ModalMinimizedBar({
   return (
     <div
       className="helmx-modal-minimized-bar"
-      data-helmx-modal-minimized-bar="true"
       role="region"
       aria-label={regionLabel ?? t(uiCopy.minimizedWindowsRegion)}
+      onPointerDown={(event) => registry.noteShelfPointerDown(event.nativeEvent)}
     >
       {snap.minimizedEntries.map((entry) => {
         const label = entry.titleText !== '' ? entry.titleText : t(uiCopy.restoreWindow)

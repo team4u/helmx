@@ -123,13 +123,13 @@ type SourceFilterValue = OverviewSourceFilter
 const EMPTY_EXPANDED_IDS: number[] = []
 const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 
-/** 分节标题灯色：态势三桶按同义 StatusLightTone；安静与已归档不是运行状态，用中性的 idle 灰点。 */
-const SECTION_BUCKET_TONE: Record<OverviewCardBucket, StatusLightTone> = {
+/** 分节标题灯色：态势三桶按同义 StatusLightTone；安静不是运行状态，用中性的 idle 灰点。
+ * `archived` 是筛选 / 生命周期分类而非运行状态，故不在此表内——归档分节不渲染灯。 */
+const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
   needs_attention: 'blocked',
   running: 'working',
   unread_done: 'done',
   quiet: 'idle',
-  archived: 'idle',
 }
 
 /** 单卡：根会话树聚合卡（只读）；卡面/芯片直进主屏会话。
@@ -891,7 +891,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             const collapsed = activeCollapsedKeys.has(group.key)
             const headingId = `${sectionIdPrefix}-${group.key}`
             const leading =
-              group.kind === 'bucket' && group.bucket !== undefined ? (
+              group.kind === 'bucket' && group.bucket !== undefined && group.bucket !== 'archived' ? (
                 <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
               ) : group.kind === 'profile' ? (
                 <HelmxIcon name="bot" size={12} className="overview-section-icon" />

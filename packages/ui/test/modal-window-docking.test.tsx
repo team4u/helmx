@@ -415,21 +415,24 @@ test('ModalDialog dockable (mobile, canDock=false): restoring from the minimized
     const frame = document.querySelector<HTMLElement>('[data-window-mode="minimized"]')
     assert.ok(frame !== null, 'frame parked in minimized mode')
     assert.ok(frame.hasAttribute('hidden'), 'minimized frame is hidden')
-    assert.ok(document.querySelector('[data-helmx-modal-minimized-bar]') !== null, 'minimized shelf carries its marker attribute')
+    assert.ok(document.querySelector('.helmx-modal-minimized-bar') !== null, 'minimized shelf appears')
 
     const restoreBtn = document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore')
     assert.ok(restoreBtn !== null, 'restore pill rendered')
 
     // 2. Replay the browser event order for a touch restore tap. Radix (`deferPointerDownOutside`)
-    //    does NOT dispatch `pointerDownOutside` on a `button === 0` pointerdown; it waits for the
-    //    ensuing `click` on `document`. In a real browser that `click` first reaches the React root
-    //    listener, so the pill's `onClick` -> `registry.restore()` commits a modal re-render BEFORE
-    //    the event bubbles on to `document` and Radix dispatches `pointerDownOutside`.
-    //    happy-dom runs every listener of one `dispatchEvent` synchronously (no microtask between
-    //    them), so the sequence is split by hand: pointerdown on the real pill, then `restore()`
-    //    (what the pill's onClick does; the pill node is unmounted by this re-render), then a
-    //    `click` on a stand-in element still attached to the React root so the deferred Radix
-    //    listener fires against the already-restored modal surface.
+    //    does NOT dispatch `pointerDownOutside` on a `button === 0` pointerdown; it keeps the native
+    //    event as `originalEvent` and waits for the ensuing `click` on `document`. In a real browser the
+    //    bubbling `pointerdown` first reaches the React root listener (the shelf records the native
+    //    event in the registry) and then Radix's `document` listener; the ensuing `click` again hits the
+    //    React root first, so the pill's `onClick` -> `registry.restore()` commits a modal re-render
+    //    (unmounting the whole shelf) BEFORE the event bubbles on to `document` and Radix dispatches
+    //    `pointerDownOutside` against the already-detached original target.
+    //    happy-dom runs every listener of one `dispatchEvent` synchronously (no microtask between them),
+    //    so the sequence is split by hand along that same boundary: real `pointerdown` on the real pill,
+    //    then `restore()` (what the pill's onClick does), then a `click` on a stand-in element still
+    //    attached to the React root (a detached node cannot reach `document` in happy-dom) so Radix's
+    //    deferred listener fires exactly like it does in the browser: after the modal re-render.
     await act(async () => {
       restoreBtn.dispatchEvent(
         new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'touch' }),
@@ -438,10 +441,17 @@ test('ModalDialog dockable (mobile, canDock=false): restoring from the minimized
     await act(async () => {
       registry.restore('win-a')
     })
+    assert.ok(restoreBtn.isConnected === false, 'the real pointerdown target is already detached from the document when the deferred outside check runs')
+    assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null, 'the shelf unmounted with the restore re-render')
+
     const standIn = document.createElement('span')
     host.appendChild(standIn)
     await act(async () => {
       standIn.click()
+    })
+    // Radix's interaction-capture hook trails the click with its own `setTimeout(0)`; let it drain.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
     // 3. The window is back as a modal surface and was never closed.
@@ -450,7 +460,7 @@ test('ModalDialog dockable (mobile, canDock=false): restoring from the minimized
     assert.ok(restoredFrame !== null, 'frame restored to modal mode')
     assert.ok(!restoredFrame.hasAttribute('hidden'), 'restored frame is visible')
     assert.ok(document.getElementById('preview-body') !== null, 'preview body still mounted')
-    assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null, 'shelf disappears after restore')
+    assert.ok(document.querySelector('.helmx-modal-minimized-bar') === null, 'shelf stays gone after restore')
   } finally {
     await act(async () => {
       root.unmount()

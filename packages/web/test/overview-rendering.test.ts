@@ -584,6 +584,40 @@ test('Sidebar overview & rail dot contract: no topbar overview button, archived 
   assert.ok(!html.includes('rail-space-dot'), 'no rail space dot without any signal')
 })
 
+test('ConversationOverview archived view: archived is a lifecycle/filter bucket, so no section header ever lights a status light for it', { timeout: 60_000 }, async () => {
+  const store = overviewStore({
+    conversations: [
+      conv({ id: 1, title: '在跑的调研', profileId: 'coder', status: 'working', createdAt: 9000 }),
+      conv({ id: 60, title: '已归档历史', profileId: 'assistant', tags: [ARCHIVED_TAG], createdAt: 6000, updatedAt: 6000 }),
+    ],
+    primaryTarget: { kind: 'overview', params: { bucket: 'archived' } },
+  })
+  const mount = await mountOverview(store)
+  try {
+    // Under the single-bucket archived filter `groupBy=status` flattens section headers:
+    // the archived cards render directly and no `bucket:archived` header exists at all.
+    assert.ok(mount.container.querySelector('.overview-card') !== null, 'archived cards render in the archived view')
+    assert.equal(mount.container.querySelectorAll('.overview-section').length, 0, 'single-bucket archived view flattens section headers')
+    assert.equal(mount.container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length, 0, 'no section-head light in the archived view')
+
+    // Grouping by profile restores section headers; they are profile groups (icon), never a status light,
+    // and the archived bucket stays out of SECTION_BUCKET_TONE by type.
+    await act(async () => {
+      store.navActions.applyExternalLocation(parseLocationHash('#/overview?sp.bucket=archived&sp.group=profile'))
+    })
+    await overviewSettle()
+    const sections = [...mount.container.querySelectorAll<HTMLElement>('.overview-section')]
+    assert.ok(sections.length > 0, 'grouping by profile restores section headers in the archived view')
+    assert.ok(
+      sections.every((section) => section.getAttribute('data-group-key')?.startsWith('profile:') === true),
+      'archived sections are profile groups, not a lit status bucket',
+    )
+    assert.equal(mount.container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length, 0, 'no archived section header renders a status light')
+  } finally {
+    await mount.unmount()
+  }
+})
+
 test('ConversationOverview data-ready gate: loading state before the first snapshot, honest empty only when truly synced', { timeout: 60_000 }, async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)

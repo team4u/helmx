@@ -2,7 +2,8 @@
  * Pure state machine and context contract for universal `<ModalDialog dockable>`
  * workbench windowing (`modal` | `fullscreen` | `docked` | `minimized`).
  *
- * Zero DOM globals at module load; safe in Node unit tests and SSR.
+ * Zero DOM globals at module load; safe in Node unit tests and SSR. The only DOM
+ * type the registry touches is the standard `Event` (identity only, no globals).
  */
 import { createContext, isValidElement, useContext, useSyncExternalStore, type ReactNode } from 'react'
 
@@ -96,6 +97,8 @@ export class ModalWindowRegistry {
   private onDockActivate: (() => void) | undefined
   private onDockRatioCommit: ((ratio: number) => void) | undefined
   private snapshotCache: ModalWindowSnapshot
+  /** Native `pointerdown` last seen on the host minimized shelf; never enters the snapshot. */
+  private shelfPointerDown: Event | null = null
 
   constructor(options: ModalWindowRegistryOptions = {}) {
     this.canDock = options.canDock ?? true
@@ -148,6 +151,16 @@ export class ModalWindowRegistry {
     this.resizingDock = resizing
     this.commit()
   }
+
+  /** Native `pointerdown` last seen on the host minimized shelf. Radix defers `pointerDownOutside` to the
+   *  ensuing `click`, by which time the shelf may already be unmounted, so dockable dialogs compare
+   *  `originalEvent` identity against this instead of inspecting DOM ancestry. */
+  noteShelfPointerDown = (event: Event): void => {
+    this.shelfPointerDown = event
+  }
+
+  /** Whether `event` is the very `pointerdown` the shelf saw last (same object, not a re-dispatch). */
+  isShelfPointerDown = (event: Event): boolean => this.shelfPointerDown === event
 
   register(
     id: string,

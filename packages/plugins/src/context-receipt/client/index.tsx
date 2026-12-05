@@ -259,7 +259,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
         >
           <span className="context-receipt-trigger-label mono tabular-nums">{usageDisplay.text}</span>
           {pillHasIssue ? (
-            <span className="context-receipt-issue-dot" data-context-receipt-dot="true">
+            <span data-context-receipt-dot="true">
               <StatusLight tone={pillFailed ? 'failed' : 'blocked'} size="sm" decorative />
             </span>
           ) : null}
