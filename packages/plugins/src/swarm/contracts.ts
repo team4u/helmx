@@ -241,10 +241,17 @@ const unansweredRecoverySchema = S.obj(
   ['toSeq', 'nextAttempt'],
 )
 
+export function normalizeThinkingLevel(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed === 'off') return undefined
+  return trimmed
+}
+
 export const memberStateBaseProps: Record<string, unknown> = {
   name: S.nonEmptyStr(), conversationId: S.int(1), profileId: S.nonEmptyStr(),
   access: S.enm(['readwrite', 'readonly']), isolation: S.enm(['inherit', 'worktree']),
-  nodeId: S.nonEmptyStr(), cwd: S.nonEmptyStr(), model: S.str(), worktreeId: S.str({ minLength: 1 }), forked: S.bool(),
+  nodeId: S.nonEmptyStr(), cwd: S.nonEmptyStr(), model: S.str(), thinkingLevel: S.str(), worktreeId: S.str({ minLength: 1 }), forked: S.bool(),
   lifecycle: S.enm(['active', 'archived']), readCursorSeq: S.int(0), pendingWakeupSeq: S.int(0),
   lastPostSeq: S.int(1), lastWakeTaskSeq: S.int(1), silentExitNudgeSeq: S.int(1), lastWakeCompletionSeq: S.int(0),
   lastOutboundEdge: S.obj({ seq: S.int(1), to: S.arr(S.str()), kind: S.enm(BOARD_POST_KINDS) }, ['seq', 'to', 'kind']),

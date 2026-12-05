@@ -84,6 +84,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       group,
       posts,
       previewLimit,
+      maxWorkersPerGroup: coord.getConfig().maxWorkersPerGroup,
       resolveMemberLive: ports.resolveMemberLive,
     })
 

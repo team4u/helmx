@@ -4,7 +4,7 @@ import type { AcquireWorktreeResult } from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
   ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG,
-  assertGroupId, assertMemberName, groupClosedError, setConversationTags, snapshotMemberTiming, swarmError,
+  assertGroupId, assertMemberName, groupClosedError, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
   type CollabGroupRecord, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo, type WorkerAccess, type WorkerIsolation,
 } from './contracts.js'
 import {
@@ -157,7 +157,21 @@ export function createWorkerHandlers(
       if (existing) {
         if (idempotencyKey && existing.dispatchKey === idempotencyKey) {
           const postSeq = existing.briefPostSeq ?? groups.getPosts(fresh.id).find((p) => p.kind === 'brief' && p.to.includes(existing.name))?.seq ?? existing.lastWakeTaskSeq ?? fresh.headSeq
-          return { kind: 'cached', result: { workerConversationId: existing.conversationId, groupId: fresh.id, name: existing.name, ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}), postSeq } }
+          const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
+          const activeWorkerCount = fresh.members.filter((m) => m.lifecycle === 'active').length
+          return {
+            kind: 'cached',
+            result: {
+              workerConversationId: existing.conversationId,
+              groupId: fresh.id,
+              name: existing.name,
+              ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}),
+              postSeq,
+              activeWorkerCount,
+              maxWorkersPerGroup,
+              remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
+            },
+          }
         }
         throw swarmError('swarm_member_conflict', `协作组 '${fresh.id}' 中成员名 '${memberName}' 已被占用`, 409, { groupId: fresh.id, name: memberName })
       }
@@ -170,7 +184,12 @@ export function createWorkerHandlers(
       }
       const maxMembers = getConfig().maxWorkersPerGroup
       if (fresh.members.filter((m) => m.lifecycle === 'active').length + dispatchGuard.pendingCount(fresh.id) >= maxMembers) {
-        throw swarmError('swarm_group_member_limit', `协作组 '${fresh.id}' 活跃成员数已达上限 ${maxMembers}`, 409, { groupId: fresh.id, maxWorkersPerGroup: maxMembers })
+        throw swarmError(
+          'swarm_group_member_limit',
+          `协作组 '${fresh.id}' 活跃成员数已达上限 ${maxMembers}；请先调用 swarm_archive_worker 归档已完成切片的空闲成员释放名额，或分批派工`,
+          409,
+          { groupId: fresh.id, maxWorkersPerGroup: maxMembers },
+        )
       }
 
       let resolveGate!: (r: DispatchWorkerResult) => void
@@ -278,21 +297,33 @@ export function createWorkerHandlers(
           await ctx.host.updateConversation(created.id, { cwd: wt.path, nodeId: wt.nodeId })
         }
 
-        const initialModel = readConversationOrUndefined(created.id)?.model?.trim() || created.model?.trim() || undefined
-        const { post } = await groups.addMemberWithBrief(
+        const initialSummary = readConversationOrUndefined(created.id)
+        const initialModel = initialSummary?.model?.trim() || created.model?.trim() || undefined
+        const initialThinkingLevel = normalizeThinkingLevel(initialSummary?.thinkingLevel ?? created.thinkingLevel)
+        const { group: updatedGroup, post } = await groups.addMemberWithBrief(
           admission.groupId,
           {
             name: memberName, conversationId: created.id, profileId: targetProfile, access, isolation,
-            nodeId: finalNodeId, cwd: finalCwd, ...(initialModel ? { model: initialModel } : {}), ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
+            nodeId: finalNodeId, cwd: finalCwd,
+            ...(initialModel ? { model: initialModel } : {}),
+            ...(initialThinkingLevel ? { thinkingLevel: initialThinkingLevel } : {}),
+            ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
             ...(sourceConvId !== undefined ? { forked: true } : {}),
             lifecycle: 'active', ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
           },
           input.prompt,
         )
 
+        const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
+        const activeMembersAfter = (updatedGroup ?? groups.getGroup(admission.groupId))?.members ?? []
+        const activeWorkerCount = activeMembersAfter.filter((m) => m.lifecycle === 'active').length
         const result: DispatchWorkerResult = {
           workerConversationId: created.id, groupId: admission.groupId, name: memberName,
-          ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}), postSeq: post.seq,
+          ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
+          postSeq: post.seq,
+          activeWorkerCount,
+          maxWorkersPerGroup,
+          remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
         }
         admission.resolveGate(result)
         return result
@@ -372,15 +403,35 @@ export function createWorkerHandlers(
   }
 
   const switchWorkerModel = async (
-    input: { groupId?: string; name?: string; workerConversationId?: number; model: string; effort?: string; prompt?: string },
+    input: {
+      groupId?: string
+      name?: string
+      workerConversationId?: number
+      model: string
+      effort?: string
+      restart?: boolean
+      prompt?: string
+    },
     conversationId: number | undefined,
     idempotencyKey?: string,
-  ): Promise<{ workerConversationId: number; model: string; effort?: string; name: string; postSeq?: number }> => {
+    signal?: AbortSignal,
+  ): Promise<{
+    workerConversationId: number
+    model: string
+    effort?: string
+    name: string
+    appliedMode: 'live' | 'restarted' | 'idle'
+    postSeq?: number
+  }> => {
     if (typeof input.model !== 'string' || !input.model.trim()) {
       throw new HelmxError('validation_error', 'model 必须是非空字符串（格式 provider/model 或 tier/<id>）', 400, {})
     }
+    if (input.restart !== undefined && typeof input.restart !== 'boolean') {
+      throw new HelmxError('validation_error', 'restart 必须是 boolean', 400, { restart: input.restart })
+    }
     const effort = optNonEmptyStr(input.effort, 'effort')
     const prompt = optNonEmptyStr(input.prompt, 'prompt')
+    const restart = input.restart === true
 
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
     assertCoordinatorAuthority(conversationId, group)
@@ -391,36 +442,110 @@ export function createWorkerHandlers(
     const summary = readConversationOrUndefined(workerConversationId)
     if (!summary) throw new HelmxError('not_found', `会话 #${workerConversationId} 不存在`, 404, { workerConversationId })
 
-    const makeRes = (c: ConversationSummary, postSeq?: number) => ({
-      workerConversationId: c.id, model: c.model, name: member.name,
-      ...(effort !== undefined ? { effort: c.thinkingLevel } : {}),
-      ...(postSeq !== undefined ? { postSeq } : {}),
+    const makeRes = (c: ConversationSummary, appliedMode: 'live' | 'restarted' | 'idle', postSeq?: number) => {
+      const effectiveEffort = normalizeThinkingLevel(c.thinkingLevel)
+      return {
+        workerConversationId: c.id,
+        model: c.model,
+        name: member.name,
+        ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
+        appliedMode,
+        ...(postSeq !== undefined ? { postSeq } : {}),
+      }
+    }
+
+    if (idempotencyKey) {
+      const existing = groups.getPosts(group.id).find((p) => p.idempotencyKey === idempotencyKey)
+      if (existing) return makeRes(summary, restart ? 'restarted' : 'idle', existing.seq)
+    }
+
+    const busy =
+      isWorkerBusy(coordinator, workerConversationId, summary.status, group.id, member.name) ||
+      summary.status === 'blocked' ||
+      (summary.pendingAskCount ?? 0) > 0
+
+    let appliedMode: 'live' | 'restarted' | 'idle' = busy ? 'live' : 'idle'
+    if (restart && busy) {
+      const attempt = await abortWorkerTurnWithCasRetry(
+        ctx,
+        coordinator,
+        group.id,
+        member,
+        signal ? { signal } : undefined,
+      )
+      let settled: boolean
+      if (attempt.newerTurnStarted) {
+        settled = false
+      } else {
+        const afterSummary = readConversationOrUndefined(workerConversationId)
+        const minCompletionSeq =
+          afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq
+            ? afterSummary.completionSeq
+            : undefined
+        if (
+          coordinator.waitForWorkerSettled &&
+          (minCompletionSeq !== undefined ||
+            isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name))
+        ) {
+          settled = await coordinator.waitForWorkerSettled({
+            groupId: group.id,
+            memberName: member.name,
+            conversationId: workerConversationId,
+            ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
+            ...(signal ? { signal } : {}),
+          })
+        } else {
+          settled = !isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name)
+        }
+      }
+      if (!settled) {
+        throw swarmError(
+          'swarm_worker_busy',
+          `成员 @${member.name} (#${workerConversationId}) 刹停后尚未稳定（settled=false），无法立即重启切换模型；请稍后检查 swarm_board_status 重试`,
+          409,
+          { workerConversationId, name: member.name },
+        )
+      }
+      appliedMode = 'restarted'
+    }
+
+    const patch = { model: input.model.trim(), ...(effort ? { thinkingLevel: effort } : {}) }
+    const updated = await ctx.host.updateConversationGuarded(workerConversationId, patch, {
+      expectedOwnership: 'helmx',
+      ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}),
+    })
+    const nextModel = updated.model?.trim()
+    const nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
+    await groups.mutateGroup(group.id, (draft) => {
+      const target = draft.members.find((m) => m.name === member.name)
+      if (target) {
+        if (nextModel) target.model = nextModel
+        if (nextThinkingLevel !== undefined) target.thinkingLevel = nextThinkingLevel
+        else delete target.thinkingLevel
+      }
+      return { group: draft, result: undefined }
     })
 
-    if (prompt && idempotencyKey) {
-      const existing = groups.getPosts(group.id).find((p) => p.idempotencyKey === idempotencyKey)
-      if (existing) return makeRes(summary, existing.seq)
-    }
-    assertNotBusy(group.id, member, summary, `成员 @${member.name} (#${workerConversationId}) 当前仍在运行中（${summary.status}）；请先等待完成或调用 abort_worker 刹停后再切换模型`)
-
-    const updated = await ctx.host.updateConversation(workerConversationId, { model: input.model.trim(), ...(effort ? { thinkingLevel: effort } : {}) })
-    const nextModel = updated.model?.trim()
-    if (nextModel) {
-      await groups.mutateGroup(group.id, (draft) => {
-        const target = draft.members.find((m) => m.name === member.name)
-        if (target) target.model = nextModel
-        return { group: draft, result: undefined }
-      })
-    }
-    if (prompt) {
+    const effectiveBrief =
+      prompt ??
+      (appliedMode === 'restarted'
+        ? `模型已切换至 ${updated.model}${nextThinkingLevel !== undefined ? `（思考等级 ${nextThinkingLevel}）` : ''}，请基于当前工作区与黑板状态继续未完成任务。`
+        : undefined)
+    if (effectiveBrief) {
       const post = await groups.appendPost(group.id, {
-        from: 'coordinator', to: [member.name], resolvedTargets: [member.name], wake: true, kind: 'brief', refs: [], body: prompt,
+        from: 'coordinator',
+        to: [member.name],
+        resolvedTargets: [member.name],
+        wake: true,
+        kind: 'brief',
+        refs: [],
+        body: effectiveBrief,
         ...(idempotencyKey ? { idempotencyKey } : {}),
       })
-      return makeRes(updated, post.seq)
+      return makeRes(updated, appliedMode, post.seq)
     }
     groups.syncCoordinatorProjection(group.coordinatorConversationId)
-    return makeRes(updated)
+    return makeRes(updated, appliedMode)
   }
 
   const inspectWorker = async (
@@ -519,9 +644,12 @@ export function createWorkerHandlers(
           const archivedSummary = readConversationOrUndefined(workerConversationId)
           const timing = snapshotMemberTiming(archivedSummary, now)
           const archivedModel = archivedSummary?.model?.trim()
+          const archivedThinkingLevel = normalizeThinkingLevel(archivedSummary?.thinkingLevel)
           target.lifecycle = 'archived'
           target.archivedAt = now
           if (archivedModel) target.model = archivedModel
+          if (archivedThinkingLevel !== undefined) target.thinkingLevel = archivedThinkingLevel
+          else delete target.thinkingLevel
           if (timing.runDurationMs !== undefined) target.runDurationMs = timing.runDurationMs
           if (timing.turnCount !== undefined) target.turnCount = timing.turnCount
           target.readCursorSeq = Math.max(target.readCursorSeq, target.pendingWakeupSeq)
@@ -556,9 +684,14 @@ export function createWorkerHandlers(
 
       if (freshSummary) await setConversationTags(ctx, freshSummary, ARCHIVED_WORKER_TAG, [WORKER_TAG])
       await groups.afterMemberArchived(group.id)
+      const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
+      const activeWorkerCount = (groups.getGroup(group.id)?.members ?? []).filter((m) => m.lifecycle === 'active').length
       return {
         archived: true,
         workerConversationId,
+        activeWorkerCount,
+        maxWorkersPerGroup,
+        remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
         ...(uncleanedWorktree !== undefined ? { uncleanedWorktree } : {}),
       }
     })

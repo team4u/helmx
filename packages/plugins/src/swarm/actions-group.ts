@@ -11,7 +11,14 @@ import {
 } from './worktree-bridge.js'
 
 export interface DispatchWorkerResult {
-  workerConversationId: number; groupId: string; name: string; worktreeId?: string; postSeq: number
+  workerConversationId: number
+  groupId: string
+  name: string
+  worktreeId?: string
+  postSeq: number
+  activeWorkerCount: number
+  maxWorkersPerGroup: number
+  remainingWorkerSlots: number
 }
 
 export interface ListGroupSummary {
@@ -172,8 +179,8 @@ export async function ensureCoordinatorGroup(
   ctx: HelmxPluginContext,
   coordinator: SwarmCoordinator,
   input: EnsureCoordinatorGroupInput,
-): Promise<{ groupId: string; group: BoardViewDoc['group'] }> {
-  const { readConversationOrUndefined, enqueueDispatch, groups } = coordinator
+): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> {
+  const { readConversationOrUndefined, enqueueDispatch, groups, getConfig } = coordinator
   const targetId = input.conversationId
   const conv = readConversationOrUndefined(targetId)
   if (!conv) throw new HelmxError('not_found', `目标会话 #${targetId} 不存在`, 404, { conversationId: targetId })
@@ -181,11 +188,14 @@ export async function ensureCoordinatorGroup(
   if (err) throw new HelmxError(err.code, err.message, err.status, err.details)
 
   const promise = enqueueDispatch(`coord:${targetId}`, async () => {
-    const syncAndReturn = async (groupId: string): Promise<{ groupId: string; group: BoardViewDoc['group'] }> => {
+    const syncAndReturn = async (
+      groupId: string,
+    ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
       const latest = readConversationOrUndefined(targetId)
       if (latest && !latest.tags.includes(COORDINATOR_TAG)) await setConversationTags(ctx, latest, COORDINATOR_TAG, [ARCHIVED_COORDINATOR_TAG])
       groups.syncCoordinatorProjection(targetId)
-      return { groupId, group: groups.buildBoardView(groupId).group }
+      const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
+      return { groupId, group: groups.buildBoardView(groupId).group, maxWorkersPerGroup }
     }
     if (input.reuseExisting || input.createKey !== undefined) {
       const existing = groups.findActiveGroupByCoordinator(targetId)
@@ -583,7 +593,7 @@ export function createGroupHandlers(
   const updateGroup = async (
     input: { groupId?: string; title?: string; objective?: string },
     conversationId: number | undefined,
-  ): Promise<{ groupId: string; group: BoardViewDoc['group'] }> => {
+  ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true)
     if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim())) {
       throw new HelmxError('validation_error', 'title 必须是非空字符串', 400, {})
@@ -595,7 +605,11 @@ export function createGroupHandlers(
       ...(input.title !== undefined ? { title: input.title.trim().slice(0, 120) } : {}),
       ...(input.objective !== undefined ? { objective: input.objective } : {}),
     })
-    return { groupId: group.id, group: groups.buildBoardView(group.id).group }
+    return {
+      groupId: group.id,
+      group: groups.buildBoardView(group.id).group,
+      maxWorkersPerGroup: coordinator.getConfig().maxWorkersPerGroup,
+    }
   }
 
   const closeGroup = async (
