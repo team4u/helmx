@@ -452,6 +452,16 @@ test('sanitizedHostEnv strips host-managed vars case-insensitively and supports 
     assert.equal(overridden['HELMX_HUB_URL'], 'http://127.0.0.1:4444')
     assert.equal(overridden['HELMX_TOKEN'], undefined)
     assert.equal('HELMX_TEST_KIT_KEEP' in overridden, false)
+
+    // Each call hands out a distinct, independently mutable copy: writing into one result leaks
+    // neither into an earlier result nor into the next call's result, nor back into process.env.
+    assert.ok(clean !== overridden)
+    clean['HELMX_TEST_KIT_KEEP'] = 'mutated-first-copy'
+    assert.equal(clean['HELMX_TEST_KIT_KEEP'], 'mutated-first-copy')
+    assert.equal('HELMX_TEST_KIT_KEEP' in overridden, false)
+    const fresh = sanitizedHostEnv()
+    assert.equal(fresh['HELMX_TEST_KIT_KEEP'], 'preserve-me')
+    assert.equal(process.env['HELMX_TEST_KIT_KEEP'], 'preserve-me', 'mutating a returned copy must not write back into process.env')
   } finally {
     for (const key of Object.keys(process.env)) {
       if (managedUpper.has(key.toUpperCase()) || key.toUpperCase() === 'HELMX_TEST_KIT_KEEP') {
