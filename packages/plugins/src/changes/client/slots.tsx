@@ -3,8 +3,9 @@
  * (`builtin:workflow` and `builtin:swarm`):
  * - WorkflowWorktreeInspectSlot (`builtin:workflow/worktree-inspect`): slim compact bar
  *   switching directly to Workbench `Changes` tab when inside a conversation (or split fallback);
- * - WorktreeTraceInspectSlot (`builtin:workflow/worktree-trace-inspect`): compact icon
- *   button inside timeline SubagentToolView rows;
+ * - WorktreeTraceInspectSlot (`builtin:workflow/worktree-trace-inspect`): named icon
+ *   button injected into the timeline SubagentToolView actions zone (geometry is
+ *   owned by the host TimelineRow action container);
  * - SwarmWorktreeActionsSlot (`builtin:swarm/worktree-actions`): compact diff-preview
  *   trigger on member, retained-branch, and snapshot rows.
  * Exports only React components and TS types (Fast Refresh compliant).
@@ -97,12 +98,12 @@ export function WorktreeTraceInspectSlot(props: WorktreeTraceInspectSlotProps): 
   const resolvedWtId = resolveWorktreeTargetId(worktree, nodeId)
   const label = chgInspectTitle(worktree.branch, locale)
 
+  // 几何由宿主 TimelineRow 的公共动作容器统一约束（经 TimelineRowAction 包裹注入），不再带私有尺寸类。
   return (
     <IconButton
       variant="ghost"
       size="xs"
       icon="file-diff"
-      className="chg-compact-slot-btn"
       label={label}
       title={label}
       onClick={(e: MouseEvent<HTMLButtonElement>) => {

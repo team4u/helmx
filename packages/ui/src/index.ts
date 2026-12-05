@@ -436,4 +436,11 @@ export {
 } from './format.js'
 export type { ConversationTimingInput, ConversationTimingSnapshot } from './format.js'
 
-export { TimelineRow, type TimelineRowProps, type TimelineRowDisclosure } from './primitives/TimelineRow.js'
+export {
+  TimelineRow,
+  TimelineRowAction,
+  type TimelineRowProps,
+  type TimelineRowDisclosure,
+  type TimelineRowNavigation,
+  type TimelineRowActionProps,
+} from './primitives/TimelineRow.js'

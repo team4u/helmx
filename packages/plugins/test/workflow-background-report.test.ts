@@ -70,8 +70,13 @@ function makeReportEntry(overrides: ReportOverrides = {}, entryId = '51'): Conve
   }
 }
 
+/** 折叠按钮：有导航目标时是独立 disclosure 兄弟按钮，否则由 body 按钮承接折叠。 */
+function findToggle(host: HTMLElement): HTMLButtonElement | null {
+  return host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure') ?? host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+}
+
 function clickToggle(host: HTMLElement): void {
-  const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+  const btn = findToggle(host)
   assert.ok(btn !== null, '应存在公共行折叠按钮')
   act(() => btn.click())
 }
@@ -204,8 +209,10 @@ test('card: 默认收起单行回执，展开挂载 KvGrid 与正文并保持焦
     assert.equal(row.querySelector('.helmx-timeline-row-summary')?.textContent, '首行结论')
     assert.equal(row.textContent?.includes('wf_abc123'), false, '收起态不常驻 runId')
 
-    const toggle = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+    // 默认 fixture 无 execution 会话：无导航目标，body 按钮直接承接折叠（非 split 形态）
+    const toggle = findToggle(ui.container)
     assert.ok(toggle !== null)
+    assert.ok(toggle.classList.contains('helmx-timeline-row-body'), '无导航目标时折叠由 body 按钮承接')
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     const bodyId = toggle.getAttribute('aria-controls')!
     assert.ok(document.getElementById(bodyId) !== null, '收起时 aria-controls 指向真实区域')
@@ -245,7 +252,7 @@ test('card: 复制原文实写剪贴板且不触发折叠开关', { timeout: 60_
       assert.equal(captured.length, 1)
       assert.equal(captured[0], (entry.data as { text: string }).text)
     })
-    assert.equal(ui.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(ui.container.querySelector('button.helmx-timeline-row-disclosure, button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
   } finally {
     ui.unmount()
   }
@@ -272,10 +279,10 @@ test('card: JSON result 缩进代码块；失败/中止默认展开；工作流�
   )
   try {
     assert.ok(failUi.container.querySelector('.helmx-timeline-row[data-error]') !== null)
-    assert.equal(failUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
+    assert.equal(failUi.container.querySelector('button.helmx-timeline-row-disclosure, button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
     assert.match(failUi.container.querySelector('.wf-report-expanded')?.textContent ?? '', /工具执行失败：退出码 1/)
     clickToggle(failUi.container)
-    assert.equal(failUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(failUi.container.querySelector('button.helmx-timeline-row-disclosure, button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
   } finally {
     failUi.unmount()
   }
@@ -303,7 +310,10 @@ test('card: execution.conversationId 才给子会话入口（不触发折叠）�
   const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
   const plainUi = h.mountNode(e(BackgroundReportCard, { entry: makeReportEntry({ report: { result: 'ok' } }), conversationId: 1 }))
   try {
-    assert.ok(plainUi.container.querySelector('button[aria-label*="conversation #"]') === null)
+    const plainToggle = plainUi.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+    assert.ok(plainToggle !== null, '无 execution 会话时 body 按钮承接折叠')
+    assert.equal(plainToggle.getAttribute('aria-expanded'), 'false', '折叠语义在 body 上')
+    assert.ok(plainToggle.querySelector('.lucide-external-link') === null, '无跳转目标时不显示 external-link')
   } finally {
     plainUi.unmount()
   }
@@ -317,11 +327,17 @@ test('card: execution.conversationId 才给子会话入口（不触发折叠）�
   try {
     assert.equal(convUi.container.querySelector('.helmx-timeline-row-title')?.textContent, 'Subagent Report #7')
     assert.ok(convUi.container.querySelector('.helmx-timeline-row-secondary') === null, '无具名任务时 #id 已并入标题，不重复展示')
-    const nav = convUi.container.querySelector<HTMLButtonElement>('button[aria-label="Open subagent conversation #7"]')
-    assert.ok(nav !== null)
+    const nav = convUi.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+    assert.ok(nav !== null, '导航进入公共 navigation 语言：标题所在 body 即跳转按钮')
+    assert.match(nav.getAttribute('title') ?? '', /Open subagent conversation #7/, '悬停提示说明跳转目标')
+    assert.ok(nav.querySelector('.lucide-external-link') !== null, 'external-link 固定提示由公共行提供')
     act(() => nav.click())
-    assert.deepEqual(h.log.drawers, [7])
-    assert.equal(convUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
+    assert.deepEqual(h.log.drawers, [7], '点击导航按钮打开子会话抽屉')
+    assert.equal(convUi.container.querySelector('.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'false', '导航不触发折叠')
+    const actionButtons = convUi.container.querySelectorAll('.helmx-timeline-row-actions button')
+    assert.equal(actionButtons.length, 1, '动作区只保留复制原文按钮')
+    assert.ok(actionButtons[0]?.closest('.helmx-timeline-row-action') !== null, '复制按钮落在公共 TimelineRowAction 容器内')
+    assert.ok(convUi.container.querySelector('.helmx-timeline-row-actions .lucide-external-link') === null, '跳转不再以裸 external-link 按钮塞进动作区')
   } finally {
     convUi.unmount()
   }
@@ -363,10 +379,10 @@ test('card: 损坏数据显式标注并默认展开保留原文，不伪造完�
     assert.ok(ui.container.querySelector('.helmx-timeline-row[data-error]') !== null)
     assert.match(ui.container.textContent ?? '', /Invalid Background Report/)
     assert.equal(ui.container.textContent?.includes('Completed'), false)
-    assert.equal(ui.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
+    assert.equal(ui.container.querySelector('button.helmx-timeline-row-disclosure, button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
     assert.match(ui.container.querySelector('.wf-report-expanded')?.textContent ?? '', /\{坏 JSON/)
     clickToggle(ui.container)
-    assert.equal(ui.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
+    assert.equal(ui.container.querySelector('button.helmx-timeline-row-disclosure, button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'false')
   } finally {
     ui.unmount()
   }
@@ -461,9 +477,13 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、�
   const h = createWorkflowHostHarness({ conversationId: 42, locale: 'zh-CN' })
   const ui = h.mountNode(e(SubagentSteerCard, { entry: validEntry, conversationId: 42 }))
   try {
-    const toggle = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
-    assert.ok(toggle !== null)
+    const toggle = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')
+    assert.ok(toggle !== null, '有效 steer 卡片带父会话导航：折叠为独立 disclosure 兄弟按钮')
     assert.equal(toggle.getAttribute('aria-expanded'), 'false', '有效 steer 卡片默认收起')
+    const steerNav = ui.container.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+    assert.ok(steerNav !== null && steerNav.getAttribute('aria-expanded') === null, '导航按钮不声明折叠语义')
+    assert.equal(toggle.contains(steerNav) || steerNav.contains(toggle), false, '禁止嵌套按钮')
+    assert.ok(ui.container.querySelector('.helmx-timeline-row-actions .helmx-timeline-row-action button'), '复制动作落在公共 TimelineRowAction 容器内')
     assert.match(ui.container.textContent ?? '', /父会话插话引导/)
     assert.match(ui.container.textContent ?? '', /#12/)
     assert.match(ui.container.textContent ?? '', /先跑 pnpm test:unit 验证/)
@@ -477,10 +497,12 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、�
       assert.deepEqual(copied, ['先跑 `pnpm test:unit` 验证'])
     })
 
-    const openParentBtn = ui.container.querySelector<HTMLButtonElement>('button[aria-label="打开父会话 #12"]')
-    assert.ok(openParentBtn !== null)
+    const openParentBtn = steerNav
+    assert.match(openParentBtn.getAttribute('title') ?? '', /打开父会话 #12/, '导航按钮悬停提示说明跳转目标')
+    assert.ok(openParentBtn.querySelector('.lucide-external-link') !== null, '跳转由公共 external-link 提示，而非裸图标按钮')
     act(() => openParentBtn.click())
-    assert.deepEqual(h.log.drawers, [12])
+    assert.deepEqual(h.log.drawers, [12], '点击导航按钮打开父会话抽屉')
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false', '导航不触发折叠')
 
     clickToggle(ui.container)
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
@@ -503,7 +525,7 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（默认收起、�
   const badUi = h.mountNode(e(SubagentSteerCard, { entry: invalidEntry, conversationId: 42 }))
   try {
     assert.ok(badUi.container.querySelector('.helmx-timeline-row[data-error]') !== null)
-    assert.equal(badUi.container.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
+    assert.equal(badUi.container.querySelector('button.helmx-timeline-row-disclosure, button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
     assert.match(badUi.container.querySelector('.wf-report-expanded')?.textContent ?? '', /raw steer fallback text/)
   } finally {
     badUi.unmount()

@@ -1,3 +1,13 @@
+/*
+ * Timeline small-card row geometry (mobile-first, container-driven).
+ *
+ * Desktop: single 26px line — [Leading][Content ............][Result][Actions].
+ * Narrow panes (<= 450px container): two lines — [Leading][Title + Badges + Result] [Actions]
+ *                                                      [Summary ............]
+ * Only the summary may shrink with an ellipsis. Title, elapsed time and status
+ * badges always render complete (title wraps instead of clipping when the pane is
+ * narrower than the longest word).
+ */
 .helmx-timeline-row {
   --timeline-row-height: 26px;
   --timeline-row-inset: 8px;
@@ -30,7 +40,6 @@
 }
 
 .helmx-timeline-row-body { flex: 1; overflow: hidden; }
-.helmx-timeline-row > .helmx-timeline-row-body { min-width: 0; }
 .helmx-timeline-row-body:first-child {
   padding-inline-start: var(--timeline-row-inset);
 }
@@ -42,8 +51,19 @@
   box-sizing: border-box;
 }
 
+/* Leading: chevron + business icon share one fixed-geometry group. */
+.helmx-timeline-row-leading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--timeline-row-gap);
+}
+
+.helmx-timeline-row-icon { display: flex; flex: none; }
+
+/* Content: title never shrinks; secondary yields; summary is the only ellipsis zone. */
 .helmx-timeline-row-content,
-.helmx-timeline-row-status,
+.helmx-timeline-row-result,
 .helmx-timeline-row-badges,
 .helmx-timeline-row-actions {
   display: flex;
@@ -54,53 +74,65 @@
 }
 
 .helmx-timeline-row-content { flex: 1; overflow: hidden; }
-.helmx-timeline-row-content > .helmx-timeline-row-title { min-width: 0; }
-.helmx-timeline-row-icon { display: flex; flex: none; }
-.helmx-timeline-row-badges { flex: none; }
-.helmx-timeline-row-title { flex: 0 1 auto; font-weight: 500; }
-.helmx-timeline-row-summary { flex: 0 8 auto; font-size: 11.5px; }
-.helmx-timeline-row-secondary { flex: 0 12 auto; max-inline-size: 40%; }
-.helmx-timeline-row-secondary > * + * { margin-inline-start: var(--timeline-row-gap); }
-.helmx-timeline-row-title,
-.helmx-timeline-row-summary,
+
+.helmx-timeline-row-title {
+  flex: none;
+  max-width: 100%;
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.helmx-timeline-row-badges,
+.helmx-timeline-row-result,
+.helmx-timeline-row-status,
+.helmx-timeline-row-trailing { flex: none; }
+
 .helmx-timeline-row-secondary,
-.helmx-timeline-row-trailing {
+.helmx-timeline-row-summary {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.helmx-timeline-row-summary,
-.helmx-timeline-row-secondary,
-.helmx-timeline-row-trailing {
   color: var(--fg-muted);
   font-family: var(--font-mono);
 }
+.helmx-timeline-row-secondary { flex: 0 12 auto; max-inline-size: 40%; }
+.helmx-timeline-row-secondary > * + * { margin-inline-start: var(--timeline-row-gap); }
+.helmx-timeline-row-summary { flex: 0 1 auto; font-size: 11.5px; }
 
-.helmx-timeline-row-status,
 .helmx-timeline-row-trailing {
-  margin-inline-start: var(--timeline-row-gap);
+  font-family: var(--font-mono);
   font-size: 11px;
+  color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.helmx-timeline-row-status { flex: none; }
-.helmx-timeline-row-trailing { max-inline-size: 22%; }
+
 .helmx-timeline-row :is(.helmx-timeline-row-badges, .helmx-timeline-row-secondary, .helmx-timeline-row-status) .badge {
+  flex: none;
   height: 18px;
   padding-inline: 5px;
   font-size: 10.5px;
 }
-.helmx-timeline-row-actions:not(:empty),
-.helmx-timeline-row-link { flex: none; margin-inline-start: var(--timeline-row-gap); }
-.helmx-timeline-row-actions { flex-shrink: 0; }
-.helmx-timeline-row-actions :is(button, a) {
+
+/* Actions: every control inside shares one size / hit-area / focus language. */
+.helmx-timeline-row-actions,
+.helmx-timeline-row-action { display: flex; flex: none; align-items: center; gap: var(--timeline-row-gap); }
+.helmx-timeline-row-actions { margin-inline-start: var(--timeline-row-gap); }
+.helmx-timeline-row-actions :is(button, a, .helmx-timeline-row-action > *) {
   min-width: var(--timeline-row-action-target);
   min-height: var(--timeline-row-action-target);
+  border-radius: var(--control-radius-xs);
+}
+.helmx-timeline-row-actions :is(button, a):focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .helmx-timeline-row-chevron,
 .helmx-timeline-row-link { flex: none; color: var(--fg-muted); opacity: 0.65; }
+.helmx-timeline-row-link { margin-inline-start: var(--timeline-row-gap); }
 .helmx-timeline-row [aria-expanded='true'] .helmx-timeline-row-chevron { color: var(--accent); opacity: 1; }
 .helmx-timeline-row[data-error] :is(.helmx-timeline-row-icon, .helmx-timeline-row-summary) { color: var(--err); }
 .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure) { cursor: pointer; }
@@ -111,20 +143,29 @@
 }
 .helmx-timeline-row-tooltip { white-space: pre-line; }
 
-@media (hover: hover) {
-  .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure):hover {
-    background: var(--bg-hover);
-  }
-  .helmx-timeline-row button:hover :is(.helmx-timeline-row-chevron, .helmx-timeline-row-link) { opacity: 1; }
-}
-
+/* Narrow pane: two lines. Content flattens so the summary can take its own line. */
 @container (max-width: 450px) {
-  .helmx-timeline-row { --timeline-row-inset: 6px; --timeline-row-gap: 5px; }
-  .helmx-timeline-row-secondary,
-  .helmx-timeline-row-trailing { display: none; }
-  .helmx-timeline-row-status { max-inline-size: 28px; overflow: hidden; }
+  .helmx-timeline-row {
+    --timeline-row-inset: 6px;
+    --timeline-row-gap: 5px;
+    align-items: flex-start;
+  }
+  .helmx-timeline-row-body { flex-wrap: wrap; row-gap: 2px; padding-block: 4px; }
+  .helmx-timeline-row-content { display: contents; }
+  .helmx-timeline-row-title,
+  .helmx-timeline-row-badges { order: 0; }
+  .helmx-timeline-row-result { order: 1; margin-inline-start: auto; }
+  .helmx-timeline-row-secondary { display: none; }
+  .helmx-timeline-row-summary {
+    order: 2;
+    flex: 1 0 100%;
+    max-inline-size: 100%;
+  }
+  .helmx-timeline-row-disclosure { align-self: flex-start; }
+  .helmx-timeline-row-actions { align-self: flex-start; }
 }
 
+/* Touch: real 32px rows and 32px action targets (no pseudo-element hit areas). */
 @media (pointer: coarse) {
   .helmx-timeline-row {
     --timeline-row-height: var(--control-h-md);

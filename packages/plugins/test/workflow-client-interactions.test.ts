@@ -430,14 +430,23 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
     assert.equal(wtBadge.textContent?.trim(), '', '托管生成分支名不得占据单行正文宽度')
     assert.match(wtBadge.getAttribute('title') ?? '', /helmx\/spawn-ef72f001/, '悬停提示须保留完整分支名')
     assert.match(wtBadge.getAttribute('title') ?? '', /\/repo\/\.helmx-worktrees\/ef72f001/, '悬停提示须保留路径')
-    assert.equal(
-      managedToolUi.container.querySelectorAll('.helmx-timeline-row-actions button:not(.chg-compact-slot-btn)').length,
-      0,
-      'replaceRow=true 可导航行右侧不得重复挂载第二枚展开按钮',
-    )
+    const injectedActions = managedToolUi.container.querySelectorAll('.helmx-timeline-row-actions button')
+    assert.equal(injectedActions.length, 1, 'replaceRow=true 可导航行右侧只挂载注入的检视按钮，不重复挂载展开按钮')
     assert.ok(
-      managedToolUi.container.querySelector('.helmx-timeline-row-actions .chg-compact-slot-btn') !== null,
-      '托管 worktree 行右侧应保留只读检视图标按钮',
+      injectedActions[0]?.closest('.helmx-timeline-row-action') !== null,
+      '注入的检视按钮必须落在公共 TimelineRowAction 容器内，统一尺寸与热区',
+    )
+    const bodyBtn = managedToolUi.container.querySelector('.helmx-timeline-row button.helmx-timeline-row-body')
+    assert.ok(bodyBtn !== null, '标题所在的 body 是导航按钮')
+    const disclosureBtn = managedToolUi.container.querySelector('.helmx-timeline-row button.helmx-timeline-row-disclosure')
+    // 宿主未注入 disclosure 时只保留导航按钮；注入时二者必须是兄弟（禁止嵌套）
+    assert.equal(disclosureBtn === null, true, '未注入 disclosure 时不渲染折叠按钮')
+    assert.equal(
+      [...managedToolUi.container.querySelectorAll('.helmx-timeline-row button')].some((btn) =>
+        [...managedToolUi.container.querySelectorAll('.helmx-timeline-row button')].some((other) => other !== btn && btn.contains(other)),
+      ),
+      false,
+      '行内任何按钮都不得嵌套另一个按钮',
     )
   } finally {
     managedToolUi.unmount()

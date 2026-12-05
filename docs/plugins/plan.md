@@ -128,7 +128,7 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 - **公开文档**：
   - `plan`（`ctx.sessionDoc`, `public: true, durable: false`）：按会话分片推送 `PlanSessionView`（仅当 `previousDraft.version !== draft.version` 时投影 `previousDraft`，内部锚点 `lastProposedVersion` 不对外暴露）；
   - `plan-badges`（`ctx.doc`, `public: true, durable: false`）：全局角标摘要（`warn` 等待审批 / `accent` 计划中 / `neutral` 已批准或已有草稿），上限 `MAX_PLAN_BADGE_ENTRIES = 200`，超限按时间淘汰最旧的 `neutral` 终态条目。
-- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，展开含可滚动计划预览）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`，行点击打开计划工作台，`props.disclosure` 承接宿主输入/输出折叠）。
+- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，展开含可滚动计划预览）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.disclosure` 承接宿主输入/输出折叠，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略）。
 
 ### 生命周期与停用语义
 

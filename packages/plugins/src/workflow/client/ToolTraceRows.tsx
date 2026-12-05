@@ -4,8 +4,9 @@
  *   to eliminate 60Hz token re-renders across historical timeline rows);
  * - WorkflowToolView (SubagentWorkflow tool call);
  * - BackgroundReportCard (helmx.input background settlement receipt).
- * Fold/collapse entry for the two tool views is the host's leading chevron
- * (replaceRow IO panel); the row body is a navigation button only when it has a target.
+ * Fold/collapse is always the host's leading chevron (replaceRow IO panel for tool
+ * views, local state for cards); navigation to the child / parent / run is the
+ * sibling body button. Copy and slot-injected actions sit in the shared actions zone.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useId, useMemo, useState } from 'react'
@@ -16,10 +17,10 @@ import {
   Button,
   Callout,
   CopyButton,
-  IconButton,
   KvGrid,
   StatusLight,
   TimelineRow,
+  TimelineRowAction,
   formatCompactTimestamp,
   resolveLocalizedText,
 } from '@helmx/ui'
@@ -267,19 +268,21 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
       status={<StatusLight status={executionLightStatus(status)} label={displayStatusLabel} />}
       trailing={<ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} />}
       actions={execMeta?.worktree !== undefined ? (
-        <PluginSlot
-          name="worktree-trace-inspect"
-          inline
-          slotProps={{
-            worktree: {
-              path: execMeta.worktree.path,
-              branch: execMeta.worktree.branch,
-              ...(execMeta.worktree.id !== undefined ? { id: execMeta.worktree.id } : {}),
-            },
-            ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
-            parentConversationId: viewerConversationId,
-          }}
-        />
+        <TimelineRowAction>
+          <PluginSlot
+            name="worktree-trace-inspect"
+            inline
+            slotProps={{
+              worktree: {
+                path: execMeta.worktree.path,
+                branch: execMeta.worktree.branch,
+                ...(execMeta.worktree.id !== undefined ? { id: execMeta.worktree.id } : {}),
+              },
+              ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
+              parentConversationId: viewerConversationId,
+            }}
+          />
+        </TimelineRowAction>
       ) : undefined}
     />
   )
@@ -486,23 +489,14 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
         summary={preview}
         secondary={reportName && convId !== undefined ? `#${convId}` : undefined}
         disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
+        navigation={convId !== undefined ? {
+          label: `${rowTitle} — ${traceOpenChildLabel(convId, locale)}`,
+          onClick: () => ctx.openConversationDrawer(convId),
+        } : undefined}
         status={view.invalid ? (
           <StatusLight status="failed" label={t(COPY.reportInvalidBadge)} />
         ) : <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />}
-        actions={(
-          <>
-            <CopyButton text={view.rawText} />
-            {convId !== undefined ? (
-              <IconButton
-                variant="ghost"
-                size="xs"
-                icon="external-link"
-                label={traceOpenChildLabel(convId, locale)}
-                onClick={() => ctx.openConversationDrawer(convId)}
-              />
-            ) : null}
-          </>
-        )}
+        actions={<TimelineRowAction><CopyButton text={view.rawText} /></TimelineRowAction>}
       />
 
       <div id={bodyId} hidden={!open}>
@@ -576,21 +570,12 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
         summary={preview}
         secondary={parentConvId !== undefined ? `#${parentConvId}` : undefined}
         disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
+        navigation={parentConvId !== undefined ? {
+          label: `${rowTitle} — ${traceOpenParentLabel(parentConvId, locale)}`,
+          onClick: () => ctx.openConversationDrawer(parentConvId),
+        } : undefined}
         status={view.invalid ? <StatusLight status="failed" label={t(COPY.steerInvalidBadge)} /> : undefined}
-        actions={(
-          <>
-            <CopyButton text={view.invalid ? view.rawText : view.guidance} />
-            {parentConvId !== undefined ? (
-              <IconButton
-                variant="ghost"
-                size="xs"
-                icon="external-link"
-                label={traceOpenParentLabel(parentConvId, locale)}
-                onClick={() => ctx.openConversationDrawer(parentConvId)}
-              />
-            ) : null}
-          </>
-        )}
+        actions={<TimelineRowAction><CopyButton text={view.invalid ? view.rawText : view.guidance} /></TimelineRowAction>}
       />
 
       <div id={bodyId} hidden={!open}>

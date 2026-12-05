@@ -50,6 +50,7 @@ import {
   type StepsSessionView,
 } from '../../plugins/src/steps/client/types.ts'
 import { ensureHappyDom } from './helpers/dom-harness.js'
+import { readHostStyles } from './helpers/host-styles.js'
 
 ensureHappyDom()
 
@@ -591,6 +592,74 @@ describe('steps-client-interactions', () => {
       assert.ok(mount.host.textContent?.includes('steps may contain at most 12 items'))
     } finally {
       await mount.unmount()
+    }
+  })
+
+  test('StepsToolRow 结构回归：replaceRow 行完整显示工具名与耗时、仅摘要可省略、disclosure 与按钮永不嵌套', { timeout: 60_000 }, async () => {
+    const style = document.createElement('style')
+    style.textContent = readHostStyles()
+    document.head.appendChild(style)
+    let toggles = 0
+    const disclosure = { open: false, controls: 'host-io-panel', label: 'Show input & output for update_steps', onToggle: () => { toggles += 1 } }
+    const mount = await mountWithHost(
+      makeSpyCtx({ locale: 'en' }),
+      e(components.StepsToolRow, {
+        conversationId: 10,
+        callId: 'c-struct',
+        toolName: STEPS_TOOL_UPDATE,
+        status: 'done',
+        durationMs: 1234,
+        presentationMeta: {
+          version: 2,
+          steps: [{ title: 'Write tests', status: 'done' }, { title: 'Run verify', status: 'in_progress' }],
+        },
+        disclosure,
+      }),
+    )
+    try {
+      const row = mount.host.querySelector<HTMLElement>('.helmx-timeline-row')
+      assert.ok(row !== null, '渲染公共 TimelineRow')
+      const body = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
+      assert.ok(body !== null, '仅 disclosure 无导航：body 按钮承接折叠')
+      assert.ok(row.querySelector('button.helmx-timeline-row-disclosure') === null, '无导航目标时不拆出第二个按钮')
+      assert.deepEqual(
+        [...body.children].map((el) => el.classList[0]),
+        ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'],
+        '四区顺序：leading → content → result',
+      )
+      assert.ok(body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') !== null, 'chevron 在 leading 区')
+      assert.ok(body.querySelector('.helmx-timeline-row-leading .lucide-check-square') !== null, '业务图标在 leading 区')
+      const title = body.querySelector<HTMLElement>('.helmx-timeline-row-title')
+      assert.ok(title?.textContent === 'Update steps', '工具名完整')
+      const summary = body.querySelector<HTMLElement>('.helmx-timeline-row-summary')
+      assert.ok(summary?.textContent?.includes('Run verify') === true, '摘要含当前步骤')
+      const trailing = body.querySelector<HTMLElement>('.helmx-timeline-row-result .helmx-timeline-row-trailing')
+      assert.ok(trailing?.textContent === '1.2s', '耗时完整显示')
+      const badge = body.querySelector<HTMLElement>('.helmx-timeline-row-result .helmx-timeline-row-status .badge')
+      assert.ok(badge?.textContent === '1/2', '进度徽标完整')
+      // 仅 summary 可省略
+      const titleStyle = getComputedStyle(title!)
+      const trailingStyle = getComputedStyle(trailing!)
+      const summaryStyle = getComputedStyle(summary!)
+      const badgeStyle = getComputedStyle(badge!)
+      assert.ok(titleStyle.flexShrink === '0' && titleStyle.textOverflow !== 'ellipsis', '工具名不收缩不省略')
+      assert.ok(trailingStyle.flexShrink === '0' && trailingStyle.whiteSpace === 'nowrap', '耗时不收缩不换行')
+      assert.ok(badgeStyle.flexShrink === '0', '进度徽标不收缩')
+      assert.ok(summaryStyle.textOverflow === 'ellipsis' && summaryStyle.flexShrink !== '0', '摘要可省略')
+      assert.ok(row.querySelector('.helmx-timeline-row-actions') === null, 'StepsToolRow 无独立动作区')
+      const buttons = [...row.querySelectorAll('button')]
+      for (const a of buttons) for (const b of buttons) assert.ok(a === b || a.contains(b) === false, '禁止嵌套 button')
+      // 宿主 disclosure 桥：aria-expanded / aria-controls / 点击全部回到宿主
+      assert.ok(body.getAttribute('aria-expanded') === 'false', 'disclosure.open 透传')
+      assert.ok(body.getAttribute('aria-controls') === 'host-io-panel', 'disclosure.controls 透传')
+      assert.ok(body.getAttribute('title') === 'Show input & output for update_steps', 'disclosure.label 成为悬停提示')
+      await act(async () => {
+        body.click()
+      })
+      assert.equal(toggles, 1, '点击折叠回到宿主 onToggle')
+    } finally {
+      await mount.unmount()
+      style.remove()
     }
   })
 })

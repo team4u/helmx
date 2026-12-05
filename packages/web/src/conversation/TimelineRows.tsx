@@ -75,20 +75,24 @@ export const TraceRow = memo(function TraceRow({
   )
 
   const rowFailed = Boolean(tool.isError)
-  // 运行中行右侧只显示实时已耗时秒表（左侧转圈已表意，与落定后的纯耗时形态一致）；
-  // 响应缺少 durationMs 等无法诚实锚定起点的场景右侧留空，不编造起始时间。
-  const right: ReactNode =
+  // 右侧只放事实耗时（运行中为实时秒表；落定后为累计耗时）。失败 / 完成是状态语义，
+  // 进状态区而非耗时区；响应缺少 durationMs 等无法诚实锚定起点的场景耗时区留空，不编造。
+  const elapsed: ReactNode =
     tool.status === 'running'
       ? tool.startedAt !== undefined
         ? <RunningElapsed startedAt={tool.startedAt} />
-        : ''
-      : rowFailed && tool.durationMs === undefined
+        : undefined
+      : tool.durationMs !== undefined
+        ? formatDurationMs(tool.durationMs)
+        : undefined
+  const settledStatus =
+    tool.status === 'running' || elapsed !== undefined
+      ? undefined
+      : rowFailed
         ? t('conv.tool.statusFailed')
-        : tool.durationMs !== undefined
-          ? formatDurationMs(tool.durationMs)
-          : tool.status === 'done'
-            ? t('conv.tool.statusCompleted')
-            : ''
+        : tool.status === 'done'
+          ? t('conv.tool.statusCompleted')
+          : undefined
   const rowIcon = toolStatusIcon(tool)
 
   // 单行极简统计（edit +N −N / write 行数）：只报事实，运行态不伪称成功。
@@ -126,7 +130,8 @@ export const TraceRow = memo(function TraceRow({
         : askMeta?.outcome === 'answered'
           ? 'check'
           : 'message-circle'
-    const outcomeBadge = !isRunning && askMeta !== undefined ? askTraceOutcome(askMeta.outcome, t) : undefined
+    const outcome = !isRunning && askMeta !== undefined ? askTraceOutcome(askMeta.outcome, t) : undefined
+    const outcomeBadge = outcome !== undefined ? <Badge tone={outcome.tone}>{outcome.label}</Badge> : undefined
     const title = t('conv.ask.questionRowTitle')
     return (
       <div>
@@ -137,8 +142,12 @@ export const TraceRow = memo(function TraceRow({
           error={askFailed}
           summary={askSummary}
           disclosure={{ ...disclosure, label: title }}
-          status={outcomeBadge !== undefined ? <Badge tone={outcomeBadge.tone}>{outcomeBadge.label}</Badge> : undefined}
-          trailing={isRunning ? <>{t('composer.ask.awaitingQuestion')}{right !== '' ? <> · {right}</> : null}</> : outcomeBadge === undefined && right !== '' ? right : undefined}
+          status={
+            isRunning ? (
+              <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
+            ) : outcomeBadge ?? (settledStatus !== undefined ? <Badge tone="neutral">{settledStatus}</Badge> : undefined)
+          }
+          trailing={elapsed}
         />
         <div id={ioPanelId} hidden={!open}>
           {open ? <div className="trace-expanded-body"><ToolExpandedBody tool={tool} conversationId={conversationId} /></div> : null}
@@ -158,14 +167,18 @@ export const TraceRow = memo(function TraceRow({
             error={rowFailed}
             summary={toolSummaryText(tool.toolName, tool.input)}
             disclosure={disclosure}
-            status={stats !== undefined ? (
-              <span className="trace-row-stats" title={stats.title}>
-                {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
-                {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}
-                {stats.text !== undefined ? <span>{stats.text}</span> : null}
-              </span>
-            ) : undefined}
-            trailing={right !== '' ? right : undefined}
+            status={
+              stats !== undefined ? (
+                <span className="trace-row-stats" title={stats.title}>
+                  {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
+                  {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}
+                  {stats.text !== undefined ? <span>{stats.text}</span> : null}
+                </span>
+              ) : settledStatus !== undefined ? (
+                <Badge tone={rowFailed ? 'err' : 'neutral'}>{settledStatus}</Badge>
+              ) : undefined
+            }
+            trailing={elapsed}
           />
           {view !== null ? <div className="trace-toolview">{view}</div> : null}
         </>

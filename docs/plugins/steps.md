@@ -61,7 +61,7 @@ flowchart TD
 
 ### 3. 时间线紧凑轨迹（`StepsToolRow`）
 
-`StepsToolRow` 注册在 `toolView`（`replaceRow: true, foldable: true`），只消费 `props.presentationMeta` 渲染公共 `<TimelineRow>`（图标、当前步骤或完成摘要、`done/total` Badge 与状态灯；输入/输出折叠经 `props.disclosure` 由宿主承接）；因声明 `foldable: true`，过程更新会自动归入 `<StepGroup>` 折叠组内，不切碎思考/工具流，也不会挤占右侧会话大纲条目。
+`StepsToolRow` 注册在 `toolView`（`replaceRow: true, foldable: true`），只消费 `props.presentationMeta` 渲染公共 `<TimelineRow>`（图标、当前步骤或完成摘要、`done/total` Badge 与状态灯；输入/输出折叠经 `props.disclosure` 由宿主承接；工具名、进度徽标与耗时永不截断，仅步骤摘要可省略）；因声明 `foldable: true`，过程更新会自动归入 `<StepGroup>` 折叠组内，不切碎思考/工具流，也不会挤占右侧会话大纲条目。
 
 ## 动作、工具与 CLI 速查
 
