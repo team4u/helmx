@@ -234,7 +234,7 @@ test('sanitizeAssetFilename: sanitizes unsafe names, neutralizes Windows reserve
   }
 })
 
-test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots and never follows a symlink occupying the next slot', TIMEOUT, async (t) => {
+test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots (regular occupants advance the suffix) and fail-closes with 403 on a dangling-symlink slot (intentional contract)', TIMEOUT, async (t) => {
   const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-alloc-')
   t.after(async () => {
@@ -254,6 +254,11 @@ test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots and ne
 
   // A dangling symlink planted at the -3 slot is never followed: ScopedNodeFs refuses the
   // non-canonical slot with 403 notes_path_escape instead of writing through it.
+  // INTENTIONAL CONTRACT CHANGE vs. the removed local-only `allocateAssetRelPath`, which treated a
+  // dangling symlink as merely "occupied" and silently advanced to `-4`. The cross-node path
+  // fail-closes (an unresolvable slot is suspicious, not skipped); only regular file/directory
+  // occupants advance the suffix. Deliberately accepted as the cross-node contract, not an
+  // equivalent restatement of the old local behaviour.
   await symlink('/nonexistent/dangling', path.join(vaultDir, 'assets', '2026-12', '20261203-140509-arch (1)-3.png'))
   await assertRejectsCode(
     () => writeVaultAssetWithFs(fs, { filename: 'arch (1).png', bytes: GIF89_BYTES, now: fixedNow }, LOCK_DEPS),
@@ -549,7 +554,7 @@ test('Vault asset lifecycle via ScopedNodeFs: write, stream-read, list, import, 
   //    the month-folder target lock serializes allocation, so slots -2 and -3 are claimed exactly once.
   //    Scope: this guarantee is Hub-local (same `withTargetLock` mutex). `writeBinary` publishes with a
   //    replace-style tmp+rename, so exclusivity against writers outside this Hub is not provided by the
-  //    port (pre-existing at baseline; tracked as P2 in the 全仓精简 audit, #29/#31).
+  //    port (pre-existing at baseline; tracked as a P2 audit finding, not a regression of the cleanup).
   const pngA = new Uint8Array([...PNG_BYTES, 0xaa])
   const pngB = new Uint8Array([...PNG_BYTES, 0xbb])
   const [resA, resB] = await Promise.all([
@@ -1091,7 +1096,7 @@ test('external vault assets: allowAnyVaultFolder stream-read security + multi-va
 })
 
 test('characterization (P2, pre-existing at baseline): ScopedNodeFs guards symlink LEAVES and the Vault root, but not assets/ directory symlinks', TIMEOUT, async (t) => {
-  // Recorded during the 全仓精简 audit (#29/#31): the deleted local helpers (dead code at baseline
+  // Recorded during the 全仓精简 audit (independent review P2): the deleted local helpers (dead code at baseline
   // `eb2836dbd`, production already used `*WithFs`) enforced an extra `assets/` real-root
   // containment that the cross-node `ScopedNodeFs` port does not provide — it only rejects
   // symlink leaves (`noFollow` / `rejectSymlink`) and canonical paths outside the Vault root.
