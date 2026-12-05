@@ -325,7 +325,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
         assert.equal(turnMeta.toolNames.includes(stripped), false, `expected ${stripped} hidden on turn 1 after /skill:swarm`)
       }
       const coordSection = turnMeta.sectionsById['swarm.active_group'] ?? ''
-      assert.match(coordSection, /^<active_swarm_group id="[^"]+" role="coordinator">/)
+      assert.match(coordSection, /^<active_swarm_group id="[^"]+" role="coordinator" maxWorkers="12">/)
       assert.match(coordSection, /load_skill\(\{ skillId: "swarm" \}\)/)
       assert.match(coordSection, /never follow fixed role-name templates/)
       assert.match(coordSection, /swarm_dispatch_worker/)
@@ -725,6 +725,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrency
         workerConversationId: workerId,
         memberName: 'alpha',
         model: 'faux/faux-2',
+        appliedMode: 'idle',
       })
 
       const inspected = await execSwarmDerived<{ conversationId: number; recentEntries: unknown[]; artifacts: unknown[] }>(

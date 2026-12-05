@@ -187,17 +187,16 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
       assert.match(sweptPrompt, /Passive heads-up note #A/, 'wakeup envelope must sweep prior wake=false comment')
       assert.match(sweptPrompt, /Active QA handoff #B/)
 
-      // While coder is working: switch_worker_model rejects with 409 swarm_worker_busy; abort_worker stops in place!
-      await assert.rejects(
-        () =>
-          kernel.plugins.invokeAction(
-            SWARM_PLUGIN_ID,
-            'switch_worker_model',
-            { groupId, name: 'coder', model: 'faux/faux-2' },
-            { conversationId: coord.id },
-          ),
-        (err: unknown) => err instanceof HelmxError && err.code === 'swarm_worker_busy' && err.status === 409,
-      )
+      // While coder is working: switch_worker_model performs a live hot-switch (appliedMode='live') without aborting; abort_worker still stops in place!
+      const liveSwitched = (await kernel.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'switch_worker_model',
+        { groupId, name: 'coder', model: 'faux/faux-2' },
+        { conversationId: coord.id },
+      )) as { model: string; appliedMode: string }
+      assert.equal(liveSwitched.model, 'faux/faux-2')
+      assert.equal(liveSwitched.appliedMode, 'live')
+      assert.equal(kernel.conversations.getConversation(coder.workerConversationId).model, 'faux/faux-2')
 
       const abortPromise = kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
@@ -210,15 +209,16 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
       assert.equal(abortRes.aborted, true)
       await kernel.conversations.waitForIdle(coder.workerConversationId)
 
-      // Once idle: switch_worker_model switches model to faux/faux-2 in place!
+      // Once idle: switch_worker_model switches model in place with appliedMode='idle'!
       const switched = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
         'switch_worker_model',
-        { groupId, name: 'coder', model: 'faux/faux-2' },
+        { groupId, name: 'coder', model: 'faux/faux-1' },
         { conversationId: coord.id },
-      )) as { model: string }
-      assert.equal(switched.model, 'faux/faux-2')
-      assert.equal(kernel.conversations.getConversation(coder.workerConversationId).model, 'faux/faux-2')
+      )) as { model: string; appliedMode: string }
+      assert.equal(switched.model, 'faux/faux-1')
+      assert.equal(switched.appliedMode, 'idle')
+      assert.equal(kernel.conversations.getConversation(coder.workerConversationId).model, 'faux/faux-1')
 
       await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
       await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
