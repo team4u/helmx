@@ -22,30 +22,22 @@ import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-wor
 import {
   ExecutionError,
   FileError,
-  LineScanner,
-  StreamDecoder,
   err as sdkErr,
   ok as sdkOk,
   toError,
   type BinaryReader as SdkBinaryReader,
-  type ExecutionErrorCode,
-  type FileErrorCode,
   type FileInfo,
-  type FileKind,
   type LineScan,
   type Result as SdkResult,
   type ShellExecOptions as SdkShellExecOptions,
   type ShellExecResult,
   type ShellOutputInfo,
-  type ShellOutputSkip,
-  type ShellSpillOptions,
   type TextLine,
   type TextLineReader as SdkTextLineReader,
 } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import {
   atomicWriteFile,
-  killProcessTree,
   openDirScanner,
   resolveHostShellConfig,
   scanDirectory,
@@ -57,22 +49,9 @@ import {
   type ShellProbeIo,
 } from '@helmx/env-io';
 import { targetPlatformOf, type TargetPlatform } from '@helmx/protocol';
-import { resolveTargetPath } from './local-env/target-path.js';
+import { resolveTargetPath } from './target-path.js';
 
 export type Result<T> = SdkResult<T, FileError | ExecutionError>;
-export type {
-  FileErrorCode,
-  ExecutionErrorCode,
-  LineScan,
-  FileKind,
-  FileInfo,
-  TextLine,
-  ShellSpillOptions,
-  ShellOutputSkip,
-  ShellOutputInfo,
-  ShellExecResult,
-};
-export { FileError, ExecutionError, StreamDecoder, LineScanner, killProcessTree, resolveTargetPath };
 
 export const ok = <T>(value: T): Result<T> => sdkOk(value);
 export const err = <T = never>(error: FileError | ExecutionError): Result<T> => sdkErr(error);

@@ -650,8 +650,8 @@ function breakMarkerPath(lockPath: string): string {
 }
 
 /**
- * Break a lock whose recorded PID was observed dead. A read-then-delete can never be atomic, so instead
- * of quarantining by rename (which used to carry away a fresh live lock) the breaker holds a break
+ * Break a lock whose recorded PID was observed dead. A read-then-delete can never be atomic, and
+ * quarantining by rename can carry away a fresh live lock, so the breaker holds a break
  * marker from before the re-examining read until after the deletion: concurrent holders see the marker
  * and refuse to enter on a lock published meanwhile (see `confirmLockOwnership`). Under the marker the
  * file is re-read: gone -> retry now; live or not provably dead -> leave it alone and wait.

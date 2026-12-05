@@ -54,9 +54,9 @@ const FRESH_LOCK_GRACE_MS = 1_500
 
 /**
  * Execute `fn` while holding a cross-process exclusive lock (`<canonical path>.lock`, same canonical key as
- * `withFileLock`). Protocol-compatible with the CLI lock implementation so both sides queue and mutually
- * exclude cleanly. The caller must already hold the in-process `withFileLock` for `path` when it needs
- * read-modify-write exclusivity inside this process.
+ * `withFileLock`). Every process taking this lock for the same path (Hub host, CLI launcher, node daemon)
+ * queues on the one lock file and mutually excludes cleanly. The caller must already hold the in-process
+ * `withFileLock` for `path` when it needs read-modify-write exclusivity inside this process.
  */
 export async function withProcessFileLock<T>(
   path: string,

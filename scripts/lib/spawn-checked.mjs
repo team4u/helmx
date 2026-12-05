@@ -296,14 +296,3 @@ export async function runSequentiallyDetailed(commands, opts) {
   }
   return { code: 0, totalMs: performance.now() - startAll, stages };
 }
-
-/**
- * Run the command list sequentially: stop at the first failure and return its exit code verbatim; return 0 when all pass.
- * @param {ManagedCommand[]} commands
- * @param {{ cwd: string, env?: NodeJS.ProcessEnv, timings?: KillTimings }} opts
- * @returns {Promise<number>}
- */
-export async function runSequentially(commands, opts) {
-  const res = await runSequentiallyDetailed(commands, opts);
-  return res.code;
-}

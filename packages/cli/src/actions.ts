@@ -35,8 +35,7 @@ import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
 import type { CommandSpec } from './commands/index.js'
-import { resolveConversationTarget } from './commands/index.js'
-import { expandHome, readJsonFileOrStdin } from './commands/shared.js'
+import { expandHome, readJsonFileOrStdin, resolveConversationTarget } from './commands/shared.js'
 import { printValue } from './output.js'
 import {
   RESERVED_FLAG_NAMES,

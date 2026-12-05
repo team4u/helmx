@@ -27,11 +27,10 @@ import { fileURLToPath } from 'node:url'
 import * as ts from 'typescript'
 import { pruneDist, resolveTsBuildInfoFile, runCleanDistCli } from '../../../../scripts/lib/prune-dist.mjs'
 import {
-  analyzeTestFilePurity,
   analyzeTestSourcePurity,
+  balanceShardsLpt,
   classifyTestFilePool,
   loadPurityCache,
-  partitionFilesForSharding,
   planFourPoolSchedule,
   pruneStalePurityCache,
   requiresNativeProcessIsolation,
@@ -275,8 +274,8 @@ test('test-sharding: recursive helper tracing (with cycle guard), flag fallback 
     const impureViaHelper = touch(root, 'packages/a/test/via-helper.test.ts', `import test from 'node:test'\nimport { mount } from './helpers/dom-helper.js'\ntest('d', { timeout: 60_000 }, () => { mount() })`)
     touch(root, 'packages/a/test/helpers/dom-helper.ts', `export const mount = () => { (globalThis as Record<string, unknown>).x = 1 }`)
 
-    assert.equal(analyzeTestFilePurity(ts, pureTest).pure, true)
-    const impureRes = analyzeTestFilePurity(ts, impureViaHelper)
+    assert.equal(classifyTestFilePool(ts, pureTest).pure, true)
+    const impureRes = classifyTestFilePool(ts, impureViaHelper)
     assert.equal(impureRes.pure, false)
     assert.ok(impureRes.reasons.some((r) => r.includes('globalThis')))
 
@@ -291,26 +290,21 @@ test('test-sharding: recursive helper tracing (with cycle guard), flag fallback 
     assert.equal(shouldDisableSharding(['--experimental-test-coverage']), true)
     assert.equal(shouldDisableSharding(['-t', 'foo']), true)
 
-    // partitionFilesForSharding distributes files evenly with LPT without duplicates or omissions
+    // balanceShardsLpt packs the pure files into even buckets without duplicates or omissions:
+    // weights 100..1800 sum to 17100, so each of the 3 buckets must carry exactly 5700.
     const files = Array.from({ length: 18 }, (_, i) => {
       const rel = `packages/a/test/p${i}.test.ts`
       touch(root, rel, `import test from 'node:test'\ntest('${i}', { timeout: 60_000 }, () => {})`)
       return rel
     })
-    files.push(path.relative(root, impureViaHelper))
+    const impureRel = path.relative(root, impureViaHelper)
+    const classified = [...files, impureRel].map((rel) => classifyTestFilePool(ts, path.join(root, rel)))
+    assert.equal(classified.filter((r) => r.pure).length, 18)
+    assert.equal(classified.filter((r) => !r.pure).length, 1, 'the helper-touching file stays out of the pure shards')
     const weights = new Map(files.map((f, i) => [f, (i + 1) * 100]))
-    const part = partitionFilesForSharding({
-      ts,
-      repoRoot: root,
-      files,
-      cpus: 4,
-      filesPerShard: 6,
-      weightFn: (rel) => weights.get(rel) ?? 0,
-    })
-    assert.equal(part.pureFiles.length, 18)
-    assert.equal(part.isolatedFiles.length, 1)
-    assert.equal(part.shards.length, 3)
-    const flattened = part.shards.flat()
+    const buckets = balanceShardsLpt(files, 3, (rel) => weights.get(rel) ?? 0)
+    assert.deepEqual(buckets.map((b) => b.weight), [5700, 5700, 5700])
+    const flattened = buckets.flatMap((b) => b.files)
     assert.equal(flattened.length, 18)
     assert.equal(new Set(flattened).size, 18)
   } finally {
@@ -420,7 +414,7 @@ test('ok', { timeout: 60_000 }, () => {
   )
 
   // Pragma text embedded inside string literals after imports must NOT force isolation (rescuing build-runner.test.ts itself)
-  const selfClassification = analyzeTestFilePurity(ts, fileURLToPath(import.meta.url))
+  const selfClassification = classifyTestFilePool(ts, fileURLToPath(import.meta.url))
   assert.equal(
     selfClassification.pool,
     'node-shared',
@@ -478,7 +472,7 @@ test('test-sharding: @test-pool directive declares a signal static analysis cann
       'packages/a/test/via-directive.test.ts',
       `import test from 'node:test'\nimport { host } from './helpers/backend-host.js'\ntest('x', { timeout: 60_000 }, () => { void host })`,
     )
-    const r = analyzeTestFilePurity(ts, viaHelper)
+    const r = classifyTestFilePool(ts, viaHelper)
     assert.equal(r.pool, 'node-shared', viaHelper)
     assert.deepEqual(r.reasons, ['annotation:test-pool:node-shared'])
   } finally {

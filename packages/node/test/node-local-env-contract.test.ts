@@ -28,7 +28,8 @@ import path from 'node:path';
 import { useTempDir } from '@helmx/test-kit/node';
 
 import { type DirScanIo, getBashShellConfig, isLegacyWslBashPath, type ShellProbeIo } from '@helmx/env-io';
-import { LineScanner, LocalExecutionEnv, StreamDecoder, getShellConfig, getShellEnv } from '../src/daemon/local-env.js';
+import { LineScanner, StreamDecoder } from '@earendil-works/pi-durable/env';
+import { LocalExecutionEnv, getShellConfig, getShellEnv } from '../src/daemon/local-env.js';
 
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 

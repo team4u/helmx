@@ -26,32 +26,9 @@ import { modelsCommands } from './models.js'
 import { searchCommands } from './search.js'
 import { apiCommands } from './api.js'
 
+// Only the registry and the shared command types cross this barrel; the `shared.ts` helpers are
+// imported from `./shared.js` directly by their callers.
 export type { CommandContext, CommandSpec } from './shared.js'
-export {
-  // types / helpers
-  // -- numeric & positional args --
-  parsePositiveInt,
-  requirePositional,
-  assertNoExtraPositionals,
-  // -- conversation target --
-  resolveConversationTarget,
-  // -- flag value normalization --
-  coerceTags,
-  coerceMetaFlag,
-  requireJsonInput,
-  readLocalTextFile,
-  repeatedValues,
-  parseKeyValues,
-  parseScalarValue,
-  // -- authentication --
-  authAndSave,
-  resolvePasswordFlag,
-  // -- output / enums --
-  printResult,
-  printPlainText,
-  enumFlag,
-  validateEnum,
-} from './shared.js'
 
 /**
  * Static command table integrity check: all paths must be identical-unique and prefix-disjoint.

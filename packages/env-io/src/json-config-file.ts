@@ -16,11 +16,10 @@
  * - The root must be a JSON object on both sides of the write: a missing file reads as `{}`, corrupt JSON
  *   throws `FileParseError` and a non-object root on disk throws explicitly (never silently reset to `{}`);
  *   a `mutate` callback returning anything but a non-null, non-array object is rejected before any byte
- *   reaches the disk (file untouched, generation not advanced, listeners not notified);
+ *   reaches the disk (file untouched, generation not advanced);
  * - Every successful write or explicit invalidation bumps a process-wide write generation for the
- *   canonical path and notifies `onJsonConfigInvalidated` listeners, so derived in-memory caches
- *   (e.g. auth snapshots) can validate themselves with zero syscalls and match generations inside the lock
- *   to avoid stale backfills.
+ *   canonical path, so derived in-memory caches (e.g. auth snapshots) can validate themselves with
+ *   zero syscalls and match generations inside the lock to avoid stale backfills.
  *
  * The mechanism is not a secret store: plaintext secrets must never be written into a config file
  *   (only non-recoverable verifiers such as password hashes belong here); they belong in a credential store.
@@ -32,8 +31,6 @@ import { FileParseError, readJsonFileOptional } from './file-io.js'
 import { withFileLock, withProcessFileLock } from './file-lock.js'
 
 export type JsonConfigData = Record<string, unknown>
-
-export type JsonConfigInvalidationListener = (canonicalPath: string) => void
 
 /** Read paired with its write generation inside the file lock (for derived-cache backfill guards). */
 export interface JsonConfigSnapshot {
@@ -49,7 +46,6 @@ export interface JsonConfigSnapshot {
  * against the latest generation without touching the file system.
  */
 const generations = new Map<string, number>()
-const invalidationListeners = new Set<JsonConfigInvalidationListener>()
 
 /**
  * Canonical real path per resolved input path, shared by every instance for the same file: the asset reloader's
@@ -62,17 +58,6 @@ const canonicalPaths = new Map<string, string>()
 /** Latest known write generation of a canonical config path (zero syscalls; `0` when never written). */
 export function getJsonConfigGeneration(canonicalPath: string): number {
   return generations.get(canonicalPath) ?? 0
-}
-
-/**
- * Register a listener notified on every write or invalidation of any `JsonConfigFile` (process-wide registry so
- * module-level derived caches can be cleared without per-instance leaks). Returns an unregister function.
- */
-export function onJsonConfigInvalidated(listener: JsonConfigInvalidationListener): () => void {
-  invalidationListeners.add(listener)
-  return () => {
-    invalidationListeners.delete(listener)
-  }
 }
 
 /** Root-object contract shared by disk reads and mutate results (plain, class-less and prototype-less objects all qualify). */
@@ -89,13 +74,6 @@ function describeRoot(value: unknown): string {
 function bumpGeneration(canonicalPath: string): number {
   const next = (generations.get(canonicalPath) ?? 0) + 1
   generations.set(canonicalPath, next)
-  for (const listener of invalidationListeners) {
-    try {
-      listener(canonicalPath)
-    } catch {
-      /* cache invalidation notifications must not break the primary write path */
-    }
-  }
   return next
 }
 

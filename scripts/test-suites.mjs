@@ -17,7 +17,7 @@
  *                 (the shared update engine: real subprocesses, staging directories,
  *                 cross-process locks) — tier overrides for process-level suites living inside
  *                 unit-tier packages;
- *   all         = unit ∪ integration = every test file, equivalent to the old `pnpm test`.
+ *   all         = unit ∪ integration = every test file (what `pnpm test` / `pnpm test:all` run).
  *
  * SUITES entries are either a package name (that package's top-level test/ files) or a
  * packages/-relative path such as 'cli/test/launcher' — a tier override for a test
