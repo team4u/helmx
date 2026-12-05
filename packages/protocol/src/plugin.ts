@@ -49,7 +49,9 @@ import type {
   NodeInfo,
   NodePathUsage,
   NodeTunnelTarget,
+  OpenPipeProcessInput,
 } from './env-rpc.js'
+import type { PipeProcessHandle } from './pipe-process.js'
 import type {
   HelmxHostReadOnlyGitHistoryApi,
   ScopedFsTarget,
@@ -682,6 +684,15 @@ export interface HelmxHostOpenTunnelPort {
 }
 
 /**
+ * 跨节点双向子进程管道端口（EnvFabric.openPipeProcess 的插件面）：在目标节点启动子进程并暴露
+ * stdin/stdout/stderr 与退出生命周期。`local` 进程内直连；远端经 `/ws/node-pipe` 帧协议承载，
+ * 未声明 `pipeProcess` 能力的旧节点显式返回 `501 node_capability_unsupported`。
+ */
+export interface HelmxHostOpenPipeProcessPort {
+  (nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal): Promise<PipeProcessHandle>
+}
+
+/**
  * `ctx.host` 通用机制域：宿主关闭状态、全局脱敏、无工具文本补全、模型目录与事件总线。
  * 宿主未接线 `listModels` 时显式抛 501 `not_supported`。
  */
@@ -1196,6 +1207,12 @@ export interface HelmxHostEnvApi {
    * 活动隧道纳入插件在途任务跟踪（停用预检可见；停用/dispose 不泄漏）。
    */
   readonly openTunnel: HelmxHostOpenTunnelPort
+  /**
+   * 跨节点双向子进程管道（`local` 进程内直连；远端走 `/ws/node-pipe`）。
+   * 离线报 `409 node_offline`、排空报 `503 node_draining`、能力不支持报 `501 node_capability_unsupported`，
+   * 未接线时显式报 `501`，绝不回退 `local`。插件停用/dispose 时统一关闭并释放。
+   */
+  readonly openPipeProcess: HelmxHostOpenPipeProcessPort
   /**
    * 在目标节点获取无会话作用域执行环境（短生命周期对象，用后即弃，绝不缓存）：
    * local 进程内直建；远端经 RPC；未知节点返回 Remote env（操作时等待重连），

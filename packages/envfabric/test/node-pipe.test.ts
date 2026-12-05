@@ -1,0 +1,504 @@
+/**
+ * Unit + integration tests for EnvFabric cross-node bidirectional pipe processes (`openPipeProcess`,
+ * `PipeTable`, `/ws/node-pipe` gateway, `local-pipe`, `remote-pipe`, and real `@helmx/node` daemon):
+ * - Boundary validation (`400 validation_error`), offline `409 node_offline`, missing capability
+ *   `501 node_capability_unsupported`, draining `503 node_draining`;
+ * - `/ws/node-pipe` hello validation (invalid JSON, oversize, bad token, timeout `4001`, epoch mismatch);
+ * - Local `openPipeProcess('local', ...)` bidirectional stdio, `stdin_eof`, `kill`/`close`, spawn error;
+ * - End-to-end real `@helmx/node` daemon: UTF-8/binary stdio roundtrip, `stdin_eof` vs `exit` vs
+ *   abnormal disconnect `node_pipe_closed`, bidirectional backpressure over >1 MiB stream,
+ *   `detachable: true` vs blocking `hasBlockingPipes`, and remote spawn failure.
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import http from 'node:http'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { WebSocket } from 'ws'
+import { HelmxError, NODE_PIPE_HELLO_MAX_BYTES, type NodePipeOpenInput } from '@helmx/protocol'
+import { createNodeDaemon } from '@helmx/node'
+import { deferred, waitFor } from '@helmx/test-kit'
+import { makeTempDir } from '@helmx/test-kit/node'
+import {
+  attachNodePipeGateway,
+  createEnvFabric,
+  NodeRegistry,
+  type NodeSideFunctions,
+} from '../src/index.js'
+import { testRegistryOf } from '../src/testing.js'
+
+class FakeSocket extends EventEmitter {
+  OPEN = 1
+  CLOSED = 3
+  readyState = 1
+  close() {
+    this.readyState = 3
+    this.emit('close')
+  }
+}
+
+type PipeOpenFn = (
+  input: NodePipeOpenInput,
+) => Promise<{ ok: true; value: null } | { ok: false; error: { code: string; message: string } }>
+
+async function registerFakeNode(
+  registry: NodeRegistry,
+  nodeId: string,
+  options: {
+    pipeProcess?: boolean
+    nodePipeOpen?: PipeOpenFn
+    nodePipeAbort?: (pipeId: string) => Promise<void>
+  } = {},
+): Promise<FakeSocket> {
+  const socket = new FakeSocket()
+  const rpc: Record<string, unknown> = {
+    $close() {},
+    ...(options.nodePipeOpen !== undefined ? { nodePipeOpen: options.nodePipeOpen } : {}),
+    ...(options.nodePipeAbort !== undefined ? { nodePipeAbort: options.nodePipeAbort } : {}),
+  }
+  const outcome = await registry.register(
+    socket as unknown as import('ws').WebSocket,
+    {
+      nodeId,
+      token: `${nodeId}:secret`,
+      hostname: 'h',
+      platform: 'linux',
+      ...(options.pipeProcess !== undefined
+        ? { capabilities: { upgrades: true, pipeProcess: options.pipeProcess } }
+        : { capabilities: { upgrades: true } }),
+    },
+    () => rpc as unknown as import('birpc').BirpcReturn<NodeSideFunctions, import('../src/index.js').HubConnectionLocal>,
+  )
+  assert.equal(outcome.accepted, true)
+  return socket
+}
+
+async function readAll(stream: NodeJS.ReadableStream): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks)
+}
+
+test('openPipeProcess: validation (400), offline (409), unsupported capability (501), draining (503)', { timeout: 60_000 }, async () => {
+  const registry = new NodeRegistry({ authenticate: () => true })
+  try {
+    // Validation precedes reachability/capability checks
+    for (const bad of [
+      null,
+      { command: '', cwd: '/tmp' },
+      { command: 'echo\u0000x', cwd: '/tmp' },
+      { command: 'echo', cwd: '' },
+      { command: 'echo', cwd: '/tmp', args: [123] },
+      { command: 'echo', cwd: '/tmp', env: { 'BAD=KEY': '1' } },
+      { command: 'echo', cwd: '/tmp', env: { OK: 'bad\u0000val' } },
+      { command: 'echo', cwd: '/tmp', timeoutMs: 0 },
+      { command: 'echo', cwd: '/tmp', extraField: true },
+    ]) {
+      await assert.rejects(
+        registry.openPipeProcess('ghost', bad as never),
+        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+      )
+    }
+
+    // Offline node -> 409 node_offline
+    await assert.rejects(
+      registry.openPipeProcess('ghost', { command: 'echo', cwd: '/tmp' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+
+    // Online legacy node without capabilities.pipeProcess -> 501 node_capability_unsupported
+    const legacySocket = await registerFakeNode(registry, 'legacy-node', {
+      nodePipeOpen: async () => ({ ok: true, value: null }),
+    })
+    await assert.rejects(
+      registry.openPipeProcess('legacy-node', { command: 'echo', cwd: '/tmp' }),
+      (err: unknown) =>
+        err instanceof HelmxError && err.code === 'node_capability_unsupported' && err.status === 501,
+    )
+    legacySocket.close()
+
+    // Draining node -> 503 node_draining
+    const drainSocket = await registerFakeNode(registry, 'drain-node', {
+      pipeProcess: true,
+      nodePipeOpen: async () => ({
+        ok: false,
+        error: { code: 'node_draining', message: 'daemon is draining, rejecting new pipe processes' },
+      }),
+    })
+    await assert.rejects(
+      registry.openPipeProcess('drain-node', { command: 'echo', cwd: '/tmp' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_draining' && err.status === 503,
+    )
+    drainSocket.close()
+  } finally {
+    await registry.close()
+  }
+})
+
+test('acceptPipe + /ws/node-pipe gateway: rejects bad hello, hello timeout, and superseded epoch', { timeout: 60_000 }, async () => {
+  const registry = new NodeRegistry({ authenticate: (id, token) => token === `${id}:secret` })
+  const server = http.createServer()
+  const gateway = attachNodePipeGateway(server, { registry, helloTimeoutMs: 150 })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  const wsUrl = `ws://127.0.0.1:${port}/ws/node-pipe`
+
+  try {
+    // 1. Hello timeout closes with 4001
+    {
+      const ws = new WebSocket(wsUrl)
+      const closed = deferred<{ code: number; reason: string }>()
+      ws.once('close', (code, reason) => closed.resolve({ code, reason: reason.toString('utf8') }))
+      const res = await closed.promise
+      assert.equal(res.code, 4001)
+    }
+
+    // 2. Oversize hello frame -> error control frame + close 4004
+    {
+      const ws = new WebSocket(wsUrl)
+      const firstMsg = deferred<string>()
+      const closed = deferred<number>()
+      ws.once('message', (data) => firstMsg.resolve(data.toString('utf8')))
+      ws.once('close', (code) => closed.resolve(code))
+      await new Promise<void>((resolve) => ws.once('open', resolve))
+      ws.send('x'.repeat(NODE_PIPE_HELLO_MAX_BYTES + 10))
+      const frame = JSON.parse(await firstMsg.promise) as { type: string; code: string }
+      assert.equal(frame.type, 'error')
+      assert.equal(frame.code, 'invalid')
+      assert.equal(await closed.promise, 4004)
+    }
+
+    // 3. Epoch mismatch: pending opened on gen1, node replaced by gen2 -> stale hello rejected (4004)
+    {
+      let capturedPipeId = ''
+      const openCalled = deferred<void>()
+      await registerFakeNode(registry, 'epoch-node', {
+        pipeProcess: true,
+        nodePipeOpen: async (input) => {
+          capturedPipeId = input.pipeId
+          openCalled.resolve()
+          return { ok: true, value: null }
+        },
+      })
+      const openPromise = registry.openPipeProcess('epoch-node', { command: 'cat', cwd: '/tmp' })
+      await openCalled.promise
+      assert.ok(capturedPipeId.length > 0)
+
+      // Replace node connection (bumps epoch and finalizes pending pipe)
+      const gen2Socket = await registerFakeNode(registry, 'epoch-node', {
+        pipeProcess: true,
+        nodePipeOpen: async () => ({ ok: true, value: null }),
+      })
+
+      await assert.rejects(
+        openPromise,
+        (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+      )
+
+      // Late WS hello from gen1 with old pipeId must be rejected cleanly
+      const ws = new WebSocket(wsUrl)
+      const firstMsg = deferred<string>()
+      const closed = deferred<number>()
+      ws.once('message', (data) => firstMsg.resolve(data.toString('utf8')))
+      ws.once('close', (code) => closed.resolve(code))
+      await new Promise<void>((resolve) => ws.once('open', resolve))
+      ws.send(JSON.stringify({ pipeId: capturedPipeId, nodeId: 'epoch-node', token: 'epoch-node:secret' }))
+      const frame = JSON.parse(await firstMsg.promise) as { type: string; code: string }
+      assert.equal(frame.type, 'error')
+      assert.equal(frame.code, 'permission_denied')
+      assert.equal(await closed.promise, 4004)
+
+      assert.deepEqual(registry.debugPipeCounts(), { pending: 0, active: 0, blocking: 0 })
+      gen2Socket.close()
+    }
+  } finally {
+    await gateway.close()
+    await registry.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test('local openPipeProcess: bidirectional stdio, stdin_eof separation, kill/close, and spawn failure', { timeout: 60_000 }, async () => {
+  const dir = await makeTempDir('helmx-local-pipe-')
+  const fabric = createEnvFabric({ authenticate: () => false })
+  try {
+    // 1. Bidirectional stdio + stdin_eof (process continues after stdin EOF, writes stdout+stderr, exits 7)
+    const script = [
+      'const chunks = [];',
+      'process.stdin.on("data", c => chunks.push(c));',
+      'process.stdin.on("end", () => {',
+      '  process.stdout.write("OUT:" + Buffer.concat(chunks).toString("utf8"));',
+      '  process.stderr.write("ERR:done");',
+      '  process.exit(7);',
+      '});',
+    ].join('')
+    const handle = await fabric.execution.openPipeProcess('local', {
+      command: process.execPath,
+      args: ['-e', script],
+      cwd: dir,
+      env: { HELMX_TEST_MARKER: 'local-ok' },
+    })
+    const outPromise = readAll(handle.stdout)
+    const errPromise = readAll(handle.stderr)
+    handle.stdin.write('hello ')
+    handle.stdin.end('本地管道')
+
+    const [exit, outBuf, errBuf] = await Promise.all([handle.exited, outPromise, errPromise])
+    assert.deepEqual(exit, { exitCode: 7, signal: null })
+    assert.equal(outBuf.toString('utf8'), 'OUT:hello 本地管道')
+    assert.equal(errBuf.toString('utf8'), 'ERR:done')
+
+    // 2. Spawn failure on missing binary
+    await assert.rejects(
+      fabric.execution.openPipeProcess('local', {
+        command: 'helmx-definitely-nonexistent-binary-xyz',
+        cwd: dir,
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_pipe_spawn_failed',
+    )
+
+    // 3. close() terminates long-running local process via SIGTERM
+    const sleeper = await fabric.execution.openPipeProcess('local', {
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      cwd: dir,
+    })
+    sleeper.close()
+    const sleepExit = await sleeper.exited
+    assert.equal(sleepExit.signal, 'SIGTERM')
+  } finally {
+    await fabric.dispose()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('remote @helmx/node end-to-end: stdio roundtrip, stdin_eof vs exit, backpressure, detachable busy check, and node_pipe_closed on disconnect', { timeout: 60_000 }, async () => {
+  const dir = await makeTempDir('helmx-remote-pipe-')
+  const nodeId = 'pipe-node-1'
+  const token = `${nodeId}:pipe-secret`
+
+  const fabric = createEnvFabric({
+    authenticate: (id, t) => id === nodeId && t === token,
+  })
+  const server = http.createServer()
+  const gateways = fabric.control.attach(server)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  const hubUrl = `http://127.0.0.1:${port}`
+
+  let daemon = await createNodeDaemon({
+    hubUrl,
+    identity: { nodeId, token },
+    dataDir: dir,
+    reconnectBaseDelayMs: 50,
+    reconnectMaxDelayMs: 200,
+    log: () => undefined,
+  })
+
+  try {
+    assert.equal(await daemon.waitUntilRegistered(10_000), true)
+    await waitFor(() => fabric.execution.isOnline(nodeId), { timeoutMs: 5_000 })
+
+    // 1. Bidirectional stdio + stdin_eof separation + custom exit code
+    {
+      const script = [
+        'const chunks = [];',
+        'process.stdin.on("data", c => chunks.push(c));',
+        'process.stdin.on("end", () => {',
+        '  const s = Buffer.concat(chunks).toString("utf8");',
+        '  process.stdout.write("ECHO:" + s + ":" + process.env.PIPE_ENV_VAR);',
+        '  process.stderr.write("STDERR_OK");',
+        '  setTimeout(() => process.exit(42), 20);',
+        '});',
+      ].join('')
+      const handle = await fabric.execution.openPipeProcess(nodeId, {
+        command: process.execPath,
+        args: ['-e', script],
+        cwd: dir,
+        env: { PIPE_ENV_VAR: 'from-hub' },
+      })
+      const outPromise = readAll(handle.stdout)
+      const errPromise = readAll(handle.stderr)
+
+      handle.stdin.write('part1-')
+      handle.stdin.end('跨节点中文')
+
+      const [exit, outBuf, errBuf] = await Promise.all([handle.exited, outPromise, errPromise])
+      assert.deepEqual(exit, { exitCode: 42, signal: null })
+      assert.equal(outBuf.toString('utf8'), 'ECHO:part1-跨节点中文:from-hub')
+      assert.equal(errBuf.toString('utf8'), 'STDERR_OK')
+    }
+
+    // 2. Bidirectional backpressure (> 1 MiB stdout with consumer pause/resume + > 512 KiB stdin)
+    {
+      const payloadSize = 1024 * 1024 + 777 // > 1 MiB (exceeds 256 KiB HWM & frame cap)
+      const inputPayload = Buffer.allocUnsafe(600 * 1024)
+      for (let i = 0; i < inputPayload.length; i++) inputPayload[i] = (i * 7 + 3) & 0xff
+
+      const script = [
+        'const chunks = [];',
+        'process.stdin.on("data", c => chunks.push(c));',
+        'process.stdin.on("end", () => {',
+        '  const received = Buffer.concat(chunks);',
+        `  const out = Buffer.alloc(${payloadSize});`,
+        '  for (let i = 0; i < out.length; i++) out[i] = (i * 13 + received[i % received.length]) & 0xff;',
+        '  let off = 0;',
+        '  function pump() {',
+        '    while (off < out.length) {',
+        '      const next = Math.min(off + 65536, out.length);',
+        '      const ok = process.stdout.write(out.subarray(off, next));',
+        '      off = next;',
+        '      if (!ok) { process.stdout.once("drain", pump); return; }',
+        '    }',
+        '    process.stdout.end();',
+        '  }',
+        '  pump();',
+        '});',
+      ].join('')
+
+      const handle = await fabric.execution.openPipeProcess(nodeId, {
+        command: process.execPath,
+        args: ['-e', script],
+        cwd: dir,
+      })
+
+      // Pause stdout initially to exercise backpressure on Hub + Node WS streams
+      handle.stdout.pause()
+      const receivedChunks: Buffer[] = []
+      const stdoutEnded = deferred<void>()
+      handle.stdout.on('data', (chunk: Buffer) => receivedChunks.push(chunk))
+      handle.stdout.once('end', () => stdoutEnded.resolve())
+
+      // Write 600 KiB to stdin respecting Writable backpressure
+      let written = 0
+      while (written < inputPayload.length) {
+        const end = Math.min(written + 64 * 1024, inputPayload.length)
+        const ok = handle.stdin.write(inputPayload.subarray(written, end))
+        written = end
+        if (!ok) {
+          await new Promise<void>((resolve) => handle.stdin.once('drain', resolve))
+        }
+      }
+      handle.stdin.end()
+
+      // Hold stdout paused briefly so Node hits WS highWaterMark, then resume
+      await new Promise((r) => setTimeout(r, 80))
+      handle.stdout.resume()
+
+      const [exit] = await Promise.all([handle.exited, stdoutEnded.promise])
+      assert.deepEqual(exit, { exitCode: 0, signal: null })
+      const actual = Buffer.concat(receivedChunks)
+      assert.equal(actual.length, payloadSize)
+      for (let i = 0; i < payloadSize; i += 997) {
+        const expectedByte = (i * 13 + inputPayload[i % inputPayload.length]!) & 0xff
+        assert.equal(actual[i], expectedByte, `byte mismatch at offset ${i}`)
+      }
+    }
+
+    // 3. detachable: true vs blocking hasBlockingPipes
+    {
+      const detachableHandle = await fabric.execution.openPipeProcess(nodeId, {
+        command: process.execPath,
+        args: ['-e', 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000)'],
+        cwd: dir,
+        detachable: true,
+      })
+      assert.equal(fabric.control.hasBlockingPipes(nodeId), false, 'detachable pipe must NOT count as blocking')
+
+      const blockingHandle = await fabric.execution.openPipeProcess(nodeId, {
+        command: process.execPath,
+        args: ['-e', 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000)'],
+        cwd: dir,
+        detachable: false,
+      })
+      assert.equal(fabric.control.hasBlockingPipes(nodeId), true, 'non-detachable pipe MUST count as blocking')
+
+      blockingHandle.close()
+      await blockingHandle.exited
+      await waitFor(() => !fabric.control.hasBlockingPipes(nodeId), { timeoutMs: 5_000 })
+      assert.equal(fabric.control.hasBlockingPipes(nodeId), false)
+
+      detachableHandle.close()
+      await detachableHandle.exited
+      await waitFor(() => testRegistryOf(fabric).debugPipeCounts().active === 0, { timeoutMs: 5_000 })
+    }
+
+    // 4. Remote spawn error surfaces explicitly via `0x06 exit { spawnError }`
+    {
+      const handle = await fabric.execution.openPipeProcess(nodeId, {
+        command: 'helmx-definitely-nonexistent-remote-binary-xyz',
+        cwd: dir,
+      })
+      await assert.rejects(
+        handle.exited,
+        (err: unknown) => err instanceof HelmxError && err.code === 'node_pipe_spawn_failed',
+      )
+    }
+
+    // 5. Abnormal disconnect while process is running -> rejects with `node_pipe_closed` (never clean EOF)
+    {
+      const running = await fabric.execution.openPipeProcess(nodeId, {
+        command: process.execPath,
+        args: ['-e', 'process.stdout.write("alive\\n"); setInterval(() => {}, 1000)'],
+        cwd: dir,
+      })
+      const firstChunk = deferred<string>()
+      running.stdout.once('data', (c: Buffer) => firstChunk.resolve(c.toString('utf8')))
+      assert.equal(await firstChunk.promise, 'alive\n')
+
+      let sawCleanEnd = false
+      running.stdout.once('end', () => {
+        sawCleanEnd = true
+      })
+
+      // Sever the node connection abruptly
+      fabric.control.disconnect(nodeId)
+
+      await assert.rejects(
+        running.exited,
+        (err: unknown) => err instanceof HelmxError && err.code === 'node_pipe_closed',
+      )
+      assert.equal(sawCleanEnd, false, 'transport disconnect must never masquerade as clean stdout EOF')
+      assert.deepEqual(testRegistryOf(fabric).debugPipeCounts(), { pending: 0, active: 0, blocking: 0 })
+    }
+  } finally {
+    await daemon.close()
+    await gateways.close()
+    await fabric.dispose()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('PipeTable: tracks blocking vs detachable and finalize destroys active streams with node_pipe_closed', { timeout: 60_000 }, async () => {
+  const { PipeTable } = await import('../src/pipe-table.js')
+  const table = new PipeTable()
+  const streamA = new PassThrough()
+  const streamB = new PassThrough()
+
+  let errorA: Error | undefined
+  let errorB: Error | undefined
+  streamA.once('error', (err) => { errorA = err })
+  streamB.once('error', (err) => { errorB = err })
+
+  table.activate('p-det', 'node-x', true, streamA)
+  assert.equal(table.hasBlockingForNode('node-x'), false)
+  assert.deepEqual(table.counts(), { pending: 0, active: 1, blocking: 0 })
+
+  table.activate('p-blk', 'node-x', false, streamB)
+  assert.equal(table.hasBlockingForNode('node-x'), true)
+  assert.deepEqual(table.counts(), { pending: 0, active: 2, blocking: 1 })
+
+  table.finalize((id) => id === 'node-x', {
+    pending: (id, pipeId) => new HelmxError('node_offline', `pending ${id}/${pipeId}`, 409),
+    active: (id, pipeId) => new HelmxError('node_pipe_closed', `closed ${id}/${pipeId}`, 409),
+  })
+
+  await new Promise((r) => setImmediate(r))
+  assert.ok(errorA instanceof HelmxError && errorA.code === 'node_pipe_closed')
+  assert.ok(errorB instanceof HelmxError && errorB.code === 'node_pipe_closed')
+  assert.deepEqual(table.counts(), { pending: 0, active: 0, blocking: 0 })
+})

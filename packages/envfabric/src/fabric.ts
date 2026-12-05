@@ -40,6 +40,8 @@ import {
   type NodeUpgradeCheckResult,
   type NodeUpgradeResult,
   type NodeUpgradeRpcInput,
+  type OpenPipeProcessInput,
+  type PipeProcessHandle,
   type RpcResult,
   type ScopedFsTarget,
   type ScopedNodeFs,
@@ -59,7 +61,9 @@ import { RemoteExecutionEnv } from './remote-env.js'
 import { createScopedExecutionEnv, type EnvTarget, type ScopedExecutionEnv } from './scoped-env.js'
 import type { EnvOptionsComposer } from './env-types.js'
 import { attachNodeTunnelGateway } from './ws-tunnel-gateway.js'
+import { attachNodePipeGateway } from './ws-pipe-gateway.js'
 import { attachNodeWsGateway } from './ws-gateway.js'
+import { normalizeOpenPipeProcessInput, openLocalPipeProcess } from './local-pipe.js'
 import { scanNodeTree } from './scan-tree.js'
 import { createScopedNodeFs, createTargetLock } from './scoped-fs.js'
 import { createReadOnlyGitHistory } from './readonly-git.js'
@@ -146,6 +150,13 @@ export interface ExecutionPort {
    */
   openTunnel(nodeId: string, target: NodeTunnelTarget, signal?: AbortSignal): Promise<Duplex>
   /**
+   * Cross-node bidirectional stdio pipe process:
+   * - `local`: direct in-process `child_process.spawn`;
+   * - remote: `/ws/node-pipe` binary-framed channel via `NodeRegistry`;
+   * - offline -> `409 node_offline`, draining -> `503 node_draining`, unsupported -> `501 node_capability_unsupported`.
+   */
+  openPipeProcess(nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal): Promise<PipeProcessHandle>
+  /**
    * Snapshot of processes occupying a path on the target node (pre-deletion diagnostics; not a cross-process mutex):
    * - `local`: read-only `/proc` scan inside the Hub process (zero helper spawns; never spawns inside target cwd);
    *   only inspects `cwd`/`fd`/`comm`, never `cmdline`/`environ`;
@@ -230,6 +241,8 @@ export interface NodeControlPort {
   ): UpgradeWaiterHandle
   /** Whether the node currently has pending or active passthrough tunnels. */
   hasActiveTunnels(nodeId: string): boolean
+  /** Whether the node currently has pending or active non-detachable (blocking) pipe processes. */
+  hasBlockingPipes(nodeId: string): boolean
   /** Whether the node currently has active streaming exec output sinks (Hub-initiated remote execs in flight). */
   hasActiveOutputSinks(nodeId: string): boolean
   /**
@@ -433,6 +446,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const bases = new Map<string, ExecutionEnv>()
   const closing = new AbortController()
   const localTunnels = new Set<Duplex>()
+  const localPipes = new Set<PipeProcessHandle>()
   const targetLockMutex = new KeyedAsyncMutex()
   const registry = new NodeRegistry({
     authenticate: options.authenticate ?? (() => false),
@@ -549,6 +563,28 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         return duplex
       }
       return await registry.openTunnel(nodeId, target, signal)
+    },
+
+    async openPipeProcess(nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal): Promise<PipeProcessHandle> {
+      normalizeOpenPipeProcessInput(input)
+      if (signal?.aborted) {
+        throw new HelmxError('aborted', 'pipe process establishment cancelled', 499, { nodeId })
+      }
+      if (closing.signal.aborted) {
+        throw new HelmxError('node_offline', 'node pipe service is closed', 409, { nodeId })
+      }
+      if (nodeId === 'local') {
+        const connectSignal = signal === undefined ? closing.signal : AbortSignal.any([signal, closing.signal])
+        const handle = await openLocalPipeProcess(input, { signal: connectSignal, cliBinDir })
+        if (closing.signal.aborted || signal?.aborted) {
+          handle.close()
+          throw new HelmxError('aborted', 'pipe process establishment cancelled', 499, { nodeId })
+        }
+        localPipes.add(handle)
+        void handle.exited.finally(() => localPipes.delete(handle))
+        return handle
+      }
+      return await registry.openPipeProcess(nodeId, input, signal)
     },
 
     async inspectPathUsage(nodeId: string, targetPath: string, signal?: AbortSignal): Promise<NodePathUsage> {
@@ -814,6 +850,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     hasUpgradeWaiter: (nodeId) => registry.hasUpgradeWaiter(nodeId),
     beginUpgrade: (nodeId, params) => registry.beginUpgrade(nodeId, params),
     hasActiveTunnels: (nodeId) => registry.hasActiveTunnels(nodeId),
+    hasBlockingPipes: (nodeId) => registry.hasBlockingPipes(nodeId),
     hasActiveOutputSinks: (nodeId) => registry.hasActiveOutputSinks(nodeId),
     async checkUpgrade(nodeId, input) {
       const { call } = requireUpgradeRpc(nodeId, 'nodeCheckUpgrade')
@@ -850,16 +887,21 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       if (closing.signal.aborted) {
         throw new HelmxError('node_offline', 'node gateways cannot attach: env fabric is disposed', 409)
       }
-      // Tunnel gateway first so `/ws/node-tunnel` upgrades are routed before the generic `/ws/node` upgrade listener.
+      // Dedicated sub-path gateways first so `/ws/node-pipe` and `/ws/node-tunnel` upgrades are routed before `/ws/node`.
+      const pipeGateway = attachNodePipeGateway(server, { registry })
       const tunnelGateway = attachNodeTunnelGateway(server, { registry })
       const nodeGateway = attachNodeWsGateway(server, { registry })
       attached = {
         async close(): Promise<void> {
-          // Stop accepting node connections (tunnel gateway, then `/ws/node`) before the listener tears down.
+          // Stop accepting node connections (pipe + tunnel gateways, then `/ws/node`) before the listener tears down.
           try {
-            await tunnelGateway.close()
+            await pipeGateway.close()
           } finally {
-            await nodeGateway.close()
+            try {
+              await tunnelGateway.close()
+            } finally {
+              await nodeGateway.close()
+            }
           }
         },
       }
@@ -888,6 +930,8 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       closing.abort()
       for (const duplex of localTunnels) duplex.destroy()
       localTunnels.clear()
+      for (const pipe of localPipes) pipe.close()
+      localPipes.clear()
       // Close node connections first so in-flight requests settle as unknown without waiting for reconnect during shutdown.
       await registry.close()
       // Clean up remaining target backends individually (killing in-flight commands happened prior to dispose;
