@@ -23,6 +23,10 @@
     "./dom": {
       "types": "./src/dom.ts",
       "default": "./src/dom.ts"
+    },
+    "./node-upgrade": {
+      "types": "./src/node-upgrade.ts",
+      "default": "./src/node-upgrade.ts"
     }
   },
   "scripts": {
@@ -33,6 +37,9 @@
     "@happy-dom/global-registrator": "^21.0.4",
     "@helmx/protocol": "workspace:*",
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0"
+    "@types/ws": "^8.18.0",
+    "birpc": "^2.9.0",
+    "typescript": "^5.9.0",
+    "ws": "^8.18.0"
   }
 }
