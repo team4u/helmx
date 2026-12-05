@@ -631,25 +631,48 @@ export const SAMPLE_INDEX = {
   ],
 }
 
-export const SAMPLE_NOTES: Record<string, {
+export interface SampleNoteFixture {
   path: string
   title: string
   content: string
-  body: string
-  rawRecord?: string
+  totalLines: number
+  startLine: number
+  endLine: number
+  hasMore: boolean
   tags: string[]
   capturedAt?: string
   extraFields?: Array<{ key: string; value?: string; items?: string[] }>
   modifiedAt: number
   size: number
   sha256: string
-}> = {
+}
+
+export function noteLineMeta(content: string): {
+  totalLines: number
+  startLine: number
+  endLine: number
+  hasMore: boolean
+} {
+  if (content === '') return { totalLines: 0, startLine: 0, endLine: 0, hasMore: false }
+  const normalized = content.replace(/\r\n?/g, '\n')
+  const lines = normalized.split('\n')
+  if (normalized.endsWith('\n')) lines.pop()
+  const totalLines = lines.length
+  return { totalLines, startLine: totalLines === 0 ? 0 : 1, endLine: totalLines, hasMore: false }
+}
+
+const IDEA_CONTENT =
+  '---\ntitle: "Quick Architecture Idea"\ntags: ["arch", "helmx"]\n---\n\nSeparate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'
+const BOOK_CONTENT = '# Reading Clipping\n\nShort quote worth revisiting later.'
+const OVERVIEW_CONTENT = '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).'
+const LINKED_CONTENT = '# Linked Guide\n\nArrived via relative Markdown link.'
+
+export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
   'inbox/2026-04/20260412-1030-idea.md': {
     path: 'inbox/2026-04/20260412-1030-idea.md',
     title: 'Quick Architecture Idea',
-    content: '---\ntitle: "Quick Architecture Idea"\ntags: ["arch", "helmx"]\n---\n\nSeparate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.',
-    body: 'Separate mechanism from policy cleanly.',
-    rawRecord: 'Original spoken ramble verbatim.',
+    content: IDEA_CONTENT,
+    ...noteLineMeta(IDEA_CONTENT),
     tags: ['arch', 'helmx'],
     capturedAt: CAPTURED_IDEA_ISO,
     modifiedAt: MODIFIED_IDEA_MS,
@@ -659,8 +682,8 @@ export const SAMPLE_NOTES: Record<string, {
   'inbox/2026-04/20260411-0800-book.md': {
     path: 'inbox/2026-04/20260411-0800-book.md',
     title: 'Reading Clipping',
-    content: '# Reading Clipping\n\nShort quote worth revisiting later.',
-    body: '# Reading Clipping\n\nShort quote worth revisiting later.',
+    content: BOOK_CONTENT,
+    ...noteLineMeta(BOOK_CONTENT),
     tags: ['reading'],
     capturedAt: '2026-04-11T08:00:00Z',
     modifiedAt: MODIFIED_BOOK_MS,
@@ -670,8 +693,8 @@ export const SAMPLE_NOTES: Record<string, {
   'topics/overview.md': {
     path: 'topics/overview.md',
     title: 'Vault Overview',
-    content: '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
-    body: '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
+    content: OVERVIEW_CONTENT,
+    ...noteLineMeta(OVERVIEW_CONTENT),
     tags: ['guide'],
     modifiedAt: MODIFIED_OVERVIEW_MS,
     size: 180,
@@ -680,8 +703,8 @@ export const SAMPLE_NOTES: Record<string, {
   'topics/linked.md': {
     path: 'topics/linked.md',
     title: 'Linked Guide',
-    content: '# Linked Guide\n\nArrived via relative Markdown link.',
-    body: '# Linked Guide\n\nArrived via relative Markdown link.',
+    content: LINKED_CONTENT,
+    ...noteLineMeta(LINKED_CONTENT),
     tags: ['guide'],
     modifiedAt: MODIFIED_LINKED_MS,
     size: 90,

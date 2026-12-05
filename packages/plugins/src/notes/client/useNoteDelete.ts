@@ -17,6 +17,7 @@ import {
   type NotesListAssetsResult,
 } from './models.ts'
 import { extractAllNoteAssetPaths, type VaultAssetBlobCache } from './asset-cache.ts'
+import { splitNoteSegments } from './note-segments.ts'
 import {
   notesActionFailed,
   notesDeletedNotice,
@@ -126,10 +127,11 @@ export function useNoteDelete(input: UseNoteDeleteInput): NoteDeleteApi {
       const targetTabKey = makeNoteTabKey(targetVaultId, target.path)
       const existingSession = sessionsRef.current[targetTabKey]
       if (existingSession?.note !== undefined && !existingSession.editing) {
+        const segments = splitNoteSegments(existingSession.note.content)
         const combined =
-          existingSession.note.rawRecord !== undefined && existingSession.note.rawRecord !== ''
-            ? `${existingSession.note.body}\n\n${existingSession.note.rawRecord}`
-            : existingSession.note.body
+          segments.rawRecord !== undefined && segments.rawRecord !== ''
+            ? `${segments.body}\n\n${segments.rawRecord}`
+            : segments.body
         if (extractAllNoteAssetPaths(target.path, combined).length === 0) {
           setPendingDeleteAssets({
             status: 'ready',

@@ -32,6 +32,7 @@ import {
   getNotesComponents,
   loadNotesComponents,
   makeNotesConv,
+  noteLineMeta,
   setInputValue,
   setTextareaValue,
   openDropdownMenu,
@@ -676,7 +677,7 @@ describe('notes-client-interactions', () => {
           noteStore[p] = {
             ...noteStore[p]!,
             content,
-            body: content,
+            ...noteLineMeta(content),
             sha256: 'sha-idea-2',
           }
           return { path: p, content, sha256: 'sha-idea-2', modifiedAt: 1775999000000, size: content.length }
@@ -940,23 +941,20 @@ describe('notes-client-interactions', () => {
     }
 
     const attachmentNotePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const attachmentNoteContent = [
+      '---',
+      'title: "Attachment Showcase"',
+      'tags: ["arch"]',
+      '---',
+      '',
+      'Diagram: ![Architecture](../../assets/2026-12/arch.png)',
+      'Outside: ![Secret](../other/secret.png)',
+      'Doc: [Design Spec](../../assets/2026-12/spec.pdf)',
+    ].join('\n')
     const attachmentNote = {
       ...SAMPLE_NOTES[attachmentNotePath]!,
-      content: [
-        '---',
-        'title: "Attachment Showcase"',
-        'tags: ["arch"]',
-        '---',
-        '',
-        'Diagram: ![Architecture](../../assets/2026-12/arch.png)',
-        'Outside: ![Secret](../other/secret.png)',
-        'Doc: [Design Spec](../../assets/2026-12/spec.pdf)',
-      ].join('\n'),
-      body: [
-        'Diagram: ![Architecture](../../assets/2026-12/arch.png)',
-        'Outside: ![Secret](../other/secret.png)',
-        'Doc: [Design Spec](../../assets/2026-12/spec.pdf)',
-      ].join('\n'),
+      content: attachmentNoteContent,
+      ...noteLineMeta(attachmentNoteContent),
       title: 'Attachment Showcase',
     }
 
@@ -1281,7 +1279,7 @@ describe('notes-client-interactions', () => {
             return {
               ...SAMPLE_NOTES['topics/overview.md']!,
               content: serverOverviewBody,
-              body: serverOverviewBody,
+              ...noteLineMeta(serverOverviewBody),
             }
           }
           return structuredClone(SAMPLE_NOTES[p])
@@ -1398,11 +1396,12 @@ describe('notes-client-interactions', () => {
 
   test('NoteBodySurface collapses custom extraFields behind Properties toggle and expands KvGrid on click', TIMEOUT, async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
+    const extraContent = '---\ntitle: Clipping With Source\nsource: https://example.com\n---\n\nBody text.'
     const extraNote = {
       path: 'topics/clipping.md',
       title: 'Clipping With Source',
-      content: '---\ntitle: Clipping With Source\nsource: https://example.com\n---\n\nBody text.',
-      body: 'Body text.',
+      content: extraContent,
+      ...noteLineMeta(extraContent),
       tags: ['arch'],
       extraFields: [
         { key: 'source', value: 'https://example.com' },
@@ -1491,11 +1490,12 @@ describe('notes-client-interactions', () => {
       tree: [{ kind: 'file' as const, name: 'spec.md', path: 'spec.md', title: 'Work Spec' }],
       tags: [{ tag: 'work', count: 1 }],
     }
+    const workContent = '---\ntitle: "Work Spec"\n---\n\nWork spec body.'
     const workNote = {
       path: 'spec.md',
       title: 'Work Spec',
-      content: '---\ntitle: "Work Spec"\n---\n\nWork spec body.',
-      body: 'Work spec body.',
+      content: workContent,
+      ...noteLineMeta(workContent),
       tags: ['work'],
       modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 80,

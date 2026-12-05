@@ -30,6 +30,7 @@ import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helm
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { NOTES_DEFAULT_VAULT_ID, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
+import { splitNoteSegments } from './note-segments.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
@@ -306,14 +307,19 @@ export function NoteBodySurface({
     [clearSelectionBar, editing, onDoubleClickParagraph],
   )
 
+  const noteSegments = useMemo(
+    () => (note !== undefined ? splitNoteSegments(note.content) : undefined),
+    [note],
+  )
+
   const attachmentLinks = useMemo(() => {
-    if (note === undefined) return []
+    if (note === undefined || noteSegments === undefined) return []
     const combined =
-      note.rawRecord !== undefined && note.rawRecord !== ''
-        ? `${note.body}\n\n${note.rawRecord}`
-        : note.body
+      noteSegments.rawRecord !== undefined && noteSegments.rawRecord !== ''
+        ? `${noteSegments.body}\n\n${noteSegments.rawRecord}`
+        : noteSegments.body
     return extractNoteAssetLinks(note.path, combined)
-  }, [note])
+  }, [note, noteSegments])
 
   if (loading && note === undefined) {
     return (
@@ -393,6 +399,8 @@ export function NoteBodySurface({
     )
   }
 
+  const noteBody = noteSegments?.body ?? ''
+  const noteRawRecord = noteSegments?.rawRecord
   const hasExtraFields = note.extraFields !== undefined && note.extraFields.length > 0
 
   return (
@@ -405,11 +413,11 @@ export function NoteBodySurface({
         onMouseUp={handleProsePointerUp}
         onDoubleClick={handleProseDoubleClick}
       >
-        {note.body.trim() === '' ? (
+        {noteBody.trim() === '' ? (
           <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
         ) : (
           <MarkdownView
-            text={note.body}
+            text={noteBody}
             className="notes-markdown-body"
             onLinkClick={onLinkClick}
             resolveImage={resolveImage}
@@ -476,7 +484,7 @@ export function NoteBodySurface({
         </div>
       ) : null}
 
-      {note.rawRecord !== undefined && note.rawRecord !== '' ? (
+      {noteRawRecord !== undefined && noteRawRecord !== '' ? (
         <div className="notes-raw-record">
           <button
             type="button"
@@ -490,7 +498,7 @@ export function NoteBodySurface({
           {rawOpen ? (
             <div className="notes-raw-record-body">
               <MarkdownView
-                text={note.rawRecord}
+                text={noteRawRecord}
                 className="notes-markdown-body"
                 onLinkClick={onLinkClick}
                 resolveImage={resolveImage}

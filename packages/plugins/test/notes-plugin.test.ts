@@ -39,15 +39,18 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import {
   COMPOSER_MENU_SLOT,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   HelmxError,
   parseSkillFrontmatter,
   type ComposerCompletionItem,
+  type ConversationActionGuardCapability,
   type PluginContextResolver,
   type PluginSearchProvider,
   type ScopedFsTarget,
+  type ScopedNodeFs,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
 import { createHubHandler } from '@helmx/hub-http'
@@ -68,6 +71,8 @@ import {
   NOTES_SOURCES_DOC,
   NOTES_VAULT_SUBDIRS,
   type CaptureConversationResult,
+  type EditNoteResult,
+  type GrepNoteResult,
   type InitGitResult,
   type NoteDeleteResult,
   type NoteHistoryResult,
@@ -83,6 +88,12 @@ import {
 } from '../src/notes/contracts.js'
 import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
 import { createNotesPlugin } from '../src/notes.js'
+import { createPlanPlugin } from '../src/plan.js'
+import { editVaultNoteWithFs } from '../src/notes/edit.js'
+import {
+  extractRawMarkdownHeadings,
+  formatRemainingSectionsOutline,
+} from '../src/notes/markdown-headings.js'
 import {
   createVaultNoteWithFs,
   normalizeNoteFolderRelPath,
@@ -469,7 +480,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     await utimes(newerPath, tiedMtime, tiedMtime)
     await utimes(designPath, newestMtime, newestMtime)
 
-    // All 19 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
+    // All 21 actions are public with exposeToPrompt: false, zero model tool tax, and full CLI metadata
     const manifests = rt.kernel.plugins.listActions().filter((a) => a.pluginId === NOTES_PLUGIN_ID)
     assert.deepEqual(
       manifests.map((m) => m.id).sort(),
@@ -480,6 +491,8 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
         'create',
         'delete',
         'delete_asset',
+        'edit',
+        'grep',
         'history',
         'import_asset',
         'index',
@@ -515,6 +528,18 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       ['index', { idempotent: true, command: ['notes', 'index'], positional: undefined }],
       ['search', { idempotent: true, command: ['notes', 'search'], positional: [{ field: 'query', required: true }] }],
       ['read', { idempotent: true, command: ['notes', 'read'], positional: [{ field: 'path', required: true }] }],
+      [
+        'grep',
+        {
+          idempotent: true,
+          command: ['notes', 'grep'],
+          positional: [
+            { field: 'path', required: true },
+            { field: 'query', required: false },
+          ],
+        },
+      ],
+      ['edit', { idempotent: false, command: ['notes', 'edit'], positional: [{ field: 'path', required: true }] }],
       ['create', { idempotent: false, command: ['notes', 'create'], positional: undefined }],
       ['save', { idempotent: false, command: ['notes', 'save'], positional: [{ field: 'path', required: true }] }],
       ['delete', { idempotent: false, command: ['notes', 'delete'], positional: [{ field: 'path', required: true }] }],
@@ -604,13 +629,18 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       { tag: '架构', count: 1 },
     ])
 
-    // 2) read: parses body, rawRecord, tags, sha256; rejects traversal, hidden & escaping symlink
+    // 2) read: returns single-source content + line pagination metadata (no body/rawRecord), tags, sha256; rejects traversal, hidden & escaping symlink
     const readRes = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
       path: 'inbox/2026-04/20260412-1100-newer.md',
     })) as NoteReadResult
     assert.equal(readRes.title, '新速记: 重要')
-    assert.equal(readRes.body, '核心想法。')
-    assert.equal(readRes.rawRecord, '口述原始记录。')
+    assert.equal('body' in readRes, false, 'NoteReadResult must omit redundant body field')
+    assert.equal('rawRecord' in readRes, false, 'NoteReadResult must omit redundant rawRecord field')
+    assert.ok(readRes.content.includes('核心想法。'))
+    assert.ok(readRes.content.includes('口述原始记录。'))
+    assert.equal(readRes.startLine, 1)
+    assert.equal(readRes.endLine, readRes.totalLines)
+    assert.equal(readRes.hasMore, false)
     assert.ok(readRes.sha256.length === 64)
 
     await assertRejectsCode(
@@ -677,7 +707,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       path: 'inbox/2026-04/20260412-1100-newer.md',
     })) as NoteReadResult
     assert.equal(readDup.title, '重复标题')
-    assert.equal(readDup.body, '正文保留。\n\n# 重复标题')
+    assert.equal(parseNoteMarkdown(readDup.content, readDup.path).body, '正文保留。\n\n# 重复标题')
 
     const savedNoFmTitle = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
       path: 'inbox/2026-04/20260412-1100-newer.md',
@@ -764,7 +794,8 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
       `---\ntitle: "Dup H1 Draft"\ncaptured_at: ${JSON.stringify(createdDupH1.capturedAt)}\n---\n\nBody stays.`,
       'create must drop the leading H1 equal to the frontmatter title',
     )
-    assert.equal(createdDupH1.body, 'Body stays.')
+    assert.equal('body' in createdDupH1, false, 'create NoteReadResult must omit body')
+    assert.equal(parseNoteMarkdown(createdDupH1.content, createdDupH1.path).body, 'Body stays.')
 
     // Deterministic collision suffixing (-2, -3) via the production ScopedNodeFs writer with a fixed clock
     const fixedClock = (): Date => new Date(2026, 11, 4, 9, 30, 0)
@@ -779,7 +810,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
 
     // createVaultNoteWithFs (direct writer, no action) enforces the same title-source contract
     const cDup = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Local Dup', content: '# Local Dup\n\nBody.' }, directDeps)
-    assert.equal(cDup.body, 'Body.', 'direct createVaultNoteWithFs must drop the duplicate leading H1')
+    assert.equal(parseNoteMarkdown(cDup.content, cDup.path).body, 'Body.', 'direct createVaultNoteWithFs must drop the duplicate leading H1')
     assert.equal(cDup.content.includes('# Local Dup'), false)
 
     // saveVaultNoteWithFs (direct CAS writer) enforces the same contract and returns the normalized content
@@ -1707,7 +1738,11 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
       sliced.content,
       'Line 6: First architecture paragraph.\nLine 7: Second architecture paragraph about Redis.',
     )
-    assert.ok(sliced.readMoreHint?.includes('L6-L7'))
+    assert.ok(sliced.contextHint?.includes('L6-L7'), 'proper-subset #L excerpt must carry contextHint')
+    assert.ok(sliced.contextHint?.includes('builtin:notes.read'))
+    assert.ok(sliced.contextHint?.includes('builtin:notes.grep'))
+    assert.ok(sliced.contextHint?.includes('builtin:notes.edit'))
+    assert.equal(sliced.totalBytes, Buffer.byteLength(sliced.content, 'utf-8'))
 
     await assertRejectsCode(
       () =>
@@ -1742,7 +1777,7 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     })) as NoteReadResult
     assert.equal(capturedRead.sourceConversation?.conversationId, conv.id)
     assert.equal(capturedRead.title, 'Redis latency notes')
-    assert.equal(capturedRead.body, 'Redis caching reduces p99 latency by 60% when TTL is tuned carefully.', 'capture must drop the leading H1 duplicating the frontmatter title')
+    assert.equal(parseNoteMarkdown(capturedRead.content, capturedRead.path).body, 'Redis caching reduces p99 latency by 60% when TTL is tuned carefully.', 'capture must drop the leading H1 duplicating the frontmatter title')
     assert.equal(capturedRead.content.includes('# Redis latency notes'), false)
 
     // Search index updated immediately on capture
@@ -2182,7 +2217,7 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
       title: 'Remote Runbook',
       content: '# Remote Runbook\n\nInitial runbook.',
     })) as NoteReadResult
-    assert.equal(created.body, 'Initial runbook.', 'remote create must drop the leading H1 equal to the frontmatter title')
+    assert.equal(parseNoteMarkdown(created.content, created.path).body, 'Initial runbook.', 'remote create must drop the leading H1 equal to the frontmatter title')
     const saved = (await kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'save', {
       vault: 'remote-kb',
       path: created.path,
@@ -2684,5 +2719,667 @@ test('AI-native capture_conversation & rewrite_selection: explicit 409 model_not
   } finally {
     await noModelKernel.close()
     await cleanupDir(noModelDir)
+  }
+})
+
+test('builtin:notes.read pagination, verbatim roundtrip invariant, empty file, out-of-range, and validation', TIMEOUT, async () => {
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-read-page-' })
+  try {
+    const vaultDir = path.join(rt.dataDir, 'notes')
+    await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+
+    // 1) Verbatim BOM + CRLF + trailing newline preserved when offset & limit omitted
+    const rawCrlf = '\uFEFF---\r\ntitle: "CRLF Note"\r\ntags: ["crlf"]\r\n---\r\n\r\nLine 6\r\nLine 7\r\nLine 8\r\n'
+    await writeFile(path.join(vaultDir, 'topics', 'crlf.md'), rawCrlf, 'utf-8')
+    await writeFile(path.join(vaultDir, 'topics', 'empty.md'), '', 'utf-8')
+
+    const full = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/crlf.md',
+    })) as NoteReadResult
+    assert.equal(full.content, rawCrlf, 'full read without offset/limit must preserve BOM, CRLF, and trailing newline byte-for-byte')
+    assert.equal('body' in full, false)
+    assert.equal('rawRecord' in full, false)
+    assert.equal(full.totalLines, 8)
+    assert.equal(full.startLine, 1)
+    assert.equal(full.endLine, 8)
+    assert.equal(full.hasMore, false)
+
+    // 2) Empty file -> totalLines: 0, startLine: 0, endLine: 0, hasMore: false
+    const emptyFull = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/empty.md',
+    })) as NoteReadResult
+    assert.equal(emptyFull.content, '')
+    assert.equal(emptyFull.totalLines, 0)
+    assert.equal(emptyFull.startLine, 0)
+    assert.equal(emptyFull.endLine, 0)
+    assert.equal(emptyFull.hasMore, false)
+
+    // 3) 1-based pagination slices raw lines (including frontmatter) while keeping full-file metadata
+    const page1 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/crlf.md',
+      offset: 1,
+      limit: 5,
+    })) as NoteReadResult
+    assert.equal(page1.startLine, 1)
+    assert.equal(page1.endLine, 5)
+    assert.equal(page1.totalLines, 8)
+    assert.equal(page1.hasMore, true)
+    assert.equal(page1.title, 'CRLF Note')
+    assert.deepEqual(page1.tags, ['crlf'])
+    assert.equal(page1.size, full.size)
+    assert.equal(page1.sha256, full.sha256)
+
+    const page2 = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/crlf.md',
+      offset: 6,
+      limit: 5,
+    })) as NoteReadResult
+    assert.equal(page2.content, 'Line 6\nLine 7\nLine 8')
+    assert.equal(page2.startLine, 6)
+    assert.equal(page2.endLine, 8)
+    assert.equal(page2.totalLines, 8)
+    assert.equal(page2.hasMore, false)
+
+    const limitOnly = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/crlf.md',
+      limit: 2,
+    })) as NoteReadResult
+    assert.equal(limitOnly.startLine, 1)
+    assert.equal(limitOnly.endLine, 2)
+    assert.equal(limitOnly.hasMore, true)
+
+    const offsetOnly = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/crlf.md',
+      offset: 7,
+    })) as NoteReadResult
+    assert.equal(offsetOnly.content, 'Line 7\nLine 8')
+    assert.equal(offsetOnly.startLine, 7)
+    assert.equal(offsetOnly.endLine, 8)
+    assert.equal(offsetOnly.hasMore, false)
+
+    // 4) offset > totalLines -> empty content, 0/0, hasMore: false
+    const pastEnd = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/crlf.md',
+      offset: 50,
+      limit: 10,
+    })) as NoteReadResult
+    assert.equal(pastEnd.content, '')
+    assert.equal(pastEnd.totalLines, 8)
+    assert.equal(pastEnd.startLine, 0)
+    assert.equal(pastEnd.endLine, 0)
+    assert.equal(pastEnd.hasMore, false)
+
+    // 5) Invalid offset / limit rejected with 400 validation_error
+    for (const bad of [
+      { path: 'topics/crlf.md', offset: 0 },
+      { path: 'topics/crlf.md', offset: -2 },
+      { path: 'topics/crlf.md', offset: 1.5 },
+      { path: 'topics/crlf.md', limit: 0 },
+      { path: 'topics/crlf.md', limit: -1 },
+      { path: 'topics/crlf.md', limit: 2.3 },
+    ]) {
+      await assertRejectsCode(
+        () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', bad),
+        'validation_error',
+        400,
+      )
+    }
+  } finally {
+    await rt.close()
+  }
+})
+
+test('@ note context references: line-aligned truncation, bounded H1-H3 remaining outline, short note no comment, honest #L contextHint, and oversized #L truncation', TIMEOUT, async () => {
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-ctx-opt-' })
+  const capturedPrompts: string[] = []
+  rt.faux.setResponses([
+    (ctx) => {
+      const messages = ctx.messages as Array<{ role?: string; content?: unknown }>
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.role !== 'user') continue
+        const c = messages[i]!.content
+        capturedPrompts.push(
+          typeof c === 'string'
+            ? c
+            : Array.isArray(c)
+              ? (c as Array<{ type?: string; text?: string }>).filter((p) => p.type === 'text').map((p) => p.text ?? '').join('')
+              : '',
+        )
+        break
+      }
+      return fauxAssistantMessage('ok')
+    },
+    (ctx) => {
+      const messages = ctx.messages as Array<{ role?: string; content?: unknown }>
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.role !== 'user') continue
+        const c = messages[i]!.content
+        capturedPrompts.push(
+          typeof c === 'string'
+            ? c
+            : Array.isArray(c)
+              ? (c as Array<{ type?: string; text?: string }>).filter((p) => p.type === 'text').map((p) => p.text ?? '').join('')
+              : '',
+        )
+        break
+      }
+      return fauxAssistantMessage('ok')
+    },
+  ])
+
+  try {
+    const vaultDir = path.join(rt.dataDir, 'notes')
+    await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+
+    // Build a long note (> 24 KiB) with frontmatter, fenced code blocks containing fake `#` headings, and > 12 remaining H1-H3 headings
+    const longLines: string[] = [
+      '---',
+      'title: "Long Architecture Spec"',
+      'tags: ["arch"]',
+      '---',
+      '',
+      '# Intro Section',
+    ]
+    for (let i = 1; i <= 320; i += 1) {
+      longLines.push(`Paragraph line ${String(i).padStart(3, '0')}: ${'alpha-beta-gamma-delta '.repeat(4)}END_${i}`)
+    }
+    longLines.push('```bash')
+    longLines.push('# Fake bash heading inside backtick fence')
+    longLines.push('## Fake H2 inside backtick fence')
+    longLines.push('```')
+    longLines.push('~~~md')
+    longLines.push('### Fake H3 inside tilde fence')
+    longLines.push('~~~')
+    longLines.push('#### Ignored H4 Heading')
+    for (let s = 1; s <= 15; s += 1) {
+      const level = s % 3 === 1 ? '#' : s % 3 === 2 ? '##' : '###'
+      longLines.push(`${level} Section ${s} 主题`)
+      longLines.push(`Body of section ${s}.`)
+    }
+    const longContent = `${longLines.join('\n')}\n`
+    await writeFile(path.join(vaultDir, 'topics', 'long.md'), longContent, 'utf-8')
+
+    const shortContent = '---\ntitle: "Short Note"\n---\n\nLine 5 A\nLine 6 B\nLine 7 C\n'
+    await writeFile(path.join(vaultDir, 'topics', 'short.md'), shortContent, 'utf-8')
+
+    // Single gigantic line (> maxBytes) to verify UTF-8 codepoint-safe partial line fallback
+    const giantLineContent = `${'汉'.repeat(3000)}\nSecond line\n`
+    await writeFile(path.join(vaultDir, 'topics', 'giant-line.md'), giantLineContent, 'utf-8')
+
+    // Pure heading extractor unit checks
+    const extracted = extractRawMarkdownHeadings(longContent, { minLevel: 1, maxLevel: 3 })
+    assert.ok(!extracted.some((h) => h.text.includes('Fake')), 'fenced code block headings must be ignored')
+    assert.ok(!extracted.some((h) => h.text.includes('Ignored H4')), 'H4 headings must be excluded from H1-H3 outline')
+    assert.equal(extracted[0]!.line, 6, '1-based line number must include YAML frontmatter')
+    const outlineStr = formatRemainingSectionsOutline(extracted, 200)
+    assert.ok(outlineStr.startsWith('Remaining sections: '))
+    assert.ok(outlineStr.includes('(+'), 'more than 12 remaining headings must emit (+N more)')
+    assert.ok(Buffer.byteLength(outlineStr, 'utf-8') <= 512, 'remaining outline must stay <= 512 UTF-8 bytes')
+
+    const resolver = rt.kernel.plugins
+      .consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+      .find((entry) => entry.pluginId === NOTES_PLUGIN_ID)!.impl
+
+    const conv = await rt.kernel.conversations.createConversation({ profileId: 'assistant', title: 'ctx-test' })
+    const convSummary = rt.kernel.conversations.getConversation(conv.id)
+
+    // 1) End-to-end turn with short whole note + #L excerpt + long whole note
+    await rt.kernel.conversations.submitInput(conv.id, 'inspect all three', {
+      origin: 'human',
+      references: [
+        { provider: NOTES_PLUGIN_ID, id: 'topics/short.md', label: 'Short Note' },
+        { provider: NOTES_PLUGIN_ID, id: 'topics/short.md#L5-L6', label: 'Short Excerpt' },
+        { provider: NOTES_PLUGIN_ID, id: 'topics/long.md', label: 'Long Spec' },
+      ],
+    })
+    await rt.kernel.conversations.waitForIdle(conv.id)
+
+    const prompt1 = capturedPrompts[0]!
+    // Short whole note: truncated="false" and NO extra XML comment
+    const shortBlock = prompt1.match(/<context_reference[^>]*id="topics\/short\.md"[^>]*>([\s\S]*?)<\/context_reference>/)
+    assert.ok(shortBlock !== null)
+    assert.ok(shortBlock[0]!.includes('truncated="false"'))
+    assert.ok(!shortBlock[1]!.includes('<!--'), 'short whole note must emit no extra comment')
+
+    // #L5-L6 proper-subset excerpt: truncated="false" + neutral contextHint comment
+    const excerptBlock = prompt1.match(/<context_reference[^>]*id="topics\/short\.md#L5-L6"[^>]*>([\s\S]*?)<\/context_reference>/)
+    assert.ok(excerptBlock !== null)
+    assert.ok(excerptBlock[0]!.includes('truncated="false"'), '#L excerpt must NOT masquerade as truncated="true"')
+    assert.ok(excerptBlock[1]!.includes('<!-- Excerpt L5-L6 of 7 lines from topics/short.md.'))
+    assert.ok(excerptBlock[1]!.includes('builtin:notes.read'))
+    assert.ok(excerptBlock[1]!.includes('builtin:notes.grep'))
+    assert.ok(excerptBlock[1]!.includes('builtin:notes.edit'))
+
+    // Long note: truncated="true", line-aligned (last injected line ends cleanly with END_k), exact continuation offset, bounded Remaining sections
+    const longBlock = prompt1.match(/<context_reference[^>]*id="topics\/long\.md"[^>]*>([\s\S]*?)<\/context_reference>/)
+    assert.ok(longBlock !== null)
+    assert.ok(longBlock[0]!.includes('truncated="true"'))
+    const hintMatch = longBlock[1]!.match(/<!-- ([\s\S]*?) -->/)
+    assert.ok(hintMatch !== null)
+    const hintText = hintMatch[1]!
+    const rangeMatch = hintText.match(/Injected lines 1-(\d+) of (\d+)\./)
+    assert.ok(rangeMatch !== null, `expected Injected lines 1-N of M in hint: ${hintText}`)
+    const injectedEnd = Number(rangeMatch[1])
+    const reportedTotal = Number(rangeMatch[2])
+    assert.equal(reportedTotal, longLines.length)
+    assert.ok(hintText.includes(`"offset":${injectedEnd + 1}`), 'continuation offset must be endLine + 1')
+    assert.ok(hintText.includes('Remaining sections: '))
+    assert.ok(!hintText.includes('Fake bash heading'), 'outline must skip fenced code blocks')
+    assert.ok(!hintText.includes('Ignored H4'), 'outline must skip H4')
+
+    // Verify zero half-line loss: last injected line is complete and notes.read(offset: endLine + 1) starts at the exact next line!
+    const contentBeforeComment = longBlock[1]!.replace(/^\n/, '').split('\n<!-- ')[0]!
+    const injectedLines = contentBeforeComment.split('\n')
+    assert.equal(injectedLines.length, injectedEnd)
+    assert.equal(injectedLines[injectedLines.length - 1], longLines[injectedEnd - 1])
+    const resumed = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'read', {
+      path: 'topics/long.md',
+      offset: injectedEnd + 1,
+      limit: 1,
+    })) as NoteReadResult
+    assert.equal(resumed.content, longLines[injectedEnd])
+
+    // 2) Full-range #L1-L7 on 7-line note -> truncated="false", NO contextHint needed
+    const fullRange = await resolver.resolve({
+      reference: { provider: NOTES_PLUGIN_ID, id: 'topics/short.md#L1-L7', label: 'All Lines' },
+      conversation: convSummary,
+      maxBytes: 24_576,
+    })
+    assert.equal(fullRange.contextHint, undefined, 'full-file #L range should not emit redundant contextHint')
+
+    // 3) Extreme single-line overflow -> UTF-8 safe cut and offset: 1
+    const giantResolved = await resolver.resolve({
+      reference: { provider: NOTES_PLUGIN_ID, id: 'topics/giant-line.md', label: 'Giant Line' },
+      conversation: convSummary,
+      maxBytes: 100,
+    })
+    assert.ok(Buffer.byteLength(giantResolved.content, 'utf-8') <= 100)
+    assert.ok(!giantResolved.content.includes('\uFFFD'))
+    assert.ok(giantResolved.readMoreHint?.includes('"offset":1'))
+
+    // 4) Oversized #L excerpt exceeding maxBytes -> line-aligned truncation + truncated="true"
+    const oversizedExcerpt = await resolver.resolve({
+      reference: { provider: NOTES_PLUGIN_ID, id: 'topics/long.md#L10-L200', label: 'Long Excerpt' },
+      conversation: convSummary,
+      maxBytes: 1024,
+    })
+    assert.ok(Buffer.byteLength(oversizedExcerpt.content, 'utf-8') <= 1024)
+    assert.ok((oversizedExcerpt.totalBytes ?? 0) > Buffer.byteLength(oversizedExcerpt.content, 'utf-8'))
+    assert.ok(oversizedExcerpt.readMoreHint?.includes('excerpt L10-L200'))
+    assert.equal(oversizedExcerpt.contextHint, undefined)
+    const excerptLines = oversizedExcerpt.content.split('\n')
+    assert.equal(excerptLines[0], longLines[9])
+    assert.equal(excerptLines[excerptLines.length - 1], longLines[9 + excerptLines.length - 1])
+    assert.ok(oversizedExcerpt.readMoreHint?.includes(`"offset":${10 + excerptLines.length}`))
+  } finally {
+    await rt.close()
+  }
+})
+
+test('builtin:notes.grep: literal single/multi-keyword search, case sensitivity, 1-based frontmatter line numbers, context lines, redaction, caps, and validation', TIMEOUT, async () => {
+  const rt = await openMinimalRuntime([createNotesPlugin()], { prefix: 'helmx-notes-grep-' })
+  try {
+    const secret = 'sk-notes-grep-secret-999'
+    rt.kernel.stash.addRedaction(secret)
+    const vaultDir = path.join(rt.dataDir, 'notes')
+    await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+
+    const veryLongLine = `prefix-keyword ${'x'.repeat(650)} tail`
+    const noteLines = [
+      '---',
+      'title: "Grep Target"',
+      'tags: ["search"]',
+      '---',
+      '',
+      'Alpha line one',
+      'Regex chars [a-z]+.*($foo) literally here',
+      `Line with secret ${secret} and marker`,
+      'BETA line uppercase',
+      veryLongLine,
+      'Closing line',
+    ]
+    await writeFile(path.join(vaultDir, 'topics', 'grep-target.md'), `${noteLines.join('\n')}\n`, 'utf-8')
+
+    // 1) Default case-insensitive literal search with context lines & 1-based line numbers including frontmatter
+    const singleHit = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', {
+      path: 'topics/grep-target.md',
+      query: 'beta',
+    })) as GrepNoteResult
+    assert.equal(singleHit.path, 'topics/grep-target.md')
+    assert.equal(singleHit.totalLines, 11)
+    assert.equal(singleHit.truncated, false)
+    assert.equal(singleHit.matches.length, 1)
+    assert.equal(singleHit.matches[0]!.line, 9)
+    assert.equal(singleHit.matches[0]!.text, 'BETA line uppercase')
+    assert.equal(singleHit.matches[0]!.before?.length, 2)
+    assert.ok(!singleHit.matches[0]!.before![1]!.includes(secret), 'before context must redact registered secrets')
+    assert.equal(singleHit.matches[0]!.after?.length, 2)
+    assert.ok(singleHit.matches[0]!.after![0]!.length <= 500 && singleHit.matches[0]!.after![0]!.endsWith('...'))
+
+    // 2) Case-sensitive search (`ignoreCase: false`)
+    const caseSensitiveMiss = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', {
+      path: 'topics/grep-target.md',
+      query: 'beta',
+      ignoreCase: false,
+    })) as GrepNoteResult
+    assert.equal(caseSensitiveMiss.matches.length, 0)
+
+    // 3) Literal regex metacharacters matched without RegExp + multi-keyword OR (`queries`)
+    const multiHit = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', {
+      path: 'topics/grep-target.md',
+      queries: ['[a-z]+.*($foo)', 'prefix-keyword'],
+      contextLines: 0,
+    })) as GrepNoteResult
+    assert.deepEqual(
+      multiHit.matches.map((m) => m.line),
+      [7, 10],
+    )
+    assert.equal(multiHit.matches[0]!.before, undefined)
+    assert.equal(multiHit.matches[0]!.after, undefined)
+    assert.ok(multiHit.matches[1]!.text.length <= 500 && multiHit.matches[1]!.text.endsWith('...'))
+
+    // 4) Secret query returns empty hits (never leaks secret presence) & matching line redacts secret
+    const secretQuery = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', {
+      path: 'topics/grep-target.md',
+      query: secret,
+    })) as GrepNoteResult
+    assert.deepEqual(secretQuery.matches, [])
+
+    const markerHit = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', {
+      path: 'topics/grep-target.md',
+      query: 'marker',
+      contextLines: 0,
+    })) as GrepNoteResult
+    assert.equal(markerHit.matches.length, 1)
+    assert.equal(markerHit.matches[0]!.line, 8)
+    assert.equal(markerHit.matches[0]!.text.includes(secret), false)
+    assert.ok(markerHit.matches[0]!.text.includes('[REDACTED]'))
+
+    // 5) maxMatches truncation AND 32 KiB output byte cap truncation
+    const manyLines = Array.from({ length: 120 }, (_, i) => `hit-${i + 1} ${'z'.repeat(420)}`).join('\n')
+    await writeFile(path.join(vaultDir, 'topics', 'many.md'), `${manyLines}\n`, 'utf-8')
+
+    const byCount = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', {
+      path: 'topics/many.md',
+      query: 'hit-',
+      contextLines: 0,
+      maxMatches: 5,
+    })) as GrepNoteResult
+    assert.equal(byCount.matches.length, 5)
+    assert.equal(byCount.truncated, true)
+
+    const byBytes = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', {
+      path: 'topics/many.md',
+      query: 'hit-',
+      contextLines: 2,
+      maxMatches: 100,
+    })) as GrepNoteResult
+    assert.equal(byBytes.truncated, true)
+    assert.ok(byBytes.matches.length < 100)
+    assert.ok(Buffer.byteLength(JSON.stringify(byBytes.matches), 'utf-8') <= 32 * 1024)
+
+    // 6) Validation errors: mutually exclusive query/queries, empty, out-of-range, illegal path
+    for (const bad of [
+      { path: 'topics/grep-target.md' },
+      { path: 'topics/grep-target.md', query: 'a', queries: ['b'] },
+      { path: 'topics/grep-target.md', query: '   ' },
+      { path: 'topics/grep-target.md', queries: [] },
+      { path: 'topics/grep-target.md', queries: Array.from({ length: 17 }, (_, i) => `k${i}`) },
+      { path: 'topics/grep-target.md', query: 'a', contextLines: 11 },
+      { path: 'topics/grep-target.md', query: 'a', maxMatches: 101 },
+      { path: '../escape.md', query: 'a' },
+    ]) {
+      await assertRejectsCode(
+        () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'grep', bad),
+        'validation_error',
+        400,
+      )
+    }
+  } finally {
+    await rt.close()
+  }
+})
+
+test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnostics, 3-segment raw-record append, BOM/CRLF preservation, CAS retry, pipeline, and Plan Mode guard', TIMEOUT, async () => {
+  const rt = await openMinimalRuntime([createNotesPlugin(), createPlanPlugin()], { prefix: 'helmx-notes-edit-' })
+  try {
+    const secret = 'sk-notes-edit-secret-777'
+    rt.kernel.stash.addRedaction(secret)
+    const vaultDir = path.join(rt.dataDir, 'notes')
+    await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
+
+    // 1) BOM + CRLF preservation + single replacement + compact return (no content) + meta.rev + FTS5 update
+    const crlfPath = path.join(vaultDir, 'topics', 'editable.md')
+    const initialCrlf = '\uFEFF---\r\ntitle: "Editable"\r\ntags: ["doc"]\r\n---\r\n\r\nFirst line.\r\nUnique target line.\r\nRepeated token.\r\nMiddle.\r\nRepeated token.\r\n'
+    await writeFile(crlfPath, initialCrlf, 'utf-8')
+    const revBefore = (rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc).rev
+
+    const singleRes = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+      path: 'topics/editable.md',
+      oldText: 'Unique target line.',
+      newText: `Updated line with ${secret} and uniquefuzzytoken.`,
+    })) as EditNoteResult
+    assert.equal('content' in singleRes, false, 'notes.edit must NOT echo full content')
+    assert.equal(singleRes.path, 'topics/editable.md')
+    assert.equal(singleRes.appliedEdits, 1)
+    assert.equal(singleRes.totalLines, 10)
+    assert.equal(singleRes.sha256.length, 64)
+
+    const afterSingleDisk = await readFile(crlfPath, 'utf-8')
+    assert.ok(afterSingleDisk.startsWith('\uFEFF'), 'BOM must be preserved')
+    assert.ok(afterSingleDisk.includes('First line.\r\nUpdated line with [REDACTED] and uniquefuzzytoken.\r\n'), 'CRLF and redaction must be enforced')
+    assert.equal(afterSingleDisk.includes(secret), false)
+    assert.equal((rt.kernel.plugins.getPublicDoc(NOTES_PLUGIN_ID, NOTES_META_DOC).value as NotesMetaDoc).rev, revBefore + 1)
+
+    const searchAfterEdit = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'search', {
+      query: 'uniquefuzzytoken',
+    })) as SearchNotesResult
+    assert.ok(searchAfterEdit.hits.some((h) => h.path === 'topics/editable.md'), 'FTS5 index must refresh after notes.edit')
+
+    // 2) 0-match -> 400 notes_edit_not_found; multi-match -> 409 notes_edit_ambiguous with exact 1-based lines
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+          path: 'topics/editable.md',
+          oldText: 'Non-existent snippet',
+          newText: 'Replacement',
+        }),
+      'notes_edit_not_found',
+      400,
+    )
+
+    let ambiguousErr: HelmxError | undefined
+    try {
+      await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+        path: 'topics/editable.md',
+        oldText: 'Repeated token.',
+        newText: 'Disambiguated',
+      })
+    } catch (err) {
+      if (err instanceof HelmxError) ambiguousErr = err
+    }
+    assert.ok(ambiguousErr !== undefined)
+    assert.equal(ambiguousErr.code, 'notes_edit_ambiguous')
+    assert.equal(ambiguousErr.status, 409)
+    assert.deepEqual((ambiguousErr.details as Record<string, unknown> | undefined)?.['lines'], [8, 10])
+    assert.ok(ambiguousErr.message.includes('8, 10'))
+
+    // 3) Atomic batch rollback: 1st edit valid, 2nd edit fails -> disk untouched!
+    const beforeBatchDisk = await readFile(crlfPath, 'utf-8')
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+          path: 'topics/editable.md',
+          edits: [
+            { oldText: 'First line.', newText: 'Should rollback.' },
+            { oldText: 'Missing second target', newText: 'Never applied' },
+          ],
+        }),
+      'notes_edit_not_found',
+      400,
+    )
+    assert.equal(await readFile(crlfPath, 'utf-8'), beforeBatchDisk, 'failed batch edit must not write partial changes')
+
+    // Valid batch succeeds atomically
+    const batchRes = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+      path: 'topics/editable.md',
+      edits: [
+        { oldText: 'First line.', newText: 'First line v2.' },
+        { oldText: 'Middle.', newText: 'Middle v2.' },
+      ],
+    })) as EditNoteResult
+    assert.equal(batchRes.appliedEdits, 2)
+    const afterBatchDisk = await readFile(crlfPath, 'utf-8')
+    assert.ok(afterBatchDisk.includes('First line v2.\r\n'))
+    assert.ok(afterBatchDisk.includes('Middle v2.\r\n'))
+
+    // 4) Explicit expectedSha256 conflict -> 409 conflict
+    await assertRejectsCode(
+      () =>
+        rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+          path: 'topics/editable.md',
+          oldText: 'Middle v2.',
+          newText: 'Middle v3.',
+          expectedSha256: '0'.repeat(64),
+        }),
+      'conflict',
+      409,
+    )
+
+    // 5) Three-segment-aware `append`: inserts before `\n---\n\n### 原始记录\n` (LF & CRLF), never inside raw record
+    const rawRecNotePath = path.join(vaultDir, 'topics', 'with-raw-record.md')
+    const rawRecInitial = [
+      '---',
+      'title: "Spoken Capture"',
+      '---',
+      '',
+      'Summary paragraph.',
+      '',
+      '---',
+      '',
+      '### 原始记录',
+      '',
+      'Original verbatim transcript.',
+      '',
+    ].join('\n')
+    await writeFile(rawRecNotePath, rawRecInitial, 'utf-8')
+
+    const appendRawRes = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+      path: 'topics/with-raw-record.md',
+      append: '## Follow-up\n\nAppended insight.',
+    })) as EditNoteResult
+    assert.equal(appendRawRes.appliedEdits, 1)
+
+    const rawRecAfter = await readFile(rawRecNotePath, 'utf-8')
+    const parsedAfterAppend = parseNoteMarkdown(rawRecAfter, 'topics/with-raw-record.md')
+    assert.equal(
+      parsedAfterAppend.body,
+      'Summary paragraph.\n\n## Follow-up\n\nAppended insight.',
+      'append must land at the end of body BEFORE ### 原始记录',
+    )
+    assert.equal(
+      parsedAfterAppend.rawRecord,
+      'Original verbatim transcript.',
+      '### 原始记录 must stay untouched verbatim',
+    )
+
+    // Ordinary CRLF note without raw record preserves CRLF on append
+    const plainCrlfPath = path.join(vaultDir, 'topics', 'plain-crlf.md')
+    await writeFile(plainCrlfPath, '---\r\ntitle: "Plain"\r\n---\r\n\r\nParagraph 1.\r\n', 'utf-8')
+    await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', {
+      path: 'topics/plain-crlf.md',
+      append: 'Paragraph 2.\nLine 2b.',
+    })
+    assert.equal(
+      await readFile(plainCrlfPath, 'utf-8'),
+      '---\r\ntitle: "Plain"\r\n---\r\n\r\nParagraph 1.\r\n\r\nParagraph 2.\r\nLine 2b.\r\n',
+    )
+
+    // 6) Implicit CAS retry on concurrent write conflict: 1st write conflicts, 2nd re-read + replay succeeds!
+    const casPath = path.join(vaultDir, 'topics', 'cas-retry.md')
+    await writeFile(casPath, '---\ntitle: "CAS"\n---\n\nAlpha\nBeta\n', 'utf-8')
+    const realFs = rt.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: vaultDir })
+    let injectedRace = false
+    const racingFs: ScopedNodeFs = {
+      ...realFs,
+      async writeTextCas(relPath, content, options) {
+        if (!injectedRace) {
+          injectedRace = true
+          // Simulate concurrent external writer adding a line to the note before our CAS write lands
+          await writeFile(casPath, '---\ntitle: "CAS"\n---\n\nAlpha\nBeta\nExternal line\n', 'utf-8')
+        }
+        return realFs.writeTextCas(relPath, content, options)
+      },
+    }
+    const retried = await editVaultNoteWithFs(
+      racingFs,
+      { path: 'topics/cas-retry.md', oldText: 'Beta', newText: 'Beta Updated' },
+      {
+        redact: (t) => t,
+        withTargetLock: (ref, fn, opts) => rt.kernel.envFabric.withTargetLock(ref, fn, opts),
+      },
+    )
+    assert.equal(injectedRace, true)
+    assert.equal(retried.appliedEdits, 1)
+    assert.equal(
+      await readFile(casPath, 'utf-8'),
+      '---\ntitle: "CAS"\n---\n\nAlpha\nBeta Updated\nExternal line\n',
+      'implicit CAS retry must preserve concurrent external edit while applying ours cleanly',
+    )
+
+    // 7) Mutually exclusive / invalid mode combinations rejected with 400 validation_error
+    for (const bad of [
+      { path: 'topics/editable.md' },
+      { path: 'topics/editable.md', oldText: 'only old' },
+      { path: 'topics/editable.md', newText: 'only new' },
+      { path: 'topics/editable.md', oldText: 'same', newText: 'same' },
+      { path: 'topics/editable.md', oldText: 'a', newText: 'b', append: 'c' },
+      { path: 'topics/editable.md', edits: [{ oldText: 'a', newText: 'b' }], append: 'c' },
+      { path: 'topics/editable.md', edits: [] },
+      { path: 'topics/editable.md', append: '   ' },
+    ]) {
+      await assertRejectsCode(
+        () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'edit', bad),
+        'validation_error',
+        400,
+      )
+    }
+
+    // 8) Real Plan Mode (`builtin:plan`) blocks non-idempotent `notes.edit` with 403 action_read_only_violation while allowing idempotent `notes.grep` / `notes.read`
+    const conv = await rt.kernel.conversations.createConversation({ profileId: 'assistant', title: 'plan-guard' })
+    await rt.kernel.plugins.invokeAction('builtin:plan', 'set_mode', {
+      conversationId: conv.id,
+      mode: 'planning',
+    })
+    const guards = rt.kernel.plugins.consumeCapability<ConversationActionGuardCapability>(
+      CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+    )
+    assert.ok(guards.length >= 1, 'builtin:plan must provide CONVERSATION_ACTION_GUARD_CAPABILITY_ID')
+    const assertGuards = (actionId: string, input: Record<string, unknown>): void => {
+      const prepared = rt.kernel.plugins.prepareAction(
+        NOTES_PLUGIN_ID,
+        actionId,
+        input,
+        { conversationId: conv.id },
+        { surface: 'run_action' },
+      )
+      for (const provider of guards) {
+        provider.impl.assertActionAllowed({
+          conversationId: conv.id,
+          pluginId: NOTES_PLUGIN_ID,
+          actionId,
+          idempotent: prepared.idempotent,
+          surface: 'run_action',
+        })
+      }
+    }
+    assertGuards('grep', { path: 'topics/editable.md', query: 'First line' })
+    assertGuards('read', { path: 'topics/editable.md', offset: 1, limit: 3 })
+    assert.throws(
+      () => assertGuards('edit', { path: 'topics/editable.md', append: 'blocked in plan mode' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'action_read_only_violation' && err.status === 403,
+    )
+  } finally {
+    await rt.close()
   }
 })

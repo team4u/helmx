@@ -530,6 +530,8 @@ test('createHelmx 全部 20 个内置插件的只读契约投影完整暴露 pre
         'create',
         'delete',
         'delete_asset',
+        'edit',
+        'grep',
         'history',
         'import_asset',
         'index',

@@ -33,8 +33,10 @@ import {
   type PluginContextResolver,
 } from '@helmx/protocol'
 import {
+  CONTEXT_REF_MAX_HINT_BYTES,
   dedupeContextReferences,
   parseWorkspaceReferenceId,
+  resolveContextReferencesBlock,
   truncateUtf8Safe,
 } from '../src/runtime/context-references.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
@@ -566,5 +568,121 @@ describe('KernelRuntime unified @ Context References', { timeout: 60_000 }, () =
     } finally {
       await kernel.close()
     }
+  })
+
+  it('validates and renders contextHint when non-truncated, redacts secrets, and enforces 1024-byte comment cap', { timeout: 60_000 }, async () => {
+    const convSummary: Parameters<typeof resolveContextReferencesBlock>[0]['conversation'] = {
+      id: 1,
+      title: 'hint-test',
+      profileId: 'default',
+      tags: [],
+      ownedBy: 'human',
+      nodeId: 'local',
+      cwd: root,
+      model: 'faux/faux-1',
+      thinkingLevel: '',
+      status: 'idle',
+      stateChangeSeq: 1,
+      completionSeq: 1,
+      unread: false,
+      pinned: false,
+      pendingAskCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const redact = (s: string): string => s.replaceAll('sk-hint-secret', '[REDACTED]')
+
+    // 1. Non-string contextHint fails loudly with 500 invalid_context_reference_result
+    await assert.rejects(
+      () =>
+        resolveContextReferencesBlock({
+          references: [{ provider: 'ext:bad-hint', id: 'doc-1', label: 'Doc 1' }],
+          conversation: convSummary,
+          readWorkspaceFile: async () => {
+            throw new Error('unused')
+          },
+          resolvePluginContextResolver: () => ({
+            async resolve() {
+              return { content: 'ok', contextHint: 123 as unknown as string }
+            },
+          }),
+          redact,
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_context_reference_result' && err.status === 500,
+    )
+
+    // 2. Non-truncated reference emits sanitized & redacted contextHint while keeping truncated="false"
+    const blockOk = await resolveContextReferencesBlock({
+      references: [
+        { provider: 'ext:hints', id: 'excerpt', label: 'Excerpt' },
+        { provider: 'ext:hints', id: 'plain', label: 'Plain' },
+        { provider: 'ext:hints', id: 'huge-context', label: 'Huge Context' },
+        { provider: 'ext:hints', id: 'huge-readmore', label: 'Huge ReadMore' },
+      ],
+      conversation: convSummary,
+      readWorkspaceFile: async () => {
+        throw new Error('unused')
+      },
+      resolvePluginContextResolver: () => ({
+        async resolve({ reference }) {
+          if (reference.id === 'excerpt') {
+            return {
+              content: 'line 10\nline 11',
+              totalBytes: Buffer.byteLength('line 10\nline 11', 'utf8'),
+              readMoreHint: 'SHOULD_NOT_APPEAR_WHEN_NOT_TRUNCATED',
+              contextHint: 'Excerpt L10--L11\nsecret sk-hint-secret',
+            }
+          }
+          if (reference.id === 'plain') {
+            return {
+              content: 'short body',
+              totalBytes: Buffer.byteLength('short body', 'utf8'),
+              readMoreHint: 'FALLBACK_ONLY',
+            }
+          }
+          if (reference.id === 'huge-context') {
+            return {
+              content: 'small',
+              totalBytes: 5,
+              contextHint: '中'.repeat(600),
+            }
+          }
+          return {
+            content: 'partial',
+            totalBytes: 9999,
+            readMoreHint: '🚀'.repeat(400),
+            contextHint: 'SHOULD_NOT_APPEAR_WHEN_TRUNCATED',
+          }
+        },
+      }),
+      redact,
+    })
+
+    assert.ok(blockOk !== undefined)
+    // Excerpt keeps truncated="false", emits sanitized+redacted contextHint, suppresses readMoreHint
+    assert.ok(blockOk.includes('id="excerpt" label="Excerpt" truncated="false"'))
+    assert.ok(blockOk.includes('<!-- Excerpt L10- -L11 secret [REDACTED] -->'))
+    assert.ok(!blockOk.includes('SHOULD_NOT_APPEAR_WHEN_NOT_TRUNCATED'))
+    assert.ok(!blockOk.includes('sk-hint-secret'))
+
+    // Plain short reference emits NO XML comment at all
+    const plainMatch = blockOk.match(/<context_reference[^>]*id="plain"[^>]*>([\s\S]*?)<\/context_reference>/)
+    assert.ok(plainMatch !== null)
+    assert.ok(!plainMatch[1]!.includes('<!--'), 'short reference without contextHint must emit no comment')
+
+    // Huge contextHint capped <= 1024 UTF-8 bytes without splitting multibyte chars
+    const hugeCtxMatch = blockOk.match(/<context_reference[^>]*id="huge-context"[^>]*truncated="false">[\s\S]*?<!-- ([\s\S]*?) -->/)
+    assert.ok(hugeCtxMatch !== null)
+    const hugeCtxBytes = Buffer.byteLength(hugeCtxMatch[1]!, 'utf8')
+    assert.ok(hugeCtxBytes > 0 && hugeCtxBytes <= CONTEXT_REF_MAX_HINT_BYTES, `expected <= 1024B, got ${hugeCtxBytes}`)
+    assert.ok(!hugeCtxMatch[1]!.includes('\uFFFD'))
+
+    // Huge readMoreHint emitted when truncated="true", suppresses contextHint, capped <= 1024 UTF-8 bytes
+    const hugeRmMatch = blockOk.match(/<context_reference[^>]*id="huge-readmore"[^>]*truncated="true">[\s\S]*?<!-- ([\s\S]*?) -->/)
+    assert.ok(hugeRmMatch !== null)
+    const hugeRmBytes = Buffer.byteLength(hugeRmMatch[1]!, 'utf8')
+    assert.ok(hugeRmBytes > 0 && hugeRmBytes <= CONTEXT_REF_MAX_HINT_BYTES, `expected <= 1024B, got ${hugeRmBytes}`)
+    assert.ok(!blockOk.includes('SHOULD_NOT_APPEAR_WHEN_TRUNCATED'))
+    assert.ok(!hugeRmMatch[1]!.includes('\uFFFD'))
   })
 })

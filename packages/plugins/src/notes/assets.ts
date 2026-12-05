@@ -32,6 +32,7 @@ import {
 } from '@helmx/protocol'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
+import { parseNoteMarkdown } from './frontmatter.js'
 import { hasControlChar } from '../shared-helpers.js'
 import { MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
 import {
@@ -1360,11 +1361,12 @@ export async function queryVaultAssetsWithFs(
   let assets: NoteAssetSummary[]
 
   if (notePath !== undefined) {
-    const note = await readVaultNoteWithFs(fs, notePath, signal)
+    const note = await readVaultNoteWithFs(fs, notePath, { signal })
+    const parsed = parseNoteMarkdown(note.content, note.path)
     const combined =
-      note.rawRecord !== undefined && note.rawRecord !== ''
-        ? `${note.body}\n\n${note.rawRecord}`
-        : note.body
+      parsed.rawRecord !== undefined && parsed.rawRecord !== ''
+        ? `${parsed.body}\n\n${parsed.rawRecord}`
+        : parsed.body
     const refs = extractNoteAssetReferences(note.path, combined)
     assets = await Promise.all(
       refs.map((ref) => inspectReferencedAssetSummaryWithFs(fs, ref.assetPath, signal)),
