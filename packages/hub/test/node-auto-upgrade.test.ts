@@ -9,8 +9,8 @@
  * - Node busy gate (active bound conversation turn) + bounded retry poll
  * - Recoverable failure exponential backoff, immediate reconnect recovery, terminal `not_supported`,
  *   concurrency deduplication, and clean `dispose()` on `app.close()`.
- * The node side is the shared `@helmx/test-kit/node-upgrade` fixture; the Hub side (`openHubApp`,
- * `provisionNode`) stays here because it is composed from `createHelmx` + `startHub`.
+ * The node side is a programmable fixture over the shared `@helmx/test-kit/node-ws` transport;
+ * the Hub side (`openHubApp`, `provisionNode`) is composed from `createHelmx` + `startHub`.
  */
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -20,14 +20,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
-import {
-  authHeaders,
-  connectUpgradeCandidate,
-  connectUpgradeFixtureNode,
-  type UpgradeFixtureNode,
-  type UpgradeFixturePlan,
-} from '@helmx/test-kit/node-upgrade'
-import type { HelmxEvent, NodeInfo, NodeInstallMode, NodeUpgradeResult, RpcResult } from '@helmx/protocol'
+import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
+import type {
+  HelmxEvent,
+  NodeHeartbeatInput,
+  NodeInfo,
+  NodeInstallMode,
+  NodeUpgradeCheckResult,
+  NodeUpgradeResult,
+  NodeUpgradeRpcInput,
+  RpcResult,
+} from '@helmx/protocol'
 import { hubVersion } from '@helmx/kernel'
 import { startHub } from '@helmx/hub-http'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
@@ -50,6 +53,140 @@ before(async () => {
 after(async () => {
   if (rootDir) rmSync(rootDir, { recursive: true, force: true })
 }, { timeout: 60_000 })
+
+interface FixturePlan {
+  rpcResult: RpcResult<NodeUpgradeResult>
+  reconnect?: { candidateVersion: string; previousVersion?: string; installMode?: NodeInstallMode }
+  commit?: false | { attemptId: string; version: string; previousVersion: string; pid: number }
+  commitDelayMs?: number
+  onUpgrade?: (input: NodeUpgradeRpcInput, callIndex: number) => Promise<RpcResult<NodeUpgradeResult>> | RpcResult<NodeUpgradeResult>
+}
+
+interface FixtureNode {
+  nodeId: string
+  close(): void
+}
+
+async function connectFixtureNode(
+  wsUrl: string,
+  nodeId: string,
+  nodeToken: string,
+  version: string,
+  options: { installMode?: NodeInstallMode; initialPlan?: FixturePlan } = {},
+): Promise<
+  FixtureNode & {
+    setPlan(plan: FixturePlan): void
+    upgradeCalls: NodeUpgradeRpcInput[]
+    checkCalls: number
+  }
+> {
+  const upgradeCalls: NodeUpgradeRpcInput[] = []
+  let checkCalls = 0
+  const candidateClosers: Array<() => void> = []
+  const state = {
+    plan: options.initialPlan as FixturePlan | undefined,
+  }
+  const connection = await openNodeWsConnection(wsUrl, nodeId, {
+    nodeCheckUpgrade: async () => {
+      checkCalls += 1
+      return { ok: true, value: { currentVersion: version, latestVersion: '9.9.9', updateAvailable: true } } as RpcResult<NodeUpgradeCheckResult>
+    },
+    nodeUpgrade: async (input: NodeUpgradeRpcInput) => {
+      const callIndex = upgradeCalls.length
+      upgradeCalls.push(input)
+      const plan = state.plan
+      if (plan === undefined) {
+        return { ok: false, error: { code: 'unknown', message: 'fixture did not configure an upgrade plan' } }
+      }
+      if (plan.onUpgrade !== undefined) {
+        return await plan.onUpgrade(input, callIndex)
+      }
+      if (plan.reconnect !== undefined) {
+        const reconnectVersion = plan.reconnect.candidateVersion
+        const attemptId = input.attemptId ?? ''
+        setTimeout(() => {
+          connection.close()
+          void connectCandidate(wsUrl, nodeId, nodeToken, reconnectVersion, attemptId, plan, candidateClosers)
+        }, 10).unref()
+      }
+      return plan.rpcResult
+    },
+  })
+
+  const registered = await connection.rpc.register(
+    fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: options.installMode }),
+  )
+  if (!registered.ok) {
+    // Fail closed on a half-connected node: drop the socket so a rejected fixture never lingers.
+    connection.close()
+    throw new Error(`fixture register failed:${registered.reason ?? 'unknown'}`)
+  }
+
+  return {
+    nodeId,
+    upgradeCalls,
+    get checkCalls() {
+      return checkCalls
+    },
+    setPlan(plan) {
+      state.plan = plan
+    },
+    close() {
+      for (const closeCandidate of candidateClosers.splice(0)) closeCandidate()
+      connection.close()
+    },
+  }
+}
+
+async function connectCandidate(
+  wsUrl: string,
+  nodeId: string,
+  nodeToken: string,
+  version: string,
+  attemptId: string,
+  plan: FixturePlan,
+  candidateClosers: Array<() => void> = [],
+): Promise<void> {
+  // The candidate answers nothing on its own side: it only registers and commits through the gateway.
+  const connection = await openNodeWsConnection(wsUrl, nodeId, {}).catch(() => undefined)
+  if (connection === undefined) return
+  candidateClosers.push(connection.close)
+  const outcome = await connection.rpc
+    .register(
+      fixtureNodeRegisterInput({
+        nodeId,
+        nodeToken,
+        version,
+        installMode: plan.reconnect?.installMode,
+        upgradeAttemptId: attemptId,
+      }),
+    )
+    .catch(() => undefined)
+  if (outcome === undefined || !outcome.ok) return
+  const commit = plan.commit
+  if (commit === false) return
+  const sendCommit = async (): Promise<void> => {
+    const payload: NodeHeartbeatInput = {
+      upgradeCommit:
+        commit !== undefined
+          ? commit
+          : {
+              attemptId,
+              version,
+              previousVersion: plan.reconnect?.previousVersion ?? '1.0.0',
+              pid: 4321,
+            },
+    }
+    await connection.rpc.heartbeat(nodeId, payload).catch(() => undefined)
+  }
+  if ((plan.commitDelayMs ?? 0) > 0) {
+    setTimeout(() => {
+      void sendCommit()
+    }, plan.commitDelayMs).unref()
+    return
+  }
+  await sendCommit()
+}
 
 async function openHubApp(
   dir: string,
@@ -108,14 +245,13 @@ async function openHubApp(
   }
 }
 
-/** Issues a node credential through the Hub API and connects the shared upgrade fixture node with it. */
 async function provisionNode(
   hubUrl: string,
   token: string,
   nodeId: string,
   version: string,
-  options: { installMode?: NodeInstallMode; initialPlan?: UpgradeFixturePlan } = {},
-): Promise<UpgradeFixtureNode & { nodeToken: string }> {
+  options: { installMode?: NodeInstallMode; initialPlan?: FixturePlan } = {},
+): Promise<Awaited<ReturnType<typeof connectFixtureNode>> & { nodeToken: string }> {
   const issue = await fetch(`${hubUrl}/api/nodes/issue`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -124,8 +260,12 @@ async function provisionNode(
   assert.equal(issue.status, 201, 'issuing node token failed')
   const { token: nodeToken } = (await issue.json()) as { token: string }
   const wsUrl = hubUrl.replace(/^http/, 'ws')
-  const connected = await connectUpgradeFixtureNode(wsUrl, { nodeId, nodeToken, version, ...options })
+  const connected = await connectFixtureNode(wsUrl, nodeId, nodeToken, version, options)
   return Object.assign(connected, { nodeToken })
+}
+
+function authHeaders(token: string): Record<string, string> {
+  return { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
 }
 
 // ---------------------------------------------------------------------------
@@ -294,10 +434,7 @@ test('auto-upgrade startup gate: defers older node during two-phase boot (autoSt
   try {
     assert.equal(app.kernel.started, false)
     const issued = await app.kernel.nodes.issueNodeToken('boot-node')
-    const node = await connectUpgradeFixtureNode(app.hub.url.replace(/^http/, 'ws'), {
-      nodeId: 'boot-node',
-      nodeToken: issued.token,
-      version: '0.0.1',
+    const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'boot-node', issued.token, '0.0.1', {
       installMode: 'release',
       initialPlan: {
         rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
@@ -366,10 +503,7 @@ test('auto-upgrade busy gate: defers while bound conversation has an active turn
     await turnStarted
     assert.ok(app.kernel.describeNodeBusy('busy-node'), 'bound active turn must mark node busy')
 
-    const node = await connectUpgradeFixtureNode(app.hub.url.replace(/^http/, 'ws'), {
-      nodeId: 'busy-node',
-      nodeToken: issued.token,
-      version: '0.0.1',
+    const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'busy-node', issued.token, '0.0.1', {
       installMode: 'release',
       initialPlan: {
         rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
@@ -449,18 +583,19 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
               if (attemptSeen === 1) {
                 return { ok: false, error: { code: 'unknown', message: 'npm 404 not propagated yet' } }
               }
-              const candidatePlan: UpgradeFixturePlan = {
+              const candidatePlan: FixturePlan = {
                 rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
                 reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
               }
               setTimeout(() => {
-                void connectUpgradeCandidate(wsUrl, {
-                  nodeId: 'retry-backoff-node',
-                  nodeToken: retryNode.nodeToken,
-                  version: hubVersion(),
-                  attemptId: input.attemptId ?? '',
-                  plan: candidatePlan,
-                })
+                void connectCandidate(
+                  wsUrl,
+                  'retry-backoff-node',
+                  retryNode.nodeToken,
+                  hubVersion(),
+                  input.attemptId ?? '',
+                  candidatePlan,
+                )
               }, 10).unref()
               return candidatePlan.rpcResult
             },
@@ -520,10 +655,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
 
         // Reconnect BEFORE backoffUntil (500ms) expires -> must NOT hammer immediately; re-arms timer.
         reconnNow += 100
-        const earlyConn = await connectUpgradeFixtureNode(reconnWs, {
-          nodeId: 'reconn-node',
-          nodeToken: firstConn.nodeToken,
-          version: '0.0.1',
+        const earlyConn = await connectFixtureNode(reconnWs, 'reconn-node', firstConn.nodeToken, '0.0.1', {
           installMode: 'release',
           initialPlan: { rpcResult: { ok: false, error: { code: 'unknown', message: 'should not be called early' } } },
         })
@@ -546,10 +678,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
 
         // Reconnect AFTER backoffUntil expires -> retries immediately and converges.
         reconnNow += 500
-        const secondConn = await connectUpgradeFixtureNode(reconnWs, {
-          nodeId: 'reconn-node',
-          nodeToken: firstConn.nodeToken,
-          version: '0.0.1',
+        const secondConn = await connectFixtureNode(reconnWs, 'reconn-node', firstConn.nodeToken, '0.0.1', {
           installMode: 'release',
           initialPlan: {
             rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
@@ -577,7 +706,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
           installMode: 'release',
           initialPlan: { rpcResult: { ok: false, error: { code: 'not_supported', message: 'unmanaged foreground daemon' } } },
         })
-        let unsup2: UpgradeFixtureNode | undefined
+        let unsup2: Awaited<ReturnType<typeof connectFixtureNode>> | undefined
         try {
           await waitFor(
             () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'unsup-node')?.autoUpgrade?.status === 'not_supported',
@@ -589,10 +718,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
           assert.equal(unsup1.upgradeCalls.length, 1, 'not_supported must not retry on timer')
           unsup1.close()
           await waitFor(() => app.kernel.nodes.listNodesSync().find((n) => n.id === 'unsup-node')?.online === false, 10_000, 'unsup offline')
-          unsup2 = await connectUpgradeFixtureNode(wsUrl, {
-            nodeId: 'unsup-node',
-            nodeToken: unsup1.nodeToken,
-            version: '0.0.1',
+          unsup2 = await connectFixtureNode(wsUrl, 'unsup-node', unsup1.nodeToken, '0.0.1', {
             installMode: 'release',
             initialPlan: { rpcResult: { ok: false, error: { code: 'not_supported', message: 'unmanaged foreground daemon' } } },
           })
@@ -725,10 +851,7 @@ test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mo
         10_000,
         'legacy-code2 goes offline',
       )
-      const legacy2 = await connectUpgradeFixtureNode(wsUrl, {
-        nodeId: 'legacy-code2',
-        nodeToken: legacy1.nodeToken,
-        version: '0.0.1',
+      const legacy2 = await connectFixtureNode(wsUrl, 'legacy-code2', legacy1.nodeToken, '0.0.1', {
         initialPlan: {
           rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
           reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
@@ -787,10 +910,7 @@ test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mo
         10_000,
         'legacy-to-release offline before release reconnect',
       )
-      const releaseConn = await connectUpgradeFixtureNode(wsUrl, {
-        nodeId: 'legacy-to-release',
-        nodeToken: recoveryLegacy.nodeToken,
-        version: '0.0.1',
+      const releaseConn = await connectFixtureNode(wsUrl, 'legacy-to-release', recoveryLegacy.nodeToken, '0.0.1', {
         installMode: 'release',
         initialPlan: {
           rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
@@ -890,10 +1010,7 @@ test('createHelmx app.close() disposes coordinator and clears kernel autoUpgrade
   const dir = await mkdtemp(join(rootDir, 'auto-dispose-'))
   const app = await openHubApp(dir, { autoStart: false })
   const issued = await app.kernel.nodes.issueNodeToken('dispose-node')
-  const node = await connectUpgradeFixtureNode(app.hub.url.replace(/^http/, 'ws'), {
-    nodeId: 'dispose-node',
-    nodeToken: issued.token,
-    version: '0.0.1',
+  const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'dispose-node', issued.token, '0.0.1', {
     installMode: 'release',
   })
   await waitFor(
@@ -956,10 +1073,7 @@ test('auto-upgrade bounded retries: stays silent on intermediate failures, notif
         10_000,
         'exhaust-node offline before reconnect check',
       )
-      const node2 = await connectUpgradeFixtureNode(wsUrl, {
-        nodeId: 'exhaust-node',
-        nodeToken: node1.nodeToken,
-        version: '0.0.1',
+      const node2 = await connectFixtureNode(wsUrl, 'exhaust-node', node1.nodeToken, '0.0.1', {
         installMode: 'release',
         initialPlan: {
           rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
@@ -1354,18 +1468,19 @@ test('NodeAutoUpgradeCoordinator.retryNow and POST /api/nodes/:id/auto-upgrade/r
             },
           }
         }
-        const plan: UpgradeFixturePlan = {
+        const plan: FixturePlan = {
           rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
           reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
         }
         setTimeout(() => {
-          void connectUpgradeCandidate(app.hub.url.replace(/^http/, 'ws'), {
-            nodeId: 'retry-ui-node',
-            nodeToken: node.nodeToken,
-            version: hubVersion(),
-            attemptId: input.attemptId ?? '',
+          void connectCandidate(
+            app.hub.url.replace(/^http/, 'ws'),
+            'retry-ui-node',
+            node.nodeToken,
+            hubVersion(),
+            input.attemptId ?? '',
             plan,
-          })
+          )
         }, 10).unref()
         return plan.rpcResult
       },

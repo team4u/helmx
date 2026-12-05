@@ -24,9 +24,9 @@
       "types": "./src/dom.ts",
       "default": "./src/dom.ts"
     },
-    "./node-upgrade": {
-      "types": "./src/node-upgrade.ts",
-      "default": "./src/node-upgrade.ts"
+    "./node-ws": {
+      "types": "./src/node-ws.ts",
+      "default": "./src/node-ws.ts"
     }
   },
   "scripts": {

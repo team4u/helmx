@@ -1,7 +1,7 @@
 /**
  * `@helmx/test-kit` unit tests: cover the full public contract of the isomorphic DTO factories,
  * async control utilities, Node directory and env isolation, HTTP Mock Hub, Git template
- * fixtures, and the node-side WebSocket upgrade fixture (`./node-upgrade`).
+ * fixtures, and the node-side `/ws/node` WebSocket transport (`./node-ws`).
  */
 
 import assert from 'node:assert/strict'
@@ -17,7 +17,7 @@ import { createBirpc } from 'birpc'
 import * as ts from 'typescript'
 import { WebSocket, WebSocketServer } from 'ws'
 import { normalizeTargetPath } from '@helmx/protocol/browser'
-import type { NodeEnvRpcFunctions, NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult, NodeUpgradeResult, RpcResult } from '@helmx/protocol'
+import type { NodeEnvRpcFunctions, NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult, NodeUpgradeRpcInput } from '@helmx/protocol'
 import {
   assertRejectsCode,
   deferred,
@@ -57,12 +57,7 @@ import {
 } from '../src/node.js'
 import { startMockHub } from '../src/http.js'
 import { createGitTemplate, initGitRepo } from '../src/git.js'
-import {
-  authHeaders,
-  connectUpgradeCandidate,
-  connectUpgradeFixtureNode,
-  type UpgradeFixtureNode,
-} from '../src/node-upgrade.js'
+import { fixtureNodeRegisterInput, openNodeWsConnection } from '../src/node-ws.js'
 import {
   NoopResizeObserver,
   ensureHappyDom,
@@ -859,11 +854,12 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
 })
 
 // ---------------------------------------------------------------------------
-// @helmx/test-kit/node-upgrade: node-side WebSocket upgrade fixture (characterization)
+// @helmx/test-kit/node-ws: node-side /ws/node transport (characterization)
 //
-// A minimal in-process /ws/node gateway (http + WebSocketServer + birpc) records every
-// register / heartbeat and lets the tests call nodeCheckUpgrade / nodeUpgrade on the Hub side,
-// locking the contract both node-upgrade suites (hub, kernel) rely on.
+// A minimal in-process gateway (http + WebSocketServer + birpc) records register / heartbeat
+// and calls the node's functions on the Hub side. Only the shared transport's own risks are
+// covered here (framing, idempotent close, refused socket); upgrade choreography is exercised
+// by the hub and kernel node-upgrade suites built on it.
 // ---------------------------------------------------------------------------
 
 type GatewayLocalFunctions = {
@@ -871,11 +867,11 @@ type GatewayLocalFunctions = {
   heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
 }
 
-/** The two upgrade RPCs the fixture always implements (protocol declares them optional for older daemons). */
-type NodeUpgradeRpcFunctions = Required<Pick<NodeEnvRpcFunctions, 'nodeCheckUpgrade' | 'nodeUpgrade'>>
+/** The two RPCs the transport tests implement on the node side (optional in the protocol for older daemons). */
+type FixtureNodeFunctions = Required<Pick<NodeEnvRpcFunctions, 'nodeCheckUpgrade' | 'nodeUpgrade'>>
 
 function createHubSideRpc(socket: WebSocket, local: GatewayLocalFunctions) {
-  return createBirpc<NodeUpgradeRpcFunctions, GatewayLocalFunctions>(local, {
+  return createBirpc<FixtureNodeFunctions, GatewayLocalFunctions>(local, {
     post: (data: unknown) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data))
     },
@@ -897,7 +893,7 @@ function createHubSideRpc(socket: WebSocket, local: GatewayLocalFunctions) {
 interface GatewayConnection {
   socket: WebSocket
   rpc: ReturnType<typeof createHubSideRpc>
-  /** Resolves when the fixture side closes this connection. */
+  /** Resolves when the node side closes this connection. */
   closed: Promise<void>
 }
 
@@ -905,11 +901,10 @@ interface FakeGateway {
   wsUrl: string
   /** Every register input in arrival order; the i-th register belongs to the i-th connection. */
   registers: NodeRegisterInput[]
-  /** Every heartbeat in arrival order, across all connections. */
   heartbeats: Array<{ nodeId: string; input: NodeHeartbeatInput | undefined }>
   connections: GatewayConnection[]
-  /** Result the gateway hands to the next `register`; tests flip it to exercise rejection. */
-  registerResult: NodeRegisterResult
+  /** Stop listening and terminate every server-side socket. Idempotent. */
+  close(): Promise<void>
 }
 
 async function startFakeGateway(t: TestContext): Promise<FakeGateway> {
@@ -920,13 +915,17 @@ async function startFakeGateway(t: TestContext): Promise<FakeGateway> {
     registers: [],
     heartbeats: [],
     connections: [],
-    registerResult: { ok: true, heartbeatMs: 60_000 },
+    async close() {
+      for (const connection of gateway.connections) connection.socket.terminate()
+      await new Promise<void>((resolve) => wss.close(() => resolve()))
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
   }
   wss.on('connection', (socket) => {
     const rpc = createHubSideRpc(socket, {
       register: async (input) => {
         gateway.registers.push(input)
-        return gateway.registerResult
+        return { ok: true, heartbeatMs: 60_000 }
       },
       heartbeat: async (nodeId, input) => {
         gateway.heartbeats.push({ nodeId, input })
@@ -939,280 +938,64 @@ async function startFakeGateway(t: TestContext): Promise<FakeGateway> {
   const address = server.address()
   assert.ok(address !== null && typeof address !== 'string')
   gateway.wsUrl = `ws://127.0.0.1:${address.port}`
-  t.after(
-    async () => {
-      for (const connection of gateway.connections) connection.socket.terminate()
-      await new Promise<void>((resolve) => wss.close(() => resolve()))
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-    },
-    { timeout: 60_000 },
-  )
+  t.after(() => gateway.close(), { timeout: 60_000 })
   return gateway
 }
 
-/** The gateway connection whose register input satisfies `predicate` (every connection registers exactly once). */
-function connectionRegisteredAs(gateway: FakeGateway, predicate: (input: NodeRegisterInput) => boolean): GatewayConnection {
-  const index = gateway.registers.findIndex(predicate)
-  assert.ok(index >= 0, 'expected a matching register record')
-  return gateway.connections[index]!
-}
-
-const heartbeatsOf = (gateway: FakeGateway, nodeId: string) => gateway.heartbeats.filter((h) => h.nodeId === nodeId)
-
-const UPGRADED: RpcResult<NodeUpgradeResult> = {
-  ok: true,
-  value: { ok: true, previousVersion: '1.0.0', targetVersion: '2.0.0', upgraded: true },
-}
-
-test('connectUpgradeFixtureNode announces the declared identity and scripts nodeCheckUpgrade / nodeUpgrade per plan', { timeout: 60_000 }, async (t) => {
+test('openNodeWsConnection: JSON birpc round-trips both ways, drops non-JSON frames, and close() is idempotent, reaches the gateway and fails later calls explicitly', { timeout: 60_000 }, async (t) => {
   const gateway = await startFakeGateway(t)
-  const nodes: UpgradeFixtureNode[] = []
-  t.after(
-    () => {
-      for (const node of nodes) node.close()
-    },
-    { timeout: 60_000 },
-  )
-
-  const node = await connectUpgradeFixtureNode(gateway.wsUrl, {
-    nodeId: 'fx-main',
-    nodeToken: 'fx-main:secret',
-    version: '1.2.3',
-    installMode: 'release',
+  const checkReply = { ok: true, value: { currentVersion: '1.2.3', latestVersion: '9.9.9', updateAvailable: true } }
+  const connection = await openNodeWsConnection(gateway.wsUrl, 'fx-node', {
+    nodeCheckUpgrade: async () => checkReply,
+    nodeUpgrade: async (input: NodeUpgradeRpcInput) => ({ ok: false, error: { code: 'not_supported', message: `fixture got ${input.targetVersion}` } }),
   })
-  nodes.push(node)
-  assert.equal(node.nodeId, 'fx-main')
-  assert.equal(gateway.registers.length, 1)
-  // Upgrade-capable daemon: the capability is declared explicitly and the token travels only in the register body.
-  assert.deepEqual(gateway.registers[0], {
-    nodeId: 'fx-main',
-    token: 'fx-main:secret',
-    hostname: 'upgrade-fixture',
-    platform: process.platform,
-    version: '1.2.3',
-    capabilities: { upgrades: true },
-    installMode: 'release',
-  })
-  const hubSide = connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-main').rpc
+  const serverSide = gateway.connections[0]!
 
-  assert.deepEqual(await hubSide.nodeCheckUpgrade({ registryUrl: 'https://registry.npmjs.org' }), {
-    ok: true,
-    value: { currentVersion: '1.2.3', latestVersion: '9.9.9', updateAvailable: true },
-  })
-  assert.equal(node.checkCalls, 1)
-
-  // No plan: the fixture fails explicitly instead of inventing an upgrade outcome.
-  assert.deepEqual(await hubSide.nodeUpgrade({ targetVersion: '2.0.0' }), {
+  // Hub -> node through the gateway.
+  assert.deepEqual(await serverSide.rpc.nodeCheckUpgrade({}), checkReply)
+  assert.deepEqual(await serverSide.rpc.nodeUpgrade({ targetVersion: '2.0.0', attemptId: 'a-1' }), {
     ok: false,
-    error: { code: 'unknown', message: 'fixture did not configure an upgrade plan' },
+    error: { code: 'not_supported', message: 'fixture got 2.0.0' },
   })
-  node.setPlan({ rpcResult: UPGRADED })
-  assert.deepEqual(await hubSide.nodeUpgrade({ targetVersion: '2.0.0', attemptId: 'a-1' }), UPGRADED)
-  // onUpgrade owns the whole call when present (sees the call index and the verbatim input) and
-  // replaces the reconnect scripting entirely: the plan below carries a reconnect, yet no candidate opens.
-  node.setPlan({
-    rpcResult: UPGRADED,
-    reconnect: { candidateVersion: '2.0.0' },
-    onUpgrade: (input, callIndex) => ({ ok: false, error: { code: 'not_supported', message: `call ${callIndex} force=${String(input.force)}` } }),
-  })
-  const overridden = await hubSide.nodeUpgrade({ targetVersion: '2.0.0', force: true })
-  assert.ok(overridden.ok === false)
-  if (overridden.ok) return
-  assert.equal(overridden.error.code, 'not_supported')
-  assert.equal(overridden.error.message, 'call 2 force=true')
-  await new Promise((resolve) => setTimeout(resolve, 60))
-  assert.equal(gateway.registers.length, 1)
 
+  // node -> Hub: the fixture daemon identity, then a heartbeat commit.
   assert.deepEqual(
-    node.upgradeCalls.map((call) => [call.targetVersion, call.attemptId ?? null, call.force ?? null]),
-    [
-      ['2.0.0', null, null],
-      ['2.0.0', 'a-1', null],
-      ['2.0.0', null, true],
-    ],
+    await connection.rpc.register(
+      fixtureNodeRegisterInput({ nodeId: 'fx-node', nodeToken: 'fx-node:secret', version: '1.2.3', installMode: 'release' }),
+    ),
+    { ok: true, heartbeatMs: 60_000 },
   )
-
-  // Legacy daemon shape: no installMode announced.
-  const legacy = await connectUpgradeFixtureNode(gateway.wsUrl, { nodeId: 'fx-legacy', nodeToken: 'fx-legacy:secret', version: '0.0.1' })
-  nodes.push(legacy)
-  assert.equal('installMode' in gateway.registers[1]!, false)
-  assert.equal('upgradeAttemptId' in gateway.registers[1]!, false)
-
-  // HTTP helper for the Hub's bearer API (the token spelling both node-upgrade suites use).
-  assert.deepEqual(authHeaders('tok-1'), { authorization: 'Bearer tok-1', 'content-type': 'application/json' })
-
-  // close() is idempotent and reaches the gateway.
-  node.close()
-  node.close()
-  legacy.close()
-  await connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-main').closed
-  await connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-legacy').closed
-})
-
-test('connectUpgradeFixtureNode fails explicitly (and drops the socket) when the gateway rejects registration', { timeout: 60_000 }, async (t) => {
-  const gateway = await startFakeGateway(t)
-  gateway.registerResult = { ok: false, heartbeatMs: 0, reason: 'invalid token' }
-  await assert.rejects(
-    connectUpgradeFixtureNode(gateway.wsUrl, { nodeId: 'fx-denied', nodeToken: 'bad', version: '1.0.0' }),
-    /fixture register failed:invalid token/,
-  )
-  gateway.registerResult = { ok: false, heartbeatMs: 0 }
-  await assert.rejects(
-    connectUpgradeFixtureNode(gateway.wsUrl, { nodeId: 'fx-denied-2', nodeToken: 'bad', version: '1.0.0' }),
-    /fixture register failed:unknown/,
-  )
-  assert.equal(gateway.registers.length, 2)
-  await Promise.all(gateway.connections.map((connection) => connection.closed))
-})
-
-test('reconnect scripting: replies first, drops the old socket, registers the candidate with attemptId and commits per plan', { timeout: 60_000 }, async (t) => {
-  const gateway = await startFakeGateway(t)
-  const nodes: UpgradeFixtureNode[] = []
-  t.after(
-    () => {
-      for (const node of nodes) node.close()
+  assert.deepEqual(gateway.registers, [
+    {
+      nodeId: 'fx-node',
+      token: 'fx-node:secret',
+      hostname: 'upgrade-fixture',
+      platform: process.platform,
+      version: '1.2.3',
+      capabilities: { upgrades: true },
+      installMode: 'release',
     },
-    { timeout: 60_000 },
-  )
-
-  // Default commit: the candidate identity, reconnect.previousVersion and a fixed pid.
-  const node = await connectUpgradeFixtureNode(gateway.wsUrl, {
-    nodeId: 'fx-rc',
-    nodeToken: 'fx-rc:secret',
-    version: '1.0.0',
-    installMode: 'release',
-    initialPlan: { rpcResult: UPGRADED, reconnect: { candidateVersion: '2.0.0', previousVersion: '1.0.0', installMode: 'release' } },
-  })
-  nodes.push(node)
-  const oldConnection = connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-rc' && r.upgradeAttemptId === undefined)
-  assert.deepEqual(await oldConnection.rpc.nodeUpgrade({ targetVersion: '2.0.0', attemptId: 'att-rc' }), UPGRADED)
-  await oldConnection.closed
-  await waitFor(() => gateway.registers.some((r) => r.nodeId === 'fx-rc' && r.upgradeAttemptId === 'att-rc'))
-  const candidate = connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-rc' && r.upgradeAttemptId === 'att-rc')
-  assert.equal(candidate.socket.readyState, WebSocket.OPEN)
-  assert.deepEqual(gateway.registers[1], {
-    nodeId: 'fx-rc',
-    token: 'fx-rc:secret',
-    hostname: 'upgrade-fixture',
-    platform: process.platform,
-    version: '2.0.0',
-    capabilities: { upgrades: true },
-    installMode: 'release',
-    upgradeAttemptId: 'att-rc',
-  })
-  await waitFor(() => heartbeatsOf(gateway, 'fx-rc').length === 1)
-  assert.deepEqual(heartbeatsOf(gateway, 'fx-rc'), [
-    { nodeId: 'fx-rc', input: { upgradeCommit: { attemptId: 'att-rc', version: '2.0.0', previousVersion: '1.0.0', pid: 4321 } } },
   ])
-  // The candidate socket belongs to the node: close() takes it down too.
-  node.close()
-  await candidate.closed
+  const commit = { attemptId: 'a-1', version: '2.0.0', previousVersion: '1.2.3', pid: 4321 }
+  assert.equal(await connection.rpc.heartbeat('fx-node', { upgradeCommit: commit }), true)
+  assert.deepEqual(gateway.heartbeats, [{ nodeId: 'fx-node', input: { upgradeCommit: commit } }])
 
-  // commit: false -> the candidate registers but never commits (registration alone must never confirm).
-  const noCommit = await connectUpgradeFixtureNode(gateway.wsUrl, {
-    nodeId: 'fx-nocommit',
-    nodeToken: 'k2',
-    version: '1.0.0',
-    initialPlan: { rpcResult: UPGRADED, reconnect: { candidateVersion: '2.0.0' }, commit: false },
-  })
-  nodes.push(noCommit)
-  await connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-nocommit' && r.upgradeAttemptId === undefined).rpc.nodeUpgrade({
-    targetVersion: '2.0.0',
-    attemptId: 'att-nc',
-  })
-  await waitFor(() => gateway.registers.some((r) => r.nodeId === 'fx-nocommit' && r.upgradeAttemptId === 'att-nc'))
-  await new Promise((resolve) => setTimeout(resolve, 80))
-  assert.deepEqual(heartbeatsOf(gateway, 'fx-nocommit'), [])
+  // A non-JSON frame from the gateway is dropped without breaking the channel.
+  serverSide.socket.send('not json')
+  assert.deepEqual(await serverSide.rpc.nodeCheckUpgrade({}), checkReply)
 
-  // Explicit commit is forwarded verbatim; a reconnect without installMode yields a legacy-shaped candidate.
-  const explicit = await connectUpgradeFixtureNode(gateway.wsUrl, {
-    nodeId: 'fx-explicit',
-    nodeToken: 'k3',
-    version: '1.0.0',
-    initialPlan: {
-      rpcResult: UPGRADED,
-      reconnect: { candidateVersion: '2.0.0' },
-      commit: { attemptId: 'att-x', version: '2.0.0', previousVersion: '0.9.0', pid: 7 },
-    },
-  })
-  nodes.push(explicit)
-  await connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-explicit' && r.upgradeAttemptId === undefined).rpc.nodeUpgrade({
-    targetVersion: '2.0.0',
-    attemptId: 'att-ignored',
-  })
-  await waitFor(() => heartbeatsOf(gateway, 'fx-explicit').length === 1)
-  assert.deepEqual(heartbeatsOf(gateway, 'fx-explicit'), [
-    { nodeId: 'fx-explicit', input: { upgradeCommit: { attemptId: 'att-x', version: '2.0.0', previousVersion: '0.9.0', pid: 7 } } },
-  ])
-  const explicitCandidate = connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-explicit' && r.upgradeAttemptId === 'att-ignored')
-  assert.equal(explicitCandidate.socket.readyState, WebSocket.OPEN)
-  const explicitRegister = gateway.registers.find((r) => r.nodeId === 'fx-explicit' && r.upgradeAttemptId === 'att-ignored')!
-  assert.equal('installMode' in explicitRegister, false)
+  // close() is idempotent, the gateway observes it (event latch, no fixed wait), and a closed
+  // transport rejects further calls instead of silently dropping them.
+  connection.close()
+  connection.close()
+  await serverSide.closed
+  assert.equal(serverSide.socket.readyState, WebSocket.CLOSED)
+  await assert.rejects(connection.rpc.heartbeat('fx-node'), /rpc is closed/)
 })
 
-test('commitDelayMs holds the candidate commit back; the default previousVersion is 1.0.0 when reconnect omits it', { timeout: 60_000 }, async (t) => {
+test('openNodeWsConnection rejects when the gateway refuses the socket instead of resolving a half-open connection', { timeout: 60_000 }, async (t) => {
   const gateway = await startFakeGateway(t)
-  const node = await connectUpgradeFixtureNode(gateway.wsUrl, {
-    nodeId: 'fx-delay',
-    nodeToken: 'k4',
-    version: '1.0.0',
-    initialPlan: { rpcResult: UPGRADED, reconnect: { candidateVersion: '2.0.0' }, commitDelayMs: 300 },
-  })
-  try {
-    await connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-delay' && r.upgradeAttemptId === undefined).rpc.nodeUpgrade({
-      targetVersion: '2.0.0',
-      attemptId: 'att-d',
-    })
-    await waitFor(() => gateway.registers.some((r) => r.nodeId === 'fx-delay' && r.upgradeAttemptId === 'att-d'))
-    const candidateRegister = gateway.registers.find((r) => r.nodeId === 'fx-delay' && r.upgradeAttemptId === 'att-d')!
-    assert.equal('installMode' in candidateRegister, false)
-    const candidate = connectionRegisteredAs(gateway, (r) => r.nodeId === 'fx-delay' && r.upgradeAttemptId === 'att-d')
-    // Registered, but the commit is still held back by commitDelayMs.
-    assert.deepEqual(heartbeatsOf(gateway, 'fx-delay'), [])
-    await waitFor(() => heartbeatsOf(gateway, 'fx-delay').length === 1)
-    assert.deepEqual(heartbeatsOf(gateway, 'fx-delay'), [
-      { nodeId: 'fx-delay', input: { upgradeCommit: { attemptId: 'att-d', version: '2.0.0', previousVersion: '1.0.0', pid: 4321 } } },
-    ])
-    node.close()
-    await candidate.closed
-  } finally {
-    node.close()
-  }
-})
-
-test('connectUpgradeCandidate registers a candidate on demand and commits per plan without a parent node', { timeout: 60_000 }, async (t) => {
-  const gateway = await startFakeGateway(t)
-  await connectUpgradeCandidate(gateway.wsUrl, {
-    nodeId: 'fx-cand',
-    nodeToken: 'k5',
-    version: '3.0.0',
-    attemptId: 'att-c',
-    plan: { rpcResult: UPGRADED },
-  })
-  assert.equal(gateway.registers.length, 1)
-  assert.deepEqual(gateway.registers[0], {
-    nodeId: 'fx-cand',
-    token: 'k5',
-    hostname: 'upgrade-fixture',
-    platform: process.platform,
-    version: '3.0.0',
-    capabilities: { upgrades: true },
-    upgradeAttemptId: 'att-c',
-  })
-  assert.deepEqual(heartbeatsOf(gateway, 'fx-cand'), [
-    { nodeId: 'fx-cand', input: { upgradeCommit: { attemptId: 'att-c', version: '3.0.0', previousVersion: '1.0.0', pid: 4321 } } },
-  ])
-  // A standalone candidate is owned by nobody: it stays open until the gateway goes away.
-  assert.equal(gateway.connections[0]!.socket.readyState, WebSocket.OPEN)
-
-  // Resolves after the candidate registered (commit: false -> no heartbeat at all).
-  await connectUpgradeCandidate(gateway.wsUrl, {
-    nodeId: 'fx-cand-nc',
-    nodeToken: 'k6',
-    version: '3.0.0',
-    attemptId: 'att-nc2',
-    plan: { rpcResult: UPGRADED, commit: false },
-  })
-  assert.equal(gateway.registers.length, 2)
-  assert.deepEqual(heartbeatsOf(gateway, 'fx-cand-nc'), [])
+  await gateway.close()
+  await assert.rejects(openNodeWsConnection(gateway.wsUrl, 'fx-dead', {}), /ECONNREFUSED/)
+  assert.deepEqual(gateway.connections, [])
 })
