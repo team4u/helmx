@@ -24,7 +24,6 @@ import {
   type JsonSafeObject,
   type JsonSafeValue,
   type JsonSchema,
-  type LocalizedText,
 } from '@helmx/protocol'
 import { isAbsoluteAgentPath } from '@helmx/protocol'
 import type {
@@ -186,20 +185,9 @@ export const WORKFLOW_RUNS_DOC = 'runs' as const
 /** 全局紧凑角标文档名（仅每会话 count/tone/footerText，不含完整 run 摘要）。 */
 export const WORKFLOW_RUN_BADGES_DOC = 'run-badges' as const
 
-interface WorkflowConversationBadgeSummary {
-  count: number
-  tone?: 'warn' | 'accent' | 'neutral'
-  footerText?: LocalizedText
-}
-
 /** `builtin:workflow` 会话级文档 `runs` 的分片快照（当前会话及后代的 run，保留直接归属）。 */
 export interface WorkflowRunSessionDocState {
   runs: WorkflowRunSummary[]
-}
-
-/** `builtin:workflow` 全局紧凑角标文档 `run-badges` 的结构化快照。 */
-export interface WorkflowRunBadgesDocState {
-  byConversation: Record<string, WorkflowConversationBadgeSummary>
 }
 
 // ---------------------------------------------------------------------------

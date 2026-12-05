@@ -580,7 +580,8 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         async handler(input, context) {
           const target = await registry.resolveVaultTarget(input?.vault)
           const scanned = await scanVaultNotesWithFs(target.fs, { signal: context.signal })
-          // Refresh search index for this vault opportunistically when scanning (zero extra RPCs on remote!).
+          // Refresh search index for this vault opportunistically when scanning: unchanged notes are skipped by
+          // (mtime, size) and only changed notes are re-read through `readNote`.
           if (!context.signal?.aborted) {
             try {
               await indexSync.get().syncVault(

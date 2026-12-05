@@ -9,7 +9,7 @@
  *   `NoteReadResult` seed) so `+ New Note` opens a peer workspace tab directly in edit
  *   mode with title focus without encoding transient edit flags in the URL;
  * - Stored via `Symbol.for(...)` on `globalThis` so separately compiled bundles and test
- *   imports share one store while `resetNotesCacheForTests()` guarantees test isolation.
+ *   imports share one store; `resetNotesCacheForTests()` restores the pristine store between tests.
  */
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import {
@@ -291,11 +291,6 @@ export function invalidateNotesVaultIndex(vaultId?: string): void {
   }
 }
 
-export function invalidateNotesVaults(): void {
-  const store = getStore()
-  store.vaultsStale = true
-}
-
 export function clearNotesVaultIndexOfflineState(vaultId: string): void {
   const store = getStore()
   const entry = store.indexByVault.get(vaultId)
@@ -316,11 +311,6 @@ export function markPendingInitialEdit(tabKey: string, seedNote?: NoteReadResult
   if (seedNote !== undefined) {
     store.pendingCreatedNoteByTabKey.set(tabKey, seedNote)
   }
-}
-
-export function hasPendingInitialEdit(tabKey: string): boolean {
-  if (tabKey === '') return false
-  return getStore().pendingInitialEditByTabKey.has(tabKey)
 }
 
 export function consumePendingInitialEdit(tabKey: string): {

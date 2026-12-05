@@ -18,7 +18,7 @@
  */
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { type WorkflowRunSummary } from '../contracts.js'
-import { isAncestorOrSelf } from '../lineage.js'
+import { isAncestorOrSelf } from './lineage.js'
 
 /** 后台子代理插话纠偏的 timeline.renderer 标记（meta.renderer 精确匹配，宿主零业务特判）。 */
 export const SUBAGENT_STEER_RENDERER = 'workflow:subagent-steer'
