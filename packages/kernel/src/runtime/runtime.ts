@@ -723,6 +723,12 @@ export class KernelRuntime {
     if (this.nodeControl.hasActiveOutputSinks(nodeId) || this.nodes.activeExecCount(nodeId) > 0) {
       return 'in-flight remote exec(s) on node'
     }
+    if (this.pluginHost !== undefined) {
+      const pluginBusy = this.pluginHost.describeNodeBusy(nodeId)
+      if (pluginBusy !== undefined) {
+        return pluginBusy
+      }
+    }
     return undefined
   }
 

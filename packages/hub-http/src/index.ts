@@ -86,4 +86,13 @@ export {
   type HubHandle,
   type NodeServerKernelTarget,
 } from './node-server.js'
+export {
+  attachPluginChannelGateway,
+  isWsOriginAllowed,
+  PLUGIN_WS_FIRST_FRAME_MAX_BYTES,
+  PLUGIN_WS_FIRST_FRAME_TIMEOUT_MS,
+  type PluginChannelGatewayHandle,
+  type PluginChannelGatewayOptions,
+  type PluginChannelGatewayTarget,
+} from './ws-plugin-gateway.js'
 export { createStaticServe, StaticServe } from './static.js'

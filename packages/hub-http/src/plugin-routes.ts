@@ -36,7 +36,7 @@ import { decodeSegment, findPluginRoute } from './route-match.js'
 import { snapshotDocOf } from './session-doc-routes.js'
 import { eventStreamResponse } from './sse.js'
 import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
-import type { RouteContext } from './route-context.js'
+import { parseOptionalJsonObjectBody, type RouteContext } from './route-context.js'
 
 export type PluginRoutesHost = Pick<
   PluginHost,
@@ -64,6 +64,9 @@ export type PluginRoutesHost = Pick<
       | 'beginTask'
       | 'endTask'
       | 'assertConversationActionGuard'
+      | 'issueChannelTicket'
+      | 'consumeChannelTicket'
+      | 'getChannelConfig'
     >
   >
 
@@ -192,7 +195,19 @@ export async function handlePluginsDomain(
   const fourth = segments[3]
   const fifth = segments[4]
 
-  // Streaming, compiled module bundle, and dynamic plugin sub-routes stay outside CORE_OPERATIONS.
+  // Streaming, channel ticket issuance, compiled module bundle, and dynamic plugin sub-routes stay outside CORE_OPERATIONS.
+  if (
+    second !== undefined &&
+    third === 'channels' &&
+    fourth !== undefined &&
+    fifth === 'ticket' &&
+    segments.length === 5 &&
+    method === 'POST'
+  ) {
+    const pluginId = requireIdParam(second, 'pluginId')
+    const channelId = requireIdParam(fourth, 'channelId')
+    return issueChannelTicketResponse(ctx, kernel, redactor, pluginId, channelId)
+  }
   if (second !== undefined && third === 'docs' && fourth !== undefined && fifth === 'events' && segments.length === 5 && method === 'GET') {
     const pluginId = requireIdParam(second, 'pluginId')
     return sessionDocEventsResponse(ctx, kernel, redactor, pluginId, decodeSegment(fourth))
@@ -271,8 +286,42 @@ export async function handleActionsDomain(
 }
 
 // ---------------------------------------------------------------------------
-// Internal helpers: doc SSE / client.mjs / dynamic route dispatch
+// Internal helpers: channel tickets / doc SSE / client.mjs / dynamic route dispatch
 // ---------------------------------------------------------------------------
+
+/**
+ * `POST /api/plugins/:pluginId/channels/:channelId/ticket`: issues a resource-bound one-time
+ * channel ticket for user-authenticated callers (`authKind === 'user'` only).
+ */
+async function issueChannelTicketResponse(
+  ctx: RouteContext,
+  kernel: Pick<PluginRoutesTarget, 'plugins'>,
+  redactor: JsonRedactor | undefined,
+  pluginId: string,
+  channelId: string,
+): Promise<Response> {
+  if (ctx.authKind !== 'user') {
+    return errorResponse(
+      redactor,
+      403,
+      'forbidden',
+      'channel ticket issuance requires user authentication',
+    )
+  }
+  if (kernel.plugins.issueChannelTicket === undefined) {
+    return errorResponse(
+      redactor,
+      501,
+      'not_supported',
+      'Current kernel does not support plugin channels',
+    )
+  }
+  const rawScope = await parseOptionalJsonObjectBody(ctx.request, (body) => body)
+  const result = await kernel.plugins.issueChannelTicket(pluginId, channelId, rawScope, {
+    authKind: 'user',
+  })
+  return jsonOk(redactor, result)
+}
 
 /** Parses `?conversationId=N` query param as a positive safe integer (400 otherwise). */
 function parseConversationIdQuery(url: URL): number | undefined {

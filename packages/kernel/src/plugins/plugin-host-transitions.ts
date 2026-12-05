@@ -20,6 +20,7 @@ import {
 } from '../runtime/diagnostics.js';
 import type { CapabilityRegistry } from './capability-registry.js';
 import type { CapabilityServiceRegistry } from './capability-service-registry.js';
+import type { PluginChannelRegistry } from './channel-registry.js';
 import type { PluginDocRegistry } from './doc-registry.js';
 import type { HookPipeline } from './hooks.js';
 import {
@@ -43,6 +44,7 @@ export interface PluginHostRegistries {
   capabilityServiceRegistry: CapabilityServiceRegistry;
   uiRegistry: UiRegistry;
   docRegistry: PluginDocRegistry;
+  channelRegistry: PluginChannelRegistry;
 }
 
 export interface PluginTransitionContext extends PluginHostRegistries {
@@ -65,13 +67,14 @@ export function requirePlugin(
 
 export function removePluginRegistries(
   pluginId: string,
-  registries: Pick<PluginHostRegistries, 'capabilityRegistry' | 'capabilityServiceRegistry' | 'uiRegistry' | 'docRegistry'>,
+  registries: Pick<PluginHostRegistries, 'capabilityRegistry' | 'capabilityServiceRegistry' | 'uiRegistry' | 'docRegistry' | 'channelRegistry'>,
   notifyCapabilities = true,
 ): void {
   registries.capabilityRegistry.removePlugin(pluginId);
   const affectedCapabilities = registries.capabilityServiceRegistry.removePlugin(pluginId);
   registries.uiRegistry.removePlugin(pluginId);
   registries.docRegistry.removePlugin(pluginId);
+  registries.channelRegistry.removePlugin(pluginId);
   if (notifyCapabilities && affectedCapabilities.length > 0) {
     registries.capabilityServiceRegistry.notifyChanged(affectedCapabilities);
   }
@@ -97,6 +100,9 @@ export async function teardownPluginState(
   opts: { stopServices: boolean },
   registries: PluginHostRegistries,
 ): Promise<void> {
+  // Revoke pending channel tickets and close active connections with (4009, 'plugin_stopped')
+  // before stopping services so no new or live channel frames race with teardown.
+  registries.channelRegistry.closePluginSessions(state.definition.id);
   await teardownPlugin(state, opts, (s) => clearPluginRegistrations(s, registries));
 }
 
@@ -135,7 +141,7 @@ export function purgePluginEntries(
   pluginId: string,
   ctx: Pick<
     PluginTransitionContext,
-    'plugins' | 'tracker' | 'capabilityRegistry' | 'capabilityServiceRegistry' | 'uiRegistry' | 'docRegistry'
+    'plugins' | 'tracker' | 'capabilityRegistry' | 'capabilityServiceRegistry' | 'uiRegistry' | 'docRegistry' | 'channelRegistry'
   >,
 ): void {
   const existing = ctx.plugins.get(pluginId);

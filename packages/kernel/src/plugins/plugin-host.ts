@@ -23,6 +23,8 @@ import {
   type MaybePromise,
   type PluginActionContext,
   type PluginBuildProvider,
+  type PluginChannelAuthContext,
+  type PluginChannelTicketResult,
   type PluginClientBundle,
   type PluginConfigCatalogEntry,
   type PluginConfigFieldSchema,
@@ -48,6 +50,11 @@ import { buildPluginConfigCatalogEntry, buildPluginManifestProjection } from './
 import { PluginTaskTracker } from './tracking.js';
 import { PluginDocRegistry } from './doc-registry.js';
 import { PluginKvRegistry } from './kv-registry.js';
+import {
+  PluginChannelRegistry,
+  type ConsumedChannelTicket,
+  type PluginChannelConfig,
+} from './channel-registry.js';
 import { CapabilityServiceRegistry } from './capability-service-registry.js';
 import {
   CapabilityRegistry,
@@ -122,6 +129,7 @@ export class PluginHost {
   protected tracker = new PluginTaskTracker();
   protected docRegistry: PluginDocRegistry;
   protected kvRegistry: PluginKvRegistry;
+  protected channelRegistry: PluginChannelRegistry;
   protected capabilityRegistry = new CapabilityRegistry();
   protected capabilityServiceRegistry = new CapabilityServiceRegistry();
   protected uiRegistry: UiRegistry;
@@ -170,6 +178,10 @@ export class PluginHost {
       (text) => this.redactProjectionText(text),
       { maxValueBytes: options.maxKvValueBytes },
     );
+    this.channelRegistry = new PluginChannelRegistry({
+      ...(options.channelTicketTtlMs !== undefined ? { ticketTtlMs: options.channelTicketTtlMs } : {}),
+      ...(options.channelNow !== undefined ? { now: options.channelNow } : {}),
+    });
   }
 
   // --- register and lifecycle -------------------------------------------------------
@@ -326,7 +338,10 @@ export class PluginHost {
       if (!this.servicesStarted) return;
       const stopping = enabledStatesInDependencyOrder(this.plugins);
       for (const state of stopping) {
-        if (state.enabled) state.phase = 'deactivating';
+        if (state.enabled) {
+          state.phase = 'deactivating';
+          this.channelRegistry.closePluginSessions(state.definition.id);
+        }
       }
       try {
         await stopEnabledPluginServices(stopping);
@@ -405,6 +420,116 @@ export class PluginHost {
   listUi(): PluginUiContribution[] {
     this.assertNotDisposed();
     return this.uiRegistry.listUi(getActiveEnabledPluginIds(this.plugins));
+  }
+
+  /**
+   * Issues a resource-bound one-time channel ticket for an active plugin channel after running
+   * the plugin's `authorizeTicket(rawScope, authCtx)` callback.
+   */
+  async issueChannelTicket(
+    pluginId: string,
+    channelId: string,
+    rawScope: unknown,
+    authCtx: PluginChannelAuthContext,
+  ): Promise<PluginChannelTicketResult> {
+    this.assertNotDisposed();
+    const state = requirePlugin(this.plugins, pluginId);
+    assertActive(state);
+    return this.channelRegistry.issueTicket({
+      pluginId,
+      channelId,
+      rawScope,
+      authCtx,
+      getLifecycle: () => {
+        if (this.disposed) return undefined;
+        const current = this.plugins.get(pluginId);
+        if (current === undefined) return undefined;
+        return {
+          active: isPluginStateActive(current) && current.servicesStopped !== true,
+          epoch: current.epoch,
+        };
+      },
+      tracker: this.tracker,
+    });
+  }
+
+  /**
+   * Atomically consumes a one-time channel ticket, verifying target `(pluginId, channelId)`,
+   * expiration, active plugin state, and matching epoch before returning the attachable grant.
+   */
+  consumeChannelTicket(
+    pluginId: string,
+    channelId: string,
+    ticket: string,
+  ): ConsumedChannelTicket {
+    this.assertNotDisposed();
+    return this.channelRegistry.consumeTicket({
+      pluginId,
+      channelId,
+      ticket,
+      getLifecycle: () => {
+        if (this.disposed) return undefined;
+        const current = this.plugins.get(pluginId);
+        if (current === undefined) return undefined;
+        return {
+          active: isPluginStateActive(current) && current.servicesStopped !== true,
+          epoch: current.epoch,
+        };
+      },
+    });
+  }
+
+  /** Returns transport-relevant channel configuration (`maxPayloadBytes`) for an active channel, if registered. */
+  getChannelConfig(pluginId: string, channelId: string): PluginChannelConfig | undefined {
+    this.assertNotDisposed();
+    const state = this.plugins.get(pluginId);
+    const active = state !== undefined && isPluginStateActive(state) && state.servicesStopped !== true;
+    return this.channelRegistry.getChannelConfig(pluginId, channelId, active);
+  }
+
+  /**
+   * Aggregates optional `nodeBusyReason(nodeId)` hooks across all active plugins' started services
+   * (zero plugin-ID hardcoding). Isolates thrown errors or invalid return values per service by
+   * emitting a redacted diagnostic and reporting an honest fail-closed busy reason.
+   */
+  describeNodeBusy(nodeId: string): string | undefined {
+    this.assertNotDisposed();
+    const reasons: string[] = [];
+    for (const [pluginId, state] of this.plugins) {
+      if (!isPluginStateActive(state) || state.servicesStopped === true) continue;
+      for (const svc of state.services) {
+        if (!svc.started || svc.nodeBusyReason === undefined) continue;
+        try {
+          const reason = svc.nodeBusyReason(nodeId);
+          if (reason === undefined) continue;
+          if (typeof reason !== 'string') {
+            const diagMessage = `Plugin ${pluginId} service ${svc.id} returned invalid nodeBusyReason (${typeof reason})`;
+            (this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic)({
+              level: 'error',
+              source: 'plugins.node_busy',
+              message: diagMessage,
+            });
+            reasons.push(diagMessage);
+            continue;
+          }
+          const trimmed = reason.trim();
+          if (trimmed.length > 0) {
+            reasons.push(this.redactProjectionText(trimmed));
+          }
+        } catch (err) {
+          const errMessage = err instanceof Error ? err.message : String(err);
+          const diagMessage = `Plugin ${pluginId} service ${svc.id} nodeBusyReason check failed: ${errMessage}`;
+          (this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic)({
+            level: 'error',
+            source: 'plugins.node_busy',
+            message: diagMessage,
+            error: err,
+          });
+          reasons.push(this.redactProjectionText(diagMessage));
+        }
+      }
+    }
+    return reasons.length > 0 ? reasons.join('; ') : undefined;
   }
 
   consumeCapability<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>> {
@@ -718,6 +843,7 @@ export class PluginHost {
         this.capabilityRegistry.removePlugin(coreOwnerId);
       }
       this.coreOwnerIds.clear();
+      this.channelRegistry.dispose();
       for (const state of statesSnapshot) {
         const release = state.releaseTsRoot;
         state.releaseTsRoot = undefined;
@@ -742,6 +868,7 @@ export class PluginHost {
       capabilityServiceRegistry: this.capabilityServiceRegistry,
       uiRegistry: this.uiRegistry,
       docRegistry: this.docRegistry,
+      channelRegistry: this.channelRegistry,
     };
   }
 
@@ -777,6 +904,7 @@ export class PluginHost {
       uiRegistry: this.uiRegistry,
       docRegistry: this.docRegistry,
       kvRegistry: this.kvRegistry,
+      channelRegistry: this.channelRegistry,
       configStore: this.configStore,
       getActivePluginIds: () => new Set(getActiveEnabledPluginIds(this.plugins)),
       hostDeps: {

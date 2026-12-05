@@ -15,6 +15,18 @@ export type { PluginDocStore, PluginSessionDocStore, PluginDocRegistryOptions } 
 export { PLUGIN_DOC_MAX_JSON_BYTES } from './doc-registry.js';
 export type { PluginKvStore, PluginKvRawEntry, PluginKvRegistryOptions } from './kv-registry.js';
 export { PLUGIN_KV_MAX_VALUE_BYTES } from './kv-registry.js';
+export {
+  PluginChannelRegistry,
+  PLUGIN_CHANNEL_TICKET_TTL_MS,
+  PLUGIN_CHANNEL_DEFAULT_MAX_PAYLOAD_BYTES,
+  PLUGIN_CHANNEL_MAX_PAYLOAD_UPPER_BOUND,
+  PLUGIN_CHANNEL_STOPPED_CLOSE_CODE,
+  PLUGIN_CHANNEL_STOPPED_CLOSE_REASON,
+  type ConsumedChannelTicket,
+  type PluginChannelConfig,
+  type PluginChannelLifecycleInfo,
+  type PluginChannelRegistryOptions,
+} from './channel-registry.js';
 export { CAPABILITY_ID_PATTERN } from './capability-service-registry.js';
 export {
   type ActionCallerIdentity,
