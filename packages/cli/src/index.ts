@@ -23,10 +23,6 @@ import { buildIo, type Io, type RunCliOptions } from './options.js'
 import { CliError, describeError, errorEnvelope, formatHumanError } from './errors.js'
 import { dataDirFor, loadCliCredential } from './credentials.js'
 
-export interface CompletedRun {
-  exitCode: number
-}
-
 function isDirectRun(): boolean {
   if (process.argv[1] === undefined) return false
   try {

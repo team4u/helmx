@@ -40,7 +40,7 @@ import {
 } from './plugin-host-transitions.js';
 import { assertProvidersIdle, registerProviders } from './provider-coordinator.js';
 import { assertNoLiveTasks } from './service-coordinator.js';
-import type { PluginHostBackend, PluginProviderPort, PluginState } from './types.js';
+import type { PluginHostBackend, PluginInUseItem, PluginProviderPort, PluginState } from './types.js';
 import type { ClientLifecycleLookup } from './ui-registry.js';
 
 export interface PluginLifecycleContext extends PluginTransitionContext {
@@ -201,6 +201,21 @@ export async function runRegisterTransaction(
   ctx.emitPluginChanged(state);
 }
 
+/**
+ * Reject with `409 plugin_in_use` when an enabled plugin declares persistent resource usages (`verb` names the
+ * rejected mutation in the message). Synchronous on purpose: each transaction awaits `collectPluginInUse` itself,
+ * so the verdict, the second idle check and the `deactivating` phase commit run in the same continuation.
+ */
+function assertPluginNotInUse(pluginId: string, usages: PluginInUseItem[], verb: 'unregistering' | 'disabling'): void {
+  if (usages.length === 0) return;
+  throw new HelmxError(
+    'plugin_in_use',
+    `Plugin ${pluginId} has ${usages.length} active resource usage(s); ${verb} may break dependent features (pass force to override)`,
+    409,
+    { pluginId, usages },
+  );
+}
+
 export async function runUnregisterTransaction(
   pluginId: string,
   options: { force?: boolean; skipInUse?: boolean },
@@ -215,19 +230,13 @@ export async function runUnregisterTransaction(
     return;
   }
   assertPluginIdle(pluginId, state, ctx);
+  // `skipInUse`: uninstall flows already hold their own usage guarantee and skip the probe entirely.
   if (options.force !== true && options.skipInUse !== true) {
     const usages = await collectPluginInUse(pluginId, state, {
       plugins: ctx.plugins,
       host: ctx.host,
     });
-    if (usages.length > 0) {
-      throw new HelmxError(
-        'plugin_in_use',
-        `Plugin ${pluginId} has ${usages.length} active resource usage(s); unregistering may break dependent features (pass force to override)`,
-        409,
-        { pluginId, usages },
-      );
-    }
+    assertPluginNotInUse(pluginId, usages, 'unregistering');
   }
   // Re-check idle synchronously after async in-use probes and mark deactivating before stopping.
   assertPluginIdle(pluginId, state, ctx);
@@ -301,14 +310,7 @@ export async function runDisableTransaction(
       plugins: ctx.plugins,
       host: ctx.host,
     });
-    if (usages.length > 0) {
-      throw new HelmxError(
-        'plugin_in_use',
-        `Plugin ${pluginId} has ${usages.length} active resource usage(s); disabling may break dependent features (pass force to override)`,
-        409,
-        { pluginId, usages },
-      );
-    }
+    assertPluginNotInUse(pluginId, usages, 'disabling');
   }
   // Re-check idle after async in-use probes and mark deactivating synchronously to prevent TOCTOU races.
   assertPluginIdle(pluginId, state, ctx);

@@ -1137,17 +1137,6 @@ export function classifyTestFilePool(tsOrNull, absFilePath, options = {}) {
   };
 }
 
-/**
- * Analyze a single test file on disk (backwards-compatible wrapper around `classifyTestFilePool`).
- * @param {typeof import('typescript')} ts
- * @param {string} absFilePath
- * @returns {{ pure: boolean, pool: 'pure' | 'dom-shared' | 'node-shared' | 'isolated', reasons: string[] }}
- */
-export function analyzeTestFilePurity(ts, absFilePath) {
-  const { pure, pool, reasons } = classifyTestFilePool(ts, absFilePath);
-  return { pure, pool, reasons };
-}
-
 /** Decide whether pass-through args alter runner isolation, concurrency, or the output report format. */
 export function shouldDisableSharding(extraArgs) {
   return extraArgs.some((arg) => {
@@ -1202,41 +1191,6 @@ export function balanceShardsLpt(files, shardCount, weightFn) {
   return buckets
     .filter((b) => b.files.length > 0)
     .sort((a, b) => b.weight - a.weight || a.files[0].localeCompare(b.files[0]));
-}
-
-/**
- * Legacy helper: split files into pure shards and non-pure files (retained for unit tests/callers).
- */
-export function partitionFilesForSharding({
-  ts,
-  repoRoot,
-  files,
-  cpus,
-  filesPerShard = 8,
-  weightFn,
-}) {
-  const pureFiles = [];
-  const isolatedFiles = [];
-  for (const rel of files) {
-    const abs = path.isAbsolute(rel) ? rel : path.join(repoRoot, rel);
-    if (classifyTestFilePool(ts, abs, { repoRoot }).pure) pureFiles.push(rel);
-    else isolatedFiles.push(rel);
-  }
-
-  const byWeightDesc = (a, b) => weightFn(b) - weightFn(a) || a.localeCompare(b);
-  pureFiles.sort(byWeightDesc);
-  isolatedFiles.sort(byWeightDesc);
-
-  if (pureFiles.length === 0) {
-    return { pureFiles, isolatedFiles, shards: [] };
-  }
-
-  const shardCount = Math.min(
-    Math.max(1, cpus),
-    Math.max(1, Math.ceil(pureFiles.length / filesPerShard)),
-  );
-  const shards = balanceShardsLpt(pureFiles, shardCount, weightFn).map((b) => b.files);
-  return { pureFiles, isolatedFiles, shards };
 }
 
 const sumWeight = (files, weightFn) => files.reduce((s, f) => s + Math.max(1, weightFn(f)), 0);

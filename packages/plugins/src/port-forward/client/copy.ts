@@ -45,7 +45,6 @@ export const PF_FILTER_EMPTY: LocalizedText = {
 }
 
 export const PF_COL_STATUS: LocalizedText = { en: 'Status', 'zh-CN': '状态' }
-export const PF_COL_CONNS: LocalizedText = { en: 'Connections', 'zh-CN': '连接数' }
 
 export const PF_NODE_OFFLINE: LocalizedText = { en: 'Offline', 'zh-CN': '离线' }
 export const PF_NODE_UNKNOWN: LocalizedText = { en: 'Unknown', 'zh-CN': '未知' }

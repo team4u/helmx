@@ -220,5 +220,3 @@ export function useProfileForm({ profile, isNew, open, onSaved, onDeleted }: Pro
     handleConfirmDelete,
   }
 }
-
-export type ProfileForm = ReturnType<typeof useProfileForm>

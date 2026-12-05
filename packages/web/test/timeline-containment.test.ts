@@ -9,7 +9,6 @@ import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { renderToString } from 'react-dom/server'
 import {
-  CONTAINMENT_INTRINSIC_PX,
   OUTLINE_ACTIVE_LINE_PX,
   OUTLINE_BOTTOM_ZONE_PX,
   containmentClassName,
@@ -92,10 +91,9 @@ describe("timeline-containment", () => {
     assert.equal(estimateContainmentBucket(card), 'md')
   })
 
-  test('containmentClassName 与 CONTAINMENT_INTRINSIC_PX 对应 CSS 分桶类', { timeout: 60_000 }, () => {
+  test('containmentClassName 输出各分桶的 CSS 类名', { timeout: 60_000 }, () => {
     for (const bucket of ['xs', 'sm', 'md', 'lg'] as const) {
       assert.equal(containmentClassName(bucket), `tl-cv-${bucket}`)
-      assert.ok(CONTAINMENT_INTRINSIC_PX[bucket] > 0)
     }
   })
 

@@ -6,7 +6,6 @@ export {
   assertConversationExpectedStateSeq,
   assertNotSelfConversationId,
   assertNotSelfConversationMutation,
-  assertOptionalExpectedStateSeq,
   assertValidConversationOwnership,
   normalizeConversationListFilter,
   normalizeConversationSearchInput,
@@ -18,9 +17,7 @@ export {
   type ConversationMutationAccess,
 } from './conversation-guards.js'
 export {
-  looksLikePluginPathTarget,
   readSanitizedPluginConfig,
-  redactPluginConfigValues,
   resolvePluginDoctorTarget,
   type PluginConfigReadHost,
   type PluginDoctorTargetInput,

@@ -2,7 +2,8 @@
  * Artifact preview controller hook (pure .ts, Fast Refresh safe).
  *
  * Shared by `ArtifactPreviewModal` and `ArtifactPreviewSurface`:
- * - Blob loading with generation-race guard & ObjectURL lifecycle cleanup (`usePreviewBlobLoad`);
+ * - Blob loading with generation-race guard, ObjectURL lifecycle cleanup and silent revalidation
+ *   (`useRefreshablePreviewBlobLoad`);
  * - Artifact metadata lookup + on-demand `loadConversationArtifacts` via stable ref;
  * - Reactive MIME fallback so deep-link metadata arrival decodes text without re-fetching;
  * - Preview kind derivation, Markdown Rich/Source view & outline sync, and browser download.

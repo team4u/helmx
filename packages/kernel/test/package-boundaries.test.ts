@@ -339,7 +339,7 @@ test('config file mechanism lives only in @helmx/env-io and the kernel binds it 
   const envIo = packages.find(({ manifest }) => manifest.name === '@helmx/env-io')!
   assert.ok(envIo, 'missing standalone package @helmx/env-io')
   // The former `packages/kernel/src/services/config.ts` must not reappear: the locked JSON config file mechanism
-  // (in-process file lock, atomic write, write generations + invalidation listeners) has exactly one home.
+  // (in-process file lock, atomic write, write generations) has exactly one home.
   assert.ok(!existsSync(join(kernel.root, 'src/services/config.ts')), 'kernel must not carry the config file mechanism')
   assert.ok('@helmx/env-io' in (kernel.manifest.dependencies ?? {}), 'kernel must declare @helmx/env-io as a production dependency')
   // Injection boundary: assembly binds `JsonConfigFile` to `<dataDir>/config.json` and hands kernel consumers only the

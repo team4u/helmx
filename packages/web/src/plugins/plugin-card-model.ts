@@ -3,7 +3,7 @@
  *
  * - 优先展示插件定义自带的 description 与 icon（summaryOf 透传，外部插件同样生效）；
  * - 未声明描述时依据能力透视生成（tools/actions/hooks 计数），未声明图标时回退
- *   系统默认占位图标（DEFAULT_PLUGIN_ICON: 'puzzle'）；
+ *   系统默认占位图标（'puzzle'）；
  * - 不按插件 ID 硬编码任何业务特判——属性是插件自己的事，前端只负责展示。
  */
 import type { HelmxLocale, PluginSummary, ScreenSpec } from '@helmx/protocol/browser'
@@ -11,9 +11,6 @@ import { resolveLocalizedText } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 import type { GroupedUiSpecs } from '../lib/types.js'
-
-/** 插件中心默认占位图标（当插件未显式提供 icon 时使用）。 */
-export const DEFAULT_PLUGIN_ICON = 'puzzle'
 
 export function getPluginDescription(
   plugin: PluginSummary,

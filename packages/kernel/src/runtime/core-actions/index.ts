@@ -25,12 +25,11 @@
  *   credential writes / `providers.set` / `nodes.issue` / `auth.*` / `plugins.{install,update,remove}` /
  *   `env.exec` stay `action: false` (never exposed in LLM tool context).
  *
- * Layout: one module per domain under `./core-actions/` (`conversation` / `profile` / `model` / `node` /
- * `plugin` / `ask` / `skill`), shared schema fragments and the strict-JSON registrar in `./shared.ts`;
- * this module is the composition root.
+ * Layout: one module per domain under `./core-actions/` (`ask` / `conversation` / `model` / `node` / `plugin`
+ * with its `plugin-management` port resolver / `profile` / `skill` / `template`), all driven by the generic
+ * registrar in `./from-operations.ts` over the shared building blocks in `./shared.ts`; this module is the
+ * composition root.
  */
-import type { PluginActionSpec } from '@helmx/protocol'
-import type { RegistrableActionSpec } from '../../plugins/capability-registry.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerAskCoreActions } from './ask.js'
@@ -41,36 +40,19 @@ import { registerPluginCoreActions } from './plugin.js'
 import { registerProfileCoreActions } from './profile.js'
 import { registerSkillCoreActions } from './skill.js'
 import { registerTemplateCoreActions } from './template.js'
-import { registerCore, type CoreActionRegistrar } from './shared.js'
 
 /**
- * Register all kernel-owned `core:*` actions onto `pluginHost`. Kernel handlers go through `registerCore`
- * (strict-JSON output normalization); delegated identities (plugin-owned policy, no handler) pass straight
- * through so the registry binds them to their delegate action.
+ * Register all kernel-owned `core:*` actions onto `pluginHost`: every domain module drives
+ * `registerCoreActionsFromOperations`, which normalizes kernel handler outputs to strict JSON and binds
+ * delegated identities (plugin-owned policy, no handler) to their delegate action.
  */
 export function registerCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: PluginHost): void {
-  const hostProxy = {
-    registerCoreAction: <TIn, TOut>(
-      ownerId: string,
-      spec: RegistrableActionSpec<TIn, TOut>,
-      options?: Parameters<PluginHost['registerCoreAction']>[2],
-    ): void => {
-      if (options?.delegate !== undefined) {
-        pluginHost.registerCoreAction(ownerId, spec, options)
-        return
-      }
-      if (spec.handler === undefined) {
-        throw new Error(`Core action ${ownerId}.${spec.id} declares neither handler nor delegate`)
-      }
-      registerCore(pluginHost, ownerId, spec as PluginActionSpec<TIn, TOut>)
-    },
-  } as CoreActionRegistrar
-  registerConversationCoreActions(runtime, hostProxy)
-  registerProfileCoreActions(runtime, hostProxy)
-  registerModelCoreActions(runtime, hostProxy)
-  registerNodeCoreActions(runtime, hostProxy)
-  registerPluginCoreActions(runtime, hostProxy, pluginHost)
-  registerAskCoreActions(runtime, hostProxy)
-  registerSkillCoreActions(runtime, hostProxy)
-  registerTemplateCoreActions(runtime, hostProxy)
+  registerConversationCoreActions(runtime, pluginHost)
+  registerProfileCoreActions(runtime, pluginHost)
+  registerModelCoreActions(runtime, pluginHost)
+  registerNodeCoreActions(runtime, pluginHost)
+  registerPluginCoreActions(runtime, pluginHost, pluginHost)
+  registerAskCoreActions(runtime, pluginHost)
+  registerSkillCoreActions(runtime, pluginHost)
+  registerTemplateCoreActions(runtime, pluginHost)
 }

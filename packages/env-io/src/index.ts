@@ -9,8 +9,8 @@
  * and procfs access, case-aware environment variable primitives, host shell probing, atomic
  * file writes with contextual safe reads (`FileNotFoundError` / `FileParseError`) and path-keyed
  * in-process / cross-process file locks, the locked JSON config file mechanism (`JsonConfigFile`:
- * in-lock read / read-modify-write over `atomicWriteJson`, plus a process-wide write generation and
- * invalidation listeners for derived caches), and the tolerant directory scanner (entries whose
+ * in-lock read / read-modify-write over `atomicWriteJson`, plus a process-wide write generation for
+ * derived caches), and the tolerant directory scanner (entries whose
  * metadata cannot be read are skipped) live here so the Hub host, the remote node daemon, and the
  * plugin compiler share a single implementation.
  *
@@ -39,5 +39,5 @@ export * from './keyed-mutex.js'
 export * from './binary-mime.js'
 export * from './update/index.js'
 // NOTE: `hub-payload.ts` (tarball unpacking + payload staging + update-ready state, tar-dependent)
-// is exported ONLY via the './hub-payload' subpath so the node daemon bundle keeps its
-// four-external contract.
+// is exported ONLY via the './hub-payload' subpath so the node daemon bundle keeps `tar` out of its
+// closure (its only external runtime dependencies are `birpc` and `ws`).

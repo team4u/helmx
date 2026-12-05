@@ -1,19 +1,23 @@
 /**
  * `@helmx/test-kit` unit tests: cover the full public contract of the isomorphic DTO factories,
- * async control utilities, Node directory and env isolation, HTTP Mock Hub, and Git template
- * fixtures.
+ * async control utilities, Node directory and env isolation, HTTP Mock Hub, Git template
+ * fixtures, and the node-side `/ws/node` WebSocket transport (`./node-ws`).
  */
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { createBirpc } from 'birpc'
 import * as ts from 'typescript'
+import { WebSocket, WebSocketServer } from 'ws'
 import { normalizeTargetPath } from '@helmx/protocol/browser'
+import type { NodeEnvRpcFunctions, NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult, NodeUpgradeRpcInput } from '@helmx/protocol'
 import {
   assertRejectsCode,
   deferred,
@@ -53,6 +57,7 @@ import {
 } from '../src/node.js'
 import { startMockHub } from '../src/http.js'
 import { createGitTemplate, initGitRepo } from '../src/git.js'
+import { fixtureNodeRegisterInput, openNodeWsConnection } from '../src/node-ws.js'
 import {
   NoopResizeObserver,
   ensureHappyDom,
@@ -452,6 +457,16 @@ test('sanitizedHostEnv strips host-managed vars case-insensitively and supports 
     assert.equal(overridden['HELMX_HUB_URL'], 'http://127.0.0.1:4444')
     assert.equal(overridden['HELMX_TOKEN'], undefined)
     assert.equal('HELMX_TEST_KIT_KEEP' in overridden, false)
+
+    // Each call hands out a distinct, independently mutable copy: writing into one result leaks
+    // neither into an earlier result nor into the next call's result, nor back into process.env.
+    assert.ok(clean !== overridden)
+    clean['HELMX_TEST_KIT_KEEP'] = 'mutated-first-copy'
+    assert.equal(clean['HELMX_TEST_KIT_KEEP'], 'mutated-first-copy')
+    assert.equal('HELMX_TEST_KIT_KEEP' in overridden, false)
+    const fresh = sanitizedHostEnv()
+    assert.equal(fresh['HELMX_TEST_KIT_KEEP'], 'preserve-me')
+    assert.equal(process.env['HELMX_TEST_KIT_KEEP'], 'preserve-me', 'mutating a returned copy must not write back into process.env')
   } finally {
     for (const key of Object.keys(process.env)) {
       if (managedUpper.has(key.toUpperCase()) || key.toUpperCase() === 'HELMX_TEST_KIT_KEEP') {
@@ -836,4 +851,151 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   )
   assert.equal(classified.pool, 'dom-shared')
   assert.equal(classified.pure, false)
+})
+
+// ---------------------------------------------------------------------------
+// @helmx/test-kit/node-ws: node-side /ws/node transport (characterization)
+//
+// A minimal in-process gateway (http + WebSocketServer + birpc) records register / heartbeat
+// and calls the node's functions on the Hub side. Only the shared transport's own risks are
+// covered here (framing, idempotent close, refused socket); upgrade choreography is exercised
+// by the hub and kernel node-upgrade suites built on it.
+// ---------------------------------------------------------------------------
+
+type GatewayLocalFunctions = {
+  register(input: NodeRegisterInput): Promise<NodeRegisterResult>
+  heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
+}
+
+/** The two RPCs the transport tests implement on the node side (optional in the protocol for older daemons). */
+type FixtureNodeFunctions = Required<Pick<NodeEnvRpcFunctions, 'nodeCheckUpgrade' | 'nodeUpgrade'>>
+
+function createHubSideRpc(socket: WebSocket, local: GatewayLocalFunctions) {
+  return createBirpc<FixtureNodeFunctions, GatewayLocalFunctions>(local, {
+    post: (data: unknown) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data))
+    },
+    on: (cb: (data: unknown) => void) => {
+      socket.on('message', (raw) => {
+        try {
+          cb(JSON.parse(String(raw)))
+        } catch {
+          /* ignore non-JSON frames */
+        }
+      })
+    },
+    serialize: (data: unknown) => data,
+    deserialize: (data: unknown) => data,
+    timeout: 10_000,
+  })
+}
+
+interface GatewayConnection {
+  socket: WebSocket
+  rpc: ReturnType<typeof createHubSideRpc>
+  /** Resolves when the node side closes this connection. */
+  closed: Promise<void>
+}
+
+interface FakeGateway {
+  wsUrl: string
+  /** Every register input in arrival order; the i-th register belongs to the i-th connection. */
+  registers: NodeRegisterInput[]
+  heartbeats: Array<{ nodeId: string; input: NodeHeartbeatInput | undefined }>
+  connections: GatewayConnection[]
+  /** Stop listening and terminate every server-side socket. Idempotent. */
+  close(): Promise<void>
+}
+
+async function startFakeGateway(t: TestContext): Promise<FakeGateway> {
+  const server = http.createServer()
+  const wss = new WebSocketServer({ server })
+  const gateway: FakeGateway = {
+    wsUrl: '',
+    registers: [],
+    heartbeats: [],
+    connections: [],
+    async close() {
+      for (const connection of gateway.connections) connection.socket.terminate()
+      await new Promise<void>((resolve) => wss.close(() => resolve()))
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+  wss.on('connection', (socket) => {
+    const rpc = createHubSideRpc(socket, {
+      register: async (input) => {
+        gateway.registers.push(input)
+        return { ok: true, heartbeatMs: 60_000 }
+      },
+      heartbeat: async (nodeId, input) => {
+        gateway.heartbeats.push({ nodeId, input })
+        return true
+      },
+    })
+    gateway.connections.push({ socket, rpc, closed: new Promise<void>((resolve) => socket.once('close', () => resolve())) })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address !== null && typeof address !== 'string')
+  gateway.wsUrl = `ws://127.0.0.1:${address.port}`
+  t.after(() => gateway.close(), { timeout: 60_000 })
+  return gateway
+}
+
+test('openNodeWsConnection: JSON birpc round-trips both ways, drops non-JSON frames, and close() is idempotent, reaches the gateway and fails later calls explicitly', { timeout: 60_000 }, async (t) => {
+  const gateway = await startFakeGateway(t)
+  const checkReply = { ok: true, value: { currentVersion: '1.2.3', latestVersion: '9.9.9', updateAvailable: true } }
+  const connection = await openNodeWsConnection(gateway.wsUrl, 'fx-node', {
+    nodeCheckUpgrade: async () => checkReply,
+    nodeUpgrade: async (input: NodeUpgradeRpcInput) => ({ ok: false, error: { code: 'not_supported', message: `fixture got ${input.targetVersion}` } }),
+  })
+  const serverSide = gateway.connections[0]!
+
+  // Hub -> node through the gateway.
+  assert.deepEqual(await serverSide.rpc.nodeCheckUpgrade({}), checkReply)
+  assert.deepEqual(await serverSide.rpc.nodeUpgrade({ targetVersion: '2.0.0', attemptId: 'a-1' }), {
+    ok: false,
+    error: { code: 'not_supported', message: 'fixture got 2.0.0' },
+  })
+
+  // node -> Hub: the fixture daemon identity, then a heartbeat commit.
+  assert.deepEqual(
+    await connection.rpc.register(
+      fixtureNodeRegisterInput({ nodeId: 'fx-node', nodeToken: 'fx-node:secret', version: '1.2.3', installMode: 'release' }),
+    ),
+    { ok: true, heartbeatMs: 60_000 },
+  )
+  assert.deepEqual(gateway.registers, [
+    {
+      nodeId: 'fx-node',
+      token: 'fx-node:secret',
+      hostname: 'upgrade-fixture',
+      platform: process.platform,
+      version: '1.2.3',
+      capabilities: { upgrades: true },
+      installMode: 'release',
+    },
+  ])
+  const commit = { attemptId: 'a-1', version: '2.0.0', previousVersion: '1.2.3', pid: 4321 }
+  assert.equal(await connection.rpc.heartbeat('fx-node', { upgradeCommit: commit }), true)
+  assert.deepEqual(gateway.heartbeats, [{ nodeId: 'fx-node', input: { upgradeCommit: commit } }])
+
+  // A non-JSON frame from the gateway is dropped without breaking the channel.
+  serverSide.socket.send('not json')
+  assert.deepEqual(await serverSide.rpc.nodeCheckUpgrade({}), checkReply)
+
+  // close() is idempotent, the gateway observes it (event latch, no fixed wait), and a closed
+  // transport rejects further calls instead of silently dropping them.
+  connection.close()
+  connection.close()
+  await serverSide.closed
+  assert.equal(serverSide.socket.readyState, WebSocket.CLOSED)
+  await assert.rejects(connection.rpc.heartbeat('fx-node'), /rpc is closed/)
+})
+
+test('openNodeWsConnection rejects when the gateway refuses the socket instead of resolving a half-open connection', { timeout: 60_000 }, async (t) => {
+  const gateway = await startFakeGateway(t)
+  await gateway.close()
+  await assert.rejects(openNodeWsConnection(gateway.wsUrl, 'fx-dead', {}), /ECONNREFUSED/)
+  assert.deepEqual(gateway.connections, [])
 })

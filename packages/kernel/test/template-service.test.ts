@@ -12,46 +12,13 @@ import {
   PROFILE_STARTERS_MAX_ITEMS,
   type HelmxEvent,
 } from '@helmx/protocol'
-import { handleApi } from '@helmx/hub-http'
 import { assembleHelmxEvent } from '../src/runtime/event-validation.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { ProfileService, TemplateService } from '@helmx/platform'
 import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
+import { apiCall } from './helpers/http-api.js'
 import { createEnvFabric } from '@helmx/envfabric'
-
-async function apiCall(
-  kernel: KernelRuntime,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; code?: string; body: any }> {
-  try {
-    const response = await handleApi(
-      new Request(`http://hub${path}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }),
-      kernel as never,
-    )
-    const parsed = (await response.json().catch(() => undefined)) as any
-    return { status: response.status, code: parsed?.error?.code, body: parsed }
-  } catch (error) {
-    if (error instanceof HelmxError) {
-      return {
-        status: error.status,
-        code: error.code,
-        body: { error: { code: error.code, message: error.message, details: error.details } },
-      }
-    }
-    throw error
-  }
-}
 
 describe('TemplateService & extended ProfileStarterPrompt', { timeout: 60_000 }, () => {
   it('TemplateService CRUD, atomic reload, validation, 50-item cap, disabled-model preflight, and templates.changed event', { timeout: 60_000 }, async (t) => {

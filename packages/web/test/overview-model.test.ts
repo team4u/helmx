@@ -5,7 +5,7 @@
  * - filterOverviewCards / overviewBucketCounts / parseOverviewFilterParams / overviewFilterParamsRepair；
  * - groupOverviewCards / overviewShouldShowSectionHeaders；
  * - URL：#/overview 解析/序列化往返、sp./ssp. 命名空间、hashHasPrimaryTarget、对话空间归属；
- * - 时间观测纯函数（resolveOverviewCardTiming / resolveOverviewDescendantChipTiming）；
+ * - 时间观测纯函数（resolveOverviewCardTiming / resolveOverviewDescendantChipAnchor）；
  * - 侧栏精简总览后代切片、工作集截断、分组工作集与新话题候选排序。
  */
 import assert from 'node:assert/strict'
@@ -32,7 +32,7 @@ import {
   overviewShouldShowSectionHeaders,
   parseOverviewFilterParams,
   resolveOverviewCardTiming,
-  resolveOverviewDescendantChipTiming,
+  resolveOverviewDescendantChipAnchor,
   resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget,
   saveSidebarGroupBy,
@@ -471,9 +471,9 @@ test('overview timing pure helpers: earliest pendingAskSince, root/descendant ru
   assert.deepEqual(resolveOverviewCardTiming(byId.get(6)!, now), {})
 
   const chip21 = byId.get(2)!.descendants.find((d) => d.conv.id === 21)!
-  assert.deepEqual(resolveOverviewDescendantChipTiming(chip21, now), { kind: 'running', elapsedMs: 30_000 })
+  assert.deepEqual(resolveOverviewDescendantChipAnchor(chip21), { kind: 'running', since: now - 30_000 })
   const chip11 = byId.get(1)!.descendants.find((d) => d.conv.id === 11)!
-  assert.deepEqual(resolveOverviewDescendantChipTiming(chip11, now), { kind: 'waiting', elapsedMs: 45_000 })
+  assert.deepEqual(resolveOverviewDescendantChipAnchor(chip11), { kind: 'waiting', since: now - 45_000 })
 })
 
 // ---------------------------------------------------------------------------

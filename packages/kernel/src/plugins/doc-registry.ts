@@ -20,8 +20,7 @@ import {
   type PublicPluginDoc,
   type PublicPluginSessionDoc,
 } from '@helmx/protocol';
-import { isPlainObject } from '@helmx/protocol'
-import { redactJsonValue } from '../redact.js'
+import { isPlainObject, redactJsonValue } from '@helmx/protocol'
 import { assertValidId, jsonClone } from './shared.js'
 
 export interface PluginDocStore {

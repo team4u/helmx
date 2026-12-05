@@ -1,8 +1,7 @@
 /**
  * Shared utilities and validation helpers for the plugin host.
  */
-import { HelmxError, isPlainObject } from '@helmx/protocol';
-import { redactJsonValue } from '../redact.js';
+import { HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol';
 
 /**
  * JSON-safe deep clone reusing `redact.ts` structural validation (rejects cycles, `undefined`,

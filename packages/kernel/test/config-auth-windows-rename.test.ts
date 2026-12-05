@@ -1,28 +1,27 @@
 /**
- * Windows config.json rename EPERM protection and the platform AccountService zero-read snapshot cache regression tests
- * (the account policy lives in `@helmx/platform`; the kernel's own `config.json` writers and the asset reloader
- * reach it only through the shared `@helmx/env-io` `JsonConfigFile` write generation, mirrored here with a bare
- * `JsonConfigFile` exactly as `runtime-services.ts` binds `configSvc`):
- * 1. atomicWriteFile / copyFilePrivate (delegating to the shared `@helmx/env-io` primitive) perform bounded
- *    backoff retries on transient EPERM/EACCES/EBUSY on every platform (merged unified semantics); when
- *    exhausted, they preserve the original errno code, attach retry count diagnostics, clean tmp files,
- *    and keep the old target intact; non-retryable codes fail immediately without retries.
- * 2. AccountService (over the shared `@helmx/env-io` `JsonConfigFile` mechanism) keeps an in-process snapshot and singleflight per
- *    canonical path: steady-state verifyToken/status do zero readFile calls, cross-instance and symlink caches sync invalidation, kernel
- *    writes and external edits (via `invalidateCache`) take effect, corrupt auth is not cached, and concurrent reads never backfill stale snapshots.
- * 3. Concurrency simulation: under simulated Windows handle contention, high-frequency verifyToken/status interleaved with setEnabled achieves zero failures.
+ * Windows `config.json` rename EPERM protection: cross-layer regressions that need kernel code or guard an
+ * initial state not covered elsewhere. The primitives under contention are covered in their owning packages
+ * (`@helmx/env-io` `atomic-write.test.ts` for atomicWriteFile / atomicWriteJson transient retry and exhaustion from
+ * an existing target; `@helmx/platform` `account-service.test.ts` for the AccountService snapshot cache and the
+ * cold-read ABA guard). What remains here:
+ * 1. `copyFilePrivate` (env-io, consumed by kernel artifact registration) shares the bounded rename budget: persistent
+ *    EPERM preserves the code, attaches retry diagnostics, cleans tmp files and keeps the old destination intact;
+ * 2. `atomicWriteFile` persistent EPERM starting from a missing target: bounded backoff still fails honestly and
+ *    never fabricates the target (env-io's own exhaustion case starts from an existing target);
+ * 3. Concurrency simulation: under simulated Windows handle contention, high-frequency AccountService verifyToken/status
+ *    interleaved with the kernel plugin config store's setEnabled achieves zero failures;
+ * 4. HTTP E2E reproduction of the same contention through `@helmx/hub-http` (zero 500s across reads and toggles).
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { JsonConfigFile, atomicWriteFile, atomicWriteJson, copyFilePrivate } from '@helmx/env-io'
+import { JsonConfigFile, atomicWriteFile, copyFilePrivate } from '@helmx/env-io'
 import { AccountService, CredentialService } from '@helmx/platform'
 import { HelmxError } from '@helmx/protocol'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 import { PluginHost } from '../src/plugins/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
 import { createPluginHostBackendFixture, MemoryDocStore, cleanupDir, makeTempDir } from './helpers.js'
@@ -67,79 +66,34 @@ function assertBudgetExhausted(failure: NodeJS.ErrnoException, calls: number, to
   assert.ok(waitedMs < 10_000, `backoff must be bounded and converge quickly, actual ${waitedMs}ms`)
 }
 
-test('atomicWriteJson backs off on transient EPERM/EACCES/EBUSY and commits cleanly without tmp leftovers', { timeout: 60_000 }, async (t) => {
-  const realRename = fsp.rename.bind(fsp)
-  let attempts = 0
-  const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
-    attempts += 1
-    if (attempts === 1) throw errnoError('EPERM')
-    if (attempts === 2) throw errnoError('EACCES')
-    if (attempts === 3) throw errnoError('EBUSY')
-    return realRename(...args)
-  })
-  try {
-    await withTempDir('helmx-atomic-retry-', async (dir) => {
-      const target = join(dir, 'config.json')
-      await fsp.writeFile(target, JSON.stringify({ keep: 1 }), 'utf8')
-      await atomicWriteJson(target, { keep: 1, updated: true })
-      const saved = JSON.parse(await fsp.readFile(target, 'utf8')) as Record<string, unknown>
-      assert.deepEqual(saved, { keep: 1, updated: true })
-      assert.equal(stub.mock.callCount(), 4)
-      await assertNoTmpLeftovers(dir)
-    })
-  } finally {
-    stub.mock.restore()
-  }
-})
-
-test('atomicWriteFile and copyFilePrivate bounded exhaustion on persistent EPERM: preserve code, attach retry diagnostics, clean tmp, keep old value intact', { timeout: 60_000 }, async (t) => {
+test('copyFilePrivate bounded exhaustion on persistent EPERM: preserve code, attach retry diagnostics, clean tmp, keep old destination intact', { timeout: 60_000 }, async (t) => {
   const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
     void args
     throw errnoError('EPERM', 'EPERM: operation not permitted, rename')
   })
   try {
-    await withTempDir('helmx-atomic-exhaust-', async (dir) => {
-      const target = join(dir, 'config.json')
+    await withTempDir('helmx-copy-exhaust-', async (dir) => {
+      const src = join(dir, 'src.txt')
+      const dest = join(dir, 'dest.txt')
+      await fsp.writeFile(src, 'new-content', 'utf8')
+      await fsp.writeFile(dest, 'old-content', 'utf8')
       const retry = { totalMs: 80, initialPollMs: 2, maxPollMs: 10 }
-      const fastRetry = { retry }
-      await fsp.writeFile(target, '{"stable":true}\n', 'utf8')
-      let writeFailure: NodeJS.ErrnoException | undefined
-      const writeStartedAt = Date.now()
+      let failure: NodeJS.ErrnoException | undefined
+      const startedAt = Date.now()
       await assert.rejects(
-        atomicWriteFile(target, '{"stable":false}\n', fastRetry),
+        copyFilePrivate(src, dest, { retry }),
         (err: unknown) => {
           assert.ok(err instanceof Error)
-          writeFailure = err as NodeJS.ErrnoException
+          failure = err as NodeJS.ErrnoException
           return (
-            writeFailure.code === 'EPERM' &&
+            failure.code === 'EPERM' &&
             err.message.includes('rename target transiently locked') &&
             err.message.includes('still failed after')
           )
         },
       )
-      assert.ok(writeFailure !== undefined)
-      assertBudgetExhausted(writeFailure, stub.mock.callCount(), retry.totalMs, Date.now() - writeStartedAt)
-      assert.equal(await fsp.readFile(target, 'utf8'), '{"stable":true}\n')
-      await assertNoTmpLeftovers(dir)
-
-      // copyFilePrivate shares the same bounded rename budget: old destination kept, tmp cleaned, diagnostics attached.
-      const callsBeforeCopy = stub.mock.callCount()
-      const src = join(dir, 'src.txt')
-      const dest = join(dir, 'dest.txt')
-      await fsp.writeFile(src, 'new-content', 'utf8')
-      await fsp.writeFile(dest, 'old-content', 'utf8')
-      let copyFailure: NodeJS.ErrnoException | undefined
-      const copyStartedAt = Date.now()
-      await assert.rejects(
-        copyFilePrivate(src, dest, fastRetry),
-        (err: unknown) => {
-          assert.ok(err instanceof Error)
-          copyFailure = err as NodeJS.ErrnoException
-          return copyFailure.code === 'EPERM' && err.message.includes('rename target transiently locked')
-        },
-      )
-      assert.ok(copyFailure !== undefined)
-      assertBudgetExhausted(copyFailure, stub.mock.callCount() - callsBeforeCopy, retry.totalMs, Date.now() - copyStartedAt)
+      assert.ok(failure !== undefined)
+      assertBudgetExhausted(failure, stub.mock.callCount(), retry.totalMs, Date.now() - startedAt)
       assert.equal(await fsp.readFile(dest, 'utf8'), 'old-content')
       await assertNoTmpLeftovers(dir)
     })
@@ -180,114 +134,6 @@ test('POSIX persistent EPERM (unified all-platform retry) still fails honestly a
   } finally {
     stub.mock.restore()
   }
-})
-
-test('AccountService in-process snapshot: steady-state zero readFile, cross-instance & symlink sync, kernel writes and invalidateCache drop it, corrupt not cached', { timeout: 60_000 }, async (t) => {
-  await withTempDir('helmx-auth-cache-', async (root) => {
-    const dataDir = join(root, 'data')
-    const linkDir = join(root, 'data-link')
-    await fsp.mkdir(dataDir, { recursive: true })
-    await fsp.symlink(await fsp.realpath(dataDir), linkDir)
-
-    const authA = new AccountService(dataDir)
-    const authB = new AccountService(dataDir)
-    const authLink = new AccountService(linkDir)
-    // The kernel's own `config.json` writer (plugin config mirror / model defaults) and the asset reloader both
-    // go through their own `JsonConfigFile` instance; the account snapshots must track them with no extra wiring.
-    const cfgSvc = new JsonConfigFile(join(dataDir, 'config.json'))
-
-    const { token } = await authA.setup('strong-password-123')
-
-    const realReadFile = fsp.readFile.bind(fsp)
-    let configReadCount = 0
-    const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
-      if (String(args[0]).endsWith('config.json')) configReadCount += 1
-      return realReadFile(...args)
-    })
-
-    try {
-      // Initial cold read: reads once
-      assert.equal(await authA.verifyToken(token), true)
-      assert.equal(configReadCount, 1)
-
-      // Steady state: repeated verifyToken + status + cross-instance + symlink instance all hit cache (0 readFile calls)
-      for (let i = 0; i < 20; i++) {
-        assert.equal(await authA.verifyToken(token), true)
-        assert.equal(await authB.verifyToken(token), true)
-        assert.equal(await authLink.verifyToken(token), true)
-        assert.equal(await authB.verifyToken('invalid-token'), false)
-        assert.deepEqual(await authLink.status(), { configured: true })
-      }
-      assert.equal(configReadCount, 1, 'steady state across any AccountService instance must not re-read disk')
-
-      // After another module updates config.json through the shared config file mechanism, the write generation
-      // advances and the next verification triggers exactly one re-read (shared by every instance)
-      await cfgSvc.update({ pluginEnabled: { magpie: true } })
-      const readsBeforePostUpdate = configReadCount
-      assert.equal(await authB.verifyToken(token), true)
-      assert.equal(configReadCount, readsBeforePostUpdate + 1)
-      assert.equal(await authLink.verifyToken(token), true)
-      assert.equal(configReadCount, readsBeforePostUpdate + 1)
-
-      // After login issues a new token, cross-instance sees it immediately
-      const { token: token2 } = await authA.login('strong-password-123')
-      assert.equal(await authLink.verifyToken(token2), true)
-      assert.equal(await authB.verifyToken(token), true)
-
-      // External direct edit removing auth is invalidated via the kernel instance's invalidateCache (AssetReloader
-      // trigger): every account instance, including the symlink alias that resolved its key through the link, re-reads
-      await fsp.writeFile(join(dataDir, 'config.json'), '{}\n', 'utf8')
-      await cfgSvc.invalidateCache()
-      assert.deepEqual(await authA.status(), { configured: false })
-      assert.equal(await authB.verifyToken(token), false)
-      assert.equal(await authLink.verifyToken(token2), false)
-
-      // A fresh setup after the external reset replaces the token table for every sibling instance
-      const fresh = await authA.setup('cache-second-setup-pw')
-      assert.equal(await authB.verifyToken(token2), false, 'the previous token table was replaced by the fresh setup')
-      assert.equal(await authLink.verifyToken(fresh.token), true)
-
-      // Corrupt auth field explicitly throws without being cached; recovers once fixed
-      await fsp.writeFile(join(dataDir, 'config.json'), JSON.stringify({ auth: 'corrupt' }), 'utf8')
-      await cfgSvc.invalidateCache()
-      await assert.rejects(() => authA.verifyToken(token), /invalid auth field structure/)
-      await assert.rejects(() => authB.status(), /invalid auth field structure/)
-      await fsp.writeFile(join(dataDir, 'config.json'), '{}\n', 'utf8')
-      await cfgSvc.invalidateCache()
-      assert.deepEqual(await authA.status(), { configured: false })
-    } finally {
-      readStub.mock.restore()
-    }
-  })
-})
-
-test('AccountService cold-read vs concurrent setup race (prevent ABA stale backfill): cache never preserves stale unconfigured state', { timeout: 60_000 }, async (t) => {
-  await withTempDir('helmx-auth-aba-', async (dir) => {
-    const auth = new AccountService(dir)
-    const realReadFile = fsp.readFile.bind(fsp)
-    let injectedSetup = false
-    let setupPromise: Promise<{ token: string }> | undefined
-
-    const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
-      if (String(args[0]).endsWith('config.json') && !injectedSetup) {
-        injectedSetup = true
-        // Wait for the file lock during the cold-read window to verify lock release and generation checks coordinate properly
-        setupPromise = auth.setup('aba-race-password-123')
-      }
-      return realReadFile(...args)
-    })
-
-    try {
-      const [statusBefore] = await Promise.all([auth.status()])
-      assert.equal(statusBefore.configured, false)
-      assert.ok(setupPromise !== undefined)
-      const { token } = await setupPromise
-      assert.deepEqual(await auth.status(), { configured: true })
-      assert.equal(await auth.verifyToken(token), true)
-    } finally {
-      readStub.mock.restore()
-    }
-  })
 })
 
 test('Windows handle contention simulation: high-frequency verifyToken/status concurrent with setEnabled yields zero failures', { timeout: 60_000 }, async (t) => {

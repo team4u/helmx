@@ -1,6 +1,6 @@
 /**
  * Unified execution environment adapter for `write`/`edit`: wraps a single `ExecutionEnv`
- * (`LocalHostExecutionEnv` for local, `RemoteExecutionEnv` for remote) with `@helmx/envfabric` `file-mutation-queue`
+ * (the `@helmx/envfabric` substrate for local or remote nodes) with `@helmx/envfabric` `file-mutation-queue`
  * canonical lock semantics, strict UTF-8 snapshot decoding, and pre-write byte verification.
  */
 import type { Context } from '@earendil-works/chord/context'

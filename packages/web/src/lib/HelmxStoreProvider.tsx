@@ -25,7 +25,7 @@ import {
 import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { applyDocumentLocale } from './theme-preferences.js'
 import { modalConversationId } from './types.js'
-import { formatLocationHash, getSymmetricBackFallbackMs, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory } from './url-hash-model.js'
+import { formatLocationHash, SYMMETRIC_BACK_FALLBACK_MS, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory } from './url-hash-model.js'
 import { useGlobalShortcuts } from './use-global-shortcuts.js'
 import { useSseEvents } from './use-sse-events.js'
 import { useUnreadSync } from './use-unread-sync.js'
@@ -192,7 +192,6 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
     window.history.replaceState(null, '', '#/settings/profiles')
     store.finishLogoutStateReset()
   }, [clearPendingSymmetricBack, resetUnreadSync, store])
-  useEffect(() => store.bindLogout(logout), [store, logout])
 
   useEffect(() => {
     window.addEventListener('helmx:unauthorized', logout)
@@ -267,7 +266,7 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
         if (pendingSymmetricBackRef.current !== pending) return
         pendingSymmetricBackRef.current = null
         flushLatestLocationToHistory()
-      }, getSymmetricBackFallbackMs())
+      }, SYMMETRIC_BACK_FALLBACK_MS)
       window.history.back()
     }
   }, [authenticated, flushLatestLocationToHistory, locationState, store])

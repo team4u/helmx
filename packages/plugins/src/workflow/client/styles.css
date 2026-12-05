@@ -549,23 +549,6 @@
   margin: 0;
 }
 
-.wf-lib-run-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
-.wf-lib-run-select {
-  flex: 1 1 180px;
-  min-width: 140px;
-}
-
-.wf-lib-args {
-  flex: 1 1 160px;
-  min-width: 120px;
-}
-
 .wf-lib-tab-panel {
   display: flex;
   flex-direction: column;

@@ -14,7 +14,7 @@
 import { Type, type Static, type TSchema } from 'typebox'
 import { Compile, type Validator } from 'typebox/compile'
 import type { TLocalizedValidationError } from 'typebox/error'
-import { CONVERSATION_DTO_SCHEMAS, HelmxError, parseLocalizedText, parseNonEmptyLocalizedText } from '@helmx/protocol'
+import { CONVERSATION_DTO_SCHEMAS, HelmxError, parseLocalizedText, parseNonEmptyLocalizedText, redactJsonValue } from '@helmx/protocol'
 import type {
   AskAnswers,
   AskSpec,
@@ -32,7 +32,6 @@ import type {
   PublicPluginDoc,
   PublicPluginSessionDoc,
 } from '@helmx/protocol'
-import { redactJsonValue } from '../redact.js'
 import { stripUndefinedProperties } from '../shared/json.js'
 
 const NonEmptyString = Type.String({ minLength: 1 })

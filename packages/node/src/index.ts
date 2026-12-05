@@ -66,7 +66,6 @@ export {
   type ServiceExec,
   type ServiceOperationOptions,
   type ServiceOperationResult,
-  type ServiceRunningState,
   type ServiceSpec,
   type NodeServiceSpecOptions,
   type NodeServiceStatus,

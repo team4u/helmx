@@ -153,6 +153,20 @@ function reconcileActiveKey(
 }
 
 /**
+ * Settle the strip after `state.tabs` shrank to `nextTabs`: a newly activated neighbor
+ * (active key changed to a non-empty key) is promoted to the MRU front.
+ */
+function settleTabs(state: TabStripState, nextTabs: TabStripItem[], nextActiveKey: string): TabStripState {
+  const promoteKey =
+    nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
+  return {
+    tabs: nextTabs,
+    activeKey: nextActiveKey,
+    mru: touchMru(state.mru, nextTabs, promoteKey),
+  }
+}
+
+/**
  * Open or focus a tab in the strip:
  * - Existing key: activates it, refreshes metadata, and promotes `preview` -> `false` when `mode === 'pinned'` or `dirty === true`.
  * - New key in `'preview'` mode: replaces an existing clean `preview` tab in-place; if the existing preview tab is `dirty`, promotes it to pinned and opens a new preview tab.
@@ -299,14 +313,7 @@ export function closeTab(state: TabStripState, key: string): TabStripState {
   if (state.tabs[idx]!.fixed === true) return state
 
   const nextTabs = [...state.tabs.slice(0, idx), ...state.tabs.slice(idx + 1)]
-  const nextActiveKey = reconcileActiveKey(state.tabs, nextTabs, state.activeKey)
-  const promoteKey =
-    nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  return {
-    tabs: nextTabs,
-    activeKey: nextActiveKey,
-    mru: touchMru(state.mru, nextTabs, promoteKey),
-  }
+  return settleTabs(state, nextTabs, reconcileActiveKey(state.tabs, nextTabs, state.activeKey))
 }
 
 /** Close all non-fixed tabs except `keepKey` (skips `dirty` tabs by default). */
@@ -325,13 +332,7 @@ export function closeOtherTabs(
   const nextActiveKey = nextTabs.some((t) => t.key === state.activeKey)
     ? state.activeKey
     : keepKey
-  const promoteKey =
-    nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  return {
-    tabs: nextTabs,
-    activeKey: nextActiveKey,
-    mru: touchMru(state.mru, nextTabs, promoteKey),
-  }
+  return settleTabs(state, nextTabs, nextActiveKey)
 }
 
 /** Close all non-fixed tabs strictly to the right of `pivotKey` (skips `dirty` tabs by default). */
@@ -352,13 +353,7 @@ export function closeTabsToRight(
   const nextActiveKey = nextTabs.some((t) => t.key === state.activeKey)
     ? state.activeKey
     : pivotKey
-  const promoteKey =
-    nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  return {
-    tabs: nextTabs,
-    activeKey: nextActiveKey,
-    mru: touchMru(state.mru, nextTabs, promoteKey),
-  }
+  return settleTabs(state, nextTabs, nextActiveKey)
 }
 
 /** Close all non-fixed tabs (skips `dirty` tabs by default). */
@@ -372,14 +367,7 @@ export function closeAllClosableTabs(
   )
   if (nextTabs.length === state.tabs.length) return state
 
-  const nextActiveKey = reconcileActiveKey(state.tabs, nextTabs, state.activeKey)
-  const promoteKey =
-    nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  return {
-    tabs: nextTabs,
-    activeKey: nextActiveKey,
-    mru: touchMru(state.mru, nextTabs, promoteKey),
-  }
+  return settleTabs(state, nextTabs, reconcileActiveKey(state.tabs, nextTabs, state.activeKey))
 }
 
 /**
@@ -397,14 +385,7 @@ export function pruneTabs(
   )
   if (nextTabs.length === state.tabs.length) return state
 
-  const nextActiveKey = reconcileActiveKey(state.tabs, nextTabs, state.activeKey)
-  const promoteKey =
-    nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  return {
-    tabs: nextTabs,
-    activeKey: nextActiveKey,
-    mru: touchMru(state.mru, nextTabs, promoteKey),
-  }
+  return settleTabs(state, nextTabs, reconcileActiveKey(state.tabs, nextTabs, state.activeKey))
 }
 
 /**

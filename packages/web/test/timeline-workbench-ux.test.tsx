@@ -23,7 +23,6 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
-const { RightStageContext } = await import('../src/ui/right-stage-context.js')
 
 const e = React.createElement
 const origFetch = globalThis.fetch
@@ -342,7 +341,6 @@ describe("timeline-workbench-ux", () => {
     assert.ok(workbenchBtn)
     assert.ok(workbenchBtn.querySelector('.pane-action-label'), '工作台文字须包裹 .pane-action-label')
     assert.equal(workbenchBtn.querySelector('.pane-action-label')?.textContent, 'Workbench')
-    assert.ok(ui.host.querySelector('.pane-split-btn') === null, '主对话顶栏不再渲染冗余分屏切换按钮')
 
     const titleBtn = ui.host.querySelector('.pane-title-btn') as HTMLButtonElement | null
     assert.ok(titleBtn, '顶栏标题应可点击展开元信息 Popover')
@@ -573,82 +571,58 @@ describe("timeline-workbench-ux", () => {
     })
     const ui = mountNode()
 
-    // 1) 右侧舞台（isSplit=true）无论桌面内联（inline=true）还是窄屏浮层（inline=false），
-    //    也无论父/源会话是否等于当前主会话，顶栏均无条件隐藏 .pane-parent-link 与 .pane-fork-link；
-    //    血缘全部收敛进标题 Popover 且可点击跳转
-    for (const inline of [true, false]) {
-      await ui.render(
-        store,
-        e(
-          RightStageContext.Provider,
-          { value: { inline, maximized: false, tabCount: 1, onClose: () => {} } },
-          e(ConversationPane, { key: `child-${String(inline)}`, conversationId: 46, isSplit: true }),
-        ),
-      )
-      assert.ok(
-        ui.host.querySelector('.pane-parent-link') === null,
-        `右侧舞台（inline=${String(inline)}）顶栏应无条件隐藏 .pane-parent-link`,
-      )
-      const directTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
-      assert.ok(directTitleBtn !== null)
-      await act(async () => {
-        directTitleBtn.click()
-      })
-      const directPopover = document.body.querySelector('.pane-title-popover')
-      assert.ok(directPopover !== null)
-      const directParentBtn = directPopover.querySelector<HTMLButtonElement>('button.pane-title-meta-link')
-      assert.ok(directParentBtn !== null, '标题 Popover 应提供可点击的父会话血缘入口')
-      assert.match(directParentBtn.textContent ?? '', /#41 · 源会话/)
-      // 点击指向当前主会话 #41 的父会话入口：关闭 Popover 且绝不把 #41 套娃进右侧舞台
-      await act(async () => {
-        directParentBtn.click()
-      })
-      assert.ok(document.body.querySelector('.pane-title-popover') === null, '点击 Popover 血缘入口后应关闭浮层')
-      assert.equal(
-        store.getRightStage().tabs.some((f) => f.kind === 'conversation' && f.conversationId === 41),
-        false,
-        '命中主会话时底层不变量应阻止套娃进右侧舞台',
-      )
+    // 1) 右侧舞台（isSplit=true）无论父/源会话是否等于当前主会话，顶栏均无条件隐藏
+    //    .pane-parent-link 与 .pane-fork-link；血缘全部收敛进标题 Popover 且可点击跳转
+    await ui.render(store, e(ConversationPane, { conversationId: 46, isSplit: true }))
+    assert.ok(
+      ui.host.querySelector('.pane-parent-link') === null,
+      '右侧舞台顶栏应无条件隐藏 .pane-parent-link',
+    )
+    const directTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(directTitleBtn !== null)
+    await act(async () => {
+      directTitleBtn.click()
+    })
+    const directPopover = document.body.querySelector('.pane-title-popover')
+    assert.ok(directPopover !== null)
+    const directParentBtn = directPopover.querySelector<HTMLButtonElement>('button.pane-title-meta-link')
+    assert.ok(directParentBtn !== null, '标题 Popover 应提供可点击的父会话血缘入口')
+    assert.match(directParentBtn.textContent ?? '', /#41 · 源会话/)
+    // 点击指向当前主会话 #41 的父会话入口：关闭 Popover 且绝不把 #41 套娃进右侧舞台
+    await act(async () => {
+      directParentBtn.click()
+    })
+    assert.ok(document.body.querySelector('.pane-title-popover') === null, '点击 Popover 血缘入口后应关闭浮层')
+    assert.equal(
+      store.getRightStage().tabs.some((f) => f.kind === 'conversation' && f.conversationId === 41),
+      false,
+      '命中主会话时底层不变量应阻止套娃进右侧舞台',
+    )
 
-      await ui.render(
-        store,
-        e(
-          RightStageContext.Provider,
-          { value: { inline, maximized: false, tabCount: 1, onClose: () => {} } },
-          e(ConversationPane, { key: `fork-${String(inline)}`, conversationId: 42, isSplit: true }),
-        ),
-      )
-      assert.ok(
-        ui.host.querySelector('.pane-fork-link') === null,
-        `右侧舞台（inline=${String(inline)}）顶栏应无条件隐藏 .pane-fork-link`,
-      )
-      assert.ok(ui.host.querySelector('.pane-fork-deleted') === null)
-      const forkTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
-      assert.ok(forkTitleBtn !== null)
-      await act(async () => {
-        forkTitleBtn.click()
-      })
-      const forkPopover = document.body.querySelector('.pane-title-popover')
-      assert.ok(forkPopover !== null)
-      assert.match(forkPopover.textContent ?? '', /#41 · entry #5/)
-      await act(async () => {
-        forkTitleBtn.click()
-      })
-    }
+    await ui.render(store, e(ConversationPane, { conversationId: 42, isSplit: true }))
+    assert.ok(
+      ui.host.querySelector('.pane-fork-link') === null,
+      '右侧舞台顶栏应无条件隐藏 .pane-fork-link',
+    )
+    assert.ok(ui.host.querySelector('.pane-fork-deleted') === null)
+    const forkTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
+    assert.ok(forkTitleBtn !== null)
+    await act(async () => {
+      forkTitleBtn.click()
+    })
+    const forkPopover = document.body.querySelector('.pane-title-popover')
+    assert.ok(forkPopover !== null)
+    assert.match(forkPopover.textContent ?? '', /#41 · entry #5/)
+    await act(async () => {
+      forkTitleBtn.click()
+    })
 
     // 2) 右侧舞台孙子代理（主 #1 -> 子 #12 -> 孙 #15）顶栏同样无条件隐藏 .pane-parent-link，
     //    标题 Popover 内点击父会话入口 #12 可在右侧舞台直接打开 #12
     await act(async () => {
       store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
     })
-    await ui.render(
-      store,
-      e(
-        RightStageContext.Provider,
-        { value: { inline: false, maximized: false, tabCount: 1, onClose: () => {} } },
-        e(ConversationPane, { key: 'grandchild-overlay', conversationId: 15, isSplit: true }),
-      ),
-    )
+    await ui.render(store, e(ConversationPane, { conversationId: 15, isSplit: true }))
     assert.ok(ui.host.querySelector('.pane-parent-link') === null, '右侧舞台孙子代理顶栏也应隐藏返回芯片')
     const grandTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
     assert.ok(grandTitleBtn !== null)
@@ -667,14 +641,7 @@ describe("timeline-workbench-ux", () => {
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 12 })
 
     // 3) 右侧舞台分叉会话（分叉源 #41 !== 当前主会话 #1）：顶栏隐藏分叉芯片，Popover 内点击分叉源在右侧打开 #41
-    await ui.render(
-      store,
-      e(
-        RightStageContext.Provider,
-        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
-        e(ConversationPane, { key: 'fork-other-primary', conversationId: 42, isSplit: true }),
-      ),
-    )
+    await ui.render(store, e(ConversationPane, { conversationId: 42, isSplit: true }))
     assert.ok(ui.host.querySelector('.pane-fork-link') === null, '右侧舞台分叉会话顶栏应无条件隐藏分叉芯片')
     const diffForkTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
     assert.ok(diffForkTitleBtn !== null)
@@ -693,14 +660,7 @@ describe("timeline-workbench-ux", () => {
     assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 41 })
 
     // 4) 分叉源已删除时：标题 Popover 中仍渲染纯文本而非可点击按钮
-    await ui.render(
-      store,
-      e(
-        RightStageContext.Provider,
-        { value: { inline: true, maximized: false, tabCount: 1, onClose: () => {} } },
-        e(ConversationPane, { key: 'fork-deleted-split', conversationId: 47, isSplit: true }),
-      ),
-    )
+    await ui.render(store, e(ConversationPane, { conversationId: 47, isSplit: true }))
     const deletedTitleBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')
     assert.ok(deletedTitleBtn !== null)
     await act(async () => {

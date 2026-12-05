@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import React, { act } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
-import type { HelmxLocale, HubAccessInfo } from '@helmx/protocol/browser'
+import { buildNodeConnectGuide, type HelmxLocale, type HubAccessInfo } from '@helmx/protocol/browser'
 import { ensureHappyDom, resetHappyDom, typeIntoControl } from './helpers/dom-harness.js'
 
 ensureHappyDom()
@@ -27,12 +27,7 @@ import {
 import { NodeCard } from '../src/nodes/NodeCard.js'
 import { NodeDetailDrawer } from '../src/nodes/NodeDetailDrawer.js'
 import { NodeCenter } from '../src/nodes/NodeCenter.js'
-import {
-  buildNodeConnectGuide,
-  formatHubListenSummary,
-  isLoopbackHubUrl,
-  resolveHubEndpointOptions,
-} from '../src/modals/nodes-modal-model.js'
+import { resolveHubEndpointOptions } from '../src/modals/nodes-modal-model.js'
 import { nodesApi } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { makeTestStore } from './helpers/store.js'
@@ -1214,14 +1209,6 @@ test('NodeDetailDrawer: delete confirms via ConfirmDialog, surfaces failures cle
     })
     container.remove()
   }
-})
-
-test('nodes-modal-model re-exports: protocol connect helpers', { timeout: 60_000 }, () => {
-  assert.equal(isLoopbackHubUrl('http://127.0.0.1:3202'), true)
-  assert.equal(
-    formatHubListenSummary({ listenHost: '::', listenPort: 3202, wildcard: true, loopbackOnly: false, endpoints: [] }),
-    '[::]:3202',
-  )
 })
 
 test('validateNodeIdInput: rejects reserved "new" and "local" route segments', { timeout: 60_000 }, async () => {

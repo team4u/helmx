@@ -3,11 +3,10 @@
  *
  * Provides the compact file reader of SkillDetailDrawer and SkillPreviewModal
  * with file list building, directory-grouped tree construction, path keyword
- * filtering, semantic reference counting, Markdown detection, YAML frontmatter
- * parsing, and syntax language derivation. Follows the web Fast Refresh rule:
+ * filtering, semantic reference counting, Markdown detection, and syntax
+ * language derivation. Follows the web Fast Refresh rule:
  * pure functions and constants live here, never in components.
  */
-import { parseSkillFrontmatterLines, type SkillFrontmatterField } from '@helmx/protocol/browser'
 import { detectLanguage } from '../conversation/code-language.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 
@@ -313,29 +312,6 @@ export function isSkillMarkdownFile(path: string): boolean {
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
   return ext === 'md' || ext === 'markdown'
-}
-
-/** Parsed top frontmatter of SKILL.md: the field sequence and the body after the fence. */
-export interface SkillFrontmatterDoc {
-  fields: SkillFrontmatterField[]
-  body: string
-}
-
-/** Parse the top YAML frontmatter of SKILL.md (--- ... --- / ... fences) into a
- * field sequence and body. Field values come from the @helmx/protocol
- * parseSkillFrontmatterLines reader (the same rules as the kernel catalog),
- * bounded to the fence body so the closing fence never leaks into a value.
- * Returns null when the fence is missing or unclosed; callers fall back to the
- * raw text — the body is never truncated. */
-export function extractSkillFrontmatter(text: string): SkillFrontmatterDoc | null {
-  const lines = text.split(/\r?\n/)
-  if (lines[0] === undefined || lines[0]!.trim() !== '---') return null
-  const end = lines.findIndex((line, i) => i > 0 && (line.trim() === '---' || line.trim() === '...'))
-  if (end === -1) return null
-  const fields = parseSkillFrontmatterLines(lines.slice(1, end))
-  const rest = lines.slice(end + 1)
-  while (rest.length > 0 && rest[0]!.trim() === '') rest.shift()
-  return { fields, body: rest.join('\n') }
 }
 
 /**

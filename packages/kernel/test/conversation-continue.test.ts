@@ -19,11 +19,11 @@ import { after, before, describe, it } from 'node:test'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationInput, TurnOutcome } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { handleApi } from '@helmx/hub-http'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
+import { apiCall } from './helpers/http-api.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -69,39 +69,6 @@ async function openRuntime(dir: string): Promise<{
     },
   })
   return { kernel, faux, hooks }
-}
-
-async function apiCall(
-  kernel: KernelRuntime,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; code?: string; body: any }> {
-  try {
-    const response = await handleApi(
-      new Request(`http://hub${path}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }),
-      kernel as never,
-    )
-    const parsed = (await response.json().catch(() => undefined)) as any
-    return { status: response.status, code: parsed?.error?.code, body: parsed }
-  } catch (error) {
-    if (error instanceof HelmxError) {
-      return {
-        status: error.status,
-        code: error.code,
-        body: { error: { code: error.code, message: error.message, details: error.details } },
-      }
-    }
-    throw error
-  }
 }
 
 function extractMessageText(content: unknown): string {

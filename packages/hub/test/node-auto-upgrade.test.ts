@@ -9,6 +9,8 @@
  * - Node busy gate (active bound conversation turn) + bounded retry poll
  * - Recoverable failure exponential backoff, immediate reconnect recovery, terminal `not_supported`,
  *   concurrency deduplication, and clean `dispose()` on `app.close()`.
+ * The node side is a programmable fixture over the shared `@helmx/test-kit/node-ws` transport;
+ * the Hub side (`openHubApp`, `provisionNode`) is composed from `createHelmx` + `startHub`.
  */
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -18,16 +20,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
-import { WebSocket } from 'ws'
-import { createBirpc } from 'birpc'
+import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
 import type {
   HelmxEvent,
-  NodeEnvRpcFunctions,
   NodeHeartbeatInput,
   NodeInfo,
   NodeInstallMode,
-  NodeRegisterInput,
-  NodeRegisterResult,
   NodeUpgradeCheckResult,
   NodeUpgradeResult,
   NodeUpgradeRpcInput,
@@ -88,18 +86,7 @@ async function connectFixtureNode(
   const state = {
     plan: options.initialPlan as FixturePlan | undefined,
   }
-  const ws = new WebSocket(`${wsUrl}/ws/node?nodeId=${encodeURIComponent(nodeId)}`)
-  await new Promise<void>((resolve, reject) => {
-    ws.once('open', () => resolve())
-    ws.once('error', reject)
-  })
-
-  const nodeSide: NodeEnvRpcFunctions & {
-    register(input: NodeRegisterInput): Promise<NodeRegisterResult>
-    heartbeat(id: string, input?: NodeHeartbeatInput): Promise<boolean>
-  } = {
-    register: async () => ({ ok: true, heartbeatMs: 60_000 }),
-    heartbeat: async () => true,
+  const connection = await openNodeWsConnection(wsUrl, nodeId, {
     nodeCheckUpgrade: async () => {
       checkCalls += 1
       return { ok: true, value: { currentVersion: version, latestVersion: '9.9.9', updateAvailable: true } } as RpcResult<NodeUpgradeCheckResult>
@@ -118,57 +105,22 @@ async function connectFixtureNode(
         const reconnectVersion = plan.reconnect.candidateVersion
         const attemptId = input.attemptId ?? ''
         setTimeout(() => {
-          try {
-            ws.close()
-          } catch {
-            /* already closed */
-          }
+          connection.close()
           void connectCandidate(wsUrl, nodeId, nodeToken, reconnectVersion, attemptId, plan, candidateClosers)
         }, 10).unref()
       }
       return plan.rpcResult
     },
-  } as unknown as NodeEnvRpcFunctions & {
-    register(input: NodeRegisterInput): Promise<NodeRegisterResult>
-    heartbeat(id: string, input?: NodeHeartbeatInput): Promise<boolean>
+  })
+
+  const registered = await connection.rpc.register(
+    fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: options.installMode }),
+  )
+  if (!registered.ok) {
+    // Fail closed on a half-connected node: drop the socket so a rejected fixture never lingers.
+    connection.close()
+    throw new Error(`fixture register failed:${registered.reason ?? 'unknown'}`)
   }
-
-  const rpc = createBirpc<
-    {
-      register(input: NodeRegisterInput): Promise<NodeRegisterResult>
-      heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
-    } & NodeEnvRpcFunctions,
-    typeof nodeSide
-  >(nodeSide, {
-    post: (data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data))
-    },
-    on: (cb) => {
-      ws.on('message', (raw) => {
-        const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')
-        try {
-          cb(JSON.parse(text) as never)
-        } catch {
-          /* ignore non-JSON frames */
-        }
-      })
-    },
-    serialize: (d) => d,
-    deserialize: (d) => d as never,
-    timeout: 10_000,
-  })
-
-  const registered = await rpc.register({
-    nodeId,
-    token: nodeToken,
-    hostname: 'upgrade-fixture',
-    platform: process.platform,
-    version,
-    // Upgrade-capable fixture: the daemon must declare the capability (proxy presence is never a capability signal).
-    capabilities: { upgrades: true },
-    ...(options.installMode !== undefined ? { installMode: options.installMode } : {}),
-  })
-  if (!registered.ok) throw new Error(`fixture register failed:${registered.reason ?? 'unknown'}`)
 
   return {
     nodeId,
@@ -181,16 +133,7 @@ async function connectFixtureNode(
     },
     close() {
       for (const closeCandidate of candidateClosers.splice(0)) closeCandidate()
-      try {
-        rpc.$close()
-      } catch {
-        /* already closed */
-      }
-      try {
-        ws.close()
-      } catch {
-        /* already closed */
-      }
+      connection.close()
     },
   }
 }
@@ -204,67 +147,20 @@ async function connectCandidate(
   plan: FixturePlan,
   candidateClosers: Array<() => void> = [],
 ): Promise<void> {
-  const ws = new WebSocket(`${wsUrl}/ws/node?nodeId=${encodeURIComponent(nodeId)}`)
-  await new Promise<void>((resolve, reject) => {
-    ws.once('open', () => resolve())
-    ws.once('error', reject)
-  }).catch(() => undefined)
-  const rpc = createBirpc<
-    {
-      register(input: NodeRegisterInput): Promise<NodeRegisterResult>
-      heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
-    },
-    {
-      register(input: NodeRegisterInput): Promise<NodeRegisterResult>
-      heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
-    }
-  >(
-    {
-      register: async () => ({ ok: true, heartbeatMs: 60_000 }),
-      heartbeat: async () => true,
-    },
-    {
-      post: (data) => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data))
-      },
-      on: (cb) => {
-        ws.on('message', (raw) => {
-          const text = typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')
-          try {
-            cb(JSON.parse(text) as never)
-          } catch {
-            /* ignore */
-          }
-        })
-      },
-      serialize: (d) => d,
-      deserialize: (d) => d as never,
-      timeout: 10_000,
-    },
-  )
-  candidateClosers.push(() => {
-    try {
-      rpc.$close()
-    } catch {
-      /* already closed */
-    }
-    try {
-      ws.close()
-    } catch {
-      /* already closed */
-    }
-  })
-  const outcome = await rpc
-    .register({
-      nodeId,
-      token: nodeToken,
-      hostname: 'upgrade-fixture',
-      platform: process.platform,
-      version,
-      capabilities: { upgrades: true },
-      ...(plan.reconnect?.installMode !== undefined ? { installMode: plan.reconnect.installMode } : {}),
-      upgradeAttemptId: attemptId,
-    })
+  // The candidate answers nothing on its own side: it only registers and commits through the gateway.
+  const connection = await openNodeWsConnection(wsUrl, nodeId, {}).catch(() => undefined)
+  if (connection === undefined) return
+  candidateClosers.push(connection.close)
+  const outcome = await connection.rpc
+    .register(
+      fixtureNodeRegisterInput({
+        nodeId,
+        nodeToken,
+        version,
+        installMode: plan.reconnect?.installMode,
+        upgradeAttemptId: attemptId,
+      }),
+    )
     .catch(() => undefined)
   if (outcome === undefined || !outcome.ok) return
   const commit = plan.commit
@@ -281,7 +177,7 @@ async function connectCandidate(
               pid: 4321,
             },
     }
-    await rpc.heartbeat(nodeId, payload).catch(() => undefined)
+    await connection.rpc.heartbeat(nodeId, payload).catch(() => undefined)
   }
   if ((plan.commitDelayMs ?? 0) > 0) {
     setTimeout(() => {

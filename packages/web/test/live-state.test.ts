@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/protocol/browser'
 import type { ConversationDetail, ConversationLive, ConversationSummary, HelmxSnapshot } from '@helmx/protocol'
-import { applyConversationEntry, applyEventFrame, applyResumedFrame, applySnapshot, applyTransientLiveDeltaFrame, applyTransientLiveFrame, clearPendingEntries, emptyLiveState, entryMatchesReference, evictConversationDetails, isPluginSummaryActive, mergeConversationDetail, omitPluginDocLoadErrors, reconcilePluginsState, sortNodes, sseClientTimings, SseParser } from '../src/lib/live-state.js'
+import { applyConversationEntry, applyEventFrame, applyResumedConversationLives, applySnapshot, applyTransientLiveDeltaFrame, applyTransientLiveFrame, clearPendingEntries, emptyLiveState, entryMatchesReference, evictConversationDetails, isPluginSummaryActive, mergeConversationDetail, omitPluginDocLoadErrors, parseResumedConversationLives, reconcilePluginsState, sortNodes, sseClientTimings, SseParser } from '../src/lib/live-state.js'
 import {
   apiRequest,
   assetsApi,
@@ -303,24 +303,24 @@ test('快照 conversationLives 重建 live/queue，旧项清理不残留，后�
   assert.deepEqual(removed.conversationLives, {})
 })
 
-test('applyTransientLiveFrame 与 applyResumedFrame：瞬态更新校验与 resumed live 对账', { timeout: 60_000 }, () => {
+test('applyTransientLiveFrame 与 resumed live 对账：瞬态更新校验，resumed 帧携带的活跃视图替换旧瞬态', { timeout: 60_000 }, () => {
   assert.equal(sseClientTimings.idleTimeoutMs, 30_000, 'SSE 默认空闲超时对齐后端 15s keepalive 收敛至 30s')
   const base = applySnapshot(emptyLiveState(), { ...snapshot, conversationLives: [queuedLive] })
   assert.throws(() => applyTransientLiveFrame(base, { live: { conversationId: 'bad' } } as never), /[Ii]nvalid/)
 
   const live2: ConversationLive = { conversationId: 2, text: '恢复中的流', tools: [], updatedAt: 120 }
-  // resumed 未携带 conversationLives 时保留已有状态
-  assert.equal(applyResumedFrame(base, { bootId: 'test-boot', seq: 10, headSeq: 10 }), base)
+  // resumed 未携带 conversationLives 时解析为 null，调用方保留已有状态
+  assert.equal(parseResumedConversationLives({ bootId: 'test-boot', seq: 10, headSeq: 10 }), null)
   // resumed 携带 conversationLives 时对账替换，清理已结束的旧瞬态视图
-  const reconciled = applyResumedFrame(base, {
+  const reconciled = applyResumedConversationLives(base, parseResumedConversationLives({
     bootId: 'test-boot',
     seq: 10,
     headSeq: 11,
     conversationLives: [live2],
-  })
+  })!)
   assert.equal(reconciled.conversationLives[1], undefined)
   assert.equal(reconciled.conversationLives[2]?.text, '恢复中的流')
-  assert.throws(() => applyResumedFrame(base, { bootId: 'test-boot', seq: 10, headSeq: 10, conversationLives: 'bad' as never }), /[Ii]nvalid/)
+  assert.throws(() => parseResumedConversationLives({ bootId: 'test-boot', seq: 10, headSeq: 10, conversationLives: 'bad' as never }), /[Ii]nvalid/)
 })
 
 test('快照 conversationLives 缺省时回退为空，非法形状显式拒绝', { timeout: 60_000 }, () => {

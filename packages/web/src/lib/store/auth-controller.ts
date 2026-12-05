@@ -1,5 +1,5 @@
 /**
- * Auth, SSE connection metadata, and logout lifecycle controller for HelmxExternalStore.
+ * Auth and SSE connection metadata controller for HelmxExternalStore.
  */
 import type { WebMessageKey } from '../../i18n/catalog.js'
 import { authApi, setStoredToken } from '../api.js'
@@ -19,7 +19,6 @@ export class StoreAuthController {
   }
   private authCheckEpoch = 0
   private authCheckController: AbortController | null = null
-  private logoutImpl: (() => void) | null = null
   private readonly emit: (plan: NotifyPlan) => void
   private readonly tt: (key: WebMessageKey, params?: Record<string, string | number>) => string
 
@@ -92,17 +91,5 @@ export class StoreAuthController {
     this.cancelInFlightAuthCheck()
     setStoredToken(token)
     this.patchAuth({ authConfigured: true, authError: null, authenticated: true })
-  }
-
-  bindLogout(fn: () => void): () => void {
-    this.logoutImpl = fn
-    return () => {
-      if (this.logoutImpl === fn) this.logoutImpl = null
-    }
-  }
-
-  logout(fallbackReset: () => void): void {
-    if (this.logoutImpl !== null) this.logoutImpl()
-    else fallbackReset()
   }
 }

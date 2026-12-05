@@ -180,7 +180,9 @@ export class RuntimeAgentSpawn {
       const result = await this.spawnAgentObserved(observed, preResolvedForkAnchor)
       if (request.schema !== undefined) {
         // Final cross-plugin boundary validation: native execution's internal validation can be bypassed when a
-        // plugin takes over (`handled`) or rewrites output via hooks, so final outputs are always re-checked here.
+        // plugin takes over (`handled`) or rewrites output via hooks, so final outputs are always re-checked here
+        // (direct value validation only; string-encoded JSON is not decoded at this boundary). The 502 carries
+        // no details by contract.
         const validation = validateJsonSchema(result, request.schema)
         if (!validation.ok) {
           throw new HelmxError('schema_validation_failed', `Subagent final output does not match schema: ${validation.errors.join('; ')}`, 502)

@@ -533,7 +533,6 @@ export interface HelmxStoreValue {
   setQuietNotify(on: boolean): Promise<void>
   checkAuth(): Promise<void>
   onAuthenticated(token: string): Promise<void>
-  logout(): void
   refreshAssets(): Promise<void>
   /** Fully recalibrates the plugin list (after package install/update/remove; SSE plugin.changed remains the incremental truth, merged idempotently). */
   syncPlugins(plugins: PluginSummary[]): void

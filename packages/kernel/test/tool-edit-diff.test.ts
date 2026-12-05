@@ -9,7 +9,7 @@
  *    secret (window cut piece redaction will leak leak form) must fall back rows=[]/truncated=true and
  *    serialization result without any secret leftover segment; row number/count always reverse reflect original text;
  * 3. tool level:local and remote sharing the same pure function (same content produce out fully consistent diff), structure
- *    output conforms to @helmx/protocol EDIT_TOOL_RESULT_SCHEMA(Ajv real validate), literal
+ *    output conforms to @helmx/protocol EDIT_TOOL_RESULT_SCHEMA(real schema validation), literal
  *    replace ($& do not explain), failed (missing/many time) never produce succeeded diff and file do not change.
  */
 

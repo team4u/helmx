@@ -1011,13 +1011,8 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       )
     }
 
-    let raw1: string
-    try {
-      raw1 = await callModel(
-        buildDreamSystemPrompt(coreBudget),
-        buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget),
-      )
-    } catch (err) {
+    // Both model calls share one failure mapping: host errors pass through, anything else is a redacted 502.
+    const failModelCall = (err: unknown) => {
       clearTimeout(deadline)
       return failRun(
         err instanceof HelmxError
@@ -1028,6 +1023,16 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
               502,
             ),
       )
+    }
+
+    let raw1: string
+    try {
+      raw1 = await callModel(
+        buildDreamSystemPrompt(coreBudget),
+        buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget),
+      )
+    } catch (err) {
+      return failModelCall(err)
     }
 
     const validationOpts: ValidateDreamOutputOptions = {
@@ -1052,16 +1057,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
           buildDreamCompactUserText(snapshot.memory, v1.repairableDraft, v1.error, coreBudget),
         )
       } catch (err) {
-        clearTimeout(deadline)
-        return failRun(
-          err instanceof HelmxError
-            ? err
-            : new HelmxError(
-                'dream_model_failed',
-                ports.redact(err instanceof Error ? `${err.name}: ${err.message}` : String(err)).slice(0, 300),
-                502,
-              ),
-        )
+        return failModelCall(err)
       }
       clearTimeout(deadline)
       const v2 = validateDreamModelOutput(raw2, coreBudget, validationOpts)

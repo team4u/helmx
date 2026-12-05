@@ -7,7 +7,8 @@
  *   nor silently reverts to the default Profile); explicit `agentType`/`cwd`/`model` changes apply through the
  *   same `updateConversation` path (real SDK configure + snapshot persistence + model inheritance without rebuilding
  *   identity fields), explicit `effort` updates via `updateConversation`, and `onResolved`/Gate use the updated actual `cwd`;
- * - Schema: full AJV validation (reuses `plugins/schema`, rejects `$async`), self-heals via in-turn
+ * - Schema: top-level `$async` is rejected at the declaration boundary (`400 invalid_plugin_schema`; nested
+ *   `$async` is rejected by the protocol compile), validated via `plugins/schema`, self-heals via in-turn
  *   `register_structured_output` tool (injected as per-child extension, see `structured-output.ts`) where invalid tool
  *   params retry within the same turn, falls back to one text re-ask if the tool wasn't used, and throws
  *   `schema_validation_failed` on continued failure (never swallows errors or fabricates data);
@@ -54,7 +55,6 @@ import type { HelmxToolDeps } from './tool-deps.js'
 import { runGate, MAX_TIMEOUT_MS } from './tools.js'
 import {
   STRUCTURED_OUTPUT_EXTENSION_NAME,
-  assertSchemaNotAsync,
   buildStructuredOutputExtension,
   parseSchemaCandidate,
   type StructuredOutputSession,
@@ -694,7 +694,15 @@ function prepareStructuredSession(
   request: AgentSpawnRequest,
 ): PreparedStructuredOutput | undefined {
   if (!request.schema) return undefined
-  assertSchemaNotAsync(request.schema)
+  // Top-level $async keeps its declaration-boundary 400 contract; nested $async is rejected by the protocol
+  // compile (RuntimeAgentSpawn pre-check, or at validation time on the direct native path).
+  if ((request.schema as { $async?: unknown }).$async !== undefined) {
+    throw new HelmxError(
+      'invalid_plugin_schema',
+      'schema contains $async: native subagent synchronous validation boundary does not support async Schemas',
+      400,
+    )
+  }
   if (deps.structuredOutputSessions === undefined) {
     throw new HelmxError(
       'invalid_state',

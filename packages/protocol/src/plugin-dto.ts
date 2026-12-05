@@ -178,8 +178,8 @@ export interface PluginSummary {
   description?: LocalizedText
   /**
    * Linear vector icon name of the plugin (maps to a HelmxIcon name, optional).
-   * The frontend falls back to the default icon placeholder
-   * (DEFAULT_PLUGIN_ICON: 'puzzle') when absent.
+   * The frontend falls back to the default `puzzle` placeholder icon (e.g. Omnibox
+   * plugin entries) when absent.
    */
   icon?: string
   version?: string

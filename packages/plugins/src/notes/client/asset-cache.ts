@@ -768,6 +768,24 @@ export class VaultAssetBlobCache {
 }
 
 /**
+ * Reject a failed plugin route response, preferring the JSON `error.message` and falling back to
+ * the HTTP status for non-JSON bodies. Callers guard with `if (!res.ok)` so successful bodies are
+ * still read immediately after the fetch.
+ */
+async function throwRouteError(res: Response): Promise<never> {
+  let detail = `HTTP ${res.status}`
+  try {
+    const payload = (await res.json()) as { error?: { message?: string } }
+    if (typeof payload?.error?.message === 'string' && payload.error.message !== '') {
+      detail = payload.error.message
+    }
+  } catch {
+    // Non-JSON error body; keep status summary.
+  }
+  throw new Error(detail)
+}
+
+/**
  * Trigger an authenticated browser download for a Vault attachment via
  * `GET /assets?path=...&download=1`, creating a temporary `<a download>` element
  * and revoking the temporary object URL after click dispatch.
@@ -781,18 +799,7 @@ export async function downloadVaultAsset(
   const res = await fetchRoute(buildAssetRouteUrl(assetPath, { vaultId, download: true }), {
     method: 'GET',
   })
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`
-    try {
-      const payload = (await res.json()) as { error?: { message?: string } }
-      if (typeof payload?.error?.message === 'string' && payload.error.message !== '') {
-        detail = payload.error.message
-      }
-    } catch {
-      // Non-JSON error body; keep status summary.
-    }
-    throw new Error(detail)
-  }
+  if (!res.ok) await throwRouteError(res)
 
   const blob = await res.blob()
   const filename = fallbackFilename || assetPath.split('/').at(-1) || 'attachment'
@@ -846,17 +853,6 @@ export async function uploadVaultAssetFile(
     headers: { 'content-type': 'application/octet-stream' },
     body: file,
   })
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`
-    try {
-      const payload = (await res.json()) as { error?: { message?: string } }
-      if (typeof payload?.error?.message === 'string' && payload.error.message !== '') {
-        detail = payload.error.message
-      }
-    } catch {
-      // Keep HTTP status fallback.
-    }
-    throw new Error(detail)
-  }
+  if (!res.ok) await throwRouteError(res)
   return (await res.json()) as UploadedVaultAsset
 }

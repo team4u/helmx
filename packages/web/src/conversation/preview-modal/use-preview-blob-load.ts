@@ -193,12 +193,3 @@ export function useRefreshablePreviewBlobLoad(
 
   return { state, refreshing, refreshError, revalidate }
 }
-
-/**
- * 按 `resetKey` 加载预览 Blob：每次切换目标先回到 loading，成功创建 ObjectURL，
- * 失败显式落 error（不编造空内容）；清理时标记 cancelled、abort 在途请求并回收 ObjectURL。
- * 加载函数经 ref 调用，调用方无需 useCallback 也不会因引用变化重新触发加载。
- */
-export function usePreviewBlobLoad(resetKey: string, load: PreviewBlobLoader): FilePreviewLoadState {
-  return useRefreshablePreviewBlobLoad(resetKey, load).state
-}

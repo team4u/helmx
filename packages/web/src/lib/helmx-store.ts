@@ -297,7 +297,6 @@ export class HelmxExternalStore {
       setQuietNotify: this.setQuietNotify,
       checkAuth: this.checkAuth,
       onAuthenticated: this.onAuthenticated,
-      logout: this.logout,
       refreshAssets: this.requestActions.refreshAssets,
       syncPlugins: this.requestActions.syncPlugins,
       refreshNodes: this.requestActions.refreshNodes,
@@ -352,10 +351,6 @@ export class HelmxExternalStore {
       pushNotice: this.pushNotice,
       invokePluginAction: this.requestActions.invokePluginAction,
     }
-  }
-
-  bindLogout(fn: () => void): () => void {
-    return this.auth.bindLogout(fn)
   }
 
   dispose(): void {
@@ -713,13 +708,6 @@ export class HelmxExternalStore {
   checkAuth = (): Promise<void> => this.auth.checkAuth()
 
   onAuthenticated = (token: string): Promise<void> => this.auth.onAuthenticated(token)
-
-  logout = (): void => {
-    this.auth.logout(() => {
-      this.prepareLogoutHistoryReset()
-      this.finishLogoutStateReset()
-    })
-  }
 
   /** Resets non-URL timers and caches before the provider resets window.history. */
   prepareLogoutHistoryReset(): void {

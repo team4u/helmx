@@ -5,16 +5,12 @@
  * converged model request messages right before dispatch to the provider. Never exposes raw
  * prompt prose, tool schemas, or unredacted secrets.
  */
-import { createHash } from 'node:crypto'
 import { getCurrentSystemMessage, type Message } from '@earendil-works/pi-ai'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import type { ConversationTurnContextEvent, ConversationTurnContextSection } from '@helmx/protocol'
+import { sha256Hex } from '../shared/hex-crypto.js'
 import { estimateMessageChars, estimateTokens, textAndImageContentChars } from './context-usage.js'
 import { systemSectionsOf } from './hook-projection.js'
-
-function sha256Hex(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex')
-}
 
 function isWarnSectionId(id: string): boolean {
   return id.endsWith('.assets-missing') || id.endsWith('-unavailable')

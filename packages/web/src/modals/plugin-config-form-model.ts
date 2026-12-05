@@ -13,33 +13,17 @@
  */
 
 import type {
-  NodeInfo,
   PluginConfigFieldSchema,
   PluginConfigFieldSource,
   PluginConfigFieldValue,
-  Profile,
 } from '@helmx/protocol/browser'
-import {
-  buildEnumSelectOptions,
-  buildNodeSelectOptions,
-  buildProfileSelectOptions,
-  cleanStringListValues,
-  formatStringListDraft,
-  type SchemaFieldSpec,
-} from '@helmx/plugin-client'
-import type { SelectOption } from '@helmx/ui'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { cleanStringListValues, type SchemaFieldSpec } from '@helmx/plugin-client'
 
 export type ConfigValue = PluginConfigFieldValue
 
 /** Parse multiline textarea text into trimmed non-empty string[] entries. */
 export function parseStringArrayInput(raw: string): string[] {
   return cleanStringListValues(raw)
-}
-
-/** Format string[] entries for multiline textarea display (one item per line). */
-export function formatStringArrayInput(value: ConfigValue | undefined): string {
-  return formatStringListDraft(value)
 }
 
 /** Convert a `PluginConfigFieldSchema` entry into the shared `<SchemaFieldControl />` spec. */
@@ -149,8 +133,10 @@ export function buildPluginConfigPayload(
  * Whether a single field can be reset:
  * - source === 'configured': an explicit user override key exists on disk;
  *   sending null clears it;
- * - without sources (older kernels), a configured secret field (mask echo
- *   non-empty) is also resettable so credentials can be revoked.
+ * - without `sources` (the hub-http plugin routes port still accepts a host
+ *   that does not expose `getConfigSources`; tightening it is a separate
+ *   design), a configured secret field (mask echo non-empty) is also
+ *   resettable so credentials can be revoked.
  */
 export function canResetConfigField(
   fieldSchema: PluginConfigFieldSchema,
@@ -165,57 +151,4 @@ export function canResetConfigField(
 /** Reset payload for a single field: send { [key]: null } to clear the explicit override and fall back to schema.default. */
 export function buildResetFieldPayload(key: string): Record<string, null> {
   return { [key]: null }
-}
-
-/**
- * Select options for configSchema `format: 'node'`: the host node registry
- * snapshot (online nodes labeled by id, offline ones called out honestly).
- * Empty value = not set; a persisted id missing from the registry stays
- * selectable as "(not found)" instead of being silently dropped.
- */
-export function buildNodeConfigOptions(
-  nodes: readonly NodeInfo[],
-  currentNode: string | undefined,
-  t: WebMessageTranslator,
-): SelectOption<string>[] {
-  return buildNodeSelectOptions(nodes, currentNode, {
-    unsetOption: t('plugins.config.unsetOption'),
-    nodeOffline: t('plugins.config.nodeOffline'),
-    referenceNotFound: t('plugins.config.referenceNotFound'),
-  })
-}
-
-/**
- * Select options for configSchema `format: 'profile'`: the host Profile list.
- * Empty value = not set; a persisted id missing from the list stays selectable
- * as "(not found)" instead of being silently dropped.
- */
-export function buildProfileConfigOptions(
-  profiles: readonly Profile[],
-  currentProfile: string | undefined,
-  t: WebMessageTranslator,
-): SelectOption<string>[] {
-  return buildProfileSelectOptions(profiles, currentProfile, {
-    unsetOption: t('plugins.config.unsetOption'),
-    referenceNotFound: t('plugins.config.referenceNotFound'),
-  })
-}
-
-/**
- * Select / MultiSelect options for configSchema `enum` declarations.
- * Preserves any persisted-but-unlisted value honestly instead of silently dropping it.
- */
-export function buildEnumConfigOptions(
-  enumValues: readonly (string | number)[],
-  currentValues: readonly (string | number)[] = [],
-  t: WebMessageTranslator,
-): SelectOption<string>[] {
-  return buildEnumSelectOptions(
-    enumValues.map((entry) => ({ value: String(entry), label: String(entry) })),
-    currentValues.map((entry) => String(entry)),
-    {
-      unsetOption: t('plugins.config.unsetOption'),
-      referenceNotFound: t('plugins.config.referenceNotFound'),
-    },
-  )
 }

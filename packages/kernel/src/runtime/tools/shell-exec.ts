@@ -6,10 +6,9 @@
  *   process exit (cleans up all listeners/timers, zero orphan leaks); incremental per-stream UTF-8 decoding
  *   via `StreamDecoder` so multi-byte characters split across chunks stay intact; aggregates `onOutput` in
  *   arrival order (never stdout-before-stderr).
- * - Cross-node execution (`EnvFabric`): runs on `(nodeId, cwd, conversationId)`; `nodeId !== 'local'` goes
- *   through `deps.envFabric` (offline throws `node_offline`, disconnect returns `unknown`; local falls back to
- *   short-lived direct env creation only when EnvFabric isn't injected, whereas remote explicitly fails
- *   `env_fabric_missing` via `guards.ts` — never reading/writing Hub's local disk).
+ * - Cross-node execution (`ExecutionTargetPort`): runs on `(nodeId, cwd, conversationId)` through
+ *   `deps.envFabric.envForTarget` (the substrate is always injected); `nodeId !== 'local'` is pre-guarded by
+ *   `guards.ts` (offline throws `node_offline`, disconnect returns `unknown`) — never falling back to Hub's local disk.
  * - Target-platform-aware cwd/path normalization (sole implementation `runtime/target-platform.ts`, reusing
  *   `@helmx/protocol` `normalizeTargetPath`/`targetPlatformOf` without duplicating rules in entry points):
  *   SDK `NodeExecutionEnv`/remote exec receive pre-normalized paths (converges `bash` / `runGate` /
@@ -24,8 +23,7 @@ import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { int, obj, opt, str } from '@earendil-works/pi-schema'
-import { ENV_EXEC_MAX_TIMEOUT_MS } from '@helmx/protocol'
-import { redactJsonValue } from '../../redact.js'
+import { ENV_EXEC_MAX_TIMEOUT_MS, redactJsonValue } from '@helmx/protocol'
 import { MAX_ARTIFACT_BYTES, formatArtifactSpillMarker } from '../../services/artifacts.js'
 import { SecretStash } from '../../services/secret-stash.js'
 import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'

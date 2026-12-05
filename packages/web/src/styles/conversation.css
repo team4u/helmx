@@ -193,39 +193,6 @@
   text-overflow: ellipsis;
 }
 
-.pane-split-btn {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.pane-drawer-env-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-subtle);
-  font-size: 11.5px;
-  color: var(--fg-secondary);
-  flex-shrink: 0;
-}
-.pane-drawer-env-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pane-drawer-env-sep {
-  color: var(--fg-muted);
-  user-select: none;
-}
-
 /* 扁平化工作台主体与产物分栏 */
 .workbench-surface-container {
   flex: 1 1 auto;
@@ -522,12 +489,6 @@
 
 .pane-loading .loading-state {
   padding: 0;
-}
-
-.pane-loading-split-close {
-  position: absolute;
-  top: 8px;
-  right: 8px;
 }
 
 /* ConversationTimeline：空白会话引导词按钮组（仅回填草稿，不直接发送） */

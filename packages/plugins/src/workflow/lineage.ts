@@ -1,8 +1,8 @@
 /**
- * 会话血统纯函数（builtin 插件共享；零插件代码互相 import）。
+ * 会话血统纯函数（builtin:workflow 内部，零引擎依赖）。
  *
- * 当前唯一消费者是 builtin:workflow 的 steer（workflow/steer.ts）：caller → run 发起会话、
- * run → 目标子会话两处都需要沿真实会话父链证明「自身或祖先」关系。
+ * 唯一消费者是 steer（workflow/steer.ts）：caller → run 发起会话、run → 目标子会话
+ * 两处都需要沿真实会话父链证明「自身或祖先」关系。
  */
 
 /**

@@ -21,5 +21,3 @@ export type {
 export const STEPS_PLUGIN_ID = 'builtin:steps' as const
 export const STEPS_SESSION_DOC = 'steps' as const
 export const STEPS_TOOL_UPDATE = 'update_steps' as const
-export const STEPS_MAX_ITEMS = 12 as const
-export const STEPS_TITLE_MAX_CHARS = 120 as const

@@ -218,5 +218,3 @@ export function usePluginDrawerActions({
     handleForceDisable,
   }
 }
-
-export type PluginDrawerActions = ReturnType<typeof usePluginDrawerActions>

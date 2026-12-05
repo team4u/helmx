@@ -6,25 +6,15 @@
  */
 
 import {
-  buildNodeConnectGuide,
   formatHubListenSummary,
   isLoopbackHubUrl,
   type HubAccessInfo,
   type HubEndpointKind,
-  type NodeConnectGuide,
   type NodeInfo,
 } from '@helmx/protocol/browser'
 import type { SelectOption } from '@helmx/ui'
 import { formatBytes } from '../lib/format.js'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-
-export {
-  buildNodeConnectGuide,
-  formatBytes,
-  formatHubListenSummary,
-  isLoopbackHubUrl,
-  type NodeConnectGuide,
-}
 
 /** Node ID constraint (same source as the kernel issueNodeToken validation: starts alphanumeric, may contain . _ -, max 128). */
 export const NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/

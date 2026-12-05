@@ -15,7 +15,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { LocalExecutionEnv, resolveTargetPath } from '../src/daemon/local-env.js';
+import { LocalExecutionEnv } from '../src/daemon/local-env.js';
+import { resolveTargetPath } from '../src/daemon/target-path.js';
 
 const win32Env = (cwd: string): LocalExecutionEnv => new LocalExecutionEnv({ cwd, platform: 'win32' });
 

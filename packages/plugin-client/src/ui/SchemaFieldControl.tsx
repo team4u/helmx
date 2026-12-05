@@ -30,6 +30,11 @@ import {
 } from './schema-field-model.js'
 import { useOptionalHostNodes, useOptionalHostProfiles } from './use-optional-host-slice.js'
 
+/** Text shown by single-valued controls (`string` / `number` drafts; `undefined` renders as empty). */
+function formatScalarDraft(value: SchemaFieldDraftValue | number | undefined): string {
+  return typeof value === 'string' ? value : value === undefined ? '' : String(value)
+}
+
 export interface SchemaFieldControlProps {
   spec: SchemaFieldSpec
   value: SchemaFieldDraftValue | number | undefined
@@ -297,7 +302,7 @@ export function SchemaFieldControl({
   }
 
   if (spec.kind === 'select') {
-    const strValue = typeof value === 'string' ? value : value === undefined ? '' : String(value)
+    const strValue = formatScalarDraft(value)
     return (
       <Select
         id={id}
@@ -331,18 +336,17 @@ export function SchemaFieldControl({
         max={spec.maximum}
         step={spec.integer === true ? 1 : 'any'}
         placeholder={placeholder}
-        value={value === undefined ? '' : String(value)}
+        value={formatScalarDraft(value)}
         onChange={(e) => onChange(e.target.value)}
       />
     )
   }
 
   if (spec.kind === 'model') {
-    const strValue = typeof value === 'string' ? value : value === undefined ? '' : String(value)
     return (
       <ModelFieldControl
         spec={spec}
-        value={strValue}
+        value={formatScalarDraft(value)}
         id={id}
         ariaLabel={ariaLabel}
         size={size}
@@ -356,11 +360,10 @@ export function SchemaFieldControl({
   }
 
   if (spec.kind === 'node') {
-    const strValue = typeof value === 'string' ? value : value === undefined ? '' : String(value)
     return (
       <NodeFieldControl
         spec={spec}
-        value={strValue}
+        value={formatScalarDraft(value)}
         id={id}
         ariaLabel={ariaLabel}
         placeholder={placeholder}
@@ -376,11 +379,10 @@ export function SchemaFieldControl({
   }
 
   if (spec.kind === 'profile') {
-    const strValue = typeof value === 'string' ? value : value === undefined ? '' : String(value)
     return (
       <ProfileFieldControl
         spec={spec}
-        value={strValue}
+        value={formatScalarDraft(value)}
         id={id}
         ariaLabel={ariaLabel}
         placeholder={placeholder}
@@ -396,7 +398,6 @@ export function SchemaFieldControl({
   }
 
   if (spec.kind === 'directory' || spec.kind === 'file') {
-    const strValue = typeof value === 'string' ? value : value === undefined ? '' : String(value)
     return (
       <DirectoryInput
         id={id}
@@ -409,7 +410,7 @@ export function SchemaFieldControl({
         placeholder={placeholder}
         nodeId={spec.nodeId ?? browseNodeId ?? 'local'}
         locale={localeProp}
-        value={strValue}
+        value={formatScalarDraft(value)}
         onChange={(next) => onChange(next)}
       />
     )
@@ -424,7 +425,7 @@ export function SchemaFieldControl({
       invalid={invalid}
       disabled={disabled}
       placeholder={placeholder}
-      value={value === undefined ? '' : String(value)}
+      value={formatScalarDraft(value)}
       onChange={(e) => onChange(e.target.value)}
     />
   )

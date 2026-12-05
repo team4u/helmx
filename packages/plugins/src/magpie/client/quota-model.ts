@@ -22,7 +22,7 @@
  */
 import type { ModelTierCatalogEntry } from '@helmx/protocol/browser'
 import type { MagpieStatusQuotaView, MagpieStatusView } from './models.ts'
-import { quotaRowTone } from './models.ts'
+import { quotaRowRemainingText, quotaRowTone } from './models.ts'
 
 export const DEFAULT_REFRESH_INTERVAL_SEC = 5
 export const MAX_REFRESH_INTERVAL_SEC = 3600
@@ -328,18 +328,12 @@ function windowSortRank(compactLabel: string): number {
 function formatWindow(row: MagpieStatusQuotaView, nowMs: number | undefined): FormattedQuotaWindow {
   const label = compactWindowLabel(row)
   const tone = quotaRowTone(row)
-  let valueText: string
-  let detailText: string | undefined
-  if (row.unlimited) {
-    valueText = '∞'
-  } else if (row.remainingPercent >= 0) {
-    valueText = `${row.remainingPercent}%`
-    if (row.displayText && row.displayText !== valueText) detailText = row.displayText
-  } else if (row.displayText) {
-    valueText = row.displayText
-  } else {
-    valueText = row.error ? 'n/a' : '—'
-  }
+  const valueText = quotaRowRemainingText(row)
+  // Percent rows surface the gateway's own display text as secondary detail when it differs.
+  const detailText =
+    !row.unlimited && row.remainingPercent >= 0 && row.displayText && row.displayText !== valueText
+      ? row.displayText
+      : undefined
   return {
     label,
     valueText,

@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir } from '@helmx/plugin-build'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
@@ -235,9 +235,7 @@ function createComponentHarness<P>(initialProps: P) {
 }
 
 before(async () => {
-  if (typeof globalThis.document === 'undefined') {
-    GlobalRegistrator.register()
-  }
+  ensureHappyDom()
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-dom-'))
   clientRoot = join(dataDir, 'fixture-plugin-src')
   await mkdir(clientRoot, { recursive: true })

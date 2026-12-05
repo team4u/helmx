@@ -614,9 +614,18 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
+      '@types/ws':
+        specifier: ^8.18.0
+        version: 8.18.2
+      birpc:
+        specifier: ^2.9.0
+        version: 2.9.0
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
+      ws:
+        specifier: ^8.18.0
+        version: 8.22.1
 
   packages/ui:
     dependencies:

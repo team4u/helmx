@@ -1,8 +1,8 @@
 /**
- * Atomic file writes: the single shared implementation for `@helmx/kernel`, `@helmx/node`, and
- * `@helmx/plugin-build` (formerly three private copies with drifting semantics).
+ * Atomic file writes: the single implementation every workspace package shares (Hub, kernel,
+ * platform services, node daemon, CLI, envfabric, plugin-build).
  *
- * Unified semantics — the strongest defense of every legacy implementation:
+ * Semantics:
  * - sibling temp file `.<uuid>.tmp` in the target directory (same filesystem => rename is atomic,
  *   unique names prevent concurrent writer collisions);
  * - `0600` by default (`mode` option overrides) so credentials and secrets never leak permissions
@@ -13,9 +13,9 @@
  *   process umask can weaken it — Windows ACLs do not map POSIX bits, where chmod is meaningless;
  * - rename retries transient lock errors with bounded exponential backoff (see below).
  *
- * Retryable rename codes — merged from all legacy implementations and retried on every platform,
- * bounded by `RENAME_BUSY_TOTAL_MS`; on exhaustion the original error (errno `code` intact) is
- * rethrown with retry diagnostics appended, never silently downgraded:
+ * Retryable rename codes — retried on every platform, bounded by `RENAME_BUSY_TOTAL_MS`; on
+ * exhaustion the original error (errno `code` intact) is rethrown with retry diagnostics appended,
+ * never silently downgraded:
  * - `EPERM`: Windows returns EPERM when renaming over a file held open without FILE_SHARE_DELETE
  *   (antivirus, search indexer, concurrent reader); POSIX only yields it for real faults, where the
  *   bounded retry merely delays the same honest error;

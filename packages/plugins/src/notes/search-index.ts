@@ -50,9 +50,6 @@ export interface NotesIndexScanCandidate {
   title?: string
   tags?: readonly string[]
   excerpt?: string
-  sha256?: string
-  /** Optional full raw Markdown content including frontmatter (avoids re-reading disk when supplied). */
-  content?: string
   /** Optional Markdown body fallback when `readNote` cannot read the note. */
   body?: string
   /** Compatible with `ScannedNoteRecord.searchBody`. */
@@ -780,22 +777,6 @@ export class NotesSearchIndex {
         continue
       }
 
-      if (candidate.content !== undefined) {
-        toUpsert.push(
-          prepareNoteRow(normVault, relPath, {
-            content: candidate.content,
-            ...(candidate.title !== undefined ? { title: candidate.title } : {}),
-            ...(candidate.tags !== undefined ? { tags: candidate.tags } : {}),
-            ...(candidate.excerpt !== undefined ? { excerpt: candidate.excerpt } : {}),
-            ...(candidate.sha256 !== undefined ? { sha256: candidate.sha256 } : {}),
-            modifiedAt: candidate.modifiedAt,
-            mtimeMs,
-            size,
-          }),
-        )
-        continue
-      }
-
       const remoteFile = await hooks.readNote(relPath)
       if (remoteFile !== null) {
         toUpsert.push(
@@ -818,7 +799,6 @@ export class NotesSearchIndex {
           ...(candidate.title !== undefined ? { title: candidate.title } : {}),
           ...(candidate.tags !== undefined ? { tags: candidate.tags } : {}),
           ...(candidate.excerpt !== undefined ? { excerpt: candidate.excerpt } : {}),
-          ...(candidate.sha256 !== undefined ? { sha256: candidate.sha256 } : {}),
           modifiedAt: candidate.modifiedAt,
           mtimeMs,
           size,

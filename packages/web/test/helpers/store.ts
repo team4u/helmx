@@ -21,7 +21,6 @@ import { emptyLiveState, resetSseClientTimings } from '../../src/lib/live-state.
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
 import { resetVersionWatchTimings } from '../../src/shell/version-watch-model.js'
 import { resetCompletionQueryDebounceMs } from '../../src/conversation/composer-completion-model.js'
-import { resetSymmetricBackFallbackMs } from '../../src/lib/url-hash-model.js'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
 import { HelmxExternalStoreContext } from '../../src/lib/store-context.js'
 import type { HelmxStoreValue, ToastNotice } from '../../src/lib/types.js'
@@ -82,7 +81,6 @@ export function resetWebTestTimings(): void {
   resetSessionDocTimings()
   resetVersionWatchTimings()
   resetCompletionQueryDebounceMs()
-  resetSymmetricBackFallbackMs()
   resetOverviewSearchDebounceMs()
 }
 

@@ -35,18 +35,10 @@ const MAGPIE_AUTO_REFRESH_OFF: LocalizedText = { en: 'Off', 'zh-CN': '已关闭'
 
 /** Diagnostics table. */
 export const MAGPIE_DIAGNOSTICS_SECTION: LocalizedText = { en: 'Diagnostics', 'zh-CN': '诊断' }
-export const MAGPIE_DIAGNOSTICS_COL: LocalizedText = { en: 'Unavailable items', 'zh-CN': '不可用项' }
 export const MAGPIE_DIAGNOSTICS_EMPTY: LocalizedText = { en: 'No diagnostics', 'zh-CN': '无诊断信息' }
-
-/** Quota table provider column. */
-export const MAGPIE_COL_PROVIDER: LocalizedText = { en: 'Provider', 'zh-CN': '供应商' }
 
 /** Quota table. */
 export const MAGPIE_QUOTA_SECTION: LocalizedText = { en: 'Quotas', 'zh-CN': '配额' }
-export const MAGPIE_QUOTA_COL_ACCOUNT: LocalizedText = { en: 'Account', 'zh-CN': '账号' }
-export const MAGPIE_QUOTA_COL_WINDOW: LocalizedText = { en: 'Window', 'zh-CN': '窗口' }
-export const MAGPIE_QUOTA_COL_REMAINING: LocalizedText = { en: 'Remaining', 'zh-CN': '剩余' }
-export const MAGPIE_QUOTA_COL_RESET: LocalizedText = { en: 'Reset', 'zh-CN': '重置' }
 export const MAGPIE_QUOTA_EMPTY: LocalizedText = { en: 'No quota data', 'zh-CN': '暂无配额数据' }
 
 /** Composer status bar quota indicator & popover. */
@@ -55,7 +47,6 @@ export const MAGPIE_COMPOSER_REFRESH_NOW: LocalizedText = { en: 'Refresh now', '
 export const MAGPIE_COMPOSER_CLOSE: LocalizedText = { en: 'Close', 'zh-CN': '关闭' }
 export const MAGPIE_COMPOSER_ACTIVE_ACCOUNT: LocalizedText = { en: 'active', 'zh-CN': '当前' }
 export const MAGPIE_COMPOSER_DEFAULT_ACCOUNT: LocalizedText = { en: 'Default account', 'zh-CN': '默认账号' }
-export const MAGPIE_COMPOSER_QUOTA_UNAVAILABLE: LocalizedText = { en: 'Quota unavailable', 'zh-CN': '配额不可用' }
 export const MAGPIE_COMPOSER_QUOTA_NA_SHORT: LocalizedText = { en: 'Quota n/a', 'zh-CN': '配额不可用' }
 export const MAGPIE_COMPOSER_NO_WINDOW_DATA: LocalizedText = { en: 'No quota window reported', 'zh-CN': '网关未返回配额窗口' }
 export const MAGPIE_COMPOSER_ROUTING_GROUP_PREFIX: LocalizedText = { en: 'Primary route source:', 'zh-CN': '主路由源：' }

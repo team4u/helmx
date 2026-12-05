@@ -765,7 +765,7 @@ test('canResetConfigField / buildResetFieldPayload：来源与 secret 掩码裁�
   // default / unset 不可重置
   assert.equal(canResetConfigField(stringSchema, 'default'), false)
   assert.equal(canResetConfigField(stringSchema, 'unset'), false)
-  // 旧内核未提供 sources：已配置 secret（掩码非空串）仍可清除
+  // 宿主省略 sources（hub-http 插件路由端口允许缺省 getConfigSources）：已配置 secret（掩码非空串）仍可清除
   assert.equal(canResetConfigField(secretSchema, undefined, '******'), true)
   assert.equal(canResetConfigField(secretSchema, undefined, ''), false)
   assert.equal(canResetConfigField(stringSchema, undefined, 'http://x'), false)

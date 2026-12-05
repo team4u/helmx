@@ -853,7 +853,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
 })
 
 // ---------------------------------------------------------------------------
-// sseStream: programmatic consumer (including unsubscribe)
+// sseStream: public programmatic consumer (the transport path is `openStream` above)
 // ---------------------------------------------------------------------------
 
 describe('EventHub.sseStream programmatic consumer', { timeout: 60_000 }, () => {
@@ -872,37 +872,6 @@ describe('EventHub.sseStream programmatic consumer', { timeout: 60_000 }, () => 
     assert.equal(frames.length, 2)
     sub.unsubscribe() // idempotent
     assert.equal(hub.subscriberCount, 0)
-  })
-
-  it('consumer exception cleans up subscription without escaping publish()', { timeout: 60_000 }, () => {
-    const { hub } = makeFixture()
-    const other: HelmxEventFrame[] = []
-    hub.subscribe((f) => other.push(f))
-    hub.sseStream(() => {
-      throw new Error('boom')
-    })
-    hub.publish('notification', { level: 'info', title: 'after' })
-    assert.equal(hub.subscriberCount, 1, 'throwing subscriber evicted, leaving healthy subscriber')
-    assert.equal(other.length, 1)
-  })
-
-  it('sseStream buffers frames published during snapshot callback without drops and seq > snapshot.seq', { timeout: 60_000 }, async () => {
-    const { hub } = makeFixture({ initialSeq: 2 })
-    const frames: SseFrame[] = []
-    const sub = hub.sseStream((frame) => {
-      frames.push(frame)
-      if (frames.length === 1) {
-        queueMicrotask(() => hub.publish('notification', { level: 'info', title: 'race incremental' }))
-      }
-      return true
-    })
-    await new Promise((r) => setTimeout(r, 50))
-    sub.unsubscribe()
-    const snap = frames[0] as HelmxSnapshot
-    assert.equal(snap.seq, 2)
-    const events = frames.slice(1) as HelmxEventFrame[]
-    assert.ok(events.length >= 1)
-    assert.ok(events.every((f) => f.seq > snap.seq))
   })
 })
 
@@ -1115,7 +1084,7 @@ describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 },
 })
 
 describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_000 }, () => {
-  it('emits diagnostics for throwing subscribers, transient streams/listeners, and sseStream consumers while preserving fault isolation', { timeout: 60_000 }, () => {
+  it('emits diagnostics for throwing subscribers, transient streams/listeners, and sseStream/openStream consumers while preserving fault isolation', { timeout: 60_000 }, () => {
     const diagnostics: KernelDiagnosticEvent[] = []
     const secret = 'sk-events-diag-secret'
     const emitDiagnostic = createDiagnosticEmitter({
@@ -1217,7 +1186,7 @@ describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_0
     assert.equal(diagnostics[countBeforeLive]!.conversationId, 11)
     assert.match(diagnostics[countBeforeLive]!.error ?? '', /live consumer exploded/)
 
-    // 5. A sink whose send() throws is isolated the same way (diagnostic + eviction), never escaping publish().
+    // 5. A sink whose send() throws during the goLive buffered flush is isolated (diagnostic + eviction), never escaping goLive().
     const throwingSink: RecordingEventSink = Object.assign(new RecordingEventSink(), {
       send: (): never => {
         throw new Error('sink exploded')
@@ -1229,10 +1198,33 @@ describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_0
     const countBeforeSink = diagnostics.length
     assert.equal(sinkHandle.goLive(), false, 'sink throwing during the buffered flush closes the stream')
     assert.equal(hub.subscriberCount, 1, 'throwing sink must be evicted')
+    assert.equal(diagnostics.length, countBeforeSink + 1)
     assert.equal(diagnostics[countBeforeSink]!.source, 'events.stream_consumer')
     assert.equal(diagnostics[countBeforeSink]!.conversationId, 12)
     assert.match(diagnostics[countBeforeSink]!.error ?? '', /sink exploded/)
     assert.equal(throwingSink.closed, true)
+
+    // 6. Live delivery through publish() (openStream): a sink throwing on a live frame is evicted with exactly one
+    //    events.stream_consumer diagnostic (never a duplicate events.subscriber) while the healthy peer still receives the frame.
+    const liveSink: RecordingEventSink = Object.assign(new RecordingEventSink(), {
+      send: (frame: { name: string }): boolean => {
+        if (frame.name === 'snapshot') return true
+        throw new Error('live sink exploded')
+      },
+    })
+    const liveHandle = hub.openStream(liveSink)
+    assert.equal(startStream(liveHandle, liveSink), true)
+    const healthyBeforeLiveSink = healthySubFrames.length
+    const countBeforeLiveSink = diagnostics.length
+    assert.doesNotThrow(() => hub.publish('conversation.upsert', summary(13, 'live sink diag')))
+    assert.equal(hub.subscriberCount, 1, 'throwing sink must be evicted')
+    assert.equal(healthySubFrames.length, healthyBeforeLiveSink + 1, 'healthy peer subscriber still receives frame')
+    assert.equal(diagnostics.length, countBeforeLiveSink + 1, 'stream consumer failure must emit one diagnostic without duplicating events.subscriber')
+    assert.equal(diagnostics[countBeforeLiveSink]!.source, 'events.stream_consumer')
+    assert.match(diagnostics[countBeforeLiveSink]!.message, /conversation\.upsert/)
+    assert.equal(diagnostics[countBeforeLiveSink]!.conversationId, 13)
+    assert.match(diagnostics[countBeforeLiveSink]!.error ?? '', /live sink exploded/)
+    liveHandle.close()
 
     offGoodSub()
     hub.close()

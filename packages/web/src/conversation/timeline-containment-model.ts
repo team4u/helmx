@@ -27,14 +27,6 @@ import { isQueuedTimelineItem, type TimelineItem } from './timeline-model.js'
 /** Render-containment buckets for finished historical rows (CSS classes tl-cv-<bucket>). */
 export type ContainmentBucket = 'xs' | 'sm' | 'md' | 'lg'
 
-/** contain-intrinsic-size starting estimate per bucket (px); the `auto` keyword keeps the real height once known. */
-export const CONTAINMENT_INTRINSIC_PX: Readonly<Record<ContainmentBucket, number>> = {
-  xs: 48,
-  sm: 120,
-  md: 360,
-  lg: 900,
-}
-
 /** Row-level render-containment CSS class name. */
 export function containmentClassName(bucket: ContainmentBucket): string {
   return `tl-cv-${bucket}`

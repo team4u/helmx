@@ -10,9 +10,19 @@
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** OS metadata files that are never build inputs or outputs. */
+/** @typedef {import('node:crypto').Hash} Hash */
+
+/**
+ * @typedef {object} CollectFilesOptions
+ * @property {ReadonlySet<string> | null} [ignoredDirNames] Directory names pruned at every depth.
+ * @property {ReadonlySet<string> | null} [skipTopLevelDirs] Directory names pruned only directly under the root directory.
+ * @property {readonly string[] | null} [extensions] When set, keep only files ending with one of these suffixes.
+ */
+
+/** OS metadata files that are never build inputs or outputs. @type {ReadonlySet<string>} */
 export const IGNORED_FILE_NAMES = new Set(['.DS_Store']);
 
+/** @param {string} filePath @returns {boolean} */
 export function isRegularFile(filePath) {
   try {
     return lstatSync(filePath).isFile();
@@ -21,6 +31,7 @@ export function isRegularFile(filePath) {
   }
 }
 
+/** @param {string} dirPath @returns {boolean} */
 export function isRealDirectory(dirPath) {
   try {
     return lstatSync(dirPath).isDirectory();
@@ -29,6 +40,7 @@ export function isRealDirectory(dirPath) {
   }
 }
 
+/** @param {string} a @param {string} b @returns {number} */
 export function compareAscii(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -37,6 +49,9 @@ export function compareAscii(a, b) {
  * Recursively collects regular files under `rootDir` as sorted POSIX relative paths; symbolic links are
  * never followed. `ignoredDirNames` prunes matching directories at every depth, `skipTopLevelDirs` only
  * directly under `rootDir`, and `extensions` keeps only files ending with one of the suffixes.
+ * @param {string} rootDir
+ * @param {CollectFilesOptions} [options]
+ * @returns {string[]}
  */
 export function collectFilesSorted(rootDir, options = {}) {
   if (!isRealDirectory(rootDir)) return [];
@@ -63,7 +78,10 @@ export function collectFilesSorted(rootDir, options = {}) {
   return results.sort(compareAscii);
 }
 
-/** Hashes one file into `hash` under `label`; a missing file is hashed as a marker so a digest still changes. */
+/**
+ * Hashes one file into `hash` under `label`; a missing file is hashed as a marker so a digest still changes.
+ * @param {Hash} hash @param {string} label @param {string} absPath @returns {void}
+ */
 export function hashFileInto(hash, label, absPath) {
   if (!isRegularFile(absPath)) {
     hash.update(`missing:${label}\0`);
@@ -75,7 +93,11 @@ export function hashFileInto(hash, label, absPath) {
   hash.update('\0');
 }
 
-/** Hashes every file under `rootDir` (via collectFilesSorted, same options) into `hash`. */
+/**
+ * Hashes every file under `rootDir` (via collectFilesSorted, same options) into `hash`.
+ * @param {Hash} hash @param {string} label @param {string} rootDir
+ * @param {CollectFilesOptions} [options] @returns {void}
+ */
 export function hashDirectoryInto(hash, label, rootDir, options = {}) {
   if (!isRealDirectory(rootDir)) {
     hash.update(`missing-dir:${label}\0`);

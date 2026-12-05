@@ -1,7 +1,8 @@
 /**
  * 产物 / 工作区文件预览共用模块契约测试（拆分自 ArtifactPreviewModal / WorkspaceFilePreviewModal）：
  * - deriveFilePreviewKind：按 MIME / 文件名推导媒体类型、文本解码与高亮语言；
- * - usePreviewBlobLoad：loading → loaded（创建 ObjectURL）/ error 显式落错；目标切换与卸载回收 ObjectURL 并 abort。
+ * - useRefreshablePreviewBlobLoad：loading → loaded（创建 ObjectURL）/ error 显式落错；目标切换与卸载回收 ObjectURL 并 abort；
+ *   同字节短路、变更替换与失败保旧内容的静默重校验。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -11,7 +12,6 @@ import { act } from 'react'
 import { ensureHappyDom, flushMicrotasks, resetHappyDom } from './helpers/dom-harness.js'
 import { deriveFilePreviewKind } from '../src/conversation/preview-modal/preview-kind-model.js'
 import {
-  usePreviewBlobLoad,
   useRefreshablePreviewBlobLoad,
   type RefreshablePreviewBlobState,
 } from '../src/conversation/preview-modal/use-preview-blob-load.js'
@@ -51,7 +51,7 @@ interface Probe {
   state: FilePreviewLoadState | null
 }
 
-test('usePreviewBlobLoad：加载成功创建 ObjectURL；切换目标与卸载回收旧 ObjectURL 并 abort 在途请求', { timeout: 60_000 }, async () => {
+test('useRefreshablePreviewBlobLoad：加载成功创建 ObjectURL；切换目标与卸载回收旧 ObjectURL 并 abort 在途请求', { timeout: 60_000 }, async () => {
   resetHappyDom()
   const created: string[] = []
   const revoked: string[] = []
@@ -78,7 +78,7 @@ test('usePreviewBlobLoad：加载成功创建 ObjectURL；切换目标与卸载�
   // 每次渲染记录阶段，断言目标切换时经过 loading 再到 loaded（不依赖计时器时序）
   const phases: string[] = []
   function ProbeComponent({ target }: { target: string }): null {
-    probe.state = usePreviewBlobLoad(target, load)
+    probe.state = useRefreshablePreviewBlobLoad(target, load).state
     phases.push(probe.state.phase)
     return null
   }
@@ -128,14 +128,14 @@ test('usePreviewBlobLoad：加载成功创建 ObjectURL；切换目标与卸载�
   }
 })
 
-test('usePreviewBlobLoad：加载失败显式落 error 并透出消息，不编造内容', { timeout: 60_000 }, async () => {
+test('useRefreshablePreviewBlobLoad：加载失败显式落 error 并透出消息，不编造内容', { timeout: 60_000 }, async () => {
   resetHappyDom()
   const probe: Probe = { state: null }
   const phases2: string[] = []
   function ProbeComponent(): null {
-    probe.state = usePreviewBlobLoad('x', async () => {
+    probe.state = useRefreshablePreviewBlobLoad('x', async () => {
       throw new Error('boom')
-    })
+    }).state
     phases2.push(probe.state.phase)
     return null
   }

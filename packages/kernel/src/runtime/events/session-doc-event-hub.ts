@@ -3,7 +3,7 @@
  * Streams are exposed through the transport-neutral port in `./event-stream-port.ts`; SSE framing, headers, keepalive,
  * abort and byte backpressure belong to `@helmx/hub-http`.
  */
-import { encodeSessionDocSubParam, HelmxError } from '@helmx/protocol'
+import { encodeSessionDocSubParam, HelmxError, redactJsonValue } from '@helmx/protocol'
 import type {
   HelmxEventFrame,
   PublicPluginSessionDoc,
@@ -11,7 +11,6 @@ import type {
   SessionDocMultiplexFrame,
   SessionDocSubscription,
 } from '@helmx/protocol'
-import { redactJsonValue } from '../../redact.js'
 import { assertSessionDocUpdateShape } from '../event-validation.js'
 import {
   serializeEventFrame,
