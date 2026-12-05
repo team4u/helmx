@@ -20,6 +20,7 @@ import { ScreenHostContext } from '../src/screen-host.js'
 import { UiScope } from '../src/UiScope.js'
 import { StatusLight } from '../src/primitives/StatusLight.js'
 import {
+  STATUS_LIGHT_PRIORITY,
   STATUS_LIGHT_TONES,
   isKnownStatusLightStatus,
   normalizeStatusLightTone,
@@ -386,6 +387,17 @@ test('StatusLight: explicit tone mode, connection aliases, pure exports, and pro
   assert.equal(HelmxUi.STATUS_LIGHT_TONES, STATUS_LIGHT_TONES)
   assert.equal(HelmxUi.normalizeStatusLightTone, normalizeStatusLightTone)
   assert.equal(HelmxUi.isKnownStatusLightStatus, isKnownStatusLightStatus)
+  assert.equal(HelmxUi.STATUS_LIGHT_PRIORITY, STATUS_LIGHT_PRIORITY)
+  // Single aggregation table: needs attention > fresh result > in flight; resting tones never compete.
+  assert.deepEqual(
+    [...STATUS_LIGHT_TONES].sort((a, b) => STATUS_LIGHT_PRIORITY[b]! - STATUS_LIGHT_PRIORITY[a]!),
+    ['failed', 'blocked', 'done', 'working', 'background', 'aborted', 'pending', 'idle'],
+  )
+  assert.deepEqual(
+    [...STATUS_LIGHT_TONES].filter((tone) => STATUS_LIGHT_PRIORITY[tone] === 0).sort(),
+    ['aborted', 'idle', 'pending'],
+  )
+  for (const tone of STATUS_LIGHT_TONES) assert.equal(typeof STATUS_LIGHT_PRIORITY[tone], 'number')
 
   assert.equal(normalizeStatusLightTone('connected'), 'done')
   assert.equal(normalizeStatusLightTone('disconnected'), 'idle')

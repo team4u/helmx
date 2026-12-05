@@ -24,6 +24,7 @@ import {
   ModalWindowProvider,
   ModalWindowRegistry,
   Stack,
+  StatusLight,
   TooltipProvider,
 } from '@helmx/ui'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
@@ -372,7 +373,7 @@ function MobileNavToggleButton({
       onClick={onToggle}
     >
       {attention.indicator.totalCount > 0 && attention.indicator.tone !== null ? (
-        <span className="attention-status-dot mobile-nav-dot" data-tone={attention.indicator.tone} aria-hidden="true" />
+        <StatusLight tone={attention.indicator.tone} size="md" decorative className="mobile-nav-dot" />
       ) : null}
     </Button>
   )

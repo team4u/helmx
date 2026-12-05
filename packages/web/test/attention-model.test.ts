@@ -3,12 +3,14 @@
  * - 纯函数契约：aggregateAttentionTrees（根树聚合、三桶归属、unread_done 乐观
  *   已读、代表位与直达目标、暴露边界——已归档根树/停用插件托管 Profile 不进态势、
  *   sidebarSection 接管的会话仍纳入）、buildAttentionModel（成员级视野外排除、
- *   tone 优先级 error > blocked > done > running）、
+ *   灯色复用 @helmx/ui StatusLightTone，跨树按 STATUS_LIGHT_PRIORITY：
+ *   需处理 failed > blocked > 有新结果 done > 运行中 working > background）、
+ *   与 resolveBackgroundTabsStatusLight 共用同一张优先级表；
  *   collectViewedConversationIds、composeHonestTreeSummary / composeAttentionSummary；
  * - 命令面板态势优先排序：selectRecentConversationsForPalette 可选 background
  *   索引（需处理 > 未读完成 > 运行中 > 其余按 updatedAt 倒序）；
  * - Sidebar 渲染与交互：顶栏无常驻会话总览按钮，Activity Rail 对话空间图标在跨空间浏览或桌面折叠时
- *   展示无数字染色圆点（.attention-status-dot.rail-space-dot），aria-label/Tooltip 明细按视野外口径
+ *   展示无数字状态灯（@helmx/ui StatusLight .rail-space-dot，自带 data-tone），aria-label/Tooltip 明细按视野外口径
  *   排除当前正在查看的会话、全安静时零圆点、空间切换可恢复 #/overview 记忆；
  * - 挂载路径：useGlobalAttention 自洽发现并按需加载 workbench badge doc
  *   （移动端合着抽屉也不漏后台任务）；
@@ -24,6 +26,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { ConversationSummary, PluginUiContribution, ScreenSpec, SidebarItemBadgeSpec, SidebarItemSpec, WorkbenchPanelSpec } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
+import { STATUS_LIGHT_PRIORITY, type StatusLightTone, type TabStripItem } from '@helmx/ui'
+import { resolveBackgroundTabsStatusLight } from '../src/shell/workspace-tabs-model.js'
 
 const enT = createWebTranslator('en')
 import type { SidebarViewItem } from '../src/shell/sidebar-model.js'
@@ -240,7 +244,7 @@ test('collectViewedConversationIds: collects primary, active rightStage frame, a
   assert.equal(nonConversation.size, 0, 'agent/screen targets mark no conversation as viewed')
 })
 
-test('buildAttentionModel: excludes viewed members at member granularity while overview buckets stay full-scope, and prioritizes error > blocked > done > running', { timeout: 60_000 }, () => {
+test('buildAttentionModel: excludes viewed members at member granularity while overview buckets stay full-scope, and prioritizes failed > blocked > done > working/background', { timeout: 60_000 }, () => {
   // Root #555 is working itself, while root #332 is idle with working child #502.
   // Overview running bucket always stays 2; the entry indicator excludes viewed members
   // at member granularity (viewing root #332 keeps unviewed working child #502 visible).
@@ -250,11 +254,11 @@ test('buildAttentionModel: excludes viewed members at member granularity while o
     conv({ id: 502, parentConversationId: 332, status: 'working', createdAt: 9100, updatedAt: 9100 }),
   ]
   const cases: Array<{ viewed: Set<number>; expected: [number, number, number, number, GlobalAttentionIndicator['tone']] }> = [
-    { viewed: new Set(), expected: [0, 2, 0, 2, 'running'] },
-    { viewed: new Set([555]), expected: [0, 1, 0, 1, 'running'] },
-    { viewed: new Set([332]), expected: [0, 2, 0, 2, 'running'] },
-    { viewed: new Set([555, 332]), expected: [0, 1, 0, 1, 'running'] },
-    { viewed: new Set([502]), expected: [0, 1, 0, 1, 'running'] },
+    { viewed: new Set(), expected: [0, 2, 0, 2, 'working'] },
+    { viewed: new Set([555]), expected: [0, 1, 0, 1, 'working'] },
+    { viewed: new Set([332]), expected: [0, 2, 0, 2, 'working'] },
+    { viewed: new Set([555, 332]), expected: [0, 1, 0, 1, 'working'] },
+    { viewed: new Set([502]), expected: [0, 1, 0, 1, 'working'] },
     { viewed: new Set([555, 502]), expected: [0, 0, 0, 0, null] },
   ]
   for (const { viewed, expected } of cases) {
@@ -288,7 +292,7 @@ test('buildAttentionModel: excludes viewed members at member granularity while o
     [1, 0, 0, 1, 'blocked'],
   )
 
-  // Mixed trees: error > blocked > done > running > null, with member-level viewed exclusion.
+  // Mixed trees: failed > blocked > done > working > null, with member-level viewed exclusion.
   const mixed = [
     conv({ id: 1, status: 'error', lastError: 'boom', createdAt: 9000 }),
     conv({ id: 2, status: 'blocked', createdAt: 8900 }),
@@ -300,7 +304,7 @@ test('buildAttentionModel: excludes viewed members at member granularity while o
   const allUnviewed = buildIndicator(mixed, new Set())
   assert.deepEqual(
     [allUnviewed.needsAttentionCount, allUnviewed.runningCount, allUnviewed.unreadDoneCount, allUnviewed.totalCount, allUnviewed.tone],
-    [2, 1, 1, 4, 'error'],
+    [2, 1, 1, 4, 'failed'],
   )
   // Viewing #1, #2, #3, and idle child #41 leaves only unviewed unread_done root #4.
   const viewingActiveAndChild = buildIndicator(mixed, new Set([1, 2, 3, 41]))
@@ -329,7 +333,7 @@ test('buildAttentionModel: excludes viewed members at member granularity while o
   )
   assert.deepEqual(
     [afterRead.needsAttentionCount, afterRead.runningCount, afterRead.unreadDoneCount, afterRead.totalCount, afterRead.tone],
-    [2, 1, 0, 3, 'error'],
+    [2, 1, 0, 3, 'failed'],
   )
   assert.deepEqual(
     [overviewAfterRead.needs_attention, overviewAfterRead.running, overviewAfterRead.unread_done],
@@ -337,9 +341,10 @@ test('buildAttentionModel: excludes viewed members at member granularity while o
     'overview unread_done bucket clears optimistically when root #4 is viewed',
   )
 
-  // Tone hierarchy verification: error > blocked > done > running > null.
+  // Tone hierarchy verification: failed > blocked > done > working > null.
   assert.equal(buildIndicator([conv({ id: 10, status: 'blocked' }), conv({ id: 11, status: 'working' })]).tone, 'blocked')
-  assert.equal(buildIndicator([conv({ id: 11, status: 'working' }), conv({ id: 12, status: 'done', unread: true })]).tone, 'done')
+  assert.equal(buildIndicator([conv({ id: 11, status: 'working' }), conv({ id: 12, status: 'done', unread: true })]).tone, 'done', 'an unread fresh result outranks an in-flight working tree')
+  assert.equal(buildIndicator([conv({ id: 10, status: 'blocked' }), conv({ id: 11, status: 'working' }), conv({ id: 12, status: 'done', unread: true })]).tone, 'blocked')
   assert.deepEqual(
     buildIndicator([conv({ id: 11, status: 'working' }), conv({ id: 12, status: 'done', unread: true })], new Set([11])),
     { needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 1, totalCount: 1, tone: 'done' },
@@ -379,12 +384,12 @@ test('automated helmx top-level trees stay quiet on working/done and only alert 
   assert.equal(alertingAuto.runningCount, 0)
   assert.equal(alertingAuto.unreadDoneCount, 0)
   assert.equal(alertingAuto.totalCount, 2)
-  assert.equal(alertingAuto.tone, 'error')
+  assert.equal(alertingAuto.tone, 'failed')
 })
 
 test('composeAttentionSummary lists only non-zero buckets in priority order (needs attention, unread completed, running)', { timeout: 60_000 }, () => {
-  assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 1, unreadDoneCount: 3, totalCount: 6, tone: 'error' }, enT), '2 need attention · 3 unread completed · 1 running')
-  assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 0, unreadDoneCount: 3, totalCount: 5, tone: 'error' }, enT), '2 need attention · 3 unread completed')
+  assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 1, unreadDoneCount: 3, totalCount: 6, tone: 'failed' }, enT), '2 need attention · 3 unread completed · 1 running')
+  assert.equal(composeAttentionSummary({ needsAttentionCount: 2, runningCount: 0, unreadDoneCount: 3, totalCount: 5, tone: 'failed' }, enT), '2 need attention · 3 unread completed')
   assert.equal(composeAttentionSummary({ needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 0, totalCount: 0, tone: null }, enT), '')
 })
 
@@ -483,7 +488,7 @@ function attentionScenarioStore(): HelmxExternalStore {
   })
 }
 
-test('Sidebar omits the topbar overview button and renders the numberless attention status dot on the conversations rail icon (other space or collapsed)', { timeout: 60_000 }, () => {
+test('Sidebar omits the topbar overview button and renders the numberless attention StatusLight on the conversations rail icon (other space or collapsed)', { timeout: 60_000 }, () => {
   const expandedConvHtml = renderSidebar(attentionScenarioStore())
   assert.ok(!expandedConvHtml.includes('sidebar-conv-primary-nav'), 'the legacy top overview nav row block is gone')
   assert.ok(!expandedConvHtml.includes('sidebar-overview-open-btn'), 'the topbar overview button is removed')
@@ -495,8 +500,8 @@ test('Sidebar omits the topbar overview button and renders the numberless attent
   inSettingsStore.actions.openSpace('settings')
   const inSettingsHtml = renderSidebar(inSettingsStore)
   assert.ok(
-    inSettingsHtml.includes('class="attention-status-dot rail-space-dot" data-tone="error" aria-hidden="true"></span>'),
-    'conversations rail button renders the numberless status dot with top tone (error) in another space',
+    inSettingsHtml.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-failed rail-space-dot" data-tone="failed" aria-hidden="true"'),
+    'conversations rail button renders the numberless StatusLight with top tone (failed) in another space',
   )
   assert.ok(
     inSettingsHtml.includes('aria-label="Conversations space · 1 need attention · 1 running"'),
@@ -509,8 +514,8 @@ test('Sidebar omits the topbar overview button and renders the numberless attent
   viewingRunningCollapsed.actions.setSidebarCollapsed(true)
   const collapsedHtml = renderSidebar(viewingRunningCollapsed)
   assert.ok(
-    collapsedHtml.includes('class="attention-status-dot rail-space-dot rail-space-dot-collapsed-only" data-tone="error" aria-hidden="true"></span>'),
-    'collapsed conversations rail button renders the collapsed-only numberless status dot',
+    collapsedHtml.includes('rail-space-dot rail-space-dot-collapsed-only" data-tone="failed" aria-hidden="true"'),
+    'collapsed conversations rail button renders the collapsed-only numberless StatusLight',
   )
   assert.ok(
     collapsedHtml.includes('aria-label="Conversations space · 1 need attention"'),
@@ -527,7 +532,7 @@ test('Sidebar omits the topbar overview button and renders the numberless attent
     }),
   )
   assert.ok(!quietSettingsHtml.includes('sidebar-overview-open-btn'), 'no header overview button')
-  assert.ok(!quietSettingsHtml.includes('attention-status-dot'), 'no status dot without any signal (honest quiet)')
+  assert.ok(!quietSettingsHtml.includes('rail-space-dot'), 'no status light without any signal (honest quiet)')
   assert.ok(!expandedConvHtml.includes('sidebar-attention-group'), 'the legacy flat attention group is gone for good')
   assert.ok(!expandedConvHtml.includes('attention-row'), 'no legacy attention row residue')
 })
@@ -547,8 +552,8 @@ test('interaction: conversations rail icon shows numberless dot outside conversa
     assert.ok(container.querySelector('.sidebar-overview-open-btn') === null)
     const convSpaceBtn = container.querySelector<HTMLButtonElement>('.rail-space-btn')
     assert.ok(convSpaceBtn !== null)
-    const dot = convSpaceBtn.querySelector<HTMLElement>('.attention-status-dot.rail-space-dot[data-tone="error"]')
-    assert.ok(dot !== null && dot.textContent === '' && dot.getAttribute('aria-hidden') === 'true')
+    const dot = convSpaceBtn.querySelector<HTMLElement>('.rail-space-dot[data-tone="failed"]')
+    assert.ok(dot !== null && dot.classList.contains('helmx-status-light') && dot.getAttribute('aria-hidden') === 'true')
     await act(async () => {
       convSpaceBtn.click()
     })
@@ -777,7 +782,7 @@ function stubMobileMatchMedia(): () => void {
   }
 }
 
-test('conversations rail status dot mounts in non-conversations spaces (mobile drawer included) and stays absent when expanded in conversations space', { timeout: 60_000 }, () => {
+test('conversations rail StatusLight mounts in non-conversations spaces (mobile drawer included) and stays absent when expanded in conversations space', { timeout: 60_000 }, () => {
   const htmlInViewsSpace = (mobile: boolean): string => {
     const restore = mobile ? stubMobileMatchMedia() : undefined
     try {
@@ -798,8 +803,8 @@ test('conversations rail status dot mounts in non-conversations spaces (mobile d
     const viewsHtml = htmlInViewsSpace(mobile)
     assert.ok(!viewsHtml.includes('sidebar-overview-open-btn'), `mobile=${mobile}: views space renders no overview button`)
     assert.ok(
-      viewsHtml.includes('class="attention-status-dot rail-space-dot" data-tone="running" aria-hidden="true"></span>'),
-      `mobile=${mobile}: views space surfaces the numberless running dot on the conversations rail icon`,
+      viewsHtml.includes('helmx-status-light-working rail-space-dot" data-tone="working" aria-hidden="true"'),
+      `mobile=${mobile}: views space surfaces the numberless working StatusLight on the conversations rail icon`,
     )
   }
   const restoreMobile = stubMobileMatchMedia()
@@ -1080,4 +1085,63 @@ test('useSidebarBadges discovers and loads the badge doc itself; plugin disable 
     })
     container.remove()
   }
+})
+
+// ---------------------------------------------------------------------------
+// 灯色口径：只有后台在途 → background 空心蓝环；统一聚合优先级（需处理 > 有新结果 > 运行中）
+// ---------------------------------------------------------------------------
+
+test('buildAttentionModel: a tree whose only unviewed activity is background in flight lights the hollow background ring; a working member keeps working', { timeout: 60_000 }, () => {
+  const background: ConversationBackgroundIndex = new Map([[1, { active: true, summary: '2 Running' }]])
+  const backgroundOnly = buildIndicator([conv({ id: 1, status: 'idle' })], new Set(), background)
+  assert.deepEqual(backgroundOnly, { needsAttentionCount: 0, runningCount: 1, unreadDoneCount: 0, totalCount: 1, tone: 'background' })
+  // Compaction reaches this model only through the background index (summarizeConversationBackgroundActivity
+  // folds `contextUsage.compacting` into it), so it is exercised through the same index entry.
+  const compactingIndexed: ConversationBackgroundIndex = new Map([[1, { active: true, summary: 'Compacting context' }]])
+  assert.equal(
+    buildIndicator([conv({ id: 1, status: 'done', unread: false })], new Set(), compactingIndexed).tone,
+    'background',
+    'a compaction entry in the background index lights the same hollow background ring',
+  )
+  // The viewed member is excluded: only the background-in-flight member remains -> background.
+  const idleBackground: ConversationBackgroundIndex = new Map([[2, { active: true, summary: '1 Running' }]])
+  const workingPlusBackground = buildIndicator(
+    [conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'idle' })],
+    new Set([1]),
+    idleBackground,
+  )
+  assert.deepEqual(workingPlusBackground, { needsAttentionCount: 0, runningCount: 1, unreadDoneCount: 0, totalCount: 1, tone: 'background' })
+  // An unviewed working member outranks the hollow ring across trees (and counts the same way).
+  const mixed = buildIndicator([conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'idle' })], new Set(), idleBackground)
+  assert.equal(mixed.tone, 'working')
+  assert.equal(mixed.runningCount, 2, 'count semantics are unchanged: both trees count as running')
+})
+
+test('unified priority: STATUS_LIGHT_PRIORITY drives both background tab lights and the global attention tone (failed > blocked > done > working > background)', { timeout: 60_000 }, () => {
+  assert.ok(STATUS_LIGHT_PRIORITY.done > STATUS_LIGHT_PRIORITY.working, 'a fresh result outranks an in-flight run')
+  assert.ok(STATUS_LIGHT_PRIORITY.working > STATUS_LIGHT_PRIORITY.background)
+  assert.ok(STATUS_LIGHT_PRIORITY.failed > STATUS_LIGHT_PRIORITY.blocked && STATUS_LIGHT_PRIORITY.blocked > STATUS_LIGHT_PRIORITY.done)
+  assert.equal(STATUS_LIGHT_PRIORITY.aborted, 0)
+  assert.equal(STATUS_LIGHT_PRIORITY.pending, 0)
+  assert.equal(STATUS_LIGHT_PRIORITY.idle, 0)
+
+  // Background workspace tabs: unread done beats working; failed beats everything; the active tab is excluded.
+  const tab = (key: string, statusTone: StatusLightTone): TabStripItem => ({ key, label: key, statusTone })
+  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'working'), tab('b', 'done')], 'active')?.statusTone, 'done')
+  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'background'), tab('b', 'working')], 'active')?.statusTone, 'working')
+  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'working'), tab('b', 'blocked'), tab('c', 'done')], 'active')?.statusTone, 'blocked')
+  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'failed'), tab('b', 'blocked')], 'active')?.statusTone, 'failed')
+  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'done'), tab('b', 'failed')], 'b')?.statusTone, 'done', 'the active failed tab is excluded from the background verdict')
+  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'idle'), tab('b', 'pending')], 'active'), null, 'resting tones never light')
+
+  // Same verdict on the attention side: one working tree + one unread done tree -> done; failed > blocked > working.
+  assert.equal(
+    buildIndicator([conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'done', unread: true })]).tone,
+    'done',
+    'the hamburger agrees with the tab count button: fresh result first',
+  )
+  assert.equal(
+    buildIndicator([conv({ id: 1, status: 'working' }), conv({ id: 2, status: 'blocked' }), conv({ id: 3, status: 'error' })]).tone,
+    'failed',
+  )
 })

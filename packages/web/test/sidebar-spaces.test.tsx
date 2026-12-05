@@ -703,7 +703,6 @@ test('Sidebar 工作集分组切换（按状态 / 按角色 / 按节点）：还
     // 按角色分组：保留全部三个可见角色，包含 0 会话的「调研专员」；且高频 coder 不会挤掉 assistant
     const profileSections = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-section-profile')]
     assert.equal(profileSections.length, 3)
-    assert.equal(document.body.querySelectorAll('.sidebar-overview-section-head .overview-section-dot').length, 0, '组头不渲染冗余状态点')
     assert.ok(document.body.textContent!.includes('助理早期话题'), '按角色独立截断，高频角色不会挤掉其他角色')
     assert.ok(document.body.textContent!.includes('调研专员'), '0 会话可见角色仍保留站位')
     // coder 组内隐藏重复角色元信息，展开态省略计数以免与 + 粘连；折叠后才显示计数

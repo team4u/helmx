@@ -39,7 +39,6 @@ import { matchesUiScope } from '../lib/types.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { resolveWorkbenchPanelBadge } from '../conversation/workbench-model.js'
 import {
-  conversationStatusDotClass,
   conversationStatusTooltip,
   type ConversationBackgroundActivity,
   type ConversationBackgroundIndex,
@@ -145,11 +144,12 @@ export function collectBackgroundBadgeDocs(
  *   in-flight state;
  * - backgroundActive / backgroundSummary: the aggregate background in-flight
  *   state of any conversation under the agent (footerText deduplicated and
- *   joined). Light rendering is adjudicated by resolveStatusLight's single
- *   light: when the representative is working/blocked/error the status light
- *   is exclusive (the standing's background ring is hidden); when it is
- *   idle/done it yields to the single hollow background ring; the expanded
- *   state is presented by each child row, never duplicated on the standing row.
+ *   joined). Light rendering follows the single-light rule of
+ *   resolveConversationStatusLight: when the representative is
+ *   working/blocked/error the status light is exclusive (the standing's
+ *   background ring is hidden); when it is idle/done it yields to the single
+ *   hollow background ring; the expanded state is presented by each child row,
+ *   never duplicated on the standing row.
  */
 export interface StandingStatusIndicator {
   representative: ConversationSummary
@@ -194,44 +194,10 @@ export function resolveStandingStatusIndicator(
   return { representative, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR) }
 }
 
-/** Full class name of the background in-flight hollow ring (shares the status-dot base class). */
-const BACKGROUND_DOT_CLASS = 'status-dot status-dot-background'
-
-/** Single-light rendering verdict: base status dot OR background hollow ring, never a second light. */
-export interface StatusLight {
-  /** Full class name of the single light slot (status-dot prefix included); null = no light (idle with no background work). */
-  dotClass: string | null
-  /** Whether this light is the background hollow ring (only then does the tooltip append the background summary). */
-  background: boolean
-}
-
 export interface StatusAggregateCounts {
   activeCount?: number
   errorCount?: number
   waitingCount?: number
-}
-
-/**
- * Single-light priority (each sidebar conversation/agent standing row keeps
- * exactly one light slot):
- * 1. working / blocked / error: the main status light is exclusive; the
- *    background hollow ring never renders;
- * 2. idle / done with background work in flight on the row: render only the
- *    background hollow ring (idle's no-light and done's green dot yield — the
- *    parent conversation is idle/finished while the background keeps running);
- * 3. No background work: keep the existing five-state display (done green dot,
- *    idle no light, the rest their own status dots).
- */
-export function resolveStatusLight(
-  status: ConversationSummary['status'],
-  backgroundActive: boolean,
-): StatusLight {
-  const base = conversationStatusDotClass(status)
-  if (status === 'working' || status === 'blocked' || status === 'error') {
-    return { dotClass: base, background: false }
-  }
-  if (backgroundActive) return { dotClass: BACKGROUND_DOT_CLASS, background: true }
-  return { dotClass: base, background: false }
 }
 
 /** Resolve effective status from a conversation and optional subtree aggregate counts. */
@@ -436,8 +402,10 @@ export function backgroundAwareStatusTooltip(input: {
 }): string {
   const { t } = input
   const base = conversationStatusTooltip(input.status, input.doing, input.lastError, t)
-  const light = resolveStatusLight(input.status, input.backgroundActive)
-  if (!light.background) return base
+  // Same single-light rule as resolveConversationStatusLight: only an idle/done row yields
+  // its slot to the background hollow ring, so only then does the summary get appended.
+  const isExclusiveMain = input.status === 'working' || input.status === 'blocked' || input.status === 'error'
+  if (isExclusiveMain || !input.backgroundActive) return base
   const summary = input.backgroundSummary?.trim() ?? ''
   return summary === ''
     ? t('shell.background.tooltipRunning', { base })

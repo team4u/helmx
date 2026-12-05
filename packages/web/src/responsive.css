@@ -181,10 +181,10 @@ button, a, input, select, textarea { touch-action: manipulation; }
     background: var(--bg-hover);
   }
   .mobile-nav-toggle .mobile-nav-dot {
+    position: absolute;
     top: 6px;
     right: 6px;
-    width: 7px;
-    height: 7px;
+    pointer-events: none;
   }
   .sidebar-open .mobile-nav-toggle { display: none; }
   .mobile-sidebar-close {

@@ -310,6 +310,7 @@ export type { ViewBoundaryProps } from './primitives/ViewBoundary.js'
 export { StatusLight } from './primitives/StatusLight.js'
 export type { StatusLightProps, StatusLightSize } from './primitives/StatusLight.js'
 export {
+  STATUS_LIGHT_PRIORITY,
   STATUS_LIGHT_TONES,
   normalizeStatusLightTone,
   isKnownStatusLightStatus,

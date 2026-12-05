@@ -3,7 +3,7 @@
  * (single-light semantics):
  * - pure-layer contracts of summarizeConversationBackgroundActivity /
  *   collectBackgroundBadgeDocs / resolveStandingStatusIndicator /
- *   resolveStatusLight / backgroundAwareStatusTooltip (only tone=accent counts
+ *   resolveConversationStatusLight / backgroundAwareStatusTooltip (only tone=accent counts
  *   as in flight; neutral history counts and warn failure summaries never
  *   misreport; global badges do not participate; scope filtering; plugin
  *   contribution/doc absence zeroes out; non-primary conversations' background
@@ -33,7 +33,6 @@ import type { ConversationSummary, HelmxLocale, PluginUiContribution, WorkbenchP
 import { groupUiContributions } from '../src/lib/types.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
-  conversationStatusDotClass,
   conversationStatusTooltip,
   type ConversationBackgroundIndex,
 } from '../src/shell/conversation-status-model.js'
@@ -43,7 +42,6 @@ import {
   resolveConversationStatusLight,
   resolveConversationSubtreeBackground,
   resolveStandingStatusIndicator,
-  resolveStatusLight,
   summarizeConversationBackgroundActivity,
 } from '../src/shell/background-activity-model.js'
 import { makeTestStore, HelmxExternalStoreContext, type TestStoreOverrides } from './helpers/store.js'
@@ -303,24 +301,6 @@ test('background in flight from a non-primary conversation still surfaces; summa
   assert.equal(indicator?.representative.id, 1, 'the representative stays the primary')
   assert.equal(indicator?.backgroundActive, true, 'background in flight from a non-primary conversation must surface')
   assert.equal(indicator?.backgroundSummary, '1 Running', 'identical footerText dedupes across conversations')
-})
-
-test('resolveStatusLight single-light priority: main status is exclusive; idle/done yield to the background hollow ring', { timeout: 60_000 }, () => {
-  // working/blocked/error: the main status light is exclusive; background work never joins the light slot
-  for (const status of ['working', 'blocked', 'error'] as const) {
-    assert.deepEqual(
-      resolveStatusLight(status, true),
-      { dotClass: conversationStatusDotClass(status), background: false },
-      `${status} status light must be exclusive with no background hollow ring`,
-    )
-  }
-  // idle/done with background in flight: hollow ring only (idle's no-light and done's green dot yield)
-  assert.deepEqual(resolveStatusLight('idle', true), { dotClass: 'status-dot status-dot-background', background: true })
-  assert.deepEqual(resolveStatusLight('done', true), { dotClass: 'status-dot status-dot-background', background: true })
-  // no background work: the five states stay as-is
-  assert.deepEqual(resolveStatusLight('working', false), { dotClass: 'status-dot status-dot-working', background: false })
-  assert.deepEqual(resolveStatusLight('done', false), { dotClass: 'status-dot status-dot-done', background: false })
-  assert.deepEqual(resolveStatusLight('idle', false), { dotClass: null, background: false })
 })
 
 test('tooltip composition: an exclusive status light states only the main turn; the hollow-ring slot appends base status + background summary', { timeout: 60_000 }, () => {

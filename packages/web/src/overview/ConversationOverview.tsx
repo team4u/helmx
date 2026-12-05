@@ -52,10 +52,12 @@ import {
   SearchBox,
   SegmentedControl,
   Select,
+  StatusLight,
   TabCount,
   Tooltip,
   useArrowItemNavigation,
   usePersistedState,
+  type StatusLightTone,
 } from '@helmx/ui'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { PluginSlot } from '@helmx/plugin-client'
@@ -105,6 +107,7 @@ import {
   OVERVIEW_DESCENDANT_LIMIT,
   type OverviewBucketFilter,
   type OverviewCard,
+  type OverviewCardBucket,
   type OverviewFilterParamKey,
   type OverviewGroupBy,
   type OverviewSourceFilter,
@@ -119,6 +122,15 @@ type SourceFilterValue = OverviewSourceFilter
 
 const EMPTY_EXPANDED_IDS: number[] = []
 const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
+
+/** 分节标题灯色：态势三桶按同义 StatusLightTone；安静与已归档不是运行状态，用中性的 idle 灰点。 */
+const SECTION_BUCKET_TONE: Record<OverviewCardBucket, StatusLightTone> = {
+  needs_attention: 'blocked',
+  running: 'working',
+  unread_done: 'done',
+  quiet: 'idle',
+  archived: 'idle',
+}
 
 /** 单卡：根会话树聚合卡（只读）；卡面/芯片直进主屏会话。
  * 可访问性结构：外层 article 仅承载鼠标整卡点击便利（不挂交互 ARIA 角色，
@@ -880,10 +892,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             const headingId = `${sectionIdPrefix}-${group.key}`
             const leading =
               group.kind === 'bucket' && group.bucket !== undefined ? (
-                <span
-                  className={`overview-section-dot overview-section-dot-${group.bucket}`}
-                  aria-hidden="true"
-                />
+                <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
               ) : group.kind === 'profile' ? (
                 <HelmxIcon name="bot" size={12} className="overview-section-icon" />
               ) : group.kind === 'node' ? (

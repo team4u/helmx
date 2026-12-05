@@ -21,7 +21,6 @@ import {
 } from '../src/conversation/archive-model.js'
 import {
   collectEnabledPluginIds,
-  conversationStatusDotClass,
   conversationStatusLabel,
   conversationStatusTooltip,
   isHumanSelectableProfile,
@@ -479,14 +478,6 @@ test('conversationStatusLabel 覆盖五态', { timeout: 60_000 }, () => {
   assert.equal(conversationStatusLabel('error', enT), 'Error')
 })
 
-test('conversationStatusDotClass 仅对非 idle 状态返回圆点类名', { timeout: 60_000 }, () => {
-  assert.equal(conversationStatusDotClass('idle'), null)
-  assert.equal(conversationStatusDotClass('working'), 'status-dot status-dot-working')
-  assert.equal(conversationStatusDotClass('blocked'), 'status-dot status-dot-blocked')
-  assert.equal(conversationStatusDotClass('done'), 'status-dot status-dot-done')
-  assert.equal(conversationStatusDotClass('error'), 'status-dot status-dot-error')
-})
-
 test('conversationStatusTooltip 生成准确悬停提示', { timeout: 60_000 }, () => {
   assert.equal(conversationStatusTooltip('idle', undefined, undefined, enT), 'Idle')
   assert.equal(conversationStatusTooltip('blocked', undefined, undefined, enT), 'Awaiting confirmation')
@@ -899,7 +890,7 @@ test('Sidebar 状态圆点渲染验证：工作集各态圆点与提示', { time
   })
   const html = renderToString(e(HostStoreProviders, { value: store }, e(Sidebar)))
 
-  // 1) idle 不产生任何圆点（conversationStatusDotClass 对 idle 返回 null）
+  // 1) idle 不产生任何圆点（resolveConversationStatusLight 对 idle 返回 null tone）
   assert.ok(!html.includes('status-dot-idle'), 'idle 会话不得渲染状态圆点')
 
   // 2) working 圆点带 doing 提示与无障碍属性

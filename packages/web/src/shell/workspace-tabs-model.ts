@@ -20,6 +20,7 @@ import {
   openTab,
   pinTab,
   pruneTabs,
+  STATUS_LIGHT_PRIORITY,
   updateTabMeta,
   type HelmxIconName,
   type ScreenTabMetaUpdate,
@@ -387,7 +388,7 @@ export function resolveWorkspaceTabTarget(
 // Live Status Dots, Labels & Auto-Pin Predicates
 // ---------------------------------------------------------------------------
 
-/** Derive live status light props for a conversation tab (`error > blocked > working > background > unread`). */
+/** Derive live status light props for a conversation tab (`failed > blocked > working > background > done(unread)`). */
 export function resolveConversationTabStatus(
   conv:
     | Pick<
@@ -1621,20 +1622,10 @@ export function shouldShowWorkspaceTabBar(
   return state.strip.tabs.length > 0
 }
 
-const BACKGROUND_TAB_STATUS_PRIORITY: Record<StatusLightTone, number> = {
-  failed: 5,
-  blocked: 4,
-  working: 3,
-  background: 2,
-  done: 1,
-  aborted: 0,
-  pending: 0,
-  idle: 0,
-}
-
 /**
  * Derive the highest-priority live status light across background workspace tabs
- * (`failed > blocked > working > background > done`), excluding `activeKey`.
+ * (shared `STATUS_LIGHT_PRIORITY`: `failed > blocked > done > working > background` — an
+ * unread fresh result outranks an in-flight run), excluding `activeKey`.
  */
 export function resolveBackgroundTabsStatusLight(
   tabs: ReadonlyArray<TabStripItem>,
@@ -1644,7 +1635,7 @@ export function resolveBackgroundTabsStatusLight(
   let best: ConversationTabStatus | null = null
   for (const tab of tabs) {
     if (tab.key === activeKey || tab.statusTone === undefined) continue
-    const rank = BACKGROUND_TAB_STATUS_PRIORITY[tab.statusTone] ?? 0
+    const rank = STATUS_LIGHT_PRIORITY[tab.statusTone] ?? 0
     if (rank > bestRank) {
       bestRank = rank
       best = {

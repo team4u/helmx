@@ -1,5 +1,5 @@
 /**
- * Leaf pure-function layer for conversation five-state labels/dots/tooltips,
+ * Leaf pure-function layer for conversation five-state labels/tooltips,
  * background-activity index types, and plugin-hosted asset visibility.
  */
 import type { ConversationSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
@@ -63,25 +63,6 @@ export function conversationStatusLabel(
       return t('shell.status.error')
     default:
       return status
-  }
-}
-
-/** 会话状态圆点样式类：idle 状态返回 null（不显示圆点）。 */
-export function conversationStatusDotClass(
-  status: ConversationSummary['status'],
-): string | null {
-  if (status === 'idle') return null
-  switch (status) {
-    case 'working':
-      return 'status-dot status-dot-working'
-    case 'blocked':
-      return 'status-dot status-dot-blocked'
-    case 'done':
-      return 'status-dot status-dot-done'
-    case 'error':
-      return 'status-dot status-dot-error'
-    default:
-      return 'status-dot'
   }
 }
 

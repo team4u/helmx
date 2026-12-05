@@ -40,29 +40,6 @@
   padding: 0;
 }
 
-.overview-section-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.overview-section-dot-needs_attention {
-  background: var(--warn);
-}
-
-.overview-section-dot-running {
-  background: var(--accent);
-}
-
-.overview-section-dot-unread_done {
-  background: var(--ok);
-}
-
-.overview-section-dot-quiet {
-  background: var(--fg-subtle);
-}
-
 .overview-section-icon {
   flex-shrink: 0;
   color: var(--fg-muted);

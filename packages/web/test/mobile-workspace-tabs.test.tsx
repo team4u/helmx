@@ -159,7 +159,31 @@ describe('mobile-workspace-tabs', () => {
       ],
       'c/1',
     )
-    assert.deepEqual(bg1, { statusTone: 'blocked', statusLabel: 'Blocked' }, 'excludes active tab and picks blocked > working > done')
+    assert.deepEqual(bg1, { statusTone: 'blocked', statusLabel: 'Blocked' }, 'excludes active tab and picks blocked > done > working (shared STATUS_LIGHT_PRIORITY)')
+
+    // Intentional change: an unread fresh result (done) now outranks an in-flight run (working / background).
+    const bgDoneOverWorking = resolveBackgroundTabsStatusLight(
+      [
+        { key: 'c/2', label: 'Bg Working', statusTone: 'working', statusLabel: 'Running' },
+        { key: 'c/3', label: 'Bg Done', statusTone: 'done', statusLabel: 'Done' },
+        { key: 'c/4', label: 'Bg Background', statusTone: 'background', statusLabel: 'Idle · background task' },
+      ],
+      'c/1',
+    )
+    assert.deepEqual(bgDoneOverWorking, { statusTone: 'done', statusLabel: 'Done' }, 'done beats working and background')
+    const bgWorkingOverBackground = resolveBackgroundTabsStatusLight(
+      [{ key: 'c/2', label: 'Bg Background', statusTone: 'background' }, { key: 'c/3', label: 'Bg Working', statusTone: 'working' }],
+      'c/1',
+    )
+    assert.deepEqual(bgWorkingOverBackground, { statusTone: 'working' }, 'working beats the hollow background ring')
+    const bgFailedTop = resolveBackgroundTabsStatusLight(
+      [
+        { key: 'c/2', label: 'Bg Blocked', statusTone: 'blocked' },
+        { key: 'c/3', label: 'Bg Failed', statusTone: 'failed' },
+      ],
+      'c/1',
+    )
+    assert.deepEqual(bgFailedTop, { statusTone: 'failed' }, 'failed is the top priority')
 
     const bgNone = resolveBackgroundTabsStatusLight(
       [{ key: 'c/1', label: 'Active Working', statusTone: 'working' }],

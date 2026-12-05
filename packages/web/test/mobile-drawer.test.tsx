@@ -381,8 +381,8 @@ test('App mobile shell: hamburger button carries the numberless attention status
     assert.ok(container.querySelector('.overview-count-badge') === null, 'numeric count badge is removed')
 
     const toggleBtn = container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
-    const dot = toggleBtn.querySelector<HTMLElement>('.attention-status-dot.mobile-nav-dot[data-tone="running"]')
-    assert.ok(dot !== null && dot.textContent === '' && dot.getAttribute('aria-hidden') === 'true', 'hamburger carries the numberless attention status dot')
+    const dot = toggleBtn.querySelector<HTMLElement>('.helmx-status-light.mobile-nav-dot[data-tone="working"]')
+    assert.ok(dot !== null && dot.textContent === '' && dot.getAttribute('aria-hidden') === 'true', 'hamburger carries the numberless attention StatusLight')
     assert.ok(toggleBtn.getAttribute('aria-label')?.includes('1') === true, 'hamburger aria-label includes attention summary')
 
     // 非边缘右滑打开侧栏抽屉
@@ -1195,7 +1195,7 @@ test('App mobile hamburger attention dot: prioritizes unread done over running a
 
     const toggleBtn = container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
     assert.ok(toggleBtn !== null)
-    assert.ok(toggleBtn.querySelector('.attention-status-dot.mobile-nav-dot[data-tone="done"]') !== null, 'hamburger prioritizes unread_done (green dot) while viewing working #7')
+    assert.ok(toggleBtn.querySelector('.helmx-status-light.mobile-nav-dot[data-tone="done"]') !== null, 'hamburger prioritizes unread_done (green dot) while viewing working #7')
     assert.ok(toggleBtn.getAttribute('aria-label')?.includes('unread') === true)
     assert.ok(toggleBtn.getAttribute('aria-label')?.includes('running') === false, 'currently viewed working #7 is excluded from hamburger running count')
 
@@ -1216,8 +1216,8 @@ test('App mobile hamburger attention dot: prioritizes unread done over running a
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     })
-    await waitForCondition(() => container.querySelector('.mobile-nav-dot[data-tone="running"]') !== null)
-    assert.ok(toggleBtn.querySelector('.attention-status-dot.mobile-nav-dot[data-tone="running"]') !== null, 'leaving #/c/7 restores the running dot on the hamburger button')
+    await waitForCondition(() => container.querySelector('.mobile-nav-dot[data-tone="working"]') !== null)
+    assert.ok(toggleBtn.querySelector('.helmx-status-light.mobile-nav-dot[data-tone="working"]') !== null, 'leaving #/c/7 restores the working dot on the hamburger button')
   } finally {
     await act(async () => {
       root?.unmount()

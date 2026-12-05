@@ -27,7 +27,7 @@ import {
 } from './attention-model.js'
 
 export interface GlobalAttentionValue {
-  /** 入口视野外态势指示（按成员级排除正在查看的会话，优先级 `error > blocked > done > running`）。 */
+  /** 入口视野外态势指示（按成员级排除正在查看的会话；灯色按 `STATUS_LIGHT_PRIORITY`：需处理 failed > blocked > 有新结果 done > 运行中 working > background）。 */
   indicator: GlobalAttentionIndicator
   /** 当前可见的主屏/分屏/顶层抽屉/关联弹窗目标，用于成员级视野外排除与 `unread_done` 乐观已读。 */
   viewedConversationIds: ReadonlySet<number>

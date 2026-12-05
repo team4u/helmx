@@ -539,10 +539,10 @@ test('Sidebar overview & rail dot contract: no topbar overview button, archived 
     })
     assert.equal(store.getPrimaryTarget().kind, 'profiles')
     const convRailInSettings = container.querySelector<HTMLButtonElement>('.rail-space-btn')
-    const railDot = convRailInSettings?.querySelector<HTMLElement>('.attention-status-dot.rail-space-dot[data-tone="running"]') ?? null
+    const railDot = convRailInSettings?.querySelector<HTMLElement>('.helmx-status-light.rail-space-dot[data-tone="working"]') ?? null
     assert.ok(
       railDot !== null && railDot.textContent === '' && railDot.getAttribute('aria-hidden') === 'true',
-      'conversations rail icon shows numberless status dot when viewing another space',
+      'conversations rail icon shows the numberless StatusLight when viewing another space',
     )
     assert.ok(
       convRailInSettings?.getAttribute('aria-label')?.includes('1 running') === true,
@@ -562,7 +562,7 @@ test('Sidebar overview & rail dot contract: no topbar overview button, archived 
     await act(async () => {
       store.actions.setSidebarCollapsed(true)
     })
-    const collapsedDot = container.querySelector<HTMLElement>('.attention-status-dot.rail-space-dot.rail-space-dot-collapsed-only[data-tone="running"]')
+    const collapsedDot = container.querySelector<HTMLElement>('.helmx-status-light.rail-space-dot.rail-space-dot-collapsed-only[data-tone="working"]')
     assert.ok(
       collapsedDot !== null && collapsedDot.textContent === '' && collapsedDot.getAttribute('aria-hidden') === 'true',
       'collapsed desktop sidebar surfaces the numberless conversations rail dot',
@@ -581,7 +581,6 @@ test('Sidebar overview & rail dot contract: no topbar overview button, archived 
   const html = renderToString(e(HelmxExternalStoreContext.Provider, { value: quiet }, e(Sidebar)))
   assert.ok(!html.includes('rail-overview-btn'), 'the rail overview button never renders')
   assert.ok(!html.includes('sidebar-overview-open-btn'), 'no header overview button')
-  assert.ok(!html.includes('attention-status-dot'), 'no status dot without any signal')
   assert.ok(!html.includes('rail-space-dot'), 'no rail space dot without any signal')
 })
 
@@ -907,6 +906,15 @@ test('ConversationOverview grouped stage renders non-empty status sections, flat
     assert.ok(sections[0]!.textContent?.includes('Needs attention'))
     assert.ok(sections[1]!.textContent?.includes('Running'))
     assert.ok(sections[2]!.textContent?.includes('Idle'))
+    // Section headers light with the shared StatusLight (decorative, sized sm): blocked / working / idle.
+    const sectionTones = sections.map((section) =>
+      section.querySelector('.screen-section-head .helmx-status-light')?.getAttribute('data-tone') ?? null,
+    )
+    assert.deepEqual(sectionTones, ['blocked', 'working', 'idle'], 'bucket section headers carry the shared StatusLight tones')
+    for (const light of mount.container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light')) {
+      assert.ok(light.classList.contains('helmx-status-light-sm') === true, 'section lights use the sm size tier')
+      assert.ok(light.getAttribute('aria-hidden') === 'true', 'section lights are decorative')
+    }
 
     const runningTab = [...mount.container.querySelectorAll('.segmented-control-btn')].find((btn) =>
       btn.textContent?.includes('Running'),

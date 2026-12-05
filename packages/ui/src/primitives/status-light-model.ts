@@ -31,6 +31,18 @@ export const STATUS_LIGHT_TONES = [
 /** The eight presentation tones of the unified status light. */
 export type StatusLightTone = (typeof STATUS_LIGHT_TONES)[number]
 
+/** Aggregation priority when several live lights compete for one slot: needs attention > fresh result > in flight. */
+export const STATUS_LIGHT_PRIORITY: Readonly<Record<StatusLightTone, number>> = {
+  failed: 6,
+  blocked: 5,
+  done: 4,
+  working: 3,
+  background: 2,
+  aborted: 0,
+  pending: 0,
+  idle: 0,
+}
+
 /** Raw status word aliases collected from host + plugin card surfaces. */
 const TONE_ALIASES: Readonly<Record<string, StatusLightTone>> = {
   // in flight

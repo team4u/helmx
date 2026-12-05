@@ -17,11 +17,13 @@
  * 计数，绝不编造进度百分比；tone 只是既有五态事实的聚合灯色。逐树明细的
  * 展示形态是侧栏工作集与会话总览（overview-model 消费 aggregateAttentionTrees，
  * 保持全量运行/待处理口径）；Activity Rail 对话空间图标与移动端汉堡按钮消费
- * 视野外入口态势指示（buildAttentionModel 按成员级排除正在查看的会话，优先级
- * error > blocked > done > running）。
+ * 视野外入口态势指示（buildAttentionModel 按成员级排除正在查看的会话），灯色复用
+ * @helmx/ui 的 StatusLightTone，多处信号并存时按唯一聚合优先级 STATUS_LIGHT_PRIORITY
+ * 裁决：需处理（failed > blocked）> 有新结果（done）> 运行中（working > background）。
  */
 
 import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { modalConversationId, type ActiveModal, type ResolvedTarget, type RightStageState } from '../lib/types.js'
@@ -35,11 +37,8 @@ import {
 } from './conversation-status-model.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 
-/** 态势三桶：需关注 > 未读完成 > 运行中。 */
+/** 态势三桶：需处理 > 有新结果 > 运行中。 */
 export type AttentionBucket = 'needs_attention' | 'running' | 'unread_done'
-
-/** 全局态势灯色（聚合优先级 error > blocked > done > running；null = 无事发生）。 */
-export type GlobalAttentionTone = 'error' | 'blocked' | 'running' | 'done' | null
 
 /** 会话是否处于「等待人类」状态（blocked 或有待答 Ask）。 */
 function isWaitingForHuman(conv: Pick<ConversationSummary, 'status' | 'pendingAskCount'>): boolean {
@@ -62,16 +61,16 @@ function isMachineActive(
  * aggregateAttentionTrees 保持全量口径。
  */
 export interface GlobalAttentionIndicator {
-  /** 需关注树数（error 或等待人类）。 */
+  /** 需处理树数（failed 或等待人类）。 */
   needsAttentionCount: number
-  /** 运行中树数（working 或后台在途）。 */
+  /** 运行中树数（成员 working 或仅后台在途）。 */
   runningCount: number
-  /** 未读完成树数（根 done 且 unread）。 */
+  /** 有新结果树数（根 done 且 unread）。 */
   unreadDoneCount: number
   /** 参与计数的树总数。 */
   totalCount: number
-  /** 聚合灯色（error > blocked > done > running；无信号为 null）。 */
-  tone: GlobalAttentionTone
+  /** 聚合灯色（@helmx/ui StatusLightTone；跨树按 STATUS_LIGHT_PRIORITY 裁决，无信号为 null）。 */
+  tone: StatusLightTone | null
 }
 
 /** 根树聚合中间产物：态势平铺条目与会话总览共用的单树事实（含未落入三桶的安静树）。 */
@@ -85,7 +84,7 @@ export interface AttentionTreeAggregate {
   hasMachineActive: boolean
   /** 三桶归属；无任何信号（安静树）为 null。 */
   bucket: AttentionBucket | null
-  /** 树内最高优先级状态代表（error > blocked > working > done > idle）。 */
+  /** 树内最高优先级状态代表（failed > blocked > working > done > idle）。 */
   representative: ConversationSummary
   /** 树内任一会话后台在途（badge accent / 上下文精简）。 */
   backgroundActive: boolean
@@ -206,7 +205,8 @@ export function aggregateAttentionTrees(input: {
  * 构建全局视野外态势指示（移动端汉堡按钮与 Activity Rail 对话空间按钮的同源 indicator）：
  * 基于 aggregateAttentionTrees 对每棵根树的成员做 `viewedConversationIds` 成员级排除
  * （只剔除当前主屏/分屏/顶层抽屉正在查看的会话自身，同树未查看后代仍计入），并按
- * `error > blocked > done > running` 裁决最高优先级灯色。
+ * `STATUS_LIGHT_PRIORITY` 裁决最高优先级灯色（需处理 > 有新结果 > 运行中）；运行中树
+ * 有成员在 working 时点亮 working，只有后台在途时点亮 background 空心蓝环。
  */
 export function buildAttentionModel(input: {
   conversations: ReadonlyArray<ConversationSummary>
@@ -222,16 +222,18 @@ export function buildAttentionModel(input: {
   let unreadDoneCount = 0
   let totalCount = 0
   let toneRank = 0
-  let tone: GlobalAttentionTone = null
+  let tone: StatusLightTone | null = null
   for (const aggregate of aggregateAttentionTrees(input)) {
     const { root, members } = aggregate
     let unviewedHasError = false
     let unviewedHasWaiting = false
     let unviewedHasMachineActive = false
+    let unviewedHasWorking = false
     for (const member of members) {
       if (viewed.has(member.id)) continue
       if (member.status === 'error') unviewedHasError = true
       if (isWaitingForHuman(member)) unviewedHasWaiting = true
+      if (member.status === 'working') unviewedHasWorking = true
       if (isMachineActive(member, input.background)) unviewedHasMachineActive = true
     }
     const isAutomatedRoot = root.ownedBy === 'helmx'
@@ -249,16 +251,18 @@ export function buildAttentionModel(input: {
     if (indicatorBucket === 'needs_attention') needsAttentionCount += 1
     else if (indicatorBucket === 'running') runningCount += 1
     else unreadDoneCount += 1
-    const indicatorTone: Exclude<GlobalAttentionTone, null> =
+    const indicatorTone: StatusLightTone =
       indicatorBucket === 'needs_attention'
         ? unviewedHasError
-          ? 'error'
+          ? 'failed'
           : 'blocked'
         : indicatorBucket === 'unread_done'
           ? 'done'
-          : 'running'
-    if (TONE_RANK[indicatorTone] > toneRank) {
-      toneRank = TONE_RANK[indicatorTone]
+          : unviewedHasWorking
+            ? 'working'
+            : 'background'
+    if (STATUS_LIGHT_PRIORITY[indicatorTone] > toneRank) {
+      toneRank = STATUS_LIGHT_PRIORITY[indicatorTone]
       tone = indicatorTone
     }
   }
@@ -324,18 +328,11 @@ export function collectViewedConversationIds(input: {
   return viewed
 }
 
-const TONE_RANK: Record<Exclude<GlobalAttentionTone, null>, number> = {
-  error: 4,
-  blocked: 3,
-  done: 2,
-  running: 1,
-}
-
 const EMPTY_VIEWED: ReadonlySet<number> = new Set()
 
 /**
  * 态势可读摘要（移动端汉堡按钮与 Activity Rail 对话空间按钮的 aria-label / Tooltip 附加段）：
- * 只列出非零桶，按优先级（需关注 · 未读完成 · 运行中）以「 · 」连接；无信号返回空串（调用方据此不加后缀）。
+ * 只列出非零桶，按优先级（需处理 · 有新结果 · 运行中）以「 · 」连接；无信号返回空串（调用方据此不加后缀）。
  */
 export function composeAttentionSummary(
   indicator: GlobalAttentionIndicator,

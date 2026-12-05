@@ -955,7 +955,8 @@ export interface PluginClientContext {
  *      useListKeyboardNav) / Tooltip family / DropdownMenu family /
  *      AlertDialog family / ConfirmDialog;
  *    - form, card, list & feedback primitives: ViewBoundary / Callout / StatusLight +
- *      STATUS_LIGHT_TONES / normalizeStatusLightTone / isKnownStatusLightStatus /
+ *      STATUS_LIGHT_TONES / STATUS_LIGHT_PRIORITY / normalizeStatusLightTone /
+ *      isKnownStatusLightStatus /
  *      Button / IconButton / Badge / Kbd / Stack / Input / Textarea / Field /
  *      HelperText / ErrorText / Card / SelectCard / CardGrid / List / ListRow / MonoId /
  *      SearchBox / EmptyState / LoadingState;
@@ -1184,6 +1185,7 @@ export const UI_SHARED_EXPORTS = [
   'StatusLight',
   'TimelineRow',
   'STATUS_LIGHT_TONES',
+  'STATUS_LIGHT_PRIORITY',
   'normalizeStatusLightTone',
   'isKnownStatusLightStatus',
   'Button',

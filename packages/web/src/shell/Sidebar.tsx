@@ -25,6 +25,7 @@ import {
   DialogTitle,
   HelmxIcon,
   IconButton,
+  StatusLight,
   Tooltip,
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
@@ -436,10 +437,11 @@ function ActivityRail({
               >
                 <HelmxIcon name={SPACE_ICONS[key]} size={16} />
                 {showSpaceBadge && attentionIndicator.tone !== null && (
-                  <span
-                    className={`attention-status-dot rail-space-dot${showBadgeCollapsedOnly ? ' rail-space-dot-collapsed-only' : ''}`}
-                    data-tone={attentionIndicator.tone}
-                    aria-hidden="true"
+                  <StatusLight
+                    tone={attentionIndicator.tone}
+                    size="sm"
+                    decorative
+                    className={`rail-space-dot${showBadgeCollapsedOnly ? ' rail-space-dot-collapsed-only' : ''}`}
                   />
                 )}
               </button>

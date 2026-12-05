@@ -17,14 +17,6 @@
   white-space: nowrap;
 }
 
-.context-receipt-issue-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--warn);
-  flex-shrink: 0;
-}
-
 .context-receipt-popover {
   width: min(376px, calc(100vw - 24px));
   max-height: min(460px, 68dvh);
