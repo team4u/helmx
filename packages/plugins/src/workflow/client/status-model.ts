@@ -72,6 +72,14 @@ export function executionListSortBucket(status: ExecutionStatus): number {
   return 2
 }
 
+/** First finite positive timestamp; `0` is treated as "unknown" so callers can fall through to later anchors. */
+export function firstPositiveTimestamp(...values: Array<number | undefined>): number | undefined {
+  for (const v of values) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+  }
+  return undefined
+}
+
 export interface ExecutionListSortableItem {
   status: ExecutionStatus
   updatedAt: number
@@ -79,13 +87,24 @@ export interface ExecutionListSortableItem {
   id: string
 }
 
+/**
+ * Runs-list ordering (library Runs list). Active runs sit on an immutable creation anchor, newest first
+ * so a freshly started run leads: `updatedAt` advances on every event of a running run, so keying on it
+ * would keep re-sorting the list. Settled runs follow recency (`updatedAt` desc).
+ * Deliberately different from execution-tree siblings (`execution-tree.ts`: oldest first, conversation
+ * anchored) — do not reuse this one there.
+ */
 export function compareExecutionListItems(a: ExecutionListSortableItem, b: ExecutionListSortableItem): number {
   const bucketDiff = executionListSortBucket(a.status) - executionListSortBucket(b.status)
   if (bucketDiff !== 0) return bucketDiff
-  if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
   const aCreated = a.createdAt ?? 0
   const bCreated = b.createdAt ?? 0
-  if (aCreated !== bCreated) return bCreated - aCreated
+  if (isActiveExecutionStatus(a.status)) {
+    if (aCreated !== bCreated) return bCreated - aCreated
+  } else {
+    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+    if (aCreated !== bCreated) return bCreated - aCreated
+  }
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
@@ -109,6 +128,7 @@ export function resolveRunDisplayStatus(
   return statusFromRun(run)
 }
 
+/** Sorts the library Runs list: active (`blocked` > `working`) by `createdAt` desc, settled by `updatedAt` desc. */
 export function sortWorkflowRunsForDisplay(
   runs: ReadonlyArray<WorkflowRunSummary>,
   conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'status' | 'pendingAskCount'>>,

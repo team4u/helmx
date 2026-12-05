@@ -5,7 +5,9 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import {
   aggregateStatuses,
-  compareExecutionListItems,
+  executionListSortBucket,
+  firstPositiveTimestamp,
+  isActiveExecutionStatus,
   statusFromConversation,
   statusFromRun,
   statusFromRunNode,
@@ -194,23 +196,52 @@ export function buildExecutionTree(input: BuildExecutionTreeInput): ExecutionNod
   return childrenOf(index, rootConversationId, new Set([rootConversationId]))
 }
 
+/**
+ * Immutable creation anchor of a tree node. Conversation-mounted nodes prefer `summary.createdAt`
+ * (the conversation only exists on nodes that carry a `conversationId`); nodes without a conversation
+ * (DSL runs, unclaimed subagent runs, action leaves) anchor on `run.createdAt` / `runNode.startedAt`.
+ */
+function creationAnchorOf(node: ExecutionNode): number {
+  return firstPositiveTimestamp(node.summary?.createdAt, node.run?.createdAt, node.runNode?.startedAt) ?? 0
+}
+
+/**
+ * Transitive total order on immutable attributes only (never `updatedAt`), equivalent to sorting by the tuple
+ * (creation anchor asc, conversation-backed before run-only, conversationId asc, run.id asc, key asc).
+ * Oldest-first matches the active tray and sidebar direct-children order.
+ */
+function compareByCreationAnchor(a: ExecutionNode, b: ExecutionNode): number {
+  const anchorDiff = creationAnchorOf(a) - creationAnchorOf(b)
+  if (anchorDiff !== 0) return anchorDiff
+  if (a.conversationId !== undefined && b.conversationId !== undefined) {
+    if (a.conversationId !== b.conversationId) return a.conversationId - b.conversationId
+  } else if (a.conversationId !== undefined) {
+    return -1
+  } else if (b.conversationId !== undefined) {
+    return 1
+  }
+  const aId = a.run?.id ?? a.key
+  const bId = b.run?.id ?? b.key
+  if (aId !== bId) return aId < bId ? -1 : 1
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+}
+
+/**
+ * Sibling order: `blocked` > `working` > settled (bucket by aggregated status).
+ * Active rows must not follow `updatedAt` — a working subagent bumps it on every event and would keep
+ * jumping — so they sit at their creation anchor (oldest first, like the active tray). Settled rows keep
+ * recency (`updatedAt` desc) and fall back to the same anchor tie-break. The Runs-list ordering is a
+ * separate, deliberately different comparator in `status-model.ts`.
+ */
+function compareExecutionNodes(a: ExecutionNode, b: ExecutionNode): number {
+  const bucketDiff = executionListSortBucket(a.aggregated.status) - executionListSortBucket(b.aggregated.status)
+  if (bucketDiff !== 0) return bucketDiff
+  if (!isActiveExecutionStatus(a.aggregated.status) && a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+  return compareByCreationAnchor(a, b)
+}
+
 function sortExecutionNodes(nodes: ExecutionNode[]): ExecutionNode[] {
-  return nodes.sort((a, b) =>
-    compareExecutionListItems(
-      {
-        status: a.aggregated.status,
-        updatedAt: a.updatedAt,
-        ...(a.run?.createdAt !== undefined ? { createdAt: a.run.createdAt } : {}),
-        id: a.run?.id ?? a.key,
-      },
-      {
-        status: b.aggregated.status,
-        updatedAt: b.updatedAt,
-        ...(b.run?.createdAt !== undefined ? { createdAt: b.run.createdAt } : {}),
-        id: b.run?.id ?? b.key,
-      },
-    ),
-  )
+  return nodes.sort(compareExecutionNodes)
 }
 
 /** Children of a conversation: claimed native subagent conversations first, then the runs it started. */

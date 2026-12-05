@@ -538,6 +538,202 @@ test('统一列表排序规则：活跃置顶（blocked > working），其余已
   assert.deepEqual(
     tree.map((n) => n.run?.id),
     ['wf_blocked', 'wf_working', 'wf_done_new', 'wf_failed_old', 'wf_aborted_oldest'],
-    'buildExecutionTree 顶层与列表排序同源一致',
+    'buildExecutionTree 顶层：blocked > working 分桶与已结束 updatedAt 倒序，与列表排序结果一致',
   )
+})
+
+// ---------------------------------------------------------------------------
+// 5. 活跃项稳定排序：创建锚点取代 updatedAt（工作台处理中子代理不再跳动）
+// ---------------------------------------------------------------------------
+
+test('buildExecutionTree：working 同桶按创建锚点旧→新且 updatedAt 推进不改位；blocked > working；已结束仍按 updatedAt 倒序', { timeout: 60_000 }, () => {
+  const rootConv = summary(1, 'working')
+  // 三个 working 子会话：会话 createdAt 为锚点，旧→新应为 11 < 12 < 13
+  const conv11 = summary(11, 'working', 1, { createdAt: 100, updatedAt: 1_000 })
+  const conv12 = summary(12, 'working', 1, { createdAt: 200, updatedAt: 900 })
+  const conv13 = summary(13, 'working', 1, { createdAt: 300, updatedAt: 800 })
+  // 无 conversationId 的节点锚定 run.createdAt：未认领 subagent run（150）与 DSL run（250）按创建时间插入
+  const wfDsl = run({
+    id: 'wf_dsl',
+    kind: 'workflow',
+    name: '并行工作流',
+    status: 'running',
+    createdAt: 250,
+    updatedAt: 700,
+    nodes: [node({ id: 'a1', kind: 'action', status: 'running', label: '执行中动作' })],
+  })
+  const unclaimed = run({
+    id: 'wf_unclaimed',
+    kind: 'subagent',
+    name: '未认领子代理',
+    status: 'running',
+    createdAt: 150,
+    updatedAt: 600,
+    nodes: [node({ id: 'u1', kind: 'agent', status: 'running', startedAt: 150 })],
+  })
+  const r11 = subagentRun('wf_sub_11', 1, 11, 'running', { createdAt: 90, updatedAt: 1_000 })
+  const r12 = subagentRun('wf_sub_12', 1, 12, 'running', { createdAt: 190, updatedAt: 900 })
+  const r13 = subagentRun('wf_sub_13', 1, 13, 'running', { createdAt: 290, updatedAt: 800 })
+  const keyOf = (n: { conversationId?: number; run?: { id: string } }): number | string => n.conversationId ?? n.run!.id
+  const expectedWorking = [11, 'wf_unclaimed', 12, 'wf_dsl', 13]
+
+  const before = m.buildExecutionTree({
+    rootConversationId: 1,
+    conversations: [rootConv, conv13, conv11, conv12],
+    runs: [r13, wfDsl, r11, unclaimed, r12],
+  })
+  assert.deepEqual(
+    before.map(keyOf),
+    expectedWorking,
+    'working 同桶：按创建锚点旧→新，有会话节点取 summary.createdAt，无会话节点取 run.createdAt',
+  )
+
+  // 最老的 11 与中间的 12 持续推进 updatedAt（会话与 run 一并刷新），顺序不得变化
+  const afterBump = m.buildExecutionTree({
+    rootConversationId: 1,
+    conversations: [
+      rootConv,
+      { ...conv11, updatedAt: 99_000 },
+      { ...conv12, updatedAt: 88_000 },
+      { ...conv13, updatedAt: 800 },
+    ],
+    runs: [
+      { ...r11, updatedAt: 99_000 },
+      { ...r12, updatedAt: 88_000 },
+      r13,
+      { ...unclaimed, updatedAt: 77_000 },
+      { ...wfDsl, updatedAt: 66_000 },
+    ],
+  })
+  assert.deepEqual(afterBump.map(keyOf), expectedWorking, 'updatedAt 推进不得让活跃项跳位')
+
+  // 12 转 blocked：进入更高桶置顶，其余 working 相对顺序不变
+  const afterBlocked = m.buildExecutionTree({
+    rootConversationId: 1,
+    conversations: [
+      rootConv,
+      { ...conv11, updatedAt: 99_000 },
+      { ...conv12, status: 'blocked', pendingAskCount: 1, updatedAt: 88_000 },
+      conv13,
+    ],
+    runs: [{ ...r11, updatedAt: 99_000 }, r12, r13, unclaimed, wfDsl],
+  })
+  assert.deepEqual(afterBlocked.map(keyOf), [12, 11, 'wf_unclaimed', 'wf_dsl', 13], 'blocked > working 分桶保留')
+
+  // 已结束项仍按 updatedAt 倒序：14 更新后反超 15，且始终排在活跃项之后
+  const conv14 = summary(14, 'done', 1, { createdAt: 1, updatedAt: 10 })
+  const conv15 = summary(15, 'done', 1, { createdAt: 2, updatedAt: 20 })
+  const r14 = subagentRun('wf_sub_14', 1, 14, 'completed', { createdAt: 1, updatedAt: 10 })
+  const r15 = subagentRun('wf_sub_15', 1, 15, 'completed', { createdAt: 2, updatedAt: 20 })
+  const settledBefore = m.buildExecutionTree({
+    rootConversationId: 1,
+    conversations: [rootConv, conv11, conv14, conv15],
+    runs: [r11, r14, r15],
+  })
+  assert.deepEqual(settledBefore.map(keyOf), [11, 15, 14])
+  const settledAfter = m.buildExecutionTree({
+    rootConversationId: 1,
+    conversations: [rootConv, conv11, { ...conv14, updatedAt: 50 }, conv15],
+    runs: [r11, { ...r14, updatedAt: 50 }, r15],
+  })
+  assert.deepEqual(settledAfter.map(keyOf), [11, 14, 15], '已结束项继续按 updatedAt 倒序')
+})
+
+test('buildExecutionTree：相同创建锚点的 tie-break 为传递全序（conversation-backed 先于 run-only → conversationId 升序 → run.id 升序）', { timeout: 60_000 }, () => {
+  const rootConv = summary(1, 'working')
+  const keyOf = (n: { conversationId?: number; run?: { id: string } }): number | string => n.conversationId ?? n.run!.id
+  const build = (runs: WorkflowRunSummary[], conversations: ConversationSummary[]) =>
+    m.buildExecutionTree({ rootConversationId: 1, conversations: [rootConv, ...conversations], runs }).map(keyOf)
+
+  // 同毫秒创建锚点 500：两个会话按 conversationId 数值升序，不随 updatedAt 大小翻转
+  const conv16 = summary(16, 'working', 1, { createdAt: 500, updatedAt: 9_000 })
+  const conv17 = summary(17, 'working', 1, { createdAt: 500, updatedAt: 1 })
+  const r16 = subagentRun('wf_sub_zz16', 1, 16, 'running', { createdAt: 500, updatedAt: 9_000 })
+  const r17 = subagentRun('wf_sub_aa17', 1, 17, 'running', { createdAt: 500, updatedAt: 1 })
+  assert.deepEqual(build([r16, r17], [conv17, conv16]), [16, 17], '锚点相同时 conversationId 升序，不受 run.id / updatedAt 影响')
+  assert.deepEqual(build([r17, r16], [conv16, conv17]), [16, 17], '输入顺序打乱后结果一致')
+
+  // 混合类型同锚点 700：会话节点先于 run-only 节点，run-only 再按 run.id 升序（与更新时间无关）
+  const conv18 = summary(18, 'working', 1, { createdAt: 700, updatedAt: 1 })
+  const r18 = subagentRun('wf_sub_18', 1, 18, 'running', { createdAt: 700, updatedAt: 1 })
+  const dslSame = run({
+    id: 'wf_dsl_same',
+    kind: 'workflow',
+    name: '同刻工作流',
+    status: 'running',
+    createdAt: 700,
+    updatedAt: 10,
+    nodes: [node({ id: 'a1', kind: 'action', status: 'running', label: '执行中动作' })],
+  })
+  const unclaimedSame = run({
+    id: 'wf_unclaimed_same',
+    kind: 'subagent',
+    name: '同刻未认领子代理',
+    status: 'running',
+    createdAt: 700,
+    updatedAt: 50_000,
+    nodes: [node({ id: 'u1', kind: 'agent', status: 'running', startedAt: 700 })],
+  })
+  assert.deepEqual(
+    build([unclaimedSame, r18, dslSame], [conv18]),
+    [18, 'wf_dsl_same', 'wf_unclaimed_same'],
+    '同锚点：conversation-backed 先于 run-only，run-only 按 run.id 升序，updatedAt 再大也不插队',
+  )
+  assert.deepEqual(
+    build([dslSame, unclaimedSame, r18], [conv18]),
+    [18, 'wf_dsl_same', 'wf_unclaimed_same'],
+    '任意输入排列结果一致（传递全序）',
+  )
+
+  // 已结束项 updatedAt 相同时复用同一套稳定 tie-break
+  const conv19 = summary(19, 'done', 1, { createdAt: 500, updatedAt: 42 })
+  const conv20 = summary(20, 'done', 1, { createdAt: 500, updatedAt: 42 })
+  const r19 = subagentRun('wf_sub_19', 1, 19, 'completed', { createdAt: 500, updatedAt: 42 })
+  const r20 = subagentRun('wf_sub_20', 1, 20, 'completed', { createdAt: 500, updatedAt: 42 })
+  assert.deepEqual(build([r20, r19], [conv20, conv19]), [19, 20], '已结束同 updatedAt 时按 conversationId 升序兜底')
+})
+
+test('sortWorkflowRunsForDisplay：活跃 run 按 createdAt 倒序（新启动在前）且不受 updatedAt 影响；已结束按 updatedAt 倒序', { timeout: 60_000 }, () => {
+  const rOlder = run({ id: 'wf_active_old', status: 'running', createdAt: 100, updatedAt: 5_000 })
+  const rMiddle = run({ id: 'wf_active_mid', status: 'running', createdAt: 200, updatedAt: 3_000 })
+  const rNewer = run({ id: 'wf_active_new', status: 'running', createdAt: 300, updatedAt: 400 })
+  const rDone = run({ id: 'wf_done', status: 'completed', createdAt: 50, updatedAt: 6_000 })
+  const rFailed = run({ id: 'wf_failed', status: 'failed', createdAt: 40, updatedAt: 2_000 })
+
+  const sorted = m.sortWorkflowRunsForDisplay([rOlder, rDone, rNewer, rFailed, rMiddle])
+  assert.deepEqual(
+    sorted.map((r) => r.id),
+    ['wf_active_new', 'wf_active_mid', 'wf_active_old', 'wf_done', 'wf_failed'],
+    'Runs 列表：working 按 createdAt 倒序，新启动在前；已结束按 updatedAt 倒序',
+  )
+
+  // 最老活跃 run 的 updatedAt 推进到最大：顺序不变
+  const bumped = m.sortWorkflowRunsForDisplay([
+    { ...rOlder, updatedAt: 99_000 },
+    rDone,
+    rNewer,
+    rFailed,
+    { ...rMiddle, updatedAt: 98_000 },
+  ])
+  assert.deepEqual(
+    bumped.map((r) => r.id),
+    ['wf_active_new', 'wf_active_mid', 'wf_active_old', 'wf_done', 'wf_failed'],
+    'updatedAt 推进不得改变活跃 run 顺序',
+  )
+
+  // 已结束项 updatedAt 推进后反超
+  const settledBumped = m.sortWorkflowRunsForDisplay([rOlder, rDone, rNewer, { ...rFailed, updatedAt: 9_000 }, rMiddle])
+  assert.deepEqual(settledBumped.map((r) => r.id), ['wf_active_new', 'wf_active_mid', 'wf_active_old', 'wf_failed', 'wf_done'], '已结束项继续按 updatedAt 倒序')
+
+  // blocked（子会话待审批）压过所有 working，与 createdAt 新旧无关
+  const convBlocked = summary(11, 'blocked', 1, { pendingAskCount: 1 })
+  const rBlockedOldest = run({
+    id: 'wf_blocked_oldest',
+    status: 'running',
+    createdAt: 10,
+    updatedAt: 10,
+    nodes: [node({ id: 'b1', status: 'running', conversationId: 11 })],
+  })
+  const withBlocked = m.sortWorkflowRunsForDisplay([rNewer, rBlockedOldest, rMiddle], new Map([[11, convBlocked]]))
+  assert.deepEqual(withBlocked.map((r) => r.id), ['wf_blocked_oldest', 'wf_active_new', 'wf_active_mid'], 'blocked > working 分桶保留')
 })

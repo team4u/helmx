@@ -5,6 +5,7 @@ import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale } from '@h
 import { COPY } from './copy.js'
 import { buildExecutionTree, type BuildExecutionTreeInput } from './execution-tree.js'
 import {
+  firstPositiveTimestamp,
   resolveNodeTitle,
   type ExecutionNode,
   type ExecutionNodeKind,
@@ -93,13 +94,6 @@ export function isManagedWorktree(worktree: {
   if (worktree.id !== undefined && worktree.id !== '') return true
   if (worktree.baseCommit !== undefined && worktree.baseCommit !== '') return true
   return isManagedSpawnBranch(worktree.branch)
-}
-
-function firstPositiveTimestamp(...values: Array<number | undefined>): number | undefined {
-  for (const v of values) {
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
-  }
-  return undefined
 }
 
 function earliestStartedAtOf(node: ExecutionNode): number | undefined {

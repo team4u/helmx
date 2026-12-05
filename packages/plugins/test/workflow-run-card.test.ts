@@ -1221,3 +1221,64 @@ test('WorkflowWorkbenchPanel：running/blocked 置顶并默认展开；其余按
     ui2.unmount()
   }
 })
+
+test('WorkflowWorkbenchPanel：working 子代理按创建锚点旧→新固定展示，后台 updatedAt 刷新不跳位；结束后按 updatedAt 回到已结束区', { timeout: 60_000 }, async () => {
+  const rootConv = summary(1, 'idle')
+  const convOld = makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '先启动子代理', createdAt: 100, updatedAt: 100 })
+  const convNew = makeConvSummary(12, { parentConversationId: 1, status: 'working', title: '后启动子代理', createdAt: 300, updatedAt: 300 })
+  const rOld = run({
+    id: 'wf_sub_old',
+    kind: 'subagent',
+    name: 'subagent',
+    status: 'running',
+    createdAt: 90,
+    updatedAt: 100,
+    nodes: [node({ id: 's1', kind: 'agent', status: 'running', conversationId: 11 })],
+  })
+  const rNew = run({
+    id: 'wf_sub_new',
+    kind: 'subagent',
+    name: 'subagent',
+    status: 'running',
+    createdAt: 290,
+    updatedAt: 300,
+    nodes: [node({ id: 's1', kind: 'agent', status: 'running', conversationId: 12 })],
+  })
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [rootConv, convNew, convOld],
+    runsByConversation: { 1: [rNew, rOld] },
+    locale: 'en',
+  })
+  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
+  try {
+    const order = () =>
+      [...ui.container.querySelectorAll('.wf-workbench-item')].map((el) => el.getAttribute('data-run-id'))
+    assert.deepEqual(order(), ['wf_sub_old', 'wf_sub_new'], '同桶 working 子代理按创建锚点旧→新，与输入顺序无关')
+
+    // 后启动的子代理持续推进 updatedAt（旧实现会跳到最前）
+    await act(async () => {
+      h.setRuns(1, [rOld, { ...rNew, updatedAt: 99_000 }])
+    })
+    assert.deepEqual(order(), ['wf_sub_old', 'wf_sub_new'], 'updatedAt 推进不得让后启动子代理跳位')
+    assert.ok(ui.container.textContent!.includes('后启动子代理'))
+
+    // 先启动子代理结束：离开活跃区，落在 working 之后（已结束区按 updatedAt 倒序）
+    await act(async () => {
+      h.setConversations([rootConv, convNew, { ...convOld, status: 'done' }])
+      h.setRuns(1, [
+        { ...rOld, status: 'completed', updatedAt: 99_000, nodes: [node({ id: 's1', kind: 'agent', status: 'done', conversationId: 11 })] },
+        rNew,
+      ])
+    })
+    assert.deepEqual(order(), ['wf_sub_new', 'wf_sub_old'], '已结束项回到已结束区且排在活跃项之后')
+    assert.equal(
+      ui.container.querySelector('[data-run-id="wf_sub_old"] .wf-node-collapse-btn')?.getAttribute('aria-expanded'),
+      'false',
+      '结束后的独立子代理卡片默认收起',
+    )
+  } finally {
+    ui.unmount()
+  }
+})
