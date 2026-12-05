@@ -2251,4 +2251,91 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     )
     store.dispose()
   })
+
+  test('clears quickEntry spaceMemory when note tabs are explicitly closed while preserving it on preview replacement', { timeout: 60_000 }, () => {
+    const multiDocUi: HelmxStoreValue['uiContributions'] = [
+      {
+        pluginId: 'builtin:notes',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'notes-library',
+          label: 'Notes Library',
+          icon: 'book-open',
+          target: 'screen:builtin:notes/library',
+          quickEntry: true,
+        },
+      },
+      {
+        pluginId: 'builtin:notes',
+        surface: 'screen',
+        spec: {
+          id: 'library',
+          label: 'Notes Library',
+          icon: 'book-open',
+          workspaceTabs: {
+            keyParams: ['vault', 'path'],
+            requiredKeyParams: ['path'],
+            titleParam: 'path',
+            itemIcon: 'file-text',
+          },
+          client: { module: 'client.tsx', export: 'NotesLibraryScreen' },
+        },
+      },
+    ]
+    const baseEntry: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' }
+    const noteATarget: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'a.md' } }
+    const noteBTarget: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'b.md' } }
+    const noteCTarget: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'c.md' } }
+
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1)],
+      profiles: DEFAULT_PROFILES,
+      plugins: [makePlugin('builtin:notes')],
+      uiContributions: multiDocUi,
+    })
+    try {
+      const screens = store.getGroupedUi().screens
+      const resolveNotesEntry = () =>
+        resolveSidebarTabTarget(baseEntry, store.getWorkspaceTabs(), store.getSpaceMemory(), screens)
+
+      // 1. Open Note A and Note B (both pinned); closing Note B demotes spaceMemory to surviving Note A
+      store.actions.openTarget(noteATarget, { tabMode: 'pinned' })
+      store.actions.openTarget(noteBTarget, { tabMode: 'pinned' })
+      assert.deepEqual(store.getSpaceMemory()['screen:builtin:notes/library'], noteBTarget)
+
+      store.actions.closeWorkspaceTab('screen:builtin:notes/library?path=b.md')
+      assert.deepEqual(store.getSpaceMemory()['screen:builtin:notes/library'], noteATarget)
+      assert.deepEqual(resolveNotesEntry(), noteATarget)
+
+      // 2. Closing all workspace tabs clears quickEntry spaceMemory (not resurrected by standby fallback)
+      store.actions.closeAllWorkspaceTabs()
+      assert.equal(store.getSpaceMemory()['screen:builtin:notes/library'], undefined)
+      assert.deepEqual(
+        resolveNotesEntry(),
+        baseEntry,
+        'clicking sidebar Notes entry after closing all tabs opens clean All Notes list instead of last closed note',
+      )
+
+      // 3. Preview tab replaced by navigating away (NOT explicitly closed) STILL preserves quickEntry spaceMemory
+      store.actions.openTarget(noteCTarget)
+      assert.deepEqual(store.getSpaceMemory()['screen:builtin:notes/library'], noteCTarget)
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+      assert.deepEqual(
+        resolveNotesEntry(),
+        noteCTarget,
+        'preview replacement without explicit close still restores last visited note via quickEntry spaceMemory',
+      )
+
+      // 4. Re-opening Note C as pinned, switching to c/1, then closing Note C in background clears spaceMemory
+      store.actions.openTarget(noteCTarget, { tabMode: 'pinned' })
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 }, { tabMode: 'pinned' })
+      store.actions.closeWorkspaceTab('screen:builtin:notes/library?path=c.md')
+      assert.equal(store.getSpaceMemory()['screen:builtin:notes/library'], undefined)
+      assert.deepEqual(resolveNotesEntry(), baseEntry)
+    } finally {
+      store.dispose()
+    }
+  })
 })

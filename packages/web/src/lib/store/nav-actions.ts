@@ -153,6 +153,7 @@ export interface StoreNavActions {
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
       committedFromStandbyProfileId?: string
+      skipRememberOutgoing?: boolean
     },
   ) => void
   openSpace: (space: SidebarSpace) => void
@@ -718,10 +719,12 @@ export function createStoreNavActions(
       if (primaryChanged) {
         patch.workbenchParams = null
       }
+      if (primarySlotChanged && opts?.skipRememberOutgoing !== true) {
+        rememberOutgoingQuickEntry(nav.primaryTarget)
+      }
       rememberSpaceTarget(resolved)
       patch.primaryTarget = resolved
       if (primarySlotChanged) {
-        rememberOutgoingQuickEntry(nav.primaryTarget)
         const isStandbyCommit =
           opts?.committedFromStandbyProfileId !== undefined &&
           resolved.kind === 'conversation' &&
@@ -893,7 +896,6 @@ export function createStoreNavActions(
     clearStandbyFocusRequest()
     host.setPendingHistoryMode(null)
     host.setLastSyncedLocation(parsed)
-    rememberSpaceTarget(parsed.primaryTarget)
     const nav = host.getNavSlice()
     const outgoingTabKey = tabKeyOf(nav.primaryTarget)
     const incomingTabKey = tabKeyOf(parsed.primaryTarget)
@@ -912,6 +914,7 @@ export function createStoreNavActions(
         host.clearTabRightStage(outgoingTabKey)
       }
     }
+    rememberSpaceTarget(parsed.primaryTarget)
 
     let nextRightStage: RightStageState
     let nextRightCollapsed = false

@@ -58,7 +58,11 @@ import {
   type RightStageFrame,
   type RightStageState,
 } from '../right-stage-model.js'
-import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
+import {
+  defaultSpaceTarget,
+  matchesScreenEntryTarget,
+  type SpaceTargetInput,
+} from '../space-navigation.js'
 import {
   isNarrowViewportForSplit,
   isSameResolvedTarget,
@@ -129,6 +133,7 @@ export interface StoreWorkspaceTabsDeps {
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
       committedFromStandbyProfileId?: string
+      skipRememberOutgoing?: boolean
     },
   ) => void
   readonly runInBatch: <T>(fn: () => T) => T
@@ -790,18 +795,81 @@ export class StoreWorkspaceTabsController {
     }
   }
 
+  /**
+   * When the user explicitly closes workspace tab(s), never let `spaceMemory` keep
+   * pointing at a closed document tab (otherwise clicking a quickEntry rail icon
+   * after closing all note tabs resurrects the last closed note instead of opening
+   * the clean base view such as "All Notes").
+   */
+  private reconcileSpaceMemoryAfterClose(
+    closedKeys: ReadonlySet<string>,
+    next: WorkspaceTabsControllerState,
+    catalog: WorkspaceTabsCatalog,
+  ): void {
+    const screens = catalog.groupedUi.screens
+    const openKeySet = new Set(next.strip.tabs.map((tab) => tab.key))
+    const orderedKeys: string[] = []
+    const seen = new Set<string>()
+    for (const key of next.strip.mru) {
+      if (openKeySet.has(key) && !seen.has(key)) {
+        seen.add(key)
+        orderedKeys.push(key)
+      }
+    }
+    for (const tab of next.strip.tabs) {
+      if (!seen.has(tab.key)) {
+        seen.add(tab.key)
+        orderedKeys.push(tab.key)
+      }
+    }
+
+    for (const spaceKey of Object.keys(this.spaceMemory) as SpaceMemoryKey[]) {
+      if (!spaceKey.startsWith('screen:') && spaceKey !== 'views') continue
+      const remembered = this.spaceMemory[spaceKey]
+      if (remembered === undefined || remembered.kind !== 'screen') continue
+      const rememberedTabKey = targetToWorkspaceTabKey(remembered, screens)
+      if (!closedKeys.has(rememberedTabKey)) continue
+
+      const baseTarget: ResolvedTarget = {
+        kind: 'screen',
+        pluginId: remembered.pluginId,
+        screenId: remembered.screenId,
+      }
+      let replacement: ResolvedTarget | undefined
+      for (const key of orderedKeys) {
+        const candidate = resolveWorkspaceTabTarget(next, key)
+        if (candidate !== null && matchesScreenEntryTarget(candidate, baseTarget)) {
+          replacement = candidate
+          break
+        }
+      }
+      if (replacement !== undefined) {
+        this.spaceMemory[spaceKey] = replacement
+      } else if (spaceKey.startsWith('screen:')) {
+        delete this.spaceMemory[spaceKey]
+      } else if (remembered.params !== undefined) {
+        this.spaceMemory[spaceKey] = baseTarget
+      }
+      this.sceneDirty = true
+    }
+  }
+
   private commitAfterClose(
     prevActiveKey: string,
     next: WorkspaceTabsControllerState,
     catalog: WorkspaceTabsCatalog,
+    closedKeys: ReadonlySet<string>,
   ): void {
     const primaryTarget = this.deps.getPrimaryTarget()
+    const navOpts = closedKeys.has(prevActiveKey)
+      ? ({ history: 'replace', skipRememberOutgoing: true } as const)
+      : ({ history: 'replace' } as const)
     if (next.strip.tabs.length > 0) {
       this.emitWorkspaceTabsState(next)
       if (next.strip.activeKey !== '' && next.strip.activeKey !== prevActiveKey) {
         const neighborTarget = resolveWorkspaceTabTarget(next, next.strip.activeKey)
         if (neighborTarget !== null && !isSameResolvedTarget(neighborTarget, primaryTarget)) {
-          this.deps.openTarget(neighborTarget, { history: 'replace' })
+          this.deps.openTarget(neighborTarget, navOpts)
         }
       }
       return
@@ -825,7 +893,7 @@ export class StoreWorkspaceTabsController {
         return
       }
       this.emitWorkspaceTabsState(next)
-      this.deps.openTarget(standbyFallback, { history: 'replace' })
+      this.deps.openTarget(standbyFallback, navOpts)
       return
     }
 
@@ -838,7 +906,7 @@ export class StoreWorkspaceTabsController {
     })
     if (fallback !== null && !isSameResolvedTarget(fallback, primaryTarget)) {
       this.emitWorkspaceTabsState(next)
-      this.deps.openTarget(fallback, { history: 'replace' })
+      this.deps.openTarget(fallback, navOpts)
       return
     }
 
@@ -870,7 +938,8 @@ export class StoreWorkspaceTabsController {
           fallbackActiveKey,
         )
         if (next !== this.state) {
-          this.commitAfterClose(prevActiveKey, next, catalog)
+          this.reconcileSpaceMemoryAfterClose(allowedKeys, next, catalog)
+          this.commitAfterClose(prevActiveKey, next, catalog, allowedKeys)
         }
       }
       const firstVetoed = vetoedKeys.find((k) =>
