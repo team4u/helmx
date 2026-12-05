@@ -12,8 +12,8 @@
  *   (e.g. 2-char Chinese words `缓存`, `鉴权`) use parameterized `LIKE` against
  *   `title`, `tags_text`, `rel_path`, and `body`.
  */
+import { createHash } from 'node:crypto'
 import { mkdirSync, unlinkSync } from 'node:fs'
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HelmxError, type HelmxHostApi, type ScopedNodeFs } from '@helmx/protocol'
@@ -29,12 +29,7 @@ import {
 import { parseNoteMarkdown } from './frontmatter.js'
 import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
 import { normalizeVaultIdParam } from './sources.js'
-import {
-  isPathInsideRoot,
-  normalizeNoteRelPath,
-  resolveVaultRealRoot,
-  sha256Hex,
-} from './vault.js'
+import { normalizeNoteRelPath } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
 export const NOTES_INDEX_SCHEMA_VERSION = 1 as const
@@ -58,24 +53,32 @@ export interface NotesIndexScanCandidate {
   sha256?: string
   /** Optional full raw Markdown content including frontmatter (avoids re-reading disk when supplied). */
   content?: string
-  /** Optional Markdown body fallback when neither `content` nor readable `vaultRoot` is provided. */
+  /** Optional Markdown body fallback when `readNote` cannot read the note. */
   body?: string
   /** Compatible with `ScannedNoteRecord.searchBody`. */
   searchBody?: string
 }
 
+/** Bounded per-note read result handed to the index by a `readNote` hook. */
+export interface NotesIndexReadNoteResult {
+  content: string
+  size: number
+  modifiedAt: number
+  sha256: string
+}
+
 export interface NotesIndexVaultSyncHooks {
-  /** Cross-node candidate lister (e.g. via `ScopedNodeFs.scanTree`), bypassing local `node:fs`. */
+  /**
+   * Cross-node note reader (e.g. via `ScopedNodeFs.readText`); `null` marks an unreadable note.
+   * Required: the index never touches local `node:fs` directly.
+   */
+  readNote: (relPath: string) => Promise<NotesIndexReadNoteResult | null>
+  /** Optional cross-node candidate lister (e.g. via `ScopedNodeFs.scanTree`); omit when `scannedNotes` are supplied. */
   listCandidates?: () => Promise<ReadonlyArray<NotesIndexScanCandidate>>
-  /** Cross-node note reader (e.g. via `ScopedNodeFs.readText`), bypassing local `node:fs`. */
-  readNote?: (
-    relPath: string,
-  ) => Promise<{ content: string; size: number; modifiedAt: number; sha256: string } | null>
 }
 
 export interface NotesIndexVaultSyncTarget extends NotesIndexVaultSyncHooks {
   id: string
-  root: string
   scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>
 }
 
@@ -148,6 +151,10 @@ export interface NotesIndexStats {
 
 export function resolveNotesIndexDbPath(dataDir: string): string {
   return path.join(dataDir, NOTES_SEARCH_INDEX_FILENAME)
+}
+
+function sha256Hex(input: string): string {
+  return createHash('sha256').update(input, 'utf8').digest('hex')
 }
 
 const INDEX_DDL = `
@@ -441,143 +448,6 @@ function candidateMatchesAllTerms(row: SearchCandidateRow, terms: readonly strin
   })
 }
 
-async function readContainedVaultMarkdown(
-  vaultReal: string,
-  relPath: string,
-): Promise<{ content: string; size: number; modifiedAt: number; sha256: string } | null> {
-  const segments = relPath.split('/')
-  let cursor = vaultReal
-  for (const seg of segments) {
-    cursor = path.join(cursor, seg)
-    let st
-    try {
-      st = await lstat(cursor)
-    } catch {
-      return null
-    }
-    if (st.isSymbolicLink()) {
-      let targetReal: string
-      try {
-        targetReal = await realpath(cursor)
-      } catch {
-        return null
-      }
-      if (!isPathInsideRoot(vaultReal, targetReal)) return null
-      const targetRel = path.relative(vaultReal, targetReal).split(path.sep)
-      if (targetRel.some((part) => part.startsWith('.'))) return null
-    }
-  }
-
-  let finalReal: string
-  try {
-    finalReal = await realpath(cursor)
-  } catch {
-    return null
-  }
-  if (!isPathInsideRoot(vaultReal, finalReal)) return null
-
-  let info
-  try {
-    info = await stat(finalReal)
-  } catch {
-    return null
-  }
-  if (!info.isFile() || info.size > NOTES_MAX_FILE_BYTES) return null
-
-  let buf: Buffer
-  try {
-    buf = await readFile(finalReal)
-  } catch {
-    return null
-  }
-  return {
-    content: buf.toString('utf-8'),
-    size: info.size,
-    modifiedAt: Math.round(info.mtimeMs),
-    sha256: sha256Hex(buf),
-  }
-}
-
-async function statWalkVaultMarkdown(vaultReal: string): Promise<NotesIndexScanCandidate[]> {
-  const visitedDirs = new Set<string>([vaultReal])
-  const results: NotesIndexScanCandidate[] = []
-  let hitLimit = false
-
-  const walk = async (absDir: string, relPrefix: string): Promise<void> => {
-    if (hitLimit) return
-    let entries
-    try {
-      entries = await readdir(absDir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name))
-    for (const entry of entries) {
-      if (hitLimit) return
-      if (entry.name.startsWith('.')) continue
-      if (entry.isDirectory() && NOTES_IGNORED_DIR_NAMES.has(entry.name)) continue
-
-      const entryAbs = path.join(absDir, entry.name)
-      const entryRel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`
-      let isDir = entry.isDirectory()
-      let isFile = entry.isFile()
-
-      if (entry.isSymbolicLink()) {
-        let targetReal: string
-        try {
-          targetReal = await realpath(entryAbs)
-        } catch {
-          continue
-        }
-        if (!isPathInsideRoot(vaultReal, targetReal)) continue
-        const targetParts = path.relative(vaultReal, targetReal).split(path.sep)
-        if (targetParts.some((part) => part.startsWith('.'))) continue
-        try {
-          const st = await stat(targetReal)
-          isDir = st.isDirectory()
-          isFile = st.isFile()
-        } catch {
-          continue
-        }
-        if (isDir) {
-          if (NOTES_IGNORED_DIR_NAMES.has(entry.name)) continue
-          if (targetParts.some((part) => NOTES_IGNORED_DIR_NAMES.has(part))) continue
-          if (visitedDirs.has(targetReal)) continue
-          visitedDirs.add(targetReal)
-        } else if (targetParts.slice(0, -1).some((part) => NOTES_IGNORED_DIR_NAMES.has(part))) {
-          continue
-        }
-      }
-
-      if (isDir) {
-        await walk(entryAbs, entryRel)
-        continue
-      }
-      if (!isFile || !/\.md$/i.test(entry.name)) continue
-      if (results.length >= NOTES_MAX_SCAN_FILES) {
-        hitLimit = true
-        return
-      }
-      let info
-      try {
-        info = await stat(entryAbs)
-      } catch {
-        continue
-      }
-      if (!info.isFile() || info.size > NOTES_MAX_FILE_BYTES) continue
-      results.push({
-        path: entryRel,
-        modifiedAt: Math.round(info.mtimeMs),
-        mtimeMs: Math.round(info.mtimeMs),
-        size: info.size,
-      })
-    }
-  }
-
-  await walk(vaultReal, '')
-  return results
-}
-
 interface PreparedNoteRow {
   vaultId: string
   relPath: string
@@ -863,29 +733,22 @@ export class NotesSearchIndex {
    * Incrementally sync a single Vault by `(vault_id, rel_path, mtime_ms, size)`:
    * skips unchanged notes, updates new/modified notes (including standard Markdown
    * links & `source: helmx://conversation/<id>` frontmatter), and prunes deleted files.
+   * Candidates come from `scannedNotes` or `hooks.listCandidates`; note bodies are
+   * always read through `hooks.readNote`.
    */
   async syncVault(
     vaultId: string,
-    vaultRoot: string,
+    hooks: NotesIndexVaultSyncHooks,
     scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>,
-    hooks?: NotesIndexVaultSyncHooks,
   ): Promise<NotesVaultSyncSummary> {
     this.assertOpen()
     const normVault = normalizeVaultIdParam(vaultId)
-    const useRemoteHooks = hooks?.listCandidates !== undefined || hooks?.readNote !== undefined
-    const vaultReal =
-      !useRemoteHooks && vaultRoot.trim() !== ''
-        ? await resolveVaultRealRoot(vaultRoot)
-        : undefined
-
     const candidates: ReadonlyArray<NotesIndexScanCandidate> =
       scannedNotes !== undefined
         ? scannedNotes
-        : hooks?.listCandidates !== undefined
+        : hooks.listCandidates !== undefined
           ? await hooks.listCandidates()
-          : vaultReal !== undefined
-            ? await statWalkVaultMarkdown(vaultReal)
-            : []
+          : []
 
     const existingRows = this.db
       .prepare('SELECT rel_path, mtime_ms, size FROM note_files WHERE vault_id = ?')
@@ -933,37 +796,21 @@ export class NotesSearchIndex {
         continue
       }
 
-      if (hooks?.readNote !== undefined) {
-        const remoteFile = await hooks.readNote(relPath)
-        if (remoteFile !== null) {
-          toUpsert.push(
-            prepareNoteRow(normVault, relPath, {
-              content: remoteFile.content,
-              sha256: remoteFile.sha256,
-              modifiedAt: remoteFile.modifiedAt,
-              mtimeMs: candidate.mtimeMs ?? remoteFile.modifiedAt,
-              size: remoteFile.size,
-            }),
-          )
-          continue
-        }
-      } else if (vaultReal !== undefined) {
-        const diskFile = await readContainedVaultMarkdown(vaultReal, relPath)
-        if (diskFile !== null) {
-          toUpsert.push(
-            prepareNoteRow(normVault, relPath, {
-              content: diskFile.content,
-              sha256: diskFile.sha256,
-              modifiedAt: diskFile.modifiedAt,
-              mtimeMs: candidate.mtimeMs ?? diskFile.modifiedAt,
-              size: diskFile.size,
-            }),
-          )
-          continue
-        }
+      const remoteFile = await hooks.readNote(relPath)
+      if (remoteFile !== null) {
+        toUpsert.push(
+          prepareNoteRow(normVault, relPath, {
+            content: remoteFile.content,
+            sha256: remoteFile.sha256,
+            modifiedAt: remoteFile.modifiedAt,
+            mtimeMs: candidate.mtimeMs ?? remoteFile.modifiedAt,
+            size: remoteFile.size,
+          }),
+        )
+        continue
       }
 
-      // Fallback when caller supplied in-memory metadata without disk access.
+      // Fallback when the note is unreadable but in-memory metadata is available.
       const fallbackBody = candidate.body ?? candidate.searchBody ?? ''
       toUpsert.push(
         prepareNoteRow(normVault, relPath, {
@@ -1022,14 +869,7 @@ export class NotesSearchIndex {
     let removedNotes = 0
 
     for (const vault of vaults) {
-      const hooks =
-        vault.listCandidates !== undefined || vault.readNote !== undefined
-          ? {
-              ...(vault.listCandidates !== undefined ? { listCandidates: vault.listCandidates } : {}),
-              ...(vault.readNote !== undefined ? { readNote: vault.readNote } : {}),
-            }
-          : undefined
-      const summary = await this.syncVault(vault.id, vault.root, vault.scannedNotes, hooks)
+      const summary = await this.syncVault(vault.id, vault, vault.scannedNotes)
       syncedIds.add(summary.vaultId)
       keepIds.add(summary.vaultId)
       updatedNotes += summary.updated
@@ -1423,18 +1263,41 @@ export function redactSearchHit(
 }
 
 /**
- * Adapt a `ScopedNodeFs` rooted at a vault to the index's cross-node sync hooks: a bounded
+ * Build the index's bounded `readNote` hook over a vault-rooted `ScopedNodeFs`
+ * (`readText` with `NOTES_MAX_FILE_BYTES`; unreadable notes yield `null`).
+ */
+export function makeNotesIndexReadNoteHook(
+  fs: ScopedNodeFs,
+  signal?: AbortSignal,
+): NotesIndexVaultSyncHooks['readNote'] {
+  return async (relPath) => {
+    try {
+      const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
+      return {
+        content: read.content,
+        size: read.size,
+        modifiedAt: Math.round(read.mtimeMs),
+        sha256: read.sha256,
+      }
+    } catch {
+      return null
+    }
+  }
+}
+
+/**
+ * Adapt a `ScopedNodeFs` rooted at a vault to the index's cross-node sync target: a bounded
  * `.md` tree scan (hidden / ignored dirs and oversized files skipped; a vanished vault yields no
  * candidates) and bounded `readText` per note.
  */
 function makeSyncTargetFromFs(
   fs: ScopedNodeFs,
-  vault: { id: string; path: string },
+  vaultId: string,
   signal?: AbortSignal,
 ): NotesIndexVaultSyncTarget {
   return {
-    id: vault.id,
-    root: vault.path,
+    id: vaultId,
+    readNote: makeNotesIndexReadNoteHook(fs, signal),
     async listCandidates(): Promise<ReadonlyArray<NotesIndexScanCandidate>> {
       let tree
       try {
@@ -1467,19 +1330,6 @@ function makeSyncTargetFromFs(
         }
       }
       return out
-    },
-    async readNote(relPath: string) {
-      try {
-        const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
-        return {
-          content: read.content,
-          size: read.size,
-          modifiedAt: Math.round(read.mtimeMs),
-          sha256: read.sha256,
-        }
-      } catch {
-        return null
-      }
     },
   }
 }
@@ -1532,7 +1382,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
     vault: { id: string; nodeId: string; path: string },
     signal?: AbortSignal,
   ): NotesIndexVaultSyncTarget =>
-    makeSyncTargetFromFs(host.scopedFs({ nodeId: vault.nodeId, rootPath: vault.path }), vault, signal)
+    makeSyncTargetFromFs(host.scopedFs({ nodeId: vault.nodeId, rootPath: vault.path }), vault.id, signal)
 
   const syncAllVaults = async (
     signal?: AbortSignal,
@@ -1581,10 +1431,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
     syncAllVaults,
     async syncVault(vault, signal) {
       const target = makeSyncTarget(vault, signal)
-      await get().syncVault(vault.id, vault.path, undefined, {
-        listCandidates: target.listCandidates,
-        readNote: target.readNote,
-      })
+      await get().syncVault(vault.id, target)
       lastVaultSyncMs.set(vault.id, Date.now())
     },
     markSynced(vaultId) {

@@ -7,8 +7,8 @@
  * - Parse `/capture [hint]` slash command arguments (with optional vault prefix);
  * - Build clean, anti-AI-fluff Markdown notes with YAML frontmatter and optional
  *   trailing `### 原始记录` section;
- * - Deterministic conversation transcript distillation fallback producing
- *   bounded, noise-free structured drafts ready for redaction and atomic persistence.
+ * - Prepare a redacted, budgeted conversation transcript for the AI-native
+ *   `/capture` distillation and strictly parse the model's JSON output.
  */
 import { HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protocol'
 import { lastAssistantText } from '../entry-text.js'
@@ -36,26 +36,7 @@ export interface BuildCapturedNoteMarkdownInput {
   capturedAt?: string
 }
 
-export interface ExtractDistilledDraftOptions {
-  redact?: (text: string) => string
-  maxTurns?: number
-  maxBodyChars?: number
-  maxRawChars?: number
-}
-
-export interface DistilledConversationDraft {
-  title: string
-  summaryBody: string
-  rawTranscriptExcerpt: string
-  tags: string[]
-  turnCount: number
-  lastEntryId?: number
-}
-
 const SOURCE_CONV_URL_RE = /^helmx:\/\/conversation\/([1-9]\d*)(?:#entry-([1-9]\d*))?$/
-const DEFAULT_MAX_TURNS = 12
-const DEFAULT_MAX_BODY_CHARS = 2_400
-const DEFAULT_MAX_RAW_CHARS = 2_400
 const DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS = 48_000
 const MAX_TITLE_CODE_POINTS = 60
 const TRAILING_CAPTURE_COMMAND_RE = /^\/capture(?:\s+[\s\S]*)?$/i
@@ -277,23 +258,6 @@ function collapseWhitespace(text: string): string {
   return text.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-function extractConciseKeyLines(text: string, maxChars: number): string {
-  const cleaned = stripAiFluff(collapseWhitespace(text))
-  if (cleaned === '') return ''
-  if (cleaned.length <= maxChars) return cleaned
-  const lines = cleaned.split('\n').map((l) => l.trim()).filter((l) => l !== '')
-  const kept: string[] = []
-  let len = 0
-  for (const line of lines) {
-    const nextCost = len === 0 ? line.length : line.length + 1
-    if (kept.length > 0 && len + nextCost > maxChars) break
-    kept.push(line)
-    len += nextCost
-  }
-  const joined = kept.join('\n')
-  return joined.length <= maxChars ? joined : truncateCodePoints(joined, maxChars)
-}
-
 function parseOptionalNumericEntryId(rawId: unknown): number | undefined {
   if (typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId >= 1) return rawId
   if (typeof rawId === 'string' && /^[1-9]\d*$/.test(rawId.trim())) {
@@ -307,150 +271,6 @@ interface ExtractedTurn {
   role: 'user' | 'assistant'
   text: string
   entryId?: number
-}
-
-/**
- * Deterministic fallback / base extractor turning recent conversation human +
- * assistant turns into a concise, noise-free structured note draft.
- *
- * Strictly ignores entries before the latest `pi.reset` as well as tool results,
- * system markers, and empty turns. Applies optional `redact` callback when supplied.
- */
-export function extractDistilledConversationDraft(
-  entries: ReadonlyArray<Pick<ConversationEntry, 'id' | 'kind' | 'data' | 'model'>>,
-  conversationTitle?: string,
-  hint?: string,
-  options: ExtractDistilledDraftOptions = {},
-): DistilledConversationDraft {
-  const redact = options.redact ?? ((text: string) => text)
-  const maxTurns = Math.max(1, Math.min(50, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS)))
-  const maxBodyChars = Math.max(
-    200,
-    Math.min(16_000, Math.floor(options.maxBodyChars ?? DEFAULT_MAX_BODY_CHARS)),
-  )
-  const maxRawChars = Math.max(
-    200,
-    Math.min(16_000, Math.floor(options.maxRawChars ?? DEFAULT_MAX_RAW_CHARS)),
-  )
-
-  let resetIdx = -1
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i]!.kind === 'pi.reset') {
-      resetIdx = i
-      break
-    }
-  }
-  const activeEntries = resetIdx >= 0 ? entries.slice(resetIdx + 1) : entries
-
-  const turns: ExtractedTurn[] = []
-  for (const entry of activeEntries) {
-    const entryId = parseOptionalNumericEntryId(entry.id)
-    if (entry.kind === 'helmx.input') {
-      if (!isPlainObject(entry.data)) continue
-      const rawText = typeof entry.data.text === 'string' ? entry.data.text : ''
-      const text = collapseWhitespace(redact(rawText))
-      if (text === '') continue
-      turns.push({ role: 'user', text, ...(entryId !== undefined ? { entryId } : {}) })
-      continue
-    }
-    if (entry.kind === 'pi.assistant') {
-      const assistantRaw = lastAssistantText([entry as ConversationEntry])
-      const text = collapseWhitespace(redact(assistantRaw))
-      if (text === '') continue
-      turns.push({ role: 'assistant', text, ...(entryId !== undefined ? { entryId } : {}) })
-    }
-  }
-
-  const recentTurns = turns.slice(-maxTurns)
-  const lastEntryId = [...recentTurns].reverse().find((t) => t.entryId !== undefined)?.entryId
-
-  const cleanHint = typeof hint === 'string' ? collapseWhitespace(redact(hint)).replace(/\n+/g, ' ') : ''
-  const cleanConvTitle =
-    typeof conversationTitle === 'string'
-      ? collapseWhitespace(redact(conversationTitle)).replace(/\n+/g, ' ')
-      : ''
-  const firstUserLine = recentTurns.find((t) => t.role === 'user')?.text.split('\n')[0]?.trim() ?? ''
-
-  const rawTitle =
-    cleanHint !== '' && Array.from(cleanHint).length <= MAX_TITLE_CODE_POINTS
-      ? cleanHint
-      : cleanConvTitle !== ''
-        ? cleanConvTitle
-        : firstUserLine !== ''
-          ? firstUserLine
-          : '对话摘录'
-  const title = truncateCodePoints(rawTitle, MAX_TITLE_CODE_POINTS)
-
-  // Build concise structured summary body.
-  const assistantTurns = recentTurns.filter((t) => t.role === 'assistant')
-  const userTurns = recentTurns.filter((t) => t.role === 'user')
-  const summaryParts: string[] = []
-
-  if (cleanHint !== '' && cleanHint !== title) {
-    summaryParts.push(`## 摘录重点\n\n${cleanHint}`)
-  }
-
-  if (assistantTurns.length > 0) {
-    const latestAssistant = assistantTurns[assistantTurns.length - 1]!
-    const distilledAnswer = extractConciseKeyLines(
-      latestAssistant.text,
-      Math.floor(maxBodyChars * 0.65),
-    )
-    if (distilledAnswer !== '') {
-      summaryParts.push(`## 核心结论\n\n${distilledAnswer}`)
-    }
-  }
-
-  if (userTurns.length > 0) {
-    const questionBullets: string[] = []
-    const seenQ = new Set<string>()
-    for (const turn of userTurns.slice(-4)) {
-      const oneLine = truncateCodePoints(turn.text.replace(/\s+/g, ' ').trim(), 140)
-      if (oneLine === '' || seenQ.has(oneLine)) continue
-      seenQ.add(oneLine)
-      questionBullets.push(`- ${oneLine}`)
-    }
-    if (questionBullets.length > 0) {
-      summaryParts.push(`## 讨论问题\n\n${questionBullets.join('\n')}`)
-    }
-  }
-
-  let summaryBody = summaryParts.join('\n\n').trim()
-  if (summaryBody === '') {
-    summaryBody = cleanHint !== '' ? cleanHint : '（当前对话暂无可提炼正文）'
-  }
-  if (summaryBody.length > maxBodyChars) {
-    summaryBody = truncateCodePoints(summaryBody, maxBodyChars)
-  }
-
-  // Build bounded raw transcript excerpt (newest turns preferred while preserving chronological order).
-  const rawBlocksReverse: string[] = []
-  let rawBudget = maxRawChars
-  for (let i = recentTurns.length - 1; i >= 0; i -= 1) {
-    const turn = recentTurns[i]!
-    const speaker = turn.role === 'user' ? '用户' : '助手'
-    const clippedText = truncateCodePoints(turn.text, 600)
-    const block = `**${speaker}**：${clippedText}`
-    const cost = block.length + (rawBlocksReverse.length > 0 ? 2 : 0)
-    if (rawBlocksReverse.length > 0 && cost > rawBudget) break
-    rawBlocksReverse.push(
-      rawBlocksReverse.length === 0 && block.length > maxRawChars
-        ? truncateCodePoints(block, maxRawChars)
-        : block,
-    )
-    rawBudget -= cost
-    if (rawBudget <= 0) break
-  }
-  const rawTranscriptExcerpt = rawBlocksReverse.reverse().join('\n\n')
-
-  return {
-    title,
-    summaryBody,
-    rawTranscriptExcerpt,
-    tags: ['capture'],
-    turnCount: recentTurns.length,
-    ...(lastEntryId !== undefined ? { lastEntryId } : {}),
-  }
 }
 
 function formatTranscriptTurn(turn: ExtractedTurn, index: number, maxTurnChars?: number): string {

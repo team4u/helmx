@@ -2,13 +2,18 @@
  * Unit tests for `notes/markdown-links.ts` (pure standard Markdown links only —
  * zero `[[WikiLink]]` compatibility) and `notes/search-index.ts` (plugin-isolated
  * `<dataDir>/notes-index.sqlite` FTS5 trigram + CJK short-term search + backlinks).
+ * Vault syncs run through the real `@helmx/envfabric` execution port: candidates come
+ * from `scanVaultNotesWithFs` and note bodies from `makeNotesIndexReadNoteHook`, exactly
+ * like the production `index` action wiring (the index never touches local `node:fs`).
  */
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
+import { createEnvFabric } from '@helmx/envfabric'
+import type { ScopedNodeFs } from '@helmx/protocol'
 import {
   buildRelativeNoteMarkdownLink,
   extractStandardMarkdownNoteLinks,
@@ -16,12 +21,29 @@ import {
 import {
   NOTES_SEARCH_INDEX_FILENAME,
   NotesSearchIndex,
+  makeNotesIndexReadNoteHook,
   resolveNotesIndexDbPath,
+  type NotesIndexVaultSyncTarget,
 } from '../src/notes/search-index.js'
-import { scanVaultNotes } from '../src/notes/vault.js'
+import { scanVaultNotesWithFs } from '../src/notes/vault.js'
 import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
+
+/** Real execution port (`ctx.host.scopedFs`) factory for vault-rooted `ScopedNodeFs` handles. */
+async function openVaultFsFactory(t: TestContext): Promise<(rootPath: string) => ScopedNodeFs> {
+  const fabric = createEnvFabric({})
+  t.after(async () => {
+    await fabric.dispose()
+  }, TIMEOUT)
+  return (rootPath) => fabric.execution.scopedFs({ nodeId: 'local', rootPath })
+}
+
+/** Production-shaped sync target: `scanVaultNotesWithFs` candidates + `readNote` over the same `ScopedNodeFs`. */
+async function fsSyncTarget(fs: ScopedNodeFs, id: string): Promise<NotesIndexVaultSyncTarget> {
+  const scan = await scanVaultNotesWithFs(fs)
+  return { id, readNote: makeNotesIndexReadNoteHook(fs), scannedNotes: scan.allNotes }
+}
 
 test('markdown-links: extracts pure standard Markdown links only (strictly ignores WikiLinks, images, code blocks, external URLs, assets, and escapes)', TIMEOUT, () => {
   const md = [
@@ -302,8 +324,9 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
   }
 })
 
-test('search-index: incremental syncVault/syncAllVaults skips unchanged files, prunes deleted files & unmounted vaults, and maintains cross-vault backlinks', TIMEOUT, async () => {
+test('search-index: incremental syncVault/syncAllVaults skips unchanged files, prunes deleted files & unmounted vaults, and maintains cross-vault backlinks', TIMEOUT, async (t) => {
   const rootDir = await makeTempDir('helmx-notes-index-sync')
+  const vaultFs = await openVaultFsFactory(t)
   try {
     const dataDir = path.join(rootDir, 'data')
     const defaultVault = path.join(rootDir, 'vault-default')
@@ -354,25 +377,30 @@ test('search-index: incremental syncVault/syncAllVaults skips unchanged files, p
 
     const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
     try {
-      const scanDefault = await scanVaultNotes(defaultVault)
-      const scanWork = await scanVaultNotes(workVault)
+      const defaultTarget = await fsSyncTarget(vaultFs(defaultVault), 'default')
+      const workTarget = await fsSyncTarget(vaultFs(workVault), 'work-docs')
 
-      // Initial sync indexes all 3 notes.
-      const first = await idx.syncAllVaults([
-        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
-        { id: 'work-docs', root: workVault, scannedNotes: scanWork.allNotes },
-      ])
+      // Initial sync indexes all 3 notes (bodies read through the readNote hook).
+      const first = await idx.syncAllVaults([defaultTarget, workTarget])
       assert.equal(first.updatedNotes, 3)
       assert.equal(first.skippedNotes, 0)
       assert.equal(first.removedNotes, 0)
+      const coreHit = idx.search({ query: 'Self link' }).find((h) => h.path === 'topics/core.md')
+      assert.ok(coreHit !== undefined, 'note body must be indexed from the readNote hook, not from local disk')
 
-      // Second sync with identical (mtime_ms, size) skips everything!
-      const second = await idx.syncAllVaults([
-        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
-        { id: 'work-docs', root: workVault, scannedNotes: scanWork.allNotes },
-      ])
+      // Second sync with identical (mtime_ms, size) skips everything — with scannedNotes supplied
+      // (index action) and with only the candidate lister (createNotesIndexSync path).
+      const second = await idx.syncAllVaults([defaultTarget, workTarget])
       assert.equal(second.updatedNotes, 0)
       assert.equal(second.skippedNotes, 3)
+      const listerOnly = (target: NotesIndexVaultSyncTarget): NotesIndexVaultSyncTarget => ({
+        id: target.id,
+        readNote: target.readNote,
+        listCandidates: async () => target.scannedNotes ?? [],
+      })
+      const third = await idx.syncAllVaults([listerOnly(defaultTarget), listerOnly(workTarget)])
+      assert.equal(third.updatedNotes, 0)
+      assert.equal(third.skippedNotes, 3)
 
       // Backlinks to default:topics/core.md include work-docs (newer) then default:topics/guide.md, excluding self-link.
       const backlinks = idx.getBacklinks('default', 'topics/core.md')
@@ -385,9 +413,7 @@ test('search-index: incremental syncVault/syncAllVaults skips unchanged files, p
       )
 
       // Unmount work-docs -> pruned cleanly along with its outgoing backlinks.
-      const afterUnmount = await idx.syncAllVaults([
-        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
-      ])
+      const afterUnmount = await idx.syncAllVaults([defaultTarget])
       assert.equal(afterUnmount.removedVaults, 1)
       const backlinksAfterUnmount = idx.getBacklinks('default', 'topics/core.md')
       assert.deepEqual(
@@ -406,8 +432,9 @@ test('search-index: incremental syncVault/syncAllVaults skips unchanged files, p
   }
 })
 
-test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVaultIds and supports vaultIds filter', TIMEOUT, async () => {
+test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVaultIds and supports vaultIds filter', TIMEOUT, async (t) => {
   const rootDir = await makeTempDir('helmx-notes-index-offline-preserve-')
+  const vaultFs = await openVaultFsFactory(t)
   try {
     const dataDir = path.join(rootDir, 'data')
     const defaultVault = path.join(rootDir, 'vault-default')
@@ -426,22 +453,16 @@ test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVa
 
     const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
     try {
-      const scanDefault = await scanVaultNotes(defaultVault)
-      const scanRemote = await scanVaultNotes(remoteVault)
+      const defaultTarget = await fsSyncTarget(vaultFs(defaultVault), 'default')
+      const remoteTarget = await fsSyncTarget(vaultFs(remoteVault), 'remote-box')
 
       // Both vaults online initially
-      await idx.syncAllVaults([
-        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
-        { id: 'remote-box', root: remoteVault, scannedNotes: scanRemote.allNotes },
-      ])
+      await idx.syncAllVaults([defaultTarget, remoteTarget])
       assert.equal(idx.search({ query: 'Redis' }).length, 2)
       assert.equal(idx.getBacklinks('default', 'topics/local.md').length, 1)
 
       // Remote vault goes offline -> syncAllVaults preserves its FTS5 & backlink rows!
-      const offlineSync = await idx.syncAllVaults(
-        [{ id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes }],
-        { preserveVaultIds: ['remote-box'] },
-      )
+      const offlineSync = await idx.syncAllVaults([defaultTarget], { preserveVaultIds: ['remote-box'] })
       assert.equal(offlineSync.removedVaults, 0)
       assert.equal(idx.search({ query: 'Redis' }).length, 2, 'offline vault rows must remain in FTS5')
       assert.equal(idx.getBacklinks('default', 'topics/local.md').length, 1, 'offline vault backlinks must remain')
@@ -455,9 +476,7 @@ test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVa
       assert.deepEqual(idx.search({ query: 'Redis', vaultIds: [] }), [])
 
       // Explicitly unmounting remote-box omits it from preserveVaultIds -> purges its rows cleanly
-      const unmountedSync = await idx.syncAllVaults([
-        { id: 'default', root: defaultVault, scannedNotes: scanDefault.allNotes },
-      ])
+      const unmountedSync = await idx.syncAllVaults([defaultTarget])
       assert.equal(unmountedSync.removedVaults, 1)
       assert.deepEqual(
         idx.search({ query: 'Redis' }).map((h) => `${h.vault}:${h.path}`),

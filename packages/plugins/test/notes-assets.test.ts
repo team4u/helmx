@@ -12,17 +12,18 @@
  * - RFC 5987 `Content-Disposition`, `ETag`/`304`, `nosniff`, and forced
  *   `application/octet-stream` attachment headers for downloads and non-inline-safe assets;
  * - Streaming upload reader with upfront `Content-Length` & mid-stream 413 abort;
- * - Symlink containment (`assets/` & Vault roots), atomic no-overwrite `writeVaultAsset`,
- *   `readVaultAsset`, `listVaultAssets`, `importVaultAsset`, `deleteVaultAsset`
- *   (`rejectSymlinkLeaf: true`), and plain-English JSON Schema descriptions.
+ * - Cross-node `*WithFs` lifecycle (write / stream-read / list / import / delete) over the real
+ *   `@helmx/envfabric` execution port: symlink-leaf rejection, hidden / `.md` / escaping-symlink
+ *   exclusion, reference protection (`409 notes_asset_in_use`), orphan cleanup, and plain-English
+ *   JSON Schema descriptions.
  */
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test } from 'node:test'
-import { withFileLock } from '@helmx/env-io'
-import type { HelmxError } from '@helmx/protocol'
+import { test, type TestContext } from 'node:test'
+import { createEnvFabric } from '@helmx/envfabric'
+import type { HelmxError, ScopedNodeFs } from '@helmx/protocol'
 import {
   DELETE_ASSET_INPUT_SCHEMA,
   DELETE_ASSET_OUTPUT_SCHEMA,
@@ -33,23 +34,23 @@ import {
   NOTES_ASSET_DIR,
   NOTES_MAX_ASSET_BYTES,
   NOTES_MAX_SCAN_ASSETS,
-  allocateAssetRelPath,
   buildAssetContentDisposition,
   buildAssetDownloadResponse,
   buildRelativeAssetMarkdownLink,
   computeRelativeAssetPath,
-  deleteVaultAsset,
-  deleteVaultAssetWithinVaultLock,
-  importVaultAsset,
-  listVaultAssets,
+  deleteVaultAssetWithinVaultLockWithFs,
+  deleteVaultAssetWithFs,
+  importVaultAssetWithFs,
+  listVaultAssetsWithFs,
   normalizeAssetRelPath,
-  queryVaultAssets,
+  openVaultAssetStreamWithFs,
+  queryVaultAssetsWithFs,
   readAssetUploadStreamWithLimit,
-  readVaultAsset,
   sanitizeAssetFilename,
   sniffAssetMime,
-  writeVaultAsset,
-  type VaultAssetLockDeps,
+  writeVaultAssetWithFs,
+  type ScanNodeTreeFn,
+  type VaultAssetFsLockDeps,
 } from '../src/notes/assets.js'
 import { extractNoteAssetReferences } from '../src/notes/asset-refs.js'
 import { NOTES_MAX_FILE_BYTES } from '../src/notes/contracts.js'
@@ -60,21 +61,23 @@ import {
   stripMarkdownDestinationTitle,
 } from '../src/notes/text-primitives.js'
 import {
-  deleteVaultNote,
-  scanVaultAssetReferences,
+  deleteVaultNoteWithFs,
+  scanVaultAssetReferencesWithFs,
+  type DeleteVaultNoteWithFsDeps,
 } from '../src/notes/vault.js'
 import {
   VaultAssetBlobCache,
   extractAllNoteAssetPaths,
   removeAssetReferencesFromMarkdown,
 } from '../src/notes/client/asset-cache.ts'
-import { assertRejectsCode, cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
+import {
+  assertRejectsCode,
+  cleanupDir,
+  makeTempDir,
+  sameRealPath,
+} from './helpers/plugin-test-env.js'
 
 const TIMEOUT = { timeout: 60_000 } as const
-
-const LOCK_DEPS: VaultAssetLockDeps = {
-  withFileLock: (filePath, fn) => withFileLock(filePath, fn),
-}
 
 // Minimal valid magic-byte fixtures for MIME sniffing tests.
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
@@ -122,6 +125,45 @@ function assertThrowsValidation(fn: () => unknown, label: string): void {
   )
 }
 
+/**
+ * Real `@helmx/envfabric` execution port for the `*WithFs` asset tests: the same
+ * `scopedFs` / `scanTree` / `withTargetLock` objects `ctx.host` wires into the plugin.
+ */
+async function openFsHost(t: TestContext): Promise<{
+  fsFor: (rootPath: string) => ScopedNodeFs
+  scanNodeTree: ScanNodeTreeFn
+  withTargetLock: VaultAssetFsLockDeps['withTargetLock']
+  lockDeps: (signal?: AbortSignal) => VaultAssetFsLockDeps
+}> {
+  const fabric = createEnvFabric({})
+  t.after(async () => {
+    await fabric.dispose()
+  }, TIMEOUT)
+  const execution = fabric.execution
+  const withTargetLock: VaultAssetFsLockDeps['withTargetLock'] = (target, fn, opts) =>
+    execution.withTargetLock(target, fn, opts)
+  return {
+    fsFor: (rootPath) => execution.scopedFs({ nodeId: 'local', rootPath }),
+    scanNodeTree: (nodeId, rootPath, opts, signal) => execution.scanTree(nodeId, rootPath, opts, signal),
+    withTargetLock,
+    lockDeps: (signal) => ({
+      withTargetLock,
+      ...(signal !== undefined ? { signal } : {}),
+    }),
+  }
+}
+
+/** Stream-read a Vault asset through the production `openVaultAssetStreamWithFs` path and return its bytes + metadata. */
+async function streamReadAsset(
+  fs: ScopedNodeFs,
+  relPath: string,
+  options: { allowAnyVaultFolder?: boolean } = {},
+): Promise<{ bytes: Uint8Array; mime: string; inlineSafe: boolean; size: number }> {
+  const { streamRes } = await openVaultAssetStreamWithFs(fs, relPath, options)
+  const bytes = new Uint8Array(await new Response(streamRes.stream).arrayBuffer())
+  return { bytes, mime: streamRes.mimeType, inlineSafe: streamRes.inlineSafe, size: streamRes.size }
+}
+
 test('constants & normalizeAssetRelPath: enforces strict assets/... POSIX relative paths and rejects escapes, hidden segments, and .md', TIMEOUT, () => {
   assert.equal(NOTES_ASSET_DIR, 'assets')
   assert.equal(NOTES_MAX_ASSET_BYTES, 20 * 1024 * 1024)
@@ -163,7 +205,7 @@ test('constants & normalizeAssetRelPath: enforces strict assets/... POSIX relati
   assertThrowsValidation(() => normalizeAssetRelPath(null as unknown as string), 'should reject non-string')
 })
 
-test('sanitizeAssetFilename & allocateAssetRelPath: sanitizes unsafe names, neutralizes Windows reserved names, rejects .md, and prevents overwrites', TIMEOUT, async (t) => {
+test('sanitizeAssetFilename: sanitizes unsafe names, neutralizes Windows reserved names, rejects .md, and bounds long names', TIMEOUT, () => {
   assert.equal(sanitizeAssetFilename('架构图   (1).png'), '架构图 (1).png')
   assert.equal(sanitizeAssetFilename('../../evil/photo.png'), 'photo.png')
   assert.equal(sanitizeAssetFilename('C:\\Users\\alice\\shot.jpg'), 'shot.jpg')
@@ -190,30 +232,34 @@ test('sanitizeAssetFilename & allocateAssetRelPath: sanitizes unsafe names, neut
   for (const mdName of ['note.md', 'README.MD', 'dir/note.md', 'note.md.', 'note.md   ', '.md']) {
     assertThrowsValidation(() => sanitizeAssetFilename(mdName), `should reject '${mdName}'`)
   }
+})
 
-  // Collision-free allocation
+test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots and never follows a symlink occupying the next slot', TIMEOUT, async (t) => {
+  const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-alloc-')
   t.after(async () => {
     await cleanupDir(vaultDir)
   }, TIMEOUT)
-
+  const fs = host.fsFor(vaultDir)
+  const LOCK_DEPS = host.lockDeps()
   const fixedNow = new Date(2026, 11, 3, 14, 5, 9) // 2026-12-03 14:05:09 local
-  const first = await allocateAssetRelPath(vaultDir, 'arch (1).png', fixedNow)
-  assert.equal(first, 'assets/2026-12/20261203-140509-arch (1).png')
 
-  // Create file at first slot -> allocates -2
-  const firstAbs = path.join(vaultDir, ...first.split('/'))
-  await mkdir(path.dirname(firstAbs), { recursive: true })
-  await writeFile(firstAbs, PNG_BYTES)
+  const first = await writeVaultAssetWithFs(fs, { filename: 'arch (1).png', bytes: PNG_BYTES, now: fixedNow }, LOCK_DEPS)
+  assert.equal(first.path, 'assets/2026-12/20261203-140509-arch (1).png')
 
-  const second = await allocateAssetRelPath(vaultDir, 'arch (1).png', fixedNow)
-  assert.equal(second, 'assets/2026-12/20261203-140509-arch (1)-2.png')
+  // Same filename + timestamp -> next free slot (-2), original bytes untouched.
+  const second = await writeVaultAssetWithFs(fs, { filename: 'arch (1).png', bytes: JPEG_BYTES, now: fixedNow }, LOCK_DEPS)
+  assert.equal(second.path, 'assets/2026-12/20261203-140509-arch (1)-2.png')
+  assert.deepEqual((await streamReadAsset(fs, first.path)).bytes, PNG_BYTES)
 
-  // Even a dangling symlink at -2 slot is treated as occupied -> allocates -3
-  const secondAbs = path.join(vaultDir, ...second.split('/'))
-  await symlink('/nonexistent/dangling', secondAbs)
-  const third = await allocateAssetRelPath(vaultDir, 'arch (1).png', fixedNow)
-  assert.equal(third, 'assets/2026-12/20261203-140509-arch (1)-3.png')
+  // A dangling symlink planted at the -3 slot is never followed: ScopedNodeFs refuses the
+  // non-canonical slot with 403 notes_path_escape instead of writing through it.
+  await symlink('/nonexistent/dangling', path.join(vaultDir, 'assets', '2026-12', '20261203-140509-arch (1)-3.png'))
+  await assertRejectsCode(
+    () => writeVaultAssetWithFs(fs, { filename: 'arch (1).png', bytes: GIF89_BYTES, now: fixedNow }, LOCK_DEPS),
+    'notes_path_escape',
+    403,
+  )
 })
 
 test('buildRelativeAssetMarkdownLink: computes exact POSIX relative paths and CommonMark-encodes spaces/parens/#/question/percent', TIMEOUT, () => {
@@ -446,19 +492,22 @@ test('readAssetUploadStreamWithLimit: streams chunks, fast-rejects Content-Lengt
   assert.equal(emptyBytes.byteLength, 0)
 })
 
-test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-overwrite, and symlink containment attacks', TIMEOUT, async (t) => {
+test('Vault asset lifecycle via ScopedNodeFs: write, stream-read, list, import, delete, collision no-overwrite, and symlink containment attacks', TIMEOUT, async (t) => {
+  const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-vault-')
   const outsideDir = await makeTempDir('helmx-notes-outside-')
   t.after(async () => {
     await cleanupDir(vaultDir)
     await cleanupDir(outsideDir)
   }, TIMEOUT)
+  const fs = host.fsFor(vaultDir)
+  const LOCK_DEPS = host.lockDeps()
 
   const fixedNow = new Date(2026, 11, 3, 9, 30, 0)
 
-  // 1. writeVaultAsset (PNG with notePath -> image Markdown link)
-  const savedPng = await writeVaultAsset(
-    vaultDir,
+  // 1. writeVaultAssetWithFs (PNG with notePath -> image Markdown link)
+  const savedPng = await writeVaultAssetWithFs(
+    fs,
     {
       filename: 'arch (1).png',
       bytes: PNG_BYTES,
@@ -478,9 +527,9 @@ test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-o
     '![arch (1).png](../../assets/2026-12/20261203-093000-arch%20%281%29.png)',
   )
 
-  // 2. writeVaultAsset (SVG with notePath -> non-image [link], never ![image])
-  const savedSvg = await writeVaultAsset(
-    vaultDir,
+  // 2. writeVaultAssetWithFs (SVG with notePath -> non-image [link], never ![image])
+  const savedSvg = await writeVaultAssetWithFs(
+    fs,
     {
       filename: 'diagram.svg',
       bytes: SVG_BYTES,
@@ -496,12 +545,13 @@ test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-o
     '[diagram.svg](../assets/2026-12/20261203-093000-diagram.svg)',
   )
 
-  // 3. Concurrent writes with identical filename & timestamp NEVER overwrite each other
+  // 3. Concurrent writes with identical filename & timestamp NEVER overwrite each other:
+  //    the month-folder target lock serializes allocation, so slots -2 and -3 are claimed exactly once.
   const pngA = new Uint8Array([...PNG_BYTES, 0xaa])
   const pngB = new Uint8Array([...PNG_BYTES, 0xbb])
   const [resA, resB] = await Promise.all([
-    writeVaultAsset(vaultDir, { filename: 'arch (1).png', bytes: pngA, now: fixedNow }, LOCK_DEPS),
-    writeVaultAsset(vaultDir, { filename: 'arch (1).png', bytes: pngB, now: fixedNow }, LOCK_DEPS),
+    writeVaultAssetWithFs(fs, { filename: 'arch (1).png', bytes: pngA, now: fixedNow }, LOCK_DEPS),
+    writeVaultAssetWithFs(fs, { filename: 'arch (1).png', bytes: pngB, now: fixedNow }, LOCK_DEPS),
   ])
   assert.notEqual(resA.path, resB.path)
   assert.deepEqual(
@@ -511,18 +561,20 @@ test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-o
       'assets/2026-12/20261203-093000-arch (1)-3.png',
     ],
   )
-  const readOriginal = await readVaultAsset(vaultDir, savedPng.path)
+  const readOriginal = await streamReadAsset(fs, savedPng.path)
   assert.deepEqual(readOriginal.bytes, PNG_BYTES, 'original slot must remain untouched')
-  const readA = await readVaultAsset(vaultDir, resA.path)
-  const readB = await readVaultAsset(vaultDir, resB.path)
+  assert.equal(readOriginal.mime, 'image/png')
+  assert.equal(readOriginal.inlineSafe, true)
+  const readA = await streamReadAsset(fs, resA.path)
+  const readB = await streamReadAsset(fs, resB.path)
   assert.deepEqual(readA.bytes, pngA)
   assert.deepEqual(readB.bytes, pngB)
 
-  // 4. importVaultAsset from external local regular file
+  // 4. importVaultAssetWithFs from external local regular file
   const externalPdf = path.join(outsideDir, 'spec (final).pdf')
   await writeFile(externalPdf, PDF_BYTES)
-  const imported = await importVaultAsset(
-    vaultDir,
+  const imported = await importVaultAssetWithFs(
+    fs,
     {
       sourcePath: externalPdf,
       notePath: 'projects/plan.md',
@@ -537,31 +589,31 @@ test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-o
     '[spec (final).pdf](../assets/2026-12/20261203-100000-spec%20%28final%29.pdf)',
   )
 
-  // importVaultAsset validation errors
+  // importVaultAssetWithFs validation errors
   await assertRejectsCode(
-    () => importVaultAsset(vaultDir, { sourcePath: 'relative/file.png' }, LOCK_DEPS),
+    () => importVaultAssetWithFs(fs, { sourcePath: 'relative/file.png' }, LOCK_DEPS),
     'validation_error',
     400,
   )
   await assertRejectsCode(
-    () => importVaultAsset(vaultDir, { sourcePath: outsideDir }, LOCK_DEPS),
+    () => importVaultAssetWithFs(fs, { sourcePath: outsideDir }, LOCK_DEPS),
     'validation_error',
     400,
   )
   await assertRejectsCode(
-    () => importVaultAsset(vaultDir, { sourcePath: path.join(outsideDir, 'missing.png') }, LOCK_DEPS),
+    () => importVaultAssetWithFs(fs, { sourcePath: path.join(outsideDir, 'missing.png') }, LOCK_DEPS),
     'not_found',
     404,
   )
   const externalMd = path.join(outsideDir, 'notes.md')
   await writeFile(externalMd, '# Markdown')
   await assertRejectsCode(
-    () => importVaultAsset(vaultDir, { sourcePath: externalMd }, LOCK_DEPS),
+    () => importVaultAssetWithFs(fs, { sourcePath: externalMd }, LOCK_DEPS),
     'validation_error',
     400,
   )
   await assertRejectsCode(
-    () => importVaultAsset(vaultDir, { sourcePath: externalPdf, filename: 'renamed.md' }, LOCK_DEPS),
+    () => importVaultAssetWithFs(fs, { sourcePath: externalPdf, filename: 'renamed.md' }, LOCK_DEPS),
     'validation_error',
     400,
   )
@@ -593,7 +645,7 @@ test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-o
   await utimes(path.join(vaultDir, ...savedPng.path.split('/')), olderTime, olderTime)
   await utimes(path.join(vaultDir, ...imported.path.split('/')), newerTime, newerTime)
 
-  const listed = await listVaultAssets(vaultDir)
+  const listed = await listVaultAssetsWithFs(fs, host.scanNodeTree)
   const listedPaths = listed.map((item) => item.path)
   assert.equal(listed[0]?.path, imported.path, 'newest asset appears first')
   assert.ok(listedPaths.includes(savedPng.path))
@@ -602,28 +654,33 @@ test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-o
   assert.ok(!listedPaths.some((p) => p.endsWith('.md')), '.md file excluded')
   assert.ok(!listedPaths.some((p) => p.includes('escape.png')), 'outside symlink excluded')
   assert.ok(!listedPaths.some((p) => p.includes('sibling-escape.txt')), 'sibling-folder symlink excluded')
+  const listedSvg = listed.find((item) => item.path === savedSvg.path)!
+  assert.equal(listedSvg.mime, 'image/svg+xml')
+  assert.equal(listedSvg.inlineSafe, false)
 
   // Aborted list returns empty array cleanly
   const abortController = new AbortController()
   abortController.abort()
-  assert.deepEqual(await listVaultAssets(vaultDir, { signal: abortController.signal }), [])
+  assert.deepEqual(await listVaultAssetsWithFs(fs, host.scanNodeTree, { signal: abortController.signal }), [])
 
-  // Symlink escape reads blocked with 403 notes_path_escape
-  await assertRejectsCode(() => readVaultAsset(vaultDir, 'assets/2026-12/escape.png'), 'notes_path_escape', 403)
+  // Symlink leaf reads (escaping or not) are blocked by ScopedNodeFs with 403 notes_path_escape
+  await assertRejectsCode(() => openVaultAssetStreamWithFs(fs, 'assets/2026-12/escape.png'), 'notes_path_escape', 403)
   await assertRejectsCode(
-    () => readVaultAsset(vaultDir, 'assets/2026-12/sibling-escape.txt'),
+    () => openVaultAssetStreamWithFs(fs, 'assets/2026-12/sibling-escape.txt'),
     'notes_path_escape',
     403,
   )
-  await assertRejectsCode(() => readVaultAsset(vaultDir, 'inbox/private.txt'), 'validation_error', 400)
+  await assertRejectsCode(() => openVaultAssetStreamWithFs(fs, 'assets/2026-12/internal-link.png'), 'notes_path_escape', 403)
+  await assertRejectsCode(() => openVaultAssetStreamWithFs(fs, 'inbox/private.txt'), 'validation_error', 400)
+  await assertRejectsCode(() => openVaultAssetStreamWithFs(fs, 'assets/2026-12/missing.png'), 'not_found', 404)
 
   // Symlink directory escape on write blocked with 403 notes_path_escape
   const evilMonthDir = path.join(vaultDir, 'assets', '2027-01')
   await symlink(outsideDir, evilMonthDir)
   await assertRejectsCode(
     () =>
-      writeVaultAsset(
-        vaultDir,
+      writeVaultAssetWithFs(
+        fs,
         { filename: 'pwn.png', bytes: PNG_BYTES, now: new Date(2027, 0, 15, 12, 0, 0) },
         LOCK_DEPS,
       ),
@@ -631,26 +688,26 @@ test('Vault asset lifecycle: write, read, list, import, delete, concurrency no-o
     403,
   )
 
-  // 6. deleteVaultAsset: rejects symlink leaves (even internal!), deletes real asset
+  // 6. deleteVaultAssetWithFs: rejects symlink leaves (even internal!), deletes real asset
   await assertRejectsCode(
-    () => deleteVaultAsset(vaultDir, 'assets/2026-12/escape.png', LOCK_DEPS),
+    () => deleteVaultAssetWithFs(fs, 'assets/2026-12/escape.png', LOCK_DEPS),
     'notes_path_escape',
     403,
   )
   await assertRejectsCode(
-    () => deleteVaultAsset(vaultDir, 'assets/2026-12/internal-link.png', LOCK_DEPS),
+    () => deleteVaultAssetWithFs(fs, 'assets/2026-12/internal-link.png', LOCK_DEPS),
     'notes_path_escape',
     403,
   )
   assert.equal(existsSync(outsideSecret), true, 'outside symlink target untouched')
   assert.equal(existsSync(path.join(vaultDir, ...savedPng.path.split('/'))), true, 'internal symlink target untouched')
 
-  const deleted = await deleteVaultAsset(vaultDir, savedSvg.path, LOCK_DEPS)
+  const deleted = await deleteVaultAssetWithFs(fs, savedSvg.path, LOCK_DEPS)
   assert.deepEqual(deleted, { path: savedSvg.path, deleted: true })
   assert.equal(existsSync(path.join(vaultDir, ...savedSvg.path.split('/'))), false)
   assert.equal((await readFile(path.join(vaultDir, ...savedPng.path.split('/')))).byteLength, PNG_BYTES.byteLength)
 
-  await assertRejectsCode(() => deleteVaultAsset(vaultDir, savedSvg.path, LOCK_DEPS), 'not_found', 404)
+  await assertRejectsCode(() => deleteVaultAssetWithFs(fs, savedSvg.path, LOCK_DEPS), 'not_found', 404)
 })
 
 test('JSON Schemas: all asset action schemas contain strictly plain English descriptions (zero Han characters)', TIMEOUT, () => {
@@ -801,29 +858,32 @@ test('VaultAssetBlobCache.evict aborts inflight fetch and revokes cached URL imm
   assert.equal(await slowPromise, null)
 })
 
-test('scanVaultAssetReferences, queryVaultAssets, deleteVaultAsset 409/force, and deleteVaultNote orphan protection', TIMEOUT, async () => {
+test('scanVaultAssetReferencesWithFs, queryVaultAssetsWithFs, deleteVaultAssetWithFs 409/force, and deleteVaultNoteWithFs orphan protection', TIMEOUT, async (t) => {
+  const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-asset-refs-')
   try {
     await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
     await mkdir(path.join(vaultDir, 'inbox'), { recursive: true })
+    const fs = host.fsFor(vaultDir)
+    const LOCK_DEPS = host.lockDeps()
 
-    const orphan = await writeVaultAsset(
-      vaultDir,
+    const orphan = await writeVaultAssetWithFs(
+      fs,
       { filename: 'orphan.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 0, 0) },
       LOCK_DEPS,
     )
-    const shared = await writeVaultAsset(
-      vaultDir,
+    const shared = await writeVaultAssetWithFs(
+      fs,
       { filename: 'shared.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 5, 0) },
       LOCK_DEPS,
     )
-    const rawHeld = await writeVaultAsset(
-      vaultDir,
+    const rawHeld = await writeVaultAssetWithFs(
+      fs,
       { filename: 'raw.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 10, 0) },
       LOCK_DEPS,
     )
-    const excluded = await writeVaultAsset(
-      vaultDir,
+    const excluded = await writeVaultAssetWithFs(
+      fs,
       { filename: 'excluded.png', bytes: PNG_BYTES, now: new Date(2026, 11, 3, 9, 15, 0) },
       LOCK_DEPS,
     )
@@ -851,11 +911,12 @@ test('scanVaultAssetReferences, queryVaultAssets, deleteVaultAsset 409/force, an
       'utf-8',
     )
 
-    // 1. queryVaultAssets scoped to note-a with includeReferences
-    const queried = await queryVaultAssets(vaultDir, {
+    // 1. queryVaultAssetsWithFs scoped to note-a with includeReferences
+    const queried = await queryVaultAssetsWithFs(fs, host.scanNodeTree, {
       notePath: 'topics/note-a.md',
       includeReferences: true,
     })
+    assert.ok(sameRealPath(queried.vaultDir, vaultDir))
     assert.equal(queried.referenceScanComplete, true)
     assert.deepEqual(
       queried.assets.map((a) => ({
@@ -871,23 +932,32 @@ test('scanVaultAssetReferences, queryVaultAssets, deleteVaultAsset 409/force, an
       ],
     )
 
-    // 2. deleteVaultAsset rejects referenced asset with 409 notes_asset_in_use unless force: true
+    // Full listing (no notePath) also resolves references across the raw-record section of note-c.
+    const listedAll = await queryVaultAssetsWithFs(fs, host.scanNodeTree, { includeReferences: true })
+    assert.deepEqual(
+      listedAll.assets
+        .filter((a) => a.path === rawHeld.path)
+        .map((a) => a.referencedBy),
+      [['inbox/note-c.md']],
+    )
+
+    // 2. deleteVaultAssetWithFs rejects referenced asset with 409 notes_asset_in_use unless force: true
     await assertRejectsCode(
-      () => deleteVaultAsset(vaultDir, rawHeld.path, LOCK_DEPS),
+      () => deleteVaultAssetWithFs(fs, rawHeld.path, LOCK_DEPS),
       'notes_asset_in_use',
       409,
     )
-    const forced = await deleteVaultAsset(vaultDir, rawHeld.path, LOCK_DEPS, { force: true })
+    const forced = await deleteVaultAssetWithFs(fs, rawHeld.path, LOCK_DEPS, { force: true })
     assert.deepEqual(forced, { path: rawHeld.path, deleted: true })
     assert.equal(existsSync(path.join(vaultDir, ...rawHeld.path.split('/'))), false)
 
-    // 3. deleteVaultNote with deleteOrphanAssets + excludeAssets deletes orphan, keeps shared/excluded, reports missing
-    const noteLockDeps = {
-      ...LOCK_DEPS,
-      deleteAsset: deleteVaultAssetWithinVaultLock,
+    // 3. deleteVaultNoteWithFs with deleteOrphanAssets + excludeAssets deletes orphan, keeps shared/excluded, reports missing
+    const noteDeps: DeleteVaultNoteWithFsDeps = {
+      withTargetLock: host.withTargetLock,
+      deleteAsset: (assetRelPath) => deleteVaultAssetWithinVaultLockWithFs(fs, assetRelPath),
       normalizeAssetPath: normalizeAssetRelPath,
     }
-    const deletedNote = await deleteVaultNote(vaultDir, 'topics/note-a.md', noteLockDeps, {
+    const deletedNote = await deleteVaultNoteWithFs(fs, 'topics/note-a.md', noteDeps, {
       deleteOrphanAssets: true,
       excludeAssets: [excluded.path],
     })
@@ -908,7 +978,7 @@ test('scanVaultAssetReferences, queryVaultAssets, deleteVaultAsset 409/force, an
       'x'.repeat(NOTES_MAX_FILE_BYTES + 16),
       'utf-8',
     )
-    const scanIncomplete = await scanVaultAssetReferences(vaultDir)
+    const scanIncomplete = await scanVaultAssetReferencesWithFs(fs)
     assert.equal(scanIncomplete.scanComplete, false)
     assert.equal(scanIncomplete.skippedNoteCount, 1)
 
@@ -918,27 +988,34 @@ test('scanVaultAssetReferences, queryVaultAssets, deleteVaultAsset 409/force, an
       'utf-8',
     )
     await assertRejectsCode(
-      () => deleteVaultAsset(vaultDir, excluded.path, LOCK_DEPS),
+      () => deleteVaultAssetWithFs(fs, excluded.path, LOCK_DEPS),
       'notes_asset_in_use',
       409,
     )
-    const deletedUnderIncomplete = await deleteVaultNote(
-      vaultDir,
-      'topics/note-only-excluded.md',
-      noteLockDeps,
-      { deleteOrphanAssets: true },
-    )
+    const deletedUnderIncomplete = await deleteVaultNoteWithFs(fs, 'topics/note-only-excluded.md', noteDeps, {
+      deleteOrphanAssets: true,
+    })
     assert.deepEqual(deletedUnderIncomplete.deletedAssets, [])
     assert.deepEqual(deletedUnderIncomplete.retainedAssets, [
       { path: excluded.path, reason: 'reference_scan_incomplete' },
     ])
     assert.equal(existsSync(path.join(vaultDir, ...excluded.path.split('/'))), true)
+
+    // 5. Deleting a symlinked note leaf is refused by ScopedNodeFs (403) and never unlinks the target
+    await symlink(path.join(vaultDir, 'topics', 'note-b.md'), path.join(vaultDir, 'topics', 'linked.md'))
+    await assertRejectsCode(
+      () => deleteVaultNoteWithFs(fs, 'topics/linked.md', noteDeps),
+      'notes_path_escape',
+      403,
+    )
+    assert.equal(existsSync(path.join(vaultDir, 'topics', 'note-b.md')), true)
   } finally {
     await cleanupDir(vaultDir)
   }
 })
 
-test('external vault assets: allowAnyVaultFolder read security + multi-vault VaultAssetBlobCache isolation', TIMEOUT, async () => {
+test('external vault assets: allowAnyVaultFolder stream-read security + multi-vault VaultAssetBlobCache isolation', TIMEOUT, async (t) => {
+  const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-ext-assets-')
   const outsideDir = await makeTempDir('helmx-notes-ext-outside-')
   try {
@@ -949,29 +1026,30 @@ test('external vault assets: allowAnyVaultFolder read security + multi-vault Vau
     await writeFile(path.join(vaultDir, 'images', 'note.md'), '# md', 'utf-8')
     await writeFile(path.join(outsideDir, 'leak.png'), PNG_BYTES)
     await symlink(path.join(outsideDir, 'leak.png'), path.join(vaultDir, 'images', 'escape.png'))
+    const fs = host.fsFor(vaultDir)
 
     // Default strict mode rejects non-assets/ paths
-    await assertRejectsCode(() => readVaultAsset(vaultDir, 'images/diagram.png'), 'validation_error', 400)
+    await assertRejectsCode(() => openVaultAssetStreamWithFs(fs, 'images/diagram.png'), 'validation_error', 400)
 
-    // External vault mode reads relative non-.md image cleanly
-    const readExt = await readVaultAsset(vaultDir, 'images/diagram.png', { allowAnyVaultFolder: true })
-    assert.equal(readExt.path, 'images/diagram.png')
+    // External vault mode streams relative non-.md image cleanly
+    const readExt = await streamReadAsset(fs, 'images/diagram.png', { allowAnyVaultFolder: true })
     assert.equal(readExt.mime, 'image/png')
     assert.equal(readExt.inlineSafe, true)
+    assert.deepEqual(readExt.bytes, PNG_BYTES)
 
     // Still blocks hidden segments, .md, and symlink escape
     await assertRejectsCode(
-      () => readVaultAsset(vaultDir, '.hidden/secret.png', { allowAnyVaultFolder: true }),
+      () => openVaultAssetStreamWithFs(fs, '.hidden/secret.png', { allowAnyVaultFolder: true }),
       'validation_error',
       400,
     )
     await assertRejectsCode(
-      () => readVaultAsset(vaultDir, 'images/note.md', { allowAnyVaultFolder: true }),
+      () => openVaultAssetStreamWithFs(fs, 'images/note.md', { allowAnyVaultFolder: true }),
       'validation_error',
       400,
     )
     await assertRejectsCode(
-      () => readVaultAsset(vaultDir, 'images/escape.png', { allowAnyVaultFolder: true }),
+      () => openVaultAssetStreamWithFs(fs, 'images/escape.png', { allowAnyVaultFolder: true }),
       'notes_path_escape',
       403,
     )

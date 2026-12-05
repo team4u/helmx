@@ -1,12 +1,12 @@
 /**
- * Unit tests for `notes/capture.ts` (silent conversation -> note distillation).
+ * Unit tests for `notes/capture.ts` (AI-native silent conversation -> note distillation:
+ * provenance URLs, `/capture` args, Markdown builder, transcript preparation, strict model JSON parsing).
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { HelmxError, type ConversationEntry } from '@helmx/protocol'
 import {
   buildCapturedNoteMarkdown,
-  extractDistilledConversationDraft,
   extractSourceConversationFromFields,
   formatSourceConversationUrl,
   parseCaptureArgs,
@@ -88,58 +88,6 @@ test('capture: buildCapturedNoteMarkdown strips AI fluff and round-trips cleanly
     conversationId: 88,
     entryId: 105,
   })
-})
-
-test('capture: extractDistilledConversationDraft ignores pre-reset & tool noise, strips fluff, and redacts secrets', TIMEOUT, () => {
-  const entries: ConversationEntry[] = [
-    {
-      id: '1',
-      kind: 'helmx.input',
-      data: { text: 'reset 之前被忽略的历史提问', origin: 'human' },
-    },
-    { id: '2', kind: 'pi.reset' },
-    {
-      id: '3',
-      kind: 'helmx.input',
-      data: { text: '如何避免并发编辑覆盖笔记？token=SECRET_XYZ', origin: 'human' },
-    },
-    {
-      id: '4',
-      kind: 'pi.tool-result',
-      data: { output: 'noisy tool output that must be excluded' },
-    },
-    {
-      id: '5',
-      kind: 'pi.assistant',
-      model: [
-        {
-          role: 'assistant',
-          content: [
-            {
-              type: 'text',
-              text: '好的，这里为你总结：使用 expectedSha256 乐观锁校验，遇到 409 冲突跳过该项。token=SECRET_XYZ',
-            },
-          ],
-        },
-      ],
-    },
-  ]
-
-  const draft = extractDistilledConversationDraft(entries, '并发编辑保护', 'CAS 乐观锁实践', {
-    redact: (text) => text.replace(/SECRET_XYZ/g, '[REDACTED]'),
-  })
-
-  assert.equal(draft.title, 'CAS 乐观锁实践')
-  assert.equal(draft.turnCount, 2)
-  assert.equal(draft.lastEntryId, 5)
-  assert.ok(!draft.summaryBody.includes('reset 之前'))
-  assert.ok(!draft.summaryBody.includes('noisy tool output'))
-  assert.ok(!draft.summaryBody.includes('SECRET_XYZ'))
-  assert.ok(draft.summaryBody.includes('[REDACTED]'))
-  assert.ok(draft.summaryBody.includes('expectedSha256'))
-  assert.ok(!draft.rawTranscriptExcerpt.includes('SECRET_XYZ'))
-  assert.ok(draft.rawTranscriptExcerpt.includes('**用户**：'))
-  assert.ok(draft.rawTranscriptExcerpt.includes('**助手**：'))
 })
 
 test('capture: prepareConversationTranscriptForCapture slices post-reset, strips trailing /capture, preserves >20 turns including middle conclusions under budget, and parseCaptureModelOutput validates JSON', TIMEOUT, () => {

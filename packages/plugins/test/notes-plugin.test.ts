@@ -84,10 +84,10 @@ import {
 import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
 import { createNotesPlugin } from '../src/notes.js'
 import {
-  createVaultNote,
+  createVaultNoteWithFs,
   normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
-  saveVaultNote,
+  saveVaultNoteWithFs,
 } from '../src/notes/vault.js'
 import {
   assertRejectsCode,
@@ -766,34 +766,42 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     )
     assert.equal(createdDupH1.body, 'Body stays.')
 
-    // Deterministic collision suffixing (-2, -3) via createVaultNote
+    // Deterministic collision suffixing (-2, -3) via the production ScopedNodeFs writer with a fixed clock
     const fixedClock = (): Date => new Date(2026, 11, 4, 9, 30, 0)
-    const collisionDeps = {
-      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
-      atomicWriteFile: async (p: string, c: string) => writeFile(p, c, 'utf-8'),
-      redact: (t: string) => t,
-      now: fixedClock,
-    }
-    const c1 = await createVaultNote(vaultDir, { folder: 'projects', title: 'Same Title' }, collisionDeps)
-    const c2 = await createVaultNote(vaultDir, { folder: 'projects', title: 'Same Title' }, collisionDeps)
-    const c3 = await createVaultNote(vaultDir, { folder: 'projects', title: 'Same Title' }, collisionDeps)
+    const directDeps = { redact: (t: string) => t, now: fixedClock }
+    const vaultFs = rt.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: vaultDir })
+    const c1 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
+    const c2 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
+    const c3 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
     assert.equal(c1.path, 'projects/20261204-0930-Same-Title.md')
     assert.equal(c2.path, 'projects/20261204-0930-Same-Title-2.md')
     assert.equal(c3.path, 'projects/20261204-0930-Same-Title-3.md')
 
-    // createVaultNote (local direct writer) enforces the same title-source contract
-    const cDup = await createVaultNote(vaultDir, { folder: 'projects', title: 'Local Dup', content: '# Local Dup\n\nBody.' }, collisionDeps)
-    assert.equal(cDup.body, 'Body.', 'local createVaultNote must drop the duplicate leading H1')
+    // createVaultNoteWithFs (direct writer, no action) enforces the same title-source contract
+    const cDup = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Local Dup', content: '# Local Dup\n\nBody.' }, directDeps)
+    assert.equal(cDup.body, 'Body.', 'direct createVaultNoteWithFs must drop the duplicate leading H1')
     assert.equal(cDup.content.includes('# Local Dup'), false)
 
-    // saveVaultNote (local direct CAS writer) enforces the same contract and returns the normalized content
-    const sDup = await saveVaultNote(
-      vaultDir,
+    // saveVaultNoteWithFs (direct CAS writer) enforces the same contract and returns the normalized content
+    const sDup = await saveVaultNoteWithFs(
+      vaultFs,
       { path: cDup.path, content: '---\ntitle: "Local Dup"\n---\n\n# Local Dup\n\nSaved body.\n' },
-      collisionDeps,
+      directDeps,
     )
     assert.equal(sDup.content, '---\ntitle: "Local Dup"\n---\n\nSaved body.\n')
     assert.equal(await readFile(path.join(vaultDir, cDup.path), 'utf-8'), sDup.content)
+    await assertRejectsCode(
+      () => saveVaultNoteWithFs(vaultFs, { path: cDup.path, content: 'stale', expectedSha256: '0'.repeat(64) }, directDeps),
+      'conflict',
+      409,
+    )
+    // A missing Vault root is reported honestly as not_found (never created implicitly by save)
+    const missingVaultFs = rt.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: path.join(rt.dataDir, 'missing-vault-dir') })
+    await assertRejectsCode(
+      () => saveVaultNoteWithFs(missingVaultFs, { path: 'topics/new.md', content: '# New' }, directDeps),
+      'not_found',
+      404,
+    )
 
     await assertRejectsCode(
       () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'create', { folder: '../escape' }),

@@ -1,8 +1,8 @@
 /**
- * Multi-Vault source validation, cross-node/cross-OS overlap detection, canonical
- * note reference ID helpers, and bounded per-vault in-memory scan cache for `builtin:notes`.
+ * Multi-Vault source validation, cross-node/cross-OS overlap detection, and canonical
+ * note reference ID helpers for `builtin:notes`.
  */
-import { realpath, stat } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import {
   HelmxError,
@@ -20,16 +20,8 @@ import {
   type NotesSourcesDoc,
   type NotesVaultSource,
 } from './contracts.js'
-import {
-  isPathInsideRoot,
-  normalizeNoteRelPath,
-  scanVaultNotes,
-  type ScannedVaultResult,
-} from './vault.js'
+import { normalizeNoteRelPath } from './vault.js'
 import { hasControlChar } from '../shared-helpers.js'
-
-const SCAN_CACHE_TTL_MS = 2_000
-const SCAN_CACHE_MAX_ENTRIES = 32
 
 function isErrnoCode(err: unknown, code: string): boolean {
   return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
@@ -257,11 +249,6 @@ export function validateAbsoluteDirPathForNode(
   }
 }
 
-/** Validate a local absolute directory path string before any filesystem IO. */
-export function validateAbsoluteLocalDirPath(rawPath: string): string {
-  return validateAbsoluteDirPathForNode(rawPath, 'local', process.platform).normalizedPath
-}
-
 /**
  * Resolve `targetPath` to a canonical realpath when it exists on disk, or walk up
  * to the nearest existing ancestor so symlinked system prefixes (e.g. `/var` -> `/private/var`)
@@ -285,33 +272,6 @@ export async function resolveCanonicalPathBestEffort(targetPath: string): Promis
       cursor = parent
     }
   }
-}
-
-/** Verify a local external vault directory exists on disk and is a real directory, returning its realpath. */
-export async function resolveExistingVaultDirectory(absPath: string): Promise<string> {
-  let real: string
-  try {
-    real = await realpath(absPath)
-  } catch (err) {
-    if (isErrnoCode(err, 'ENOENT')) {
-      throw new HelmxError('not_found', `Directory does not exist: '${absPath}'`, 404, {
-        path: absPath,
-      })
-    }
-    if (isErrnoCode(err, 'ENOTDIR')) {
-      throw new HelmxError('validation_error', `Path is not a directory: '${absPath}'`, 400, {
-        path: absPath,
-      })
-    }
-    throw err
-  }
-  const info = await stat(real)
-  if (!info.isDirectory()) {
-    throw new HelmxError('validation_error', `Path is not a directory: '${absPath}'`, 400, {
-      path: absPath,
-    })
-  }
-  return real
 }
 
 /** Cross-OS containment check (`candidate` equal to or nested inside `root`, case-insensitive on `win32`). */
@@ -341,11 +301,6 @@ export function vaultsOverlapCrossOs(
     isCrossOsPathInsideRoot(canonA, canonB, shape) ||
     isCrossOsPathInsideRoot(canonB, canonA, shape)
   )
-}
-
-/** True iff two local canonical paths are identical or one is a parent/child of the other. */
-export function vaultsOverlap(realA: string, realB: string): boolean {
-  return isPathInsideRoot(realA, realB) || isPathInsideRoot(realB, realA)
 }
 
 /**
@@ -389,22 +344,6 @@ export async function assertNoVaultOverlapOnNode(
       )
     }
   }
-}
-
-/**
- * Reject duplicates or parent/child directory nesting against all existing local vaults
- * (including `'default'` and all external mounted vaults) with `409 notes_vault_overlap`.
- */
-export async function assertNoVaultOverlap(
-  candidateReal: string,
-  existingVaults: ReadonlyArray<{ id: string; path: string }>,
-): Promise<void> {
-  const localShape: 'posix' | 'win32' = process.platform === 'win32' ? 'win32' : 'posix'
-  await assertNoVaultOverlapOnNode(
-    { nodeId: 'local', canonicalPath: candidateReal, shape: localShape },
-    existingVaults.map((v) => ({ id: v.id, nodeId: 'local', path: v.path })),
-    (_nodeId, dirPath) => resolveCanonicalPathBestEffort(dirPath),
-  )
 }
 
 /** Safely read normalized external vaults (local or remote POSIX/Windows) from the durable `sources` plugin doc. */
@@ -535,96 +474,4 @@ export function buildNoteDeepLinkTarget(relPath: string, vaultId: string = NOTES
     return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(relPath)}`
   }
   return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?vault=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(relPath)}`
-}
-
-interface CachedVaultScan {
-  vaultReal: string
-  metaRev: number
-  rootMtimeMs: number
-  cachedAtMs: number
-  hasBody: boolean
-  result: ScannedVaultResult
-}
-
-/**
- * Lightweight bounded per-vault in-memory scan cache for Omnibox search/suggest and
- * `@` note completion. Invalidated automatically whenever `meta.rev` changes, after
- * a short TTL, or if the vault root directory `mtimeMs` advances on disk.
- */
-export class VaultScanCache {
-  private readonly entries = new Map<string, CachedVaultScan>()
-  private readonly ttlMs: number
-  private readonly maxEntries: number
-
-  constructor(options: { ttlMs?: number; maxEntries?: number } = {}) {
-    this.ttlMs = options.ttlMs ?? SCAN_CACHE_TTL_MS
-    this.maxEntries = options.maxEntries ?? SCAN_CACHE_MAX_ENTRIES
-  }
-
-  async getOrScan(
-    vaultDir: string,
-    options: {
-      metaRev: number
-      includeBody?: boolean
-      signal?: AbortSignal
-      forceRefresh?: boolean
-    },
-  ): Promise<ScannedVaultResult> {
-    const includeBody = options.includeBody === true
-    let vaultReal: string
-    let rootMtimeMs: number
-    try {
-      vaultReal = await realpath(vaultDir)
-      const st = await stat(vaultReal)
-      if (!st.isDirectory()) {
-        return { vaultDir, notes: [], tree: [], tags: [], allNotes: [] }
-      }
-      rootMtimeMs = Math.round(st.mtimeMs)
-    } catch {
-      return { vaultDir, notes: [], tree: [], tags: [], allNotes: [] }
-    }
-
-    const now = Date.now()
-    if (options.forceRefresh !== true) {
-      const cached = this.entries.get(vaultReal)
-      if (
-        cached !== undefined &&
-        cached.metaRev === options.metaRev &&
-        cached.rootMtimeMs === rootMtimeMs &&
-        now - cached.cachedAtMs <= this.ttlMs &&
-        (!includeBody || cached.hasBody)
-      ) {
-        return cached.result
-      }
-    }
-
-    const result = await scanVaultNotes(vaultDir, {
-      signal: options.signal,
-      includeBody,
-    })
-    if (options.signal?.aborted) {
-      return result
-    }
-
-    // Refresh insertion order for simple bounded LRU eviction.
-    this.entries.delete(vaultReal)
-    this.entries.set(vaultReal, {
-      vaultReal,
-      metaRev: options.metaRev,
-      rootMtimeMs,
-      cachedAtMs: Date.now(),
-      hasBody: includeBody,
-      result,
-    })
-    while (this.entries.size > this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value
-      if (oldestKey === undefined) break
-      this.entries.delete(oldestKey)
-    }
-    return result
-  }
-
-  clear(): void {
-    this.entries.clear()
-  }
 }
