@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { redactJsonValue } from '../src/redact.js'
+import { redactJsonValue } from '@helmx/protocol'
 import { SecretStash } from '../src/services/secret-stash.js'
 
 test('structured redaction covers values and keys with quotes/newlines while preserving existing placeholders', { timeout: 60_000 }, () => {

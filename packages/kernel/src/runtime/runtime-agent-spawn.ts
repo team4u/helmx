@@ -20,7 +20,7 @@ import type {
 import { HelmxError, isValidNodeId, NODE_ID_PATTERN, parseModelTierRef } from '@helmx/protocol'
 import type { Harness, Registry } from '@earendil-works/pi-durable'
 import type { ExecutionTargetPort } from './execution-ports.js'
-import { assertSchemaCompilable } from '../plugins/schema.js'
+import { assertSchemaCompilable, validateOrThrow } from '../plugins/schema.js'
 import type { ConversationService } from './conversation-service.js'
 import type { ConversationTracker } from './conversations.js'
 import type { EventHub } from './events.js'
@@ -52,7 +52,7 @@ import {
   type ResolvedProfile,
 } from './spawn.js'
 import { cwdScopeViolationText } from './tools/cwd-scope.js'
-import { validateJsonSchema, type StructuredOutputSession } from './structured-output.js'
+import { type StructuredOutputSession } from './structured-output.js'
 import type { HelmxStore } from './store.js'
 import type { HelmxToolDeps } from './tool-deps.js'
 import { runGate } from './tools.js'
@@ -180,11 +180,9 @@ export class RuntimeAgentSpawn {
       const result = await this.spawnAgentObserved(observed, preResolvedForkAnchor)
       if (request.schema !== undefined) {
         // Final cross-plugin boundary validation: native execution's internal validation can be bypassed when a
-        // plugin takes over (`handled`) or rewrites output via hooks, so final outputs are always re-checked here.
-        const validation = validateJsonSchema(result, request.schema)
-        if (!validation.ok) {
-          throw new HelmxError('schema_validation_failed', `Subagent final output does not match schema: ${validation.errors.join('; ')}`, 502)
-        }
+        // plugin takes over (`handled`) or rewrites output via hooks, so final outputs are always re-checked here
+        // (direct value validation only; string-encoded JSON is not decoded at this boundary).
+        validateOrThrow(request.schema, result, 'Subagent final output does not match schema', 'schema_validation_failed', 502)
       }
       if (request.gate !== undefined && execution?.executionId !== undefined && gate === undefined) {
         throw agentGateResultMissingError({ agentId: request.agentId ?? 'subagent', executionId: execution.executionId, command: request.gate })

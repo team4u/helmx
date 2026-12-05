@@ -535,7 +535,7 @@ describe('buildToolEnv / buildManagedEnv remote semantics', { timeout: 60_000 },
 })
 
 // ---------------------------------------------------------------------------
-// 5. Windows host Path case preservation + LocalHostExecutionEnv rejecting WSL wrappers
+// 5. Windows host Path case preservation + local execution env rejecting WSL wrappers
 // ---------------------------------------------------------------------------
 /**
  * Real host shell that `spawn` can actually execute on this platform (used by the live-execution probe test):

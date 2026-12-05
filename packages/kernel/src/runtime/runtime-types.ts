@@ -44,7 +44,7 @@ export interface RuntimeServicesHost {
   listPluginsSnapshot(): ReadonlyArray<PluginSummary>
 }
 
-/** Structural runtime surface required by `registerCoreActions` (`core-actions.ts`): platform catalogs are
+/** Structural runtime surface required by `registerCoreActions` (`core-actions/index.ts`): platform catalogs are
  * reached through their ports only (never a concrete platform service class). */
 export interface CoreActionsRuntimeHost {
   readonly artifacts: Pick<SvcArtifactService, 'list'>

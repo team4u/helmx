@@ -19,7 +19,7 @@ import {
   type TargetPathRef,
 } from '@helmx/protocol';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
-import { redactJsonValue } from '../redact.js';
+import { redactJsonValue } from '@helmx/protocol';
 import { idempotentRelease } from './shared.js';
 import type { PluginTaskTracker } from './tracking.js';
 import {

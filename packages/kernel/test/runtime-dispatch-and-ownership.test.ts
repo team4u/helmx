@@ -522,11 +522,10 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
       const upserts: ConversationSummary[] = []
-      const unsub = kernel.events.sseStream((frame) => {
-        if ('event' in frame && frame.event.type === 'conversation.upsert' && 'conversation' in frame.event) {
+      const unsubscribe = kernel.events.subscribe((frame) => {
+        if (frame.event.type === 'conversation.upsert' && 'conversation' in frame.event) {
           upserts.push(frame.event.conversation)
         }
-        return true
       })
       try {
         const auto = await kernel.conversations.createConversation({
@@ -551,7 +550,7 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
           (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
         )
       } finally {
-        unsub.unsubscribe()
+        unsubscribe()
       }
     } finally {
       await kernel.close()

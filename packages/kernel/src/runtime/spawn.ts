@@ -7,7 +7,7 @@
  *   nor silently reverts to the default Profile); explicit `agentType`/`cwd`/`model` changes apply through the
  *   same `updateConversation` path (real SDK configure + snapshot persistence + model inheritance without rebuilding
  *   identity fields), explicit `effort` updates via `updateConversation`, and `onResolved`/Gate use the updated actual `cwd`;
- * - Schema: full AJV validation (reuses `plugins/schema`, rejects `$async`), self-heals via in-turn
+ * - Schema: compiled at the boundary (`assertSchemaCompilable`, rejects `$async`) and validated via `plugins/schema`, self-heals via in-turn
  *   `register_structured_output` tool (injected as per-child extension, see `structured-output.ts`) where invalid tool
  *   params retry within the same turn, falls back to one text re-ask if the tool wasn't used, and throws
  *   `schema_validation_failed` on continued failure (never swallows errors or fabricates data);
@@ -51,10 +51,10 @@ import {
   recoverAcceptedStructuredOutput,
 } from './spawn-reattach.js'
 import type { HelmxToolDeps } from './tool-deps.js'
+import { assertSchemaCompilable } from '../plugins/schema.js'
 import { runGate, MAX_TIMEOUT_MS } from './tools.js'
 import {
   STRUCTURED_OUTPUT_EXTENSION_NAME,
-  assertSchemaNotAsync,
   buildStructuredOutputExtension,
   parseSchemaCandidate,
   type StructuredOutputSession,
@@ -694,7 +694,7 @@ function prepareStructuredSession(
   request: AgentSpawnRequest,
 ): PreparedStructuredOutput | undefined {
   if (!request.schema) return undefined
-  assertSchemaNotAsync(request.schema)
+  assertSchemaCompilable(request.schema)
   if (deps.structuredOutputSessions === undefined) {
     throw new HelmxError(
       'invalid_state',

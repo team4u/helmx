@@ -32,6 +32,7 @@ import { buildModels, wrapModelsForCompaction, type CompactionModelResolution } 
 import { normalizePublicHubUrl } from './hub-access.js'
 import { wrapModelsForStreamObservation, type ModelStreamObserver } from './stream-observer.js'
 import { assertModelsStoreHealthyAtBoot, createFileModelsStore } from './models-store.js'
+import { DEFAULT_CONVERSATION_TITLE } from './runtime-triggers.js'
 import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import type { ResolvedModelRef } from './model-registry.js'
 import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
@@ -440,8 +441,8 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
 }
 
 /**
- * Ensure the initial entry conversation (`#1` host assistant) is created and registered for tracking.
- * Note: initial title `'person assist'` is preserved for existing integration test compatibility.
+ * Ensure the initial entry conversation (`#1` host assistant) is created and registered for tracking
+ * under the shared default conversation title (also used by the implicit trigger target).
  */
 export async function ensureInitialConversation(deps: {
   harness: Harness
@@ -493,7 +494,7 @@ export async function ensureInitialConversation(deps: {
   if (!deps.store.getConv(id)) {
     deps.store.upsertConv({
       id,
-      title: 'person assist',
+      title: DEFAULT_CONVERSATION_TITLE,
       profileId: DEFAULT_PROFILE_ID,
       tags: [DEFAULT_PROFILE_ID],
       nodeId: 'local',

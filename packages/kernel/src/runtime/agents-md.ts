@@ -9,7 +9,7 @@
  *   `<project_instructions_unavailable>` instead of silently degrading to absent;
  * - SecretStash redaction runs before character-limit truncation (`MAX_AGENTS_MD_CHARS`).
  */
-import { HelmxError, escapeXml, pathRulesForShape, targetPathShape } from '@helmx/protocol'
+import { HelmxError, errorMessageOf, escapeXml, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { readFileBounded, type BoundedReadFailure } from './bounded-file-reader.js'
 
@@ -33,10 +33,6 @@ export interface AgentsMdHostPort {
   executionEnv(nodeId: string, cwd: string): ExecutionEnv
   redact(text: string): string
   nodeIpc: { isOnline(nodeId: string): boolean }
-}
-
-function errorMessageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }
 
 function errorCodeOf(err: unknown): string {

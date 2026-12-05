@@ -2,7 +2,7 @@
  * Native spawn and Ask contract tests: real pi-durable SDK (MemoryStorage) + faux provider.
  *
  * Covers main-agent reproduction cases:
- * - schema: full AJV validation (enum / nested / multiple types / additionalProperties), $async rejection,
+ * - schema: full JSON Schema validation (enum / nested / multiple types / additionalProperties), $async rejection,
  *   null/scalar legal top-levels, multiline object extraction, StructuredOutput tool self-healing, explicit failure after two retries;
  * - abort: pre-creation rejection, in-flight conversation.abort, zero orphaned tasks;
  * - resume: invalid ref never spawns anew, parent ownership validation, agentId mapping, onResolved reporting original ID;
@@ -199,7 +199,7 @@ after(async () => {
 // spawn: schema validation
 // ---------------------------------------------------------------------------
 
-describe('spawn schema: full AJV validation', { timeout: 60_000 }, () => {
+describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () => {
   it('enum / nested / additionalProperties violations all reject (not limited to top-level check)', { timeout: 60_000 }, async () => {
     const th = await openSpawnHarness()
     try {

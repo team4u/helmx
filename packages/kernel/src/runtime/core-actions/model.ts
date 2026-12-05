@@ -1,6 +1,5 @@
 /** `core:models`: model catalog, sanitized provider summaries, refresh, defaults, and disabled-model filters. */
-import { MODEL_CORE_OPERATIONS } from '@helmx/protocol'
-import { redactJsonValue } from '../../redact.js'
+import { MODEL_CORE_OPERATIONS, redactJsonValue } from '@helmx/protocol'
 import { normalizeModelRefreshInput, type ModelDefaultsPatch } from '../model-registry.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'

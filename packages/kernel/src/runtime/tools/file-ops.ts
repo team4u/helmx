@@ -40,7 +40,7 @@ const writeParameters = obj({
   ),
 })
 
-/** Shared `write`/`edit` confirmation text (`'node ${nodeId}'` format preserved for test compatibility). */
+/** Shared `write`/`edit` confirmation text naming the node that performed the replacement (asserted verbatim by the tool tests). */
 const editOkText = (abs: string, nodeId: string, count: number): string =>
   `edit_ok: ${abs} (node ${nodeId}, replaced ${count} ${count === 1 ? 'occurrence' : 'occurrences'})`
 

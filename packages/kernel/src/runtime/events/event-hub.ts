@@ -19,8 +19,6 @@
  *   first, then take the synchronous snapshot (or ring+headSeq) and return the handle whose `handshake` is `snapshot`
  *   (HelmxSnapshot with bootId) or `resumed` (HelmxResumedFrame); `goLive()` then releases buffered frames newer than the
  *   handshake watermark and joins the transient live senders; the transport owns framing, headers, keepalive, abort and backpressure;
- * - sseStream(consume): programmatic consumer API (same snapshot-first semantics), returning an unsubscribe handle;
- *   if consumer returns false or throws, that subscription is isolated and cleaned up without affecting others;
  * - Payload boundary validation/assembly lives in event-validation.ts (pure functions); the stream port contract and
  *   frame serialization live in ./event-stream-port.ts (shared with SessionDocEventHub);
  * - Unknown types pass through verbatim as CustomHelmxEvent {type, payload} without masquerading as notifications;
@@ -32,7 +30,7 @@
  * `SessionDocEventHub`; shared defaults live in `./constants.ts`. `../events.ts` re-exports both.
  */
 import { randomUUID } from 'node:crypto'
-import { diffConversationLive } from '@helmx/protocol'
+import { diffConversationLive, redactJsonValue } from '@helmx/protocol'
 import type {
   ConversationLive,
   ConversationStreamEvent,
@@ -45,7 +43,6 @@ import type {
   HelmxTransientLiveFrame,
   MaybePromise,
 } from '@helmx/protocol'
-import { redactJsonValue } from '../../redact.js'
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
 import {
   assembleHelmxEvent,
@@ -70,11 +67,7 @@ import { MAX_PENDING_EVENTS } from './constants.js'
  */
 export type SnapshotProvider = () => Omit<HelmxSnapshot, 'bootId'>
 
-interface EventSubscription {
-  unsubscribe(): void
-}
-
-/** Internal buffered subscription shared by `sseStream` and `openStream`: frames buffer until `goLive(watermark)` flushes the newer ones. */
+/** Internal buffered subscription behind `openStream`: frames buffer until `goLive(watermark)` flushes the newer ones. */
 interface BufferedSubscription {
   /** `false` once stopped (unsubscribe, hub.close, overflow or a rejected delivery). */
   isActive(): boolean
@@ -91,9 +84,6 @@ interface EventPublishResult {
    * where errors per listener are isolated internally and the returned promise never rejects). */
   readonly internal: MaybePromise<void> | undefined
 }
-
-/** Stream output frame delivered to programmatic `sseStream` consumers: initial snapshot/resumed control frame or incremental {seq, event}. */
-export type SseFrame = HelmxSnapshot | HelmxEventFrame
 
 /** Resume ring entry: immutable serialized frame encoded at publish time (prevents subscriber mutation of replay data). */
 interface RingEntry {
@@ -451,45 +441,12 @@ export class EventHub {
     return { ...redacted, seq: Math.max(snap.seq, this.seqValue), bootId: this.bootId, serverTime: Date.now() }
   }
 
-  /** Subscribe to incremental frames; returns an unsubscribe function (HTTP layer consumes response(); this entrypoint serves programmatic callers and tests). */
+  /** Subscribe to incremental `{seq, event}` frames (in-process programmatic consumers such as the session-doc lifecycle); returns an unsubscribe function. */
   subscribe(listener: (frame: HelmxEventFrame) => void): () => void {
     this.subscribers.add(listener)
     return () => {
       this.subscribers.delete(listener)
     }
-  }
-
-  /**
-   * Programmatic stream: registers a buffered subscription first, then captures a snapshot; after emitting the snapshot,
-   * flushes buffered frames with seq > snapshot.seq. Unsubscribes cleanly before finishing/rethrowing if the consumer returns
-   * false/throws or if snapshot fails, preventing subscriber leaks.
-   */
-  sseStream(consume: (frame: SseFrame) => boolean | void): EventSubscription {
-    const subscription = this.openBufferedSubscription((frame) => consume(frame) !== false)
-    let snap: HelmxSnapshot
-    try {
-      snap = this.currentSnapshot()
-    } catch (error) {
-      subscription.unsubscribe()
-      throw error
-    }
-    try {
-      if (consume(snap) === false) {
-        subscription.unsubscribe()
-        return { unsubscribe: subscription.unsubscribe }
-      }
-    } catch (error) {
-      this.emitDiagnostic?.({
-        level: 'error',
-        source: 'events.stream_consumer',
-        message: 'Event stream consumer failed while handling snapshot',
-        error,
-      })
-      subscription.unsubscribe()
-      return { unsubscribe: subscription.unsubscribe }
-    }
-    subscription.goLive(snap.seq)
-    return { unsubscribe: subscription.unsubscribe }
   }
 
   /**
@@ -603,7 +560,7 @@ export class EventHub {
   /**
    * Open an internal buffered subscription: buffers frames first (pairing frames with pre-serialized bytes to avoid re-encoding
    * on flush), then goLive(watermark) flushes newer buffered frames and switches to live delivery. If onFrame returns false
-   * (write failure / overflow / consumer stop) or throws, unsubscribes immediately and invokes onStop.
+   * (sink rejected a frame / overflow) or throws, unsubscribes immediately and invokes onStop.
    */
   private openBufferedSubscription(
     onFrame: (frame: HelmxEventFrame, bytes: EventStreamFrame) => boolean,

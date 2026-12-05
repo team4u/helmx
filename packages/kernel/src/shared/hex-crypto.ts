@@ -1,6 +1,6 @@
 /**
- * Hex-digest helpers shared by the kernel's credential mechanisms (persisted account tokens and
- * in-process managed tokens): constant-time comparisons only, never a non-constant fallback.
+ * Hex-digest helpers for the kernel's in-process process tokens (`ProcessTokenAuthority` and the
+ * turn-context receipt digests): constant-time comparisons only, never a non-constant fallback.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 

@@ -11,6 +11,9 @@ import { DEFAULT_PROFILE_ID, HelmxError, escapeXml } from '@helmx/protocol'
 import type { ConversationInit, ConversationOwnership, ConversationSummary, ExternalTriggerEnvelope } from '@helmx/protocol'
 import type { HelmxStore } from './store.js'
 
+/** Title of the kernel-created default-profile conversations: the initial host assistant `#1` and the implicit trigger target. */
+export const DEFAULT_CONVERSATION_TITLE = 'person assist'
+
 interface RuntimeTriggerDispatcherDeps {
   readonly store: HelmxStore
   readonly assertWritable?: () => void
@@ -60,7 +63,7 @@ export class RuntimeTriggerDispatcher {
     if (this.defaultTriggerTargetCreation !== undefined) return this.defaultTriggerTargetCreation
     const creation = this.deps
       .createConversation({
-        title: 'person assist',
+        title: DEFAULT_CONVERSATION_TITLE,
         profileId: DEFAULT_PROFILE_ID,
         tags: [DEFAULT_PROFILE_ID],
       })

@@ -668,7 +668,7 @@ test('action declaration with $async schema fails immediately at register bounda
 });
 
 test('$async schema passed directly to validatePluginInput still rejects invalid input rather than treating Promise as truthy', { timeout: 60_000 }, async () => {
-  // AJV $async validators return a Promise; boolean checks would mistakenly accept them as truthy.
+  // An $async validator would return a Promise; boolean checks would mistakenly accept them as truthy.
   // Verify direct calls reject invalid input synchronously as well as at compile time.
   const schema = { type: 'object', properties: { n: { type: 'number' } }, required: ['n'], $async: true } as never;
   throwsCode(() => validatePluginInput('p', 'a', schema, { n: 'not-a-number' }), 'invalid_plugin_schema');

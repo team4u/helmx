@@ -2,7 +2,7 @@
  * Plugin domain guards and target resolvers:
  *
  * Single source of truth shared by HTTP routes (`@helmx/hub-http` `plugin-routes.ts`) and `core:plugins.*`
- * actions (`runtime/core-actions.ts`):
+ * actions (`runtime/core-actions/`):
  * - Plugin config value redaction (`secret: true` fields masked to `'******'` / `''`, non-secret
  *   fields passed through `SecretStash` redaction when supplied);
  * - Sanitized config snapshot assembly (`{ values, schema, sources? }`);
@@ -12,10 +12,10 @@
 import {
   assertDoctorTargetDir,
   HelmxError,
+  redactJsonValue,
   type PluginConfigFieldSchema,
   type PluginConfigFieldSource,
 } from '@helmx/protocol'
-import { redactJsonValue } from '../../redact.js'
 
 export interface PluginConfigReadHost {
   getConfig(pluginId: string): Record<string, unknown> | Promise<Record<string, unknown>>
@@ -45,7 +45,7 @@ export interface PluginDoctorTargetInput {
  * - Masks `secret: true` fields (`'******'` when non-empty string, `''` otherwise);
  * - Redacts non-secret values via `redactText` when provided (defense-in-depth with SecretStash).
  */
-export function redactPluginConfigValues(
+function redactPluginConfigValues(
   raw: Record<string, unknown>,
   schema: Record<string, PluginConfigFieldSchema>,
   redactText?: (text: string) => string,
@@ -82,7 +82,7 @@ export async function readSanitizedPluginConfig(
 }
 
 /** Heuristic classifier distinguishing a filesystem path target from a registered plugin ID. */
-export function looksLikePluginPathTarget(value: string): boolean {
+function looksLikePluginPathTarget(value: string): boolean {
   return (
     value.startsWith('/') ||
     value.startsWith('\\') ||

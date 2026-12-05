@@ -32,7 +32,9 @@ export class RuntimeOwnershipManager {
   /**
    * Look up current conversation ownership in O(1) (single authoritative source for Watchdog invariants):
    * - Missing or tombstoned conversations throw not_found;
-   * - Unset or unrecognized marks default to 'human' (fail-safe: better to skip automation than act on human conversations).
+   * - Unset marks (NULL `owned_by`) default to 'human' (fail-safe: better to skip automation than act on human
+   *   conversations); unrecognized persisted values never reach here because the store rejects them on read
+   *   (`store_data_corrupted`).
    */
   getOwnership(conversationId: number): ConversationOwnership {
     const meta = this.deps.store.getConv(conversationId)
@@ -44,7 +46,7 @@ export class RuntimeOwnershipManager {
 
   /**
    * Record conversation ownership on `helmx_conversations.owned_by` (single authoritative source for Watchdog invariants):
-   * - Independent of user-editable tags/parent derivation; unmarked defaults to 'human';
+   * - Independent of user-editable tags/parent derivation; unmarked rows default to 'human';
    * - Persisted directly on the conversation row across restarts;
    * - Strictly validates boundary inputs (never silently coerces legacy/invalid values like `'bot'` to `'human'`).
    */

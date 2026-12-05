@@ -11,11 +11,11 @@
 import {
   HelmxError,
   isPlainObject,
+  redactJsonValue,
   type PluginKvHandle,
   type PluginKvListOptions,
   type PluginKvListResult,
 } from '@helmx/protocol';
-import { redactJsonValue } from '../redact.js';
 
 /** Maximum serialized UTF-8 JSON size per KV entry: 256 KiB. */
 export const PLUGIN_KV_MAX_VALUE_BYTES = 256 * 1024;

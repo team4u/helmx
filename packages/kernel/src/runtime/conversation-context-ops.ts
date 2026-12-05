@@ -104,10 +104,9 @@ export class ConversationContextOps {
   }
 
   /**
-   * Reset conversation context: call SDK reset(handoff), re-read the latest metadata snapshot to advance
-   * `stateChangeSeq` without clobbering concurrent updates or resurrecting deleted rows, and broadcast summary.
-   * Guarded callers (plugin automation) pass `guard`: ownership + optional CAS watermark are re-checked
-   * synchronously right before the irreversible SDK reset call (zero await gap).
+   * Reset conversation context: call SDK reset(handoff), drop any runtime model override, then settle and
+   * broadcast the summary. Guarded callers (plugin automation) pass `guard`: ownership + optional CAS watermark
+   * are re-checked synchronously right before the irreversible SDK reset call (zero await gap).
    */
   async resetConversation(
     id: number,
@@ -129,17 +128,7 @@ export class ConversationContextOps {
       this.host.clearRuntimeModelOverride?.(id)
       await this.host.alignConversationModel(id)
     }
-    this.host.assertNotDeleting(id)
-    const latestMeta = this.host.store.getConv(id)
-    if (latestMeta === undefined || this.host.store.isDeleted(id)) {
-      throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
-    }
-    this.host.store.upsertConv({ ...latestMeta, stateChangeSeq: latestMeta.stateChangeSeq + 1, updatedAt: Date.now() })
-    // Context resets to zero after reset: trigger usage recalculation immediately (deduplicated alongside pi.reset observe backstop).
-    this.host.tracker.scheduleContextUsageRefresh(id)
-    const summary = this.host.withOwnership(this.host.tracker.summaryOf(id))
-    this.host.events.publish('conversation.upsert', summary)
-    return summary
+    return this.settleContextOp(id)
   }
 
   /**
@@ -164,18 +153,26 @@ export class ConversationContextOps {
         ? this.host.stash.redact(instructions)
         : undefined
     const taskId = await conversation.compact(safeInstructions, BACKGROUND_CONTEXT)
+    return { taskId: Number(taskId), conversation: this.settleContextOp(id) }
+  }
+
+  /**
+   * Settle a context mutation after the irreversible SDK call: re-read the latest metadata snapshot to advance
+   * `stateChangeSeq` without clobbering concurrent updates or resurrecting deleted rows, refresh the context usage
+   * estimate immediately (a reset empties the prompt and a queued compaction changes it; the SDK observe triggers
+   * keep it updating afterwards), and broadcast the summary.
+   */
+  private settleContextOp(id: number): ConversationSummary {
     this.host.assertNotDeleting(id)
     const latestMeta = this.host.store.getConv(id)
     if (latestMeta === undefined || this.host.store.isDeleted(id)) {
       throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
     }
     this.host.store.upsertConv({ ...latestMeta, stateChangeSeq: latestMeta.stateChangeSeq + 1, updatedAt: Date.now() })
-    // Manual compaction enqueued: trigger usage recalculation immediately (compacting flag and post-compaction tokens
-    // continue updating via live/entry observe triggers; idle conversations don't short-circuit on live frames).
     this.host.tracker.scheduleContextUsageRefresh(id)
     const summary = this.host.withOwnership(this.host.tracker.summaryOf(id))
     this.host.events.publish('conversation.upsert', summary)
-    return { taskId: Number(taskId), conversation: summary }
+    return summary
   }
 
   /**
