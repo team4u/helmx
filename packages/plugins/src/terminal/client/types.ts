@@ -336,6 +336,8 @@ export const DEFAULT_FALLBACK_PRESETS: readonly TerminalPreset[] = BUILTIN_DEFAU
 
 export type KeybarVisibilityOverride = 'auto' | 'show' | 'hide'
 
+export type TerminalCanvasThemeMode = 'follow' | 'dark'
+
 // ---------------------------------------------------------------------------
 // Defensive doc & payload parsers
 // ---------------------------------------------------------------------------
@@ -977,6 +979,11 @@ export function parsePersistedKeybarVisibility(raw: unknown): KeybarVisibilityOv
   return undefined
 }
 
+export function parsePersistedCanvasTheme(raw: unknown): TerminalCanvasThemeMode | undefined {
+  if (raw === 'follow' || raw === 'dark') return raw
+  return undefined
+}
+
 export function parsePersistedCollapsedNodes(raw: unknown): Record<string, boolean> | undefined {
   if (!isRecord(raw)) return undefined
   const out: Record<string, boolean> = {}
@@ -1066,6 +1073,7 @@ export const TERMINAL_COPY = {
   fontSizeDecrease: { en: 'Decrease Font Size', 'zh-CN': '缩小字体' },
   fontSizeReset: { en: 'Reset Font Size', 'zh-CN': '重置字号' },
   showBottomKeybar: { en: 'Show Bottom Keybar', 'zh-CN': '显示底部按键栏' },
+  alwaysDarkCanvas: { en: 'Always Dark Canvas', 'zh-CN': '始终深色终端画布' },
   scrollToBottom: { en: 'Scroll to bottom', 'zh-CN': '回到底部' },
   virtualKeyboard: { en: 'Virtual Keyboard', 'zh-CN': '内置键盘' },
   customizeKeys: { en: 'Customize Keys', 'zh-CN': '自定义按键' },

@@ -175,67 +175,67 @@ function computeAtlasOffset(mode: 'light' | 'dark', atlasBucket?: string | numbe
   return sign * magnitude
 }
 
+export const LIGHT_MODE_MINIMUM_CONTRAST_RATIO = 4.5
+
 export function buildXtermTheme(mode: 'light' | 'dark', atlasBucket?: string | number): ITheme {
   const style =
     typeof window !== 'undefined' && typeof document !== 'undefined' && typeof window.getComputedStyle === 'function'
       ? window.getComputedStyle(document.documentElement)
       : null
+  const docTheme =
+    typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-theme') : null
+  // Only sample host CSS variables when the document's active theme matches the requested canvas mode;
+  // forcing a dark terminal canvas while Helmx is in Light Mode must use the dark surface fallback.
+  const activeStyle =
+    style !== null && (mode === 'dark' ? docTheme === 'dark' : docTheme !== 'dark') ? style : null
 
   const offset = computeAtlasOffset(mode, atlasBucket)
 
   if (mode === 'light') {
-    const rawBg = readCssVar(style, '--code-bg', readCssVar(style, '--bg', '#f8f8fa'))
-    const rawFg = readCssVar(style, '--fg', '#1c1c21')
+    const rawBg = readCssVar(activeStyle, '--code-bg', readCssVar(activeStyle, '--bg', '#f8f8fa'))
+    const rawFg = readCssVar(activeStyle, '--fg', '#1c1c21')
     const background = applyAtlasColorOffset(rawBg, -Math.abs(offset))
     const foreground = applyAtlasColorOffset(rawFg, Math.abs(offset))
-    const cursor = readCssVar(style, '--accent', '#4f46e5')
-    const selectionBg = readCssVar(style, '--accent-bg', '#eeedfd')
-    const ok = readCssVar(style, '--ok', '#147638')
-    const warn = readCssVar(style, '--warn', '#a14a07')
-    const err = readCssVar(style, '--err', '#c53030')
-    const blue = readCssVar(style, '--code-token-keyword', '#36728f')
-    const magenta = readCssVar(style, '--code-token-type', '#725ea8')
-    const cyan = readCssVar(style, '--code-token-variable', '#31767c')
-    const muted = readCssVar(style, '--fg-muted', '#6e6e77')
+    const cursor = readCssVar(activeStyle, '--accent', '#4f46e5')
     return {
       background,
       foreground,
       cursor,
       cursorAccent: background,
-      selectionBackground: selectionBg,
-      selectionForeground: foreground,
-      black: '#1c1c21',
-      red: err,
-      green: ok,
-      yellow: warn,
-      blue,
-      magenta,
-      cyan,
-      white: '#e3e3e8',
-      brightBlack: muted,
+      selectionBackground: 'rgba(79, 70, 229, 0.18)',
+      selectionForeground: undefined,
+      black: '#18181b',
+      red: '#b91c1c',
+      green: '#15803d',
+      yellow: '#92400e',
+      blue: '#1d4ed8',
+      magenta: '#6d28d9',
+      cyan: '#0e7490',
+      white: '#3f3f46',
+      brightBlack: '#52525b',
       brightRed: '#dc2626',
-      brightGreen: '#15803d',
-      brightYellow: '#b45309',
-      brightBlue: '#4f46e5',
+      brightGreen: '#166534',
+      brightYellow: '#a16207',
+      brightBlue: '#2563eb',
       brightMagenta: '#7c3aed',
-      brightCyan: '#0e7490',
-      brightWhite: '#ffffff',
+      brightCyan: '#0f766e',
+      brightWhite: '#18181b',
     }
   }
 
-  const rawBg = readCssVar(style, '--code-bg', readCssVar(style, '--bg', '#151519'))
-  const rawFg = readCssVar(style, '--fg', '#ededf1')
+  const rawBg = readCssVar(activeStyle, '--code-bg', readCssVar(activeStyle, '--bg', '#151519'))
+  const rawFg = readCssVar(activeStyle, '--fg', '#ededf1')
   const background = applyAtlasColorOffset(rawBg, Math.abs(offset))
   const foreground = applyAtlasColorOffset(rawFg, -Math.abs(offset))
-  const cursor = readCssVar(style, '--accent', '#a5b4fc')
-  const selectionBg = readCssVar(style, '--accent-bg', '#2b2c47')
-  const ok = readCssVar(style, '--ok', '#6fd99b')
-  const warn = readCssVar(style, '--warn', '#f2b544')
-  const err = readCssVar(style, '--err', '#f28b82')
-  const blue = readCssVar(style, '--code-token-keyword', '#69add0')
-  const magenta = readCssVar(style, '--code-token-type', '#a798d7')
-  const cyan = readCssVar(style, '--code-token-variable', '#5db3ba')
-  const muted = readCssVar(style, '--fg-muted', '#8b8b94')
+  const cursor = readCssVar(activeStyle, '--accent', '#a5b4fc')
+  const selectionBg = readCssVar(activeStyle, '--accent-bg', '#2b2c47')
+  const ok = readCssVar(activeStyle, '--ok', '#6fd99b')
+  const warn = readCssVar(activeStyle, '--warn', '#f2b544')
+  const err = readCssVar(activeStyle, '--err', '#f28b82')
+  const blue = readCssVar(activeStyle, '--code-token-keyword', '#69add0')
+  const magenta = readCssVar(activeStyle, '--code-token-type', '#a798d7')
+  const cyan = readCssVar(activeStyle, '--code-token-variable', '#5db3ba')
+  const muted = readCssVar(activeStyle, '--fg-muted', '#8b8b94')
   return {
     background,
     foreground,
@@ -360,6 +360,7 @@ export class XtermManager {
       fontFamily: resolveTerminalFontFamily(),
       lineHeight: 1.25,
       theme: buildXtermTheme(options.theme),
+      minimumContrastRatio: options.theme === 'light' ? LIGHT_MODE_MINIMUM_CONTRAST_RATIO : 1,
       cursorBlink: true,
       scrollback: 5000,
       allowProposedApi: true,
@@ -599,6 +600,8 @@ export class XtermManager {
   setTheme(mode: 'light' | 'dark'): void {
     if (this.disposed) return
     this.terminal.options.theme = buildXtermTheme(mode)
+    this.terminal.options.minimumContrastRatio =
+      mode === 'light' ? LIGHT_MODE_MINIMUM_CONTRAST_RATIO : 1
     this.clearTextureAtlas()
   }
 

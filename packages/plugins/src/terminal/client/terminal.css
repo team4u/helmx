@@ -261,6 +261,19 @@
   touch-action: none;
 }
 
+.term-viewport-root[data-canvas-theme='dark'],
+.term-viewport-root[data-canvas-theme='dark'] .term-canvas-host,
+.term-viewport-root[data-canvas-theme='dark'] .term-xterm-container,
+.term-viewport-root[data-canvas-theme='dark'] .xterm .xterm-viewport {
+  background: #151519;
+  background-color: #151519;
+}
+
+.term-viewport-root[data-canvas-theme='dark'] .xterm .composition-view {
+  background: #151519;
+  color: #ededf1;
+}
+
 /* Floating Top-Right Search Pill (0px height when closed) */
 .term-search-pill {
   position: absolute;
