@@ -32,6 +32,19 @@ export type ScreenBeforeTabCloseHandler = () => boolean | Promise<boolean>
 export interface ScreenHostState {
   readonly hosted: boolean
   /**
+   * DOM node of the host top bar title slot inside `.pane-title-group`. A hosted
+   * `<Screen titlePopover>` portals its clickable title trigger here so it replaces
+   * the static `.pane-title` span while keeping the React tree inside the plugin.
+   */
+  readonly headerTitleSlot?: HTMLElement | null
+  /** Current resolved topbar title string owned by the host (`ScreenHost`). */
+  readonly headerTitle?: string
+  /**
+   * Invoked by `<Screen>` when it claims or releases the host title slot
+   * (cleaned up with `false` on unmount or `<Activity mode="hidden">`).
+   */
+  readonly onHeaderTitleClaimChange?: (claimed: boolean) => void
+  /**
    * DOM node of the host top bar actions slot. A hosted `<Screen actions>` portals
    * its action cluster here (the React tree stays inside the plugin, so plugin
    * context and scoped CSS keep working). `undefined`/`null` → inline header.

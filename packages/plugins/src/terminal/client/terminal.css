@@ -39,8 +39,15 @@
 }
 
 /* --------------------------------------------------------------------------
- * Unified Topbar & `...` Dropdown Menu
+ * Unified Topbar, Title Detail Popover & `...` Dropdown Menu
  * -------------------------------------------------------------------------- */
+
+.term-title-popover-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 
 .term-more-menu {
   min-width: 232px;

@@ -135,64 +135,6 @@
   max-width: 320px;
 }
 
-/* 顶栏标题点击详情浮层 / 分屏按钮容器 / 抽屉精简环境条 */
-.pane-title-btn {
-  border: none;
-  background: transparent;
-  padding: 2px 4px;
-  margin-left: -4px;
-  line-height: 1.4;
-  font-family: inherit;
-  text-align: left;
-  border-radius: var(--radius-xs);
-  cursor: pointer;
-}
-.pane-title-btn:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-  box-shadow: none;
-}
-@media (hover: hover) {
-  .pane-title-btn:hover {
-    outline: none;
-    background: var(--bg-hover);
-    box-shadow: none;
-  }
-}
-
-.pane-title-popover {
-  width: min(360px, calc(100vw - 24px));
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.pane-title-popover-heading {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg);
-  line-height: 1.4;
-  word-break: break-word;
-}
-.pane-title-popover-meta {
-  font-size: 12px;
-}
-
-.pane-title-meta-warn {
-  color: var(--warn);
-}
-
-.pane-title-meta-link {
-  margin: -2px -4px;
-  max-width: 100%;
-  color: var(--accent);
-  font-size: inherit;
-  text-align: left;
-  justify-content: flex-start;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* 扁平化工作台主体与产物分栏 */
 .workbench-surface-container {
   flex: 1 1 auto;
