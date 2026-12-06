@@ -27,12 +27,14 @@ import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
   NODE_DETAIL_SECTION_SLOT,
+  type ConversationSummary,
   type HelmxPluginContext,
   type PluginActionContext,
   type PluginContextResolver,
   type PluginDefinition,
   type PluginSearchItem,
   type PluginSearchProvider,
+  type Profile,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import {
@@ -111,6 +113,7 @@ import {
   SEND_OUTPUT_SCHEMA,
   TERMINAL_CHANNEL_ID,
   TERMINAL_IDENTITY_DOC,
+  TERMINAL_LAUNCH_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
   TERMINAL_PREFERENCES_DOC,
@@ -137,6 +140,8 @@ import {
   type TerminalKeybinding,
   type TerminalKeybindingStep,
   type TerminalKeybindingStepKind,
+  type TerminalLaunchConfig,
+  type TerminalLaunchDoc,
   type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
@@ -192,6 +197,7 @@ export {
   RESERVED_ENV_KEYS,
   TERMINAL_CHANNEL_ID,
   TERMINAL_IDENTITY_DOC,
+  TERMINAL_LAUNCH_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
   TERMINAL_PREFERENCES_DOC,
@@ -216,6 +222,8 @@ export {
   type TerminalKeybinding,
   type TerminalKeybindingStep,
   type TerminalKeybindingStepKind,
+  type TerminalLaunchConfig,
+  type TerminalLaunchDoc,
   type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
@@ -551,6 +559,13 @@ export function createTerminalPlugin(): PluginDefinition {
         { items: [] },
         { public: true, durable: true },
       )
+      // Launch configuration (command / args / env) may carry credentials passed via `env`:
+      // it lives ONLY in this private doc and is never projected into public docs, SSE, or DTOs.
+      const launchDoc = ctx.doc<TerminalLaunchDoc>(
+        TERMINAL_LAUNCH_DOC,
+        { sessions: {}, presets: {} },
+        { public: false, durable: true },
+      )
       const summaryDoc = ctx.doc<TerminalSummaryDoc>(
         TERMINAL_SUMMARY_DOC,
         {
@@ -575,16 +590,25 @@ export function createTerminalPlugin(): PluginDefinition {
         identityDoc,
         sessionsDoc,
         presetsDoc,
+        launchDoc,
         summaryDoc,
+        redact: (text) => ctx.host.redact(text),
       })
 
-      const resolveScopeGuard = async (
-        context: PluginActionContext,
-      ): Promise<TerminalScopeGuardContext | undefined> => {
-        if (context.conversationId === undefined) return undefined
-        const conv = getConversationOrUndefined(ctx.host, context.conversationId)
-        if (conv === undefined) return undefined
-        const profile = await ctx.host.profiles.get(conv.profileId).catch(() => undefined)
+      /** Resolve a conversation into a `TerminalScopeGuardContext`; fail-closed on any doubt. */
+      const resolveScopeGuardForConversation = async (conv: ConversationSummary): Promise<TerminalScopeGuardContext | undefined> => {
+        let profile: Profile | undefined
+        try {
+          profile = await ctx.host.profiles.get(conv.profileId)
+        } catch (err) {
+          // Fail-closed: an unreadable profile cannot prove the conversation is unrestricted.
+          throw new HelmxError(
+            'path_outside_workspace',
+            `path_outside_workspace: failed to load profile '${conv.profileId}' for conversation #${conv.id}; refusing to operate with an unverified scope (${err instanceof Error ? err.message : String(err)})`,
+            403,
+            { conversationId: conv.id, profileId: conv.profileId },
+          )
+        }
         if (profile?.restrictToCwd !== true) return undefined
         const convNodeId = conv.nodeId ?? 'local'
         const rawPlatform =
@@ -595,6 +619,35 @@ export function createTerminalPlugin(): PluginDefinition {
           conversationNodeId: convNodeId,
           conversationCwd: conv.cwd,
           platform: rawPlatform === 'win32' ? 'win32' : 'posix',
+        }
+      }
+
+      const resolveScopeGuard = async (
+        context: PluginActionContext,
+      ): Promise<TerminalScopeGuardContext | undefined> => {
+        if (context.conversationId === undefined) return undefined
+        const conv = getConversationOrUndefined(ctx.host, context.conversationId)
+        if (conv === undefined) {
+          // Fail-closed: a missing conversation cannot be verified as unrestricted.
+          throw new HelmxError(
+            'path_outside_workspace',
+            `path_outside_workspace: conversation #${context.conversationId} not found; refusing to operate with an unverified scope`,
+            403,
+            { conversationId: context.conversationId },
+          )
+        }
+        return resolveScopeGuardForConversation(conv)
+      }
+
+      /** Presets are global: callers bound to a conversation must not mutate them. */
+      const assertGlobalPresetWriteAllowed = (context: PluginActionContext): void => {
+        if (context.conversationId !== undefined) {
+          throw new HelmxError(
+            'validation_error',
+            `preset_save/preset_delete modify global terminal presets and cannot be called from a conversation-scoped context (conversation #${context.conversationId}); call them from the CLI or the Terminals screen`,
+            403,
+            { conversationId: context.conversationId },
+          )
         }
       }
 
@@ -973,7 +1026,8 @@ export function createTerminalPlugin(): PluginDefinition {
           command: ['terminal', 'preset-save'],
           description: 'Save or override a declarative terminal preset',
         },
-        handler(input) {
+        async handler(input, context) {
+          assertGlobalPresetWriteAllowed(context)
           return manager.presetSave(input)
         },
       })
@@ -991,7 +1045,8 @@ export function createTerminalPlugin(): PluginDefinition {
           command: ['terminal', 'preset-delete'],
           description: 'Delete a custom terminal preset or reset a built-in override',
         },
-        handler(input) {
+        async handler(input, context) {
+          assertGlobalPresetWriteAllowed(context)
           return manager.presetDelete(input)
         },
       })
@@ -1172,15 +1227,21 @@ export function createTerminalPlugin(): PluginDefinition {
       // ---------------------------------------------------------------------
 
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-        async resolve({ reference, maxBytes, signal }) {
+        async resolve({ reference, conversation, maxBytes, signal }) {
           if (signal?.aborted) {
             throw new HelmxError('aborted', 'Terminal context resolution aborted', 499)
           }
-          const result = await manager.read({
-            id: reference.id,
-            lines: DEFAULT_READ_LINES,
-            ansi: false,
-          })
+          // The reference is resolved on behalf of a conversation: its Profile.restrictToCwd /
+          // node / cwd scope applies exactly like `terminal.read`, failing closed when unverifiable.
+          const scope = await resolveScopeGuardForConversation(conversation)
+          const result = await manager.read(
+            {
+              id: reference.id,
+              lines: DEFAULT_READ_LINES,
+              ansi: false,
+            },
+            scope,
+          )
           const redacted = ctx.host.redact(result.content)
           const header = `[Terminal ${result.id} | state=${result.processState} | source=${result.source}]\n`
           const full = `${header}${redacted}`
@@ -1237,15 +1298,40 @@ export function createTerminalPlugin(): PluginDefinition {
         }
       }
 
+      /** Scope for search/suggest: the active conversation (query or surface) when present. */
+      const resolveSearchScope = async (
+        conversationId: number | undefined,
+      ): Promise<TerminalScopeGuardContext | undefined> => {
+        if (conversationId === undefined) return undefined
+        const conv = getConversationOrUndefined(ctx.host, conversationId)
+        if (conv !== undefined) {
+          try {
+            return await resolveScopeGuardForConversation(conv)
+          } catch {
+            // Fall through: an unverifiable scope yields no hits.
+          }
+        }
+        // Fail-closed for a read-only listing surface: `{ restricted: true }` without node/cwd
+        // filters out every terminal.
+        return { restricted: true }
+      }
+
+      const searchConversationIdOf = (input: {
+        conversationId?: number
+        surface?: { conversationId?: number }
+      }): number | undefined => input.surface?.conversationId ?? input.conversationId
+
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
         meta: {
           label: { en: 'Terminals', 'zh-CN': '终端' },
           icon: 'terminal',
           surfaces: ['nodes', 'conversation'],
         },
-        search(input, signal) {
+        async search(input, signal) {
           if (signal.aborted) return []
-          const items = manager.list().items
+          const scope = await resolveSearchScope(searchConversationIdOf(input))
+          if (signal.aborted) return []
+          const items = manager.list(undefined, scope).items
           const activeNodeId = input.surface?.kind === 'nodes' ? input.surface.entityId : undefined
           return rankSearchCandidates<TerminalViewItem, PluginSearchItem>({
             query: input.query,
@@ -1274,12 +1360,14 @@ export function createTerminalPlugin(): PluginDefinition {
             toResult: toTerminalSearchItem,
           })
         },
-        suggest(input, signal) {
+        async suggest(input, signal) {
           if (signal.aborted) return []
           const maxResults = normalizeSearchLimit(input.limit)
           if (maxResults === 0) return []
+          const scope = await resolveSearchScope(searchConversationIdOf(input))
+          if (signal.aborted) return []
           const activeNodeId = input.surface.kind === 'nodes' ? input.surface.entityId : undefined
-          const ordered = [...manager.list().items].sort((a, b) => {
+          const ordered = [...manager.list(undefined, scope).items].sort((a, b) => {
             const prioDiff = searchPriorityOf(a) - searchPriorityOf(b)
             if (prioDiff !== 0) return prioDiff
             if (activeNodeId !== undefined) {

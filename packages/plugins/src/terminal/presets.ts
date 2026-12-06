@@ -31,10 +31,13 @@ import {
   isAllowedNamedKey,
   type TerminalKeybinding,
   type TerminalKeybindingStep,
+  type TerminalLaunchConfig,
+  type TerminalLaunchDoc,
   type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelOption,
   type TerminalPresetsDoc,
+  type TerminalPublicPreset,
   type TerminalSession,
   type TerminalStatusStrategy,
 } from './contracts.js'
@@ -144,6 +147,38 @@ function clonePreset(preset: TerminalPreset): TerminalPreset {
     ...(preset.models !== undefined ? { models: preset.models.map((m) => ({ ...m })) } : {}),
     ...(preset.builtin !== undefined ? { builtin: preset.builtin } : {}),
   }
+}
+
+/** Built-in preset launch configuration (code-defined defaults for `shell`, `agy`, `claude`, `codex`). */
+export function builtinPresetLaunch(presetId: string): TerminalLaunchConfig | undefined {
+  const builtin = BUILTIN_PRESET_MAP.get(presetId)
+  if (builtin === undefined) return undefined
+  return cloneLaunchConfig(builtin)
+}
+
+function cloneLaunchConfig(launch: TerminalLaunchConfig | undefined): TerminalLaunchConfig | undefined {
+  if (launch === undefined) return undefined
+  return {
+    ...(launch.command !== undefined ? { command: launch.command } : {}),
+    ...(launch.args !== undefined ? { args: [...launch.args] } : {}),
+    ...(launch.env !== undefined ? { env: { ...launch.env } } : {}),
+  }
+}
+
+function hasLaunchConfig(launch: TerminalLaunchConfig | undefined): boolean {
+  return (
+    launch !== undefined &&
+    (launch.command !== undefined || launch.args !== undefined || launch.env !== undefined)
+  )
+}
+
+/** Strip the sensitive launch configuration (`command` / `args` / `env`) from a preset for public projection. */
+export function toPublicPreset(preset: TerminalPreset): TerminalPublicPreset {
+  const { command: _command, args: _args, env: _env, ...rest } = clonePreset(preset)
+  void _command
+  void _args
+  void _env
+  return rest
 }
 
 // ---------------------------------------------------------------------------
@@ -492,12 +527,31 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
   }
 }
 
-/** Merge built-in presets with persisted custom presets / overrides / hidden builtins. */
-export function mergePresets(doc: TerminalPresetsDoc): TerminalPreset[] {
+/**
+ * Merge built-in presets with persisted custom presets / overrides / hidden builtins.
+ * When `launch` (the private launch doc map) is provided the effective launch configuration is
+ * joined back in for internal use; without it only the public projection is produced.
+ */
+export function mergePresets(
+  doc: TerminalPresetsDoc,
+  launch?: Readonly<Record<string, TerminalLaunchConfig>>,
+): TerminalPreset[] {
   const hidden = new Set(doc.hiddenBuiltinIds ?? [])
-  const customById = new Map<string, TerminalPreset>()
+  const customById = new Map<string, TerminalPublicPreset>()
   for (const item of doc.items ?? []) {
     customById.set(item.id, item)
+  }
+
+  const joinLaunch = (presetId: string, preset: TerminalPreset): TerminalPreset => {
+    if (launch === undefined) return preset
+    const config = launch[presetId]
+    if (config === undefined) return preset
+    return clonePreset({
+      ...preset,
+      ...(config.command !== undefined ? { command: config.command } : {}),
+      ...(config.args !== undefined ? { args: config.args } : {}),
+      ...(config.env !== undefined ? { env: config.env } : {}),
+    })
   }
 
   const result: TerminalPreset[] = []
@@ -505,26 +559,45 @@ export function mergePresets(doc: TerminalPresetsDoc): TerminalPreset[] {
     if (hidden.has(builtin.id)) continue
     const override = customById.get(builtin.id)
     if (override !== undefined) {
-      result.push(clonePreset({ ...override, builtin: true }))
+      result.push(joinLaunch(builtin.id, clonePreset({ ...override, builtin: true })))
       customById.delete(builtin.id)
     } else {
-      result.push(clonePreset(builtin))
+      result.push(joinLaunch(builtin.id, clonePreset(builtin)))
     }
   }
 
   for (const custom of customById.values()) {
-    result.push(clonePreset({ ...custom, builtin: false }))
+    result.push(joinLaunch(custom.id, clonePreset({ ...custom, builtin: false })))
   }
   return result
+}
+
+function resolvePresetLaunch(
+  validated: TerminalPreset,
+  exists: boolean,
+  existingLaunch: TerminalLaunchConfig | undefined,
+): TerminalLaunchConfig | undefined {
+  // Omitted launch fields keep the existing configuration of an existing preset (so editing
+  // metadata from the public projection never silently resets the command to a login shell).
+  const command = validated.command ?? (exists ? existingLaunch?.command : undefined)
+  const args = validated.args ?? (exists ? existingLaunch?.args : undefined)
+  const env = validated.env ?? (exists ? existingLaunch?.env : undefined)
+  return cloneLaunchConfig({
+    ...(command !== undefined ? { command } : {}),
+    ...(args !== undefined ? { args } : {}),
+    ...(env !== undefined ? { env } : {}),
+  })
 }
 
 export function savePresetInDoc(
   doc: TerminalPresetsDoc,
   input: PresetSaveInput,
-): { nextDoc: TerminalPresetsDoc; saved: TerminalPreset } {
+  launch: Readonly<Record<string, TerminalLaunchConfig>> = {},
+): { nextDoc: TerminalPresetsDoc; nextLaunch: Record<string, TerminalLaunchConfig>; saved: TerminalPublicPreset } {
   const validated = validatePresetSaveInput(input)
   const items = [...(doc.items ?? [])]
   const existingIdx = items.findIndex((p) => p.id === validated.id)
+  const exists = existingIdx !== -1 || BUILTIN_PRESET_MAP.has(validated.id)
   if (existingIdx === -1 && items.length >= MAX_PRESETS) {
     throw new HelmxError(
       'validation_error',
@@ -532,25 +605,44 @@ export function savePresetInDoc(
       400,
     )
   }
+  const resolvedLaunch = resolvePresetLaunch(
+    validated,
+    exists,
+    launch[validated.id] ?? builtinPresetLaunch(validated.id),
+  )
+  const publicItem = toPublicPreset(validated)
   if (existingIdx === -1) {
-    items.push(validated)
+    items.push(publicItem)
   } else {
-    items[existingIdx] = validated
+    items[existingIdx] = publicItem
   }
   const hiddenBuiltinIds = (doc.hiddenBuiltinIds ?? []).filter((id) => id !== validated.id)
+  const nextLaunch: Record<string, TerminalLaunchConfig> = { ...launch }
+  if (hasLaunchConfig(resolvedLaunch)) {
+    nextLaunch[validated.id] = resolvedLaunch!
+  } else {
+    delete nextLaunch[validated.id]
+  }
   return {
     nextDoc: {
       items,
       ...(hiddenBuiltinIds.length > 0 ? { hiddenBuiltinIds } : {}),
     },
-    saved: clonePreset(validated),
+    nextLaunch,
+    saved: toPublicPreset(validated),
   }
 }
 
 export function deletePresetFromDoc(
   doc: TerminalPresetsDoc,
   presetId: string,
-): { nextDoc: TerminalPresetsDoc; deleted: boolean; resetToBuiltin: boolean } {
+  launch: Readonly<Record<string, TerminalLaunchConfig>> = {},
+): {
+  nextDoc: TerminalPresetsDoc
+  nextLaunch: Record<string, TerminalLaunchConfig>
+  deleted: boolean
+  resetToBuiltin: boolean
+} {
   const id = presetId.trim()
   const items = [...(doc.items ?? [])]
   const existingIdx = items.findIndex((p) => p.id === id)
@@ -558,11 +650,14 @@ export function deletePresetFromDoc(
 
   if (existingIdx !== -1) {
     items.splice(existingIdx, 1)
+    const nextLaunch = { ...launch }
+    delete nextLaunch[id]
     return {
       nextDoc: {
         items,
         ...(doc.hiddenBuiltinIds ? { hiddenBuiltinIds: [...doc.hiddenBuiltinIds] } : {}),
       },
+      nextLaunch,
       deleted: true,
       resetToBuiltin: isBuiltin,
     }
@@ -578,6 +673,18 @@ export function deletePresetFromDoc(
   }
 
   throw new HelmxError('not_found', `Preset '${id}' not found`, 404, { id })
+}
+
+/** Remove the private launch configuration of terminal sessions that no longer exist. */
+export function pruneSessionLaunch(
+  launch: TerminalLaunchDoc,
+  keep: ReadonlySet<string>,
+): TerminalLaunchDoc {
+  const sessions: Record<string, TerminalLaunchConfig> = {}
+  for (const [id, config] of Object.entries(launch.sessions ?? {})) {
+    if (keep.has(id)) sessions[id] = config
+  }
+  return { sessions, presets: { ...(launch.presets ?? {}) } }
 }
 
 // ---------------------------------------------------------------------------

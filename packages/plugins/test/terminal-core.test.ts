@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'node:test'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, validateOrThrow } from '@helmx/protocol'
 import {
   TerminalActor,
   TerminalManager,
@@ -43,7 +43,11 @@ import {
   LIST_OUTPUT_SCHEMA,
   LIST_WORKSPACE_FILES_INPUT_SCHEMA,
   LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
+  MAX_ARGS_COUNT,
+  MAX_CLIENT_BUFFERED_BYTES,
   MAX_ENTER_DELAY_MS,
+  MAX_HYDRATION_QUEUE_BYTES,
+  MAX_HYDRATION_SNAPSHOT_BYTES,
   MAX_KEYBINDINGS,
   MAX_KEYBINDING_STEPS,
   MAX_MOBILE_TOOLBAR_IDS,
@@ -52,6 +56,7 @@ import {
   MAX_READ_GREP_LENGTH,
   MAX_READ_LINES,
   MAX_READ_OFFSET,
+  MAX_SEND_KEYS,
   MAX_SEND_STEPS,
   MAX_SEND_STEPS_TOTAL_DELAY_MS,
   MAX_SEND_STEP_TEXT_BYTES,
@@ -87,23 +92,28 @@ import {
   SEND_OUTPUT_SCHEMA,
   TERMINAL_CHANNEL_ID,
   TERMINAL_IDENTITY_DOC,
+  TERMINAL_LAUNCH_DOC,
   TERMINAL_PANEL_ID,
   TERMINAL_PLUGIN_ID,
   TERMINAL_PREFERENCES_DOC,
+  TERMINAL_PRESET_SCHEMA,
   TERMINAL_PRESETS_DOC,
   TERMINAL_SCREEN_ID,
   TERMINAL_SESSIONS_DOC,
   TERMINAL_SUMMARY_DOC,
+  TERMINAL_VIEW_ITEM_SCHEMA,
   WAIT_INPUT_SCHEMA,
   WAIT_OUTPUT_SCHEMA,
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
   type TerminalIdentityDoc,
+  type TerminalLaunchDoc,
   type TerminalPresetsDoc,
   type TerminalServerControlMessage,
   type TerminalSession,
   type TerminalSessionsDoc,
   type TerminalSummaryDoc,
+  type TerminalWaitResult,
 } from '../src/terminal/contracts.js'
 import {
   BUILTIN_TERMINAL_PRESETS,
@@ -113,6 +123,8 @@ import {
   deletePresetFromDoc,
   filterTerminalsByScope,
   normalizePreferencesDoc,
+  pruneSessionLaunch,
+  toPublicPreset,
   validateKeybindingsList,
   validateMobileToolbarIds,
   injectModelFlagArgs,
@@ -1296,10 +1308,9 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
       defaults.map((p) => p.id),
       ['shell', 'agy', 'claude', 'codex'],
     )
-    assert.equal(defaults.find((p) => p.id === 'shell')?.command, undefined)
     assert.equal(defaults.find((p) => p.id === 'agy')?.probeBinary, 'agy')
 
-    // Save custom preset & override builtin
+    // Save custom preset & override builtin: launch config goes to the PRIVATE launch map only.
     const savedCustom = savePresetInDoc({ items: [] }, {
       id: 'htop-view',
       name: 'System Monitor',
@@ -1309,23 +1320,48 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
       probeBinary: 'htop',
     })
     assert.equal(savedCustom.saved.builtin, false)
-
-    const savedOverride = savePresetInDoc(savedCustom.nextDoc, {
-      id: 'agy',
-      name: 'Agy Custom',
-      command: 'agy',
-      args: ['--fast'],
-      probeBinary: 'agy',
+    assert.deepEqual(savedCustom.nextLaunch['htop-view'], {
+      command: 'htop',
+      args: ['-d', '10'],
+      env: { TERM_MODE: 'color' },
     })
-    const merged = mergePresets(savedOverride.nextDoc)
+    // Public doc + public projection NEVER carry command / args / env.
+    for (const publicItem of [savedCustom.saved, ...savedCustom.nextDoc.items]) {
+      assert.equal('command' in publicItem, false)
+      assert.equal('args' in publicItem, false)
+      assert.equal('env' in publicItem, false)
+    }
+    assert.equal(JSON.stringify(savedCustom.nextDoc).includes('TERM_MODE'), false)
+
+    const savedOverride = savePresetInDoc(
+      savedCustom.nextDoc,
+      { id: 'agy', name: 'Agy Custom', args: ['--fast'], probeBinary: 'agy' },
+      savedCustom.nextLaunch,
+    )
+    // Omitted `command` keeps the built-in `agy` executable while the override replaces args.
+    assert.equal(savedOverride.nextLaunch['agy']?.command, 'agy')
+    assert.deepEqual(savedOverride.nextLaunch['agy']?.args, ['--fast'])
+    const merged = mergePresets(savedOverride.nextDoc, savedOverride.nextLaunch)
     assert.equal(merged.find((p) => p.id === 'agy')?.name, 'Agy Custom')
     assert.equal(merged.find((p) => p.id === 'htop-view')?.command, 'htop')
+    assert.deepEqual(merged.find((p) => p.id === 'htop-view')?.env, { TERM_MODE: 'color' })
+    // Without the private launch map only the public projection is produced.
+    assert.equal(mergePresets(savedOverride.nextDoc).find((p) => p.id === 'htop-view')?.command, undefined)
 
-    // Deleting overridden builtin resets to builtin default
-    const resetRes = deletePresetFromDoc(savedOverride.nextDoc, 'agy')
+    // Deleting overridden builtin resets to builtin default and drops its private launch entry
+    const resetRes = deletePresetFromDoc(savedOverride.nextDoc, 'agy', savedOverride.nextLaunch)
     assert.equal(resetRes.deleted, true)
     assert.equal(resetRes.resetToBuiltin, true)
+    assert.equal(resetRes.nextLaunch['agy'], undefined)
     assert.equal(mergePresets(resetRes.nextDoc).find((p) => p.id === 'agy')?.name, 'Agy')
+
+    // Session launch entries are pruned together with their sessions.
+    const pruned = pruneSessionLaunch(
+      { sessions: { a: { command: 'sh' }, b: { command: 'vim' } }, presets: { c: { command: 'agy' } } },
+      new Set(['b']),
+    )
+    assert.deepEqual(Object.keys(pruned.sessions), ['b'])
+    assert.deepEqual(pruned.presets, { c: { command: 'agy' } })
 
     // Security rejections: NUL bytes, bad env keys, ALL reserved env keys
     assert.throws(() => validateCommandAndArgs('sh\0evil', undefined), /NUL/)
@@ -1522,6 +1558,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '', createdAt: 0 }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -1644,7 +1681,17 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     assert.equal(slowClient.concatBinaryUtf8().includes('live-for-fast-only'), false)
     assert.ok(slowClient.jsonMessages.some((m) => m.type === 'desynced' && m.reason === 'client_backpressure'))
 
-    // Debounced resize coalesces rapid resize frames into a single `refresh-client -C`
+    // An UNFOCUSED client's resize frames never reshape the shared tmux size.
+    const resizeCountBefore = currentPipe!.writtenCommands.filter((c) => c.startsWith('refresh-client -C')).length
+    fastClient.emitClientMessage({ type: 'resize', cols: 60, rows: 20 })
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(
+      currentPipe!.writtenCommands.filter((c) => c.startsWith('refresh-client -C')).length,
+      resizeCountBefore,
+    )
+
+    // Focused client: debounced resize coalesces rapid resize frames into a single `refresh-client -C`
+    fastClient.emitClientMessage({ type: 'focus', focused: true })
     fastClient.emitClientMessage({ type: 'resize', cols: 80, rows: 24 })
     fastClient.emitClientMessage({ type: 'resize', cols: 132, rows: 40 })
     await waitForCondition(() =>
@@ -1652,6 +1699,22 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     )
     const resizeCmds = currentPipe!.writtenCommands.filter((c) => c.startsWith('refresh-client -C'))
     assert.deepEqual(resizeCmds, ['refresh-client -C 132x40'])
+
+    // A hidden (unfocused) viewport reconnecting with stale dimensions must not resize the
+    // terminal the focused client is watching; its own focus later re-applies its size.
+    const hiddenClient = new FakeChannelClient()
+    actor.attachClient(hiddenClient, { cols: 48, rows: 12 })
+    await waitForCondition(() =>
+      hiddenClient.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+    )
+    assert.deepEqual(
+      currentPipe!.writtenCommands.filter((c) => c.startsWith('refresh-client -C')),
+      ['refresh-client -C 132x40'],
+    )
+    hiddenClient.emitClientMessage({ type: 'focus', focused: true })
+    await waitForCondition(() =>
+      currentPipe!.writtenCommands.some((c) => c === 'refresh-client -C 48x12'),
+    )
 
     actor.dispose()
   })
@@ -1808,6 +1871,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     })
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc,
       sessionsDoc,
@@ -1952,6 +2016,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'abcdef012345', createdAt: 1 }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -2142,6 +2207,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
       sessionsDoc,
@@ -2292,10 +2358,13 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       },
     }
 
+    const modelLaunchDoc = createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} })
+    const modelSessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
     const manager = new TerminalManager({
+      launchDoc: modelLaunchDoc,
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'aabbccddeeff', createdAt: 1 }),
-      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      sessionsDoc: modelSessionsDoc,
       presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
       summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
         attentionCount: 0,
@@ -2383,7 +2452,15 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       model: 'gemini-4-carbon-high',
     })
     assert.equal(created.item.model, 'gemini-4-carbon-high')
-    assert.deepEqual(created.item.args, ['--mode', 'plan', '--model', 'gemini-4-carbon-high'])
+    // Public DTO carries no launch config; the injected argv lives only in the private launch doc.
+    assert.equal('args' in created.item, false)
+    assert.equal('command' in created.item, false)
+    assert.equal('env' in created.item, false)
+    assert.deepEqual(modelLaunchDoc.get().sessions[created.item.id], {
+      command: 'agy',
+      args: ['--mode', 'plan', '--model', 'gemini-4-carbon-high'],
+    })
+    assert.equal(JSON.stringify(modelSessionsDoc.get()).includes('--model'), false)
     const spawnSep = spawnedArgs[0]!.indexOf('--')
     assert.deepEqual(spawnedArgs[0]!.slice(spawnSep), [
       '--',
@@ -2455,6 +2532,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -2545,6 +2623,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -2707,6 +2786,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -2864,6 +2944,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     }
 
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: '112233445566', createdAt: 1 }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -2942,6 +3023,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 
     let revokeCalled = 0
     const managerA = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: identityDocA,
       sessionsDoc: sessionsDocA,
@@ -3081,6 +3163,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     ])
 
     const managerB = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: ownerB, createdAt: Date.now() }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -3170,6 +3253,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
 
     // Fresh manager booting with persisted identity & sessions seamlessly re-attaches via reconcile()!
     const managerAReboot = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: identityDocA,
       sessionsDoc: sessionsDocA,
@@ -3203,6 +3287,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: owner, createdAt: Date.now() }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -3282,6 +3367,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)
     const manager = new TerminalManager({
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
       provider,
       identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: owner, createdAt: Date.now() }),
       sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
@@ -3725,5 +3811,599 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     assert.ok(actor.lastHumanInteractionAt > 0)
 
     actor.dispose()
+  })
+})
+
+// ===========================================================================
+// 7. Review regression hardening: admission, verified deletion, send serialization,
+//    WS bounds, hydration budget, redact-before-truncate
+// ===========================================================================
+
+interface LifecycleHooks {
+  nodeOnline: boolean
+  setOptionExitCode: number
+  killExitCode: number
+  listExitCode: number
+  /** Optional delay injected into every `exec` so concurrent creates interleave at await points. */
+  execDelayMs: number
+  remoteSessions: Array<{ sessionName: string; ownerId: string; terminalId: string }>
+  spawned: string[][]
+  respawned: string[][]
+  killed: string[][]
+  setOptions: string[][]
+}
+
+function createLifecycleProvider(hooks: LifecycleHooks): TerminalPipeProvider & { livePipe: () => FakePipeHandle } {
+  let cmdSeq = 1
+  let pipe: FakePipeHandle | undefined
+  return {
+    livePipe: () => pipe!,
+    getNodeInfo: (id) => (id === 'node-1' ? { id: 'node-1', online: hooks.nodeOnline, platform: 'linux' } : undefined),
+    async openPipeProcess() {
+      pipe = new FakePipeHandle((cmdLine, p) => {
+        const n = cmdSeq++
+        if (cmdLine.startsWith('display-message')) {
+          p.pushStdout(
+            `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+          )
+        } else if (cmdLine.startsWith('capture-pane')) {
+          p.pushStdout(`%begin 1700000000 ${n} 1\nsnapshot\n%end 1700000000 ${n} 1\n`)
+        } else {
+          p.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+        }
+      })
+      return pipe
+    },
+    async exec(_nodeId, command, args) {
+      if (hooks.execDelayMs > 0) await new Promise((r) => setTimeout(r, hooks.execDelayMs))
+      if (command === '/bin/sh') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
+        }
+      }
+      if (command === 'tmux' && args.includes('new-session')) {
+        hooks.spawned.push([...args])
+        const name = args[args.indexOf('-s') + 1] ?? 'unknown'
+        hooks.remoteSessions.push({ sessionName: name, ownerId: 'aabbccddeeff', terminalId: `id-${name}` })
+        return { exitCode: 0, stderr: '', stdout: '%0\n' }
+      }
+      if (command === 'tmux' && args.includes('respawn-pane')) {
+        hooks.respawned.push([...args])
+        return { exitCode: 0, stderr: '', stdout: '' }
+      }
+      if (command === 'tmux' && args.includes('set-option')) {
+        hooks.setOptions.push([...args])
+        // Mirror the real `@helmx_term_id` stamp so `list-sessions` can be owner/terminal verified.
+        const optIdx = args.indexOf('@helmx_term_id')
+        if (optIdx !== -1 && hooks.setOptionExitCode === 0) {
+          const target = args[optIdx - 1] ?? ''
+          const stamped = hooks.remoteSessions.find((s) => s.sessionName === target)
+          if (stamped !== undefined) stamped.terminalId = args[optIdx + 1] ?? stamped.terminalId
+        }
+        return { exitCode: hooks.setOptionExitCode, stderr: 'set-option failed', stdout: '' }
+      }
+      if (command === 'tmux' && args.includes('list-sessions')) {
+        if (hooks.listExitCode !== 0) return { exitCode: hooks.listExitCode, stderr: 'list failed', stdout: '' }
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: hooks.remoteSessions
+            .map((s) => `${s.sessionName}\t%0\t${s.ownerId}\t${s.terminalId}\t0\t\tbash\ttitle`)
+            .join('\n') + '\n',
+        }
+      }
+      if (command === 'tmux' && args.includes('kill-session')) {
+        hooks.killed.push([...args])
+        if (hooks.killExitCode !== 0) return { exitCode: hooks.killExitCode, stderr: 'kill failed', stdout: '' }
+        const idx = args.indexOf('-t')
+        const name = idx !== -1 ? args[idx + 1] : undefined
+        hooks.remoteSessions = hooks.remoteSessions.filter((s) => s.sessionName !== name)
+        return { exitCode: 0, stderr: '', stdout: '' }
+      }
+      return { exitCode: 0, stderr: '', stdout: '' }
+    },
+  }
+}
+
+function makeLaunchDocs() {
+  return {
+    sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+    launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
+  }
+}
+
+function createLifecycleManager(
+  hooks: LifecycleHooks,
+  extra?: { sessionsDoc?: ReturnType<typeof createMemoryDoc<TerminalSessionsDoc>>; launchDoc?: ReturnType<typeof createMemoryDoc<TerminalLaunchDoc>> },
+) {
+  const provider = createLifecycleProvider(hooks)
+  const docs = makeLaunchDocs()
+  const sessionsDoc = extra?.sessionsDoc ?? docs.sessionsDoc
+  const launchDoc = extra?.launchDoc ?? docs.launchDoc
+  const manager = new TerminalManager({
+    launchDoc,
+    provider,
+    identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'aabbccddeeff', createdAt: 1 }),
+    sessionsDoc,
+    presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+    summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+      attentionCount: 0,
+      attentionTone: 'neutral',
+      hasWorking: false,
+      terminals: [],
+    }),
+    debounceMs: 10,
+    silenceMs: 60_000,
+  })
+  return { manager, provider, sessionsDoc, launchDoc }
+}
+
+describe('builtin:terminal review regression hardening', () => {
+  it('JSON Schemas: steps reject empty steps, keys are bounded, and launch config never appears in public DTOs', TEST_TIMEOUT, () => {
+    assert.equal(TERMINAL_LAUNCH_DOC, 'launch')
+    // send.steps items must carry at least one non-empty action
+    assert.throws(
+      () => validateOrThrow(SEND_INPUT_SCHEMA, { id: 'term_x', steps: [{}] }, 'send'),
+      /validation_error|steps|anyOf|required/i,
+    )
+    assert.throws(
+      () => validateOrThrow(SEND_INPUT_SCHEMA, { id: 'term_x', steps: [{ text: '' }] }, 'send'),
+      /validation_error|steps|anyOf|required/i,
+    )
+    assert.doesNotThrow(() =>
+      validateOrThrow(SEND_INPUT_SCHEMA, { id: 'term_x', steps: [{ text: '', delayMs: 5 }, { key: 'Enter' }] }, 'send'),
+    )
+    // keys bounded at the schema boundary
+    assert.throws(
+      () => validateOrThrow(SEND_INPUT_SCHEMA, { id: 'term_x', keys: Array.from({ length: MAX_SEND_KEYS + 1 }, () => 'Enter') }, 'send'),
+      new RegExp(`keys must not have more than ${MAX_SEND_KEYS} items`)
+    )
+    assert.doesNotThrow(() =>
+      validateOrThrow(SEND_INPUT_SCHEMA, { id: 'term_x', keys: Array.from({ length: MAX_SEND_KEYS }, () => 'Enter') }, 'send'),
+    )
+    assert.equal((SEND_INPUT_SCHEMA.properties.keys as { maxItems?: number }).maxItems, MAX_SEND_KEYS)
+    // Public DTOs never carry launch configuration
+    for (const schema of [TERMINAL_VIEW_ITEM_SCHEMA, TERMINAL_PRESET_SCHEMA]) {
+      assert.equal('command' in schema.properties, false)
+      assert.equal('args' in schema.properties, false)
+      assert.equal('env' in schema.properties, false)
+    }
+    // preset_save still accepts launch configuration as INPUT (it is stored privately)
+    for (const key of ['command', 'args', 'env']) {
+      assert.ok(key in PRESET_SAVE_INPUT_SCHEMA.properties, `preset_save input must accept ${key}`)
+    }
+    assert.ok('resetDefaults' in PREFERENCES_SAVE_INPUT_SCHEMA.properties === false)
+    assert.equal('command' in toPublicPreset({ id: 'p', name: 'P', command: 'x', args: ['a'], env: { E: '1' } }), false)
+    assert.deepEqual(toPublicPreset({ id: 'p', name: 'P', command: 'x', args: ['a'], env: { E: '1' } }), { id: 'p', name: 'P' })
+  })
+
+  it('create: trimmed requestId shares one lock, capacity admission is atomic across concurrent creates, and failed provisioning is compensated', TEST_TIMEOUT, async () => {
+    const hooks: LifecycleHooks = {
+      nodeOnline: true,
+      setOptionExitCode: 0,
+      killExitCode: 0,
+      listExitCode: 0,
+      execDelayMs: 5,
+      remoteSessions: [],
+      spawned: [],
+      respawned: [],
+      killed: [],
+      setOptions: [],
+    }
+    const { manager, sessionsDoc, launchDoc } = createLifecycleManager(hooks)
+    await manager.start()
+
+    // A. `' req-dup-1'` and `'req-dup-1'` are the same idempotency key -> exactly one tmux spawn
+    const [a, b] = await Promise.all([
+      manager.create({ nodeId: 'node-1', cwd: '/work', requestId: ' req-dup-1', args: ['--flag'] }),
+      manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-dup-1', args: ['--flag'] }),
+    ])
+    assert.equal(a.deduplicated || b.deduplicated, true)
+    assert.equal(a.deduplicated && b.deduplicated, false)
+    assert.equal(a.item.id, b.item.id)
+    assert.equal(hooks.spawned.length, 1)
+    assert.equal(a.item.requestId, 'req-dup-1')
+    // Launch config lives only in the private doc
+    assert.deepEqual(launchDoc.get().sessions[a.item.id], { args: ['--flag'] })
+    assert.equal(JSON.stringify(sessionsDoc.get()).includes('--flag'), false)
+    assert.equal('args' in a.item, false)
+
+    // B. A failed ownership stamp aborts the create AND kills the already spawned tmux session
+    hooks.setOptionExitCode = 1
+    const beforeFailed = sessionsDoc.get().items.length
+    await assert.rejects(
+      manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'req-fail-1' }),
+      (err: unknown) =>
+        err instanceof HelmxError && err.code === 'terminal_create_failed' && err.status === 500,
+    )
+    assert.equal(sessionsDoc.get().items.length, beforeFailed)
+    assert.equal(Object.keys(launchDoc.get().sessions).length, beforeFailed)
+    assert.equal(hooks.spawned.length, 2)
+    assert.equal(hooks.killed.length, 1)
+    assert.equal(hooks.remoteSessions.length, 1)
+    hooks.setOptionExitCode = 0
+
+    // C. Atomic MAX_TERMINALS admission: 99 open + 3 concurrent creates (distinct requestIds) -> exactly 1 spawn
+    const existing = sessionsDoc.get().items
+    const filler: TerminalSession[] = Array.from({ length: MAX_TERMINALS - existing.length - 1 }, (_, i) => ({
+      id: `term_filler_${i}`,
+      nodeId: 'node-1',
+      cwd: '/work',
+      title: `filler ${i}`,
+      presetId: 'shell',
+      tmuxSessionName: `term_filler_${i}`,
+      ownerId: 'aabbccddeeff',
+      generation: 1,
+      createdAt: 1,
+      desiredState: 'open',
+    }))
+    sessionsDoc.set({ items: [...existing, ...filler] })
+    assert.equal(sessionsDoc.get().items.length, MAX_TERMINALS - 1)
+    const spawnedBefore = hooks.spawned.length
+    const results = await Promise.allSettled([
+      manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'cap-1' }),
+      manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'cap-2' }),
+      manager.create({ nodeId: 'node-1', cwd: '/work', requestId: 'cap-3' }),
+    ])
+    const fulfilled = results.filter((r) => r.status === 'fulfilled')
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    assert.equal(fulfilled.length, 1)
+    assert.equal(rejected.length, 2)
+    for (const r of rejected) {
+      assert.ok(r.reason instanceof HelmxError && r.reason.code === 'validation_error')
+      assert.match(r.reason.message, /Maximum of 100 active terminals reached/)
+    }
+    assert.equal(hooks.spawned.length, spawnedBefore + 1)
+    assert.equal(sessionsDoc.get().items.length, MAX_TERMINALS)
+    assert.equal(manager.list().items.length, MAX_TERMINALS)
+    // The rejected attempts did not leak records or launch entries
+    assert.equal(Object.keys(launchDoc.get().sessions).length, 2)
+
+    await manager.stop()
+  })
+
+  it('close/reconcile delete records only after the remote session is confirmed gone and keep retry tombstones otherwise', TEST_TIMEOUT, async () => {
+    const hooks: LifecycleHooks = {
+      nodeOnline: true,
+      setOptionExitCode: 0,
+      killExitCode: 0,
+      listExitCode: 0,
+      execDelayMs: 0,
+      remoteSessions: [],
+      spawned: [],
+      respawned: [],
+      killed: [],
+      setOptions: [],
+    }
+    const { manager, sessionsDoc, launchDoc } = createLifecycleManager(hooks)
+    await manager.start()
+    const created = await manager.create({ nodeId: 'node-1', cwd: '/work', presetId: 'agy', env: { API_TOKEN: 'secret-value' } })
+    const termId = created.item.id
+    assert.equal(JSON.stringify(sessionsDoc.get()).includes('secret-value'), false)
+    assert.equal(launchDoc.get().sessions[termId]?.env?.API_TOKEN, 'secret-value')
+    assert.equal('env' in created.item, false)
+
+    // 1. kill-session fails -> record kept as closing tombstone (retry state), launch entry retained
+    hooks.killExitCode = 1
+    const closedUnconfirmed = await manager.close({ id: termId })
+    assert.equal(closedUnconfirmed.tombstoned, true)
+    assert.equal(sessionsDoc.get().items.length, 1)
+    assert.equal(sessionsDoc.get().items[0]!.desiredState, 'closing')
+    assert.equal(launchDoc.get().sessions[termId]?.env?.API_TOKEN, 'secret-value')
+    assert.equal(manager.list().items.length, 0)
+
+    // 2. reconcile with a failed list-sessions cannot confirm anything -> tombstone retained
+    hooks.listExitCode = 1
+    await manager.reconcile('node-1')
+    assert.equal(sessionsDoc.get().items.length, 1)
+
+    // 3. reconcile with a failing kill -> tombstone still retained
+    hooks.listExitCode = 0
+    await manager.reconcile('node-1')
+    assert.equal(sessionsDoc.get().items.length, 1)
+    assert.equal(hooks.killed.length, 2)
+
+    // 4. kill succeeds -> record + private launch entry removed together
+    hooks.killExitCode = 0
+    await manager.reconcile('node-1')
+    assert.equal(sessionsDoc.get().items.length, 0)
+    assert.equal(launchDoc.get().sessions[termId], undefined)
+    assert.equal(hooks.remoteSessions.length, 0)
+
+    // 5. Confirmed kill on close deletes immediately (tombstoned: false)
+    const second = await manager.create({ nodeId: 'node-1', cwd: '/work' })
+    const closedConfirmed = await manager.close({ id: second.item.id })
+    assert.equal(closedConfirmed.tombstoned, false)
+    assert.equal(sessionsDoc.get().items.length, 0)
+    assert.equal(launchDoc.get().sessions[second.item.id], undefined)
+
+    await manager.stop()
+  })
+
+  it('send: in-flight requestId retries are coalesced, same-terminal input is serialized, and restart shares the operation lock', TEST_TIMEOUT, async () => {
+    const hooks: LifecycleHooks = {
+      nodeOnline: true,
+      setOptionExitCode: 0,
+      killExitCode: 0,
+      listExitCode: 0,
+      execDelayMs: 0,
+      remoteSessions: [],
+      spawned: [],
+      respawned: [],
+      killed: [],
+      setOptions: [],
+    }
+    const { manager, provider } = createLifecycleManager(hooks)
+    await manager.start()
+    const created = await manager.create({ nodeId: 'node-1', cwd: '/work' })
+    const termId = created.item.id
+    const pipe = provider.livePipe()
+    const sendKeysOf = () => pipe.writtenCommands.filter((c) => c.startsWith('send-keys'))
+
+    // A. A retry sharing an in-flight requestId waits for the first attempt instead of typing twice
+    const first = manager.send({ id: termId, text: 'inflight-text', steps: [{ delayMs: 250 }], requestId: 'inflight-1' })
+    await waitForCondition(() => sendKeysOf().length > 0)
+    const retry = await manager.send({ id: termId, text: 'inflight-text', steps: [{ delayMs: 250 }], requestId: 'inflight-1' })
+    assert.equal(retry.deduplicated, true)
+    const firstRes = await first
+    assert.equal(firstRes.deduplicated, false)
+    // The literal was typed exactly once (hex-encoded UTF-8 chunk) despite two concurrent calls
+    assert.equal(sendKeysOf().filter((c) => c.includes('69 6e 66 6c 69 67 68 74')).length, 1)
+
+    // B. Two concurrent sends to the same terminal never interleave keystrokes
+    const before = sendKeysOf().length
+    await Promise.all([
+      manager.send({ id: termId, keys: ['Up', 'Up', 'Up'] }),
+      manager.send({ id: termId, keys: ['Down', 'Down', 'Down'] }),
+    ])
+    const batch = sendKeysOf().slice(before).map((c) => (c.endsWith('Up') ? 'U' : c.endsWith('Down') ? 'D' : '?'))
+    assert.equal(batch.join(''), 'UUUDDD')
+
+    // C. restart waits for an in-flight multi-step send on the same terminal (shared op lock)
+    const respawnBefore = hooks.respawned.length
+    let sendDoneAt = 0
+    const slowSend = manager
+      .send({ id: termId, steps: [{ text: 'slow' }, { delayMs: 300 }, { key: 'Enter' }] })
+      .then((r) => {
+        sendDoneAt = Date.now()
+        return r
+      })
+    await waitForCondition(() => sendKeysOf().length > before + 6)
+    const restartAt = Date.now()
+    const restarted = await manager.restart({ id: termId })
+    await slowSend
+    assert.equal(restarted.item.generation, 2)
+    assert.equal(hooks.respawned.length, respawnBefore + 1)
+    assert.ok(sendDoneAt > 0 && restartAt > 0)
+    assert.ok(sendDoneAt <= Date.now())
+    // The slow send's Enter keystroke was written BEFORE the respawn was issued
+    const enterIdx = pipe.writtenCommands.lastIndexOf(sendKeysOf().find((c) => c.endsWith('Enter')) ?? '')
+    assert.ok(enterIdx >= 0)
+
+    // D. keys beyond MAX_SEND_KEYS are rejected at the action boundary (400)
+    await assert.rejects(
+      manager.send({ id: termId, keys: Array.from({ length: MAX_SEND_KEYS + 1 }, () => 'Enter') }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    await manager.stop()
+  })
+
+  it('WS keys frames are bounded and rejected wholesale on any non-allowlisted token', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let currentPipe: FakePipeHandle | undefined
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return currentPipe
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+    const actor = new TerminalActor({
+      session: {
+        id: 'term_keys1',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'Keys Bounds',
+        presetId: 'shell',
+        tmuxSessionName: 'term_keys1',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+    await actor.attach()
+    const client = new FakeChannelClient()
+    actor.attachClient(client)
+    await waitForCondition(() => client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
+
+    const count = () => currentPipe!.writtenCommands.filter((c) => c.startsWith('send-keys')).length
+
+    // Oversized frame (33 keys) is dropped entirely
+    client.emitClientMessage({ type: 'keys', keys: Array.from({ length: MAX_SEND_KEYS + 1 }, () => 'Enter') })
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(count(), 0)
+
+    // A frame carrying ANY invalid token is rejected wholesale (never partially delivered)
+    client.emitClientMessage({ type: 'keys', keys: ['Enter', 'BOGUS; kill-server'] })
+    client.emitClientMessage({ type: 'keys', keys: [42, 'Enter'] })
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(count(), 0)
+
+    // A valid bounded frame is delivered in order
+    client.emitClientMessage({ type: 'keys', keys: ['Up', 'Down', 'Enter'] })
+    await waitForCondition(() => count() === 3)
+    assert.deepEqual(
+      currentPipe!.writtenCommands.filter((c) => c.startsWith('send-keys')).map((c) => c.split(' ').pop()),
+      ['Up', 'Down', 'Enter'],
+    )
+
+    actor.dispose()
+  })
+
+  it('hydration snapshot honours the byte budget (newest lines kept) and desyncs congested clients instead of buffering unboundedly', TEST_TIMEOUT, async () => {
+    let cmdSeq = 1
+    let currentPipe: FakePipeHandle | undefined
+    const mkProvider = (): TerminalPipeProvider => ({
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t120\t32\t0\t\tbash\tshell\t\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            // 400 lines x ~1000 bytes = ~400 KiB > 256 KiB budget: oldest lines must be dropped
+            const lines: string[] = []
+            for (let i = 0; i < 400; i += 1) lines.push(`L${String(i).padStart(3, '0')}:${'x'.repeat(990)}`)
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n${lines.join('\n')}\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return currentPipe
+      },
+      async exec() {
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+    const caps: NodeTmuxCapabilities = {
+      platform: 'linux',
+      supported: true,
+      tmuxAvailable: true,
+      supportsControlMode: true,
+      supportsExtendedKeys: true,
+      supportsAllowPassthrough: true,
+      supportsSubscription: false,
+      supportsPauseAfter: false,
+      supportsSendKeysHexUtf8: true,
+      installedBinaries: {},
+      probedAt: Date.now(),
+    }
+    const session: TerminalSession = {
+      id: 'term_budget',
+      nodeId: 'local',
+      cwd: '/repo',
+      title: 'Budget',
+      presetId: 'shell',
+      tmuxSessionName: 'term_budget',
+      ownerId: 'aabbccddeeff',
+      generation: 1,
+      createdAt: Date.now(),
+      desiredState: 'open',
+    }
+    const actor = new TerminalActor({
+      session,
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: caps,
+      provider: mkProvider(),
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+    await actor.attach()
+    const client = new FakeChannelClient()
+    actor.attachClient(client)
+    await waitForCondition(() => client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'))
+    const text = client.concatBinaryUtf8()
+    const bytes = utf8Encoder.encode(text).length
+    assert.ok(bytes <= MAX_HYDRATION_SNAPSHOT_BYTES + 64, `snapshot bytes ${bytes} must stay within budget`)
+    assert.ok(text.includes('L399:'), 'newest (visible) lines must survive')
+    assert.equal(text.includes('L000:'), false, 'oldest lines are dropped first')
+
+    // Congested client: >512 KiB already buffered -> desynced instead of receiving the snapshot
+    const congested = new FakeChannelClient()
+    congested.mockBufferedAmount = MAX_CLIENT_BUFFERED_BYTES
+    actor.attachClient(congested)
+    await waitForCondition(() =>
+      congested.jsonMessages.some((m) => m.type === 'desynced' && m.reason === 'client_backpressure'),
+    )
+    assert.equal(congested.concatBinaryUtf8().includes('L399:'), false)
+
+    actor.dispose()
+  })
+
+  it('wait matchedLine redacts BEFORE the 240-char bound so a truncated secret never leaks a prefix', TEST_TIMEOUT, async () => {
+    const SECRET = 'SECRET_TOKEN_12345'
+    const hooks: LifecycleHooks = {
+      nodeOnline: true,
+      setOptionExitCode: 0,
+      killExitCode: 0,
+      listExitCode: 0,
+      execDelayMs: 0,
+      remoteSessions: [],
+      spawned: [],
+      respawned: [],
+      killed: [],
+      setOptions: [],
+    }
+    const provider = createLifecycleProvider(hooks)
+    const docs = makeLaunchDocs()
+    const manager = new TerminalManager({
+      launchDoc: docs.launchDoc,
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'aabbccddeeff', createdAt: 1 }),
+      sessionsDoc: docs.sessionsDoc,
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      redact: (text) => text.replaceAll(SECRET, '[REDACTED]'),
+      debounceMs: 10,
+      silenceMs: 60_000,
+    })
+    await manager.start()
+    const created = await manager.create({ nodeId: 'node-1', cwd: '/work' })
+    // Truncate-first would leak `'X'*225 + ' SECRET_TOKE'` (a secret prefix); redact-first cannot.
+    const line = `${'X'.repeat(225)} ${SECRET} DONE_MARKER`
+    provider.livePipe().pushStdout(`%output %0 ${line}\n`)
+    // `wait` scans the ring buffer first; poll through the public API until the chunk has been consumed.
+    let res: TerminalWaitResult | undefined
+    await waitForCondition(async () => {
+      res = (await manager.wait({ id: created.item.id, matchText: 'DONE_MARKER', timeoutMs: 200 })) as TerminalWaitResult
+      return res.status === 'matched'
+    })
+    assert.equal(res!.status, 'matched')
+    assert.ok(res!.matchedLine !== undefined)
+    assert.equal(Array.from(res!.matchedLine!).length, MAX_WAIT_MATCHED_LINE_LENGTH)
+    assert.ok(res!.matchedLine!.includes('[REDACTED]'))
+    assert.equal(res!.matchedLine!.includes('SECRET_TOK'), false)
+    assert.equal(res!.matchedLine!.includes(SECRET), false)
+    await manager.stop()
   })
 })

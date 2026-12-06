@@ -131,9 +131,6 @@ export interface TerminalPreset {
   id: string
   name: string
   icon?: string
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
   probeBinary?: string
   statusStrategy?: TerminalPresetStatusStrategy
   blockedPatterns?: string[]
@@ -284,7 +281,6 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     id: 'agy',
     name: 'Antigravity (agy)',
     icon: 'sparkles',
-    command: 'agy',
     probeBinary: 'agy',
     statusStrategy: 'agent-heuristic',
     modelFlag: '--model',
@@ -302,7 +298,6 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     id: 'claude',
     name: 'Claude Code',
     icon: 'bot',
-    command: 'claude',
     probeBinary: 'claude',
     statusStrategy: 'agent-hook',
     modelFlag: '--model',
@@ -318,7 +313,6 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     id: 'codex',
     name: 'Codex CLI',
     icon: 'code',
-    command: 'codex',
     probeBinary: 'codex',
     statusStrategy: 'agent-heuristic',
     modelFlag: '--model',
@@ -524,16 +518,8 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
       const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
       const name = typeof item['name'] === 'string' ? item['name'].trim() : ''
       if (id === '' || name === '') continue
-      const args = Array.isArray(item['args'])
-        ? item['args'].filter((a): a is string => typeof a === 'string')
-        : undefined
-      const env = isRecord(item['env'])
-        ? Object.fromEntries(
-            Object.entries(item['env']).filter(
-              (entry): entry is [string, string] => typeof entry[1] === 'string',
-            ),
-          )
-        : undefined
+      // `command` / `args` / `env` are launch configuration stored in the plugin's PRIVATE doc and
+      // are intentionally never part of the public `presets` projection (they may carry secrets).
       const blockedPatterns = Array.isArray(item['blockedPatterns'])
         ? item['blockedPatterns'].filter((p): p is string => typeof p === 'string')
         : undefined
@@ -559,9 +545,6 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
         id,
         name,
         ...(typeof item['icon'] === 'string' && item['icon'].trim() !== '' ? { icon: item['icon'] } : {}),
-        ...(typeof item['command'] === 'string' && item['command'].trim() !== '' ? { command: item['command'] } : {}),
-        ...(args !== undefined && args.length > 0 ? { args } : {}),
-        ...(env !== undefined && Object.keys(env).length > 0 ? { env } : {}),
         ...(typeof item['probeBinary'] === 'string' && item['probeBinary'].trim() !== ''
           ? { probeBinary: item['probeBinary'] }
           : {}),
@@ -1326,6 +1309,10 @@ export const TERMINAL_COPY = {
   presetName: { en: 'Display Name', 'zh-CN': '显示名称' },
   presetCommand: { en: 'Command', 'zh-CN': '执行命令' },
   presetArgs: { en: 'Arguments (one per line)', 'zh-CN': '参数（每行一个，严格 argv）' },
+  presetLaunchKeep: {
+    en: 'Command / arguments are stored privately and not echoed back. Leave blank to keep the existing launch configuration; enter a value to replace it.',
+    'zh-CN': '执行命令与参数私有存储、不会回显。留空将保留现有启动配置；填写则替换。',
+  },
   presetProbeBinary: { en: 'Probe Binary (PATH)', 'zh-CN': '探测二进制名（PATH）' },
   presetStrategy: { en: 'Status Strategy', 'zh-CN': '状态观测策略' },
   presetBlockedPatterns: { en: 'Blocked Patterns (one per line)', 'zh-CN': '阻塞特征词（每行一个）' },

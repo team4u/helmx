@@ -26,7 +26,10 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import {
+  TERMINAL_LAUNCH_DOC,
   TERMINAL_PLUGIN_ID,
+  TERMINAL_PRESETS_DOC,
+  TERMINAL_SESSIONS_DOC,
   TERMINAL_SUMMARY_DOC,
   type TerminalCompletionItem,
   type TerminalPresetModelsResult,
@@ -664,6 +667,165 @@ test(
     await assert.rejects(
       kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: termRemote.id }),
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // Empty step objects are rejected at the JSON Schema boundary (consistent with the runtime rule)
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: termRemote.id, steps: [{}] }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', { id: termRemote.id, steps: [{ text: '' }] }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'send', {
+        id: termRemote.id,
+        keys: Array.from({ length: 33 }, () => 'Enter'),
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // -----------------------------------------------------------------------
+    // 7c. Scope & data-boundary contracts: private launch doc, fail-closed restrictToCwd
+    //     guard (actions, `@` resolver, Mod+K search/suggest), and global preset write guard.
+    // -----------------------------------------------------------------------
+    const UNREGISTERED_TOKEN_VALUE = 'unregistered-token-value-42'
+    const envTerm = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
+      nodeId: 'local',
+      cwd: workDir,
+      presetId: 'shell',
+      command: '/bin/sh',
+      env: { UNREGISTERED_TOKEN: UNREGISTERED_TOKEN_VALUE },
+      title: 'Env Private',
+    })) as { item: TerminalViewItem }
+    ownerIds.add(envTerm.item.ownerId)
+
+    // Public docs / DTOs never carry launch configuration, even for secrets SecretStash does not know.
+    const assertNoLaunchConfig = (item: Record<string, unknown>): void => {
+      assert.equal('command' in item, false)
+      assert.equal('args' in item, false)
+      assert.equal('env' in item, false)
+    }
+    assertNoLaunchConfig(envTerm.item as unknown as Record<string, unknown>)
+    const publicSessions = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_SESSIONS_DOC)
+      .value as { items: Array<Record<string, unknown>> }
+    assert.ok(publicSessions.items.some((i) => i['id'] === envTerm.item.id))
+    for (const item of publicSessions.items) assertNoLaunchConfig(item)
+    assert.equal(JSON.stringify(publicSessions).includes(UNREGISTERED_TOKEN_VALUE), false)
+    const publicPresets = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC)
+      .value as { items: Array<Record<string, unknown>> }
+    for (const item of publicPresets.items) assertNoLaunchConfig(item)
+    const presetsListed = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'presets_list', {})) as {
+      items: Array<Record<string, unknown>>
+    }
+    assert.ok(presetsListed.items.some((p) => p['id'] === 'agy'))
+    for (const item of presetsListed.items) assertNoLaunchConfig(item)
+    // The private launch doc is not readable through the public doc surface at all.
+    assert.throws(
+      () => kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_LAUNCH_DOC),
+      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found' && err.status === 404,
+    )
+    // restart keeps behaving with the privately stored launch config (generation bumps, no DTO leak)
+    const envRestart = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'restart', {
+      id: envTerm.item.id,
+    })) as { item: TerminalViewItem }
+    assert.equal(envRestart.item.generation, 2)
+    assertNoLaunchConfig(envRestart.item as unknown as Record<string, unknown>)
+
+    // Presets are global: conversation-bound preset writes are refused.
+    await kernel.profiles.save({ id: 'scoped-worker', name: 'Scoped Worker', tags: [], skills: [], restrictToCwd: true })
+    const scopedDir = join(workDir, 'scoped')
+    await mkdir(scopedDir, { recursive: true })
+    const scopedConv = await kernel.conversations.createConversation({
+      title: 'scoped terminal guard',
+      profileId: 'scoped-worker',
+      cwd: scopedDir,
+    })
+    const presetsBeforeGuard = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_save', { id: 'rogue', name: 'Rogue' }, { conversationId: scopedConv.id }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 403,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_delete', { id: 'shell' }, { conversationId: scopedConv.id }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 403,
+    )
+    assert.deepEqual(kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value, presetsBeforeGuard)
+
+    // Fail-closed: a conversation that cannot be resolved never widens to unrestricted access.
+    const scopeRefused = (err: unknown): boolean =>
+      err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'complete_terminals', { conversationId: 999_999 }),
+      scopeRefused,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {}, { conversationId: 999_999 }),
+      scopeRefused,
+    )
+
+    // Restricted conversation: only same-node terminals inside the conversation cwd are visible/operable.
+    const scopedTerm = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
+      nodeId: 'local',
+      cwd: scopedDir,
+      presetId: 'shell',
+      title: 'Scoped Shell',
+    })) as { item: TerminalViewItem }
+    ownerIds.add(scopedTerm.item.ownerId)
+    const scopedList = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {}, { conversationId: scopedConv.id })) as {
+      items: TerminalViewItem[]
+    }
+    assert.deepEqual(scopedList.items.map((i) => i.id), [scopedTerm.item.id])
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', { id: termLocal.id }, { conversationId: scopedConv.id }),
+      scopeRefused,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', { nodeId: 'local', cwd: workDir }, { conversationId: scopedConv.id }),
+      scopeRefused,
+    )
+
+    // `@` context resolver honours the conversation scope (outside cwd -> 403, inside -> content).
+    const scopedSummary = kernel.conversations.getConversation(scopedConv.id)
+    await assert.rejects(
+      termResolver.resolve({
+        reference: { provider: TERMINAL_PLUGIN_ID, id: termLocal.id, label: 'outside' },
+        conversation: scopedSummary,
+        maxBytes: 4_096,
+      }),
+      scopeRefused,
+    )
+    const scopedResolved = await termResolver.resolve({
+      reference: { provider: TERMINAL_PLUGIN_ID, id: scopedTerm.item.id, label: 'scoped' },
+      conversation: scopedSummary,
+      maxBytes: 4_096,
+    })
+    assert.ok(scopedResolved.content.startsWith(`[Terminal ${scopedTerm.item.id}`))
+
+    // Mod+K search / suggest only surface in-scope terminals and return nothing when scope is unverifiable.
+    const searchSignal = new AbortController().signal
+    const scopedSuggest = (await termSearch.suggest(
+      { surface: { kind: 'conversation', conversationId: scopedConv.id }, limit: 10 },
+      searchSignal,
+    )) as Array<{ id: string }>
+    assert.deepEqual(scopedSuggest.map((i) => i.id), [`terminal:${scopedTerm.item.id}`])
+    const scopedSearch = (await termSearch.search(
+      { query: 'Shell', limit: 10, conversationId: scopedConv.id },
+      searchSignal,
+    )) as Array<{ id: string }>
+    assert.ok(scopedSearch.length > 0)
+    assert.ok(scopedSearch.every((i) => i.id === `terminal:${scopedTerm.item.id}`))
+    assert.deepEqual(
+      await termSearch.suggest(
+        { surface: { kind: 'conversation', conversationId: 999_999 }, limit: 10 },
+        searchSignal,
+      ),
+      [],
+    )
+    assert.deepEqual(
+      await termSearch.search({ query: 'Shell', limit: 10, conversationId: 999_999 }, searchSignal),
+      [],
     )
 
     // -----------------------------------------------------------------------

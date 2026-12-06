@@ -446,16 +446,7 @@ export function CreateTerminalDrawer({
                     }
                     title={preset.name}
                     meta={
-                      preset.command ? (
-                        <span className="mono">
-                          {preset.command}
-                          {preset.args && preset.args.length > 0
-                            ? ` ${preset.args.join(' ')}`
-                            : ''}
-                        </span>
-                      ) : (
-                        <span>{preset.id}</span>
-                      )
+                      <span className="mono">{preset.id}</span>
                     }
                     trailing={
                       preset.probeBinary !== undefined && probed !== undefined ? (
@@ -593,12 +584,14 @@ function emptyPresetDraft(): PresetDraft {
 }
 
 function presetToDraft(preset: TerminalPreset): PresetDraft {
+  // Launch configuration is private (never projected to the client): the editor opens blank and
+  // saving without re-entering keeps the stored command / arguments.
   return {
     id: preset.id,
     name: preset.name,
     icon: preset.icon ?? 'terminal',
-    command: preset.command ?? '',
-    argsText: (preset.args ?? []).join('\n'),
+    command: '',
+    argsText: '',
     probeBinary: preset.probeBinary ?? '',
     statusStrategy: preset.statusStrategy ?? 'shell',
     blockedPatternsText: (preset.blockedPatterns ?? []).join('\n'),
@@ -823,7 +816,7 @@ export function PresetManagerDrawer({
                 title={preset.name}
                 meta={
                   <span className="mono">
-                    {preset.command ?? 'login-shell'}
+                    {preset.id}
                     {preset.probeBinary ? ` · probe:${preset.probeBinary}` : ''}
                   </span>
                 }
@@ -877,6 +870,7 @@ export function PresetManagerDrawer({
                   onChange={(e) => setDraft({ ...draft, argsText: e.target.value })}
                 />
               </Field>
+              {!draft.isNew ? <HelperText>{t(TERMINAL_COPY.presetLaunchKeep)}</HelperText> : null}
               <Field label={t(TERMINAL_COPY.presetProbeBinary)}>
                 <Input
                   mono
