@@ -1,14 +1,32 @@
 /**
- * Optional built-in virtual keyboard for mobile terminals (`MobileVirtualKeyboard`).
- * Avoids OS IME auto-capitalization, predictive-text swallowing, and missing terminal keys.
+ * Upgraded 3-layout self-drawn mobile virtual keyboard (`MobileVirtualKeyboard`):
+ * - Full `abc` (QWERTY), `123` (numbers + common terminal punctuation), `sym` (brackets/pipes/
+ *   backticks/operators), plus `fn` (F1-F12 & navigation) layers;
+ * - 3-state Shift (`off` -> `once` -> `locked` on double-tap within 300ms);
+ * - Backspace hold repeat (`350ms` delay, `70ms` interval) and pointer slide-off cancel (`> 20px`);
+ * - Every key prevents default on `pointerdown` / `mousedown` / `touchstart` so OS native keyboard
+ *   never steals focus or pops up;
+ * - Zero Emoji (all icons via `<HelmxIcon>`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import './terminal-input.css'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  type TouchEvent,
+} from 'react'
 import { HelmxIcon } from '@helmx/ui'
+import { usePluginTranslator } from '@helmx/plugin-client'
 import { applyCtrlModifier } from './mobile-helpers.ts'
+import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 
-type KeyboardLayer = 'letters' | 'numbers' | 'symbols' | 'fn'
-type ShiftMode = 'lower' | 'upper' | 'caps'
+export type VirtualKeyboardLayout = 'abc' | '123' | 'sym' | 'fn'
+export type VirtualKeyboardShiftState = 'off' | 'once' | 'locked'
 
 export interface MobileVirtualKeyboardProps {
   disabled?: boolean
@@ -18,30 +36,40 @@ export interface MobileVirtualKeyboardProps {
   onEnter: () => void
   onConsumeCtrl?: () => void
   onClose?: () => void
+  className?: string
 }
 
-const CHAR_ROWS: Record<Exclude<KeyboardLayer, 'fn'>, readonly (readonly string[])[]> = {
-  letters: [
-    ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
-    ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
-    ['z', 'x', 'c', 'v', 'b', 'n', 'm'],
-  ],
-  numbers: [
-    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
-    ['-', '/', ':', ';', '(', ')', '$', '&', '@', '"'],
-    ['.', ',', '?', '!', "'"],
-  ],
-  symbols: [
-    ['[', ']', '{', '}', '#', '%', '^', '*', '+', '='],
-    ['_', '\\', '|', '~', '<', '>', '`', '$', '/', ':'],
-    ['.', ',', '?', '!', "'"],
-  ],
+interface PointerTracker {
+  startX: number
+  startY: number
+  slotId: string
+  value: string
+  isChar: boolean
+  cancelled: boolean
 }
 
 interface FnKeyItem {
   id: string
   label: string
   sequence: string
+}
+
+const CHAR_ROWS: Record<Exclude<VirtualKeyboardLayout, 'fn'>, readonly (readonly string[])[]> = {
+  abc: [
+    ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+    ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+    ['z', 'x', 'c', 'v', 'b', 'n', 'm'],
+  ],
+  '123': [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['-', '/', ':', ';', '(', ')', '$', '&', '@', '"'],
+    ['.', ',', '?', '!', "'"],
+  ],
+  sym: [
+    ['[', ']', '{', '}', '#', '%', '^', '*', '+', '='],
+    ['_', '\\', '|', '~', '<', '>', '`', '$', '/', ':'],
+    ['.', ',', '?', '!', "'"],
+  ],
 }
 
 const FN_ROWS: readonly (readonly FnKeyItem[])[] = [
@@ -72,7 +100,17 @@ const FN_ROWS: readonly (readonly FnKeyItem[])[] = [
 ]
 
 const BACKSPACE_REPEAT_DELAY_MS = 350
-const BACKSPACE_REPEAT_INTERVAL_MS = 75
+const BACKSPACE_REPEAT_INTERVAL_MS = 70
+const SHIFT_DOUBLE_TAP_MS = 300
+const SLIDE_CANCEL_THRESHOLD_PX = 20
+const POINTER_CLICK_DEDUP_MS = 80
+
+function preventFocusEvent(
+  e: PointerEvent<HTMLElement> | MouseEvent<HTMLElement> | TouchEvent<HTMLElement>,
+): void {
+  if ('cancelable' in e && e.cancelable === false) return
+  e.preventDefault()
+}
 
 export function MobileVirtualKeyboard({
   disabled = false,
@@ -82,21 +120,37 @@ export function MobileVirtualKeyboard({
   onEnter,
   onConsumeCtrl,
   onClose,
+  className,
 }: MobileVirtualKeyboardProps): ReactNode {
-  const [layer, setLayer] = useState<KeyboardLayer>('letters')
-  const [shift, setShift] = useState<ShiftMode>('lower')
-  const delayRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const t = usePluginTranslator()
+  const [layout, setLayout] = useState<VirtualKeyboardLayout>('abc')
+  const [shift, setShift] = useState<VirtualKeyboardShiftState>('off')
+  const [pressedSlots, setPressedSlots] = useState<ReadonlySet<string>>(() => new Set())
+  const [previewSlot, setPreviewSlot] = useState<string | null>(null)
+  const [backspacePressed, setBackspacePressed] = useState(false)
+
+  const trackersRef = useRef<Map<number, PointerTracker>>(new Map())
+  const lastShiftTapAtRef = useRef(0)
+  const lastPointerHandledRef = useRef<{ slotId: string; at: number } | null>(null)
+  const backspaceStartRef = useRef<{ pointerId: number; x: number; y: number; cancelled: boolean } | null>(
+    null,
+  )
+  const backspaceDelayRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const backspaceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const onBackspaceRef = useRef(onBackspace)
+  onBackspaceRef.current = onBackspace
 
   const clearBackspaceTimers = useCallback((): void => {
-    if (delayRef.current !== null) {
-      clearTimeout(delayRef.current)
-      delayRef.current = null
+    if (backspaceDelayRef.current !== null) {
+      clearTimeout(backspaceDelayRef.current)
+      backspaceDelayRef.current = null
     }
-    if (intervalRef.current !== null) {
-      clearInterval(intervalRef.current)
-      intervalRef.current = null
+    if (backspaceIntervalRef.current !== null) {
+      clearInterval(backspaceIntervalRef.current)
+      backspaceIntervalRef.current = null
     }
+    backspaceStartRef.current = null
+    setBackspacePressed(false)
   }, [])
 
   useEffect(() => clearBackspaceTimers, [clearBackspaceTimers])
@@ -105,125 +159,272 @@ export function MobileVirtualKeyboard({
     if (disabled) clearBackspaceTimers()
   }, [disabled, clearBackspaceTimers])
 
+  const releaseSlotVisual = useCallback((slotId: string): void => {
+    setPressedSlots((prev) => {
+      if (!prev.has(slotId)) return prev
+      const next = new Set(prev)
+      next.delete(slotId)
+      return next
+    })
+    setPreviewSlot((curr) => (curr === slotId ? null : curr))
+  }, [])
+
   const emitChar = useCallback(
     (ch: string): void => {
       if (disabled) return
-      const resolved =
-        layer === 'letters' && shift !== 'lower' ? ch.toUpperCase() : ch
+      const resolved = layout === 'abc' && shift !== 'off' ? ch.toUpperCase() : ch
       const finalSeq = ctrlActive ? applyCtrlModifier(resolved) : resolved
       onInput(finalSeq)
       if (ctrlActive) onConsumeCtrl?.()
-      if (shift === 'upper') setShift('lower')
+      if (shift === 'once') setShift('off')
     },
-    [disabled, layer, shift, ctrlActive, onInput, onConsumeCtrl],
+    [disabled, layout, shift, ctrlActive, onInput, onConsumeCtrl],
   )
 
-  const handleShiftPress = (): void => {
+  const handleShiftPress = useCallback((): void => {
     if (disabled) return
-    setShift((prev) => (prev === 'lower' ? 'upper' : prev === 'upper' ? 'caps' : 'lower'))
+    const now = Date.now()
+    const elapsed = now - lastShiftTapAtRef.current
+    lastShiftTapAtRef.current = now
+
+    setShift((prev) => {
+      if (prev === 'off') return 'once'
+      if (prev === 'once') return elapsed <= SHIFT_DOUBLE_TAP_MS ? 'locked' : 'off'
+      return 'off'
+    })
+  }, [disabled])
+
+  const handleKeyPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    slotId: string,
+    value: string,
+    isChar: boolean,
+  ): void => {
+    e.preventDefault()
+    if (disabled) return
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId)
+    } catch {
+      // Ignore synthetic pointer ids without active browser capture.
+    }
+    trackersRef.current.set(e.pointerId, {
+      startX: e.clientX,
+      startY: e.clientY,
+      slotId,
+      value,
+      isChar,
+      cancelled: false,
+    })
+    setPressedSlots((prev) => {
+      if (prev.has(slotId)) return prev
+      const next = new Set(prev)
+      next.add(slotId)
+      return next
+    })
+    setPreviewSlot(slotId)
   }
 
-  const handleBackspaceDown = (): void => {
+  const handleKeyPointerMove = (e: PointerEvent<HTMLButtonElement>): void => {
+    const tracker = trackersRef.current.get(e.pointerId)
+    if (!tracker || tracker.cancelled) return
+    const dx = Math.abs(e.clientX - tracker.startX)
+    const dy = Math.abs(e.clientY - tracker.startY)
+    if (dx > SLIDE_CANCEL_THRESHOLD_PX || dy > SLIDE_CANCEL_THRESHOLD_PX) {
+      tracker.cancelled = true
+      releaseSlotVisual(tracker.slotId)
+    }
+  }
+
+  const handleKeyPointerUp = (e: PointerEvent<HTMLButtonElement>): void => {
+    const tracker = trackersRef.current.get(e.pointerId)
+    trackersRef.current.delete(e.pointerId)
+    if (tracker) {
+      releaseSlotVisual(tracker.slotId)
+    }
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      // Ignore synthetic capture release errors.
+    }
+
+    if (!tracker) return
+    lastPointerHandledRef.current = { slotId: tracker.slotId, at: Date.now() }
+    if (!tracker.cancelled && !disabled) {
+      if (tracker.isChar) {
+        emitChar(tracker.value)
+      } else {
+        onInput(tracker.value)
+      }
+    }
+  }
+
+  const handleKeyPointerCancel = (e: PointerEvent<HTMLButtonElement>): void => {
+    const tracker = trackersRef.current.get(e.pointerId)
+    trackersRef.current.delete(e.pointerId)
+    if (tracker) {
+      releaseSlotVisual(tracker.slotId)
+      lastPointerHandledRef.current = { slotId: tracker.slotId, at: Date.now() }
+    }
+  }
+
+  const handleKeyClickFallback = (slotId: string, value: string, isChar: boolean): void => {
     if (disabled) return
-    onBackspace()
+    const recent = lastPointerHandledRef.current
+    if (recent && recent.slotId === slotId && Date.now() - recent.at < POINTER_CLICK_DEDUP_MS) {
+      return
+    }
+    if (isChar) {
+      emitChar(value)
+    } else {
+      onInput(value)
+    }
+  }
+
+  const handleBackspacePointerDown = (e: PointerEvent<HTMLButtonElement>): void => {
+    e.preventDefault()
+    if (disabled) return
     clearBackspaceTimers()
-    delayRef.current = setTimeout(() => {
-      intervalRef.current = setInterval(() => {
-        onBackspace()
+    backspaceStartRef.current = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      cancelled: false,
+    }
+    setBackspacePressed(true)
+    onBackspaceRef.current()
+    lastPointerHandledRef.current = { slotId: 'vk-backspace', at: Date.now() }
+
+    backspaceDelayRef.current = setTimeout(() => {
+      backspaceDelayRef.current = null
+      if (!backspaceStartRef.current || backspaceStartRef.current.cancelled) return
+      onBackspaceRef.current()
+      backspaceIntervalRef.current = setInterval(() => {
+        if (!backspaceStartRef.current || backspaceStartRef.current.cancelled) {
+          clearBackspaceTimers()
+          return
+        }
+        onBackspaceRef.current()
       }, BACKSPACE_REPEAT_INTERVAL_MS)
     }, BACKSPACE_REPEAT_DELAY_MS)
   }
 
-  const renderCharRows = (charLayer: Exclude<KeyboardLayer, 'fn'>): ReactNode => {
-    const rows = CHAR_ROWS[charLayer]
+  const handleBackspacePointerMove = (e: PointerEvent<HTMLButtonElement>): void => {
+    const start = backspaceStartRef.current
+    if (!start || start.pointerId !== e.pointerId || start.cancelled) return
+    const dx = Math.abs(e.clientX - start.x)
+    const dy = Math.abs(e.clientY - start.y)
+    if (dx > SLIDE_CANCEL_THRESHOLD_PX || dy > SLIDE_CANCEL_THRESHOLD_PX) {
+      start.cancelled = true
+      clearBackspaceTimers()
+    }
+  }
+
+  const handleBackspaceClickFallback = (): void => {
+    if (disabled) return
+    const recent = lastPointerHandledRef.current
+    if (recent && recent.slotId === 'vk-backspace' && Date.now() - recent.at < POINTER_CLICK_DEDUP_MS) {
+      return
+    }
+    onBackspaceRef.current()
+  }
+
+  const renderCharButton = (ch: string, rowIdx: number, colIdx: number): ReactNode => {
+    const display = layout === 'abc' && shift !== 'off' ? ch.toUpperCase() : ch
+    const slotId = `vk-${layout}-${rowIdx}-${colIdx}`
+    const isPressed = pressedSlots.has(slotId)
+    const showPreview = isPressed && previewSlot === slotId
+
+    return (
+      <div key={slotId} className="term-vk-key-slot">
+        {showPreview ? (
+          <div className="term-vk-preview" aria-hidden="true">
+            {display}
+          </div>
+        ) : null}
+        <button
+          type="button"
+          disabled={disabled}
+          className={`term-vk-key${isPressed ? ' term-vk-key--pressed' : ''}`}
+          onPointerDown={(e) => handleKeyPointerDown(e, slotId, ch, true)}
+          onPointerMove={handleKeyPointerMove}
+          onPointerUp={handleKeyPointerUp}
+          onPointerCancel={handleKeyPointerCancel}
+          onMouseDown={preventFocusEvent}
+          onTouchStart={preventFocusEvent}
+          onClick={() => handleKeyClickFallback(slotId, ch, true)}
+        >
+          {display}
+        </button>
+      </div>
+    )
+  }
+
+  const renderCharRows = (charLayout: Exclude<VirtualKeyboardLayout, 'fn'>): ReactNode => {
+    const rows = CHAR_ROWS[charLayout]
+    const shiftClass =
+      shift === 'locked'
+        ? ' term-vk-key--shift-locked'
+        : shift === 'once'
+          ? ' term-vk-key--shift-once'
+          : ''
+
     return (
       <>
         <div className="term-vk-row">
-          {rows[0]!.map((ch) => {
-            const display = charLayer === 'letters' && shift !== 'lower' ? ch.toUpperCase() : ch
-            return (
-              <button
-                key={ch}
-                type="button"
-                disabled={disabled}
-                className="term-vk-key"
-                onPointerDown={(e) => e.preventDefault()}
-                onClick={() => emitChar(ch)}
-              >
-                {display}
-              </button>
-            )
-          })}
+          {rows[0]!.map((ch, idx) => renderCharButton(ch, 0, idx))}
         </div>
-        <div className="term-vk-row term-vk-row--indent">
-          {rows[1]!.map((ch) => {
-            const display = charLayer === 'letters' && shift !== 'lower' ? ch.toUpperCase() : ch
-            return (
-              <button
-                key={ch}
-                type="button"
-                disabled={disabled}
-                className="term-vk-key"
-                onPointerDown={(e) => e.preventDefault()}
-                onClick={() => emitChar(ch)}
-              >
-                {display}
-              </button>
-            )
-          })}
+        <div className={`term-vk-row${charLayout === 'abc' ? ' term-vk-row--indent' : ''}`}>
+          {rows[1]!.map((ch, idx) => renderCharButton(ch, 1, idx))}
         </div>
         <div className="term-vk-row">
-          {charLayer === 'letters' ? (
+          {charLayout === 'abc' ? (
             <button
               type="button"
               disabled={disabled}
-              className={`term-vk-key term-vk-key--wide${shift !== 'lower' ? ' term-vk-key--active' : ''}`}
-              aria-label="Shift"
-              aria-pressed={shift !== 'lower'}
-              onPointerDown={(e) => e.preventDefault()}
+              className={`term-vk-key term-vk-key--wide${shiftClass}`}
+              aria-label={t(TERMINAL_INPUT_COPY.vkShift)}
+              aria-pressed={shift !== 'off'}
+              data-shift-state={shift}
+              data-testid="vk-shift-key"
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onTouchStart={preventFocusEvent}
               onClick={handleShiftPress}
             >
               <HelmxIcon name="arrow-up" size={14} />
-              {shift === 'caps' ? <span className="term-vk-caps-dot" /> : null}
+              {shift === 'locked' ? <span className="term-vk-caps-bar" /> : null}
             </button>
           ) : (
             <button
               type="button"
               disabled={disabled}
-              className="term-vk-key term-vk-key--wide"
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => setLayer(charLayer === 'numbers' ? 'symbols' : 'numbers')}
+              className="term-vk-key term-vk-key--wide term-vk-key--mod"
+              data-testid="vk-sym-toggle"
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onTouchStart={preventFocusEvent}
+              onClick={() => setLayout(charLayout === '123' ? 'sym' : '123')}
             >
-              {charLayer === 'numbers' ? '#+=' : '123'}
+              {charLayout === '123' ? '#+=' : '123'}
             </button>
           )}
-          {rows[2]!.map((ch) => {
-            const display = charLayer === 'letters' && shift !== 'lower' ? ch.toUpperCase() : ch
-            return (
-              <button
-                key={ch}
-                type="button"
-                disabled={disabled}
-                className="term-vk-key"
-                onPointerDown={(e) => e.preventDefault()}
-                onClick={() => emitChar(ch)}
-              >
-                {display}
-              </button>
-            )
-          })}
+          {rows[2]!.map((ch, idx) => renderCharButton(ch, 2, idx))}
           <button
             type="button"
             disabled={disabled}
-            className="term-vk-key term-vk-key--wide"
-            aria-label="Backspace"
-            onPointerDown={(e) => {
-              e.preventDefault()
-              handleBackspaceDown()
-            }}
+            className={`term-vk-key term-vk-key--wide${backspacePressed ? ' term-vk-key--pressed' : ''}`}
+            aria-label={t(TERMINAL_INPUT_COPY.vkBackspace)}
+            data-testid="vk-backspace-key"
+            onPointerDown={handleBackspacePointerDown}
+            onPointerMove={handleBackspacePointerMove}
             onPointerUp={clearBackspaceTimers}
             onPointerCancel={clearBackspaceTimers}
             onPointerLeave={clearBackspaceTimers}
+            onMouseDown={preventFocusEvent}
+            onTouchStart={preventFocusEvent}
+            onClick={handleBackspaceClickFallback}
           >
             <HelmxIcon name="arrow-left" size={14} />
           </button>
@@ -234,50 +435,69 @@ export function MobileVirtualKeyboard({
 
   return (
     <div
-      className="term-vk-root"
+      className={`term-vk-root${className ? ` ${className}` : ''}`}
       role="group"
-      aria-label="Virtual Keyboard"
+      aria-label={t(TERMINAL_INPUT_COPY.vkLabel)}
       data-testid="terminal-virtual-keyboard"
+      data-layout={layout}
+      onMouseDown={preventFocusEvent}
+      onPointerDown={preventFocusEvent}
+      onTouchStart={preventFocusEvent}
     >
-      {layer === 'fn' ? (
+      {layout === 'fn' ? (
         <>
-          {FN_ROWS.map((row, idx) => (
-            <div key={idx} className="term-vk-row">
-              {row.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={disabled}
-                  className="term-vk-key term-vk-key--fn"
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => onInput(item.sequence)}
-                >
-                  {item.label}
-                </button>
-              ))}
+          {FN_ROWS.map((row, rowIdx) => (
+            <div key={rowIdx} className="term-vk-row">
+              {row.map((item) => {
+                const slotId = `vk-fn-${item.id}`
+                const isPressed = pressedSlots.has(slotId)
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={disabled}
+                    className={`term-vk-key term-vk-key--fn${isPressed ? ' term-vk-key--pressed' : ''}`}
+                    onPointerDown={(e) => handleKeyPointerDown(e, slotId, item.sequence, false)}
+                    onPointerMove={handleKeyPointerMove}
+                    onPointerUp={handleKeyPointerUp}
+                    onPointerCancel={handleKeyPointerCancel}
+                    onMouseDown={preventFocusEvent}
+                    onTouchStart={preventFocusEvent}
+                    onClick={() => handleKeyClickFallback(slotId, item.sequence, false)}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
             </div>
           ))}
         </>
       ) : (
-        renderCharRows(layer)
+        renderCharRows(layout)
       )}
 
       <div className="term-vk-row">
         <button
           type="button"
           disabled={disabled}
-          className="term-vk-key term-vk-key--wide"
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={() => setLayer((prev) => (prev === 'letters' ? 'numbers' : 'letters'))}
+          className="term-vk-key term-vk-key--wide term-vk-key--mod"
+          data-testid="vk-layout-toggle"
+          onPointerDown={preventFocusEvent}
+          onMouseDown={preventFocusEvent}
+          onTouchStart={preventFocusEvent}
+          onClick={() => setLayout((prev) => (prev === 'abc' ? '123' : 'abc'))}
         >
-          {layer === 'letters' ? '123' : 'ABC'}
+          {layout === 'abc' ? '123' : 'ABC'}
         </button>
         <button
           type="button"
           disabled={disabled}
-          className={`term-vk-key term-vk-key--mod${layer === 'fn' ? ' term-vk-key--active' : ''}`}
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={() => setLayer((prev) => (prev === 'fn' ? 'letters' : 'fn'))}
+          className={`term-vk-key term-vk-key--mod${layout === 'fn' ? ' term-vk-key--active' : ''}`}
+          aria-pressed={layout === 'fn'}
+          onPointerDown={preventFocusEvent}
+          onMouseDown={preventFocusEvent}
+          onTouchStart={preventFocusEvent}
+          onClick={() => setLayout((prev) => (prev === 'fn' ? 'abc' : 'fn'))}
         >
           Fn
         </button>
@@ -285,7 +505,10 @@ export function MobileVirtualKeyboard({
           type="button"
           disabled={disabled}
           className="term-vk-key term-vk-key--space"
-          onPointerDown={(e) => e.preventDefault()}
+          aria-label={t(TERMINAL_INPUT_COPY.vkSpace)}
+          onPointerDown={preventFocusEvent}
+          onMouseDown={preventFocusEvent}
+          onTouchStart={preventFocusEvent}
           onClick={() => emitChar(' ')}
         >
           Space
@@ -294,8 +517,10 @@ export function MobileVirtualKeyboard({
           type="button"
           disabled={disabled}
           className="term-vk-key term-vk-key--wide term-vk-key--accent"
-          aria-label="Enter"
-          onPointerDown={(e) => e.preventDefault()}
+          aria-label={t(TERMINAL_INPUT_COPY.vkEnter)}
+          onPointerDown={preventFocusEvent}
+          onMouseDown={preventFocusEvent}
+          onTouchStart={preventFocusEvent}
           onClick={() => {
             if (!disabled) onEnter()
           }}
@@ -306,8 +531,10 @@ export function MobileVirtualKeyboard({
           <button
             type="button"
             className="term-vk-key term-vk-key--mod"
-            aria-label="Hide virtual keyboard"
-            onPointerDown={(e) => e.preventDefault()}
+            aria-label={t(TERMINAL_INPUT_COPY.vkClose)}
+            onPointerDown={preventFocusEvent}
+            onMouseDown={preventFocusEvent}
+            onTouchStart={preventFocusEvent}
             onClick={onClose}
           >
             <HelmxIcon name="chevron-down" size={14} />
