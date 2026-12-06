@@ -436,12 +436,10 @@ export type TouchInertiaScrollOptions = TouchScrollOptions
 export const LONG_PRESS_MS = 320
 export const MOVE_SLOP_PX = 8
 export const LONG_PRESS_MOVE_SLOP_PX = MOVE_SLOP_PX
-/** Distance (px) per discrete SGR mouse-wheel tick in mouse-reporting TUIs (~2.5 row heights for 1:1 speed). */
-export const TUI_MOUSE_WHEEL_STEP_PX = 40
-/** Maximum discrete SGR wheel clicks emitted per single input/animation frame. */
-export const MAX_TUI_CLICKS_PER_EVENT = 6
+/** Distance (px) per discrete SGR mouse-wheel tick in mobile mouse-reporting TUIs (parity with `tern` `STEP = 20`). */
+export const TUI_MOUSE_WHEEL_STEP_PX = 20
 export const MIN_FLICK_VELOCITY_PX_MS = 0.28
-export const MAX_FLICK_VELOCITY_PX_MS = 6.5
+export const MAX_FLICK_VELOCITY_PX_MS = 8.0
 export const STOP_FLICK_VELOCITY_PX_MS = 0.04
 /** Pausing finger still longer than 50ms before lift cancels momentum inertia (zero ghost fling). */
 export const FLICK_HOLD_STALE_MS = 50
@@ -715,7 +713,7 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       const rawClicks = Math.trunc(tuiStepAccumulator / TUI_MOUSE_WHEEL_STEP_PX)
       if (rawClicks === 0) return
       tuiStepAccumulator -= rawClicks * TUI_MOUSE_WHEEL_STEP_PX
-      const clickCount = Math.min(MAX_TUI_CLICKS_PER_EVENT, Math.abs(rawClicks))
+      const clickCount = Math.abs(rawClicks)
       const wheelDelta = rawClicks > 0 ? -1 : 1
       const deltaLineMode = typeof WheelEvent.DOM_DELTA_LINE === 'number' ? WheelEvent.DOM_DELTA_LINE : 1
       runSynthetic(() => {
