@@ -130,8 +130,10 @@ import {
   classifyAgentScreen,
   detectAgentKindFromCommand,
   detectAgentKindFromProcessArgs,
+  findEphemeralDescendantPids,
   isInteractiveShellCommand,
   matchBlockedTailHeuristic,
+  parseDescendantProcessPids,
   parseHookStatePayload,
   projectTerminalSummary,
   sanitizeSignalSummary,
@@ -3725,5 +3727,337 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     assert.ok(actor.lastHumanInteractionAt > 0)
 
     actor.dispose()
+  })
+
+  it('parseDescendantProcessPids & findEphemeralDescendantPids parse multi-level POSIX ps trees, exclude zombies/unrelated trees, and diff against baseline', TEST_TIMEOUT, () => {
+    const psOut = [
+      '    1     0 Ss',
+      ' 1000     1 Ss',
+      ' 1001  1000 Sl+',
+      ' 1002  1001 Sl',
+      ' 2001  1001 S',
+      ' 2002  2001 R',
+      ' 2003  2001 Z+',
+      ' 9999     1 S',
+      ' 9998  9999 S',
+    ].join('\n')
+
+    const descendants = parseDescendantProcessPids(psOut, 1000)
+    assert.deepEqual([...descendants].sort((a, b) => a - b), [1001, 1002, 2001, 2002])
+
+    const baseline = new Set([1001, 1002])
+    assert.deepEqual(findEphemeralDescendantPids(descendants, baseline), [2001, 2002])
+    assert.deepEqual(findEphemeralDescendantPids(new Set([1001, 1002]), baseline), [])
+    assert.equal(parseDescendantProcessPids('', 1000).size, 0)
+    assert.equal(parseDescendantProcessPids(psOut, 0).size, 0)
+  })
+
+  it('TerminalStateMachine fast-enters working, clears stale unreadAttention, holds idle during background work, and enforces handoff window on release', TEST_TIMEOUT, () => {
+    let now = 10_000
+    const pendingEvents: boolean[] = []
+    const sm = new TerminalStateMachine({
+      presetId: 'agy',
+      statusStrategy: 'agent-heuristic',
+      debounceMs: 400,
+      pendingIdleMs: 1_200,
+      timers: {
+        now: () => now,
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+      },
+      getTailLines: () => [],
+      onPendingIdleChange: (active) => pendingEvents.push(active),
+    })
+    sm.setProcessState('running')
+    sm.setFocusedClients(0)
+
+    // 1. Fast-enter working commits immediately without waiting for 400ms debounce
+    sm.onScreenCapture(['⠋ Thinking...'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    // 2. Background work active holds working across quiet screen captures (ZERO premature green)
+    sm.setBackgroundWorkActive(true)
+    now += 300
+    sm.onScreenCapture(['> Ready prompt'])
+    now += 300
+    sm.onScreenCapture(['> Ready prompt'])
+    now += 300
+    sm.onScreenCapture(['> Ready prompt'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+    assert.equal(sm.isPendingIdleActive(), false)
+
+    // 3. Releasing background work enters PendingIdle handoff requiring >= pendingIdleMs (1200ms)
+    sm.setBackgroundWorkActive(false)
+    assert.equal(sm.isPendingIdleActive(), true)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    // Even after 3 captures within 500ms, handoff window keeps working so waking agent never flashes green
+    now += 250
+    sm.onScreenCapture(['> Ready prompt'])
+    now += 250
+    sm.onScreenCapture(['> Ready prompt'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    // Agent wakes up during handoff -> cancels PendingIdle seamlessly
+    now += 250
+    sm.onScreenCapture(['⠙ Summarizing results...'])
+    assert.equal(sm.isPendingIdleActive(), false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    // 4. Async idle verification pending holds PendingIdle commit until released
+    sm.setIdleVerificationPending(true)
+    now += 250
+    sm.onScreenCapture(['> Done'])
+    now += 250
+    sm.onScreenCapture(['> Done'])
+    now += 250
+    sm.onScreenCapture(['> Done'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working', 'must wait while ps verification is in-flight')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    sm.setIdleVerificationPending(false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.unreadAttention, true)
+
+    // 5. Starting a new working turn immediately clears stale unreadAttention
+    now += 100
+    sm.onScreenCapture(['⠹ Starting next task...'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.unreadAttention, false)
+
+    sm.dispose()
+  })
+
+  it('TerminalActor holds working while ephemeral background child processes exist under pane_pid (agent + shell + daemon promotion) and marks unreadAttention once truly done', TEST_TIMEOUT, async () => {
+    const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const waitUntil = async (predicate: () => boolean, timeoutMs = 2_500): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (!predicate()) {
+        if (Date.now() >= deadline) {
+          throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
+        }
+        await waitMs(20)
+      }
+    }
+
+    // --- Part A: Agent terminal running a background child process ---
+    let psOutput = [
+      '1000    1 Ss',
+      '1001 1000 Sl+', // CLI process
+      '1002 1001 Sl',  // persistent MCP server in baseline
+    ].join('\n')
+    let screenText = '> Idle prompt\n? for shortcuts'
+    let cmdSeq = 1
+    let currentPipe: FakePipeHandle | undefined
+
+    const agentProvider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        currentPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tagy\tagy\t\t1000\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n${screenText}\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return currentPipe
+      },
+      async exec(_nodeId, command) {
+        if (command === 'ps') {
+          return { stdout: psOutput, stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const agentActor = new TerminalActor({
+      session: {
+        id: 'term_bg_agent',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'BG Agent Guard',
+        presetId: 'agy',
+        tmuxSessionName: 'term_bg_agent',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'agy'),
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        tmuxVersion: 'tmux 3.5a',
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: true,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: { agy: true },
+        probedAt: Date.now(),
+      },
+      provider: agentProvider,
+      debounceMs: 0,
+      pendingIdleMs: 60,
+      sendGraceMs: 40,
+      bgProcessWatchIntervalMs: 30,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    try {
+      await agentActor.attach()
+      await waitMs(40)
+      assert.equal(agentActor.getDetailedRuntime().agentSignal.kind, 'idle_hint')
+      assert.equal(agentActor.getDetailedRuntime().unreadAttention, false)
+
+      // Agent starts working and spawns an ephemeral background command (PID 2001)
+      screenText = '⠋ Running command...\nesc to cancel'
+      psOutput = [
+        '1000    1 Ss',
+        '1001 1000 Sl+',
+        '1002 1001 Sl',
+        '2001 1001 S', // ephemeral background command
+      ].join('\n')
+      currentPipe!.pushStdout('%output %0 working\\012\n')
+      await waitUntil(() => agentActor.getDetailedRuntime().agentSignal.kind === 'working')
+
+      // Agent pauses its foreground turn while background PID 2001 is still running:
+      // screen looks idle, yet actor MUST stay working with unreadAttention === false!
+      screenText = '> Waiting for background command...\n? for shortcuts'
+      currentPipe!.pushStdout('%output %0 paused\\012\n')
+      await waitMs(700)
+      assert.equal(agentActor.getDetailedRuntime().agentSignal.kind, 'working')
+      assert.equal(agentActor.getDetailedRuntime().unreadAttention, false)
+
+      // Background PID 2001 finishes -> watcher releases hold -> handoff confirms idle -> turns green!
+      psOutput = [
+        '1000    1 Ss',
+        '1001 1000 Sl+',
+        '1002 1001 Sl',
+      ].join('\n')
+      await waitUntil(() => agentActor.getDetailedRuntime().agentSignal.kind === 'idle_hint')
+      assert.equal(agentActor.getDetailedRuntime().unreadAttention, true)
+
+      // Daemon promotion: turn 2 leaves a persistent daemon PID 3001; user submits turn 3 ->
+      // PID 3001 is promoted into baseline so turn 3 completes cleanly to green.
+      screenText = '⠋ Starting dev server...'
+      psOutput = [
+        '1000    1 Ss',
+        '1001 1000 Sl+',
+        '1002 1001 Sl',
+        '3001 1001 S',
+      ].join('\n')
+      currentPipe!.pushStdout('%output %0 start-daemon\\012\n')
+      await waitUntil(() => agentActor.getDetailedRuntime().agentSignal.kind === 'working')
+      assert.equal(agentActor.getDetailedRuntime().unreadAttention, false)
+
+      screenText = '> Dev server started\n? for shortcuts'
+      currentPipe!.pushStdout('%output %0 daemon-idle\\012\n')
+      await waitMs(700)
+      assert.equal(agentActor.getDetailedRuntime().agentSignal.kind, 'working')
+
+      // User explicitly submits a new turn while daemon 3001 is running -> promotes 3001 into baseline
+      await agentActor.sendInput({ text: 'check status', enter: true })
+      await waitUntil(() => agentActor.getDetailedRuntime().agentSignal.kind === 'idle_hint')
+      assert.equal(agentActor.getDetailedRuntime().unreadAttention, true)
+    } finally {
+      agentActor.dispose()
+    }
+
+    // --- Part B: Plain Shell terminal running `sleep 10 &` ---
+    let shellPsOutput = '5000    1 Ss\n'
+    let shellSeq = 1
+    let shellPipe: FakePipeHandle | undefined
+    const shellProvider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess() {
+        shellPipe = new FakePipeHandle((cmdLine, pipe) => {
+          const n = shellSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\tzsh\tzsh\t\t5000\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        return shellPipe
+      },
+      async exec(_nodeId, command) {
+        if (command === 'ps') {
+          return { stdout: shellPsOutput, stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const shellActor = new TerminalActor({
+      session: {
+        id: 'term_bg_shell',
+        nodeId: 'local',
+        cwd: '/repo',
+        title: 'BG Shell Guard',
+        presetId: 'shell',
+        tmuxSessionName: 'term_bg_shell',
+        ownerId: 'aabbccddeeff',
+        generation: 1,
+        createdAt: Date.now(),
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS[0],
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: true,
+        tmuxVersion: 'tmux 3.5a',
+        supportsControlMode: true,
+        supportsExtendedKeys: true,
+        supportsAllowPassthrough: true,
+        supportsSubscription: true,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+        installedBinaries: {},
+        probedAt: Date.now(),
+      },
+      provider: shellProvider,
+      debounceMs: 0,
+      pendingIdleMs: 60,
+      sendGraceMs: 40,
+      bgProcessWatchIntervalMs: 30,
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    try {
+      await shellActor.attach()
+      await waitMs(40)
+      assert.equal(shellActor.getDetailedRuntime().agentSignal.kind, 'idle_hint')
+
+      // User starts a background shell job (`sleep 10 &`) -> foreground remains `zsh`
+      shellPsOutput = '5000    1 Ss\n5001 5000 S\n'
+      await shellActor.sendInput({ text: 'sleep 10 &', enter: true })
+      await waitUntil(() => shellActor.getDetailedRuntime().agentSignal.kind === 'working')
+      assert.equal(shellActor.getDetailedRuntime().unreadAttention, false)
+
+      // Background job exits -> transitions to idle_hint + unreadAttention === true (green!)
+      shellPsOutput = '5000    1 Ss\n'
+      await waitUntil(() => shellActor.getDetailedRuntime().agentSignal.kind === 'idle_hint')
+      assert.equal(shellActor.getDetailedRuntime().unreadAttention, true)
+    } finally {
+      shellActor.dispose()
+    }
   })
 })
