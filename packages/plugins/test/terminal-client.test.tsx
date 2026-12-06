@@ -78,6 +78,7 @@ const {
   buildXtermTheme,
   getActiveWebglLeaseOwner,
   resetWebglLeaseRegistryForTest,
+  stripTerminalQueryResponses,
 } = await import('../src/terminal/client/xterm-manager.ts')
 const {
   attachCopyOnSelect,
@@ -980,6 +981,40 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(getActiveWebglLeaseOwner(), null)
     elA.remove()
     elB.remove()
+
+    // stripTerminalQueryResponses drops DECRPM, DA1/DA2, and OSC 10/11/12 replies while preserving user keys
+    assert.equal(
+      stripTerminalQueryResponses('\x1b[?2026;0$y\x1b[?2027;0$y\x1b]11;rgb:1818/1818/1c1c\x1b\\'),
+      '',
+    )
+    assert.equal(
+      stripTerminalQueryResponses('\x1b[?62;4c\x1b[>0;276;0c\x1b]10;rgb:ffff/ffff/ffff\x07'),
+      '',
+    )
+    assert.equal(stripTerminalQueryResponses('\x1b[A'), '\x1b[A')
+    assert.equal(stripTerminalQueryResponses('\x1b[Z'), '\x1b[Z')
+    assert.equal(stripTerminalQueryResponses('hi\x1b[?2026;0$y!'), 'hi!')
+
+    // XtermManager drops pure synthetic query replies on onData while forwarding real input
+    const emittedData: string[] = []
+    const elC = document.createElement('div')
+    document.body.appendChild(elC)
+    const mgrC = new XtermManager({
+      leaseId: 'term-query-filter',
+      theme: 'dark',
+      fontSize: 13,
+      active: true,
+      ctors,
+      onData: (d) => emittedData.push(d),
+    })
+    mgrC.mount(elC)
+    const fakeC = tracker.terminals[tracker.terminals.length - 1]!
+    fakeC.emitUserInput('\x1b[?2026;0$y\x1b]11;rgb:1818/1818/1c1c\x1b\\')
+    fakeC.emitUserInput('\x1b[?62;4c')
+    fakeC.emitUserInput('ls\r')
+    assert.deepEqual(emittedData, ['ls\r'])
+    mgrC.dispose()
+    elC.remove()
   })
 
   test('TerminalViewport renders node-restarting banner, search bar, TextSelectionOverlay with Ask Helmx, and MobileControls + VirtualKeyboard', TIMEOUT, async () => {

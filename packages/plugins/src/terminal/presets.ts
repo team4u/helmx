@@ -56,7 +56,6 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze
     statusStrategy: 'agent-heuristic' as const,
     blockedPatterns: ['Do you want to proceed?', '(y/n)', '[y/N]', '[Y/n]'],
     modelFlag: '--model',
-    defaultModel: 'gemini-4-neon-high',
     models: [
       { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
       { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },

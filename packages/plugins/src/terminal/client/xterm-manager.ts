@@ -54,6 +54,19 @@ const DefaultWebglAddonCtor = (): typeof WebglAddon => resolveCjsExport<typeof W
 
 export const RESIZE_DEBOUNCE_MS = 80
 
+const TERMINAL_QUERY_RESPONSE_RE =
+  /\x1b\[\?[0-9;]*\$y|\x1b\[[?>][0-9;]*c|\x1b\]1[012];rgb:[^\x07\x1b]*(?:\x07|\x1b\\)/g
+
+/**
+ * Strips synthetic xterm.js terminal query replies (DECRPM, DA1/DA2, OSC 10/11/12)
+ * before forwarding `onData` to tmux, since tmux terminates PTY queries server-side
+ * and late browser replies otherwise leak verbatim into interactive CLI prompts.
+ */
+export function stripTerminalQueryResponses(data: string): string {
+  if (!data.includes('\x1b')) return data
+  return data.replace(TERMINAL_QUERY_RESPONSE_RE, '')
+}
+
 // ---------------------------------------------------------------------------
 // Single-lease WebGL registry (only one active terminal holds a WebGL context)
 // ---------------------------------------------------------------------------
@@ -371,7 +384,15 @@ export class XtermManager {
     }
 
     if (options.onData) {
-      this.disposables.push(this.terminal.onData(options.onData))
+      const emitData = options.onData
+      this.disposables.push(
+        this.terminal.onData((raw) => {
+          const cleaned = stripTerminalQueryResponses(raw)
+          if (cleaned.length > 0) {
+            emitData(cleaned)
+          }
+        }),
+      )
     }
     if (options.onBell) {
       this.disposables.push(this.terminal.onBell(options.onBell))
