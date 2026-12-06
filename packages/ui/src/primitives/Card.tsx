@@ -40,8 +40,10 @@ export interface SelectCardProps extends Omit<React.ComponentPropsWithoutRef<'ar
   title: React.ReactNode
   /** Optional leading 32x32 rounded icon box: HelmxIcon name string or custom ReactNode. */
   icon?: string | React.ReactNode
-  /** Optional inline non-interactive badges/status lights rendered right next to `title`. */
+  /** Optional inline non-interactive static badges rendered right next to `title` (use `status` for right-aligned `StatusLight`). */
   badges?: React.ReactNode
+  /** Optional right-aligned status indicator (typically `<StatusLight>`) placed in the header aligned with the title row. */
+  status?: React.ReactNode
   /** Optional secondary line rendered inside the trigger below `title`. */
   subtitle?: React.ReactNode
   /** Optional 2-line clamped natural-language description rendered below the header. */
@@ -174,6 +176,7 @@ export const SelectCard = React.forwardRef<HTMLElement, SelectCardProps>(functio
     title,
     icon,
     badges,
+    status,
     subtitle,
     description,
     actions,
@@ -191,6 +194,7 @@ export const SelectCard = React.forwardRef<HTMLElement, SelectCardProps>(functio
 ) {
   const hasIcon = hasNode(icon)
   const hasBadges = hasNode(badges)
+  const hasStatus = hasNode(status)
   const hasSubtitle = hasNode(subtitle)
   const hasDescription = hasNode(description)
   const hasActions = hasNode(actions)
@@ -241,6 +245,7 @@ export const SelectCard = React.forwardRef<HTMLElement, SelectCardProps>(functio
             {hasSubtitle ? <span className="helmx-card-subtitle">{subtitle}</span> : null}
           </span>
         </button>
+        {hasStatus ? <span className="helmx-select-card-status">{status}</span> : null}
         {hasActions ? (
           <div
             className="helmx-card-actions"

@@ -292,6 +292,7 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
     { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
     { key: 'n1', label: 'Architecture', icon: 'file-text', preview: true, statusTone: 'background', statusLabel: 'Background running' },
     { key: 'n2', label: 'Sprint Plan', icon: 'message-square', dirty: true, statusTone: 'working', statusLabel: 'Running' },
+    { key: 'n3', label: 'Draft Notes', icon: 'file-text', dirty: true },
   ]
 
   const workspaceHtml = renderToString(
@@ -311,6 +312,7 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
   assert.match(workspaceHtml, /aria-label="Workspace tabs"/)
   assert.match(workspaceHtml, /aria-selected="true"/)
   assert.match(workspaceHtml, /is-preview/)
+  assert.match(workspaceHtml, /has-indicator/)
   assert.match(workspaceHtml, /helmx-tab-strip-dirty/)
   assert.match(workspaceHtml, /helmx-status-light-sm/)
   assert.match(workspaceHtml, /helmx-status-light-background/)
@@ -323,6 +325,17 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
   assert.match(workspaceHtml, /helmx-tab-strip-trailing/)
   assert.doesNotMatch(workspaceHtml, /Close Recent/, 'fixed tab must not render a close button')
 
+  // Verify single right-side indicator grammar in DOM: statusTone wins over dirty (never two dots),
+  // no StatusLight left of icon/label on closable tabs, and non-closable tabs place dot after label.
+  const ssrHost = document.createElement('div')
+  ssrHost.innerHTML = workspaceHtml
+  const n2Item = ssrHost.querySelector<HTMLElement>('.helmx-tab-strip-item[data-tab-key="n2"]')!
+  assert.ok(n2Item.querySelector('.helmx-tab-strip-trigger .helmx-status-light') === null, 'closable trigger must not render StatusLight on the left')
+  assert.ok(n2Item.querySelector('.helmx-tab-strip-close .helmx-status-light-working') !== null, 'closable close slot renders StatusLight')
+  assert.ok(n2Item.querySelector('.helmx-tab-strip-dirty') === null, 'statusTone takes priority over dirty — never two dots')
+  const n3Item = ssrHost.querySelector<HTMLElement>('.helmx-tab-strip-item[data-tab-key="n3"]')!
+  assert.ok(n3Item.querySelector('.helmx-tab-strip-close .helmx-tab-strip-dirty') !== null, 'dirty-only closable tab renders dirty dot in close slot')
+
   const panelHtml = renderToString(
     e(TabStrip, {
       items,
@@ -334,6 +347,12 @@ test('TabStrip SSR renderToString renders both workspace and panel variants clea
   )
   assert.match(panelHtml, /helmx-tab-strip-panel/)
   assert.match(panelHtml, /data-variant="panel"/)
+  ssrHost.innerHTML = panelHtml
+  const panelN2Trigger = ssrHost.querySelector<HTMLElement>('.helmx-tab-strip-item[data-tab-key="n2"] .helmx-tab-strip-trigger')!
+  const panelChildren = [...panelN2Trigger.children]
+  const labelIdx = panelChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-label'))
+  const statusIdx = panelChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-status'))
+  assert.ok(labelIdx >= 0 && statusIdx > labelIdx, 'non-closable tab places status dot after label')
 })
 
 test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, click/dblclick/close/middle-click, and auto-scroll', { timeout: 60_000 }, async () => {
@@ -529,7 +548,7 @@ test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions men
     { key: 'recent', label: 'Recent', fixed: true },
     { key: 't1', label: 'Alpha', preview: true },
     { key: 't2', label: 'Beta', dirty: true, statusTone: 'done', statusLabel: 'Completed' },
-    { key: 't3', label: 'Gamma' },
+    { key: 't3', label: 'Gamma', dirty: true },
   ]
 
   const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
@@ -645,8 +664,9 @@ test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions men
     const popover = document.body.querySelector<HTMLElement>('.helmx-tab-strip-popover')!
     assert.ok(popover !== null, 'overflow popover should open')
     assert.ok(popover.textContent?.includes('共 4 个页签'))
-    assert.ok(popover.querySelector('.helmx-status-light-done .status-dot-done') !== null)
-    assert.ok(popover.querySelector('.helmx-tab-strip-dirty') !== null)
+    assert.ok(popover.querySelector('.helmx-tab-strip-popover-leading .helmx-status-light') === null, 'overflow popover leading keeps icon only')
+    assert.ok(popover.querySelector('.popover-item-trailing .helmx-status-light-done .status-dot-done') !== null, 'overflow popover renders statusTone in trailing')
+    assert.ok(popover.querySelector('.popover-item-trailing .helmx-tab-strip-dirty') !== null, 'overflow popover renders dirty-only dot in trailing')
 
     // Ensure zero nested <button> inside the popover too.
     for (const btn of Array.from(popover.querySelectorAll('button'))) {
@@ -980,8 +1000,16 @@ test('TabStrip mobile compact trigger: ←firstFixed back button, active label/d
     assert.ok(triggerBtn !== null)
     assert.equal(triggerBtn.getAttribute('aria-haspopup'), 'dialog')
     assert.equal(triggerBtn.querySelector('.helmx-tab-strip-compact-label')?.textContent, 'Sprint Plan')
-    assert.ok(triggerBtn.querySelector('.helmx-tab-strip-dirty') !== null)
+    assert.ok(triggerBtn.querySelector('.helmx-tab-strip-dirty') === null, 'statusTone takes priority over dirty in compact trigger')
     assert.ok(triggerBtn.querySelector('.helmx-status-light-working') !== null)
+    const compactChildren = [...triggerBtn.children]
+    const compactLabelIdx = compactChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-compact-label'))
+    const compactStatusIdx = compactChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-status'))
+    const compactChevronIdx = compactChildren.findIndex((el) => el.classList.contains('helmx-tab-strip-compact-chevron'))
+    assert.ok(
+      compactLabelIdx >= 0 && compactStatusIdx > compactLabelIdx && compactChevronIdx > compactStatusIdx,
+      'compact trigger places StatusLight after label and before chevron',
+    )
     assert.ok(triggerBtn.querySelector('.helmx-tab-strip-overflow-count') === null, 'compact trigger omits numeric count pill')
 
     // Clicking ←Recent activates first fixed tab directly.

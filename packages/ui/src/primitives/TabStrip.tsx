@@ -600,24 +600,34 @@ export function TabStrip({
     return buckets
   }, [overflowGroups, overflowGroupThreshold, items, resolvedLabels.allTabs])
 
+  const renderTabIndicator = (item: TabStripItem): ReactNode => {
+    if (item.statusTone !== undefined) {
+      return (
+        <StatusLight
+          tone={item.statusTone}
+          size="sm"
+          decorative
+          title={item.statusLabel}
+          className="helmx-tab-strip-status"
+        />
+      )
+    }
+    if (item.dirty === true) {
+      return <span className="helmx-tab-strip-dirty" aria-hidden="true" />
+    }
+    return null
+  }
+
   const renderPopoverRow = (item: TabStripItem): ReactNode => {
     const isActive = item.key === activeKey
     const closable = item.fixed !== true && onClose !== undefined
     const popoverLeading =
-      item.statusTone !== undefined || item.icon !== undefined ? (
+      item.icon !== undefined ? (
         <span className="helmx-tab-strip-popover-leading">
-          {item.statusTone !== undefined && (
-            <StatusLight
-              tone={item.statusTone}
-              size="sm"
-              decorative
-              title={item.statusLabel}
-              className="helmx-tab-strip-status"
-            />
-          )}
-          {item.icon !== undefined && <HelmxIcon name={item.icon} size={13} />}
+          <HelmxIcon name={item.icon} size={13} />
         </span>
       ) : undefined
+    const popoverIndicator = renderTabIndicator(item)
 
     return (
       <div key={item.key} className="helmx-tab-strip-popover-row">
@@ -626,9 +636,7 @@ export function TabStrip({
           selected={isActive}
           className="helmx-tab-strip-popover-item"
           icon={popoverLeading}
-          trailing={
-            item.dirty ? <span className="helmx-tab-strip-dirty" aria-hidden="true" /> : undefined
-          }
+          trailing={popoverIndicator ?? undefined}
           onClick={() => {
             onActivate(item.key)
             setOverflowOpen(false)
@@ -684,6 +692,7 @@ export function TabStrip({
           const isFixed = item.fixed === true
           const isPreview = item.preview === true
           const isDirty = item.dirty === true
+          const hasIndicator = item.statusTone !== undefined || isDirty
           const closable = !isFixed && onClose !== undefined
 
           return (
@@ -702,6 +711,7 @@ export function TabStrip({
                 isFixed ? 'is-fixed' : undefined,
                 isPreview ? 'is-preview' : undefined,
                 isDirty ? 'is-dirty' : undefined,
+                hasIndicator ? 'has-indicator' : undefined,
                 closable ? 'is-closable' : undefined,
               )}
               data-tab-key={item.key}
@@ -743,24 +753,13 @@ export function TabStrip({
                   }
                 }}
               >
-                {item.statusTone !== undefined && (
-                  <StatusLight
-                    tone={item.statusTone}
-                    size="sm"
-                    decorative
-                    title={item.statusLabel}
-                    className="helmx-tab-strip-status"
-                  />
-                )}
                 {item.icon !== undefined && (
                   <span className="helmx-tab-strip-icon" aria-hidden="true">
                     <HelmxIcon name={item.icon} size={13} />
                   </span>
                 )}
                 <span className="helmx-tab-strip-label">{item.label}</span>
-                {isDirty && !closable && (
-                  <span className="helmx-tab-strip-dirty" aria-hidden="true" />
-                )}
+                {!closable && renderTabIndicator(item)}
               </button>
               {closable && (
                 <button
@@ -774,7 +773,11 @@ export function TabStrip({
                     onClose(item.key)
                   }}
                 >
-                  {isDirty && <span className="helmx-tab-strip-dirty" aria-hidden="true" />}
+                  {hasIndicator && (
+                    <span className="helmx-tab-strip-indicator" aria-hidden="true">
+                      {renderTabIndicator(item)}
+                    </span>
+                  )}
                   <span className="helmx-tab-strip-close-icon" aria-hidden="true">
                     <HelmxIcon name="x" size={12} />
                   </span>
@@ -807,15 +810,6 @@ export function TabStrip({
             title={activeStripItem?.title ?? compactTriggerLabel}
             onClick={() => setCompactSwitcherOpen(true)}
           >
-            {activeStripItem?.statusTone !== undefined && (
-              <StatusLight
-                tone={activeStripItem.statusTone}
-                size="sm"
-                decorative
-                title={activeStripItem.statusLabel}
-                className="helmx-tab-strip-status"
-              />
-            )}
             {activeStripItem?.icon !== undefined && (
               <span className="helmx-tab-strip-icon" aria-hidden="true">
                 <HelmxIcon name={activeStripItem.icon} size={13} />
@@ -829,9 +823,7 @@ export function TabStrip({
             >
               {compactTriggerLabel}
             </span>
-            {activeStripItem?.dirty === true && (
-              <span className="helmx-tab-strip-dirty" aria-hidden="true" />
-            )}
+            {activeStripItem !== null && renderTabIndicator(activeStripItem)}
             <span className="helmx-tab-strip-compact-chevron" aria-hidden="true">
               <HelmxIcon name="chevron-down" size={12} />
             </span>

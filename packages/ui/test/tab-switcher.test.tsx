@@ -161,6 +161,7 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and fo
     { key: 'recent', label: 'Recent', icon: 'clock', fixed: true },
     { key: 't1', label: 'Draft Spec', icon: 'file-text', preview: true, subtitle: 'docs/spec.md' },
     { key: 't2', label: 'Build Fix', icon: 'message-square', dirty: true, statusTone: 'blocked', statusLabel: 'Needs approval' },
+    { key: 't3', label: 'Scratchpad', icon: 'file-text', dirty: true },
   ]
 
   const html = renderToString(
@@ -191,6 +192,19 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and fo
   assert.match(html, /Close All/)
   assert.doesNotMatch(html, /helmx-tab-switcher-search/, 'search is hidden when items.length < 6')
   assert.doesNotMatch(html, /Close Recent/, 'fixed tab must not render a close button')
+
+  const host = document.createElement('div')
+  host.innerHTML = html
+  const t2Row = host.querySelector<HTMLElement>('.helmx-tab-switcher-row[data-tab-key="t2"]')!
+  assert.ok(t2Row.querySelector('.helmx-tab-switcher-leading .helmx-status-light') === null, 'leading keeps icon only')
+  assert.ok(t2Row.querySelector('.helmx-tab-switcher-dirty') === null, 'statusTone takes priority over dirty')
+  const t2Trailing = t2Row.querySelector<HTMLElement>('.helmx-tab-switcher-trailing')!
+  const t2TrailingClasses = [...t2Trailing.children].map((el) => el.classList[0])
+  assert.deepEqual(t2TrailingClasses, ['helmx-status-light', 'helmx-tab-switcher-active-mark'], 'status dot precedes active check mark on right')
+
+  const t3Row = host.querySelector<HTMLElement>('.helmx-tab-switcher-row[data-tab-key="t3"]')!
+  assert.ok(t3Row.querySelector('.helmx-tab-switcher-title-line .helmx-tab-switcher-dirty') === null, 'no mid-title dirty dot')
+  assert.ok(t3Row.querySelector('.helmx-tab-switcher-trailing .helmx-tab-switcher-dirty') !== null, 'dirty-only dot renders right-aligned in trailing')
 })
 
 test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, desktop autoFocus, filtering, keyboard nav, close/pin without nested buttons, and focus return', { timeout: 60_000 }, async () => {

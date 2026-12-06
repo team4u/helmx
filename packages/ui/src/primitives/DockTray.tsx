@@ -222,7 +222,6 @@ export function DockTray({
           title={toggleTitle}
           onClick={onToggle}
         >
-          <StatusLight status={status} label={statusLabel} />
           {badge}
           {count !== undefined && count !== null && count !== false ? (
             <span
@@ -239,6 +238,7 @@ export function DockTray({
               {elapsed}
             </span>
           ) : null}
+          <StatusLight status={status} label={statusLabel} />
           <HelmxIcon
             name={expanded ? 'chevron-down' : 'chevron-up'}
             size={11}
@@ -307,7 +307,6 @@ export function DockTrayRow({
 
   const content = (
     <>
-      <StatusLight status={status} label={statusLabel} />
       <span className={withPrefix('dock-tray-row-title', classPrefix, '-row-title')} title={title}>
         {title}
       </span>
@@ -327,6 +326,11 @@ export function DockTrayRow({
           elapsed
         )
       ) : null}
+      <StatusLight
+        status={status}
+        label={statusLabel}
+        className={withPrefix('dock-tray-row-status', classPrefix, '-row-status')}
+      />
     </>
   )
 

@@ -26,7 +26,7 @@ export interface ListProps extends React.ComponentPropsWithoutRef<'div'> {
 
 export interface ListRowProps
   extends Omit<React.ComponentPropsWithoutRef<'div'>, 'title' | 'onSelect' | 'onClick'> {
-  /** Optional leading indicator (StatusLight, HelmxIcon, Checkbox). */
+  /** Optional leading identity icon or selection control (HelmxIcon, Checkbox). Use `status` for right-aligned StatusLight. */
   leading?: React.ReactNode
   /** Primary row title (bold identifier or label). */
   title?: React.ReactNode
@@ -39,6 +39,11 @@ export interface ListRowProps
    * Rendered as a sibling outside the main trigger button; click/keydown stop propagation.
    */
   trailing?: React.ReactNode
+  /**
+   * Optional right-aligned status indicator slot (typically `<StatusLight>`).
+   * Rendered on the row line after `trailing` and before `actions`.
+   */
+  status?: React.ReactNode
   /**
    * Secondary right-aligned row actions (e.g. delete/edit IconButton): fades in on row hover
    * or `:focus-within` under `@media (hover: hover)` and remains visibly accessible on touch devices.
@@ -110,6 +115,7 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
     meta,
     description,
     trailing,
+    status,
     actions,
     selected = false,
     tone = 'default',
@@ -130,6 +136,7 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
   const hasMeta = hasNode(meta)
   const hasDescription = hasNode(description)
   const hasTrailing = hasNode(trailing)
+  const hasStatus = hasNode(status)
   const hasActions = hasNode(actions)
   const hasChildren = hasNode(children)
 
@@ -205,6 +212,11 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
             onKeyDown={(event) => event.stopPropagation()}
           >
             {trailing}
+          </div>
+        ) : null}
+        {hasStatus ? (
+          <div className="helmx-list-row-status">
+            {status}
           </div>
         ) : null}
         {hasActions ? (

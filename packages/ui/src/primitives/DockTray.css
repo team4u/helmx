@@ -149,7 +149,7 @@
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 0 0 8px;
+  padding: 0 8px;
   background: none;
   border: none;
   font: inherit;
@@ -206,7 +206,16 @@ button.dock-tray-row-clickable:focus-visible {
 
 .dock-tray-row-main .dock-tray-elapsed {
   margin-left: auto;
-  padding-right: 4px;
+  padding-right: 0;
+}
+
+.dock-tray-row-status {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.dock-tray-row-main > :is(.dock-tray-elapsed, .dock-tray-row-live) + .dock-tray-row-status {
+  margin-left: 0;
 }
 
 .dock-tray-elapsed-warn {

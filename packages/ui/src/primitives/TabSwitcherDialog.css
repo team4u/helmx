@@ -212,7 +212,6 @@
   justify-content: center;
   color: var(--accent);
   flex-shrink: 0;
-  margin-left: auto;
 }
 
 .helmx-tab-switcher-groups {
@@ -316,7 +315,7 @@
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-shrink: 0;
 }
 

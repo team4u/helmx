@@ -232,6 +232,13 @@
   flex-shrink: 0;
 }
 
+.helmx-tab-strip-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 /* Dirty indicator dot */
 .helmx-tab-strip-dirty {
   display: inline-block;
@@ -479,35 +486,36 @@
     color: var(--fg);
   }
 
-  /* Dirty closable tab: show ● dot by default, transition cleanly to × on hover or focus-within */
+  /* Closable tab with status or dirty indicator: show single dot by default, transition cleanly to × on hover or focus-within */
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close,
   .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close {
     opacity: 1;
   }
 
-  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-dirty,
-  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-indicator,
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-close-icon {
     position: absolute;
     transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
   }
 
-  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-dirty {
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-indicator {
     opacity: 1;
     transform: scale(1);
   }
 
-  .helmx-tab-strip-item.is-dirty .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-close-icon {
     opacity: 0;
     transform: scale(0.75);
   }
 
-  .helmx-tab-strip-item.is-dirty:hover .helmx-tab-strip-close .helmx-tab-strip-dirty,
-  .helmx-tab-strip-item.is-dirty:focus-within .helmx-tab-strip-close .helmx-tab-strip-dirty {
+  .helmx-tab-strip-item.has-indicator:hover .helmx-tab-strip-close .helmx-tab-strip-indicator,
+  .helmx-tab-strip-item.has-indicator:focus-within .helmx-tab-strip-close .helmx-tab-strip-indicator {
     opacity: 0;
     transform: scale(0.6);
   }
 
-  .helmx-tab-strip-item.is-dirty:hover .helmx-tab-strip-close .helmx-tab-strip-close-icon,
-  .helmx-tab-strip-item.is-dirty:focus-within .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+  .helmx-tab-strip-item.has-indicator:hover .helmx-tab-strip-close .helmx-tab-strip-close-icon,
+  .helmx-tab-strip-item.has-indicator:focus-within .helmx-tab-strip-close .helmx-tab-strip-close-icon {
     opacity: 1;
     transform: scale(1);
   }

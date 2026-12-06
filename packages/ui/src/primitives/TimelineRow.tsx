@@ -115,8 +115,8 @@ export function TimelineRow({
   )
   const result = status != null || trailing != null ? (
     <span className="helmx-timeline-row-result">
-      {status != null ? <span className="helmx-timeline-row-status" id={statusId}>{status}</span> : null}
       {trailing != null ? <span className="helmx-timeline-row-trailing tabular-nums" id={trailingId}>{trailing}</span> : null}
+      {status != null ? <span className="helmx-timeline-row-status" id={statusId}>{status}</span> : null}
     </span>
   ) : null
   const link = navigation !== undefined ? (

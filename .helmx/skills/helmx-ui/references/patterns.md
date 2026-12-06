@@ -204,11 +204,11 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
               key={item.id}
               selected={drawer.itemId === item.id}
               tone={item.enabled ? 'default' : 'warn'}
-              leading={<StatusLight tone={item.enabled ? 'done' : 'blocked'} label={item.enabled ? 'Active' : 'Paused'} />}
               title={<span className="mono">{item.name}</span>}
               meta={<code className="mono">{item.schedule}</code>}
               description={item.description}
               trailing={<Badge tone={item.enabled ? 'ok' : 'neutral'}>{item.kind}</Badge>}
+              status={<StatusLight tone={item.enabled ? 'done' : 'blocked'} label={item.enabled ? 'Active' : 'Paused'} />}
               actions={
                 <IconButton
                   icon="trash-2"
@@ -258,6 +258,7 @@ import {
   Select,
   SelectCard,
   Stack,
+  StatusLight,
   TabCount,
   Tabs,
   TabsList,
@@ -368,7 +369,8 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
               icon={entry.icon}
               title={entry.name}
               subtitle={entry.id}
-              badges={<Badge tone={entry.enabled ? 'ok' : 'neutral'}>{entry.enabled ? 'Active' : 'Disabled'}</Badge>}
+              badges={<Badge tone="neutral">{entry.category}</Badge>}
+              status={<StatusLight tone={entry.enabled ? 'done' : 'idle'} label={entry.enabled ? 'Active' : 'Disabled'} />}
               description={entry.description}
               selected={selectedId === entry.id}
               onSelect={() => onSelect(entry.id)}
@@ -646,7 +648,6 @@ export function NodeTunnelsSlot({
             <ListRow
               key={tunnel.id}
               interactive={false}
-              leading={<StatusLight tone={tunnel.active ? 'done' : 'blocked'} label={tunnel.active ? 'Active' : 'Stopped'} />}
               title={<span className="mono">{tunnel.listen}</span>}
               meta={<span className="mono">-{'>'} {tunnel.target}</span>}
               trailing={
@@ -660,6 +661,7 @@ export function NodeTunnelsSlot({
                   />
                 </Stack>
               }
+              status={<StatusLight tone={tunnel.active ? 'done' : 'blocked'} label={tunnel.active ? 'Active' : 'Stopped'} />}
               actions={
                 <IconButton
                   icon="x"
@@ -999,7 +1001,7 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 }
 ```
 
-- Four-zone DOM order: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`status`, `trailing`) → **Actions**. Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`) + a local `disclosure` and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` wrapped in `<TimelineRowAction>`.
+- Four-zone DOM order: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`trailing`, `status`) → **Actions**. Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`) + a local `disclosure` and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` wrapped in `<TimelineRowAction>`.
 - `navigation` (`{ label, onClick }`) is the only way to express a jump target — never a bare `external-link` button in `actions`. With both `disclosure` and `navigation`, the disclosure owns chevron + icon and the navigation button owns title onwards; siblings, never nested.
 - Accessible name = real title / summary / status / elapsed nodes; `disclosure.label` / `navigation.label` are their button's hover `title`; `aria-describedby` stays free for `tooltip`.
 - Space: single-line across desktop and narrow panes (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px`); `stacked` rows (subagent / workflow / report cards) keep `secondary` and stack title → `secondary` → summary in narrow panes.

@@ -29,7 +29,7 @@ export type StatusLightSize = 'sm' | 'md'
 interface StatusLightBaseProps {
   /** Extra classes on the wrapper (layout tweaks only, never tone overrides). */
   className?: string
-  /** Dot size tier (`'md'` = 8px default; `'sm'` = 6px for compact rows/tabs). */
+  /** Dot size tier (unified 6px crisp dot across `'md'` and `'sm'`; kept for API compatibility). */
   size?: StatusLightSize
   /** Optional native hover tooltip. */
   title?: string

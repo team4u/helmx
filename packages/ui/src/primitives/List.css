@@ -163,6 +163,23 @@
   flex-shrink: 0;
 }
 
+.helmx-list-row-trailing:has(+ .helmx-list-row-status) {
+  padding-right: 10px;
+}
+
+.helmx-list-row-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 12px;
+  padding-right: 12px;
+  flex-shrink: 0;
+}
+
+.helmx-list-row-status:has(+ .helmx-list-row-actions) {
+  padding-right: 8px;
+}
+
 .helmx-list-row-actions {
   display: inline-flex;
   align-items: center;

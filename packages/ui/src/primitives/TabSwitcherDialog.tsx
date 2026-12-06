@@ -514,6 +514,7 @@ export function TabSwitcherDialog({
     const isFixed = item.fixed === true
     const isPreview = item.preview === true
     const isDirty = item.dirty === true
+    const hasIndicator = item.statusTone !== undefined || isDirty
     const canPin = !isFixed && isPreview && onPin !== undefined
     const closable = !isFixed && onClose !== undefined
     const hasSubtitle = hasRenderable(subtitle)
@@ -545,22 +546,11 @@ export function TabSwitcherDialog({
             onOpenChange(false)
           }}
         >
-          {(item.statusTone !== undefined || item.icon !== undefined) && (
+          {item.icon !== undefined && (
             <span className="helmx-tab-switcher-leading">
-              {item.statusTone !== undefined && (
-                <StatusLight
-                  tone={item.statusTone}
-                  size="sm"
-                  decorative
-                  title={item.statusLabel}
-                  className="helmx-tab-switcher-status"
-                />
-              )}
-              {item.icon !== undefined && (
-                <span className="helmx-tab-switcher-icon" aria-hidden="true">
-                  <HelmxIcon name={item.icon} size={15} />
-                </span>
-              )}
+              <span className="helmx-tab-switcher-icon" aria-hidden="true">
+                <HelmxIcon name={item.icon} size={15} />
+              </span>
             </span>
           )}
           <span className="helmx-tab-switcher-text">
@@ -573,13 +563,27 @@ export function TabSwitcherDialog({
               >
                 {item.label}
               </span>
-              {isDirty && <span className="helmx-tab-switcher-dirty" aria-hidden="true" />}
             </span>
             {hasSubtitle && <span className="helmx-tab-switcher-subtitle">{subtitle}</span>}
           </span>
-          {isActive && (
-            <span className="helmx-tab-switcher-active-mark" aria-hidden="true">
-              <HelmxIcon name="check" size={14} />
+          {(hasIndicator || isActive) && (
+            <span className="helmx-tab-switcher-trailing">
+              {item.statusTone !== undefined ? (
+                <StatusLight
+                  tone={item.statusTone}
+                  size="sm"
+                  decorative
+                  title={item.statusLabel}
+                  className="helmx-tab-switcher-status"
+                />
+              ) : isDirty ? (
+                <span className="helmx-tab-switcher-dirty" aria-hidden="true" />
+              ) : null}
+              {isActive && (
+                <span className="helmx-tab-switcher-active-mark" aria-hidden="true">
+                  <HelmxIcon name="check" size={14} />
+                </span>
+              )}
             </span>
           )}
         </button>

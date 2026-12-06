@@ -29,7 +29,7 @@ export interface ExecutionCardProps {
   disclosure?: TimelineRowDisclosure
   /** Optional primary click navigation target (e.g. open child conversation drawer). */
   navigation?: { label: string; onClick: () => void }
-  /** Required leading status indicator (typically `<StatusLight>`). */
+  /** Required right-aligned status indicator (typically `<StatusLight>`). */
   status: ReactNode
   /** Primary execution title. */
   title: string
@@ -97,9 +97,6 @@ export function ExecutionCard({
   const headerCore = (
     <>
       {!split ? chevron : null}
-      <span className="helmx-exec-card-status" id={statusId}>
-        {status}
-      </span>
       <span className="helmx-exec-card-title" id={titleId} title={title}>
         {title}
       </span>
@@ -109,14 +106,19 @@ export function ExecutionCard({
         </span>
       ) : null}
       {hasBadges ? <span className="helmx-exec-card-badges">{badges}</span> : null}
-      {hasTiming ? (
-        <span className="helmx-exec-card-timing-inline tabular-nums" id={timingId}>
-          {timing}
+      <span className="helmx-exec-card-trail">
+        {hasTiming ? (
+          <span className="helmx-exec-card-timing-inline tabular-nums" id={timingId}>
+            {timing}
+          </span>
+        ) : null}
+        <span className="helmx-exec-card-status" id={statusId}>
+          {status}
         </span>
-      ) : null}
-      {navigation !== undefined ? (
-        <HelmxIcon name="external-link" size={11} className="helmx-exec-card-link" />
-      ) : null}
+        {navigation !== undefined ? (
+          <HelmxIcon name="external-link" size={11} className="helmx-exec-card-link" />
+        ) : null}
+      </span>
     </>
   )
 

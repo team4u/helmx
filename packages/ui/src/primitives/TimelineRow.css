@@ -123,6 +123,10 @@
   flex: none;
 }
 
+.helmx-timeline-row-result {
+  padding-inline-end: 3px;
+}
+
 .helmx-timeline-row-secondary {
   display: flex;
   flex: 0 1 auto;

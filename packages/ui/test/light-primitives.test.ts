@@ -463,12 +463,18 @@ test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPr
   })
   const toggleBtn = container.querySelector<HTMLButtonElement>('button.dock-tray-bar-toggle')
   assert.ok(toggleBtn !== null && toggleBtn.getAttribute('aria-expanded') === 'true')
+  const toggleChildren = [...toggleBtn.children]
+  const toggleCountIdx = toggleChildren.findIndex((el) => el.classList.contains('dock-tray-count'))
+  const toggleStatusIdx = toggleChildren.findIndex((el) => el.classList.contains('helmx-status-light'))
+  const toggleChevronIdx = toggleChildren.findIndex((el) => el.classList.contains('dock-tray-chevron'))
+  assert.ok(toggleCountIdx >= 0 && toggleStatusIdx > toggleCountIdx && toggleChevronIdx > toggleStatusIdx)
   const rowBtn = container.querySelector<HTMLButtonElement>('button.dock-tray-row-main')
   assert.ok(rowBtn !== null)
   const rowChildren = [...rowBtn.children]
   const liveIdx = rowChildren.findIndex((el) => el.classList.contains('dock-tray-row-live'))
   const elapsedIdx = rowChildren.findIndex((el) => el.classList.contains('custom-elapsed'))
-  assert.ok(liveIdx >= 0 && elapsedIdx > liveIdx)
+  const statusIdx = rowChildren.findIndex((el) => el.classList.contains('dock-tray-row-status'))
+  assert.ok(liveIdx >= 0 && elapsedIdx > liveIdx && statusIdx > elapsedIdx)
   await act(async () => {
     rowBtn.click()
   })

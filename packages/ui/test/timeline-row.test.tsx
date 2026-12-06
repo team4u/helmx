@@ -650,6 +650,12 @@ test('TimelineRow CSS: status zone is a flex group so a badge and a status light
       )
     })
     const status = host.querySelector<HTMLElement>('.helmx-timeline-row-status')!
+    const result = host.querySelector<HTMLElement>('.helmx-timeline-row-result')!
+    assert.deepEqual(
+      [...result.children].map((el) => el.classList[0]),
+      ['helmx-timeline-row-trailing', 'helmx-timeline-row-status'],
+      'result zone renders trailing (elapsed) before status so StatusLight stays aligned at the right edge',
+    )
     assert.deepEqual(
       [...status.children].map((el) => el.classList[0]),
       ['badge', 'helmx-status-light'],

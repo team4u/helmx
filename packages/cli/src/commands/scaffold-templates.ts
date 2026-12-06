@@ -486,12 +486,6 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
             <ListRow
               key={item.id}
               selected={drawer.itemId === item.id}
-              leading={
-                <StatusLight
-                  tone={item.done ? 'done' : 'idle'}
-                  label={item.done ? 'Completed' : 'Open'}
-                />
-              }
               title={item.title}
               meta={<span className="mono tabular-nums">{formatTime(item.createdAt)}</span>}
               trailing={
@@ -502,6 +496,12 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
                   onChange={(checked) => {
                     void actions.run('set_done', { id: item.id, done: checked }, { key: \`toggle:\${item.id}\` })
                   }}
+                />
+              }
+              status={
+                <StatusLight
+                  tone={item.done ? 'done' : 'idle'}
+                  label={item.done ? 'Completed' : 'Open'}
                 />
               }
               onSelect={() => drawer.openItem(item.id)}

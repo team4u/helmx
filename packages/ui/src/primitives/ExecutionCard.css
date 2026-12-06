@@ -136,7 +136,9 @@ button.helmx-exec-card-main:focus-visible {
 .helmx-exec-card-status {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   flex: none;
+  padding-inline: 2px;
 }
 
 .helmx-exec-card-title {
@@ -168,8 +170,15 @@ button.helmx-exec-card-main:focus-visible {
   min-width: 0;
 }
 
-.helmx-exec-card-timing-inline {
+.helmx-exec-card-trail {
   margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--exec-card-gap);
+  flex: none;
+}
+
+.helmx-exec-card-timing-inline {
   flex: none;
   font-size: 11px;
   color: var(--fg-muted);

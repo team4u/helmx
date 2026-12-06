@@ -75,6 +75,11 @@ test('ExecutionCard: display-only renders static group without buttons and appli
   assert.match(html, /claude-opus-4-5/)
   assert.match(html, />max</)
   assert.match(html, /helmx-exec-card-live-error/)
+  assert.ok(
+    html.indexOf('helmx-exec-card-title') < html.indexOf('helmx-exec-card-timing-inline') &&
+      html.indexOf('helmx-exec-card-timing-inline') < html.indexOf('helmx-exec-card-status'),
+    'status sits on the right after title and timing',
+  )
 })
 
 test('ExecutionCard: split disclosure + navigation renders two sibling buttons (zero nested buttons) and independent actions', { timeout: 60_000 }, async () => {
@@ -123,6 +128,10 @@ test('ExecutionCard: split disclosure + navigation renders two sibling buttons (
     assert.ok(disclosureBtn && mainBtn && actionBtn)
     assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(disclosureBtn.getAttribute('aria-controls'), 'body-18')
+    const trail = mainBtn.querySelector<HTMLElement>('.helmx-exec-card-trail')!
+    assert.ok(trail !== null)
+    const trailClasses = [...trail.children].map((el) => el.classList[0])
+    assert.deepEqual(trailClasses, ['helmx-exec-card-status', 'lucide'], 'status precedes external-link icon inside right trail')
 
     await act(async () => {
       disclosureBtn.click()

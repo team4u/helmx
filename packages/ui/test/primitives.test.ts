@@ -776,12 +776,13 @@ test('TabCount: renders lightweight inline tabular-nums count inside Tabs pills 
   assert.match(html, /class="helmx-tab-count tabular-nums">12<\/span>/)
 })
 
-test('SelectCard: icon, badges, and description slots promote catalog card anatomy cleanly (SSR)', { timeout: 60_000 }, () => {
+test('SelectCard: icon, badges, right-aligned status, and description slots promote catalog card anatomy cleanly (SSR)', { timeout: 60_000 }, () => {
   const html = renderToString(
     e(SelectCard, {
       icon: 'server',
       title: 'gpu-box',
-      badges: e(Badge, { tone: 'ok' }, 'Online'),
+      badges: e(Badge, { tone: 'neutral' }, 'Local'),
+      status: e(StatusLight, { tone: 'done', label: 'Online' }),
       subtitle: 'node-gpu-01',
       description: 'Primary remote build node with 8 GPUs.',
       actions: e(IconButton, { icon: 'more-horizontal', label: 'Node actions', size: 'xs' }),
@@ -792,30 +793,36 @@ test('SelectCard: icon, badges, and description slots promote catalog card anato
   )
   const win = new Window()
   win.document.body.innerHTML = html
+  const header = win.document.querySelector('.helmx-select-card-header')
   const trigger = win.document.querySelector('button.helmx-select-card-trigger')
   const iconBox = win.document.querySelector('.helmx-select-card-icon')
   const badges = win.document.querySelector('.helmx-select-card-badges')
+  const statusSlot = win.document.querySelector('.helmx-select-card-status')
   const desc = win.document.querySelector('.helmx-select-card-desc')
   const actionBtn = win.document.querySelector('.helmx-card-actions button')
-  assert.ok(trigger !== null && iconBox !== null && badges !== null && desc !== null && actionBtn !== null)
+  assert.ok(header !== null && trigger !== null && iconBox !== null && badges !== null && statusSlot !== null && desc !== null && actionBtn !== null)
   assert.ok(iconBox.querySelector('svg') !== null)
   assert.ok(trigger.contains(iconBox) && trigger.contains(badges))
-  assert.ok(!trigger.contains(actionBtn))
+  assert.ok(!trigger.contains(statusSlot) && !trigger.contains(actionBtn))
+  assert.deepEqual(
+    [...header.children].map((el) => el.classList[0]),
+    ['helmx-select-card-trigger', 'helmx-select-card-status', 'helmx-card-actions'],
+  )
   assert.equal(desc.textContent, 'Primary remote build node with 8 GPUs.')
   void win.close()
 })
 
-test('List and ListRow: hairline roster list slots, interactive sibling a11y, tones, and static rows (SSR)', { timeout: 60_000 }, () => {
+test('List and ListRow: hairline roster list slots, right-aligned status, interactive sibling a11y, tones, and static rows (SSR)', { timeout: 60_000 }, () => {
   const html = renderToString(
     e(
       List,
       { density: 'compact', label: 'Model tiers' },
       e(ListRow, {
-        leading: e(StatusLight, { tone: 'done', label: 'Available' }),
         title: 'tier/coder',
         meta: e('code', null, 'claude-sonnet'),
         description: 'Fast coding tier',
         trailing: e(Switch, { checked: true, onChange: () => {}, 'aria-label': 'Enable coder' }),
+        status: e(StatusLight, { tone: 'done', label: 'Available' }),
         actions: e(IconButton, { icon: 'trash-2', label: 'Delete coder', size: 'xs' }),
         selected: true,
         tone: 'warn',
@@ -829,6 +836,7 @@ test('List and ListRow: hairline roster list slots, interactive sibling a11y, to
           tone: 'danger',
           interactive: false,
           trailing: e(Button, { size: 'xs' }, 'Apply'),
+          status: e(StatusLight, { tone: 'idle', label: 'Idle' }),
         },
         e('div', { className: 'extra-chips' }, 'tier/fast'),
       ),
@@ -847,12 +855,19 @@ test('List and ListRow: hairline roster list slots, interactive sibling a11y, to
   assert.ok(row1.classList.contains('helmx-list-row-interactive'))
   assert.ok(row1.classList.contains('is-selected'))
   assert.ok(row1.classList.contains('helmx-list-row-warn'))
+  const line1 = row1.querySelector('.helmx-list-row-line')!
+  assert.deepEqual(
+    [...line1.children].map((el) => el.classList[0]),
+    ['helmx-list-row-trigger', 'helmx-list-row-trailing', 'helmx-list-row-status', 'helmx-list-row-actions'],
+  )
   const trigger1 = row1.querySelector('button.helmx-list-row-trigger.helmx-list-row-cols-3')
   const switch1 = row1.querySelector('[role="switch"]')
+  const status1 = row1.querySelector('.helmx-list-row-status .helmx-status-light-done')
   const delBtn1 = row1.querySelector('.helmx-list-row-actions button')
-  assert.ok(trigger1 !== null && switch1 !== null && delBtn1 !== null)
+  assert.ok(trigger1 !== null && switch1 !== null && status1 !== null && delBtn1 !== null)
   assert.equal(trigger1.getAttribute('aria-pressed'), 'true')
   assert.ok(!trigger1.contains(switch1))
+  assert.ok(!trigger1.contains(status1))
   assert.ok(!trigger1.contains(delBtn1))
 
   const row2 = rows[1]!
@@ -860,6 +875,7 @@ test('List and ListRow: hairline roster list slots, interactive sibling a11y, to
   assert.ok(row2.classList.contains('helmx-list-row-danger'))
   assert.ok(row2.querySelector('button.helmx-list-row-trigger') === null)
   assert.ok(row2.querySelector('.helmx-list-row-static.helmx-list-row-cols-2') !== null)
+  assert.ok(row2.querySelector('.helmx-list-row-status .helmx-status-light-idle') !== null)
   assert.equal(row2.querySelector('.helmx-list-row-extra .extra-chips')?.textContent, 'tier/fast')
   void win.close()
 })

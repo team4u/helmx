@@ -3,8 +3,8 @@
  * ========================================================================== */
 
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
   display: inline-block;
@@ -79,8 +79,8 @@
 }
 
 .helmx-status-light .status-dot {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 .helmx-status-light-sm .status-dot {
