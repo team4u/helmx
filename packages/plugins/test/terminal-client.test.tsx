@@ -78,7 +78,6 @@ const {
   MOBILE_HEIGHT_SETTLE_MS,
   REMOTE_REPORT_DEBOUNCE_MS,
   TERMINAL_THEME,
-  WEBGL_RELEASE_GRACE_MS,
   XtermManager,
   buildXtermTheme,
   getActiveWebglLeaseOwner,
@@ -2636,10 +2635,9 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('XtermManager holds mobile same-width height-only ResizeObserver events for 180ms, debounces remote resizes, keeps WebGL warm within 1000ms grace, and sets rescaleOverlappingGlyphs', TIMEOUT, async () => {
+  test('XtermManager holds mobile same-width height-only ResizeObserver events for 180ms, debounces remote resizes, keeps single-lease WebGL warm across non-terminal switches until preempted, and sets rescaleOverlappingGlyphs', TIMEOUT, async () => {
     assert.equal(MOBILE_HEIGHT_SETTLE_MS, 180)
     assert.equal(REMOTE_REPORT_DEBOUNCE_MS, 150)
-    assert.equal(WEBGL_RELEASE_GRACE_MS, 1000)
 
     ensureHappyDom({ react: React })
     const { ctors, tracker } = createFakeXtermCtors()
@@ -2688,7 +2686,6 @@ describe('builtin:terminal client frontend', () => {
       active: true,
       isMobile: () => true,
       resizeDebounceMs: 40,
-      webglReleaseGraceMs: 60,
       onResize: (cols, rows) => resizeEvents.push({ cols, rows }),
       ctors: dynCtors,
     })
@@ -2736,24 +2733,38 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(resizeEvents.length, 2)
       assert.deepEqual(resizeEvents[1], { cols: 48, rows: 32 })
 
-      // 4. Delayed WebGL lease release: setActive(false) -> setActive(true) within grace keeps WebGL warm!
+      // 4. Single-lease WebGL stays warm while inactive (e.g. switching to a conversation tab)
+      //    with zero idle self-destruction, and yields immediately when preempted by another terminal.
       const webglDisposalsBefore = tracker.webglDisposals
       const webglCreationsBefore = tracker.webglCreations
       mgr.setActive(false)
-      await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, 90))
       assert.equal(mgr.hasWebgl, true)
       assert.equal(tracker.webglDisposals, webglDisposalsBefore)
       mgr.setActive(true)
-      await new Promise((r) => setTimeout(r, 70))
       assert.equal(mgr.hasWebgl, true)
       assert.equal(tracker.webglDisposals, webglDisposalsBefore)
       assert.equal(tracker.webglCreations, webglCreationsBefore)
 
-      // Staying inactive past grace window releases WebGL cleanly
+      // Preemption by a second active terminal releases the first terminal's WebGL immediately
       mgr.setActive(false)
-      await new Promise((r) => setTimeout(r, 85))
-      assert.equal(mgr.hasWebgl, false)
-      assert.equal(tracker.webglDisposals, webglDisposalsBefore + 1)
+      const peerEl = document.createElement('div')
+      document.body.appendChild(peerEl)
+      const peerMgr = new XtermManager({
+        leaseId: 'term-mobile-peer',
+        fontSize: 13,
+        active: true,
+        ctors: dynCtors,
+      })
+      try {
+        peerMgr.mount(peerEl)
+        assert.equal(mgr.hasWebgl, false)
+        assert.equal(peerMgr.hasWebgl, true)
+        assert.equal(tracker.webglDisposals, webglDisposalsBefore + 1)
+      } finally {
+        peerMgr.dispose()
+        peerEl.remove()
+      }
 
       // 5. Public getMobilePanMetrics() detects attached dropdown rows with ZERO `_core` access
       fakeTerm.bufferLines.length = 0

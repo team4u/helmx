@@ -75,6 +75,18 @@ export function ScreenWindowStage({
     return keys
   }, [workspaceTabs.strip.tabs])
 
+  const busyKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const tab of workspaceTabs.strip.tabs) {
+      if (tab.statusTone === 'working' || tab.statusTone === 'blocked') {
+        keys.add(tab.key)
+      }
+    }
+    return keys
+  }, [workspaceTabs.strip.tabs])
+  const busyKeysRef = useRef(busyKeys)
+  busyKeysRef.current = busyKeys
+
   const openTabKeys = useMemo(
     () => new Set(workspaceTabs.strip.tabs.map((tab) => tab.key)),
     [workspaceTabs.strip.tabs],
@@ -101,6 +113,7 @@ export function ScreenWindowStage({
         { tabKey: activeTabKey, target: activeScreenTarget },
         limit,
         dirtyKeys,
+        busyKeysRef.current,
       ),
     )
   }, [authenticated, activeScreenTarget, activeTabKey, limit, dirtyKeys])

@@ -115,6 +115,68 @@ const CODEX_TITLE_SPINNER_RE = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/
 const CODEX_SCREEN_WORKING_RE = /^[•◦]\s+Working \([^)]*esc to interrupt\)(?: · .*)?$/
 
 /**
+ * Parse POSIX `ps -eo pid=,ppid=,stat=` output and return all live non-zombie
+ * descendant PIDs rooted at `rootPid` (excluding `rootPid` itself).
+ */
+export function parseDescendantProcessPids(psOutput: string, rootPid: number): Set<number> {
+  const result = new Set<number>()
+  if (!Number.isInteger(rootPid) || rootPid <= 0 || psOutput.trim().length === 0) {
+    return result
+  }
+  const childrenByParent = new Map<number, number[]>()
+  for (const rawLine of psOutput.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (trimmed.length === 0) continue
+    const parts = trimmed.split(/\s+/)
+    if (parts.length < 3) continue
+    const pid = Number(parts[0])
+    const ppid = Number(parts[1])
+    const stat = parts[2] ?? ''
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || ppid < 0) continue
+    if (stat.toUpperCase().startsWith('Z')) continue
+    let children = childrenByParent.get(ppid)
+    if (children === undefined) {
+      children = []
+      childrenByParent.set(ppid, children)
+    }
+    children.push(pid)
+  }
+
+  const queue: number[] = [rootPid]
+  const visited = new Set<number>([rootPid])
+  while (queue.length > 0) {
+    const parent = queue.shift()!
+    const children = childrenByParent.get(parent)
+    if (children === undefined) continue
+    for (const child of children) {
+      if (visited.has(child)) continue
+      visited.add(child)
+      result.add(child)
+      queue.push(child)
+    }
+  }
+  return result
+}
+
+/**
+ * Return descendant PIDs that were spawned after the idle baseline snapshot
+ * (`current \ baseline`), sorted ascending.
+ */
+export function findEphemeralDescendantPids(
+  currentDescendants: ReadonlySet<number>,
+  baselineDescendants: ReadonlySet<number>,
+): number[] {
+  const ephemeral: number[] = []
+  for (const pid of currentDescendants) {
+    if (!baselineDescendants.has(pid)) {
+      ephemeral.push(pid)
+    }
+  }
+  ephemeral.sort((a, b) => a - b)
+  return ephemeral
+}
+
+/**
  * Normalize a command string by extracting its basename, stripping any leading
  * login-shell `-`, and lowercasing.
  */
@@ -791,12 +853,16 @@ export class TerminalStateMachine {
   #hasHookState = false
   #hasOscAttention = false
   #hadActiveWork = false
+  #backgroundWorkActive = false
+  #idleVerifyPending = false
+  #deferredIdleCandidate: TerminalAgentSignal | undefined
 
   #pendingSignal: TerminalAgentSignal | undefined
   #debounceTimer: unknown
   #pendingIdleCandidate: TerminalAgentSignal | undefined
   #pendingIdleStartedAt = 0
   #pendingIdleConfirmations = 0
+  #pendingIdleRequireMinDuration = false
   #sendGraceUntil = 0
   #sendGraceTimer: unknown
   #disposed = false
@@ -839,6 +905,11 @@ export class TerminalStateMachine {
     return this.#pendingIdleCandidate !== undefined
   }
 
+  /** True while ephemeral descendant processes under `pane_pid` are holding the terminal in `working`. */
+  isBackgroundWorkActive(): boolean {
+    return this.#backgroundWorkActive
+  }
+
   /** True during the post-send startup grace window before new activity occurs. */
   isInSendGrace(): boolean {
     return this.#sendGraceUntil > 0 && this.#timers.now() < this.#sendGraceUntil
@@ -878,6 +949,89 @@ export class TerminalStateMachine {
     this.#detectedRuntimeAgent = kind
   }
 
+  /**
+   * Hold final `PendingIdle -> idle_hint` commit while an asynchronous process-tree
+   * check is in flight so slow remote `ps` calls cannot race a premature green dot.
+   */
+  setIdleVerificationPending(pending: boolean): void {
+    if (this.#disposed) return
+    if (this.#idleVerifyPending === pending) return
+    this.#idleVerifyPending = pending
+    if (pending) return
+
+    const deferred = this.#deferredIdleCandidate
+    this.#deferredIdleCandidate = undefined
+    if (
+      deferred !== undefined &&
+      !this.#backgroundWorkActive &&
+      !this.#hasHookState &&
+      this.#processState === 'running' &&
+      this.#agentSignal.kind === 'working'
+    ) {
+      this.#applySignal(deferred)
+    }
+  }
+
+  /**
+   * Report whether ephemeral descendant processes spawned under `pane_pid` are
+   * currently alive (OS-level agent-agnostic guard against premature `idle_hint`).
+   */
+  setBackgroundWorkActive(active: boolean): void {
+    if (this.#disposed || this.#processState !== 'running') {
+      this.#backgroundWorkActive = false
+      this.#deferredIdleCandidate = undefined
+      return
+    }
+    if (this.#backgroundWorkActive === active) return
+    this.#backgroundWorkActive = active
+    const now = this.#timers.now()
+
+    if (active) {
+      this.#clearPendingIdleTimer()
+      this.#deferredIdleCandidate = undefined
+      if (this.#pendingSignal?.kind === 'idle_hint') {
+        this.#clearDebounceTimer()
+      }
+      if (
+        !this.#hasHookState &&
+        this.#agentSignal.kind !== 'working' &&
+        this.#agentSignal.kind !== 'needs_attention'
+      ) {
+        this.#applySignal({
+          kind: 'working',
+          source: 'tmux_meta',
+          confidence: 'medium',
+          updatedAt: now,
+        })
+      } else if (this.#agentSignal.kind === 'working') {
+        this.#hadActiveWork = true
+      }
+      return
+    }
+
+    // All ephemeral descendant processes have exited.
+    if (this.#hasHookState || this.#agentSignal.kind !== 'working') return
+    const idleCandidate: TerminalAgentSignal = {
+      kind: 'idle_hint',
+      source: 'tmux_meta',
+      confidence: 'medium',
+      updatedAt: now,
+    }
+    if (this.activeAgentKind !== null) {
+      // Agent mode: run a full PendingIdle handoff window (`>= pendingIdleMs`) so
+      // an agent waking up on background task completion stays seamlessly `working`.
+      this.#clearDebounceTimer()
+      this.#confirmPendingIdleCapture(idleCandidate, now, { requireMinDuration: true })
+      return
+    }
+
+    // Shell mode: if foreground is back at an interactive shell, commit idle cleanly.
+    const fg = this.#foregroundCommand?.trim() ?? ''
+    if (fg.length === 0 || isInteractiveShellCommand(fg)) {
+      this.#scheduleSignalCandidate(idleCandidate)
+    }
+  }
+
   /** Axis 1 update: process lifecycle transitions (immediate, never debounced). */
   setProcessState(
     nextState: TerminalProcessState,
@@ -899,6 +1053,9 @@ export class TerminalStateMachine {
       this.#clearDebounceTimer()
       this.#clearPendingIdleTimer()
       this.#clearSendGraceTimer()
+      this.#backgroundWorkActive = false
+      this.#idleVerifyPending = false
+      this.#deferredIdleCandidate = undefined
       if (nextState === 'exited' && prevProcess !== 'exited' && this.#focusedClients === 0) {
         this.#unreadAttention = true
       }
@@ -1064,6 +1221,10 @@ export class TerminalStateMachine {
       }
       const fg = this.#foregroundCommand?.trim() ?? ''
       if (fg.length === 0 || isInteractiveShellCommand(fg)) {
+        if (this.#backgroundWorkActive) {
+          if (metaChanged) this.#emit(false)
+          return
+        }
         this.#clearPendingIdleTimer()
         this.#scheduleSignalCandidate({
           kind: 'idle_hint',
@@ -1175,13 +1336,21 @@ export class TerminalStateMachine {
       this.#hadActiveWork = true
       this.#clearSendGraceTimer()
       this.#clearPendingIdleTimer()
+      this.#deferredIdleCandidate = undefined
       this.#scheduleSignalCandidate(candidate)
       return
     }
 
     if (candidate.kind === 'needs_attention') {
       this.#clearPendingIdleTimer()
+      this.#deferredIdleCandidate = undefined
       this.#scheduleSignalCandidate(candidate)
+      return
+    }
+
+    // While ephemeral background child processes are still alive, hold `working`
+    // instead of letting a quiet foreground screen drop prematurely to `idle_hint`.
+    if (this.#backgroundWorkActive) {
       return
     }
 
@@ -1213,6 +1382,9 @@ export class TerminalStateMachine {
 
   dispose(): void {
     this.#disposed = true
+    this.#backgroundWorkActive = false
+    this.#idleVerifyPending = false
+    this.#deferredIdleCandidate = undefined
     this.#clearDebounceTimer()
     this.#clearPendingIdleTimer()
     this.#clearSendGraceTimer()
@@ -1241,9 +1413,21 @@ export class TerminalStateMachine {
     }
   }
 
-  #confirmPendingIdleCapture(candidate: TerminalAgentSignal, now: number): void {
+  #confirmPendingIdleCapture(
+    candidate: TerminalAgentSignal,
+    now: number,
+    options?: { requireMinDuration?: boolean },
+  ): void {
+    if (this.#backgroundWorkActive) {
+      this.#clearPendingIdleTimer()
+      return
+    }
     if (this.#pendingIdleMs <= 0 || this.#pendingIdleConfirmationsRequired <= 1) {
       this.#clearPendingIdleTimer()
+      if (this.#idleVerifyPending) {
+        this.#deferredIdleCandidate = candidate
+        return
+      }
       this.#applySignal(candidate)
       return
     }
@@ -1253,17 +1437,23 @@ export class TerminalStateMachine {
       this.#pendingIdleCandidate = candidate
       this.#pendingIdleStartedAt = now
       this.#pendingIdleConfirmations = 1
+      this.#pendingIdleRequireMinDuration = options?.requireMinDuration === true
       this.#onPendingIdleChange?.(true)
       return
     }
 
     this.#pendingIdleCandidate = candidate
     this.#pendingIdleConfirmations += 1
-    if (
-      this.#pendingIdleConfirmations >= this.#pendingIdleConfirmationsRequired ||
-      now - this.#pendingIdleStartedAt >= this.#pendingIdleCapMs
-    ) {
+    const elapsed = now - this.#pendingIdleStartedAt
+    const confirmationsReady =
+      this.#pendingIdleConfirmations >= this.#pendingIdleConfirmationsRequired &&
+      (!this.#pendingIdleRequireMinDuration || elapsed >= this.#pendingIdleMs)
+    if (confirmationsReady || elapsed >= this.#pendingIdleCapMs) {
       this.#clearPendingIdleTimer()
+      if (this.#idleVerifyPending) {
+        this.#deferredIdleCandidate = candidate
+        return
+      }
       this.#applySignal(candidate)
     }
   }
@@ -1273,6 +1463,7 @@ export class TerminalStateMachine {
     this.#pendingIdleCandidate = undefined
     this.#pendingIdleStartedAt = 0
     this.#pendingIdleConfirmations = 0
+    this.#pendingIdleRequireMinDuration = false
     if (wasActive) {
       this.#onPendingIdleChange?.(false)
     }
@@ -1296,6 +1487,15 @@ export class TerminalStateMachine {
       this.#agentSignal.confidence === candidate.confidence &&
       this.#agentSignal.summary === candidate.summary
     ) {
+      return
+    }
+
+    // Asymmetric fast-enter `working`: commit real work immediately so brief
+    // post-background wake-up turns are never swallowed by debounce; leaving
+    // `working` still passes through PendingIdle confirmation.
+    if (candidate.kind === 'working') {
+      this.#clearDebounceTimer()
+      this.#applySignal(candidate)
       return
     }
 
@@ -1329,6 +1529,9 @@ export class TerminalStateMachine {
     if (next.kind === 'working') {
       this.#hadActiveWork = true
       this.#clearSendGraceTimer()
+      if (this.#unreadAttention) {
+        this.#unreadAttention = false
+      }
     }
 
     if (this.#focusedClients === 0) {

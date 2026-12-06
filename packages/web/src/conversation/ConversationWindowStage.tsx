@@ -38,6 +38,14 @@ export function ConversationWindowStage({
   // state to empty and every kept-alive window (plus its dirty report) must go.
   const catalogLoadedRef = useRef(false)
   const stageTokenRef = useRef<symbol | null>(null)
+  const busyIdsRef = useRef<ReadonlySet<number>>(new Set())
+  const busyIds = new Set<number>()
+  for (const conv of conversations) {
+    if (conv.status === 'working' || conv.status === 'blocked' || conv.pendingAskCount > 0) {
+      busyIds.add(conv.id)
+    }
+  }
+  busyIdsRef.current = busyIds
 
   useLayoutEffect(() => {
     if (!externalStore) return
@@ -54,7 +62,9 @@ export function ConversationWindowStage({
   // pane, and eviction of the overflow happens in the same beat.
   useLayoutEffect(() => {
     if (activeConversationId === null) return
-    setWindows((current) => touchConversationWindows(current, activeConversationId, limit))
+    setWindows((current) =>
+      touchConversationWindows(current, activeConversationId, limit, busyIdsRef.current),
+    )
   }, [activeConversationId, limit])
 
   useLayoutEffect(() => {

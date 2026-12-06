@@ -26,6 +26,10 @@ Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { createRoot } = await import('react-dom/client')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
+const {
+  DEFAULT_CONVERSATION_WINDOW_LIMIT,
+  touchConversationWindows,
+} = await import('../src/conversation/conversation-window-model.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { HelmxExternalStoreContext, useHelmxStore } = await import('../src/lib/store-context.js')
 const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
@@ -727,5 +731,27 @@ describe("conversation-window-keepalive", () => {
     })
     await settle()
     assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined, '失败详情请求不得残留 pendingEntries')
+  })
+
+  test('pure conversation-window-model: default limit is 16 and two-tier LRU evicts idle before busy while strictly capping pool size', { timeout: 60_000 }, () => {
+    assert.equal(DEFAULT_CONVERSATION_WINDOW_LIMIT, 16)
+    let windows = touchConversationWindows([], 1, 2, new Set([1]))
+    windows = touchConversationWindows(windows, 2, 2, new Set([1]))
+    // Opening 3 with limit=2 must evict newer idle 2 before older busy 1
+    windows = touchConversationWindows(windows, 3, 2, new Set([1]))
+    assert.deepEqual(
+      windows.map((w) => w.conversationId),
+      [1, 3],
+      'idle conversation 2 must be evicted before older busy conversation 1',
+    )
+
+    // When all non-active windows are busy, evicts oldest busy window so pool never exceeds limit
+    windows = touchConversationWindows(windows, 4, 2, new Set([1, 3]))
+    assert.equal(windows.length, 2)
+    assert.deepEqual(
+      windows.map((w) => w.conversationId),
+      [3, 4],
+      'oldest busy conversation 1 must be evicted once no idle candidate remains',
+    )
   })
 })

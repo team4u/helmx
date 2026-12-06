@@ -44,6 +44,8 @@ import {
   MAX_SEND_STEPS,
   MAX_SEND_STEPS_TOTAL_DELAY_MS,
   MAX_SEND_STEP_TEXT_BYTES,
+  BG_PROCESS_PROBE_TIMEOUT_MS,
+  BG_PROCESS_WATCH_INTERVAL_MS,
   MAX_SEND_TEXT_BYTES,
   MAX_STEP_DELAY_MS,
   MAX_TERMINALS,
@@ -110,7 +112,9 @@ import {
   TerminalStateMachine,
   areTerminalSummariesEqual,
   detectAgentKindFromProcessArgs,
+  findEphemeralDescendantPids,
   isInteractiveShellCommand,
+  parseDescendantProcessPids,
   projectTerminalSummary,
   sanitizeSignalSummary,
   type StateMachineTimers,
@@ -504,6 +508,7 @@ export interface TerminalActorOptions {
   sendGraceMs?: number
   silenceMs?: number
   resizeDebounceMs?: number
+  bgProcessWatchIntervalMs?: number
   timers?: Partial<StateMachineTimers>
   onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
   onClientCountChange: (actor: TerminalActor) => void
@@ -549,9 +554,18 @@ export class TerminalActor {
   #screenInspectSettleTimer: ReturnType<typeof setTimeout> | undefined
   #pendingIdleRecheckTimer: ReturnType<typeof setTimeout> | undefined
   readonly #pendingIdleRecheckMs: number
+  readonly #bgWatchIntervalMs: number
   #sendRecheckTimer: ReturnType<typeof setTimeout> | undefined
   #runtimeProbeSeq = 0
   #lastProbedForeground: string | undefined
+  #baselineDescendantPids: Set<number> | undefined
+  #lastObservedDescendantPids: Set<number> | undefined
+  #baselineDirty = false
+  #baselineCaptureSeq = 0
+  #bgWatchTimer: ReturnType<typeof setTimeout> | undefined
+  #bgCheckInFlight = false
+  #bgCheckSeq = 0
+  #pendingShellBgCheck = false
 
   constructor(options: TerminalActorOptions) {
     this.#session = { ...options.session }
@@ -563,6 +577,7 @@ export class TerminalActor {
       options.pendingIdleMs !== undefined && options.pendingIdleMs > 0 && options.pendingIdleMs < 250
         ? Math.max(15, Math.floor(options.pendingIdleMs / 2))
         : 250
+    this.#bgWatchIntervalMs = options.bgProcessWatchIntervalMs ?? BG_PROCESS_WATCH_INTERVAL_MS
     this.#now = options.timers?.now ?? (() => Date.now())
     this.#onStateChange = options.onStateChange
     this.#onClientCountChange = options.onClientCountChange
@@ -578,7 +593,20 @@ export class TerminalActor {
       silenceMs: options.silenceMs,
       timers: options.timers,
       getTailLines: (count) => this.#ringBuffer.getTailLines(count),
-      onChange: (_snapshot, discreteChanged) => {
+      onChange: (snapshot, discreteChanged) => {
+        if (snapshot.agentSignal.kind === 'working') {
+          this.#baselineCaptureSeq += 1
+        } else if (
+          snapshot.processState === 'running' &&
+          snapshot.agentSignal.kind === 'idle_hint' &&
+          !this.#stateMachine.isBackgroundWorkActive() &&
+          !this.#stateMachine.isInSendGrace() &&
+          !this.#pendingShellBgCheck &&
+          (discreteChanged || this.#baselineDirty || this.#baselineDescendantPids === undefined)
+        ) {
+          this.#baselineDirty = false
+          void this.#refreshProcessBaseline()
+        }
         this.#broadcastRuntime()
         this.#notifyWaiters()
         this.#onStateChange(this, discreteChanged)
@@ -586,6 +614,7 @@ export class TerminalActor {
       onPendingIdleChange: (active) => {
         if (active) {
           this.#schedulePendingIdleRecheck()
+          void this.#verifyBackgroundProcessesOnPendingIdle()
         } else {
           this.#clearPendingIdleRecheck()
         }
@@ -1004,7 +1033,7 @@ export class TerminalActor {
     const meta = parseHydrationQueryOutput(line)
     if (meta === undefined) return
     if (meta.paneId.length > 0) this.#paneId = meta.paneId
-    if (meta.panePid !== undefined) this.#panePid = meta.panePid
+    if (meta.panePid !== undefined) this.#setPanePid(meta.panePid)
     this.#alternateOn = meta.alternateOn
     this.#cols = meta.cols
     this.#rows = meta.rows
@@ -1022,6 +1051,11 @@ export class TerminalActor {
       }
       if (this.#stateMachine.activeAgentKind !== null) {
         await this.#inspectScreen().catch(() => undefined)
+      } else if (this.#pendingShellBgCheck) {
+        this.#pendingShellBgCheck = false
+        if (isInteractiveShellCommand(meta.foregroundCommand)) {
+          void this.#checkShellBackgroundProcesses()
+        }
       }
     }
     this.#stateMachine.flushPendingTransition()
@@ -1109,7 +1143,7 @@ export class TerminalActor {
         const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
         if (meta !== undefined) {
           if (meta.paneId.length > 0) this.#paneId = meta.paneId
-          if (meta.panePid !== undefined) this.#panePid = meta.panePid
+          if (meta.panePid !== undefined) this.#setPanePid(meta.panePid)
           this.#alternateOn = meta.alternateOn
           this.#cols = meta.cols
           this.#rows = meta.rows
@@ -1372,6 +1406,22 @@ export class TerminalActor {
         if (input.humanInteraction) {
           this.#lastHumanInteractionAt = this.#now()
         }
+        if (submitted) {
+          this.#baselineCaptureSeq += 1
+          // If an earlier turn left a persistent background process (e.g. a dev server)
+          // and the user explicitly submits a new turn, promote those pre-existing PIDs
+          // into the baseline before dispatching the new input so the new turn can still
+          // complete cleanly to green.
+          if (
+            this.#stateMachine.isBackgroundWorkActive() &&
+            this.#lastObservedDescendantPids !== undefined
+          ) {
+            this.#baselineDescendantPids = new Set(this.#lastObservedDescendantPids)
+          }
+          if (this.#stateMachine.activeAgentKind === null) {
+            this.#pendingShellBgCheck = true
+          }
+        }
         this.#stateMachine.onUserInput({ submitted })
       }
 
@@ -1575,7 +1625,7 @@ export class TerminalActor {
         if (client.closed || client.phase !== 'hydrating') return
         const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
         if (meta?.paneId && meta.paneId.length > 0) this.#paneId = meta.paneId
-        if (meta?.panePid !== undefined) this.#panePid = meta.panePid
+        if (meta?.panePid !== undefined) this.#setPanePid(meta.panePid)
         const alternateOn = meta?.alternateOn ?? false
         const cols = meta?.cols ?? this.#cols
         const rows = meta?.rows ?? this.#rows
@@ -1871,6 +1921,11 @@ export class TerminalActor {
       this.#screenInspectSettleTimer = undefined
     }
     this.#clearPendingIdleRecheck()
+    this.#clearBgProcessWatch()
+    this.#bgCheckSeq += 1
+    this.#baselineCaptureSeq += 1
+    this.#bgCheckInFlight = false
+    this.#pendingShellBgCheck = false
     if (this.#sendRecheckTimer !== undefined) {
       clearTimeout(this.#sendRecheckTimer)
       this.#sendRecheckTimer = undefined
@@ -2005,9 +2060,31 @@ export class TerminalActor {
     if (trimmed.length === 0 || isInteractiveShellCommand(trimmed)) {
       this.#lastProbedForeground = undefined
       this.#runtimeProbeSeq += 1
+      if (this.#stateMachine.activeAgentKind === null) {
+        if (this.#baselineDescendantPids !== undefined) {
+          void this.#checkShellBackgroundProcesses()
+        } else if (
+          this.#stateMachine.snapshot.processState === 'running' &&
+          this.#stateMachine.snapshot.agentSignal.kind === 'idle_hint' &&
+          !this.#stateMachine.isInSendGrace() &&
+          !this.#pendingShellBgCheck
+        ) {
+          this.#baselineDirty = false
+          void this.#refreshProcessBaseline()
+        }
+      } else {
+        this.#baselineDirty = true
+      }
       return
     }
     if (this.#stateMachine.activeAgentKind !== null) {
+      this.#baselineDirty = true
+      if (
+        this.#stateMachine.snapshot.agentSignal.kind !== 'working' &&
+        !this.#stateMachine.isBackgroundWorkActive()
+      ) {
+        void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
+      }
       void this.#inspectScreen().catch(() => undefined)
       return
     }
@@ -2015,6 +2092,191 @@ export class TerminalActor {
     this.#lastProbedForeground = trimmed
     const seq = ++this.#runtimeProbeSeq
     void this.#probeRuntimeAgent(seq, trimmed)
+  }
+
+  #setPanePid(pid: number): void {
+    if (this.#panePid === pid) return
+    this.#panePid = pid
+    this.#baselineDescendantPids = undefined
+    this.#lastObservedDescendantPids = undefined
+    this.#baselineDirty = true
+    if (
+      this.#stateMachine.snapshot.processState === 'running' &&
+      this.#stateMachine.snapshot.agentSignal.kind !== 'working' &&
+      !this.#stateMachine.isBackgroundWorkActive() &&
+      !this.#stateMachine.isInSendGrace()
+    ) {
+      this.#baselineDirty = false
+      void this.#refreshProcessBaseline()
+    }
+  }
+
+  #clearBgProcessWatch(): void {
+    if (this.#bgWatchTimer !== undefined) {
+      clearTimeout(this.#bgWatchTimer)
+      this.#bgWatchTimer = undefined
+    }
+  }
+
+  async #queryDescendantPids(): Promise<Set<number> | null> {
+    const pid = this.#panePid
+    if (this.#disposed || pid === undefined) return null
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online || node.platform === 'win32') return null
+    try {
+      const res = await this.#provider.exec(
+        this.#session.nodeId,
+        'ps',
+        ['-eo', 'pid=,ppid=,stat='],
+        { timeoutMs: BG_PROCESS_PROBE_TIMEOUT_MS },
+      )
+      if (res.exitCode !== 0) return null
+      return parseDescendantProcessPids(res.stdout, pid)
+    } catch {
+      return null
+    }
+  }
+
+  async #refreshProcessBaseline(options?: { allowDuringSendGrace?: boolean }): Promise<void> {
+    if (this.#disposed || this.#panePid === undefined) return
+    const allowDuringSendGrace = options?.allowDuringSendGrace === true
+    const snap = this.#stateMachine.snapshot
+    if (
+      snap.processState !== 'running' ||
+      snap.agentSignal.kind === 'working' ||
+      this.#stateMachine.isBackgroundWorkActive() ||
+      (!allowDuringSendGrace && this.#stateMachine.isInSendGrace())
+    ) {
+      return
+    }
+    const seq = ++this.#baselineCaptureSeq
+    const pids = await this.#queryDescendantPids()
+    if (this.#disposed || seq !== this.#baselineCaptureSeq || pids === null) return
+    const latest = this.#stateMachine.snapshot
+    if (
+      latest.processState !== 'running' ||
+      latest.agentSignal.kind === 'working' ||
+      this.#stateMachine.isBackgroundWorkActive() ||
+      (!allowDuringSendGrace && this.#stateMachine.isInSendGrace())
+    ) {
+      return
+    }
+    this.#baselineDescendantPids = pids
+    this.#lastObservedDescendantPids = new Set(pids)
+  }
+
+  async #verifyBackgroundProcessesOnPendingIdle(): Promise<void> {
+    if (
+      this.#disposed ||
+      this.#panePid === undefined ||
+      this.#baselineDescendantPids === undefined ||
+      this.#bgCheckInFlight ||
+      this.#stateMachine.isBackgroundWorkActive()
+    ) {
+      return
+    }
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online || node.platform === 'win32') return
+
+    this.#bgCheckInFlight = true
+    const seq = ++this.#bgCheckSeq
+    this.#stateMachine.setIdleVerificationPending(true)
+    try {
+      const current = await this.#queryDescendantPids()
+      if (this.#disposed || seq !== this.#bgCheckSeq) return
+      if (current !== null) {
+        this.#lastObservedDescendantPids = new Set(current)
+        const ephemeral = findEphemeralDescendantPids(current, this.#baselineDescendantPids)
+        if (ephemeral.length > 0) {
+          this.#stateMachine.setBackgroundWorkActive(true)
+          this.#scheduleBgProcessWatch()
+          return
+        }
+      }
+    } finally {
+      this.#bgCheckInFlight = false
+      if (!this.#disposed && seq === this.#bgCheckSeq) {
+        this.#stateMachine.setIdleVerificationPending(false)
+      }
+    }
+  }
+
+  async #checkShellBackgroundProcesses(): Promise<void> {
+    if (
+      this.#disposed ||
+      this.#panePid === undefined ||
+      this.#baselineDescendantPids === undefined ||
+      this.#bgCheckInFlight ||
+      this.#stateMachine.isBackgroundWorkActive() ||
+      this.#stateMachine.activeAgentKind !== null
+    ) {
+      return
+    }
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (!node?.online || node.platform === 'win32') return
+
+    this.#bgCheckInFlight = true
+    const seq = ++this.#bgCheckSeq
+    try {
+      const current = await this.#queryDescendantPids()
+      if (this.#disposed || seq !== this.#bgCheckSeq || current === null) return
+      this.#lastObservedDescendantPids = new Set(current)
+      const ephemeral = findEphemeralDescendantPids(current, this.#baselineDescendantPids)
+      if (ephemeral.length > 0) {
+        this.#stateMachine.setBackgroundWorkActive(true)
+        this.#scheduleBgProcessWatch()
+      }
+    } finally {
+      this.#bgCheckInFlight = false
+    }
+  }
+
+  #scheduleBgProcessWatch(): void {
+    if (this.#disposed || this.#pipe === undefined) return
+    if (!this.#stateMachine.isBackgroundWorkActive()) {
+      this.#clearBgProcessWatch()
+      return
+    }
+    if (this.#bgWatchTimer !== undefined) return
+    this.#bgWatchTimer = setTimeout(() => {
+      this.#bgWatchTimer = undefined
+      void this.#pollBgProcessesOnce()
+    }, this.#bgWatchIntervalMs)
+    this.#bgWatchTimer.unref?.()
+  }
+
+  async #pollBgProcessesOnce(): Promise<void> {
+    if (
+      this.#disposed ||
+      this.#pipe === undefined ||
+      !this.#stateMachine.isBackgroundWorkActive() ||
+      this.#stateMachine.snapshot.processState !== 'running'
+    ) {
+      return
+    }
+    const seq = ++this.#bgCheckSeq
+    const current = await this.#queryDescendantPids()
+    if (
+      this.#disposed ||
+      seq !== this.#bgCheckSeq ||
+      !this.#stateMachine.isBackgroundWorkActive()
+    ) {
+      return
+    }
+    if (current === null) {
+      this.#stateMachine.setBackgroundWorkActive(false)
+      return
+    }
+    this.#lastObservedDescendantPids = new Set(current)
+    const ephemeral = findEphemeralDescendantPids(
+      current,
+      this.#baselineDescendantPids ?? new Set<number>(),
+    )
+    if (ephemeral.length > 0) {
+      this.#scheduleBgProcessWatch()
+      return
+    }
+    this.#stateMachine.setBackgroundWorkActive(false)
   }
 
   async #probeRuntimeAgent(seq: number, expectedFg: string): Promise<void> {
@@ -2036,6 +2298,13 @@ export class TerminalActor {
             const detected = detectAgentKindFromProcessArgs(res.stdout)
             if (detected !== null) {
               this.#stateMachine.setDetectedRuntimeAgent(detected)
+              this.#baselineDirty = true
+              if (
+                this.#stateMachine.snapshot.agentSignal.kind !== 'working' &&
+                !this.#stateMachine.isBackgroundWorkActive()
+              ) {
+                void this.#refreshProcessBaseline({ allowDuringSendGrace: true })
+              }
               await this.#inspectScreen().catch(() => undefined)
               return
             }
@@ -2124,6 +2393,7 @@ export interface TerminalManagerOptions {
   sendGraceMs?: number
   silenceMs?: number
   resizeDebounceMs?: number
+  bgProcessWatchIntervalMs?: number
   timers?: Partial<StateMachineTimers>
   /** Host redaction applied to `wait` snippets BEFORE length bounding. */
   redact?: TerminalRedact

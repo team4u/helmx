@@ -1,7 +1,8 @@
 /**
  * xterm.js lifecycle manager for `builtin:terminal`:
- * - Module-scoped single-lease WebGL manager with 1000ms delayed release grace on `setActive(false)`
- *   (fast tab switching keeps WebGL warm; another terminal acquiring the lease still yields immediately);
+ * - Module-scoped single-lease WebGL manager (pure preemption + dispose release):
+ *   switching to a non-terminal view (conversation/notes) keeps the single WebGL context warm
+ *   with zero rebuild flicker; another terminal acquiring the lease preempts it immediately;
  * - Permanent Dracula-family dark terminal theme (`TERMINAL_THEME` on `#1e1e1e`) with deterministic ±1..±3 RGB
  *   channel micro-offset and public `term.clearTextureAtlas()` on theme refresh & WebGL context restore
  *   (100% public xterm.js APIs, ZERO private `_core` access);
@@ -64,7 +65,6 @@ const DefaultWebglAddonCtor = (): typeof WebglAddon => resolveCjsExport<typeof W
 
 export const RESIZE_DEBOUNCE_MS = 80
 export const REMOTE_REPORT_DEBOUNCE_MS = 150
-export const WEBGL_RELEASE_GRACE_MS = 1000
 export { MOBILE_HEIGHT_SETTLE_MS }
 
 const TERMINAL_QUERY_RESPONSE_RE =
@@ -444,8 +444,6 @@ export interface XtermManagerOptions {
   resizeDebounceMs?: number
   /** Mobile same-width height-settle window (defaults to `MOBILE_HEIGHT_SETTLE_MS = 180`). */
   mobileHeightSettleMs?: number
-  /** Delayed WebGL release grace window on `setActive(false)` (defaults to `WEBGL_RELEASE_GRACE_MS = 1000`). */
-  webglReleaseGraceMs?: number
   /** Override mobile viewport detector (defaults to `isMobileViewport`). */
   isMobile?: () => boolean
   copyOnSelectEnabled?: boolean
@@ -476,7 +474,6 @@ export class XtermManager {
   private readonly WebglAddonCtor: typeof WebglAddon
   private readonly remoteReportDebounceMs: number
   private readonly mobileHeightSettleMs: number
-  private readonly webglReleaseGraceMs: number
   private readonly isMobileFn: () => boolean
   private readonly onResizeCb?: (cols: number, rows: number) => void
   private readonly onFocusChangeCb?: (focused: boolean) => void
@@ -487,7 +484,6 @@ export class XtermManager {
 
   private webglAddon: WebglAddon | null = null
   private webglRestoreTimer: ReturnType<typeof setTimeout> | null = null
-  private webglReleaseTimer: ReturnType<typeof setTimeout> | null = null
   private container: HTMLElement | null = null
   private resizeObserver: ResizeObserver | null = null
   private resizeTimer: ReturnType<typeof setTimeout> | null = null
@@ -515,7 +511,6 @@ export class XtermManager {
     this.active = options.active
     this.remoteReportDebounceMs = options.resizeDebounceMs ?? REMOTE_REPORT_DEBOUNCE_MS
     this.mobileHeightSettleMs = options.mobileHeightSettleMs ?? MOBILE_HEIGHT_SETTLE_MS
-    this.webglReleaseGraceMs = options.webglReleaseGraceMs ?? WEBGL_RELEASE_GRACE_MS
     this.isMobileFn = options.isMobile ?? isMobileViewport
     this.copyOnSelectEnabled = options.copyOnSelectEnabled ?? true
     this.onResizeCb = options.onResize
@@ -853,10 +848,8 @@ export class XtermManager {
       if (!wasActive) return
       this.cancelPendingFit()
       this.clearWebglRestoreTimer()
-      this.scheduleDelayedWebglRelease()
       return
     }
-    this.clearWebglReleaseTimer()
     this.tryAttachWebgl()
     if (!wasActive) {
       if (!this.lastScrolledUp) {
@@ -1244,7 +1237,6 @@ export class XtermManager {
     this.cancelPendingFit()
     this.clearRemoteReportTimer()
     this.clearWebglRestoreTimer()
-    this.clearWebglReleaseTimer()
     if (this.resizeObserver) {
       this.resizeObserver.disconnect()
       this.resizeObserver = null
@@ -1380,13 +1372,6 @@ export class XtermManager {
     }
   }
 
-  private clearWebglReleaseTimer(): void {
-    if (this.webglReleaseTimer !== null) {
-      clearTimeout(this.webglReleaseTimer)
-      this.webglReleaseTimer = null
-    }
-  }
-
   private cancelPendingFit(): void {
     if (this.resizeTimer !== null) {
       clearTimeout(this.resizeTimer)
@@ -1400,33 +1385,15 @@ export class XtermManager {
     }
   }
 
-  private scheduleDelayedWebglRelease(): void {
-    if (this.webglAddon === null) return
-    this.clearWebglReleaseTimer()
-    if (this.webglReleaseGraceMs <= 0) {
-      this.detachWebgl()
-      return
-    }
-    this.webglReleaseTimer = setTimeout(() => {
-      this.webglReleaseTimer = null
-      if (!this.disposed && !this.active) {
-        this.detachWebgl()
-      }
-    }, this.webglReleaseGraceMs)
-  }
-
   private tryAttachWebgl(): void {
     if (this.disposed || !this.active || !this.container) return
-    this.clearWebglReleaseTimer()
     if (this.webglAddon !== null) {
       acquireWebglLease(this.leaseId, () => {
-        this.clearWebglReleaseTimer()
         this.detachWebglInternal()
       })
       return
     }
     acquireWebglLease(this.leaseId, () => {
-      this.clearWebglReleaseTimer()
       this.detachWebglInternal()
     })
     try {
@@ -1456,7 +1423,6 @@ export class XtermManager {
   }
 
   private detachWebgl(): void {
-    this.clearWebglReleaseTimer()
     releaseWebglLease(this.leaseId)
     this.detachWebglInternal()
   }
