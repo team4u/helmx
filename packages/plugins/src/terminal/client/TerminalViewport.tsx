@@ -871,6 +871,7 @@ export function TerminalViewport({
       fontSize: fontSizeRef.current,
       active: activeRef.current,
       isMobile: () => isMobileLayoutRef.current,
+      isSyntheticWheel: () => syntheticDispatchDepthRef.current > 0,
       copyOnSelectEnabled: copyOnSelectRef.current,
       defaultNotificationTitle: tRef.current(TERMINAL_COPY.notificationBellTitle),
       ctors: xtermCtors,

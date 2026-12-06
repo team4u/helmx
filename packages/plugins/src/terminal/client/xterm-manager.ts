@@ -26,8 +26,10 @@ import type { WebglAddon } from '@xterm/addon-webgl'
 import type { TerminalResetFrame } from './types.ts'
 import {
   MOBILE_HEIGHT_SETTLE_MS,
+  TUI_MOUSE_WHEEL_STEP_PX,
   findAttachedContentBottomRow,
   isMobileViewport,
+  isMouseReportingActive,
   type MobilePanTermMetrics,
 } from './mobile-helpers.ts'
 import {
@@ -66,6 +68,63 @@ export const RESIZE_DEBOUNCE_MS = 80
 export const REMOTE_REPORT_DEBOUNCE_MS = 150
 export const WEBGL_RELEASE_GRACE_MS = 1000
 export { MOBILE_HEIGHT_SETTLE_MS }
+
+const TUI_TRACKPAD_IDLE_RESET_MS = 180
+
+/**
+ * Creates a custom wheel event handler for `terminal.attachCustomWheelEventHandler` that throttles
+ * high-frequency desktop precision trackpad (`DOM_DELTA_PIXEL`) events in mouse-reporting TUIs so
+ * xterm.js emits 1 SGR wheel click per `stepPx` instead of flooding the TUI at 60–120Hz.
+ * Synthetic mobile touch wheels, normal buffers, non-mouse alternate screens (`less`), and discrete
+ * mouse wheels (`DOM_DELTA_LINE` / `DOM_DELTA_PAGE`) pass straight through untouched.
+ */
+export function createTuiTrackpadWheelGuard(
+  isMouseReporting: () => boolean,
+  isSyntheticWheel?: () => boolean,
+  stepPx = TUI_MOUSE_WHEEL_STEP_PX,
+  nowFn: () => number = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+): (event: WheelEvent) => boolean {
+  let acc = 0
+  let lastEventTime = 0
+
+  return (event: WheelEvent): boolean => {
+    if (isSyntheticWheel?.()) {
+      return true
+    }
+    if (!isMouseReporting()) {
+      acc = 0
+      lastEventTime = 0
+      return true
+    }
+    const deltaPixel =
+      typeof WheelEvent !== 'undefined' && typeof WheelEvent.DOM_DELTA_PIXEL === 'number'
+        ? WheelEvent.DOM_DELTA_PIXEL
+        : 0
+    if (event.deltaMode !== deltaPixel) {
+      return true
+    }
+    if (!Number.isFinite(event.deltaY) || event.deltaY === 0) {
+      return true
+    }
+
+    const now = nowFn()
+    if (
+      (lastEventTime > 0 && now - lastEventTime > TUI_TRACKPAD_IDLE_RESET_MS) ||
+      (acc !== 0 && Math.sign(event.deltaY) !== Math.sign(acc))
+    ) {
+      acc = 0
+    }
+    lastEventTime = now
+    acc += event.deltaY
+
+    if (Math.abs(acc) < stepPx) {
+      return false
+    }
+
+    acc %= stepPx
+    return true
+  }
+}
 
 const TERMINAL_QUERY_RESPONSE_RE =
   /\x1b\[\?[0-9;]*\$y|\x1b\[[?>][0-9;]*c|\x1b\]1[012];rgb:[^\x07\x1b]*(?:\x07|\x1b\\)/g
@@ -352,6 +411,8 @@ export interface XtermManagerOptions {
   webglReleaseGraceMs?: number
   /** Override mobile viewport detector (defaults to `isMobileViewport`). */
   isMobile?: () => boolean
+  /** Returns true while synthetic mobile touch wheel events are being dispatched (avoids double-throttling). */
+  isSyntheticWheel?: () => boolean
   copyOnSelectEnabled?: boolean
   defaultNotificationTitle?: string
   onData?: (data: string) => void
@@ -575,6 +636,16 @@ export class XtermManager {
           onOpenSearch: options.onOpenSearch,
           onZoom: options.onZoom,
         }),
+      )
+    }
+
+    // Desktop precision trackpad throttling for mouse-reporting TUIs (avoids 60–120Hz SGR wheel floods)
+    if (typeof this.terminal.attachCustomWheelEventHandler === 'function') {
+      this.terminal.attachCustomWheelEventHandler(
+        createTuiTrackpadWheelGuard(
+          () => (this.container ? isMouseReportingActive(this.container) : false),
+          options.isSyntheticWheel,
+        ),
       )
     }
 
