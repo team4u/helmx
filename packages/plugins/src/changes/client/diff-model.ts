@@ -55,7 +55,8 @@ export interface WorktreeInspectView {
 
 export type ChangesTargetSelection =
   | { kind: 'worktree'; worktreeId: string }
-  | { kind: 'workspace'; conversationId: number }
+  | { kind: 'workspace'; conversationId: number; terminalId?: undefined }
+  | { kind: 'workspace'; terminalId: string; conversationId?: undefined }
 
 export interface WordSegment {
   text: string
@@ -443,6 +444,7 @@ export function parseGitDiffFileResult(raw: unknown): GitDiffFileResult | undefi
 export function buildChangesScreenTarget(params: {
   wt?: string
   conv?: number
+  term?: string
   scope?: string
   commit?: string
   base?: string
@@ -453,6 +455,7 @@ export function buildChangesScreenTarget(params: {
   if (params.conv !== undefined && Number.isSafeInteger(params.conv) && params.conv > 0) {
     pairs.push(['conv', String(params.conv)])
   }
+  if (params.term !== undefined && params.term.trim() !== '') pairs.push(['term', params.term.trim()])
   if (params.scope !== undefined && params.scope.trim() !== '') pairs.push(['scope', params.scope.trim()])
   if (params.commit !== undefined && params.commit.trim() !== '') pairs.push(['commit', params.commit.trim()])
   if (params.base !== undefined && params.base.trim() !== '') pairs.push(['base', params.base.trim()])

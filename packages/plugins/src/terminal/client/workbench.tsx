@@ -16,8 +16,15 @@ import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Button,
   ConfirmDialog,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   EmptyState,
+  HelmxIcon,
   IconButton,
+  Input,
+  ModalDialog,
   Select,
   usePersistedState,
   type SelectOption,
@@ -47,10 +54,12 @@ import {
 import {
   TERMINAL_INPUT_COPY,
   TERMINAL_PREFERENCES_DOC,
+  parseDesktopShortcutPinned,
   parsePreferencesDoc,
 } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
+import { DesktopShortcutPopover } from './ShortcutDrawers.tsx'
 import {
   TerminalMoreMenu,
   TerminalViewport,
@@ -110,6 +119,18 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const [launchingPresetId, setLaunchingPresetId] = useState<string | null>(null)
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
+  const [renamingOpen, setRenamingOpen] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renaming, setRenaming] = useState(false)
+  const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
+  const [shortcutsPinned, setShortcutsPinned] = usePersistedState<boolean>(
+    'desktop-shortcuts-pinned',
+    false,
+    {
+      tier: 'local',
+      parse: parseDesktopShortcutPinned,
+    },
+  )
   const [viewportState, setViewportState] = useState<TerminalViewportUiState>(
     DEFAULT_VIEWPORT_UI_STATE,
   )
@@ -133,6 +154,16 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     })
   }, [allTerminals, conversationId, targetNodeId, targetCwd])
 
+  const otherNodeTerminals = useMemo(() => {
+    const scopedIds = new Set(scopedTerminals.map((item) => item.id))
+    return allTerminals.filter((item) => item.nodeId === targetNodeId && !scopedIds.has(item.id))
+  }, [allTerminals, scopedTerminals, targetNodeId])
+
+  const selectableTerminals = useMemo(
+    () => [...scopedTerminals, ...otherNodeTerminals],
+    [scopedTerminals, otherNodeTerminals],
+  )
+
   const explicitParamId =
     typeof props.params?.['terminalId'] === 'string'
       ? props.params['terminalId']
@@ -146,22 +177,30 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
       if (matched) return matched
     }
     if (selectedId !== '') {
-      const matched = scopedTerminals.find((item) => item.id === selectedId)
+      const matched = selectableTerminals.find((item) => item.id === selectedId)
       if (matched) return matched
     }
     return scopedTerminals[0]
-  }, [explicitParamId, allTerminals, selectedId, scopedTerminals])
+  }, [explicitParamId, allTerminals, selectedId, selectableTerminals, scopedTerminals])
 
-  const selectOptions = useMemo<SelectOption<string>[]>(
-    () =>
-      scopedTerminals.map((item) => ({
+  const selectOptions = useMemo<SelectOption<string>[]>(() => {
+    const opts: SelectOption<string>[] = scopedTerminals.map((item) => ({
+      value: item.id,
+      label: item.title,
+      icon: resolvePresetIcon(item.presetId, presets),
+      meta: item.presetId,
+    }))
+    for (const item of otherNodeTerminals) {
+      opts.push({
         value: item.id,
         label: item.title,
+        description: `${t(TERMINAL_COPY.workbenchOtherOnNode)} · ${item.cwd}`,
         icon: resolvePresetIcon(item.presetId, presets),
         meta: item.presetId,
-      })),
-    [scopedTerminals, presets],
-  )
+      })
+    }
+    return opts
+  }, [scopedTerminals, otherNodeTerminals, presets, t])
 
   const handleQuickLaunch = useCallback(
     async (presetId: string): Promise<void> => {
@@ -201,26 +240,55 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
       .catch((err) => ctx.notify(formatErrorMessage(err), 'error'))
   }, [activeTerminal, ctx])
 
+  const closeTerminalById = useCallback(
+    async (id: string): Promise<void> => {
+      setClosing(true)
+      try {
+        await ctx.callAction('close', { id })
+        setConfirmCloseId(null)
+        if (selectedId === id) setSelectedId('')
+      } catch (err) {
+        ctx.notify(formatErrorMessage(err), 'error')
+      } finally {
+        setClosing(false)
+      }
+    },
+    [ctx, selectedId, setSelectedId],
+  )
+
+  const handleRequestCloseActive = useCallback((): void => {
+    if (!activeTerminal) return
+    if (activeTerminal.processState === 'exited' && activeTerminal.exitCode === 0) {
+      void closeTerminalById(activeTerminal.id)
+      return
+    }
+    setConfirmCloseId(activeTerminal.id)
+  }, [activeTerminal, closeTerminalById])
+
   const handleConfirmClose = useCallback(async (): Promise<void> => {
     if (!confirmCloseId) return
-    setClosing(true)
+    await closeTerminalById(confirmCloseId)
+  }, [confirmCloseId, closeTerminalById])
+
+  const handleConfirmRename = useCallback(async (): Promise<void> => {
+    if (!activeTerminal) return
+    const nextTitle = renameDraft.trim()
+    if (nextTitle === '') return
+    setRenaming(true)
     try {
-      await ctx.callAction('close', { id: confirmCloseId })
-      setConfirmCloseId(null)
-      if (selectedId === confirmCloseId) setSelectedId('')
+      await ctx.callAction('rename', { id: activeTerminal.id, title: nextTitle })
+      setRenamingOpen(false)
     } catch (err) {
       ctx.notify(formatErrorMessage(err), 'error')
     } finally {
-      setClosing(false)
+      setRenaming(false)
     }
-  }, [confirmCloseId, ctx, selectedId, setSelectedId])
-
-  const quickPresets = presets.slice(0, 4)
+  }, [activeTerminal, renameDraft, ctx])
 
   return (
     <div className="term-workbench" data-testid="terminal-workbench">
       <div className="term-workbench-bar">
-        {scopedTerminals.length > 0 ? (
+        {selectableTerminals.length > 0 ? (
           <div className="term-workbench-select">
             <Select
               size="sm"
@@ -238,24 +306,51 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         )}
 
         <div className="term-workbench-actions">
-          <div className="term-workbench-quick">
-            {quickPresets.map((preset) => (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <Button
-                key={preset.id}
-                variant={preset.id === 'shell' ? 'secondary' : 'ghost'}
-                size="xs"
-                icon={resolvePresetIcon(preset.id, presets)}
-                pending={launchingPresetId === preset.id}
+                variant="secondary"
+                size="sm"
+                icon="plus"
+                pending={launchingPresetId !== null}
                 disabled={launchingPresetId !== null}
-                onClick={() => void handleQuickLaunch(preset.id)}
+                data-testid="terminal-workbench-launch-menu"
               >
-                {preset.name}
+                <span>{t(TERMINAL_COPY.workbenchQuickLaunch)}</span>
+                <HelmxIcon name="chevron-down" size={12} />
               </Button>
-            ))}
-          </div>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" portalled inline={props.inlineDrawer}>
+              {presets.map((preset) => (
+                <DropdownMenuItem
+                  key={preset.id}
+                  icon={resolvePresetIcon(preset.id, presets)}
+                  disabled={launchingPresetId !== null}
+                  onSelect={() => void handleQuickLaunch(preset.id)}
+                >
+                  {preset.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           {activeTerminal ? (
             <div className="term-workbench-controls">
+              <DesktopShortcutPopover
+                className="term-topbar-desktop-only"
+                open={shortcutsPopoverOpen}
+                onOpenChange={setShortcutsPopoverOpen}
+                activePresetId={activeTerminal.presetId}
+                onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
+                onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
+                onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
+                onOpenManager={() =>
+                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'shortcuts' }))
+                }
+                preferencesOverride={preferences}
+                pinned={shortcutsPinned}
+                onPinnedChange={setShortcutsPinned}
+              />
               <IconButton
                 variant="ghost"
                 size="sm"
@@ -272,16 +367,20 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 controllerRef={viewportControllerRef}
                 inline={props.inlineDrawer}
                 onOpenShortcutsManager={() =>
-                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, shortcuts: true }))
+                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'shortcuts' }))
                 }
                 onOpenToolbarManager={() =>
-                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, toolbar: true }))
+                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'toolbar' }))
                 }
                 onOpenFullScreen={() =>
                   ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
                 }
+                onRequestRename={() => {
+                  setRenameDraft(activeTerminal.title)
+                  setRenamingOpen(true)
+                }}
                 onRestart={handleRestartActive}
-                onRequestClose={() => setConfirmCloseId(activeTerminal.id)}
+                onRequestClose={handleRequestCloseActive}
               />
             </div>
           ) : null}
@@ -298,11 +397,14 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             inlineDrawer={props.inlineDrawer}
             controllerRef={viewportControllerRef}
             preferences={preferences}
+            shortcutsPinned={shortcutsPinned}
+            onUnpinShortcuts={() => setShortcutsPinned(false)}
+            onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
             onOpenShortcutsManager={() =>
-              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, shortcuts: true }))
+              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'shortcuts' }))
             }
             onOpenToolbarManager={() =>
-              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, toolbar: true }))
+              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'toolbar' }))
             }
             onViewportStateChange={setViewportState}
             onRuntimeUpdate={(detail) => {
@@ -354,6 +456,48 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         onConfirm={() => void handleConfirmClose()}
         onCancel={() => setConfirmCloseId(null)}
       />
+
+      <ModalDialog
+        open={renamingOpen}
+        onClose={() => setRenamingOpen(false)}
+        size="sm"
+        title={t(TERMINAL_COPY.rename)}
+        inline={props.inlineDrawer}
+        footer={
+          <>
+            <div className="flex-1" />
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={renaming}
+              onClick={() => setRenamingOpen(false)}
+            >
+              {t(TERMINAL_COPY.cancel)}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              pending={renaming}
+              disabled={renameDraft.trim() === ''}
+              onClick={() => void handleConfirmRename()}
+            >
+              {t(TERMINAL_COPY.save)}
+            </Button>
+          </>
+        }
+      >
+        <Input
+          value={renameDraft}
+          placeholder={t(TERMINAL_COPY.renamePlaceholder)}
+          onChange={(e) => setRenameDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && renameDraft.trim() !== '') {
+              e.preventDefault()
+              void handleConfirmRename()
+            }
+          }}
+        />
+      </ModalDialog>
     </div>
   )
 }

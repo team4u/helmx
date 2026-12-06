@@ -497,6 +497,18 @@ export const COLLABORATION_TOOL_CAPABILITY_IDS = [
  * builtin:workflow 叶子剥离与 builtin:swarm 单轨守卫均经此汇总；
  * builtin:mentions 按宿主插件摘要二次过滤活跃状态，直接消费同一 ID 常量。
  */
+/** 能力契约：终端工作区坐标解析（供 builtin:changes 等插件仅凭已注册 terminalId 安全获取只读 (nodeId, cwd)，严禁接受任意客户端路径）。 */
+export const TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID = 'helmx.terminal-workspace-resolver' as const
+
+export interface TerminalWorkspaceResolverCapability {
+  resolveWorkspace(terminalId: string): {
+    id: string
+    nodeId: string
+    cwd: string
+    title: string
+  } | undefined
+}
+
 export {
   TERMINAL_CHANNEL_ID,
   TERMINAL_IDENTITY_DOC,

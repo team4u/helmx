@@ -600,6 +600,8 @@ function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
       ...(s.delayMs !== undefined ? { delayMs: s.delayMs } : {}),
     })),
     ...(kb.showInDesktop !== undefined ? { showInDesktop: kb.showInDesktop } : {}),
+    ...(kb.presetIds !== undefined && kb.presetIds.length > 0 ? { presetIds: [...kb.presetIds] } : {}),
+    ...(kb.target !== undefined ? { target: kb.target } : {}),
     ...(kb.builtin !== undefined ? { builtin: kb.builtin } : {}),
   }
 }
@@ -768,6 +770,44 @@ export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): Ter
     )
     const showInDesktop =
       typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined
+    let presetIds: string[] | undefined
+    if (item.presetIds !== undefined) {
+      if (!Array.isArray(item.presetIds) || item.presetIds.length > 16) {
+        throw new HelmxError(
+          'validation_error',
+          `keybindings[${i}].presetIds must be an array of at most 16 preset IDs`,
+          400,
+        )
+      }
+      const seenPresets = new Set<string>()
+      const validatedPresets: string[] = []
+      for (const rawPresetId of item.presetIds) {
+        if (typeof rawPresetId !== 'string' || !PRESET_ID_PATTERN.test(rawPresetId.trim())) {
+          throw new HelmxError(
+            'validation_error',
+            `keybindings[${i}].presetIds contains invalid preset id '${String(rawPresetId)}'`,
+            400,
+          )
+        }
+        const pid = rawPresetId.trim()
+        if (!seenPresets.has(pid)) {
+          seenPresets.add(pid)
+          validatedPresets.push(pid)
+        }
+      }
+      if (validatedPresets.length > 0) presetIds = validatedPresets
+    }
+    let target: 'terminal' | 'sendbox' | undefined
+    if (item.target !== undefined) {
+      if (item.target !== 'terminal' && item.target !== 'sendbox') {
+        throw new HelmxError(
+          'validation_error',
+          `keybindings[${i}].target must be 'terminal' or 'sendbox'`,
+          400,
+        )
+      }
+      target = item.target
+    }
     const builtin = typeof item.builtin === 'boolean' ? item.builtin : undefined
 
     result.push({
@@ -776,6 +816,8 @@ export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): Ter
       ...(icon !== undefined ? { icon } : {}),
       steps,
       ...(showInDesktop !== undefined ? { showInDesktop } : {}),
+      ...(presetIds !== undefined ? { presetIds } : {}),
+      ...(target !== undefined ? { target } : {}),
       ...(builtin !== undefined ? { builtin } : {}),
     })
   }

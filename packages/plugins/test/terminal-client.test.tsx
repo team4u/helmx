@@ -88,6 +88,7 @@ const {
 const {
   attachCopyOnSelect,
   copyTextPreservingFocus,
+  createTerminalKeyEventHandler,
   decodeOsc52Payload,
   extractTerminalUrls,
 } = await import('../src/terminal/client/clipboard-links.ts')
@@ -2642,9 +2643,10 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(menuText.includes('Find'))
       assert.ok(menuText.includes('Links'))
       assert.ok(menuText.includes('Select Text'))
-      assert.ok(menuText.includes('Increase Font Size'))
-      assert.ok(menuText.includes('Decrease Font Size'))
-      assert.ok(menuText.includes('Reset Font Size'))
+      assert.ok(menuText.includes('Rename'))
+      assert.ok(menuText.includes('Clear Screen'))
+      assert.ok(!menuText.includes('Increase Font Size'))
+      assert.ok(!menuText.includes('Decrease Font Size'))
       assert.ok(menuText.includes('Redraw'))
       assert.ok(menuText.includes('Manage Presets'))
       assert.ok(menuText.includes('Desktop Notifications'))
@@ -6064,6 +6066,308 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(alertEl !== null, 'lookup failure renders role=alert')
       assert.match(alertEl.textContent ?? '', /Workspace file list unavailable/)
       assert.equal(sent.length, 0, 'mention interactions never dispatch terminal input')
+    } finally {
+      await mounted.unmount().catch(() => {})
+    }
+  })
+
+  test('createTerminalKeyEventHandler preserves PTY Ctrl+F/K/- across macOS and Linux/Windows while firing workspace chords', TIMEOUT, () => {
+    let searchCalls = 0
+    let zoomDirs: string[] = []
+    let sendBoxCalls = 0
+    let shortcutsCalls = 0
+    let clearCalls = 0
+
+    const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: () => {} } as never
+
+    // 1. macOS: Ctrl+F / Ctrl+K / Ctrl+- ALWAYS go to PTY (return true); Cmd+* triggers UI
+    const macHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: true,
+      onOpenSearch: () => {
+        searchCalls += 1
+      },
+      onZoom: (dir) => {
+        zoomDirs.push(dir)
+      },
+      onToggleSendBox: () => {
+        sendBoxCalls += 1
+      },
+      onOpenShortcuts: () => {
+        shortcutsCalls += 1
+      },
+      onClearTerminal: () => {
+        clearCalls += 1
+      },
+    })
+
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true })),
+      true,
+      'macOS Ctrl+F must pass through to PTY',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })),
+      true,
+      'macOS Ctrl+K must pass through to PTY',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: '-', ctrlKey: true })),
+      true,
+      'macOS Ctrl+- must pass through to PTY',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: 'f', metaKey: true })),
+      false,
+      'macOS Cmd+F opens search',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: 'k', metaKey: true })),
+      false,
+      'macOS Cmd+K passes through to Host Omnibox',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: '-', metaKey: true })),
+      false,
+      'macOS Cmd+- zooms out',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: 'e', metaKey: true, shiftKey: true })),
+      false,
+      'macOS Cmd+Shift+E toggles SendBox',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: 'm', metaKey: true, shiftKey: true })),
+      false,
+      'macOS Cmd+Shift+M opens shortcuts palette',
+    )
+    assert.equal(
+      macHandler(new KeyboardEvent('keydown', { key: 'l', metaKey: true, shiftKey: true })),
+      false,
+      'macOS Cmd+Shift+L clears terminal',
+    )
+    assert.equal(searchCalls, 1)
+    assert.deepEqual(zoomDirs, ['out'])
+    assert.equal(sendBoxCalls, 1)
+    assert.equal(shortcutsCalls, 1)
+    assert.equal(clearCalls, 1)
+
+    // 2. Linux/Windows: raw Ctrl+F / Ctrl+K / Ctrl+- go to PTY; Ctrl+Shift+* triggers UI
+    const linuxHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: false,
+      onOpenSearch: () => {
+        searchCalls += 1
+      },
+      onZoom: (dir) => {
+        zoomDirs.push(dir)
+      },
+      onToggleSendBox: () => {
+        sendBoxCalls += 1
+      },
+      onOpenShortcuts: () => {
+        shortcutsCalls += 1
+      },
+      onClearTerminal: () => {
+        clearCalls += 1
+      },
+    })
+
+    assert.equal(
+      linuxHandler(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true })),
+      true,
+      'Linux/Win Ctrl+F must pass through to PTY',
+    )
+    assert.equal(
+      linuxHandler(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })),
+      true,
+      'Linux/Win Ctrl+K must pass through to PTY',
+    )
+    assert.equal(
+      linuxHandler(new KeyboardEvent('keydown', { key: '-', ctrlKey: true })),
+      true,
+      'Linux/Win Ctrl+- must pass through to PTY',
+    )
+    assert.equal(
+      linuxHandler(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, shiftKey: true })),
+      false,
+      'Linux/Win Ctrl+Shift+F opens search',
+    )
+    assert.equal(
+      linuxHandler(new KeyboardEvent('keydown', { key: '_', ctrlKey: true, shiftKey: true })),
+      false,
+      'Linux/Win Ctrl+Shift+- zooms out',
+    )
+    assert.equal(
+      linuxHandler(new KeyboardEvent('keydown', { key: 'e', ctrlKey: true, shiftKey: true })),
+      false,
+    )
+    assert.equal(searchCalls, 2)
+    assert.deepEqual(zoomDirs, ['out', 'out'])
+    assert.equal(sendBoxCalls, 2)
+  })
+
+  test('TerminalOverviewStage filters by status, restarts exited cards, and triggers prune_exited; sidebar exposes Overview entry and collapsed attention light', TIMEOUT, async () => {
+    const actionCalls: Array<{ id: string; input: unknown }> = []
+    const sessions = [
+      {
+        id: 't_run',
+        nodeId: 'local',
+        cwd: '/repo/a',
+        title: 'Running Shell',
+        presetId: 'shell',
+        generation: 1,
+        createdAt: 1_700_000_001_000,
+        desiredState: 'open' as const,
+      },
+      {
+        id: 't_attn',
+        nodeId: 'gpu-01',
+        cwd: '/repo/b',
+        title: 'Agy Review',
+        presetId: 'agy',
+        generation: 1,
+        createdAt: 1_700_000_002_000,
+        desiredState: 'open' as const,
+      },
+      {
+        id: 't_exit0',
+        nodeId: 'local',
+        cwd: '/repo/c',
+        title: 'Clean Exited',
+        presetId: 'shell',
+        generation: 1,
+        createdAt: 1_700_000_003_000,
+        desiredState: 'open' as const,
+      },
+    ]
+    const summary = {
+      attentionCount: 1,
+      attentionTone: 'warn' as const,
+      hasWorking: true,
+      items: [
+        { id: 't_run', processState: 'running' as const, signalKind: 'working' as const, unreadAttention: false, attachedClients: 0 },
+        { id: 't_attn', processState: 'running' as const, signalKind: 'needs_attention' as const, unreadAttention: true, attachedClients: 0 },
+        { id: 't_exit0', processState: 'exited' as const, signalKind: 'idle_hint' as const, unreadAttention: false, attachedClients: 0 },
+      ],
+    }
+    const harness = createHarness({
+      locale: 'en',
+      nodes: [
+        { id: 'local', kind: 'local', hostname: 'local', online: true },
+        { id: 'gpu-01', kind: 'byom', hostname: 'gpu-01', online: true },
+      ],
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: { items: sessions },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: summary,
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+      onAction: async (actionId, input) => {
+        actionCalls.push({ id: actionId, input })
+        if (actionId === 'list') {
+          return {
+            items: sessions.map((s) => ({
+              ...s,
+              processState: s.id === 't_exit0' ? 'exited' : 'running',
+              exitCode: s.id === 't_exit0' ? 0 : null,
+              agentSignal: {
+                kind: s.id === 't_attn' ? 'needs_attention' : s.id === 't_run' ? 'working' : 'idle_hint',
+                source: 'tmux_meta',
+                confidence: 'high',
+                updatedAt: s.createdAt,
+              },
+              unreadAttention: s.id === 't_attn',
+              attachedClients: 0,
+              nodeOnline: true,
+            })),
+          }
+        }
+        if (actionId === 'prune_exited') {
+          return { closedIds: ['t_exit0'], tombstonedIds: [], skippedCount: 2 }
+        }
+        return { ok: true }
+      },
+    })
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, { inlineDrawer: true }),
+      harness,
+      { hosted: true, multiDocHosted: true },
+    )
+    try {
+      // Wait for overview hydration
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      // Open sidebar popover (unhosted test renders sidebar in list-tree popover)
+      const sidebarToggle = mounted.container.querySelector(
+        'button[aria-label="Terminals"]',
+      ) as HTMLButtonElement | null
+      assert.ok(sidebarToggle !== null)
+      await act(async () => {
+        sidebarToggle.click()
+      })
+      const overviewBtn = document.body.querySelector(
+        '[data-testid="terminal-sidebar-overview"]',
+      ) as HTMLButtonElement | null
+      assert.ok(overviewBtn !== null)
+
+      // Collapsing gpu-01 node group surfaces collapsed attention StatusLight
+      const gpuToggle = [
+        ...document.body.querySelectorAll<HTMLButtonElement>('.term-node-group-toggle'),
+      ].find((b) => b.textContent?.includes('gpu-01'))
+      assert.ok(gpuToggle !== undefined)
+      await act(async () => {
+        gpuToggle.click()
+      })
+      assert.ok(
+        document.body.querySelector('[data-testid="terminal-node-collapsed-attention-gpu-01"]') !==
+          null,
+      )
+      // Close sidebar popover before interacting with overview stage
+      await act(async () => {
+        sidebarToggle.click()
+      })
+
+      // Status filter pills filter overview cards
+      const exitedTab = mounted.container.querySelector(
+        '[data-testid="terminal-overview-filter-exited"]',
+      ) as HTMLButtonElement | null
+      assert.ok(exitedTab !== null)
+      await act(async () => {
+        exitedTab.click()
+      })
+      const exitedCards = mounted.container.querySelectorAll('[data-testid="terminal-overview-card"]')
+      assert.equal(exitedCards.length, 1)
+      assert.equal(exitedCards[0]?.getAttribute('data-terminal-id'), 't_exit0')
+
+      // Exited card shows direct Restart button
+      const restartBtn = mounted.container.querySelector(
+        '[data-testid="terminal-overview-restart-t_exit0"]',
+      ) as HTMLButtonElement | null
+      assert.ok(restartBtn !== null)
+      await act(async () => {
+        restartBtn.click()
+      })
+      assert.ok(actionCalls.some((c) => c.id === 'restart'))
+
+      // Clean Exited button opens ConfirmDialog and invokes prune_exited on confirm
+      const pruneBtn = mounted.container.querySelector(
+        '[data-testid="terminal-overview-prune-exited"]',
+      ) as HTMLButtonElement | null
+      assert.ok(pruneBtn !== null)
+      await act(async () => {
+        pruneBtn.click()
+      })
+      const confirmPruneBtn = [
+        ...mounted.container.querySelectorAll<HTMLButtonElement>('button'),
+      ].find((b) => b.textContent?.trim() === 'Clean Exited' && b.className.includes('danger'))
+      assert.ok(confirmPruneBtn !== undefined)
+      await act(async () => {
+        confirmPruneBtn.click()
+      })
+      assert.ok(actionCalls.some((c) => c.id === 'prune_exited'))
     } finally {
       await mounted.unmount().catch(() => {})
     }

@@ -199,7 +199,9 @@ export function parsePositiveIntParam(raw: string | undefined): number | undefin
 
 export function formatTargetKey(selection: ChangesTargetSelection | undefined): string {
   if (selection === undefined) return ''
-  return selection.kind === 'worktree' ? `wt:${selection.worktreeId}` : `conv:${selection.conversationId}`
+  if (selection.kind === 'worktree') return `wt:${selection.worktreeId}`
+  if (selection.terminalId !== undefined) return `term:${selection.terminalId}`
+  return `conv:${selection.conversationId}`
 }
 
 /**
@@ -244,7 +246,9 @@ export function buildInspectSummaryRequest(params: {
   return {
     actionId: 'inspect_workspace',
     input: {
-      conversationId: params.selection.conversationId,
+      ...(params.selection.terminalId !== undefined
+        ? { terminalId: params.selection.terminalId }
+        : { conversationId: params.selection.conversationId }),
       scope: effectiveScope,
       ...(effectiveScope === 'commit' && params.commit !== undefined ? { commit: params.commit } : {}),
       ...(effectiveScope === 'since' && params.base !== undefined ? { baseCommit: params.base } : {}),
@@ -278,7 +282,9 @@ export function buildInspectFileRequest(params: {
   return {
     actionId: 'inspect_workspace_file',
     input: {
-      conversationId: params.selection.conversationId,
+      ...(params.selection.terminalId !== undefined
+        ? { terminalId: params.selection.terminalId }
+        : { conversationId: params.selection.conversationId }),
       filePath: params.filePath,
       ...(params.oldPath !== undefined ? { oldPath: params.oldPath } : {}),
       scope: effectiveScope,

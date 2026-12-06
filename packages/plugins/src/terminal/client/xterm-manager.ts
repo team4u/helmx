@@ -456,6 +456,9 @@ export interface XtermManagerOptions {
   onPasteError?: (reason: 'insecure' | 'denied' | 'empty') => void
   onOpenSearch?: () => void
   onZoom?: (direction: TerminalZoomDirection) => void
+  onToggleSendBox?: () => void
+  onOpenShortcuts?: () => void
+  onClearTerminal?: () => void
   onSearchResults?: (result: SearchResultsSnapshot) => void
   onOscNotification?: (payload: TerminalNotificationPayload) => void
   onWriteParsed?: () => void
@@ -665,6 +668,9 @@ export class XtermManager {
           onPasteError: options.onPasteError,
           onOpenSearch: options.onOpenSearch,
           onZoom: options.onZoom,
+          onToggleSendBox: options.onToggleSendBox,
+          onOpenShortcuts: options.onOpenShortcuts,
+          onClearTerminal: options.onClearTerminal,
         }),
       )
     }

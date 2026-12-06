@@ -43,6 +43,8 @@ Inside Agent turns, always call `run_action({ actionId, input })` (or `run_actio
 - `builtin:terminal.restart` (`{ id, expectedGeneration? }`) — respawn an exited terminal (preserving `command`, `args`, `env`, and `model`) and increment `generation`.
 - `builtin:terminal.rename` (`{ id, title }`) — update display title (`1..120` printable characters).
 - `builtin:terminal.close` (`{ id }`) — terminate and remove the terminal (if the node is offline, writes a `closing` tombstone cleaned up on reconnect).
+- `builtin:terminal.clear` (`{ id }`) — clear screen and tmux scrollback history on normal buffers (in `alternateScreen`, redraws only without wiping history and reports `clearedHistory: false, alternateScreen: true`).
+- `builtin:terminal.prune_exited` (`{ nodeId?, onlyClean? }`) — batch-close exited terminals in scope (pass `onlyClean: true` to preserve non-zero crash logs).
 - `builtin:terminal.presets_list` (`{}`) — list effective built-in (`shell`, `agy`, `claude`, `codex`) and custom presets (including `modelFlag`, `defaultModel`, and static `models`).
 - `builtin:terminal.preset_save` (`{ id, name, command?, args?, env?, probeBinary?, statusStrategy?, blockedPatterns?, modelFlag?, defaultModel?, models? }`) — add or override a declarative CLI preset.
 - `builtin:terminal.preset_delete` (`{ id }`) — delete a custom preset or reset an overridden built-in preset.
@@ -85,4 +87,4 @@ Always interpret the three orthogonal status axes honestly:
 - **POSIX nodes only**: native `win32` nodes return `400 terminal_platform_unsupported`. Nodes missing `tmux >= 3.0` return `409 terminal_tmux_unavailable`.
 - **Workspace restriction (`Profile.restrictToCwd`)**: restricted conversations may only create and operate on terminals on the same `nodeId` whose `cwd` stays inside the conversation working directory, and cannot override `command` with arbitrary non-preset executables (`403 path_outside_workspace`).
 - **Reserved environment variables**: `HELMX_TOKEN`, `HELMX_EXECUTION_SCOPE`, `HELMX_TERMINAL_ID`, `HELMX_TMUX_SOCKET`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, and `DYLD_INSERT_LIBRARIES` are rejected (`400 validation_error`).
-- **Plan Mode**: write actions (`create`, `send`, `restart`, `rename`, `close`, `preset_save`, `preset_delete`, `preferences_save`) are non-idempotent and automatically blocked in read-only Plan Mode; read-only actions (`list`, `probe_node`, `preset_models`, `read`, `wait`, `presets_list`, `complete_terminals`, `list_workspace_files`, `preferences_get`) remain allowed.
+- **Plan Mode**: write actions (`create`, `send`, `restart`, `rename`, `close`, `clear`, `prune_exited`, `preset_save`, `preset_delete`, `preferences_save`) are non-idempotent and automatically blocked in read-only Plan Mode; read-only actions (`list`, `probe_node`, `preset_models`, `read`, `wait`, `presets_list`, `complete_terminals`, `list_workspace_files`, `preferences_get`) remain allowed.

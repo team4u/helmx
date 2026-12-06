@@ -646,6 +646,7 @@ test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 pre
     assert.deepEqual(
       terminalManifest.actions.map((a) => a.id).sort(),
       [
+        'clear',
         'close',
         'complete_terminals',
         'create',
@@ -658,6 +659,7 @@ test('createHelmx 全部 21 个内置插件的只读契约投影完整暴露 pre
         'preset_save',
         'presets_list',
         'probe_node',
+        'prune_exited',
         'read',
         'rename',
         'restart',

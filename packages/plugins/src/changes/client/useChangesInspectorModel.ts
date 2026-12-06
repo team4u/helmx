@@ -165,16 +165,20 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const selectionKind = selection?.kind
   const selectionWorktreeId = selection?.kind === 'worktree' ? selection.worktreeId : undefined
   const selectionConversationId = selection?.kind === 'workspace' ? selection.conversationId : undefined
+  const selectionTerminalId = selection?.kind === 'workspace' ? selection.terminalId : undefined
 
   const stableSelection = useMemo<ChangesTargetSelection | undefined>(() => {
     if (selectionKind === 'worktree' && selectionWorktreeId !== undefined) {
       return { kind: 'worktree', worktreeId: selectionWorktreeId }
     }
+    if (selectionKind === 'workspace' && selectionTerminalId !== undefined) {
+      return { kind: 'workspace', terminalId: selectionTerminalId }
+    }
     if (selectionKind === 'workspace' && selectionConversationId !== undefined) {
       return { kind: 'workspace', conversationId: selectionConversationId }
     }
     return undefined
-  }, [selectionKind, selectionWorktreeId, selectionConversationId])
+  }, [selectionKind, selectionWorktreeId, selectionConversationId, selectionTerminalId])
 
   const targetKey = formatTargetKey(stableSelection)
   const effectiveWorkspaceScope = resolveEffectiveWorkspaceScope(workspaceScope, base)

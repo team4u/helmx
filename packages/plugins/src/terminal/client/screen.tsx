@@ -14,6 +14,7 @@ import './terminal.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
+  Badge,
   Button,
   ConfirmDialog,
   EmptyState,
@@ -34,9 +35,11 @@ import {
   TabsList,
   TabsTrigger,
   TabStrip,
+  useArrowItemNavigation,
   usePersistedState,
   useScreenSidebarHosted,
   useScreenTabHost,
+  type StatusLightTone,
   type TabStripItem,
 } from '@helmx/ui'
 import {
@@ -46,6 +49,7 @@ import {
   usePluginLocale,
   usePluginTranslator,
   usePlugins,
+  useScreenDrawer,
   useScreenParams,
 } from '@helmx/plugin-client'
 import {
@@ -70,6 +74,7 @@ import {
   resolveTerminalStatusPresentation,
   synthesizeTerminalList,
   type TerminalListItem,
+  type TerminalOverviewStatusFilter,
   type TerminalPreset,
   type TerminalRuntimeDetail,
 } from './types.ts'
@@ -115,33 +120,56 @@ interface SidebarListProps {
   items: readonly TerminalListItem[]
   presets: readonly TerminalPreset[]
   activeId: string
+  isOverviewMode: boolean
   searchQuery: string
   onSearchChange: (q: string) => void
   nodeNames: ReadonlyMap<string, string>
+  nodeOnlineMap: ReadonlyMap<string, boolean>
   collapsedNodes: Readonly<Record<string, boolean>>
   onToggleNode: (nodeId: string) => void
+  onOpenOverview: () => void
   onSelectTerminal: (id: string) => void
+  onRequestRestart: (item: TerminalListItem) => void
   onRequestRename: (item: TerminalListItem) => void
   onRequestClose: (item: TerminalListItem) => void
   onOpenCreate: (nodeId?: string) => void
+}
+
+function resolveCollapsedGroupTone(groupItems: readonly TerminalListItem[]): StatusLightTone | null {
+  let hasUnread = false
+  for (const item of groupItems) {
+    if (item.processState === 'error' || item.processState === 'offline') return 'failed'
+    if (item.agentSignal.kind === 'needs_attention') return 'blocked'
+    if (item.unreadAttention) hasUnread = true
+  }
+  return hasUnread ? 'done' : null
 }
 
 function TerminalSidebar({
   items,
   presets,
   activeId,
+  isOverviewMode,
   searchQuery,
   onSearchChange,
   nodeNames,
+  nodeOnlineMap,
   collapsedNodes,
   onToggleNode,
+  onOpenOverview,
   onSelectTerminal,
+  onRequestRestart,
   onRequestRename,
   onRequestClose,
   onOpenCreate,
 }: SidebarListProps): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
+  const nav = useArrowItemNavigation<HTMLDivElement>({
+    itemSelector: '.term-sidebar-overview-btn, .term-sidebar-row-main',
+    orientation: 'vertical',
+    roving: true,
+  })
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -181,7 +209,29 @@ function TerminalSidebar({
         />
       </div>
 
-      <div className="term-sidebar-groups">
+      <div
+        ref={nav.containerRef}
+        className="term-sidebar-groups"
+        onKeyDown={nav.onKeyDown}
+        onFocusCapture={nav.onFocusCapture}
+      >
+        {items.length > 0 ? (
+          <button
+            type="button"
+            className={`term-sidebar-overview-btn${isOverviewMode ? ' term-sidebar-overview-btn--active' : ''}`}
+            data-sidebar-nav-close="true"
+            data-testid="terminal-sidebar-overview"
+            aria-current={isOverviewMode ? 'page' : undefined}
+            onClick={onOpenOverview}
+          >
+            <HelmxIcon name="layout-grid" size={13} />
+            <span className="term-sidebar-overview-label">
+              {t(TERMINAL_COPY.allTerminalsOverview)}
+            </span>
+            <span className="term-node-group-count">{items.length}</span>
+          </button>
+        ) : null}
+
         {groupedByNode.length === 0 ? (
           <EmptyState
             compact
@@ -205,6 +255,8 @@ function TerminalSidebar({
             const nodeLabel =
               nodeNames.get(nodeId) ??
               (nodeId === 'local' ? t(TERMINAL_COPY.localNode) : nodeId)
+            const isOnline = nodeOnlineMap.get(nodeId) !== false
+            const collapsedTone = collapsed ? resolveCollapsedGroupTone(groupItems) : null
             return (
               <div key={nodeId} className="term-node-group">
                 <div className="term-node-group-head">
@@ -220,6 +272,22 @@ function TerminalSidebar({
                     />
                     <HelmxIcon name={nodeId === 'local' ? 'laptop' : 'server'} size={12} />
                     <span className="term-node-group-name">{nodeLabel}</span>
+                    {!isOnline ? (
+                      <Badge tone="warn">{t(TERMINAL_COPY.nodeOffline)}</Badge>
+                    ) : null}
+                    {collapsedTone !== null ? (
+                      <span
+                        className="term-node-group-attention"
+                        data-testid={`terminal-node-collapsed-attention-${nodeId}`}
+                      >
+                        <StatusLight
+                          size="sm"
+                          tone={collapsedTone}
+                          label={t(TERMINAL_COPY.collapsedAttentionBadge)}
+                          title={t(TERMINAL_COPY.collapsedAttentionBadge)}
+                        />
+                      </span>
+                    ) : null}
                     <span className="term-node-group-count">{groupItems.length}</span>
                   </button>
                   <IconButton
@@ -270,11 +338,23 @@ function TerminalSidebar({
 
                           <div className="term-sidebar-row-trailing">
                             <div className="term-sidebar-row-actions">
+                              {item.processState === 'exited' ? (
+                                <IconButton
+                                  variant="ghost"
+                                  size="xs"
+                                  icon="rotate-cw"
+                                  label={t(TERMINAL_COPY.restart)}
+                                  tabIndex={-1}
+                                  data-testid={`terminal-sidebar-restart-${item.id}`}
+                                  onClick={() => onRequestRestart(item)}
+                                />
+                              ) : null}
                               <IconButton
                                 variant="ghost"
                                 size="xs"
                                 icon="edit-3"
                                 label={t(TERMINAL_COPY.rename)}
+                                tabIndex={-1}
                                 onClick={() => onRequestRename(item)}
                               />
                               <IconButton
@@ -282,6 +362,7 @@ function TerminalSidebar({
                                 size="xs"
                                 icon="x"
                                 label={t(TERMINAL_COPY.closeTerminal)}
+                                tabIndex={-1}
                                 onClick={() => onRequestClose(item)}
                               />
                             </div>
@@ -344,20 +425,32 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     [setParamsFn],
   )
 
+  const drawer = useScreenDrawer({
+    param: 'drawer',
+    createParam: 'create',
+    hasItem: (id) => id === 'presets' || id === 'shortcuts' || id === 'toolbar',
+    scope: setParamsFn !== undefined ? { params, setParams: setParamsFn } : undefined,
+  })
+
   const [runtimeById, setRuntimeById] = useState<Map<string, TerminalRuntimeDetail>>(
     () => new Map(),
   )
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedNodeFilter, setSelectedNodeFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState<TerminalOverviewStatusFilter>('all')
   const [sidebarPopoverOpen, setSidebarPopoverOpen] = useState(false)
   const [titlePopoverOpen, setTitlePopoverOpen] = useState(false)
-  const [createDrawerNodeId, setCreateDrawerNodeId] = useState<string | undefined>(undefined)
-  const [createDrawerOpen, setCreateDrawerOpen] = useState(false)
-  const [presetsDrawerOpen, setPresetsDrawerOpen] = useState(false)
-  const [keybindingDrawerOpen, setKeybindingDrawerOpen] = useState(false)
-  const [toolbarDrawerOpen, setToolbarDrawerOpen] = useState(false)
+  const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
+  const [createDrawerInitialNodeId, setCreateDrawerInitialNodeId] = useState<string | undefined>(
+    undefined,
+  )
+  const [createDrawerInitialCwd, setCreateDrawerInitialCwd] = useState<string | undefined>(
+    undefined,
+  )
   const [pendingCloseItem, setPendingCloseItem] = useState<TerminalListItem | null>(null)
   const [closing, setClosing] = useState(false)
+  const [confirmPruneOpen, setConfirmPruneOpen] = useState(false)
+  const [pruningExited, setPruningExited] = useState(false)
   const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renaming, setRenaming] = useState(false)
@@ -365,6 +458,12 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     DEFAULT_VIEWPORT_UI_STATE,
   )
   const viewportControllerRef = useRef<TerminalViewportController | null>(null)
+
+  const createDrawerOpen = drawer.creating
+  const createDrawerNodeId = createDrawerInitialNodeId ?? (params['node'] || undefined)
+  const presetsDrawerOpen = drawer.itemId === 'presets'
+  const keybindingDrawerOpen = drawer.itemId === 'shortcuts'
+  const toolbarDrawerOpen = drawer.itemId === 'toolbar'
 
   const [collapsedNodes, setCollapsedNodes] = usePersistedState<Record<string, boolean>>(
     'sidebar-collapsed-nodes',
@@ -411,21 +510,33 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return map
   }, [nodes, t])
 
-  // Sync deep-link query params (?create=1, ?presets=1, ?shortcuts=1, ?toolbar=1, ?attention=next, ?node=...)
+  const nodeOnlineMap = useMemo(() => {
+    const map = new Map<string, boolean>()
+    if (nodes) {
+      for (const n of nodes) {
+        map.set(n.id, n.online)
+      }
+    }
+    return map
+  }, [nodes])
+
+  // Sync legacy/deep-link query params (?presets=1, ?shortcuts=1, ?toolbar=1, ?attention=next)
+  // while ?create=1 and ?drawer=... are natively owned by `useScreenDrawer` for Back-button sync.
   useEffect(() => {
-    if (params['create'] === '1') {
-      setCreateDrawerNodeId(params['node'])
-      setCreateDrawerOpen(true)
-      updateParams({ create: undefined, node: undefined })
+    if (params['create'] === '1' && setParamsFn === undefined) {
+      setCreateDrawerInitialNodeId(params['node'] || undefined)
+      drawer.openCreate()
     } else if (params['presets'] === '1') {
-      setPresetsDrawerOpen(true)
-      updateParams({ presets: undefined })
+      drawer.openItem('presets', { presets: undefined })
     } else if (params['shortcuts'] === '1') {
-      setKeybindingDrawerOpen(true)
-      updateParams({ shortcuts: undefined })
+      drawer.openItem('shortcuts', { shortcuts: undefined })
     } else if (params['toolbar'] === '1') {
-      setToolbarDrawerOpen(true)
-      updateParams({ toolbar: undefined })
+      drawer.openItem('toolbar', { toolbar: undefined })
+    } else if (params['drawer'] && setParamsFn === undefined) {
+      const d = params['drawer']
+      if (d === 'presets' || d === 'shortcuts' || d === 'toolbar') {
+        drawer.openItem(d)
+      }
     } else if (params['attention'] === 'next') {
       const currentId = params['id'] ?? ''
       const attentionList = terminals.filter(
@@ -444,7 +555,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         updateParams({ attention: undefined })
       }
     }
-  }, [params, updateParams, terminals, tabHost.multiDocHosted, ctx])
+  }, [params, updateParams, drawer, terminals, tabHost.multiDocHosted, ctx])
 
   const paramId = params['id'] ?? ''
   const activeTerminal = useMemo(() => {
@@ -570,9 +681,39 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     [tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
   )
 
+  const handleOpenOverview = useCallback((): void => {
+    setSidebarPopoverOpen(false)
+    if (tabHost.multiDocHosted) {
+      ctx.openScreen(buildTerminalScreenTarget())
+    } else {
+      updateParams({ id: undefined }, { push: true })
+    }
+  }, [tabHost.multiDocHosted, ctx, updateParams])
+
+  const handleOpenCreateDrawer = useCallback(
+    (explicitNodeId?: string, explicitCwd?: string): void => {
+      setSidebarPopoverOpen(false)
+      const inheritedNodeId = explicitNodeId ?? activeTerminal?.nodeId
+      const inheritedCwd =
+        explicitCwd !== undefined
+          ? explicitCwd
+          : explicitNodeId !== undefined && explicitNodeId !== activeTerminal?.nodeId
+            ? undefined
+            : activeTerminal?.cwd
+      setCreateDrawerInitialNodeId(inheritedNodeId)
+      setCreateDrawerInitialCwd(inheritedCwd)
+      drawer.openCreate({
+        ...(inheritedNodeId ? { node: inheritedNodeId } : { node: undefined }),
+      })
+    },
+    [activeTerminal, drawer],
+  )
+
   const handleCreated = useCallback(
     (terminalId: string): void => {
-      setCreateDrawerOpen(false)
+      drawer.close({ node: undefined })
+      setCreateDrawerInitialNodeId(undefined)
+      setCreateDrawerInitialCwd(undefined)
       touchRecentTerminal(terminalId)
       if (tabHost.multiDocHosted) {
         ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
@@ -580,7 +721,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         updateParams({ id: terminalId }, { push: true })
       }
     },
-    [tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
+    [drawer, tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
   )
 
   const handleRestart = useCallback(
@@ -597,35 +738,71 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     [ctx],
   )
 
+  const executeCloseTerminal = useCallback(
+    async (target: TerminalListItem): Promise<void> => {
+      setClosing(true)
+      try {
+        await ctx.callAction('close', { id: target.id })
+        setPendingCloseItem(null)
+        setSidebarPopoverOpen(false)
+        setRecentOpenedAt((prev) => pruneRecentOpenedAt(prev, target.id))
+        if (tabHost.multiDocHosted && target.id === paramId) {
+          ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
+        } else if (target.id === paramId) {
+          updateParams({ id: undefined })
+        }
+        closeMobileSidebar?.()
+      } catch (err) {
+        ctx.notify(formatErrorMessage(err), 'error')
+      } finally {
+        setClosing(false)
+      }
+    },
+    [ctx, tabHost.multiDocHosted, paramId, updateParams, setRecentOpenedAt, closeMobileSidebar],
+  )
+
+  const handleRequestCloseTerminal = useCallback(
+    (item: TerminalListItem): void => {
+      if (item.processState === 'exited' && item.exitCode === 0) {
+        void executeCloseTerminal(item)
+        return
+      }
+      setPendingCloseItem(item)
+    },
+    [executeCloseTerminal],
+  )
+
   const handleConfirmClose = useCallback(async (): Promise<void> => {
     if (!pendingCloseItem) return
-    const target = pendingCloseItem
-    setClosing(true)
+    await executeCloseTerminal(pendingCloseItem)
+  }, [pendingCloseItem, executeCloseTerminal])
+
+  const handleConfirmPruneExited = useCallback(async (): Promise<void> => {
+    setPruningExited(true)
     try {
-      await ctx.callAction('close', { id: target.id })
-      setPendingCloseItem(null)
-      setSidebarPopoverOpen(false)
-      setRecentOpenedAt((prev) => pruneRecentOpenedAt(prev, target.id))
-      if (tabHost.multiDocHosted && target.id === paramId) {
-        ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
-      } else if (target.id === paramId) {
-        updateParams({ id: undefined })
+      const payload =
+        selectedNodeFilter !== 'all' ? { nodeId: selectedNodeFilter } : {}
+      const res = (await ctx.callAction('prune_exited', payload)) as {
+        closedIds?: string[]
+        tombstonedIds?: string[]
       }
-      closeMobileSidebar?.()
+      const removedIds = [...(res?.closedIds ?? []), ...(res?.tombstonedIds ?? [])]
+      if (removedIds.length > 0) {
+        setRecentOpenedAt((prev) => {
+          let next = prev
+          for (const id of removedIds) {
+            next = pruneRecentOpenedAt(next, id)
+          }
+          return next
+        })
+      }
+      setConfirmPruneOpen(false)
     } catch (err) {
       ctx.notify(formatErrorMessage(err), 'error')
     } finally {
-      setClosing(false)
+      setPruningExited(false)
     }
-  }, [
-    pendingCloseItem,
-    ctx,
-    tabHost.multiDocHosted,
-    paramId,
-    updateParams,
-    setRecentOpenedAt,
-    closeMobileSidebar,
-  ])
+  }, [ctx, selectedNodeFilter, setRecentOpenedAt])
 
   const handleConfirmRename = useCallback(async (): Promise<void> => {
     if (!renamingItem) return
@@ -647,9 +824,11 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       items={terminals}
       presets={presets}
       activeId={activeTerminal?.id ?? ''}
+      isOverviewMode={isOverviewMode}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
       nodeNames={nodeNames}
+      nodeOnlineMap={nodeOnlineMap}
       collapsedNodes={collapsedNodes}
       onToggleNode={(nodeId) =>
         setCollapsedNodes({
@@ -657,17 +836,15 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           [nodeId]: !collapsedNodes[nodeId],
         })
       }
+      onOpenOverview={handleOpenOverview}
       onSelectTerminal={handleSelectTerminal}
+      onRequestRestart={(item) => void handleRestart(item)}
       onRequestRename={(item) => {
         setRenamingItem(item)
         setRenameDraft(item.title)
       }}
-      onRequestClose={(item) => setPendingCloseItem(item)}
-      onOpenCreate={(nodeId) => {
-        setSidebarPopoverOpen(false)
-        setCreateDrawerNodeId(nodeId)
-        setCreateDrawerOpen(true)
-      }}
+      onRequestClose={handleRequestCloseTerminal}
+      onOpenCreate={(nodeId) => handleOpenCreateDrawer(nodeId)}
     />
   )
 
@@ -714,9 +891,13 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         <>
           <DesktopShortcutPopover
             className="term-topbar-desktop-only"
+            open={shortcutsPopoverOpen}
+            onOpenChange={setShortcutsPopoverOpen}
+            activePresetId={activeTerminal.presetId}
             onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
-            onOpenManager={() => setKeybindingDrawerOpen(true)}
-            onOpenToolbarManager={() => setToolbarDrawerOpen(true)}
+            onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
+            onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
+            onOpenManager={() => drawer.openItem('shortcuts')}
             preferencesOverride={preferences}
             pinned={shortcutsPinned}
             onPinnedChange={setShortcutsPinned}
@@ -741,7 +922,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               className="term-topbar-desktop-only"
               data-testid="terminal-split-changes-btn"
               onClick={() =>
-                ctx.openSplitScreen(buildChangesSplitTarget(activeTerminal.conversationId))
+                ctx.openSplitScreen(
+                  buildChangesSplitTarget(activeTerminal.conversationId, activeTerminal.id),
+                )
               }
             />
           ) : null}
@@ -752,20 +935,27 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         viewportState={viewportState}
         controllerRef={viewportControllerRef}
         inline={props.inlineDrawer}
-        onOpenPresets={() => setPresetsDrawerOpen(true)}
-        onOpenShortcutsManager={() => setKeybindingDrawerOpen(true)}
-        onOpenToolbarManager={() => setToolbarDrawerOpen(true)}
+        onOpenPresets={() => drawer.openItem('presets')}
+        onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
+        onOpenToolbarManager={() => drawer.openItem('toolbar')}
+        onRequestRename={
+          activeTerminal
+            ? () => {
+                setRenamingItem(activeTerminal)
+                setRenameDraft(activeTerminal.title)
+              }
+            : undefined
+        }
         onRestart={activeTerminal ? () => void handleRestart(activeTerminal) : undefined}
-        onRequestClose={activeTerminal ? () => setPendingCloseItem(activeTerminal) : undefined}
+        onRequestClose={
+          activeTerminal ? () => handleRequestCloseTerminal(activeTerminal) : undefined
+        }
       />
       <Button
         variant="primary"
         size="sm"
         icon="plus"
-        onClick={() => {
-          setCreateDrawerNodeId(undefined)
-          setCreateDrawerOpen(true)
-        }}
+        onClick={() => handleOpenCreateDrawer()}
       >
         <span className="pane-action-label">{t(TERMINAL_COPY.newTerminal)}</span>
       </Button>
@@ -824,6 +1014,11 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         terminal={activeTerminal}
         presets={presets}
         nodeNames={nodeNames}
+        onRequestRename={() => {
+          setTitlePopoverOpen(false)
+          setRenamingItem(activeTerminal)
+          setRenameDraft(activeTerminal.title)
+        }}
       />
     ) : undefined
 
@@ -863,7 +1058,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             onActivate={(key) => handleSelectTerminal(key)}
             onClose={(key) => {
               const found = terminals.find((item) => item.id === key)
-              if (found) setPendingCloseItem(found)
+              if (found) handleRequestCloseTerminal(found)
             }}
           />
         ) : null}
@@ -877,8 +1072,11 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               inlineDrawer={props.inlineDrawer}
               controllerRef={viewportControllerRef}
               preferences={preferences}
-              onOpenShortcutsManager={() => setKeybindingDrawerOpen(true)}
-              onOpenToolbarManager={() => setToolbarDrawerOpen(true)}
+              shortcutsPinned={shortcutsPinned}
+              onUnpinShortcuts={() => setShortcutsPinned(false)}
+              onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
+              onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
+              onOpenToolbarManager={() => drawer.openItem('toolbar')}
               onViewportStateChange={setViewportState}
               onRuntimeUpdate={handleRuntimeUpdate}
               onRestart={() => void handleRestart(activeTerminal)}
@@ -896,10 +1094,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
                     variant="primary"
                     size="md"
                     icon="plus"
-                    onClick={() => {
-                      setCreateDrawerNodeId(undefined)
-                      setCreateDrawerOpen(true)
-                    }}
+                    onClick={() => handleOpenCreateDrawer()}
                   >
                     {t(TERMINAL_COPY.newTerminal)}
                   </Button>
@@ -913,15 +1108,21 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               nodeNames={nodeNames}
               recentOpenedAt={recentOpenedAt}
               selectedNodeFilter={selectedNodeFilter}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
               searchQuery={searchQuery}
               onSelectTerminal={handleSelectTerminal}
+              onRequestRestart={(item) => void handleRestart(item)}
               onRequestRename={(item) => {
                 setRenamingItem(item)
                 setRenameDraft(item.title)
               }}
-              onRequestClose={(item) => setPendingCloseItem(item)}
+              onRequestClose={handleRequestCloseTerminal}
+              onPruneExited={() => setConfirmPruneOpen(true)}
+              pruningExited={pruningExited}
               onResetFilters={() => {
                 setSelectedNodeFilter('all')
+                setStatusFilter('all')
                 setSearchQuery('')
               }}
             />
@@ -934,7 +1135,12 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           nodes={nodes}
           presets={presets}
           initialNodeId={createDrawerNodeId}
-          onClose={() => setCreateDrawerOpen(false)}
+          initialCwd={createDrawerInitialCwd ?? params['cwd']}
+          onClose={() => {
+            drawer.close({ node: undefined, cwd: undefined })
+            setCreateDrawerInitialNodeId(undefined)
+            setCreateDrawerInitialCwd(undefined)
+          }}
           onCreated={handleCreated}
         />
 
@@ -942,25 +1148,37 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           open={presetsDrawerOpen}
           inline={props.inlineDrawer}
           presets={presets}
-          onClose={() => setPresetsDrawerOpen(false)}
+          onClose={() => drawer.close()}
         />
 
         <KeybindingManagerDrawer
           open={keybindingDrawerOpen}
           inline={props.inlineDrawer}
-          onClose={() => setKeybindingDrawerOpen(false)}
+          presets={presets}
+          onClose={() => drawer.close()}
           preferencesOverride={preferences}
         />
 
         <MobileToolbarManagerDrawer
           open={toolbarDrawerOpen}
           inline={props.inlineDrawer}
-          onClose={() => setToolbarDrawerOpen(false)}
+          onClose={() => drawer.close()}
           preferencesOverride={preferences}
-          onOpenKeybindingManager={() => {
-            setToolbarDrawerOpen(false)
-            setKeybindingDrawerOpen(true)
-          }}
+          onOpenKeybindingManager={() => drawer.openItem('shortcuts')}
+        />
+
+        <ConfirmDialog
+          open={confirmPruneOpen}
+          onOpenChange={setConfirmPruneOpen}
+          title={t(TERMINAL_COPY.pruneExitedConfirmTitle)}
+          description={t(TERMINAL_COPY.pruneExitedConfirmDesc)}
+          confirmText={t(TERMINAL_COPY.pruneExited)}
+          cancelText={t(TERMINAL_COPY.cancel)}
+          danger
+          pending={pruningExited}
+          inline={props.inlineDrawer}
+          onConfirm={() => void handleConfirmPruneExited()}
+          onCancel={() => setConfirmPruneOpen(false)}
         />
 
         <ConfirmDialog

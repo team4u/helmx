@@ -48,6 +48,10 @@ import {
   normalizeSearchLimit,
   rankSearchCandidates,
 } from './search-utils.js'
+import {
+  TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
+  type TerminalWorkspaceResolverCapability,
+} from './contracts.js'
 import { getConversationOrUndefined } from './shared-helpers.js'
 import {
   TerminalManager,
@@ -61,6 +65,8 @@ import {
 } from './terminal/actor.js'
 import {
   ALLOWED_NAMED_KEYS,
+  CLEAR_INPUT_SCHEMA,
+  CLEAR_OUTPUT_SCHEMA,
   CLOSE_INPUT_SCHEMA,
   CLOSE_OUTPUT_SCHEMA,
   COMPLETE_TERMINALS_INPUT_SCHEMA,
@@ -100,6 +106,8 @@ import {
   PRESET_SAVE_OUTPUT_SCHEMA,
   PROBE_NODE_INPUT_SCHEMA,
   PROBE_NODE_OUTPUT_SCHEMA,
+  PRUNE_EXITED_INPUT_SCHEMA,
+  PRUNE_EXITED_OUTPUT_SCHEMA,
   READ_INPUT_SCHEMA,
   READ_OUTPUT_SCHEMA,
   RENAME_INPUT_SCHEMA,
@@ -129,6 +137,7 @@ import {
   type TerminalAttentionTone,
   type TerminalBracketedPasteMode,
   type TerminalChannelGrantedScope,
+  type TerminalClearResult,
   type TerminalClientControlMessage,
   type TerminalCompletionItem,
   type TerminalDesiredState,
@@ -137,6 +146,7 @@ import {
   type TerminalKeybinding,
   type TerminalKeybindingStep,
   type TerminalKeybindingStepKind,
+  type TerminalKeybindingTarget,
   type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
@@ -146,6 +156,7 @@ import {
   type TerminalProbeNodeResult,
   type TerminalProbePresetAvailability,
   type TerminalProcessState,
+  type TerminalPruneExitedResult,
   type TerminalReadResult,
   type TerminalReadSource,
   type TerminalSendStep,
@@ -208,6 +219,7 @@ export {
   type TerminalAttentionTone,
   type TerminalBracketedPasteMode,
   type TerminalChannelGrantedScope,
+  type TerminalClearResult,
   type TerminalClientControlMessage,
   type TerminalCompletionItem,
   type TerminalDesiredState,
@@ -216,6 +228,7 @@ export {
   type TerminalKeybinding,
   type TerminalKeybindingStep,
   type TerminalKeybindingStepKind,
+  type TerminalKeybindingTarget,
   type TerminalPreferencesDoc,
   type TerminalPreset,
   type TerminalPresetModelItem,
@@ -225,6 +238,7 @@ export {
   type TerminalProbeNodeResult,
   type TerminalProbePresetAvailability,
   type TerminalProcessState,
+  type TerminalPruneExitedResult,
   type TerminalReadResult,
   type TerminalReadSource,
   type TerminalSendStep,
@@ -1167,9 +1181,53 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
+      // 18. clear
+      ctx.action<{ id: string }, TerminalClearResult>({
+        id: 'clear',
+        description: 'Clear terminal viewport and tmux scrollback history (redraws only when alternate screen is active)',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: CLEAR_INPUT_SCHEMA,
+        outputSchema: CLEAR_OUTPUT_SCHEMA,
+        cli: {
+          command: ['terminal', 'clear'],
+          description: 'Clear screen and tmux scrollback history for a persistent terminal',
+        },
+        async handler(input, context) {
+          const scope = await resolveScopeGuard(context)
+          return manager.clear(input, scope)
+        },
+      })
+
+      // 19. prune_exited
+      ctx.action<{ nodeId?: string; onlyClean?: boolean }, TerminalPruneExitedResult>({
+        id: 'prune_exited',
+        description: 'Close all exited persistent terminals (optionally filtered by nodeId or clean exitCode === 0)',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        inputSchema: PRUNE_EXITED_INPUT_SCHEMA,
+        outputSchema: PRUNE_EXITED_OUTPUT_SCHEMA,
+        cli: {
+          command: ['terminal', 'prune-exited'],
+          description: 'Close exited persistent terminals and destroy their isolated tmux sessions',
+        },
+        async handler(input, context) {
+          const scope = await resolveScopeGuard(context)
+          return manager.pruneExited(input, scope)
+        },
+      })
+
       // ---------------------------------------------------------------------
-      // Ecosystem Capabilities: `@` Context Resolver & `Mod+K` Search
+      // Ecosystem Capabilities: Workspace Resolver, `@` Context Resolver & `Mod+K` Search
       // ---------------------------------------------------------------------
+
+      ctx.provide<TerminalWorkspaceResolverCapability>(TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID, {
+        resolveWorkspace(terminalId) {
+          return manager.resolveWorkspace(terminalId)
+        },
+      })
 
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
         async resolve({ reference, maxBytes, signal }) {
@@ -1394,6 +1452,7 @@ export function createTerminalPlugin(): PluginDefinition {
           'zh-CN': '打开抽屉在本地或远端计算节点上新建持久终端。',
         },
         icon: 'terminal',
+        shortcut: 'Mod+Alt+T',
         target: `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}?create=1`,
         keywords: ['terminal', 'new', 'create', 'shell', 'tmux', 'agy', 'claude', 'codex', '新建终端', '终端'],
       })
@@ -1405,6 +1464,7 @@ export function createTerminalPlugin(): PluginDefinition {
           'zh-CN': '直接跳转到下一个等待人工确认或有未读更新的终端。',
         },
         icon: 'bell',
+        shortcut: 'Mod+Shift+A',
         target: `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}?attention=next`,
         keywords: ['terminal', 'attention', 'unread', 'jump', 'next', 'approval', '终端', '待确认', '跳转'],
       })

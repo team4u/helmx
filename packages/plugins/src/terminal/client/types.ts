@@ -970,10 +970,16 @@ export function resolvePresetIcon(presetId: string, presets: readonly TerminalPr
 // URL target builders
 // ---------------------------------------------------------------------------
 
+export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'exited'
+
+export type TerminalScreenDrawerId = 'presets' | 'shortcuts' | 'toolbar'
+
 export function buildTerminalScreenTarget(params?: {
   id?: string
   node?: string
+  cwd?: string
   create?: boolean
+  drawer?: TerminalScreenDrawerId
   presets?: boolean
   shortcuts?: boolean
   toolbar?: boolean
@@ -983,7 +989,9 @@ export function buildTerminalScreenTarget(params?: {
   const qs = new URLSearchParams()
   if (params.id) qs.set('id', params.id)
   if (params.node) qs.set('node', params.node)
+  if (params.cwd) qs.set('cwd', params.cwd)
   if (params.create) qs.set('create', '1')
+  if (params.drawer) qs.set('drawer', params.drawer)
   if (params.presets) qs.set('presets', '1')
   if (params.shortcuts) qs.set('shortcuts', '1')
   if (params.toolbar) qs.set('toolbar', '1')
@@ -991,11 +999,52 @@ export function buildTerminalScreenTarget(params?: {
   return suffix ? `${base}?${suffix}` : base
 }
 
-export function buildChangesSplitTarget(conversationId?: number): string {
+export function buildChangesSplitTarget(conversationId?: number, terminalId?: string): string {
   if (conversationId !== undefined && Number.isSafeInteger(conversationId) && conversationId > 0) {
     return `screen:builtin:changes/inspector?conv=${conversationId}`
   }
+  if (terminalId !== undefined && terminalId.trim() !== '') {
+    return `screen:builtin:changes/inspector?term=${encodeURIComponent(terminalId.trim())}`
+  }
   return 'screen:builtin:changes/inspector'
+}
+
+const MAX_RECENT_CWDS_PER_NODE = 8
+
+export function parsePersistedRecentCwds(raw: unknown): Record<string, string[]> | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string[]> = {}
+  for (const [nodeId, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue
+    const clean: string[] = []
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim() !== '' && !clean.includes(item.trim())) {
+        clean.push(item.trim())
+        if (clean.length >= MAX_RECENT_CWDS_PER_NODE) break
+      }
+    }
+    if (clean.length > 0) out[nodeId] = clean
+  }
+  return out
+}
+
+export function recordRecentCwd(
+  prev: Readonly<Record<string, string[]>>,
+  nodeId: string,
+  cwd: string,
+): Record<string, string[]> {
+  const cleanNode = nodeId.trim()
+  const cleanCwd = cwd.trim()
+  if (cleanNode === '' || cleanCwd === '') return { ...prev }
+  const existing = prev[cleanNode] ?? []
+  const nextList = [cleanCwd, ...existing.filter((item) => item !== cleanCwd)].slice(
+    0,
+    MAX_RECENT_CWDS_PER_NODE,
+  )
+  return {
+    ...prev,
+    [cleanNode]: nextList,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,6 +1563,43 @@ export const TERMINAL_COPY = {
   metaConversation: { en: 'Conversation', 'zh-CN': '关联会话' },
   metaCreatedAt: { en: 'Created', 'zh-CN': '创建时间' },
   metaLastActivity: { en: 'Last activity', 'zh-CN': '最近活动' },
+  // Navigation, clearing, pruning, filters & ergonomics
+  allTerminalsOverview: { en: 'All Terminals', 'zh-CN': '终端总览' },
+  clearTerminal: { en: 'Clear Screen', 'zh-CN': '清空屏幕' },
+  clearTerminalDone: { en: 'Screen and scrollback cleared', 'zh-CN': '已清空屏幕与历史回滚' },
+  clearTerminalAlternateHint: {
+    en: 'Alternate screen is active; redrawn display without clearing scrollback.',
+    'zh-CN': '当前处于全屏 TUI 模式，仅重绘画面未清空历史回滚。',
+  },
+  pruneExited: { en: 'Clean Exited', 'zh-CN': '清理已退出' },
+  pruneExitedConfirmTitle: { en: 'Close all exited terminals?', 'zh-CN': '清理全部已退出终端？' },
+  pruneExitedConfirmDesc: {
+    en: 'This permanently destroys exited tmux sessions and their saved scrollback logs.',
+    'zh-CN': '此操作将永久销毁全部已退出终端的 tmux 会话及回滚日志。',
+  },
+  statusFilterAll: { en: 'All', 'zh-CN': '全部' },
+  statusFilterAttention: { en: 'Attention', 'zh-CN': '待确认' },
+  statusFilterRunning: { en: 'Running', 'zh-CN': '运行中' },
+  statusFilterExited: { en: 'Exited', 'zh-CN': '已退出' },
+  recentDirectories: { en: 'Recent directories', 'zh-CN': '最近目录' },
+  workbenchThisWorkspace: { en: 'Current Workspace', 'zh-CN': '当前工作区' },
+  workbenchOtherOnNode: { en: 'Other Terminals on Node', 'zh-CN': '同节点其他终端' },
+  workbenchQuickLaunch: { en: 'Launch', 'zh-CN': '快启' },
+  copyCwd: { en: 'Copy directory', 'zh-CN': '复制目录' },
+  copyTmuxSession: { en: 'Copy tmux session', 'zh-CN': '复制 tmux 会话名' },
+  copyTerminalId: { en: 'Copy terminal ID', 'zh-CN': '复制终端 ID' },
+  nodeOffline: { en: 'Offline', 'zh-CN': '离线' },
+  collapsedAttentionBadge: { en: 'Needs attention', 'zh-CN': '有待确认终端' },
+  manageShortcuts: { en: 'Manage Shortcuts', 'zh-CN': '管理快捷键' },
+  manageMobileToolbar: { en: 'Customize Mobile Toolbar', 'zh-CN': '自定义移动工具栏' },
+  keybarPolicyLabel: { en: 'Bottom Keybar', 'zh-CN': '底部快捷按键栏' },
+  keybarPolicyHint: {
+    en: 'Auto shows on mobile/touch screens and hides on fine-pointer desktops.',
+    'zh-CN': '自动模式在移动端/触屏展示、桌面端隐藏；也可强制常显或隐藏。',
+  },
+  keybarPolicyAuto: { en: 'Auto', 'zh-CN': '自动' },
+  keybarPolicyShow: { en: 'Always Show', 'zh-CN': '始终显示' },
+  keybarPolicyHide: { en: 'Hide', 'zh-CN': '隐藏' },
 } as const satisfies Record<string, LocalizedText>
 
 export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {

@@ -452,11 +452,13 @@ describe('builtin:terminal contracts & schemas', () => {
       ['kb-shift-tab', 'kb-yes-enter', 'kb-down-enter', 'kb-esc', 'kb-compact', 'kb-enter'],
     )
     assert.deepEqual(DEFAULT_MOBILE_TOOLBAR_IDS, [
+      'sendbox',
       'keyboard',
       'shortcuts',
       'esc',
       'ctrl-c',
       'tab',
+      'shift-tab',
       'ctrl',
       'alt',
       'shift',
@@ -464,7 +466,6 @@ describe('builtin:terminal contracts & schemas', () => {
       'arrow-down',
       'arrow-left',
       'arrow-right',
-      'sendbox',
     ])
     assert.equal(DEFAULT_TERMINAL_PREFERENCES_DOC.keybindings.length, 6)
     assert.equal(MODEL_ID_PATTERN.test('gemini-4-neon-high'), true)
@@ -4058,6 +4059,277 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       assert.equal(shellActor.getDetailedRuntime().unreadAttention, true)
     } finally {
       shellActor.dispose()
+    }
+  })
+
+  it('validates keybinding presetIds and target, clears screen safely, and prunes exited terminals', TEST_TIMEOUT, async () => {
+    // 1. Keybinding presetIds & target validation
+    const defaults = normalizePreferencesDoc(undefined)
+    const saved = applyPreferencesSave(
+      defaults,
+      {
+        keybindings: [
+          {
+            id: 'kb-scoped-sendbox',
+            label: 'Insert Git Commit',
+            icon: 'terminal',
+            steps: [{ kind: 'text', value: 'git commit -m ""' }],
+            showInDesktop: true,
+            presetIds: ['shell', 'agy', 'shell'],
+            target: 'sendbox',
+          },
+        ],
+      },
+      1_700_000_000_000,
+    )
+    assert.deepEqual(saved.keybindings[0]?.presetIds, ['shell', 'agy'])
+    assert.equal(saved.keybindings[0]?.target, 'sendbox')
+    assert.throws(
+      () =>
+        applyPreferencesSave(
+          defaults,
+          {
+            keybindings: [
+              {
+                id: 'kb-bad-target',
+                label: 'Bad',
+                steps: [{ kind: 'text', value: 'x' }],
+                target: 'invalid' as unknown as 'terminal',
+              },
+            ],
+          },
+          1_700_000_000_000,
+        ),
+      /must be 'terminal' or 'sendbox'/,
+    )
+
+    // 2. TerminalActor.clearScreen honors normal vs alternateScreen
+    const sentCommands: string[] = []
+    let alternateFlag = '0'
+    let clearSeq = 1
+    const makeClearActor = (id: string) => {
+      const provider: TerminalPipeProvider = {
+        getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+        async exec() {
+          return { exitCode: 0, stdout: '', stderr: '' }
+        },
+        async openPipeProcess() {
+          return new FakePipeHandle((cmdLine, pipe) => {
+            sentCommands.push(cmdLine)
+            const n = clearSeq++
+            if (cmdLine.startsWith('display-message')) {
+              pipe.pushStdout(
+                `%begin 1700000000 ${n} 1\n%1\t${alternateFlag}\t0\t0\t1\t80\t24\t0\t\tzsh\tShell\t\t5000\n%end 1700000000 ${n} 1\n`,
+              )
+            } else if (cmdLine.startsWith('capture-pane')) {
+              pipe.pushStdout(`%begin 1700000000 ${n} 1\n$ \n%end 1700000000 ${n} 1\n`)
+            } else {
+              pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+            }
+          })
+        },
+      }
+      return new TerminalActor({
+        session: {
+          id,
+          nodeId: 'local',
+          cwd: '/repo',
+          title: 'Clear Test',
+          presetId: 'shell',
+          tmuxSessionName: `term_${id}`,
+          ownerId: 'aabbccddeeff',
+          generation: 1,
+          createdAt: Date.now(),
+          desiredState: 'open',
+        },
+        preset: BUILTIN_TERMINAL_PRESETS[0],
+        capabilities: {
+          platform: 'linux',
+          supported: true,
+          tmuxAvailable: true,
+          tmuxVersion: 'tmux 3.5a',
+          supportsControlMode: true,
+          supportsExtendedKeys: true,
+          supportsAllowPassthrough: true,
+          supportsSubscription: true,
+          supportsPauseAfter: false,
+          supportsSendKeysHexUtf8: true,
+          installedBinaries: {},
+          probedAt: Date.now(),
+        },
+        provider,
+        debounceMs: 0,
+        onStateChange: () => undefined,
+        onClientCountChange: () => undefined,
+      })
+    }
+
+    const actor = makeClearActor('clear1')
+    try {
+      await actor.attach()
+      sentCommands.length = 0
+      const normalRes = await actor.clearScreen()
+      assert.deepEqual(normalRes, { clearedHistory: true, alternateScreen: false })
+      assert.ok(sentCommands.some((c) => c.startsWith('send-keys -t %1 C-l')))
+      assert.ok(sentCommands.some((c) => c === 'clear-history -t %1'))
+
+      // Alternate screen: redraw only, NEVER clear-history
+      alternateFlag = '1'
+      sentCommands.length = 0
+      const altRes = await actor.clearScreen()
+      assert.deepEqual(altRes, { clearedHistory: false, alternateScreen: true })
+      assert.ok(!sentCommands.some((c) => c.startsWith('clear-history')))
+    } finally {
+      actor.dispose()
+    }
+
+    // 3. TerminalManager.pruneExited (onlyClean true/false + nodeId filter) & resolveWorkspace
+    const ownerHex = '112233445566'
+    const killedTmuxSessions: string[] = []
+    let prunePipeSeq = 1
+    const pruneProvider: TerminalPipeProvider = {
+      getNodeInfo: (nodeId) => ({ id: nodeId, online: true, platform: 'linux' }),
+      async exec(nodeId, command, args) {
+        if (command === 'sh') {
+          return {
+            exitCode: 0,
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SENDKEYS_HEX=1\n',
+            stderr: '',
+          }
+        }
+        if (command === 'tmux' && args.includes('list-sessions')) {
+          if (nodeId === 'local') {
+            return {
+              exitCode: 0,
+              stdout: [
+                `term_t_run\t%1\t${ownerHex}\tt_run\t0\t\tzsh\tRunning`,
+                `term_t_clean\t%2\t${ownerHex}\tt_clean\t1\t0\tzsh\tClean Exit`,
+              ].join('\n'),
+              stderr: '',
+            }
+          }
+          if (nodeId === 'gpu-1') {
+            return {
+              exitCode: 0,
+              stdout: `term_t_err\t%3\t${ownerHex}\tt_err\t1\t1\tzsh\tError Exit\n`,
+              stderr: '',
+            }
+          }
+        }
+        if (command === 'tmux' && args.includes('kill-session')) {
+          const targetIdx = args.indexOf('-t')
+          if (targetIdx >= 0 && args[targetIdx + 1]) {
+            killedTmuxSessions.push(args[targetIdx + 1]!)
+          }
+        }
+        return { exitCode: 0, stdout: '', stderr: '' }
+      },
+      async openPipeProcess(_nodeId, input) {
+        const args = input.args ?? []
+        const targetIdx = args.indexOf('-t')
+        const targetSession = targetIdx >= 0 ? args[targetIdx + 1] : ''
+        const deadFlag = targetSession === 'term_t_run' ? '0' : '1'
+        const exitStatus =
+          targetSession === 'term_t_clean' ? '0' : targetSession === 'term_t_err' ? '1' : ''
+        return new FakePipeHandle((cmdLine, pipe) => {
+          const n = prunePipeSeq++
+          if (cmdLine.startsWith('display-message')) {
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%1\t0\t${deadFlag}\t${exitStatus}\t1\t80\t24\t0\t\tzsh\tShell\t\t5000\n%end 1700000000 ${n} 1\n`,
+            )
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+      },
+    }
+    const nowTs = Date.now()
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({
+      items: [
+        {
+          id: 't_run',
+          nodeId: 'local',
+          cwd: '/repo/run',
+          title: 'Running',
+          presetId: 'shell',
+          tmuxSessionName: 'term_t_run',
+          ownerId: ownerHex,
+          generation: 1,
+          createdAt: nowTs,
+          desiredState: 'open',
+        },
+        {
+          id: 't_clean',
+          nodeId: 'local',
+          cwd: '/repo/clean',
+          title: 'Clean Exit',
+          presetId: 'shell',
+          tmuxSessionName: 'term_t_clean',
+          ownerId: ownerHex,
+          generation: 1,
+          createdAt: nowTs,
+          desiredState: 'open',
+        },
+        {
+          id: 't_err',
+          nodeId: 'gpu-1',
+          cwd: '/repo/err',
+          title: 'Error Exit',
+          presetId: 'shell',
+          tmuxSessionName: 'term_t_err',
+          ownerId: ownerHex,
+          generation: 1,
+          createdAt: nowTs,
+          desiredState: 'open',
+        },
+      ],
+    })
+    const summaryDoc = createMemoryDoc<TerminalSummaryDoc>({
+      attentionCount: 0,
+      attentionTone: 'neutral',
+      hasWorking: false,
+      terminals: [],
+    })
+    const pruneManager = new TerminalManager({
+      provider: pruneProvider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({
+        ownerId: ownerHex,
+        createdAt: nowTs,
+      }),
+      sessionsDoc,
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      summaryDoc,
+    })
+    await pruneManager.start()
+    try {
+      await pruneManager.reconcile()
+
+      // resolveWorkspace returns (id, nodeId, cwd, title) for known terminals and null for unknown
+      assert.deepEqual(pruneManager.resolveWorkspace('t_run'), {
+        id: 't_run',
+        nodeId: 'local',
+        cwd: '/repo/run',
+        title: 'Running',
+      })
+      assert.equal(pruneManager.resolveWorkspace('does_not_exist'), undefined)
+
+      // pruneExited with onlyClean=true closes only t_clean
+      const cleanOnly = await pruneManager.pruneExited({ onlyClean: true })
+      assert.deepEqual(cleanOnly.closedIds, ['t_clean'])
+      assert.equal(cleanOnly.tombstonedIds.length, 0)
+      assert.equal(pruneManager.list().items.length, 2)
+
+      // pruneExited with nodeId filter skips mismatched node, then closes gpu-1 error exit
+      const wrongNode = await pruneManager.pruneExited({ nodeId: 'local' })
+      assert.deepEqual(wrongNode.closedIds, [])
+      const allGpu = await pruneManager.pruneExited({ nodeId: 'gpu-1' })
+      assert.deepEqual(allGpu.closedIds, ['t_err'])
+      assert.equal(pruneManager.list().items.length, 1)
+      assert.equal(pruneManager.list().items[0]?.id, 't_run')
+      assert.ok(killedTmuxSessions.includes('term_t_clean'))
+      assert.ok(killedTmuxSessions.includes('term_t_err'))
+    } finally {
+      await pruneManager.stop()
     }
   })
 })

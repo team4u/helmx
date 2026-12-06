@@ -22,6 +22,7 @@ import {
   ListRow,
   LoadingState,
   ScreenSection,
+  SegmentedControl,
   Stack,
   StatusLight,
   Switch,
@@ -34,6 +35,7 @@ import {
   usePluginLocale,
   usePluginTranslator,
 } from '@helmx/plugin-client'
+import { isDesktopNotificationSupported } from './clipboard-links.ts'
 import {
   TERMINAL_COPY,
   TERMINAL_DEFAULT_FONT_SIZE,
@@ -47,6 +49,7 @@ import {
   formatTmuxVersionBadge,
   parsePersistedBoolean,
   parsePersistedFontSize,
+  parsePersistedKeybarVisibility,
   parsePresetsDoc,
   parseProbeNodeResult,
   parseSessionsDoc,
@@ -54,6 +57,7 @@ import {
   resolvePresetIcon,
   resolveTerminalStatusPresentation,
   synthesizeTerminalList,
+  type KeybarVisibilityOverride,
   type TerminalProbeNodeResult,
 } from './types.ts'
 
@@ -236,6 +240,54 @@ export function TerminalSettingsPanel(): ReactNode {
     tier: 'local',
     parse: parsePersistedBoolean,
   })
+  const [desktopNotifications, setDesktopNotifications] = usePersistedState<boolean>(
+    'desktop-notifications',
+    false,
+    {
+      tier: 'local',
+      parse: parsePersistedBoolean,
+    },
+  )
+  const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>(
+    'terminal-keybar-visibility',
+    'auto',
+    {
+      tier: 'local',
+      parse: parsePersistedKeybarVisibility,
+    },
+  )
+
+  const handleToggleDesktopNotifications = useCallback(
+    async (checked: boolean): Promise<void> => {
+      if (!checked) {
+        setDesktopNotifications(false)
+        return
+      }
+      if (!isDesktopNotificationSupported()) {
+        ctx.notify(t(TERMINAL_COPY.notificationsUnsupported), 'warning')
+        return
+      }
+      if (Notification.permission === 'granted') {
+        setDesktopNotifications(true)
+        return
+      }
+      if (Notification.permission === 'denied') {
+        ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
+        return
+      }
+      try {
+        const perm = await Notification.requestPermission()
+        if (perm === 'granted') {
+          setDesktopNotifications(true)
+        } else {
+          ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
+        }
+      } catch {
+        ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
+      }
+    },
+    [ctx, setDesktopNotifications, t],
+  )
 
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
   const { doc: summaryDoc, byId: summaryById } = useMemo(
@@ -308,6 +360,35 @@ export function TerminalSettingsPanel(): ReactNode {
           />
         </div>
 
+        <div className="term-settings-switch-row">
+          <div className="term-settings-switch-text">
+            <span>{t(TERMINAL_COPY.desktopNotifications)}</span>
+            <HelperText>{t(TERMINAL_COPY.desktopNotificationsHint)}</HelperText>
+          </div>
+          <Switch
+            checked={desktopNotifications}
+            aria-label={t(TERMINAL_COPY.desktopNotifications)}
+            onChange={(next) => void handleToggleDesktopNotifications(next)}
+          />
+        </div>
+
+        <div className="term-settings-switch-row">
+          <div className="term-settings-switch-text">
+            <span>{t(TERMINAL_COPY.keybarPolicyLabel)}</span>
+            <HelperText>{t(TERMINAL_COPY.keybarPolicyHint)}</HelperText>
+          </div>
+          <SegmentedControl<KeybarVisibilityOverride>
+            size="sm"
+            value={keybarVisibility}
+            onValueChange={setKeybarVisibility}
+            items={[
+              { value: 'auto', label: t(TERMINAL_COPY.keybarPolicyAuto) },
+              { value: 'show', label: t(TERMINAL_COPY.keybarPolicyShow) },
+              { value: 'hide', label: t(TERMINAL_COPY.keybarPolicyHide) },
+            ]}
+          />
+        </div>
+
         <HelperText>{t(TERMINAL_COPY.settingsNote)}</HelperText>
 
         <div className="term-slot-actions">
@@ -315,9 +396,25 @@ export function TerminalSettingsPanel(): ReactNode {
             size="sm"
             variant="secondary"
             icon="sliders"
-            onClick={() => ctx.openScreen(buildTerminalScreenTarget({ presets: true }))}
+            onClick={() => ctx.openScreen(buildTerminalScreenTarget({ drawer: 'presets' }))}
           >
             {t(TERMINAL_COPY.managePresets)}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="zap"
+            onClick={() => ctx.openScreen(buildTerminalScreenTarget({ drawer: 'shortcuts' }))}
+          >
+            {t(TERMINAL_COPY.manageShortcuts)}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="keyboard"
+            onClick={() => ctx.openScreen(buildTerminalScreenTarget({ drawer: 'toolbar' }))}
+          >
+            {t(TERMINAL_COPY.manageMobileToolbar)}
           </Button>
           <Button
             size="sm"

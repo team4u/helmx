@@ -63,6 +63,7 @@ import {
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
   type TerminalBracketedPasteMode,
+  type TerminalClearResult,
   type TerminalClientControlMessage,
   type TerminalCompletionItem,
   type TerminalDetailedRuntime,
@@ -73,6 +74,7 @@ import {
   type TerminalPresetModelsResult,
   type TerminalPresetsDoc,
   type TerminalProbeNodeResult,
+  type TerminalPruneExitedResult,
   type TerminalReadResult,
   type TerminalSendStep,
   type TerminalServerControlMessage,
@@ -115,6 +117,7 @@ import {
 import {
   buildAttachControlArgs,
   buildControlCapturePaneCommand,
+  buildControlClearHistoryCommand,
   buildControlContinuePaneCommand,
   buildControlHydrationQueryCommand,
   buildControlResizeCommand,
@@ -1500,6 +1503,41 @@ export class TerminalActor {
         this.#beginClientHydration(c)
       }
     }
+  }
+
+  /**
+   * Authoritative server-side clear:
+   * - In alternate screen (TUI / CLI agents / vim): NEVER wipes scrollback history;
+   *   only triggers a lossless redraw and reports `{ clearedHistory: false, alternateScreen: true }`.
+   * - In normal screen: clears pane scrollback (`clear-history`), sends `C-l` to redraw the
+   *   prompt cleanly, clears the Hub tail ring buffer, and re-hydrates all attached browsers.
+   */
+  async clearScreen(): Promise<{ clearedHistory: boolean; alternateScreen: boolean }> {
+    if (this.#pipe === undefined) {
+      throw new HelmxError(
+        'node_offline',
+        `Terminal '${this.#session.id}' control pipe is detached or node '${this.#session.nodeId}' is offline`,
+        409,
+        { id: this.#session.id, nodeId: this.#session.nodeId },
+      )
+    }
+    await this.refreshMetadata().catch(() => undefined)
+    if (this.#alternateOn) {
+      await this.triggerRedraw()
+      return { clearedHistory: false, alternateScreen: true }
+    }
+    const target = this.#paneId ?? this.#session.tmuxSessionName
+    if (this.#stateMachine.snapshot.processState !== 'exited') {
+      await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, 'C-l')).catch(
+        () => undefined,
+      )
+    }
+    await this.#sendControlCommand(buildControlClearHistoryCommand(target))
+    this.#ringBuffer.clear()
+    for (const c of this.#clients.values()) {
+      this.#beginClientHydration(c)
+    }
+    return { clearedHistory: true, alternateScreen: false }
   }
 
   /**
@@ -3430,6 +3468,86 @@ export class TerminalManager {
       this.#publishSummary()
       return { id: session.id, closed: true, tombstoned: false }
     })
+  }
+
+  /** 18. `clear`: authoritative tmux clear-history + re-hydrate (safe in alternateScreen). */
+  async clear(
+    input: { id: string },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<TerminalClearResult> {
+    return this.#locks.enqueue(`term:${input.id}`, async () => {
+      const session = this.getOpenSession(input.id, scope)
+      const node = this.#provider.getNodeInfo(session.nodeId)
+      if (!node?.online) {
+        throw new HelmxError(
+          'node_offline',
+          `Compute node '${session.nodeId}' is offline; cannot clear terminal '${session.id}'`,
+          409,
+          { id: session.id, nodeId: session.nodeId },
+        )
+      }
+      const actor = this.#ensureActor(session)
+      if (!actor.isPipeAttached) {
+        await actor.attach()
+      }
+      const result = await actor.clearScreen()
+      return {
+        id: session.id,
+        clearedHistory: result.clearedHistory,
+        alternateScreen: result.alternateScreen,
+      }
+    })
+  }
+
+  /** 19. `prune_exited`: close exited terminals in scope (optionally filtered by nodeId / clean exit). */
+  async pruneExited(
+    input?: { nodeId?: string; onlyClean?: boolean },
+    scope?: TerminalScopeGuardContext,
+  ): Promise<TerminalPruneExitedResult> {
+    const listed = this.list({ nodeId: input?.nodeId }, scope).items
+    const onlyClean = input?.onlyClean === true
+    const candidates = listed.filter((item) => {
+      if (item.processState !== 'exited') return false
+      if (onlyClean && item.exitCode !== 0) return false
+      return true
+    })
+    const skippedCount = Math.max(0, listed.length - candidates.length)
+    const closedIds: string[] = []
+    const tombstonedIds: string[] = []
+    for (const item of candidates) {
+      try {
+        const res = await this.close({ id: item.id }, scope)
+        if (res.tombstoned) {
+          tombstonedIds.push(item.id)
+        } else if (res.closed) {
+          closedIds.push(item.id)
+        }
+      } catch (err) {
+        if (err instanceof HelmxError && err.code === 'not_found') {
+          continue
+        }
+        throw err
+      }
+    }
+    return { closedIds, tombstonedIds, skippedCount }
+  }
+
+  /** Resolve verified `(nodeId, cwd)` for an open terminal session (capability bridge for `builtin:changes`). */
+  resolveWorkspace(
+    terminalId: string,
+  ): { id: string; nodeId: string; cwd: string; title: string } | undefined {
+    const cleanId = terminalId.trim()
+    if (cleanId.length === 0) return undefined
+    const session = this.#getSessions().find(
+      (s) => s.id === cleanId && s.desiredState === 'open',
+    )
+    if (session === undefined || session.cwd.trim() === '') return undefined
+    return {
+      id: session.id,
+      nodeId: session.nodeId,
+      cwd: session.cwd,
+      title: session.title,
+    }
   }
 
   /** 10. `presets_list` */

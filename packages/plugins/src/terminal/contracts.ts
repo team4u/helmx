@@ -250,12 +250,16 @@ export interface TerminalKeybindingStep {
   delayMs?: number
 }
 
+export type TerminalKeybindingTarget = 'terminal' | 'sendbox'
+
 export interface TerminalKeybinding {
   id: string
   label: string
   icon?: string
   steps: TerminalKeybindingStep[]
   showInDesktop?: boolean
+  presetIds?: string[]
+  target?: TerminalKeybindingTarget
   builtin?: boolean
 }
 
@@ -329,11 +333,13 @@ export const DEFAULT_TERMINAL_KEYBINDINGS: readonly TerminalKeybinding[] = Objec
 ])
 
 export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
+  'sendbox',
   'keyboard',
   'shortcuts',
   'esc',
   'ctrl-c',
   'tab',
+  'shift-tab',
   'ctrl',
   'alt',
   'shift',
@@ -341,7 +347,6 @@ export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
   'arrow-down',
   'arrow-left',
   'arrow-right',
-  'sendbox',
 ])
 
 export const DEFAULT_TERMINAL_PREFERENCES_DOC: TerminalPreferencesDoc = {
@@ -1447,6 +1452,18 @@ export const LIST_WORKSPACE_FILES_OUTPUT_SCHEMA = {
   },
 } as const
 
+export interface TerminalClearResult {
+  id: string
+  clearedHistory: boolean
+  alternateScreen: boolean
+}
+
+export interface TerminalPruneExitedResult {
+  closedIds: string[]
+  tombstonedIds: string[]
+  skippedCount: number
+}
+
 // 16 & 17. preferences_get / preferences_save
 const KEYBINDING_STEP_SCHEMA = {
   type: 'object',
@@ -1489,6 +1506,17 @@ const KEYBINDING_SCHEMA = {
     showInDesktop: {
       type: 'boolean',
       description: 'Whether this shortcut is displayed in the desktop shortcut popover',
+    },
+    presetIds: {
+      type: 'array',
+      maxItems: 16,
+      items: { type: 'string' },
+      description: 'Optional preset IDs where this shortcut is recommended (empty or omitted means all presets)',
+    },
+    target: {
+      type: 'string',
+      enum: ['terminal', 'sendbox'],
+      description: 'Execution target: terminal sends directly to PTY, sendbox inserts text into SendBox for editing',
     },
     builtin: {
       type: 'boolean',
@@ -1540,6 +1568,72 @@ export const PREFERENCES_OUTPUT_SCHEMA = {
     updatedAt: {
       type: 'number',
       description: 'Last update timestamp in epoch milliseconds',
+    },
+  },
+} as const
+
+// 18. clear
+export const CLEAR_INPUT_SCHEMA = {
+  type: 'object',
+  required: ['id'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', description: 'Target terminal ID to clear screen and scrollback history' },
+  },
+} as const
+
+export const CLEAR_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['id', 'clearedHistory', 'alternateScreen'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', description: 'Cleared terminal ID' },
+    clearedHistory: {
+      type: 'boolean',
+      description: 'Whether tmux scrollback history was cleared (false when alternate screen is active)',
+    },
+    alternateScreen: {
+      type: 'boolean',
+      description: 'Whether the pane was in alternate screen mode (only redrawn without wiping history)',
+    },
+  },
+} as const
+
+// 19. prune_exited
+export const PRUNE_EXITED_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    nodeId: {
+      type: 'string',
+      description: 'Optional compute node ID filter so only exited terminals on that node are pruned',
+    },
+    onlyClean: {
+      type: 'boolean',
+      description: 'When true, only close exited terminals with exitCode === 0 (preserving non-zero crash logs)',
+    },
+  },
+} as const
+
+export const PRUNE_EXITED_OUTPUT_SCHEMA = {
+  type: 'object',
+  required: ['closedIds', 'tombstonedIds', 'skippedCount'],
+  additionalProperties: false,
+  properties: {
+    closedIds: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'IDs of exited terminals closed and destroyed immediately',
+    },
+    tombstonedIds: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'IDs of exited terminals on offline nodes marked as closing tombstones',
+    },
+    skippedCount: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Count of non-exited or filtered-out terminals left untouched',
     },
   },
 } as const

@@ -61,6 +61,12 @@ helmx terminal preferences-save --mobile-toolbar-ids '["keyboard","shortcuts","e
 
 # 关闭终端并销毁隔离 tmux 会话（节点离线则写入 closing 墓碑待重连补杀）
 helmx terminal close --id <termId>
+
+# 清空终端画面与 tmux 历史回滚（全屏 TUI/alternateScreen 模式下仅重绘不清历史）
+helmx terminal clear --id <termId>
+
+# 批量清理已退出终端（可加 --node-id 过滤或 --only-clean 保留非零崩溃日志）
+helmx terminal prune-exited --only-clean
 ```
 
 在对话回合中，助理按需加载受管技能 **`terminal`**，以 **Agent 优先自主驾驶**方式通过 `run_action` 编排外部 CLI Agent（按绿/黄/红三级护栏矩阵：工作区内读写与测试确认经 `read` 核验后自主驱动，跑偏或循环自主 `Escape`/`C-c` 纠偏，仅越权敏感路径、破坏性删除、远端推送/发布或登录/CAPTCHA 等红线事项停下并附原始提示移交人类在 Web 终端接管）。
@@ -93,7 +99,7 @@ helmx terminal close --id <termId>
 
 ## 动作、通道与 CLI 速查
 
-本插件不注册模型工具，共暴露 **17 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
+本插件不注册模型工具，共暴露 **19 个**公开 `ctx.action`（均设 `visibility: 'public'`、`exposeToPrompt: false`）与 **1 条**交互式 WS 通道 `attach`：
 
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
@@ -113,7 +119,9 @@ helmx terminal close --id <termId>
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |
 | `complete_terminals` | `helmx terminal complete` | 是 | 返回 `@` 补全器结构化 `ContextReference` 候选项 |
 | `preferences_get` | `helmx terminal preferences` | 是 | 获取服务端同步的快捷宏列表与移动端工具栏配置 |
-| `preferences_save` | `helmx terminal preferences-save` | 否 | 校验并保存服务端同步的快捷宏（上限 `64` 条、每条 `1..32` 步）与移动端工具栏顺序（上限 `32` 项） |
+| `preferences_save` | `helmx terminal preferences-save` | 否 | 校验并保存服务端同步的快捷宏（上限 `64` 条、每条 `1..32` 步，支持 `presetIds` 与 `target: 'terminal' \| 'sendbox'`）与移动端工具栏顺序（上限 `32` 项） |
+| `clear` | `helmx terminal clear --id <id>` | 否 | 清空正常缓冲区的终端画面与 `tmux` 历史回滚（`alternateScreen` 模式下仅重绘不抹除历史） |
+| `prune_exited` | `helmx terminal prune-exited [--node-id <id>] [--only-clean]` | 否 | 按作用域批量关闭已退出终端并销毁隔离 `tmux` 会话（`--only-clean` 仅清理 `exitCode === 0`） |
 
 ## 存储与停用语义
 

@@ -18,6 +18,10 @@ import {
   ScreenSection,
   SelectCard,
   StatusLight,
+  TabCount,
+  Tabs,
+  TabsList,
+  TabsTrigger,
   type CardTone,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -30,6 +34,7 @@ import {
   resolveTerminalStatusPresentation,
   sortTerminalsByRecentActivity,
   type TerminalListItem,
+  type TerminalOverviewStatusFilter,
   type TerminalPreset,
 } from './types.ts'
 
@@ -39,10 +44,15 @@ export interface TerminalOverviewStageProps {
   nodeNames: ReadonlyMap<string, string>
   recentOpenedAt: Readonly<Record<string, number>>
   selectedNodeFilter: string
+  statusFilter: TerminalOverviewStatusFilter
+  onStatusFilterChange: (next: TerminalOverviewStatusFilter) => void
   searchQuery: string
   onSelectTerminal: (id: string) => void
+  onRequestRestart?: (item: TerminalListItem) => void
   onRequestRename: (item: TerminalListItem) => void
   onRequestClose: (item: TerminalListItem) => void
+  onPruneExited?: () => void
+  pruningExited?: boolean
   onResetFilters: () => void
 }
 
@@ -84,10 +94,15 @@ export function TerminalOverviewStage({
   nodeNames,
   recentOpenedAt,
   selectedNodeFilter,
+  statusFilter,
+  onStatusFilterChange,
   searchQuery,
   onSelectTerminal,
+  onRequestRestart,
   onRequestRename,
   onRequestClose,
+  onPruneExited,
+  pruningExited = false,
   onResetFilters,
 }: TerminalOverviewStageProps): ReactNode {
   const locale = usePluginLocale()
@@ -101,10 +116,50 @@ export function TerminalOverviewStage({
     return map
   }, [presets])
 
+  const nodeScopedItems = useMemo(
+    () =>
+      selectedNodeFilter === 'all'
+        ? items
+        : items.filter((item) => item.nodeId === selectedNodeFilter),
+    [items, selectedNodeFilter],
+  )
+
+  const statusCounts = useMemo(() => {
+    let attention = 0
+    let running = 0
+    let exited = 0
+    for (const item of nodeScopedItems) {
+      if (item.agentSignal.kind === 'needs_attention' || item.unreadAttention) {
+        attention += 1
+      }
+      if (item.processState === 'running' || item.processState === 'starting') {
+        running += 1
+      }
+      if (item.processState === 'exited') {
+        exited += 1
+      }
+    }
+    return { all: nodeScopedItems.length, attention, running, exited }
+  }, [nodeScopedItems])
+
   const sortedFiltered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    const filtered = items.filter((item) => {
-      if (selectedNodeFilter !== 'all' && item.nodeId !== selectedNodeFilter) {
+    const filtered = nodeScopedItems.filter((item) => {
+      if (
+        statusFilter === 'attention' &&
+        item.agentSignal.kind !== 'needs_attention' &&
+        !item.unreadAttention
+      ) {
+        return false
+      }
+      if (
+        statusFilter === 'running' &&
+        item.processState !== 'running' &&
+        item.processState !== 'starting'
+      ) {
+        return false
+      }
+      if (statusFilter === 'exited' && item.processState !== 'exited') {
         return false
       }
       if (q === '') return true
@@ -123,7 +178,7 @@ export function TerminalOverviewStage({
       )
     })
     return sortTerminalsByRecentActivity(filtered, recentOpenedAt)
-  }, [items, selectedNodeFilter, searchQuery, nodeNames, presetNameById, recentOpenedAt])
+  }, [nodeScopedItems, statusFilter, searchQuery, nodeNames, presetNameById, recentOpenedAt])
 
   const [now, setNow] = useState<number>(() => Date.now())
 
@@ -138,6 +193,48 @@ export function TerminalOverviewStage({
 
   return (
     <div className="term-overview-stage" data-testid="terminal-overview-stage">
+      <div className="term-overview-filter-bar">
+        <Tabs
+          variant="pills"
+          size="sm"
+          value={statusFilter}
+          onValueChange={(next) => onStatusFilterChange(next as TerminalOverviewStatusFilter)}
+        >
+          <TabsList scrollable>
+            <TabsTrigger value="all" data-testid="terminal-overview-filter-all">
+              {t(TERMINAL_COPY.statusFilterAll)}
+              <TabCount>{statusCounts.all}</TabCount>
+            </TabsTrigger>
+            <TabsTrigger value="attention" data-testid="terminal-overview-filter-attention">
+              {t(TERMINAL_COPY.statusFilterAttention)}
+              <TabCount>{statusCounts.attention}</TabCount>
+            </TabsTrigger>
+            <TabsTrigger value="running" data-testid="terminal-overview-filter-running">
+              {t(TERMINAL_COPY.statusFilterRunning)}
+              <TabCount>{statusCounts.running}</TabCount>
+            </TabsTrigger>
+            <TabsTrigger value="exited" data-testid="terminal-overview-filter-exited">
+              {t(TERMINAL_COPY.statusFilterExited)}
+              <TabCount>{statusCounts.exited}</TabCount>
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        {statusCounts.exited > 0 && onPruneExited ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="trash-2"
+            pending={pruningExited}
+            disabled={pruningExited}
+            data-testid="terminal-overview-prune-exited"
+            onClick={onPruneExited}
+          >
+            {t(TERMINAL_COPY.pruneExited)} ({statusCounts.exited})
+          </Button>
+        ) : null}
+      </div>
+
       <ScreenSection
         title={t(TERMINAL_COPY.recentTerminals)}
         count={sortedFiltered.length}
@@ -189,6 +286,16 @@ export function TerminalOverviewStage({
                   }
                   actions={
                     <>
+                      {item.processState === 'exited' && onRequestRestart ? (
+                        <IconButton
+                          variant="ghost"
+                          size="xs"
+                          icon="rotate-cw"
+                          label={t(TERMINAL_COPY.restart)}
+                          data-testid={`terminal-overview-restart-${item.id}`}
+                          onClick={() => onRequestRestart(item)}
+                        />
+                      ) : null}
                       <IconButton
                         variant="ghost"
                         size="xs"

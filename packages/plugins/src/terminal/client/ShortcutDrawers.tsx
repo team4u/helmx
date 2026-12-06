@@ -24,6 +24,7 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import {
@@ -51,11 +52,12 @@ import {
   SegmentedControl,
   Stack,
   Switch,
+  useListKeyboardNav,
   usePersistedState,
   type HelmxIconName,
 } from '@helmx/ui'
 import { usePluginContext, usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
-import { formatErrorMessage } from './types.ts'
+import { formatErrorMessage, type TerminalPreset } from './types.ts'
 import {
   BUILTIN_MOBILE_TOOLBAR_ITEMS,
   DEFAULT_AGENT_KEYBINDINGS,
@@ -67,6 +69,7 @@ import {
   TERMINAL_PREFERENCES_DOC,
   clampDelayMs,
   createKeybindingRunner,
+  extractKeybindingSendBoxText,
   formatKeybindingStep,
   formatKeybindingStepsSummary,
   isCompactShortcutKbd,
@@ -74,11 +77,13 @@ import {
   keyboardEventToKeyStep,
   parseDesktopShortcutPinned,
   parsePreferencesDoc,
+  partitionKeybindingsByPreset,
   resolveMobileToolbarItem,
   type KeybindingQuickTemplate,
   type KeybindingRunner,
   type TerminalKeybinding,
   type TerminalKeybindingStep,
+  type TerminalKeybindingTarget,
   type TerminalPreferencesDoc,
 } from './keybindings.ts'
 
@@ -155,17 +160,27 @@ function resolveShortcutIcon(icon: string | undefined): HelmxIconName {
 }
 
 // ---------------------------------------------------------------------------
-// DesktopShortcutPopover (with pinnable floating Quiet Surface panel)
+// DesktopShortcutPopover (keyboard-navigable macro palette) & DesktopMacroStrip
 // ---------------------------------------------------------------------------
 
 export interface DesktopShortcutPopoverProps {
   disabled?: boolean
   className?: string
+  /** Optional controlled open state (e.g. triggered via Cmd/Ctrl+Shift+M). */
+  open?: boolean
+  onOpenChange?: (next: boolean) => void
+  /** Active terminal preset ID used to prioritize preset-scoped macros. */
+  activePresetId?: string
   onSendSequence: (sequence: string) => void
+  /** Inserts text into SendBox when a macro targets `'sendbox'`. */
+  onInsertToSendBox?: (text: string) => void
   onOpenManager?: () => void
+  /** Deprecated optional prop kept for backwards compatibility; no longer rendered in desktop popover. */
   onOpenToolbarManager?: () => void
+  /** Called when closing the popover so focus returns cleanly to xterm. */
+  onReturnFocus?: () => void
   preferencesOverride?: TerminalPreferencesDoc
-  /** Controlled pinned state (optional; defaults to `usePersistedState('desktop-shortcut-pinned')`). */
+  /** Controlled pinned state for the non-occluding horizontal `DesktopMacroStrip`. */
   pinned?: boolean
   onPinnedChange?: (next: boolean) => void
 }
@@ -173,9 +188,13 @@ export interface DesktopShortcutPopoverProps {
 export function DesktopShortcutPopover({
   disabled = false,
   className,
+  open: openProp,
+  onOpenChange,
+  activePresetId,
   onSendSequence,
+  onInsertToSendBox,
   onOpenManager,
-  onOpenToolbarManager,
+  onReturnFocus,
   preferencesOverride,
   pinned: pinnedProp,
   onPinnedChange,
@@ -187,7 +206,16 @@ export function DesktopShortcutPopover({
     [preferencesOverride, rawPrefs],
   )
 
-  const [popoverOpen, setPopoverOpen] = useState(false)
+  const [internalOpen, setInternalOpen] = useState(false)
+  const popoverOpen = openProp ?? internalOpen
+  const setPopoverOpen = useCallback(
+    (next: boolean): void => {
+      if (onOpenChange) onOpenChange(next)
+      else setInternalOpen(next)
+    },
+    [onOpenChange],
+  )
+
   const [persistedPinned, setPersistedPinned] = usePersistedState<boolean>(
     'desktop-shortcut-pinned',
     false,
@@ -198,6 +226,7 @@ export function DesktopShortcutPopover({
   )
   const [searchQuery, setSearchQuery] = useState('')
   const [runningId, setRunningId] = useState<string | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   const pinned = pinnedProp ?? persistedPinned
   const setPinned = useCallback(
@@ -230,10 +259,10 @@ export function DesktopShortcutPopover({
   }, [disabled])
 
   useEffect(() => {
-    if (!popoverOpen && !pinned) {
+    if (!popoverOpen) {
       setSearchQuery('')
     }
-  }, [popoverOpen, pinned])
+  }, [popoverOpen])
 
   const desktopBindings = useMemo(
     () => prefs.keybindings.filter((kb) => kb.showInDesktop !== false),
@@ -245,9 +274,25 @@ export function DesktopShortcutPopover({
     [desktopBindings, searchQuery],
   )
 
+  const partitioned = useMemo(
+    () => partitionKeybindingsByPreset(filteredBindings, activePresetId),
+    [filteredBindings, activePresetId],
+  )
+
+  const flatOrderedBindings = useMemo(
+    () => [...partitioned.recommended, ...partitioned.others],
+    [partitioned],
+  )
+
   const handleRunBinding = useCallback(
     (binding: TerminalKeybinding): void => {
       if (disabled) return
+      if (binding.target === 'sendbox' && onInsertToSendBox) {
+        const payload = extractKeybindingSendBoxText(binding)
+        setPopoverOpen(false)
+        onInsertToSendBox(payload)
+        return
+      }
       const runner = runnerRef.current
       if (!runner) return
       if (runner.activeId() === binding.id) {
@@ -255,172 +300,93 @@ export function DesktopShortcutPopover({
         return
       }
       void runner.run(binding)
-      if (!pinned) {
-        setPopoverOpen(false)
-      }
+      setPopoverOpen(false)
+      onReturnFocus?.()
     },
-    [disabled, pinned],
+    [disabled, onInsertToSendBox, setPopoverOpen, onReturnFocus],
   )
 
-  const renderBody = (): ReactNode => {
-    if (desktopBindings.length === 0) {
-      return (
-        <EmptyState
-          compact
-          icon="zap"
-          title={t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)}
-          action={
-            onOpenManager ? (
-              <Button variant="secondary" size="xs" onClick={onOpenManager}>
-                {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
-              </Button>
-            ) : undefined
-          }
-        />
-      )
-    }
+  const listNav = useListKeyboardNav({
+    count: flatOrderedBindings.length,
+    initialIndex: 0,
+    enabled: popoverOpen && flatOrderedBindings.length > 0,
+    onSelect: (index) => {
+      const picked = flatOrderedBindings[index]
+      if (picked) handleRunBinding(picked)
+    },
+  })
 
+  const renderBindingItem = (kb: TerminalKeybinding, flatIndex: number): ReactNode => {
+    const isRunning = runningId === kb.id
+    const summary = formatKeybindingStepsSummary(kb.steps)
+    const redundant = isShortcutSummaryRedundant(kb.label, summary)
+    const compactKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
+    const isSendBoxTarget = kb.target === 'sendbox'
     return (
-      <>
-        <div className="term-shortcut-search-bar">
-          <SearchBox
-            surface="subtle"
-            size="sm"
-            value={searchQuery}
-            onChange={setSearchQuery}
-            placeholder={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
-            ariaLabel={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
-          />
-        </div>
-        {filteredBindings.length === 0 ? (
-          <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} />
-        ) : (
-          <div className="term-shortcut-popover-list">
-            {filteredBindings.map((kb) => {
-              const isRunning = runningId === kb.id
-              const summary = formatKeybindingStepsSummary(kb.steps)
-              const redundant = isShortcutSummaryRedundant(kb.label, summary)
-              const compactKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
-              return (
-                <PopoverItem
-                  key={kb.id}
-                  disabled={disabled}
-                  active={isRunning}
-                  title={redundant ? kb.label : `${kb.label} — ${summary}`}
-                  icon={
-                    isRunning ? (
-                      <HelmxIcon name="loader" size={14} className="term-shortcut-running-spin" />
-                    ) : (
-                      resolveShortcutIcon(kb.icon)
-                    )
-                  }
-                  meta={!compactKbd && !redundant ? summary : undefined}
-                  trailing={
-                    isRunning ? (
-                      <Badge tone="accent">{t(TERMINAL_INPUT_COPY.runningMacro)}</Badge>
-                    ) : compactKbd ? (
-                      <Kbd size="sm">{summary}</Kbd>
-                    ) : undefined
-                  }
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handleRunBinding(kb)}
-                >
-                  {kb.label}
-                </PopoverItem>
-              )
-            })}
-          </div>
-        )}
-      </>
+      <PopoverItem
+        key={kb.id}
+        ref={listNav.getItemRef(flatIndex)}
+        disabled={disabled}
+        active={isRunning || listNav.activeIndex === flatIndex}
+        title={redundant ? kb.label : `${kb.label} — ${summary}`}
+        icon={
+          isRunning ? (
+            <HelmxIcon name="loader" size={14} className="term-shortcut-running-spin" />
+          ) : (
+            resolveShortcutIcon(kb.icon)
+          )
+        }
+        meta={!compactKbd && !redundant ? summary : undefined}
+        trailing={
+          isRunning ? (
+            <Badge tone="accent">{t(TERMINAL_INPUT_COPY.runningMacro)}</Badge>
+          ) : isSendBoxTarget ? (
+            <Badge tone="neutral">{t(TERMINAL_INPUT_COPY.kbInsertIntoSendBoxBadge)}</Badge>
+          ) : compactKbd ? (
+            <Kbd size="sm">{summary}</Kbd>
+          ) : undefined
+        }
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => handleRunBinding(kb)}
+      >
+        {kb.label}
+      </PopoverItem>
     )
   }
 
   return (
-    <>
-      <Popover open={popoverOpen && !pinned} onOpenChange={setPopoverOpen}>
-        <PopoverTrigger asChild>
-          <IconButton
-            variant={popoverOpen || pinned ? 'secondary' : 'ghost'}
-            size="sm"
-            icon="zap"
-            active={popoverOpen || pinned}
-            aria-pressed={popoverOpen || pinned}
-            label={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
-            className={className}
-            data-testid="terminal-desktop-shortcuts-trigger"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              if (pinned) {
-                setPinned(false)
-                setPopoverOpen(false)
-              }
-            }}
-          />
-        </PopoverTrigger>
-        <PopoverPortal>
-          <PopoverContent
-            side="bottom"
-            align="end"
-            className="term-shortcut-popover"
-            data-testid="terminal-desktop-shortcut-popover"
-          >
-            <PopoverHeader
-              title={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
-              subtitle={`${desktopBindings.length}`}
-              divider
-              trailing={
-                <div className="term-shortcut-header-actions">
-                  <IconButton
-                    variant="ghost"
-                    size="xs"
-                    icon="layers"
-                    label={t(TERMINAL_INPUT_COPY.pinPanel)}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setPinned(true)
-                      setPopoverOpen(false)
-                    }}
-                  />
-                  {onOpenToolbarManager ? (
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="sliders"
-                      label={t(TERMINAL_INPUT_COPY.manageToolbar)}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setPopoverOpen(false)
-                        onOpenToolbarManager()
-                      }}
-                    />
-                  ) : null}
-                  {onOpenManager ? (
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="settings"
-                      label={t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setPopoverOpen(false)
-                        onOpenManager()
-                      }}
-                    />
-                  ) : null}
-                </div>
-              }
-            />
-            {renderBody()}
-          </PopoverContent>
-        </PopoverPortal>
-      </Popover>
-
-      {pinned ? (
-        <div
-          className={`term-shortcut-pinned-panel${className ? ` ${className}` : ''}`}
-          role="region"
-          aria-label={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
-          data-testid="terminal-shortcut-pinned-panel"
+    <Popover
+      open={popoverOpen}
+      onOpenChange={(next) => {
+        setPopoverOpen(next)
+        if (!next) onReturnFocus?.()
+      }}
+    >
+      <PopoverTrigger asChild>
+        <IconButton
+          variant={popoverOpen || pinned ? 'secondary' : 'ghost'}
+          size="sm"
+          icon="zap"
+          active={popoverOpen || pinned}
+          aria-pressed={popoverOpen || pinned}
+          label={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
+          className={className}
+          data-testid="terminal-desktop-shortcuts-trigger"
+          onMouseDown={(e) => e.preventDefault()}
+        />
+      </PopoverTrigger>
+      <PopoverPortal>
+        <PopoverContent
+          side="bottom"
+          align="end"
+          className="term-shortcut-popover"
+          data-testid="terminal-desktop-shortcut-popover"
+          onOpenAutoFocus={(e) => {
+            if (searchInputRef.current) {
+              e.preventDefault()
+              searchInputRef.current.focus()
+            }
+          }}
         >
           <PopoverHeader
             title={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
@@ -429,25 +395,20 @@ export function DesktopShortcutPopover({
             trailing={
               <div className="term-shortcut-header-actions">
                 <IconButton
-                  variant="secondary"
+                  variant={pinned ? 'secondary' : 'ghost'}
                   size="xs"
-                  icon="lock"
-                  active
-                  aria-pressed
-                  label={t(TERMINAL_INPUT_COPY.unpinPanel)}
+                  icon="pin"
+                  active={pinned}
+                  aria-pressed={pinned}
+                  label={pinned ? t(TERMINAL_INPUT_COPY.unpinPanel) : t(TERMINAL_INPUT_COPY.pinPanel)}
+                  data-testid="terminal-desktop-shortcuts-pin"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setPinned(false)}
+                  onClick={() => {
+                    const nextPinned = !pinned
+                    setPinned(nextPinned)
+                    if (nextPinned) setPopoverOpen(false)
+                  }}
                 />
-                {onOpenToolbarManager ? (
-                  <IconButton
-                    variant="ghost"
-                    size="xs"
-                    icon="sliders"
-                    label={t(TERMINAL_INPUT_COPY.manageToolbar)}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={onOpenToolbarManager}
-                  />
-                ) : null}
                 {onOpenManager ? (
                   <IconButton
                     variant="ghost"
@@ -455,24 +416,222 @@ export function DesktopShortcutPopover({
                     icon="settings"
                     label={t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={onOpenManager}
+                    onClick={() => {
+                      setPopoverOpen(false)
+                      onOpenManager()
+                    }}
                   />
                 ) : null}
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  icon="x"
-                  label={t(TERMINAL_INPUT_COPY.closePanel)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setPinned(false)}
-                />
               </div>
             }
           />
-          {renderBody()}
-        </div>
-      ) : null}
-    </>
+          {desktopBindings.length === 0 ? (
+            <EmptyState
+              compact
+              icon="zap"
+              title={t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)}
+              action={
+                onOpenManager ? (
+                  <Button variant="secondary" size="xs" onClick={onOpenManager}>
+                    {t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <>
+              <div className="term-shortcut-search-bar">
+                <SearchBox
+                  surface="subtle"
+                  size="sm"
+                  inputRef={searchInputRef}
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setPopoverOpen(false)
+                      onReturnFocus?.()
+                      return
+                    }
+                    listNav.onKeyDown(e)
+                  }}
+                  placeholder={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
+                  ariaLabel={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
+                />
+              </div>
+              {flatOrderedBindings.length === 0 ? (
+                <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} />
+              ) : (
+                <div className="term-shortcut-popover-list">
+                  {partitioned.hasScoped && partitioned.recommended.length > 0 && partitioned.others.length > 0 ? (
+                    <div className="term-shortcut-section-label">
+                      {t(TERMINAL_INPUT_COPY.kbRecommendedSection)}
+                    </div>
+                  ) : null}
+                  {partitioned.recommended.map((kb, idx) => renderBindingItem(kb, idx))}
+                  {partitioned.others.length > 0 ? (
+                    <>
+                      <div className="term-shortcut-section-label">
+                        {t(TERMINAL_INPUT_COPY.kbOtherPresetsSection)}
+                      </div>
+                      {partitioned.others.map((kb, idx) =>
+                        renderBindingItem(kb, partitioned.recommended.length + idx),
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              )}
+            </>
+          )}
+        </PopoverContent>
+      </PopoverPortal>
+    </Popover>
+  )
+}
+
+export interface DesktopMacroStripProps {
+  disabled?: boolean
+  activePresetId?: string
+  preferencesOverride?: TerminalPreferencesDoc
+  onSendSequence: (sequence: string) => void
+  onInsertToSendBox?: (text: string) => void
+  onOpenManager?: () => void
+  onUnpin?: () => void
+}
+
+/**
+ * Calm, single-row `32px` horizontal pinned macro bar participating cleanly in the
+ * terminal viewport flex layout (zero horizontal col compression, zero canvas occlusion,
+ * zero collision with the top-right search pill).
+ */
+export function DesktopMacroStrip({
+  disabled = false,
+  activePresetId,
+  preferencesOverride,
+  onSendSequence,
+  onInsertToSendBox,
+  onOpenManager,
+  onUnpin,
+}: DesktopMacroStripProps): ReactNode {
+  const t = usePluginTranslator()
+  const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
+  const prefs = useMemo(
+    () => preferencesOverride ?? parsePreferencesDoc(rawPrefs),
+    [preferencesOverride, rawPrefs],
+  )
+  const [runningId, setRunningId] = useState<string | null>(null)
+
+  const sendSequenceRef = useRef(onSendSequence)
+  sendSequenceRef.current = onSendSequence
+
+  const runnerRef = useRef<KeybindingRunner | null>(null)
+  if (runnerRef.current === null) {
+    runnerRef.current = createKeybindingRunner((seq) => sendSequenceRef.current(seq), {
+      onStateChange: (active) => setRunningId(active),
+    })
+  }
+
+  useEffect(() => {
+    const runner = runnerRef.current
+    return () => {
+      runner?.cancel()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (disabled) runnerRef.current?.cancel()
+  }, [disabled])
+
+  const orderedBindings = useMemo(() => {
+    const desktopOnly = prefs.keybindings.filter((kb) => kb.showInDesktop !== false)
+    const { recommended, others } = partitionKeybindingsByPreset(desktopOnly, activePresetId)
+    return [...recommended, ...others]
+  }, [prefs.keybindings, activePresetId])
+
+  const handleRun = useCallback(
+    (kb: TerminalKeybinding): void => {
+      if (disabled) return
+      if (kb.target === 'sendbox' && onInsertToSendBox) {
+        onInsertToSendBox(extractKeybindingSendBoxText(kb))
+        return
+      }
+      const runner = runnerRef.current
+      if (!runner) return
+      if (runner.activeId() === kb.id) {
+        runner.cancel()
+        return
+      }
+      void runner.run(kb)
+    },
+    [disabled, onInsertToSendBox],
+  )
+
+  return (
+    <div
+      className="term-desktop-macro-strip"
+      role="toolbar"
+      tabIndex={-1}
+      aria-label={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
+      data-testid="terminal-desktop-macro-strip"
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <div className="term-desktop-macro-strip-chips">
+        {orderedBindings.length === 0 ? (
+          <span className="term-desktop-macro-strip-empty">
+            {t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)}
+          </span>
+        ) : (
+          orderedBindings.map((kb) => {
+            const isRunning = runningId === kb.id
+            const summary = formatKeybindingStepsSummary(kb.steps)
+            const redundant = isShortcutSummaryRedundant(kb.label, summary)
+            return (
+              <button
+                key={kb.id}
+                type="button"
+                disabled={disabled}
+                title={redundant ? kb.label : `${kb.label} — ${summary}`}
+                className={`term-desktop-macro-chip${isRunning ? ' term-desktop-macro-chip--running' : ''}`}
+                data-testid={`terminal-macro-strip-item-${kb.id}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleRun(kb)}
+              >
+                <HelmxIcon
+                  name={isRunning ? 'loader' : resolveShortcutIcon(kb.icon)}
+                  size={12}
+                  className={isRunning ? 'term-shortcut-running-spin' : undefined}
+                />
+                <span>{kb.label}</span>
+              </button>
+            )
+          })
+        )}
+      </div>
+      <div className="term-desktop-macro-strip-aside">
+        {onOpenManager ? (
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon="settings"
+            label={t(TERMINAL_INPUT_COPY.shortcutDeckManage)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onOpenManager}
+          />
+        ) : null}
+        {onUnpin ? (
+          <IconButton
+            variant="ghost"
+            size="xs"
+            icon="x"
+            label={t(TERMINAL_INPUT_COPY.unpinPanel)}
+            data-testid="terminal-desktop-macro-strip-unpin"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onUnpin}
+          />
+        ) : null}
+      </div>
+    </div>
   )
 }
 
@@ -485,6 +644,8 @@ export interface KeybindingManagerDrawerProps {
   inline?: boolean
   onClose: () => void
   preferencesOverride?: TerminalPreferencesDoc
+  /** Available terminal presets for optional preset affinity scoping. */
+  presets?: readonly TerminalPreset[]
   /** Optional initial view mode when opening (`list` default, or `create`). */
   initialMode?: 'list' | 'create'
 }
@@ -494,6 +655,7 @@ export function KeybindingManagerDrawer({
   inline,
   onClose,
   preferencesOverride,
+  presets,
   initialMode = 'list',
 }: KeybindingManagerDrawerProps): ReactNode {
   const ctx = usePluginContext()
@@ -509,6 +671,8 @@ export function KeybindingManagerDrawer({
   const [label, setLabel] = useState('')
   const [icon, setIcon] = useState<HelmxIconName>('zap')
   const [showInDesktop, setShowInDesktop] = useState(true)
+  const [target, setTarget] = useState<TerminalKeybindingTarget>('terminal')
+  const [presetIds, setPresetIds] = useState<string[]>([])
   const [steps, setSteps] = useState<TerminalKeybindingStep[]>([])
   const [selectedStepIdx, setSelectedStepIdx] = useState<number | null>(null)
   const [recording, setRecording] = useState(false)
@@ -521,12 +685,15 @@ export function KeybindingManagerDrawer({
   const [saving, setSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<TerminalKeybinding | null>(null)
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false)
 
   const openCreateEditor = useCallback((): void => {
     setEditing('create')
     setLabel('')
     setIcon('zap')
     setShowInDesktop(true)
+    setTarget('terminal')
+    setPresetIds([])
     setSteps([])
     setSelectedStepIdx(null)
     setRecording(false)
@@ -542,6 +709,8 @@ export function KeybindingManagerDrawer({
     setLabel(binding.label)
     setIcon(resolveShortcutIcon(binding.icon))
     setShowInDesktop(binding.showInDesktop !== false)
+    setTarget(binding.target ?? 'terminal')
+    setPresetIds(binding.presetIds ? [...binding.presetIds] : [])
     setSteps(binding.steps.map((s) => ({ ...s })))
     setSelectedStepIdx(null)
     setRecording(false)
@@ -558,12 +727,14 @@ export function KeybindingManagerDrawer({
     prevOpenRef.current = open
     if (!open) {
       setRecording(false)
+      setConfirmResetOpen(false)
       return
     }
     if (justOpened) {
       setListSearch('')
       setErrorMessage(null)
       setDeleteTarget(null)
+      setConfirmResetOpen(false)
       setRecording(false)
       if (initialMode === 'create') {
         openCreateEditor()
@@ -622,6 +793,8 @@ export function KeybindingManagerDrawer({
       icon,
       steps: steps.map((s) => ({ ...s })),
       showInDesktop,
+      ...(presetIds.length > 0 ? { presetIds } : {}),
+      ...(target === 'sendbox' ? { target: 'sendbox' } : {}),
       ...(editing !== 'create' && editing?.builtin ? { builtin: true } : {}),
     }
 
@@ -657,13 +830,16 @@ export function KeybindingManagerDrawer({
     }
   }
 
-  const handleResetDefaults = async (): Promise<void> => {
+  const handleConfirmResetDefaults = async (): Promise<void> => {
     if (saving) return
     const defaults = DEFAULT_AGENT_KEYBINDINGS.map((kb) => ({
       ...kb,
       steps: kb.steps.map((s) => ({ ...s })),
     }))
-    await persistKeybindings(defaults)
+    const ok = await persistKeybindings(defaults)
+    if (ok) {
+      setConfirmResetOpen(false)
+    }
   }
 
   const applyTemplate = (tpl: KeybindingQuickTemplate): void => {
@@ -762,7 +938,8 @@ export function KeybindingManagerDrawer({
               size="sm"
               icon="rotate-ccw"
               disabled={saving}
-              onClick={() => void handleResetDefaults()}
+              data-testid="terminal-kb-reset-defaults"
+              onClick={() => setConfirmResetOpen(true)}
             >
               {t(TERMINAL_INPUT_COPY.kbResetDefaults)}
             </Button>
@@ -780,19 +957,33 @@ export function KeybindingManagerDrawer({
         )
       }
       aux={
-        <ConfirmDialog
-          open={deleteTarget !== null}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setDeleteTarget(null)
-          }}
-          inline={inline}
-          danger
-          pending={saving}
-          title={t(TERMINAL_INPUT_COPY.kbDeleteConfirmTitle)}
-          description={t(TERMINAL_INPUT_COPY.kbDeleteConfirmDesc)}
-          confirmText={t(TERMINAL_INPUT_COPY.kbDelete)}
-          onConfirm={() => void handleConfirmDelete()}
-        />
+        <>
+          <ConfirmDialog
+            open={deleteTarget !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setDeleteTarget(null)
+            }}
+            inline={inline}
+            danger
+            pending={saving}
+            title={t(TERMINAL_INPUT_COPY.kbDeleteConfirmTitle)}
+            description={t(TERMINAL_INPUT_COPY.kbDeleteConfirmDesc)}
+            confirmText={t(TERMINAL_INPUT_COPY.kbDelete)}
+            onConfirm={() => void handleConfirmDelete()}
+          />
+          <ConfirmDialog
+            open={confirmResetOpen}
+            onOpenChange={setConfirmResetOpen}
+            inline={inline}
+            danger
+            pending={saving}
+            title={t(TERMINAL_INPUT_COPY.kbResetConfirmTitle)}
+            description={t(TERMINAL_INPUT_COPY.kbResetConfirmDesc)}
+            confirmText={t(TERMINAL_INPUT_COPY.kbResetDefaults)}
+            cancelText={t(TERMINAL_INPUT_COPY.cancel)}
+            onConfirm={() => void handleConfirmResetDefaults()}
+          />
+        </>
       }
     >
       <div
@@ -964,6 +1155,51 @@ export function KeybindingManagerDrawer({
                   aria-label={t(TERMINAL_INPUT_COPY.kbShowInDesktop)}
                 />
               </Field>
+
+              <Field label={t(TERMINAL_INPUT_COPY.kbTargetField)} htmlFor={false}>
+                <SegmentedControl<TerminalKeybindingTarget>
+                  size="sm"
+                  value={target}
+                  onValueChange={setTarget}
+                  items={[
+                    { value: 'terminal', label: t(TERMINAL_INPUT_COPY.kbTargetTerminal) },
+                    { value: 'sendbox', label: t(TERMINAL_INPUT_COPY.kbTargetSendBox) },
+                  ]}
+                />
+              </Field>
+
+              {presets && presets.length > 0 ? (
+                <Field label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} htmlFor={false}>
+                  <Stack gap="xs">
+                    <div className="term-toolbar-mgr-chips">
+                      {presets.map((p) => {
+                        const active = presetIds.includes(p.id)
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            aria-pressed={active}
+                            className={`term-toolbar-mgr-chip${active ? ' term-toolbar-mgr-chip--active' : ''}`}
+                            onClick={() =>
+                              setPresetIds((prev) =>
+                                prev.includes(p.id)
+                                  ? prev.filter((item) => item !== p.id)
+                                  : [...prev, p.id],
+                              )
+                            }
+                          >
+                            <HelmxIcon name={active ? 'check' : 'plus'} size={12} />
+                            <span>{p.name}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                    {presetIds.length === 0 ? (
+                      <span className="text-muted">{t(TERMINAL_INPUT_COPY.kbPresetScopeAll)}</span>
+                    ) : null}
+                  </Stack>
+                </Field>
+              ) : null}
 
               {/* Action sequence timeline */}
               <Card variant="subtle">
@@ -1293,6 +1529,9 @@ export function MobileToolbarManagerDrawer({
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const activeListRef = useRef<HTMLDivElement | null>(null)
+  const pointerDragIdxRef = useRef<number | null>(null)
+  const pointerDragOverRef = useRef<number | null>(null)
 
   const prevOpenRef = useRef(false)
   useEffect(() => {
@@ -1348,6 +1587,66 @@ export function MobileToolbarManagerDrawer({
     e.preventDefault()
     if (dragIndex !== null && dragIndex !== targetIndex) {
       setDraftIds((prev) => moveArrayItem(prev, dragIndex, targetIndex))
+    }
+    setDragIndex(null)
+    setDragOverIndex(null)
+  }
+
+  // Pointer-based touch drag-reorder for iOS Safari / Android Chrome where HTML5 drag is unsupported.
+  const handleTouchHandlePointerDown = (
+    index: number,
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    e.preventDefault()
+    pointerDragIdxRef.current = index
+    pointerDragOverRef.current = index
+    setDragIndex(index)
+    setDragOverIndex(index)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // Ignore synthetic events without pointer capture support.
+    }
+  }
+
+  const handleTouchHandlePointerMove = (e: ReactPointerEvent<HTMLButtonElement>): void => {
+    const startIdx = pointerDragIdxRef.current
+    if (startIdx === null) return
+    const listEl = activeListRef.current
+    if (!listEl) return
+    const rows = listEl.querySelectorAll<HTMLElement>('[data-toolbar-row-index]')
+    let targetIdx = startIdx
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect()
+      if (e.clientY >= rect.top && e.clientY <= rect.bottom) {
+        const parsed = Number(row.getAttribute('data-toolbar-row-index'))
+        if (Number.isInteger(parsed)) {
+          targetIdx = parsed
+          break
+        }
+      }
+    }
+    if (pointerDragOverRef.current !== targetIdx) {
+      pointerDragOverRef.current = targetIdx
+      setDragOverIndex(targetIdx)
+    }
+  }
+
+  const handleTouchHandlePointerEnd = (e: ReactPointerEvent<HTMLButtonElement>): void => {
+    const fromIdx = pointerDragIdxRef.current
+    const toIdx = pointerDragOverRef.current
+    pointerDragIdxRef.current = null
+    pointerDragOverRef.current = null
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      // Ignore release errors.
+    }
+    if (fromIdx !== null && toIdx !== null && fromIdx !== toIdx) {
+      setDraftIds((prev) => moveArrayItem(prev, fromIdx, toIdx))
     }
     setDragIndex(null)
     setDragOverIndex(null)
@@ -1420,79 +1719,95 @@ export function MobileToolbarManagerDrawer({
                   title={t(TERMINAL_INPUT_COPY.toolbarActiveEmpty)}
                 />
               ) : (
-                <List density="compact" label={t(TERMINAL_INPUT_COPY.toolbarActiveSection)}>
-                  {draftIds.map((id, index) => {
-                    const resolved = resolveMobileToolbarItem(id, prefs.keybindings)
-                    const displayLabel = resolved?.label ?? id
-                    const meta =
-                      resolved?.kind === 'keybinding' && resolved.keybinding
-                        ? formatKeybindingStepsSummary(resolved.keybinding.steps)
-                        : id
-                    const metaRedundant = isShortcutSummaryRedundant(displayLabel, meta)
-                    return (
-                      <div
-                        key={id}
-                        draggable
-                        onDragStart={(e) => handleDragStart(index, e)}
-                        onDragOver={(e) => handleDragOver(index, e)}
-                        onDrop={(e) => handleDrop(index, e)}
-                        onDragEnd={() => {
-                          setDragIndex(null)
-                          setDragOverIndex(null)
-                        }}
-                        className={`term-toolbar-mgr-drag${dragOverIndex === index ? ' term-toolbar-mgr-drag--over' : ''}`}
-                      >
-                        <ListRow
-                          interactive={false}
-                          leading={
-                            <HelmxIcon
-                              name={
-                                resolved?.icon ??
-                                (resolved?.kind === 'keybinding' ? 'zap' : 'terminal')
-                              }
-                              size={14}
-                            />
-                          }
-                          title={displayLabel}
-                          meta={
-                            !metaRedundant ? (
-                              <span className="term-kb-summary mono" title={meta}>
-                                {meta}
-                              </span>
-                            ) : undefined
-                          }
-                          trailing={
-                            <div className="term-kb-inline-row">
-                              <IconButton
-                                variant="ghost"
-                                size="xs"
-                                icon="arrow-up"
-                                label={t(TERMINAL_INPUT_COPY.kbMoveUp)}
-                                disabled={index === 0}
-                                onClick={() => moveItem(index, -1)}
-                              />
-                              <IconButton
-                                variant="ghost"
-                                size="xs"
-                                icon="arrow-down"
-                                label={t(TERMINAL_INPUT_COPY.kbMoveDown)}
-                                disabled={index === draftIds.length - 1}
-                                onClick={() => moveItem(index, 1)}
-                              />
-                              <IconButton
-                                variant="ghost"
-                                size="xs"
-                                icon="x"
-                                label={t(TERMINAL_INPUT_COPY.toolbarRemove)}
-                                onClick={() => toggleItem(id)}
-                              />
-                            </div>
-                          }
-                        />
-                      </div>
-                    )
-                  })}
-                </List>
+                <div ref={activeListRef}>
+                  <List density="compact" label={t(TERMINAL_INPUT_COPY.toolbarActiveSection)}>
+                    {draftIds.map((id, index) => {
+                      const resolved = resolveMobileToolbarItem(id, prefs.keybindings)
+                      const displayLabel = resolved?.label ?? id
+                      const meta =
+                        resolved?.kind === 'keybinding' && resolved.keybinding
+                          ? formatKeybindingStepsSummary(resolved.keybinding.steps)
+                          : id
+                      const metaRedundant = isShortcutSummaryRedundant(displayLabel, meta)
+                      return (
+                        <div
+                          key={id}
+                          draggable
+                          data-toolbar-row-index={index}
+                          onDragStart={(e) => handleDragStart(index, e)}
+                          onDragOver={(e) => handleDragOver(index, e)}
+                          onDrop={(e) => handleDrop(index, e)}
+                          onDragEnd={() => {
+                            setDragIndex(null)
+                            setDragOverIndex(null)
+                          }}
+                          className={`term-toolbar-mgr-drag${dragOverIndex === index ? ' term-toolbar-mgr-drag--over' : ''}`}
+                        >
+                          <ListRow
+                            interactive={false}
+                            leading={
+                              <div className="term-kb-inline-row">
+                                <button
+                                  type="button"
+                                  className="term-toolbar-drag-handle"
+                                  aria-label={t(TERMINAL_INPUT_COPY.toolbarActiveHint)}
+                                  onPointerDown={(e) => handleTouchHandlePointerDown(index, e)}
+                                  onPointerMove={handleTouchHandlePointerMove}
+                                  onPointerUp={handleTouchHandlePointerEnd}
+                                  onPointerCancel={handleTouchHandlePointerEnd}
+                                >
+                                  <HelmxIcon name="grip-vertical" size={13} />
+                                </button>
+                                <HelmxIcon
+                                  name={
+                                    resolved?.icon ??
+                                    (resolved?.kind === 'keybinding' ? 'zap' : 'terminal')
+                                  }
+                                  size={14}
+                                />
+                              </div>
+                            }
+                            title={displayLabel}
+                            meta={
+                              !metaRedundant ? (
+                                <span className="term-kb-summary mono" title={meta}>
+                                  {meta}
+                                </span>
+                              ) : undefined
+                            }
+                            trailing={
+                              <div className="term-kb-inline-row">
+                                <IconButton
+                                  variant="ghost"
+                                  size="xs"
+                                  icon="arrow-up"
+                                  label={t(TERMINAL_INPUT_COPY.kbMoveUp)}
+                                  disabled={index === 0}
+                                  onClick={() => moveItem(index, -1)}
+                                />
+                                <IconButton
+                                  variant="ghost"
+                                  size="xs"
+                                  icon="arrow-down"
+                                  label={t(TERMINAL_INPUT_COPY.kbMoveDown)}
+                                  disabled={index === draftIds.length - 1}
+                                  onClick={() => moveItem(index, 1)}
+                                />
+                                <IconButton
+                                  variant="ghost"
+                                  size="xs"
+                                  icon="x"
+                                  label={t(TERMINAL_INPUT_COPY.toolbarRemove)}
+                                  onClick={() => toggleItem(id)}
+                                />
+                              </div>
+                            }
+                          />
+                        </div>
+                      )
+                    })}
+                  </List>
+                </div>
               )}
             </Stack>
           </Card>
