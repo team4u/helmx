@@ -163,23 +163,13 @@
   display: none;
 }
 
-/* 快捷入口静默灯点（sidebar.item badge dotField：计数为 0 时的安静后台活动提示，
- * 无数字、不抢焦点；tone 词汇同 .rail-quick-badge）。 */
+/* 快捷入口静默灯点（@helmx/ui StatusLight，尺寸由组件 sm 档控制，与 .rail-space-dot 同构）。 */
 .rail-quick-dot {
   position: absolute;
   top: 3px;
   right: 3px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
   pointer-events: none;
 }
-
-.rail-quick-dot[data-tone='error'] { background: var(--err); }
-.rail-quick-dot[data-tone='warn'] { background: var(--warn); }
-.rail-quick-dot[data-tone='accent'] { background: var(--accent); }
-.rail-quick-dot[data-tone='ok'] { background: var(--ok); }
-.rail-quick-dot[data-tone='neutral'] { background: var(--fg-muted); }
 
 .activity-rail-footer {
   display: flex;

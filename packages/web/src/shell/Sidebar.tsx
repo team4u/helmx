@@ -16,6 +16,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import type { SidebarBadgeTone } from '@helmx/protocol/browser'
 import {
   Badge,
   Dialog,
@@ -29,6 +30,7 @@ import {
   Tooltip,
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
+  type StatusLightTone,
 } from '@helmx/ui'
 import {
   useAuthConnection,
@@ -152,6 +154,15 @@ function SidebarPluginSlotMount({
   return <div ref={localRef} className="sidebar-plugin-slot" hidden={hidden} />
 }
 
+/** 将 sidebar.item 徽标语义 tone 映射为共享 StatusLightTone（零手写圆点样式）。 */
+const SIDEBAR_BADGE_STATUS_TONE: Record<SidebarBadgeTone, StatusLightTone> = {
+  error: 'failed',
+  warn: 'blocked',
+  accent: 'working',
+  ok: 'done',
+  neutral: 'idle',
+}
+
 /** 独立「视图」分组：screen: 导航项 + 无导航 target 的自定义客户端侧栏组件。 */
 function ViewNavGroup({
   store,
@@ -267,7 +278,12 @@ function ViewNavGroup({
                 </Badge>
               )}
               {badge !== null && badge.dot && (
-                <span className="sidebar-view-badge-dot" data-tone={badge.tone} aria-hidden="true" />
+                <StatusLight
+                  tone={SIDEBAR_BADGE_STATUS_TONE[badge.tone]}
+                  size="sm"
+                  decorative
+                  className="sidebar-view-badge-dot"
+                />
               )}
               <span className="sidebar-split-action">
                 <HoverIconButton
@@ -519,7 +535,14 @@ function ActivityRail({
                       {sidebarBadgeCountLabel(badge.count)}
                     </span>
                   )}
-                  {badge !== null && badge.dot && <span className="rail-quick-dot" data-tone={badge.tone} />}
+                  {badge !== null && badge.dot && (
+                    <StatusLight
+                      tone={SIDEBAR_BADGE_STATUS_TONE[badge.tone]}
+                      size="sm"
+                      decorative
+                      className="rail-quick-dot"
+                    />
+                  )}
                 </button>
               </Tooltip>
             )

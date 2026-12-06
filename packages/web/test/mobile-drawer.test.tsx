@@ -414,8 +414,8 @@ test('App mobile shell: hamburger button carries the numberless attention status
     assert.ok(container.querySelector('.overview-count-badge') === null, 'numeric count badge is removed')
 
     const toggleBtn = container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
-    const dot = toggleBtn.querySelector<HTMLElement>('.helmx-status-light.mobile-nav-dot[data-tone="working"]')
-    assert.ok(dot !== null && dot.textContent === '' && dot.getAttribute('aria-hidden') === 'true', 'hamburger carries the numberless attention StatusLight')
+    const dot = toggleBtn.querySelector<HTMLElement>('.helmx-status-light.helmx-status-light-sm.mobile-nav-dot[data-tone="working"]')
+    assert.ok(dot !== null && dot.textContent === '' && dot.getAttribute('aria-hidden') === 'true', 'hamburger carries the numberless sm attention StatusLight')
     assert.ok(toggleBtn.getAttribute('aria-label')?.includes('1') === true, 'hamburger aria-label includes attention summary')
 
     // 非边缘右滑打开侧栏抽屉

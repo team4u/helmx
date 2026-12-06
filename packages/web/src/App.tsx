@@ -373,7 +373,7 @@ function MobileNavToggleButton({
       onClick={onToggle}
     >
       {attention.indicator.totalCount > 0 && attention.indicator.tone !== null ? (
-        <StatusLight tone={attention.indicator.tone} size="md" decorative className="mobile-nav-dot" />
+        <StatusLight tone={attention.indicator.tone} size="sm" decorative className="mobile-nav-dot" />
       ) : null}
     </Button>
   )

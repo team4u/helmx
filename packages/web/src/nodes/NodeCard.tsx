@@ -53,22 +53,26 @@ export function NodeCard({
       icon={iconName}
       title={<span title={displayName}>{displayName}</span>}
       badges={
-        <>
-          <StatusLight
-            tone={isOnline ? 'done' : 'idle'}
-            label={isOnline ? t('common.online') : t('common.offline')}
-          />
-          {isLocal && (
-            <Badge tone="neutral" title={t('nodes.localTitle')}>
-              {t('nodes.local')}
-            </Badge>
-          )}
-          {version && (
-            <Badge tone="neutral" mono title={t('nodes.versionTitle', { version })}>
-              {version}
-            </Badge>
-          )}
-        </>
+        isLocal || version ? (
+          <>
+            {isLocal && (
+              <Badge tone="neutral" title={t('nodes.localTitle')}>
+                {t('nodes.local')}
+              </Badge>
+            )}
+            {version && (
+              <Badge tone="neutral" mono title={t('nodes.versionTitle', { version })}>
+                {version}
+              </Badge>
+            )}
+          </>
+        ) : undefined
+      }
+      status={
+        <StatusLight
+          tone={isOnline ? 'done' : 'idle'}
+          label={isOnline ? t('common.online') : t('common.offline')}
+        />
       }
       subtitle={
         <span className="mono break-word" title={node.id}>

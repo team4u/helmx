@@ -112,18 +112,18 @@ export function ProfileCard({
       onSelect={onSelect}
       title={<span title={displayName}>{displayName}</span>}
       badges={
-        <>
-          {isSystem && (
-            <Badge tone="neutral" mono icon="lock" title={t('profiles.card.systemPillTitle')}>
-              {t('profiles.card.systemPill')}
-            </Badge>
-          )}
-          <StatusLight
-            tone={ACTIVITY_LIGHT_TONE[activity.stateKind]}
-            label={activity.stateLabel}
-            className="tabular-nums"
-          />
-        </>
+        isSystem ? (
+          <Badge tone="neutral" mono icon="lock" title={t('profiles.card.systemPillTitle')}>
+            {t('profiles.card.systemPill')}
+          </Badge>
+        ) : undefined
+      }
+      status={
+        <StatusLight
+          tone={ACTIVITY_LIGHT_TONE[activity.stateKind]}
+          label={activity.stateLabel}
+          className="tabular-nums"
+        />
       }
       subtitle={<span className="mono break-word">{profile.id}</span>}
       description={

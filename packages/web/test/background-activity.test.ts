@@ -1048,6 +1048,7 @@ test('ActivityRail StatusDot renders unified StatusLight with role="img", aria-l
   const connectedHtml = renderSidebar(sidebarStore({ sseConnected: true, locale: 'en' }))
   const connectedBrand = connectedHtml.match(/<div class="activity-rail-brand"[\s\S]*?<\/div>/)?.[0] ?? ''
   assert.ok(connectedBrand.includes('class="activity-rail-status-light"'), 'wraps StatusLight with positioning class')
+  assert.ok(connectedBrand.includes('helmx-status-light-sm'), 'ActivityRail StatusDot uses sm size tier')
   assert.ok(connectedBrand.includes('role="img"'), 'StatusLight exposes role="img"')
   assert.ok(connectedBrand.includes('data-tone="done"'), 'connected SSE renders tone="done"')
   assert.ok(connectedBrand.includes('aria-label="Live connection healthy"'), 'connected SSE exposes accessible label')

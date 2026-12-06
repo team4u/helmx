@@ -232,11 +232,6 @@
   flex-shrink: 0;
 }
 
-.overview-card-status-slot .status-dot {
-  width: 6px;
-  height: 6px;
-}
-
 .overview-card-actions {
   display: inline-flex;
   align-items: center;

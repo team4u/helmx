@@ -396,8 +396,9 @@ test('ModelCard SSR: renders provider card header, badges, description and model
   assert.match(html, /DeepSeek/)
   assert.match(html, /class="[^"]*mono[^"]*"[^>]*>deepseek<\/span>/)
 
-  // 3. Configuration status light (configured → done tone + visible label)
-  assert.match(html, /helmx-status-light-done[\s\S]*?status-dot-done[\s\S]*?Configured/)
+  // 3. Configuration status light in right-aligned SelectCard status slot
+  assert.match(html, /helmx-select-card-status[\s\S]*?helmx-status-light-done[\s\S]*?status-dot-done[\s\S]*?Configured/)
+  assert.ok(!html.split('helmx-select-card-status')[0]!.includes('helmx-status-light'))
 
   // 4. Description
   assert.match(html, /深度求索 R1 与通用基座。/)

@@ -624,7 +624,7 @@ test('Sidebar mount path: the attention hook discovers workbench badge docs and 
 // 命令面板渲染：会话行行首灯槽对齐展示状态点
 // ---------------------------------------------------------------------------
 
-test('CommandPaletteModal: recent conversation rows render the status dot in the leading light slot and order attention first', { timeout: 60_000 }, async () => {
+test('CommandPaletteModal: recent conversation rows render leading icon and trailing status light, ordering attention first', { timeout: 60_000 }, async () => {
   const store = sidebarStore({
     conversations: [
       conv({ id: 1, title: '报错的会话', profileId: 'assistant', status: 'error', lastError: 'model_error: boom', createdAt: 9000, updatedAt: 9000 }),
@@ -652,12 +652,24 @@ test('CommandPaletteModal: recent conversation rows render the status dot in the
     assert.ok(first.textContent?.includes('Recent conversation #1'), 'the error conversation leads regardless of the newer updatedAt on the idle one')
     assert.ok(second.textContent?.includes('Recent conversation #2'))
     assert.ok(
-      first.querySelector('.nav-status-slot .status-dot-error') !== null,
-      'the row-leading light slot aligns the error status dot',
+      first.querySelector('.nav-item-main .nav-status-slot, .nav-item-main .status-dot') === null,
+      'leading main area renders the entity icon only (no status light on the left)',
     )
     assert.ok(
-      second.querySelector('.nav-status-slot .status-dot') === null,
-      'an idle conversation without background work keeps its empty light slot (no fabricated light)',
+      first.querySelector('.nav-item-main svg') !== null,
+      'leading main area keeps the message-square entity icon',
+    )
+    assert.ok(
+      first.querySelector('.omnibox-row-meta .status-dot-error') !== null,
+      'the trailing meta area renders the error status dot',
+    )
+    assert.ok(
+      second.querySelector('.nav-item-main svg') !== null,
+      'idle conversation row also renders the leading entity icon',
+    )
+    assert.ok(
+      second.querySelector('.status-dot') === null,
+      'an idle conversation without background work renders no status dot (no fabricated light)',
     )
   } finally {
     await act(async () => {
@@ -1032,10 +1044,16 @@ test('Sidebar renders sidebar.item badge on the rail quick entry and the views r
   assert.ok(html.includes('badge badge-err tabular-nums sidebar-view-badge'), 'the views row renders the compact semantic badge pill')
 })
 
-test('Sidebar renders the quiet dot when the count is zero and hasRunning is true; zero noise when the badge is silent', { timeout: 60_000 }, () => {
+test('Sidebar renders the quiet StatusLight dot when the count is zero and hasRunning is true; zero noise when the badge is silent', { timeout: 60_000 }, () => {
   const dotHtml = renderSidebar(badgeScenarioStore({ doc: { attentionCount: 0, hasRunning: true, badgeTone: 'accent' } }))
-  assert.ok(dotHtml.includes('class="rail-quick-dot" data-tone="accent"'), 'the rail quick entry renders the quiet dot')
-  assert.ok(dotHtml.includes('class="sidebar-view-badge-dot" data-tone="accent"'), 'the views row renders the quiet dot')
+  assert.ok(
+    dotHtml.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-working rail-quick-dot" data-tone="working" aria-hidden="true"'),
+    'the rail quick entry renders the unified sm StatusLight dot',
+  )
+  assert.ok(
+    dotHtml.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-working sidebar-view-badge-dot" data-tone="working" aria-hidden="true"'),
+    'the views row renders the unified sm StatusLight dot',
+  )
   assert.ok(!dotHtml.includes('rail-quick-badge" data-tone'), 'no count badge when the count is zero')
 
   const silentHtml = renderSidebar(badgeScenarioStore({ doc: { attentionCount: 0, hasRunning: false } }))

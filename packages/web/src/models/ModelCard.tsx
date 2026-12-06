@@ -37,14 +37,18 @@ export function ModelCard({
       aria-label={t('models.cardAria', { name: provider.name })}
       title={<span title={provider.name}>{provider.name}</span>}
       badges={
-        <>
-          <StatusLight
-            tone={provider.configured ? 'done' : 'pending'}
-            label={provider.configured ? t('models.configured') : t('models.notConfigured')}
-          />
-          {provider.dynamic && <Badge tone="neutral">{t('models.dynamicBadge')}</Badge>}
-          {provider.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
-        </>
+        provider.dynamic || provider.custom ? (
+          <>
+            {provider.dynamic && <Badge tone="neutral">{t('models.dynamicBadge')}</Badge>}
+            {provider.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
+          </>
+        ) : undefined
+      }
+      status={
+        <StatusLight
+          tone={provider.configured ? 'done' : 'pending'}
+          label={provider.configured ? t('models.configured') : t('models.notConfigured')}
+        />
       }
       subtitle={<span className="mono break-word">{provider.id}</span>}
       description={provider.description || t('models.cardFallbackDescription')}

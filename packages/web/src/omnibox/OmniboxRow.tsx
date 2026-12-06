@@ -2,6 +2,7 @@ import { Fragment, type MouseEvent } from 'react'
 import { Badge, Button, HelmxIcon, Kbd } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
+import { hasConversationStatusLight } from '../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { resolveSnippetHighlightSegments, resolveTitleHighlightSegments } from './matcher.js'
@@ -52,7 +53,11 @@ export function OmniboxRow({
   const hasSubtitle = item.subtitle !== undefined && item.subtitle !== ''
   const hasBreadcrumb = item.breadcrumb !== undefined && item.breadcrumb.length > 0
   const isMessage = item.kind === 'message'
-  const showConvStatusDot = item.conv !== undefined || isMessage
+  const leadingIcon = item.conv !== undefined || isMessage ? 'message-square' : (item.icon ?? 'arrow-right')
+  const convBackground = item.conv !== undefined ? background.get(item.conv.id) : undefined
+  const hasConvStatusLight =
+    item.conv !== undefined &&
+    hasConversationStatusLight({ conv: item.conv, background: convBackground })
 
   const rowTitle =
     isNavigable && item.secondaryAction !== undefined
@@ -97,17 +102,7 @@ export function OmniboxRow({
       onMouseMove={(e) => onHover(item.id, e.clientX, e.clientY, true)}
     >
       <span className="nav-item-main">
-        {showConvStatusDot ? (
-          <span className="nav-status-slot">
-            {item.conv !== undefined ? (
-              <ConversationStatusLight conv={item.conv} background={background.get(item.conv.id)} />
-            ) : (
-              <HelmxIcon name="message-square" size={14} />
-            )}
-          </span>
-        ) : (
-          <HelmxIcon name={item.icon ?? 'arrow-right'} size={14} />
-        )}
+        <HelmxIcon name={leadingIcon} size={14} />
         <span className="palette-hit-content">
           <span className="omnibox-row-title-line">
             <span className="nav-item-label" title={item.title}>
@@ -127,6 +122,7 @@ export function OmniboxRow({
 
       {(item.statusBadge !== undefined ||
         item.metaText !== undefined ||
+        hasConvStatusLight ||
         item.shortcut !== undefined ||
         item.secondaryAction !== undefined) && (
         <span className="nav-item-meta omnibox-row-meta">
@@ -135,6 +131,9 @@ export function OmniboxRow({
           )}
           {item.metaText !== undefined && (
             <span className="mono tabular-nums">{item.metaText}</span>
+          )}
+          {hasConvStatusLight && item.conv !== undefined && (
+            <ConversationStatusLight conv={item.conv} background={convBackground} />
           )}
           {item.shortcut !== undefined && <Kbd desktopOnly>{item.shortcut}</Kbd>}
           {item.secondaryAction !== undefined && (

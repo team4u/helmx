@@ -81,10 +81,10 @@ test('ConversationOverview card light matches the sidebar row verdict: idle root
       card.querySelector('.overview-card-head .status-dot-working') === null,
       'the working background descendant no longer steals the card head light',
     )
-    assert.ok(
-      card.querySelector('.overview-chip .status-dot-working') !== null,
-      'the background descendant chip carries its own working light',
-    )
+    const chip = card.querySelector('.overview-chip')
+    assert.ok(chip !== null && chip.querySelector('.status-dot-working') !== null, 'the background descendant chip carries its own working light')
+    assert.ok(chip.children[0]?.classList.contains('overview-chip-label') === true, 'chip label leads on the left')
+    assert.ok(chip.children[chip.children.length - 1]?.classList.contains('helmx-status-light') === true, 'chip StatusLight trails at the right end')
   } finally {
     await act(async () => {
       root?.unmount()

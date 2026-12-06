@@ -404,21 +404,6 @@
   font-weight: 500;
 }
 
-/* 前置状态槽（命令面板 / 总览卡片）：固定 10px 灯位，保持跨行标题左缘对齐，且为 7px 灯芯与呼吸光晕留足空间。 */
-.nav-status-slot {
-  width: 10px;
-  margin-left: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-/* 仅带灯槽的行使用 6px 间距，无槽位保持 .nav-item-main 基础 8px gap。 */
-.nav-item-main:has(> .nav-status-slot) {
-  gap: 6px;
-}
-
 .nav-item-meta {
   display: flex;
   align-items: center;
@@ -430,7 +415,7 @@
 }
 
 /* 左栏一级项视图徽标：计数用宿主 badge 语义类，
- * 静默灯点用独立小圆点；悬停动作浮现时不淡出——注意力事实常驻可见。 */
+ * 静默灯点复用 @helmx/ui StatusLight；悬停动作浮现时不淡出——注意力事实常驻可见。 */
 .sidebar-view-badge {
   height: 16px;
   padding: 0 5px;
@@ -438,18 +423,8 @@
 }
 
 .sidebar-view-badge-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
   pointer-events: none;
 }
-
-.sidebar-view-badge-dot[data-tone='error'] { background: var(--err); }
-.sidebar-view-badge-dot[data-tone='warn'] { background: var(--warn); }
-.sidebar-view-badge-dot[data-tone='accent'] { background: var(--accent); }
-.sidebar-view-badge-dot[data-tone='ok'] { background: var(--ok); }
-.sidebar-view-badge-dot[data-tone='neutral'] { background: var(--fg-muted); }
 
 .nav-item-sub,
 .nav-item-sub.nav-item-active,
@@ -611,8 +586,6 @@
 }
 
 .activity-rail-brand .activity-rail-status-light .status-dot {
-  width: 6px;
-  height: 6px;
   box-shadow: 0 0 0 2px var(--bg-muted);
 }
 
@@ -835,11 +808,6 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-.sidebar-overview-group .status-dot {
-  width: 6px;
-  height: 6px;
 }
 
 .sidebar-overview-open {

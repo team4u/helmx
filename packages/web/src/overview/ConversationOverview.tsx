@@ -374,12 +374,6 @@ const OverviewCardView = memo(function OverviewCardView({
                   onOpenConversation(descendant.conv.id)
                 }}
               >
-                <ConversationStatusLight
-                  conv={descendantModel.status.conv}
-                  background={descendantModel.status.background}
-                  aggregate={descendantModel.status.aggregate}
-                  showDone={descendantModel.status.showDone}
-                />
                 <span className="overview-chip-label">{descendantModel.titleText}</span>
                 {(descendant.subtreeDescendantCount ?? 0) > 0 ? (
                   <span className="overview-chip-elapsed tabular-nums" title={t('shell.sidebar.overviewDirectSubBadge', { count: descendant.subtreeDescendantCount ?? 0 })}>
@@ -392,6 +386,12 @@ const OverviewCardView = memo(function OverviewCardView({
                     className={`overview-chip-elapsed mono tabular-nums${descendantModel.anchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`}
                   />
                 ) : null}
+                <ConversationStatusLight
+                  conv={descendantModel.status.conv}
+                  background={descendantModel.status.background}
+                  aggregate={descendantModel.status.aggregate}
+                  showDone={descendantModel.status.showDone}
+                />
               </button>
             )
           })}

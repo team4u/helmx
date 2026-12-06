@@ -8,7 +8,7 @@ export function StatusDot({ connected }: { connected: boolean }) {
   const label = connected ? t('shell.status.liveHealthy') : t('shell.status.liveLost')
   return (
     <span className="activity-rail-status-light" title={label}>
-      <StatusLight tone={connected ? 'done' : 'idle'} label={label} />
+      <StatusLight tone={connected ? 'done' : 'idle'} size="sm" label={label} />
     </span>
   )
 }

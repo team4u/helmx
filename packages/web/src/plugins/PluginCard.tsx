@@ -106,19 +106,19 @@ export function PluginCard({
       data-plugin-id={plugin.id}
       title={<span title={name}>{name}</span>}
       badges={
-        <>
-          {versionLabel && (
-            <span className="plugin-card-version" title={t('plugins.card.versionTitle', { version: versionLabel })}>
-              {versionLabel}
-            </span>
-          )}
-          {failed && (
-            <StatusLight
-              tone="failed"
-              label={t('plugins.status.error')}
-            />
-          )}
-        </>
+        versionLabel ? (
+          <span className="plugin-card-version" title={t('plugins.card.versionTitle', { version: versionLabel })}>
+            {versionLabel}
+          </span>
+        ) : undefined
+      }
+      status={
+        failed ? (
+          <StatusLight
+            tone="failed"
+            label={t('plugins.status.error')}
+          />
+        ) : undefined
       }
       subtitle={
         <span className="mono break-word" title={plugin.id}>
