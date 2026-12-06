@@ -44,8 +44,8 @@
 }
 
 .xterm .composition-view {
-  background: var(--code-bg);
-  color: var(--fg);
+  background: #151519;
+  color: #ededf1;
   display: none;
   position: absolute;
   white-space: nowrap;
@@ -57,7 +57,7 @@
 }
 
 .xterm .xterm-viewport {
-  background-color: var(--code-bg);
+  background-color: #151519;
   overflow-y: scroll;
   cursor: default;
   position: absolute;

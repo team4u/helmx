@@ -249,7 +249,8 @@
   min-height: 0;
   position: relative;
   overflow: hidden;
-  background: var(--code-bg);
+  background: #151519;
+  background-color: #151519;
 }
 
 .term-xterm-container {
@@ -259,17 +260,16 @@
   box-sizing: border-box;
   overflow: hidden;
   touch-action: none;
-}
-
-.term-viewport-root[data-canvas-theme='dark'],
-.term-viewport-root[data-canvas-theme='dark'] .term-canvas-host,
-.term-viewport-root[data-canvas-theme='dark'] .term-xterm-container,
-.term-viewport-root[data-canvas-theme='dark'] .xterm .xterm-viewport {
   background: #151519;
   background-color: #151519;
 }
 
-.term-viewport-root[data-canvas-theme='dark'] .xterm .composition-view {
+.term-canvas-host .xterm .xterm-viewport {
+  background: #151519;
+  background-color: #151519;
+}
+
+.term-canvas-host .xterm .composition-view {
   background: #151519;
   color: #ededf1;
 }

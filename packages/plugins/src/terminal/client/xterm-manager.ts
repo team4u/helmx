@@ -2,8 +2,8 @@
  * xterm.js lifecycle manager for `builtin:terminal`:
  * - Module-scoped single-lease WebGL manager (only the active visible terminal holds a WebGL context;
  *   background or `<Activity mode="hidden">` terminals immediately release WebGL back to DOM/Canvas);
- * - Theme-adaptive Quiet Surface CSS variable sync with deterministic ±3 RGB channel micro-offset
- *   and public `term.clearTextureAtlas()` on theme switch & WebGL context restore (ZERO private `_core` access);
+ * - Permanent authentic dark terminal theme (`#151519` + dark ANSI palette) with deterministic ±1..±3 RGB
+ *   channel micro-offset and public `term.clearTextureAtlas()` on theme refresh & WebGL context restore (ZERO private `_core` access);
  * - Safe `ResizeObserver` guard (`active && !fitFrozen && width > 0 && height > 0`) so `<Activity mode="hidden">`
  *   and open mobile keyboards/panels NEVER shrink remote `tmux` rows;
  * - Complete clipboard suite (copy-on-select >4px drag, smart Ctrl/Cmd+C, Ctrl+Shift+C/V, headless
@@ -153,8 +153,8 @@ function formatRgbHex(r: number, g: number, b: number): string {
 
 /**
  * Applies a deterministic ±1..±3 RGB channel micro-offset so WebGL texture atlas
- * glyph keys stay strictly isolated across light/dark switches and buckets using
- * only xterm's public theme API (zero `_core` monkey-patching).
+ * glyph keys stay strictly isolated across buckets using only xterm's public
+ * theme API (zero `_core` monkey-patching).
  */
 export function applyAtlasColorOffset(color: string, offset: number): string {
   if (offset === 0) return color
@@ -163,70 +163,32 @@ export function applyAtlasColorOffset(color: string, offset: number): string {
   return formatRgbHex(rgb[0] + offset, rgb[1] + offset, rgb[2] + offset)
 }
 
-function computeAtlasOffset(mode: 'light' | 'dark', atlasBucket?: string | number): number {
-  const sign = mode === 'light' ? 1 : -1
-  if (atlasBucket === undefined) return sign * 3
+function computeAtlasOffset(atlasBucket?: string | number): number {
+  if (atlasBucket === undefined) return 3
   const str = String(atlasBucket)
   let hash = 0
   for (let i = 0; i < str.length; i += 1) {
     hash = (hash * 31 + str.charCodeAt(i)) | 0
   }
-  const magnitude = (Math.abs(hash) % 3) + 1 // 1..3
-  return sign * magnitude
+  return (Math.abs(hash) % 3) + 1 // 1..3
 }
 
-export const LIGHT_MODE_MINIMUM_CONTRAST_RATIO = 4.5
-
-export function buildXtermTheme(mode: 'light' | 'dark', atlasBucket?: string | number): ITheme {
+export function buildXtermTheme(atlasBucket?: string | number): ITheme {
   const style =
     typeof window !== 'undefined' && typeof document !== 'undefined' && typeof window.getComputedStyle === 'function'
       ? window.getComputedStyle(document.documentElement)
       : null
   const docTheme =
     typeof document !== 'undefined' ? document.documentElement?.getAttribute('data-theme') : null
-  // Only sample host CSS variables when the document's active theme matches the requested canvas mode;
-  // forcing a dark terminal canvas while Helmx is in Light Mode must use the dark surface fallback.
-  const activeStyle =
-    style !== null && (mode === 'dark' ? docTheme === 'dark' : docTheme !== 'dark') ? style : null
+  // Only sample host CSS variables when the document is actively in Dark Mode;
+  // in Light Mode, fall back to the canonical #151519 dark palette so light shell CSS vars never leak onto the canvas.
+  const activeStyle = style !== null && docTheme === 'dark' ? style : null
 
-  const offset = computeAtlasOffset(mode, atlasBucket)
-
-  if (mode === 'light') {
-    const rawBg = readCssVar(activeStyle, '--code-bg', readCssVar(activeStyle, '--bg', '#f8f8fa'))
-    const rawFg = readCssVar(activeStyle, '--fg', '#1c1c21')
-    const background = applyAtlasColorOffset(rawBg, -Math.abs(offset))
-    const foreground = applyAtlasColorOffset(rawFg, Math.abs(offset))
-    const cursor = readCssVar(activeStyle, '--accent', '#4f46e5')
-    return {
-      background,
-      foreground,
-      cursor,
-      cursorAccent: background,
-      selectionBackground: 'rgba(79, 70, 229, 0.18)',
-      selectionForeground: undefined,
-      black: '#18181b',
-      red: '#b91c1c',
-      green: '#15803d',
-      yellow: '#92400e',
-      blue: '#1d4ed8',
-      magenta: '#6d28d9',
-      cyan: '#0e7490',
-      white: '#3f3f46',
-      brightBlack: '#52525b',
-      brightRed: '#dc2626',
-      brightGreen: '#166534',
-      brightYellow: '#a16207',
-      brightBlue: '#2563eb',
-      brightMagenta: '#7c3aed',
-      brightCyan: '#0f766e',
-      brightWhite: '#18181b',
-    }
-  }
-
+  const offset = computeAtlasOffset(atlasBucket)
   const rawBg = readCssVar(activeStyle, '--code-bg', readCssVar(activeStyle, '--bg', '#151519'))
   const rawFg = readCssVar(activeStyle, '--fg', '#ededf1')
-  const background = applyAtlasColorOffset(rawBg, Math.abs(offset))
-  const foreground = applyAtlasColorOffset(rawFg, -Math.abs(offset))
+  const background = applyAtlasColorOffset(rawBg, offset)
+  const foreground = applyAtlasColorOffset(rawFg, -offset)
   const cursor = readCssVar(activeStyle, '--accent', '#a5b4fc')
   const selectionBg = readCssVar(activeStyle, '--accent-bg', '#2b2c47')
   const ok = readCssVar(activeStyle, '--ok', '#6fd99b')
@@ -290,7 +252,6 @@ export interface SearchResultsSnapshot {
 
 export interface XtermManagerOptions {
   leaseId: string
-  theme: 'light' | 'dark'
   fontSize: number
   active: boolean
   resizeDebounceMs?: number
@@ -359,8 +320,7 @@ export class XtermManager {
       fontSize: options.fontSize,
       fontFamily: resolveTerminalFontFamily(),
       lineHeight: 1.25,
-      theme: buildXtermTheme(options.theme),
-      minimumContrastRatio: options.theme === 'light' ? LIGHT_MODE_MINIMUM_CONTRAST_RATIO : 1,
+      theme: buildXtermTheme(),
       cursorBlink: true,
       scrollback: 5000,
       allowProposedApi: true,
@@ -597,11 +557,9 @@ export class XtermManager {
     }
   }
 
-  setTheme(mode: 'light' | 'dark'): void {
+  refreshTheme(atlasBucket?: string | number): void {
     if (this.disposed) return
-    this.terminal.options.theme = buildXtermTheme(mode)
-    this.terminal.options.minimumContrastRatio =
-      mode === 'light' ? LIGHT_MODE_MINIMUM_CONTRAST_RATIO : 1
+    this.terminal.options.theme = buildXtermTheme(atlasBucket)
     this.clearTextureAtlas()
   }
 
