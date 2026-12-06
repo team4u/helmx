@@ -34,6 +34,7 @@ import {
   collectScreenItemStatusDocKeys,
   createEmptyWorkspaceTabsState,
   hasPersistedWorkspaceTabsChanged,
+  isAutoReplaceableNavTarget,
   isPluginRightStageFramePruned,
   isRightStageFramePruned,
   isWorkspaceTabKeyPruned,
@@ -43,6 +44,7 @@ import {
   rekeyPreCatalogScreenTabs,
   reopenLastClosedWorkspaceTab,
   resolvePrimaryNewTopicProfileId,
+  resolveWorkspaceTabGroup,
   resolveWorkspaceTabTarget,
   seedSinglePreviewWorkspaceTab,
   syncWorkspacePrimaryTarget,
@@ -698,10 +700,20 @@ export class StoreWorkspaceTabsController {
       const primaryPruned = isWorkspaceTargetPruned(primaryTarget, catalog)
       const pendingMode = activeIntent?.mode
       // Mobile preview protection (<= 860px, where the horizontal tab bar is hidden):
-      // default/'preview' opens as 'pinned' so tapping Conversations & Notes accumulates tabs cleanly in [N].
-      const effectiveMode: 'preview' | 'pinned' | undefined = isNarrowViewportForSplit()
-        ? 'pinned'
+      // working tabs (conversations, multi-doc documents, overview, single-page views) open as
+      // 'pinned' so they accumulate cleanly in [N], while auto-replaceable navigation targets
+      // (settings centers & multi-doc base directory pages) stay in scoped preview so switching
+      // settings or drilling from a directory into a document does not leave orphan tabs behind.
+      const narrowMobile = isNarrowViewportForSplit()
+      const autoReplaceable = isAutoReplaceableNavTarget(primaryTarget, catalog.groupedUi.screens)
+      const effectiveMode: 'preview' | 'pinned' | undefined = narrowMobile
+        ? pendingMode === 'pinned'
+          ? 'pinned'
+          : autoReplaceable
+            ? 'preview'
+            : 'pinned'
         : pendingMode
+      const scopedPreview = narrowMobile && effectiveMode === 'preview'
 
       if (primaryPruned) {
         if (primaryChanged && (committedFromStandbyProfileId !== undefined || pendingMode !== undefined)) {
@@ -726,6 +738,7 @@ export class StoreWorkspaceTabsController {
               ? { committedFromStandbyProfileId }
               : {}),
             ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
+            ...(scopedPreview ? { scopedPreview: true } : {}),
             dynamicMetaByKey: this.dynamicMetaByKey,
           })
         }
@@ -1035,6 +1048,14 @@ export class StoreWorkspaceTabsController {
   closeAllTabs = (opts?: { force?: boolean }): void => {
     const candidates = this.state.strip.tabs
       .filter((tab) => tab.fixed !== true)
+      .map((tab) => tab.key)
+    this.closeCandidatesWithGuards(candidates, opts)
+  }
+
+  closeGroupTabs = (groupId: string, opts?: { force?: boolean }): void => {
+    const catalog = this.buildCatalog()
+    const candidates = this.state.strip.tabs
+      .filter((tab) => tab.fixed !== true && resolveWorkspaceTabGroup(tab.key, catalog).id === groupId)
       .map((tab) => tab.key)
     this.closeCandidatesWithGuards(candidates, opts)
   }

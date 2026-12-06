@@ -44,4 +44,5 @@ export const uiCopy = {
   noOpenTabs: { en: 'No open tabs', 'zh-CN': '暂无已打开页签' },
   noMatchingTabs: { en: 'No matching tabs', 'zh-CN': '无匹配页签' },
   keepTabOpen: { en: 'Keep Open', 'zh-CN': '固定页签' },
+  closeGroup: { en: 'Close group', 'zh-CN': '关闭本组' },
 } as const satisfies Record<string, LocalizedText>

@@ -730,3 +730,141 @@ test('<Screen> forwards tabStatusTone/tabStatusLabel, clears via null, and pushe
     host.remove()
   }
 })
+
+test('TabSwitcherDialog adaptive semantic groups: threshold gating, deduplicated subtitles, directory/close-group actions, search hiding close-group, and cross-group keyboard nav', { timeout: 60_000 }, async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const events: string[] = []
+  const items: TabStripItem[] = [
+    { key: 'c/1', label: 'Chat One', icon: 'message-square', subtitle: 'Assistant' },
+    { key: 'c/2', label: 'Chat Two', icon: 'message-square', subtitle: 'Coder' },
+    { key: 'n/1', label: 'arch.md', icon: 'file-text', subtitle: 'Notes · docs' },
+    { key: 'n/2', label: 'plan.md', icon: 'file-text', subtitle: 'Notes · docs' },
+    { key: 's/1', label: 'Models', icon: 'key' },
+  ]
+  const groups = [
+    {
+      id: 'conversations',
+      label: 'Conversations',
+      icon: 'message-square' as const,
+      itemKeys: ['c/1', 'c/2'],
+      onCloseGroup: () => events.push('closeGroup:conversations'),
+    },
+    {
+      id: 'notes',
+      label: 'Notes',
+      icon: 'book-open' as const,
+      itemKeys: ['n/1', 'n/2'],
+      directoryLabel: 'Directory',
+      onOpenDirectory: () => events.push('dir:notes'),
+      onCloseGroup: () => events.push('closeGroup:notes'),
+    },
+    {
+      id: 'settings',
+      label: 'Settings',
+      icon: 'settings' as const,
+      itemKeys: ['s/1'],
+      onCloseGroup: () => events.push('closeGroup:settings'),
+    },
+  ]
+
+  try {
+    // 1. Below threshold (3 items) -> stays flat with zero group headers
+    await act(async () => {
+      root.render(
+        e(TabSwitcherDialog, {
+          open: true,
+          inline: true,
+          onOpenChange: (next) => events.push(`open:${next}`),
+          items: items.slice(0, 3),
+          activeKey: 'c/1',
+          groups,
+          groupThreshold: 4,
+          onActivate: (key) => events.push(`activate:${key}`),
+          onClose: (key) => events.push(`close:${key}`),
+        }),
+      )
+    })
+    assert.equal(host.querySelectorAll('.helmx-tab-switcher-group-header').length, 0)
+
+    // 2. At/above threshold (5 items across 3 groups) -> renders grouped headers & deduplicated subtitles
+    await act(async () => {
+      root.render(
+        e(TabSwitcherDialog, {
+          open: true,
+          inline: true,
+          onOpenChange: (next) => events.push(`open:${next}`),
+          items,
+          activeKey: 'c/1',
+          mruKeys: ['c/1', 'c/2', 'n/1', 'n/2', 's/1'],
+          groups,
+          groupThreshold: 4,
+          searchThreshold: 5,
+          getGroupedItemSubtitle: (item) =>
+            item.key.startsWith('n/') ? 'docs' : item.subtitle,
+          onActivate: (key) => events.push(`activate:${key}`),
+          onClose: (key) => events.push(`close:${key}`),
+        }),
+      )
+    })
+
+    const groupEls = Array.from(host.querySelectorAll<HTMLElement>('.helmx-tab-switcher-group'))
+    assert.deepEqual(
+      groupEls.map((el) => el.getAttribute('data-group-id')),
+      ['conversations', 'notes', 'settings'],
+    )
+    // Subtitle inside Notes group is deduplicated ('docs' instead of 'Notes · docs')
+    const n1Sub = host.querySelector('[data-tab-key="n/1"] .helmx-tab-switcher-subtitle')?.textContent
+    assert.equal(n1Sub, 'docs')
+
+    // Close-group button renders on groups with >= 2 closable items, omitted on 1-item Settings group
+    assert.ok(host.querySelector('[data-group-id="conversations"] .helmx-tab-switcher-group-close') !== null)
+    assert.ok(host.querySelector('[data-group-id="notes"] .helmx-tab-switcher-group-close') !== null)
+    assert.ok(host.querySelector('[data-group-id="settings"] .helmx-tab-switcher-group-close') === null)
+
+    // Clicking group close fires callback without closing dialog
+    const closeNotesBtn = host.querySelector<HTMLButtonElement>('[data-group-id="notes"] .helmx-tab-switcher-group-close')!
+    await act(async () => {
+      closeNotesBtn.click()
+    })
+    assert.deepEqual(events, ['closeGroup:notes'])
+
+    // Clicking directory button fires onOpenDirectory and closes dialog
+    events.length = 0
+    const dirBtn = host.querySelector<HTMLButtonElement>('[data-group-id="notes"] .helmx-tab-switcher-group-dir-btn')!
+    assert.equal(dirBtn.textContent?.trim(), 'Directory')
+    await act(async () => {
+      dirBtn.click()
+    })
+    assert.deepEqual(events, ['dir:notes', 'open:false'])
+
+    // Keyboard navigation crosses group boundary (c/1 -> c/2 -> n/1 -> Enter)
+    events.length = 0
+    const dialogContent = host.querySelector<HTMLElement>('.helmx-tab-switcher')!
+    await act(async () => {
+      dialogContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    await act(async () => {
+      dialogContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    await act(async () => {
+      dialogContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    assert.deepEqual(events, ['activate:n/1', 'open:false'])
+
+    // Typing a search query hides close-group buttons so hidden tabs cannot be closed accidentally
+    const searchInput = host.querySelector<HTMLInputElement>('.helmx-tab-switcher-search input')!
+    assert.ok(searchInput !== null)
+    await act(async () => {
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      nativeSet.call(searchInput, 'md')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    assert.equal(host.querySelectorAll('.helmx-tab-switcher-group-close').length, 0)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

@@ -575,7 +575,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       }
       if (multiDocHosted && selectedPath !== '') {
         ctx.openScreen(buildClientNotesListTarget(normalized), {
-          tabMode: 'pinned',
           history: 'push',
         })
         return

@@ -178,7 +178,7 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
           buildClientNotesListTarget(activeVaultIdRef.current, {
             ...(nextTag !== '' ? { tag: nextTag } : {}),
           }),
-          { tabMode: 'pinned', history: 'push' },
+          { history: 'push' },
         )
         return
       }
@@ -264,7 +264,6 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
     flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
     if (isMultiDocNoteTab) {
       ctx.openScreen(buildClientNotesListTarget(activeVaultIdRef.current), {
-        tabMode: 'pinned',
         history: 'push',
       })
       return
@@ -278,7 +277,6 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
     flushEditingTabIfDirty(tabStateRef.current.activeKey, '')
     if (isMultiDocNoteTab) {
       ctx.openScreen(buildClientNotesListTarget(activeVaultIdRef.current), {
-        tabMode: 'pinned',
         history: 'push',
       })
       return
@@ -320,7 +318,7 @@ export function useNoteListViewState(input: UseNoteListViewStateInput): NoteList
       if (isMultiDocNoteTab) {
         ctx.openScreen(
           buildClientNotesListTarget(activeVaultIdRef.current, { folder: normalized }),
-          { tabMode: 'pinned', history: 'push' },
+          { history: 'push' },
         )
         return
       }

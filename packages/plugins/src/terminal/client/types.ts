@@ -1433,6 +1433,7 @@ export const TERMINAL_COPY = {
   notificationNeedsAttention: { en: 'Waiting for your input', 'zh-CN': '终端正在等待你的确认' },
   notificationDone: { en: 'Task completed', 'zh-CN': '终端任务已完成' },
   // Overview & Mobile Link Confirmation Pill
+  allTerminals: { en: 'All Terminals', 'zh-CN': '全部终端' },
   recentTerminals: { en: 'Recent Terminals', 'zh-CN': '最近使用的终端' },
   allNodes: { en: 'All Nodes', 'zh-CN': '全部节点' },
   noMatchingTerminals: { en: 'No matching terminals', 'zh-CN': '没有匹配的终端' },

@@ -5479,8 +5479,12 @@ describe('builtin:terminal client frontend', () => {
     )
 
     try {
+      const allBtn = sidebarSlot.querySelector<HTMLButtonElement>('[data-testid="terminal-sidebar-all-btn"]')
+      assert.ok(allBtn !== null, 'TerminalSidebar exposes All Terminals overview entry')
+      assert.equal(allBtn.getAttribute('data-sidebar-nav-close'), 'true')
+
       const rowButtons = [...sidebarSlot.querySelectorAll<HTMLButtonElement>('.term-sidebar-row-main')]
-      assert.equal(rowButtons.length, 2)
+      assert.equal(rowButtons.length, 3)
       for (const btn of rowButtons) {
         assert.equal(btn.getAttribute('data-sidebar-nav-close'), 'true')
       }

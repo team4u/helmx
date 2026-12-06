@@ -21,11 +21,13 @@ import {
   Tooltip,
   type TabStripItem,
   type TabStripLabels,
+  type TabStripOverflowGroup,
 } from '@helmx/ui'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversations,
+  useGroupedUi,
   useHomeLandingPending,
   useLocationTargets,
   usePlugins,
@@ -39,7 +41,10 @@ import {
 } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import {
+  buildMobileTabSwitcherMruKeys,
+  buildWorkspaceTabGroups,
   resolvePrimaryNewTopicProfileId,
+  resolveWorkspaceTabGroup,
   shouldShowWorkspaceTabBar,
 } from './workspace-tabs-model.js'
 
@@ -55,6 +60,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const workspaceTabs = useWorkspaceTabs()
   const conversations = useConversations()
   const plugins = usePlugins()
+  const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
   const {
     openTarget,
@@ -66,7 +72,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     closeAllWorkspaceTabs,
     reopenLastClosedWorkspaceTab,
   } = useStoreActions()
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
 
   const newTopicProfileId = useMemo(
     () =>
@@ -109,24 +115,55 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     return workspaceTabs.recentlyClosed.some((entry) => !openKeys.has(entry.key))
   }, [workspaceTabs.recentlyClosed, workspaceTabs.strip.tabs])
 
+  const overflowGroups = useMemo<TabStripOverflowGroup[]>(() => {
+    const mruOrder = buildMobileTabSwitcherMruKeys(workspaceTabs.strip)
+    return buildWorkspaceTabGroups(workspaceTabs.strip.tabs, mruOrder, {
+      groupedUi,
+      locale,
+      t,
+    }).map((bucket) => ({
+      id: bucket.id,
+      label: bucket.label,
+      itemKeys: bucket.itemKeys,
+    }))
+  }, [workspaceTabs.strip, groupedUi, locale, t])
+
   const renderMenuItems = useCallback(
-    (_item: TabStripItem, closeMenu: () => void): ReactNode => {
-      if (!canReopenClosed) {
+    (item: TabStripItem, closeMenu: () => void): ReactNode => {
+      const group = resolveWorkspaceTabGroup(item.key, { groupedUi, locale, t })
+      const showOpenDirectory =
+        group.directoryTarget !== undefined && item.key !== group.id
+      if (!showOpenDirectory && !canReopenClosed) {
         return null
       }
       return (
-        <DropdownMenuItem
-          icon="rotate-ccw"
-          onSelect={() => {
-            closeMenu()
-            reopenLastClosedWorkspaceTab()
-          }}
-        >
-          {t('shell.tabs.reopenClosed')}
-        </DropdownMenuItem>
+        <>
+          {showOpenDirectory && group.directoryTarget !== undefined && (
+            <DropdownMenuItem
+              icon="folder-open"
+              onSelect={() => {
+                closeMenu()
+                openTarget(group.directoryTarget!, { history: 'push' })
+              }}
+            >
+              {t('shell.tabs.openGroupDirectory', { group: group.label })}
+            </DropdownMenuItem>
+          )}
+          {canReopenClosed && (
+            <DropdownMenuItem
+              icon="rotate-ccw"
+              onSelect={() => {
+                closeMenu()
+                reopenLastClosedWorkspaceTab()
+              }}
+            >
+              {t('shell.tabs.reopenClosed')}
+            </DropdownMenuItem>
+          )}
+        </>
       )
     },
-    [canReopenClosed, reopenLastClosedWorkspaceTab, t],
+    [canReopenClosed, groupedUi, locale, openTarget, reopenLastClosedWorkspaceTab, t],
   )
 
   const labels = useMemo<TabStripLabels>(
@@ -162,6 +199,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       items={workspaceTabs.strip.tabs}
       activeKey={workspaceTabs.strip.activeKey}
       mruKeys={workspaceTabs.strip.mru}
+      overflowGroups={overflowGroups}
       onActivate={activateWorkspaceTab}
       onPin={pinWorkspaceTab}
       onClose={closeWorkspaceTab}
