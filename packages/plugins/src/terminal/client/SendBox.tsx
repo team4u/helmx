@@ -1,12 +1,17 @@
 /**
- * Quiet Surface Composer-grade Quick Input `SendBox` with `@` Workspace File Completion:
+ * Quiet Surface Composer-grade Quick Input `SendBox` with `@` Workspace File Completion
+ * and `tern`-style active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput` passthrough:
  * - Mirrors Helmx's Conversation `Composer` aesthetic (unified pill-rounded card, calm focus
  *   border, borderless sans textarea, integrated footer with `@ 文件` trigger, `仅插入`, and
  *   iconic 30x30px circular solid `arrow-up` Send button);
  * - Desktop (`mode="desktop"`): zero-reflow floating overlay dock anchored inside the terminal
  *   canvas (`pointer-events: none` wrapper + `max-width: 820px` inner) so toggling NEVER resizes
  *   xterm or triggers tmux reflow; `Escape` dismisses cleanly and returns focus to xterm;
- * - Mobile (`mode="mobile"`): inline panel directly above the precision 7x2 keybar;
+ * - Mobile (`mode="mobile"`): inline panel directly above the flow mobile keybar;
+ * - When `activeModifiers` has any active (`once` / `locked`) modifier, intercepts single-key
+ *   `beforeinput` (`insertText`, `deleteContentBackward`, `insertLineBreak`), `keydown`, and
+ *   IME-bypass `onChange` diffs with a `30ms` dedup guard, prevents draft pollution, applies
+ *   `applyMobileModifiersToInput`, calls `onModifierIntercept(seq)`, and consumes `once` modifiers;
  * - Multi-line auto-growing `<textarea>` with strict IME `isComposing` guard, bracketed-paste
  *   sanitization + 40ms submit delay, and restrained `min(420px, 100%)` `@` file autocomplete.
  * Exports only React components and TS types (Fast Refresh compliant).
@@ -18,6 +23,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type FormEvent,
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -34,10 +40,16 @@ import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import {
   TERMINAL_INPUT_COPY,
   applyAtMentionSelection,
+  applyMobileModifiersToInput,
   dispatchSendBoxText,
   extractAtMentionContext,
+  extractSendBoxModifiedInput,
+  formatActiveModifiersLabel,
+  hasActiveMobileModifier,
+  hasLockedMobileModifier,
   parseWorkspaceFileList,
   type AtMentionContext,
+  type MobileModifierState,
   type WorkspaceFileItem,
   type XtermSendBoxTarget,
 } from './keybindings.ts'
@@ -54,12 +66,62 @@ export interface SendBoxProps {
   className?: string
   /** Optional debounce override for `@` workspace file lookup (default 120ms). */
   mentionDebounceMs?: number
+  /** Active 3-modifier state (`ctrl`/`alt`/`shift`) driving direct terminal key passthrough. */
+  activeModifiers?: MobileModifierState
+  /** Invoked with the modifier-encoded escape sequence when SendBox intercepts a key under active modifiers. */
+  onModifierIntercept?: (sequence: string) => void
+  /** Invoked after a modified key is intercepted so the host can clear `once` modifiers while keeping `locked`. */
+  onConsumeOnceModifiers?: () => void
+  /** Optional handler to clear all active modifiers from the inline indicator banner. */
+  onClearModifiers?: () => void
 }
 
 const MIN_TEXTAREA_HEIGHT_PX = 36
 const MAX_TEXTAREA_HEIGHT_PX = 160
 const DEFAULT_MENTION_DEBOUNCE_MS = 120
 const MENTION_RESULT_LIMIT = 15
+/** Deduplication window (ms) preventing duplicate dispatch across keydown / beforeinput / change. */
+const INTERCEPT_DEDUP_MS = 30
+
+const PURE_MODIFIER_KEYS = new Set([
+  'Control',
+  'Shift',
+  'Alt',
+  'Meta',
+  'AltGraph',
+  'CapsLock',
+  'NumLock',
+  'ScrollLock',
+])
+
+const KEYDOWN_SPECIAL_MAP: Readonly<Record<string, string>> = {
+  Enter: '\r',
+  Backspace: '\x7f',
+  Delete: '\x1b[3~',
+  Tab: '\t',
+  Escape: '\x1b',
+  ArrowUp: '\x1b[A',
+  ArrowDown: '\x1b[B',
+  ArrowRight: '\x1b[C',
+  ArrowLeft: '\x1b[D',
+  Home: '\x1b[H',
+  End: '\x1b[F',
+  PageUp: '\x1b[5~',
+  PageDown: '\x1b[6~',
+  Insert: '\x1b[2~',
+  F1: '\x1bOP',
+  F2: '\x1bOQ',
+  F3: '\x1bOR',
+  F4: '\x1bOS',
+  F5: '\x1b[15~',
+  F6: '\x1b[17~',
+  F7: '\x1b[18~',
+  F8: '\x1b[19~',
+  F9: '\x1b[20~',
+  F10: '\x1b[21~',
+  F11: '\x1b[23~',
+  F12: '\x1b[24~',
+}
 
 export function SendBox({
   terminalId,
@@ -72,6 +134,10 @@ export function SendBox({
   autoFocus = false,
   className,
   mentionDebounceMs = DEFAULT_MENTION_DEBOUNCE_MS,
+  activeModifiers,
+  onModifierIntercept,
+  onConsumeOnceModifiers,
+  onClearModifiers,
 }: SendBoxProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
@@ -88,7 +154,91 @@ export function SendBox({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const composingRef = useRef(false)
   const lastCompositionEndRef = useRef(0)
+  const lastInterceptedAtRef = useRef(0)
   const mentionReqSeqRef = useRef(0)
+
+  const hasActiveMods = Boolean(activeModifiers && hasActiveMobileModifier(activeModifiers))
+  const isModLocked = Boolean(activeModifiers && hasLockedMobileModifier(activeModifiers))
+
+  const activeModifiersRef = useRef<MobileModifierState | undefined>(activeModifiers)
+  activeModifiersRef.current = activeModifiers
+  const hasActiveModsRef = useRef(hasActiveMods)
+  hasActiveModsRef.current = hasActiveMods
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
+  const onSendSequenceRef = useRef(onSendSequence)
+  onSendSequenceRef.current = onSendSequence
+  const onModifierInterceptRef = useRef(onModifierIntercept)
+  onModifierInterceptRef.current = onModifierIntercept
+  const onConsumeOnceModifiersRef = useRef(onConsumeOnceModifiers)
+  onConsumeOnceModifiersRef.current = onConsumeOnceModifiers
+
+  const dispatchInterceptedRawKey = useCallback((rawKey: string): void => {
+    const mods = activeModifiersRef.current
+    if (!mods || !hasActiveMobileModifier(mods)) return
+    const encoded = applyMobileModifiersToInput(rawKey, mods)
+    lastInterceptedAtRef.current = Date.now()
+    if (onModifierInterceptRef.current) {
+      onModifierInterceptRef.current(encoded)
+    } else {
+      onSendSequenceRef.current(encoded)
+    }
+    onConsumeOnceModifiersRef.current?.()
+  }, [])
+
+  const processBeforeInput = useCallback(
+    (
+      inputType: string | undefined,
+      data: string | null | undefined,
+      preventDefault: () => void,
+    ): void => {
+      if (!hasActiveModsRef.current || disabledRef.current) {
+        return
+      }
+
+      if (Date.now() - lastInterceptedAtRef.current < INTERCEPT_DEDUP_MS) {
+        preventDefault()
+        return
+      }
+
+      if (inputType === 'deleteContentBackward') {
+        preventDefault()
+        dispatchInterceptedRawKey('\x7f')
+        return
+      }
+
+      if (inputType === 'insertLineBreak') {
+        preventDefault()
+        dispatchInterceptedRawKey('\r')
+        return
+      }
+
+      if (inputType === 'insertText' && typeof data === 'string' && data.length === 1) {
+        preventDefault()
+        dispatchInterceptedRawKey(data)
+      }
+    },
+    [dispatchInterceptedRawKey],
+  )
+
+  // Native `beforeinput` listener ensures reliable mobile browser interception for
+  // `insertText`, `deleteContentBackward`, and `insertLineBreak` under active modifiers.
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el || !hasActiveMods) return
+
+    const handleNativeBeforeInput = (event: Event): void => {
+      const inputEvent = event as InputEvent
+      processBeforeInput(inputEvent.inputType, inputEvent.data, () => {
+        inputEvent.preventDefault()
+      })
+    }
+
+    el.addEventListener('beforeinput', handleNativeBeforeInput)
+    return () => {
+      el.removeEventListener('beforeinput', handleNativeBeforeInput)
+    }
+  }, [hasActiveMods, processBeforeInput])
 
   useEffect(() => {
     if (autoFocus) {
@@ -233,8 +383,57 @@ export function SendBox({
     [disabled, sending, text, getXterm, onSendSequence],
   )
 
+  const handleBeforeInput = (e: FormEvent<HTMLTextAreaElement>): void => {
+    const nativeEvent = e.nativeEvent as InputEvent
+    processBeforeInput(nativeEvent.inputType, nativeEvent.data, () => {
+      e.preventDefault()
+    })
+  }
+
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>): void => {
     const nextValue = e.target.value
+
+    const restoreDraftValue = (): void => {
+      const prevLen = text.length
+      const nextLen = nextValue.length
+      const cursorPos = e.target.selectionStart
+      e.target.value = text
+      if (cursorPos !== null) {
+        const restored =
+          nextLen === prevLen + 1
+            ? Math.max(0, cursorPos - 1)
+            : nextLen === prevLen - 1
+              ? Math.min(prevLen, cursorPos + 1)
+              : Math.min(prevLen, cursorPos)
+        try {
+          e.target.setSelectionRange(restored, restored)
+        } catch {
+          // Ignore selection restoration errors on unfocused inputs.
+        }
+      }
+    }
+
+    if (Date.now() - lastInterceptedAtRef.current < INTERCEPT_DEDUP_MS) {
+      if (extractSendBoxModifiedInput(text, nextValue) !== null) {
+        restoreDraftValue()
+        composingRef.current = false
+        return
+      }
+    }
+
+    if (hasActiveMods && !disabled) {
+      const diff = extractSendBoxModifiedInput(text, nextValue)
+      if (diff !== null) {
+        const isAsciiOrControl = /^[\x20-\x7e]$/.test(diff) || diff === '\r' || diff === '\x7f'
+        if (!composingRef.current || isAsciiOrControl) {
+          restoreDraftValue()
+          composingRef.current = false
+          dispatchInterceptedRawKey(diff)
+          return
+        }
+      }
+    }
+
     setText(nextValue)
     setPendingMultiLineSubmit(null)
     const cursor = e.target.selectionStart ?? nextValue.length
@@ -242,6 +441,25 @@ export function SendBox({
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (hasActiveMods && !disabled) {
+      if (PURE_MODIFIER_KEYS.has(e.key)) {
+        return
+      }
+
+      const mappedSpecial = KEYDOWN_SPECIAL_MAP[e.key]
+      if (mappedSpecial !== undefined) {
+        e.preventDefault()
+        dispatchInterceptedRawKey(mappedSpecial)
+        return
+      }
+
+      if (!e.nativeEvent?.isComposing && e.keyCode !== 229 && e.key.length === 1) {
+        e.preventDefault()
+        dispatchInterceptedRawKey(e.key)
+        return
+      }
+    }
+
     const recentlyComposed = Date.now() - lastCompositionEndRef.current < 50
     const isComposing =
       Boolean(e.nativeEvent?.isComposing) ||
@@ -369,7 +587,37 @@ export function SendBox({
           </Callout>
         ) : null}
 
-        <div className="term-sendbox-card">
+        <div className={`term-sendbox-card${hasActiveMods ? ' term-sendbox-card--mod-active' : ''}`}>
+          {hasActiveMods && activeModifiers ? (
+            <div
+              className="term-sendbox-modifier-banner"
+              data-testid="terminal-sendbox-modifier-banner"
+            >
+              <div className="term-sendbox-modifier-banner-text">
+                <span>{t(TERMINAL_INPUT_COPY.sendBoxModifierDirect)}</span>
+                <span className="mono term-sendbox-modifier-badge">
+                  {formatActiveModifiersLabel(activeModifiers)}
+                </span>
+                <span className="term-sendbox-modifier-hint">
+                  {isModLocked
+                    ? t(TERMINAL_INPUT_COPY.sendBoxModifierLockedHint)
+                    : t(TERMINAL_INPUT_COPY.sendBoxModifierOnceHint)}
+                </span>
+              </div>
+              {onClearModifiers ? (
+                <Button
+                  variant="inline"
+                  size="xs"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={onClearModifiers}
+                >
+                  {t(TERMINAL_INPUT_COPY.cancel)}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -377,6 +625,7 @@ export function SendBox({
             disabled={disabled}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
+            onBeforeInput={handleBeforeInput}
             onFocus={onFocus}
             onCompositionStart={() => {
               composingRef.current = true
