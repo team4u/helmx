@@ -1,16 +1,16 @@
 /**
  * Primary-slot screen window keep-alive stage (`ScreenWindowStage`):
  * - Mounts one `<ScreenWindowFrame>` per kept-alive primary screen tab (bounded LRU pool,
- *   default 8, never evicting active or dirty tabs) and toggles React 19 `<Activity>` mode
- *   between `'visible'` and `'hidden'` on tab switches;
+ *   default 8, never evicting active or dirty tabs) and toggles `<KeepAliveBoundary>`
+ *   `active` between `true` and `false` on tab switches;
  * - Keeps per-frame dynamic metadata (`onTabMetaChange`) and async close-guard registration
- *   (`setBeforeTabClose`) OUTSIDE `<Activity>` so they survive `<Activity mode="hidden">`
+ *   (`setBeforeTabClose`) OUTSIDE `<KeepAliveBoundary>` so they survive `<Activity mode="hidden">`
  *   effect teardown and clean up only on real unmount (tab close / eviction / plugin removal / logout);
  * - Preserves `scrollTop` / `scrollLeft` for all scrollable descendants inside each frame
- *   across `hidden -> visible` flips via capture-phase passive tracking + layout-effect/rAF restore.
+ *   across `hidden -> visible` flips via capture-phase passive tracking + layout-effect/rAF restore,
+ *   skipping descendants inside `[data-activity-scroll="manual"]` that manage scrolling themselves.
  */
 import {
-  Activity,
   useCallback,
   useEffect,
   useMemo,
@@ -19,6 +19,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  KeepAliveBoundary,
   useIsomorphicLayoutEffect,
   type ScreenBeforeTabCloseHandler,
   type ScreenTabMetaUpdate,
@@ -161,6 +162,7 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
       const target = event.target
       if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return
       if (!frameEl.contains(target)) return
+      if (target.closest('[data-activity-scroll="manual"]') !== null) return
       userScrolledSinceShowRef.current = true
       scrollPositionsRef.current.set(target, {
         top: target.scrollTop,
@@ -184,7 +186,7 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
       restoringScrollRef.current = true
       try {
         for (const [el, pos] of scrollPositionsRef.current.entries()) {
-          if (!el.isConnected) {
+          if (!el.isConnected || el.closest('[data-activity-scroll="manual"]') !== null) {
             scrollPositionsRef.current.delete(el)
             continue
           }
@@ -268,7 +270,7 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
       data-screen-frame-visible={visible ? 'true' : 'false'}
       hidden={!visible}
     >
-      <Activity mode={visible ? 'visible' : 'hidden'}>
+      <KeepAliveBoundary active={visible}>
         <ScreenHost
           pluginId={entry.pluginId}
           screenId={entry.screenId}
@@ -280,7 +282,7 @@ function ScreenWindowFrame({ entry, visible }: ScreenWindowFrameProps): ReactNod
           onPinTab={handlePinTab}
           onCloseTab={handleCloseTab}
         />
-      </Activity>
+      </KeepAliveBoundary>
     </div>
   )
 }

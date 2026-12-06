@@ -27,6 +27,7 @@ const {
   Screen,
   ScreenTopbarTrailingContext,
   TooltipProvider,
+  useKeepAliveCleanup,
   useScreenSidebarHosted,
   useScreenTabHost,
 } = await import('@helmx/ui')
@@ -716,6 +717,225 @@ describe('screen-window-keepalive', () => {
     assert.ok(
       tabItemA()?.querySelector('.helmx-tab-strip-status') === null,
       'clearing tabStatusTone via null removes the StatusLight dot so idle tabs render ZERO dot',
+    )
+  })
+
+  test('ScreenWindowStage skips [data-activity-scroll="manual"] descendants during scroll restore while restoring normal scrollable descendants', { timeout: 60_000 }, async () => {
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const scope = useScreenParams()
+          const path = scope?.params.path ?? ''
+          return (
+            <Screen title={path}>
+              <div className="normal-scroll-box" data-note-path={path}>Normal scroll</div>
+              <div className="manual-scroll-host" data-activity-scroll="manual">
+                <div className="manual-scroll-viewport">Manual scroll (e.g. terminal)</div>
+              </div>
+              <div className="dynamic-scroll-box">Dynamic manual scroll</div>
+            </Screen>
+          )
+        },
+      },
+      'notes-scroll-manual-hash-1',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-scroll-manual-hash-1' })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      plugins: [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      primaryTarget: {
+        kind: 'screen',
+        pluginId: 'ext:notes',
+        screenId: 'library',
+        params: { vault: 'default', path: 'a.md' },
+      },
+      uiContributions: MULTI_DOC_NOTES_UI,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <ScreenStageHarness />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const keyA = 'screen:ext:notes/library?path=a.md&vault=default'
+    const frameA = host!.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${keyA}"]`)!
+    const normalBox = frameA.querySelector<HTMLElement>('.normal-scroll-box')!
+    const manualViewport = frameA.querySelector<HTMLElement>('.manual-scroll-viewport')!
+    const dynamicBox = frameA.querySelector<HTMLElement>('.dynamic-scroll-box')!
+
+    // Record scroll positions on all three containers while Tab A is visible
+    await act(async () => {
+      normalBox.scrollTop = 180
+      normalBox.scrollLeft = 12
+      normalBox.dispatchEvent(new Event('scroll'))
+
+      manualViewport.scrollTop = 320
+      manualViewport.scrollLeft = 8
+      manualViewport.dispatchEvent(new Event('scroll'))
+
+      dynamicBox.scrollTop = 95
+      dynamicBox.scrollLeft = 4
+      dynamicBox.dispatchEvent(new Event('scroll'))
+    })
+
+    // Dynamically mark dynamicBox as manual after its scroll was recorded (tests restoreAll check)
+    dynamicBox.setAttribute('data-activity-scroll', 'manual')
+
+    // Switch to Tab B -> Tab A hides
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'b.md' },
+        },
+        { tabMode: 'pinned', history: 'push' },
+      )
+    })
+    await settle()
+    assert.equal(frameA.getAttribute('data-screen-frame-visible'), 'false')
+
+    // Simulate browser clearing normal scrollTop while hidden, and manual surface pinning to new bottom
+    normalBox.scrollTop = 0
+    normalBox.scrollLeft = 0
+    manualViewport.scrollTop = 900
+    manualViewport.scrollLeft = 0
+    dynamicBox.scrollTop = 410
+    dynamicBox.scrollLeft = 0
+
+    // Switch back to Tab A -> normalBox restored, manual descendants untouched
+    await act(async () => {
+      store.actions.activateWorkspaceTab(keyA)
+    })
+    await settle()
+
+    assert.equal(normalBox.scrollTop, 180, 'normal scrollable descendant scrollTop restored')
+    assert.equal(normalBox.scrollLeft, 12, 'normal scrollable descendant scrollLeft restored')
+    assert.equal(manualViewport.scrollTop, 900, '[data-activity-scroll="manual"] descendant scrollTop not overwritten')
+    assert.equal(manualViewport.scrollLeft, 0, '[data-activity-scroll="manual"] descendant scrollLeft not overwritten')
+    assert.equal(dynamicBox.scrollTop, 410, 'dynamically marked [data-activity-scroll="manual"] skipped in restoreAll')
+  })
+
+  test('ScreenWindowStage KeepAliveBoundary preserves imperative cleanups across tab switches and invokes them deterministically when closed or LRU-evicted while hidden', { timeout: 60_000 }, async () => {
+    const cleanups: string[] = []
+
+    seedPluginClientModule(
+      'ext:notes',
+      'index.tsx',
+      {
+        NotesScreen: () => {
+          const scope = useScreenParams()
+          const path = scope?.params.path ?? ''
+          useKeepAliveCleanup(() => {
+            cleanups.push(path)
+          })
+          return (
+            <Screen title={path}>
+              <div data-keepalive-probe={path}>{path}</div>
+            </Screen>
+          )
+        },
+      },
+      'notes-keepalive-boundary-hash-1',
+    )
+    globalThis.fetch = makeClientFetch({ 'ext:notes': 'notes-keepalive-boundary-hash-1' })
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      plugins: [{ id: 'ext:notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
+      primaryTarget: {
+        kind: 'screen',
+        pluginId: 'ext:notes',
+        screenId: 'library',
+        params: { vault: 'default', path: 'a.md' },
+      },
+      uiContributions: MULTI_DOC_NOTES_UI,
+    })
+    activeStore = store
+
+    mount(
+      <HostStoreProviders value={store}>
+        <ScreenStageHarness limit={2} />
+      </HostStoreProviders>,
+    )
+    await settle()
+
+    const keyA = 'screen:ext:notes/library?path=a.md&vault=default'
+    const keyB = 'screen:ext:notes/library?path=b.md&vault=default'
+
+    assert.deepEqual(cleanups, [], 'initial mount runs no cleanups')
+
+    // Switch A -> B: A is hidden inside <KeepAliveBoundary active={false}>, cleanup must NOT run
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'b.md' },
+        },
+        { tabMode: 'pinned', history: 'push' },
+      )
+    })
+    await settle()
+    assert.deepEqual(cleanups, [], 'hiding Tab A must preserve imperative resources')
+
+    // Switch B -> A -> B: repeated hide/show must still preserve both
+    await act(async () => {
+      store.actions.activateWorkspaceTab(keyA)
+    })
+    await settle()
+    await act(async () => {
+      store.actions.activateWorkspaceTab(keyB)
+    })
+    await settle()
+    assert.deepEqual(cleanups, [], 'repeated tab switching preserves imperative resources')
+
+    // Close hidden Tab A -> its <KeepAliveBoundary> unmounts while hidden and invokes cleanup once
+    await act(async () => {
+      store.actions.closeWorkspaceTab(keyA)
+    })
+    await settle()
+    assert.deepEqual(cleanups, ['a.md'], 'closing hidden Tab A invokes its keep-alive cleanup deterministically')
+
+    // Open Tab C then Tab D with limit=2 -> hidden Tab B is LRU-evicted and invokes cleanup once
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'c.md' },
+        },
+        { tabMode: 'pinned', history: 'push' },
+      )
+    })
+    await settle()
+    assert.deepEqual(cleanups, ['a.md'], 'Tab B still within limit=2')
+
+    await act(async () => {
+      store.actions.openTarget(
+        {
+          kind: 'screen',
+          pluginId: 'ext:notes',
+          screenId: 'library',
+          params: { vault: 'default', path: 'd.md' },
+        },
+        { tabMode: 'pinned', history: 'push' },
+      )
+    })
+    await settle()
+    assert.deepEqual(
+      cleanups,
+      ['a.md', 'b.md'],
+      'LRU eviction of hidden Tab B invokes its keep-alive cleanup deterministically',
     )
   })
 })

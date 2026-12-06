@@ -11,7 +11,7 @@
  *   derivation, Markdown outline sync, line badge label, and browser download.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import type { ModalWindowMode } from '@helmx/ui'
+import { useKeepAliveBoundary, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
 import { useConversationSummary, useStoreActions } from '../../lib/store-context.js'
@@ -98,6 +98,7 @@ export function useWorkspaceFilePreview({
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
 
+  const keepAliveBoundary = useKeepAliveBoundary()
   const windowModeRef = useRef<ModalWindowMode>('modal')
   const isActiveRef = useRef(isActive)
   isActiveRef.current = isActive
@@ -126,6 +127,8 @@ export function useWorkspaceFilePreview({
 
   // Revalidate cleanly when an embedded surface returns to foreground (`active: false -> true`)
   // unless the target (`resetKey`) itself just changed and launched a fresh initial load.
+  // When hidden inside `<KeepAliveBoundary>`, `<Activity mode="hidden">` cleans up effects
+  // without running the `active=false` effect body, so mark `prevActiveRef` false on hide.
   useEffect(() => {
     const wasActive = prevActiveRef.current
     const resetKeyChanged = prevResetKeyRef.current !== resetKey
@@ -135,7 +138,12 @@ export function useWorkspaceFilePreview({
       lastFocusAttemptAtRef.current = Date.now()
       void revalidate()
     }
-  }, [isActive, resetKey, revalidate])
+    return () => {
+      if (keepAliveBoundary?.isHidden() === true) {
+        prevActiveRef.current = false
+      }
+    }
+  }, [isActive, resetKey, revalidate, keepAliveBoundary])
 
   useEffect(() => {
     if (watchedSummary === undefined) return

@@ -25,6 +25,7 @@ import type { WebMessageKey } from '../i18n/catalog.js'
 import { CodeBlockRenderer } from './CodeBlockRenderer.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
+import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
 import {
   isDisallowedFileUrl,
@@ -205,8 +206,10 @@ interface ArtifactInlineMediaProps {
 function ArtifactInlineMedia({ artifactId, conversationId, alt, title }: ArtifactInlineMediaProps): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
-  const [media, setMedia] = useState<{ url: string; mime: string } | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { url, mime, loading } = useKeepAliveBlobUrl(artifactId, (signal) =>
+    artifactsApi.fetchBlob(artifactId, true, signal),
+  )
+  const media = url !== null ? { url, mime } : null
   const label = alt || title || t('conv.attachment.fallbackLabel')
 
   const openPreview = () => {
@@ -215,34 +218,6 @@ function ArtifactInlineMedia({ artifactId, conversationId, alt, title }: Artifac
       ...(conversationId !== undefined ? { conversationId } : {}),
     })
   }
-
-  useEffect(() => {
-    let cancelled = false
-    let createdUrl: string | null = null
-    const controller = new AbortController()
-    setLoading(true)
-
-    void artifactsApi
-      .fetchBlob(artifactId, true, controller.signal)
-      .then((blob) => {
-        if (cancelled) return
-        createdUrl = URL.createObjectURL(blob)
-        setMedia({ url: createdUrl, mime: (blob.type || '').toLowerCase() })
-        setLoading(false)
-      })
-      .catch(() => {
-        if (cancelled || controller.signal.aborted) return
-        setLoading(false)
-      })
-
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (createdUrl !== null) {
-        URL.revokeObjectURL(createdUrl)
-      }
-    }
-  }, [artifactId])
 
   return (
     <InlineMediaView
@@ -264,8 +239,10 @@ interface WorkspaceInlineMediaProps {
 function WorkspaceInlineMedia({ conversationId, fileRef, alt, title }: WorkspaceInlineMediaProps): ReactNode {
   const { openFilePreview } = useStoreActions()
   const { t } = useWebLocale()
-  const [media, setMedia] = useState<{ url: string; mime: string } | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { url, mime, loading } = useKeepAliveBlobUrl(`${conversationId}:${fileRef.path}`, (signal) =>
+    conversationsApi.fetchWorkspaceFileBlob(conversationId, fileRef.path, true, signal),
+  )
+  const media = url !== null ? { url, mime } : null
   const label = alt || title || fileRef.path.split('/').pop() || t('conv.attachment.workspaceFileFallback')
 
   const openPreview = () => {
@@ -276,35 +253,6 @@ function WorkspaceInlineMedia({ conversationId, fileRef, alt, title }: Workspace
       ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
     })
   }
-
-  useEffect(() => {
-    let cancelled = false
-    let createdUrl: string | null = null
-    const controller = new AbortController()
-    setLoading(true)
-    setMedia(null)
-
-    void conversationsApi
-      .fetchWorkspaceFileBlob(conversationId, fileRef.path, true, controller.signal)
-      .then((blob) => {
-        if (cancelled) return
-        createdUrl = URL.createObjectURL(blob)
-        setMedia({ url: createdUrl, mime: (blob.type || '').toLowerCase() })
-        setLoading(false)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setLoading(false)
-      })
-
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (createdUrl !== null) {
-        URL.revokeObjectURL(createdUrl)
-      }
-    }
-  }, [conversationId, fileRef.path])
 
   return (
     <InlineMediaView

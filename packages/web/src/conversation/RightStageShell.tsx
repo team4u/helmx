@@ -6,7 +6,7 @@
  * - Hosts conversation frames (`c:<id>`), flattened per-panel workbenches (`wb:<conv|primary>:<tab>`),
  *   file/artifact preview frames (`file:` / `artifact:`), and secondary center/screen targets.
  */
-import { Activity, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  KeepAliveBoundary,
   TabStrip,
   Tooltip,
   type ScreenTabMetaUpdate,
@@ -394,7 +395,7 @@ function RightStageConversationFrameHost({
 
   return (
     <ConversationDirtySinkContext.Provider value={dirtySink}>
-      <Activity mode={isActive ? 'visible' : 'hidden'}>
+      <KeepAliveBoundary active={isActive}>
         <div
           className="right-stage-frame"
           data-right-frame-visible={isActive ? 'true' : 'false'}
@@ -410,7 +411,7 @@ function RightStageConversationFrameHost({
             />
           </div>
         </div>
-      </Activity>
+      </KeepAliveBoundary>
     </ConversationDirtySinkContext.Provider>
   )
 }
@@ -472,7 +473,7 @@ function RightStageAuxiliaryFrameHost({
   }, [frameKey, onScreenTabMetaChange])
 
   return (
-    <Activity mode={isActive ? 'visible' : 'hidden'}>
+    <KeepAliveBoundary active={isActive}>
       <div
         className="right-stage-frame"
         data-right-frame-visible={isActive ? 'true' : 'false'}
@@ -526,7 +527,7 @@ function RightStageAuxiliaryFrameHost({
           </div>
         )}
       </div>
-    </Activity>
+    </KeepAliveBoundary>
   )
 }
 

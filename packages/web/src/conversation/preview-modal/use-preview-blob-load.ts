@@ -2,8 +2,15 @@
  * 产物 / 工作区文件预览弹窗共用的 Blob 加载与静默重校验 Hook（纯 .ts，Fast Refresh 安全）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from '@helmx/ui'
 import type { FilePreviewLoadState } from '../use-file-preview.js'
 import { areBlobBytesEqual, readBlobBytes } from './workspace-refresh-model.js'
+
+function revokeUrlSafely(url: string): void {
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(url)
+  }
+}
 
 export type PreviewBlobLoader = (signal: AbortSignal) => Promise<Blob>
 
@@ -35,6 +42,10 @@ export function useRefreshablePreviewBlobLoad(
   resetKey: string,
   load: PreviewBlobLoader,
 ): RefreshablePreviewBlobState {
+  const boundary = useKeepAliveBoundary()
+  const boundaryRef = useRef(boundary)
+  boundaryRef.current = boundary
+
   const [state, setState] = useState<FilePreviewLoadState>({ phase: 'loading' })
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
@@ -43,14 +54,73 @@ export function useRefreshablePreviewBlobLoad(
   loadRef.current = load
   const stateRef = useRef<FilePreviewLoadState>(state)
   stateRef.current = state
+  const resetKeyRef = useRef(resetKey)
+  resetKeyRef.current = resetKey
 
   const generationRef = useRef(0)
   const activeUrlRef = useRef<string | null>(null)
   const pendingUrlRef = useRef<string | null>(null)
+  const loadedResetKeyRef = useRef<string | null>(null)
   const loadedBytesRef = useRef<Uint8Array | null>(null)
   const loadedMimeRef = useRef<string>('')
+  const loadControllerRef = useRef<AbortController | null>(null)
   const revalidateControllerRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
+  const registrationRef = useRef<{
+    boundary: KeepAliveBoundaryHandle
+    unregister: () => void
+    touch: () => void
+  } | null>(null)
+
+  const unregisterKeepAlive = useCallback((): void => {
+    const reg = registrationRef.current
+    registrationRef.current = null
+    reg?.unregister()
+  }, [])
+
+  const disposeResources = useCallback((): void => {
+    generationRef.current += 1
+    loadControllerRef.current?.abort()
+    loadControllerRef.current = null
+    revalidateControllerRef.current?.abort()
+    revalidateControllerRef.current = null
+    if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) {
+      revokeUrlSafely(pendingUrlRef.current)
+    }
+    pendingUrlRef.current = null
+    if (activeUrlRef.current !== null) {
+      revokeUrlSafely(activeUrlRef.current)
+      activeUrlRef.current = null
+    }
+    loadedResetKeyRef.current = null
+    loadedBytesRef.current = null
+    loadedMimeRef.current = ''
+  }, [])
+
+  const registerOrTouchKeepAlive = useCallback(
+    (targetBoundary: KeepAliveBoundaryHandle | null): void => {
+      if (targetBoundary === null) {
+        unregisterKeepAlive()
+        return
+      }
+      const existing = registrationRef.current
+      if (existing !== null && existing.boundary === targetBoundary) {
+        existing.touch()
+        return
+      }
+      existing?.unregister()
+      const reg = targetBoundary.registerCleanup(() => {
+        registrationRef.current = null
+        disposeResources()
+      })
+      registrationRef.current = {
+        boundary: targetBoundary,
+        unregister: reg.unregister,
+        touch: reg.touch,
+      }
+    },
+    [disposeResources, unregisterKeepAlive],
+  )
 
   useEffect(() => {
     mountedRef.current = true
@@ -67,17 +137,43 @@ export function useRefreshablePreviewBlobLoad(
     }
     const prev = activeUrlRef.current
     if (prev !== null && prev !== currentBlobUrl) {
-      URL.revokeObjectURL(prev)
+      revokeUrlSafely(prev)
     }
     activeUrlRef.current = currentBlobUrl
   }, [currentBlobUrl])
 
   useEffect(() => {
+    registerOrTouchKeepAlive(boundary)
+
+    if (
+      loadedResetKeyRef.current === resetKey &&
+      activeUrlRef.current !== null &&
+      stateRef.current.phase === 'loaded'
+    ) {
+      setRefreshing(false)
+      return () => {
+        revalidateControllerRef.current?.abort()
+        revalidateControllerRef.current = null
+        if (boundary !== null && boundary.isHidden()) {
+          return
+        }
+        unregisterKeepAlive()
+        disposeResources()
+      }
+    }
+
+    // Revoke any stale URL from a previous resetKey (e.g. resetKey changed while hidden).
+    if (activeUrlRef.current !== null || pendingUrlRef.current !== null) {
+      disposeResources()
+    }
+
     const gen = ++generationRef.current
     let cancelled = false
     const controller = new AbortController()
+    loadControllerRef.current = controller
     revalidateControllerRef.current?.abort()
     revalidateControllerRef.current = null
+    loadedResetKeyRef.current = null
     loadedBytesRef.current = null
     loadedMimeRef.current = ''
     setRefreshing(false)
@@ -88,14 +184,21 @@ export function useRefreshablePreviewBlobLoad(
       .current(controller.signal)
       .then((blob) => {
         if (!mountedRef.current || cancelled || generationRef.current !== gen) return
+        if (loadControllerRef.current === controller) {
+          loadControllerRef.current = null
+        }
         const objectUrl = URL.createObjectURL(blob)
         if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) {
-          URL.revokeObjectURL(pendingUrlRef.current)
+          revokeUrlSafely(pendingUrlRef.current)
         }
         pendingUrlRef.current = objectUrl
+        loadedResetKeyRef.current = resetKey
         setState({ phase: 'loaded', blob, blobUrl: objectUrl })
       })
       .catch((err: unknown) => {
+        if (loadControllerRef.current === controller) {
+          loadControllerRef.current = null
+        }
         if (mountedRef.current && !cancelled && generationRef.current === gen) {
           setState({ phase: 'error', message: err instanceof Error ? err.message : String(err) })
         }
@@ -104,21 +207,35 @@ export function useRefreshablePreviewBlobLoad(
     return () => {
       cancelled = true
       controller.abort()
+      if (loadControllerRef.current === controller) {
+        loadControllerRef.current = null
+      }
       revalidateControllerRef.current?.abort()
       revalidateControllerRef.current = null
-      if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) {
-        URL.revokeObjectURL(pendingUrlRef.current)
+
+      const hasLoadedForKey =
+        loadedResetKeyRef.current === resetKey &&
+        (activeUrlRef.current !== null || pendingUrlRef.current !== null)
+
+      if (boundary !== null && boundary.isHidden()) {
+        if (hasLoadedForKey) {
+          // Keep loaded preview ObjectURL & boundary cleanup registration alive across `<Activity mode="hidden">`.
+          return
+        }
+        // Load was still in-flight when hidden: keep `loadedResetKeyRef` unset so waking reloads cleanly.
+        loadedResetKeyRef.current = null
+        return
       }
-      pendingUrlRef.current = null
-      if (activeUrlRef.current !== null) {
-        URL.revokeObjectURL(activeUrlRef.current)
-        activeUrlRef.current = null
-      }
+
+      unregisterKeepAlive()
+      disposeResources()
     }
-  }, [resetKey])
+  }, [resetKey, boundary, disposeResources, registerOrTouchKeepAlive, unregisterKeepAlive])
 
   const revalidate = useCallback(async (): Promise<PreviewRevalidateResult> => {
-    if (!mountedRef.current) return { ok: false, changed: false, aborted: true }
+    if (!mountedRef.current || boundaryRef.current?.isHidden() === true) {
+      return { ok: false, changed: false, aborted: true }
+    }
     const current = stateRef.current
     if (current.phase === 'loading') {
       return { ok: false, changed: false, aborted: true }
@@ -162,9 +279,10 @@ export function useRefreshablePreviewBlobLoad(
 
       const nextUrl = URL.createObjectURL(nextBlob)
       if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) {
-        URL.revokeObjectURL(pendingUrlRef.current)
+        revokeUrlSafely(pendingUrlRef.current)
       }
       pendingUrlRef.current = nextUrl
+      loadedResetKeyRef.current = resetKeyRef.current
       loadedBytesRef.current = nextBytes
       loadedMimeRef.current = nextBlob.type
       setRefreshError((prev) => (prev === null ? prev : null))
