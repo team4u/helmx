@@ -590,6 +590,53 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
   return Array.from(byId.values())
 }
 
+// ---------------------------------------------------------------------------
+// `KEY=VALUE` env text <-> map helpers (shared by Create & Preset drawers)
+// ---------------------------------------------------------------------------
+
+export interface TerminalEnvTextError {
+  /** 1-based line number of the offending entry. */
+  line: number
+  /** Trimmed offending line for display. */
+  raw: string
+}
+
+export type TerminalEnvTextParseResult =
+  | { ok: true; env: Record<string, string> }
+  | { ok: false; error: TerminalEnvTextError }
+
+/**
+ * Parses user-entered `KEY=VALUE` lines (one per line) into an env map.
+ * Blank lines are skipped; the value is everything after the FIRST `=` (may contain `=` or be
+ * empty); duplicate keys keep the last occurrence. A line without `=` or with an empty key is
+ * rejected instead of silently dropped so the user never loses a variable they meant to set.
+ * Variable-name validity and reserved keys stay a server-side concern (`validateEnvMap`).
+ */
+export function parseEnvText(text: string): TerminalEnvTextParseResult {
+  const env: Record<string, string> = {}
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!.trim()
+    if (raw === '') continue
+    const eq = raw.indexOf('=')
+    const key = eq === -1 ? raw : raw.slice(0, eq).trim()
+    if (eq === -1 || key === '') {
+      return { ok: false, error: { line: i + 1, raw } }
+    }
+    env[key] = raw.slice(eq + 1).trim()
+  }
+  return { ok: true, env }
+}
+
+/** Inverse of `parseEnvText`: key-sorted `KEY=VALUE` lines for back-filling editor text. */
+export function formatEnvText(env: Record<string, string> | undefined): string {
+  if (!env) return ''
+  return Object.keys(env)
+    .sort()
+    .map((key) => `${key}=${env[key] ?? ''}`)
+    .join('\n')
+}
+
 export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProbeNodeResult {
   if (!isRecord(raw)) {
     return { nodeId, supported: false, tmuxAvailable: false, presets: [] }
@@ -1315,6 +1362,13 @@ export const TERMINAL_COPY = {
   fieldPreset: { en: 'Preset', 'zh-CN': '启动预设' },
   fieldTitle: { en: 'Title (optional)', 'zh-CN': '标题（可选）' },
   fieldTitlePlaceholder: { en: 'Auto-generated from preset and folder', 'zh-CN': '留空则按预设与目录自动命名' },
+  fieldEnv: { en: 'Startup Environment Variables (optional)', 'zh-CN': '启动环境变量（可选）' },
+  fieldEnvPlaceholder: { en: 'KEY=VALUE, one per line', 'zh-CN': 'KEY=VALUE，每行一条' },
+  fieldEnvHint: {
+    en: 'Non-secret variables only. Never enter tokens, passwords, or keys: values are persisted in plain text with the preset or terminal record and appear in action results.',
+    'zh-CN': '仅填写非机密变量，不要放 Token、密码、Key 等机密信息：这些值会随预设或终端记录明文持久化，并出现在动作返回值中。',
+  },
+  fieldEnvInvalid: { en: 'Invalid environment variable line, expected KEY=VALUE', 'zh-CN': '环境变量格式错误，每行需为 KEY=VALUE' },
   probingNode: { en: 'Probing tmux & CLI availability...', 'zh-CN': '正在探测节点 tmux 与 CLI 可用性...' },
   nodeUnsupported: {
     en: 'This node does not support persistent tmux terminals (POSIX with tmux >= 3.0 required).',
@@ -1376,6 +1430,7 @@ export const TERMINAL_COPY = {
   modelsStaticSource: { en: 'Preset', 'zh-CN': '预设' },
   presetModelFlag: { en: 'Model Flag', 'zh-CN': '模型参数名' },
   presetDefaultModel: { en: 'Default Model', 'zh-CN': '默认模型' },
+  presetEnv: { en: 'Environment Variables (one per line)', 'zh-CN': '环境变量（每行一条）' },
   // Clipboard & URL Extractor
   extractLinks: { en: 'Links', 'zh-CN': '提取链接' },
   extractedLinksTitle: { en: 'Extracted Links', 'zh-CN': '终端链接' },
@@ -1503,4 +1558,11 @@ export function formatErrorMessage(err: unknown): string {
 export function formatTmuxVersionBadge(version: string): string {
   const trimmed = version.trim()
   return /^tmux\b/i.test(trimmed) ? trimmed : `tmux ${trimmed}`
+}
+
+/** Localized diagnostic for a rejected `KEY=VALUE` line, e.g. `... (line 2): FOO BAR`. */
+export function formatEnvTextError(error: TerminalEnvTextError, locale: HelmxLocale): string {
+  const head = resolveLocalizedText(TERMINAL_COPY.fieldEnvInvalid, locale)
+  const where = locale === 'zh-CN' ? `第 ${error.line} 行` : `line ${error.line}`
+  return `${head} (${where}): ${error.raw}`
 }

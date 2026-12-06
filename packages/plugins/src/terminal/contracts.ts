@@ -1323,7 +1323,6 @@ export const COMPLETE_TERMINALS_INPUT_SCHEMA = {
     limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum candidate count (defaults to 20)' },
     nodeId: { type: 'string', description: 'Optional compute node filter' },
     conversationId: { type: 'integer', description: 'Optional conversation context ID passed by composer completion' },
-    profileId: { type: 'string', description: 'Optional profile context ID passed by standby composer completion' },
   },
 } as const
 

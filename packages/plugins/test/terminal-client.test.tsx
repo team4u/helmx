@@ -2019,6 +2019,189 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
+  test('CreateTerminalDrawer & PresetManagerDrawer parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and back-fill preset env', TIMEOUT, async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const presets = parsePresetsDoc({
+      items: [
+        {
+          id: 'my-agent',
+          name: 'My Agent',
+          command: 'my-agent',
+          env: { B_TAIL: '2', A_URL: 'https://x/?a=1' },
+        },
+      ],
+    })
+    const findEnvTextarea = (root: HTMLElement): HTMLTextAreaElement => {
+      const el = root.querySelector(
+        'textarea[placeholder="KEY=VALUE，每行一条"]',
+      ) as HTMLTextAreaElement | null
+      assert.ok(el !== null)
+      return el
+    }
+    const setTextarea = async (el: HTMLTextAreaElement, value: string): Promise<void> => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+      await act(async () => {
+        setter?.call(el, value)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const clickButton = async (root: HTMLElement, label: string): Promise<void> => {
+      const btn = [...root.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === label,
+      )
+      assert.ok(btn !== undefined)
+      await act(async () => {
+        btn.click()
+        await Promise.resolve()
+      })
+    }
+    const countAction = (actionId: string): number =>
+      harness.actionCalls.filter((c) => c.actionId === actionId).length
+
+    // 1. Create drawer: blank lines skipped, FIRST `=` splits (value may contain `=`), empty value
+    //    kept, duplicate key -> last wins; hint copy warns against secrets.
+    const mountedCreate = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: true,
+        inline: true,
+        nodes: harness.hostPort.getNodes?.(),
+        presets,
+        initialNodeId: 'local',
+        initialCwd: '/workspace/proj',
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.ok((mountedCreate.container.textContent ?? '').includes('仅填写非机密变量'))
+      await setTextarea(
+        findEnvTextarea(mountedCreate.container),
+        '\n  NODE_ENV=production\n\nAPI_URL=https://example.com/a=b\nEMPTY=\nDUP=first\nDUP=second  \n',
+      )
+      await clickButton(mountedCreate.container, '创建')
+      const createCall = harness.actionCalls.find((c) => c.actionId === 'create')
+      assert.ok(createCall !== undefined)
+      assert.deepEqual((createCall.input as { env?: unknown }).env, {
+        NODE_ENV: 'production',
+        API_URL: 'https://example.com/a=b',
+        EMPTY: '',
+        DUP: 'second',
+      })
+    } finally {
+      await mountedCreate.unmount()
+    }
+
+    // 2. Create drawer: a line without `=` blocks submission with a line-numbered error; fixing it submits.
+    const mountedBadCreate = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: true,
+        inline: true,
+        nodes: harness.hostPort.getNodes?.(),
+        presets,
+        initialNodeId: 'local',
+        initialCwd: '/workspace/proj',
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      const createCallsBefore = countAction('create')
+      await setTextarea(findEnvTextarea(mountedBadCreate.container), 'FOO=bar\nnot an assignment')
+      await clickButton(mountedBadCreate.container, '创建')
+      assert.equal(countAction('create'), createCallsBefore)
+      const errText = mountedBadCreate.container.textContent ?? ''
+      assert.ok(errText.includes('环境变量格式错误'))
+      assert.ok(errText.includes('第 2 行'))
+      assert.ok(errText.includes('not an assignment'))
+
+      await setTextarea(findEnvTextarea(mountedBadCreate.container), 'FOO=bar\nBAZ=qux')
+      await clickButton(mountedBadCreate.container, '创建')
+      const fixedCreate = harness.actionCalls.filter((c) => c.actionId === 'create').at(-1)
+      assert.ok(fixedCreate !== undefined)
+      assert.deepEqual((fixedCreate.input as { env?: unknown }).env, { FOO: 'bar', BAZ: 'qux' })
+      assert.equal((mountedBadCreate.container.textContent ?? '').includes('环境变量格式错误'), false)
+    } finally {
+      await mountedBadCreate.unmount()
+    }
+
+    // 3. Preset editor: existing preset env back-fills key-sorted text; saving sends parsed `env`.
+    const mountedPresets = await mountInHost(
+      React.createElement(PresetManagerDrawer, {
+        open: true,
+        inline: true,
+        presets,
+        onClose: () => {},
+      }),
+      harness,
+    )
+    try {
+      const presetRow = [...mountedPresets.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('My Agent'),
+      )
+      assert.ok(presetRow !== undefined)
+      await act(async () => {
+        presetRow.click()
+      })
+      assert.ok(findEnvTextarea(mountedPresets.container).value === 'A_URL=https://x/?a=1\nB_TAIL=2')
+
+      await setTextarea(
+        findEnvTextarea(mountedPresets.container),
+        'A_URL=https://x/?a=1\nB_TAIL=2\nNEW=x=y',
+      )
+      await clickButton(mountedPresets.container, '保存')
+      const editSave = harness.actionCalls.find((c) => c.actionId === 'preset_save')
+      assert.ok(editSave !== undefined)
+      assert.equal((editSave.input as { id?: string }).id, 'my-agent')
+      assert.deepEqual((editSave.input as { env?: unknown }).env, {
+        A_URL: 'https://x/?a=1',
+        B_TAIL: '2',
+        NEW: 'x=y',
+      })
+
+      // 4. New preset: empty key (`=value`) blocks save with a line-numbered error; fixing it saves `env`.
+      const saveCallsBefore = countAction('preset_save')
+      await clickButton(mountedPresets.container, '新增预设')
+      const inputSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+      const idInput = mountedPresets.container.querySelector(
+        'input[placeholder="my-cli"]',
+      ) as HTMLInputElement | null
+      const nameInput = mountedPresets.container.querySelector(
+        'input[placeholder="My CLI Agent"]',
+      ) as HTMLInputElement | null
+      assert.ok(idInput !== null && nameInput !== null)
+      await act(async () => {
+        inputSetter?.call(idInput, 'tool-x')
+        idInput.dispatchEvent(new Event('input', { bubbles: true }))
+        inputSetter?.call(nameInput, 'Tool X')
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await setTextarea(findEnvTextarea(mountedPresets.container), '=value\nOK=1')
+      await clickButton(mountedPresets.container, '保存')
+      assert.equal(countAction('preset_save'), saveCallsBefore)
+      const presetErrText = mountedPresets.container.textContent ?? ''
+      assert.ok(presetErrText.includes('环境变量格式错误'))
+      assert.ok(presetErrText.includes('第 1 行'))
+
+      await setTextarea(findEnvTextarea(mountedPresets.container), 'OK=1')
+      await clickButton(mountedPresets.container, '保存')
+      const newSave = harness.actionCalls.filter((c) => c.actionId === 'preset_save').at(-1)
+      assert.ok(newSave !== undefined)
+      assert.equal((newSave.input as { id?: string }).id, 'tool-x')
+      assert.deepEqual((newSave.input as { env?: unknown }).env, { OK: '1' })
+      assert.equal(EMOJI_RE.test(mountedPresets.container.textContent ?? ''), false)
+    } finally {
+      await mountedPresets.unmount()
+    }
+  })
+
   test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDrawer gates Port Forward on active plugin and remote node', TIMEOUT, async () => {
     const fakeBufferTerm = {
       buffer: {

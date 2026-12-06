@@ -998,7 +998,7 @@ export function createTerminalPlugin(): PluginDefinition {
 
       // 13. complete_terminals
       ctx.action<
-        { query?: string; limit?: number; nodeId?: string; conversationId?: number; profileId?: string },
+        { query?: string; limit?: number; nodeId?: string; conversationId?: number },
         { items: TerminalCompletionItem[] }
       >({
         id: 'complete_terminals',
