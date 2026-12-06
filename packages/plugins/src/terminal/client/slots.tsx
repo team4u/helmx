@@ -24,6 +24,7 @@ import {
   ScreenSection,
   Stack,
   StatusLight,
+  Switch,
   usePersistedState,
 } from '@helmx/ui'
 import {
@@ -41,19 +42,18 @@ import {
   TERMINAL_PRESETS_DOC,
   TERMINAL_SESSIONS_DOC,
   TERMINAL_SUMMARY_DOC,
-  agentSignalBadgeTone,
-  agentSignalLabel,
   buildTerminalScreenTarget,
   formatErrorMessage,
   formatTmuxVersionBadge,
+  parsePersistedBoolean,
   parsePersistedFontSize,
   parsePresetsDoc,
   parseProbeNodeResult,
   parseSessionsDoc,
   parseSummaryDoc,
-  processStateLabel,
+  resolvePresetIcon,
+  resolveTerminalStatusPresentation,
   synthesizeTerminalList,
-  terminalStatusLightTone,
   type TerminalProbeNodeResult,
 } from './types.ts'
 
@@ -63,6 +63,8 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
   const t = usePluginTranslator()
   const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
   const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
+  const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
+  const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
 
   const [probing, setProbing] = useState(false)
   const [probe, setProbe] = useState<TerminalProbeNodeResult | null>(null)
@@ -184,30 +186,27 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
         ) : (
           <List density="compact" label={t(TERMINAL_COPY.nodeSlotTitle)}>
             {nodeTerminals.map((item) => {
-              const statusText = processStateLabel(item.processState, locale)
+              const status = resolveTerminalStatusPresentation(item, locale)
               return (
                 <ListRow
                   key={item.id}
                   leading={
-                    <StatusLight
-                      tone={terminalStatusLightTone(
-                        item.processState,
-                        item.agentSignal.kind,
-                        item.unreadAttention,
-                      )}
-                      label={statusText}
-                    />
+                    status.tone !== null ? (
+                      <StatusLight
+                        tone={status.tone}
+                        label={status.badgeLabel ?? status.tooltip}
+                        title={status.tooltip}
+                      />
+                    ) : (
+                      <HelmxIcon name={resolvePresetIcon(item.presetId, presets)} size={13} />
+                    )
                   }
                   title={item.title}
                   meta={<span className="mono">{item.cwd}</span>}
                   trailing={
-                    item.agentSignal.kind !== 'unknown' ? (
-                      <Badge tone={agentSignalBadgeTone(item.agentSignal.kind)}>
-                        {agentSignalLabel(item.agentSignal.kind, locale)}
-                      </Badge>
-                    ) : (
-                      <Badge tone="neutral">{statusText}</Badge>
-                    )
+                    status.badgeLabel !== undefined && status.badgeTone !== undefined ? (
+                      <Badge tone={status.badgeTone}>{status.badgeLabel}</Badge>
+                    ) : undefined
                   }
                   onSelect={() =>
                     ctx.openScreen(buildTerminalScreenTarget({ id: item.id }))
@@ -238,6 +237,10 @@ export function TerminalSettingsPanel(): ReactNode {
       parse: parsePersistedFontSize,
     },
   )
+  const [copyOnSelect, setCopyOnSelect] = usePersistedState<boolean>('copy-on-select', true, {
+    tier: 'local',
+    parse: parsePersistedBoolean,
+  })
 
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
   const { doc: summaryDoc, byId: summaryById } = useMemo(
@@ -296,6 +299,18 @@ export function TerminalSettingsPanel(): ReactNode {
               onClick={() => setFontSize(Math.min(TERMINAL_MAX_FONT_SIZE, fontSize + 1))}
             />
           </div>
+        </div>
+
+        <div className="term-settings-switch-row">
+          <div className="term-settings-switch-text">
+            <span>{t(TERMINAL_COPY.copyOnSelect)}</span>
+            <HelperText>{t(TERMINAL_COPY.copyOnSelectHint)}</HelperText>
+          </div>
+          <Switch
+            checked={copyOnSelect}
+            aria-label={t(TERMINAL_COPY.copyOnSelect)}
+            onChange={setCopyOnSelect}
+          />
         </div>
 
         <HelperText>{t(TERMINAL_COPY.settingsNote)}</HelperText>

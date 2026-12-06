@@ -221,6 +221,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             terminal={activeTerminal}
             active={true}
             compact
+            inlineDrawer={props.inlineDrawer}
             onRuntimeUpdate={(detail) => {
               setRuntimeById((prev) => {
                 const next = new Map(prev)

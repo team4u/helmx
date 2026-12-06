@@ -27,6 +27,7 @@ import type {
   ConversationSummary,
   NodeInfo,
   PluginClientContext as PluginClientContextType,
+  PluginSummary,
   Profile,
 } from '@helmx/protocol/browser'
 import {
@@ -64,6 +65,7 @@ const {
   parsePresetsDoc,
   parseSessionsDoc,
   parseSummaryDoc,
+  resolveTerminalStatusPresentation,
 } = await import('../src/terminal/client/types.ts')
 const {
   TERMINAL_TICKET_ENDPOINT,
@@ -76,6 +78,14 @@ const {
   getActiveWebglLeaseOwner,
   resetWebglLeaseRegistryForTest,
 } = await import('../src/terminal/client/xterm-manager.ts')
+const {
+  attachCopyOnSelect,
+  copyTextPreservingFocus,
+  decodeOsc52Payload,
+  extractTerminalUrls,
+} = await import('../src/terminal/client/clipboard-links.ts')
+const { attachMobileViewportPan } = await import('../src/terminal/client/mobile-helpers.ts')
+const { UrlExtractorDrawer } = await import('../src/terminal/client/UrlExtractorDrawer.tsx')
 const { TerminalViewport } = await import('../src/terminal/client/TerminalViewport.tsx')
 const { CreateTerminalDrawer, PresetManagerDrawer } = await import(
   '../src/terminal/client/TerminalDrawers.tsx'
@@ -147,7 +157,9 @@ interface FakeXtermTracker {
   fits: number
   webglCreations: number
   webglDisposals: number
-  searchCalls: Array<{ dir: 'next' | 'prev' | 'clear'; query?: string }>
+  atlasClears: number
+  searchCalls: Array<{ dir: 'next' | 'prev' | 'clear'; query?: string; opts?: unknown }>
+  emitSearchResults?: (res: { resultIndex: number; resultCount: number }) => void
 }
 
 class FakeTerminal {
@@ -160,6 +172,8 @@ class FakeTerminal {
   written: Array<string | Uint8Array> = []
   resetCount = 0
   scrollBottomCount = 0
+  clearAtlasCount = 0
+  selectionText = ''
   disposed = false
   bufferLines: Array<{ text: string; isWrapped: boolean }> = [
     { text: 'line-1: hello from tmux', isWrapped: false },
@@ -167,9 +181,22 @@ class FakeTerminal {
   ]
   private dataListeners: Array<(data: string) => void> = []
   private bellListeners: Array<() => void> = []
+  private oscHandlers = new Map<number, (data: string) => boolean>()
+
+  parser = {
+    registerOscHandler: (id: number, cb: (data: string) => boolean): { dispose(): void } => {
+      this.oscHandlers.set(id, cb)
+      return {
+        dispose: () => {
+          this.oscHandlers.delete(id)
+        },
+      }
+    },
+  }
 
   buffer = {
     active: {
+      cursorY: 0,
       get length() {
         return 0
       },
@@ -183,6 +210,7 @@ class FakeTerminal {
     const bufferLines = this.bufferLines
     this.buffer = {
       active: {
+        cursorY: 0,
         get length() {
           return bufferLines.length
         },
@@ -220,6 +248,33 @@ class FakeTerminal {
 
   reset(): void {
     this.resetCount += 1
+  }
+
+  clearTextureAtlas(): void {
+    this.clearAtlasCount += 1
+    if (FakeTerminal.tracker) FakeTerminal.tracker.atlasClears += 1
+  }
+
+  hasSelection(): boolean {
+    return this.selectionText.length > 0
+  }
+
+  getSelection(): string {
+    return this.selectionText
+  }
+
+  clearSelection(): void {
+    this.selectionText = ''
+  }
+
+  paste(text: string): void {
+    this.emitUserInput(text)
+  }
+
+  attachCustomKeyEventHandler(): void {}
+
+  registerLinkProvider(): { dispose(): void } {
+    return { dispose: () => {} }
   }
 
   focus(): void {}
@@ -262,6 +317,7 @@ function createFakeXtermCtors(): { ctors: XtermAddonConstructors; tracker: FakeX
     fits: 0,
     webglCreations: 0,
     webglDisposals: 0,
+    atlasClears: 0,
     searchCalls: [],
   }
   FakeTerminal.tracker = tracker
@@ -282,13 +338,28 @@ function createFakeXtermCtors(): { ctors: XtermAddonConstructors; tracker: FakeX
   }
 
   class FakeSearchAddon {
-    activate(): void {}
-    findNext(query: string): boolean {
-      tracker.searchCalls.push({ dir: 'next', query })
+    private listeners: Array<(res: { resultIndex: number; resultCount: number }) => void> = []
+    activate(): void {
+      tracker.emitSearchResults = (res) => {
+        for (const cb of this.listeners) cb(res)
+      }
+    }
+    onDidChangeResults(
+      cb: (res: { resultIndex: number; resultCount: number }) => void,
+    ): { dispose(): void } {
+      this.listeners.push(cb)
+      return {
+        dispose: () => {
+          this.listeners = this.listeners.filter((l) => l !== cb)
+        },
+      }
+    }
+    findNext(query: string, opts?: unknown): boolean {
+      tracker.searchCalls.push({ dir: 'next', query, opts })
       return true
     }
-    findPrevious(query: string): boolean {
-      tracker.searchCalls.push({ dir: 'prev', query })
+    findPrevious(query: string, opts?: unknown): boolean {
+      tracker.searchCalls.push({ dir: 'prev', query, opts })
       return true
     }
     clearDecorations(): void {
@@ -339,7 +410,7 @@ interface SpyHarness {
   ctx: PluginClientContextType
   hostPort: PluginClientHostPort
   uiStore: UiStateStore
-  actionCalls: Array<{ actionId: string; input: unknown }>
+  actionCalls: Array<{ actionId: string; input: unknown; pluginId?: string }>
   openScreenCalls: string[]
   openSplitCalls: string[]
   standbyCalls: Array<{ profileId: string; options: unknown }>
@@ -353,7 +424,8 @@ function createHarness(options?: {
   docs?: Record<string, unknown>
   nodes?: NodeInfo[]
   profiles?: Profile[]
-  onAction?: (actionId: string, input: unknown) => unknown | Promise<unknown>
+  plugins?: PluginSummary[]
+  onAction?: (actionId: string, input: unknown, pluginId?: string) => unknown | Promise<unknown>
 }): SpyHarness {
   const locale = options?.locale ?? 'zh-CN'
   const theme = options?.theme ?? 'dark'
@@ -365,6 +437,13 @@ function createHarness(options?: {
   const profiles: Profile[] = options?.profiles ?? [
     { id: 'assistant', name: 'Assistant' } as Profile,
   ]
+  const pluginsSnapshot = {
+    plugins: options?.plugins ?? [
+      { id: 'builtin:changes', enabled: true, status: 'active' } as PluginSummary,
+      { id: 'builtin:port-forward', enabled: true, status: 'active' } as PluginSummary,
+    ],
+    screens: [],
+  }
 
   const actionCalls: SpyHarness['actionCalls'] = []
   const openScreenCalls: string[] = []
@@ -373,9 +452,13 @@ function createHarness(options?: {
   const closeScreenCalls: string[] = []
   const notifications: SpyHarness['notifications'] = []
 
-  const invokeAction = async (actionId: string, input: unknown): Promise<unknown> => {
-    actionCalls.push({ actionId, input })
-    if (options?.onAction) return await options.onAction(actionId, input)
+  const invokeAction = async (
+    actionId: string,
+    input: unknown,
+    pluginId?: string,
+  ): Promise<unknown> => {
+    actionCalls.push({ actionId, input, ...(pluginId ? { pluginId } : {}) })
+    if (options?.onAction) return await options.onAction(actionId, input, pluginId)
     if (actionId === 'probe_node') {
       return {
         nodeId: (input as { nodeId?: string })?.nodeId ?? 'local',
@@ -391,6 +474,20 @@ function createHarness(options?: {
         ],
       }
     }
+    if (actionId === 'preset_models') {
+      const pid = (input as { presetId?: string })?.presetId ?? 'agy'
+      return {
+        presetId: pid,
+        supported: pid !== 'shell',
+        modelFlag: '--model',
+        defaultModel: 'gemini-3-pro',
+        probed: true,
+        items: [
+          { id: 'gemini-3-pro', label: 'Gemini 3 Pro (Live)', source: 'cli' },
+          { id: 'claude-opus-4-6', label: 'Claude Opus 4.6 (Live)', source: 'cli' },
+        ],
+      }
+    }
     if (actionId === 'create') {
       return { id: 'term-new-1' }
     }
@@ -399,7 +496,7 @@ function createHarness(options?: {
 
   const ctx: PluginClientContextType = {
     pluginId: TERMINAL_PLUGIN_ID,
-    callAction: (actionId, input) => invokeAction(actionId, input),
+    callAction: (actionId, input, callOpts) => invokeAction(actionId, input, callOpts?.pluginId),
     fetchRoute: async () => new Response('{}', { status: 200 }),
     submitInput: async () => {},
     openScreen: (target) => openScreenCalls.push(target),
@@ -438,7 +535,7 @@ function createHarness(options?: {
     getConversationPendingAsks: () => [],
     subscribeConversationPendingAsks: () => () => {},
     loadConversationDetail: () => undefined,
-    getPluginsSnapshot: () => ({ plugins: [], screens: [] }),
+    getPluginsSnapshot: () => pluginsSnapshot,
     subscribePlugins: () => () => {},
     getNodes: () => nodes,
     subscribeNodes: () => () => {},
@@ -1275,6 +1372,521 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(EMOJI_RE.test(mountedSettings.container.textContent ?? ''), false)
     } finally {
       await mountedSettings.unmount()
+    }
+  })
+
+  test('resolveTerminalStatusPresentation aligns with ConversationStatusLight and TerminalViewport shows ZERO idle dot or running badge', TIMEOUT, async () => {
+    const baseIdle = {
+      processState: 'running' as const,
+      agentSignal: { kind: 'unknown' as const, source: 'none' as const, confidence: 'low' as const, updatedAt: 0 },
+      unreadAttention: false,
+    }
+    // Idle unknown & idle_hint -> calm (no dot, no badge)
+    const idleUnknown = resolveTerminalStatusPresentation(baseIdle, 'zh-CN')
+    assert.equal(idleUnknown.tone, null)
+    assert.equal(idleUnknown.badgeLabel, undefined)
+
+    const idleHint = resolveTerminalStatusPresentation(
+      { ...baseIdle, agentSignal: { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', updatedAt: 1 } },
+      'zh-CN',
+    )
+    assert.equal(idleHint.tone, null)
+    assert.equal(idleHint.badgeLabel, undefined)
+
+    // Read exited -> calm (no dot, no badge)
+    const readExited = resolveTerminalStatusPresentation(
+      { ...baseIdle, processState: 'exited', exitCode: 0, unreadAttention: false },
+      'zh-CN',
+    )
+    assert.equal(readExited.tone, null)
+    assert.equal(readExited.badgeLabel, undefined)
+
+    // Unread exited (0 vs non-zero)
+    const unreadExitedOk = resolveTerminalStatusPresentation(
+      { ...baseIdle, processState: 'exited', exitCode: 0, unreadAttention: true },
+      'zh-CN',
+    )
+    assert.equal(unreadExitedOk.tone, 'done')
+    assert.equal(unreadExitedOk.badgeLabel, '已退出')
+
+    const unreadExitedErr = resolveTerminalStatusPresentation(
+      { ...baseIdle, processState: 'exited', exitCode: 137, unreadAttention: true },
+      'zh-CN',
+    )
+    assert.equal(unreadExitedErr.tone, 'failed')
+    assert.equal(unreadExitedErr.badgeLabel, '已退出')
+
+    // Working, needs_attention, unread done, starting, offline, error
+    const working = resolveTerminalStatusPresentation(
+      { ...baseIdle, agentSignal: { kind: 'working', source: 'hook', confidence: 'high', updatedAt: 2 } },
+      'zh-CN',
+    )
+    assert.equal(working.tone, 'working')
+    assert.equal(working.badgeLabel, '工作中')
+
+    const blocked = resolveTerminalStatusPresentation(
+      { ...baseIdle, agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', summary: 'Approve?', updatedAt: 2 } },
+      'zh-CN',
+    )
+    assert.equal(blocked.tone, 'blocked')
+    assert.equal(blocked.badgeLabel, '待确认')
+    assert.ok(blocked.tooltip.includes('Approve?'))
+
+    const unreadDone = resolveTerminalStatusPresentation(
+      { ...baseIdle, unreadAttention: true },
+      'zh-CN',
+    )
+    assert.equal(unreadDone.tone, 'done')
+    assert.equal(unreadDone.badgeLabel, '已完成')
+
+    const offline = resolveTerminalStatusPresentation(
+      { ...baseIdle, processState: 'offline' },
+      'en',
+    )
+    assert.equal(offline.tone, 'idle')
+    assert.equal(offline.badgeLabel, 'Offline')
+
+    const errored = resolveTerminalStatusPresentation(
+      { ...baseIdle, processState: 'error', error: 'tmux crash' },
+      'en',
+    )
+    assert.equal(errored.tone, 'failed')
+    assert.equal(errored.badgeLabel, 'Error')
+    assert.ok(errored.tooltip.includes('tmux crash'))
+
+    // Mount idle TerminalViewport -> ZERO StatusLight dot and ZERO green "运行中" badge
+    const { ctors } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN' })
+    const idleTerminal = {
+      id: 'term-idle-1',
+      nodeId: 'local',
+      cwd: '/workspace/app',
+      title: 'shell @ app',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: { kind: 'idle_hint' as const, source: 'output_heuristic' as const, confidence: 'low' as const, updatedAt: 0 },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal: idleTerminal,
+        active: true,
+        inlineDrawer: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-idle',
+          webSocketFactory: (url) => new FakeWebSocket(url),
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+    try {
+      assert.ok(mounted.container.querySelector('.helmx-status-light') === null)
+      const metaText = mounted.container.querySelector('.term-viewport-meta')?.textContent ?? ''
+      assert.equal(metaText.includes('运行中'), false)
+      assert.equal(metaText.includes('静默提示'), false)
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  test('CreateTerminalDrawer hides Model field for shell, loads preset_models & passes model for agy, and refreshes models on click', TIMEOUT, async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const presets = parsePresetsDoc({ items: [] })
+
+    const mounted = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: true,
+        inline: true,
+        nodes: harness.hostPort.getNodes?.(),
+        presets,
+        initialNodeId: 'local',
+        initialCwd: '/workspace/proj',
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      // Default preset is `shell` (no modelFlag) -> Model picker MUST be hidden
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-model-picker"]') === null)
+      assert.equal(harness.actionCalls.some((c) => c.actionId === 'preset_models'), false)
+
+      // Switch to `agy` -> Model picker appears and probes `preset_models`
+      const agyRow = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('Antigravity (agy)'),
+      )
+      assert.ok(agyRow !== undefined)
+      await act(async () => {
+        agyRow.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-model-picker"]') !== null)
+      assert.ok(mounted.container.querySelector('select') === null)
+      assert.ok(
+        harness.actionCalls.some(
+          (c) =>
+            c.actionId === 'preset_models' &&
+            (c.input as { presetId?: string; nodeId?: string }).presetId === 'agy',
+        ),
+      )
+
+      // Click Refresh models button -> sends `refresh: true`
+      const refreshBtn = mounted.container.querySelector(
+        'button[aria-label="刷新模型列表"]',
+      ) as HTMLButtonElement | null
+      assert.ok(refreshBtn !== null)
+      await act(async () => {
+        refreshBtn.click()
+        await new Promise((r) => setTimeout(r, 15))
+      })
+      assert.ok(
+        harness.actionCalls.some(
+          (c) =>
+            c.actionId === 'preset_models' &&
+            (c.input as { refresh?: boolean }).refresh === true,
+        ),
+      )
+
+      // Submit passes selected `model`
+      const createBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === '创建',
+      )
+      assert.ok(createBtn !== undefined)
+      await act(async () => {
+        createBtn.click()
+        await Promise.resolve()
+      })
+      const createCall = harness.actionCalls.find((c) => c.actionId === 'create')
+      assert.ok(createCall !== undefined)
+      assert.equal((createCall.input as { model?: string }).model, 'gemini-3-pro')
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
+  test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDrawer gates Port Forward on active plugin and remote node', TIMEOUT, async () => {
+    const fakeBufferTerm = {
+      buffer: {
+        active: {
+          length: 5,
+          getLine(idx: number) {
+            const lines = [
+              { text: 'Visit https://example.com/oauth?client=abc', isWrapped: false },
+              { text: '&redirect=https%3A%2F%2Fapp.test/cb).', isWrapped: true },
+              { text: 'Local dev server: http://localhost:5173/dashboard,', isWrapped: false },
+              { text: 'WebSocket ready at ws://127.0.0.1:8080/live', isWrapped: false },
+              { text: 'Duplicate older: https://example.com/oauth?client=abc&redirect=https%3A%2F%2Fapp.test/cb', isWrapped: false },
+            ]
+            const entry = lines[idx]
+            if (!entry) return undefined
+            return {
+              isWrapped: entry.isWrapped,
+              translateToString: () => entry.text,
+            }
+          },
+        },
+      },
+    }
+
+    const extracted = extractTerminalUrls(fakeBufferTerm as never)
+    assert.equal(extracted.length, 3)
+    // Deduplicated newest-first: example.com appeared last so it is first!
+    assert.equal(extracted[0]!.url, 'https://example.com/oauth?client=abc&redirect=https%3A%2F%2Fapp.test/cb')
+    assert.equal(extracted[1]!.url, 'ws://127.0.0.1:8080/live')
+    assert.equal(extracted[1]!.isLocalhost, true)
+    assert.equal(extracted[1]!.port, 8080)
+    assert.equal(extracted[2]!.url, 'http://localhost:5173/dashboard')
+    assert.equal(extracted[2]!.isLocalhost, true)
+    assert.equal(extracted[2]!.port, 5173)
+
+    const remoteTerminal = {
+      id: 'term-remote-1',
+      nodeId: 'gpu-1',
+      cwd: '/srv/app',
+      title: 'dev-server',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: { kind: 'unknown' as const, source: 'none' as const, confidence: 'low' as const, updatedAt: 0 },
+      unreadAttention: false,
+      attachedClients: 1,
+      nodeOnline: true,
+    }
+
+    // 1. Remote node + builtin:port-forward active -> Port Forward button shown & calls cross-plugin create
+    const harnessActive = createHarness({
+      locale: 'zh-CN',
+      plugins: [{ id: 'builtin:port-forward', enabled: true, status: 'active' } as PluginSummary],
+    })
+    const mountedActive = await mountInHost(
+      React.createElement(UrlExtractorDrawer, {
+        open: true,
+        inline: true,
+        terminal: remoteTerminal,
+        urls: extracted,
+        onClose: () => {},
+      }),
+      harnessActive,
+    )
+    try {
+      assert.ok(mountedActive.container.querySelector('[data-testid="terminal-url-drawer"]') !== null)
+      const pfBtns = [...mountedActive.container.querySelectorAll('button')].filter((b) =>
+        (b.textContent ?? '').includes('一键端口转发'),
+      )
+      assert.equal(pfBtns.length, 2) // 8080 and 5173 (not example.com)
+      await act(async () => {
+        pfBtns[0]!.click()
+        await Promise.resolve()
+      })
+      const pfCall = harnessActive.actionCalls.find(
+        (c) => c.pluginId === 'builtin:port-forward' && c.actionId === 'create',
+      )
+      assert.ok(pfCall !== undefined)
+      assert.equal((pfCall.input as { nodeId?: string; targetPort?: number }).nodeId, 'gpu-1')
+      assert.equal((pfCall.input as { listenPort?: number }).listenPort, 8080)
+    } finally {
+      await mountedActive.unmount()
+    }
+
+    // 2. Remote node + builtin:port-forward disabled -> Port Forward button hidden cleanly
+    const harnessDisabled = createHarness({
+      locale: 'zh-CN',
+      plugins: [{ id: 'builtin:port-forward', enabled: false, status: 'disabled' } as PluginSummary],
+    })
+    const mountedDisabled = await mountInHost(
+      React.createElement(UrlExtractorDrawer, {
+        open: true,
+        inline: true,
+        terminal: remoteTerminal,
+        urls: extracted,
+        onClose: () => {},
+      }),
+      harnessDisabled,
+    )
+    try {
+      const pfBtns = [...mountedDisabled.container.querySelectorAll('button')].filter((b) =>
+        (b.textContent ?? '').includes('一键端口转发'),
+      )
+      assert.equal(pfBtns.length, 0)
+    } finally {
+      await mountedDisabled.unmount()
+    }
+
+    // 3. Local node + builtin:port-forward active -> Port Forward button hidden cleanly
+    const mountedLocal = await mountInHost(
+      React.createElement(UrlExtractorDrawer, {
+        open: true,
+        inline: true,
+        terminal: { ...remoteTerminal, nodeId: 'local' },
+        urls: extracted,
+        onClose: () => {},
+      }),
+      harnessActive,
+    )
+    try {
+      const pfBtns = [...mountedLocal.container.querySelectorAll('button')].filter((b) =>
+        (b.textContent ?? '').includes('一键端口转发'),
+      )
+      assert.equal(pfBtns.length, 0)
+    } finally {
+      await mountedLocal.unmount()
+    }
+  })
+
+  test('XtermManager.setFitFrozen freezes resize emissions and flushes on unfreeze; setTheme calls public clearTextureAtlas', TIMEOUT, async () => {
+    const { ctors, tracker } = createFakeXtermCtors()
+    const resizeEvents: Array<{ cols: number; rows: number }> = []
+
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    el.getBoundingClientRect = () =>
+      ({ width: 800, height: 480, top: 0, left: 0, right: 800, bottom: 480, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+
+    const mgr = new XtermManager({
+      leaseId: 'term-freeze',
+      theme: 'dark',
+      fontSize: 13,
+      active: true,
+      resizeDebounceMs: 15,
+      onResize: (cols, rows) => resizeEvents.push({ cols, rows }),
+      ctors,
+    })
+    mgr.mount(el)
+    const initialFits = tracker.fits
+    const initialAtlasClears = tracker.atlasClears
+    assert.equal(resizeEvents.length, 1)
+
+    // Freeze fit -> fitIfVisible & scheduleFit MUST be skipped
+    mgr.setFitFrozen(true)
+    assert.equal(mgr.isFitFrozen, true)
+    assert.equal(mgr.fitIfVisible(true), false)
+    mgr.scheduleFit(true)
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(tracker.fits, initialFits)
+
+    // Unfreeze -> flushes one debounced fit
+    mgr.setFitFrozen(false)
+    assert.equal(mgr.isFitFrozen, false)
+    await new Promise((r) => setTimeout(r, 35))
+    assert.equal(tracker.fits, initialFits + 1)
+
+    // Theme switch calls public clearTextureAtlas()
+    mgr.setTheme('light')
+    assert.ok(tracker.atlasClears > initialAtlasClears)
+
+    mgr.dispose()
+    el.remove()
+  })
+
+  test('copy-on-select respects >4px drag threshold, copyTextPreservingFocus restores activeElement, OSC 52 rejects read queries, and mobile viewport pan translates GPU canvas', TIMEOUT, async () => {
+    ensureHappyDom({ react: React })
+
+    // 1. copyTextPreservingFocus fallback restores document.activeElement
+    const prevClipboard = navigator.clipboard
+    const prevExecCommand = document.execCommand
+    let execCalled = false
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+    document.execCommand = ((cmd: string) => {
+      if (cmd === 'copy') {
+        execCalled = true
+        return true
+      }
+      return false
+    }) as typeof document.execCommand
+
+    const focusTarget = document.createElement('textarea')
+    document.body.appendChild(focusTarget)
+    focusTarget.focus()
+    assert.ok(document.activeElement === focusTarget)
+
+    try {
+      const copied = await copyTextPreservingFocus('hello-lan-clipboard')
+      assert.equal(copied, true)
+      assert.equal(execCalled, true)
+      assert.ok(document.activeElement === focusTarget)
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { value: prevClipboard, configurable: true })
+      document.execCommand = prevExecCommand
+      focusTarget.remove()
+    }
+
+    // 2. Copy-on-select drag threshold (>4px)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const copiedTexts: string[] = []
+    let currentSel = 'selected-command'
+    const fakeTerm = {
+      hasSelection: () => currentSel.length > 0,
+      getSelection: () => currentSel,
+      clearSelection: () => {
+        currentSel = ''
+      },
+    }
+    const detach = attachCopyOnSelect({
+      container,
+      getTerminal: () => fakeTerm as never,
+      isEnabled: () => true,
+      copyImpl: async (txt) => {
+        copiedTexts.push(txt)
+        return true
+      },
+    })
+
+    const downEvt = typeof PointerEvent !== 'undefined' ? 'pointerdown' : 'mousedown'
+    const upEvt = typeof PointerEvent !== 'undefined' ? 'pointerup' : 'mouseup'
+    const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent
+
+    // Small click (<=4px) -> MUST NOT copy
+    container.dispatchEvent(new EventCtor(downEvt, { clientX: 10, clientY: 10, button: 0 }))
+    container.dispatchEvent(new EventCtor(upEvt, { clientX: 13, clientY: 12, button: 0 }))
+    await Promise.resolve()
+    assert.equal(copiedTexts.length, 0)
+
+    // Drag >4px -> MUST copy
+    container.dispatchEvent(new EventCtor(downEvt, { clientX: 10, clientY: 10, button: 0 }))
+    container.dispatchEvent(new EventCtor(upEvt, { clientX: 40, clientY: 10, button: 0 }))
+    await Promise.resolve()
+    assert.deepEqual(copiedTexts, ['selected-command'])
+
+    detach()
+    container.remove()
+
+    // 3. OSC 52 decoder: accepts write, rejects '?' query
+    assert.equal(decodeOsc52Payload('c;aGVsbG8='), 'hello')
+    assert.equal(decodeOsc52Payload('c;?'), null)
+
+    // 4. Mobile viewport pan applies GPU translate3d without resizing tmux rows
+    const panEl = document.createElement('div')
+    document.body.appendChild(panEl)
+    const pan = attachMobileViewportPan(panEl, () => 0.9, {
+      getLockedHeight: () => 600,
+      getVisibleHeight: () => 300,
+    })
+    pan.setActive(true)
+    assert.ok(pan.getOffsetPx() > 0)
+    assert.ok(panEl.style.transform.includes('translate3d(0, -'))
+    pan.setActive(false)
+    assert.equal(pan.getOffsetPx(), 0)
+    assert.equal(panEl.style.transform, '')
+    pan.dispose()
+    panEl.remove()
+  })
+
+  test('TerminalWorkspaceScreen hides builtin:changes split button cleanly when builtin:changes is disabled', TIMEOUT, async () => {
+    const { ctors } = createFakeXtermCtors()
+    const harness = createHarness({
+      locale: 'zh-CN',
+      plugins: [{ id: 'builtin:changes', enabled: false, status: 'disabled' } as PluginSummary],
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
+          items: [
+            {
+              id: 'term-local-1',
+              nodeId: 'local',
+              cwd: '/workspace/proj',
+              title: 'shell · proj',
+              presetId: 'shell',
+              generation: 1,
+              createdAt: 1000,
+              desiredState: 'open',
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: { items: [] },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+    })
+    const mounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: { id: 'term-local-1' },
+        inlineDrawer: true,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-no-changes',
+          webSocketFactory: (url) => new FakeWebSocket(url),
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+      { multiDocHosted: true, active: true },
+    )
+    try {
+      const splitBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('分屏 Diff'),
+      )
+      assert.equal(splitBtn, undefined)
+    } finally {
+      await mounted.unmount()
     }
   })
 })

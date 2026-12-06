@@ -16,12 +16,15 @@ import {
   ConfirmDialog,
   DetailDrawer,
   Field,
+  HelperText,
   HelmxIcon,
+  IconButton,
   Input,
   List,
   ListRow,
   LoadingState,
   MonoId,
+  SearchBox,
   Select,
   Stack,
   Textarea,
@@ -37,14 +40,19 @@ import {
   TERMINAL_COPY,
   formatErrorMessage,
   formatTmuxVersionBadge,
+  parsePresetModelsResult,
   parseProbeNodeResult,
   resolvePresetIcon,
   type TerminalCreateInput,
   type TerminalCreateResult,
   type TerminalPreset,
+  type TerminalPresetModelsResult,
   type TerminalPresetStatusStrategy,
   type TerminalProbeNodeResult,
 } from './types.ts'
+
+const MODEL_DEFAULT_SENTINEL = '__default__'
+const MODEL_CUSTOM_SENTINEL = '__custom__'
 
 // ---------------------------------------------------------------------------
 // CreateTerminalDrawer
@@ -88,6 +96,11 @@ export function CreateTerminalDrawer({
   const [nodeId, setNodeId] = useState(defaultNodeId)
   const [cwd, setCwd] = useState(initialCwd ?? '')
   const [presetId, setPresetId] = useState(presets[0]?.id ?? 'shell')
+  const [modelChoice, setModelChoice] = useState<string>(MODEL_DEFAULT_SENTINEL)
+  const [customModel, setCustomModel] = useState('')
+  const [modelFilter, setModelFilter] = useState('')
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsResult, setModelsResult] = useState<TerminalPresetModelsResult | null>(null)
   const [title, setTitle] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -96,6 +109,16 @@ export function CreateTerminalDrawer({
   const [probeError, setProbeError] = useState<string | null>(null)
 
   const prevOpenRef = useRef(false)
+  const modelsReqSeqRef = useRef(0)
+  const userTouchedModelRef = useRef(false)
+
+  const selectedPreset = useMemo(
+    () => presets.find((p) => p.id === presetId),
+    [presets, presetId],
+  )
+  const hasModelFlag = Boolean(
+    selectedPreset?.modelFlag && selectedPreset.modelFlag.trim() !== '',
+  )
 
   // Reset form fields strictly on the closed -> open transition so selecting a preset
   // or receiving catalog updates never wipes the user's nodeId, cwd, or title.
@@ -103,11 +126,17 @@ export function CreateTerminalDrawer({
     const justOpened = open && !prevOpenRef.current
     prevOpenRef.current = open
     if (!justOpened) return
+    const firstPreset = presets[0]
     setNodeId(defaultNodeId)
     setCwd(initialCwd ?? '')
     setTitle('')
     setSubmitError(null)
-    setPresetId(presets[0]?.id ?? 'shell')
+    setPresetId(firstPreset?.id ?? 'shell')
+    setModelChoice(firstPreset?.defaultModel ?? MODEL_DEFAULT_SENTINEL)
+    setCustomModel('')
+    setModelFilter('')
+    setModelsResult(null)
+    userTouchedModelRef.current = false
   }, [open, defaultNodeId, initialCwd, presets])
 
   // Keep presetId valid if the presets list changes while open, without resetting other fields.
@@ -117,6 +146,51 @@ export function CreateTerminalDrawer({
       setPresetId(presets[0]!.id)
     }
   }, [open, presets, presetId])
+
+  const loadPresetModels = useCallback(
+    async (targetPresetId: string, targetNodeId: string, refresh: boolean): Promise<void> => {
+      const seq = ++modelsReqSeqRef.current
+      setModelsLoading(true)
+      try {
+        const raw = await ctx.callAction('preset_models', {
+          presetId: targetPresetId,
+          ...(targetNodeId !== '' ? { nodeId: targetNodeId } : {}),
+          ...(refresh ? { refresh: true } : {}),
+        })
+        if (seq !== modelsReqSeqRef.current) return
+        const parsed = parsePresetModelsResult(targetPresetId, raw)
+        setModelsResult(parsed)
+        if (!userTouchedModelRef.current && parsed.defaultModel) {
+          setModelChoice(parsed.defaultModel)
+        }
+      } catch (err) {
+        if (seq !== modelsReqSeqRef.current) return
+        setModelsResult({
+          presetId: targetPresetId,
+          supported: true,
+          probed: false,
+          probeReason: formatErrorMessage(err),
+          items: [],
+        })
+      } finally {
+        if (seq === modelsReqSeqRef.current) {
+          setModelsLoading(false)
+        }
+      }
+    },
+    [ctx],
+  )
+
+  // Probe live CLI models whenever an eligible preset & node are active.
+  useEffect(() => {
+    if (!open || !hasModelFlag || !nodeId) {
+      modelsReqSeqRef.current += 1
+      setModelsLoading(false)
+      setModelsResult(null)
+      return
+    }
+    void loadPresetModels(presetId, nodeId, false)
+  }, [open, hasModelFlag, presetId, nodeId, loadPresetModels])
 
   const runProbe = useCallback(
     async (targetNodeId: string): Promise<void> => {
@@ -173,6 +247,63 @@ export function CreateTerminalDrawer({
     return map
   }, [probeResult])
 
+  const availableModels = useMemo(() => {
+    const byId = new Map<string, { id: string; label: string; source: 'static' | 'cli' }>()
+    if (modelsResult && modelsResult.presetId === presetId && modelsResult.items.length > 0) {
+      for (const item of modelsResult.items) {
+        byId.set(item.id, item)
+      }
+    }
+    if (selectedPreset?.models) {
+      for (const m of selectedPreset.models) {
+        if (!byId.has(m.id)) {
+          byId.set(m.id, { id: m.id, label: m.label, source: m.source ?? 'static' })
+        }
+      }
+    }
+    return Array.from(byId.values())
+  }, [modelsResult, presetId, selectedPreset])
+
+  const modelSelectOptions = useMemo<SelectOption<string>[]>(() => {
+    const q = modelFilter.trim().toLowerCase()
+    const filtered =
+      q === ''
+        ? availableModels
+        : availableModels.filter(
+            (m) =>
+              m.id.toLowerCase().includes(q) ||
+              m.label.toLowerCase().includes(q) ||
+              m.id === modelChoice,
+          )
+    const opts: SelectOption<string>[] = [
+      { value: MODEL_DEFAULT_SENTINEL, label: t(TERMINAL_COPY.modelDefault) },
+      ...filtered.map((m) => ({
+        value: m.id,
+        label: m.label,
+        meta:
+          m.source === 'cli'
+            ? t(TERMINAL_COPY.modelsLiveSource)
+            : t(TERMINAL_COPY.modelsStaticSource),
+      })),
+      { value: MODEL_CUSTOM_SENTINEL, label: t(TERMINAL_COPY.modelCustom) },
+    ]
+    if (
+      modelChoice !== MODEL_DEFAULT_SENTINEL &&
+      modelChoice !== MODEL_CUSTOM_SENTINEL &&
+      !opts.some((o) => o.value === modelChoice)
+    ) {
+      opts.splice(1, 0, { value: modelChoice, label: modelChoice })
+    }
+    return opts
+  }, [availableModels, modelFilter, modelChoice, t])
+
+  const resolvedModel = useMemo(() => {
+    if (!hasModelFlag) return ''
+    if (modelChoice === MODEL_CUSTOM_SENTINEL) return customModel.trim()
+    if (modelChoice === MODEL_DEFAULT_SENTINEL) return ''
+    return modelChoice.trim()
+  }, [hasModelFlag, modelChoice, customModel])
+
   const nodeBlocked = probeResult !== null && (!probeResult.supported || !probeResult.tmuxAvailable)
   const canCreate = !submitting && nodeId.trim() !== '' && cwd.trim() !== '' && !nodeBlocked
 
@@ -185,6 +316,7 @@ export function CreateTerminalDrawer({
         nodeId: nodeId.trim(),
         cwd: cwd.trim(),
         presetId,
+        ...(resolvedModel !== '' ? { model: resolvedModel } : {}),
         ...(title.trim() !== '' ? { title: title.trim() } : {}),
         ...(conversationId !== undefined ? { conversationId } : {}),
         requestId: `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -337,7 +469,12 @@ export function CreateTerminalDrawer({
                       ) : undefined
                     }
                     onSelect={() => {
-                      if (!submitting) setPresetId(preset.id)
+                      if (submitting) return
+                      setPresetId(preset.id)
+                      userTouchedModelRef.current = false
+                      setModelChoice(preset.defaultModel ?? MODEL_DEFAULT_SENTINEL)
+                      setCustomModel('')
+                      setModelFilter('')
                     }}
                     tone={unavailable && isSelected ? 'warn' : 'default'}
                   />
@@ -345,6 +482,65 @@ export function CreateTerminalDrawer({
               })}
             </List>
           </Field>
+
+          {hasModelFlag ? (
+            <Field label={t(TERMINAL_COPY.fieldModel)} htmlFor={false}>
+              <Stack gap="xs">
+                {availableModels.length > 4 ? (
+                  <SearchBox
+                    size="sm"
+                    surface="subtle"
+                    value={modelFilter}
+                    placeholder={t(TERMINAL_COPY.modelSearchPlaceholder)}
+                    onChange={setModelFilter}
+                  />
+                ) : null}
+                <div className="term-model-row" data-testid="terminal-model-picker">
+                  <div className="term-model-select-wrap">
+                    <Select
+                      size="md"
+                      inline={inline}
+                      disabled={submitting}
+                      value={modelChoice}
+                      popoverClassName="helmx-select-popover-wide"
+                      options={modelSelectOptions}
+                      onChange={(e) => {
+                        userTouchedModelRef.current = true
+                        setModelChoice(e.target.value)
+                      }}
+                    />
+                  </div>
+                  <IconButton
+                    variant="secondary"
+                    size="md"
+                    icon="refresh-cw"
+                    pending={modelsLoading}
+                    disabled={submitting || !nodeId}
+                    label={t(TERMINAL_COPY.refreshModels)}
+                    onClick={() => void loadPresetModels(presetId, nodeId, true)}
+                  />
+                </div>
+                {modelChoice === MODEL_CUSTOM_SENTINEL ? (
+                  <Input
+                    mono
+                    size="md"
+                    value={customModel}
+                    disabled={submitting}
+                    placeholder={t(TERMINAL_COPY.modelCustomPlaceholder)}
+                    onChange={(e) => setCustomModel(e.target.value)}
+                  />
+                ) : null}
+                {modelsLoading ? (
+                  <HelperText>{t(TERMINAL_COPY.loadingModels)}</HelperText>
+                ) : modelsResult !== null && !modelsResult.probed ? (
+                  <HelperText>
+                    {t(TERMINAL_COPY.modelsStaticFallback)}
+                    {modelsResult.probeReason ? ` · ${modelsResult.probeReason}` : ''}
+                  </HelperText>
+                ) : null}
+              </Stack>
+            </Field>
+          ) : null}
 
           <Field label={t(TERMINAL_COPY.fieldTitle)}>
             <Input
@@ -373,6 +569,8 @@ interface PresetDraft {
   probeBinary: string
   statusStrategy: TerminalPresetStatusStrategy
   blockedPatternsText: string
+  modelFlag: string
+  defaultModel: string
   isNew: boolean
   builtin: boolean
 }
@@ -387,6 +585,8 @@ function emptyPresetDraft(): PresetDraft {
     probeBinary: '',
     statusStrategy: 'agent-heuristic',
     blockedPatternsText: '',
+    modelFlag: '',
+    defaultModel: '',
     isNew: true,
     builtin: false,
   }
@@ -402,6 +602,8 @@ function presetToDraft(preset: TerminalPreset): PresetDraft {
     probeBinary: preset.probeBinary ?? '',
     statusStrategy: preset.statusStrategy ?? 'shell',
     blockedPatternsText: (preset.blockedPatterns ?? []).join('\n'),
+    modelFlag: preset.modelFlag ?? '',
+    defaultModel: preset.defaultModel ?? '',
     isNew: false,
     builtin: preset.builtin === true,
   }
@@ -483,6 +685,8 @@ export function PresetManagerDrawer({
         ...(draft.probeBinary.trim() !== '' ? { probeBinary: draft.probeBinary.trim() } : {}),
         statusStrategy: draft.statusStrategy,
         ...(blockedPatterns.length > 0 ? { blockedPatterns } : {}),
+        ...(draft.modelFlag.trim() !== '' ? { modelFlag: draft.modelFlag.trim() } : {}),
+        ...(draft.defaultModel.trim() !== '' ? { defaultModel: draft.defaultModel.trim() } : {}),
       })
       setDraft(null)
     } catch (err) {
@@ -680,6 +884,24 @@ export function PresetManagerDrawer({
                   disabled={saving}
                   placeholder="agy"
                   onChange={(e) => setDraft({ ...draft, probeBinary: e.target.value })}
+                />
+              </Field>
+              <Field label={t(TERMINAL_COPY.presetModelFlag)}>
+                <Input
+                  mono
+                  value={draft.modelFlag}
+                  disabled={saving}
+                  placeholder="--model"
+                  onChange={(e) => setDraft({ ...draft, modelFlag: e.target.value })}
+                />
+              </Field>
+              <Field label={t(TERMINAL_COPY.presetDefaultModel)}>
+                <Input
+                  mono
+                  value={draft.defaultModel}
+                  disabled={saving}
+                  placeholder="gemini-3-pro"
+                  onChange={(e) => setDraft({ ...draft, defaultModel: e.target.value })}
                 />
               </Field>
               <Field label={t(TERMINAL_COPY.presetStrategy)}>

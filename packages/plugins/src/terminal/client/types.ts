@@ -9,9 +9,10 @@ import {
   type HelmxIconName,
   type HelmxLocale,
   type LocalizedText,
+  type ScreenProps as UiScreenProps,
   type StatusLightTone,
 } from '@helmx/ui'
-import type { HostNodesSlice, NodeInfo } from '@helmx/protocol/browser'
+import type { HostNodesSlice, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
 
 // ---------------------------------------------------------------------------
 // Plugin & doc constants
@@ -63,6 +64,7 @@ export interface TerminalSessionRecord {
   cwd: string
   title: string
   presetId: string
+  model?: string
   tmuxSessionName?: string
   ownerId?: string
   generation: number
@@ -119,6 +121,12 @@ export interface TerminalListItem extends TerminalSessionRecord {
   nodeOnline: boolean
 }
 
+export interface TerminalPresetModelOption {
+  id: string
+  label: string
+  source?: 'static' | 'cli'
+}
+
 export interface TerminalPreset {
   id: string
   name: string
@@ -129,7 +137,20 @@ export interface TerminalPreset {
   probeBinary?: string
   statusStrategy?: TerminalPresetStatusStrategy
   blockedPatterns?: string[]
+  modelFlag?: string
+  defaultModel?: string
+  models?: TerminalPresetModelOption[]
   builtin?: boolean
+}
+
+export interface TerminalPresetModelsResult {
+  presetId: string
+  supported: boolean
+  modelFlag?: string
+  defaultModel?: string
+  probed: boolean
+  probeReason?: string
+  items: Array<{ id: string; label: string; source: 'static' | 'cli' }>
 }
 
 export interface TerminalPresetsDoc {
@@ -175,6 +196,7 @@ export interface TerminalCreateInput {
   nodeId: string
   cwd: string
   presetId?: string
+  model?: string
   title?: string
   command?: string
   args?: string[]
@@ -265,6 +287,15 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     command: 'agy',
     probeBinary: 'agy',
     statusStrategy: 'agent-heuristic',
+    modelFlag: '--model',
+    defaultModel: 'gemini-3-pro',
+    models: [
+      { id: 'gemini-3-pro', label: 'Gemini 3 Pro', source: 'static' },
+      { id: 'gemini-3-flash', label: 'Gemini 3 Flash', source: 'static' },
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', source: 'static' },
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', source: 'static' },
+      { id: 'gpt-5.4', label: 'GPT-5.4', source: 'static' },
+    ],
     builtin: true,
   },
   {
@@ -274,6 +305,13 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     command: 'claude',
     probeBinary: 'claude',
     statusStrategy: 'agent-hook',
+    modelFlag: '--model',
+    defaultModel: 'claude-sonnet-4-6',
+    models: [
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', source: 'static' },
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', source: 'static' },
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', source: 'static' },
+    ],
     builtin: true,
   },
   {
@@ -283,9 +321,18 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     command: 'codex',
     probeBinary: 'codex',
     statusStrategy: 'agent-heuristic',
+    modelFlag: '--model',
+    defaultModel: 'gpt-5.4',
+    models: [
+      { id: 'gpt-5.4', label: 'GPT-5.4', source: 'static' },
+      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', source: 'static' },
+      { id: 'o3', label: 'o3', source: 'static' },
+    ],
     builtin: true,
   },
 ]
+
+export const DEFAULT_FALLBACK_PRESETS: readonly TerminalPreset[] = BUILTIN_DEFAULT_PRESETS
 
 // ---------------------------------------------------------------------------
 // Mobile toolbar key definitions (persisted via usePersistedState)
@@ -409,6 +456,7 @@ export function parseSessionsDoc(raw: unknown): TerminalSessionRecord[] {
       cwd: typeof item['cwd'] === 'string' ? item['cwd'] : '',
       title: typeof item['title'] === 'string' && item['title'].trim() !== '' ? item['title'] : id,
       presetId: typeof item['presetId'] === 'string' && item['presetId'].trim() !== '' ? item['presetId'] : 'shell',
+      ...(typeof item['model'] === 'string' && item['model'].trim() !== '' ? { model: item['model'].trim() } : {}),
       ...(typeof item['tmuxSessionName'] === 'string' ? { tmuxSessionName: item['tmuxSessionName'] } : {}),
       ...(typeof item['ownerId'] === 'string' ? { ownerId: item['ownerId'] } : {}),
       generation: typeof item['generation'] === 'number' && Number.isFinite(item['generation']) ? item['generation'] : 1,
@@ -512,6 +560,18 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
       const blockedPatterns = Array.isArray(item['blockedPatterns'])
         ? item['blockedPatterns'].filter((p): p is string => typeof p === 'string')
         : undefined
+      const models = Array.isArray(item['models'])
+        ? item['models']
+            .map((m): TerminalPresetModelOption | null => {
+              if (!isRecord(m)) return null
+              const mId = typeof m['id'] === 'string' ? m['id'].trim() : ''
+              if (mId === '') return null
+              const mLabel = typeof m['label'] === 'string' && m['label'].trim() !== '' ? m['label'].trim() : mId
+              const mSource = m['source'] === 'cli' || m['source'] === 'static' ? m['source'] : undefined
+              return { id: mId, label: mLabel, ...(mSource ? { source: mSource } : {}) }
+            })
+            .filter((m): m is TerminalPresetModelOption => m !== null)
+        : undefined
       const strategy =
         item['statusStrategy'] === 'shell' ||
         item['statusStrategy'] === 'agent-hook' ||
@@ -530,6 +590,13 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
           : {}),
         ...(strategy !== undefined ? { statusStrategy: strategy } : {}),
         ...(blockedPatterns !== undefined && blockedPatterns.length > 0 ? { blockedPatterns } : {}),
+        ...(typeof item['modelFlag'] === 'string' && item['modelFlag'].trim() !== ''
+          ? { modelFlag: item['modelFlag'].trim() }
+          : {}),
+        ...(typeof item['defaultModel'] === 'string' && item['defaultModel'].trim() !== ''
+          ? { defaultModel: item['defaultModel'].trim() }
+          : {}),
+        ...(models !== undefined && models.length > 0 ? { models } : {}),
         builtin: item['builtin'] === true,
       })
     }
@@ -632,6 +699,44 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
   }
 }
 
+export function parsePresetModelsResult(
+  presetId: string,
+  raw: unknown,
+): TerminalPresetModelsResult {
+  if (!isRecord(raw)) {
+    return { presetId, supported: false, probed: false, items: [] }
+  }
+  const items: Array<{ id: string; label: string; source: 'static' | 'cli' }> = []
+  const seen = new Set<string>()
+  if (Array.isArray(raw['items'])) {
+    for (const entry of raw['items']) {
+      if (!isRecord(entry)) continue
+      const id = typeof entry['id'] === 'string' ? entry['id'].trim() : ''
+      if (id === '' || seen.has(id)) continue
+      seen.add(id)
+      const label =
+        typeof entry['label'] === 'string' && entry['label'].trim() !== '' ? entry['label'].trim() : id
+      const source: 'static' | 'cli' = entry['source'] === 'cli' ? 'cli' : 'static'
+      items.push({ id, label, source })
+    }
+  }
+  return {
+    presetId: typeof raw['presetId'] === 'string' && raw['presetId'].trim() !== '' ? raw['presetId'].trim() : presetId,
+    supported: raw['supported'] === true || items.length > 0,
+    ...(typeof raw['modelFlag'] === 'string' && raw['modelFlag'].trim() !== ''
+      ? { modelFlag: raw['modelFlag'].trim() }
+      : {}),
+    ...(typeof raw['defaultModel'] === 'string' && raw['defaultModel'].trim() !== ''
+      ? { defaultModel: raw['defaultModel'].trim() }
+      : {}),
+    probed: raw['probed'] === true,
+    ...(typeof raw['probeReason'] === 'string' && raw['probeReason'].trim() !== ''
+      ? { probeReason: raw['probeReason'].trim() }
+      : {}),
+    items,
+  }
+}
+
 export function synthesizeTerminalList(
   sessions: readonly TerminalSessionRecord[],
   summaryById: ReadonlyMap<string, TerminalSummaryEntry>,
@@ -682,50 +787,162 @@ export function synthesizeTerminalList(
 }
 
 // ---------------------------------------------------------------------------
-// 3-Axis Orthogonal Status Presentation Helpers
+// Conversation-Aligned Status Presentation (single source of truth)
 // ---------------------------------------------------------------------------
 
-export function terminalStatusLightTone(
-  processState: TerminalProcessState,
-  signalKind: TerminalAgentSignalKind,
-  unreadAttention: boolean,
-): StatusLightTone {
-  if (processState === 'error') return 'failed'
-  if (processState === 'offline') return 'idle'
-  if (signalKind === 'needs_attention') return 'blocked'
-  if (processState === 'exited') return unreadAttention ? 'done' : 'aborted'
-  if (processState === 'starting') return 'pending'
-  if (signalKind === 'working') return 'working'
-  if (unreadAttention) return 'done'
-  return 'done'
+export interface TerminalStatusPresentation {
+  tone: StatusLightTone | null
+  badgeTone?: BadgeTone
+  badgeLabel?: string
+  tooltip: string
 }
 
-export function processStateBadgeTone(state: TerminalProcessState): BadgeTone {
-  switch (state) {
-    case 'running':
-      return 'ok'
-    case 'starting':
-      return 'accent'
-    case 'exited':
-      return 'neutral'
-    case 'offline':
-      return 'warn'
-    case 'error':
-      return 'err'
+export type TerminalStatusInput = Pick<
+  TerminalListItem,
+  'processState' | 'agentSignal' | 'unreadAttention' | 'exitCode' | 'error' | 'foregroundCommand'
+>
+
+/**
+ * Aligns terminal status lights and badges 100% with Helmx `ConversationStatusLight`:
+ * - Idle / unknown / read-exited terminals stay completely calm (`tone: null`, `badgeLabel: undefined`)
+ *   with ZERO green "running" pill and ZERO status dot;
+ * - Active states (`working`, `needs_attention`, unread `done`, `starting`, `offline`, `error`,
+ *   unread `exited`) light up with crisp semantics and full diagnostic tooltip text.
+ */
+export function resolveTerminalStatusPresentation(
+  item: TerminalStatusInput,
+  locale: HelmxLocale,
+): TerminalStatusPresentation {
+  const tr = (text: LocalizedText): string => resolveLocalizedText(text, locale)
+
+  if (item.processState === 'starting') {
+    const label = tr({ en: 'Starting', 'zh-CN': '启动中' })
+    return {
+      tone: 'working',
+      badgeTone: 'accent',
+      badgeLabel: label,
+      tooltip: label,
+    }
+  }
+
+  if (item.processState === 'offline') {
+    const label = tr({ en: 'Offline', 'zh-CN': '离线' })
+    const tip = tr({ en: 'Node offline', 'zh-CN': '节点离线' })
+    return {
+      tone: 'idle',
+      badgeTone: 'warn',
+      badgeLabel: label,
+      tooltip: tip,
+    }
+  }
+
+  if (item.processState === 'error') {
+    const label = tr({ en: 'Error', 'zh-CN': '错误' })
+    return {
+      tone: 'failed',
+      badgeTone: 'err',
+      badgeLabel: label,
+      tooltip: item.error ? `${label}: ${item.error}` : label,
+    }
+  }
+
+  if (item.processState === 'exited') {
+    const label = tr({ en: 'Exited', 'zh-CN': '已退出' })
+    const hasExitCode = item.exitCode !== undefined && item.exitCode !== null
+    const isErrorExit = hasExitCode && item.exitCode !== 0
+    const exitSuffix = hasExitCode ? ` (exit ${item.exitCode})` : ''
+    const summaryPart = item.agentSignal.summary ? ` · ${item.agentSignal.summary}` : ''
+    const tooltip = `${label}${exitSuffix}${summaryPart}`
+    if (item.unreadAttention) {
+      return {
+        tone: isErrorExit ? 'failed' : 'done',
+        badgeTone: isErrorExit ? 'err' : 'ok',
+        badgeLabel: label,
+        tooltip,
+      }
+    }
+    return {
+      tone: null,
+      tooltip,
+    }
+  }
+
+  // processState === 'running'
+  const signal = item.agentSignal
+  const sourceDetail =
+    signal.source !== 'none'
+      ? `${agentSignalSourceLabel(signal.source, locale)} (${signal.confidence})`
+      : ''
+
+  if (signal.kind === 'needs_attention') {
+    const label = tr({ en: 'Needs Attention', 'zh-CN': '待确认' })
+    const details = [label, sourceDetail, signal.summary].filter((p) => Boolean(p && p.trim() !== ''))
+    return {
+      tone: 'blocked',
+      badgeTone: 'warn',
+      badgeLabel: label,
+      tooltip: details.join(' · '),
+    }
+  }
+
+  if (signal.kind === 'working') {
+    const label = tr({ en: 'Working', 'zh-CN': '工作中' })
+    const details = [label, sourceDetail, signal.summary ?? item.foregroundCommand].filter(
+      (p) => Boolean(p && p.trim() !== ''),
+    )
+    return {
+      tone: 'working',
+      badgeTone: 'accent',
+      badgeLabel: label,
+      tooltip: details.join(' · '),
+    }
+  }
+
+  if (item.unreadAttention) {
+    const label = tr({ en: 'Done', 'zh-CN': '已完成' })
+    const details = [label, signal.summary].filter((p) => Boolean(p && p.trim() !== ''))
+    return {
+      tone: 'done',
+      badgeTone: 'ok',
+      badgeLabel: label,
+      tooltip: details.join(' · '),
+    }
+  }
+
+  // Calm idle state (idle_hint or unknown — idle shell, idle agy, vim, etc.)
+  const idleLabel = tr({ en: 'Idle', 'zh-CN': '就绪' })
+  return {
+    tone: null,
+    tooltip: item.foregroundCommand ? `${idleLabel} · ${item.foregroundCommand}` : idleLabel,
   }
 }
 
-export function agentSignalBadgeTone(kind: TerminalAgentSignalKind): BadgeTone {
-  switch (kind) {
-    case 'needs_attention':
-      return 'warn'
-    case 'working':
-      return 'accent'
-    case 'idle_hint':
-      return 'ok'
-    case 'unknown':
-      return 'neutral'
-  }
+/**
+ * Prepares host workspace tab status metadata props for `<Screen>`.
+ * TODO(integrator-2): remove cast once `ScreenProps` in `@helmx/ui` includes
+ * `tabStatusTone?: StatusLightTone | null` and `tabStatusLabel?: string`.
+ */
+export function buildTerminalTabMetaProps(
+  tone: StatusLightTone | null,
+  label: string | undefined,
+): Partial<UiScreenProps> {
+  return {
+    tabStatusTone: tone,
+    ...(label !== undefined && label !== '' ? { tabStatusLabel: label } : {}),
+  } as Partial<UiScreenProps>
+}
+
+/**
+ * Plugin-bundle-safe equivalent of `isPluginSummaryActive` from `@helmx/protocol`:
+ * returns true iff the target plugin is enabled, active (or status omitted), and error-free.
+ */
+export function isPluginActive(
+  plugins: ReadonlyArray<Pick<PluginSummary, 'id' | 'enabled' | 'status' | 'error'>>,
+  pluginId: string,
+): boolean {
+  const match = plugins.find((p) => p.id === pluginId)
+  if (!match) return false
+  return match.enabled && (match.status === undefined || match.status === 'active') && match.error === undefined
 }
 
 export function resolvePresetIcon(presetId: string, presets: readonly TerminalPreset[]): HelmxIconName {
@@ -946,6 +1163,78 @@ export const TERMINAL_COPY = {
   scrollBottom: { en: 'Bottom', 'zh-CN': '回底' },
   moreActions: { en: 'More actions', 'zh-CN': '更多操作' },
   renamePlaceholder: { en: 'Enter terminal title', 'zh-CN': '输入终端标题' },
+  // Model picker
+  fieldModel: { en: 'Model', 'zh-CN': '启动模型' },
+  modelDefault: { en: 'CLI Default', 'zh-CN': '使用 CLI 默认模型' },
+  modelCustom: { en: 'Custom model...', 'zh-CN': '自定义模型...' },
+  modelCustomPlaceholder: { en: 'Enter model ID (e.g. gemini-3-pro)', 'zh-CN': '输入模型 ID（如 gemini-3-pro）' },
+  modelSearchPlaceholder: { en: 'Filter models...', 'zh-CN': '筛选模型...' },
+  refreshModels: { en: 'Refresh model list', 'zh-CN': '刷新模型列表' },
+  loadingModels: { en: 'Probing available CLI models...', 'zh-CN': '正在探测节点可用模型...' },
+  modelsStaticFallback: {
+    en: 'Showing curated defaults',
+    'zh-CN': '当前展示预设推荐列表',
+  },
+  modelsLiveSource: { en: 'CLI', 'zh-CN': '实时' },
+  modelsStaticSource: { en: 'Preset', 'zh-CN': '预设' },
+  presetModelFlag: { en: 'Model Flag', 'zh-CN': '模型参数名' },
+  presetDefaultModel: { en: 'Default Model', 'zh-CN': '默认模型' },
+  // Clipboard & URL Extractor
+  extractLinks: { en: 'Links', 'zh-CN': '提取链接' },
+  extractedLinksTitle: { en: 'Extracted Links', 'zh-CN': '终端链接' },
+  filterLinksPlaceholder: { en: 'Filter URLs or hosts...', 'zh-CN': '筛选域名或链接...' },
+  noLinksTitle: { en: 'No links found', 'zh-CN': '未检测到链接' },
+  noLinksDesc: {
+    en: 'HTTP, HTTPS, WS, and WSS URLs printed in this terminal appear here, including soft-wrapped multi-line links.',
+    'zh-CN': '终端输出中的 HTTP/HTTPS/WS/WSS 链接会在此自动汇集，并支持跨行软折行拼接。',
+  },
+  noMatchingLinks: { en: 'No matching links', 'zh-CN': '没有匹配的链接' },
+  copyAllLinks: { en: 'Copy All', 'zh-CN': '复制全部' },
+  copiedAllLinks: { en: 'Copied All', 'zh-CN': '已复制全部' },
+  openLink: { en: 'Open', 'zh-CN': '打开' },
+  refreshLinks: { en: 'Rescan terminal output', 'zh-CN': '重新扫描终端输出' },
+  portForward: { en: 'Port Forward', 'zh-CN': '一键端口转发' },
+  portForwardCreated: { en: 'Port forward active on 127.0.0.1', 'zh-CN': '端口转发已就绪：127.0.0.1' },
+  portForwardConflict: {
+    en: 'Port forward could not be created directly; opened Port Forward manager.',
+    'zh-CN': '端口转发创建冲突或受限，已打开端口转发管理页。',
+  },
+  copyOnSelect: { en: 'Copy on Select', 'zh-CN': '划词自动复制' },
+  copyOnSelectHint: {
+    en: 'Automatically copy selected text when dragging in the terminal.',
+    'zh-CN': '在终端拖选文本松手后自动复制到剪贴板。',
+  },
+  pasteInsecureHint: {
+    en: 'Clipboard read requires HTTPS or localhost; use native paste.',
+    'zh-CN': '非安全上下文无法读取剪贴板，请使用系统粘贴。',
+  },
+  pasteDeniedHint: {
+    en: 'Clipboard read permission denied; use native paste.',
+    'zh-CN': '剪贴板读取权限被拒绝，请使用系统粘贴。',
+  },
+  // Enhanced SearchBar
+  caseSensitive: { en: 'Match Case', 'zh-CN': '区分大小写' },
+  regexMode: { en: 'Regular Expression', 'zh-CN': '正则表达式' },
+  noMatches: { en: 'No matches', 'zh-CN': '无匹配' },
+  invalidRegex: { en: 'Invalid regex', 'zh-CN': '正则无效' },
+  // Desktop Notifications
+  desktopNotifications: { en: 'Desktop Notifications', 'zh-CN': '桌面通知' },
+  desktopNotificationsHint: {
+    en: 'Notify when an unfocused terminal requests attention, finishes, or emits OSC/Bell alerts.',
+    'zh-CN': '当后台终端进入待确认、完成或触发 OSC/Bell 通知时发送桌面提醒。',
+  },
+  notificationsDenied: {
+    en: 'Browser notification permission is blocked.',
+    'zh-CN': '浏览器已阻止桌面通知权限。',
+  },
+  notificationsUnsupported: {
+    en: 'Desktop notifications require a secure context (HTTPS or localhost).',
+    'zh-CN': '桌面通知需要安全上下文（HTTPS 或 localhost）。',
+  },
+  notificationBellTitle: { en: 'Terminal Bell', 'zh-CN': '终端提醒' },
+  notificationBellBody: { en: 'Bell alert received', 'zh-CN': '终端触发了响铃提醒' },
+  notificationNeedsAttention: { en: 'Waiting for your input', 'zh-CN': '终端正在等待你的确认' },
+  notificationDone: { en: 'Task completed', 'zh-CN': '终端任务已完成' },
 } as const satisfies Record<string, LocalizedText>
 
 export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {
